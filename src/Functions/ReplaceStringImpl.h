@@ -3,7 +3,7 @@
 #include <base/types.h>
 #include <Common/Volnitsky.h>
 #include <Columns/ColumnString.h>
-#include <Functions/CancellationBudget.h>
+#include <Interpreters/CancellationBudget.h>
 
 #include <functional>
 
@@ -28,8 +28,8 @@ struct ReplaceStringImpl
     static constexpr auto name = Name::name;
 
     static void vectorConstantConstant(
-        const ColumnString::Chars & haystack_data,
-        const ColumnString::Offsets & haystack_offsets,
+        ColumnString::CharsView haystack_data,
+        ColumnString::OffsetsView haystack_offsets,
         const String & needle,
         const String & replacement,
         ColumnString::Chars & res_data,
@@ -171,10 +171,10 @@ struct ReplaceStringImpl
     }
 
     static void vectorVectorConstant(
-        const ColumnString::Chars & haystack_data,
-        const ColumnString::Offsets & haystack_offsets,
-        const ColumnString::Chars & needle_data,
-        const ColumnString::Offsets & needle_offsets,
+        ColumnString::CharsView haystack_data,
+        ColumnString::OffsetsView haystack_offsets,
+        ColumnString::CharsView needle_data,
+        ColumnString::OffsetsView needle_offsets,
         const String & replacement,
         ColumnString::Chars & res_data,
         ColumnString::Offsets & res_offsets,
@@ -249,11 +249,11 @@ struct ReplaceStringImpl
     }
 
     static void vectorConstantVector(
-        const ColumnString::Chars & haystack_data,
-        const ColumnString::Offsets & haystack_offsets,
+        ColumnString::CharsView haystack_data,
+        ColumnString::OffsetsView haystack_offsets,
         const String & needle,
-        const ColumnString::Chars & replacement_data,
-        const ColumnString::Offsets & replacement_offsets,
+        ColumnString::CharsView replacement_data,
+        ColumnString::OffsetsView replacement_offsets,
         ColumnString::Chars & res_data,
         ColumnString::Offsets & res_offsets,
         size_t input_rows_count,
@@ -331,12 +331,12 @@ struct ReplaceStringImpl
     }
 
     static void vectorVectorVector(
-        const ColumnString::Chars & haystack_data,
-        const ColumnString::Offsets & haystack_offsets,
-        const ColumnString::Chars & needle_data,
-        const ColumnString::Offsets & needle_offsets,
-        const ColumnString::Chars & replacement_data,
-        const ColumnString::Offsets & replacement_offsets,
+        ColumnString::CharsView haystack_data,
+        ColumnString::OffsetsView haystack_offsets,
+        ColumnString::CharsView needle_data,
+        ColumnString::OffsetsView needle_offsets,
+        ColumnString::CharsView replacement_data,
+        ColumnString::OffsetsView replacement_offsets,
         ColumnString::Chars & res_data,
         ColumnString::Offsets & res_offsets,
         size_t input_rows_count,
@@ -417,7 +417,7 @@ struct ReplaceStringImpl
 
     /// Note: this function converts fixed-length strings to variable-length strings
     static void vectorFixedConstantConstant(
-        const ColumnString::Chars & haystack_data,
+        ColumnString::CharsView haystack_data,
         size_t n,
         const String & needle,
         const String & replacement,
@@ -436,7 +436,7 @@ struct ReplaceStringImpl
             /// The copy above is one bulk operation, but filling the offsets is an unbounded per-row loop.
             for (size_t i = 1; i <= input_rows_count; ++i)
             {
-                res_offsets[i - 1] = i * n;
+                res_offsets[static_cast<ssize_t>(i) - 1] = i * n;
                 budget.charge();
             }
             return;

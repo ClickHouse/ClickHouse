@@ -39,9 +39,9 @@ public:
 
     DataTypePtr createResultType() const
     {
-        DataTypes types {std::make_shared<DataTypeNumber<Float64>>(), std::make_shared<DataTypeNumber<Float64>>() };
+        DataTypes types {make_intrusive<DataTypeNumber<Float64>>(), make_intrusive<DataTypeNumber<Float64>>() };
         Strings names {"f_statistic", "p_value"};
-        return std::make_shared<DataTypeTuple>(
+        return make_intrusive<DataTypeTuple>(
             std::move(types),
             std::move(names)
         );

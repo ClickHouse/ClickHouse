@@ -1,4 +1,5 @@
 #include <DataTypes/Utils.h>
+#include <Core/DecimalFunctions.h>
 #include <DataTypes/DataTypesDecimal.h>
 #include <DataTypes/DataTypeEnum.h>
 #include <DataTypes/DataTypeFixedString.h>
@@ -10,6 +11,32 @@
 
 namespace DB
 {
+
+namespace
+{
+
+/// The stored integer of a decimal is bounded by its native type, not by the declared precision.
+std::pair<Int512, Int512> decimalNativeRange(TypeIndex type)
+{
+    switch (type)
+    {
+        case TypeIndex::Decimal32:
+            return {std::numeric_limits<Int32>::min(), std::numeric_limits<Int32>::max()};
+        case TypeIndex::Decimal64:
+            return {std::numeric_limits<Int64>::min(), std::numeric_limits<Int64>::max()};
+        case TypeIndex::Decimal128:
+            return {std::numeric_limits<Int128>::min(), std::numeric_limits<Int128>::max()};
+        case TypeIndex::Decimal256:
+            return {std::numeric_limits<Int256>::min(), std::numeric_limits<Int256>::max()};
+        case TypeIndex::Decimal512:
+            return {std::numeric_limits<Int512>::min(), std::numeric_limits<Int512>::max()};
+        default:
+            break;
+    }
+    UNREACHABLE();
+}
+
+}
 
 bool canBeSafelyCast(const DataTypePtr & from_type, const DataTypePtr & to_type)
 {
@@ -30,6 +57,7 @@ bool canBeSafelyCast(const DataTypePtr & from_type, const DataTypePtr & to_type)
         case TypeIndex::UInt64:
         case TypeIndex::UInt128:
         case TypeIndex::UInt256:
+        case TypeIndex::UInt512:
         {
             if (to_which_type.isUInt() &&
                 to_type_unwrapped->getSizeOfValueInMemory() >= from_type->getSizeOfValueInMemory())
@@ -46,6 +74,7 @@ bool canBeSafelyCast(const DataTypePtr & from_type, const DataTypePtr & to_type)
         case TypeIndex::Int64:
         case TypeIndex::Int128:
         case TypeIndex::Int256:
+        case TypeIndex::Int512:
         {
             if (to_which_type.isInt() &&
                 to_type_unwrapped->getSizeOfValueInMemory() >= from_type->getSizeOfValueInMemory())
@@ -91,6 +120,7 @@ bool canBeSafelyCast(const DataTypePtr & from_type, const DataTypePtr & to_type)
         case TypeIndex::Decimal64:
         case TypeIndex::Decimal128:
         case TypeIndex::Decimal256:
+        case TypeIndex::Decimal512:
         {
             if (to_which_type.isDecimal())
             {
@@ -104,7 +134,10 @@ bool canBeSafelyCast(const DataTypePtr & from_type, const DataTypePtr & to_type)
                 if (from_type_decimal_scale > to_type_decimal_scale)
                     return false;
 
-                return true;
+                auto [from_min, from_max] = decimalNativeRange(from_which_type.idx);
+                auto [to_min, to_max] = decimalNativeRange(to_which_type.idx);
+                Int512 multiplier = DecimalUtils::scaleMultiplier<Int512>(to_type_decimal_scale - from_type_decimal_scale);
+                return from_max <= to_max / multiplier && from_min >= to_min / multiplier;
             }
 
             if (to_which_type.isString())
@@ -134,6 +167,8 @@ bool canBeSafelyCast(const DataTypePtr & from_type, const DataTypePtr & to_type)
                 return canBeSafelyCast(from_type_nullable.getNestedType(), to_type_unwrapped);
             }
 
+            /// A NULL value has no representation in a non-nullable type, `String` included:
+            /// `SELECT accurateCast(NULL, 'String')` throws `CANNOT_CONVERT_TYPE`.
             return false;
         }
         case TypeIndex::LowCardinality:
@@ -277,7 +312,7 @@ bool conversionPreservesOrder(const IDataType & from, const IDataType & to)
             if (which_to.isInt())
                 return true;
 
-            if (which_to.isUInt())
+            if (which_to.isUInt() && to.getName() != "Bool")
             {
                 auto has_negative = [](const auto & values)
                 {

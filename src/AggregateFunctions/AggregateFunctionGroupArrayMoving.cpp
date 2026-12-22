@@ -1,4 +1,5 @@
 #include <AggregateFunctions/IAggregateFunction.h>
+#include <IO/ArraysLittleEndian.h>
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <AggregateFunctions/Helpers.h>
 #include <AggregateFunctions/FactoryHelpers.h>
@@ -59,7 +60,7 @@ struct MovingSumData : public MovingData<T>
 {
     static constexpr auto name = "groupArrayMovingSum";
 
-    T NO_SANITIZE_UNDEFINED get(size_t idx, UInt64 window_size) const
+    [[nodiscard]] T NO_SANITIZE_UNDEFINED get(size_t idx, UInt64 window_size) const
     {
         if (idx < window_size)
             return this->value[idx];
@@ -72,7 +73,7 @@ struct MovingAvgData : public MovingData<T>
 {
     static constexpr auto name = "groupArrayMovingAvg";
 
-    T NO_SANITIZE_UNDEFINED get(size_t idx, UInt64 window_size) const
+    [[nodiscard]] T NO_SANITIZE_UNDEFINED get(size_t idx, UInt64 window_size) const
     {
         if (idx < window_size)
             return this->value[idx] / T(window_size);
@@ -100,22 +101,22 @@ public:
         : IAggregateFunctionDataHelper<Data, MovingImpl<T, LimitNumElements, Data>>({data_type_}, parameters_, createResultType(data_type_))
         , window_size(window_size_) {}
 
-    String getName() const override { return Data::name; }
+    [[nodiscard]] String getName() const override { return Data::name; }
 
     /// The window size only affects finalization, not the serialized state, so parameterized and
     /// parameterless states share one representation and stay Merge-/CAST-compatible.
-    DataTypePtr getNormalizedStateType() const override
+    [[nodiscard]] DataTypePtr getNormalizedStateType() const override
     {
         DataTypes normalized_argument_types;
         normalized_argument_types.reserve(this->argument_types.size());
         for (const auto & arg : this->argument_types)
             normalized_argument_types.emplace_back(arg->getNormalizedType());
-        return std::make_shared<DataTypeAggregateFunction>(this->shared_from_this(), normalized_argument_types, Array{});
+        return make_intrusive<DataTypeAggregateFunction>(this->shared_from_this(), normalized_argument_types, Array{});
     }
 
     static DataTypePtr createResultType(const DataTypePtr & argument)
     {
-        return std::make_shared<DataTypeArray>(getReturnTypeElement(argument));
+        return make_intrusive<DataTypeArray>(getReturnTypeElement(argument));
     }
 
     void NO_SANITIZE_UNDEFINED add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena * arena) const override
@@ -147,7 +148,7 @@ public:
         const auto & value = this->data(place).value;
         size_t size = value.size();
         writeVarUInt(size, buf);
-        buf.write(reinterpret_cast<const char *>(value.data()), size * sizeof(value[0]));
+        writeArrayLittleEndian(value.data(), size, buf);
     }
 
     void deserialize(AggregateDataPtr __restrict place, ReadBuffer & buf, std::optional<size_t> /* version */, Arena * arena) const override
@@ -163,7 +164,7 @@ public:
         {
             auto & value = this->data(place).value;
             value.resize(size, arena);
-            buf.readStrict(reinterpret_cast<char *>(value.data()), size * sizeof(value[0]));
+            readArrayLittleEndian(value.data(), size, buf);
             this->data(place).sum = value.back();
         }
     }
@@ -196,7 +197,7 @@ public:
         }
     }
 
-    bool allocatesMemoryInArena() const override
+    [[nodiscard]] bool allocatesMemoryInArena() const override
     {
         return true;
     }
@@ -205,11 +206,11 @@ private:
     static auto getReturnTypeElement(const DataTypePtr & argument)
     {
         if constexpr (!is_decimal<ResultT>)
-            return std::make_shared<DataTypeNumber<ResultT>>();
+            return make_intrusive<DataTypeNumber<ResultT>>();
         else
         {
             using Res = DataTypeDecimal<ResultT>;
-            return std::make_shared<Res>(Res::maxPrecision(), getDecimalScale(*argument));
+            return make_intrusive<Res>(static_cast<UInt32>(Res::maxPrecision()), getDecimalScale(*argument));
         }
     }
 };
@@ -222,7 +223,8 @@ template <typename T, typename LimitNumberOfElements>
 struct MovingSum
 {
     using Data = MovingSumData<std::conditional_t<is_decimal<T>,
-        std::conditional_t<sizeof(T) <= sizeof(Decimal128), Decimal128, Decimal256>,
+        std::conditional_t<sizeof(T) <= sizeof(Decimal128), Decimal128,
+            std::conditional_t<sizeof(T) <= sizeof(Decimal256), Decimal256, Decimal512>>, \
         NearestFieldType<T>>>;
     using Function = MovingImpl<T, LimitNumberOfElements, Data>;
 };
@@ -231,7 +233,8 @@ template <typename T, typename LimitNumberOfElements>
 struct MovingAvg
 {
     using Data = MovingAvgData<std::conditional_t<is_decimal<T>,
-        std::conditional_t<sizeof(T) <= sizeof(Decimal128), Decimal128, Decimal256>,
+        std::conditional_t<sizeof(T) <= sizeof(Decimal128), Decimal128,
+            std::conditional_t<sizeof(T) <= sizeof(Decimal256), Decimal256, Decimal512>>, \
         Float64>>;
     using Function = MovingImpl<T, LimitNumberOfElements, Data>;
 };
@@ -306,7 +309,7 @@ AggregateFunctionPtr createAggregateFunctionMoving(
 void registerAggregateFunctionMoving(AggregateFunctionFactory & factory);
 void registerAggregateFunctionMoving(AggregateFunctionFactory & factory)
 {
-    AggregateFunctionProperties properties = { .returns_default_when_only_null = false, .is_order_dependent = true };
+    AggregateFunctionProperties properties = { .returns_default_when_only_null = false, .is_order_dependent = true, .variant_arguments_conversion = VariantArgumentsConversion::All};
 
     FunctionDocumentation::Description description_sum = R"(
 Calculates the moving sum of input values.

@@ -1,0 +1,15 @@
+-- accepted: each modifier in its documented form, formatted back canonically
+CREATE TABLE t (`x` Int32 NOT NULL) ENGINE = Memory
+CREATE TABLE t (`x` String NULL COLLATE utf8_bin) ENGINE = Memory
+CREATE TABLE t (`x` String COMMENT \'c\' COLLATE utf8_bin) ENGINE = Memory
+CREATE TABLE t (`x` Int32 EPHEMERAL COMMENT \'c\') ENGINE = Memory
+CREATE TABLE t (`x` Int32 STATISTICS(tdigest)) ENGINE = MergeTree ORDER BY x
+CREATE TABLE t (`x` Int32 SETTINGS (max_compress_block_size = 1)) ENGINE = MergeTree ORDER BY x
+-- NOT is only a modifier as part of NOT NULL, both after the type and after a default
+-- DEFAULT, MATERIALIZED and ALIAS must be followed by an expression
+-- EPHEMERAL may omit its expression, but then the column needs a type
+-- a column name followed only by a modifier keyword declares no type at all
+-- COMMENT must be followed by a string literal, after EPHEMERAL and on its own
+-- STATISTICS and TTL must be followed by their argument
+-- COLLATE needs a known collation name, both right after NULL and later in the list
+-- per-column SETTINGS is a comma-separated list in brackets that has to be closed

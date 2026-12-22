@@ -9,6 +9,8 @@
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/UnionNode.h>
 
+#include <Parsers/ASTFunction.h>
+
 #include <Common/Exception.h>
 #include <Common/quoteString.h>
 
@@ -559,6 +561,11 @@ bool isFunctionComposition(const IQueryTreeNode & node)
     return function_node && function_node->isOperator() && function_node->getFunctionName() == function_composition_name;
 }
 
+bool isFunctionComposition(const ASTFunction & function)
+{
+    return function.isOperator() && function.name == function_composition_name;
+}
+
 NameSet collectFreePlaceholderNames(const QueryTreeNodePtr & node, const IsHigherOrderFunction & is_higher_order_function)
 {
     PlaceholderCollector collector(is_higher_order_function);
@@ -655,7 +662,7 @@ QueryTreeNodePtr fuseCompositionToLambda(
     const ResolveIdentifierOperand & resolve_identifier_operand,
     const IsHigherOrderFunction & is_higher_order_function)
 {
-    if (!compose_node.getParameters().getNodes().empty() || compose_node.isWindowFunction()
+    if (!compose_node.getParameters().getNodes().empty() || compose_node.hasWindow()
         || compose_node.getNullsAction() != NullsAction::EMPTY)
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
             "The function composition operator `|` cannot have parameters, a window, or a NULLS action: {}",

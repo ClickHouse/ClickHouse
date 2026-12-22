@@ -1,3 +1,4 @@
+#include <base/pathToString.h>
 #include <filesystem>
 #include <thread>
 #include <memory>
@@ -30,13 +31,15 @@
 #include <Interpreters/TemporaryReplaceTableName.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTSetQuery.h>
+#include <Parsers/FieldFromAST.h>
 #include <Parsers/ParserCreateQuery.h>
+#include <Parsers/isDiskFunction.h>
 #include <Parsers/parseQuery.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
+#include <Storages/StorageProxy.h>
 #include <Storages/StorageReplicatedMergeTree.h>
 #include <Storages/StorageTableProxy.h>
 #include <Storages/TableZnodeInfo.h>
-#include <Storages/StorageProxy.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/PoolId.h>
 #include <Common/escapeForFileName.h>
@@ -64,6 +67,7 @@ namespace Setting
 namespace MergeTreeSetting
 {
     extern const MergeTreeSettingsString storage_policy;
+    extern const MergeTreeSettingsBool leader_election;
     extern const MergeTreeSettingsBool table_readonly;
 }
 
@@ -76,6 +80,7 @@ namespace ServerSetting
 namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
+    extern const int SUPPORT_IS_DISABLED;
     extern const int TABLE_ALREADY_EXISTS;
     extern const int UNFINISHED;
     extern const int UNKNOWN_DATABASE_ENGINE;
@@ -99,10 +104,10 @@ DatabaseOrdinary::DatabaseOrdinary(
     : DatabaseOrdinary(
           name_,
           metadata_path_,
-          DatabaseCatalog::getDataDirPath(name_) / "",
+          pathToGenericString(DatabaseCatalog::getDataDirPath(name_) / ""),
           "DatabaseOrdinary (" + name_ + ")",
           context_,
-          database_metadata_disk_settings_)
+          std::move(database_metadata_disk_settings_))
 {
 }
 
@@ -114,7 +119,7 @@ DatabaseOrdinary::DatabaseOrdinary(
     ContextPtr context_,
     DatabaseMetadataDiskSettings database_metadata_disk_settings_)
     : DatabaseOnDisk(name_, metadata_path_, data_path_, logger, context_)
-    , database_metadata_disk_settings(database_metadata_disk_settings_)
+    , database_metadata_disk_settings(std::move(database_metadata_disk_settings_))
 {
     if (!database_metadata_disk_settings[DatabaseMetadataDiskSetting::disk].value.empty())
         metadata_disk_ptr = getContext()->getDisk(database_metadata_disk_settings[DatabaseMetadataDiskSetting::disk].value);
@@ -145,17 +150,46 @@ static void checkReplicaPathExists(const TableZnodeInfo & znode_info, const Stor
         );
 }
 
-bool DatabaseOrdinary::isTableReadonlyAsReplicated(const ASTCreateQuery & create_query, ContextPtr local_context)
+/// The definition's own `SETTINGS` if they state the setting, otherwise `default_value`.
+/// A setting may be repeated in the definition; the settings loader applies the changes in order, so the last one wins.
+static bool isBoolSettingEnabledInDefinition(const ASTCreateQuery & create_query, std::string_view name, bool default_value)
 {
-    /// Resolved the way `registerStorageMergeTree` resolves the settings of a `ReplicatedMergeTree`:
-    /// the definition's own `SETTINGS` over the `merge_tree` and `replicated_merge_tree` config defaults.
     if (create_query.storage && create_query.storage->settings)
     {
-        if (const Field * readonly_setting = create_query.storage->settings->changes.tryGet("table_readonly"))
-            return SettingFieldBool{*readonly_setting}.value;
+        const auto & changes = create_query.storage->settings->changes;
+        for (auto it = changes.rbegin(); it != changes.rend(); ++it)
+        {
+            if (it->name == name)
+                return SettingFieldBool{it->value}.value;
+        }
     }
 
-    return local_context->getReplicatedMergeTreeSettings()[MergeTreeSetting::table_readonly];
+    return default_value;
+}
+
+/// Resolved the way `registerStorageMergeTree` resolves the settings of a `ReplicatedMergeTree`:
+/// the definition's own `SETTINGS` over the `merge_tree` and `replicated_merge_tree` config defaults.
+static bool isBoolSettingEnabledAsReplicated(
+    const ASTCreateQuery & create_query, ContextPtr local_context, std::string_view name, MergeTreeSettingsBool setting)
+{
+    return isBoolSettingEnabledInDefinition(create_query, name, local_context->getReplicatedMergeTreeSettings()[setting]);
+}
+
+bool DatabaseOrdinary::isTableReadonlyAsReplicated(const ASTCreateQuery & create_query, ContextPtr local_context)
+{
+    return isBoolSettingEnabledAsReplicated(create_query, local_context, "table_readonly", MergeTreeSetting::table_readonly);
+}
+
+bool DatabaseOrdinary::hasLeaderElectionAsReplicated(const ASTCreateQuery & create_query, ContextPtr local_context)
+{
+    return isBoolSettingEnabledAsReplicated(create_query, local_context, "leader_election", MergeTreeSetting::leader_election);
+}
+
+bool DatabaseOrdinary::hasLeaderElectionAsNotReplicated(const ASTCreateQuery & create_query, ContextPtr local_context)
+{
+    /// Resolved the way the `MergeTree` loader resolves it: the definition's own `SETTINGS` over the `merge_tree` defaults.
+    return isBoolSettingEnabledInDefinition(
+        create_query, "leader_election", local_context->getMergeTreeSettings()[MergeTreeSetting::leader_election]);
 }
 
 TableZnodeInfo DatabaseOrdinary::checkReplicaPathIsSafe(const ASTCreateQuery & create_query, ContextPtr local_context, bool stores_path_literally)
@@ -182,12 +216,20 @@ TableZnodeInfo DatabaseOrdinary::checkReplicaPathIsSafe(const ASTCreateQuery & c
     return znode_info;
 }
 
+String DatabaseOrdinary::getConvertedMergeTreeEngineName(const String & engine_name, bool replicated)
+{
+    if (replicated)
+        return "Replicated" + engine_name;
+    chassert(engine_name.starts_with("Replicated"));
+    return engine_name.substr(strlen("Replicated"));
+}
+
 void DatabaseOrdinary::setMergeTreeEngine(ASTCreateQuery & create_query, ContextPtr local_context, bool replicated, const TableZnodeInfo * ordinary_znode_info)
 {
     auto * storage = create_query.storage;
     auto args = make_intrusive<ASTExpressionList>();
     auto engine = make_intrusive<ASTFunction>();
-    String engine_name;
+    const String engine_name = getConvertedMergeTreeEngineName(storage->engine->name, replicated);
 
     if (replicated)
     {
@@ -212,8 +254,6 @@ void DatabaseOrdinary::setMergeTreeEngine(ASTCreateQuery & create_query, Context
             for (size_t i = 0; i < storage->engine->arguments->children.size(); ++i)
                 args->children.push_back(storage->engine->arguments->children[i]->clone());
         }
-
-        engine_name = "Replicated" + storage->engine->name;
     }
     else
     {
@@ -223,8 +263,6 @@ void DatabaseOrdinary::setMergeTreeEngine(ASTCreateQuery & create_query, Context
             for (size_t i = 2; i < storage->engine->arguments->children.size(); ++i)
                 args->children.push_back(storage->engine->arguments->children[i]->clone());
         }
-
-        engine_name = storage->engine->name.substr(strlen("Replicated"));
     }
 
     /// Set new engine for the old query
@@ -234,14 +272,62 @@ void DatabaseOrdinary::setMergeTreeEngine(ASTCreateQuery & create_query, Context
     create_query.storage->set(create_query.storage->engine, engine->clone());
 }
 
+StoragePolicyPtr DatabaseOrdinary::getStoragePolicyFromCreateQuery(const ASTCreateQuery & create_query, bool create_custom_disk) const
+{
+    /// The `convert_to_replicated` flag is looked up on the first disk of the table's storage policy, and
+    /// both phases of the conversion have to resolve it identically. The policy is taken from the CREATE
+    /// query rather than from the storage object, because a lazily loaded table has no storage object yet.
+    /// The resolution mirrors `MergeTreeData::getStoragePolicy`: a `disk` setting takes precedence over
+    /// `storage_policy`.
+    ///
+    /// An inline `disk(...)` definition is resolved only with `create_custom_disk`, because resolving it
+    /// instantiates the custom disk. Without `lazy_load_tables` the table is loaded right after the metadata
+    /// scan, which creates the same disk anyway, so it costs nothing. With `lazy_load_tables` it would create
+    /// the disk for a table that is otherwise deferred until first access, so nullptr is returned instead and
+    /// the flag is not looked for.
+    if (create_query.storage)
+    {
+        if (auto * query_settings = create_query.storage->settings)
+        {
+            if (const Field * disk_setting = query_settings->changes.tryGet("disk"))
+            {
+                CustomType custom;
+                if (disk_setting->tryGet<CustomType>(custom) && 0 == strcmp(custom.getTypeName(), "AST")
+                    && isDiskFunction(dynamic_cast<const FieldFromASTImpl &>(custom.getImpl()).ast))
+                {
+                    if (!create_custom_disk)
+                        return nullptr;
+
+                    /// The disk is cached by its definition and reused when the table is loaded, so it has to be
+                    /// created exactly as `registerStorageMergeTree` creates it, with the exemption of `system` tables.
+                    SettingChange change{"disk", *disk_setting};
+                    MergeTreeSettings::resolveDiskSetting(
+                        change,
+                        getContext(),
+                        /* is_loading_from_existing_metadata = */ true,
+                        /* for_system_database = */ getDatabaseName() == DatabaseCatalog::SYSTEM_DATABASE);
+                    return getContext()->getStoragePolicyFromDisk(change.value.safeGet<String>());
+                }
+                return getContext()->getStoragePolicyFromDisk(disk_setting->safeGet<String>());
+            }
+
+            if (const Field * policy_setting = query_settings->changes.tryGet("storage_policy"))
+                return getContext()->getStoragePolicy(policy_setting->safeGet<String>());
+        }
+    }
+
+    MergeTreeSettings default_settings = getContext()->getMergeTreeSettings();
+    return getContext()->getStoragePolicy(default_settings[MergeTreeSetting::storage_policy]);
+}
+
 String DatabaseOrdinary::getConvertToReplicatedFlagPath(const ASTCreateQuery & create_query)
 {
-    return fs::path(getTableDataPath(create_query)) / CONVERT_TO_REPLICATED_FLAG_NAME;
+    return pathToGenericString(fs::path(getTableDataPath(create_query)) / CONVERT_TO_REPLICATED_FLAG_NAME);
 }
 
 String DatabaseOrdinary::getConvertToReplicatedFlagPath(const String & table_name)
 {
-    return fs::path(getTableDataPath(table_name)) / CONVERT_TO_REPLICATED_FLAG_NAME;
+    return pathToGenericString(fs::path(getTableDataPath(table_name)) / CONVERT_TO_REPLICATED_FLAG_NAME);
 }
 
 void DatabaseOrdinary::convertMergeTreeToReplicatedIfNeeded(ASTPtr ast, const QualifiedTableName & qualified_name, const String & file_name)
@@ -258,11 +344,12 @@ void DatabaseOrdinary::convertMergeTreeToReplicatedIfNeeded(ASTPtr ast, const Qu
         return;
 
     /// Get table's storage policy
-    MergeTreeSettings default_settings = getContext()->getMergeTreeSettings();
-    auto policy = getContext()->getStoragePolicy(default_settings[MergeTreeSetting::storage_policy]);
-    if (auto * query_settings = create_query.storage->settings)
-        if (Field * policy_setting = query_settings->changes.tryGet("storage_policy"))
-            policy = getContext()->getStoragePolicy(policy_setting->safeGet<String>());
+    /// A table on an inline `disk(...)` definition in a database with `lazy_load_tables` is not looked at:
+    /// the second phase reports the flag if the table is ever loaded eagerly with it.
+    auto policy = getStoragePolicyFromCreateQuery(
+        create_query, /* create_custom_disk = */ !database_metadata_disk_settings[DatabaseMetadataDiskSetting::lazy_load_tables]);
+    if (!policy)
+        return;
 
     auto convert_to_replicated_flag_path = getConvertToReplicatedFlagPath(create_query);
 
@@ -295,6 +382,24 @@ void DatabaseOrdinary::convertMergeTreeToReplicatedIfNeeded(ASTPtr ast, const Qu
         return;
     }
 
+    /// `leader_election` is supported only for `MergeTree`, and `StorageReplicatedMergeTree` refuses
+    /// to attach with it. Converting would persist a definition that can no longer be loaded at all,
+    /// so the table is left alone the same way. The table is also left alone when its own effective
+    /// value (its definition, or the `merge_tree` defaults) enables `leader_election`, even if the
+    /// `replicated_merge_tree` defaults turn it off: the shared data of such a table may be owned
+    /// through the lease by other nodes, and the conversion would take it out of that coordination.
+    if (hasLeaderElectionAsReplicated(create_query, getContext()) || hasLeaderElectionAsNotReplicated(create_query, getContext()))
+    {
+        LOG_ERROR(
+            log,
+            "Not converting table {} to replicated: it has or would have `leader_election = 1` (from its definition or the "
+            "server's `merge_tree` / `replicated_merge_tree` defaults), which is not supported for "
+            "ReplicatedMergeTree. The {} flag is kept, so the conversion runs on the next start once the setting is off.",
+            backQuote(qualified_name.getFullName()),
+            CONVERT_TO_REPLICATED_FLAG_NAME);
+        return;
+    }
+
     const bool ordinary_database = getUUID() == UUIDHelpers::Nil;
     if (ordinary_database)
     {
@@ -317,7 +422,7 @@ void DatabaseOrdinary::convertMergeTreeToReplicatedIfNeeded(ASTPtr ast, const Qu
     InterpreterCreateQuery::clearTransactionMetadata(getTableDataPath(create_query), getContext());
 
     /// Write changes to metadata
-    String table_metadata_path = full_path;
+    String table_metadata_path = pathToGenericString(full_path);
     String table_metadata_tmp_path = table_metadata_path + ".tmp";
     String statement = getObjectDefinitionFromCreateQuery(ast);
     writeMetadataFile(
@@ -407,6 +512,17 @@ void DatabaseOrdinary::loadTablesMetadata(ContextPtr local_context, ParsedTables
                 QualifiedTableName qualified_name{TSA_SUPPRESS_WARNING_FOR_READ(database_name), create_query->getTable()};
 
                 convertMergeTreeToReplicatedIfNeeded(ast, qualified_name, file_name);
+
+                /// A lazily loaded table has no storage policy until it is materialized, so remember the definition
+                /// of every table that may still have to finish the conversion, for `restoreMetadataAfterConvertingToReplicated`.
+                /// Other tables are skipped there without reading their metadata again.
+                if (database_metadata_disk_settings[DatabaseMetadataDiskSetting::lazy_load_tables] && create_query->storage
+                    && create_query->storage->engine && create_query->storage->engine->name.starts_with("Replicated")
+                    && create_query->storage->engine->name.ends_with("MergeTree"))
+                {
+                    std::lock_guard lock(mutex);
+                    lazy_replicated_create_queries[qualified_name.table] = ast;
+                }
 
                 {
                     SelectIntersectExceptQueryVisitor::Data data{local_context->getSettingsRef()[Setting::intersect_default_mode], local_context->getSettingsRef()[Setting::except_default_mode]};
@@ -558,7 +674,7 @@ void DatabaseOrdinary::loadTableFromMetadata(
 static bool isPushSourceEngine(const String & engine_name)
 {
     static const std::unordered_set<std::string_view> push_source_engines
-        = {"Kafka", "RabbitMQ", "NATS", "FileLog", "S3Queue", "AzureQueue"};
+        = {"Kafka", "RabbitMQ", "NATS", "Pulsar", "FileLog", "S3Queue", "AzureQueue"};
 
     return push_source_engines.contains(engine_name);
 }
@@ -570,6 +686,11 @@ static bool isEagerEngine(const String & engine_name)
         = {"Distributed", "Buffer", "MaterializedPostgreSQL", "Merge", "Memory"};
 
     return eager_engines.contains(engine_name);
+}
+
+bool DatabaseOrdinary::loadsTablesLazily() const
+{
+    return database_metadata_disk_settings[DatabaseMetadataDiskSetting::lazy_load_tables];
 }
 
 bool DatabaseOrdinary::shouldLazyLoad(const ASTCreateQuery & query, const QualifiedTableName & name, LoadingStrictnessLevel mode) const
@@ -589,6 +710,10 @@ bool DatabaseOrdinary::shouldLazyLoad(const ASTCreateQuery & query, const Qualif
     /// A lazy proxy would hide the `Alias` type from the target-table access checks, so the alias's
     /// metadata could be read without a grant on the target. Load it eagerly, as for views.
     if (query.storage && query.storage->engine && query.storage->engine->name == "Alias")
+        return false;
+
+    /// A lazy proxy would hide the dictionary kind from the access checks of `DROP` and `RENAME`.
+    if (query.storage && query.storage->engine && query.storage->engine->name == "Dictionary")
         return false;
 
     if (query.storage && query.storage->engine && isEagerEngine(query.storage->engine->name))
@@ -632,7 +757,7 @@ void DatabaseOrdinary::loadTableLazy(
     ColumnsDescription columns;
     if (query.columns_list && query.columns_list->columns)
         columns = InterpreterCreateQuery::getColumnsDescription(
-            *query.columns_list->columns, local_context, mode);
+            *query.columns_list, local_context, mode);
 
     StorageID table_id(name.database, query.getTable(), query.uuid);
     String table_data_path = getTableDataPath(query);
@@ -656,6 +781,16 @@ void DatabaseOrdinary::loadTableLazy(
         const auto & create_query = parsed_ast->as<const ASTCreateQuery &>();
         auto [_, table] = createTableFromAST(
             create_query, db_name, table_data_path, load_context, mode);
+
+        /// The database keeps a `StorageTableProxy` in place of a lazily loaded table, and the proxy does not pass
+        /// `dropSkipsDataDirectoryCleanup` and `checkTableCanBeRenamed` to the table: `DROP TABLE` would remove
+        /// the shared data of a table with `leader_election`, and `RENAME TABLE` would not be refused.
+        if (table->dropSkipsDataDirectoryCleanup())
+            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+                "Table {} has `leader_election` enabled, which is not supported for a lazily loaded table "
+                "(the `lazy_load_tables` setting of the database)",
+                table->getStorageID().getNameForLogs());
+
         return table;
     };
 
@@ -691,16 +826,62 @@ LoadTaskPtr DatabaseOrdinary::loadTableFromMetadataAsync(
 
 void DatabaseOrdinary::restoreMetadataAfterConvertingToReplicated(StoragePtr table, const QualifiedTableName & name)
 {
-    auto rmt = castStorage<StorageReplicatedMergeTree>(table, DeferredTable::Skip);
-    if (!rmt)
-        return;
+    /// With `lazy_load_tables` the catalog holds a stand-in whose `startup` did nothing, so a cast would not see
+    /// the real engine and the whole restore would be skipped - the table would stay replicated with no metadata
+    /// in ZooKeeper, i.e. read-only, and the flag would never be removed, so no restart could ever heal it.
+    /// So look for the flag before touching the storage, and materialize the stand-in only when it is there.
+    ///
+    /// A stand-in has no storage policy of its own, and materializing every deferred table just to ask it for its
+    /// disks would defeat `lazy_load_tables`. Resolve the policy from the CREATE query remembered by the metadata
+    /// scan instead - the way `convertMergeTreeToReplicatedIfNeeded` did when it found the flag - so that both
+    /// phases look at the same disk even when the table is on a non-default `storage_policy`. A stand-in that is
+    /// not remembered is not a `Replicated*MergeTree` table and cannot have the conversion pending.
+    StoragePolicyPtr storage_policy;
+    const auto * proxy = dynamic_cast<const StorageProxy *>(table.get());
+    if (proxy && proxy->isLazyStandIn())
+    {
+        ASTPtr create_query;
+        {
+            std::lock_guard lock(mutex);
+            auto it = lazy_replicated_create_queries.find(name.table);
+            if (it == lazy_replicated_create_queries.end())
+                return;
+            create_query = std::move(it->second);
+            lazy_replicated_create_queries.erase(it);
+        }
+
+        /// The first phase does not resolve an inline `disk(...)` definition with `lazy_load_tables`, so it never
+        /// converts such a table.
+        storage_policy = getStoragePolicyFromCreateQuery(create_query->as<const ASTCreateQuery &>(), /* create_custom_disk = */ false);
+        if (!storage_policy)
+            return;
+    }
+    else
+    {
+        auto loaded_rmt = castStorage<StorageReplicatedMergeTree>(table, DeferredTable::Skip);
+        if (!loaded_rmt)
+            return;
+        storage_policy = loaded_rmt->getStoragePolicy();
+    }
 
     auto convert_to_replicated_flag_path = getConvertToReplicatedFlagPath(name.table);
 
-    auto storage_disks = table->getStoragePolicy()->getDisks();
+    auto storage_disks = storage_policy->getDisks();
     auto checking_disk = storage_disks.empty() ? getDisk() : storage_disks[0];
     if (!checking_disk->existsFile(convert_to_replicated_flag_path))
         return;
+
+    auto rmt = castStorage<StorageReplicatedMergeTree>(table, DeferredTable::Load);
+    if (!rmt)
+    {
+        /// Say so instead of ignoring the flag silently; it is kept, so the conversion runs on a later start.
+        LOG_WARNING(
+            log,
+            "Table {} has the {} flag, but it was not converted to ReplicatedMergeTree. The flag is kept.",
+            backQuote(name.getFullName()),
+            CONVERT_TO_REPLICATED_FLAG_NAME);
+        return;
+    }
 
     checking_disk->removeFileIfExists(convert_to_replicated_flag_path);
     LOG_INFO
@@ -1051,7 +1232,7 @@ void DatabaseOrdinary::alterTable(ContextPtr local_context, const StorageID & ta
     }
 
     auto ref_dependencies = getDependenciesFromCreateQuery(local_context->getGlobalContext(), table_id.getQualifiedName(), ast, local_context->getCurrentDatabase());
-    auto loading_dependencies = getLoadingDependenciesFromCreateQuery(local_context->getGlobalContext(), table_id.getQualifiedName(), ast, local_context->getCurrentDatabase());
+    auto loading_dependencies = getLoadingDependenciesFromCreateQuery(local_context->getGlobalContext(), table_id.getQualifiedName(), ast);
     DatabaseCatalog::instance().checkTableCanBeAddedWithNoCyclicDependencies(table_id.getQualifiedName(), ref_dependencies.dependencies, loading_dependencies);
     writeMetadataFile(
         db_disk,
@@ -1085,7 +1266,7 @@ void registerDatabaseOrdinary(DatabaseFactory & factory)
 {
     auto create_fn = [](const DatabaseFactory::Arguments & args)
     {
-        if (!args.create_query.attach && !args.context->getSettingsRef()[Setting::allow_deprecated_database_ordinary])
+        if (isFreshDefinition(args.mode) && !args.context->getSettingsRef()[Setting::allow_deprecated_database_ordinary])
             throw Exception(
                 ErrorCodes::UNKNOWN_DATABASE_ENGINE,
                 "Ordinary database engine is deprecated (see also allow_deprecated_database_ordinary setting)");
@@ -1104,7 +1285,8 @@ void registerDatabaseOrdinary(DatabaseFactory & factory)
         DatabaseMetadataDiskSettings database_metadata_disk_settings;
         auto * engine_define = args.create_query.storage;
         chassert(engine_define);
-        database_metadata_disk_settings.loadFromQuery(*engine_define, args.context, isLoadingFromExistingMetadata(args.mode));
+        database_metadata_disk_settings.loadFromQuery(
+            *engine_define, args.context, args.isLoadingFromExistingMetadata(), /* stored_definition */ args.create_query.attach_short_syntax);
 
         return make_shared<DatabaseOrdinary>(args.database_name, args.metadata_path, args.context, database_metadata_disk_settings);
     };
@@ -1112,9 +1294,9 @@ void registerDatabaseOrdinary(DatabaseFactory & factory)
         .description = R"DOCS_MD(
 The `Ordinary` database engine is the legacy database engine. It stores each table's metadata in a separate file and has been superseded by [`Atomic`](/reference/engines/database-engines/atomic).
 
-:::warning
+<Warning>
 `Ordinary` is deprecated. Do not use it for new databases.
-:::
+</Warning>
 
 ## Creating a database {#creating-a-database}
 

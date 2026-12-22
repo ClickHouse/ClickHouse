@@ -17,12 +17,12 @@ void checkImpl(std::string_view regexp, bool requires_perfect_prefix, DB::Regexp
 
 void check(std::string_view regexp, DB::RegexpFixedPrefix expected)
 {
-    checkImpl(regexp, /* requires_perfect_prefix = */ false, expected);
+    checkImpl(regexp, /* requires_perfect_prefix = */ false, std::move(expected));
 }
 
 void checkPerfectPrefix(std::string_view regexp, DB::RegexpFixedPrefix expected)
 {
-    checkImpl(regexp, /* requires_perfect_prefix = */ true, expected);
+    checkImpl(regexp, /* requires_perfect_prefix = */ true, std::move(expected));
 }
 
 }
@@ -109,6 +109,12 @@ TEST(RegexpUtils, extractFixedPrefixFromAlternation)
     check("^(abc-xx-1|abc-xx-2|abc-yy-1)", {.prefix = "abc-"});
     check("^(abc\\(1|abc\\(2)", {.prefix = "abc("});
     check("^(abc|abc)", {.prefix = "abc"});
+
+    /// The group may be non-capturing, which is how `fullMatch` and PromQL matchers anchor a top-level alternation.
+    check("^(?:abc-xx|abc-yy)$", {.prefix = "abc-"});
+    check("^(?:abc|def)$", {});
+    check("^(?i:abc-xx|abc-yy)$", {});
+    check("^(?abc|abd)", {});
 
     /// Branches without a common prefix.
     check("^(abc|def)", {});
