@@ -497,7 +497,7 @@ restored — arguments are silently ignored, matching the pre-26.5 behavior.
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "24.10"},{"label": "1"},{"label": "New setting"}]}]}/>
 
-When moving conditions from WHERE to PREWHERE, allow reordering them to optimize filtering
+When moving conditions from WHERE to PREWHERE, allow reordering them to optimize filtering. With `parquet_adaptive_prewhere_step_order`, also allow the reader to reorder the `PREWHERE` steps it runs.
 
 ## allow_replace_partition_from_empty_source {#allow_replace_partition_from_empty_source}
 
