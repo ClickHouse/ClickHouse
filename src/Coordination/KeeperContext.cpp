@@ -38,6 +38,8 @@ extern const int LOGICAL_ERROR;
 namespace CoordinationSetting
 {
     extern const CoordinationSettingsBool use_lsmt_storage;
+    extern const CoordinationSettingsBool compress_snapshots_with_zstd_format;
+    extern const CoordinationSettingsUInt64 snapshot_nodes_per_chunk;
     extern const CoordinationSettingsBool storage_memory_only;
     extern const CoordinationSettingsUInt64 write_snapshot_version;
     extern const CoordinationSettingsUInt64 write_log_entry_version;
@@ -124,6 +126,15 @@ void KeeperContext::initialize(const Poco::Util::AbstractConfiguration & config,
             "'keeper_server.remove_orphaned_nodes_on_startup' is not supported with 'use_lsmt_storage'. "
             "Set 'keeper_server.coordination_settings.use_lsmt_storage' to false to run the orphaned-nodes recovery, "
             "then re-enable it after a successful startup");
+
+    /// Here and not in `CoordinationSettings::loadFromConfig`, which runs again on each config reload.
+    if (const auto & settings = getCoordinationSettings(); settings[CoordinationSetting::snapshot_nodes_per_chunk].changed
+        && settings[CoordinationSetting::snapshot_nodes_per_chunk] != 0
+        && !settings[CoordinationSetting::compress_snapshots_with_zstd_format])
+        LOG_INFO(
+            getLogger("KeeperContext"),
+            "The Keeper setting `snapshot_nodes_per_chunk` is ignored, because `compress_snapshots_with_zstd_format` is disabled: "
+            "legacy LZ4 snapshots are never chunked");
 
     initializeFeatureFlags(config);
     initializeDisks(config);
@@ -356,6 +367,11 @@ DiskPtr KeeperContext::getLatestLogDisk() const
 void KeeperContext::setLogDisk(DiskPtr disk)
 {
     log_storage = disk;
+    latest_log_storage = std::move(disk);
+}
+
+void KeeperContext::setLatestLogDisk(DiskPtr disk)
+{
     latest_log_storage = std::move(disk);
 }
 
@@ -706,15 +722,12 @@ void KeeperContext::updateSettings(CoordinationSettingsPtr new_settings)
 bool KeeperContext::setShutdownCalled()
 {
     std::unique_lock local_logs_preprocessed_lock(local_logs_preprocessed_cv_mutex);
-    std::unique_lock last_committed_log_idx_lock(last_committed_log_idx_cv_mutex);
 
     if (!shutdown_called.exchange(true))
     {
         local_logs_preprocessed_lock.unlock();
-        last_committed_log_idx_lock.unlock();
 
         local_logs_preprocessed_cv.notify_all();
-        last_committed_log_idx_cv.notify_all();
         return true;
     }
 
@@ -860,29 +873,7 @@ uint64_t KeeperContext::lastCommittedIndex() const
 
 void KeeperContext::setLastCommitIndex(uint64_t commit_index)
 {
-    bool should_notify = false;
-    {
-        std::lock_guard lock(last_committed_log_idx_cv_mutex);
-        last_committed_log_idx.store(commit_index, std::memory_order_relaxed);
-
-        should_notify = wait_commit_upto_idx.has_value() && commit_index >= wait_commit_upto_idx;
-    }
-
-    if (should_notify)
-        last_committed_log_idx_cv.notify_all();
-}
-
-bool KeeperContext::waitCommittedUpto(uint64_t log_idx, uint64_t wait_timeout_ms)
-{
-    std::unique_lock lock(last_committed_log_idx_cv_mutex);
-    wait_commit_upto_idx = log_idx;
-    bool success = last_committed_log_idx_cv.wait_for(
-        lock,
-        saturatedWaitMilliseconds(wait_timeout_ms),
-        [&] { return shutdown_called || lastCommittedIndex() >= wait_commit_upto_idx; });
-
-    wait_commit_upto_idx.reset();
-    return success;
+    last_committed_log_idx.store(commit_index, std::memory_order_relaxed);
 }
 
 bool KeeperContext::shouldLogRequests() const
