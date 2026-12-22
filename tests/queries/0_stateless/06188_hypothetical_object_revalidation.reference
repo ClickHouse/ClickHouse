@@ -20,6 +20,7 @@ twin: ok
 --- a new column under *: the estimate reads it ---
 With p (normal projection, hypothetical):
 status:       applicable
+source:           empirical
 twin: ok
 --- a dropped column that the index reads: the error names the index ---
 UNKNOWN_IDENTIFIER

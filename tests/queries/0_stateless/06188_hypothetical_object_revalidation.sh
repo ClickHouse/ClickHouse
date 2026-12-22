@@ -61,7 +61,7 @@ run_case a b "MODIFY COLUMN b UInt32 SETTINGS mutations_sync = 2" \
 echo "--- a new column under *: the estimate reads it ---"
 run_case a b "ADD COLUMN d UInt64" \
     "CREATE HYPOTHETICAL PROJECTION p ON t (SELECT * ORDER BY b)" \
-    "ADD PROJECTION p (SELECT * ORDER BY b)" d
+    "ADD PROJECTION p (SELECT * ORDER BY b)" d source
 
 echo "--- a dropped column that the index reads: the error names the index ---"
 $CLICKHOUSE_CLIENT -n -q "
