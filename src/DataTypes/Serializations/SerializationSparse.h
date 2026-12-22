@@ -94,7 +94,6 @@ public:
     void deserializeTextJSON(IColumn & column, ReadBuffer & istr, const FormatSettings &) const override;
 
     void serializeTextXML(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings) const override;
-    void serializeTextMarkdown(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings) const override;
 
     void serializeTextRaw(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings & settings) const override;
     void deserializeTextRaw(IColumn & column, ReadBuffer & istr, const FormatSettings & settings) const override;
@@ -108,9 +107,9 @@ private:
         SubcolumnCreator(const ColumnPtr & offsets_, size_t size_)
             : offsets(offsets_), size(size_) {}
 
-        [[nodiscard]] DataTypePtr create(const DataTypePtr & prev) const override { return prev; }
-        [[nodiscard]] SerializationPtr create(const SerializationPtr & prev, const DataTypePtr &) const override;
-        [[nodiscard]] ColumnPtr create(const ColumnPtr & prev, const DataTypePtr &) const override;
+        DataTypePtr create(const DataTypePtr & prev) const override { return prev; }
+        SerializationPtr create(const SerializationPtr & prev, const DataTypePtr &) const override;
+        ColumnPtr create(const ColumnPtr & prev) const override;
     };
 
     struct NullMapSubcolumnCreator : public ISubcolumnCreator
@@ -121,9 +120,9 @@ private:
         NullMapSubcolumnCreator(const ColumnPtr & offsets_, size_t size_)
             : offsets(offsets_), size(size_) {}
 
-        [[nodiscard]] DataTypePtr create(const DataTypePtr & prev) const override { return prev; }
-        [[nodiscard]] SerializationPtr create(const SerializationPtr & prev, const DataTypePtr &) const override { return prev; }
-        [[nodiscard]] ColumnPtr create(const ColumnPtr & prev, const DataTypePtr &) const override;
+        DataTypePtr create(const DataTypePtr & prev) const override { return prev; }
+        SerializationPtr create(const SerializationPtr & prev, const DataTypePtr &) const override { return prev; }
+        ColumnPtr create(const ColumnPtr & prev) const override;
     };
 
     template <typename Reader>

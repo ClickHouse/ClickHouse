@@ -1,15 +1,13 @@
 #pragma once
 
 #include <mutex>
-#include <Common/UnorderedMapWithMemoryTracking.h>
-#include <Common/VectorWithMemoryTracking.h>
+#include <unordered_map>
 #include <Core/Block_fwd.h>
 #include <IO/Progress.h>
 #include <Processors/Chunk.h>
 #include <Processors/IProcessor.h>
 #include <Processors/RowsBeforeStepCounter.h>
 #include <Common/Stopwatch.h>
-#include <base/defines.h>
 
 namespace DB
 {
@@ -38,16 +36,8 @@ public:
     Status prepare() override;
     void work() override;
 
-    /// The statistics written after the data (e.g. `rows_read`) are complete only when the whole pipeline has finished,
-    /// so the format is finalized by the executor rather than when its inputs are exhausted.
-    void onPipelineFinished() override;
-
     void flush();
     void setAutoFlush() { auto_flush = true; }
-
-    /// Locks the writing methods. A format can also write from a background thread under this lock (`Pretty` formats
-    /// write the squashed blocks there), so the owner of the output buffer holds it to access the buffer between the calls.
-    std::unique_lock<std::mutex> lockWriting() { return std::unique_lock(writing_mutex); }
 
     /// Value for rows_before_limit_at_least field.
     virtual void setRowsBeforeLimit(size_t /*rows_before_limit*/) {}
@@ -64,11 +54,6 @@ public:
     /// Notify about progress. Method could be called from different threads.
     /// Passed values are deltas, that must be summarized.
     virtual void onProgress(const Progress & progress);
-
-    /// Rethrow the error of writing in a background thread, if the format writes there and it has failed.
-    /// For a caller that has nothing to write at the moment (for example, the client waiting for packets
-    /// from the server), so that it stops promptly instead of at the next write. Does not block.
-    virtual void checkBackgroundError() {}
 
     /// Hand the final progress - carrying the final counters (`result_rows` / `result_bytes` /
     /// `memory_usage`) computed after the query finished - to the framing format (see `setFraming`),
@@ -93,9 +78,6 @@ public:
 
     void finalize();
 
-    /// `finalize` without taking `writing_mutex`, for a caller that is the only user of the format.
-    void finalizeUnlocked();
-
     virtual bool expectMaterializedColumns() const { return true; }
     virtual bool supportsSpecialSerializationKinds() const { return false; }
 
@@ -105,8 +87,7 @@ public:
     virtual bool supportsWritingException() const { return false; }
     virtual void setException(const String & /*exception_message*/) {}
 
-    virtual UnorderedMapWithMemoryTracking<String, size_t> getColumnSizesOnDisk() const { return {}; }
-    virtual VectorWithMemoryTracking<UInt64> getRowGroupOffsets() const { return {}; }
+    virtual std::unordered_map<String, size_t> getColumnSizesOnDisk() const { return {}; }
 
     /// A framing format (see IFramingFormat.h) multiplexes the formatted data along with auxiliary
     /// packets (progress, logs, profile events, exceptions) in the output stream. The format must
@@ -177,6 +158,8 @@ protected:
             need_write_suffix = false;
         }
     }
+
+    void finalizeUnlocked();
 
     virtual void flushImpl();
 
@@ -253,6 +236,7 @@ protected:
     Chunk current_chunk;
     PortKind current_block_kind = PortKind::Main;
     bool has_input = false;
+    bool finished = false;
     bool finalized = false;
     bool framing_finalize_deferred = false;
     /// The framing was attached only to serialize an exception packet (see `setFraming`'s
@@ -277,6 +261,10 @@ protected:
 
     std::shared_ptr<IFramingFormat> framing;
 
+private:
+    /// Write the postponed progress update (to the framing format if it is set), under the writing mutex.
+    void writeProgressIfNeededUnlocked();
+
     /// Notify the framing format of a packet boundary of the given kind. Format-owned buffers (for
     /// example the UTF-8 validation adaptor's `WriteBufferValidUTF8`) may still hold a tail of the
     /// bytes written for this part of the output; drain them into the framing payload first (such
@@ -284,16 +272,6 @@ protected:
     /// later flush and be emitted under the next boundary's packet kind (and a stream with a single
     /// small block would not be delivered until finalization at all).
     void writeFramingPayloadBoundary(FramedPacketKind kind);
-
-private:
-    /// Write the postponed progress update (to the framing format if it is set), under the writing mutex.
-    ALWAYS_INLINE void writeProgressIfNeededUnlocked()
-    {
-        if (has_progress_update_to_write)
-            writePendingProgressUnlocked();
-    }
-
-    void writePendingProgressUnlocked();
 
     size_t rows_read_before = 0;
     bool are_totals_written = false;

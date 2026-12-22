@@ -4,7 +4,7 @@
 #include <QueryPipeline/BlockIO.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeString.h>
-#include <Interpreters/FunctionParameterValuesVisitor.h>
+#include <Parsers/FunctionParameterValuesVisitor.h>
 #include <Columns/IColumn.h>
 #include <Common/typeid_cast.h>
 #include <Analyzer/Utils.h>
@@ -14,9 +14,9 @@
 #include <Analyzer/TableNode.h>
 #include <Core/Settings.h>
 #include <Storages/StorageView.h>
-#include <Storages/SubcolumnCodecs.h>
 #include <TableFunctions/ITableFunction.h>
 #include <TableFunctions/TableFunctionFactory.h>
+#include <Interpreters/InterpreterSelectWithUnionQuery.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
@@ -36,6 +36,7 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsBool allow_experimental_analyzer;
     extern const SettingsBool describe_compact_output;
     extern const SettingsBool describe_include_subcolumns;
     extern const SettingsBool describe_include_virtual_columns;
@@ -65,7 +66,7 @@ Block InterpreterDescribeQuery::getSampleBlock(bool include_subcolumns, bool inc
 
     ColumnWithTypeAndName col;
     col.name = "name";
-    col.type = make_intrusive<DataTypeString>();
+    col.type = std::make_shared<DataTypeString>();
     col.column = col.type->createColumn();
     block.insert(col);
 
@@ -93,7 +94,7 @@ Block InterpreterDescribeQuery::getSampleBlock(bool include_subcolumns, bool inc
     if (include_subcolumns)
     {
         col.name = "is_subcolumn";
-        col.type = make_intrusive<DataTypeUInt8>();
+        col.type = std::make_shared<DataTypeUInt8>();
         col.column = col.type->createColumn();
         block.insert(col);
     }
@@ -101,7 +102,7 @@ Block InterpreterDescribeQuery::getSampleBlock(bool include_subcolumns, bool inc
     if (include_virtuals)
     {
         col.name = "is_virtual";
-        col.type = make_intrusive<DataTypeUInt8>();
+        col.type = std::make_shared<DataTypeUInt8>();
         col.column = col.type->createColumn();
         block.insert(col);
     }
@@ -158,8 +159,16 @@ void InterpreterDescribeQuery::fillColumnsFromSubquery(const ASTTableExpression 
 
 void InterpreterDescribeQuery::fillColumnsFromSubqueryImpl(const ASTPtr & select_query, const ContextPtr & current_context)
 {
-    SelectQueryOptions select_query_options;
-    SharedHeader sample_block = InterpreterSelectQueryAnalyzer(select_query, current_context, select_query_options).getSampleBlock();
+    SharedHeader sample_block;
+    if (settings[Setting::allow_experimental_analyzer])
+    {
+        SelectQueryOptions select_query_options;
+        sample_block = InterpreterSelectQueryAnalyzer(select_query, current_context, select_query_options).getSampleBlock();
+    }
+    else
+    {
+        sample_block = InterpreterSelectWithUnionQuery::getSampleBlock(select_query, current_context);
+    }
 
     for (auto && column : *sample_block)
         columns.emplace_back(column.name, column.type);
@@ -177,8 +186,7 @@ void InterpreterDescribeQuery::fillColumnsFromTableFunction(const ASTTableExpres
     /// still produce the `UNKNOWN_FUNCTION` error (with hints) below, not a table-resolution or
     /// access-check exception.
     {
-        auto [database_name, table_name] = extractDatabaseAndTableNameForParameterizedView(
-            table_function_name, table_expression.table_function->as<ASTFunction>()->isCompoundName(), current_context);
+        auto [database_name, table_name] = extractDatabaseAndTableNameForParameterizedView(table_function_name, current_context);
         StoragePtr table;
         if (!table_name.empty())
             table = DatabaseCatalog::instance().tryGetTable({database_name, table_name}, current_context);
@@ -199,10 +207,6 @@ void InterpreterDescribeQuery::fillColumnsFromTableFunction(const ASTTableExpres
             /// `SHOW COLUMNS` on the view but without direct grants on the inner tables can still describe
             /// a `SQL SECURITY DEFINER` view.
             auto view_context = view_metadata->getSQLSecurityOverriddenContext(current_context);
-            /// The view body is stored SQL: read table names in it as written.
-            view_context->setAllowCompoundTableIdentifierQualification(false);
-            if (current_context->hasQueryContext())
-                current_context->getQueryContext()->addSQLSecurityOverriddenBody(storage_view->getStorageID(), view_context, query);
             fillColumnsFromSubqueryImpl(query, view_context);
             return;
         }
@@ -243,14 +247,7 @@ void InterpreterDescribeQuery::fillColumnsFromTable(const ASTTableExpression & t
 {
     auto query_context = getContext();
     auto resolve_type = temporary ? Context::ResolveExternal : Context::ResolveAll;
-
-    /// The table can be written with a `UUID` clause, and a table with a UUID is looked up by the UUID alone.
-    /// The UUID of a temporary table is not a secret (it is in the internal name of the table),
-    /// so a temporary table of another session must not be found this way.
-    StorageID written_table_id(table_expression.database_and_table_name);
-    DatabaseCatalog::assertNotTemporaryDatabase(written_table_id.database_name);
-
-    auto table_id = query_context->resolveStorageID(written_table_id, resolve_type);
+    auto table_id = query_context->resolveStorageID(table_expression.database_and_table_name, resolve_type);
     query_context->checkAccess(AccessType::SHOW_COLUMNS, table_id);
 
     auto table = DatabaseCatalog::instance().getTable(table_id, query_context);
@@ -346,10 +343,8 @@ void InterpreterDescribeQuery::addSubcolumns(const ColumnDescription & column, b
             res_columns[i++]->insertDefault();
             res_columns[i++]->insert(column.comment);
 
-            ASTPtr codec = ISerialization::isSpecialCompressionAllowed(path)
-                ? getSubstreamCodecDescription(path, column) : nullptr;
-            if (codec)
-                res_columns[i++]->insert(codec->as<ASTFunction>()->arguments->formatForLogging());
+            if (column.codec && ISerialization::isSpecialCompressionAllowed(path))
+                res_columns[i++]->insert(column.codec->as<ASTFunction>()->arguments->formatForLogging());
             else
                 res_columns[i++]->insertDefault();
 
