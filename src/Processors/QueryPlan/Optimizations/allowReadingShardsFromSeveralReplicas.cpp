@@ -56,7 +56,7 @@ void allowReadingShardsFromSeveralReplicas(QueryPlan::Node & root)
     UnorderedMapWithMemoryTracking<ReadFromRemote *, bool> allowed;
     Stack stack;
 
-    traverseQueryPlan(stack, root, [&](QueryPlan::Node & node)
+    traverseQueryPlan(stack, root, OptimizationSnapshots::none(), [&](QueryPlan::Node & node)
     {
         auto * reading = typeid_cast<ReadFromRemote *>(node.step.get());
         if (!reading)

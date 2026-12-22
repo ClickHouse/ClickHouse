@@ -34,6 +34,7 @@ struct ExplainFormatSettings;
 
 struct PrettyNames;
 struct PrettyNamesPerPlan;
+class OptimizationSnapshots;
 
 class IQueryPlanStep;
 using QueryPlanStepPtr = std::unique_ptr<IQueryPlanStep>;
@@ -114,6 +115,11 @@ struct ExplainPlanOptions
     /// Collect per-processor work intervals during execution to report per-step and per-branch wall time.
     /// Gives access to more elaborative time metrics, affects the performance of a query
     bool time = false;
+    /// Not an option of `EXPLAIN`: set only for the snapshots that `EXPLAIN PLAN optimizations = N` takes during the
+    /// optimization (see `OptimizationSnapshots`). Such a print must not do work that the optimizations after it would
+    /// reuse, and must not depend on whether that work was done, so it leaves out the child plans and the result of the
+    /// index analysis. Not sent to remote shards.
+    bool snapshot = false;
     /// When set, each step is annotated with the hash of the plan node it belongs to. Nothing in a
     /// plan carries these - they come from `calculateHashTableCacheKeys` - so a caller holding them
     /// can hand them over and have the tree `EXPLAIN` already prints do the laying out. Keyed by
@@ -187,6 +193,8 @@ public:
     /// expansion is then left to `convertToDistributed`; a plan that skipped the decision keeps its
     /// `Delayed*` placeholder steps and fails with a logical error when the pipeline is built.
     void optimize(const QueryPlanOptimizationSettings & optimization_settings);
+    /// The same, for `EXPLAIN PLAN optimizations = N`: `snapshots.check` is called after each optimization.
+    void optimize(const QueryPlanOptimizationSettings & optimization_settings, OptimizationSnapshots & snapshots);
 
     /// Makes the filter at the root of the plan the `PREWHERE` of the table that the plan reads, if that table can execute it.
     bool tryMoveRootFilterToPrewhere();

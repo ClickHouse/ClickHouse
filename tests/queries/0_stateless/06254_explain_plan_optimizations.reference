@@ -1,5 +1,3 @@
--- 0 shows the same plan as optimize = 0
-1
 -- 1 merges one pair of expressions
 Expression (Project names)
   Expression (Projection)
@@ -10,34 +8,44 @@ Expression (Project names)
             Aggregating
               Expression ((Before GROUP BY + Change column names to column identifiers))
                 ReadFromSystemNumbers
--- more than needed shows the fully optimized plan
-1
--- the join needs 5: at 5 it stays logical, at 6 the later passes make it physical
-1
-1
 -- the removal of redundant sortings counts as one optimization
 1	0	1
 1
--- the setting alone keeps the later passes, which make the join physical
-0
--- the option overrides the setting
+-- the lowering of arrayJoin is the optimization after the removal of the sorting
+0	0	1
+-- the setting query_plan_max_optimizations_to_apply keeps its meaning: a large N shows the plan of EXPLAIN
 1
--- at the limit, the sets of IN are not built yet
-1
-0
--- the option does not reach the plans optimized with the settings of the context
+-- json = 1 writes the plan after N optimizations as one valid record
 1	1
-2	1
-3	1
-4	1
-5	1
+1
+-- the optimization runs to the end, so an exception after the N-th optimization is thrown, as in EXPLAIN
+-- every query: 0 is optimize = 0, each N up to the full plan changes the plan, the full plan is kept for every larger N
+aggregation_in_order	1	1	1	1
+count_primary_key	1	1	1	1
+cte_prewhere	1	1	1	1
+cte_primary_key	1	1	1	1
+distinct	1	1	1	1
+in	1	1	1	1
+in_primary_key	1	1	1	1
+join	1	1	1	1
+join_mergetree	1	1	1	1
+merge	1	1	1	1
+merge_table	1	1	1	1
+prewhere	1	1	1	1
+projection	1	1	1	1
+projection_analysis	1	1	1	1
+top_k	1	1	1	1
+union	1	1	1	1
+window	1	1	1	1
+-- the snapshots do not run the analysis of the primary key: the full plan reads only the granules of its condition
+count_primary_key	Granules: 6
+prewhere	Granules: 7
+projection_analysis	Granules: 13
+-- the snapshots do not build the plans of the tables of Merge: the full plan does not read the table that _table excludes
+1
+-- the join is still logical at some N, and physical before the full plan: N reaches into the second pass
 1	1
-2	1
-3	1
-4	1
-5	1
--- the plans of materialized CTEs are fully optimized, as another CTE may run them while it is optimized
-1
-1
--- other options are allowed
-1
+-- building the sets of IN and resolving the materialized CTEs is the last optimization
+cte_prewhere	1
+cte_primary_key	1
+in	1

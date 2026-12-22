@@ -28,16 +28,20 @@ namespace QueryPlanOptimizations
 
 /// Main functions which optimize QueryPlan tree.
 /// First pass (ideally) apply local idempotent operations on top of Plan.
-/// `applied_optimizations` were applied before it and count towards `max_optimizations_to_apply`.
-/// Returns true if `stop_at_optimizations_limit` stopped it at the limit.
-bool optimizeTreeFirstPass(
+/// `snapshots.check` is called after each optimization of the pass, see `OptimizationSnapshots`.
+void optimizeTreeFirstPass(
     const QueryPlanOptimizationSettings & optimization_settings,
     QueryPlan::Node & root,
     QueryPlan::Nodes & nodes,
     const QueryPlan & query_plan,
-    size_t applied_optimizations);
+    OptimizationSnapshots & snapshots);
 /// Second pass is used to apply read-in-order and attach a predicate to PK.
-void optimizeTreeSecondPass(const QueryPlanOptimizationSettings & optimization_settings, QueryPlan::Node & root, QueryPlan::Nodes & nodes, QueryPlan & query_plan);
+void optimizeTreeSecondPass(
+    const QueryPlanOptimizationSettings & optimization_settings,
+    QueryPlan::Node & root,
+    QueryPlan::Nodes & nodes,
+    QueryPlan & query_plan,
+    OptimizationSnapshots & snapshots);
 /// Third pass is used to apply filters such as key conditions and skip indexes to the storages that support them.
 /// After that it add CreateSetsStep for the subqueries that has not be used in the filters.
 void addStepsToBuildSets(const QueryPlanOptimizationSettings & optimization_settings, QueryPlan & plan, QueryPlan::Node & root, QueryPlan::Nodes & nodes);
@@ -215,8 +219,8 @@ size_t tryMergeFilterIntoJoinCondition(QueryPlan::Node * parent_node, QueryPlan:
 /// May split ExpressionStep and lift up only a part of it.
 size_t tryExecuteFunctionsAfterSorting(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes, const Optimization::ExtraSettings &);
 
-/// Remove redundant sorting. Returns true if any sorting was removed.
-bool tryRemoveRedundantSorting(QueryPlan::Node * root);
+/// Remove redundant sorting
+void tryRemoveRedundantSorting(QueryPlan::Node * root);
 
 /// Remove redundant distinct steps
 size_t tryRemoveRedundantDistinct(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes, const Optimization::ExtraSettings &);

@@ -13,7 +13,7 @@ void disableCompilationOverAtMostOneRow(QueryPlan::Node & root)
     Stack stack;
 
     /// A node is left after its children, so the walk from it stops at its child.
-    traverseQueryPlan(stack, root, NoOp{}, [&](QueryPlan::Node & node)
+    traverseQueryPlan(stack, root, OptimizationSnapshots::none(), NoOp{}, [&](QueryPlan::Node & node)
     {
         at_most_one_row.emplace(&node, isUniqueByColumns(node, {}, &at_most_one_row));
 

@@ -3,6 +3,7 @@
 #include <Core/Names.h>
 #include <Core/SortDescription.h>
 #include <Processors/QueryPlan/IQueryPlanStep.h>
+#include <Processors/QueryPlan/Optimizations/OptimizationSnapshots.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 
@@ -166,9 +167,17 @@ bool isPassthroughExpressionWithRenames(const IQueryPlanStep & step);
 /// needs. Shared by both lazy materialization paths, so that they agree on it.
 bool canUseLazyMaterializationForReadingStep(ReadFromMergeTree * reading);
 
+/// Calls `on_enter` for each node before its children and `on_leave` after them.
+/// `snapshots.check` is called before the traversal and after each call of `on_enter` and `on_leave`, so that
+/// `EXPLAIN PLAN optimizations = N` counts what one callback changes at one node as one optimization. The callers outside
+/// `optimizeTreeSecondPass`, and the traversals nested in one of its optimizations, pass `OptimizationSnapshots::none`:
+/// the optimization that calls them is checked after it.
 template <typename Func1, typename Func2 = NoOp>
-void traverseQueryPlan(Stack & stack, QueryPlan::Node & root, Func1 && on_enter, Func2 && on_leave = {})
+void traverseQueryPlan(Stack & stack, QueryPlan::Node & root, OptimizationSnapshots & snapshots, Func1 && on_enter, Func2 && on_leave = {})
 {
+    /// A change made before the traversal is counted here, not as a change of the first callback.
+    snapshots.check();
+
     stack.clear();
     stack.push_back({.node = &root});
 
@@ -181,6 +190,7 @@ void traverseQueryPlan(Stack & stack, QueryPlan::Node & root, Func1 && on_enter,
             if (frame.next_child == 0)
             {
                 on_enter(*frame.node);
+                snapshots.check();
             }
         }
 
@@ -196,6 +206,7 @@ void traverseQueryPlan(Stack & stack, QueryPlan::Node & root, Func1 && on_enter,
         if constexpr (!std::is_same_v<Func2, NoOp>)
         {
             on_leave(*frame.node);
+            snapshots.check();
         }
 
         stack.pop_back();

@@ -7404,19 +7404,26 @@ static const char * readTypeToString(ReadFromMergeTree::ReadType type)
 
 void ReadFromMergeTree::describeActions(FormatSettings & format_settings) const
 {
-    const auto & result = getAnalysisResult();
+    /// A snapshot of `EXPLAIN PLAN optimizations = N` does not print the result of the index analysis (`ReadType`, `Parts`,
+    /// `Granules`). It would run the analysis if it did not run yet, and the optimizations after the snapshot would reuse a
+    /// result computed without the filters that reach the read later. Some optimizations run the analysis and change
+    /// nothing else, so printing the result once it exists would count them as changes of the plan.
+    const AnalysisResult * result = format_settings.snapshot ? nullptr : &getAnalysisResult();
     std::string prefix = format_settings.detail_prefix;
-    std::string_view read_type_label = format_settings.pretty ? "Read type: " : "ReadType: ";
-    format_settings.out << prefix << read_type_label << readTypeToString(result.read_type) << '\n';
+    if (result)
+    {
+        std::string_view read_type_label = format_settings.pretty ? "Read type: " : "ReadType: ";
+        format_settings.out << prefix << read_type_label << readTypeToString(result->read_type) << '\n';
+    }
 
     if (isQueryWithFinal())
         format_settings.out << prefix << "FINAL: 1\n";
 
-    if (!result.index_stats.empty())
+    if (result && !result->index_stats.empty())
     {
         std::string_view delimiter = format_settings.pretty ? " | " : "\n";
-        format_settings.out << prefix << "Parts: " << result.index_stats.back().num_parts_after << delimiter;
-        format_settings.out << (format_settings.pretty ? "" : prefix) << "Granules: " << result.index_stats.back().num_granules_after << '\n';
+        format_settings.out << prefix << "Parts: " << result->index_stats.back().num_parts_after << delimiter;
+        format_settings.out << (format_settings.pretty ? "" : prefix) << "Granules: " << result->index_stats.back().num_granules_after << '\n';
     }
 
     if (output_each_partition_through_separate_port)

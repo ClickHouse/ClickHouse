@@ -102,7 +102,8 @@ bool planReadsFromOtherReplicas(QueryPlan::Node & root)
 {
     bool found = false;
     Stack stack;
-    traverseQueryPlan(stack, root, [&](const auto & frame_node) { found |= isReadFromOtherReplicas(*frame_node.step); });
+    traverseQueryPlan(
+        stack, root, OptimizationSnapshots::none(), [&](const auto & frame_node) { found |= isReadFromOtherReplicas(*frame_node.step); });
     return found;
 }
 
@@ -308,6 +309,7 @@ std::pair<QueryPlan::Node *, size_t> findCorrespondingNodeInSingleNodePlan(
         traverseQueryPlan(
             traversal_stack,
             single_replica_plan_root,
+            OptimizationSnapshots::none(),
             [&](auto & frame_node)
             {
                 if (!matched_node && key_of(frame_node) == *wanted_hash)
@@ -544,6 +546,7 @@ QueryPlan::Node * findNodeOfStep(QueryPlan::Node & root, const IQueryPlanStep & 
     traverseQueryPlan(
         stack,
         root,
+        OptimizationSnapshots::none(),
         [&](auto & frame_node)
         {
             if (frame_node.step.get() == &step)
@@ -564,6 +567,7 @@ ReadFromMergeTree * findCoordinatedReadByHash(QueryPlan::Node & boundary, UInt64
     traverseQueryPlan(
         stack,
         boundary,
+        OptimizationSnapshots::none(),
         [&](auto & frame_node)
         {
             auto * read = typeid_cast<ReadFromMergeTree *>(frame_node.step.get());
@@ -595,6 +599,7 @@ VectorWithMemoryTracking<IQueryPlanStep *> collectReadSteps(QueryPlan::Node & ro
     traverseQueryPlan(
         stack,
         root,
+        OptimizationSnapshots::none(),
         [&](auto & frame_node)
         {
             auto * step = frame_node.step.get();
@@ -611,6 +616,7 @@ VectorWithMemoryTracking<ReadFromMergeTree *> collectReadingSteps(QueryPlan::Nod
     traverseQueryPlan(
         stack,
         root,
+        OptimizationSnapshots::none(),
         [&](auto & frame_node)
         {
             if (auto * reading_step = typeid_cast<ReadFromMergeTree *>(frame_node.step.get()))
@@ -1015,6 +1021,7 @@ void considerEnablingParallelReplicas(
     traverseQueryPlan(
         stack,
         root,
+        OptimizationSnapshots::none(),
         [&](auto & frame_node)
         {
             const bool step_is_supported = frame_node.step->supportsDataflowStatisticsCollection()
@@ -1071,6 +1078,7 @@ void considerEnablingParallelReplicas(
         traverseQueryPlan(
             stack,
             root,
+            OptimizationSnapshots::none(),
             [&](auto & frame_node)
             {
                 /// One qualifying read is enough to keep the plan, and measuring a read runs index
