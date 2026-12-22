@@ -97,6 +97,32 @@ def start_cluster():
         cluster.shutdown()
 
 
+def test_invalid_utf8_in_json_responses():
+    node.query(
+        "INSERT INTO prometheus (metric_name, tags, samples) "
+        "SELECT 'utf8_probe', map('temperature', unhex('B043'), 'valid', '°C'), [(toDateTime64(1000, 3), 1)]"
+    )
+    node.query(
+        "INSERT INTO prometheus (metric_family, type, help, unit) "
+        "SELECT 'utf8_probe', 'gauge', unhex('22B04322'), unhex('B043')"
+    )
+
+    def get_data(path, params):
+        response = requests.get(f"http://{node.ip_address}:9093/combined/api/v1/{path}", params=params)
+        response.raise_for_status()
+        # Decode strictly because requests can replace invalid bytes itself.
+        return json.loads(response.content.decode("utf-8"))["data"]
+
+    labels = {"__name__": "utf8_probe", "temperature": "\ufffdC", "valid": "°C"}
+    selector = {"match[]": "utf8_probe"}
+    assert get_data("series", selector) == [labels]
+    assert get_data("label/temperature/values", selector) == ["\ufffdC"]
+    assert get_data("query", {"query": "utf8_probe", "time": 1000})["result"][0]["metric"] == labels
+    metadata = get_data("metadata", {"metric": "utf8_probe"})["utf8_probe"][0]
+    assert metadata["help"] == '"\ufffdC"'
+    assert metadata["unit"] == "\ufffdC"
+
+
 # `/api/v1/query` must accept params via a POST `application/x-www-form-urlencoded`
 # body just as it does via the URL query string. Run the same instant query both
 # ways and assert the response data is identical.
