@@ -200,6 +200,10 @@ QueryTreeNodePtr IdentifierResolver::tryResolveIdentifierAsNestedPrefix(
     const AnalysisTableExpressionData & table_expression_data,
     const ContextPtr & context)
 {
+    /// The arrays `n.*` have independent sizes there, so they do not form a `Nested`.
+    if (!table_expression_data.shares_nested_offsets)
+        return nullptr;
+
     QueryTreeNodes nested_column_nodes;
     DataTypes nested_types;
     Array nested_names_array;

@@ -237,6 +237,8 @@ public:
 
     /// Returns true if the storage supports reading of subcolumns of complex types.
     virtual bool supportsSubcolumns() const { return false; }
+    /// Returns false if the `Array` columns `n.a`, `n.b` keep independent sizes, so `n` does not name a `Nested` of them.
+    virtual bool sharesNestedOffsets() const { return true; }
     /// Returns true if the storage compresses each stream of a column with its own codec, so codecs can be declared for subcolumns.
     virtual bool supportsSubcolumnCodecs() const { return false; }
     /// Returns true if storage supports optimizations of functions by reading subcolumns.

@@ -6354,6 +6354,7 @@ void QueryAnalyzer::initializeTableExpressionData(const TableExpressionNodePtr &
             get_column_options.withSubcolumns();
             table_expression_data.supports_subcolumns = true;
         }
+        table_expression_data.shares_nested_offsets = storage_snapshot->storage.sharesNestedOffsets();
 
         auto column_names_and_types = storage_snapshot->getColumns(get_column_options);
         table_expression_data.column_names_and_types = NamesAndTypes(column_names_and_types.begin(), column_names_and_types.end());

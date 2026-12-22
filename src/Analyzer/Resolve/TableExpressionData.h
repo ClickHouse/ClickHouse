@@ -39,6 +39,7 @@ struct AnalysisTableExpressionData
     std::string table_name;
     bool should_qualify_columns = true;
     bool supports_subcolumns = false;
+    bool shares_nested_offsets = true;
     NamesAndTypes column_names_and_types;
     /// Set of regular (non-subcolumn) column names. Lazily populated by
     /// `ensureColumnMembershipSetsArePopulated()`. Used for membership checks that don't need

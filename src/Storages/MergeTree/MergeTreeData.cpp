@@ -1615,6 +1615,11 @@ bool MergeTreeData::supportsFinal() const
         || merging_params.mode == MergingParams::VersionedCollapsing;
 }
 
+bool MergeTreeData::sharesNestedOffsets() const
+{
+    return (*getSettings())[MergeTreeSetting::share_nested_offsets];
+}
+
 bool MergeTreeData::supportsSubcolumnOptimizationWithFinal() const
 {
     /// Safe only for whole-row-selecting merges: the surviving row's subcolumn equals the subcolumn
