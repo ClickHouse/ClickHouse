@@ -391,8 +391,9 @@ bool FillingRow::next(const FillingRow & next_original_row, bool& value_changed)
         if (constraints[i].isNull())
             continue;
 
-        /// A NaN border generates nothing, see the comment at the same check above.
-        if (constraints[i].isNaN())
+        /// A NaN border generates nothing, see the comment at the same check above. Neither does an infinite border of a
+        /// float column (a staleness border derived from an infinite row): no step from a finite value ever reaches it.
+        if (constraints[i].isNaN() || (constraints[i].isInf() && row[i].getType() == Field::Types::Float64))
             continue;
 
         Field next_value = row[i];
