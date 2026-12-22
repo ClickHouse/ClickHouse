@@ -1,0 +1,8 @@
+-- a filter that drops the sort column a
+0
+500	738230615517183283
+500	738230615517183283
+-- a limit needs the rows gathered in order, so the gather stays
+1
+100	2521471485808190764
+100	2521471485808190764
