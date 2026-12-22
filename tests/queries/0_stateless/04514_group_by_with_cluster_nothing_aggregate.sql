@@ -7,6 +7,8 @@
 -- such a stateless aggregate raised a `LOGICAL_ERROR`. The merge is a no-op for a stateless
 -- aggregate and must be skipped. (AST fuzzer STID 2508-320f.)
 -- See https://github.com/ClickHouse/ClickHouse/pull/101878
+-- Each outer query reads `nothing_state`: otherwise the analyzer removes the unused projection
+-- column and the stateless aggregate never reaches the clustering step.
 
 SET enable_analyzer = 1; -- `WITH CLUSTER` is implemented for the analyzer only
 SET allow_experimental_group_by_with_cluster = 1;
@@ -19,7 +21,8 @@ FROM (
     SELECT min(NULL, ts) AS nothing_state, sum(value) AS total
     FROM VALUES('ts UInt64, value UInt64', (1, 10), (5, 20), (255, 1048576), (100, 40), (2147483648, 7), (200, 60))
     GROUP BY ts WITH CLUSTER 10
-);
+)
+WHERE NOT ignore(nothing_state);
 
 -- 2D: same, with a `(x, y)` cluster key; (0,0) and (0.5,0.5) merge (Euclidean distance <= 1).
 SELECT '2d';
@@ -28,7 +31,8 @@ FROM (
     SELECT min(NULL, x) AS nothing_state, sum(v) AS total
     FROM VALUES('x Float64, y Float64, v UInt64', (0, 0, 1), (0.5, 0.5, 2), (100, 100, 4))
     GROUP BY (x, y) WITH CLUSTER 1
-);
+)
+WHERE NOT ignore(nothing_state);
 
 -- String: Levenshtein-clustered keys ('cat' / 'bat' merge at distance 1) with a stateless aggregate.
 SELECT 'string';
@@ -37,4 +41,5 @@ FROM (
     SELECT min(NULL, s) AS nothing_state, sum(v) AS total
     FROM VALUES('s String, v UInt64', ('cat', 1), ('bat', 2), ('zzz', 4))
     GROUP BY s WITH CLUSTER 1
-);
+)
+WHERE NOT ignore(nothing_state);
