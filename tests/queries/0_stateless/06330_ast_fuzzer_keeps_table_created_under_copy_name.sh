@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Tags: no-parallel, no-fasttest
+# Tags: no-parallel, no-fasttest, memory-engine
 # no-parallel: pauses the AST fuzzer cleanup of every session on a server-wide failpoint.
 # no-fasttest: tests that run alone are kept out of the fast test.
+# memory-engine: the copy and the table that replaces it keep their rows in memory.
 
 # The server-side AST fuzzer drops a table it created in an `Ordinary` database by its name. If another session renames the
 # copy away and creates its own table under that name before the cleanup, that table keeps its rows.
@@ -20,7 +21,7 @@ CLIENT="$CLICKHOUSE_CLIENT --ast_fuzzer_runs 0"
 cleanup()
 {
     $CLIENT --query "SYSTEM DISABLE FAILPOINT $FP" 2>/dev/null
-    $CLIENT --query "DROP DATABASE IF EXISTS $DB SYNC"
+    $CLIENT --query "SET ignore_drop_queries_probability = 0; DROP DATABASE IF EXISTS $DB SYNC"
 }
 trap cleanup EXIT
 
@@ -29,7 +30,7 @@ $CLIENT --allow_deprecated_database_ordinary 1 --query "CREATE DATABASE $DB ENGI
 # Runs a fuzzed copy of the seed's CREATE until its cleanup, and sets `copy` to the copy that matches the condition $1.
 start_fuzzed_create()
 {
-    $CLIENT --query "DROP TABLE IF EXISTS $DB.seed SYNC"
+    $CLIENT --query "SET ignore_drop_queries_probability = 0; DROP TABLE IF EXISTS $DB.seed SYNC"
     $CLIENT --query "SYSTEM ENABLE FAILPOINT $FP"
 
     $CLICKHOUSE_CLIENT --ast_fuzzer_any_query 1 --ast_fuzzer_runs 1 --query "CREATE TABLE $DB.seed (x UInt64) ENGINE = Memory" &
@@ -84,6 +85,6 @@ for _ in {1..100}; do
         result=$($CLIENT --query "SELECT x FROM $DB.$copy")
         break
     fi
-    $CLIENT --query "DROP TABLE IF EXISTS $DB.moved SYNC"
+    $CLIENT --query "SET ignore_drop_queries_probability = 0; DROP TABLE IF EXISTS $DB.moved SYNC"
 done
 echo "$result"

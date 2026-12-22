@@ -3870,8 +3870,8 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
     if (has_explicit_uuid && !create.attach_short_syntax && !internal && !getContext()->isDDLOrOnClusterInternal())
         getContext()->clearCaches();
 
-    database->createTable(getContext(), create.getTable(), res, query_ptr);
     addFuzzedTableCopy(requested_uuid, res);
+    database->createTable(getContext(), create.getTable(), res, query_ptr);
 
     /// Move table data to the proper place. Wo do not move data earlier to avoid situations
     /// when data directory moved, but table has not been created due to some error.
