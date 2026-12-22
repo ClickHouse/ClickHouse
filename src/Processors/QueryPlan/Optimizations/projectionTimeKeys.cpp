@@ -120,6 +120,9 @@ struct FunctionOfTimeCall
     size_t moment_argument = 0;
     /// The time zone the day is taken in.
     const DateLUTImpl * time_zone = nullptr;
+    /// The time zone is named by an argument or by a type. Otherwise it is the default time zone, which is the time
+    /// zone of the session when the query is planned, and was not necessarily the same when the parts were written.
+    bool has_explicit_time_zone = false;
     /// The number of the arguments up to the time zone: the moment and the constants, such as the week mode.
     size_t arguments_before_time_zone = 1;
     bool is_cast = false;
@@ -199,11 +202,15 @@ std::optional<FunctionOfTimeCall> tryGetFunctionOfTimeCall(const ActionsDAG::Nod
             return {};
 
         call.time_zone = &moment_time_zone;
+        call.has_explicit_time_zone = assert_cast<const DataTypeDateTime &>(*call.moment->result_type).hasExplicitTimeZone();
         call.is_cast = true;
         return call;
     }
 
     size_t time_zone_argument = 0;
+    /// `toStartOfInterval` and `dateTrunc`, which calls it, take the time zone from the arguments, as `toDate` does, and not
+    /// from the type of the result.
+    bool takes_time_zone_from_arguments = false;
     if (name == "toStartOfInterval")
     {
         /// `toStartOfInterval(t, INTERVAL 15 MINUTE[, time_zone])`. With an origin, the intervals are not counted from a midnight.
@@ -212,6 +219,7 @@ std::optional<FunctionOfTimeCall> tryGetFunctionOfTimeCall(const ActionsDAG::Nod
             return {};
 
         time_zone_argument = 2;
+        takes_time_zone_from_arguments = true;
     }
     else if (name == "dateTrunc")
     {
@@ -222,6 +230,7 @@ std::optional<FunctionOfTimeCall> tryGetFunctionOfTimeCall(const ActionsDAG::Nod
             return {};
 
         time_zone_argument = 2;
+        takes_time_zone_from_arguments = true;
     }
     else if (const auto * function_of_day = std::ranges::find(functions_of_day, name, &FunctionOfDay::name);
         function_of_day != std::end(functions_of_day))
@@ -254,15 +263,22 @@ std::optional<FunctionOfTimeCall> tryGetFunctionOfTimeCall(const ActionsDAG::Nod
             return {};
 
         call.time_zone = &DateLUT::instance(time_zone_name);
+        call.has_explicit_time_zone = true;
     }
     else
+    {
         call.time_zone = &moment_time_zone;
+        call.has_explicit_time_zone = assert_cast<const DataTypeDateTime &>(*call.moment->result_type).hasExplicitTimeZone();
+    }
 
-    /// A function that returns a `DateTime`, such as `toStartOfDay`, takes the day in the time zone of its result. Without an
-    /// argument with the time zone, it is the time zone of the session when the type of the moment does not name one, and it
-    /// can differ from the time zone bound to the moment, in which `toDate` takes the day.
-    if (const auto * date_time = typeid_cast<const DataTypeDateTime *>(node.result_type.get()))
+    /// Another function that returns a `DateTime`, such as `toStartOfDay`, takes the day in the time zone of its result.
+    /// Without an argument with the time zone, it is the time zone of the session when the type of the moment does not name
+    /// one, and it can differ from the time zone bound to the moment, in which `toDate` takes the day.
+    if (const auto * date_time = typeid_cast<const DataTypeDateTime *>(node.result_type.get()); date_time && !takes_time_zone_from_arguments)
+    {
         call.time_zone = &date_time->getTimeZone();
+        call.has_explicit_time_zone = date_time->hasExplicitTimeZone();
+    }
 
     return call;
 }
@@ -982,6 +998,13 @@ FunctionsOfTimeFromKeys computeFunctionsOfTimeFromKeys(
 
         auto call = tryGetFunctionOfTimeCall(*key_node);
         if (!call)
+            continue;
+
+        /// The parts were written with the key computed in some time zone. If no argument or type names it, it is the
+        /// default time zone, and it is taken to be the time zone of the server, as for a key that the query has as it
+        /// is. The query is planned in the time zone of its session, and the key computed there can have other groups:
+        /// `toStartOfHour(t)` written in UTC has other hours than in `Asia/Kolkata`.
+        if (!call->has_explicit_time_zone && call->time_zone != &DateLUT::serverTimezoneInstance())
             continue;
 
         KeyOfTime key_of_time;
