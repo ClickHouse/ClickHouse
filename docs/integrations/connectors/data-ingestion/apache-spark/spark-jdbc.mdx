@@ -353,3 +353,7 @@ from multiple workers. See Apache Spark's documentation on
   `createTableOptions` option, for example `.option("createTableOptions", "ENGINE = MergeTree ORDER BY id")`. Without
   it, ClickHouse 25.10 and earlier fail the `CREATE TABLE` with `ORDER BY or PRIMARY KEY clause is missing`, and
   25.11 and later create the table with `ORDER BY tuple()`, that is, without a sorting key.
+- Columns that Spark creates this way are never `Nullable`, even when the DataFrame column is, so NULLs are stored as
+  the column type's default (`''` or `0`) without an error. If the data can contain NULLs, create the table in
+  ClickHouse first with `Nullable(...)` columns and write with `mode("append")`. `mode("overwrite")` drops the table
+  and creates it again without `Nullable`, even with the `truncate` option.
