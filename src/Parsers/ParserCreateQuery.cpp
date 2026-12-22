@@ -1540,8 +1540,7 @@ bool ParserCreateViewQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expec
             return false;
     }
 
-    /// A shortcut for ATTACH a previously detached view. OR REPLACE and a SQL SECURITY clause are
-    /// excluded: the stored metadata owns the definition, so such a clause would be dropped here.
+    /// A shortcut for ATTACH a previously detached view; the stored metadata owns its whole definition.
     if (attach && !replace_view && !sql_security && (!pos.isValid() || pos.get().type == TokenType::Semicolon))
     {
         auto * short_attach_table_id = table->as<ASTTableIdentifier>();
