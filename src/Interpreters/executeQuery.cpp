@@ -4302,16 +4302,6 @@ struct FuzzedCopy
     String database_name;
 };
 
-/// No database of this name, attached or detached, and no data directory left by one.
-static bool isDatabaseNameFree(const String & name, const ContextPtr & context)
-{
-    const auto disk = context->getDatabaseDisk();
-    return !DatabaseCatalog::instance().isDatabaseExist(name)
-        && !disk->existsFile(pathToGenericString(DatabaseCatalog::getMetadataFilePath(name)))
-        && !disk->existsDirectory(pathToGenericString(DatabaseCatalog::getMetadataDirPath(name)))
-        && !disk->existsDirectory(pathToGenericString(DatabaseCatalog::getDataDirPath(name)));
-}
-
 /// The UUIDs of the copies of the fuzzed statements that run now, in all sessions.
 struct RunningFuzzedCopies
 {
@@ -4338,7 +4328,7 @@ static void setFuzzedCopiesRunning(const VectorWithMemoryTracking<FuzzedCopy> & 
     }
 }
 
-void checkNameOfFuzzedDatabaseCopy(const String & database_name, const UUID & uuid, const ContextPtr & context)
+void checkNameOfFuzzedDatabaseCopy(const String & database_name, const UUID & uuid, const DiskPtr & disk)
 {
     if (uuid == UUIDHelpers::Nil)
         return;
@@ -4348,9 +4338,12 @@ void checkNameOfFuzzedDatabaseCopy(const String & database_name, const UUID & uu
         if (!running.uuids.contains(uuid))
             return;
     }
-    if (!isDatabaseNameFree(database_name, context))
+    if (disk->existsFile(pathToGenericString(DatabaseCatalog::getMetadataFilePath(database_name)))
+        || disk->existsDirectory(pathToGenericString(DatabaseCatalog::getMetadataDirPath(database_name)))
+        || disk->existsDirectory(pathToGenericString(DatabaseCatalog::getDataDirPath(database_name))))
         throw Exception(ErrorCodes::DATABASE_ALREADY_EXISTS,
-            "The AST fuzzer does not create database {}: a database of this name is detached or left files behind", database_name);
+            "The AST fuzzer does not create database {}: a database of this name is detached or left files behind on disk {}",
+            database_name, disk->getName());
 }
 
 /// Nothing else drops the databases and tables the fuzzer creates, so each one gets a UUID chosen here, to be found and dropped
@@ -4358,9 +4351,7 @@ void checkNameOfFuzzedDatabaseCopy(const String & database_name, const UUID & uu
 /// on their own. A temporary table goes with the fuzzed query's session, and an `ATTACH` without a definition brings back an
 /// existing object with its own UUID. Returns nothing for a statement with a table `ATTACH` that has a definition and no `FROM`,
 /// which is not run: with a new UUID the replicas of a `Replicated` database fail to replay it, and without one nothing drops it.
-/// Nor is a database `CREATE` or `ATTACH` with a definition run on a taken name: an `ATTACH` takes over the metadata of a detached
-/// database, and the drop of the copy removes the data directory of that name with the files left in it.
-static std::optional<VectorWithMemoryTracking<FuzzedCopy>> assignUUIDsToFuzzedCreates(const ASTPtr & ast, const ContextPtr & context)
+static std::optional<VectorWithMemoryTracking<FuzzedCopy>> assignUUIDsToFuzzedCreates(const ASTPtr & ast)
 {
     VectorWithMemoryTracking<FuzzedCopy> copies;
     VectorWithMemoryTracking<ASTPtr> statements{ast};
@@ -4382,8 +4373,6 @@ static std::optional<VectorWithMemoryTracking<FuzzedCopy>> assignUUIDsToFuzzedCr
                 return std::nullopt;
             if (!create->attach || has_definition)
             {
-                if (!create->table && !isDatabaseNameFree(create->getDatabase(), context))
-                    return std::nullopt;
                 /// A generated name can already belong to the seed or another table or view.
                 create->replace_table = false;
                 create->create_or_replace = false;
@@ -4585,7 +4574,7 @@ static void executeASTFuzzerQueries(const ASTPtr & ast, const ContextMutablePtr 
         /// The DDL worker can run an ON CLUSTER query after the client's next query, so run it on this server only.
         removeOnClusterFromFuzzedQuery(fuzzed_ast);
 
-        const auto created_copies = assignUUIDsToFuzzedCreates(fuzzed_ast, context);
+        const auto created_copies = assignUUIDsToFuzzedCreates(fuzzed_ast);
         if (!created_copies)
             continue;
 
