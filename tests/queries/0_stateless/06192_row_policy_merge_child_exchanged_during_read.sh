@@ -17,6 +17,7 @@ function cleanup()
 {
     $CLICKHOUSE_CLIENT -q "SYSTEM DISABLE FAILPOINT ${FAILPOINT}"
     wait
+    $CLICKHOUSE_CLIENT -q "DROP TABLE IF EXISTS m, m_with_distributed, d, remote_data, t, t_copy"
     $CLICKHOUSE_CLIENT -q "DROP ROW POLICY IF EXISTS p_table ON ${CLICKHOUSE_DATABASE}.t"
     $CLICKHOUSE_CLIENT -q "DROP USER IF EXISTS ${READER}"
 }
