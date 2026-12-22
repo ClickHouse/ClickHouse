@@ -52,8 +52,7 @@ struct SortCursorImpl
         ///   because integer comparisons preserve their order at a fixed scale.
         /// - `ColumnString` exposes characters as `TypeIndex::String` and offsets in `string_offsets`.
         /// - `ColumnLowCardinality` exposes its indexes as `TypeIndex::LowCardinality`.
-        /// - `ColumnReplicated` exposes indexes to identify runs within one source, but keeps
-        ///   `TypeIndex::Nothing` so comparisons between sources use `compareAt`.
+        /// - `ColumnReplicated` exposes its indexes and, for plain strings, the stored values.
         /// - Other columns use `nullptr` and `TypeIndex::Nothing`.
         const void * values = nullptr;
         TypeIndex values_type = TypeIndex::Nothing;
@@ -64,6 +63,7 @@ struct SortCursorImpl
         UInt8 index_size = 0;
         bool dictionary_has_null = false;
         const IColumn * dictionary_values = nullptr;
+        const ColumnString * replicated_strings = nullptr;
     };
     VectorWithMemoryTracking<SortValueColumn> sort_value_columns;
 
@@ -109,6 +109,8 @@ struct SortCursorImpl
                 default: break;
             }
         }
+        if (lhs.replicated_strings && rhs.replicated_strings)
+            return compareReplicatedStrings(lhs, lhs_pos, rhs, rhs_pos);
         return lhs.column->compareAt(lhs_pos, rhs_pos, *rhs.column, nan_direction_hint);
     }
 
@@ -140,6 +142,13 @@ struct SortCursorImpl
             case sizeof(UInt64): return static_cast<const UInt64 *>(values.values)[pos];
             default: UNREACHABLE();
         }
+    }
+
+    /// Compare the stored strings directly. Each cursor has its own indexes and values.
+    [[nodiscard]] static ALWAYS_INLINE int compareReplicatedStrings(
+        const SortValueColumn & lhs, size_t lhs_pos, const SortValueColumn & rhs, size_t rhs_pos)
+    {
+        return lhs.replicated_strings->compareAt(indexAt(lhs, lhs_pos), indexAt(rhs, rhs_pos), *rhs.replicated_strings, 1);
     }
 
     /// As `ColumnString::compareAt`.
@@ -422,9 +431,12 @@ struct SimpleSortCursor : SortCursorHelper<SimpleSortCursor>
 #endif
         {
             const auto & desc = impl->desc[0];
-            int direction = desc.direction;
-            int nulls_direction = desc.nulls_direction;
-            res = direction * impl->sort_columns[0]->compareAt(lhs_pos, rhs_pos, *(rhs.impl->sort_columns[0]), nulls_direction);
+            const auto & lhs_key = impl->sort_value_columns.front();
+            const auto & rhs_key = rhs.impl->sort_value_columns.front();
+            if (lhs_key.replicated_strings && rhs_key.replicated_strings)
+                res = desc.direction * SortCursorImpl::compareReplicatedStrings(lhs_key, lhs_pos, rhs_key, rhs_pos);
+            else
+                res = desc.direction * impl->sort_columns[0]->compareAt(lhs_pos, rhs_pos, *rhs.impl->sort_columns[0], desc.nulls_direction);
         }
 
         if constexpr (consider_order)

@@ -768,34 +768,60 @@ struct ColumnReplicated::ComparatorCollationBase
 
 bool ColumnReplicated::sortsByNestedRanks(size_t limit) const
 {
-    /// A small `limit` costs less to satisfy with a partial sort than by ranking every nested row.
+    /// A small `limit` costs less to satisfy with a partial sort than by ranking all referenced values.
     const size_t nested_size = nested_column->size();
     return nested_size <= size() && nested_size <= std::numeric_limits<UInt32>::max()
         && (limit == 0 || limit >= (nested_size + 15) / 16);
 }
 
-PaddedPODArray<UInt32> ColumnReplicated::getNestedRanks(
-    PermutationSortDirection direction, int nan_direction_hint, const Collator * collator, size_t & num_ranks) const
+ColumnReplicated::NestedRanks ColumnReplicated::getNestedRanks(
+    PermutationSortDirection direction, int nan_direction_hint, const Collator * collator, bool merge_equal) const
 {
-    /// Equal values get one rank, so their order in the nested permutation does not matter.
-    Permutation nested_permutation;
-    if (collator)
-        nested_column->getPermutationWithCollation(
-            *collator, direction, PermutationSortStability::Unstable, 0, nan_direction_hint, nested_permutation);
-    else
-        nested_column->getPermutation(direction, PermutationSortStability::Unstable, 0, nan_direction_hint, nested_permutation);
-
+    /// A skewed join can leave nearly all the stored rows unmatched.
     const size_t nested_size = nested_column->size();
-    if (nested_permutation.size() != nested_size)
+    Permutation nested_permutation;
+    nested_permutation.reserve(nested_size);
+    indexes.forEachFirstReference(nested_size, 0, size(), [&](size_t, size_t position)
+    {
+        nested_permutation.push_back(position);
+    });
+
+    constexpr auto stability = PermutationSortStability::Unstable;
+    const size_t used = nested_permutation.size();
+    if (used == nested_size)
+    {
+        if (collator)
+            nested_column->getPermutationWithCollation(*collator, direction, stability, 0, nan_direction_hint, nested_permutation);
+        else
+            nested_column->getPermutation(direction, stability, 0, nan_direction_hint, nested_permutation);
+    }
+    else if (used > 1)
+    {
+        EqualRanges ranges{{0, used}};
+        if (collator)
+            nested_column->updatePermutationWithCollation(*collator, direction, stability, 0, nan_direction_hint, nested_permutation, ranges);
+        else
+            nested_column->updatePermutation(direction, stability, 0, nan_direction_hint, nested_permutation, ranges);
+    }
+
+    if (nested_permutation.size() != used)
         throw Exception(
             ErrorCodes::LOGICAL_ERROR,
-            "The permutation of the nested column has {} rows, but the column has {}. It is a bug",
+            "The permutation of the nested column has {} rows, but {} positions are referenced. It is a bug",
             nested_permutation.size(),
-            nested_size);
+            used);
 
-    PaddedPODArray<UInt32> ranks(nested_size);
+    NestedRanks ranks{PaddedPODArray<UInt32>(nested_size), used};
+    if (!merge_equal)
+    {
+        /// A single unstable key needs only the order of the stored positions.
+        for (size_t i = 0; i < used; ++i)
+            ranks.by_position[nested_permutation[i]] = static_cast<UInt32>(i);
+        return ranks;
+    }
+
     UInt32 rank = 0;
-    for (size_t i = 0; i < nested_size; ++i)
+    for (size_t i = 0; i < used; ++i)
     {
         if (i != 0)
         {
@@ -805,27 +831,42 @@ PaddedPODArray<UInt32> ColumnReplicated::getNestedRanks(
                 : nested_column->compareAt(nested_permutation[i - 1], nested_permutation[i], *nested_column, nan_direction_hint);
             rank += res != 0;
         }
-        ranks[nested_permutation[i]] = rank;
+        ranks.by_position[nested_permutation[i]] = rank;
     }
-    num_ranks = nested_size ? rank + 1 : 0;
+    ranks.count = used ? rank + 1 : 0;
     return ranks;
 }
 
-void ColumnReplicated::getPermutationByRanks(const PaddedPODArray<UInt32> & ranks, size_t num_ranks, Permutation & res) const
+void ColumnReplicated::getPermutationByRanks(const NestedRanks & ranks, Permutation & res, EqualRanges * equal_ranges) const
 {
+    /// Keep the bound local so writes to the prefix sums cannot alias it.
+    const size_t num_ranks = ranks.count;
     indexes.visitIndexes([&](const auto & data)
     {
-        /// Reserve a range of output slots for each rank. Fill each range in input
-        /// order so equal values keep their relative order even across different positions.
+        /// Fill each rank's output range in input order to keep the sort stable.
         PaddedPODArray<UInt64> starts(num_ranks + 1, 0);
         for (auto index : data)
-            ++starts[ranks[index] + 1];
+            ++starts[ranks.by_position[index] + 1];
         for (size_t rank = 1; rank <= num_ranks; ++rank)
             starts[rank] += starts[rank - 1];
 
         res.resize(data.size());
         for (size_t row = 0; row < data.size(); ++row)
-            res[starts[ranks[data[row]]]++] = row;
+            res[starts[ranks.by_position[data[row]]]++] = row;
+
+        /// After filling, each cursor is the end of its range, including ties across a limit.
+        if (equal_ranges)
+        {
+            equal_ranges->clear();
+            size_t begin = 0;
+            for (size_t rank = 0; rank < num_ranks; ++rank)
+            {
+                const size_t end = starts[rank];
+                if (end - begin > 1)
+                    equal_ranges->emplace_back(begin, end);
+                begin = end;
+            }
+        }
     });
 }
 
@@ -885,11 +926,18 @@ void ColumnReplicated::getPartialPermutation(
 }
 
 void ColumnReplicated::updatePermutationByRanks(
-    PermutationSortStability stability, size_t limit, const PaddedPODArray<UInt32> & ranks, Permutation & res, EqualRanges & equal_ranges) const
+    PermutationSortStability stability, size_t limit, const NestedRanks & ranks, Permutation & res, EqualRanges & equal_ranges) const
 {
+    /// When all rows are tied, counting sort also gives the ties for the next key.
+    if (equal_ranges.size() == 1 && equal_ranges.front().size() == size() && res.size() == size())
+    {
+        getPermutationByRanks(ranks, res, &equal_ranges);
+        return;
+    }
+
     indexes.visitIndexes([&](const auto & data)
     {
-        auto rank_at = [&](size_t row) { return ranks[data[row]]; };
+        auto rank_at = [&](size_t row) { return ranks.by_position[data[row]]; };
         auto equal = [&](size_t lhs, size_t rhs) { return rank_at(lhs) == rank_at(rhs); };
         if (stability == PermutationSortStability::Stable)
         {
@@ -912,8 +960,8 @@ void ColumnReplicated::updatePermutationByRanks(
 namespace
 {
 
-/// Only rows still tied on the previous sort keys need comparing. Rank all stored
-/// values only if the tied ranges together contain at least that many rows.
+/// Only rows tied on the previous keys need comparing. Ranking needs a slot per stored
+/// value, so use it only if the tied ranges together contain at least that many rows.
 bool rangesWorthRanking(const EqualRanges & equal_ranges, size_t nested_size)
 {
     size_t rows_in_ranges = 0;
@@ -930,9 +978,8 @@ void ColumnReplicated::getPermutation(PermutationSortDirection direction, Permut
     /// A full sort of the rows satisfies any `limit`.
     if (sortsByNestedRanks(limit))
     {
-        size_t num_ranks = 0;
-        const auto ranks = getNestedRanks(direction, nan_direction_hint, nullptr, num_ranks);
-        getPermutationByRanks(ranks, num_ranks, res);
+        const auto ranks = getNestedRanks(direction, nan_direction_hint, nullptr, stability == PermutationSortStability::Stable);
+        getPermutationByRanks(ranks, res);
         return;
     }
 
@@ -958,8 +1005,7 @@ void ColumnReplicated::updatePermutation(PermutationSortDirection direction, Per
 {
     if (sortsByNestedRanks(limit) && rangesWorthRanking(equal_ranges, nested_column->size()))
     {
-        size_t num_ranks = 0;
-        const auto ranks = getNestedRanks(direction, nan_direction_hint, nullptr, num_ranks);
+        const auto ranks = getNestedRanks(direction, nan_direction_hint, nullptr);
         updatePermutationByRanks(stability, limit, ranks, res, equal_ranges);
         return;
     }
@@ -981,9 +1027,8 @@ void ColumnReplicated::getPermutationWithCollation(const Collator & collator, Pe
 {
     if (sortsByNestedRanks(limit))
     {
-        size_t num_ranks = 0;
-        const auto ranks = getNestedRanks(direction, nan_direction_hint, &collator, num_ranks);
-        getPermutationByRanks(ranks, num_ranks, res);
+        const auto ranks = getNestedRanks(direction, nan_direction_hint, &collator, stability == PermutationSortStability::Stable);
+        getPermutationByRanks(ranks, res);
         return;
     }
 
@@ -1002,8 +1047,7 @@ void ColumnReplicated::updatePermutationWithCollation(const Collator & collator,
 {
     if (sortsByNestedRanks(limit) && rangesWorthRanking(equal_ranges, nested_column->size()))
     {
-        size_t num_ranks = 0;
-        const auto ranks = getNestedRanks(direction, nan_direction_hint, &collator, num_ranks);
+        const auto ranks = getNestedRanks(direction, nan_direction_hint, &collator);
         updatePermutationByRanks(stability, limit, ranks, res, equal_ranges);
         return;
     }

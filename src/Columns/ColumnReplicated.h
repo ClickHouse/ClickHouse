@@ -293,26 +293,33 @@ private:
     struct InsertionCache;
     void dropInsertionCache();
 
-    /// Ranking sorts the stored values once, then orders logical rows by integer rank.
+    /// Ranking sorts the referenced values once, then orders logical rows by integer rank.
     /// Sorting rows directly can be cheaper after a selective filter or with a small `LIMIT`.
     [[nodiscard]] bool sortsByNestedRanks(size_t limit) const;
 
-    /// Return one rank per stored position. In ascending order `[Rome, Paris, Rome]`
-    /// gets ranks `[1, 0, 1]` and `num_ranks = 2`. Equal values must stay tied so the
-    /// next key in `ORDER BY` can break the tie.
-    PaddedPODArray<UInt32> getNestedRanks(
-        PermutationSortDirection direction, int nan_direction_hint, const Collator * collator, size_t & num_ranks) const;
+    /// Only referenced positions have a rank. Stable sorts and multi-key sorts keep equal
+    /// values tied so the input order or the next key in `ORDER BY` can break the tie.
+    /// For example, `[Rome, Paris, Rome]` gets ranks `[1, 0, 1]` and `count = 2` in ascending
+    /// order. A single unstable key can give the two occurrences of `Rome` different ranks.
+    struct NestedRanks
+    {
+        PaddedPODArray<UInt32> by_position;
+        size_t count;
+    };
+
+    [[nodiscard]] NestedRanks getNestedRanks(
+        PermutationSortDirection direction, int nan_direction_hint, const Collator * collator, bool merge_equal = true) const;
 
     /// A stable counting sort of the rows by the ranks of their nested rows.
-    void getPermutationByRanks(const PaddedPODArray<UInt32> & ranks, size_t num_ranks, Permutation & res) const;
+    void getPermutationByRanks(const NestedRanks & ranks, Permutation & res, EqualRanges * equal_ranges = nullptr) const;
 
     /// Selects the first `limit` rows for an unstable sort. The caller guarantees that
     /// `0 < limit < size()` and that the row count fits in `UInt32`.
     void getPartialPermutation(PermutationSortDirection direction, size_t limit, int nan_direction_hint, Permutation & res) const;
 
     /// Sorts each of `equal_ranges` by the ranks of the nested rows and splits it into the ranges of equal values.
-    void updatePermutationByRanks(PermutationSortStability stability, size_t limit, const PaddedPODArray<UInt32> & ranks,
-                                  Permutation & res, EqualRanges & equal_ranges) const;
+    void updatePermutationByRanks(
+        PermutationSortStability stability, size_t limit, const NestedRanks & ranks, Permutation & res, EqualRanges & equal_ranges) const;
 
     InsertionCache & getInsertionCache();
     /// Returns the row of `nested_column` holding row `src_row` of the nested column of `src`,

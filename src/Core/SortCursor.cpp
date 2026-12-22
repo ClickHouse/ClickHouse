@@ -65,6 +65,8 @@ SortCursorImpl::SortValueColumn makeSortValueColumn(const IColumn * column, cons
     {
         result.values = replicated->getIndexesColumn()->getRawData().data();
         result.index_size = static_cast<UInt8>(replicated->getIndexes().getSizeOfIndexType());
+        if (!null_map)
+            result.replicated_strings = typeid_cast<const ColumnString *>(replicated->getNestedColumn().get());
         return result;
     }
 
