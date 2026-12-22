@@ -149,6 +149,7 @@ FillingRow::FillingRow(const SortDescription & sort_description_)
     row.resize(sort_description.size());
     checked_walk_cursor.resize(sort_description.size());
     checked_walk_constraint.resize(sort_description.size());
+    infinite_staleness_base.resize(sort_description.size());
 
     constraints.reserve(sort_description.size());
     for (size_t i = 0; i < size(); ++i)
@@ -391,9 +392,9 @@ bool FillingRow::next(const FillingRow & next_original_row, bool& value_changed)
         if (constraints[i].isNull())
             continue;
 
-        /// A NaN border generates nothing, see the comment at the same check above. Neither does an infinite border of a
-        /// float column (a staleness border derived from an infinite row): no step from a finite value ever reaches it.
-        if (constraints[i].isNaN() || (constraints[i].isInf() && row[i].getType() == Field::Types::Float64))
+        /// A NaN border generates nothing, see the comment at the same check above. Neither does a staleness border
+        /// derived from an infinite row: it is infinite too, so a later key reset to a finite value would never reach it.
+        if (constraints[i].isNaN() || (constraints[i].isInf() && infinite_staleness_base[i]))
             continue;
 
         Field next_value = row[i];
@@ -652,6 +653,7 @@ void FillingRow::updateConstraintsWithStalenessRow(const Columns& base_row, size
             }
 
             constraints[i] = findBorder(descr.fill_to, staleness_border, direction);
+            infinite_staleness_base[i] = base_value.isInf();
         }
     }
 }
