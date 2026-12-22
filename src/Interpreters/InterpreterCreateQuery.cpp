@@ -3867,10 +3867,11 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
             try
             {
                 /// A transaction carrying no task path is not an entry of the DDL log. A commit that was never
-                /// attempted published nothing; after an attempt, only Keeper tells a rejected one from a lost reply.
+                /// attempted published nothing. The ephemeral `/try` is removed by the commit, by pruning of the
+                /// entry and by session expiry, and never recreated, so only its presence proves a rejected commit.
                 const String task_path = txn->getTaskZooKeeperPath();
                 if (txn->isInitialQuery() && !task_path.empty())
-                    published = txn->isExecuted() && txn->getZooKeeper()->exists(fs::path(task_path) / "committed");
+                    published = txn->isExecuted() && !txn->getZooKeeper()->exists(fs::path(task_path) / "try");
             }
             catch (...)
             {
