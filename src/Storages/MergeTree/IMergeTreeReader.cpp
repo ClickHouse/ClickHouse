@@ -14,6 +14,7 @@
 #endif
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeFactory.h>
+#include <DataTypes/DataTypeMap.h>
 #include <DataTypes/NestedUtils.h>
 #include <DataTypes/DataTypeNested.h>
 #include <DataTypes/DataTypeObject.h>
@@ -856,6 +857,12 @@ IMergeTreeReader::ColumnAndSerializationInPart IMergeTreeReader::getColumnAndSer
             serialization = type_in_storage->getSubcolumnSerialization(required_column.getSubcolumnName(), serialization);
         return {*column_in_part, serialization};
     }
+
+    /// `DateTime` and `DateTime64` types compare equal across time zones. After a metadata-only `ALTER`,
+    /// parse the key in the table's time zone while still reading the map with the part's serialization.
+    if (column_in_part->isSubcolumn() && isMap(type_in_storage) && name_pair.second.starts_with(DataTypeMap::KEY_SUBCOLUMN_PREFIX)
+        && type_in_storage->equals(*column_in_part->getTypeInStorage()))
+        column_in_part->setDelimiterAndTypeInStorage(name_pair.first, type_in_storage);
 
     /// The part holds the serialization of every column it stores, built with the same call as below, so take it
     /// instead of building an equal one for every reader.
