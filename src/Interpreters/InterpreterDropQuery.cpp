@@ -175,10 +175,15 @@ static void checkTableIsEmpty(const StoragePtr & table, const String & table_nam
     /// `totalRows` is only an optional count: for example, a nonempty `TinyLog` or `File` table does not report it.
     /// If such a table keeps its own data on disk, `DROP` would delete rows we could not count, so refuse.
     /// A proxy that stores nothing itself (e.g. a never resolved table function) may still be dropped.
-    if (!rows && table->storesDataOnDisk())
+    /// A materialized view keeps its data in the inner table, which `DROP` deletes too.
+    StoragePtr data_table = table;
+    if (const auto * materialized_view = dynamic_cast<const StorageMaterializedView *>(table.get()); materialized_view && materialized_view->hasInnerTable())
+        data_table = materialized_view->tryGetTargetTable();
+
+    if (!rows && data_table && data_table->storesDataOnDisk())
         throw Exception(ErrorCodes::TABLE_NOT_EMPTY,
             "Cannot check whether table {} is empty: its engine {} does not report the number of rows",
-            backQuoteIfNeed(table_name), table->getName());
+            backQuoteIfNeed(table_name), data_table->getName());
 }
 
 BlockIO InterpreterDropQuery::executeToTableImpl(const ContextPtr & context_, ASTDropQuery & query, DatabasePtr & db, UUID & uuid_to_wait)
