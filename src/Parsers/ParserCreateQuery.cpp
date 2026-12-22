@@ -66,18 +66,6 @@ void rejectNilUUIDClause(bool attach, bool has_uuid_clause, const UUID & uuid)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "ATTACH queries cannot use a Nil UUID");
 }
 
-/// The statement ends here, optionally after one `SETTINGS` list, which `ParserQueryWithOutput` parses as query settings.
-bool isQueryEndAfterOptionalSettings(IParser::Pos pos, Expected & expected)
-{
-    if (ParserKeyword{Keyword::SETTINGS}.ignore(pos, expected))
-    {
-        ASTPtr unused_settings;
-        if (!ParserSetQuery(/*parse_only_internals_=*/ true).parse(pos, unused_settings, expected))
-            return false;
-    }
-    return !pos.isValid() || pos.get().type == TokenType::Semicolon;
-}
-
 }
 
 bool ParserSQLSecurity::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
@@ -1552,35 +1540,7 @@ bool ParserCreateViewQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expec
             return false;
     }
 
-    /// A shortcut for ATTACH a previously detached view; the stored metadata owns its whole definition.
-    if (attach && !replace_view && !sql_security && isQueryEndAfterOptionalSettings(pos, expected))
-    {
-        auto * short_attach_table_id = table->as<ASTTableIdentifier>();
-        rejectNilUUIDClause(attach, short_attach_table_id->has_uuid, short_attach_table_id->uuid);
-
-        auto query = make_intrusive<ASTCreateQuery>();
-        node = query;
-
-        query->attach = attach;
-        query->if_not_exists = if_not_exists;
-        query->is_ordinary_view = is_ordinary_view;
-        query->is_materialized_view = is_materialized_view;
-        query->cluster = cluster_str;
-        query->setIsTemporary(is_temporary);
-
-        query->database = short_attach_table_id->getDatabase();
-        query->table = short_attach_table_id->getTable();
-        query->uuid = short_attach_table_id->uuid;
-        query->has_uuid = short_attach_table_id->uuid != UUIDHelpers::Nil;
-        query->has_uuid_clause = short_attach_table_id->has_uuid;
-
-        if (query->database)
-            query->children.push_back(query->database);
-        if (query->table)
-            query->children.push_back(query->table);
-
-        return true;
-    }
+    const auto pos_after_name = pos;
 
     if (ParserKeyword{Keyword::REFRESH}.ignore(pos, expected))
     {
@@ -1712,7 +1672,39 @@ bool ParserCreateViewQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expec
 
     /// AS SELECT ...
     if (!s_as.ignore(pos, expected))
-        return false;
+    {
+        if (!attach || replace_view || sql_security)
+            return false;
+
+        /// ATTACH of a previously detached view: the stored metadata owns its definition, the caller parses the trailing clauses.
+        pos = pos_after_name;
+
+        auto * short_attach_table_id = table->as<ASTTableIdentifier>();
+        rejectNilUUIDClause(attach, short_attach_table_id->has_uuid, short_attach_table_id->uuid);
+
+        auto query = make_intrusive<ASTCreateQuery>();
+        node = query;
+
+        query->attach = attach;
+        query->if_not_exists = if_not_exists;
+        query->is_ordinary_view = is_ordinary_view;
+        query->is_materialized_view = is_materialized_view;
+        query->cluster = cluster_str;
+        query->setIsTemporary(is_temporary);
+
+        query->database = short_attach_table_id->getDatabase();
+        query->table = short_attach_table_id->getTable();
+        query->uuid = short_attach_table_id->uuid;
+        query->has_uuid = short_attach_table_id->uuid != UUIDHelpers::Nil;
+        query->has_uuid_clause = short_attach_table_id->has_uuid;
+
+        if (query->database)
+            query->children.push_back(query->database);
+        if (query->table)
+            query->children.push_back(query->table);
+
+        return true;
+    }
 
     if (!select_p.parse(pos, select, expected))
         return false;
