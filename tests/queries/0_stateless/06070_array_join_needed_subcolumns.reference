@@ -5,5 +5,8 @@
 4	6
 (30,'c')
 (10,'a')
+1	['x','y','z']
+1	['x','y','z']
+1	['x','y','z']
 Output: id, arr.size0, arr2, tup.a
 2

@@ -77,13 +77,14 @@ public:
     [[nodiscard]] VectorWithMemoryTracking<ColumnsToSubcolumns> getNeededSubcolumns(const ColumnsToSubcolumns & needed) const override;
     ReplacedColumns replaceColumnsWithSubcolumns(const ColumnsToSubcolumns & needed, const VectorWithMemoryTracking<ReplacedColumns> & replaced) override;
 
-private:
-    void updateOutputHeader() override;
-
     /// The columns of the input the step reads: the array joined ones, and the ones the filter of the elements reads.
     [[nodiscard]] NameSet getReadColumns() const;
 
+    /// the input position of each output column, a sizes-only column has no output
     [[nodiscard]] VectorWithMemoryTracking<size_t> getInputPositionsOfOutputs() const;
+
+private:
+    void updateOutputHeader() override;
 
     ArrayJoin array_join;
     bool is_unaligned = false;

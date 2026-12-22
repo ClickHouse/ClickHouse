@@ -15,6 +15,7 @@ SELECT sum(arraySum(arr)) FROM t_sizes ARRAY JOIN arr AS x;
 SELECT count(), sum(id) FROM t_sizes ARRAY JOIN arr SETTINGS make_distributed_plan = 1, distributed_plan_execute_locally = 1, distributed_plan_fallback_to_local_execution = 0, max_rows_to_group_by = 0;
 SELECT sum(x) FROM (SELECT x FROM t_sizes ARRAY JOIN arr AS x, arr2 AS y ORDER BY y); -- { serverError SIZES_OF_ARRAYS_DONT_MATCH }
 SELECT l.tup FROM t_sizes AS l ARRAY JOIN arr INNER JOIN t_sizes AS r ON l.id = r.id ORDER BY r.tup.a DESC LIMIT 2;
+SELECT id, arr2 FROM t_sizes ARRAY JOIN arr WHERE id % 2 = 1 ORDER BY id % 2, id LIMIT 3;
 
 -- the columns that the plan reads, also with a lazy read through the step
 SELECT trimLeft(explain) FROM (EXPLAIN actions = 1 SELECT sum(id), sum(tup.a), groupUniqArray(y) FROM (SELECT * FROM t_sizes) ARRAY JOIN arr AS x ARRAY JOIN arr2 AS y) WHERE explain LIKE '% Output: %';
