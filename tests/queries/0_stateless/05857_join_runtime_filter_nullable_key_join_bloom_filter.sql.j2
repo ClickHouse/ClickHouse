@@ -1,0 +1,60 @@
+-- Random settings limits: index_granularity=(None, 8192)
+-- A Bloom filter that the join builds itself (`join_runtime_bloom_filter_built_by_join`) for a `Nullable` or
+-- `LowCardinality(Nullable)` key hashes the nested values, skips the NULL build rows and rejects the NULL probe rows.
+
+-- The profile events need the filter in the initial query.
+SET enable_parallel_replicas = 0;
+SET enable_join_runtime_filters = 1, join_runtime_filter_min_probe_rows = 0, join_runtime_filter_from_fixed_hash_table = 0;
+SET join_runtime_filter_exact_values_limit = 1, join_runtime_bloom_filter_built_by_join = 'forced';
+SET query_plan_join_swap_table = 0, query_plan_optimize_join_order_randomize = 0;
+-- A `hash` join on a `String` key hashes the packed keys of its hash table.
+SET min_rows_for_packed_string_keys_in_hash_join = 0;
+SET max_threads = 1, max_block_size = 8192;
+
+CREATE TABLE probe (k Nullable(UInt64), s Nullable(String), lc LowCardinality(Nullable(String))) ENGINE = MergeTree ORDER BY tuple();
+CREATE TABLE probe_only_nulls AS probe;
+CREATE TABLE build AS probe;
+-- A sparse column would not keep the nested values of its NULL rows.
+CREATE TABLE build_mostly_nulls (k Nullable(UInt64), s Nullable(String)) ENGINE = MergeTree ORDER BY tuple()
+SETTINGS nullable_serialization_version = 'basic';
+
+-- The keys are far apart, so that the join keeps a hash table it can build the filter from.
+-- The nested value of a NULL, 0 or '', is a key of the build side.
+INSERT INTO probe SELECT if(number % 2 = 0, NULL, number * 1000003) AS k, toString(k), toString(k) FROM numbers(100000);
+INSERT INTO probe_only_nulls SELECT NULL, NULL, NULL FROM numbers(100000);
+INSERT INTO build SELECT number * 1000003 AS k, if(k = 0, '', toString(k)), if(k = 0, '', toString(k)) FROM numbers(1000);
+-- 99% of the rows are NULL, with the nested values of probe keys.
+INSERT INTO build_mostly_nulls SELECT if(number % 100 = 1, number * 1000003, NULL) AS k, toString(k) FROM numbers(100000);
+
+{#- A `hash` join on a `LowCardinality` key uses the dictionary of the key instead. #}
+{% set cases = [('hash', 'k'), ('hash', 's'), ('grace_hash', 'k'), ('grace_hash', 's'), ('grace_hash', 'lc')] %}
+{% for algorithm, key in cases %}
+SELECT '{{ algorithm }}, {{ key }}', count() FROM probe AS p INNER JOIN build AS b ON p.{{ key }} = b.{{ key }}
+SETTINGS join_algorithm = '{{ algorithm }}';
+SELECT '{{ algorithm }}, {{ key }}, null probe', count() FROM probe_only_nulls AS p INNER JOIN build AS b ON p.{{ key }} = b.{{ key }}
+SETTINGS join_algorithm = '{{ algorithm }}', log_comment = '{{ algorithm }}, {{ key }}, null probe';
+{% endfor %}
+{#- A `hash` join builds the filter from its hash table, which has no NULL keys, and a `LowCardinality` NULL has no
+    nested value. #}
+{% for key in ['k', 's'] %}
+SELECT 'grace_hash, {{ key }}, null build', count() FROM probe AS p INNER JOIN build_mostly_nulls AS b ON p.{{ key }} = b.{{ key }}
+SETTINGS join_algorithm = 'grace_hash', log_comment = 'grace_hash, {{ key }}, null build';
+{% endfor %}
+
+SYSTEM FLUSH LOGS query_log;
+-- The join builds the filter, and no NULL probe row passes it. A `LowCardinality` key is checked by the values of its
+-- dictionary: NULL, which does not pass, and the default value '', which does.
+SELECT log_comment, ProfileEvents['RuntimeFilterJoinBloomFiltersBuilt'] > 0, ProfileEvents['RuntimeFilterRowsChecked'] > 0,
+    if(endsWith(log_comment, 'lc, null probe'),
+        ProfileEvents['RuntimeFilterRowsPassed'] < ProfileEvents['RuntimeFilterRowsChecked'], ProfileEvents['RuntimeFilterRowsPassed'])
+FROM system.query_log
+WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND endsWith(log_comment, ', null probe')
+ORDER BY ALL;
+-- The probe rows whose values only NULL build rows hold do not pass: about 1,000 of the 50,000 non-NULL probe rows do.
+SELECT log_comment, ProfileEvents['RuntimeFilterJoinBloomFiltersBuilt'] > 0,
+    ProfileEvents['RuntimeFilterRowsPassed'] < ProfileEvents['RuntimeFilterRowsChecked'] / 10
+FROM system.query_log
+WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND endsWith(log_comment, ', null build')
+ORDER BY ALL;
+
+DROP TABLE probe, probe_only_nulls, build, build_mostly_nulls;
