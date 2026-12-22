@@ -12,12 +12,14 @@
 #include <Columns/ColumnSet.h>
 #include <Interpreters/Set.h>
 #include <Core/Defines.h>
+#include <Core/ProtocolDefines.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypesBinaryEncoding.h>
 #include <Formats/NativeReader.h>
 #include <Formats/FormatSettings.h>
 #include <Formats/NativeWriter.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/FutureSetSettings.h>
 #include <Interpreters/SetSerialization.h>
 #include <Storages/StorageSet.h>
 #include <Storages/StorageProxy.h>
@@ -70,14 +72,59 @@ struct QueryPlanAndSets::SetFromStorage : public QueryPlanAndSets::Set
     std::string storage_name;
 };
 
+/// The settings that a set is built with and that change its contents. Shipped with a set from a version on, see
+/// `DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_SET_SETTINGS`: a set of a subquery with its own `SETTINGS` may have
+/// other ones than the context the plan is deserialized in.
+struct ShippedSetSettings
+{
+    bool transform_null_in = false;
+    SizeLimits size_limits;
+};
+
+static void writeSetSettings(const ShippedSetSettings & set_settings, WriteBuffer & out)
+{
+    writeBinary(set_settings.transform_null_in, out);
+    writeVarUInt(set_settings.size_limits.max_rows, out);
+    writeVarUInt(set_settings.size_limits.max_bytes, out);
+    writeBinary(static_cast<UInt8>(set_settings.size_limits.overflow_mode), out);
+}
+
+static ShippedSetSettings readSetSettings(ReadBuffer & in)
+{
+    ShippedSetSettings set_settings;
+    readBinary(set_settings.transform_null_in, in);
+    readVarUInt(set_settings.size_limits.max_rows, in);
+    readVarUInt(set_settings.size_limits.max_bytes, in);
+    UInt8 overflow_mode = 0;
+    readBinary(overflow_mode, in);
+    if (overflow_mode != static_cast<UInt8>(OverflowMode::THROW) && overflow_mode != static_cast<UInt8>(OverflowMode::BREAK))
+        throw Exception(ErrorCodes::INCORRECT_DATA, "Unknown overflow mode {} of a serialized set", static_cast<int>(overflow_mode));
+    set_settings.size_limits.overflow_mode = static_cast<OverflowMode>(overflow_mode);
+    return set_settings;
+}
+
+/// The settings of the set if the plan carries them, otherwise those of the context the plan is deserialized in.
+static FutureSetSettings makeSetSettings(const std::optional<ShippedSetSettings> & shipped, const Settings & settings)
+{
+    FutureSetSettings set_settings(settings);
+    if (shipped)
+    {
+        set_settings.transform_null_in = shipped->transform_null_in;
+        set_settings.size_limits = shipped->size_limits;
+    }
+    return set_settings;
+}
+
 struct QueryPlanAndSets::SetFromTuple : public QueryPlanAndSets::Set
 {
     ColumnsWithTypeAndName set_columns;
+    std::optional<ShippedSetSettings> set_settings;
 };
 
 struct QueryPlanAndSets::SetFromSubquery : public QueryPlanAndSets::Set
 {
     QueryPlanAndSets plan_and_sets;
+    std::optional<ShippedSetSettings> set_settings;
 };
 
 /// The payload of a `TupleValues` record: column count, row count, then per column the encoded
@@ -128,6 +175,11 @@ void QueryPlan::serializeSets(SerializedSetsRegistry & registry, WriteBuffer & o
         else if (auto * from_tuple = typeid_cast<FutureSetFromTuple *>(set.get()))
         {
             writeIntBinary(SetSerializationKind::TupleValues, out);
+            if (flags.version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_SET_SETTINGS)
+            {
+                const auto tuple_set = from_tuple->get();
+                writeSetSettings({tuple_set->transformNullIn(), tuple_set->getLimits()}, out);
+            }
             writeSetValues(from_tuple->getTypes(), from_tuple->getKeyColumns(), flags.version.dataTypeEncodingVersion(), out);
         }
         else if (auto * from_subquery = typeid_cast<FutureSetFromSubquery *>(set.get()))
@@ -164,11 +216,21 @@ void QueryPlan::serializeSets(SerializedSetsRegistry & registry, WriteBuffer & o
                         "it exceeds the transfer limits", num_rows, num_bytes);
 
                 writeIntBinary(SetSerializationKind::TupleValues, out);
+                if (flags.version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_SET_SETTINGS)
+                {
+                    const auto & set_settings = from_subquery->getSetSettings();
+                    writeSetSettings({set_settings.transform_null_in, set_settings.size_limits}, out);
+                }
                 writeSetValues(built_set->getElementsTypes(), columns, flags.version.dataTypeEncodingVersion(), out);
             }
             else
             {
                 writeIntBinary(SetSerializationKind::SubqueryPlan, out);
+                if (flags.version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_SET_SETTINGS)
+                {
+                    const auto & set_settings = from_subquery->getSetSettings();
+                    writeSetSettings({set_settings.transform_null_in, set_settings.size_limits}, out);
+                }
                 const auto * plan = from_subquery->getQueryPlanForShipping();
                 if (!plan)
                     throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot serialize FutureSetFromSubquery with no query plan");
@@ -221,6 +283,10 @@ QueryPlanAndSets QueryPlan::deserializeSets(
         }
         else if (kind == UInt8(SetSerializationKind::TupleValues))
         {
+            std::optional<ShippedSetSettings> set_settings;
+            if (flags.version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_SET_SETTINGS)
+                set_settings = readSetSettings(in);
+
             UInt64 num_columns = 0;
             UInt64 num_rows = 0;
             readVarUInt(num_columns, in);
@@ -254,10 +320,15 @@ QueryPlanAndSets QueryPlan::deserializeSets(
                 set_columns.emplace_back(std::move(column), std::move(type), String{});
             }
 
-            res.sets_from_tuple.emplace_back(QueryPlanAndSets::SetFromTuple{{hash, std::move(columns)}, std::move(set_columns)});
+            res.sets_from_tuple.emplace_back(
+                QueryPlanAndSets::SetFromTuple{{hash, std::move(columns)}, std::move(set_columns), std::move(set_settings)});
         }
         else if (kind == UInt8(SetSerializationKind::SubqueryPlan))
         {
+            std::optional<ShippedSetSettings> set_settings;
+            if (flags.version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_SET_SETTINGS)
+                set_settings = readSetSettings(in);
+
             auto nested_flags = flags;
             ++nested_flags.subquery_nesting_depth;
             if (nested_flags.subquery_nesting_depth > MAX_SUBQUERY_PLAN_NESTING_DEPTH)
@@ -270,7 +341,8 @@ QueryPlanAndSets QueryPlan::deserializeSets(
 
             res.sets_from_subquery.emplace_back(QueryPlanAndSets::SetFromSubquery{
                 {hash, std::move(columns)},
-                std::move(plan_for_set)});
+                std::move(plan_for_set),
+                std::move(set_settings)});
         }
         else
             throw Exception(ErrorCodes::INCORRECT_DATA, "Serialized set {}_{} has unknown kind {}",
@@ -304,9 +376,9 @@ static void makeSetsFromStorage(ListWithMemoryTracking<QueryPlanAndSets::SetFrom
 static void makeSetsFromTuple(ListWithMemoryTracking<QueryPlanAndSets::SetFromTuple> sets, const ContextPtr & context)
 {
     const auto & settings = context->getSettingsRef();
-    const FutureSetSettings set_settings(settings);
     for (auto & set : sets)
     {
+        const auto set_settings = makeSetSettings(set.set_settings, settings);
         auto future_set = std::make_shared<FutureSetFromTuple>(
             set.hash, nullptr, std::move(set.set_columns), set_settings.transform_null_in, set_settings.size_limits);
         for (auto & column : set.columns)
@@ -328,7 +400,12 @@ static void makeSetsFromSubqueries(QueryPlan & plan, ListWithMemoryTracking<Quer
         auto subquery_plan = QueryPlan::makeSets(std::move(set.plan_and_sets), context);
 
         auto future_set = std::make_shared<FutureSetFromSubquery>(
-            set.hash, nullptr, std::make_unique<QueryPlan>(std::move(subquery_plan)), nullptr, nullptr, FutureSetSettings(settings));
+            set.hash,
+            nullptr,
+            std::make_unique<QueryPlan>(std::move(subquery_plan)),
+            nullptr,
+            nullptr,
+            makeSetSettings(set.set_settings, settings));
 
         for (auto & column : set.columns)
             column->setData(future_set);
