@@ -5,6 +5,7 @@
 #include <Compression/CompressedWriteBuffer.h>
 #include <Compression/CompressionFactory.h>
 #include <DataTypes/Serializations/ISerialization.h>
+#include <IO/ReadHelpers.h>
 #include <IO/VarInt.h>
 #include <Common/Exception.h>
 #include <Common/typeid_cast.h>
@@ -73,8 +74,10 @@ void SerializationDetached::deserializeBinaryBulk(
     auto & blob = blob_column.getBLOB();
     size_t bytes = 0;
     readVarUInt(bytes, istr);
-    /// The size comes from the other server. Do not allocate it in advance: grow the BLOB with the bytes that really arrive.
+    /// The size comes from the other server. Allocate at most `DEFAULT_MAX_STRING_SIZE` in advance,
+    /// so a normal BLOB is allocated once; a larger one grows with the bytes that really arrive.
     blob.resize(0);
+    blob.reserve(std::min<size_t>(DEFAULT_MAX_STRING_SIZE, bytes));
     while (blob.size() < bytes)
     {
         if (istr.eof())

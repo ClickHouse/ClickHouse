@@ -8,6 +8,7 @@
 #include <IO/ReadHelpers.h>
 #include <IO/VarInt.h>
 #include <IO/WriteBufferFromString.h>
+#include <Common/BitHelpers.h>
 #include <Common/Exception.h>
 
 #include <algorithm>
@@ -107,9 +108,11 @@ void runCase(const Case & c)
 
     EXPECT_EQ(error_code, c.expected_error_code);
 
-    /// The memory follows the bytes that arrived, not the size that was declared.
+    /// At most `DEFAULT_MAX_STRING_SIZE` of the declared size is allocated in advance; above that,
+    /// the memory follows the bytes that arrived, not the size that was declared.
     const auto & blob = column->getBLOB();
-    EXPECT_LE(blob.allocated_bytes(), 2 * stream_size + 4096);
+    const size_t reserved = std::min<size_t>(DEFAULT_MAX_STRING_SIZE, c.declared_size);
+    EXPECT_LE(blob.allocated_bytes(), std::max<size_t>(roundUpToPowerOfTwoOrZero(reserved), 2 * stream_size + 4096));
 
     if (c.expected_error_code == 0)
     {
