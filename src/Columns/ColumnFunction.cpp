@@ -1,6 +1,7 @@
 #include <Interpreters/ExpressionActions.h>
 #include <Columns/ColumnFunction.h>
 #include <Columns/ColumnBatch.h>
+#include <Columns/ColumnSparse.h>
 #include <Columns/ColumnsCommon.h>
 #include <Columns/validateColumnType.h>
 #include <Common/HashTable/Hash.h>
@@ -666,9 +667,9 @@ ColumnWithTypeAndName ColumnFunction::reduceImpl(bool dry_run, ReducedColumns & 
         ProfileEvents::increment(ProfileEvents::CompiledFunctionExecute);
 
     res.column = function->execute(columns, res.type, elements_size, dry_run);
-    /// The result can be lazily replicated (ColumnReplicated), e.g. when the lambda just returns a captured column. Materialize it here so
-    /// consumers of reduce don't have to handle ColumnReplicated.
-    res.column = res.column->convertToFullColumnIfReplicated();
+    /// A lambda can return a replicated capture. A short-circuit argument can also produce sparse values
+    /// inside or instead of the replicated column, after the caller has already handled sparse arguments.
+    res.column = is_short_circuit_argument ? removeSpecialRepresentations(res.column) : res.column->convertToFullColumnIfReplicated();
     if (!columnMatchesType(*res.column, *res.type))
         throw Exception(
             ErrorCodes::LOGICAL_ERROR,
