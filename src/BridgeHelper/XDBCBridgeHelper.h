@@ -155,6 +155,7 @@ private:
 
     const Configuration & config;
 
+    std::mutex cache_mutex;
     std::optional<IdentifierQuotingStyle> quote_style;
     std::optional<bool> is_schema_allowed;
 

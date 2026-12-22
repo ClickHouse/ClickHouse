@@ -29,6 +29,7 @@ Poco::URI XDBCBridgeHelper<T>::createBaseURI() const
 template <typename T>
 bool XDBCBridgeHelper<T>::isSchemaAllowed()
 {
+    std::lock_guard lock(cache_mutex);
     if (!is_schema_allowed.has_value())
     {
         startBridgeSync();
@@ -57,6 +58,7 @@ bool XDBCBridgeHelper<T>::isSchemaAllowed()
 template <typename T>
 IdentifierQuotingStyle XDBCBridgeHelper<T>::getIdentifierQuotingStyle()
 {
+    std::lock_guard lock(cache_mutex);
     if (!quote_style.has_value())
     {
         startBridgeSync();
