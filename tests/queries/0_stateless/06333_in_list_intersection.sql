@@ -1,0 +1,81 @@
+-- Lists of constants for one expression in an AND chain are intersected with each other
+-- and with the comparisons of the expression with constants.
+
+SET enable_analyzer = 1;
+-- These change the form of the printed conditions and are randomized by the test runner.
+SET optimize_extract_common_expressions = 1, optimize_and_compare_chain = 1, optimize_using_constraints = 0, transform_null_in = 0;
+SET optimize_min_equality_disjunction_chain_length = 3;
+
+DROP TABLE IF EXISTS t_in_lists;
+CREATE TABLE t_in_lists
+(
+    id UInt32, x Int32, y Int32, f Float64, n Nullable(Int32), s String, lc LowCardinality(String), d Date, e Enum8('a' = 1, 'b' = 2, 'c' = 3)
+)
+ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_in_lists SELECT
+    number, number % 10, number % 7, number % 10, if(number % 5 = 0, NULL, number % 10), toString(number % 10), toString(number % 3),
+    toDate('2024-01-01') + number % 10, number % 3 + 1
+FROM numbers(1000);
+
+SELECT '-- two lists';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_in_lists WHERE x IN (1, 2) AND x IN (3, 4)) WHERE explain LIKE 'WHERE%';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_in_lists WHERE x IN (1, 2, 3) AND y = 1 AND x IN (2, 3, 4)) WHERE explain LIKE 'WHERE%';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_in_lists WHERE x IN [1, 2, 3] AND x IN (2, 3) AND x IN (3, 5)) WHERE explain LIKE 'WHERE%';
+SELECT '-- a list and an excluded list';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_in_lists WHERE x IN (1, 2) AND x NOT IN (3, 4)) WHERE explain LIKE 'WHERE%';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_in_lists WHERE x IN (1, 2, 3) AND x NOT IN (2, 9)) WHERE explain LIKE 'WHERE%';
+SELECT '-- a list and comparisons';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_in_lists WHERE x IN (1, 2) AND x > 0) WHERE explain LIKE 'WHERE%';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_in_lists WHERE x IN (1, 2, 5, 7) AND x > 1 AND x <= 5) WHERE explain LIKE 'WHERE%';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_in_lists WHERE x IN (1, 2, 3) AND x IN (2, 3, 4) AND x != 3) WHERE explain LIKE 'WHERE%';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_in_lists WHERE x IN (1, 2) AND x = 2) WHERE explain LIKE 'WHERE%';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_in_lists WHERE x IN (1, 2) AND x = 5) WHERE explain LIKE 'WHERE%';
+SELECT '-- a chain of equalities is a list';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_in_lists WHERE (x = 1 OR x = 2) AND (x = 3 OR x = 4)) WHERE explain LIKE 'WHERE%';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_in_lists WHERE (x = 1 OR x = 2) AND (x = 2 OR x = 3) AND x != 2) WHERE explain LIKE 'WHERE%';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_in_lists WHERE (x = 1 OR x = 2) AND x IN (2, 3)) WHERE explain LIKE 'WHERE%';
+SELECT '-- other types';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_in_lists WHERE s IN ('1', '2', '3') AND s IN ('2', '3', '4') AND s < '3') WHERE explain LIKE 'WHERE%';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_in_lists WHERE lc IN ('1', '2') AND lc IN ('2', '0') AND y = 1) WHERE explain LIKE 'WHERE%';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_in_lists WHERE d IN ('2024-01-02', '2024-01-03', '2024-01-04') AND d > '2024-01-02') WHERE explain LIKE 'WHERE%';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_in_lists WHERE e IN ('a', 'b') AND e IN ('b', 'c')) WHERE explain LIKE 'WHERE%';
+
+SELECT '-- kept: one list, lists of different expressions, a float, a Nullable, a constant that is not a value of the type,';
+SELECT '-- excluded lists alone, a chain of equalities alone, a subquery, a non-deterministic function';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_in_lists WHERE x IN (1, 2) AND y > 0) WHERE explain LIKE 'WHERE%';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_in_lists WHERE x IN (1, 2) AND y IN (3, 4)) WHERE explain LIKE 'WHERE%';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_in_lists WHERE f IN (1, 2) AND f IN (3, 4)) WHERE explain LIKE 'WHERE%';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_in_lists WHERE n IN (1, 2) AND n IN (3, 4)) WHERE explain LIKE 'WHERE%';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_in_lists WHERE x IN (1, 2.5) AND x IN (3, 4)) WHERE explain LIKE 'WHERE%';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_in_lists WHERE x NOT IN (1, 2) AND x NOT IN (3, 4)) WHERE explain LIKE 'WHERE%';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_in_lists WHERE (x = 1 OR x = 2) AND y = 3) WHERE explain LIKE 'WHERE%';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_in_lists WHERE x IN (1, 2) AND x IN (SELECT 1)) WHERE explain LIKE 'WHERE%';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_in_lists WHERE rand() % 9 IN (1, 2) AND rand() % 9 IN (3, 4)) WHERE explain LIKE 'WHERE%';
+SELECT '-- kept without the setting';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_in_lists WHERE x IN (1, 2) AND x IN (3, 4) SETTINGS optimize_redundant_comparisons = 0) WHERE explain LIKE 'WHERE%';
+
+SELECT '-- the values are the same with and without the optimization';
+SELECT
+    countIf(x IN (1, 2) AND x IN (3, 4)), countIf(x IN (1, 2, 3) AND y = 1 AND x IN (2, 3, 4)), countIf(x IN [1, 2, 3] AND x IN (2, 3) AND x IN (3, 5)),
+    countIf(x IN (1, 2) AND x NOT IN (3, 4)), countIf(x IN (1, 2, 3) AND x NOT IN (2, 9)),
+    countIf(x IN (1, 2) AND x > 0), countIf(x IN (1, 2, 5, 7) AND x > 1 AND x <= 5), countIf(x IN (1, 2, 3) AND x IN (2, 3, 4) AND x != 3), countIf(x IN (1, 2) AND x = 2), countIf(x IN (1, 2) AND x = 5),
+    countIf((x = 1 OR x = 2) AND (x = 3 OR x = 4)), countIf((x = 1 OR x = 2) AND (x = 2 OR x = 3) AND x != 2), countIf((x = 1 OR x = 2) AND x IN (2, 3)),
+    countIf(s IN ('1', '2', '3') AND s IN ('2', '3', '4') AND s < '3'), countIf(lc IN ('1', '2') AND lc IN ('2', '0') AND y = 1),
+    countIf(d IN ('2024-01-02', '2024-01-03', '2024-01-04') AND d > '2024-01-02'), countIf(e IN ('a', 'b') AND e IN ('b', 'c')),
+    countIf(f IN (1, 2) AND f IN (3, 4)), countIf(n IN (1, 2) AND n IN (3, 4)), countIf(x IN (1, 2.5) AND x IN (3, 4)), countIf(x NOT IN (1, 2) AND x NOT IN (3, 4)),
+    groupUniqArray(toTypeName(x IN (1, 2, 3) AND x IN (2, 3, 4))), groupUniqArray(toTypeName(lc IN ('1', '2') AND lc IN ('2', '0'))), groupUniqArray(toTypeName(x IN (1, 2) AND x = 2))
+FROM t_in_lists
+SETTINGS optimize_redundant_comparisons = 1;
+SELECT
+    countIf(x IN (1, 2) AND x IN (3, 4)), countIf(x IN (1, 2, 3) AND y = 1 AND x IN (2, 3, 4)), countIf(x IN [1, 2, 3] AND x IN (2, 3) AND x IN (3, 5)),
+    countIf(x IN (1, 2) AND x NOT IN (3, 4)), countIf(x IN (1, 2, 3) AND x NOT IN (2, 9)),
+    countIf(x IN (1, 2) AND x > 0), countIf(x IN (1, 2, 5, 7) AND x > 1 AND x <= 5), countIf(x IN (1, 2, 3) AND x IN (2, 3, 4) AND x != 3), countIf(x IN (1, 2) AND x = 2), countIf(x IN (1, 2) AND x = 5),
+    countIf((x = 1 OR x = 2) AND (x = 3 OR x = 4)), countIf((x = 1 OR x = 2) AND (x = 2 OR x = 3) AND x != 2), countIf((x = 1 OR x = 2) AND x IN (2, 3)),
+    countIf(s IN ('1', '2', '3') AND s IN ('2', '3', '4') AND s < '3'), countIf(lc IN ('1', '2') AND lc IN ('2', '0') AND y = 1),
+    countIf(d IN ('2024-01-02', '2024-01-03', '2024-01-04') AND d > '2024-01-02'), countIf(e IN ('a', 'b') AND e IN ('b', 'c')),
+    countIf(f IN (1, 2) AND f IN (3, 4)), countIf(n IN (1, 2) AND n IN (3, 4)), countIf(x IN (1, 2.5) AND x IN (3, 4)), countIf(x NOT IN (1, 2) AND x NOT IN (3, 4)),
+    groupUniqArray(toTypeName(x IN (1, 2, 3) AND x IN (2, 3, 4))), groupUniqArray(toTypeName(lc IN ('1', '2') AND lc IN ('2', '0'))), groupUniqArray(toTypeName(x IN (1, 2) AND x = 2))
+FROM t_in_lists
+SETTINGS optimize_redundant_comparisons = 0;
+
+DROP TABLE t_in_lists;

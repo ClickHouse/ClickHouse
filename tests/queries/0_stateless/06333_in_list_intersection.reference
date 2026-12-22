@@ -1,0 +1,38 @@
+-- two lists
+WHERE 0
+WHERE (__table1.x IN (2, 3)) AND (__table1.y = 1)
+WHERE __table1.x = 3
+-- a list and an excluded list
+WHERE __table1.x IN (1, 2)
+WHERE __table1.x IN (1, 3)
+-- a list and comparisons
+WHERE __table1.x IN (1, 2)
+WHERE __table1.x IN (2, 5)
+WHERE __table1.x = 2
+WHERE __table1.x = 2
+WHERE 0
+-- a chain of equalities is a list
+WHERE 0
+WHERE 0
+WHERE __table1.x = 2
+-- other types
+WHERE __table1.s = \'2\'
+WHERE (__table1.lc = \'2\') AND (__table1.y = 1)
+WHERE __table1.d IN (\'2024-01-03\', \'2024-01-04\')
+WHERE __table1.e = _CAST(2, \'Enum8(\\\'a\\\' = 1, \\\'b\\\' = 2, \\\'c\\\' = 3)\')
+-- kept: one list, lists of different expressions, a float, a Nullable, a constant that is not a value of the type,
+-- excluded lists alone, a chain of equalities alone, a subquery, a non-deterministic function
+WHERE (__table1.x IN (1, 2)) AND (__table1.y > 0)
+WHERE (__table1.x IN (1, 2)) AND (__table1.y IN (3, 4))
+WHERE (__table1.f IN (1, 2)) AND (__table1.f IN (3, 4))
+WHERE (__table1.n IN (1, 2)) AND (__table1.n IN (3, 4))
+WHERE (__table1.x IN (1, 2.5)) AND (__table1.x IN (3, 4))
+WHERE (__table1.x NOT IN (1, 2)) AND (__table1.x NOT IN (3, 4))
+WHERE ((__table1.x = 1) OR (__table1.x = 2)) AND (__table1.y = 3)
+WHERE (__table1.x IN (1, 2)) AND (__table1.x IN (
+WHERE ((rand() % 9) IN (1, 2)) AND ((rand() % 9) IN (3, 4))
+-- kept without the setting
+WHERE (__table1.x IN (1, 2)) AND (__table1.x IN (3, 4))
+-- the values are the same with and without the optimization
+0	28	100	200	200	200	200	100	100	0	0	0	100	100	48	200	333	0	0	0	600	['UInt8']	['UInt8']	['UInt8']
+0	28	100	200	200	200	200	100	100	0	0	0	100	100	48	200	333	0	0	0	600	['UInt8']	['UInt8']	['UInt8']

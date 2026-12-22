@@ -136,6 +136,11 @@ namespace DB
  * will be transformed into
  * SELECT * FROM table WHERE a < 3;
  *
+ * SELECT * FROM table WHERE a IN (1, 2, 3) AND a IN (2, 3, 4) AND a != 3;
+ * -- lists of constants are intersected with each other and with the comparisons
+ * will be transformed into
+ * SELECT * FROM table WHERE a = 2;
+ *
  * SELECT * FROM table WHERE u > 255 AND i > 0;  -- u is UInt8
  * -- out of range: UInt8 cannot exceed 255
  * will be transformed into
