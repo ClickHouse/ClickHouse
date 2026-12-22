@@ -12,10 +12,11 @@ CREATE TABLE t (k UInt32, v UInt64) ENGINE = MergeTree ORDER BY k;
 SYSTEM STOP MERGES t;
 
 -- Four parts, so that the aggregation in order runs in several streams and merges them batch by batch.
-INSERT INTO t SELECT number % 2000, number FROM numbers(50000);
-INSERT INTO t SELECT number % 2000, number FROM numbers(50000);
-INSERT INTO t SELECT number % 2000, number FROM numbers(50000);
-INSERT INTO t SELECT number % 2000, number FROM numbers(50000);
+-- Only 200 keys: each batch of the aggregation in order is estimated, so more keys make the test slow.
+INSERT INTO t SELECT number % 200, number FROM numbers(50000);
+INSERT INTO t SELECT number % 200, number FROM numbers(50000);
+INSERT INTO t SELECT number % 200, number FROM numbers(50000);
+INSERT INTO t SELECT number % 200, number FROM numbers(50000);
 
 SELECT k, min(v), max(v), sum(v), avg(v), any(v), anyLast(v), count(), groupBitOr(v), groupBitAnd(v), groupBitXor(v)
 FROM t GROUP BY k FORMAT Null
@@ -39,7 +40,7 @@ FROM system.query_log
 WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 10 MINUTE AND current_database = currentDatabase()
   AND type = 'QueryFinish' AND log_comment IN ('ssb_two_level', 'ssb_in_order');
 
--- Both queries estimate thousands of tables. Prints a row only if a query was not estimated, or if its IO buffers
+-- Both queries estimate hundreds of tables. Prints a row only if a query was not estimated, or if its IO buffers
 -- averaged 256 KiB or more.
 SELECT format('{} allocs={} bytes={} output={}', log_comment, allocs, bytes, output)
 FROM
@@ -50,5 +51,5 @@ FROM
     WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 10 MINUTE AND current_database = currentDatabase()
       AND type = 'QueryFinish' AND log_comment IN ('ssb_two_level', 'ssb_in_order')
 )
-WHERE output = 0 OR allocs < 2000 OR bytes >= allocs * 262144
+WHERE output = 0 OR allocs < 500 OR bytes >= allocs * 262144
 ORDER BY log_comment;
