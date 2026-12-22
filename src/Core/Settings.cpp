@@ -12444,7 +12444,7 @@ SET allow_experimental_query_plan_document = 1;
 
 RUN PLAN '{"version": 1, "result": "r", "nodes": [{"id": "r", "op": "read", "table": "system.one", "columns": ["dummy"]}]}';
 ```
-)", EXPERIMENTAL, \
+)", EXPERIMENTAL | FEATURE_GATE, \
         {"27.1", false, false, "New setting to allow the `RUN PLAN` query, which runs a query plan that the client gives as a JSON document."}) \
     DECLARE(String, polyglot_dialect, "", R"(
 Source SQL dialect for the polyglot transpiler (e.g. 'sqlite', 'mysql', 'postgresql', 'snowflake', 'duckdb').
