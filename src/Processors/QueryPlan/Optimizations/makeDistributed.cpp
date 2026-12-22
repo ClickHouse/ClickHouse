@@ -50,12 +50,14 @@
 #include <Processors/QueryPlan/WindowStep.h>
 #include <DataTypes/IDataType.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/DistributedPlanLocalObject.h>
 #include <Interpreters/JoinUtils.h>
 #include <Interpreters/inplaceBlockConversions.h>
 #include <Storages/ColumnsDescription.h>
 #include <Storages/SelectQueryInfo.h>
 #include <Storages/StorageInMemoryMetadata.h>
+#include <Storages/StorageProxy.h>
 #include <fmt/ranges.h>
 #include <Poco/Util/AbstractConfiguration.h>
 #include <Common/CurrentThread.h>
@@ -296,6 +298,22 @@ std::optional<PreformattedMessage> getReasonReadCannotBeDistributed(const ReadFr
                 PreformattedMessage::create(
                     "make_distributed_plan does not support a distributed read exposing the {} virtual column", column));
 
+    /// A worker rebuilds the read from the table name alone (`ReadFromMergeTree::deserialize`), so the read must be of that
+    /// table, and the name must resolve to it in a non-internal context, as in a worker's copy of the global context.
+    const auto & data = read->getMergeTreeData();
+    const auto table_id = data.getStorageID();
+    bool resolves_to_read = &read->getStorageSnapshot()->storage == static_cast<const IStorage *>(&data);
+    if (resolves_to_read)
+    {
+        const auto table = DatabaseCatalog::instance().tryGetTable(
+            StorageID(table_id.database_name, table_id.table_name), read->getContext()->getGlobalContext());
+        resolves_to_read = castStorage<MergeTreeData>(table, DeferredTable::Load).get() == &data;
+    }
+    if (!resolves_to_read)
+        return std::make_optional(PreformattedMessage::create(
+            "make_distributed_plan does not support a distributed read of table {}: its name does not resolve to the table being read",
+            table_id.getNameForLogs()));
+
     return std::nullopt;
 }
 
@@ -456,7 +474,7 @@ std::optional<PreformattedMessage> getReasonChildPlanSetsCannotBeShipped(QueryPl
 std::optional<PreformattedMessage>
 getReasonPlanCannotBeDistributed(QueryPlan::Node & root, const QueryPlanOptimizationSettings & optimization_settings)
 {
-    /// The distributed executor takes the query context from the current thread.
+    /// A plan built outside of a query runs locally.
     const auto query_context = CurrentThread::tryGetQueryContext();
     if (!query_context)
         return PreformattedMessage::create("make_distributed_plan requires a query context, and the plan is built outside of a query");
