@@ -37,7 +37,6 @@ private:
 
 public:
     static constexpr auto name = "splitByChar";
-    static constexpr auto signature = "(const String, String, [const NativeInteger]) -> Array(String)";
     static bool isVariadic() { return true; }
     static size_t getNumberOfArguments() { return 0; }
 
@@ -49,16 +48,6 @@ public:
     }
 
     static constexpr auto strings_argument_position = 1uz;
-
-    /// Only `init` throws, for a separator that is not exactly one byte.
-    static std::optional<bool> canThrowIfKnown(const DataTypesWithConstInfo & arguments)
-    {
-        const ColumnConst * separator
-            = !arguments.empty() && arguments[0].column ? checkAndGetColumnConstStringOrFixedString(arguments[0].column) : nullptr;
-        if (!separator)
-            return {};
-        return separator->getValue<String>().size() != 1;
-    }
 
     void init(const ColumnsWithTypeAndName & arguments, bool max_substrings_includes_remaining_string_)
     {
@@ -133,9 +122,9 @@ REGISTER_FUNCTION(SplitByChar)
 Splits a string separated by a specified constant string `separator` of exactly one character into an array of substrings.
 Empty substrings may be selected if the separator occurs at the beginning or end of the string, or if there are multiple consecutive separators.
 
-<Note>
+:::note
 Setting [`splitby_max_substrings_includes_remaining_string`](/reference/settings/session-settings/other#splitby_max_substrings_includes_remaining_string) (default: `0`) controls if the remaining string is included in the last element of the result array when argument `max_substrings > 0`.
-</Note>
+:::
 
 Empty substrings may be selected when:
 - A separator occurs at the beginning or end of the string
@@ -154,9 +143,9 @@ Empty substrings may be selected when:
         "Usage example",
         "SELECT splitByChar(',', '1,2,3,abcde');",
         R"(
-┌─splitByChar(',', '1,2,3,abcde')─┐
-│ ['1','2','3','abcde']           │
-└─────────────────────────────────┘
+┌─splitByChar(⋯2,3,abcde')─┐
+│ ['1','2','3','abcde']    │
+└──────────────────────────┘
         )"
     }
     };

@@ -2,16 +2,25 @@
 
 #include <Interpreters/Aliases.h>
 #include <Interpreters/DatabaseAndTableWithAlias.h>
-#include <Parsers/InDepthNodeVisitor.h>
+#include <Interpreters/InDepthNodeVisitor.h>
 #include <Interpreters/QueryAliasesVisitor.h>
 #include <Interpreters/getTableExpressions.h>
-#include <Parsers/IdentifierSemanticImpl.h>
 
 namespace DB
 {
 
 class ASTIdentifier;
 class ASTSelectQuery;
+
+struct IdentifierSemanticImpl
+{
+    bool special = false;              /// for now it's 'not a column': tables, subselects and some special stuff like FORMAT
+    bool can_be_alias = true;          /// if it's a cropped name it could not be an alias
+    bool covered = false;              /// real (compound) name is hidden by an alias (short name)
+    std::optional<size_t> membership;  /// table position in join
+    String table = {};                 /// store table name for columns just to support legacy logic.
+    bool legacy_compound = false;      /// true if identifier supposed to be comply for legacy |compound()| behavior
+};
 
 /// Static class to manipulate IdentifierSemanticImpl via ASTIdentifier
 struct IdentifierSemantic
@@ -87,7 +96,7 @@ class IdentifierMembershipCollector
 {
 public:
     IdentifierMembershipCollector(const ASTSelectQuery & select, ContextPtr context);
-    [[nodiscard]] std::optional<size_t> getIdentsMembership(ASTPtr ast) const;
+    std::optional<size_t> getIdentsMembership(ASTPtr ast) const;
 
 private:
     std::vector<TableWithColumnNamesAndTypes> tables;

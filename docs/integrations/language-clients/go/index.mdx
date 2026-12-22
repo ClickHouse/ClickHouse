@@ -1,5 +1,5 @@
 ---
-sidebarTitle: 'Go'
+sidebarTitle: 'Overview'
 keywords: ['clickhouse', 'go', 'client', 'golang']
 slug: /integrations/go
 description: 'The Go clients for ClickHouse allows you to connect to ClickHouse using either the Go standard database/sql interface or an optimized native interface.'
@@ -94,9 +94,9 @@ func connect() (driver.Conn, error) {
             Debugf: func(format string, v ...interface{}) {
                 fmt.Printf(format, v)
             },
-            // Checks the server certificate with the root CAs of the system.
-            // A ClickHouse Cloud certificate passes this check.
-            TLS: &tls.Config{},
+            TLS: &tls.Config{
+                InsecureSkipVerify: true,
+            },
         })
     )
 
@@ -168,7 +168,7 @@ clickhouse-go gives you two independent choices: **which API** to use and **whic
 |  | **TCP** (Native protocol, port 9000/9440) | **HTTP** (port 8123/8443) |
 |:---|:---:|:---:|
 | **ClickHouse API** (`clickhouse.Open`) | Default — best performance | Set `Protocol: clickhouse.HTTP` |
-| **`database/sql` API** (`OpenDB` / `sql.Open`) | `clickhouse://host:9440?secure=true` | `https://host:8443?secure=true` |
+| **`database/sql` API** (`OpenDB` / `sql.Open`) | `clickhouse://host:9000` | `http://host:8123` |
 
 **Choosing an API:** Pick the ClickHouse API for maximum performance and the full feature set (progress callbacks, columnar inserts, rich type support). Pick `database/sql` when you need to integrate with ORMs or tools that expect a standard Go database interface.
 
@@ -214,7 +214,7 @@ mkdir my-clickhouse-app && cd my-clickhouse-app
 cat > go.mod <<-END
   module my-clickhouse-app
 
-  go 1.26
+  go 1.21
 
   require github.com/ClickHouse/clickhouse-go/v2 main
 END
@@ -258,7 +258,6 @@ The client supports:
 |  >= 2.3, < 2.41 |       1.18+     |
 |     >= 2.41    |      1.21+      |
 |     >= 2.43    |      1.24+      |
-|     >= 2.50    |      1.26+      |
 
 ## Best practices {#best-practices}
 

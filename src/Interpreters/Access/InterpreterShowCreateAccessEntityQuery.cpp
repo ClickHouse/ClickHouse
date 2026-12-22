@@ -101,7 +101,7 @@ namespace
     ASTPtr getCreateQueryImpl(const Role & role, const AccessControl * access_control, bool attach_mode)
     {
         auto query = make_intrusive<ASTCreateRoleQuery>();
-        query->names = make_intrusive<ASTUserNamesWithHost>(role.getName());
+        query->names.emplace_back(role.getName());
         query->attach = attach_mode;
 
         if (!role.settings.empty())
@@ -181,7 +181,6 @@ namespace
                 auto quota_type_i = static_cast<size_t>(quota_type);
                 create_query_limits.max[quota_type_i] = limits.max[quota_type_i];
             }
-            create_query_limits.profile_events_max = limits.profile_events_max;
             query->all_limits.push_back(create_query_limits);
         }
 
@@ -216,7 +215,7 @@ namespace
             if (!filter.empty())
             {
                 ASTPtr expr = parseRowPolicyFilter(policy.getName(), type, filter);
-                query->addFilter(type, std::move(expr));
+                query->filters.emplace_back(type, std::move(expr));
             }
         }
 
@@ -282,7 +281,7 @@ QueryPipeline InterpreterShowCreateAccessEntityQuery::executeImpl()
     if (startsWith(desc, prefix))
         desc = desc.substr(prefix.length()); /// `desc` always starts with "SHOW ", so we can trim this prefix.
 
-    return QueryPipeline(std::make_shared<SourceFromSingleChunk>(std::make_shared<const Block>(Block{{std::move(column), make_intrusive<DataTypeString>(), desc}})));
+    return QueryPipeline(std::make_shared<SourceFromSingleChunk>(std::make_shared<const Block>(Block{{std::move(column), std::make_shared<DataTypeString>(), desc}})));
 }
 
 
