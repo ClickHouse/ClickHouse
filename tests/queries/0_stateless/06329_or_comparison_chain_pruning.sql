@@ -66,6 +66,17 @@ SELECT '-- constants of the type of a FixedString, and names for an Enum, are co
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM values('s FixedString(2), e Enum8(\'a\' = 1, \'b\' = 2)', ('a', 'a')) WHERE s != toFixedString('a', 2) OR s != toFixedString('b', 2)) WHERE explain LIKE 'WHERE%';
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM values('s FixedString(2), e Enum8(\'a\' = 1, \'b\' = 2)', ('a', 'a')) WHERE e != 'a' OR e != 'b') WHERE explain LIKE 'WHERE%';
 
+SELECT '-- a Date is compared with a DateTime at its midnight, which two dates share in a time zone that skipped a day:';
+SELECT '-- these chains are kept, and they are false for the row';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM values('d Date', ('2011-12-30')) WHERE d != toDateTime('2011-12-31 00:00:00', 'Pacific/Apia') OR d != toDate('2011-12-30')) WHERE explain LIKE 'WHERE%';
+SELECT count() FROM values('d Date', ('2011-12-30')) WHERE d != toDateTime('2011-12-31 00:00:00', 'Pacific/Apia') OR d != toDate('2011-12-30');
+SELECT count() FROM values('d Date', ('2011-12-30')) WHERE d != toDateTime64('2011-12-31 00:00:00', 3, 'Pacific/Apia') OR d != toDate('2011-12-30');
+SELECT count() FROM (SELECT toLowCardinality(toDate('2011-12-30') + number) AS d FROM numbers(1)) WHERE d != toDateTime('2011-12-31 00:00:00', 'Pacific/Apia') OR d != toDate('2011-12-30');
+SELECT count() FROM values('d Date', ('2011-12-30')) WHERE d != toDateTime('2011-12-31 00:00:00', 'Pacific/Apia') OR d != toDate('2011-12-30') SETTINGS optimize_redundant_comparisons = 0;
+SELECT '-- the same for a Date32, which the comparison converts in another way, and the result is the same without the optimization';
+SELECT count() FROM values('d Date32', ('2011-12-30')) WHERE d != toDateTime('2011-12-31 00:00:00', 'Pacific/Apia') OR d != toDate32('2011-12-30');
+SELECT count() FROM values('d Date32', ('2011-12-30')) WHERE d != toDateTime('2011-12-31 00:00:00', 'Pacific/Apia') OR d != toDate32('2011-12-30') SETTINGS optimize_redundant_comparisons = 0;
+
 SELECT '-- the values are the same with and without the optimization';
 SELECT
     countIf(x < 3 OR x < 7), countIf(x = 5 OR x > 3 OR id = 1), countIf(3 > x OR x < 7 OR s = 'a'), countIf(x != 3 OR x > 5),
