@@ -1929,8 +1929,13 @@ IBlocksStreamPtr MergeJoin::getNonJoinedBlocks(
         if (prune_left_columns)
             left_columns_count = table_join->getOutputColumns(JoinTableSide::Left).size();
         chassert(left_columns_count == result_sample_block.columns() - right_columns_to_add.columns());
+        const Block right_block = modifyRightBlock(right_sample_block);
+        VectorWithMemoryTracking<size_t> right_positions;
+        for (size_t position = left_columns_count; position < result_sample_block.columns(); ++position)
+            right_positions.push_back(right_block.getPositionByName(result_sample_block.getByPosition(position).name));
+
         auto non_joined = std::make_unique<NotJoinedMerge>(*this, max_block_size);
-        return std::make_unique<NotJoinedBlocks>(std::move(non_joined), result_sample_block, left_columns_count);
+        return std::make_unique<NotJoinedBlocks>(std::move(non_joined), result_sample_block, left_columns_count, right_positions);
     }
     return nullptr;
 }

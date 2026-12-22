@@ -259,10 +259,11 @@ public:
         virtual ~RightColumnsFiller() = default;
     };
 
+    /// `right_positions[i]` is the position in the block of the filler of column `left_columns_count_ + i` of the result.
     NotJoinedBlocks(std::unique_ptr<RightColumnsFiller> filler_,
               const Block & result_sample_block_,
               size_t left_columns_count_,
-              const JoinRightColumnLabels & right_column_labels = {});
+              const VectorWithMemoryTracking<size_t> & right_positions);
 
     Block nextImpl() override;
 

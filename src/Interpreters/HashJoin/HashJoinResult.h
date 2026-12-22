@@ -13,7 +13,12 @@ public:
         const TableJoin & table_join;
         const JoinRightColumnLabels & right_column_labels;
         const Block & required_right_keys;
-        const std::vector<String> & required_right_keys_sources;
+        /// The position in a left block of the left key that has the values of each column of `required_right_keys`.
+        const VectorWithMemoryTracking<size_t> & required_right_keys_sources;
+        /// The column of `required_right_keys` that is the `ASOF` key. The matched rows have it already.
+        std::optional<size_t> required_asof_key;
+        /// The columns of a left block that the result has.
+        const VectorWithMemoryTracking<bool> & is_left_column_of_result;
 
         size_t max_joined_block_rows = 0;
         size_t max_joined_block_bytes = 0;

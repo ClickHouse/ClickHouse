@@ -985,26 +985,15 @@ ColumnPtr filterWithBlanks(ColumnPtr src_column, IColumn::FilterView filter, boo
 NotJoinedBlocks::NotJoinedBlocks(std::unique_ptr<RightColumnsFiller> filler_,
                      const Block & result_sample_block_,
                      size_t left_columns_count_,
-                     const JoinRightColumnLabels & right_column_labels)
+                     const VectorWithMemoryTracking<size_t> & right_positions)
     : filler(std::move(filler_))
     , saved_block_sample(filler->getEmptyBlock())
     , result_sample_block(materializeBlock(result_sample_block_))
     , left_columns_count(left_columns_count_)
 {
-    /// `saved_block_sample` may contains non unique column names, get any of them
-    /// (e.g. in case of `... JOIN (SELECT a, a, b FROM table) as t2`)
-    for (const auto & [right_name, right_pos] : saved_block_sample.getIndexByName())
-    {
-        const String column_name = right_column_labels.get(right_name);
-
-        /// `result_sample_block` may contains non unique column names, need to set index for all of them
-        for (size_t result_pos = left_columns_count; result_pos < result_sample_block.columns(); ++result_pos)
-        {
-            const auto & result_name = result_sample_block.getByPosition(result_pos).name;
-            if (result_name == column_name)
-                setRightIndex(right_pos, result_pos);
-        }
-    }
+    /// Several columns of the result can read one column of the filler. The first gets it, the others get a copy.
+    for (size_t i = 0; i < right_positions.size(); ++i)
+        setRightIndex(right_positions[i], left_columns_count + i);
 
     if (left_columns_count + column_indices_right.size() + same_result_keys.size() != result_sample_block.columns())
     {

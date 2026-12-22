@@ -20,6 +20,7 @@ JoinResultPtr HashJoinMethods<KIND, STRICTNESS, MapsTemplate>::joinBlockImpl(
     const HashJoin & join,
     ScatteredBlock block,
     const Block & block_with_columns_to_add,
+    const VectorWithMemoryTracking<size_t> & columns_to_add_saved_positions,
     JoinProbe::LeftBlockState & left_block_state,
     bool is_join_get)
 {
@@ -52,6 +53,7 @@ JoinResultPtr HashJoinMethods<KIND, STRICTNESS, MapsTemplate>::joinBlockImpl(
     AddedColumns added_columns(
         block,
         block_with_columns_to_add,
+        columns_to_add_saved_positions,
         join.savedBlockSample(),
         join,
         join_features.is_asof_join ? disjuncts[0].columns.key_columns.back() : nullptr,
@@ -117,6 +119,8 @@ JoinResultPtr HashJoinMethods<KIND, STRICTNESS, MapsTemplate>::joinBlockImpl(
             join.right_column_labels,
             join.required_right_keys,
             join.required_right_keys_sources,
+            join.requiredAsofKey(),
+            join.is_left_column_of_result,
             join.max_joined_block_rows,
             join.max_joined_block_bytes,
             emit_bytes_per_row,

@@ -381,6 +381,7 @@ public:
     bool anyTakeLastRow() const override { return any_take_last_row; }
 
     const ColumnWithTypeAndName & rightAsofKeyColumn() const;
+    size_t rightAsofKeySavedPosition() const { return getSavedPosition(*rightAsofKey()); }
 
     /// Different types of keys for maps.
     #define APPLY_FOR_JOIN_VARIANTS(M) \
@@ -771,7 +772,8 @@ public:
         storage_join_lock = std::move(rwlock_holder);
     }
 
-    void reuseJoinedData(const HashJoin & join);
+    /// `build_positions[i]` is the position in the right header of `join` of column `i` of the right header of this join.
+    void reuseJoinedData(const HashJoin & join, const VectorWithMemoryTracking<size_t> & build_positions);
 
     RightTableDataPtr getJoinedData() const { return data; }
     /// With `restructure`, the blocks have the layout and the nullability of the right header. Without it, they have
@@ -879,10 +881,18 @@ private:
     /// The positions in `right_sample_block` of the columns of `right_table_keys` and of `sample_block_with_columns_to_add`.
     VectorWithMemoryTracking<size_t> right_table_keys_positions;
     VectorWithMemoryTracking<size_t> columns_to_add_positions;
+    /// The position in the saved sample of each column of `right_sample_block` that the data saves.
+    VectorWithMemoryTracking<std::optional<size_t>> saved_positions;
+    /// The positions in the saved sample of the columns of `sample_block_with_columns_to_add`.
+    VectorWithMemoryTracking<size_t> columns_to_add_saved_positions;
     /// Block with key columns right-side table keys that are needed in result (would be attached after joined columns).
     Block required_right_keys;
-    /// Left table column names that are sources for required_right_keys columns
-    std::vector<String> required_right_keys_sources;
+    /// For each column of `required_right_keys`: its position in `right_sample_block`, and the position in a left block
+    /// of the left key that has its values.
+    VectorWithMemoryTracking<size_t> required_right_keys_positions;
+    VectorWithMemoryTracking<size_t> required_right_keys_sources;
+    /// The columns of a left block that the result of the join has.
+    VectorWithMemoryTracking<bool> is_left_column_of_result;
 
     std::optional<HashJoinMixedCondition> mixed_condition;
 
@@ -942,13 +952,24 @@ private:
 
     void initRightBlockStructure(Block & saved_block_sample, VectorWithMemoryTracking<size_t> & saved_columns_positions);
     bool addBlockToJoinImpl(const Block & source_block, JoinBuildContext context, bool is_saved_block);
-    /// The position in the saved sample of a column of `right_sample_block`. The join was built from this header.
+    /// Fills `required_right_keys`: the keys of the result that have the values of their left keys.
+    void initRequiredRightKeys(const VectorWithMemoryTracking<bool> & is_right_column_of_result);
+    void moveKeysThatCannotBeRestoredFromLeft();
+    /// The position in `right_sample_block` of the `ASOF` key, if the join is an `ASOF` join.
+    std::optional<size_t> rightAsofKey() const;
+    /// The column of `required_right_keys` that is the `ASOF` key, if any.
+    std::optional<size_t> requiredAsofKey() const;
+    /// Finds the columns of `right_sample_block` in the saved sample of `data`.
+    /// `build_positions[i]` is the position of column `i` in the right header that built `data`.
+    void bindSavedColumns(const VectorWithMemoryTracking<size_t> & build_positions);
+    /// The position in the saved sample of a column of `right_sample_block`.
     size_t getSavedPosition(size_t right_position) const;
     /// The same for every column of `right_sample_block`. The join saves all of them.
     VectorWithMemoryTracking<size_t> getSavedPositionsOfRightHeader() const;
     /// A block of the right header from the columns of a stored block.
+    /// `positions[i]` is the position in the stored block of column `i` of the right header.
     Block restoreRightBlock(
-        const Block & saved_sample, const Columns & saved_columns, const VectorWithMemoryTracking<size_t> & saved_positions) const;
+        const Block & saved_sample, const Columns & saved_columns, const VectorWithMemoryTracking<size_t> & positions) const;
     /// Compares the keys of `left_block` with the keys of the right header, and checks the conditions of the two sides.
     void checkTypesOfClauseColumns(const Block & left_block, bool check_conditions) const;
 

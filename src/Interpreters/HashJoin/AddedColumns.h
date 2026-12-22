@@ -151,6 +151,7 @@ public:
     AddedColumns(
         const ScatteredBlock & left_block_,
         const Block & block_with_columns_to_add,
+        const VectorWithMemoryTracking<size_t> & columns_to_add_saved_positions,
         const Block & saved_block_sample,
         const HashJoin & join,
         const IColumn * left_asof_key_,
@@ -175,31 +176,22 @@ public:
         columns.reserve(num_columns_to_add);
         lazy_output.type_name.reserve(num_columns_to_add);
 
-        std::vector<size_t> right_indexes;
+        /// The position in `saved_block_sample` of each added column.
+        std::vector<size_t> right_indexes(columns_to_add_saved_positions.begin(), columns_to_add_saved_positions.end());
         right_indexes.reserve(num_columns_to_add);
 
         lazy_output.join_data_sorted = join.getJoinedData()->sorted;
         lazy_output.stored_columns = join.getJoinedData()->stored_columns_index->blocksData();
 
         for (const auto & src_column : block_with_columns_to_add)
-        {
-            /// Column names `src_column.name` and `qualified_name` can differ for StorageJoin,
-            /// because it uses not qualified right block column names
-            auto qualified_name = join.rightColumnLabels().get(src_column.name);
-            /// Don't insert column if it's in left block
-            if (!left_block.has(qualified_name))
-                addColumn(src_column);
-        }
+            addColumn(src_column);
 
         if (left_asof_key_)
         {
-            const ColumnWithTypeAndName & right_asof_column = join.rightAsofKeyColumn();
-            addColumn(right_asof_column);
+            addColumn(join.rightAsofKeyColumn());
+            right_indexes.push_back(join.rightAsofKeySavedPosition());
             left_asof_key = left_asof_key_;
         }
-
-        for (auto & tn : lazy_output.type_name)
-            right_indexes.push_back(saved_block_sample.getPositionByName(tn.name));
 
         nullable_column_ptrs.resize(right_indexes.size(), nullptr);
         for (size_t j = 0; j < right_indexes.size(); ++j)

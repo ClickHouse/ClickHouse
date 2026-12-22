@@ -410,17 +410,22 @@ HashJoinPtr StorageJoin::getJoinLocked(
         const size_t key_position = std::distance(clause_spec.keys.begin(), it);
         left_key_names_resorted.push_back(key_names_left[key_position]);
         clause.left_keys.push_back(it->left);
+        clause.right_keys.push_back(it->right);
     }
 
     /// The blocks of the join keep the names of the table. The join gives the names of the query to its result.
     analyzed_join->setRightKeys(key_names);
     analyzed_join->setLeftKeys(left_key_names_resorted);
+    /// One column of the table for each column of the right header of the query, so the positions of the
+    /// join specification are positions in this header.
     Block right_sample_block;
+    /// The position in the header of the table of each column of `right_sample_block`.
+    VectorWithMemoryTracking<size_t> build_positions;
     for (const auto & [storage_name, _] : query_columns)
-        if (!right_sample_block.has(storage_name))
-            right_sample_block.insert(build_spec.storage_header->getByName(storage_name));
-    for (const auto & key_name : key_names)
-        clause.right_keys.push_back(right_sample_block.getPositionByName(key_name));
+    {
+        build_positions.push_back(build_spec.storage_header->getPositionByName(storage_name));
+        right_sample_block.insert(build_spec.storage_header->getByPosition(build_positions.back()));
+    }
     HashJoinPtr join_clone = HashJoin::create(
         analyzed_join,
         std::make_shared<const Block>(std::move(right_sample_block)),
@@ -432,7 +437,7 @@ HashJoinPtr StorageJoin::getJoinLocked(
 
     RWLockImpl::LockHolder holder = tryLockTimed(rwlock, RWLockImpl::Read, query_id, Poco::Timespan(acquire_timeout.count() * 1000));
     join_clone->setLock(holder);
-    join_clone->reuseJoinedData(*join);
+    join_clone->reuseJoinedData(*join, build_positions);
 
     return join_clone;
 }

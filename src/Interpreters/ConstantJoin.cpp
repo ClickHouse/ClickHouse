@@ -948,7 +948,10 @@ IBlocksStreamPtr ConstantJoin::getNonJoinedBlocks(const Block &, const Block & r
 
     auto filler = std::make_unique<ConstantJoinUnmatchedRightRowsFiller>(*this, max_block_size);
     size_t left_columns_count = result_sample_block.columns() - right_sample_block.columns();
-    return std::make_shared<NotJoinedBlocks>(std::move(filler), result_sample_block, left_columns_count);
+    /// The result has the columns of the right header in their order, after the left columns.
+    VectorWithMemoryTracking<size_t> right_positions(right_sample_block.columns());
+    iota(right_positions.data(), right_positions.size(), size_t(0));
+    return std::make_shared<NotJoinedBlocks>(std::move(filler), result_sample_block, left_columns_count, right_positions);
 }
 
 }
