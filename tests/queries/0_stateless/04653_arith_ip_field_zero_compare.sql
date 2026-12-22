@@ -36,8 +36,8 @@ DROP TABLE IF EXISTS u32g2;
 
 -- Numeric key, IP constant. Granularity 1 makes every granule a min == max interval, which is the
 -- only way `plus`/`minus` reach the equal-endpoints fast path.
-CREATE TABLE u32g1 (a UInt32) ENGINE = MergeTree ORDER BY a SETTINGS index_granularity = 1;
-CREATE TABLE u32g4 (a UInt32) ENGINE = MergeTree ORDER BY a SETTINGS index_granularity = 4;
+CREATE TABLE u32g1 (a UInt32) ENGINE = MergeTree ORDER BY a SETTINGS index_granularity = 1, add_minmax_index_for_numeric_columns = 0;
+CREATE TABLE u32g4 (a UInt32) ENGINE = MergeTree ORDER BY a SETTINGS index_granularity = 4, add_minmax_index_for_numeric_columns = 0;
 CREATE TABLE ou32 (a UInt32) ENGINE = Log;
 INSERT INTO u32g1 VALUES (10), (20), (30), (40);
 INSERT INTO u32g4 VALUES (10), (20), (30), (40);
@@ -46,7 +46,7 @@ INSERT INTO ou32 VALUES (10), (20), (30), (40);
 -- A second, non-vacuous granularity for the numeric-key control. `u32g4` holds four rows at
 -- granularity 4, i.e. a single granule, so a granule assertion there could only ever read `1/1`;
 -- eight rows at granularity 2 give four real granules instead.
-CREATE TABLE u32g2 (a UInt32) ENGINE = MergeTree ORDER BY a SETTINGS index_granularity = 2;
+CREATE TABLE u32g2 (a UInt32) ENGINE = MergeTree ORDER BY a SETTINGS index_granularity = 2, add_minmax_index_for_numeric_columns = 0;
 INSERT INTO u32g2 VALUES (10), (20), (30), (40), (50), (60), (70), (80);
 
 -- IP key, numeric constant.
@@ -58,7 +58,7 @@ INSERT INTO oip4g1 VALUES (toIPv4('1.0.0.1'));
 -- IP key with four distinct granules, plus a `UInt32` control holding the identical bit values.
 CREATE TABLE ip4 (a IPv4) ENGINE = MergeTree ORDER BY a SETTINGS index_granularity = 1;
 CREATE TABLE oip4 (a IPv4) ENGINE = Log;
-CREATE TABLE ctl32 (a UInt32) ENGINE = MergeTree ORDER BY a SETTINGS index_granularity = 1;
+CREATE TABLE ctl32 (a UInt32) ENGINE = MergeTree ORDER BY a SETTINGS index_granularity = 1, add_minmax_index_for_numeric_columns = 0;
 INSERT INTO ip4 VALUES (toIPv4('1.2.3.4')), (toIPv4('2.0.0.0')), (toIPv4('3.0.0.0')), (toIPv4('200.1.1.1'));
 INSERT INTO oip4 VALUES (toIPv4('1.2.3.4')), (toIPv4('2.0.0.0')), (toIPv4('3.0.0.0')), (toIPv4('200.1.1.1'));
 INSERT INTO ctl32 VALUES (16909060), (33554432), (50331648), (3355508993);
