@@ -1,0 +1,129 @@
+---
+slug: /clickstack/observability/demo-days/2026/2026-12-10
+title: 'Demo days - 2026-12-10'
+sidebarTitle: '2026-12-10'
+description: 'ClickStack demo days for 2026-12-10'
+doc_type: 'guide'
+keywords: ['ClickStack', 'Demo days']
+canonical: "https://clickhouse.com/docs/clickstack/demo-days/2026/2026-12-10"
+---
+
+## Observability Apps improvements ahead of beta {#observability-apps-improvements-ahead-of-beta}
+
+*Demo by [@pulpdrew](https://github.com/pulpdrew)*
+
+<iframe width="768" height="432" src="https://www.youtube.com/embed/_v23exBbSEk" title="YouTube video player" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe>
+
+A batch of mostly small changes to Observability Apps, in preparation for the beta. The beta announcement covers what Apps are and what they're for: [Announcing Observability Apps in beta](https://clickhouse.com/blog/announcing-observability-apps-in-beta).
+
+The getting-started checklist now has a **Build an app** task. If generative AI isn't enabled yet, it takes you to the Apps listing page, which tells you how to turn it on. Once it is enabled, the task starts a build from one of the new built-in prompts.
+
+Those built-in system prompts come from Alex: a system overview, **Apps guide & ideas**, and **Service and infrastructure map**. The guide builds an overview of what Apps can do and then suggests apps you could build against your own data, written as prompts you can reuse.
+
+Apps can copy to the clipboard now. The sandbox used to block it, so an app that called the browser's clipboard function got nothing. We patch the existing `window` copy function instead, keeping the sandbox, and show a host notification whenever something is copied, so an app can't quietly put something on your clipboard in the background. Apps that already reached for the standard clipboard path start working without any change.
+
+If you navigate away from an app while it's building, the notification that the build is ready now reaches you wherever you are in the product, with a link back to the app. That was Mike's idea, for builds that take a while.
+
+A short prompt can be expanded before you build from it. The magic wand hands the prompt to the agent, which knows what an app can do, and gets back something more specific that you can edit, keeping the parts you want and dropping the rest. It's a lightweight plan mode, and it's still being refined. With an empty box it generates a prompt from a set of ideas and themes. Javier's idea.
+
+Previously, if the API restarted during a build, the build stopped and you had to send the same prompt again. Builds now retry on the client. If you're still on the build page, the build restarts on its own. It loses the progress it had, because the context is gone and nothing partial is persisted, but you don't have to do anything.
+
+If you've navigated away, or if someone else is looking at a build that failed, there's a **Try Again** button. When the person who retries isn't the person who sent the prompt, the chat records that, and the agent is told who submitted the prompt, who retried it, and whether any partial state was written to the app during the failed run, so it doesn't apply the same edits twice.
+
+**Related PRs:** [#3929](https://github.com/ClickHouse/ClickStack/pull/3929) Add an extension point for onboarding checklist tasks. none in the open source repository, Apps are part of ClickHouse Observability. #3929 is adjacent, and covers the checklist side: it moves the onboarding task list into an extension point so a downstream build can add a product task such as “Build an app” without editing the task ids, the task registry and the completion hook together.
+
+## Ad hoc filters from pie slices and bars {#ad-hoc-filters-for-pie-slices-and-bars}
+
+*Demo by [@pulpdrew](https://github.com/pulpdrew)*
+
+<iframe width="768" height="432" src="https://www.youtube.com/embed/_v23exBbSEk?start=286" title="YouTube video player" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe>
+
+Clicking a value on a dashboard tile already turned it into an ad hoc filter condition on search tiles, table cells and time chart series. Pie and categorical bar tiles didn't offer it. Clicking a slice or a bar now pins the same tooltip the time chart uses, with **Filter for this series** and, for single-key groups, **Exclude this series**.
+
+The actions only appear when an ad hoc filter reaches the tile and the slice can be expressed exactly. If the query groups by something that isn't in the slice label, a numeric or `DateTime` group-by for example, filtering on the label alone would match more than the slice, so nothing is offered.
+
+PromQL slices filter on their real labels. Reducing a range query to one value per series used to drop `promqlSeriesLabels`, which left `__name__` as the only thing to filter on. The reduction keeps them now, the same as line charts.
+
+**Related PRs:** [#3922](https://github.com/ClickHouse/ClickStack/pull/3922) Filter pie chart slices and bar chart bars into ad hoc dashboard filters
+
+## API key access for ClickHouse Observability {#api-key-access-for-clickhouse-observability}
+
+*Demo by [@brandon-pereira](https://github.com/brandon-pereira)*
+
+<iframe width="768" height="432" src="https://www.youtube.com/embed/_v23exBbSEk?start=316" title="YouTube video player" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe>
+
+The ClickStack MCP server and API keys now support ClickHouse Observability. Previously the MCP server worked against self-managed ClickStack only, which is what was shown here a couple of weeks ago.
+
+To use it, open the agent section of your ClickHouse Observability instance and create an API key. The generic query endpoint is the piece that was blocking the rollout before, and you can now enable it and attach it to a key. Once it's attached, queries run through that key.
+
+This is live, so it's worth trying on your own instance.
+
+**Related PRs:** [#3869](https://github.com/ClickHouse/ClickStack/pull/3869) Let org API keys be restricted to MCP or the External API. none in the open source repository, this is cloud-side key management for ClickHouse Observability. #3869 is adjacent, and covers the key model here: an organisation API key can be created for MCP only or for the External API only, so a key handed to an agent can't also call `/api/v2` and read connections the MCP tools deliberately hide. A key on the wrong surface gets a 403 with a reason rather than a 401.
+
+## Usage dashboard with ingestion limits and alerts {#usage-dashboard-with-ingestion-limits-and-alerts}
+
+*Demo by [@nohupped](https://github.com/nohupped)*
+
+<iframe width="768" height="432" src="https://www.youtube.com/embed/_v23exBbSEk?start=371" title="YouTube video player" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe>
+
+This is the first version of a usage dashboard and the usage alerts that go with it, so you can see ingestion volume without waiting for a bill.
+
+Usage is reported by calendar month rather than billing month. The billing dates aren't available from the control plane, so the calendar month is what we can show today.
+
+The dashboard is provisioned when ClickStack is provisioned for a team, and tagged as a system dashboard, which makes it read only. The tiles and the metrics the alerts run on can't be changed, and the alerting part is the only thing you can edit.
+
+There are five tiles. Logs ingested reads the collectors' ingest size in bytes, filtered to the logs signal, so a limit can be set in KB, MB, GB or TB. Metrics have no byte volume to read, so that tile counts ingested data points, a metric the collector already exposes, and its limits are a count in millions or billions.
+
+Alerts are created the way they are on any saved dashboard, using the alerting module already in ClickStack, so nothing about it feels bolted on. The alert form is where it differs: there's a daily limit and a monthly limit, each with its own unit, and either can be set, changed or removed. Notifications go to the same email and webhook channels as any other alert.
+
+The time control adds a **This month** option for the current calendar month, and an alert can only be set while that's selected. On any other range the alert controls are greyed out, so you're not setting a limit while looking at a month that has already ended.
+
+In the demo it ran on a local stack against a test payload rather than a hosted instance, and the first version was up for review at the time. We'd like feedback on the shape of it, in chat or on the PR, including whether any of it should work differently.
+
+**Related PRs:** none found in the open source repository. The dashboard is provisioned with ClickHouse Observability, and its first version was still in review at the time of the demo
+
+## Saved searches keep their time range {#saved-searches-keep-their-time-range}
+
+*Demo by [@brandon-pereira](https://github.com/brandon-pereira)*
+
+<iframe width="768" height="432" src="https://www.youtube.com/embed/_v23exBbSEk?start=679" title="YouTube video player" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe>
+
+Previously, saving a search while live tailing over the last hour opened it at 15 minutes, live tail's default. A saved search now stores the range it was saved with and opens with it. It's a small change that several people had asked for.
+
+A stored range that live tail supports, 1 minute to 6 hours, opens in live tail at that interval. A longer range opens as the past N ending now, with live tail off, the same approach dashboards take with `savedDateRange`. A link that already carries a time, an alert link for example, still wins.
+
+Only a range that reads as “the past N” is stored. A window in the past, brushed on the histogram, is never saved, and updating from one keeps whatever was stored already. The save modal says what the search will open with, so there's no guessing.
+
+This is an open source contribution from [@Asheesh7298](https://github.com/Asheesh7298). A few follow-ups are deliberately left out of it: external API v2, MCP and the CLI don't carry the field yet, and the range isn't kept relative in the URL after opening, so a copied link is still a fixed window.
+
+**Related PRs:** [#3593](https://github.com/ClickHouse/ClickStack/pull/3593) Open saved searches with a saved default time range
+
+## PagerDuty EU endpoint {#pagerduty-eu-endpoint}
+
+*Demo by [@jordan-simonovski](https://github.com/jordan-simonovski)*
+
+<iframe width="768" height="432" src="https://www.youtube.com/embed/_v23exBbSEk?start=726" title="YouTube video player" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe>
+
+The PagerDuty integration can now send to PagerDuty's EU endpoint. Previously only the US endpoint was available, which doesn't work for an EU account, and that ruled the integration out for a good number of EU customers.
+
+It's a straightforward change, and it's live for users.
+
+**Related PRs:** none found in the open source repository, this is a change to the managed PagerDuty integration
+
+## Settings sidebar with search {#settings-sidebar-with-search}
+
+*Demo by [@jordan-simonovski](https://github.com/jordan-simonovski)*
+
+<iframe width="768" height="432" src="https://www.youtube.com/embed/_v23exBbSEk?start=752" title="YouTube video player" frameborder="0" allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe>
+
+Team settings has moved from six tabs to a sidebar, grouped into Data, Team, Alerting and Developer, with one page per setting.
+
+The search box matches page names, descriptions and keywords, and also the settings registered inside a page. Typing `parallelize` opens Query settings, scrolls to **Parallelize queries when possible** and highlights it.
+
+Ingestion, personal and organisation API keys now share one API keys page, which links to the Cloud API reference and the Terraform provider docs. Below 860px a searchable select replaces the sidebar. Old `?tab=` values and section anchors redirect to the matching page, so existing links and bookmarks still land in the right place.
+
+The same settings are reachable from Cmd+K, which Mike wired up a week earlier, and the new pages are registered there too. Each new page still has to be added to that menu by hand, so there's work worth doing on how components make themselves discoverable from Cmd+K as more of them land.
+
+The point of the regrouping is that a user can tell where a setting lives from the sidebar rather than from which tab it ended up on.
+
+**Related PRs:** [#3707](https://github.com/ClickHouse/ClickStack/pull/3707) Find settings and preferences from the Cmd+K menu, [#3820](https://github.com/ClickHouse/ClickStack/pull/3820) Team settings sidebar with search and one page per setting
