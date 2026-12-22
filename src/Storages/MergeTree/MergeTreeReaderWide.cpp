@@ -1139,12 +1139,24 @@ NameSet MergeTreeReaderWide::getStreamsOfDroppedColumns()
     if (dropped_columns.empty())
         return {};
 
-    /// Other columns of the part read only their own streams, then the counts, costly for a part with many streams, are not needed.
-    bool reads_dropped_column = false;
-    for (size_t i = 0; i < columns_to_read.size() && !reads_dropped_column; ++i)
-        reads_dropped_column = !isColumnDroppedByPendingMutation(i) && isOfDroppedColumn(columns_to_read[i].name);
+    /// Other columns read only their own streams, so skip the stream counts, which are costly for a part with many streams.
+    /// A subcolumn of a collected `Nested` `n` (`n.size0`) reads the streams of its leaves, some of which can be dropped.
+    auto reads_dropped_column = [&](const NameAndTypePair & column)
+    {
+        if (isOfDroppedColumn(column))
+            return true;
+        if (data_part_info_for_read->getColumnsDescription().hasPhysical(column.getNameInStorage()))
+            return false;
+        auto nested_prefix = column.getNameInStorage() + '.';
+        auto is_dropped_leaf = [&](const String & dropped) { return dropped.starts_with(nested_prefix); };
+        return std::ranges::any_of(dropped_columns, is_dropped_leaf);
+    };
 
-    if (!reads_dropped_column)
+    bool has_read_of_dropped_column = false;
+    for (size_t i = 0; i < columns_to_read.size() && !has_read_of_dropped_column; ++i)
+        has_read_of_dropped_column = !isColumnDroppedByPendingMutation(i) && reads_dropped_column(columns_to_read[i]);
+
+    if (!has_read_of_dropped_column)
         return {};
 
     /// The same streams as the mutation removes: those that no other column of the part uses.
@@ -1184,7 +1196,7 @@ std::optional<String> MergeTreeReaderWide::getStreamName(
 
     /// A stream name cannot tell its column (`n%2Ea%2Eb%2Ec.x` of a kept `n.a` with the element `b.c` or of a dropped `n.a.b`),
     /// so only a column read in place of a dropped one, which reads no streams of kept columns, has them hidden.
-    if (stream_name && !stream_prefixes_of_dropped_columns.empty() && isOfDroppedColumn(name_and_type.name))
+    if (stream_name && !stream_prefixes_of_dropped_columns.empty() && isOfDroppedColumn(name_and_type))
     {
         auto file_name = ISerialization::getFileNameForStream(name_and_type, substream_path, ISerialization::StreamFileNameSettings(*storage_settings));
         auto is_named_after = [&](const String & prefix) { return isStreamNamedAfter(file_name, prefix); };
@@ -1194,13 +1206,18 @@ std::optional<String> MergeTreeReaderWide::getStreamName(
     return stream_name;
 }
 
-bool MergeTreeReaderWide::isOfDroppedColumn(const String & name) const
+bool MergeTreeReaderWide::isOfDroppedColumn(const NameAndTypePair & name_and_type) const
 {
-    /// The longest column of the part that `name` is or is a subcolumn of: `n.a.size0` is of `n.a`.
-    const auto & part_columns = data_part_info_for_read->getColumnsDescription();
-    for (String column_name = name;;)
+    /// A subcolumn of a column of the part is of that column: `n.a.b.c` of a kept `n.a` with the element `b.c`, not of a dropped `n.a.b`.
+    const auto & stored_columns = data_part_info_for_read->getColumnsDescription();
+    if (stored_columns.hasPhysical(name_and_type.getNameInStorage()))
+        return isColumnDroppedByPendingMutation(name_and_type.getNameInStorage());
+
+    /// Otherwise the longest column of the part that the name is or starts with: a re-added `n.d` is of the dropped `n.d`.
+    String column_name = name_and_type.name;
+    while (true)
     {
-        if (part_columns.hasPhysical(column_name))
+        if (stored_columns.hasPhysical(column_name))
             return isColumnDroppedByPendingMutation(column_name);
 
         auto pos = column_name.rfind('.');

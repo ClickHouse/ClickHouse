@@ -200,7 +200,7 @@ private:
     bool isReadWithTypeInPart(const NameAndTypePair & name_and_type) const;
 
     /// The streams of the part that only columns dropped by a pending mutation use, so the mutation will remove them.
-    /// Empty if no column read is of a dropped one (see `isOfDroppedColumn`). Also fills `stream_prefixes_of_dropped_columns`.
+    /// Empty if no column read can meet streams of a dropped one. Also fills `stream_prefixes_of_dropped_columns`.
     NameSet getStreamsOfDroppedColumns();
 
     /// The name of the stream in the part, or nothing if the part doesn't have it or it is in `streams_of_dropped_columns`.
@@ -209,8 +209,8 @@ private:
     /// `file_name` is `prefix` or a substream of it.
     static bool isStreamNamedAfter(const String & file_name, const String & prefix);
 
-    /// `name` is a column of the part, or a subcolumn of one, that a pending mutation drops.
-    bool isOfDroppedColumn(const String & name) const;
+    /// `name_and_type` is read from a column of the part that a pending mutation drops.
+    bool isOfDroppedColumn(const NameAndTypePair & name_and_type) const;
 
     /// Read as if the part doesn't have them, the same as after the mutation.
     NameSet streams_of_dropped_columns;
