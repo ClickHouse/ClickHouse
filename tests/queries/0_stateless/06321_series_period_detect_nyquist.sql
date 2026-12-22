@@ -34,3 +34,9 @@ SELECT countIf(seriesPeriodDetectFFT(arrayFlatten(arrayWithConstant(number + 2, 
 -- Removing the offset must not round away small samples next to a large outlier, wherever it is.
 WITH arrayConcat([18014398509481984.0, 0., -1., 0.], arrayFlatten(arrayWithConstant(63, [1., 0., -1., 0.]))) AS a
 SELECT seriesPeriodDetectFFT(a), seriesPeriodDetectFFT(arrayRotateLeft(a, 1));
+
+-- Large integers must not be rounded before the offset is removed.
+WITH toUInt64(9007199254740992) AS x SELECT seriesPeriodDetectFFT([0, 5, 0, 14]), seriesPeriodDetectFFT([x, x + 5, x, x + 14]);
+WITH toInt64(-9007199254740992) AS x SELECT seriesPeriodDetectFFT([x, x - 5, x, x - 14]), toTypeName([x, x - 5, x, x - 14]);
+SELECT seriesPeriodDetectFFT([18446744073709551614, 18446744073709551615, 18446744073709551614, 18446744073709551615]);
+SELECT seriesPeriodDetectFFT([-9223372036854775808, 9223372036854775807, -9223372036854775808, 9223372036854775807]);

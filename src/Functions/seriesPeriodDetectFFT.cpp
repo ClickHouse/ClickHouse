@@ -15,6 +15,7 @@
 #    include <cmath>
 #    include <complex>
 #    include <limits>
+#    include <type_traits>
 #    include <Columns/ColumnArray.h>
 #    include <Columns/ColumnsNumber.h>
 #    include <DataTypes/DataTypeArray.h>
@@ -130,30 +131,34 @@ public:
             return true;
         }
 
-        VectorWithMemoryTracking<Float64> src;
-        src.reserve(len);
-        double min = std::numeric_limits<double>::infinity();
-        double max = -std::numeric_limits<double>::infinity();
+        /// Integers are kept as they are until the offset is subtracted: `Float64` would round the large ones.
+        using Value = std::conditional_t<std::is_floating_point_v<T>, Float64, T>;
+        using Limits = std::numeric_limits<Value>;
+        Value min = Limits::has_infinity ? Limits::infinity() : Limits::max();
+        Value max = Limits::has_infinity ? -Limits::infinity() : Limits::lowest();
         for (size_t i = start; i < end; ++i)
         {
-            src.push_back(static_cast<Float64>(src_vec[i]));
-            min = std::min(min, src.back());
-            max = std::max(max, src.back());
+            min = std::min(min, static_cast<Value>(src_vec[i]));
+            max = std::max(max, static_cast<Value>(src_vec[i]));
         }
 
-        if (std::isfinite(min) && std::isfinite(max))
-        {
-            /// A constant offset affects only the zero frequency, which is not used, but the FFT round-off it causes
-            /// can exceed a weak signal. The value of the range closest to zero is subtracted: it does not increase any
-            /// magnitude, so an outlier cannot make the small samples lose precision.
-            const double offset = std::clamp(0.0, min, max);
-            if (offset != 0)
-                for (auto & value : src)
-                    value -= offset;
+        /// A constant offset affects only the zero frequency, which is not used, but the FFT round-off it causes
+        /// can exceed a weak signal. The value of the range closest to zero is subtracted: it does not increase any
+        /// magnitude, so integers cannot overflow and an outlier cannot make the small samples lose precision.
+        const bool is_finite = std::isfinite(min) && std::isfinite(max);
+        const Value offset = is_finite ? std::clamp(Value(0), min, max) : Value(0);
+        auto subtract_offset = [offset](Value value) { return static_cast<Float64>(static_cast<Value>(value - offset)); };
 
+        VectorWithMemoryTracking<Float64> src;
+        src.reserve(len);
+        for (size_t i = start; i < end; ++i)
+            src.push_back(subtract_offset(static_cast<Value>(src_vec[i])));
+
+        if (is_finite)
+        {
             /// Scale extreme inputs by a common power of two before FFT butterflies can overflow
             /// or the Nyquist adjustment can underflow. Only relative amplitudes matter.
-            const double peak = std::max(max - offset, offset - min);
+            const double peak = std::max(std::abs(subtract_offset(min)), std::abs(subtract_offset(max)));
             if (peak > 0 && (peak > 0x1p500 || peak < 0x1p-500))
             {
                 const int exponent = std::ilogb(peak);
