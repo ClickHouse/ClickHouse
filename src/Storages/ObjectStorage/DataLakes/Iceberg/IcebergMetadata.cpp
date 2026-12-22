@@ -228,15 +228,10 @@ void rejectGeoTypesIfNotAllowed(const NamesAndTypesList & schema, const ContextP
     { return type.getCustomName() && type.getCustomName()->getName() == "Geometry"; };
 
     for (const auto & column : schema)
-    {
-        bool found = is_geo(*column.type);
-        if (!found)
-            column.type->forEachChild([&](const IDataType & child) { found |= is_geo(child); });
-        if (found)
+        if (anyInTypeTree(*column.type, is_geo))
             throw Exception(
                 ErrorCodes::BAD_ARGUMENTS,
                 "Using geometry/geography types is not allowed without enabled allow_geo_types_in_iceberg flag");
-    }
 }
 
 Iceberg::TableStateSnapshotPtr extractIcebergSnapshotIdFromMetadataObject(StorageMetadataPtr storage_metadata)
