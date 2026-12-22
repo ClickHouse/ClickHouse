@@ -38,8 +38,8 @@ namespace
 {
     /// Prometheus functions which are not implemented here yet.
     constexpr std::string_view not_implemented_functions[] = {
-        "double_exponential_smoothing", "histogram_avg", "histogram_count", "histogram_fraction", "histogram_quantiles",
-        "histogram_stddev", "histogram_stdvar", "histogram_sum", "info", "integral", "start_timestamp"};
+        "histogram_avg", "histogram_count", "histogram_fraction", "histogram_quantiles",
+        "histogram_stddev", "histogram_stdvar", "histogram_sum", "info", "start_timestamp", "holt_winters"};
 
     bool isKnownFunction(std::string_view function_name)
     {
@@ -50,6 +50,7 @@ namespace
             || isFunctionPi(function_name) || isLabelManipulationFunction(function_name) || isFunctionPredictLinear(function_name)
             || isFunctionQuantileOverTime(function_name) || isFunctionTimestamp(function_name) || isFunctionOverRange(function_name)
             || isHistogramQuantile(function_name) || isFunctionSort(function_name)
+            || isFunctionDoubleExponentialSmoothing(function_name) || isFunctionIntegral(function_name)
             || std::ranges::contains(not_implemented_functions, function_name);
     }
 }
