@@ -240,24 +240,9 @@ struct KeeperMemNodesStorage final : public KeeperNodesStorage
     /// Most other structures can be restored from container.
     Container container;
 
-    /// Locking of `container`, the committed nodes.
-    ///
-    /// storage_mutex (owned by KeeperStorage) is held exclusively by a commit for a whole request and shared by reads.
-    /// index_mutex guards only the structure of `container`: its hash index (insert, erase, rehash, the repoint of a key
-    /// to a copy while a read view is outstanding) and the list elements that get freed. Every mutation of `container`
-    /// holds it exclusively, for that mutation only, while also holding storage_mutex exclusively (lock order:
-    /// storage_mutex, then index_mutex).
-    ///
-    /// Preprocessing looks up committed nodes under index_mutex shared instead of storage_mutex, so it does not wait
-    /// for the rest of a running commit. Only the hash probe runs under the lock; the node is read after it is
-    /// released. That is safe: preprocessing looks up a committed node only for a path that is not in
-    /// `uncommitted_nodes`, and every request whose commit has not finished was preprocessed earlier and keeps each
-    /// path it writes in `uncommitted_nodes` until cleanupUncommittedState() (on the preprocessing thread, for
-    /// committed zxids only). So no running commit writes that node: its list element is neither changed nor freed
-    /// (only elements of written keys are), and std::list elements do not move when the index rehashes.
-    ///
-    /// The RemoveRecursive BFS (visitUncommittedRecursive) still holds storage_mutex: it reads the children of nodes
-    /// that a running commit may change. Reads hold storage_mutex and need no index_mutex.
+    /// Guards the structure of `container` (hash index, freed list elements); every mutation of `container` holds it
+    /// exclusively, under storage_mutex. Preprocessing probes under it shared and reads the node after release: a path
+    /// not in `uncommitted_nodes` is written by no unfinished commit, and list elements do not move on rehash.
     mutable SharedMutex index_mutex;
 
     /// Must be called before mutating any node in other prepare* functions.
@@ -281,9 +266,8 @@ struct KeeperMemNodesStorage final : public KeeperNodesStorage
 private:
     class NodesReadView;
 
-    /// The committed node at `path`, or nullptr, for preprocessing: only the hash probe runs under a shared hold of
-    /// `index_mutex`. The node may be read after the call, on the preprocessing thread, for a path that is not in
-    /// `uncommitted_nodes`: see `index_mutex`.
+    /// Probes `container` under `index_mutex` shared. The returned node may be read after the call only for a path
+    /// that is not in `uncommitted_nodes`: see `index_mutex`.
     const Node * findCommittedNodeForPreprocessing(std::string_view path);
 
     /// Retire a view. When it is the last outstanding view, drains the accumulated stale nodes.

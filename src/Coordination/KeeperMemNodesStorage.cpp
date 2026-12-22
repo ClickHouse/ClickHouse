@@ -288,7 +288,6 @@ KeeperMemNodesStorage::UncommittedNodeRef KeeperMemNodesStorage::getUncommittedN
     if (!committed_node)
         return {};
 
-    /// Copied after the index lock is released: see `index_mutex`.
     auto node = std::make_shared<Node>();
     node->shallowCopy(*committed_node);
 
@@ -330,7 +329,6 @@ bool KeeperMemNodesStorage::getUncommittedNodeSimple(std::string_view path, Keep
     if (!committed_node)
         return false;
 
-    /// Read after the index lock is released: see `index_mutex`.
     if (out_stats)
         *out_stats = committed_node->stats;
     if (out_data)
@@ -348,7 +346,7 @@ void KeeperMemNodesStorage::prefetchCommittedNodes()
     if (todo == 0)
         return;
 
-    /// Only the hash probes run under the index lock; the nodes are copied after it is released: see `index_mutex`.
+    /// The nodes are copied after the lock is released: see `index_mutex`.
     std::vector<const Node *> committed(todo, nullptr);
     {
         ProfiledSharedLock lock(index_mutex, ProfileEvents::KeeperNodesIndexLookupLockWaitMicroseconds);
@@ -483,7 +481,6 @@ void KeeperMemNodesStorage::loadNodesFromSnapshot(KeeperSnapshotReader & reader,
     /// The caller doesn't hold storage_mutex; there's no throttling here, so just hold it for the
     /// whole load.
     std::lock_guard lock(*storage_mutex);
-    /// The load mutates the container throughout.
     ProfiledExclusiveLock index_lock(index_mutex, ProfileEvents::KeeperNodesIndexWriteLockWaitMicroseconds);
 
     Stopwatch watch;
