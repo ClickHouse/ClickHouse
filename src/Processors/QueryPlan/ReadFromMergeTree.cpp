@@ -23,6 +23,7 @@
 #include <DataTypes/DataTypeObject.h>
 #include <DataTypes/IDataType.h>
 #include <DataTypes/NestedUtils.h>
+#include <DataTypes/Serializations/SerializationArray.h>
 #include <DataTypes/Serializations/SerializationMap.h>
 #include <DataTypes/TypeTree.h>
 #include <DataTypes/hasNullable.h>
@@ -8223,8 +8224,23 @@ IQueryPlanStep::ReplacedColumns ReadFromMergeTree::replaceColumnsWithSubcolumns(
         return std::ranges::contains(filter.getInputs(), column, &ActionsDAG::Node::result_name);
     };
 
-    const bool allow_map_key_subcolumns
-        = data.hasBucketedMapSerialization() && context->getSettingsRef()[Setting::optimize_functions_to_subcolumns];
+    const bool optimize_functions_to_subcolumns = context->getSettingsRef()[Setting::optimize_functions_to_subcolumns];
+    const bool has_bucketed_map = data.hasBucketedMapSerialization();
+
+    /// Matches `FunctionToSubcolumnsPass`: `Map` `keys`/`values`/`size0` rewrites are skipped when the whole
+    /// `Map` column participates in table keys or skip indexes (e.g. `INDEX idx mapKeys(m) TYPE bloom_filter`).
+    const auto is_in_keys_or_indexes = [&](const String & column)
+    {
+        const auto & metadata = *storage_snapshot->metadata;
+        if (std::ranges::contains(metadata.getColumnsRequiredForPrimaryKey(), column)
+            || std::ranges::contains(metadata.getColumnsRequiredForSortingKey(), column)
+            || std::ranges::contains(metadata.getColumnsRequiredForPartitionKey(), column))
+            return true;
+        for (const auto & index : metadata.getSecondaryIndices())
+            if (std::ranges::contains(index.expression->getRequiredColumns(), column))
+                return true;
+        return false;
+    };
 
     const auto can_read = [&](const String & column, const NameOrderedSet & subcolumns)
     {
@@ -8249,7 +8265,12 @@ IQueryPlanStep::ReplacedColumns ReadFromMergeTree::replaceColumnsWithSubcolumns(
             const auto path = tryGetPathOfSubcolumnOfColumn(storage_snapshot, column, subcolumn_name, subcolumn_type);
             if (!path)
                 return false;
-            if (SerializationMap::isKeyValueSubcolumn(*path) && !allow_map_key_subcolumns)
+            if (SerializationMap::isKeyValueSubcolumn(*path) && (!has_bucketed_map || !optimize_functions_to_subcolumns))
+                return false;
+            if (isMap(type)
+                && (SerializationMap::isKeysSubcolumn(*path) || SerializationMap::isValuesSubcolumn(*path)
+                    || SerializationArray::isArraySizesSubcolumn(*path))
+                && (!optimize_functions_to_subcolumns || is_in_keys_or_indexes(column)))
                 return false;
             return !std::ranges::contains(all_column_names, subcolumn_name) || output_header->has(subcolumn_name);
         });

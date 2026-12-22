@@ -29,6 +29,8 @@ DROP TABLE IF EXISTS t_shard_map_wide_local;
 DROP TABLE IF EXISTS t_shard_map_wide_dist;
 DROP TABLE IF EXISTS t_shard_map_dst_local;
 DROP TABLE IF EXISTS t_shard_map_dst_dist;
+DROP TABLE IF EXISTS t_shard_map_bf_local;
+DROP TABLE IF EXISTS t_shard_map_bf_dist;
 
 CREATE TABLE t_shard_map_local
 (
@@ -281,7 +283,11 @@ WHERE explain LIKE '% Output: %';
 
 SELECT '--- 5. Anti-double-read, ALIAS over Map, m.keys + m[k] ---';
 SELECT arraySort(splitByString(', ', substring(trimLeft(explain), 9)))
-FROM (EXPLAIN actions = 1 SELECT int_params['k_400'], length(int_params) FROM (SELECT * FROM t_shard_map_local))
+FROM (EXPLAIN actions = 1 SELECT int_params['k_400'], int_params FROM (SELECT * FROM t_shard_map_local))
+WHERE explain LIKE '% Output: %';
+
+SELECT arraySort(splitByString(', ', substring(trimLeft(explain), 9)))
+FROM (EXPLAIN actions = 1 SELECT int_params['k_400'], length(int_params), empty(int_params), notEmpty(int_params) FROM (SELECT * FROM t_shard_map_local))
 WHERE explain LIKE '% Output: %';
 
 SELECT arraySort(splitByString(', ', substring(trimLeft(explain), 9)))
@@ -460,6 +466,86 @@ SELECT m[toDateTime(1761438600, 'Europe/Berlin')], m[toDateTime(1761442200, 'Eur
 SELECT m[toDateTime(1761438600, 'Europe/Berlin')], m[toDateTime(1761442200, 'Europe/Berlin')] FROM (SELECT * FROM t_shard_map_dst_local);
 SELECT m[toDateTime(1761438600, 'Europe/Berlin')], m[toDateTime(1761442200, 'Europe/Berlin')] FROM t_shard_map_dst_dist SETTINGS prefer_localhost_replica = 0;
 
+SELECT '--- 10. All Map functions (mapKeys, mapValues, length, empty, notEmpty, mapContainsKey, mapContainsValue, has, notHas) ---';
+SELECT
+    sum(length(int_params)),
+    countIf(empty(int_params)),
+    countIf(notEmpty(int_params)),
+    countIf(mapContainsKey(int_params, 'k_400')),
+    countIf(mapContainsValue(int_params, 401)),
+    countIf(has(int_params, 'k_400')),
+    countIf(notHas(int_params, 'k_400')),
+    countIf(mapContainsKey(int_params, NULL)),
+    countIf(has(int_params, NULL))
+FROM t_shard_map_dist
+SETTINGS prefer_localhost_replica = 0;
+
+SELECT
+    sum(length(int_params)),
+    countIf(empty(int_params)),
+    countIf(notEmpty(int_params)),
+    countIf(mapContainsKey(int_params, 'k_400')),
+    countIf(mapContainsValue(int_params, 401)),
+    countIf(has(int_params, 'k_400')),
+    countIf(notHas(int_params, 'k_400')),
+    countIf(mapContainsKey(int_params, NULL)),
+    countIf(has(int_params, NULL))
+FROM t_shard_map_dist
+SETTINGS prefer_localhost_replica = 0, optimize_functions_to_subcolumns = 0;
+
+SELECT id, mapKeys(int_params), mapValues(int_params), mapKeys(lc_params), mapContainsKey(lc_params, 'lc_hit'), has(lc_params, 'lc_hit'), notHas(lc_params, 'lc_hit')
+FROM t_shard_map_dist
+WHERE id = 80
+ORDER BY id
+SETTINGS prefer_localhost_replica = 0;
+
+-- On non-bucketed `t_shard_map_basic`, keys/values/size0 functions push down while `m['k'] + length(m)` stays whole.
+SELECT arraySort(splitByString(', ', substring(trimLeft(explain), 9)))
+FROM (EXPLAIN actions = 1 SELECT mapKeys(m), mapContainsKey(m, 'k'), has(m, 'k'), notHas(m, 'k') FROM (SELECT * FROM t_shard_map_basic))
+WHERE explain LIKE '% Output: %';
+SELECT arraySort(splitByString(', ', substring(trimLeft(explain), 9)))
+FROM (EXPLAIN actions = 1 SELECT mapValues(m), mapContainsValue(m, 10) FROM (SELECT * FROM t_shard_map_basic))
+WHERE explain LIKE '% Output: %';
+SELECT arraySort(splitByString(', ', substring(trimLeft(explain), 9)))
+FROM (EXPLAIN actions = 1 SELECT length(m), empty(m), notEmpty(m) FROM (SELECT * FROM t_shard_map_basic))
+WHERE explain LIKE '% Output: %';
+SELECT arraySort(splitByString(', ', substring(trimLeft(explain), 9)))
+FROM (EXPLAIN actions = 1 SELECT m['k'], length(m) FROM (SELECT * FROM t_shard_map_basic))
+WHERE explain LIKE '% Output: %';
+
+-- `has`/`notHas` on `LowCardinality` key stays whole while `mapKeys`/`mapContainsKey` push down.
+SELECT arraySort(splitByString(', ', substring(trimLeft(explain), 9)))
+FROM (EXPLAIN actions = 1 SELECT mapKeys(lc_params), mapContainsKey(lc_params, 'lc_hit') FROM (SELECT * FROM t_shard_map_local))
+WHERE explain LIKE '% Output: %';
+SELECT arraySort(splitByString(', ', substring(trimLeft(explain), 9)))
+FROM (EXPLAIN actions = 1 SELECT has(lc_params, 'lc_hit'), notHas(lc_params, 'lc_hit') FROM (SELECT * FROM t_shard_map_local))
+WHERE explain LIKE '% Output: %';
+
+-- Multi-level subquery, nested `m['k']` inside `mapContainsKey`, PREWHERE auto-promotion, and `optimize_functions_to_subcolumns = 0`.
+SELECT arraySort(splitByString(', ', substring(trimLeft(explain), 9)))
+FROM (EXPLAIN actions = 1 SELECT mapContainsKey(int_params, toString(int_params['k_400'])) FROM (SELECT * FROM t_shard_map_local))
+WHERE explain LIKE '% Output: %';
+SELECT arraySort(splitByString(', ', substring(trimLeft(explain), 9)))
+FROM (EXPLAIN actions = 1 SELECT mapContainsKey(int_params, k) FROM (SELECT int_params, toString(int_params['k_400']) AS k FROM t_shard_map_local))
+WHERE explain LIKE '% Output: %';
+SELECT countIf(explain LIKE '%Prewhere filter column:%int_params.size0%') > 0
+FROM (EXPLAIN actions = 1 SELECT id, int_params['k_400'] FROM (SELECT * FROM t_shard_map_local) WHERE notEmpty(int_params) SETTINGS optimize_move_to_prewhere = 1);
+SELECT countIf(explain LIKE '%Prewhere filter column:%int_params.keys%') > 0
+FROM (EXPLAIN actions = 1 SELECT id, int_params['k_400'] FROM (SELECT * FROM t_shard_map_local) WHERE mapContainsKey(int_params, 'k_400') SETTINGS optimize_move_to_prewhere = 1);
+SELECT arraySort(splitByString(', ', substring(trimLeft(explain), 9)))
+FROM (EXPLAIN actions = 1 SELECT mapKeys(int_params), mapValues(int_params), length(int_params), empty(int_params), notEmpty(int_params), mapContainsKey(int_params, 'k_400'), has(int_params, 'k_400') FROM (SELECT * FROM t_shard_map_local) SETTINGS optimize_functions_to_subcolumns = 0)
+WHERE explain LIKE '% Output: %';
+
+-- Skip index on `mapKeys(m)` keeps pruning intact when `m` is indexed.
+CREATE TABLE t_shard_map_bf_local (id UInt64, m Map(String, String), INDEX idx_mk mapKeys(m) TYPE bloom_filter GRANULARITY 1)
+ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 1;
+INSERT INTO t_shard_map_bf_local VALUES (1, {'k1': 'v1'}), (2, {'k2': 'v2'}), (3, {'k3': 'v3'});
+CREATE TABLE t_shard_map_bf_dist AS t_shard_map_bf_local
+ENGINE = Distributed('test_cluster_two_shards_localhost', currentDatabase(), t_shard_map_bf_local, id);
+SELECT id FROM t_shard_map_bf_dist WHERE mapContainsKey(m, 'k2') ORDER BY id SETTINGS prefer_localhost_replica = 0, force_data_skipping_indices = 'idx_mk';
+
+DROP TABLE t_shard_map_bf_dist;
+DROP TABLE t_shard_map_bf_local;
 DROP TABLE t_shard_map_dst_dist;
 DROP TABLE t_shard_map_dst_local;
 DROP TABLE t_shard_map_wide_dist;

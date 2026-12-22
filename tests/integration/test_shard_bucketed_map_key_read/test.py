@@ -100,6 +100,44 @@ def test_bucketed_shards_read_single_bucket_and_reduce_io():
             raw_bytes, raw_files, _, _ = get_shard_query_log(node, table, qid_raw)
             assert opt_bytes * 4 < raw_bytes, f"{node.name}: opt_bytes={opt_bytes} raw_bytes={raw_bytes}"
             assert opt_files < raw_files, f"{node.name}: opt_files={opt_files} raw_files={raw_files}"
+
+        # Also verify `m['k']` combined with `length(m)` / `empty(m)` / `notEmpty(m)` does not fall back to whole `Map`,
+        # and `length(m)` / `mapContainsKey(m, ...)` reduce shard I/O significantly.
+        qid_len_opt = str(uuid.uuid4())
+        res_len_opt = router.query(
+            f"SELECT count(), sum(length(m)), countIf(empty(m)), countIf(notEmpty(m)), any(m['k_042']) FROM {dist}",
+            settings=SHARD_SETTINGS,
+            query_id=qid_len_opt,
+        )
+        qid_len_raw = str(uuid.uuid4())
+        res_len_raw = router.query(
+            f"SELECT count(), sum(length(m)), countIf(empty(m)), countIf(notEmpty(m)), any(m['k_042']) FROM {dist}",
+            settings={**SHARD_SETTINGS, "optimize_functions_to_subcolumns": 0},
+            query_id=qid_len_raw,
+        )
+        assert res_len_opt == res_len_raw == f"8000\t1280000\t0\t8000\tpayload_42_{'x' * 32}\n"
+        for node in (shard1, shard2):
+            opt_bytes, _, _, _ = get_shard_query_log(node, table, qid_len_opt)
+            raw_bytes, _, _, _ = get_shard_query_log(node, table, qid_len_raw)
+            assert opt_bytes * 4 < raw_bytes, f"{node.name} len+key: opt_bytes={opt_bytes} raw_bytes={raw_bytes}"
+
+        qid_keys_opt = str(uuid.uuid4())
+        res_keys_opt = router.query(
+            f"SELECT countIf(mapContainsKey(m, 'k_042')), countIf(has(m, 'k_042')), countIf(notHas(m, 'k_042')) FROM {dist}",
+            settings=SHARD_SETTINGS,
+            query_id=qid_keys_opt,
+        )
+        qid_keys_raw = str(uuid.uuid4())
+        res_keys_raw = router.query(
+            f"SELECT countIf(mapContainsKey(m, 'k_042')), countIf(has(m, 'k_042')), countIf(notHas(m, 'k_042')) FROM {dist}",
+            settings={**SHARD_SETTINGS, "optimize_functions_to_subcolumns": 0},
+            query_id=qid_keys_raw,
+        )
+        assert res_keys_opt == res_keys_raw == "8000\t8000\t0\n"
+        for node in (shard1, shard2):
+            opt_bytes, _, _, _ = get_shard_query_log(node, table, qid_keys_opt)
+            raw_bytes, _, _, _ = get_shard_query_log(node, table, qid_keys_raw)
+            assert opt_bytes * 3 < raw_bytes, f"{node.name} keys: opt_bytes={opt_bytes} raw_bytes={raw_bytes}"
     finally:
         router.query(f"DROP TABLE IF EXISTS {dist}")
         for node in (shard1, shard2):

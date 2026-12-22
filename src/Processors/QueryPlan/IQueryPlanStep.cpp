@@ -8,7 +8,10 @@
 #include <IO/WriteBufferFromString.h>
 #include <Columns/ColumnConst.h>
 #include <DataTypes/DataTypeMap.h>
+#include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/NestedUtils.h>
+#include <Functions/FunctionFactory.h>
+#include <Functions/array/has.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Processors/IProcessor.h>
 #include <Processors/Port.h>
@@ -125,33 +128,125 @@ bool IQueryPlanStep::alignInputsWithPrunedChild(
 namespace
 {
 
-/// the input and the name of its subcolumn, if the node is `getSubcolumn(input, 'name')`
-/// or `arrayElement(map_input, const_key)` (mapped to `key_<serialized_key>`).
-std::optional<std::pair<const ActionsDAG::Node *, String>> tryGetSubcolumnOfInput(const ActionsDAG::Node & node)
+enum class SubcolumnRewriteKind : uint8_t
 {
-    if (node.type != ActionsDAG::ActionType::FUNCTION || !node.function_base || node.children.size() != 2)
+    Direct,        /// `getSubcolumn`, `arrayElement`, `mapKeys`, `mapValues`, `length`
+    EqualsZero,    /// `empty(map)` -> `equals(map.size0, 0::UInt64)`
+    NotEqualsZero, /// `notEmpty(map)` -> `notEquals(map.size0, 0::UInt64)`
+    Has,           /// `mapContainsKey`, `mapContainsValue`, `has` -> `has(subcolumn, needle)`
+    NotHas,        /// `notHas` -> `notHas(subcolumn, needle)`
+};
+
+struct SubcolumnOfInput
+{
+    const ActionsDAG::Node * input;
+    String subcolumn;
+    SubcolumnRewriteKind kind = SubcolumnRewriteKind::Direct;
+};
+
+/// If `node` reads only one subcolumn of its first input (`getSubcolumn(input, 'name')` or a `Map`
+/// function such as `arrayElement(m, const_key)`, `mapKeys`, `mapValues`, `length`, `empty`,
+/// `notEmpty`, `mapContainsKey`, `mapContainsValue`, `has`, `notHas`), returns that input, the
+/// subcolumn name, and how to rebuild `node` from the subcolumn input.
+std::optional<SubcolumnOfInput> tryGetSubcolumnOfInput(const ActionsDAG::Node & node)
+{
+    if (node.type != ActionsDAG::ActionType::FUNCTION || !node.function_base || node.children.empty())
         return {};
 
     const auto & func_name = node.function_base->getName();
     const auto * input = node.children.at(0)->getWithoutAlias();
-    const auto * key_node = node.children.at(1)->getWithoutAlias();
-    if (input->type != ActionsDAG::ActionType::INPUT || !key_node->column)
+    if (input->type != ActionsDAG::ActionType::INPUT)
         return {};
 
     if (func_name == "getSubcolumn")
-        return std::pair{input, String(key_node->column->getDataAt(0))};
-
-    if (func_name == "arrayElement")
     {
-        const auto * map_type = typeid_cast<const DataTypeMap *>(input->result_type.get());
-        const auto * const_key = typeid_cast<const ColumnConst *>(key_node->column.get());
-        if (!map_type || !const_key)
+        if (node.children.size() != 2)
             return {};
-        if (auto subcolumn = map_type->tryGetKeySubcolumnName(const_key->getField(), key_node->result_type.get()))
-            return std::pair{input, std::move(*subcolumn)};
+        const auto * key_node = node.children.at(1)->getWithoutAlias();
+        if (!key_node->column)
+            return {};
+        return SubcolumnOfInput{input, String(key_node->column->getDataAt(0)), SubcolumnRewriteKind::Direct};
+    }
+
+    const auto * map_type = typeid_cast<const DataTypeMap *>(input->result_type.get());
+    if (!map_type)
+        return {};
+
+    if (node.children.size() == 1)
+    {
+        if (func_name == "mapKeys")
+            return SubcolumnOfInput{input, "keys", SubcolumnRewriteKind::Direct};
+        if (func_name == "mapValues")
+            return SubcolumnOfInput{input, "values", SubcolumnRewriteKind::Direct};
+        if (func_name == "length")
+            return SubcolumnOfInput{input, "size0", SubcolumnRewriteKind::Direct};
+        if (func_name == "empty")
+            return SubcolumnOfInput{input, "size0", SubcolumnRewriteKind::EqualsZero};
+        if (func_name == "notEmpty")
+            return SubcolumnOfInput{input, "size0", SubcolumnRewriteKind::NotEqualsZero};
+        return {};
+    }
+
+    if (node.children.size() == 2)
+    {
+        if (func_name == "arrayElement")
+        {
+            const auto * key_node = node.children.at(1)->getWithoutAlias();
+            const auto * const_key = key_node->column ? typeid_cast<const ColumnConst *>(key_node->column.get()) : nullptr;
+            if (!const_key)
+                return {};
+            if (auto subcolumn = map_type->tryGetKeySubcolumnName(const_key->getField(), key_node->result_type.get()))
+                return SubcolumnOfInput{input, std::move(*subcolumn), SubcolumnRewriteKind::Direct};
+            return {};
+        }
+        if (func_name == "mapContainsKey")
+            return SubcolumnOfInput{input, "keys", SubcolumnRewriteKind::Has};
+        if (func_name == "mapContainsValue")
+            return SubcolumnOfInput{input, "values", SubcolumnRewriteKind::Has};
+        /// `has`/`notHas` on `Map` strip `LowCardinality` before comparing keys, whereas the `Array` path
+        /// uses dictionary lookup (`FunctionToSubcolumnsPass::optimizeFunctionHasForMap`).
+        if ((func_name == "has" || func_name == "notHas") && !WhichDataType(map_type->getKeyType()).isLowCardinality())
+            return SubcolumnOfInput{input, "keys", func_name == "has" ? SubcolumnRewriteKind::Has : SubcolumnRewriteKind::NotHas};
     }
 
     return {};
+}
+
+const ActionsDAG::Node & buildSubcolumnReplacement(
+    ActionsDAG & dag,
+    const ActionsDAG::Node & node,
+    const ActionsDAG::Node & source,
+    SubcolumnRewriteKind kind,
+    const ActionsDAG::Node *& zero_node)
+{
+    const ActionsDAG::Node * replacement = &source;
+    switch (kind)
+    {
+        case SubcolumnRewriteKind::Direct:
+            break;
+        case SubcolumnRewriteKind::EqualsZero:
+        case SubcolumnRewriteKind::NotEqualsZero:
+        {
+            if (!zero_node)
+            {
+                auto zero_type = make_intrusive<DataTypeUInt64>();
+                zero_node = &dag.addColumn(zero_type->createColumnConst(0, UInt64(0)), std::move(zero_type), "0_UInt64");
+            }
+            const auto * func_name = kind == SubcolumnRewriteKind::EqualsZero ? "equals" : "notEquals";
+            replacement = &dag.addFunction(FunctionFactory::instance().get(func_name, nullptr), {&source, zero_node}, {});
+            break;
+        }
+        case SubcolumnRewriteKind::Has:
+            replacement = &dag.addFunction(createInternalFunctionHasOverloadResolver(), {&source, node.children.at(1)}, {});
+            break;
+        case SubcolumnRewriteKind::NotHas:
+            replacement = &dag.addFunction(FunctionFactory::instance().get("notHas", nullptr), {&source, node.children.at(1)}, {});
+            break;
+    }
+
+    if (!replacement->result_type->equals(*node.result_type))
+        replacement = &dag.addCast(*replacement, node.result_type, {}, nullptr);
+    return *replacement;
 }
 
 }
@@ -190,7 +285,11 @@ IQueryPlanStep::getSubcolumnsNeededOfInputs(const ActionsDAG & dag, const Block 
             continue;
 
         if (const auto subcolumn = tryGetSubcolumnOfInput(node))
-            subcolumns[subcolumn->first].insert(subcolumn->second);
+        {
+            subcolumns[subcolumn->input].insert(subcolumn->subcolumn);
+            for (size_t i = 1; i < node.children.size(); ++i)
+                needed_whole.insert(node.children[i]->getWithoutAlias());
+        }
         else
             needed_whole.insert_range(node.children | std::views::transform(&ActionsDAG::Node::getWithoutAlias));
     }
@@ -270,19 +369,21 @@ IQueryPlanStep::ReplacedColumns IQueryPlanStep::readSubcolumnsOfInputs(
         }
     }
 
-    VectorWithMemoryTracking<std::pair<const ActionsDAG::Node *, const ActionsDAG::Node *>> replacements;
+    struct PendingReplacement
+    {
+        const ActionsDAG::Node * node;
+        const ActionsDAG::Node * source;
+        SubcolumnRewriteKind kind;
+    };
+    VectorWithMemoryTracking<PendingReplacement> replacements;
     for (const auto & node : dag.getNodes())
         if (const auto subcolumn = tryGetSubcolumnOfInput(node))
-            if (const auto it = subcolumn_inputs.find(*subcolumn); it != subcolumn_inputs.end())
-                replacements.emplace_back(&node, it->second);
+            if (const auto it = subcolumn_inputs.find({subcolumn->input, subcolumn->subcolumn}); it != subcolumn_inputs.end())
+                replacements.push_back({&node, it->second, subcolumn->kind});
 
-    for (const auto & [node, source] : replacements)
-    {
-        const auto & replacement = source->result_type->equals(*node->result_type)
-            ? *source
-            : dag.addCast(*source, node->result_type, {}, nullptr);
-        dag.replaceWithAlias(node, replacement);
-    }
+    const ActionsDAG::Node * zero_node = nullptr;
+    for (const auto & [node, source, kind] : replacements)
+        dag.replaceWithAlias(node, buildSubcolumnReplacement(dag, *node, *source, kind, zero_node));
 
     ReplacedColumns result;
     ActionsDAG::NodeRawConstPtrs new_outputs;

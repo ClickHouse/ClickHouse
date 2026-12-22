@@ -44,6 +44,7 @@ val_400	4	344
 ['enum_params','fs_params','mi8_params','mu64_params','string_params']
 --- 5. Anti-double-read, ALIAS over Map, m.keys + m[k] ---
 ['int_params']
+['int_params.key_k_400','int_params.size0']
 ['int_params.key_k_400','int_params.keys']
 80	401	401
 80	401	401
@@ -69,3 +70,21 @@ first	second
 first	second
 first	second
 first	second
+--- 10. All Map functions (mapKeys, mapValues, length, empty, notEmpty, mapContainsKey, mapContainsValue, has, notHas) ---
+4000	0	400	4	4	4	396	0	0
+4000	0	400	4	4	4	396	0	0
+80	['k_400','k_401','k_402','k_403','k_404','k_405','k_406','k_407','k_408','k_409']	[401,402,403,404,405,406,407,408,409,410]	['lc_hit','lc_other']	1	1	0
+80	['k_400','k_401','k_402','k_403','k_404','k_405','k_406','k_407','k_408','k_409']	[401,402,403,404,405,406,407,408,409,410]	['lc_hit','lc_other']	1	1	0
+['m.keys']
+['m.values']
+['m.size0']
+['m']
+['lc_params.keys']
+['lc_params']
+['int_params.key_k_400','int_params.keys']
+['int_params.key_k_400','int_params.keys']
+1
+1
+['int_params']
+2
+2
