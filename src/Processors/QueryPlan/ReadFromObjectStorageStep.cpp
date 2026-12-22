@@ -400,7 +400,7 @@ void ReadFromObjectStorageStep::initializePipeline(QueryPipelineBuilder & pipeli
         lazy_row_index_registry->main_read_streams = num_streams;
     }
 
-    auto format_filter_actions_dag = info.getFormatFilter(filter_actions_dag);
+    auto format_filter_actions_dag = info.getFormatFilter(filter_actions_dag, context);
     auto make_format_filter_info = [&]
     {
         auto result = std::make_shared<FormatFilterInfo>(

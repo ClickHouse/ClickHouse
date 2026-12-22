@@ -665,13 +665,15 @@ bool ReadFromFormatInfo::defaultsDependOnTheirBlock(const ContextPtr & context) 
     return false;
 }
 
-std::shared_ptr<const ActionsDAG> ReadFromFormatInfo::getFormatFilter(const std::shared_ptr<const ActionsDAG> & filter_actions_dag) const
+std::shared_ptr<const ActionsDAG>
+ReadFromFormatInfo::getFormatFilter(const std::shared_ptr<const ActionsDAG> & filter_actions_dag, const ContextPtr & context) const
 {
     if (!filter_actions_dag
         || (hive_partition_columns_to_read_from_file_path.empty() && requested_virtual_columns.empty() && columns_added_after_format.empty()
             && !columns_description.hasDefaults()))
         return filter_actions_dag;
-    if (formatReadsHivePartitionColumns())
+    /// `AddingDefaultsTransform` computes a default like `rowNumberInBlock()` on the rows the format returns.
+    if (formatReadsHivePartitionColumns() || defaultsDependOnTheirBlock(context))
         return nullptr;
 
     /// The format compares its own placeholders for missing values (the type default for a `NULL`) against the filter, but
