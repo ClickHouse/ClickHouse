@@ -120,6 +120,13 @@ SELECT * FROM cluster('test_cluster_two_shards', view(SELECT toDate(1), number A
 -- A lower-case alias on the column is the workaround: its name does not change when lower-cased.
 SELECT * FROM cluster('test_cluster_two_shards', view(SELECT toDate(1) AS d0, number AS x FROM numbers(2) ORDER BY x ASC WITH FILL FROM 0 TO 3 STEP 1)) ORDER BY x, d0;
 
+SELECT '-- an object named by an identifier in a table function argument is looked up in lower case';
+CREATE TABLE MixedT (id UInt8) ENGINE = MergeTree ORDER BY id;
+INSERT INTO MixedT VALUES (1);
+SELECT count() FROM mergeTreeIndex(currentDatabase(), MixedT); -- { serverError UNKNOWN_TABLE }
+SELECT count() FROM remote('127.0.0.2', currentDatabase(), 'MixedT'); -- 1
+SELECT count() FROM merge(REGEXP('^' || currentDatabase() || '$'), '^MixedT$'); -- { serverError UNKNOWN_FUNCTION }
+
 DROP TABLE t_lim;
 DROP TABLE t_map;
 DROP TABLE t_both;
@@ -131,3 +138,4 @@ DROP TABLE lowt;
 DROP TABLE t2;
 DROP TABLE dyn;
 DROP TABLE foo;
+DROP TABLE MixedT;

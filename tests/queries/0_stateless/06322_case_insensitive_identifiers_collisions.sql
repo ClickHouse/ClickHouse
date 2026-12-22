@@ -122,6 +122,8 @@ SELECT '-- a subquery in a table function argument sees a mixed-case table';
 SELECT count() FROM numbers(assumeNotNull((SELECT max(Id) FROM i)));
 SELECT '-- an alias referenced from a table function argument is looked up ignoring case';
 WITH 3 AS N SELECT count() FROM numbers(N);
+WITH 3 AS N SELECT count() FROM numbers(N + 1);
+WITH x -> x + 1 AS F SELECT count() FROM numbers(F(1));
 
 SELECT '-- a name list that matches columns differing only in case is ambiguous in every spelling';
 SELECT * EXCEPT (id) FROM t_both; -- { serverError AMBIGUOUS_IDENTIFIER }

@@ -116,6 +116,6 @@ j.Abc	j.abc	j.^`Up`	j.^`up`	dy.String
 100	1
 101	2
 300	3
--- a parameterized view is found by name, its parameters are named as written
+-- a parameterized view is found by name; a parameter is named in lower case, so one with an upper-case letter cannot be passed
 2	b
 1	a

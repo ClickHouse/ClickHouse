@@ -69,6 +69,8 @@ id	i.Id	k
 300
 -- an alias referenced from a table function argument is looked up ignoring case
 3
+4
+2
 -- a name list that matches columns differing only in case is ambiguous in every spelling
 -- a name list that matches a single mixed-case column keeps working
 1

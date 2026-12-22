@@ -38,9 +38,9 @@ SELECT number, sum(number) OVER w2 AS s FROM numbers(3) WINDOW W1 AS (ORDER BY n
 SELECT x FROM (SELECT A AS X FROM (SELECT 1 AS a) SETTINGS enable_case_insensitive_syntax = 1) FORMAT TSVWithNames;
 SELECT X FROM (SELECT A AS X FROM (SELECT 1 AS a) SETTINGS enable_case_insensitive_syntax = 1); -- { serverError UNKNOWN_IDENTIFIER }
 
--- Table function arguments are read as written; a subquery inside one is lowered under its own context.
+-- Table function arguments are lower-cased.
 SELECT dummy FROM remote('127.0.0.1', system, one) FORMAT TSVWithNames SETTINGS enable_case_insensitive_syntax = 1;
 SELECT Dummy FROM remote('127.0.0.1', system, one) FORMAT TSVWithNames SETTINGS enable_case_insensitive_syntax = 1;
-SELECT dummy FROM remote('127.0.0.1', system, ONE) SETTINGS enable_case_insensitive_syntax = 1; -- { serverError UNKNOWN_TABLE }
+SELECT dummy FROM remote('127.0.0.1', system, ONE) SETTINGS enable_case_insensitive_syntax = 1;
 SELECT x FROM view(SELECT 1 AS X) FORMAT TSVWithNames SETTINGS enable_case_insensitive_syntax = 1;
 SELECT x FROM view(SELECT 1 AS X) SETTINGS enable_case_insensitive_syntax = 0; -- { serverError UNKNOWN_IDENTIFIER }

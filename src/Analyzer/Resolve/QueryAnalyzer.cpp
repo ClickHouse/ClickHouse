@@ -6846,10 +6846,6 @@ void QueryAnalyzer::resolveTableFunction(QueryTreeNodePtr & table_function_node,
         if (auto * identifier_node = table_function_argument->as<IdentifierNode>())
         {
             auto unresolved_identifier = identifier_node->getIdentifier();
-            /// An identifier read as written here (table function arguments are) is still an alias of the lower-cased query: a
-            /// single lower-cased lookup finds it, and a name that the table function treats as a table stays as written below.
-            if (scope.isCaseInsensitiveSyntaxEnabled())
-                unresolved_identifier.toLowerASCII();
             auto identifier_resolve_result = tryResolveIdentifier({unresolved_identifier, IdentifierLookupContext::EXPRESSION}, scope, { .allow_to_resolve_niladic_functions = false });
             auto resolved_identifier = std::move(identifier_resolve_result.resolved_identifier);
 

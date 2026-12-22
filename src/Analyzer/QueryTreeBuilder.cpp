@@ -1058,8 +1058,7 @@ std::shared_ptr<TableFunctionNode> QueryTreeBuilder::buildTableFunction(const AS
                 node->setSettingsChanges(ast_set->changes);
             else
             {
-                /// Read as written; a subquery inside gets the state of its own context.
-                node->getArguments().getNodes().push_back(buildExpression(argument, context, BuildState{}));
+                node->getArguments().getNodes().push_back(buildExpression(argument, context, state));
             }
         }
     }

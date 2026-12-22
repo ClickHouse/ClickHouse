@@ -6,6 +6,7 @@ SET allow_experimental_correlated_subqueries = 1;
 SET enable_json_type = 1, allow_experimental_dynamic_type = 1;
 
 DROP VIEW IF EXISTS T_Ord_PV;
+DROP VIEW IF EXISTS T_Ord_PV_Lower;
 DROP TABLE IF EXISTS t_ord;
 DROP TABLE IF EXISTS t_ord_outer;
 DROP TABLE IF EXISTS t_ord_inner;
@@ -33,6 +34,7 @@ ENGINE = MergeTree ORDER BY tuple();
 INSERT INTO t_ord_types VALUES ((1, 'b', (5)), [10, 20], ['x', 'y'], '{"Abc" : 1, "abc" : 2, "Typed" : 7, "Up" : {"Lo" : 3}}', 'str');
 
 CREATE VIEW T_Ord_PV AS SELECT Id, Name FROM t_ord WHERE Id = {Pid:UInt32};
+CREATE VIEW T_Ord_PV_Lower AS SELECT Id, Name FROM t_ord WHERE Id = {pid:UInt32};
 
 CREATE TABLE t_ord_left (Id UInt32, L String) ENGINE = MergeTree ORDER BY tuple();
 CREATE TABLE t_ord_right (ID UInt32, R String) ENGINE = MergeTree ORDER BY tuple();
@@ -158,14 +160,17 @@ SET enable_case_insensitive_syntax = 1;
 SELECT Id, k FROM t_ord_inner WHERE k != 2 ORDER BY k WITH FILL INTERPOLATE (Id AS Id + 1);
 SELECT * FROM t_ord_inner WHERE k != 2 ORDER BY k WITH FILL INTERPOLATE (ID AS id + 1);
 
-SELECT '-- a parameterized view is found by name, its parameters are named as written';
-SELECT * FROM T_ORD_PV(Pid = 2);
-SELECT * FROM t_ord_pv(Pid = 1);
+SELECT '-- a parameterized view is found by name; a parameter is named in lower case, so one with an upper-case letter cannot be passed';
+SELECT * FROM T_ORD_PV(Pid = 2); -- { serverError UNKNOWN_QUERY_PARAMETER }
+SELECT * FROM t_ord_pv(Pid = 1); -- { serverError UNKNOWN_QUERY_PARAMETER }
 SELECT * FROM t_ord_pv(pid = 1); -- { serverError UNKNOWN_QUERY_PARAMETER }
+SELECT * FROM T_ORD_PV_LOWER(PID = 2);
+SELECT * FROM t_ord_pv_lower(pid = 1);
 SET enable_case_insensitive_syntax = 0;
 SELECT * FROM t_ord_pv(Pid = 1); -- { serverError UNKNOWN_FUNCTION }
 
 DROP VIEW T_Ord_PV;
+DROP VIEW T_Ord_PV_Lower;
 DROP TABLE t_ord;
 DROP TABLE t_ord_outer;
 DROP TABLE t_ord_inner;
