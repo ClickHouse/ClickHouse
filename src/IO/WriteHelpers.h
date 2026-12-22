@@ -1350,6 +1350,7 @@ inline void writeBinary(const FramePointers & x, WriteBuffer & buf) { writePODBi
 /// Methods for outputting the value in text form for a tab-separated format.
 
 inline void writeText(is_integer auto x, WriteBuffer & buf, [[maybe_unused]] bool force_decimal_point = false)
+    requires (sizeof(x) <= 16)
 {
     if constexpr (std::is_same_v<decltype(x), bool>)
         writeBoolText(x, buf);
@@ -1357,6 +1358,12 @@ inline void writeText(is_integer auto x, WriteBuffer & buf, [[maybe_unused]] boo
         writeChar(x, buf);
     else
         writeIntText(x, buf);
+}
+
+inline void writeText(const is_integer auto & x, WriteBuffer & buf, [[maybe_unused]] bool force_decimal_point = false)
+    requires (sizeof(x) > 16)
+{
+    writeIntText(x, buf);
 }
 
 template <typename T>

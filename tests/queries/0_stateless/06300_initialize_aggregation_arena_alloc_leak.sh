@@ -14,13 +14,17 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 queries=""
 for function in \
     "initializeAggregation('covarPopMatrixState', number, number + 1)" \
-    "arrayReduce('covarPopMatrixState', [number], [number + 1])" \
-    "arrayReduceInRanges('covarPopMatrixState', [(1, 1)], [number], [number + 1])"
+    "arrayReduce('covarPopMatrixState', [number], [number + 1])"
 do
     for limit in $(seq 1000000 50000 6000000); do
         queries+="SELECT $function FROM numbers(10000)
             SETTINGS max_memory_usage = $limit, max_untracked_memory = 1, max_threads = 1, max_block_size = 10000 FORMAT Null;"
     done
+done
+# `arrayReduceInRanges` creates a state per 64 elements of a range at least, so it needs long arrays.
+for limit in $(seq 1000000 5000 3000000); do
+    queries+="SELECT arrayReduceInRanges('covarPopMatrixState', [(1, 65536)], range(65536), range(65536))
+        SETTINGS max_memory_usage = $limit, max_untracked_memory = 1, max_threads = 1, max_block_size = 10000 FORMAT Null;"
 done
 
 log="${CLICKHOUSE_TMP}/06300_${CLICKHOUSE_TEST_UNIQUE_NAME}"
