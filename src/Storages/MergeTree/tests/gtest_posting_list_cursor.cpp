@@ -4298,7 +4298,7 @@ TEST(PostingListCursorTest, CoarseSegmentDeserializesToBlockIds)
 TEST(PostingListCursorTest, CoarseLinearOrRejectsBlockIdsNotIncreasing)
 {
     /// The encoder takes the deltas modulo 2^32, so the middle block id 5 is stored as the wrapped delta from 20.
-    /// The block still ends at the block id of its Index Section entry, which is all `decodeBlock` checks.
+    /// The block still ends at the block id of its Index Section entry, but `decodeBlock` checks the order inside the block too.
     const UInt8 shift = 4;
     for (const auto type : {IPostingListCodec::Type::PFor, IPostingListCodec::Type::Bitpacking})
     {
