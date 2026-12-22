@@ -91,3 +91,15 @@ CREATE TABLE t_values_composite_variant_null_text (v Map(String, Variant(Array(U
 INSERT INTO t_values_composite_variant_null_text VALUES (map('a', 'NULL'));
 SELECT * FROM t_values_composite_variant_null_text;
 DROP TABLE t_values_composite_variant_null_text;
+
+-- A NULL replaced with the default does not hide an element that does not fit in the same value: the replacement merges the
+-- types of the elements, and the element that does not fit gets NULL in the merged type.
+DROP TABLE IF EXISTS t_values_composite_null_and_overflow;
+CREATE TABLE t_values_composite_null_and_overflow (id UInt8, m Map(String, UInt64), a Array(UInt8)) ENGINE = Memory;
+INSERT INTO t_values_composite_null_and_overflow SETTINGS input_format_null_as_default = 1, input_format_values_deduce_templates_of_expressions = 1
+VALUES (1, map('a', NULL, 'b', -1), []); -- { error ARGUMENT_OUT_OF_BOUND }
+INSERT INTO t_values_composite_null_and_overflow SETTINGS input_format_null_as_default = 1, input_format_values_deduce_templates_of_expressions = 0
+VALUES (2, map(), [NULL, 299 + 1]); -- { error ARGUMENT_OUT_OF_BOUND }
+INSERT INTO t_values_composite_null_and_overflow SETTINGS input_format_null_as_default = 1 VALUES (3, map('a', NULL, 'b', 1), [NULL, 1]);
+SELECT * FROM t_values_composite_null_and_overflow ORDER BY id;
+DROP TABLE t_values_composite_null_and_overflow;
