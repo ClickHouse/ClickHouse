@@ -22,7 +22,8 @@ ActionsDAG addMissingDefaults(
     const ColumnsDescription & columns,
     ContextPtr context,
     bool null_as_default,
-    bool share_nested_offsets)
+    bool share_nested_offsets,
+    bool normalize_map_keys)
 {
     ActionsDAG actions(header.getColumnsWithTypeAndName());
     auto & index = actions.getOutputs();
@@ -88,7 +89,7 @@ ActionsDAG addMissingDefaults(
     }
 
     /// Computes explicitly specified values by default and materialized columns.
-    if (auto dag = evaluateMissingDefaults(actions.getResultColumns(), required_columns, columns, context, true, null_as_default))
+    if (auto dag = evaluateMissingDefaults(actions.getResultColumns(), required_columns, columns, context, true, null_as_default, normalize_map_keys))
     {
         /// An expression may read a subcolumn of a column that has just been filled with the default value of its type
         /// (`d DEFAULT a.x.y` next to an omitted `a.x`). The subcolumn is taken from that column here: the caller has

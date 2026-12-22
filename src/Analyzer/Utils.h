@@ -188,6 +188,16 @@ void replaceColumns(QueryTreeNodePtr & node,
     const QueryTreeNodePtr & table_expression_node,
     const std::unordered_map<std::string, QueryTreeNodePtr> & column_name_to_node);
 
+/// Returns true if `node` (without entering subqueries) contains a `getSubcolumn(expr, suffix)`
+/// call whose `suffix` resolves to a `Map` `key_<k>` / `exists_<k>` subcolumn on `expr`'s type.
+bool hasMapKeyGetSubcolumnNode(const QueryTreeNodePtr & node);
+
+/// Rewrites every `getSubcolumn(expr, suffix)` call (without entering subqueries) whose `suffix`
+/// resolves to a `Map` `key_<k>` / `exists_<k>` subcolumn on `expr`'s type into
+/// `__getSubcolumnAsType(expr, suffix, expr_type_name)`, preserving the initiator-resolved `Map`
+/// key semantics when delegated to a target storage with a different underlying `Map` schema.
+bool rewriteMapKeyGetSubcolumnNodesAsTyped(QueryTreeNodePtr & node, const ContextPtr & context);
+
 /** Resolve function node again using it's content.
   * This function should be called when arguments or parameters are changed.
   */

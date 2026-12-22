@@ -41,6 +41,31 @@ public:
     /// Finalizes ttl infos and updates data part
     void finalize();
 
+    /// A `MATERIALIZED` column whose expression reads a column reset by TTL or modified by
+    /// `map_normalize_keys` key normalization. Its stored value describes the pre-change data,
+    /// so it is recomputed once the upstream change has run.
+    struct DependentMaterializedColumn
+    {
+        String name;
+        ExpressionActionsPtr expression;
+        String result_column_name;
+        Names required_columns;
+    };
+
+    /// The `MATERIALIZED` columns that resetting or normalizing `reset_columns` makes stale,
+    /// grouped into levels: a dependent may read another dependent (`m2 MATERIALIZED m1 + 1`),
+    /// and a column of level `i` reads only columns of lower levels, so recomputing level by
+    /// level always reads an already recomputed value. `columns_to_leave_alone` are never
+    /// recomputed, even when they are stale.
+    static VectorWithMemoryTracking<VectorWithMemoryTracking<DependentMaterializedColumn>> analyzeDependentMaterializedColumns(
+        const MergeTreeData & storage,
+        const StorageMetadataPtr & metadata_snapshot,
+        const NameSet & reset_columns,
+        const NameSet & columns_to_leave_alone);
+
+    /// Recomputes `dependents` in `block` against the updated/normalized column values.
+    static void recomputeDependentColumns(Block & block, const VectorWithMemoryTracking<DependentMaterializedColumn> & dependents);
+
 protected:
     void consume(Chunk chunk) override;
     Chunk generate() override;
@@ -73,17 +98,6 @@ private:
     };
     UnorderedMapWithMemoryTracking<String, ExpiredColumnData> expired_columns_data;
 
-    /// A `MATERIALIZED` column whose expression reads a column that a column TTL resets to its default.
-    /// Its stored value describes the pre-expiry data, so it is recomputed once the TTL algorithms that
-    /// reset the columns it reads have run.
-    struct DependentMaterializedColumn
-    {
-        String name;
-        ExpressionActionsPtr expression;
-        String result_column_name;
-        Names required_columns;
-    };
-
     /// The dependents to recompute at one point of the `algorithms` sequence.
     struct RecomputeStage
     {
@@ -94,19 +108,6 @@ private:
 
     /// Ordered by `before_algorithm`.
     VectorWithMemoryTracking<RecomputeStage> recompute_stages;
-
-    /// The `MATERIALIZED` columns that resetting `reset_columns` makes stale, grouped into levels: a
-    /// dependent may read another dependent (`m2 MATERIALIZED m1 + 1`), and a column of level `i` reads
-    /// only columns of the lower levels, so recomputing level by level always reads an already
-    /// recomputed value. `columns_to_leave_alone` are never recomputed, even when they are stale.
-    static VectorWithMemoryTracking<VectorWithMemoryTracking<DependentMaterializedColumn>> analyzeDependentMaterializedColumns(
-        const MergeTreeData & storage,
-        const StorageMetadataPtr & metadata_snapshot,
-        const NameSet & reset_columns,
-        const NameSet & columns_to_leave_alone);
-
-    /// Recomputes `dependents` in the block the TTL algorithms have already worked on.
-    static void recomputeDependentColumns(Block & block, const VectorWithMemoryTracking<DependentMaterializedColumn> & dependents);
 
     /// Runs the TTL algorithms, recomputing the dependents in between.
     void executeAlgorithms(Block & block);

@@ -3,9 +3,11 @@
 
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnMap.h>
+#include <Columns/ColumnTuple.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeMapHelpers.h>
 #include <Common/Exception.h>
+#include <Common/assert_cast.h>
 
 namespace DB
 {
@@ -21,13 +23,17 @@ SerializationMapKeyValue::SerializationMapKeyValue(
     MergeTreeMapSerializationVersion serialization_version_,
     ColumnPtr key_,
     const DataTypePtr & nested_type_,
-    bool read_whole_map_)
+    bool read_whole_map_,
+    bool exists_only_,
+    bool sorted_keys_)
     : SerializationWrapper(value_serialization_)
     , map_nested_serialization(map_nested_serialization_)
     , serialization_version(serialization_version_)
     , key(std::move(key_))
     , nested_type(nested_type_)
     , read_whole_map(read_whole_map_)
+    , exists_only(exists_only_)
+    , sorted_keys(sorted_keys_)
 {
 }
 
@@ -37,10 +43,12 @@ SerializationPtr SerializationMapKeyValue::create(
     MergeTreeMapSerializationVersion serialization_version_,
     ColumnPtr key_,
     const DataTypePtr & nested_type_,
-    bool read_whole_map_)
+    bool read_whole_map_,
+    bool exists_only_,
+    bool sorted_keys_)
 {
     return std::shared_ptr<ISerialization>(new SerializationMapKeyValue(
-        value_serialization_, map_nested_serialization_, serialization_version_, std::move(key_), nested_type_, read_whole_map_));
+        value_serialization_, map_nested_serialization_, serialization_version_, std::move(key_), nested_type_, read_whole_map_, exists_only_, sorted_keys_));
 }
 
 /// Deserialization state for reading a single key's value from a Map.
@@ -161,25 +169,61 @@ void SerializationMapKeyValue::deserializeBinaryBulkWithMultipleStreams(
         settings.path.back().bucket = map_key_value_state->bucket;
     }
 
-    /// Reuse the nested Map column from the cache if SerializationMap or another key-value subcolumn already read this range.
-    if (auto cached_column_with_num_read_rows = getColumnWithNumReadRowsFromSubstreamsCache(cache, settings.path))
+    if (exists_only && !read_whole_map)
     {
-        std::tie(nested_column, num_read_rows) = *cached_column_with_num_read_rows;
+        /// Reuse the cached full nested Map column when `SerializationMap` or `key_<k>` already read this range.
+        if (auto cached = getColumnWithNumReadRowsFromSubstreamsCache(cache, settings.path))
+        {
+            const auto & cached_array = assert_cast<const ColumnArray &>(*cached->first);
+            const auto & keys_column = assert_cast<const ColumnTuple &>(cached_array.getData()).getColumn(0);
+            extractKeyExistsFromKeysArray(
+                keys_column, cached_array.getOffsets(), *key, column,
+                cached_array.size() - cached->second, cached_array.size(), sorted_keys);
+        }
+        else
+        {
+            /// Read only `size0` + `keys` (skipping `values` entirely); `SerializationArray` and
+            /// the inner key serialization cache both substreams in `cache` for sibling `exists_<k>` reads.
+            auto mutable_keys_array = nested_type->createColumn();
+            map_nested_serialization->deserializeBinaryBulkWithMultipleStreams(*mutable_keys_array, limit, settings, map_key_value_state->nested_state, cache);
+            const auto & keys_array = assert_cast<const ColumnArray &>(*mutable_keys_array);
+            extractKeyExistsFromKeysArray(keys_array.getData(), keys_array.getOffsets(), *key, column, 0, keys_array.size(), sorted_keys);
+        }
     }
-    /// Otherwise deserialize the whole nested Map and cache it for other key-value subcolumns.
     else
     {
-        auto mutable_nested_column = nested_type->createColumn();
-        map_nested_serialization->deserializeBinaryBulkWithMultipleStreams(*mutable_nested_column, limit, settings, map_key_value_state->nested_state, cache);
-        num_read_rows = mutable_nested_column->size();
-        nested_column = std::move(mutable_nested_column);
-        if (read_whole_map)
-            nested_column = assert_cast<const ColumnMap &>(*nested_column).getNestedColumnPtr();
-        addColumnWithNumReadRowsToSubstreamsCache(cache, settings.path, nested_column, num_read_rows);
-    }
+        /// Reuse the nested Map column from the cache if `SerializationMap` or another key-value subcolumn already read this range.
+        if (auto cached_column_with_num_read_rows = getColumnWithNumReadRowsFromSubstreamsCache(cache, settings.path))
+        {
+            std::tie(nested_column, num_read_rows) = *cached_column_with_num_read_rows;
+        }
+        /// Otherwise deserialize the whole nested Map (or bucket) and cache it for other key-value subcolumns.
+        else
+        {
+            auto mutable_nested_column = nested_type->createColumn();
+            map_nested_serialization->deserializeBinaryBulkWithMultipleStreams(*mutable_nested_column, limit, settings, map_key_value_state->nested_state, cache);
+            num_read_rows = mutable_nested_column->size();
+            nested_column = std::move(mutable_nested_column);
+            if (read_whole_map)
+                nested_column = assert_cast<const ColumnMap &>(*nested_column).getNestedColumnPtr();
+            addColumnWithNumReadRowsToSubstreamsCache(cache, settings.path, nested_column, num_read_rows);
+        }
 
-    /// Extract the value for the requested key from the deserialized Map data.
-    extractKeyValueFromMap(*nested_column, *key, column, nested_column->size() - num_read_rows, nested_column->size());
+        const bool use_sorted = sorted_keys && !read_whole_map;
+        if (exists_only)
+        {
+            const auto & nested_array = assert_cast<const ColumnArray &>(*nested_column);
+            const auto & keys_column = assert_cast<const ColumnTuple &>(nested_array.getData()).getColumn(0);
+            extractKeyExistsFromKeysArray(
+                keys_column, nested_array.getOffsets(), *key, column,
+                nested_array.size() - num_read_rows, nested_array.size(), use_sorted);
+        }
+        else
+        {
+            /// Extract the value for the requested key from the deserialized Map data.
+            extractKeyValueFromMap(*nested_column, *key, column, nested_column->size() - num_read_rows, nested_column->size(), use_sorted);
+        }
+    }
 
     if (read_one_bucket)
         settings.path.pop_back();

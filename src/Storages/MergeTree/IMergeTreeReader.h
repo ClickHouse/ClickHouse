@@ -95,9 +95,9 @@ public:
     [[nodiscard]] ALWAYS_INLINE const NamesAndTypesList & getColumns() const { return data_part_info_for_read->isWidePart() ? converted_requested_columns : original_requested_columns; }
     [[nodiscard]] size_t numColumnsInResult() const { return getColumns().size(); }
 
-    /// Returns column names and types as they are stored on disk (may differ from requested types
-    /// when there are pending type-changing mutations). Used to build correct `ColumnsWithTypeAndName`
-    /// before `performRequiredConversions` is applied.
+    /// Returns column names and types as produced by the reader before `performRequiredConversions`
+    /// (may differ from requested types when there are pending type-changing mutations).
+    /// Used to build correct `ColumnsWithTypeAndName` before `performRequiredConversions` is applied.
     [[nodiscard]] const NamesAndTypes & getColumnsToRead() const { return columns_to_read; }
 
     /// Columns for which only a part of the streams is read (e.g. only the offsets of an array
@@ -210,8 +210,9 @@ protected:
 
    /// Actual columns description in part.
     const ColumnsDescription & part_columns;
-    /// Actual column names and types of columns in part, which may differ from table metadata.
+    /// Names and storage types in the part, with the result type of each read in `type`.
     NamesAndTypes columns_to_read;
+
     /// Actual serialization of columns in part.
     Serializations serializations;
     SerializationByName serializations_of_full_columns;
@@ -339,6 +340,15 @@ protected:
 
     /// Entries ready to be written, written together by `flushPendingColumnsCacheWrites`.
     std::vector<ColumnsCache::MappedPtr> pending_entries;
+
+    /// Returns true if the column at position @pos in columns_to_read is a cross-type Map key/exists
+    /// subcolumn that requires casting the physical owner column to the requested storage type.
+    [[nodiscard]] bool isCrossTypeMapCastSubcolumn(size_t pos) const;
+
+    /// Extracts a cross-type `Map` subcolumn (`key_<k>` / `exists_<k>`) from an already-read
+    /// physical owner column at `pos`, handling renamed `Nested` leaves whose requested subcolumn
+    /// name differs from the physical subcolumn name in the part.
+    [[nodiscard]] ColumnPtr extractCrossTypeMapCastSubcolumn(size_t pos, ColumnPtr physical_column) const;
 
 private:
     friend class MergeTreeReaderIndex;

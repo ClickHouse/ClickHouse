@@ -1,0 +1,61 @@
+=== 1. Un-normalized lightweight UPDATE patch part applied during merge (horizontal + vertical) ===
+1	1000	1023	8	9
+2	0	0	0	0
+1	1000	1023	8	9
+2	0	0	0	0
+1	1000	1012	1023	1	8	9	1	1
+2	0	0	0	0	0	0	1	1
+1	1000	1012	1023	1	8	9	1	1
+2	0	0	0	0	0	0	1	1
+3	['a','z']	11	99
+2	['a','c','d']	2	4
+1	['a','c']	10	3
+1	['a','c']	10	0
+2	['a','z']	8	9
+1
+1
+=== 2. Full-definition ATTACH TABLE enforces map_normalize_keys guardrails ===
+=== 3. MutateTask Path A (REWRITE PARTS / DELETE / Compact) & Path B (Wide hardlink / patch / ADD COLUMN) ===
+3	0	223
+3	3	300	336	369	3
+3	3	300	336	369	3
+1
+3	30	99
+1
+2	2	100	146
+2	2100	2146
+1	ok	24	1	500	512	523	1
+2	applied	2	1	0	0	0	0
+1	ok	24	1	500	512	523	1
+2	applied	2	1	0	0	0	0
+1	after_add	500	1	9
+2	applied	0	1	9
+1	['a','z']	1	9
+2	['a','z']	1	9
+1
+=== 4. Column TTL DEFAULT reset normalizes expired Map values during merge ===
+1	24	1	800	812	823	0	1
+2	2	1	0	0	0	1	0
+1	24	1	800	812	823	0	1
+2	2	1	0	0	0	1	0
+1
+=== 5. Renamed column with pending un-normalized patch part normalizes on merge ===
+1	24	1	900	912	923	1	1
+2	1	1	0	0	0	0	0
+3	2	1	0	0	0	0	0
+4	1	1	0	0	0	0	0
+1	24	1	900	912	923	1	1
+2	1	1	0	0	0	0	0
+3	2	1	0	0	0	0	0
+4	1	1	0	0	0	0	0
+1
+=== 6. Partition-key Map min-max index recalculated on row-preserving merge after map_normalize_keys upgrade ===
+horiz_exact	1	1
+horiz_exact2	1	2
+horiz_old_order	0
+1
+vert_exact	1	1
+vert_exact2	1	2
+vert_old_order	0
+1
+OK

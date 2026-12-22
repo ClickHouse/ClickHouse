@@ -1367,7 +1367,11 @@ static StoragePtr create(const StorageFactory::Arguments & args)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Table TTL is not allowed for MergeTree in old syntax");
     }
 
-    /// Only a fresh definition, so that a table stored by an earlier version keeps loading.
+    /// Always validate `map_normalize_keys` invariants whenever enabled on effective settings
+    /// (including when inherited from server `<merge_tree>` defaults on reload).
+    if (MergeTreeData::hasNormalizedMapKeys(*storage_settings))
+        MergeTreeData::checkNormalizedMapKeysProperties(metadata, *storage_settings, args.getLocalContext());
+
     if (is_fresh_definition && !is_ddl_replay && !is_stored_definition && !args.columns.empty())
         MergeTreeData::checkColumnTTLsForKeyColumns(metadata, metadata);
 

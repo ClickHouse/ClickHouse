@@ -1,0 +1,12 @@
+--- 1. Nullable predicates (isNull, isNotDistinctFrom, coalesce, NOT, transform_null_in) ---
+1	1	1	1	1	1	1	1
+--- 2. Non-Nullable String / Int64 / Array default-matching predicates ---
+1	1	1	1	1	1	1	1	1	1
+--- 3. Nested AND/OR boolean trees ---
+1	1
+--- 4. ReplacingMergeTree FINAL must never drop newer empty-map tombstones ---
+0
+1
+1
+--- 5. ALTER ADD COLUMN DEFAULT on existing part must NOT be falsely pruned ---
+8	336

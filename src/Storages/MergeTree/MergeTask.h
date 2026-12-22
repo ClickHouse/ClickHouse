@@ -16,6 +16,7 @@
 #include <Interpreters/TemporaryDataOnDisk.h>
 
 #include <Processors/Executors/PullingPipelineExecutor.h>
+#include <Processors/Transforms/TTLTransform.h>
 
 #include <QueryPipeline/QueryPipeline.h>
 
@@ -339,8 +340,23 @@ private:
         /// Whether the merge actually reduces rows is not known until the horizontal stage is finished.
         RowsReduction rows_reduction{RowsReduction::None};
 
+        /// Whether the merged part's min-max index must be recalculated from output blocks instead of
+        /// merged from source parts (row-reducing merges, or `map_normalize_keys` normalizing a
+        /// partition-key `Map` column whose canonical key order / deduplication changes min/max).
+        bool recalculate_minmax_index{false};
+
         /// Text indexes are rebuilt for the resulting part instead of being merged.
         bool rebuild_text_indexes{false};
+
+        /// Per-source-part dependency-ordered `MATERIALIZED` columns to recompute after
+        /// `NormalizeMapKeysMergeStep` normalizes a `Map` column in that source part.
+        using DependentMaterializedLevels = VectorWithMemoryTracking<VectorWithMemoryTracking<TTLTransform::DependentMaterializedColumn>>;
+        std::vector<DependentMaterializedLevels> map_norm_recompute_levels_by_part;
+        std::unordered_map<String, NameSet> map_recomputed_columns_by_part;
+        /// Columns normalized by `map_normalize_keys` or recomputed as dependent `MATERIALIZED`
+        /// columns in at least one source part (forces rebuild of projections/text indexes over them).
+        NameSet map_normalized_or_recomputed_columns;
+        bool has_map_norm_materialized_recompute{false};
 
         bool is_unique_key_merge{false};
         DeleteBitmapSnapshotPtr delete_bitmap_snapshot;

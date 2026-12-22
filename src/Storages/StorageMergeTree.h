@@ -64,6 +64,8 @@ public:
 
     bool supportsStreaming() const override { return true; }
 
+    bool supportsPlannerSubcolumnRewrite() const override { return true; }
+
     CursorPromotersMap buildPromoters() override;
 
     bool supportsTransactions() const override { return support_transaction; }

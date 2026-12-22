@@ -321,6 +321,7 @@ private:
 
         ASTs filters;
         std::unordered_map<String, ASTPtr> column_to_updated;
+        NameSet materialized_columns;
 
         /// Contains columns that are changed by this stage, columns changed by
         /// the previous stages and also columns needed by the next stages.

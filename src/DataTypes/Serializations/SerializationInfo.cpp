@@ -3,6 +3,8 @@
 #include <base/arithmeticOverflow.h>
 
 #include <algorithm>
+#include <limits>
+#include <type_traits>
 
 #include <Columns/ColumnSparse.h>
 #include <Columns/IColumn.h>
@@ -14,7 +16,6 @@
 #include <Core/Block.h>
 #include <base/EnumReflection.h>
 
-#include <Poco/JSON/JSON.h>
 #include <Poco/JSON/Object.h>
 #include <Poco/JSON/Parser.h>
 
@@ -48,6 +49,7 @@ constexpr auto KEY_PROPAGATE_DATA_TYPES_SERIALIZATION_VERSIONS_TO_NESTED_TYPES =
 constexpr auto KEY_MISSING_COLUMNS = "missing_columns";
 constexpr auto KEY_MISSING_COL_NAME = "name";
 constexpr auto KEY_MISSING_COL_TYPE = "type";
+constexpr auto KEY_MAP_NORMALIZE_KEYS = "map_normalize_keys";
 
 void writeJSONKey(std::string_view key, WriteBuffer & out)
 {
@@ -71,6 +73,27 @@ void writeJSONKeyValue(std::string_view key, bool value, WriteBuffer & out)
 {
     writeJSONKey(key, out);
     writeString(value ? "true" : "false", out);
+}
+
+template <typename VersionEnum>
+VersionEnum parseTypeVersionFromJSON(const Poco::Dynamic::Var & value, std::string_view type_name)
+{
+    using Underlying = std::underlying_type_t<VersionEnum>;
+    static_assert(std::is_unsigned_v<Underlying>);
+
+    if (!value.isInteger() || value.isBoolean())
+        throw Exception(ErrorCodes::CORRUPTED_DATA, "Invalid version value for type '{}'", type_name);
+    if (value.isSigned() && value.convert<Int64>() < 0)
+        throw Exception(ErrorCodes::CORRUPTED_DATA, "Version for type '{}' cannot be negative", type_name);
+
+    const auto version_raw = value.convert<UInt64>();
+    if (version_raw > std::numeric_limits<Underlying>::max())
+        throw Exception(ErrorCodes::UNKNOWN_FORMAT_VERSION, "Version {} for type '{}' is out of range", version_raw, type_name);
+
+    const auto parsed = magic_enum::enum_cast<VersionEnum>(static_cast<Underlying>(version_raw));
+    if (!parsed)
+        throw Exception(ErrorCodes::UNKNOWN_FORMAT_VERSION, "Invalid version {} for type '{}'", version_raw, type_name);
+    return *parsed;
 }
 
 }
@@ -546,6 +569,12 @@ void SerializationInfoByName::writeJSON(WriteBuffer & out) const
         writeJSONKeyValue(KEY_PROPAGATE_DATA_TYPES_SERIALIZATION_VERSIONS_TO_NESTED_TYPES, settings.propagate_types_serialization_versions_to_nested_types, out);
     }
 
+    if (version >= MergeTreeSerializationInfoVersion::WITH_TYPES && settings.map_normalize_keys)
+    {
+        writeChar(',', out);
+        writeJSONKeyValue(KEY_MAP_NORMALIZE_KEYS, settings.map_normalize_keys, out);
+    }
+
     if (version >= MergeTreeSerializationInfoVersion::WITH_TYPES)
     {
         writeChar(',', out);
@@ -619,19 +648,13 @@ SerializationInfoByName SerializationInfoByName::readJSONFromString(const NamesA
     /// A version or a field this server does not know about means the part was written by a newer
     /// server, not that the part is corrupted: report it as `UNKNOWN_FORMAT_VERSION`, so that callers
     /// (`RESTORE`, in particular) can tell "too new to read" apart from "damaged".
-    MergeTreeSerializationInfoVersion version = MergeTreeSerializationInfoVersion::BASIC;
-    {
-        auto version_value = static_cast<std::underlying_type_t<MergeTreeSerializationInfoVersion>>(object->getValue<size_t>(KEY_VERSION));
-        auto maybe_enum = magic_enum::enum_cast<MergeTreeSerializationInfoVersion>(version_value);
-        if (!maybe_enum)
-            throw Exception(ErrorCodes::UNKNOWN_FORMAT_VERSION, "Unknown version of serialization infos ({})", version_value);
-        version = *maybe_enum;
-    }
+    const auto version = parseTypeVersionFromJSON<MergeTreeSerializationInfoVersion>(object->get(KEY_VERSION), "serialization infos");
 
     Poco::JSON::Array::Ptr columns_array;
     Poco::JSON::Object::Ptr type_versions_obj;
     Poco::JSON::Array::Ptr missing_columns_array;
     bool propagate_types_serialization_versions_to_nested_types = false;
+    bool map_normalize_keys = false;
     for (const auto & [key, value] : *object)
     {
         if (key == KEY_VERSION)
@@ -654,6 +677,12 @@ SerializationInfoByName SerializationInfoByName::readJSONFromString(const NamesA
         {
             missing_columns_array = value.extract<Poco::JSON::Array::Ptr>();
         }
+        else if (version >= MergeTreeSerializationInfoVersion::WITH_TYPES && key == KEY_MAP_NORMALIZE_KEYS)
+        {
+            if (!value.isBoolean())
+                throw Exception(ErrorCodes::CORRUPTED_DATA, "Invalid boolean value for field '{}' in MergeTreeSerializationInfo JSON", key);
+            map_normalize_keys = value.extract<bool>();
+        }
         else
         {
             throw Exception(ErrorCodes::UNKNOWN_FORMAT_VERSION, "Unexpected field '{}' in MergeTreeSerializationInfo JSON", key);
@@ -675,32 +704,14 @@ SerializationInfoByName SerializationInfoByName::readJSONFromString(const NamesA
 
         for (const auto & [type_name, value] : *type_versions_obj)
         {
-            auto version_value = static_cast<std::underlying_type_t<MergeTreeStringSerializationVersion>>(value.convert<size_t>());
             if (type_name == KEY_STRING_SERIALIZATION_VERSION)
-            {
-                auto maybe_enum = magic_enum::enum_cast<MergeTreeStringSerializationVersion>(version_value);
-                if (!maybe_enum.has_value())
-                    throw Exception(ErrorCodes::UNKNOWN_FORMAT_VERSION, "Invalid version {} for type '{}'", version_value, type_name);
-                string_serialization_version = *maybe_enum;
-            }
+                string_serialization_version = parseTypeVersionFromJSON<MergeTreeStringSerializationVersion>(value, type_name);
             else if (type_name == KEY_NULLABLE_SERIALIZATION_VERSION)
-            {
-                auto maybe_enum = magic_enum::enum_cast<MergeTreeNullableSerializationVersion>(version_value);
-                if (!maybe_enum.has_value())
-                    throw Exception(ErrorCodes::UNKNOWN_FORMAT_VERSION, "Invalid version {} for type '{}'", version_value, type_name);
-                nullable_serialization_version = *maybe_enum;
-            }
+                nullable_serialization_version = parseTypeVersionFromJSON<MergeTreeNullableSerializationVersion>(value, type_name);
             else if (type_name == KEY_MAP_SERIALIZATION_VERSION)
-            {
-                auto maybe_enum = magic_enum::enum_cast<MergeTreeMapSerializationVersion>(version_value);
-                if (!maybe_enum.has_value())
-                    throw Exception(ErrorCodes::UNKNOWN_FORMAT_VERSION, "Invalid version {} for type '{}'", version_value, type_name);
-                map_serialization_version = *maybe_enum;
-            }
+                map_serialization_version = parseTypeVersionFromJSON<MergeTreeMapSerializationVersion>(value, type_name);
             else
-            {
                 throw Exception(ErrorCodes::UNKNOWN_FORMAT_VERSION, "Unknown field '{}' in types_serialization_versions", type_name);
-            }
         }
     }
 
@@ -712,7 +723,8 @@ SerializationInfoByName SerializationInfoByName::readJSONFromString(const NamesA
         string_serialization_version,
         nullable_serialization_version,
         map_serialization_version,
-        propagate_types_serialization_versions_to_nested_types);
+        propagate_types_serialization_versions_to_nested_types,
+        map_normalize_keys);
 
     SerializationInfoByName infos(settings);
     if (columns_array)

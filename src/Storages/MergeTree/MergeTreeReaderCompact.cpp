@@ -3,11 +3,13 @@
 #include <Storages/MergeTree/checkDataPart.h>
 #include <Storages/MergeTree/DeserializationPrefixesCache.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
+#include <Storages/StorageSnapshot.h>
 #include <DataTypes/Serializations/getSubcolumnsDeserializationOrder.h>
 #include <DataTypes/Serializations/SerializationQuantizedVector.h>
 #include <DataTypes/NestedUtils.h>
 #include <DataTypes/Serializations/SerializationArray.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/castColumn.h>
 #include <Common/ProfileEvents.h>
 #include <Common/logger_useful.h>
 #include <ranges>
@@ -98,7 +100,8 @@ void MergeTreeReaderCompact::fillColumnPositions()
         if (position.has_value() && (isColumnDroppedByPendingMutation(i) || isSystemColumnInvalidated(i)))
             position.reset();
 
-        if (position.has_value() && column_to_read.isSubcolumn())
+        /// A cross-type Map cast projection reads the physical owner, not a key subcolumn of its old type.
+        if (position.has_value() && column_to_read.isSubcolumn() && !isCrossTypeMapCastSubcolumn(i))
         {
             auto name_in_storage = column_to_read.getNameInStorage();
             auto subcolumn_name = column_to_read.getSubcolumnName();
@@ -222,6 +225,17 @@ static ColumnPtr getFullColumnFromCache(std::unordered_map<String, ColumnPtr> * 
     return it->second;
 }
 
+ReadBuffer * MergeTreeReaderCompact::getSubstreamBuffer(
+    size_t column_idx, size_t from_mark, MergeTreeReaderStream & stream, const ISerialization::SubstreamPath & path) const
+{
+    const auto & column = columns_to_read[column_idx];
+    const auto & position = column_positions[column_idx];
+    if (column.isSubcolumn() && has_substream_marks)
+        stream.seekToMarkAndColumn(from_mark, columns_substreams.getSubstreamPosition(*position, column, path, storage_settings));
+
+    return stream.getDataBuffer();
+}
+
 void MergeTreeReaderCompact::readData(
     size_t column_idx,
     IColumn & column,
@@ -236,19 +250,12 @@ void MergeTreeReaderCompact::readData(
     const auto & name_and_type = columns_to_read[column_idx];
     const auto & name = name_and_type.name;
 
-    bool seek_to_substream_mark = name_and_type.isSubcolumn() && has_substream_marks;
     auto buffer_getter = [&](const ISerialization::SubstreamPath & substream_path) -> ReadBuffer *
     {
         if (needSkipStream(column_idx, substream_path))
             return nullptr;
 
-        if (seek_to_substream_mark)
-        {
-            size_t substream_position = columns_substreams.getSubstreamPosition(*column_positions[column_idx], name_and_type, substream_path, storage_settings);
-            stream.seekToMarkAndColumn(from_mark, substream_position);
-        }
-
-        return stream.getDataBuffer();
+        return getSubstreamBuffer(column_idx, from_mark, stream, substream_path);
     };
 
     try
@@ -283,8 +290,10 @@ void MergeTreeReaderCompact::readData(
 
         if (has_substream_marks)
         {
-            deserialize_settings.seek_stream_to_mark_callback = [&](const ISerialization::SubstreamPath &, const MarkInCompressedFile & mark)
+            deserialize_settings.seek_stream_to_mark_callback = [&](const ISerialization::SubstreamPath & substream_path, const MarkInCompressedFile & mark)
             {
+                if (needSkipStream(column_idx, substream_path))
+                    return;
                 stream.seekToMark(mark);
             };
 
@@ -336,7 +345,11 @@ void MergeTreeReaderCompact::readData(
                     columns_cache_for_subcolumns->at(name_in_storage) = temp_full_column;
                 }
 
-                auto subcolumn = type_in_storage->getSubcolumn(name_and_type.getSubcolumnName(), temp_full_column);
+                ColumnPtr subcolumn;
+                if (isCrossTypeMapCastSubcolumn(column_idx))
+                    subcolumn = extractCrossTypeMapCastSubcolumn(column_idx, temp_full_column);
+                else
+                    subcolumn = type_in_storage->getSubcolumn(name_and_type.getSubcolumnName(), temp_full_column);
                 column.insertRangeFrom(*subcolumn, subcolumn->size() - rows_to_read, rows_to_read);
             }
         }
@@ -445,7 +458,8 @@ void MergeTreeReaderCompact::initSubcolumnsDeserializationOrder()
         auto column_from_part = part_columns.getColumn(GetColumnsOptions::All, column);
         for (size_t index : subcolumns_indexes)
         {
-            if (hasSubcolumnInPart(column, *column_from_part.type, columns_to_read[index].getSubcolumnName()))
+            if (isCrossTypeMapCastSubcolumn(index)
+                || hasSubcolumnInPart(column, *column_from_part.type, columns_to_read[index].getSubcolumnName()))
             {
                 subcolumns_data.push_back(ISerialization::SubstreamData(serializations[index])
                                           .withType(columns_to_read[index].type)
@@ -492,19 +506,12 @@ void MergeTreeReaderCompact::readPrefix(size_t column_idx, size_t from_mark, Mer
     const auto & column = columns_to_read[column_idx];
     auto name_in_storage = column.getNameInStorage();
 
-    bool seek_to_substream_mark = column.isSubcolumn() && has_substream_marks;
     auto buffer_getter = [&](const ISerialization::SubstreamPath & substream_path) -> ReadBuffer *
     {
         if (needSkipStream(column_idx, substream_path))
             return nullptr;
 
-        if (seek_to_substream_mark)
-        {
-            size_t substream_position = columns_substreams.getSubstreamPosition(*column_positions[column_idx], column, substream_path, storage_settings);
-            stream.seekToMarkAndColumn(from_mark, substream_position);
-        }
-
-        return stream.getDataBuffer();
+        return getSubstreamBuffer(column_idx, from_mark, stream, substream_path);
     };
 
     /// Build check_stream_exists_callback for this column if we have a column position.
@@ -533,7 +540,7 @@ void MergeTreeReaderCompact::readPrefix(size_t column_idx, size_t from_mark, Mer
         {
             const auto & serialization = serializations[column_idx];
             auto & state = deserialize_binary_bulk_state_map_for_subcolumns[column.name];
-            readPrefix(column, serialization, state, buffer_getter, seek_to_substream_mark ? cache : nullptr, check_stream_exists_callback);
+            readPrefix(column, serialization, state, buffer_getter, cache, check_stream_exists_callback);
         }
         else
         {
@@ -550,7 +557,7 @@ void MergeTreeReaderCompact::readPrefix(size_t column_idx, size_t from_mark, Mer
     {
         const auto & serialization = serializations[column_idx];
         auto & state = deserialize_binary_bulk_state_map[column.name];
-        readPrefix(column, serialization, state, buffer_getter, seek_to_substream_mark ? cache : nullptr, check_stream_exists_callback);
+        readPrefix(column, serialization, state, buffer_getter, nullptr, check_stream_exists_callback);
     }
 }
 

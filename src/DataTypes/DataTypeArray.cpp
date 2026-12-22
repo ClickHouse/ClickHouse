@@ -9,6 +9,7 @@
 
 #include <Parsers/IAST.h>
 
+#include <Common/Exception.h>
 #include <Common/typeid_cast.h>
 #include <Common/assert_cast.h>
 
@@ -26,7 +27,6 @@ namespace ErrorCodes
 {
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
 }
-using FieldType = Array;
 
 
 DataTypeArray::DataTypeArray(const DataTypePtr & nested_)
@@ -116,6 +116,12 @@ static std::unique_ptr<IDataType::SubcolumnInfo> wrapArrayElementsSubcolumn(
 
 std::unique_ptr<IDataType::SubcolumnInfo> DataTypeArray::getDynamicSubcolumnInfo(std::string_view subcolumn_name, const SubstreamData & data, size_t initial_array_level, bool throw_if_null) const
 {
+    if (!throw_if_null)
+    {
+        const auto base_serialization = removeNamedSerialization(data.serialization);
+        if (!typeid_cast<const SerializationArray *>(base_serialization.get()))
+            return nullptr;
+    }
     auto nested_data = getArrayElementsData(data);
     return wrapArrayElementsSubcolumn(data, getSubcolumnInfo(subcolumn_name, nested_data, initial_array_level + 1, throw_if_null));
 }

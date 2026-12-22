@@ -545,6 +545,13 @@ It can be useful to keep `basic` serialization for zero level parts to avoid
 performance degradation during inserts, while using `with_buckets` for merged parts.
 )", 0, \
         {"26.3", "basic", "basic", "Add a setting to control Map serialization version for zero-level parts"}) \
+    DECLARE(Bool, map_normalize_keys, false, R"(
+Sort eligible `Map(K, V)` columns (top-level `Map` columns and plain `Tuple` elements whose key type `K` is statically comparable and whose value type `V` is arbitrary) in ascending canonical ClickHouse key order (`IColumn::compareAt` with `nan_direction_hint = 1`) with keep-first duplicate elimination on write, mutation, and legacy part merge.
+Orthogonal to `map_serialization_version` (`basic` and `with_buckets`): normalized parts record the stamp in `serialization.json`, enabling ordered key lookups (`lower_bound` binary search) and key-subcolumn query rewrites without re-scanning already-normalized parts on merge.
+Requires `serialization_info_version = 'with_types'`. Table keys, skip/text indices, projections, TTLs, and constraints may reference normalized `Map` columns only through invariant key lookup (`m[k]`) or presence (`mapContains`/`mapContainsKey`).
+Existing legacy parts are normalized lazily on merge, so full-`Map` value equality/grouping across mixed legacy and normalized parts becomes canonical once legacy parts merge (while key lookups and presence checks remain invariant immediately).
+)", EXPERIMENTAL, \
+        {"27.1", false, false, "Add an experimental setting to sort and deduplicate eligible Map keys in canonical order on write, mutation, and merge"}) \
     DECLARE(NonZeroUInt64, max_buckets_in_map, 32, R"(
 The maximum number of buckets for `Map` serialization. Works with `with_buckets` `Map` serialization.
 The actual number of buckets is determined by [map_buckets_strategy](#map_buckets_strategy).

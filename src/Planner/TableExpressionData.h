@@ -58,6 +58,20 @@ public:
 
     using ColumnIdentifierToColumnName = std::unordered_map<ColumnIdentifier, std::string>;
 
+    /// Register an identifier for logical action naming without marking the column as physically read.
+    void addLogicalMapColumnIdentifier(const std::string & column_name, ColumnIdentifier column_identifier)
+    {
+        logical_map_identifiers.try_emplace(column_name, std::move(column_identifier));
+    }
+
+    [[nodiscard]] const ColumnIdentifier * getLogicalMapColumnIdentifierOrNull(const std::string & column_name) const
+    {
+        if (logical_map_identifiers.empty())
+            return nullptr;
+        auto it = logical_map_identifiers.find(column_name);
+        return it == logical_map_identifiers.end() ? nullptr : &it->second;
+    }
+
     /// Return true if column with name exists, false otherwise
     [[nodiscard]] bool hasColumn(const std::string & column_name) const
     {
@@ -359,6 +373,9 @@ private:
 
     /// Valid for table, table function, array join, query, union nodes
     ColumnIdentifierToColumnName column_identifier_to_column_name;
+
+    /// Identifiers used for logical action names, but not registered as read columns.
+    ColumnNameToColumnIdentifier logical_map_identifiers;
 
     /// Valid for table, table function
     std::optional<ActionsDAG> filter_actions;

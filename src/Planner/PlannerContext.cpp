@@ -3,7 +3,6 @@
 #include <Analyzer/ColumnNode.h>
 #include <Analyzer/ConstantNode.h>
 #include <Analyzer/QueryNode.h>
-#include <Analyzer/TableNode.h>
 #include <Analyzer/UnionNode.h>
 #include <Common/quoteString.h>
 #include <Core/Settings.h>
@@ -59,7 +58,7 @@ const ColumnIdentifier & GlobalPlannerContext::createColumnIdentifier(const Quer
     return createColumnIdentifier(column_node_typed.getColumn(), column_source_node);
 }
 
-static std::string buildColumnIdentifier(const NameAndTypePair & column, const QueryTreeNodePtr & column_source_node)
+ColumnIdentifier GlobalPlannerContext::buildColumnIdentifier(const NameAndTypePair & column, const QueryTreeNodePtr & column_source_node)
 {
     const auto & source_alias = column_source_node->getAlias();
     if (!source_alias.empty())
@@ -212,6 +211,10 @@ const ColumnIdentifier & PlannerContext::getColumnNodeIdentifierOrThrow(const Qu
     const auto & column_name = column_node_typed.getColumnName();
     auto column_source = column_node_typed.getColumnSource();
     const auto & table_expression_data = getTableExpressionDataOrThrow(column_source);
+    if (const auto * identifier = table_expression_data.getColumnIdentifierOrNull(column_name))
+        return *identifier;
+    if (const auto * identifier = table_expression_data.getLogicalMapColumnIdentifierOrNull(column_name))
+        return *identifier;
     return table_expression_data.getColumnIdentifierOrThrow(column_name);
 }
 
@@ -227,7 +230,9 @@ const ColumnIdentifier * PlannerContext::getColumnNodeIdentifierOrNull(const Que
     if (!table_expression_data)
         return nullptr;
 
-    return table_expression_data->getColumnIdentifierOrNull(column_name);
+    if (const auto * identifier = table_expression_data->getColumnIdentifierOrNull(column_name))
+        return identifier;
+    return table_expression_data->getLogicalMapColumnIdentifierOrNull(column_name);
 }
 
 PlannerContext::SetKey PlannerContext::createSetKey(const DataTypePtr & left_operand_type, const QueryTreeNodePtr & set_source_node)

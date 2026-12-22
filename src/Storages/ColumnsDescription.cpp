@@ -1014,6 +1014,29 @@ ColumnWithTypeAndName ColumnsDescription::getSubcolumnFromBlock(const Block & bl
     return ColumnWithTypeAndName(subcolumn, subcolumn_type, subcolumn_name);
 }
 
+std::optional<ColumnWithTypeAndName> ColumnsDescription::tryGetColumnOrSubcolumnFromBlock(const Block & block, const String & column_name) const
+{
+    if (const auto * column = block.findByName(column_name, false))
+        return *column;
+
+    auto column_in_table = tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, column_name);
+    if (!column_in_table)
+        return block.findSubcolumnByName(column_name);
+    if (!column_in_table->isSubcolumn())
+        return std::nullopt;
+
+    const auto * column = block.findByName(column_in_table->getNameInStorage(), false);
+    if (!column)
+        return std::nullopt;
+
+    auto subcolumn_type = column->type->tryGetSubcolumnType(column_in_table->getSubcolumnName());
+    auto subcolumn = column->type->tryGetSubcolumn(column_in_table->getSubcolumnName(), column->column);
+    if (!subcolumn_type || !subcolumn)
+        return std::nullopt;
+
+    return ColumnWithTypeAndName(subcolumn, subcolumn_type, column_name);
+}
+
 std::optional<const ColumnDescription> ColumnsDescription::tryGetColumnDescription(const GetColumnsOptions & options, const String & column_name) const
 {
     auto it = columns.get<1>().find(column_name);

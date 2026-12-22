@@ -176,6 +176,9 @@ private:
     void finishAccumulation(size_t pos);
     void finishAllAccumulations();
 
+    ReadBuffer * getSubstreamBuffer(
+        size_t column_idx, size_t from_mark, MergeTreeReaderStream & stream, const ISerialization::SubstreamPath & path) const;
+
     void readPrefix(
         const NameAndTypePair & name_and_type,
         const SerializationPtr & serialization,

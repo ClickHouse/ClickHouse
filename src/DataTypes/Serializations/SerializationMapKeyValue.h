@@ -23,7 +23,9 @@ private:
         MergeTreeMapSerializationVersion serialization_version_,
         ColumnPtr key_,
         const DataTypePtr & nested_type_,
-        bool read_whole_map_);
+        bool read_whole_map_,
+        bool exists_only_,
+        bool sorted_keys_);
 
 public:
     static SerializationPtr create(
@@ -32,7 +34,9 @@ public:
         MergeTreeMapSerializationVersion serialization_version_,
         ColumnPtr key_,
         const DataTypePtr & nested_type_,
-        bool read_whole_map_);
+        bool read_whole_map_,
+        bool exists_only_ = false,
+        bool sorted_keys_ = false);
 
     /// Does not support pooling because it stores runtime data (ColumnPtr key).
     bool supportsPooling() const override { return false; }
@@ -77,11 +81,15 @@ private:
     MergeTreeMapSerializationVersion serialization_version;
     /// The key value to look up (e.g. the literal from `map['key']`).
     ColumnPtr key;
-    /// The type read by `map_nested_serialization`: Array(Tuple(key_type, value_type)), or the Map
-    /// when `read_whole_map` is set.
+    /// The type read by `map_nested_serialization`: `Array(Tuple(key_type, value_type))`,
+    /// `Array(key_type)` when `exists_only && !read_whole_map`, or `DataTypeMap` when `read_whole_map` is set.
     DataTypePtr nested_type;
     /// Read all buckets instead of the bucket of the key.
-    bool read_whole_map;
+    bool read_whole_map = false;
+    /// When true, reads only the keys array (unless `read_whole_map` is set) and emits `UInt8` presence flags (`exists_<k>`).
+    bool exists_only = false;
+    /// When true, keys in each row (and each bucket) are strictly sorted ascending in `IColumn::compareAt(..., 1)` order without duplicates.
+    bool sorted_keys = false;
 };
 
 }

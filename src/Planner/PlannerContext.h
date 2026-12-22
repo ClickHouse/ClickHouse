@@ -65,6 +65,8 @@ public:
       */
     const ColumnIdentifier & createColumnIdentifierOrGet(const NameAndTypePair & column, const QueryTreeNodePtr & column_source_node);
 
+    static ColumnIdentifier buildColumnIdentifier(const NameAndTypePair & column, const QueryTreeNodePtr & column_source_node);
+
     /// Check if context has column identifier
     bool hasColumnIdentifier(const ColumnIdentifier & column_identifier);
 
@@ -192,6 +194,25 @@ public:
       */
     [[nodiscard]] const ColumnIdentifier * getColumnNodeIdentifierOrNull(const QueryTreeNodePtr & column_node) const;
 
+    void addShardMapKeyExpression(const QueryTreeNodePtr & logical_node, QueryTreeNodePtr physical_node)
+    {
+        shard_map_key_expressions.emplace(logical_node, std::move(physical_node));
+    }
+
+    [[nodiscard]] bool hasShardMapKeyExpression(const QueryTreeNodePtr & node) const
+    {
+        return !shard_map_key_expressions.empty() && shard_map_key_expressions.contains(node);
+    }
+
+    [[nodiscard]] const QueryTreeNodePtr & getShardMapKeyExpression(const QueryTreeNodePtr & node) const
+    {
+        static const QueryTreeNodePtr empty;
+        if (shard_map_key_expressions.empty())
+            return empty;
+        auto it = shard_map_key_expressions.find(node);
+        return it == shard_map_key_expressions.end() ? empty : it->second;
+    }
+
     using SetKey = std::string;
 
     /// Create set key for set source node
@@ -239,6 +260,9 @@ private:
 
     /// Table expression node to data
     std::unordered_map<QueryTreeNodePtr, TableExpressionData> table_expression_node_to_data;
+
+    /// Read-side substitutions only. The logical query tree still defines the distributed header.
+    std::unordered_map<QueryTreeNodePtr, QueryTreeNodePtr> shard_map_key_expressions;
 
     /// Set key to set
     PreparedSets prepared_sets;

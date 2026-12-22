@@ -39,7 +39,7 @@ WHERE explain LIKE '%m.values%';
 
 SELECT count() > 0
 FROM (EXPLAIN actions = 1 SELECT id FROM t_map_has_subcolumn WHERE mapContainsKey(m, 'service'))
-WHERE explain LIKE '%m.keys%';
+WHERE explain LIKE '%m.keys%' OR explain LIKE '%m.exists_service%';
 
 SELECT count() = 0
 FROM (EXPLAIN actions = 1 SELECT id FROM t_map_has_subcolumn WHERE mapContainsKey(m, 'service'))
@@ -56,7 +56,7 @@ WHERE explain LIKE '%m.keys%';
 
 SELECT count() > 0
 FROM (EXPLAIN actions = 1 SELECT m FROM t_map_has_subcolumn WHERE mapContainsKey(m, 'service'))
-WHERE explain LIKE '%m.keys%';
+WHERE explain LIKE '%m.keys%' OR explain LIKE '%m.exists_service%';
 
 SELECT id
 FROM t_map_has_subcolumn

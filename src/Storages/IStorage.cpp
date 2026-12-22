@@ -2,6 +2,7 @@
 #include <Common/AsyncTaskExecutor.h>
 
 #include <Disks/IStoragePolicy.h>
+#include <DataTypes/DataTypeMap.h>
 #include <Common/CurrentThread.h>
 #include <Common/StringUtils.h>
 #include <Common/SettingsChanges.h>
@@ -23,6 +24,7 @@
 #include <Backups/RestorerFromBackup.h>
 #include <Backups/IBackup.h>
 #include <Planner/collectSelectedColumnsFromTable.h>
+#include <boost/algorithm/string/predicate.hpp>
 
 #include <algorithm>
 #include <Databases/IDatabase.h>
@@ -558,6 +560,52 @@ std::string PrewhereInfo::dump() const
        << ", need_filter " << need_filter << "\n";
 
     return ss.str();
+}
+
+static bool typeContainsAnyMap(const IDataType & type)
+{
+    if (isMap(type))
+        return true;
+    for (size_t i = 0; i < type.getNumberOfChildren(); ++i)
+    {
+        if (typeContainsAnyMap(*type.getChild(i)))
+            return true;
+    }
+    return false;
+}
+
+bool IStorage::hasCompatibleMapSubcolumnTarget(const IStorage & target, ContextPtr context, bool only_normalizable) const
+{
+    auto own_metadata = IStorage::getInMemoryMetadataPtr(context, false);
+    auto target_metadata = target.getInMemoryMetadataPtr(context, false);
+    const auto & own_columns = own_metadata->getColumns();
+    const auto & target_columns = target_metadata->getColumns();
+    for (const auto & column : own_columns.getAllPhysical())
+    {
+        const bool relevant = only_normalizable
+            ? DataTypeMap::hasNormalizableMaps(*column.type)
+            : typeContainsAnyMap(*column.type);
+        if (!relevant)
+            continue;
+        auto target_column = target_columns.tryGetPhysical(column.name);
+        /// `DataTypeDateTime::equals` and `DataTypeDateTime64::equals` ignore timezones, so check
+        /// full type names as well: a subcolumn suffix serialized in the wrapper's timezone must
+        /// not be parsed in a different timezone on `target`.
+        if (!target_column || !target_column->type->equals(*column.type) || target_column->type->getName() != column.type->getName())
+            return false;
+        /// Reject if `target` declares any column under `<col>.` absent from `own_columns`,
+        /// because forwarding a flattened `.key_*` / `.exists_*` subcolumn to `target` would
+        /// silently bind to `target`'s shadowing column instead of the `Map` subcolumn.
+        for (const auto & candidate : target_columns)
+        {
+            if (candidate.name.size() > column.name.size()
+                && candidate.name[column.name.size()] == '.'
+                && boost::iequals(std::string_view(candidate.name).substr(0, column.name.size()), column.name)
+                && !own_columns.has(candidate.name))
+                return false;
+        }
+    }
+    return true;
 }
 
 std::string FilterDAGInfo::dump() const

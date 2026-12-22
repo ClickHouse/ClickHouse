@@ -1,0 +1,82 @@
+--- wide full ---
+0	{}	{}	{}	{}
+1	{'':'empty_key','a':'x','b':NULL}	{'a':10,'b':20}	{'f':1.5}	{'arr':['p','q']}
+2	{'a':'y','c':'z'}	{'a':30}	{'f':2.5}	{'arr':[]}
+3	{'b':'not_null'}	{'c':99}	{}	{}
+4	{}	{}	{}	{}
+5	{}	{}	{}	{}
+6	{}	{}	{}	{}
+7	{}	{}	{}	{}
+8	{'a':'x','d':'delta'}	{'a':100,'d':-5}	{'g':3.25}	{'arr':['r'],'arr2':['s','t']}
+9	{'a':NULL,'d':'delta2'}	{'d':-6}	{'g':4.75}	{'arr2':['u']}
+10	{'e':'eps'}	{'e':42}	{}	{'arr':['v','w']}
+11	{'a':'z','e':'eps2'}	{'a':200}	{'f':9.5}	{}
+--- wide single keys (NULL vs absent, empty key, duplicate first-occurrence) ---
+0	\N	\N	\N	\N	0	0	0	[]	[]
+1	x	\N	empty_key	\N	10	0	1.5	['p','q']	[]
+2	y	\N	\N	\N	30	0	2.5	[]	[]
+3	\N	not_null	\N	\N	0	0	0	[]	[]
+4	\N	\N	\N	\N	0	0	0	[]	[]
+5	\N	\N	\N	\N	0	0	0	[]	[]
+6	\N	\N	\N	\N	0	0	0	[]	[]
+7	\N	\N	\N	\N	0	0	0	[]	[]
+8	x	\N	\N	\N	100	0	0	['r']	['s','t']
+9	\N	\N	\N	\N	0	0	0	[]	['u']
+10	\N	\N	\N	\N	0	0	0	['v','w']	[]
+11	z	\N	\N	\N	200	0	9.5	[]	[]
+--- wide mapContains (presence-only subcolumn) ---
+0	0	0	0	0	0	0
+1	1	1	1	0	1	0
+2	1	0	0	0	1	0
+3	0	1	0	0	0	0
+4	0	0	0	0	0	0
+5	0	0	0	0	0	0
+6	0	0	0	0	0	0
+7	0	0	0	0	0	0
+8	1	0	0	0	1	1
+9	1	0	0	0	0	1
+10	0	0	0	0	0	0
+11	1	0	0	0	1	0
+--- wide mapKeys / mapValues ---
+0	[]	[]	[]
+1	['','a','b']	['a','b']	[10,20]
+2	['a','c']	['a']	[30]
+3	['b']	['c']	[99]
+4	[]	[]	[]
+5	[]	[]	[]
+6	[]	[]	[]
+7	[]	[]	[]
+8	['a','d']	['a','d']	[100,-5]
+9	['a','d']	['d']	[-6]
+10	['e']	['e']	[42]
+11	['a','e']	['a']	[200]
+--- wide PREWHERE + partial granule LIMIT ---
+1	x	10
+2	y	30
+8	x	100
+2	y	0
+3	\N	0
+4	\N	0
+5	\N	0
+6	\N	0
+7	\N	0
+8	x	-5
+9	\N	-6
+--- compact matches wide ---
+0
+--- compact single keys & presence & keys/values ---
+0	\N	\N	\N	\N	0	0	0	[]	[]
+1	x	\N	empty_key	\N	1	0	10	[]	['a','b']
+2	y	\N	\N	\N	0	0	30	[]	['a']
+3	\N	not_null	\N	\N	1	0	0	[]	['c']
+4	\N	\N	\N	\N	0	0	0	[]	[]
+5	\N	\N	\N	\N	0	0	0	[]	[]
+6	\N	\N	\N	\N	0	0	0	[]	[]
+7	\N	\N	\N	\N	0	0	0	[]	[]
+8	x	\N	\N	\N	0	0	100	['s','t']	['a','d']
+9	\N	\N	\N	\N	0	0	0	['u']	['d']
+10	\N	\N	\N	\N	0	0	0	[]	['e']
+11	z	\N	\N	\N	0	0	200	[]	['a']
+--- compact part type check ---
+Compact
+Wide

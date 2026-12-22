@@ -22,6 +22,7 @@
 #include <Core/Settings.h>
 #include <Core/UUID.h>
 #include <DataTypes/DataTypeFactory.h>
+#include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/NestedUtils.h>
@@ -37,6 +38,7 @@
 #include <Interpreters/PreparedSets.h>
 #include <Interpreters/Squashing.h>
 #include <Interpreters/createSubcolumnsExtractionActions.h>
+#include <Processors/ISimpleTransform.h>
 #include <Processors/Executors/PullingPipelineExecutor.h>
 #include <Processors/QueryPlan/CreatingSetsStep.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
@@ -132,6 +134,7 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsBool propagate_types_serialization_versions_to_nested_types;
     extern const MergeTreeSettingsBool share_nested_offsets;
     extern const MergeTreeSettingsMergeTreeMapSerializationVersion map_serialization_version;
+    extern const MergeTreeSettingsBool map_normalize_keys;
     extern const MergeTreeSettingsBool enable_row_mask_update_coalescing;
     extern const MergeTreeSettingsUInt64 max_row_mask_update_coalescing_keys;
     extern const MergeTreeSettingsUInt64 max_row_mask_update_coalescing_key_bytes;
@@ -156,6 +159,37 @@ namespace ErrorCodes
     extern const int NO_SUCH_COLUMN_IN_TABLE;
     extern const int SUPPORT_IS_DISABLED;
 }
+
+class NormalizeMapKeysMutateTransform final : public ISimpleTransform
+{
+public:
+    explicit NormalizeMapKeysMutateTransform(SharedHeader header_, NameSet physical_columns_)
+        : ISimpleTransform(header_, header_, true)
+        , physical_columns(std::move(physical_columns_))
+    {
+    }
+
+    String getName() const override { return "NormalizeMapKeysMutateTransform"; }
+
+protected:
+    void transform(Chunk & chunk) override
+    {
+        const auto rows = chunk.getNumRows();
+        auto columns = chunk.detachColumns();
+        const auto & header = getInputPort().getHeader();
+        for (size_t i = 0; i < columns.size(); ++i)
+        {
+            const auto & col = header.getByPosition(i);
+            if (!physical_columns.contains(col.name))
+                continue;
+            columns[i] = normalizeMapColumnKeys(columns[i], *col.type);
+        }
+        chunk.setColumns(std::move(columns), rows);
+    }
+
+private:
+    NameSet physical_columns;
+};
 
 enum class ExecuteTTLType : uint8_t
 {
@@ -768,6 +802,26 @@ static NameSet collectIndicesRebuiltByMutation(
         return true;
     };
 
+    /// Physical `Map` columns whose keys are normalized on write by this mutation (`READ_COLUMN`
+    /// with type conversion or un-normalized source part). Mirror `MutationsInterpreter::prepare`
+    /// so indices over recomputed dependent `MATERIALIZED` columns are accounted for here too.
+    NameSet map_norm_closure_seed;
+    const bool map_normalize_keys = (*part->storage.getSettings())[MergeTreeSetting::map_normalize_keys];
+    if (map_normalize_keys && !part->info.isPatch())
+    {
+        const auto & table_columns = metadata_snapshot->getColumns();
+        for (const auto & command : commands)
+        {
+            if (command.type != MutationCommand::Type::READ_COLUMN || command.read_for_patch)
+                continue;
+            auto col_in_storage = table_columns.tryGetPhysical(command.column_name);
+            if (!col_in_storage || !DataTypeMap::hasNormalizableMaps(*col_in_storage->type))
+                continue;
+            if (MergeTreeData::sourcePartNeedsMapNormalization(*part, NamesAndTypesList{*col_in_storage}, alter_conversions.get()))
+                map_norm_closure_seed.insert(command.column_name);
+        }
+    }
+
     /// A cleared column is recomputed from its default, so `prepare` seeds it into the dependency
     /// analysis alongside the columns its commands update (`columns_for_dependencies` in
     /// `MutationsInterpreter::prepare`). An index over such a column is already caught by
@@ -779,11 +833,11 @@ static NameSet collectIndicesRebuiltByMutation(
         updated_columns.insert(column);
     }
 
-    /// `MutationsInterpreter` also rewrites MATERIALIZED columns that depend on a directly updated
-    /// or cleared column. Include that closure before asking for ordinary column dependencies: an
-    /// index can be rebuilt solely because it reads one of those MATERIALIZED columns, without
-    /// reading the updated or cleared column itself.
-    if (!closure_seed.empty())
+    /// `MutationsInterpreter` also rewrites MATERIALIZED columns that depend on a directly updated,
+    /// cleared, or map-normalized column. Include that closure before asking for ordinary column
+    /// dependencies: an index can be rebuilt solely because it reads one of those MATERIALIZED
+    /// columns, without reading the updated or cleared column itself.
+    if (!closure_seed.empty() || !map_norm_closure_seed.empty())
     {
         const auto & columns = metadata_snapshot->getColumns();
 
@@ -811,21 +865,38 @@ static NameSet collectIndicesRebuiltByMutation(
                 NameSet(materialized->dependencies.begin(), materialized->dependencies.end()));
         }
 
-        NameSet reachable = closure_seed;
-        bool found_affected_materialized = true;
-        while (found_affected_materialized)
+        auto propagate_closure = [&](const NameSet & seed, const NameSet & exclude)
         {
-            found_affected_materialized = false;
-            for (const auto & [column, dependencies] : materialized_dependencies)
+            NameSet reachable = seed;
+            bool found_affected_materialized = true;
+            while (found_affected_materialized)
             {
-                if (reachable.contains(column)
-                    || !std::ranges::any_of(dependencies, [&](const auto & dependency) { return reachable.contains(dependency); }))
-                    continue;
+                found_affected_materialized = false;
+                for (const auto & [column, dependencies] : materialized_dependencies)
+                {
+                    if (reachable.contains(column)
+                        || !std::ranges::any_of(dependencies, [&](const auto & dependency) { return reachable.contains(dependency); }))
+                        continue;
 
-                reachable.insert(column);
-                updated_columns.insert(column);
-                found_affected_materialized = true;
+                    reachable.insert(column);
+                    if (!exclude.contains(column))
+                        updated_columns.insert(column);
+                    found_affected_materialized = true;
+                }
             }
+        };
+
+        if (!closure_seed.empty())
+            propagate_closure(closure_seed, {});
+
+        if (!map_norm_closure_seed.empty())
+        {
+            NameSet unrecomputable = metadata_snapshot->getStorageColumnsRequiredForKeys();
+            if ((*part->storage.getSettings())[MergeTreeSetting::share_nested_offsets])
+                for (const auto & col : columns)
+                    if (isArray(col.type) && !Nested::splitName(col.name).second.empty())
+                        unrecomputable.insert(col.name);
+            propagate_closure(map_norm_closure_seed, unrecomputable);
         }
     }
 
@@ -1676,39 +1747,58 @@ getColumnsForNewDataPart(
         }
     }
 
-    SerializationInfo::Settings source_part_serialization_settings = SerializationInfo::Settings
+    const auto table_settings = source_part->storage.getSettings();
+    /// Path A (`rewrites_all_columns == true`, e.g. `REWRITE PARTS`, `DELETE`, `APPLY DELETED MASK`,
+    /// Compact mutations): every column flows through `PartMergerWriter`, which normalizes `cur_block`
+    /// whenever `new_data_part->hasNormalizedMapKeys()` is true, so the output part can safely upgrade
+    /// to `map_normalize_keys = true` in one step.
+    /// Path B (`rewrites_all_columns == false`, Wide partial mutations): columns absent from
+    /// `updated_header` are hardlinked byte-for-byte from `source_part`. Keep `map_normalize_keys = false`
+    /// if any hardlinked column from an un-normalized source part contains normalizable `Map`s, while
+    /// preserving `true` for already-normalized parts (without false downgrades on unmaterialized
+    /// `ADD COLUMN`s; any patched columns are rewritten via `updated_header` and normalized in
+    /// `PartMergerWriter`). If the table turned `map_normalize_keys = 0`, always clear the stamp.
+    const bool target_map_normalize_keys = (*table_settings)[MergeTreeSetting::map_normalize_keys];
+    bool has_hardlinked_unnormalized_map = false;
+    if (!rewrites_all_columns && !source_part->hasNormalizedMapKeys())
     {
-        static_cast<double>((*source_part->storage.getSettings())[MergeTreeSetting::ratio_of_defaults_for_sparse_serialization]),
-        false,
-        (*source_part->storage.getSettings())[MergeTreeSetting::compute_exact_num_defaults_for_sparse_columns],
-        serialization_infos.getSettings().version,
-        serialization_infos.getSettings().string_serialization_version,
-        serialization_infos.getSettings().nullable_serialization_version,
-        serialization_infos.getSettings().map_serialization_version,
-        serialization_infos.getSettings().propagate_types_serialization_versions_to_nested_types,
-    };
-    SerializationInfo::Settings storage_serialization_settings = SerializationInfo::Settings
+        for (const auto & src_col : source_part->getColumns())
+        {
+            if (removed_columns.contains(src_col.name))
+                continue;
+            auto rename_it = renamed_columns_from_to.find(src_col.name);
+            const String & new_name = rename_it == renamed_columns_from_to.end() ? src_col.name : rename_it->second;
+            if (!storage_columns_set.contains(new_name) || updated_header.has(new_name))
+                continue;
+            if (DataTypeMap::hasNormalizableMaps(*src_col.type))
+            {
+                has_hardlinked_unnormalized_map = true;
+                break;
+            }
+        }
+    }
+    const bool output_map_normalize_keys = target_map_normalize_keys && !has_hardlinked_unnormalized_map;
+    const SerializationInfo::Settings storage_serialization_settings
     {
-        static_cast<double>((*source_part->storage.getSettings())[MergeTreeSetting::ratio_of_defaults_for_sparse_serialization]),
+        static_cast<double>((*table_settings)[MergeTreeSetting::ratio_of_defaults_for_sparse_serialization]),
         false,
-        (*source_part->storage.getSettings())[MergeTreeSetting::compute_exact_num_defaults_for_sparse_columns],
-        (*source_part->storage.getSettings())[MergeTreeSetting::serialization_info_version],
-        (*source_part->storage.getSettings())[MergeTreeSetting::string_serialization_version],
-        (*source_part->storage.getSettings())[MergeTreeSetting::nullable_serialization_version],
-        (*source_part->storage.getSettings())[MergeTreeSetting::map_serialization_version],
-        (*source_part->storage.getSettings())[MergeTreeSetting::propagate_types_serialization_versions_to_nested_types],
+        (*table_settings)[MergeTreeSetting::compute_exact_num_defaults_for_sparse_columns],
+        (*table_settings)[MergeTreeSetting::serialization_info_version],
+        (*table_settings)[MergeTreeSetting::string_serialization_version],
+        (*table_settings)[MergeTreeSetting::nullable_serialization_version],
+        (*table_settings)[MergeTreeSetting::map_serialization_version],
+        (*table_settings)[MergeTreeSetting::propagate_types_serialization_versions_to_nested_types],
+        output_map_normalize_keys,
     };
 
-    SerializationInfo::Settings settings;
-
-    /// If mutations doesn't affect all columns we must use serialization info settings from source part,
-    /// because data files of some columns might be copied without actual serialization, so changes in serialization
-    /// settings will not be applied for them (for example, new serialization versions for data types).
-    if (!affects_all_columns)
-        settings = source_part_serialization_settings;
-    /// Otherwise use fresh settings from storage.
-    else
-        settings = storage_serialization_settings;
+    const bool use_storage_settings = affects_all_columns;
+    auto settings = use_storage_settings ? storage_serialization_settings : serialization_infos.getSettings();
+    settings.choose_kind = false;
+    settings.ratio_of_defaults_for_sparse = storage_serialization_settings.ratio_of_defaults_for_sparse;
+    settings.compute_exact_num_defaults = storage_serialization_settings.compute_exact_num_defaults;
+    settings.map_normalize_keys = output_map_normalize_keys;
+    if (output_map_normalize_keys && settings.version < MergeTreeSerializationInfoVersion::WITH_TYPES)
+        settings.version = MergeTreeSerializationInfoVersion::WITH_TYPES;
 
     if (!serialization_infos.getMissingColumns().empty())
     {
@@ -1751,20 +1841,23 @@ getColumnsForNewDataPart(
             /// byte for byte, so the serialization the source part has stays valid for them.
             ///
             /// A mutation that rewrites the whole part instead re-reads this column at the current
-            /// type in storage, so a `SerializationInfo` built for the stale type the source part
-            /// has must not be carried over: the new part records the storage type, and
-            /// `IMergeTreeDataPart::setColumns` passes the info to `getSerialization` of that type,
-            /// which `assert_cast`s it to its own kind - `DataTypeTuple` to `SerializationInfoTuple`,
-            /// for example.
-            if (rewrites_all_columns && storage_column && !storage_column->type->equals(*source_type))
+            /// type in storage, so a `SerializationInfo` built for the stale type or stale settings
+            /// the source part has must not be carried over: the new part records the storage type
+            /// and settings, and `IMergeTreeDataPart::setColumns` passes the info to `getSerialization`
+            /// of that type, which `assert_cast`s it to its own kind. Compare the part settings:
+            /// `SerializationInfoTuple` carries the serialization versions on its children, not on the tuple itself.
+            const auto & effective_settings = new_serialization_infos.getSettings();
+            const bool normalize_flag_changed = serialization_infos.getSettings().map_normalize_keys != effective_settings.map_normalize_keys;
+            if ((rewrites_all_columns && storage_column && !storage_column->type->equals(*source_type))
+                || normalize_flag_changed)
             {
-                const auto & storage_type = storage_column->type;
-                if (settings.isAlwaysDefault() || !settings.canUseSparseSerialization(*storage_type))
+                const auto & target_type = (rewrites_all_columns && storage_column) ? storage_column->type : source_type;
+                if (effective_settings.isAlwaysDefault() || !effective_settings.canUseSparseSerialization(*target_type))
                     continue;
 
-                auto rebuilt_info = storage_type->createSerializationInfo(settings);
+                auto rebuilt_info = target_type->createSerializationInfo(effective_settings);
                 if (old_info->structureEquals(*rebuilt_info))
-                    rebuilt_info = old_info->createWithType(*source_type, *storage_type, settings);
+                    rebuilt_info = old_info->createWithType(*source_type, *target_type, effective_settings);
 
                 new_serialization_infos.emplace(new_name, std::move(rebuilt_info));
                 continue;
@@ -1825,8 +1918,7 @@ getColumnsForNewDataPart(
     /// Column mutations preserve source part serialization settings even when they differ from storage defaults,
     /// and in this case mutated columns are explicitly added to serialization infos to prevent storage serialization
     /// inheritance
-    bool materialize_updated_column_serialization_infos = !affects_all_columns
-        && source_part_serialization_settings != storage_serialization_settings;
+    const bool materialize_updated_column_serialization_infos = settings != storage_serialization_settings;
 
     if (materialize_updated_column_serialization_infos)
     {
@@ -3552,11 +3644,18 @@ void PartMergerWriter::calculateProjection(size_t projection_idx, const Block & 
                 block_for_projection = block;
                 added_missing_columns = true;
             }
-            auto column_desc = ctx->metadata_snapshot->getColumns().getPhysical(col_name);
-            block_for_projection.insert(
-                {column_desc.type->createColumnConstWithDefaultValue(block.rows())->convertToFullColumnIfConst(),
-                 column_desc.type,
-                 col_name});
+            if (auto subcol = ctx->metadata_snapshot->getColumns().tryGetColumnOrSubcolumnFromBlock(block, col_name))
+            {
+                block_for_projection.insert(std::move(*subcol));
+            }
+            else
+            {
+                auto column_desc = ctx->metadata_snapshot->getColumns().getColumnOrSubcolumn(GetColumnsOptions::AllPhysical, col_name);
+                block_for_projection.insert(
+                    {column_desc.type->createColumnConstWithDefaultValue(block.rows())->convertToFullColumnIfConst(),
+                     column_desc.type,
+                     col_name});
+            }
         }
     }
     const Block & projection_input = added_missing_columns ? block_for_projection : block;
@@ -3859,6 +3958,15 @@ static void addIndicesRecalculationTransform(QueryPipelineBuilder & builder, con
         return;
 
     auto expression = analyzeExpressionToActions(ctx->indices_recalc_expr_list, builder.getHeader().getNamesAndTypesList(), ctx->context);
+
+    auto actions_dag = expression->getActionsDAG().clone();
+    auto extracting_subcolumns_dag = createSubcolumnsExtractionActions(
+        builder.getHeader(), actions_dag.getRequiredColumnsNames(), ctx->context, &ctx->metadata_snapshot->getColumns());
+    if (!extracting_subcolumns_dag.getNodes().empty())
+    {
+        actions_dag = ActionsDAG::merge(std::move(extracting_subcolumns_dag), std::move(actions_dag));
+        expression = std::make_shared<ExpressionActions>(std::move(actions_dag));
+    }
 
     builder.addTransform(std::make_shared<ExpressionTransform>(builder.getSharedHeader(), expression));
     builder.addTransform(std::make_shared<MaterializingTransform>(builder.getSharedHeader()));
@@ -4171,6 +4279,15 @@ private:
 
         if (!subqueries.empty())
             builder = addCreatingSetsTransform(std::move(builder), std::move(subqueries), ctx->context);
+
+        /// Normalize physical `Map` columns after TTL transforms and BEFORE computing primary-key
+        /// and skip-index expressions, so (a) index expressions over physical `Map` columns see
+        /// normalized keys, and (b) synthetic index expressions (e.g. `ORDER BY m['k']` on
+        /// `Map(String, Map(String, UInt64))` or `ORDER BY a[1]` on `Array(Map(...))`) are NOT
+        /// normalized while the underlying nested physical `Map` remains un-normalized.
+        if (ctx->new_data_part->hasNormalizedMapKeys() && !ctx->recalculate_ttl_only)
+            builder->addTransform(std::make_shared<NormalizeMapKeysMutateTransform>(
+                builder->getSharedHeader(), ctx->metadata_snapshot->getColumns().getAllPhysical().getNameSet()));
 
         /// The primary key and the skip indices are calculated after the TTL transforms, because TTL rewrites the data:
         /// `TTL ... GROUP BY ... SET` assigns new values to the columns of the aggregated rows, and a column TTL resets
@@ -4640,6 +4757,12 @@ private:
 
             if (!subqueries.empty())
                 builder = addCreatingSetsTransform(std::move(builder), std::move(subqueries), ctx->context);
+
+            /// Normalize rewritten / pass-through physical `Map` columns after TTL transforms and
+            /// BEFORE recalculating skip-index expressions.
+            if (ctx->new_data_part->hasNormalizedMapKeys() && !ctx->recalculate_ttl_only)
+                builder->addTransform(std::make_shared<NormalizeMapKeysMutateTransform>(
+                    builder->getSharedHeader(), ctx->metadata_snapshot->getColumns().getAllPhysical().getNameSet()));
 
             addIndicesRecalculationTransform(*builder, ctx);
 

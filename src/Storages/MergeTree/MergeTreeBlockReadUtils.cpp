@@ -1,4 +1,5 @@
 #include <DataTypes/DataTypeFactory.h>
+#include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/Serializations/SerializationInfo.h>
 #include <Storages/MergeTree/MergeTreeBlockReadUtils.h>
@@ -30,6 +31,7 @@ namespace DB
 
 namespace MergeTreeSetting
 {
+    extern const MergeTreeSettingsBool map_normalize_keys;
     extern const MergeTreeSettingsBool share_nested_offsets;
 }
 
@@ -81,7 +83,8 @@ bool injectRequiredColumnsRecursively(
     const GetColumnsOptions & options,
     Names & columns,
     NameSet & required_columns,
-    NameSet & injected_columns)
+    NameSet & injected_columns,
+    bool is_default_dependency = false)
 {
     /// This is needed to prevent stack overflow in case of cyclic defaults or
     /// huge AST which for some reason was not validated on parsing/interpreter
@@ -102,8 +105,13 @@ bool injectRequiredColumnsRecursively(
     auto column_in_storage = storage_snapshot->tryGetColumn(options, column_name);
 
     bool share_nested = true;
+    bool map_normalize_keys = false;
     if (const auto * merge_tree = dynamic_cast<const MergeTreeData *>(&storage_snapshot->storage))
-        share_nested = (*merge_tree->getSettings())[MergeTreeSetting::share_nested_offsets];
+    {
+        const auto settings = merge_tree->getSettings();
+        share_nested = (*settings)[MergeTreeSetting::share_nested_offsets];
+        map_normalize_keys = (*settings)[MergeTreeSetting::map_normalize_keys];
+    }
 
     if (column_in_storage)
     {
@@ -119,6 +127,23 @@ bool injectRequiredColumnsRecursively(
             /// This can happen if the column was dropped and then re-added with the same name.
             && !(alter_conversions && alter_conversions->isColumnDropped(column_name_in_part, share_nested)))
         {
+            /// When `map_normalize_keys` is enabled and a `DEFAULT`/`MATERIALIZED` expression
+            /// depends on a subcolumn of an un-normalized (or lazily type-converted) `Map` column
+            /// (e.g. `m.keys`, `m.values`, `m.size0`, `m.key_<k>`, `m.exists_<k>`), read the whole
+            /// parent column instead of the standalone subcolumn so `IMergeTreeReader::evaluateMissingDefaults`
+            /// can normalize the parent and extract the canonical subcolumn without altering on-disk
+            /// subcolumns read directly for the query.
+            if (is_default_dependency && column_in_storage->isSubcolumn()
+                && map_normalize_keys && !data_part_info_for_reader.getPartInfo().isPatch()
+                && DataTypeMap::hasNormalizableMaps(*column_in_storage->getTypeInStorage())
+                && (!data_part_info_for_reader.getSerializationInfos().getSettings().map_normalize_keys
+                    || !column_in_part->type->equals(*column_in_storage->getTypeInStorage())
+                    || column_in_part->type->getName() != column_in_storage->getTypeInStorage()->getName()))
+            {
+                add_column(column_in_storage->getNameInStorage());
+                return true;
+            }
+
             /// Resolved against the serialization the part holds for the column - which it always does, the column
             /// comes from its own list - instead of a newly built one.
             if (!column_in_storage->isSubcolumn()
@@ -185,7 +210,7 @@ bool injectRequiredColumnsRecursively(
     for (const auto & identifier : identifiers)
         result |= injectRequiredColumnsRecursively(
             identifier, storage_snapshot, alter_conversions, data_part_info_for_reader, index_read_tasks,
-            options, columns, required_columns, injected_columns);
+            options, columns, required_columns, injected_columns, /*is_default_dependency=*/ true);
 
     return result;
 }

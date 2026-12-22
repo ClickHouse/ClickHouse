@@ -31,6 +31,7 @@
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeMap.h>
+#include <DataTypes/DataTypeMapHelpers.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeTuple.h>
@@ -483,8 +484,27 @@ bool StorageMerge::supportsOptimizationToTupleElementSubcolumns() const
 
 bool StorageMerge::hasBucketedMapSerialization() const
 {
-    /// The rewritten query is sent to every underlying table, so all of them must benefit from it.
-    return traverseTablesUntil([](const auto & table) { return !table->hasBucketedMapSerialization(); }) == nullptr;
+    /// The rewritten query is sent to every underlying table, so all of them must support and match it.
+    bool has_any_table = false;
+    auto incompatible = traverseTablesUntil([&](const auto & table)
+    {
+        has_any_table = true;
+        return !table->hasBucketedMapSerialization()
+            || !hasCompatibleMapSubcolumnTarget(*table, getContext(), /*only_normalizable=*/false);
+    });
+    return has_any_table && incompatible == nullptr;
+}
+
+bool StorageMerge::hasNormalizedMapKeys() const
+{
+    bool has_any_table = false;
+    auto incompatible = traverseTablesUntil([&](const auto & table)
+    {
+        has_any_table = true;
+        return !table->hasNormalizedMapKeys()
+            || !hasCompatibleMapSubcolumnTarget(*table, getContext(), /*only_normalizable=*/true);
+    });
+    return has_any_table && incompatible == nullptr;
 }
 
 bool StorageMerge::canMoveConditionsToPrewhere() const
@@ -534,8 +554,8 @@ std::optional<NameSet> StorageMerge::supportedPrewhereColumns() const
         {
             const auto & column_default = table_columns.getDefault(column.name).value_or(ColumnDefault{});
             const auto & [root_type, src_default_kind] = column_info[column.name];
-            if ((root_type && !root_type->equals(*column.type)) ||
-                !columnDefaultKindHasSameType(src_default_kind, column_default.kind))
+            if ((root_type && !root_type->equals(*column.type))
+                || !columnDefaultKindHasSameType(src_default_kind, column_default.kind))
             {
                 supported_columns.erase(column.name);
             }
@@ -669,6 +689,29 @@ std::optional<String> getColumnToReadInsteadOfSubcolumn(
     return {};
 }
 
+/// Whether `column_name` is a `Map` key/presence subcolumn (`key_<k>` / `exists_<k>`) whose
+/// owning column has a different physical type in the child than in the `Merge` table.
+/// Forwarding the subcolumn directly to the child would parse the suffix under the child's key
+/// type / timezone instead of converting the owning `Map` to the `Merge` type first.
+bool isCrossTypeMapSubcolumnInChild(
+    const String & column_name, const ColumnsDescription & child_columns, const ColumnsDescription & merge_columns)
+{
+    if (child_columns.has(column_name))
+        return false;
+    if (!column_name.contains('.'))
+        return false;
+    if (!column_name.contains(DataTypeMap::KEY_SUBCOLUMN_PREFIX)
+        && !column_name.contains(DataTypeMap::EXISTS_SUBCOLUMN_PREFIX))
+        return false;
+    auto merge_column = merge_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, column_name);
+    if (!merge_column || !merge_column->isSubcolumn())
+        return false;
+    auto child_owner = child_columns.tryGetColumn(GetColumnsOptions::All, merge_column->getNameInStorage());
+    if (!child_owner)
+        return false;
+    return isCrossTypeMapKeySubcolumn(child_owner->type, merge_column->getTypeInStorage(), merge_column->getSubcolumnName());
+}
+
 /// The name a child table reads to serve `column_name`: the name itself if the child declares it as a column or a
 /// subcolumn, otherwise the whole column it is derived from after the conversion to the `Merge` type (see
 /// `getColumnToReadInsteadOfSubcolumn`). Empty if the child does not read anything for it, then it gets a default.
@@ -682,7 +725,9 @@ std::optional<String> getChildColumnToRead(
     if (child_columns.has(column_name))
         return column_name;
     if (child_columns.hasSubcolumn(GetColumnsOptions::All, column_name)
-        && (is_child_dependency || !childResolvesSubcolumnToAnotherColumn(column_name, child_columns, merge_columns)))
+        && (is_child_dependency
+            || (!childResolvesSubcolumnToAnotherColumn(column_name, child_columns, merge_columns)
+                && !isCrossTypeMapSubcolumnInChild(column_name, child_columns, merge_columns))))
         return column_name;
     return getColumnToReadInsteadOfSubcolumn(column_name, child_columns, merge_columns);
 }
@@ -1843,6 +1888,13 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
             const bool read_through_aliases = !column_names_as_aliases.empty();
             Names column_names_to_read = read_through_aliases ? std::move(column_names_as_aliases) : std::move(real_column_names);
 
+            /// If `PREWHERE` or a row-level filter references a cross-type `Map` key/presence subcolumn
+            /// (including timezone-only changes on top-level or nested `Map`s), defer it until after
+            /// `convertAndFilterSourceStream` extracts the subcolumn under the `Merge` table type.
+            std::shared_ptr<FilterDAGInfo> deferred_row_level_filter;
+            PrewhereInfoPtr deferred_prewhere_info;
+            Block pre_filter_header;
+
             /// A name the child declares neither as a column nor as a subcolumn is dropped here and
             /// filled with the default value by `convertAndFilterSourceStream`. The exception is a
             /// subcolumn of a column the child does have under a different type: that one is read
@@ -1851,15 +1903,78 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
                 const auto child_columns = nested_storage_snapshot->getAllColumnsDescription();
                 const auto & merge_columns = merge_storage_snapshot->metadata->getColumns();
 
+                if (common_processed_stage == QueryProcessingStage::FetchColumns)
+                {
+                    auto dag_has_cross_type_map_subcolumn = [&](const ActionsDAG & dag)
+                    {
+                        for (const auto * input : dag.getInputs())
+                            if (isCrossTypeMapSubcolumnInChild(input->result_name, child_columns, merge_columns))
+                                return true;
+                        return false;
+                    };
+
+                    const bool defer_rlf = modified_query_info.row_level_filter
+                        && dag_has_cross_type_map_subcolumn(modified_query_info.row_level_filter->actions);
+                    const bool defer_prewhere = modified_query_info.prewhere_info
+                        && (defer_rlf
+                            || dag_has_cross_type_map_subcolumn(modified_query_info.prewhere_info->prewhere_actions));
+
+                    if (defer_rlf)
+                        deferred_row_level_filter = std::move(modified_query_info.row_level_filter);
+                    if (defer_prewhere)
+                        deferred_prewhere_info = std::move(modified_query_info.prewhere_info);
+
+                    if (deferred_row_level_filter || deferred_prewhere_info)
+                    {
+                        pre_filter_header = *common_header;
+                        NameSet deferred_input_names;
+                        std::vector<const ActionsDAG::Node *> deferred_input_nodes;
+                        NameSet deferred_computed_outputs;
+                        auto collect_dag = [&](const ActionsDAG & dag)
+                        {
+                            for (const auto * input : dag.getInputs())
+                                if (deferred_input_names.insert(input->result_name).second)
+                                    deferred_input_nodes.push_back(input);
+                            for (const auto * output : dag.getOutputs())
+                                if (output->type != ActionsDAG::ActionType::INPUT)
+                                    deferred_computed_outputs.insert(output->result_name);
+                        };
+                        if (deferred_row_level_filter)
+                            collect_dag(deferred_row_level_filter->actions);
+                        if (deferred_prewhere_info)
+                            collect_dag(deferred_prewhere_info->prewhere_actions);
+
+                        for (const auto & computed_name : deferred_computed_outputs)
+                            if (!deferred_input_names.contains(computed_name) && pre_filter_header.has(computed_name))
+                                pre_filter_header.erase(computed_name);
+
+                        auto is_child_alias = [&](const String & col_name)
+                        {
+                            return std::ranges::any_of(aliases, [&](const auto & a) { return a.name == col_name; });
+                        };
+                        for (const auto * input : deferred_input_nodes)
+                        {
+                            if (!pre_filter_header.has(input->result_name))
+                                pre_filter_header.insert(ColumnWithTypeAndName(input->column, input->result_type, input->result_name));
+                            if (!is_child_alias(input->result_name))
+                                column_names_to_read.push_back(input->result_name);
+                        }
+                    }
+                }
+
                 Names resolved_column_names;
                 NameSet resolved_column_names_set;
                 resolved_column_names.reserve(column_names_to_read.size());
 
                 const bool child_supports_subcolumns = storage->supportsSubcolumns();
+                NameSet merge_requested_columns(all_column_names.begin(), all_column_names.end());
+                if (deferred_row_level_filter || deferred_prewhere_info)
+                    for (const auto & col : pre_filter_header)
+                        merge_requested_columns.insert(col.name);
                 for (auto & column_name : column_names_to_read)
                 {
-                    auto name_to_read = getChildColumnToRead(
-                        column_name, child_columns, merge_columns, read_through_aliases || child_dependency_names.contains(column_name));
+                    const bool is_child_dep = read_through_aliases || child_dependency_names.contains(column_name);
+                    auto name_to_read = getChildColumnToRead(column_name, child_columns, merge_columns, is_child_dep);
                     /// The subcolumn is extracted from the whole column in `convertAndFilterSourceStream`.
                     if (name_to_read && !child_supports_subcolumns && !child_columns.has(*name_to_read))
                         if (auto child_column = child_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, *name_to_read);
@@ -1870,6 +1985,18 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
 
                     if (resolved_column_names_set.emplace(*name_to_read).second)
                         resolved_column_names.push_back(std::move(*name_to_read));
+
+                    /// When a cross-type `Map` subcolumn is read directly for a child alias or row
+                    /// policy AND is also requested by the `Merge` query, read its owning column too
+                    /// so `convertAndFilterSourceStream` can drop the child-typed subcolumn after
+                    /// child aliases/row policies run and re-extract it under the `Merge` type.
+                    if (is_child_dep && merge_requested_columns.contains(column_name)
+                        && isCrossTypeMapSubcolumnInChild(column_name, child_columns, merge_columns))
+                    {
+                        if (auto owner = getColumnToReadInsteadOfSubcolumn(column_name, child_columns, merge_columns);
+                            owner && resolved_column_names_set.emplace(*owner).second)
+                            resolved_column_names.push_back(std::move(*owner));
+                    }
                 }
 
                 column_names_to_read = std::move(resolved_column_names);
@@ -1904,8 +2031,9 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
 
                 /// Source tables could have different but convertible types, like numeric types of different width.
                 /// We must return streams with structure equals to structure of Merge table.
+                const bool has_deferred_filters = deferred_row_level_filter || deferred_prewhere_info;
                 convertAndFilterSourceStream(
-                    *common_header,
+                    has_deferred_filters ? pre_filter_header : *common_header,
                     query_info,
                     modified_query_info,
                     nested_storage_snapshot,
@@ -1917,6 +2045,40 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
                     is_smallest_column_requested,
                     column_names_to_read,
                     common_processed_stage);
+
+                if (deferred_row_level_filter)
+                {
+                    auto rlf_step = std::make_unique<FilterStep>(
+                        child.plan.getCurrentHeader(),
+                        std::move(deferred_row_level_filter->actions),
+                        deferred_row_level_filter->column_name,
+                        deferred_row_level_filter->do_remove_column);
+                    rlf_step->setStepDescription("Apply deferred row-level filter for Merge child");
+                    child.plan.addStep(std::move(rlf_step));
+                }
+
+                if (deferred_prewhere_info)
+                {
+                    auto prewhere_step = std::make_unique<FilterStep>(
+                        child.plan.getCurrentHeader(),
+                        std::move(deferred_prewhere_info->prewhere_actions),
+                        deferred_prewhere_info->prewhere_column_name,
+                        deferred_prewhere_info->remove_prewhere_column);
+                    prewhere_step->setStepDescription("Apply deferred PREWHERE filter for Merge child");
+                    child.plan.addStep(std::move(prewhere_step));
+                }
+
+                if (has_deferred_filters && !blocksHaveEqualStructure(*child.plan.getCurrentHeader(), *common_header))
+                {
+                    auto align_dag = ActionsDAG::makeConvertingActions(
+                        child.plan.getCurrentHeader()->getColumnsWithTypeAndName(),
+                        common_header->getColumnsWithTypeAndName(),
+                        ActionsDAG::MatchColumnsMode::Name,
+                        conversion_context);
+                    auto align_step = std::make_unique<ExpressionStep>(child.plan.getCurrentHeader(), std::move(align_dag));
+                    align_step->setStepDescription("Align Merge child header after deferred PREWHERE");
+                    child.plan.addStep(std::move(align_step));
+                }
 
                 for (const auto & filter_info : pushed_down_filters)
                 {
@@ -2201,13 +2363,16 @@ SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & mo
                 continue;
 
             /// A subcolumn of another column of the child (see `childResolvesSubcolumnToAnotherColumn`) is missing as well.
+            /// A cross-type `Map` key/presence subcolumn must also be derived after casting the owner to the `Merge` type.
             const bool resolves_to_another_column
                 = childResolvesSubcolumnToAnotherColumn(column_name, storage_columns, merge_storage_snapshot->metadata->getColumns());
-            if (storage_snapshot_->tryGetColumn(get_column_options, column_name) && !resolves_to_another_column)
+            const bool cross_type_map_subcolumn
+                = isCrossTypeMapSubcolumnInChild(column_name, storage_columns, merge_storage_snapshot->metadata->getColumns());
+            if (storage_snapshot_->tryGetColumn(get_column_options, column_name) && !resolves_to_another_column && !cross_type_map_subcolumn)
                 continue;
 
             /// The child can produce this value, so it must not be replaced by a default.
-            if (isSubcolumnOfAliasColumn(storage_columns, column_name) && !resolves_to_another_column)
+            if (isSubcolumnOfAliasColumn(storage_columns, column_name) && !resolves_to_another_column && !cross_type_map_subcolumn)
                 continue;
 
             /// The subcolumn is taken from the expression of the `ALIAS` column of the child that the `Merge` table
@@ -2235,12 +2400,27 @@ SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & mo
                 if (child_column && merge_root_column)
                 {
                     auto column_node = std::make_shared<ColumnNode>(*child_column, modified_query_info.table_expression);
+                    const String subcolumn_suffix = column_name.substr(column_to_read->size() + 1);
+                    if (cross_type_map_subcolumn)
+                    {
+                        auto get_subcolumn_node = std::make_shared<FunctionNode>("__getSubcolumnAsType");
+                        auto & arguments = get_subcolumn_node->getArguments().getNodes();
+                        arguments.push_back(std::move(column_node));
+                        arguments.push_back(std::make_shared<ConstantNode>(subcolumn_suffix));
+                        arguments.push_back(std::make_shared<ConstantNode>(merge_root_column->type->getName()));
+                        get_subcolumn_node->resolveAsFunction(
+                            FunctionFactory::instance().get("__getSubcolumnAsType", modified_context)->build(get_subcolumn_node->getArgumentColumns()));
+
+                        column_name_to_node.emplace(column_name, std::move(get_subcolumn_node));
+                        continue;
+                    }
+
                     auto cast_node = buildCastFunction(column_node, merge_root_column->type, modified_context);
 
                     auto get_subcolumn_node = std::make_shared<FunctionNode>("getSubcolumn");
                     auto & arguments = get_subcolumn_node->getArguments().getNodes();
                     arguments.push_back(std::move(cast_node));
-                    arguments.push_back(std::make_shared<ConstantNode>(column_name.substr(column_to_read->size() + 1)));
+                    arguments.push_back(std::make_shared<ConstantNode>(subcolumn_suffix));
                     get_subcolumn_node->resolveAsFunction(
                         FunctionFactory::instance().get("getSubcolumn", modified_context)->build(get_subcolumn_node->getArgumentColumns()));
 
@@ -2295,7 +2475,9 @@ SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & mo
                 /// A subcolumn of a column the child has under a different type is served by reading
                 /// the whole column and extracting the subcolumn from it after the cast to the `Merge`
                 /// type (see `getColumnToReadInsteadOfSubcolumn`), so read that column instead.
-                if (!resolved_pair && !isSubcolumnOfAliasColumn(storage_columns, column))
+                if ((!resolved_pair && !isSubcolumnOfAliasColumn(storage_columns, column))
+                    || (!child_dependency_names.contains(column)
+                        && isCrossTypeMapSubcolumnInChild(column, storage_columns, merge_storage_snapshot->metadata->getColumns())))
                 {
                     if (auto column_to_read = getColumnToReadInsteadOfSubcolumn(
                             column, storage_columns, merge_storage_snapshot->metadata->getColumns()))
@@ -2435,6 +2617,30 @@ SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & mo
             replaceColumns(modified_query_info.query_tree,
                 replacement_table_expression,
                 column_name_to_node);
+        }
+
+        /// When delegating above `FetchColumns` to a child whose column types or timezones diverge
+        /// from the `Merge` schema, rewrite `getSubcolumn(expr, 'key_<k>' | 'exists_<k>')` calls so
+        /// shards evaluate them under the `Merge`-resolved `Map` type.
+        if (common_processed_stage > QueryProcessingStage::FetchColumns
+            && hasMapKeyGetSubcolumnNode(modified_query_info.query_tree))
+        {
+            const auto merge_options = GetColumnsOptions(GetColumnsOptions::All)
+                .withSubcolumns(merge_storage_snapshot->storage.supportsSubcolumns());
+            bool has_type_mismatch = false;
+            for (const auto & column_name : required_column_names)
+            {
+                auto child_col = storage_snapshot_->tryGetColumn(get_column_options, column_name);
+                auto merge_col = merge_storage_snapshot->tryGetColumn(merge_options, column_name);
+                if (child_col && merge_col
+                    && (!child_col->type->equals(*merge_col->type) || child_col->type->getName() != merge_col->type->getName()))
+                {
+                    has_type_mismatch = true;
+                    break;
+                }
+            }
+            if (has_type_mismatch)
+                rewriteMapKeyGetSubcolumnNodesAsTyped(modified_query_info.query_tree, modified_context);
         }
 
         modified_query_info.query = queryNodeToSelectQuery(modified_query_info.query_tree);
@@ -3306,7 +3512,9 @@ void ReadFromMerge::convertAndFilterSourceStream(
         auto current_header_ptr = child.plan.getCurrentHeader();
         NameSet columns_to_drop;
         for (const auto & column : *current_header_ptr)
-            if (header.has(column.name) && childResolvesSubcolumnToAnotherColumn(column.name, child_columns, merge_columns))
+            if (header.has(column.name)
+                && (childResolvesSubcolumnToAnotherColumn(column.name, child_columns, merge_columns)
+                    || isCrossTypeMapSubcolumnInChild(column.name, child_columns, merge_columns)))
                 columns_to_drop.insert(column.name);
 
         if (!columns_to_drop.empty())
@@ -3385,7 +3593,8 @@ void ReadFromMerge::convertAndFilterSourceStream(
                     GetColumnsOptions(GetColumnsOptions::All).withSubcolumns().withVirtuals(VirtualsKind::All, VirtualsMaterializationPlace::All),
                     required_column.name);
                 if (child_column && child_column->isSubcolumn() && child_header.has(child_column->getNameInStorage())
-                    && !childResolvesSubcolumnToAnotherColumn(required_column.name, snapshot->getAllColumnsDescription(), merge_columns))
+                    && !childResolvesSubcolumnToAnotherColumn(required_column.name, snapshot->getAllColumnsDescription(), merge_columns)
+                    && !isCrossTypeMapSubcolumnInChild(required_column.name, snapshot->getAllColumnsDescription(), merge_columns))
                 {
                     /// Extracted with the child's type; the converting actions below cast it to the `Merge` type.
                     const String parent_name = child_column->getNameInStorage();
@@ -3423,20 +3632,36 @@ void ReadFromMerge::convertAndFilterSourceStream(
                 if (!merge_column || !merge_column->type->tryGetSubcolumnType(subcolumn_name))
                     continue;
 
-                auto [it, inserted] = converted_columns.emplace(parent_name, nullptr);
-                if (inserted)
-                    it->second = &addCastWithTupleElementsByPosition(
-                        extract_subcolumns_dag, extract_subcolumns_dag.findInOutputs(parent_name), merge_column->type, local_context);
+                if (isCrossTypeMapKeySubcolumn(child_header.getByName(parent_name).type, merge_column->type, subcolumn_name))
+                {
+                    auto str_type = make_intrusive<DataTypeString>();
+                    const auto & subcolumn_name_node = extract_subcolumns_dag.addColumn(
+                        str_type->createColumnConst(0, subcolumn_name), str_type, "'" + subcolumn_name + "'");
+                    const String target_type_name = merge_column->type->getName();
+                    const auto & target_type_node = extract_subcolumns_dag.addColumn(
+                        str_type->createColumnConst(0, target_type_name), str_type, "'" + target_type_name + "'");
+                    const auto & get_subcolumn_node = extract_subcolumns_dag.addFunction(
+                        FunctionFactory::instance().get("__getSubcolumnAsType", local_context),
+                        {&extract_subcolumns_dag.findInOutputs(parent_name), &subcolumn_name_node, &target_type_node}, {});
+                    extracted_subcolumns.push_back(&extract_subcolumns_dag.addAlias(get_subcolumn_node, required_column.name));
+                }
+                else
+                {
+                    auto [it, inserted] = converted_columns.emplace(parent_name, nullptr);
+                    if (inserted)
+                        it->second = &addCastWithTupleElementsByPosition(
+                            extract_subcolumns_dag, extract_subcolumns_dag.findInOutputs(parent_name), merge_column->type, local_context);
 
-                auto subcolumn_name_type = make_intrusive<DataTypeString>();
-                auto subcolumn_name_column = subcolumn_name_type->createColumnConst(0, subcolumn_name);
-                const auto & subcolumn_name_node = extract_subcolumns_dag.addColumn(
-                    std::move(subcolumn_name_column), std::move(subcolumn_name_type), "'" + subcolumn_name + "'");
+                    auto subcolumn_name_type = make_intrusive<DataTypeString>();
+                    auto subcolumn_name_column = subcolumn_name_type->createColumnConst(0, subcolumn_name);
+                    const auto & subcolumn_name_node = extract_subcolumns_dag.addColumn(
+                        std::move(subcolumn_name_column), std::move(subcolumn_name_type), "'" + subcolumn_name + "'");
 
-                const auto & get_subcolumn_node = extract_subcolumns_dag.addFunction(
-                    FunctionFactory::instance().get("getSubcolumn", local_context), {it->second, &subcolumn_name_node}, {});
+                    const auto & get_subcolumn_node = extract_subcolumns_dag.addFunction(
+                        FunctionFactory::instance().get("getSubcolumn", local_context), {it->second, &subcolumn_name_node}, {});
 
-                extracted_subcolumns.push_back(&extract_subcolumns_dag.addAlias(get_subcolumn_node, required_column.name));
+                    extracted_subcolumns.push_back(&extract_subcolumns_dag.addAlias(get_subcolumn_node, required_column.name));
+                }
 
                 /// The column itself is not in the result unless the query asked for it too.
                 if (!header.has(parent_name))

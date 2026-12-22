@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cstddef>
 #include <vector>
 #include <Storages/MergeTree/IMergeTreeReader.h>
@@ -12,23 +13,30 @@
 #if CLICKHOUSE_CLOUD
 #include <Storages/MergeTree/BorrowedMergeTreeDataPartInfoForReader.h>
 #endif
+#include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeFactory.h>
+#include <DataTypes/DataTypeMap.h>
+#include <DataTypes/DataTypeMapHelpers.h>
 #include <DataTypes/NestedUtils.h>
 #include <DataTypes/DataTypeNested.h>
 #include <DataTypes/DataTypeObject.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/Serializations/SerializationArray.h>
 #include <DataTypes/Serializations/SerializationQuantizedVector.h>
+#include <DataTypes/Serializations/SerializationWrapper.h>
 #include <Common/CurrentMemoryTracker.h>
 #include <Common/escapeForFileName.h>
 #include <Compression/CachedCompressedReadBuffer.h>
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnSparse.h>
+#include <Columns/ColumnTuple.h>
 #include <Common/MemoryTrackerBlockerInThread.h>
 #include <Common/ServerOwnedMemory.h>
 #include <Common/SipHash.h>
 #include <Common/typeid_cast.h>
+#include <Interpreters/castColumn.h>
 #include <Interpreters/inplaceBlockConversions.h>
 #include <Interpreters/getColumnFromBlock.h>
 #include <Interpreters/Context.h>
@@ -41,6 +49,7 @@ namespace DB
 
 namespace MergeTreeSetting
 {
+    extern const MergeTreeSettingsBool map_normalize_keys;
     extern const MergeTreeSettingsBool share_nested_offsets;
 }
 
@@ -53,6 +62,204 @@ namespace ErrorCodes
     extern const int ILLEGAL_COLUMN;
     extern const int LOGICAL_ERROR;
     extern const int NOT_IMPLEMENTED;
+}
+
+namespace
+{
+
+/// Resolves a cross-type `Map` subcolumn (`key_<k>` / `exists_<k>`) read when a physical owner
+/// column in a part has a different type (or timezone) from `requested_storage_type`.
+/// Handles both direct columns (`m.exists_k`, `t.m.exists_k`) and collected `Nested` columns whose
+/// leaf was renamed (`n.renamed.exists_k` while the part still holds flattened `n.m`): in the
+/// renamed-Nested case, `part_subcolumn_name` begins with the old leaf name (`m.exists_k`), whereas
+/// `requested_subcolumn_name` begins with the new leaf name (`renamed.exists_k`).
+struct CrossTypeMapCastTarget
+{
+    String physical_nested_leaf; /// Non-empty only for collected `Nested` with leaf rename: extracts that leaf element from the physical `Nested` Tuple before casting.
+    DataTypePtr cast_source_type;
+    DataTypePtr cast_target_type;
+    String extract_subcolumn_name;
+};
+
+/// Finds the longest tuple element name matching a prefix of `subcol` followed by `.`, returning
+/// `(element_position, remaining_subcolumn_tail)`.
+std::optional<std::pair<size_t, String>> findNestedTupleLeaf(const DataTypeTuple & tuple, const String & subcol)
+{
+    std::optional<size_t> best_pos;
+    size_t best_len = 0;
+    const auto & names = tuple.getElementNames();
+    for (size_t i = 0; i < names.size(); ++i)
+    {
+        const auto & name = names[i];
+        if (subcol.size() > name.size() && subcol.starts_with(name) && subcol[name.size()] == '.'
+            && name.size() > best_len)
+        {
+            best_pos = i;
+            best_len = name.size();
+        }
+    }
+    if (!best_pos)
+        return std::nullopt;
+    return std::make_pair(*best_pos, subcol.substr(best_len + 1));
+}
+
+std::optional<CrossTypeMapCastTarget> resolveCrossTypeMapCastTarget(
+    const DataTypePtr & physical_type,
+    const DataTypePtr & requested_storage_type,
+    const String & part_subcolumn_name,
+    const String & requested_subcolumn_name)
+{
+    if (!physical_type || !requested_storage_type || part_subcolumn_name.empty())
+        return std::nullopt;
+
+    /// For `Nested` owners (both renamed and un-renamed flattened leaves), compare the physical
+    /// leaf element's `Array(...)` type directly against the requested leaf element's `Array(...)`
+    /// type so wide-part reads only deserialize that leaf instead of every sibling column of `n`.
+    if (isNested(physical_type) && isNested(requested_storage_type))
+    {
+        const auto * part_array = typeid_cast<const DataTypeArray *>(physical_type.get());
+        const auto * req_array = typeid_cast<const DataTypeArray *>(requested_storage_type.get());
+        const auto * part_tuple = part_array ? typeid_cast<const DataTypeTuple *>(part_array->getNestedType().get()) : nullptr;
+        const auto * req_tuple = req_array ? typeid_cast<const DataTypeTuple *>(req_array->getNestedType().get()) : nullptr;
+        if (part_tuple && req_tuple)
+        {
+            auto part_leaf = findNestedTupleLeaf(*part_tuple, part_subcolumn_name);
+            auto req_leaf = findNestedTupleLeaf(*req_tuple, requested_subcolumn_name);
+            if (part_leaf && req_leaf)
+            {
+                if (part_leaf->second != req_leaf->second)
+                    return std::nullopt;
+                auto part_leaf_array_type = make_intrusive<DataTypeArray>(part_tuple->getElement(part_leaf->first));
+                auto req_leaf_array_type = make_intrusive<DataTypeArray>(req_tuple->getElement(req_leaf->first));
+                if (!isCrossTypeMapKeySubcolumn(part_leaf_array_type, req_leaf_array_type, req_leaf->second))
+                    return std::nullopt;
+                return CrossTypeMapCastTarget{
+                    .physical_nested_leaf = part_tuple->getElementNames()[part_leaf->first],
+                    .cast_source_type = std::move(part_leaf_array_type),
+                    .cast_target_type = std::move(req_leaf_array_type),
+                    .extract_subcolumn_name = std::move(req_leaf->second),
+                };
+            }
+            if (part_subcolumn_name != requested_subcolumn_name)
+                return std::nullopt;
+        }
+    }
+
+    if (part_subcolumn_name != requested_subcolumn_name)
+        return std::nullopt;
+
+    if (!isCrossTypeMapKeySubcolumn(physical_type, requested_storage_type, requested_subcolumn_name))
+        return std::nullopt;
+    return CrossTypeMapCastTarget{
+        .physical_nested_leaf = {},
+        .cast_source_type = physical_type,
+        .cast_target_type = requested_storage_type,
+        .extract_subcolumn_name = requested_subcolumn_name,
+    };
+}
+
+ColumnPtr extractCrossTypeMapSubcolumnFromPhysical(
+    const CrossTypeMapCastTarget & target,
+    const DataTypePtr & physical_type,
+    ColumnPtr physical_column)
+{
+    ColumnPtr source_col = std::move(physical_column);
+    if (!target.physical_nested_leaf.empty())
+        source_col = physical_type->getSubcolumn(target.physical_nested_leaf, source_col);
+    return extractCrossTypeMapSubcolumn(
+        source_col, target.cast_source_type, target.cast_target_type, target.extract_subcolumn_name)->convertToFullColumnIfConst();
+}
+
+/// Reads a physical `Map` / `Tuple` column in a part whose type differs from the current storage
+/// metadata, casts the physical owner to `requested_storage_type`, and extracts `key_<k>` or
+/// `exists_<k>` directly into a column of the requested scalar subcolumn type.
+class SerializationMapCastLookup final : public SerializationWrapper
+{
+public:
+    SerializationMapCastLookup(
+        const SerializationPtr & result_serialization_,
+        const SerializationPtr & physical_serialization_,
+        DataTypePtr physical_type_,
+        CrossTypeMapCastTarget cast_target_,
+        DataTypePtr full_column_type_,
+        String full_column_nested_leaf_)
+        : SerializationWrapper(result_serialization_)
+        , physical_serialization(physical_serialization_)
+        , physical_type(std::move(physical_type_))
+        , cast_target(std::move(cast_target_))
+        , full_column_type(std::move(full_column_type_))
+        , full_column_nested_leaf(std::move(full_column_nested_leaf_))
+    {
+    }
+
+    ColumnPtr extractFromFullColumn(ColumnPtr full_column) const
+    {
+        CrossTypeMapCastTarget full_target = cast_target;
+        full_target.physical_nested_leaf = full_column_nested_leaf;
+        return extractCrossTypeMapSubcolumnFromPhysical(full_target, full_column_type, std::move(full_column));
+    }
+
+    KindStack getKindStack() const override { return {Kind::DEFAULT}; }
+    bool supportsPooling() const override { return false; }
+    MutableColumnPtr createColumnForDeserialization(const IDataType & type) const override { return type.createColumn(); }
+
+    void enumerateStreams(
+        EnumerateStreamsSettings & settings,
+        const StreamCallback & callback,
+        const SubstreamData & data) const override
+    {
+        auto next_data = SubstreamData(physical_serialization)
+            .withType(physical_type)
+            .withDeserializeState(data.deserialize_state);
+        physical_serialization->enumerateStreams(settings, callback, next_data);
+    }
+
+    void serializeBinaryBulkStatePrefix(const IColumn &, SerializeBinaryBulkSettings &, SerializeBinaryBulkStatePtr &) const override
+    {
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method serializeBinaryBulkStatePrefix is not implemented for SerializationMapCastLookup");
+    }
+
+    void serializeBinaryBulkWithMultipleStreams(const IColumn &, size_t, size_t, SerializeBinaryBulkSettings &, SerializeBinaryBulkStatePtr &) const override
+    {
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method serializeBinaryBulkWithMultipleStreams is not implemented for SerializationMapCastLookup");
+    }
+
+    void serializeBinaryBulkStateSuffix(SerializeBinaryBulkSettings &, SerializeBinaryBulkStatePtr &) const override
+    {
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method serializeBinaryBulkStateSuffix is not implemented for SerializationMapCastLookup");
+    }
+
+    void deserializeBinaryBulkStatePrefix(
+        DeserializeBinaryBulkSettings & settings,
+        DeserializeBinaryBulkStatePtr & state,
+        SubstreamsDeserializeStatesCache * cache) const override
+    {
+        physical_serialization->deserializeBinaryBulkStatePrefix(settings, state, cache);
+    }
+
+    void deserializeBinaryBulkWithMultipleStreams(
+        IColumn & column,
+        size_t limit,
+        DeserializeBinaryBulkSettings & settings,
+        DeserializeBinaryBulkStatePtr & state,
+        SubstreamsCache * cache) const override
+    {
+        auto temp_col = physical_type->createColumn(*physical_serialization);
+        physical_serialization->deserializeBinaryBulkWithMultipleStreams(*temp_col, limit, settings, state, cache);
+        if (temp_col->empty())
+            return;
+        auto subcolumn = extractCrossTypeMapSubcolumnFromPhysical(cast_target, physical_type, std::move(temp_col));
+        column.insertRangeFrom(*subcolumn, 0, subcolumn->size());
+    }
+
+private:
+    SerializationPtr physical_serialization;
+    DataTypePtr physical_type;
+    CrossTypeMapCastTarget cast_target;
+    DataTypePtr full_column_type;
+    String full_column_nested_leaf;
+};
+
 }
 
 IMergeTreeReader::IMergeTreeReader(
@@ -126,7 +333,15 @@ IMergeTreeReader::IMergeTreeReader(
             default_value->insert(frozen_type->getDefault());
             ColumnPtr default_row = std::move(default_value);
             if (column_to_read.isSubcolumn())
-                default_row = frozen_type->getSubcolumn(column_to_read.getSubcolumnName(), default_row);
+            {
+                if (isCrossTypeMapKeySubcolumn(frozen_type, column.getTypeInStorage(), column_to_read.getSubcolumnName()))
+                {
+                    default_row = castColumn({default_row, frozen_type, ""}, column.getTypeInStorage());
+                    default_row = column.getTypeInStorage()->getSubcolumn(column_to_read.getSubcolumnName(), default_row);
+                }
+                else
+                    default_row = frozen_type->getSubcolumn(column_to_read.getSubcolumnName(), default_row);
+            }
             frozen_columns.push_back(
                 {columns_to_read.size() - 1, column.getNameInStorage(), column.isSubcolumn(), default_row->convertToFullColumnIfConst(), isOncePerBlockSubcolumn(column_to_read)});
         }
@@ -444,15 +659,77 @@ void IMergeTreeReader::evaluateMissingDefaults(Block additional_columns, Columns
 
         auto context_copy = createContextForDefaultExpressions();
         auto combined_columns = buildCombinedColumnsForDefaultExpressions();
+        const bool normalize_map_keys = (*storage_settings)[MergeTreeSetting::map_normalize_keys]
+            && !data_part_info_for_read->getPartInfo().isPatch();
 
         auto dag = DB::evaluateMissingDefaults(
             additional_columns,
             full_requested_columns,
             combined_columns,
-            context_copy);
+            context_copy,
+            /*save_unneeded_columns=*/ true,
+            /*null_as_default=*/ false,
+            normalize_map_keys);
 
         if (dag)
         {
+            /// When `map_normalize_keys` is enabled on a table that still has un-normalized
+            /// legacy parts (or a column whose physical `Map` type was lazily converted on read),
+            /// normalize any already-present physical `Map` columns consumed directly or through a
+            /// subcolumn (e.g. `m.keys`, `m.values`, `m.size0`, `m.key_<k>`, `m.exists_<k>`) by
+            /// the default/materialized DAG on a temporary copy, and re-extract those subcolumns
+            /// from the normalized parent so `DEFAULT`/`MATERIALIZED` expressions evaluate against
+            /// the canonical normalized keys (matching `INSERT`, `MATERIALIZE COLUMN`, and
+            /// post-merge parts) without altering already-read `res_columns` in place.
+            if (normalize_map_keys)
+            {
+                NameSet parents_to_normalize;
+                std::vector<NameAndTypePair> subcolumns_to_extract;
+                NameSet subcolumns_to_extract_names;
+                for (const auto & input_name : dag->getRequiredColumnsNames())
+                {
+                    auto col_in_storage = combined_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, input_name);
+                    if (!col_in_storage || !DataTypeMap::hasNormalizableMaps(*col_in_storage->getTypeInStorage()))
+                        continue;
+
+                    parents_to_normalize.insert(col_in_storage->getNameInStorage());
+                    if (col_in_storage->isSubcolumn() && subcolumns_to_extract_names.insert(input_name).second)
+                        subcolumns_to_extract.push_back(*col_in_storage);
+                }
+
+                for (auto & col : additional_columns)
+                {
+                    if (!parents_to_normalize.contains(col.name))
+                        continue;
+                    if (DataTypeMap::hasNormalizableMaps(*col.type))
+                        col.column = normalizeMapColumnKeys(col.column, *col.type);
+                }
+
+                for (const auto & subcol : subcolumns_to_extract)
+                {
+                    const auto * parent_in_block = additional_columns.findByName(subcol.getNameInStorage());
+                    if (!parent_in_block)
+                        continue;
+
+                    DataTypePtr expected_type;
+                    if (const auto * existing = additional_columns.findByName(subcol.name))
+                        expected_type = existing->type;
+                    else if (auto inferred = parent_in_block->type->tryGetSubcolumnType(subcol.getSubcolumnName()))
+                        expected_type = std::move(inferred);
+                    else
+                        expected_type = subcol.type;
+
+                    NameAndTypePair target_subcol(
+                        subcol.getNameInStorage(), subcol.getSubcolumnName(), parent_in_block->type, expected_type);
+                    if (auto extracted = tryGetSubcolumnFromBlock(additional_columns, parent_in_block->type, target_subcol))
+                    {
+                        if (additional_columns.has(subcol.name))
+                            additional_columns.getByName(subcol.name).column = std::move(extracted);
+                        else
+                            additional_columns.insert({extracted, expected_type, subcol.name});
+                    }
+                }
+            }
             dag->addMaterializingOutputActions(/*materialize_sparse=*/ false);
             auto actions = std::make_shared<ExpressionActions>(
                 std::move(*dag),
@@ -463,6 +740,9 @@ void IMergeTreeReader::evaluateMissingDefaults(Block additional_columns, Columns
         it = original_requested_columns.begin();
         for (size_t pos = 0; pos < num_columns; ++pos, ++it)
         {
+            if (res_columns[pos])
+                continue;
+
             if (additional_columns.has(it->name))
             {
                 res_columns[pos] = additional_columns.getByName(it->name).column;
@@ -664,6 +944,17 @@ std::pair<String, String> IMergeTreeReader::getStorageAndSubcolumnNameInPart(
     return {name_in_storage, subcolumn_name};
 }
 
+bool IMergeTreeReader::isCrossTypeMapCastSubcolumn(size_t pos) const
+{
+    return pos < serializations.size() && typeid_cast<const SerializationMapCastLookup *>(serializations[pos].get()) != nullptr;
+}
+
+ColumnPtr IMergeTreeReader::extractCrossTypeMapCastSubcolumn(size_t pos, ColumnPtr physical_column) const
+{
+    const auto & cast_ser = assert_cast<const SerializationMapCastLookup &>(*serializations[pos]);
+    return cast_ser.extractFromFullColumn(std::move(physical_column));
+}
+
 std::optional<NameAndTypePair> IMergeTreeReader::tryGetColumnInPart(
     const String & name_in_storage,
     const String & subcolumn_name,
@@ -782,9 +1073,134 @@ IMergeTreeReader::ColumnAndSerializationInPart IMergeTreeReader::getColumnAndSer
     std::optional<String> nested_leaf_in_part;
     auto name_pair = getStorageAndSubcolumnNameInPart(required_column, &nested_leaf_in_part);
     const bool requested_as_nested = isNested(required_column.getTypeInStorage());
-    auto column_in_part = tryGetColumnInPart(name_pair.first, name_pair.second, requested_as_nested, nested_leaf_in_part);
-
+    const auto & type_in_storage = required_column.getTypeInStorage();
     const auto & infos = data_part_info_for_read->getSerializationInfos();
+
+    std::optional<NameAndTypePair> column_in_part;
+    if (!name_pair.second.empty())
+    {
+        const auto & stored_columns = data_part_info_for_read->getColumnsDescription();
+        const bool share_nested = (*storage_settings)[MergeTreeSetting::share_nested_offsets];
+        auto physical = part_columns.tryGetPhysical(name_pair.first);
+
+        /// Look at the owner before resolving the key in the part: even when `key_01` exists in
+        /// both types, its meaning can change (e.g. `Map(UInt32, V)` -> `Map(String, V)`, value
+        /// default change `Map(String, Int32)` -> `Map(String, String)`, or a timezone change on a
+        /// `Nested` leaf that also has a pending `RENAME COLUMN`).
+        /// For a flattened `Nested` leaf requested on a Wide part (`requested_as_nested`), first
+        /// verify that the leaf physically exists in the part and is not dropped:
+        /// - When `n` is a synthetic collected `Nested` column (`!stored_columns.hasPhysical("n")`),
+        ///   a missing leaf `n.m` must fall through to missing-column / `DEFAULT` evaluation instead
+        ///   of casting collected `n` (which only holds sibling leaves like `n.i`) to fill `m` with
+        ///   type defaults.
+        /// - When `n` in the part is not `Nested` (e.g. a `JSON` or `Tuple` column `n` next to
+        ///   flattened `n.m`), `n` does not own `n.m`; resolve the standalone flattened leaf
+        ///   `*nested_leaf_in_part` directly if present, or treat it as missing otherwise.
+        auto cast_physical = physical;
+        String cast_owner_name = name_pair.first;
+        String cast_part_subcolumn = name_pair.second;
+        String cast_requested_subcolumn = required_column.getSubcolumnName();
+        DataTypePtr cast_requested_owner_type = type_in_storage;
+        if (cast_physical && requested_as_nested)
+        {
+            const bool leaf_dropped = nested_leaf_in_part && alter_conversions
+                && alter_conversions->isColumnDropped(*nested_leaf_in_part, share_nested);
+            if (!isNested(cast_physical->type))
+            {
+                cast_physical.reset();
+                if (nested_leaf_in_part && !leaf_dropped && stored_columns.hasPhysical(*nested_leaf_in_part))
+                {
+                    if (auto leaf_phys = part_columns.tryGetPhysical(*nested_leaf_in_part))
+                    {
+                        const auto * req_array = typeid_cast<const DataTypeArray *>(type_in_storage.get());
+                        const auto * req_tuple = req_array ? typeid_cast<const DataTypeTuple *>(req_array->getNestedType().get()) : nullptr;
+                        auto req_leaf = req_tuple ? findNestedTupleLeaf(*req_tuple, cast_requested_subcolumn) : std::nullopt;
+                        if (req_leaf)
+                        {
+                            cast_physical = std::move(leaf_phys);
+                            cast_owner_name = *nested_leaf_in_part;
+                            cast_part_subcolumn = req_leaf->second;
+                            cast_requested_subcolumn = req_leaf->second;
+                            cast_requested_owner_type = make_intrusive<DataTypeArray>(req_tuple->getElement(req_leaf->first));
+                        }
+                    }
+                }
+            }
+            else if (nested_leaf_in_part && !stored_columns.hasPhysical(name_pair.first)
+                && (leaf_dropped || !stored_columns.hasPhysical(*nested_leaf_in_part)))
+            {
+                cast_physical.reset();
+            }
+        }
+
+        if (cast_physical)
+        {
+            if (auto cast_target = resolveCrossTypeMapCastTarget(
+                    cast_physical->type, cast_requested_owner_type, cast_part_subcolumn, cast_requested_subcolumn))
+            {
+                /// For a `Nested` leaf on a Wide part, read only the flattened leaf column
+                /// `n.<leaf>` instead of deserializing every sibling column of `n`.
+                NameAndTypePair source_in_part = *cast_physical;
+                NameAndTypePair return_column_in_part{cast_owner_name, cast_part_subcolumn, cast_physical->type, required_column.type};
+                const DataTypePtr full_column_type = cast_physical->type;
+                const String full_column_nested_leaf = cast_target->physical_nested_leaf;
+                if (!cast_target->physical_nested_leaf.empty() && data_part_info_for_read->isWidePart())
+                {
+                    if (auto leaf_in_part = tryGetColumnInPart(
+                            cast_owner_name, cast_target->physical_nested_leaf, requested_as_nested, nested_leaf_in_part))
+                    {
+                        source_in_part = std::move(*leaf_in_part);
+                        cast_target->physical_nested_leaf.clear();
+                        /// In Wide parts `n.m` is stored as a standalone flattened column, so
+                        /// `source_in_part` is a subcolumn of collected `n` (`n` + `m`) whose
+                        /// substreams live under `n.m`. Keep `return_column_in_part` anchored at
+                        /// `cast_owner_name` (`n`) because `tryGetSerializationFromPart` returns a
+                        /// `SerializationSubcolumn` for `m` whose substreams start at `n` and add
+                        /// the TupleElement `m` prefix automatically.
+                    }
+                }
+                auto physical_serialization = tryGetSerializationFromPart(source_in_part);
+                if (!physical_serialization)
+                {
+                    if (auto it = infos.find(source_in_part.getNameInStorage()); it != infos.end())
+                        physical_serialization = IDataType::getSerialization(source_in_part, *it->second);
+                    else
+                        physical_serialization = IDataType::getSerialization(source_in_part, infos.getSettings());
+                }
+                auto cast_serialization = std::make_shared<SerializationMapCastLookup>(
+                    required_column.type->getDefaultSerialization(),
+                    std::move(physical_serialization),
+                    source_in_part.type,
+                    std::move(*cast_target),
+                    full_column_type,
+                    full_column_nested_leaf);
+                return {std::move(return_column_in_part), std::move(cast_serialization)};
+            }
+        }
+
+        /// After a pending `DROP` or `RENAME`, don't bind a resolved `Map` lookup to an unrelated
+        /// physical column with the same dotted name (except in patch parts, which legitimately store
+        /// sorting-key subcolumns such as `m.keys` / `m.values` / `m.key_k` as standalone physical
+        /// columns without the owning `m`). Missing owners are defaulted later.
+        if (!requested_as_nested
+            && !data_part_info_for_read->getPartInfo().isPatch()
+            && (DataTypeMap::hasNormalizableMaps(*type_in_storage) || (physical && DataTypeMap::hasNormalizableMaps(*physical->type))))
+        {
+            if (physical)
+            {
+                auto parent_serialization = data_part_info_for_read->tryGetSerialization(name_pair.first);
+                auto subcolumn_type = parent_serialization
+                    ? physical->type->tryGetSubcolumnType(name_pair.second, parent_serialization)
+                    : physical->type->tryGetSubcolumnType(name_pair.second);
+                if (subcolumn_type)
+                    column_in_part.emplace(name_pair.first, name_pair.second, physical->type, std::move(subcolumn_type));
+            }
+        }
+        else
+            column_in_part = tryGetColumnInPart(name_pair.first, name_pair.second, requested_as_nested, nested_leaf_in_part);
+    }
+    else
+        column_in_part = tryGetColumnInPart(name_pair.first, name_pair.second, requested_as_nested, nested_leaf_in_part);
 
     if (!column_in_part)
     {
@@ -801,7 +1217,7 @@ IMergeTreeReader::ColumnAndSerializationInPart IMergeTreeReader::getColumnAndSer
             }
         }
 
-        DataTypePtr type_in_part = required_column.getTypeInStorage();
+        DataTypePtr type_in_part = type_in_storage;
         DataTypePtr requested_type_in_part = required_column.type;
         bool frozen = false;
         /// A subcolumn the marker type lacks is extracted from the converted parent, see `injectRequiredColumnsRecursively`.
@@ -809,9 +1225,12 @@ IMergeTreeReader::ColumnAndSerializationInPart IMergeTreeReader::getColumnAndSer
             && !isSubcolumnMissingFromMarkerType(*data_part_info_for_read, name_pair.first, name_pair.second))
         {
             type_in_part = DataTypeFactory::instance().get(missing->type_name);
-            requested_type_in_part = name_pair.second.empty()
-                ? type_in_part
-                : type_in_part->getSubcolumnType(name_pair.second);
+            if (!name_pair.second.empty() && isCrossTypeMapKeySubcolumn(type_in_part, type_in_storage, name_pair.second))
+                requested_type_in_part = required_column.type;
+            else
+                requested_type_in_part = name_pair.second.empty()
+                    ? type_in_part
+                    : type_in_part->getSubcolumnType(name_pair.second);
             frozen = true;
         }
 
@@ -826,14 +1245,13 @@ IMergeTreeReader::ColumnAndSerializationInPart IMergeTreeReader::getColumnAndSer
     /// streams, so the subcolumn read would fall back to recomputing it and fail. The same applies to the serialization
     /// the part stores, which is that re-wrapped one. This is restricted to that specific serialization (a Quantize
     /// column is always dense) so it does not interfere with the Default/Sparse kind stack of ordinary columns.
-    const auto & type_in_storage = required_column.getTypeInStorage();
     if (const auto * custom = type_in_storage->getCustomSerialization();
         custom && typeidEquals(typeid(*custom), typeid(SerializationQuantizedVector)))
     {
         auto serialization = type_in_storage->getDefaultSerialization();
         if (required_column.isSubcolumn())
             serialization = type_in_storage->getSubcolumnSerialization(required_column.getSubcolumnName(), serialization);
-        return {*column_in_part, serialization};
+        return {*column_in_part, std::move(serialization)};
     }
 
     /// The part holds the serialization of every column it stores, built with the same call as below, so take it
@@ -1110,10 +1528,10 @@ void IMergeTreeReader::performRequiredConversions(Columns & res_columns) const
             if (isColumnDroppedByPendingMutation(pos))
                 continue;
 
-            const auto & column_in_part = columns_to_read[pos];
-            if (column_in_part.type->equals(*name_and_type->type))
+            const auto & read_type = columns_to_read[pos].type;
+            if (read_type->equals(*name_and_type->type))
                 continue;
-            copy_block.insert({res_columns[pos], column_in_part.type, name_and_type->name});
+            copy_block.insert({res_columns[pos], read_type, name_and_type->name});
         }
 
         if (copy_block.empty())

@@ -1,0 +1,8 @@
+<clickhouse>
+    <remote_servers>
+        <map_shards>
+            <shard><replica><host>keycols</host><port>9000</port></replica></shard>
+            <shard><replica><host>pathdir</host><port>9000</port></replica></shard>
+        </map_shards>
+    </remote_servers>
+</clickhouse>

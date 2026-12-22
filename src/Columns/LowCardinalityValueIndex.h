@@ -34,8 +34,10 @@ LowCardinalityValueLookupResult callWithLowCardinalityValueIndex(
     if (!typeid_cast<const ColumnString *>(&dictionary_values) && !typeid_cast<const ColumnFixedString *>(&dictionary_values))
         return LowCardinalityValueLookupResult::Unsupported;
 
+    /// `getOrFindValueIndex` returns `dictionary.size()` (the next insertion point) instead of
+    /// `std::nullopt` when the reverse index is built and `value` is absent from the dictionary.
     auto value_index = dictionary.getOrFindValueIndex(value);
-    if (!value_index)
+    if (!value_index || *value_index >= dictionary_values.size())
         return LowCardinalityValueLookupResult::NotFound;
 
     const IColumn & indexes = column.getIndexes();
