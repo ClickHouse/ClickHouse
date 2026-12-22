@@ -1,0 +1,19 @@
+Row 1:
+Column 0,   name: x, type: UInt8,  parsed text: "1"
+Column 1,   name: s, type: String, parsed text: "ab<CARRIAGE RETURN>"
+Row 2:
+Column 0,   name: x, type: UInt8,  parsed text: "2"
+ERROR: garbage after UInt8: "x<TAB>cd<CARRIAGE RETURN><LINE FEED>"
+Row 1:
+Column 0,   name: s, type: String, parsed text: "ab"
+Column 1,   name: x, type: UInt8,  parsed text: "1"
+Row 2:
+Column 0,   name: s, type: String, parsed text: "cd"
+Column 1,   name: x, type: UInt8,  parsed text: "2"
+ERROR: garbage after UInt8: "x<CARRIAGE RETURN><LINE FEED>"
+Row 1:
+Column 0,   name: x, type: UInt8,        parsed text: "1"
+Column 1,   name: a, type: Array(UInt8), parsed text: "[1]"
+Row 2:
+Column 0,   name: x, type: UInt8,        parsed text: "2"
+ERROR: garbage after UInt8: "x<TAB>[2]<CARRIAGE RETURN><LINE FEED>"

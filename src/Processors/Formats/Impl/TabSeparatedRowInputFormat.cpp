@@ -320,10 +320,9 @@ bool TabSeparatedFormatReader::parseRowEndWithDiagnosticInfo(WriteBuffer & out)
 
     try
     {
-        if (!format_settings.tsv.crlf_end_of_line_input)
-            assertChar('\n', *buf);
-        else
-            assertChar('\r', *buf);
+        if (format_settings.tsv.crlf_end_of_line_input && *buf->position() == '\r')
+            ++buf->position();
+        assertChar('\n', *buf);
     }
     catch (const DB::Exception &)
     {
