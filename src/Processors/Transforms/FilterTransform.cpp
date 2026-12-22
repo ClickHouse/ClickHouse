@@ -320,6 +320,7 @@ auto incrementProfileEvents = [](size_t num_rows, const Columns & columns)
 /// and remove the filter column if requested.
 static Block checkAndRemoveFilterColumn(Block result, size_t filter_column_position, bool remove_filter_column)
 {
+    chassert(filter_column_position < result.columns());
     const auto & filter_column = result.getByPosition(filter_column_position);
     if (!FilterTransform::canUseType(filter_column.type))
         throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_COLUMN_FOR_FILTER,
