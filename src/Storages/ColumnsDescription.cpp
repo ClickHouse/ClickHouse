@@ -1030,26 +1030,6 @@ std::optional<const ColumnDescription> ColumnsDescription::tryGetColumnDescripti
     return {};
 }
 
-std::optional<std::pair<String, String>> ColumnsDescription::tryGetSubcolumnOwner(const String & column_name) const
-{
-    if (auto column = tryGetColumnOrSubcolumn(GetColumnsOptions::All, column_name))
-    {
-        if (column->isSubcolumn())
-            return std::pair{column->getNameInStorage(), column->getSubcolumnName()};
-        return std::nullopt;
-    }
-
-    auto resolved = Nested::tryResolveSubcolumn(column_name, [&](std::string_view parent_name) -> DataTypePtr
-    {
-        const auto * parent = tryGet(String(parent_name));
-        return parent ? parent->type : nullptr;
-    });
-    if (resolved && hasAlias(String(resolved->column_name)))
-        return std::pair{String(resolved->column_name), String(resolved->subcolumn_name)};
-
-    return std::nullopt;
-}
-
 std::optional<NameAndTypePair> ColumnsDescription::tryGetSubcolumn(const String & subcolumn_name) const
 {
     auto column = tryGetColumn(GetColumnsOptions(GetColumnsOptions::All).withRegularSubcolumns(), subcolumn_name);
@@ -1373,28 +1353,17 @@ VectorWithMemoryTracking<String> ColumnsDescription::getAllRegisteredNames() con
 
 std::optional<NameAndTypePair> ColumnsDescription::tryGetDynamicSubcolumn(const String & column_name, const GetColumnsOptions & options) const
 {
-    auto resolved = Nested::tryResolveSubcolumn(column_name, [&](std::string_view ordinary_column_name) -> DataTypePtr
+    for (auto [ordinary_column_name, dynamic_subcolumn_name] : Nested::getAllColumnAndSubcolumnPairs(column_name))
     {
         auto it = columns.get<1>().find(String(ordinary_column_name));
-        if (it == columns.get<1>().end())
-            return nullptr;
-        /// Always include columns whose kind is outside `options.kind` (e.g. `ALIAS` / `EPHEMERAL`) and
-        /// non-dynamic `ALIAS` columns (whose regular subcolumns are not indexed in `subcolumns`) so a
-        /// yielding shorter prefix never hijacks a name owned by a longer column prefix in the table.
-        const bool in_kind = (defaultKindToGetKind(it->default_desc.kind) & options.kind) != 0;
-        if (in_kind && !it->type->hasDynamicSubcolumns() && it->default_desc.kind != ColumnDefaultKind::Alias)
-            return nullptr;
-        return it->type;
-    });
+        if (it != columns.get<1>().end() && it->type->hasDynamicSubcolumns() && (defaultKindToGetKind(it->default_desc.kind) & options.kind))
+        {
+            if (auto dynamic_subcolumn_type = it->type->tryGetSubcolumnType(dynamic_subcolumn_name))
+                return NameAndTypePair(String(ordinary_column_name), String(dynamic_subcolumn_name), it->type, dynamic_subcolumn_type);
+        }
+    }
 
-    if (!resolved)
-        return std::nullopt;
-
-    auto it = columns.get<1>().find(String(resolved->column_name));
-    if (!it->type->hasDynamicSubcolumns() || !(defaultKindToGetKind(it->default_desc.kind) & options.kind))
-        return std::nullopt;
-
-    return NameAndTypePair(String(resolved->column_name), String(resolved->subcolumn_name), it->type, resolved->info.data.type);
+    return std::nullopt;
 }
 
 

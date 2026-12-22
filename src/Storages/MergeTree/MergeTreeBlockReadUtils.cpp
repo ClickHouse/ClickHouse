@@ -164,13 +164,8 @@ bool injectRequiredColumnsRecursively(
     /// A subcolumn does not have its own default expression: it is extracted from the evaluated
     /// default of the column in storage (see IMergeTreeReader::evaluateMissingDefaults),
     /// so the columns required by that expression must be read as well.
-    if (!column_default)
-    {
-        if (column_in_storage && column_in_storage->isSubcolumn())
-            column_default = storage_snapshot->getDefault(column_in_storage->getNameInStorage());
-        else if (auto owner = storage_snapshot->metadata->getColumns().tryGetSubcolumnOwner(column_name))
-            column_default = storage_snapshot->getDefault(owner->first);
-    }
+    if (!column_default && column_in_storage && column_in_storage->isSubcolumn())
+        column_default = storage_snapshot->getDefault(column_in_storage->getNameInStorage());
 
     ASTPtr default_expression = column_default.has_value() ? column_default->expression : nullptr;
     if (!default_expression)

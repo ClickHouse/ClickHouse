@@ -523,17 +523,17 @@ const ColumnWithTypeAndName * Block::findByName(const std::string & name, bool c
 
 std::optional<ColumnWithTypeAndName> Block::findSubcolumnByName(const std::string & name) const
 {
-    auto resolved = Nested::tryResolveSubcolumn(name, [&](std::string_view column_name) -> DataTypePtr
+    for (auto [column_name, subcolumn_name] : Nested::getAllColumnAndSubcolumnPairs(name))
     {
         const auto * column = findByName(column_name, false);
-        return column ? column->type : nullptr;
-    });
-    if (!resolved)
-        return std::nullopt;
+        if (!column)
+            continue;
 
-    const auto * column = findByName(resolved->column_name, false);
-    if (auto subcolumn = column->type->tryGetSubcolumn(resolved->subcolumn_name, column->column))
-        return ColumnWithTypeAndName(subcolumn, resolved->info.data.type, name);
+        auto subcolumn_type = column->type->tryGetSubcolumnType(subcolumn_name);
+        auto subcolumn = column->type->tryGetSubcolumn(subcolumn_name, column->column);
+        if (subcolumn_type && subcolumn)
+            return ColumnWithTypeAndName(subcolumn, subcolumn_type, name);
+    }
 
     return std::nullopt;
 }

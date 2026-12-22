@@ -149,15 +149,16 @@ static String getColumnOfSubcolumn(const ColumnsDescription & columns, const Blo
     if (columns.has(name) || available_columns.has(name))
         return name;
 
-    if (auto owner = columns.tryGetSubcolumnOwner(name))
-        return std::move(owner->first);
+    if (auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name))
+        return column->getNameInStorage();
 
-    auto resolved = Nested::tryResolveSubcolumn(name, [&](std::string_view column_name) -> DataTypePtr
+    for (auto [column_name, subcolumn_name] : Nested::getAllColumnAndSubcolumnPairs(name))
     {
-        const auto * available = available_columns.findByName(column_name);
-        return available ? available->type : nullptr;
-    });
-    return resolved ? String(resolved->column_name) : name;
+        if (const auto * available = available_columns.findByName(column_name);
+            available && available->type->tryGetSubcolumnType(subcolumn_name))
+            return String(column_name);
+    }
+    return name;
 }
 
 /// Columns that the default of `column_name` reads: directly, through a subcolumn, or through columns absent from

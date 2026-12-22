@@ -1183,25 +1183,29 @@ bool TreeRewriterResult::collectUsedColumns(const ASTPtr & query, bool is_select
     /// Check for subcolumns in unknown required columns.
     if (!unknown_required_source_columns.empty() && (!storage || storage->supportsSubcolumns()))
     {
-        std::unordered_map<std::string_view, const DataTypePtr *> required_source_types;
-        required_source_types.reserve(required_source_columns.size());
         for (const NameAndTypePair & pair : required_source_columns)
-            required_source_types.emplace(pair.name, &pair.type);
-
-        for (auto it = unknown_required_source_columns.begin(); it != unknown_required_source_columns.end();)
         {
-            if (auto resolved = Nested::tryResolveSubcolumn(*it, [&](std::string_view column_name) -> DataTypePtr
+            for (auto it = unknown_required_source_columns.begin(); it != unknown_required_source_columns.end();)
+            {
+                bool found = false;
+                for (auto [column_name, subcolumn_name] : Nested::getAllColumnAndSubcolumnPairs(*it))
                 {
-                    auto type_it = required_source_types.find(column_name);
-                    return type_it != required_source_types.end() ? *type_it->second : nullptr;
-                }))
-            {
-                source_columns.emplace_back(*it, resolved->info.data.type);
-                it = unknown_required_source_columns.erase(it);
-            }
-            else
-            {
-                ++it;
+                    if (column_name == pair.name)
+                    {
+                        if (auto subcolumn_type = pair.type->tryGetSubcolumnType(subcolumn_name))
+                        {
+                            source_columns.emplace_back(*it, subcolumn_type);
+                            it = unknown_required_source_columns.erase(it);
+                            found = true;
+                            break;
+                        }
+                    }
+                }
+
+                if (found)
+                    continue;
+                else
+                    ++it;
             }
         }
     }
