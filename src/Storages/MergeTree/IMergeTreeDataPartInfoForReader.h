@@ -169,6 +169,15 @@ public:
     /// See `IMergeTreeDataPart::getCacheKeySuffix`.
     [[nodiscard]] virtual String getCacheKeySuffix() const { return {}; }
 
+    /// The part name under which `QueryConditionCache` stores the entries of the part, the same as
+    /// `IMergeTreeDataPart::getNameForQueryConditionCache`. It is made of what every reader has: a reader of a
+    /// part that is not loaded in this server (`getDataPart` returns null) records into the cache as well.
+    [[nodiscard]] String getNameForQueryConditionCache() const
+    {
+        String res = isProjectionPart() ? getParentPartName() + ":" + getPartName() : getPartName();
+        return res + getCacheKeySuffix();
+    }
+
     virtual void reportBroken() = 0;
 
     [[nodiscard]] virtual size_t getRowCount() const = 0;
