@@ -4,6 +4,7 @@
 
 #include <Poco/JSON/Object.h>
 #include <Poco/JSON/Stringifier.h>
+#include <Poco/Net/HTTPServerResponse.h>
 
 #include <IO/HTTPCommon.h>
 #include <IO/LimitReadBuffer.h>
@@ -109,12 +110,8 @@ bool setErrorResponseForZKCode(const Coordination::Error error, HTTPServerRespon
             response.setStatusAndReason(Poco::Net::HTTPResponse::HTTP_CONFLICT, "Version conflict.");
             *response.send() << "Version conflict. Check the current version and try again.\n";
             return true;
-        case Coordination::Error::ZNOTEMPTY:
-            response.setStatusAndReason(Poco::Net::HTTPResponse::HTTP_CONFLICT, "Node has children.");
-            *response.send() << "Node has children. Remove them first.\n";
-            return true;
         default:
-            response.setStatusAndReason(Poco::Net::HTTPResponse::HTTP_INTERNAL_SERVER_ERROR);
+            response.setStatus(Poco::Net::HTTPResponse::HTTP_INTERNAL_SERVER_ERROR);
             *response.send() << "Keeper request finished with error: " << errorMessage(error) << ".\n";
             return true;
     }
@@ -171,12 +168,14 @@ void KeeperHTTPStorageHandler::performZooKeeperExistsRequest(const std::string &
     Poco::JSON::Object response_json;
     response_json.set("stat", statToJSON(stat));
 
-    const String response_body = Poco::JSON::Stringifier::stringify(response_json);
+    std::ostringstream oss; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
+    oss.exceptions(std::ios::failbit);
+    Poco::JSON::Stringifier::stringify(response_json, oss);
 
     response.setStatus(Poco::Net::HTTPResponse::HTTP_OK);
     response.setContentType("application/json");
 
-    *response.send() << response_body;
+    *response.send() << oss.str();
 }
 
 void KeeperHTTPStorageHandler::performZooKeeperListRequest(const std::string & storage_path, HTTPServerResponse & response) const
@@ -192,12 +191,14 @@ void KeeperHTTPStorageHandler::performZooKeeperListRequest(const std::string & s
     response_json.set("child_node_names", result);
     response_json.set("stat", statToJSON(stat));
 
-    const String response_body = Poco::JSON::Stringifier::stringify(response_json);
+    std::ostringstream oss; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
+    oss.exceptions(std::ios::failbit);
+    Poco::JSON::Stringifier::stringify(response_json, oss);
 
     response.setStatus(Poco::Net::HTTPResponse::HTTP_OK);
     response.setContentType("application/json");
 
-    *response.send() << response_body;
+    *response.send() << oss.str();
 }
 
 void KeeperHTTPStorageHandler::performZooKeeperGetRequest(const std::string & storage_path, HTTPServerResponse & response) const
@@ -354,7 +355,7 @@ try
     catch (...)
     {
         tryLogCurrentException(log, "Error when executing Keeper storage operation");
-        response.setStatusAndReason(Poco::Net::HTTPResponse::HTTP_INTERNAL_SERVER_ERROR);
+        response.setStatus(Poco::Net::HTTPResponse::HTTP_INTERNAL_SERVER_ERROR);
         *response.send() << getCurrentExceptionMessage(false) << '\n';
     }
 }
@@ -364,7 +365,7 @@ catch (...)
 
     try
     {
-        response.setStatusAndReason(Poco::Net::HTTPResponse::HTTP_INTERNAL_SERVER_ERROR);
+        response.setStatus(Poco::Net::HTTPResponse::HTTP_INTERNAL_SERVER_ERROR);
 
         if (!response.sent())
         {

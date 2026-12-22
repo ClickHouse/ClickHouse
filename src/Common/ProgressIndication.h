@@ -6,6 +6,7 @@
 #include <Common/Stopwatch.h>
 #include <Common/EventRateMeter.h>
 
+#include <iostream>
 #include <mutex>
 #include <unistd.h>
 #include <unordered_map>
@@ -14,21 +15,17 @@
 namespace DB
 {
 
-class WriteBuffer;
 class WriteBufferFromFileDescriptor;
 
 struct ThreadEventData
 {
-    [[nodiscard]] UInt64 time() const noexcept { return user_ms + system_ms; }
+    UInt64 time() const noexcept { return user_ms + system_ms; }
 
     UInt64 user_ms      = 0;
     UInt64 system_ms    = 0;
     UInt64 waited_us    = 0;
     UInt64 memory_usage = 0;
     UInt64 temp_data_on_disk_usage = 0;
-
-    /// Per-packet IO byte deltas.
-    UInt64 io_bytes = 0;
 
     // -1 used as flag 'is not shown for old servers'
     Int64 peak_memory_usage = -1;
@@ -42,10 +39,12 @@ public:
 
     explicit ProgressIndication
     (
+        std::ostream & output_stream_ = std::cout,
         int in_fd_ = STDIN_FILENO,
         int err_fd_ = STDERR_FILENO
     )
-        : in_fd(in_fd_),
+        : output_stream(output_stream_),
+        in_fd(in_fd_),
         err_fd(err_fd_)
     {
     }
@@ -54,9 +53,8 @@ public:
     void writeProgress(WriteBufferFromFileDescriptor & message, std::unique_lock<std::mutex> & message_lock);
     void clearProgressOutput(WriteBufferFromFileDescriptor & message, std::unique_lock<std::mutex> & message_lock);
 
-    /// Write summary: the rest of a line and, if the peak memory usage is known, the beginning of the next one.
-    /// The line that is finished here is flushed, and the caller finishes and flushes the last one.
-    void writeFinalProgress(WriteBuffer & out);
+    /// Write summary.
+    void writeFinalProgress();
 
     /// Reset progress values.
     void resetProgress();
@@ -110,8 +108,6 @@ private:
         double cpu_usage = 0;
         /// Average number of threads sleeping in throttlers or waiting for the IO scheduler.
         double waited = 0;
-        /// IO (disk + object storage + network) rate in bytes per second.
-        double io_rate = 0;
         MemoryUsage memory;
         TempDataOnDiskUsage temp_data_on_disk;
     };
@@ -155,7 +151,6 @@ private:
 
     EventRateMeter cpu_usage_meter{static_cast<double>(clock_gettime_ns()), 2'000'000'000 /*ns*/, 4}; // average cpu utilization last 2 second, skip first 4 points
     EventRateMeter waited_meter{static_cast<double>(clock_gettime_ns()), 2'000'000'000 /*ns*/, 4};
-    EventRateMeter io_meter{static_cast<double>(clock_gettime_ns()), 2'000'000'000 /*ns*/, 4}; // average IO (disk + object storage + network) rate last 2 seconds
     HostToTimesMap hosts_data;
     /// In case of all of the above:
     /// - clickhouse-local
@@ -164,12 +159,13 @@ private:
     ///
     /// It is possible concurrent access to the following:
     /// - writeProgress() (class properties) (guarded with progress_mutex)
-    /// - hosts_data and the rate meters (guarded with profile_events_mutex)
+    /// - hosts_data/cpu_usage_meter/waited_meter (guarded with profile_events_mutex)
     ///
     /// It is also possible to have more races if query is cancelled, so that clearProgressOutput() is called concurrently
     mutable std::mutex profile_events_mutex;
     mutable std::mutex progress_mutex;
 
+    std::ostream & output_stream;
     int in_fd;
     int err_fd;
 };

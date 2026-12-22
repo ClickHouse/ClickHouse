@@ -6,7 +6,6 @@
 #include <Interpreters/StorageID.h>
 #include <Interpreters/StorageIDMaybeEmpty.h>
 #include <QueryPipeline/Chain.h>
-#include <Storages/IStorageWriteSession.h>
 #include <Storages/StorageSnapshot.h>
 
 #include <Common/Logger.h>
@@ -16,8 +15,6 @@
 #include <unordered_map>
 #include <vector>
 
-class InsertDependenciesSnapshot_TargetSharedByTwoViewsKeepsFirstSnapshot_Test;
-
 namespace DB
 {
 
@@ -26,9 +23,6 @@ using ThreadGroupPtr = std::shared_ptr<ThreadGroup>;
 
 class IStorage;
 using StoragePtr = std::shared_ptr<IStorage>;
-
-class IQuerySnapshotStore;
-using QuerySnapshotStorePtr = std::shared_ptr<IQuerySnapshotStore>;
 
 struct StorageInMemoryMetadata;
 using StorageMetadataPtr = std::shared_ptr<const StorageInMemoryMetadata>;
@@ -42,8 +36,6 @@ class InsertDependenciesBuilder : public std::enable_shared_from_this<InsertDepe
 {
 private:
     friend class ViewErrorsRegistry;
-    /// White-box unit test: a node observed on several paths must keep its first metadata snapshot.
-    friend class ::InsertDependenciesSnapshot_TargetSharedByTwoViewsKeepsFirstSnapshot_Test;
 
     /// We cannot use std::set, because operator< is inconsistent with operator==
     /// for StorageId and StorageIDPrivate.
@@ -61,11 +53,11 @@ private:
         void pushBack(StorageIDMaybeEmpty id);
         void popBack();
 
-        [[nodiscard]] [[maybe_unused]] bool empty() const { return path.empty(); }
-        [[nodiscard]] const StorageIDMaybeEmpty & back() const { return path.back(); }
-        [[nodiscard]] const StorageIDMaybeEmpty & current() const { return back(); }
-        [[nodiscard]] StorageIDMaybeEmpty parent(size_t inheritance) const;
-        [[nodiscard]] String debugInfo() const;
+        [[maybe_unused]] bool empty() const { return path.empty(); }
+        const StorageIDMaybeEmpty & back() const { return path.back(); }
+        const StorageIDMaybeEmpty & current() const { return back(); }
+        StorageIDMaybeEmpty parent(size_t inheritance) const;
+        String debugInfo() const;
     };
 
     using MapIdManyId = std::unordered_map<
@@ -90,11 +82,6 @@ private:
         = std::unordered_map<StorageIDMaybeEmpty, SharedHeader, StorageID::DatabaseAndTableNameHash, StorageID::DatabaseAndTableNameEqual>;
     using MapIdThreadGroup = std::
         unordered_map<StorageIDMaybeEmpty, ThreadGroupPtr, StorageID::DatabaseAndTableNameHash, StorageID::DatabaseAndTableNameEqual>;
-    using MapIdWriteSession = std::unordered_map<
-        StorageIDMaybeEmpty,
-        StorageWriteSessionPtr,
-        StorageID::DatabaseAndTableNameHash,
-        StorageID::DatabaseAndTableNameEqual>;
     using MapIdViewType = std::unordered_map<
         StorageIDMaybeEmpty,
         QueryViewsLogElement::ViewType,
@@ -117,20 +104,14 @@ public:
         return std::make_shared<const MakeSharedEnabler>(std::forward<Args>(args)...);
     }
 
-    /// If `returning_output` is not null, a copy of the data written into the destination table
-    /// (after the conversion to the table structure with the defaults filled, before the sink) is sent
-    /// from every stream into a processor, which is returned in `returning_output`.
-    /// Its single output port is not connected. It is used for `INSERT ... RETURNING`.
-    VectorWithMemoryTracking<Chain> createChainWithDependenciesForAllStreams(ProcessorPtr * returning_output = nullptr) const;
+    VectorWithMemoryTracking<Chain> createChainWithDependenciesForAllStreams() const;
 
-    Chain createChainWithDependencies(InputPort * returning_input = nullptr) const;
+    Chain createChainWithDependencies() const;
     Chain createChainForDeduplicationRetry(const DeduplicationInfo & info, const std::string & partition_id) const;
     bool isViewsInvolved() const;
 
     void logQueryView(StorageID view_id, std::exception_ptr exception, bool before_start = false) const;
     StorageIDMaybeEmpty getRootViewID() const { return root_view; }
-    /// The metadata of the destination table the chains are built with.
-    StorageMetadataPtr getDestinationMetadata() const { return metadata_snapshots.at(init_table_id); }
 
     const auto & getSquashingProcessors() const { return squashing_processors; }
 
@@ -138,10 +119,6 @@ public:
     {
         return sink_stream_size;
     }
-
-    /// The sink for the output of all the chains: commits the insert when they have finished, a table before its dependent views.
-    /// Call it after all the chains are created: it commits the sessions of their sinks.
-    ProcessorPtr createCommitSink(SharedHeader header) const;
 
     /// Whether a synchronous insert into `storage` would actually deduplicate blocks, i.e. some sink
     /// consults the deduplication block ids. For MergeTree-family engines this mirrors how
@@ -257,8 +234,7 @@ protected:
         bool skip_destination_table_,
         size_t max_insert_threads,
         ContextPtr context,
-        bool preserve_input_order = true,
-        QuerySnapshotStorePtr query_snapshot_store_ = nullptr);
+        bool preserve_input_order = true);
 
 private:
     bool isView(StorageIDMaybeEmpty id) const;
@@ -275,9 +251,6 @@ private:
     Chain createSinkImpl(StorageIDMaybeEmpty view_id) const;
     Chain createPostSink(StorageIDMaybeEmpty view_id) const;
 
-    /// The session of the destination table (by `root_view`) or of the target of a view, begun on the first call.
-    StorageWriteSessionPtr getWriteSession(const StorageIDMaybeEmpty & view_id) const;
-
     Chain createRetry(const std::vector<StorageIDMaybeEmpty> & path, StorageIDMaybeEmpty start_from, const std::string & partition) const;
 
     static QueryViewsLogElement::ViewStatus getQueryViewStatus(std::exception_ptr exception, bool before_start);
@@ -292,12 +265,7 @@ private:
 
     bool async_insert = false;
     bool skip_destination_table = false;
-    QuerySnapshotStorePtr query_snapshot_store;
     size_t sink_stream_size = 1;
-    /// The sessions of the tables this insert has sinks for, see `getWriteSession`.
-    mutable MapIdWriteSession write_sessions;
-    /// The tables with `locksTableUntilSinkFinishes` this insert already has a sink for.
-    mutable StorageIDSet tables_with_locking_sink;
 
     /// When the insertion is made into a materialized view, the root_view is the view itself and dependent_views contains its inner table.
     /// When the insertion is made into a regular table (it is init_table_id), the root_view is {} / StorageID::createEmpty() and dependent_views contains init_table_id.
@@ -319,7 +287,7 @@ private:
 
     using SquashingProcessorsMap = std::unordered_map<
         StorageIDMaybeEmpty,
-        std::vector<Processors::const_iterator>,
+        std::vector<std::list<ProcessorPtr>::const_iterator>,
         StorageID::DatabaseAndTableNameHash,
         StorageID::DatabaseAndTableNameEqual>;
 

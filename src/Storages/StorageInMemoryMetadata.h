@@ -15,16 +15,12 @@
 #include <Storages/TTLDescription.h>
 
 #include <Common/MultiVersion.h>
-#include <Common/SecretString.h>
-
-#include <optional>
 
 namespace DB
 {
 
 class ClientInfo;
 class ASTSQLSecurity;
-struct StorageID;
 
 /// Common metadata for all storages. Contains all possible parts of CREATE
 /// query from all storages, but only some subset used.
@@ -66,10 +62,8 @@ struct StorageInMemoryMetadata
     TTLColumnsDescription column_ttls_by_name;
     /// TTL expressions for table (Move and Rows)
     TTLTableDescription table_ttl;
-    /// SETTINGS expression. Used by MergeTree, Buffer, Kafka, RabbitMQ.
-    /// SecretString instead of an AST, so that credentials in settings do not rest in core-dumpable memory.
-    std::optional<SecretString> settings_changes;
-    Names settings_changes_names;
+    /// SETTINGS expression. Supported for MergeTree, Buffer, Kafka, RabbitMQ.
+    ASTPtr settings_changes;
     /// SELECT QUERY. Supported for MaterializedView and View.
     SelectQueryDescription select;
     /// Materialized view REFRESH parameters.
@@ -151,16 +145,6 @@ struct StorageInMemoryMetadata
     /// Sets SQL security for the storage.
     void setSQLSecurity(const ASTSQLSecurity & sql_security);
 
-    /// With `SQL SECURITY DEFINER`, makes the definer a dependency of `table_id`, so that the user can't be dropped.
-    /// Throws if the definer is a `CURRENT_USER` that was not resolved, as in a stored definition.
-    void addDefinerDependency(const StorageID & table_id) const;
-
-    /// The same after an `ALTER`, which also removes the dependency if the table no longer has `SQL SECURITY DEFINER`.
-    void updateDefinerDependency(const StorageID & table_id) const;
-
-    /// With `SQL SECURITY DEFINER`, removes the dependency of the dropped `table_id` on the definer.
-    void removeDefinerDependency(const StorageID & table_id) const;
-
     void setDataLakeTableState(const DataLakeTableStateSnapshot & datalake_table_state_);
     UUID getDefinerID(ContextPtr context) const;
 
@@ -168,9 +152,6 @@ struct StorageInMemoryMetadata
     /// If the SQL security wasn't set, this is equivalent to `Context::createCopy(context)`.
     /// The context from this function must be used every time whenever views execute any read/write operations or subqueries.
     ContextMutablePtr getSQLSecurityOverriddenContext(ContextPtr context, const ClientInfo * client_info = nullptr) const;
-
-    /// Restricts the settings of a context returned by `getSQLSecurityOverriddenContext`. Call it again after replacing them.
-    static void restrictSQLSecurityOverriddenSettings(Context & context);
 
     /// Returns combined set of columns
     const ColumnsDescription & getColumns() const;
@@ -332,7 +313,7 @@ struct StorageInMemoryMetadata
     /// Whether the table `SETTINGS` clause contains an explicit override of `setting_name`.
     /// Unlike `getSettingsChanges`, it does not clone the AST, so it is cheap enough for hot paths.
     bool hasSettingChange(const String & setting_name) const;
-    bool hasSettingsChanges() const { return settings_changes.has_value(); }
+    bool hasSettingsChanges() const { return settings_changes != nullptr; }
 
     /// Select query for *View storages.
     const SelectQueryDescription & getSelectQuery() const;

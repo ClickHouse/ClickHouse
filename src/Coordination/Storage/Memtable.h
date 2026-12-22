@@ -1,8 +1,8 @@
 #pragma once
 
-#include <Coordination/ChildNameHash.h>
 #include <Coordination/Storage/Common.h>
 #include <Common/Arena.h>
+#include <base/StringViewHash.h>
 #include <base/defines.h>
 
 #include <absl/container/flat_hash_set.h>
@@ -26,15 +26,15 @@ struct ChildrenSet2
         /// Normally only Create and Remove actions are used in children sets, there's nothing to "Update".
         NodeAction action = NodeAction::Remove;
 
-        [[nodiscard]] std::string_view str() const { return std::string_view(ptr, static_cast<size_t>(len)); }
+        std::string_view str() const { return std::string_view(ptr, static_cast<size_t>(len)); }
 
         /// Hash and comparison that look only at str() and ignore `action`.
         /// Also accept plain std::string_view, for heterogeneous lookup.
         struct StrHash
         {
             using is_transparent = void;
-            size_t operator()(std::string_view s) const { return DB::ChildNameHash()(s); }
-            size_t operator()(const Entry & e) const { return DB::ChildNameHash()(e.str()); }
+            size_t operator()(std::string_view s) const { return StringViewHash()(s); }
+            size_t operator()(const Entry & e) const { return StringViewHash()(e.str()); }
         };
         struct StrEq
         {
@@ -126,7 +126,7 @@ struct MemtableChildrenSet
         bool next(ChildrenSet2::Entry & out);
     };
 
-    [[nodiscard]] ConstIterator iterate() const;
+    ConstIterator iterate() const;
 
 private:
     union
@@ -144,13 +144,13 @@ private:
     NodeAction inline_action = NodeAction::Remove;
     Mode mode = Mode::Empty;
 
-    [[nodiscard]] ChildrenSet2 * getSet() const
+    ChildrenSet2 * getSet() const
     {
         chassert(mode == Mode::Set);
         return set;
     }
 
-    [[nodiscard]] ChildrenSet2::Entry getInlineEntry() const
+    ChildrenSet2::Entry getInlineEntry() const
     {
         chassert(mode == Mode::Inline);
         ChildrenSet2::Entry e;
@@ -223,7 +223,7 @@ struct Memtable
     /// Make an immutable memtable with all of this Memtable's nodes, suitable only for iterating
     /// over all nodes. `children` is not populated, listChildrenNames won't work.
     /// The latest (mutable) block is copied, other blocks are just referenced by BlockPtr.
-    [[nodiscard]] MemtablePtr takeSnapshot() const;
+    MemtablePtr takeSnapshot() const;
 };
 
 }

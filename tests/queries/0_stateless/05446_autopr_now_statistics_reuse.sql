@@ -21,6 +21,9 @@ SET enable_analyzer = 1, enable_parallel_replicas = 1, automatic_parallel_replic
 SET compile_expressions = 0;
 -- An aggregation that spills to disk merges on a path that collects no statistics.
 SET max_bytes_before_external_group_by = 0, max_bytes_ratio_before_external_group_by = 0;
+-- The query condition cache keys `x -> x < k` and `x -> k < x` alike, so after one the other reads fewer rows than the
+-- statistics were collected on, which counts as drift: https://github.com/ClickHouse/ClickHouse/issues/139553
+SET use_query_condition_cache = 0;
 
 SELECT k % 10, count() FROM t_autopr_now WHERE ts >= now64(3) - INTERVAL 1 DAY GROUP BY k % 10
 FORMAT Null SETTINGS log_comment = 'now_1_day_1';
