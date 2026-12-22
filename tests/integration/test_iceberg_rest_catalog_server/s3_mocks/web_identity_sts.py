@@ -13,6 +13,8 @@ from bottle import request, response, route, run
 # It checks the role and the token of an `AssumeRoleWithWebIdentity` request.
 # Then it gets temporary credentials from MinIO, with the session policy of the request.
 # So MinIO enforces the policy, as AWS does.
+# The server sends every STS request to `AWS_ENDPOINT_URL_STS`, so the `AssumeRole` requests of the warehouses come here too.
+# They go on to the mock STS of `AssumeRole`, which listens on port 80 of the same host.
 # Arguments: port, role ARN, token, MinIO host:port, name and secret key of the MinIO user that plays the role.
 port = int(sys.argv[1])
 expected_role_arn = sys.argv[2]
@@ -23,6 +25,7 @@ minio_user_secret = sys.argv[6]
 
 REGION = "us-east-1"
 NAMESPACE = "https://sts.amazonaws.com/doc/2011-06-15/"
+ASSUME_ROLE_STS_PORT = 80
 
 
 def error_response(status, code, message):
@@ -87,9 +90,29 @@ def ping():
     return "OK"
 
 
+# Passes an `AssumeRole` request to the mock STS of `AssumeRole` and returns its answer.
+def forward_assume_role():
+    forwarded = urllib.request.Request(
+        f"http://127.0.0.1:{ASSUME_ROLE_STS_PORT}/",
+        data=request.body.read(),
+        method="POST",
+        headers={"Content-Type": request.content_type or "application/x-www-form-urlencoded"},
+    )
+    try:
+        with urllib.request.urlopen(forwarded, timeout=10) as forwarded_response:
+            status, body = forwarded_response.status, forwarded_response.read()
+    except urllib.error.HTTPError as e:
+        status, body = e.code, e.read()
+    response.status = status
+    response.content_type = "text/xml"
+    return body
+
+
 @route("/", method="POST")
 def sts():
     params = request.params
+    if params.get("Action") == "AssumeRole":
+        return forward_assume_role()
     if params.get("Action") != "AssumeRoleWithWebIdentity":
         return error_response(400, "InvalidAction", f"Unknown action {params.get('Action')}")
     token = (params.get("WebIdentityToken") or "").strip()
