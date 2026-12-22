@@ -203,7 +203,7 @@ def test_stored_nullable_simple_aggregate_function(start_cluster):
     time_series = {"allow_experimental_time_series_table": 1}
     inner_columns = (
         "x Nullable(SimpleAggregateFunction(sum, UInt64)), y SimpleAggregateFunction(sum, UInt64) NULL, "
-        "z SimpleAggregateFunction(sum, UInt64) DEFAULT NULL"
+        "z SimpleAggregateFunction(sum, UInt64) DEFAULT NULL, w LowCardinality(SimpleAggregateFunction(any, String)) DEFAULT NULL"
     )
     old.query(
         f"CREATE TABLE ts ENGINE = TimeSeries SAMPLES INNER COLUMNS ({inner_columns}) TAGS INNER COLUMNS ({inner_columns})",
@@ -234,4 +234,10 @@ def test_stored_nullable_simple_aggregate_function(start_cluster):
             "SELECT DISTINCT type FROM system.columns WHERE database = 'default' AND table LIKE '.inner_id.%' AND name IN ('x', 'y', 'z')"
         )
         == "SimpleAggregateFunction(sum, Nullable(UInt64))\n"
+    )
+    assert (
+        old.query(
+            "SELECT DISTINCT type FROM system.columns WHERE database = 'default' AND table LIKE '.inner_id.%' AND name = 'w'"
+        )
+        == "SimpleAggregateFunction(any, LowCardinality(Nullable(String)))\n"
     )

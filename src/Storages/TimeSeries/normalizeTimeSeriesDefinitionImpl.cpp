@@ -2817,6 +2817,16 @@ namespace
         return data_type && !hasNullable(data_type);
     }
 
+    /// `DEFAULT NULL` made the dictionary type of a declared `LowCardinality` `Nullable`, and any other declared type `Nullable`.
+    ASTPtr makeDeclaredNullableType(const ASTColumnDeclaration & column_declaration, const ASTPtr & type)
+    {
+        const auto * declared = column_declaration.getType()->as<ASTDataType>();
+        if (!column_declaration.null_modifier && declared && declared->name == "LowCardinality" && declared->getArguments()
+            && declared->getArguments()->children.size() == 1)
+            return makeASTDataType("LowCardinality", makeASTDataType("Nullable", declared->getArguments()->children[0]));
+        return makeASTDataType("Nullable", type);
+    }
+
     /// Reads the types of a stored definition (its inner columns and the `id_type` setting) as `getStoredDataType` does,
     /// and the type of an inner column made `Nullable` by a trailing `NULL` or `DEFAULT NULL` as a stored `Nullable(...)`.
     void rewriteStoredTypes(ASTCreateQuery & create_query)
@@ -2844,7 +2854,7 @@ namespace
                 ASTPtr type = getStoredDataTypeAST(column_declaration.getType());
                 if (declaresNullableType(column_declaration, type))
                 {
-                    const ASTPtr nullable = makeASTDataType("Nullable", type);
+                    const ASTPtr nullable = makeDeclaredNullableType(column_declaration, type);
                     const ASTPtr stored = getStoredDataTypeAST(nullable);
                     if (stored != nullable && DataTypeFactory::instance().tryGet(stored))
                     {
