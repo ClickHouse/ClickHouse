@@ -12,6 +12,7 @@
 #include <Parsers/ASTFunction.h>
 
 #include <Common/Exception.h>
+#include <Common/checkStackSize.h>
 #include <Common/quoteString.h>
 
 #include <base/defines.h>
@@ -413,6 +414,8 @@ bool subqueryReferencesIdentifier(const QueryTreeNodePtr & node, const String & 
 /// by it, so it is safe to use as the argument name of a synthesized lambda.
 void collectUsedNames(const QueryTreeNodePtr & node, NameSet & used_names)
 {
+    checkStackSize();
+
     if (!node)
         return;
 
@@ -434,6 +437,9 @@ void collectUsedNames(const QueryTreeNodePtr & node, NameSet & used_names)
 /// becomes the corresponding `tupleElement` chain over the replacement.
 void substituteIdentifier(QueryTreeNodePtr & node, const String & name, const QueryTreeNodePtr & replacement)
 {
+    /// A member access becomes a `tupleElement` chain as deep as its parts, which no parser limit bounds.
+    checkStackSize();
+
     if (!node)
         return;
 
