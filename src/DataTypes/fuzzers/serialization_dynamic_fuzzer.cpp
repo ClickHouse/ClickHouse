@@ -26,7 +26,7 @@
 
 using namespace DB;
 
-ContextMutablePtr context;
+static ContextMutablePtr context;
 extern "C" int LLVMFuzzerInitialize(int *, char ***);
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size);
 
@@ -60,12 +60,15 @@ extern "C" int LLVMFuzzerInitialize(int *, char ***)
 ///
 /// The structure_version controls which serialization path is taken
 /// (FLATTENED vs standard), making this fuzzer exercise both branches.
+namespace
+{
 struct AuxiliaryRandomData
 {
     uint8_t max_types_selector;
     uint8_t flags;
     uint64_t rows;
 };
+}
 
 static size_t selectMaxTypes(uint8_t selector)
 {
