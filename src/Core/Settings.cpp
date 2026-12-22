@@ -7643,7 +7643,7 @@ Possible values:
 - 0 — Disabled.
 - 1 — Enabled.
 )", 0, optimize_use_projection_day_keys, \
-        {"26.12", false, true, "New setting to compute functions of time from a key of an aggregate projection that is the time rounded to a unit."}) \
+        {"27.1", false, true, "New setting to compute functions of time from a key of an aggregate projection that is the time rounded to a unit."}) \
     DECLARE(UInt64, max_projection_rows_to_use_projection_index, 1'000'000, R"(
 If the number of rows to read from the projection index is less than or equal to this threshold, ClickHouse will try to apply the projection index during query execution.
 )", 0, \
