@@ -45,6 +45,12 @@ SELECT count() FROM v2
 2
 DESCRIBE (SELECT id FROM v2)
 id	UInt64					
+SELECT x FROM (SELECT dictGet('d', 'v', id) AS n, id AS x FROM plain) ORDER BY x
+1
+2
+SELECT uid FROM v6 ORDER BY uid
+1
+2
 --- read
 SELECT name FROM v2 ORDER BY id
 ACCESS_DENIED
@@ -69,6 +75,8 @@ ACCESS_DENIED
 SELECT dictGet('d', 'v', number) FROM numbers(0)
 ACCESS_DENIED
 DESCRIBE (SELECT name FROM v2)
+ACCESS_DENIED
+SELECT 1 AS x, x FROM (SELECT dictGet('d', 'v', id) AS n, id AS x FROM plain)
 ACCESS_DENIED
 --- granted
 SELECT name FROM v2 ORDER BY id
@@ -96,6 +104,11 @@ SELECT id, x, al FROM v ORDER BY id
 2
 [1,2]
 5	100
+2
+3
+1	1
+1	1
+1
 2
 3
 2

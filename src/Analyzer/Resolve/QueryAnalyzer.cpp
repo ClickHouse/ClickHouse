@@ -8783,6 +8783,8 @@ void removeUnreadProjectionNodesOfSubqueries(const QueryTreeNodePtr & query_tree
 
     if (outer.matchers != 0)
         return;
+    UnorderedSetWithMemoryTracking<std::string> top_level_alias_names = scope_alias_names;
+    top_level_alias_names.insert(outer.visible_aliases.begin(), outer.visible_aliases.end());
 
     UnorderedMapWithMemoryTracking<const IQueryTreeNode *, IdentifierUsage> subquery_usages;
     for (const auto & subquery : subqueries)
@@ -8886,7 +8888,7 @@ void removeUnreadProjectionNodesOfSubqueries(const QueryTreeNodePtr & query_tree
                         continue;
 
                     auto identifier_name = Poco::toLower(identifier_node->getIdentifier().getFullName());
-                    if (alias_names.contains(identifier_name))
+                    if (top_level_alias_names.contains(identifier_name))
                         continue;
 
                     for (size_t i = 1; i < projection_size && !is_column_after_first_read; ++i)

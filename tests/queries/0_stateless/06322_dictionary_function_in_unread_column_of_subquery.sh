@@ -28,6 +28,7 @@ ${CLICKHOUSE_CLIENT} -m --query "
     CREATE VIEW v3 AS SELECT id, dictGetString('d', 'v', id) AS name FROM plain;
     CREATE VIEW v4 AS SELECT id, dictGetHierarchy('d', id) AS h FROM plain;
     CREATE VIEW v5 AS SELECT id, dictGet(d, 'v', id) AS g FROM plain;
+    CREATE VIEW v6 AS SELECT dictGetOrDefault('d', 'v', id, '') AS name, id AS uid FROM plain;
     CREATE USER ${username} NOT IDENTIFIED;
     CREATE USER ${definer} NOT IDENTIFIED;
     GRANT SELECT(id, x) ON t TO ${definer};
@@ -40,6 +41,7 @@ ${CLICKHOUSE_CLIENT} -m --query "
     GRANT SELECT ON v3 TO ${username};
     GRANT SELECT ON v4 TO ${username};
     GRANT SELECT ON v5 TO ${username};
+    GRANT SELECT ON v6 TO ${username};
     GRANT SELECT ON vd TO ${username};
 "
 
@@ -73,6 +75,8 @@ as_user "SELECT id FROM (SELECT dictGetString('d', 'v', id) AS n, id FROM plain)
 as_user "SELECT id FROM (SELECT id, n FROM (SELECT id, dictGet('d', 'v', id) AS n FROM plain)) ORDER BY id"
 as_user "SELECT count() FROM v2"
 as_user "DESCRIBE (SELECT id FROM v2)"
+as_user "SELECT x FROM (SELECT dictGet('d', 'v', id) AS n, id AS x FROM plain) ORDER BY x"
+as_user "SELECT uid FROM v6 ORDER BY uid"
 
 echo "--- read"
 as_user "SELECT name FROM v2 ORDER BY id"
@@ -87,6 +91,7 @@ as_user "SELECT id FROM (SELECT id, dictGet('d', 'v', id) AS n FROM plain) NATUR
 as_user "SELECT n + 0 AS a, (SELECT a FROM (SELECT id, dictGet('d', 'v', id) AS n FROM plain WHERE id = 1)) AS b FROM (SELECT 5 AS n)"
 as_user "SELECT dictGet('d', 'v', number) FROM numbers(0)"
 as_user "DESCRIBE (SELECT name FROM v2)"
+as_user "SELECT 1 AS x, x FROM (SELECT dictGet('d', 'v', id) AS n, id AS x FROM plain)"
 
 ${CLICKHOUSE_CLIENT} -m --query "
     GRANT dictGet ON d TO ${username};
@@ -117,11 +122,13 @@ ${CLICKHOUSE_CLIENT} -m --query "
     INSERT INTO FUNCTION file('${file}', 'JSONEachRow', 'a String, b String') SELECT * FROM values(('1', '1'), ('x', '2'), ('3', '3')) SETTINGS engine_file_truncate_on_insert = 1;
     SELECT count() FROM (SELECT a, b FROM file('${file}', 'JSONEachRow', 'a UInt8, b UInt8')) AS s, (SELECT 1 AS b) AS r WHERE r.b = 1 SETTINGS input_format_allow_errors_num = 10;
     SELECT count() FROM (SELECT b FROM (SELECT a, b FROM file('${file}', 'JSONEachRow', 'a UInt8, b UInt8'))) SETTINGS input_format_allow_errors_num = 10;
+    SELECT 1 AS b, b FROM (SELECT a, b FROM file('${file}', 'JSONEachRow', 'a UInt8, b UInt8')) SETTINGS input_format_allow_errors_num = 10;
+    SELECT bb FROM (SELECT a, b AS bb FROM file('${file}', 'JSONEachRow', 'a UInt8, b UInt8')) SETTINGS input_format_allow_errors_num = 10;
     CREATE VIEW vi AS SELECT 1 AS c, b FROM (SELECT a AS n, b FROM file('${file}', 'JSONEachRow', 'a UInt8, b UInt8'));
     SELECT count() FROM vi SETTINGS analyzer_inline_views = 1, input_format_allow_errors_num = 10;
 "
 
 ${CLICKHOUSE_CLIENT} -m --query "
-    DROP VIEW vd;
+    DROP VIEW vd SYNC;
     DROP USER ${username}, ${definer};
 "
