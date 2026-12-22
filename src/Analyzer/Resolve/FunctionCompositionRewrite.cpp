@@ -12,6 +12,7 @@
 #include <Parsers/ASTFunction.h>
 
 #include <Common/Exception.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/quoteString.h>
 
 #include <base/defines.h>
@@ -47,6 +48,37 @@ String composedArgumentName(size_t argument_number)
 String placeholderName(size_t placeholder_number)
 {
     return "_" + std::to_string(placeholder_number);
+}
+
+/// The number of nodes reachable through `getChildren`, counted up to `max_tree_size + 1`.
+size_t countTreeNodes(const QueryTreeNodePtr & node, size_t max_tree_size)
+{
+    size_t tree_size = 0;
+    VectorWithMemoryTracking<const IQueryTreeNode *> nodes_to_count{node.get()};
+    while (!nodes_to_count.empty() && tree_size <= max_tree_size)
+    {
+        const auto * node_to_count = nodes_to_count.back();
+        nodes_to_count.pop_back();
+        ++tree_size;
+
+        for (const auto & child : node_to_count->getChildren())
+            if (child)
+                nodes_to_count.push_back(child.get());
+    }
+    return tree_size;
+}
+
+void chargeTreeNodes(size_t tree_size, size_t times, size_t max_tree_size, size_t & charged_nodes)
+{
+    if (times == 0)
+        return;
+
+    if (charged_nodes > max_tree_size || tree_size > (max_tree_size - charged_nodes) / times)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "Query tree is too big. Maximum: {}",
+            max_tree_size);
+
+    charged_nodes += tree_size * times;
 }
 
 /// Returns 0 for the anonymous placeholder `_`, N for a numbered placeholder `_N`
@@ -429,10 +461,18 @@ void collectUsedNames(const QueryTreeNodePtr & node, NameSet & used_names)
         collectUsedNames(child, used_names);
 }
 
+/// The size of the replacement of `substituteIdentifier`, charged for each copy of it.
+struct ReplacementCharge
+{
+    size_t replacement_size;
+    size_t max_tree_size;
+    size_t & charged_nodes;
+};
+
 /// Replace free occurrences of the identifier `name` in the expression with (a clone of) the
 /// `replacement` node. A member access on the identifier, e.g. `t.a.b` for `name` = `t`,
 /// becomes the corresponding `tupleElement` chain over the replacement.
-void substituteIdentifier(QueryTreeNodePtr & node, const String & name, const QueryTreeNodePtr & replacement)
+void substituteIdentifier(QueryTreeNodePtr & node, const String & name, const QueryTreeNodePtr & replacement, ReplacementCharge * charge)
 {
     if (!node)
         return;
@@ -444,6 +484,9 @@ void substituteIdentifier(QueryTreeNodePtr & node, const String & name, const Qu
             const auto & parts = node->as<IdentifierNode &>().getIdentifier().getParts();
             if (parts.at(0) != name)
                 return;
+
+            if (charge)
+                chargeTreeNodes(charge->replacement_size, 1, charge->max_tree_size, charge->charged_nodes);
 
             auto result = replacement->clone();
             for (size_t i = 1; i < parts.size(); ++i)
@@ -465,7 +508,7 @@ void substituteIdentifier(QueryTreeNodePtr & node, const String & name, const Qu
             if (std::find(argument_names.begin(), argument_names.end(), name) != argument_names.end())
                 return;
 
-            substituteIdentifier(lambda_node.getExpression(), name, replacement);
+            substituteIdentifier(lambda_node.getExpression(), name, replacement, charge);
             return;
         }
         case QueryTreeNodeType::FUNCTION:
@@ -492,7 +535,7 @@ void substituteIdentifier(QueryTreeNodePtr & node, const String & name, const Qu
     }
 
     for (auto & child : node->getChildren())
-        substituteIdentifier(child, name, replacement);
+        substituteIdentifier(child, name, replacement, charge);
 }
 
 [[noreturn]] void throwInvalidOperand(const QueryTreeNodePtr & operand)
@@ -508,18 +551,24 @@ QueryTreeNodePtr normalizeOperandToLambda(
     const QueryTreeNodePtr & operand,
     bool is_left_operand,
     const ResolveIdentifierOperand & resolve_identifier_operand,
-    const IsHigherOrderFunction & is_higher_order_function)
+    const IsHigherOrderFunction & is_higher_order_function,
+    size_t max_tree_size,
+    size_t & charged_nodes)
 {
     switch (operand->getNodeType())
     {
         case QueryTreeNodeType::LAMBDA:
+            chargeCompositionWork(operand, 1, max_tree_size, charged_nodes);
             return operand->clone();
         case QueryTreeNodeType::FUNCTION:
         {
             const auto & function_operand = operand->as<FunctionNode &>();
             if (isFunctionComposition(*operand))
-                return fuseCompositionToLambda(function_operand, resolve_identifier_operand, is_higher_order_function);
+                return fuseCompositionToLambda(
+                    function_operand, resolve_identifier_operand, is_higher_order_function, max_tree_size, charged_nodes);
 
+            /// One walk here, and a walk and a copy in `liftPlaceholdersToLambda`.
+            chargeCompositionWork(operand, 3, max_tree_size, charged_nodes);
             if (collectFreePlaceholderNames(operand, is_higher_order_function).empty())
                 throwInvalidOperand(operand);
 
@@ -564,6 +613,14 @@ bool isFunctionComposition(const IQueryTreeNode & node)
 bool isFunctionComposition(const ASTFunction & function)
 {
     return function.isOperator() && function.name == function_composition_name;
+}
+
+void chargeCompositionWork(const QueryTreeNodePtr & node, size_t times, size_t max_tree_size, size_t & charged_nodes)
+{
+    if (!node || times == 0)
+        return;
+
+    chargeTreeNodes(countTreeNodes(node, max_tree_size), times, max_tree_size, charged_nodes);
 }
 
 NameSet collectFreePlaceholderNames(const QueryTreeNodePtr & node, const IsHigherOrderFunction & is_higher_order_function)
@@ -660,7 +717,9 @@ QueryTreeNodePtr liftPlaceholdersToLambda(const QueryTreeNodePtr & node, const I
 QueryTreeNodePtr fuseCompositionToLambda(
     const FunctionNode & compose_node,
     const ResolveIdentifierOperand & resolve_identifier_operand,
-    const IsHigherOrderFunction & is_higher_order_function)
+    const IsHigherOrderFunction & is_higher_order_function,
+    size_t max_tree_size,
+    size_t & charged_nodes)
 {
     if (!compose_node.getParameters().getNodes().empty() || compose_node.hasWindow()
         || compose_node.getNullsAction() != NullsAction::EMPTY)
@@ -674,8 +733,10 @@ QueryTreeNodePtr fuseCompositionToLambda(
             "The function composition operator `|` takes exactly 2 operands, got {}: {}",
             operands.size(), compose_node.formatASTForErrorMessage());
 
-    auto left = normalizeOperandToLambda(operands[0], true /*is_left_operand*/, resolve_identifier_operand, is_higher_order_function);
-    auto right = normalizeOperandToLambda(operands[1], false /*is_left_operand*/, resolve_identifier_operand, is_higher_order_function);
+    auto left = normalizeOperandToLambda(
+        operands[0], true /*is_left_operand*/, resolve_identifier_operand, is_higher_order_function, max_tree_size, charged_nodes);
+    auto right = normalizeOperandToLambda(
+        operands[1], false /*is_left_operand*/, resolve_identifier_operand, is_higher_order_function, max_tree_size, charged_nodes);
 
     auto & left_lambda = left->as<LambdaNode &>();
     auto & right_lambda = right->as<LambdaNode &>();
@@ -697,7 +758,9 @@ QueryTreeNodePtr fuseCompositionToLambda(
     /// the fused lambda instead. So the preferred name is disambiguated with a counter until it
     /// occurs in neither operand.
     NameSet used_names;
+    chargeCompositionWork(left, 1, max_tree_size, charged_nodes);
     collectUsedNames(left, used_names);
+    chargeCompositionWork(right, 1, max_tree_size, charged_nodes);
     collectUsedNames(right, used_names);
 
     const auto left_argument_names = left_lambda.getArguments().getNames();
@@ -705,6 +768,7 @@ QueryTreeNodePtr fuseCompositionToLambda(
     fused_argument_names.reserve(left_argument_names.size());
 
     auto left_body = left_lambda.getExpression();
+    chargeCompositionWork(left_body, left_argument_names.size(), max_tree_size, charged_nodes);
     for (size_t i = 0; i < left_argument_names.size(); ++i)
     {
         String fresh_name = composedArgumentName(i + 1);
@@ -714,12 +778,14 @@ QueryTreeNodePtr fuseCompositionToLambda(
 
         fused_argument_names.push_back(fresh_name);
         auto fresh_argument = std::make_shared<IdentifierNode>(Identifier(std::move(fresh_name)));
-        substituteIdentifier(left_body, left_argument_names[i], fresh_argument);
+        substituteIdentifier(left_body, left_argument_names[i], fresh_argument, nullptr /*charge*/);
     }
 
     /// The composition itself: the body of the left lambda becomes the argument of the right one.
     auto fused_body = right_lambda.getExpression();
-    substituteIdentifier(fused_body, right_argument_names[0], left_body);
+    chargeCompositionWork(fused_body, 1, max_tree_size, charged_nodes);
+    ReplacementCharge left_body_charge{countTreeNodes(left_body, max_tree_size), max_tree_size, charged_nodes};
+    substituteIdentifier(fused_body, right_argument_names[0], left_body, &left_body_charge);
 
     auto fused_arguments = std::make_shared<LambdaArgumentsNode>(std::move(fused_argument_names));
     auto fused = std::make_shared<LambdaNode>(std::move(fused_arguments), std::move(fused_body), false /*is_operator*/);

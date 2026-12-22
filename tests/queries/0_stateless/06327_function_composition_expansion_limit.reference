@@ -1,0 +1,13 @@
+within and over the limit
+[8,16]
+[4]
+copies that a later step drops
+steps that use the argument once
+[16]
+a lambda operand used many times
+[1]
+a lambda with many arguments
+[16]
+a nested composition walked by the enclosing ones
+[16]
+a default expression

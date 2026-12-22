@@ -109,6 +109,7 @@ namespace Setting
     extern const SettingsUInt64 max_bytes_in_set;
     extern const SettingsOverflowMode set_overflow_mode;
     extern const SettingsMap additional_table_filters;
+    extern const SettingsUInt64 max_expanded_ast_elements;
 }
 
 namespace
@@ -2409,6 +2410,12 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
             return resolver && resolver->isHigherOrderFunction();
         };
 
+        /// The work of the rewrite is counted for the whole query, like the copies of lambdas in `resolveLambda`.
+        const auto * root_scope = &scope;
+        while (root_scope->parent_scope)
+            root_scope = root_scope->parent_scope;
+        size_t max_composition_tree_size = root_scope->context->getSettingsRef()[Setting::max_expanded_ast_elements];
+
         /// Resolves an identifier operand of a composition: a lambda bound to the name in an
         /// enclosing scope (WITH (x -> x + 1) AS f SELECT arrayMap(f | f, ...)) or the name of
         /// a registered function, for which (x1, ..., xn) -> name(x1, ..., xn) is synthesized.
@@ -2420,7 +2427,10 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
 
             auto function_lookup = tryResolveIdentifier({operand_identifier, IdentifierLookupContext::FUNCTION}, scope, {});
             if (function_lookup.resolved_identifier && function_lookup.resolved_identifier->getNodeType() == QueryTreeNodeType::LAMBDA)
+            {
+                chargeCompositionWork(function_lookup.resolved_identifier, 1, max_composition_tree_size, composition_work_tree_size);
                 return function_lookup.resolved_identifier->clone();
+            }
 
             /// Mirroring the bare-function-name rewrite above, a column or an alias with the same
             /// name keeps priority over a registered function (and over the placeholder syntax):
@@ -2479,7 +2489,12 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
         for (auto & argument_node : argument_nodes)
         {
             if (isFunctionComposition(*argument_node))
-                argument_node = fuseCompositionToLambda(argument_node->as<FunctionNode &>(), resolve_identifier_operand, is_higher_order_function);
+                argument_node = fuseCompositionToLambda(
+                    argument_node->as<FunctionNode &>(),
+                    resolve_identifier_operand,
+                    is_higher_order_function,
+                    max_composition_tree_size,
+                    composition_work_tree_size);
         }
 
         /// Free placeholders in the lambda position of a higher-order function lift the
