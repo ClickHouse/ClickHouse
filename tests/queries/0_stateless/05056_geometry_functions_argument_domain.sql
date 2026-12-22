@@ -63,7 +63,6 @@ EXPLAIN SELECT wkb(CAST([(0., 0.), (1., 1.)] AS Array(Tuple(Float64, Float64))))
 EXPLAIN SELECT svg() FROM test_geometry_argument_domain; -- { serverError NUMBER_OF_ARGUMENTS_DOESNT_MATCH }
 EXPLAIN SELECT svg(poly, 'a', 'b') FROM test_geometry_argument_domain; -- { serverError NUMBER_OF_ARGUMENTS_DOESNT_MATCH }
 EXPLAIN SELECT svg(n) FROM test_geometry_argument_domain; -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
-SELECT length(svg(poly)) > 0 FROM test_geometry_argument_domain;
 
 -- A `Variant` argument keeps the uniform `Variant` semantics: an alternative the function refuses
 -- is skipped, rather than turning the query into an analysis error. That works only while every
@@ -79,6 +78,7 @@ SELECT hex(wkb(CAST((0., 0.)::Point AS Variant(Point, String))));
 SELECT round(polygonAreaCartesian(poly), 4) FROM test_geometry_argument_domain;
 SELECT round(polygonPerimeterCartesian(poly), 4) FROM test_geometry_argument_domain;
 SELECT length(wkt(poly)) > 0 FROM test_geometry_argument_domain;
+SELECT length(svg(poly)) > 0 FROM test_geometry_argument_domain;
 SELECT polygonsEqualsCartesian(poly, poly) FROM test_geometry_argument_domain;
 SELECT length(wkb(poly)) > 0 FROM test_geometry_argument_domain;
 SELECT length(wkb([(0., 0.), (1., 1.)]::LineString)) > 0;
