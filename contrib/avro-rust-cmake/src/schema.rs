@@ -246,6 +246,10 @@ impl Schema {
             nodes: Vec::new(),
             fields: Vec::new(),
             names: HashMap::new(),
+            namespace_ids: HashMap::new(),
+            short_names: Vec::new(),
+            namespace_ids_by_address: HashMap::new(),
+            namespace_handles: Vec::new(),
             primitives: [None; 8],
             max_depth: depth_limit,
             name_bytes: 0,
@@ -632,6 +636,18 @@ struct Compiler<'a> {
     nodes: Vec<Node>,
     fields: Vec<Field>,
     names: HashMap<Box<str>, NodeId>,
+    /// The same named types by namespace and simple name: `short_names[id]` holds the types of the namespace with
+    /// the id `namespace_ids[namespace]`. An unqualified reference is looked up by the id of the enclosing namespace,
+    /// so it hashes only its own simple name and not the namespace again, which can be long and referred to by many
+    /// short names.
+    namespace_ids: HashMap<Box<str>, u32>,
+    short_names: Vec<HashMap<Box<str>, NodeId>>,
+    /// The namespace id of each enclosing namespace an unqualified reference was resolved in, by the address of its
+    /// text. A new `Rc` is made only per named record, whose full name, not shorter than the namespace, is charged to
+    /// the name budget, so the namespaces hashed here are bounded by the budget too. `namespace_handles` keeps the
+    /// `Rc`s alive, so that an address is not reused by another namespace.
+    namespace_ids_by_address: HashMap<*const u8, u32>,
+    namespace_handles: Vec<Rc<str>>,
     /// Shared nodes for bare primitive names, indexed by `Kind as usize - 0..8`.
     primitives: [Option<NodeId>; 8],
     max_depth: usize,
@@ -881,7 +897,7 @@ impl Compiler<'_> {
     }
 
     /// A bare string: a primitive name or a reference to a named type.
-    fn resolve_reference(&mut self, s: &str, ns: &str) -> Result<NodeId> {
+    fn resolve_reference(&mut self, s: &str, ns: &Rc<str>) -> Result<NodeId> {
         if let Some(kind) = Kind::from_primitive(s) {
             return Ok(self.primitive_node(kind));
         }
@@ -893,11 +909,34 @@ impl Compiler<'_> {
         }
         // An unqualified name is looked up in the enclosing namespace first and then in the
         // null namespace, as the Java reference implementation does.
-        let full = format!("{ns}.{s}");
-        match self.names.get(full.as_str()).or_else(|| self.names.get(s)) {
+        let address = Rc::as_ptr(ns) as *const u8;
+        let namespace_id = match self.namespace_ids_by_address.get(&address) {
+            Some(&id) => id,
+            None => {
+                let id = self.namespace_id(ns);
+                self.namespace_ids_by_address.insert(address, id);
+                self.namespace_handles.push(Rc::clone(ns));
+                id
+            }
+        };
+        match self.short_names[namespace_id as usize]
+            .get(s)
+            .or_else(|| self.names.get(s))
+        {
             Some(&id) => Ok(id),
-            None => Err(invalid(format!("Unknown type: {full}"))),
+            None => Err(invalid(format!("Unknown type: {ns}.{s}"))),
         }
+    }
+
+    /// The id of a namespace, assigned on first use.
+    fn namespace_id(&mut self, ns: &str) -> u32 {
+        if let Some(&id) = self.namespace_ids.get(ns) {
+            return id;
+        }
+        let id = self.short_names.len() as u32;
+        self.namespace_ids.insert(ns.into(), id);
+        self.short_names.push(HashMap::new());
+        id
     }
 
     /// Computes the full name of the type defined by `object` (`name`,
@@ -944,6 +983,9 @@ impl Compiler<'_> {
         if self.names.insert(full.into(), id).is_some() {
             return Err(invalid(format!("Can't redefine: {full}")));
         }
+        let (ns, simple) = split_full_name(full);
+        let namespace_id = self.namespace_id(ns);
+        self.short_names[namespace_id as usize].insert(simple.into(), id);
         Ok(())
     }
 
@@ -1643,5 +1685,39 @@ mod tests {
         let s = s.replacen(&ns, "com.example.events", 1);
         let schema = Schema::parse(s.as_bytes(), 0).unwrap();
         assert_eq!(schema.node(schema.root()).full_name().unwrap(), "com.example.events.r");
+    }
+
+    #[test]
+    fn unqualified_references_do_not_rehash_the_namespace() {
+        // One 64 KiB namespace and 100,000 unqualified references to a type in it: building and hashing the full
+        // name for each reference would be 6.5 GB of work, the lookup by the id of the namespace hashes only the
+        // short names.
+        let ns = "a".repeat(1 << 16);
+        let fields: Vec<String> = (0..100_000)
+            .map(|i| format!(r#"{{"name":"f{i}","type":"T"}}"#))
+            .collect();
+        let s = format!(
+            r#"{{"type":"record","namespace":"{ns}","name":"r","fields":[{{"name":"t","type":{{"type":"fixed","name":"T","size":1}}}},{}]}}"#,
+            fields.join(",")
+        );
+        let schema = Schema::parse(s.as_bytes(), 0).unwrap();
+        assert_eq!(schema.child_count(schema.root()), 100_001);
+
+        // The enclosing namespace comes first, then the null namespace; a name in neither is unknown.
+        let s = r#"{"type":"record","name":"r","namespace":"n","fields":[
+            {"name":"a","type":{"type":"fixed","name":"T","namespace":"","size":1}},
+            {"name":"b","type":{"type":"fixed","name":"T","size":2}},
+            {"name":"c","type":"T"},
+            {"name":"d","type":{"type":"record","name":"s","namespace":"m","fields":[{"name":"x","type":"T"}]}}
+        ]}"#;
+        let schema = Schema::parse(s.as_bytes(), 0).unwrap();
+        let root = schema.root();
+        assert_eq!(schema.node(schema.child(root, 2)).fixed_size, 2);
+        let inner = schema.child(root, 3);
+        assert_eq!(schema.node(schema.child(inner, 0)).fixed_size, 1);
+        let s =
+            r#"{"type":"record","name":"r","namespace":"n","fields":[{"name":"c","type":"U"}]}"#;
+        let e = Schema::parse(s.as_bytes(), 0).unwrap_err();
+        assert_eq!(e.message, "Unknown type: n.U");
     }
 }
