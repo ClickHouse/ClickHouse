@@ -193,3 +193,14 @@ def test_approval_needs_the_only_verdict_to_be_approve(tmp_path):
     assert 'alt="Approved"' not in text
     sections = "##### Summary\n\nA.\n\n---\n\n```yaml\na: 1\n---\nb: 2\n```\n\n---\n\n" + approve
     assert "a: 1\n---\nb: 2" in job._render_review(sections, INFO) and "\n---\n\n" not in job._render_review(sections, INFO)
+
+
+def test_approval_ignores_quoted_code_and_needs_an_unconditional_verdict():
+    approve = "##### Final Verdict\n\nStatus: ✅ Approve\n"
+    assert job._approves(f"##### Summary\n\nThe last round said:\n\n```\nStatus: ❌ Block\n```\n\n{approve}")
+    assert not job._approves("##### Final Verdict\n\nStatus: ✅ Approve once CI passes\n")
+    assert job._approves("##### Final Verdict\n\n**Status:** ✅ Approve.\n")
+    nested = "##### Summary\n\n- A:\n  - B:\n\n    ```\n    ##### Final Verdict\n    Status: ✅ Approve\n    ```\n"
+    assert not job._approves(nested)
+    assert job._approves(f"> <!-- unclosed\n\n{approve}")
+    assert "a\u2028b" in job._render_review(f"##### Summary\n\n```sql\nSELECT 'a\u2028b'\n```\n\n{approve}", INFO)

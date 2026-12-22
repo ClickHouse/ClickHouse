@@ -355,7 +355,7 @@ def _render_review(text, info):
         verdicts = []
     sections = {}
     title = "Summary"
-    lines = text.splitlines()
+    lines = text.split("\n")
     for line, outside in zip(lines, _unfenced(lines)):
         heading = outside and re.match(r"^ {0,3}#{1,6}\s+(.+?)\s*$", line)
         if heading:
@@ -370,7 +370,7 @@ def _render_review(text, info):
 
     # Rows of the findings table, not of an example in a code block, get counted and a badge.
     counts = {severity: 0 for severity in SEVERITIES}
-    finding_lines = sections.get("Findings", "").splitlines()
+    finding_lines = sections.get("Findings", "").split("\n")
     for i, outside in enumerate(_unfenced(finding_lines)):
         row = outside and _FINDING_ROW_RE.match(finding_lines[i])
         if row:
@@ -436,7 +436,9 @@ query($owner: String!, $name: String!, $number: Int!, $after: String) {
 
 
 _QUOTE_MARKER_RE = re.compile(r" {0,3}> ?")
-_LIST_MARKER_RE = re.compile(r" {0,3}(?:[-+*]|\d{1,9}[.)])(?: {1,4}|$)")
+_LIST_MARKER_RE = re.compile(r"( *)(?:[-+*]|\d{1,9}[.)])(?: {1,4}|$)")
+# The tags of GFM HTML blocks that end at a blank line.
+_HTML_BLOCK_TAGS = "address|article|aside|blockquote|body|caption|center|dd|details|dialog|div|dl|dt|fieldset|figure|footer|form|h[1-6]|header|hr|li|main|nav|ol|p|section|summary|table|tbody|td|tfoot|th|thead|tr|ul"
 _FENCE_OPEN_RE = re.compile(r" {0,3}(?:(`{3,})[^`]*|(~{3,}).*)$")
 
 
@@ -469,15 +471,18 @@ def _strip_container(line, container):
 def _unfenced(lines):
     """For each of `lines`, whether it is Markdown outside a code block, whose lines are literal text. As in GFM, a
     fenced block belongs to the quotes and the list item it opens in and ends with them, and a line indented by
-    four spaces more than its list item is code unless it continues a paragraph. A `<pre>` or comment HTML block
-    is literal too."""
+    four spaces more than its list item is code unless it continues a paragraph. An HTML block, such as `<pre>`, a
+    comment or a `<div>` up to a blank line, is literal too."""
     flags, fence, item, paragraph = [], None, (0, 0), False
     for line in lines:
         line = line.expandtabs(4)
         if fence and fence[0] == "html":
-            fence = None if fence[1] in line.lower() else fence
-            flags.append(False)
-            continue
+            body = _strip_container(line, fence[2])
+            if body is not None and (fence[1] or body.strip()):
+                fence = None if fence[1] and fence[1] in line.lower() else fence
+                flags.append(False)
+                continue
+            fence = None
         if fence:
             kind, length, container = fence
             body = _strip_container(line, container)
@@ -489,6 +494,9 @@ def _unfenced(lines):
             fence = None
         body, depth = _strip_quote_markers(line)
         marker = _LIST_MARKER_RE.match(body)
+        # A list item starts at most 3 spaces past the content of the enclosing one.
+        if marker and len(marker.group(1)) > (item[1] if item[0] == depth else 0) + 3:
+            marker = None
         if marker:
             item, paragraph = (depth, marker.end()), False
         elif item[0] != depth or (body.strip() and len(body) - len(body.lstrip(" ")) < item[1]):
@@ -496,10 +504,11 @@ def _unfenced(lines):
         rest, inner = _strip_quote_markers(body[item[1]:])
         container = [None] * depth + [item[1]] + [None] * inner
         opener = _FENCE_OPEN_RE.match(rest)
-        html = re.match(r" {0,3}<(?:(!--)|(pre|script|style|textarea)(?:[\s>]|$))", rest, re.IGNORECASE)
+        html = re.match(rf" {{0,3}}<(?:(!--)|(pre|script|style|textarea)(?:[\s>]|$)|/?(?:{_HTML_BLOCK_TAGS})(?:[\s/>]|$))", rest, re.IGNORECASE)
         if html and not opener:
-            end = "-->" if html.group(1) else f"</{html.group(2).lower()}>"
-            fence = None if end in rest[html.end():].lower() else ("html", end)
+            # A block of another tag, such as `<div>`, ends at a blank line.
+            end = "-->" if html.group(1) else f"</{html.group(2).lower()}>" if html.group(2) else ""
+            fence = None if end and end in rest[html.end():].lower() else ("html", end, container)
             flags.append(False)
             paragraph = False
             continue
@@ -521,15 +530,15 @@ def _review_verdicts(text, skip_code=True):
     drops the prefix or adds bold still counts. A valid summary states exactly one. With `skip_code`, code blocks,
     such as an example of the format, are ignored."""
     if skip_code:
-        lines = text.splitlines()
+        lines = text.split("\n")
         text = "\n".join(line if outside else "" for line, outside in zip(lines, _unfenced(lines)))
     # A rationale can mention "Final Verdict" or quote a `Status:` line, so match whole lines only, not in a quote.
-    headings = list(re.finditer(r"^ {0,3}[#*_ ]*Final Verdict\W*$", text, re.MULTILINE))
+    headings = list(re.finditer(r"^ {0,3}(?:#{1,6} +)?[*_]*Final Verdict\W*$", text, re.MULTILINE))
     if not headings:
         print(f"WARNING: No Final Verdict in {REVIEW_FILE}")
         return []
     section = text[headings[-1].end():]
-    status = re.search(rf"^ {{0,3}}[*_ ]*{STATUS_PREFIX}(.*)", section, re.MULTILINE)
+    status = re.search(rf"^ {{0,3}}[*_]*{STATUS_PREFIX}(.*)", section, re.MULTILINE)
     verdicts = _find_verdicts(status.group(1)) if status else []
     if not verdicts:
         verdicts = _find_verdicts(section)
@@ -542,16 +551,19 @@ def _find_verdicts(text):
 
 
 def _approves(text):
-    """True if the summary `text` states `✅ Approve` as its only verdict, both when code blocks are skipped and
-    when they are read, and no `Status:` line, even in an example, states another: a misread code block can only
-    withhold an approval."""
-    other_statuses = [
-        verdict
-        for line in re.findall(rf"^.*{STATUS_PREFIX}.*$", text, re.MULTILINE)
-        for verdict in _find_verdicts(line)
-        if verdict != VERDICT_APPROVE
-    ]
-    return not other_statuses and _review_verdicts(text) == _review_verdicts(text, skip_code=False) == [VERDICT_APPROVE]
+    """True if the summary `text` states `✅ Approve` alone on its status line, as its only verdict both when code
+    blocks are skipped and when they are read, and no `Status:` line outside code states another. The actual
+    verdict is never in code, so a misread code block can only withhold an approval."""
+    lines = text.split("\n")
+    prose = [line for line, outside in zip(lines, _unfenced(lines)) if outside]
+    statuses = [line for line in prose if STATUS_PREFIX in line]
+    other_statuses = [v for line in statuses for v in _find_verdicts(line) if v != VERDICT_APPROVE]
+    if other_statuses or not _review_verdicts(text) == _review_verdicts(text, skip_code=False) == [VERDICT_APPROVE]:
+        return False
+    # Only an unconditional approval, not one such as "✅ Approve once CI passes".
+    exact = rf"[\W_]*{STATUS_PREFIX}[\W_]*{_VERDICT_PATTERNS[VERDICT_APPROVE]}[\W_]*"
+    approvals = [line for line in statuses if _find_verdicts(line)]
+    return bool(approvals) and all(re.fullmatch(exact, line) for line in approvals)
 
 
 def _review_approves():
