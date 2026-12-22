@@ -10467,8 +10467,30 @@ void MergeTreeData::checkPartDuplicate(MutableDataPartPtr & part, Transaction & 
     }
 }
 
+/// See `MergeTreeData::takeover_publication_mutex`: the lock under which a part is published in the leadership
+/// epoch `epoch`. Throws if this server is taking over the lease, or is not the writable leader of that epoch.
+static std::shared_lock<SharedMutex> lockPublicationAtEpoch(const MergeTreeData & data, UInt64 epoch, const String & part_name)
+{
+    std::shared_lock publication_lock(data.takeover_publication_mutex, std::try_to_lock);
+    if (!publication_lock.owns_lock())
+        throw Exception(ErrorCodes::TABLE_IS_READ_ONLY,
+            "Cannot publish part {}: this instance is taking over the leader lease, "
+            "and the operation was admitted in an earlier leadership epoch",
+            part_name);
+
+    data.assertWritableLeaderAtEpoch(epoch);
+    return publication_lock;
+}
+
 void MergeTreeData::preparePartForCommit(MutableDataPartPtr & part, Transaction & out_transaction, DataPartsLock &, bool need_rename, bool rename_in_transaction)
 {
+    /// A part that is renamed right here is published like the ones of `Transaction::renameParts`: the epoch is
+    /// checked and the directory is renamed under one lock. Before anything of the part is changed, so that
+    /// a refused publication leaves a temporary part.
+    std::shared_lock<SharedMutex> publication_lock;
+    if (need_rename && !rename_in_transaction && out_transaction.publish_fence_epoch)
+        publication_lock = lockPublicationAtEpoch(*this, *out_transaction.publish_fence_epoch, part->name);
+
     /// Record the identity of the directory of the part that becomes active (a rename does not change it).
     /// A part loaded from the shared storage keeps the identity recorded by `loadDataPart` before its
     /// metadata was read: looking it up again here could label the loaded metadata with the identity of a
@@ -10598,8 +10620,10 @@ bool MergeTreeData::renameTempPartAndReplaceImpl(
         has_lightweight_delete_parts.store(true);
 
     /// Under `leader_election` the publish of a part with data that replaces other parts (the result of a merge
-    /// or of a mutation) is final: see `Transaction::undoPublishedRenames`.
-    if (out_transaction.publish_fence_epoch && part->rows_count != 0 && !hierarchy.covered_parts.empty())
+    /// or of a mutation) is final, and so is the publish of an empty result of a merge or of a mutation:
+    /// see `Transaction::undoPublishedRenames`.
+    if (out_transaction.publish_fence_epoch && !hierarchy.covered_parts.empty()
+        && (part->rows_count != 0 || out_transaction.publishes_result_of_replaced_parts))
         out_transaction.publish_replaces_parts = true;
 
     /// All checks are passed. Now we can rename the part on disk.
@@ -16229,14 +16253,7 @@ void MergeTreeData::Transaction::renameParts()
                     });
                 }
 
-                publication_lock = std::shared_lock(data.takeover_publication_mutex, std::try_to_lock);
-                if (!publication_lock.owns_lock())
-                    throw Exception(ErrorCodes::TABLE_IS_READ_ONLY,
-                        "Cannot publish part {}: this instance is taking over the leader lease, "
-                        "and the operation was admitted in an earlier leadership epoch",
-                        part_need_rename->name);
-
-                data.assertWritableLeaderAtEpoch(*publish_fence_epoch);
+                publication_lock = lockPublicationAtEpoch(data, *publish_fence_epoch, part_need_rename->name);
             }
             catch (...)
             {
@@ -16334,6 +16351,12 @@ void MergeTreeData::Transaction::undoPublishedRenames()
     /// replaces (with the mutation applied, if it is one), so leaving it published is correct, and this node reads
     /// it from the storage like any other leader would (see `abandonPublishedParts`).
     ///
+    /// An empty result of a merge (all the rows have expired or cancelled each other) or of a mutation (it has
+    /// deleted all the rows) is not renamed back either.
+    /// It has no rows to lose, but it is what keeps the rows of the parts that it replaces removed: the leader
+    /// that adopted it may have removed only some of those parts when a late rename takes the empty part away,
+    /// and the rest of them would be loaded as active again.
+    ///
     /// The disk keeps the same rule for the reversal that it makes on its own. When the transaction that renames
     /// a part to its final name fails in the middle (the request may have reached the storage although it has
     /// reported a failure), the disk neither takes the rename back nor removes the blobs of the part, whatever the
@@ -16371,7 +16394,7 @@ void MergeTreeData::Transaction::undoPublishedRenames()
         if (std::ranges::all_of(published_parts_pending_commit, is_at_recorded_source))
             published_parts_pending_commit.clear();
         else
-            abandonPublishedParts("a part with data that replaces other parts is not renamed back once it is published");
+            abandonPublishedParts("the result of a merge or of a mutation, or a part with data that replaces other parts, is not renamed back once it is published");
         return;
     }
 
