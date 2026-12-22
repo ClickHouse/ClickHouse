@@ -62,8 +62,7 @@ def _files_in_dist_mon(node, root, table):
 def test_insert(start_cluster):
     node.query("DROP TABLE IF EXISTS test.foo")
     node.query("CREATE TABLE test.foo (key Int) Engine=Memory()")
-    node.query(
-        """
+    node.query("""
     CREATE TABLE test.dist_foo (key Int)
     Engine=Distributed(
         test_cluster_two_shards,
@@ -72,8 +71,7 @@ def test_insert(start_cluster):
         key%2,
         'jbod_policy'
     )
-    """
-    )
+    """)
     # manual only (but only for remote node)
     node.query("SYSTEM STOP DISTRIBUTED SENDS test.dist_foo")
 
@@ -113,3 +111,73 @@ def test_insert(start_cluster):
     node.query("DROP TABLE test.dist2_foo SYNC")
     for path in data_paths:
         node.exec_in_container(["bash", "-c", "test ! -e '{}'".format(path)])
+
+
+def test_attach_from_path_with_pending_queue(start_cluster):
+    """`ATTACH TABLE ... FROM '<dir>'` of a `Distributed` table whose directory still has queued files.
+
+    The table creates its async insert queues from the source directory before the data is moved
+    to the table's own path, so the queues must be recreated from the new location afterwards:
+    otherwise they keep pointing at the files in `user_files`, which are gone, and the rows are
+    never sent.
+    """
+    staged_dir = "dist_spool_staged"
+    staged_path = "/var/lib/clickhouse/user_files/" + staged_dir
+
+    node.query("DROP TABLE IF EXISTS test.spool SYNC")
+    node.query("DROP TABLE IF EXISTS test.recovered SYNC")
+    node.query("DROP TABLE IF EXISTS test.spool_target")
+    node.exec_in_container(["bash", "-c", "rm -rf '{}'".format(staged_path)])
+
+    # The target table is created only after the queue is checked, so that nothing is sent before.
+    # `prefer_localhost_replica = 0` queues the row instead of inserting it locally.
+    distributed_engine = "Distributed(test_cluster_two_shards, test, spool_target, x) SETTINGS flush_on_detach = 0"
+    node.query("CREATE TABLE test.spool (x UInt32) ENGINE = " + distributed_engine)
+    node.query("SYSTEM STOP DISTRIBUTED SENDS test.spool")
+    node.query(
+        "INSERT INTO test.spool SETTINGS prefer_localhost_replica = 0, distributed_foreground_insert = 0 VALUES (1)"
+    )
+    assert (
+        node.query(
+            "SELECT data_files FROM system.distribution_queue "
+            "WHERE database = 'test' AND table = 'spool'"
+        )
+        == "1\n"
+    )
+
+    data_path = node.query(
+        "SELECT data_paths[1] FROM system.tables WHERE database = 'test' AND name = 'spool'"
+    ).strip()
+    node.exec_in_container(
+        ["bash", "-c", "cp -a '{}' '{}'".format(data_path, staged_path)]
+    )
+    node.query("DROP TABLE test.spool SYNC")
+
+    node.query(
+        "ATTACH TABLE test.recovered FROM '{}/' (x UInt32) ENGINE = {}".format(
+            staged_dir, distributed_engine
+        )
+    )
+    node.query("SYSTEM STOP DISTRIBUTED SENDS test.recovered")
+    assert (
+        node.query(
+            "SELECT data_files FROM system.distribution_queue "
+            "WHERE database = 'test' AND table = 'recovered'"
+        )
+        == "1\n"
+    )
+
+    node.query("CREATE TABLE test.spool_target (x UInt32) ENGINE = Memory")
+    node.query("SYSTEM FLUSH DISTRIBUTED test.recovered")
+    assert node.query("SELECT * FROM test.spool_target") == "1\n"
+    assert (
+        node.query(
+            "SELECT data_files, broken_data_files FROM system.distribution_queue "
+            "WHERE database = 'test' AND table = 'recovered'"
+        )
+        == "0\t0\n"
+    )
+
+    node.query("DROP TABLE test.recovered SYNC")
+    node.query("DROP TABLE test.spool_target")
+    node.exec_in_container(["bash", "-c", "rm -rf '{}'".format(staged_path)])
