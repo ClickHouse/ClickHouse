@@ -223,20 +223,13 @@ AccessRightsElements getRequiredAccessToBackup(
     return required_access;
 }
 
-/// Whether normalizing the function names renames a column of the `SELECT` of a view: an expression without an alias,
-/// such as `ST_PointFromWKB(wkb)`, is named after its text, and the view keeps its columns under the old names.
-static bool normalizationRenamesSelectColumns(const IAST & create_query)
+/// Whether normalizing the function names renames a column of a `SELECT` in the query of a view: an expression without
+/// an alias, such as `ST_PointFromWKB(wkb)`, is named after its text, and the view keeps its columns under the old names.
+/// Every `SELECT` is checked, also of a subquery, whose columns reach the view through `*` or are referenced by name.
+static bool normalizationRenamesSelectColumns(const IAST & ast)
 {
-    const auto * create = create_query.as<ASTCreateQuery>();
-    if (!create || !create->select)
-        return false;
-
-    for (const auto & select : create->select->list_of_selects->children)
+    if (const auto * select_query = ast.as<ASTSelectQuery>(); select_query && select_query->select())
     {
-        const auto * select_query = select->as<ASTSelectQuery>();
-        if (!select_query)
-            return true;
-
         for (const auto & expression : select_query->select()->children)
         {
             if (!expression->tryGetAlias().empty())
@@ -249,7 +242,7 @@ static bool normalizationRenamesSelectColumns(const IAST & create_query)
         }
     }
 
-    return false;
+    return std::ranges::any_of(ast.children, [](const auto & child) { return normalizationRenamesSelectColumns(*child); });
 }
 
 bool compareRestoredTableDef(const IAST & restored_table_create_query, const IAST & create_query_from_backup, const ContextPtr & global_context, const String & restoring_user_name)

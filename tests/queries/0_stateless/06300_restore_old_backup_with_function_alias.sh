@@ -18,12 +18,14 @@ $CLICKHOUSE_LOCAL -q "
     INSERT INTO pts (id, wkb, s) VALUES (1, unhex('0101000000000000000000F03F0000000000000040'), 'AbC');
     CREATE VIEW v AS SELECT id, ST_PointFromWKB(wkb) AS q FROM pts;
     CREATE MATERIALIZED VIEW mv ENGINE = MergeTree ORDER BY id AS SELECT id, ST_PointFromWKB(wkb) FROM pts;
-    BACKUP TABLE pts, TABLE v, TABLE mv TO File('${dir}/backup/') FORMAT Null;
+    CREATE MATERIALIZED VIEW mv_nested ENGINE = MergeTree ORDER BY id AS SELECT * FROM (SELECT id, ST_PointFromWKB(wkb) FROM pts);
+    BACKUP TABLE pts, TABLE v, TABLE mv, TABLE mv_nested TO File('${dir}/backup/') FORMAT Null;
+    DROP TABLE mv_nested;
     DROP TABLE mv;
     DROP TABLE v;
     DROP TABLE pts" "${local_args[@]}"
 
-for table in pts v mv; do
+for table in pts v mv mv_nested; do
     $CLICKHOUSE_LOCAL --param_metadata="${dir}/backup/metadata/default/${table}.sql" --param_copy="${dir}/${table}.sql" -q "
         SET engine_file_truncate_on_insert = 1;
         INSERT INTO FUNCTION file({copy:String}, 'RawBLOB')
@@ -39,7 +41,10 @@ $CLICKHOUSE_LOCAL -q "
     SELECT id, p, l FROM pts;
     SELECT id, q FROM v" "${local_args[@]}"
 
-# Without an alias the column of the view is named after the old function name, which the restored `SELECT` no longer produces.
-$CLICKHOUSE_LOCAL -q "RESTORE TABLE mv FROM File('${dir}/backup/') FORMAT Null" "${local_args[@]}" 2>&1 | grep -o -m1 'CANNOT_RESTORE_TABLE'
+# Without an alias the column of the view is named after the old function name, which the restored `SELECT` no longer produces,
+# also when the column comes from a subquery.
+for table in mv mv_nested; do
+    $CLICKHOUSE_LOCAL -q "RESTORE TABLE ${table} FROM File('${dir}/backup/') FORMAT Null" "${local_args[@]}" 2>&1 | grep -o -m1 'CANNOT_RESTORE_TABLE'
+done
 
 rm -rf "${dir:?}"
