@@ -23,7 +23,10 @@ ConnectionInterrupter::~ConnectionInterrupter()
     std::lock_guard lock(mutex);
     chassert(sockets.empty());
     for (const auto & [_, fd] : sockets)
-        ::close(fd);
+    {
+        [[maybe_unused]] int err = ::close(fd);
+        chassert(!err || errno == EINTR);
+    }
 }
 
 void ConnectionInterrupter::interrupt()
@@ -62,7 +65,8 @@ void ConnectionInterrupter::add(const Connection * connection, int socket)
     }
     catch (...)
     {
-        ::close(fd);
+        [[maybe_unused]] int err = ::close(fd);
+        chassert(!err || errno == EINTR);
         throw;
     }
 }

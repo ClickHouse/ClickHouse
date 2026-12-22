@@ -103,7 +103,8 @@ StorageMaterializedPostgreSQL::StorageMaterializedPostgreSQL(
             getContext(),
             is_attach,
             *replication_settings,
-            /* is_materialized_postgresql_database */false);
+            /* is_materialized_postgresql_database */false,
+            connection_interrupter);
 
     replication_handler->addStorage(remote_table_name, this);
     replication_handler->startup(/* delayed */is_attach);
@@ -256,15 +257,25 @@ void StorageMaterializedPostgreSQL::set(StoragePtr nested_storage)
 }
 
 
-void StorageMaterializedPostgreSQL::shutdown(bool)
+void StorageMaterializedPostgreSQL::shutdown(bool is_drop)
 {
-    stopBackgroundWrites();
+    /// `DROP` waits for the startup: its cleanup must see the startup's statements finished in PostgreSQL.
+    if (!is_drop)
+        connection_interrupter->interrupt();
+    stopReplicationHandler();
     auto nested = tryGetNested();
     if (nested)
         nested->shutdown();
 }
 
 void StorageMaterializedPostgreSQL::stopBackgroundWrites()
+{
+    /// Not under `replication_handler_mutex`: a `DROP` waiting for the startup holds it.
+    connection_interrupter->interrupt();
+    stopReplicationHandler();
+}
+
+void StorageMaterializedPostgreSQL::stopReplicationHandler()
 {
     std::lock_guard lock(replication_handler_mutex);
     if (replication_handler)

@@ -216,6 +216,10 @@ void DatabaseMaterializedPostgreSQL::waitDatabaseStarted() const
 
 void DatabaseMaterializedPostgreSQL::stopLoading()
 {
+    /// A `CREATE` replaces the old publication and slot in steps that only make sense as a whole.
+    if (is_attach)
+        connection_interrupter->interrupt();
+
     LoadTaskPtr stop_startup_postgresql_database;
     {
         std::scoped_lock lock(mutex);
@@ -603,7 +607,6 @@ void DatabaseMaterializedPostgreSQL::detachTablePermanently(ContextPtr, const St
 
 void DatabaseMaterializedPostgreSQL::shutdown()
 {
-    connection_interrupter->interrupt();
     shutdown_called = true;
     startup_task->deactivate();
     stopReplication();
@@ -613,8 +616,6 @@ void DatabaseMaterializedPostgreSQL::shutdown()
 
 void DatabaseMaterializedPostgreSQL::stopReplication()
 {
-    connection_interrupter->interrupt();
-
     /// Cancel the startup retry loop first: `tryStartSynchronization` keeps re-scheduling itself
     /// every 5 seconds until startup succeeds, and `InterpreterDropQuery` calls this method long
     /// before `shutdown` deactivates the task. Without this, a queued retry could re-enter

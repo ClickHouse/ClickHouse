@@ -271,7 +271,7 @@ PostgreSQLReplicationHandler::PostgreSQLReplicationHandler(
     , postgres_schema(replication_settings[MaterializedPostgreSQLSetting::materialized_postgresql_schema])
     , current_database_name(clickhouse_database_)
     , connection_info(connection_info_)
-    , connection_interrupter(connection_interrupter_ ? std::move(connection_interrupter_) : std::make_shared<postgres::ConnectionInterrupter>())
+    , connection_interrupter(std::move(connection_interrupter_))
     , max_block_size(replication_settings[MaterializedPostgreSQLSetting::materialized_postgresql_max_block_size])
     , is_materialized_postgresql_database(is_materialized_postgresql_database_)
     , tables_list(replication_settings[MaterializedPostgreSQLSetting::materialized_postgresql_tables_list])
@@ -416,7 +416,6 @@ void PostgreSQLReplicationHandler::checkConnectionAndStart()
 void PostgreSQLReplicationHandler::shutdown()
 {
     stop_synchronization.store(true);
-    connection_interrupter->interrupt();
 
     LOG_TRACE(log, "Deactivating startup task");
     startup_task->deactivate();
@@ -582,7 +581,7 @@ void PostgreSQLReplicationHandler::startSynchronization(bool throw_on_error)
 
     /// Also lets have a separate non-replication connection, because we need two parallel transactions and
     /// one connection can have one transaction at a time.
-    postgres::Connection tmp_connection(connection_info);
+    auto tmp_connection = std::make_shared<postgres::Connection>(connection_info);
 
     auto initial_sync = [&]()
     {
@@ -613,7 +612,7 @@ void PostgreSQLReplicationHandler::startSynchronization(bool throw_on_error)
         {
             try
             {
-                nested_storages.emplace(table_name, loadFromSnapshot(tmp_connection, snapshot_name, table_name, storage->as<StorageMaterializedPostgreSQL>()));
+                nested_storages.emplace(table_name, loadFromSnapshot(*tmp_connection, snapshot_name, table_name, storage->as<StorageMaterializedPostgreSQL>()));
             }
             catch (Exception & e)
             {
@@ -676,9 +675,13 @@ void PostgreSQLReplicationHandler::startSynchronization(bool throw_on_error)
 
     tx.commit();
 
+    /// Pass current connection to consumer. It is not std::moved implicitly, but a shared_ptr is passed.
+    /// Consumer and replication handler are always executed one after another (not concurrently) and share the same connection.
+    /// (Apart from the case, when shutdownFinal is called).
+    /// Handler uses it only for loadFromSnapshot and shutdown methods.
     consumer = std::make_shared<MaterializedPostgreSQLConsumer>(
             getContext(),
-            std::make_shared<postgres::Connection>(connection_info, /* replication */false, connection_interrupter),
+            std::move(tmp_connection),
             replication_slot,
             publication_name,
             start_lsn,
@@ -699,7 +702,7 @@ void PostgreSQLReplicationHandler::startSynchronization(bool throw_on_error)
 
 ASTPtr PostgreSQLReplicationHandler::getCreateNestedTableQuery(StorageMaterializedPostgreSQL * storage, const String & table_name)
 {
-    postgres::Connection connection(connection_info, /* replication */false, connection_interrupter);
+    postgres::Connection connection(connection_info);
     pqxx::nontransaction tx(connection.getRef());
 
     auto table_structure = fetchTableStructure(tx, table_name);
@@ -800,7 +803,7 @@ void PostgreSQLReplicationHandler::cleanupFunc()
     {
         /// It is very important to make sure temporary replication slots are removed!
         /// So just in case every 30 minutes check if one still exists.
-        postgres::Connection connection(connection_info, /* replication */false, connection_interrupter);
+        postgres::Connection connection(connection_info);
         String last_committed_lsn;
         execWithRetryAndFaultInjection(connection, [&](pqxx::nontransaction & tx)
         {

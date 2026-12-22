@@ -186,7 +186,12 @@ private:
 
     String getNestedTableName() const;
 
+    void stopReplicationHandler();
+
     LoggerPtr log;
+
+    /// Used by the replication handler's startup. Interrupted by a stop that no `DROP` cleanup follows.
+    const postgres::ConnectionInterrupterPtr connection_interrupter = std::make_shared<postgres::ConnectionInterrupter>();
 
     /// Not nullptr only for single MaterializedPostgreSQL storage, because for MaterializedPostgreSQL
     /// database engine there is one replication handler for all tables.

@@ -3869,7 +3869,8 @@ def test_server_stops_while_table_startup_waits_for_postgresql(started_cluster):
 
 
 def test_server_stops_while_database_startup_waits_for_postgresql(started_cluster):
-    # The same for the startup of a database, which runs in its own background task.
+    # The same for the startup of an attached database, which runs in its own background task.
+    # The database never synchronized, as if the server had restarted before its first synchronization.
     table = "database_startup_waits"
     materialized_database = "test_database_startup_waits"
     cursor = pg_manager.get_db_cursor()
@@ -3887,11 +3888,13 @@ def test_server_stops_while_database_startup_waits_for_postgresql(started_cluste
     try:
         lock_conn.cursor().execute(f'LOCK TABLE "{table}" IN ACCESS EXCLUSIVE MODE')
 
-        pg_manager.create_materialized_db(
-            ip=started_cluster.postgres_ip,
-            port=started_cluster.postgres_port,
-            materialized_database=materialized_database,
-            settings=[f"materialized_postgresql_tables_list = '{table}'"],
+        instance.query(f"DROP DATABASE IF EXISTS `{materialized_database}` SYNC")
+        instance.query(
+            f"""
+            ATTACH DATABASE `{materialized_database}` UUID '{uuid.uuid4()}'
+            ENGINE = MaterializedPostgreSQL('{started_cluster.postgres_ip}:{started_cluster.postgres_port}', 'postgres_database', 'postgres', '{pg_pass}')
+            SETTINGS materialized_postgresql_tables_list = '{table}'
+            """
         )
         wait_for_create_publication_waiting_for_lock(cursor)
 
@@ -3908,7 +3911,14 @@ def test_server_stops_while_database_startup_waits_for_postgresql(started_cluste
         instance.query(f"SELECT count() FROM `{materialized_database}`.`{table}`")
         == "50\n"
     )
-    pg_manager.drop_materialized_db(materialized_database)
+    instance.query(f"DROP DATABASE `{materialized_database}` SYNC")
+
+    cursor.execute("SELECT count(*) FROM pg_publication")
+    assert cursor.fetchall()[0][0] == 0
+    cursor.execute(
+        "SELECT count(*) FROM pg_replication_slots WHERE database = 'postgres_database'"
+    )
+    assert cursor.fetchall()[0][0] == 0
     cursor.execute(f'DROP TABLE "{table}"')
 
 
