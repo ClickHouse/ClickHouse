@@ -1935,6 +1935,11 @@ static bool isRowScanPassThroughStep(const IQueryPlanStep * step)
         || typeid_cast<const WindowStep *>(step);
 }
 
+bool dagCallsBM25(const ActionsDAG & dag)
+{
+    return !collectBM25Calls(dag).empty();
+}
+
 /// Applies text index optimizations to the query plan.
 ///
 /// Always preprocesses `hasAllTokens`/`hasAnyTokens` arguments with text index metadata

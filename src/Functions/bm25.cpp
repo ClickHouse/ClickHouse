@@ -80,7 +80,7 @@ Limitations:
 - The statistics come from all active parts of the table on the server, regardless of the filter of the query.
 - The function throws a `BAD_ARGUMENTS` exception while any part of the table has rows deleted by a lightweight `DELETE` or has pending lightweight updates, because the statistics stored in the index would be stale. Run `ALTER TABLE ... APPLY DELETED MASK`, `ALTER TABLE ... APPLY PATCHES` or `OPTIMIZE TABLE ... FINAL` first.
 - In a `Distributed` query each shard scores its rows with the statistics of its own parts, so the scores of rows from different shards are computed against different collections.
-- A query that computes `bm25` does not use automatic parallel replicas.
+- A query that computes `bm25` does not use automatic parallel replicas. With `parallel_replicas_plan_based`, it is not distributed to parallel replicas either, if `bm25` is computed above another step, e.g. in the `SELECT` list of a query sorted by something else.
 
 The function is experimental and requires the setting `allow_experimental_bm25_scoring`.
     )";

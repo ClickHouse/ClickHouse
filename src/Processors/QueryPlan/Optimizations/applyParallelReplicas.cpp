@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <functional>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
@@ -1017,6 +1018,38 @@ static void expandMergeReadsForParallelReplicas(QueryPlan & query_plan)
     }
 }
 
+/// The function `bm25` is rewritten into the score computed by the direct read from the text index, by whoever reads the parts:
+/// for a shipped read, by the replicas (see `processAndOptimizeTextIndexFunctions`). The fragment holds the filters and the
+/// expressions right above the read, so a call above any other step, e.g. in a projection lifted above the sorting, would stay on
+/// the initiator, where nothing computes the score.
+static bool isBM25CalledAboveFragment(QueryPlan::Node & root, const VectorWithMemoryTracking<ReadToDistribute> & reads)
+{
+    bool is_called = false;
+    Stack stack;
+    traverseQueryPlan(
+        stack,
+        root,
+        [&](QueryPlan::Node & node)
+        {
+            if (std::ranges::none_of(reads, [&](const auto & read) { return read.node == &node; }))
+                return;
+
+            bool in_fragment = true;
+            for (auto it = stack.rbegin() + 1; it != stack.rend(); ++it)
+            {
+                const auto * step = it->node->step.get();
+                const auto * filter = typeid_cast<const FilterStep *>(step);
+                const auto * expression = typeid_cast<const ExpressionStep *>(step);
+
+                if (!filter && !expression)
+                    in_fragment = false;
+                else if (!in_fragment)
+                    is_called |= dagCallsBM25(filter ? filter->getExpression() : expression->getExpression());
+            }
+        });
+    return is_called;
+}
+
 /// Insertion phase: put a ParallelReplicasSplitStep directly above every eligible MergeTree read.
 /// Raising the markers up the plan (through expressions, aggregation and unions) and rewriting them
 /// into a distributed read is done by the phases below. The planner now builds only a plain local plan.
@@ -1038,7 +1071,12 @@ static void insertParallelReplicasSplit(QueryPlan & query_plan, QueryPlan::Nodes
     /// the expansion itself can cause, by turning a `Merge` into a union of the very tables a sibling branch
     /// reads. Deciding up front is what keeps a query which is not distributed on the plan it would have
     /// without the feature, instead of on a union nothing distributes.
-    if (collectReadsToDistribute(root, /*consider_merges=*/ true).empty())
+    const auto reads_to_distribute = collectReadsToDistribute(root, /*consider_merges=*/ true);
+    if (reads_to_distribute.empty())
+        return;
+
+    /// The whole plan stays local, as for `FINAL` above.
+    if (isBM25CalledAboveFragment(*root, reads_to_distribute))
         return;
 
     /// Now the same union and aggregation splitting as for a plain `MergeTree` table applies to a `Merge`.

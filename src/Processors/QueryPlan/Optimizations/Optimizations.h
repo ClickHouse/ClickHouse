@@ -382,6 +382,8 @@ void processAndOptimizeTextIndexFunctions(
     const FindSingleNodeRead & find_single_node_read,
     const Optimization::ExtraSettings & settings,
     bool stream_reads);
+/// Whether `dag` calls the function `bm25`, which `processAndOptimizeTextIndexFunctions` has to rewrite.
+bool dagCallsBM25(const ActionsDAG & dag);
 void optimizeReadInOrder(QueryPlan::Node & node, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings & optimization_settings);
 /// A full sorting without LIMIT or PARTITION BY merges all its streams in one thread, so a small read all of whose streams
 /// reach it keeps its default stream count.
