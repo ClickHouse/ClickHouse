@@ -451,9 +451,15 @@ def _strip_quote_markers(line, depth=None):
 def _unfenced(lines):
     """For each of `lines`, whether it is Markdown outside a code block, whose lines are literal text. As in GFM, a
     fenced block belongs to the quote and the list item it opens in and ends with them, and a line indented by four
-    spaces more than its list item is code unless it continues a paragraph."""
+    spaces more than its list item is code unless it continues a paragraph. A `<pre>` or comment HTML block is
+    literal too."""
     flags, fence, item, paragraph = [], None, (0, 0), False
     for line in lines:
+        line = line.expandtabs(4)
+        if fence and fence[0] == "html":
+            fence = None if fence[1] in line.lower() else fence
+            flags.append(False)
+            continue
         if fence:
             kind, length, depth, indent = fence
             body, removed = _strip_quote_markers(line, depth)
@@ -472,6 +478,13 @@ def _unfenced(lines):
             item = (depth, 0)
         rest = body[item[1]:]
         opener = _FENCE_OPEN_RE.match(rest)
+        html = re.match(r" {0,3}<(?:(!--)|(pre|script|style|textarea)(?:[\s>]|$))", rest, re.IGNORECASE)
+        if html and not opener:
+            end = "-->" if html.group(1) else f"</{html.group(2).lower()}>"
+            fence = None if end in rest[html.end():].lower() else ("html", end)
+            flags.append(False)
+            paragraph = False
+            continue
         if opener:
             mark = opener.group(1) or opener.group(2)
             fence = (mark[0], len(mark), depth, item[1])
@@ -482,14 +495,15 @@ def _unfenced(lines):
     return flags
 
 
-def _review_verdicts(text):
+def _review_verdicts(text, skip_code=True):
     """The verdicts that the last `Final Verdict` section of the summary `text` states, see the REQUESTED OUTPUT
     FORMAT in .claude/skills/review/SKILL.md. The section starts at the last line that is only a `Final Verdict`
     heading. Its first `Status:` line is read if it has a verdict, otherwise the whole section, so a summary that
-    drops the prefix or adds bold still counts. A valid summary states exactly one. Code blocks, such as an
-    example of the format, are ignored."""
-    lines = text.splitlines()
-    text = "\n".join(line if outside else "" for line, outside in zip(lines, _unfenced(lines)))
+    drops the prefix or adds bold still counts. A valid summary states exactly one. With `skip_code`, code blocks,
+    such as an example of the format, are ignored."""
+    if skip_code:
+        lines = text.splitlines()
+        text = "\n".join(line if outside else "" for line, outside in zip(lines, _unfenced(lines)))
     # A rationale can mention "Final Verdict" or quote a `Status:` line, so match whole lines only.
     headings = list(re.finditer(r"^\W*Final Verdict\W*$", text, re.MULTILINE))
     if not headings:
@@ -509,12 +523,15 @@ def _review_verdicts(text):
 
 
 def _review_approves():
-    """True if the summary in REVIEW_FILE states `✅ Approve` and no other verdict. No verdict, or more than one
-    (such as the template's list of all statuses), is not an approval."""
+    """True if the summary in REVIEW_FILE states `✅ Approve` and mentions no other verdict. No verdict, or more
+    than one (such as the template's list of all statuses), is not an approval."""
     with open(REVIEW_FILE, encoding="utf-8") as f:
-        verdicts = _review_verdicts(f.read())
-    if verdicts != [VERDICT_APPROVE]:
-        print(f"Final Verdict in {REVIEW_FILE} is not an approval, found verdicts: {verdicts}")
+        text = f.read()
+    # Any other verdict, even in an example, withholds the approval, so it never depends on finding the code blocks.
+    others = [v for v, p in _VERDICT_PATTERNS.items() if v != VERDICT_APPROVE and re.search(p, text.replace("*", ""))]
+    verdicts = _review_verdicts(text, skip_code=False)
+    if others or verdicts != [VERDICT_APPROVE]:
+        print(f"Final Verdict in {REVIEW_FILE} is not an approval, found verdicts: {verdicts}, others: {others}")
         return False
     return True
 

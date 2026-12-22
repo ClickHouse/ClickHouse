@@ -169,3 +169,21 @@ def test_code_blocks_follow_their_containers():
     assert "· 1 blocker\n" in text
     repro = "   ```bash\n   cat <<'SQL'\n   SQL\n   ```"
     assert f"\n{repro}\n" in job._render_review(f"##### Summary\n\nA.\n\n##### Pre-existing issues\n\n{repro}{block}", INFO)
+
+
+def test_approval_needs_the_only_verdict_to_be_approve(tmp_path):
+    def approves(text):
+        job.REVIEW_FILE = str(tmp_path / "review.md")
+        with open(job.REVIEW_FILE, "w", encoding="utf-8") as f:
+            f.write(text)
+        return job._review_approves()
+
+    approve = "##### Final Verdict\n\nStatus: ✅ Approve\n"
+    assert approves(approve)
+    assert approves(f"<!-- ``` -->\n\n{approve}")
+    assert approves(f"<pre>\n```\n</pre>\n\n{approve}")
+    example = "\t```\n\t##### Final Verdict\n\tStatus: ✅ Approve\n\t```\n"
+    assert not approves(f"##### Final Verdict\n\nStatus: ❌ Block\n\n- Fix it:\n\n{example}")
+    assert not approves(f"{approve}\nThe earlier ⚠️ Request changes is addressed.\n")
+    sections = "##### Summary\n\nA.\n\n---\n\n```yaml\na: 1\n---\nb: 2\n```\n\n---\n\n" + approve
+    assert "a: 1\n---\nb: 2" in job._render_review(sections, INFO) and "\n---\n\n" not in job._render_review(sections, INFO)
