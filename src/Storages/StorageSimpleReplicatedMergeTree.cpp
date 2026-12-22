@@ -3255,7 +3255,19 @@ bool StorageSimpleReplicatedMergeTree::scheduleDataProcessingJob(BackgroundJobsA
             return false;
 
         /// The assigned part is a part of the common set that the replica does not have, so it will be selected.
-        return select_and_schedule_part_task() == ScheduleResult::Scheduled;
+        if (select_and_schedule_part_task() == ScheduleResult::Scheduled)
+            return true;
+
+        /// In `DistributedMergeTree` the part is usually produced by other replicas, and this replica is the one
+        /// that assigns the merges of the partition: it looks for the next merge at once, instead of waiting
+        /// for the next change in Keeper.
+        if (isPartProducedByOneReplica())
+        {
+            assignee.trigger();
+            return true;
+        }
+
+        return false;
     }
     catch (const Coordination::Exception & e)
     {
