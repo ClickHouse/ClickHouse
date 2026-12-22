@@ -18,7 +18,6 @@
 #include <DataTypes/DataTypeNested.h>
 #include <DataTypes/DataTypeObject.h>
 #include <DataTypes/DataTypeNullable.h>
-#include <DataTypes/DataTypeObject.h>
 #include <DataTypes/Serializations/SerializationArray.h>
 #include <DataTypes/Serializations/SerializationQuantizedVector.h>
 #include <Common/CurrentMemoryTracker.h>
