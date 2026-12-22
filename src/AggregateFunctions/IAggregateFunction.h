@@ -643,6 +643,16 @@ public:
     /// compileAdd should generate code for updating aggregate function state stored in aggregate_data_ptr
     virtual void compileAdd(llvm::IRBuilderBase & /*builder*/, llvm::Value * /*aggregate_data_ptr*/, const ValuesWithType & /*arguments*/) const;
 
+    /// Whether `compileAddNonNegative` is cheaper than `compileAdd`. If so, and the first argument is not Nullable,
+    /// the compiled loop uses it up to the first row where that argument is negative.
+    virtual bool hasCompileAddNonNegative() const { return false; }
+
+    /// The same as `compileAdd`, for a row whose first argument, an integer, is not negative.
+    virtual void compileAddNonNegative(llvm::IRBuilderBase & builder, llvm::Value * aggregate_data_ptr, const ValuesWithType & arguments) const
+    {
+        compileAdd(builder, aggregate_data_ptr, arguments);
+    }
+
     /// compileMerge should generate code for merging aggregate function states stored in aggregate_data_dst_ptr and aggregate_data_src_ptr
     virtual void compileMerge(
         llvm::IRBuilderBase & /*builder*/, llvm::Value * /*aggregate_data_dst_ptr*/, llvm::Value * /*aggregate_data_src_ptr*/) const;

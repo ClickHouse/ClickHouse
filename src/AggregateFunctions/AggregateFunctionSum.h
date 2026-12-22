@@ -19,12 +19,93 @@
 
 #if USE_EMBEDDED_COMPILER
 #    include <llvm/IR/IRBuilder.h>
+#    include <llvm/IR/MDBuilder.h>
 #    include <DataTypes/Native.h>
 #endif
 
 namespace DB
 {
 struct Settings;
+
+/// `sum`, `avg` and `sumCount` add a non-negative Decimal32 or Decimal64 value to a Decimal128 total with one 64-bit
+/// addition, writing the high half only on a carry. A batch is added this way up to its first negative value.
+
+ALWAYS_INLINE_NO_SANITIZE_UNSIGNED_OVERFLOW inline void addNonNegativeToDecimal128Total(Int128 & total, UInt64 value)
+{
+    UInt64 & low = total.items[Int128::_impl::little(0)];
+    if (__builtin_add_overflow(low, value, &low)) [[unlikely]]
+        ++total.items[Int128::_impl::little(1)];
+}
+
+/// Calls `add_row(place, value)` for the rows of `addBatch` (of `addBatchWithNonNullPlaces` if `places_are_non_null`) up to
+/// the first negative value, and returns that row, or `row_end`. The caller adds the rest with the default loop, not inlined:
+/// inlined next to this loop, it gets extra register copies per row in builds without LTO.
+template <bool places_are_non_null, typename T, typename AddRow>
+ALWAYS_INLINE size_t addDecimalsUntilNegative(
+    size_t row_begin,
+    size_t row_end,
+    AggregateDataPtr * places,
+    size_t place_offset,
+    const IColumn ** columns,
+    ssize_t if_argument_pos,
+    AddRow && add_row)
+{
+    const T * values = assert_cast<const ColumnVectorOrDecimal<T> &>(*columns[0]).getData().data();
+
+    if (if_argument_pos >= 0)
+    {
+        const UInt8 * flags = assert_cast<const ColumnUInt8 &>(*columns[if_argument_pos]).getData().data();
+        for (size_t i = row_begin; i < row_end; ++i)
+        {
+            if (!flags[i] || (!places_are_non_null && !places[i]))
+                continue;
+            if (values[i].value < 0) [[unlikely]]
+                return i;
+            add_row(places[i] + place_offset, static_cast<UInt64>(values[i].value));
+        }
+    }
+    else
+    {
+        for (size_t i = row_begin; i < row_end; ++i)
+        {
+            if (!places_are_non_null && !places[i])
+                continue;
+            if (values[i].value < 0) [[unlikely]]
+                return i;
+            add_row(places[i] + place_offset, static_cast<UInt64>(values[i].value));
+        }
+    }
+    return row_end;
+}
+
+#if USE_EMBEDDED_COMPILER
+
+/// The compiled `addNonNegativeToDecimal128Total` of `value`, a non-negative Decimal32 or Decimal64, to the total at `total_ptr`.
+inline void compileAddNonNegativeToDecimal128Total(llvm::IRBuilder<> & b, llvm::Value * total_ptr, llvm::Value * value)
+{
+    auto * int64_type = b.getInt64Ty();
+    if (value->getType()->getIntegerBitWidth() < 64)
+        value = b.CreateSExt(value, int64_type);
+
+    auto * function = b.GetInsertBlock()->getParent();
+    auto * carry_block = llvm::BasicBlock::Create(b.getContext(), "decimal128_total_carry", function);
+    auto * next_block = llvm::BasicBlock::Create(b.getContext(), "decimal128_total_next", function);
+
+    auto * low_ptr = b.CreateConstInBoundsGEP1_64(b.getInt8Ty(), total_ptr, Int128::_impl::little(0) * sizeof(UInt64));
+    auto * high_ptr = b.CreateConstInBoundsGEP1_64(b.getInt8Ty(), total_ptr, Int128::_impl::little(1) * sizeof(UInt64));
+    auto * sum_with_carry = b.CreateBinaryIntrinsic(llvm::Intrinsic::uadd_with_overflow, b.CreateLoad(int64_type, low_ptr), value);
+    b.CreateStore(b.CreateExtractValue(sum_with_carry, {0}), low_ptr);
+    b.CreateCondBr(b.CreateExtractValue(sum_with_carry, {1}), carry_block, next_block,
+        llvm::MDBuilder(b.getContext()).createBranchWeights(1, 1U << 20));
+
+    b.SetInsertPoint(carry_block);
+    b.CreateStore(b.CreateAdd(b.CreateLoad(int64_type, high_ptr), llvm::ConstantInt::get(int64_type, 1)), high_ptr);
+    b.CreateBr(next_block);
+
+    b.SetInsertPoint(next_block);
+}
+
+#endif
 
 /// Maps wide integer types to native builtin integer types for better performance in accumulation
 template <typename T>
@@ -575,6 +656,10 @@ public:
 
     using ColVecType = ColumnVectorOrDecimal<T>;
     using ResultType = TResult;
+    using Base = IAggregateFunctionDataHelperWithLookupTable8<Data, AggregateFunctionSum<T, TResult, Data, Type>>;
+
+    static constexpr bool add_non_negative_rows_narrow = (std::is_same_v<T, Decimal32> || std::is_same_v<T, Decimal64>)
+        && std::is_same_v<Data, AggregateFunctionSumData<Decimal128>>;
 
     [[nodiscard]] String getName() const override
     {
@@ -629,6 +714,48 @@ public:
     {
         const auto & column = assert_cast<const ColVecType &>(*columns[0]);
         this->data(place).add(static_cast<TResult>(column.getData()[row_num]));
+    }
+
+    void addBatch( /// NOLINT
+        size_t row_begin,
+        size_t row_end,
+        AggregateDataPtr * places,
+        size_t place_offset,
+        const IColumn ** columns,
+        Arena * arena,
+        ssize_t if_argument_pos = -1) const override
+    {
+        if constexpr (add_non_negative_rows_narrow)
+        {
+            row_begin = addDecimalsUntilNegative<false, T>(row_begin, row_end, places, place_offset, columns, if_argument_pos,
+                [](AggregateDataPtr place, UInt64 value) { addNonNegativeToDecimal128Total(AggregateFunctionSum::data(place).sum.value, value); });
+            /// Not inlined, see `addDecimalsUntilNegative`.
+            if (row_begin != row_end)
+                [[clang::noinline]] Base::addBatch(row_begin, row_end, places, place_offset, columns, arena, if_argument_pos);
+        }
+        else
+            Base::addBatch(row_begin, row_end, places, place_offset, columns, arena, if_argument_pos);
+    }
+
+    void addBatchWithNonNullPlaces( /// NOLINT
+        size_t row_begin,
+        size_t row_end,
+        AggregateDataPtr * places,
+        size_t place_offset,
+        const IColumn ** columns,
+        Arena * arena,
+        ssize_t if_argument_pos = -1) const override
+    {
+        if constexpr (add_non_negative_rows_narrow)
+        {
+            row_begin = addDecimalsUntilNegative<true, T>(row_begin, row_end, places, place_offset, columns, if_argument_pos,
+                [](AggregateDataPtr place, UInt64 value) { addNonNegativeToDecimal128Total(AggregateFunctionSum::data(place).sum.value, value); });
+            /// Not inlined, see `addDecimalsUntilNegative`.
+            if (row_begin != row_end)
+                [[clang::noinline]] Base::addBatchWithNonNullPlaces(row_begin, row_end, places, place_offset, columns, arena, if_argument_pos);
+        }
+        else
+            Base::addBatchWithNonNullPlaces(row_begin, row_end, places, place_offset, columns, arena, if_argument_pos);
     }
 
     void addBatchSinglePlace(
@@ -788,6 +915,16 @@ public:
         auto * sum_result_value = sum_value->getType()->isIntegerTy() ? b.CreateAdd(sum_value, value_cast_to_result) : b.CreateFAdd(sum_value, value_cast_to_result);
 
         b.CreateStore(sum_result_value, sum_value_ptr)->setAlignment(llvm::Align(this->alignOfData()));
+    }
+
+    [[nodiscard]] bool hasCompileAddNonNegative() const override { return add_non_negative_rows_narrow; }
+
+    void compileAddNonNegative(llvm::IRBuilderBase & builder, llvm::Value * aggregate_data_ptr, const ValuesWithType & arguments) const override
+    {
+        if constexpr (add_non_negative_rows_narrow)
+            compileAddNonNegativeToDecimal128Total(static_cast<llvm::IRBuilder<> &>(builder), aggregate_data_ptr, arguments[0].value);
+        else
+            compileAdd(builder, aggregate_data_ptr, arguments);
     }
 
     void compileMerge(llvm::IRBuilderBase & builder, llvm::Value * aggregate_data_dst_ptr, llvm::Value * aggregate_data_src_ptr) const override
