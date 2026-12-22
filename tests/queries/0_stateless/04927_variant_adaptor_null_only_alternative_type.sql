@@ -127,7 +127,7 @@ ATTACH TABLE t_04927_nothing_idx;
 
 SELECT 'nothing index type', toTypeName(arrayElementOrNull(v, 1)) FROM t_04927_nothing_idx LIMIT 1;
 SELECT 'nothing index match', count() FROM t_04927_nothing_idx WHERE arrayElementOrNull(v, 1) = 30;
-SELECT 'nothing index values', groupArray(arrayElementOrNull(v, 1)) FROM t_04927_nothing_idx;
+SELECT 'nothing index values', arraySort(groupArray(arrayElementOrNull(v, 1))) FROM t_04927_nothing_idx;
 SELECT 'nothing index prunes', count() > 0
 FROM (EXPLAIN indexes = 1 SELECT count() FROM t_04927_nothing_idx WHERE arrayElementOrNull(v, 1) = 30)
 WHERE explain ILIKE '%Granules: 1/3%';
