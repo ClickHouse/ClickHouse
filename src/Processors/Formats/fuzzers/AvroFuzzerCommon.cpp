@@ -215,11 +215,18 @@ void readAll(InputFormatPtr input_format, bool only_count)
     PullingPipelineExecutor executor(pipeline);
     /// A row of `null` fields takes no bytes, so a block of a few bytes can declare millions of rows, and with
     /// `max_block_size` 1 each of them is a chunk. The pipeline costs the same per chunk, which only measures the executor.
+    /// With a large `max_block_size` the chunks are few but large: the same few bytes can declare 2^32 rows, each of them
+    /// materialized, so the rows have a budget too. A chunk is pulled whole, so the last one can cross the budget.
     static constexpr size_t MAX_CHUNKS_TO_PULL = 1 << 16;
+    static constexpr size_t MAX_ROWS_TO_PULL = 1 << 20;
     size_t chunks = 0;
+    size_t rows = 0;
     Block block;
-    while (chunks < MAX_CHUNKS_TO_PULL && executor.pull(block))
+    while (chunks < MAX_CHUNKS_TO_PULL && rows < MAX_ROWS_TO_PULL && executor.pull(block))
+    {
         ++chunks;
+        rows += block.rows();
+    }
 }
 
 }
