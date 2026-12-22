@@ -22,6 +22,31 @@ Obsolete setting, does nothing.
 
 Minimal uncompressed size in bytes to use full type of storage for data part instead of packed
 
+## min_bytes_for_full_part_storage_on_object_storage {#min_bytes_for_full_part_storage_on_object_storage}
+<SettingsInfoBlock type="UInt64" default_value="1073741824" />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1073741824"},{"label": "New setting. A table that writes new data parts to object storage keeps the parts smaller than 1 GiB in packed storage by default. The previous value (0) keeps `min_bytes_for_full_part_storage` in effect for such tables, so older `compatibility` modes preserve the previous behavior."}]}]}/>
+
+The value of `min_bytes_for_full_part_storage` for a table that writes new data parts to object storage,
+that is, a table whose storage policy has a remote disk (such as S3, Azure Blob Storage, GCS or HDFS)
+in its first volume, where inserts go.
+
+On object storage every file of a data part is a separate object, and reading or writing it takes a
+separate request. A part in packed storage keeps most of its files in a single object, so by default
+such a table keeps the parts smaller than 1 GiB in packed storage.
+
+For such a table this setting is used instead of `min_bytes_for_full_part_storage`, unless
+`min_bytes_for_full_part_storage` is set explicitly (in the `SETTINGS` of the table or in the
+`merge_tree` section of the server configuration) and this setting is not.
+`0` means that there is no separate threshold for object storage.
+
+A mutation of a part in packed storage rewrites all of its columns, because the files of such a part
+cannot be shared with the new part one by one.
+
+The data of a part in packed storage is kept in memory until the part is written completely, so an
+insert, a merge or a mutation that writes such a part takes more memory, up to the compressed size of
+the part. The setting `max_bytes_to_buffer_for_packed_part` limits this memory by moving the data to
+temporary files.
+
 ## min_bytes_for_object_shared_data_main_serialization_version {#min_bytes_for_object_shared_data_main_serialization_version}
 <SettingsInfoBlock type="UInt64" default_value="0" />
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "New setting"}]}]}/>

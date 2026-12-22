@@ -2,7 +2,6 @@
 
 #include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/TimeSeries/PrometheusStaleMarker.h>
-#include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
@@ -33,7 +32,7 @@ namespace
         const ASTPtr & min_time,
         const ASTPtr & max_time)
     {
-        auto list_of_selects = make_intrusive<ASTExpressionList>();
+        ASTs selects;
         for (const auto & selector : selectors)
         {
             PrometheusQueryToSQL::SelectQueryBuilder builder;
@@ -50,15 +49,10 @@ namespace
                 max_time->clone(),
                 make_intrusive<ASTLiteral>(String{"timestamp_and_value"}));
 
-            auto select = builder.getSelectQuery();
-            list_of_selects->children.push_back(select->as<ASTSelectWithUnionQuery &>().list_of_selects->children.at(0));
+            selects.push_back(builder.getSelectQuery());
         }
 
-        auto union_query = make_intrusive<ASTSelectWithUnionQuery>();
-        union_query->union_mode = SelectUnionMode::UNION_ALL;
-        union_query->children.push_back(std::move(list_of_selects));
-        union_query->list_of_selects = union_query->children.back();
-        return union_query;
+        return makeASTUnionAll(std::move(selects));
     }
 }
 
@@ -72,7 +66,7 @@ ASTPtr makeASTSelectLatestSamples(
 {
     chassert(!selectors.empty());
 
-    auto time_type = std::make_shared<DataTypeDateTime64>(time_scale);
+    auto time_type = make_intrusive<DataTypeDateTime64>(time_scale);
 
     /// The range is (time - lookback_delta, time]. The table function converts the bounds to the scale of the table itself,
     /// rounding them towards the inside of the range.

@@ -101,6 +101,11 @@ tx_async 2 "ROLLBACK" > /dev/null
 # Both rollbacks now sit in the fail point, so both are still running queries.
 wait_for_count "SELECT count() FROM system.processes
     WHERE query_id LIKE '${CLICKHOUSE_TEST_ZOOKEEPER_PREFIX}_tx%' AND query ILIKE '%rollback%'" 2
+# The updating thread also wakes up by itself once a second. If it did so between the two rollbacks
+# below, it would take the first invalidation alone, and the batch that fails would never exist. A
+# commit makes it run now, so its next own wake-up is a second away when the rollbacks are released.
+# In the rare run where it still comes in between, the results are the same, but the batch is not failed.
+$CLICKHOUSE_CLIENT -q "$POKE"
 $CLICKHOUSE_CLIENT -q "SYSTEM DISABLE FAILPOINT $FP_PAUSE"
 wait
 $CLICKHOUSE_CLIENT -q "SYSTEM DISABLE FAILPOINT $FP_FORCE; $POKE"
