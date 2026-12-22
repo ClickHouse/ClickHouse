@@ -167,14 +167,18 @@ CSN UniqueKeyTxnManager::commitTransaction(
     const std::string_view kind = commit.writeKind();
     const String partition_id = commit.partitionId();
 
-    LOG_TRACE(log, "UNIQUE KEY {} (partition {}): waiting for the partition guard, tid {}",
-        kind, partition_id, txn->tid);
-
-    /// Outside the `try`, so a failed write is rolled back before the next writer probes the partition.
-    std::optional<PartitionWriteGuard> write_guard(std::in_place, partitionLock(partition_id));
+    /// Declared outside the `try`, so the catch rolls back while the guard, if taken, is still held: the next writer
+    /// probes the partition only after.
+    std::optional<PartitionWriteGuard> write_guard;
 
     try
     {
+        commit.prepare();
+
+        LOG_TRACE(log, "UNIQUE KEY {} (partition {}): waiting for the partition guard, tid {}",
+            kind, partition_id, txn->tid);
+        write_guard.emplace(partitionLock(partition_id));
+
         /// Before staging, it needs to see the latest state.
         /// TODO(unique-key): wait for the part's writer again once commit waits can be interrupted.
         throwIfUnresolvedPart(partition_id, kind);

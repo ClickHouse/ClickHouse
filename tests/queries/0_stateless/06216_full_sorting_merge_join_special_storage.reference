@@ -1,7 +1,9 @@
-full_sorting_merge alone cannot read a Dictionary
-with hash listed after it the join falls back and returns the matching rows
+full_sorting_merge alone reads a Dictionary as an ordinary table
 a	x
-the fallback keeps every left row of a LEFT JOIN
+direct cannot execute a RIGHT JOIN, and full_sorting_merge cannot read a key-value storage
+the same result with hash listed after full_sorting_merge
+a	x
+a LEFT JOIN keeps every left row
 2
 the same result without full_sorting_merge in the list
 a	x

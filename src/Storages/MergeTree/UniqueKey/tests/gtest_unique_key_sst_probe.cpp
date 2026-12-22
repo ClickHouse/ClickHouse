@@ -7,10 +7,12 @@
 #include <Storages/MergeTree/UniqueKey/SSTIndexWriter.h>
 #include <Storages/MergeTree/UniqueKey/UniqueKeyEncoding.h>
 #include <Storages/MergeTree/UniqueKey/UniqueKeySSTProbe.h>
+#include <Storages/StorageInMemoryMetadata.h>
 
 #include <Common/CurrentMemoryTracker.h>
 #include <Common/CurrentThread.h>
 #include <Common/MemoryTracker.h>
+#include <Common/MemoryTrackerSwitcher.h>
 #include <Common/ProfileEvents.h>
 #include <Common/ThreadStatus.h>
 #include <Common/scope_guard_safe.h>
@@ -28,9 +30,12 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Interpreters/Context.h>
 #include <Core/Block.h>
+#include <Core/SettingsEnums.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
+
+#include <fmt/format.h>
 
 #include <rocksdb/filter_policy.h>
 #include <rocksdb/iterator.h>
@@ -56,8 +61,8 @@ namespace ProfileEvents
 
 namespace DB::ErrorCodes
 {
+    extern const int CORRUPTED_DATA;
     extern const int MEMORY_LIMIT_EXCEEDED;
-    extern const int SUPPORT_IS_DISABLED;
 }
 
 namespace
@@ -558,9 +563,8 @@ TEST_F(SSTFixture, WriteFromBlockConstUKColumnAccepted)
     EXPECT_TRUE(std::filesystem::exists(finalPath()));
 }
 
-/// A duplicate key inside one block is rejected by the writer; the commit's probe resolves
-/// conflicts between blocks, not within one. Covers the sorted writer directly and the unsorted
-/// writer via `write` with a non-UK sort key.
+/// A key repeated in the input is rejected by a writer given no way to choose a row for it. Covers the
+/// sorted writer directly and the unsorted writer via `write` with a non-UK sort key.
 TEST_F(SSTFixture, DuplicateKeyInBlockRejected)
 {
     auto block = makeUInt64Block({7, 7});
@@ -569,12 +573,12 @@ TEST_F(SSTFixture, DuplicateKeyInBlockRejected)
         SSTIndexWriter::writeFromBlock(
             *storage, block, Names{"k"}, /*permutation=*/nullptr, /*max_encoded_size=*/256,
             checksums, /*fsync=*/false, getContext().context);
-        FAIL() << "expected SUPPORT_IS_DISABLED for a duplicate UNIQUE KEY in the block";
+        FAIL() << "expected CORRUPTED_DATA for a repeated key";
     }
     catch (const DB::Exception & e)
     {
-        EXPECT_EQ(e.code(), DB::ErrorCodes::SUPPORT_IS_DISABLED);
-        EXPECT_NE(e.message().find("duplicate UNIQUE KEY"), std::string::npos) << e.message();
+        EXPECT_EQ(e.code(), DB::ErrorCodes::CORRUPTED_DATA);
+        EXPECT_NE(e.message().find("repeats a key"), std::string::npos) << e.message();
     }
     EXPECT_FALSE(std::filesystem::exists(finalPath()));
 
@@ -587,13 +591,59 @@ TEST_F(SSTFixture, DuplicateKeyInBlockRejected)
             *storage, block_unsorted, /*uk_names=*/Names{"k"}, /*sort_names=*/Names{"other"},
             /*sort_reverse_flags=*/{}, /*permutation=*/nullptr, /*max_encoded_size=*/256,
             checksums, /*fsync=*/false, getContext().context);
-        FAIL() << "expected SUPPORT_IS_DISABLED for a duplicate UNIQUE KEY (unsorted path)";
+        FAIL() << "expected CORRUPTED_DATA for a repeated key (unsorted path)";
     }
     catch (const DB::Exception & e)
     {
-        EXPECT_EQ(e.code(), DB::ErrorCodes::SUPPORT_IS_DISABLED);
+        EXPECT_EQ(e.code(), DB::ErrorCodes::CORRUPTED_DATA);
     }
     EXPECT_FALSE(std::filesystem::exists(finalPath()));
+}
+
+namespace
+{
+
+/// Runs the INSERT step on a block `(k, v)` with UNIQUE KEY (k), ordered by `sort_names` into part order
+/// `permutation`, and checks the block's rows left (by `v`) and each key's part offset.
+void expectOneRowPerKey(
+    const std::vector<UInt64> & k, const std::vector<UInt64> & v, const Names & sort_names, IColumn::Permutation permutation,
+    UniqueKeyConflictAction action, const std::vector<UInt64> & expected_v, const std::vector<UInt32> & expected_part_offsets)
+{
+    Block block = makeUInt64Block(k);
+    block.insert({makeUInt64Columns(v).front(), make_intrusive<DataTypeUInt64>(), "v"});
+    auto metadata = std::make_shared<StorageInMemoryMetadata>();
+    metadata->unique_key.column_names = {"k"};
+    metadata->sorting_key.column_names = sort_names;
+
+    IColumn::Permutation * permutation_ptr = &permutation;
+    const auto keys = SSTIndexWriter::sortKeysOnInsert(block, permutation_ptr, metadata, /*max_encoded_size=*/256, action);
+
+    std::vector<UInt64> kept_v;
+    for (size_t row = 0; row < block.rows(); ++row)
+        kept_v.push_back(block.getByName("v").column->getUInt(row));
+    EXPECT_EQ(kept_v, expected_v);
+    EXPECT_EQ(keys.part_offsets, expected_part_offsets);
+    if (block.rows() < k.size())
+        EXPECT_EQ(permutation_ptr, nullptr);
+    else
+        EXPECT_EQ(permutation_ptr, &permutation);
+}
+
+}
+
+/// A key the INSERT block repeats keeps the row block order picks, not sort order: `overwrite` the last, `ignore` the
+/// first. The other rows leave the block, which is then in part order.
+TEST(UniqueKeyInsertRepeatedKeys, TheKeptRowFollowsBlockOrder)
+{
+    using enum UniqueKeyConflictAction;
+    /// ORDER BY (k, v), the sorted path: the sort puts block row 2 (1, 1) before block row 0 (1, 2).
+    expectOneRowPerKey({1, 2, 1}, {2, 9, 1}, {"k", "v"}, {2, 0, 1}, Overwrite, {1, 9}, {0, 1});
+    expectOneRowPerKey({1, 2, 1}, {2, 9, 1}, {"k", "v"}, {2, 0, 1}, Ignore, {2, 9}, {0, 1});
+    /// ORDER BY v, the unsorted path: key order differs from part order.
+    expectOneRowPerKey({5, 3, 5}, {3, 2, 1}, {"v"}, {2, 1, 0}, Overwrite, {1, 2}, {1, 0});
+    expectOneRowPerKey({5, 3, 5}, {3, 2, 1}, {"v"}, {2, 1, 0}, Ignore, {2, 3}, {0, 1});
+    /// No repeat: the block keeps its rows and its permutation.
+    expectOneRowPerKey({5, 3, 4}, {3, 2, 1}, {"v"}, {2, 1, 0}, Overwrite, {3, 2, 1}, {1, 0, 2});
 }
 
 /// DESC UK prefix: `SSTIndexWriter::write` must fall back to the unsorted
@@ -678,21 +728,25 @@ TEST_F(SSTFixture, MidStreamFailurePropagatesCleanly)
     EXPECT_FALSE(std::filesystem::exists(finalPath()));
 }
 
-/// Red if finishing a build whose Bloom filter exceeds the memory limit allocates it anyway
-/// instead of failing with `MEMORY_LIMIT_EXCEEDED`.
-TEST_F(SSTFixture, FinishRefusesBloomFilterPastMemoryLimit)
+/// Red if a build whose Bloom filter exceeds the memory limit allocates it anyway instead of failing with
+/// `MEMORY_LIMIT_EXCEEDED`: in `finish` without `expected_keys`, on the first key with it.
+TEST_F(SSTFixture, BuildRefusesBloomFilterPastMemoryLimit)
 {
     constexpr UInt32 num_keys = 1'000'000;
-    constexpr auto filter_bytes = static_cast<Int64>(num_keys * SSTIndexWriter::BLOOM_BITS_PER_KEY / 8);
+    /// Half its filter, about 6 MB, is more than the writer's 1 MB output buffer, so only the filter's reservation throws.
+    constexpr UInt32 expected_keys = 10'000'000;
 
-    SSTIndexWriter writer(*storage, getContext().context);
     std::string key(sizeof(UInt64), '\0');
-    for (UInt32 i = 0; i < num_keys; ++i)
+    auto add_key = [&](SSTIndexWriter & writer, UInt32 i)
     {
         const UInt64 big_endian = __builtin_bswap64(i);
         std::memcpy(key.data(), &big_endian, sizeof(big_endian));
         writer.addEncoded(key, i);
-    }
+    };
+    SSTIndexWriter writer(*storage, getContext().context);
+    for (UInt32 i = 0; i < num_keys; ++i)
+        add_key(writer, i);
+    SSTIndexWriter writer_with_expected_keys(*storage, getContext().context, expected_keys);
 
     MainThreadStatus::getInstance();
     auto & thread_tracker = CurrentThread::get().memory_tracker;
@@ -707,28 +761,146 @@ TEST_F(SSTFixture, FinishRefusesBloomFilterPastMemoryLimit)
     };
     SCOPE_EXIT_SAFE(lift_limits());
 
-    /// Track every allocation, never refuse one in `operator new` (the production default), and set a limit
-    /// that fits only half the filter.
-    CurrentMemoryTracker::setMinAllocationSizeBytesToThrow(0);
-    CurrentThread::get().untracked_memory_limit = 0;
-    CurrentThread::flushUntrackedMemory();
-    thread_tracker.resetCounters();
-    thread_tracker.setHardLimit(filter_bytes / 2);
-
-    int code = 0;
-    try
+    auto code_under_limit = [&](UInt32 filter_keys, auto && step)
     {
-        writer.finish(checksums, /*fsync=*/false);
-    }
-    catch (const Exception & e)
-    {
-        code = e.code();
-    }
-    /// Lift the limits before the assertions, which allocate.
-    lift_limits();
+        /// Track every allocation, never refuse one in `operator new` (the production default), and set a limit
+        /// that fits only half the filter for `filter_keys`.
+        CurrentMemoryTracker::setMinAllocationSizeBytesToThrow(0);
+        CurrentThread::get().untracked_memory_limit = 0;
+        CurrentThread::flushUntrackedMemory();
+        thread_tracker.resetCounters();
+        thread_tracker.setHardLimit(static_cast<Int64>(filter_keys * SSTIndexWriter::BLOOM_BITS_PER_KEY / 8) / 2);
 
-    EXPECT_EQ(code, ErrorCodes::MEMORY_LIMIT_EXCEEDED);
+        int code = 0;
+        try
+        {
+            step();
+        }
+        catch (const Exception & e)
+        {
+            code = e.code();
+        }
+        /// Lift the limits before the assertions, which allocate.
+        lift_limits();
+        return code;
+    };
+
+    EXPECT_EQ(code_under_limit(num_keys, [&] { writer.finish(checksums, /*fsync=*/false); }), ErrorCodes::MEMORY_LIMIT_EXCEEDED);
+    EXPECT_EQ(code_under_limit(expected_keys, [&] { add_key(writer_with_expected_keys, 0); }), ErrorCodes::MEMORY_LIMIT_EXCEEDED);
     EXPECT_FALSE(checksums.files.contains(SSTIndexWriter::FILE_NAME));
+}
+
+/// With `expected_keys`, the filter answers like one without: at the exact count, the same size and absent-key answers.
+/// Red if the last keys added never get their bits set, or if `expected_keys` does not size the filter.
+/// 10K keys at the exact count, 4x and 1/4 of it; 1, 8 and 9 keys, either side of the 8-key prefetch ring.
+TEST_F(SSTFixture, FilterWithExpectedKeysAnswersLikeWithout)
+{
+    constexpr size_t N = 10'000;
+    std::vector<UInt64> present;
+    std::vector<UInt64> absent;
+    for (size_t i = 0; i < N; ++i)
+    {
+        present.push_back(i * 2);
+        absent.push_back(i * 2 + 1);
+    }
+    VectorWithMemoryTracking<String> present_encoded;
+    VectorWithMemoryTracking<String> absent_encoded;
+    UniqueKeyEncoding::encodeBlock(makeUInt64Columns(present), /*permutation=*/nullptr, 256, present_encoded);
+    UniqueKeyEncoding::encodeBlock(makeUInt64Columns(absent), /*permutation=*/nullptr, 256, absent_encoded);
+    std::vector<rocksdb::Slice> present_slices(present_encoded.begin(), present_encoded.end());
+    std::vector<rocksdb::Slice> absent_slices(absent_encoded.begin(), absent_encoded.end());
+
+    struct Result
+    {
+        UInt64 filter_size = 0;
+        std::vector<char> absent_pass;
+        size_t absent_pass_count = 0;
+    };
+
+    auto write_and_probe = [&](size_t num_keys, size_t expected_keys)
+    {
+        SCOPED_TRACE(fmt::format("{} keys, {} expected", num_keys, expected_keys));
+        std::filesystem::remove(finalPath());
+        {
+            SSTIndexWriter writer(*storage, getContext().context, expected_keys);
+            for (size_t i = 0; i < num_keys; ++i)
+                writer.addEncoded(present_encoded[i], static_cast<UInt32>(i));
+            writer.finish(checksums, /*fsync=*/false);
+        }
+
+        rocksdb::SstFileReader reader(makeReaderOptions());
+        auto status = reader.Open(finalPath());
+        EXPECT_TRUE(status.ok()) << status.ToString();
+
+        Result result;
+        result.filter_size = reader.GetTableProperties()->filter_size;
+        auto pass = std::make_unique<bool[]>(N);
+        reader.MayMatch(rocksdb::ReadOptions{}, present_slices.data(), num_keys, pass.get());
+        EXPECT_EQ(std::count(pass.get(), pass.get() + num_keys, true), static_cast<ptrdiff_t>(num_keys));
+        reader.MayMatch(rocksdb::ReadOptions{}, absent_slices.data(), N, pass.get());
+        result.absent_pass.assign(pass.get(), pass.get() + N);
+        result.absent_pass_count = static_cast<size_t>(std::count(result.absent_pass.begin(), result.absent_pass.end(), 1));
+        return result;
+    };
+
+    const Result without = write_and_probe(N, 0);
+    const Result exact = write_and_probe(N, N);
+    const Result over = write_and_probe(N, 4 * N);
+    const Result under = write_and_probe(N, N / 4);
+
+    ASSERT_GT(without.filter_size, 0u);
+    /// About 1% of absent keys pass the filter, not all.
+    ASSERT_LT(without.absent_pass_count, N / 20);
+    EXPECT_EQ(exact.filter_size, without.filter_size);
+    EXPECT_EQ(exact.absent_pass, without.absent_pass);
+
+    EXPECT_GT(over.filter_size, 3 * without.filter_size);
+
+    EXPECT_LT(2 * under.filter_size, without.filter_size);
+
+    for (size_t num_keys : {1, 8, 9})
+        write_and_probe(num_keys, num_keys);
+}
+
+/// With `expected_keys`, the build keeps no hash per key: its peak stays below 8 bytes per key; without, it does not.
+/// Red if the writer stages a hash per key until the filter is written, as RocksDB's builder does without it.
+/// Skipped under ASan, MSan and TSan: they replace the tracking `operator new`, so the tracker misses the allocations.
+TEST_F(SSTFixture, BuildWithExpectedKeysKeepsNoHashPerKey)
+{
+#if defined(ADDRESS_SANITIZER) || defined(MEMORY_SANITIZER) || defined(THREAD_SANITIZER)
+    GTEST_SKIP() << "Build-peak accounting needs the tracking `operator new`, which ASan, MSan and TSan replace";
+#else
+    MainThreadStatus::getInstance();
+    constexpr size_t N = 1'000'000;
+    std::vector<UInt64> keys(N);
+    for (size_t i = 0; i < N; ++i)
+        keys[i] = i * 2;
+    VectorWithMemoryTracking<String> encoded;
+    UniqueKeyEncoding::encodeBlock(makeUInt64Columns(keys), /*permutation=*/nullptr, 256, encoded);
+
+    auto build_peak = [&](size_t expected_keys)
+    {
+        std::filesystem::remove(finalPath());
+        MemoryTracker build_tracker(&total_memory_tracker, VariableContext::Process, /*log_peak_memory_usage_in_destructor_=*/false);
+        {
+            /// Every allocation reaches the tracker.
+            const Int64 saved_untracked_limit = CurrentThread::get().untracked_memory_limit;
+            SCOPE_EXIT_SAFE(CurrentThread::get().untracked_memory_limit = saved_untracked_limit);
+            CurrentThread::get().untracked_memory_limit = 0;
+            MemoryTrackerSwitcher charged(&build_tracker);
+            SSTIndexWriter writer(*storage, getContext().context, expected_keys);
+            for (size_t i = 0; i < N; ++i)
+                writer.addEncoded(encoded[i], static_cast<UInt32>(i));
+            writer.finish(checksums, /*fsync=*/false);
+        }
+        return build_tracker.getPeak();
+    };
+
+    const Int64 without_peak = build_peak(0);
+    const Int64 exact_peak = build_peak(N);
+    EXPECT_GE(without_peak, static_cast<Int64>(8 * N));
+    EXPECT_LT(exact_peak, static_cast<Int64>(8 * N));
+#endif
 }
 
 #endif  // USE_ROCKSDB
@@ -823,17 +995,8 @@ TEST(UniqueKeyNoRocksDB, ConstructorThrowsSupportIsDisabled)
 /// INSERT that cannot build the dense index must not silently publish a part
 /// with no `unique_key_index.sst`. Compiles only on USE_ROCKSDB=0; runs in the
 /// CI fast-test lane.
-TEST(UniqueKeyNoRocksDB, WriteDenseIndexOnInsertThrowsSupportIsDisabled)
+TEST(UniqueKeyNoRocksDB, SortKeysOnInsertThrowsSupportIsDisabled)
 {
-    auto tmp_path = std::filesystem::temp_directory_path()
-        / ("gtest_unique_key_no_rocksdb_insert_"
-           + std::to_string(::testing::UnitTest::GetInstance()->random_seed()));
-    std::filesystem::remove_all(tmp_path);
-    std::filesystem::create_directories(tmp_path / "part");
-    auto disk = std::make_shared<DiskLocal>("test_disk", tmp_path.string());
-    auto volume = std::make_shared<SingleDiskVolume>("test_volume", disk);
-    auto storage = std::make_shared<DataPartStorageOnDiskFull>(volume, "", "part");
-
     auto col = ColumnUInt64::create();
     col->insert(Field(UInt64(1)));
     col->insert(Field(UInt64(2)));
@@ -843,17 +1006,11 @@ TEST(UniqueKeyNoRocksDB, WriteDenseIndexOnInsertThrowsSupportIsDisabled)
 
     auto metadata = std::make_shared<StorageInMemoryMetadata>();
     metadata->unique_key.column_names = {"a"};
-    MergeTreeDataPartChecksums checksums;
+    IColumn::Permutation * permutation = nullptr;
 
     EXPECT_THROW(
-        SSTIndexWriter::writeDenseIndexOnInsert(
-            *storage, metadata, block, /*permutation=*/nullptr, /*max_encoded_size=*/256,
-            checksums, /*fsync=*/false, getContext().context),
+        SSTIndexWriter::sortKeysOnInsert(block, permutation, metadata, /*max_encoded_size=*/256, UniqueKeyConflictAction{}),
         DB::Exception);
-
-    EXPECT_FALSE(storage->existsFile(SSTIndexWriter::FILE_NAME));
-
-    std::filesystem::remove_all(tmp_path);
 }
 
 #endif  // !USE_ROCKSDB
