@@ -22,3 +22,5 @@ ${CLICKHOUSE_CLIENT} -q "SYSTEM FLUSH ASYNC INSERT QUEUE t"
 ${CLICKHOUSE_CLIENT} -q "SELECT groupArray(x) FROM (SELECT x FROM t ORDER BY x)"
 ${CLICKHOUSE_CLIENT} -q "EXISTS TABLE t_ddl; EXISTS TABLE t_background"
 ${CLICKHOUSE_CLIENT} -q "SELECT name FROM system.columns WHERE database = currentDatabase() AND table = 't' ORDER BY name"
+
+${CLICKHOUSE_CLIENT} -q "DROP TABLE t; DROP TABLE t_background; DROP TABLE IF EXISTS t_ddl"
