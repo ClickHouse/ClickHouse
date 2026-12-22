@@ -942,6 +942,7 @@ def test_headers_in_response():
             "static",
             "ping",
             "replicas_status",
+            "index",
             "play",
             "dashboard",
             "binary",

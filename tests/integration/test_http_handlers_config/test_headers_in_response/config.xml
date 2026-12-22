@@ -41,6 +41,17 @@
 
         <rule>
             <methods>GET,HEAD</methods>
+            <url>/index</url>
+            <handler>
+                <type>index</type>
+                <http_response_headers>
+                    <X-My-Answer>Iam index</X-My-Answer>
+                </http_response_headers>
+            </handler>
+        </rule>
+
+        <rule>
+            <methods>GET,HEAD</methods>
             <url>/play</url>
             <handler>
                 <type>play</type>
