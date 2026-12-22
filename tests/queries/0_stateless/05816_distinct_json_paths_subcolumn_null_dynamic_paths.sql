@@ -48,15 +48,16 @@ SELECT 'multi-block update wide', distinctJSONPaths(j) FROM update_wide SETTINGS
 SELECT 'multi-block update wide', distinctJSONPaths(j) FROM update_wide SETTINGS optimize_functions_to_subcolumns = 0;
 
 -- With the range-split injection a read is split into layers that filter rows by the key after the read.
+-- The block and granule sizes are pinned so that the first read call of the second layer reaches the row with z.
 CREATE TABLE update_wide_split (key UInt64, j JSON) ENGINE = MergeTree ORDER BY key DESC
-SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, index_granularity = 378;
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, index_granularity = 378, index_granularity_bytes = 10485760;
 INSERT INTO update_wide_split SELECT number, if(number < 10000, '{"a":1}', '{"a":1,"p":1}') FROM numbers(20000);
 ALTER TABLE update_wide_split UPDATE j = '{"z":1}' WHERE key = 1 SETTINGS mutations_sync = 2;
 SELECT 'split ranges injection', distinctJSONPaths(j) FROM update_wide_split SETTINGS optimize_functions_to_subcolumns = 1,
-  max_threads = 2, merge_tree_min_rows_for_concurrent_read = 1, merge_tree_min_bytes_for_concurrent_read = 1,
+  max_threads = 2, max_block_size = 65409, merge_tree_min_rows_for_concurrent_read = 1, merge_tree_min_bytes_for_concurrent_read = 1,
   merge_tree_read_split_ranges_into_intersecting_and_non_intersecting_injection_probability = 1;
 SELECT 'split ranges injection', distinctJSONPaths(j) FROM update_wide_split SETTINGS optimize_functions_to_subcolumns = 0,
-  max_threads = 2, merge_tree_min_rows_for_concurrent_read = 1, merge_tree_min_bytes_for_concurrent_read = 1,
+  max_threads = 2, max_block_size = 65409, merge_tree_min_rows_for_concurrent_read = 1, merge_tree_min_bytes_for_concurrent_read = 1,
   merge_tree_read_split_ranges_into_intersecting_and_non_intersecting_injection_probability = 1;
 
 -- The Compact part keeps the statistics of the first source part (p:0), although the inserted block has a value of p.
