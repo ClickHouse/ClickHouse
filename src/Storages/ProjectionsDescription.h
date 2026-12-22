@@ -138,6 +138,14 @@ struct ProjectionDescription
 
     [[nodiscard]] bool isPrimaryKeyColumnPossiblyWrappedInFunctions(const ASTPtr & node) const;
 
+    /// Whether the projection provides the column `column_name` of the table with columns `table_columns`, either stored
+    /// or as a virtual column. A name that the table declares as a column in its own right (such as `a.size0` next
+    /// to an `Array` column `a`) is provided only by a projection column of that exact name, never by a same-named
+    /// subcolumn of another projection column, and a subcolumn of a table column only by the same subcolumn of the
+    /// same projection column, never by a same-named path of another column (`a.x.y` with a column `a.x` next
+    /// to a `JSON` column `a`).
+    [[nodiscard]] bool providesColumn(const String & column_name, const ColumnsDescription & table_columns) const;
+
     /**
      * @brief Calculates the projection result for a given input block.
      *
@@ -175,6 +183,13 @@ struct ProjectionDescription
     /// the table that `query_ast` is resolved against after the description: all the columns of the table, because a matcher can name any of them
     /// it is not kept in the description, because each table has at least one projection
     [[nodiscard]] StoragePtr createQuerySource(const StorageInMemoryMetadata & table_metadata) const;
+
+    /// Inserts into `to` the column `name` that a projection requires, taken from `block` of columns of the table
+    /// described by `columns`. A subcolumn (`j.a`) is taken from the storage column that `columns` resolves it to,
+    /// when the block has it: a block of a mutation can also hold a `j.a` read from the source part with the old
+    /// value, and a lookup by name alone can pick another column (the `JSON` path `b.x` of `a` for `a.b.x` of `a.b`).
+    /// Otherwise the column is taken by its exact name, if the block has it.
+    static void insertRequiredColumn(Block & to, const Block & block, const String & name, const ColumnsDescription & columns);
 
     [[nodiscard]] String getDirectoryName() const { return name + ".proj"; }
 };

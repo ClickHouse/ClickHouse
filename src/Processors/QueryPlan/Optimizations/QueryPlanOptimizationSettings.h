@@ -29,6 +29,7 @@ class QueryPlan;
 class ReadFromMergeTree;
 
 struct DistributedPlanLocalObject;
+class QueryFoldedConstantsCache;
 
 struct TableOccurrences;
 
@@ -109,6 +110,7 @@ struct QueryPlanOptimizationSettings
     bool enable_lazy_columns_replication;
     bool short_circuit_function_evaluation_disabled;
     bool push_down_volume_reducing_functions;
+    bool push_down_expressions_below_window;
     bool convert_outer_join_to_inner_join;
     bool convert_outer_join_to_inner_join_transitively;
     bool short_circuit_constant_false_join;
@@ -205,11 +207,15 @@ struct QueryPlanOptimizationSettings
 
     bool enable_cascades_optimizer = false;
     bool cascades_aggregation_pushdown = true;
+    bool cascades_distinct_aggregation_split = true;
 
     bool make_distributed_plan = false;
     /// The query's record of resolved server-local objects (dictionaries, `Join` tables, ...): a live pointer to the
     /// query context's, read by the fallback decision. Null outside a query.
     std::shared_ptr<const DistributedPlanLocalObject> distributed_plan_local_object;
+    /// The query a distributed plan runs as a part of. Not always the query of the current thread:
+    /// e.g. the background work of `BACKUP ... ASYNC` runs on the thread group of the request.
+    ContextWeakPtr distributed_plan_query_context;
     bool serialize_query_plan = false;
     bool distributed_plan_execute_locally = false;  /// Run all distributed plan tasks locally (debugging)
     bool distributed_plan_single_stage = false;  /// For debugging purposes: force distributed plan to be single-stage
@@ -244,6 +250,8 @@ struct QueryPlanOptimizationSettings
     bool force_use_projection;
     /// `EXPLAIN WHATIF` plans cannot see the projections that it weighs, so a forced projection must not fail them
     bool skip_forced_projection_check = false;
+    /// The plan is hidden from the user, so an exception must not name its projections.
+    bool hide_projection_reject_reasons = false;
     String force_projection_name;
 
     /// Bounds the cost of content-hashing IN-clause sets in projection matchers (today: aggregate
@@ -257,6 +265,7 @@ struct QueryPlanOptimizationSettings
     bool optimize_lazy_materialization_for_object_storage = false;
     bool optimize_lazy_materialization_for_file = false;
     bool lazy_materialization_for_join = false;
+    bool lazy_materialization_with_ties = false;
     size_t max_limit_for_lazy_materialization = 0;
 
     /// If lazy FINAL optimization for ReplacingMergeTree is enabled
@@ -343,6 +352,9 @@ struct QueryPlanOptimizationSettings
     /// Folded into the key under which automatic parallel replicas remembers the boundary of the single-replica
     /// plan; see `parallelReplicasBoundarySettingsHash`.
     UInt64 parallel_replicas_boundary_settings_hash = 0;
+    /// What the query folded its non-deterministic constants from, for the keys of the statistics automatic
+    /// parallel replicas collect (see `QueryFoldedConstantsCache::recordSource`). Null unless they consider the query.
+    std::shared_ptr<const QueryFoldedConstantsCache> query_folded_constants;
 
     bool query_plan_optimize_primary_key = true;
 

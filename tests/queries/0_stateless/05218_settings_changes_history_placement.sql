@@ -111,3 +111,17 @@ SELECT name, value FROM system.settings
 WHERE name IN ('query_plan_join_order_use_interesting_orders', 'query_plan_optimize_join_order_algorithm',
                'query_plan_optimize_join_order_conflict_detector')
 ORDER BY name;
+
+SELECT 'settings backported to 26.10';
+SET compatibility = '26.10';
+SELECT name, value FROM system.settings
+WHERE name IN ('automatic_parallel_replicas_statistics_drift_ratio', 'automatic_parallel_replicas_undecided_retry_after_executions',
+               'automatic_parallel_replicas_max_counted_ranges', 'automatic_parallel_replicas_min_bytes_per_replica',
+               'min_marks_per_part_to_load_statistics')
+ORDER BY name;
+SET compatibility = '26.9';
+SELECT name, value FROM system.settings
+WHERE name IN ('automatic_parallel_replicas_statistics_drift_ratio', 'automatic_parallel_replicas_undecided_retry_after_executions',
+               'automatic_parallel_replicas_max_counted_ranges', 'automatic_parallel_replicas_min_bytes_per_replica',
+               'min_marks_per_part_to_load_statistics')
+ORDER BY name;

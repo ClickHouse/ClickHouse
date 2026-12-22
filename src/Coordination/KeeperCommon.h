@@ -72,7 +72,7 @@ struct KeeperResponseForSession
 using KeeperResponsesForSessions = std::vector<KeeperResponseForSession>;
 
 /// Delivers a response whose waiter is not a per-session response callback, and returns whether it
-/// took the response. Required: both dispatchers reject an empty router at construction.
+/// took the response. Required: KeeperRequestDispatcher rejects an empty router at construction.
 using KeeperSpecialResponseRouter = std::function<bool(const KeeperResponseForSession &)>;
 
 struct KeeperRequestForSession
@@ -81,6 +81,9 @@ struct KeeperRequestForSession
     int64_t time{0};
     Coordination::ZooKeeperRequestPtr request;
     bool use_xid_64{false};
+    /// Queue byte cost of `request`, set by KeeperRequestDispatcher::tryPutRequest (0 = not computed).
+    /// Used only by this server's dispatcher, never written to the log.
+    size_t request_bytes_cost = 0;
 };
 using KeeperRequestsForSessions = std::vector<KeeperRequestForSession>;
 
