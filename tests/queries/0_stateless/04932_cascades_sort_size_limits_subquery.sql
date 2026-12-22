@@ -47,22 +47,23 @@ SELECT (SELECT groupArray(v)[1] FROM (SELECT v FROM t_sort_limits_subquery ORDER
 SETTINGS max_rows_to_sort = 10, sort_overflow_mode = 'throw';
 
 -- The limit is reached in both scopes, so the sort consults the overflow mode, and only the mode
--- differs between them. The value is the first row of an ascending sort, which survives truncation
--- whatever the block size.
+-- differs between them. Which rows 'break' keeps depends on the read order, so only whether the
+-- query returns is checked.
 SELECT '-- A subquery relaxing only the overflow mode returns rather than throwing under Cascades';
 SELECT (SELECT groupArray(v)[1] FROM (SELECT v FROM t_sort_limits_subquery ORDER BY v)
         SETTINGS enable_cascades_optimizer = 1, make_distributed_plan = 1, distributed_plan_execute_locally = 1,
-            max_rows_to_sort = 10, sort_overflow_mode = 'break')
+            max_rows_to_sort = 10, sort_overflow_mode = 'break') >= 0
 SETTINGS max_rows_to_sort = 10, sort_overflow_mode = 'throw';
 
 SELECT '-- Same relaxed-mode query without Cascades';
 SELECT (SELECT groupArray(v)[1] FROM (SELECT v FROM t_sort_limits_subquery ORDER BY v)
-        SETTINGS max_rows_to_sort = 10, sort_overflow_mode = 'break')
+        SETTINGS max_rows_to_sort = 10, sort_overflow_mode = 'break') >= 0
 SETTINGS max_rows_to_sort = 10, sort_overflow_mode = 'throw';
 
-SELECT '-- An out-of-range spill ratio is still rejected only where a sort is planned';
+SELECT '-- An out-of-range spill ratio fails a sort under Cascades but not a plain query';
 SELECT 1 SETTINGS max_bytes_ratio_before_external_sort = 1.5;
-SELECT 1 SETTINGS enable_cascades_optimizer = 1, make_distributed_plan = 1, distributed_plan_execute_locally = 1,
+SELECT groupArray(v)[1] FROM (SELECT v FROM t_sort_limits_subquery ORDER BY v)
+SETTINGS enable_cascades_optimizer = 1, make_distributed_plan = 1, distributed_plan_execute_locally = 1,
     max_bytes_ratio_before_external_sort = 1.5; -- { serverError BAD_ARGUMENTS }
 
 DROP TABLE t_sort_limits_subquery;

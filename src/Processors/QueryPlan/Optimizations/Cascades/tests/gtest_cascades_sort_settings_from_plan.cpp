@@ -23,11 +23,14 @@ void setDistinctSortSettings(Settings & settings)
     settings.set("max_bytes_before_remerge_sort", 333u);
     settings.set("remerge_sort_lowered_memory_bytes_ratio", 0.25);
     settings.set("max_bytes_before_external_sort", 444u);
+    settings.set("min_bytes_before_external_sort", 888u);
+    settings.set("max_external_merge_fan_in", 99u);
     settings.set("min_free_disk_space_for_temporary_data", 555u);
     settings.set("prefer_external_sort_block_bytes", 666u);
     settings.set("read_in_order_use_virtual_row", true);
     settings.set("read_in_order_use_virtual_row_per_block", true);
     settings.set("read_in_order_use_buffering", true);
+    settings.set("read_in_order_max_bytes_to_prefetch", 1010u);
     settings.set("temporary_files_codec", "ZSTD");
     settings.set("temporary_files_buffer_size", 777u);
 
@@ -50,7 +53,7 @@ TEST(CascadesSortSettings, PlanCarriesEverySortSetting)
     setDistinctSortSettings(settings);
 
     const SortingStep::Settings expected(settings);
-    const QueryPlanOptimizationSettings optimization_settings(settings, 0, "", {}, nullptr, false);
+    const QueryPlanOptimizationSettings optimization_settings(settings, 0, "", {}, nullptr);
     const SortingStep::Settings actual = makeSortSettings(optimization_settings);
 
     EXPECT_EQ(expected, actual);
@@ -65,7 +68,7 @@ TEST(CascadesSortSettings, ZeroSpillRatioDerivesZero)
 
     EXPECT_EQ(SortingStep::Settings(settings).max_bytes_in_query_before_external_sort, 0u);
 
-    const QueryPlanOptimizationSettings optimization_settings(settings, 0, "", {}, nullptr, false);
+    const QueryPlanOptimizationSettings optimization_settings(settings, 0, "", {}, nullptr);
     EXPECT_EQ(makeSortSettings(optimization_settings).max_bytes_in_query_before_external_sort, 0u);
 }
 
@@ -75,7 +78,7 @@ TEST(CascadesSortSettings, SpillRatioIsCarriedUnresolved)
     Settings settings;
     settings.set("max_bytes_ratio_before_external_sort", 0.25);
 
-    const QueryPlanOptimizationSettings optimization_settings(settings, 0, "", {}, nullptr, false);
+    const QueryPlanOptimizationSettings optimization_settings(settings, 0, "", {}, nullptr);
     EXPECT_DOUBLE_EQ(makeSortSettings(optimization_settings).max_bytes_ratio_before_external_sort, 0.25);
 }
 
@@ -91,7 +94,7 @@ TEST(CascadesSortSettings, VirtualRowPerBlockNeedsBothSettings)
 
     EXPECT_FALSE(SortingStep::Settings(settings).read_in_order_use_virtual_row_per_block);
 
-    const QueryPlanOptimizationSettings optimization_settings(settings, 0, "", {}, nullptr, false);
+    const QueryPlanOptimizationSettings optimization_settings(settings, 0, "", {}, nullptr);
     EXPECT_FALSE(makeSortSettings(optimization_settings).read_in_order_use_virtual_row_per_block);
 
     Settings reversed;
@@ -100,7 +103,7 @@ TEST(CascadesSortSettings, VirtualRowPerBlockNeedsBothSettings)
 
     EXPECT_FALSE(SortingStep::Settings(reversed).read_in_order_use_virtual_row_per_block);
 
-    const QueryPlanOptimizationSettings reversed_optimization_settings(reversed, 0, "", {}, nullptr, false);
+    const QueryPlanOptimizationSettings reversed_optimization_settings(reversed, 0, "", {}, nullptr);
     EXPECT_FALSE(makeSortSettings(reversed_optimization_settings).read_in_order_use_virtual_row_per_block);
 }
 
@@ -115,6 +118,6 @@ TEST(CascadesSortSettings, OutOfRangeSpillRatioIsRejectedOnBothPaths)
 
     EXPECT_THROW({ const SortingStep::Settings rejected(settings); }, Exception);
 
-    const QueryPlanOptimizationSettings optimization_settings(settings, 0, "", {}, nullptr, false);
+    const QueryPlanOptimizationSettings optimization_settings(settings, 0, "", {}, nullptr);
     EXPECT_THROW(makeSortSettings(optimization_settings), Exception);
 }

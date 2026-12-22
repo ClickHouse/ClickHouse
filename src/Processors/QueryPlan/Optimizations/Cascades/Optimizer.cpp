@@ -110,10 +110,13 @@ SortingStep::Settings makeSortSettings(const QueryPlanOptimizationSettings & opt
     sort_settings.max_bytes_in_block_before_external_sort = optimization_settings.max_bytes_before_external_sort;
     sort_settings.max_bytes_in_query_before_external_sort
         = SortingStep::Settings::maxBytesInQueryBeforeExternalSort(optimization_settings.max_bytes_ratio_before_external_sort);
+    sort_settings.min_bytes_in_block_before_external_sort = optimization_settings.min_bytes_before_external_sort;
+    sort_settings.max_external_merge_fan_in = optimization_settings.max_external_merge_fan_in;
     sort_settings.min_free_disk_space = optimization_settings.min_free_disk_space_for_temporary_data;
     sort_settings.max_block_bytes = optimization_settings.prefer_external_sort_block_bytes;
     sort_settings.read_in_order_use_virtual_row_per_block = optimization_settings.read_in_order_use_virtual_row_per_block;
     sort_settings.read_in_order_use_buffering = optimization_settings.read_in_order_use_buffering;
+    sort_settings.read_in_order_max_bytes_to_prefetch = optimization_settings.read_in_order_max_bytes_to_prefetch;
     sort_settings.temporary_files_codec = optimization_settings.temporary_files_codec;
     sort_settings.temporary_files_buffer_size = optimization_settings.temporary_files_buffer_size;
     return sort_settings;

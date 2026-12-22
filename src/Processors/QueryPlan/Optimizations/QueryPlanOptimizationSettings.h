@@ -244,10 +244,13 @@ struct QueryPlanOptimizationSettings
     float remerge_sort_lowered_memory_bytes_ratio = 0;
     double max_bytes_ratio_before_external_sort = 0.;
     UInt64 max_bytes_before_external_sort = 0;
+    UInt64 min_bytes_before_external_sort = 0;
+    UInt64 max_external_merge_fan_in = 0;
     UInt64 min_free_disk_space_for_temporary_data = 0;
     UInt64 prefer_external_sort_block_bytes = 0;
     bool read_in_order_use_virtual_row_per_block = false;
     bool read_in_order_use_buffering = false;
+    UInt64 read_in_order_max_bytes_to_prefetch = 0;
     String temporary_files_codec;
     UInt64 temporary_files_buffer_size = 0;
 

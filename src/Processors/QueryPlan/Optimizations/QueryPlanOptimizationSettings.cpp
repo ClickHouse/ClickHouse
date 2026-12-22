@@ -198,11 +198,14 @@ namespace Setting
     extern const SettingsFloat remerge_sort_lowered_memory_bytes_ratio;
     extern const SettingsDouble max_bytes_ratio_before_external_sort;
     extern const SettingsUInt64 max_bytes_before_external_sort;
+    extern const SettingsUInt64 min_bytes_before_external_sort;
+    extern const SettingsUInt64ZeroOrAtLeastTwo max_external_merge_fan_in;
     extern const SettingsUInt64 min_free_disk_space_for_temporary_data;
     extern const SettingsUInt64 prefer_external_sort_block_bytes;
     extern const SettingsBool read_in_order_use_virtual_row;
     extern const SettingsBool read_in_order_use_virtual_row_per_block;
     extern const SettingsBool read_in_order_use_buffering;
+    extern const SettingsUInt64 read_in_order_max_bytes_to_prefetch;
     extern const SettingsString temporary_files_codec;
     extern const SettingsNonZeroUInt64 temporary_files_buffer_size;
 }
@@ -452,11 +455,14 @@ QueryPlanOptimizationSettings::QueryPlanOptimizationSettings(
     remerge_sort_lowered_memory_bytes_ratio = from[Setting::remerge_sort_lowered_memory_bytes_ratio];
     max_bytes_ratio_before_external_sort = from[Setting::max_bytes_ratio_before_external_sort];
     max_bytes_before_external_sort = from[Setting::max_bytes_before_external_sort];
+    min_bytes_before_external_sort = from[Setting::min_bytes_before_external_sort];
+    max_external_merge_fan_in = from[Setting::max_external_merge_fan_in];
     min_free_disk_space_for_temporary_data = from[Setting::min_free_disk_space_for_temporary_data];
     prefer_external_sort_block_bytes = from[Setting::prefer_external_sort_block_bytes];
     read_in_order_use_virtual_row_per_block
         = from[Setting::read_in_order_use_virtual_row] && from[Setting::read_in_order_use_virtual_row_per_block];
     read_in_order_use_buffering = from[Setting::read_in_order_use_buffering];
+    read_in_order_max_bytes_to_prefetch = from[Setting::read_in_order_max_bytes_to_prefetch];
     temporary_files_codec = from[Setting::temporary_files_codec];
     temporary_files_buffer_size = from[Setting::temporary_files_buffer_size];
 
