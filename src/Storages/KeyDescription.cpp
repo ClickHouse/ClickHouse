@@ -279,6 +279,9 @@ NameSet getKeySubexpressionsWithSessionDependentValues(const ExpressionActions &
         deviating_functions.insert("h3ToGeo");
     if (settings[Setting::geotoh3_argument_order].value != baseline[Setting::geotoh3_argument_order].value)
         deviating_functions.insert("geoToH3");
+    /// The setting also decides whether values near the epoch are clamped, so the value can change with the same type.
+    if (settings[Setting::to_start_of_interval_preserves_argument_type] != baseline[Setting::to_start_of_interval_preserves_argument_type])
+        deviating_functions.insert("toStartOfInterval");
     /// One FunctionGeoDistance behind three names. The setting only matters when an argument is Float64:
     /// it then picks Float32 arithmetic, so the value is rounded rather than merely returned under a
     /// narrower type. Without a Float64 argument both values of the setting compute in Float32.

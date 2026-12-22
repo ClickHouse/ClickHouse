@@ -19,6 +19,7 @@ DROP TABLE IF EXISTS t_concat_dynamic;
 DROP TABLE IF EXISTS t_json_dynamic;
 DROP TABLE IF EXISTS t_json_variant;
 DROP TABLE IF EXISTS t_count_dynamic;
+DROP TABLE IF EXISTS t_interval_key;
 
 CREATE TABLE t_null_plain (x Nullable(UInt32), v UInt32) ENGINE = MergeTree ORDER BY tuple();
 INSERT INTO t_null_plain VALUES (5, 1);
@@ -75,6 +76,9 @@ INSERT INTO t_json_variant VALUES ('{"a":"x"}', 1), ('{"b":"y"}', 2);
 
 CREATE TABLE t_count_dynamic (a Dynamic, v UInt32) ENGINE = MergeTree ORDER BY dynamicType(arrayCount(a)) SETTINGS index_granularity = 1;
 INSERT INTO t_count_dynamic VALUES ([1, 0, 1]::Array(UInt8), 1);
+
+CREATE TABLE t_interval_key (ts DateTime('America/New_York'), v UInt32) ENGINE = MergeTree ORDER BY toStartOfInterval(ts, INTERVAL 1 DAY);
+INSERT INTO t_interval_key VALUES (0, 1);
 
 SELECT '-- baseline session: the key and the skip indexes are used';
 SELECT v FROM t_null_pk WHERE toUInt32OrDefault(x) = 5 SETTINGS force_primary_key = 1;
@@ -182,6 +186,13 @@ SELECT v FROM t_count_dynamic WHERE dynamicType(arrayCount(a)) = 'UInt32' SETTIN
 SELECT v FROM t_count_dynamic WHERE dynamicType(arrayCount(a)) = 'UInt32' SETTINGS force_primary_key = 1; -- { serverError INDEX_NOT_USED }
 SET array_count_legacy_uint32_result = 0;
 
+SELECT '-- to_start_of_interval_preserves_argument_type = 0: the same type, but the start of the day before the epoch is not clamped';
+SELECT count() FROM (EXPLAIN SELECT min(toStartOfInterval(ts, INTERVAL 1 DAY)), max(toStartOfInterval(ts, INTERVAL 1 DAY)) FROM t_interval_key SETTINGS optimize_use_projections = 1, optimize_use_implicit_projections = 1, enable_parallel_replicas = 0) WHERE explain LIKE '%_minmax_count_projection%';
+SET to_start_of_interval_preserves_argument_type = 0;
+SELECT count() FROM (EXPLAIN SELECT min(toStartOfInterval(ts, INTERVAL 1 DAY)), max(toStartOfInterval(ts, INTERVAL 1 DAY)) FROM t_interval_key SETTINGS optimize_use_projections = 1, optimize_use_implicit_projections = 1, enable_parallel_replicas = 0) WHERE explain LIKE '%_minmax_count_projection%';
+SELECT toUInt32(min(toStartOfInterval(ts, INTERVAL 1 DAY))), toUInt32(max(toStartOfInterval(ts, INTERVAL 1 DAY))) FROM t_interval_key SETTINGS optimize_use_projections = 1, optimize_use_implicit_projections = 1;
+SET to_start_of_interval_preserves_argument_type = 1;
+
 DROP TABLE t_null_plain;
 DROP TABLE t_null_pk;
 DROP TABLE t_null_minmax;
@@ -196,3 +207,4 @@ DROP TABLE t_concat_dynamic;
 DROP TABLE t_json_dynamic;
 DROP TABLE t_json_variant;
 DROP TABLE t_count_dynamic;
+DROP TABLE t_interval_key;
