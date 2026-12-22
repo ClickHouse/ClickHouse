@@ -4,7 +4,7 @@
 # no-replicated-database, no-distributed-cache: the table uses `SETTINGS disk = ...`, as in 04208_iceberg_disk_with_cache_no_bad_cast
 
 # An Iceberg table on a disk with a cache deletes its files from the object storage under the cache:
-# `expire_snapshots`, `remove_orphan_files` and `DROP TABLE` with `iceberg_delete_data_on_drop`.
+# `expire_snapshots`, `remove_orphan_files`, `OPTIMIZE TABLE` and `DROP TABLE` with `iceberg_delete_data_on_drop`.
 # https://github.com/ClickHouse/ClickHouse/issues/144925
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -24,12 +24,12 @@ create()
             SETTINGS disk = 's3_cache', allow_experimental_iceberg_compaction = 0"
 }
 
-# The data files, manifests and manifest lists of the table in the bucket, read without the disk and its cache.
+# The `.parquet`, `.avro` and `.json` files of the table in the bucket, read without the disk and its cache. A position delete file counts as a data file.
 files_in_bucket()
 {
-    $CH -q "SELECT multiIf(_file LIKE 'snap-%', 'manifest lists', _file LIKE '%.avro', 'manifests', 'data files') AS kind, count()
+    $CH -q "SELECT multiIf(_file LIKE 'snap-%', 'manifest lists', _file LIKE '%.avro', 'manifests', _file LIKE '%.json', 'metadata files', 'data files') AS kind, count()
             FROM s3(s3_conn, filename = 's3/${TABLE_PATH}/**', format = One)
-            WHERE match(_file, '[.](parquet|avro)$') GROUP BY kind ORDER BY kind"
+            WHERE match(_file, '[.](parquet|avro|json)$') GROUP BY kind ORDER BY kind"
 }
 
 objects_in_bucket()
@@ -59,6 +59,18 @@ echo "drop"
 $CH --iceberg_delete_data_on_drop=1 -q "DROP TABLE ${TABLE}"
 objects_in_bucket "objects" "**"
 create && echo "created again"
+$CH --iceberg_delete_data_on_drop=1 -q "DROP TABLE ${TABLE}"
+
+echo "optimize"
+TABLE="${DATABASE}.t_optimize"
+TABLE_PATH="${CLICKHOUSE_TEST_UNIQUE_NAME}_optimize"
+create
+$CH -q "INSERT INTO ${TABLE} VALUES (1, 1), (2, 1)"
+$CH -q "ALTER TABLE ${TABLE} DELETE WHERE id = 1"
+files_in_bucket
+$CH -q "OPTIMIZE TABLE ${TABLE} SETTINGS allow_experimental_iceberg_compaction = 1"
+files_in_bucket
+$CH -q "SELECT * FROM ${TABLE}"
 
 $CH --iceberg_delete_data_on_drop=1 -q "DROP TABLE ${TABLE}"
 $CH -q "DROP DATABASE ${DATABASE}"

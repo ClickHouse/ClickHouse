@@ -2,6 +2,7 @@ expire_snapshots
 data files	2
 manifest lists	2
 manifests	2
+metadata files	3
 deleted_data_files_count	1
 deleted_manifest_files_count	1
 deleted_manifest_lists_count	1
@@ -9,6 +10,7 @@ failed_deletions_count	0
 data files	1
 manifest lists	1
 manifests	1
+metadata files	4
 remove_orphan_files
 orphan files	1
 deleted_data_files_count	1
@@ -17,3 +19,13 @@ orphan files	0
 drop
 objects	0
 created again
+optimize
+data files	2
+manifest lists	2
+manifests	2
+metadata files	3
+data files	1
+manifest lists	1
+manifests	1
+metadata files	1
+2	1

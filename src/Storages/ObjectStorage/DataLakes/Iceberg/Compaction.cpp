@@ -1250,7 +1250,7 @@ static void clearOldFiles(ObjectStoragePtr object_storage, const std::vector<Str
 {
     for (const auto & metadata_file : old_files)
     {
-        object_storage->removeObjectIfExists(StoredObject(metadata_file));
+        removeObjectThroughCacheLayers(object_storage, StoredObject(metadata_file));
     }
 }
 
