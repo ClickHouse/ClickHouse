@@ -3936,10 +3936,11 @@ bool QueryOracleChecker::checkCastRoundtrip(const ASTSelectQuery &, const Contex
 
 bool QueryOracleChecker::checkAggregateStateColumn(const ASTSelectQuery &, const ContextMutablePtr & context)
 {
-    /// Self-seeded oracle (task_39): an AggregateFunction column stores the intermediate -State. A
-    /// state written with -State into an AggregatingMergeTree, persisted across parts, and read back
-    /// with -Merge must equal the direct aggregate over the raw data. Exact aggregates only
-    /// (sum over Int64, count) so cross-part merge cannot differ by float rounding.
+    /// Self-seeded oracle (task_39): an AggregateFunction column stores the intermediate -State. States
+    /// written with -State into an AggregatingMergeTree in separate parts, so that every key has several
+    /// independent states, and read back with -Merge must equal the direct aggregate over the raw data;
+    /// so must the single state per key after OPTIMIZE FINAL combines them. Exact aggregates only
+    /// (sum over Int64, count) so combining states cannot differ by float rounding.
     if (thread_local_rng() % 40 != 0)
         return false;
 
@@ -3949,37 +3950,71 @@ bool QueryOracleChecker::checkAggregateStateColumn(const ASTSelectQuery &, const
 
     const String raw = fixture.allocName("raw");
     const String amt = fixture.allocName("amt");
-    if (!fixture.execute("CREATE TABLE " + raw + " (key UInt8, x Int64) ENGINE = MergeTree ORDER BY key"))
+    if (!fixture.execute("CREATE TABLE " + raw + " (key UInt8, n UInt64, x Int64) ENGINE = MergeTree ORDER BY key"))
         return false;
-    if (!fixture.execute("INSERT INTO " + raw + " SELECT number % 8, toInt64(number) * 3 - 400 FROM numbers(1000)"))
+    if (!fixture.execute("INSERT INTO " + raw + " SELECT number % 8, number, toInt64(number) * 3 - 400 FROM numbers(1000)"))
         return false;
     if (!fixture.execute(
             "CREATE TABLE " + amt + " (key UInt8, cs AggregateFunction(sum, Int64), cc AggregateFunction(count))"
             " ENGINE = AggregatingMergeTree ORDER BY key"))
         return false;
-    /// Two disjoint partitions of raw -> multiple state rows per key, combined at read time.
-    if (!fixture.execute("INSERT INTO " + amt + " SELECT key, sumState(x), countState() FROM " + raw + " WHERE key < 4 GROUP BY key"))
-        return false;
-    if (!fixture.execute("INSERT INTO " + amt + " SELECT key, sumState(x), countState() FROM " + raw + " WHERE key >= 4 GROUP BY key"))
+    /// The inserts split the raw rows by row range, not by key: every key gets a state from each, in separate parts.
+    for (const char * range : {"n < 300", "n >= 300 AND n < 650", "n >= 650"})
+        if (!fixture.execute(
+                "INSERT INTO " + amt + " SELECT key, sumState(x), countState() FROM " + raw + " WHERE " + range + " GROUP BY key"))
+            return false;
+
+    /// The largest number of state rows a key has. Below 2 nothing is combined (the parts were merged already).
+    const String max_states_query = "SELECT max(c) FROM (SELECT count() AS c FROM " + amt + " GROUP BY key)";
+    auto has_multiple_states = [&]
+    {
+        auto value = OracleExec::executeScalar(max_states_query, fixture.context());
+        if (!value || value->isNull())
+            return false;
+        try
+        {
+            return value->safeGet<UInt64>() >= 2;
+        }
+        catch (...)
+        {
+            /// Ok: fail-close: an unusable result means the precondition cannot be shown, so skip.
+            return false;
+        }
+    };
+    if (!has_multiple_states())
         return false;
 
     ProfileEvents::increment(ProfileEvents::ASTFuzzerOracleChecks);
     LOG_TRACE(logger, "aggregate-state-column oracle: {} (states) vs {} (raw)", amt, raw);
 
-    auto merge_rows_opt = OracleExec::executeRows(
-        "SELECT key, sumMerge(cs), countMerge(cc) FROM " + amt + " GROUP BY key", fixture.context(), ResultShape::SortedBag);
+    const String merge_query = "SELECT key, sumMerge(cs), countMerge(cc) FROM " + amt + " GROUP BY key";
     auto direct_rows_opt = OracleExec::executeRows(
         "SELECT key, sum(x), count() FROM " + raw + " GROUP BY key", fixture.context(), ResultShape::SortedBag);
+    auto merge_rows_opt = OracleExec::executeRows(merge_query, fixture.context(), ResultShape::SortedBag);
     if (!merge_rows_opt || !direct_rows_opt)
         return false;
+    /// Merges only reduce the state rows: if a key still has several, the read above combined them.
+    if (!has_multiple_states())
+        return false;
 
-    if (!OracleCompare::equal(*merge_rows_opt, *direct_rows_opt))
+    auto compare = [&](const Rows & merge_rows, const char * stage)
     {
+        if (OracleCompare::equal(merge_rows, *direct_rows_opt))
+            return;
         raiseOracleMismatch(fmt::format(
-            "aggregate-state-column oracle mismatch!\n"
+            "aggregate-state-column oracle mismatch ({})!\n"
             "-Merge read of {} ({} rows) vs direct aggregate over {} ({} rows)\n{}",
-            amt, merge_rows_opt->size(), raw, direct_rows_opt->size(),
-            OracleCompare::diffSummary(*merge_rows_opt, *direct_rows_opt)), context, &fixture);
+            stage, amt, merge_rows.size(), raw, direct_rows_opt->size(),
+            OracleCompare::diffSummary(merge_rows, *direct_rows_opt)), context, &fixture);
+    };
+    compare(*merge_rows_opt, "states combined at read time");
+
+    /// OPTIMIZE FINAL combines the states of a key into one; the -Merge read must not change.
+    if (fixture.execute("OPTIMIZE TABLE " + amt + " FINAL"))
+    {
+        auto optimized_rows_opt = OracleExec::executeRows(merge_query, fixture.context(), ResultShape::SortedBag);
+        if (optimized_rows_opt)
+            compare(*optimized_rows_opt, "states combined by OPTIMIZE FINAL");
     }
 
     LOG_TRACE(logger, "aggregate-state-column oracle passed");
