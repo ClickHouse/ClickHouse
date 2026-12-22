@@ -4259,8 +4259,13 @@ TEST_P(CoordinationTest, TestPreprocessAheadOfConcurrentCommitsMatchesSequential
     {
         size_t mismatches = 0;
         for (size_t i = 0; i < num_requests; ++i)
-            if (actual[i] != expected[i] && ++mismatches <= 10)
+        {
+            if (actual[i] == expected[i])
+                continue;
+            ++mismatches;
+            if (mismatches <= 10)
                 ADD_FAILURE() << "Request " << i << " got another " << what << ": " << requests[i]->toString(/*short_format=*/true);
+        }
         return mismatches;
     };
     EXPECT_EQ(count_mismatches(errors, expected_errors, "response"), 0);
