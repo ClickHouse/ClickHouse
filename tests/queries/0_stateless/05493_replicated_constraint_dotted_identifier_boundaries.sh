@@ -43,5 +43,6 @@ $CLICKHOUSE_CLIENT -q "SELECT count() FROM system.tables WHERE database = '${DB}
 
 $CLICKHOUSE_CLIENT -m -q "
 DROP TABLE \`${DB}\`.r1 SYNC;
+DROP TABLE \`${DB}\`.\`inner.t\`;
 DROP DATABASE \`${INNER_DB}\`;
 "
