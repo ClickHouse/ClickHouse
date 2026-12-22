@@ -5442,7 +5442,8 @@ A query can be sent to any replica. The replica processes the parts that it has,
 - By default, the replicas that have the parts process them, as the shards of a `Distributed` table do: the query is sent to these replicas,
   each with the list of the parts that it has to process, and the results are merged. Every part is processed by one of the replicas that have it,
   and the parts are divided so that the replicas, the one that has received the query included, process about the same number of rows.
-  The number of replicas that a query is sent to is bounded by the placement of the parts, see `distributed_placement_groups`.
+  With a placement that keeps the parts together (`distributed_placement_groups`, or `distributed_placement_key` other than `part`)
+  the query is sent to as few replicas as possible instead.
 - With the `distributed_merge_tree_read_with_remote_io` setting, the replica processes all parts by itself: a part of another replica is opened
   as an ordinary data part whose files are requested from that replica by the interserver HTTP server (the remote IO). It is for the servers
   that are made for query processing, while the replicas that have the parts are made for storage.

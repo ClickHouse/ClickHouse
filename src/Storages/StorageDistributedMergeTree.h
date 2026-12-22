@@ -222,11 +222,16 @@ private:
     /// the path of the table in the `distributed_merge_tree_parts_to_read` setting.
     [[nodiscard]] DataPartsVector getPartsToProcessForAnotherReplica(const String & parts);
 
-    /// The parts that the replicas have to process, so that every part is processed by one replica that has it
-    /// and the replicas, this one included, process about the same number of rows: the time of a query is the time
-    /// of the replica that works the longest. (The number of replicas that a query is sent to is bounded
-    /// by the placement of the parts, see `distributed_placement_groups`.) The replicas that are working by the records
-    /// in Keeper, but to which there is no connection, are not asked.
+    /// Whether the placement of the parts is chosen to keep the parts of the table together on a few replicas
+    /// (`distributed_placement_groups`, or `distributed_placement_key` other than `part`), so that a query asks few replicas.
+    [[nodiscard]] bool isPlacementForFewReplicas() const;
+
+    /// The parts that the replicas have to process, so that every part is processed by one replica that has it.
+    /// - With the default placement the parts are spread over all replicas evenly, and they are divided so that
+    ///   the replicas, this one included, process about the same number of rows: the time of a query is the time
+    ///   of the replica that works the longest.
+    /// - With a placement for few replicas (`isPlacementForFewReplicas`) the query is sent to as few replicas as possible.
+    /// The replicas that are working by the records in Keeper, but to which there is no connection, are not asked.
     struct ReplicaToAsk
     {
         const Replica * replica = nullptr;
@@ -240,6 +245,8 @@ private:
     };
     [[nodiscard]] DividedParts chooseReplicasToAsk(
         const Replicas & replicas_snapshot, const PartsToRead & parts_to_read, const NameSet & replicas_without_connection) const;
+    [[nodiscard]] DividedParts chooseFewestReplicasToAsk(
+        const Replicas & replicas_snapshot, const VectorWithMemoryTracking<RemotePartToRead> & parts, const NameSet & replicas_without_connection) const;
 
     void readOnReplicas(
         QueryPlan & query_plan,
