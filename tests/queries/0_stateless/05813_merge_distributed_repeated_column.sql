@@ -1,8 +1,6 @@
 -- Tags: distributed
 -- A Merge read over a Distributed table must keep a column the query selects twice.
 
-SET allow_experimental_shuffle_query = 1;
-
 DROP TABLE IF EXISTS t_dist_two_shards;
 DROP TABLE IF EXISTS t_dist_one_shard;
 DROP TABLE IF EXISTS t_local;

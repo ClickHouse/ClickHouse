@@ -12277,10 +12277,6 @@ If true, ALTER MODIFY COLUMN on a named Tuple that only adds new subfields is me
 Set to false to force the old full-mutation behavior.
 )", 0, \
         {"26.8", false, false, "New setting to control metadata-only ALTER for named Tuple subfield additions."}) \
-    DECLARE(Bool, allow_experimental_shuffle_query, false, R"(
-Allow the experimental `SHUFFLE` clause in `SELECT` queries. `SHUFFLE` is used in place of `ORDER BY` and returns the rows in a uniformly random order.
-)", EXPERIMENTAL | FEATURE_GATE, \
-        {"26.11", false, false, "New setting to enable the experimental `SHUFFLE` clause in `SELECT` queries."}) \
     DECLARE(Bool, enable_streaming_queries, false, R"(
 Allow `SELECT ... FROM t STREAM [CURSOR '{...}']` continuous queries.
 When off, any table expression using the `STREAM` modifier is rejected
@@ -13294,6 +13290,9 @@ grouping lanes on the device as there are readers, up to eight.
         {"24.1", false, false, "Allow to ignore schema evolution in Iceberg table engine"}) \
     MAKE_OBSOLETE(M, Float, parallel_replicas_single_task_marks_count_multiplier, 2) \
     MAKE_OBSOLETE(M, Bool, allow_experimental_database_materialized_mysql, false) \
+    MAKE_OBSOLETE(M, Bool, allow_experimental_shuffle_query, true, \
+        {"27.1", false, true, "The `SHUFFLE` clause is production-ready."}, \
+        {"26.11", false, false, "New setting to enable the experimental `SHUFFLE` clause in `SELECT` queries."}) \
     MAKE_OBSOLETE(M, Bool, allow_experimental_shared_set_join, true, \
         {"25.4", 0, 1, "A setting for ClickHouse Cloud to enable SharedSet and SharedJoin"}, \
         {"24.10", 0, 0, "A setting for ClickHouse Cloud"}) \

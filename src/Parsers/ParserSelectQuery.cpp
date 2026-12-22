@@ -3140,10 +3140,6 @@ It returns the same result as `ORDER BY rand()`, but works in O(n) time instead 
 
 `SHUFFLE` can be used without `LIMIT`, to randomize the order of all rows, or with `LIMIT n`, to take a uniformly random sample of `n` rows (also returned in a random order). With `LIMIT n`, every stream keeps only `n` rows, so the memory usage is O(n) regardless of the number of rows in the query result. `OFFSET` and `LIMIT BY` can be used as with `ORDER BY`.
 
-<Note>
-This is an experimental feature. Enable it with the setting [`allow_experimental_shuffle_query`](/reference/settings/session-settings#allow_experimental_shuffle_query).
-</Note>
-
 ## Implementation details {#implementation-details}
 
 The random choices are made just in time: no random values are generated or stored for the rows in advance. Without `LIMIT`, every row is sent to a random one of `max_threads` streams, every stream is shuffled in parallel with the Fisher-Yates algorithm (in parts that fit in the CPU cache), and the streams are concatenated. With `LIMIT n`, every stream keeps a uniformly random sample of `n` rows by reservoir sampling, which skips the rows that cannot get into the sample without looking at them, and the samples are merged: the number of rows taken from every stream is drawn as sampling without replacement from the numbers of rows of the streams. In a distributed query, the remote servers shuffle their data and attach sorted random keys to the rows, and the initiator merges the shuffled streams by the keys, which takes O(1) memory.
@@ -3155,8 +3151,6 @@ Without `LIMIT`, `SHUFFLE` keeps all rows in memory. Unlike `ORDER BY`, it does 
 ## Examples {#examples}
 
 ```sql
-SET allow_experimental_shuffle_query = 1;
-
 SELECT number FROM numbers(5) SHUFFLE;
 ```
 
