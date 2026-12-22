@@ -9,20 +9,22 @@ DROP TABLE IF EXISTS t_json_key_subscript;
 CREATE TABLE t_json_key_subscript
 (
     id UInt64,
-    j JSON(k UInt64, i UInt64),
+    j JSON(k UInt64, i UInt64, p UInt64),
     INDEX idx_i j['i'] TYPE minmax GRANULARITY 1
 )
-ENGINE = MergeTree ORDER BY j['k']
+ENGINE = MergeTree ORDER BY j['k'] PARTITION BY j['p']
 SETTINGS index_granularity = 1;
 
-INSERT INTO t_json_key_subscript SELECT number, concat('{"k":', toString(number), ',"i":', toString(number), '}') FROM numbers(100);
+INSERT INTO t_json_key_subscript SELECT number, concat('{"k":', toString(number), ',"i":', toString(number), ',"p":', toString(number % 5), '}')::JSON FROM numbers(100);
 
-CREATE VIEW v_json_key_subscript AS SELECT j['k'] AS k, j['i'] AS i FROM t_json_key_subscript;
+CREATE VIEW v_json_key_subscript AS SELECT j['k'] AS k, j['i'] AS i, j['p'] AS p FROM t_json_key_subscript;
 
+-- Key and index pruning survives when j['k'] is read through a view, subquery or CTE
 SELECT count() FROM v_json_key_subscript WHERE k = 42 SETTINGS force_primary_key = 1;
 SELECT count() FROM (SELECT j['k'] AS k FROM t_json_key_subscript) WHERE k = 42 SETTINGS force_primary_key = 1;
 WITH s AS (SELECT j['k'] AS k FROM t_json_key_subscript) SELECT count() FROM s WHERE k = 42 SETTINGS force_primary_key = 1;
 SELECT count() FROM v_json_key_subscript WHERE i = 42 SETTINGS force_data_skipping_indices = 'idx_i';
+SELECT count() FROM v_json_key_subscript WHERE p = 3 SETTINGS force_index_by_date = 1;
 
 DROP VIEW v_json_key_subscript;
 DROP TABLE t_json_key_subscript;

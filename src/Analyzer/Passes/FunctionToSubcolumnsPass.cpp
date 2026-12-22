@@ -1847,7 +1847,7 @@ private:
                 bool is_index_safe = true;
                 if (column.type->getTypeId() == TypeIndex::Object && function_node.getFunctionName() == "arrayElement")
                 {
-                    /// The projection and WITH are visited before the join tree, so the source may not be entered yet.
+                    /// The projection and `WITH` are visited before the join tree, so the source may not be entered yet.
                     enterColumnSource(column_source);
                     auto it = key_subscript_keys.find(qualified_name);
                     if (it != key_subscript_keys.end())
