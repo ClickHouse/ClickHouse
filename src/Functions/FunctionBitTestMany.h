@@ -1,13 +1,11 @@
 #pragma once
 
-#include <DataTypes/DataTypeLowCardinality.h>
-#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Columns/ColumnVector.h>
 #include <Functions/IFunction.h>
 #include <Functions/FunctionHelpers.h>
+#include <IO/WriteHelpers.h>
 #include <Interpreters/Context_fwd.h>
-#include <base/TypeLists.h>
 #include <base/range.h>
 
 
@@ -17,60 +15,66 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int ILLEGAL_COLUMN;
+    extern const int ILLEGAL_TYPE_OF_ARGUMENT;
     extern const int PARAMETER_OUT_OF_BOUND;
+    extern const int TOO_FEW_ARGUMENTS_FOR_FUNCTION;
 }
 
 
 template <typename Impl, typename Name>
-struct FunctionBitTestMany final : public IFunction
+struct FunctionBitTestMany : public IFunction
 {
 public:
     static constexpr auto name = Name::name;
     static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionBitTestMany>(); }
 
-    [[nodiscard]] String getName() const override { return name; }
+    String getName() const override { return name; }
 
-    [[nodiscard]] bool isVariadic() const override { return true; }
-    /// A non-constant bit position out of range throws for some rows only. Wide bit positions are rejected for every row.
-    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & arguments) const override
+    bool isVariadic() const override { return true; }
+    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
+    size_t getNumberOfArguments() const override { return 0; }
+
+    DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
     {
-        if (arguments.empty() || !isInteger(removeNullable(recursiveRemoveLowCardinality(arguments[0].type))))
-            return false;
+        if (arguments.size() < 2)
+            throw Exception(ErrorCodes::TOO_FEW_ARGUMENTS_FOR_FUNCTION, "Number of arguments for function {} doesn't match: "
+                "passed {}, should be at least 2.", getName(), arguments.size());
 
-        bool has_non_const_position = false;
+        const auto & first_arg = arguments.front();
+
+        if (!isInteger(first_arg))
+            throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Illegal type {} of first argument of function {}", first_arg->getName(), getName());
+
+
         for (size_t i = 1; i < arguments.size(); ++i)
         {
-            if (!isNativeUInt(removeNullable(recursiveRemoveLowCardinality(arguments[i].type))))
-                return false;
-            has_non_const_position |= !arguments[i].is_const;
+            const auto & pos_arg = arguments[i];
+
+            if (!isUInt(pos_arg))
+                throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Illegal type {} of {} argument of function {}", pos_arg->getName(), i, getName());
         }
-        return has_non_const_position;
-    }
-    [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
 
-    [[nodiscard]] String getSignatureString() const override
+        return std::make_shared<DataTypeUInt8>();
+    }
+
+    DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
-        /// The value can be a wide integer (up to 512 bits, see `executeImpl`),
-        /// but a bit position must be a native unsigned integer.
-        return "(Integer, NativeUInt, ...) -> UInt8";
+        return std::make_shared<DataTypeUInt8>();
     }
 
-    [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
-    {
-        return make_intrusive<DataTypeUInt8>();
-    }
-
-    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
+    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
     {
         const auto * value_col = arguments.front().column.get();
 
         ColumnPtr res;
-        TypeListUtils::forEach(TypeListInt{}, [&]<typename T>(TypeList<T>)
-        {
-            if (!res)
-                res = execute<T>(arguments, result_type, value_col, input_rows_count);
-        });
-        if (!res)
+        if (!((res = execute<UInt8>(arguments, result_type, value_col, input_rows_count))
+            || (res = execute<UInt16>(arguments, result_type, value_col, input_rows_count))
+            || (res = execute<UInt32>(arguments, result_type, value_col, input_rows_count))
+            || (res = execute<UInt64>(arguments, result_type, value_col, input_rows_count))
+            || (res = execute<Int8>(arguments, result_type, value_col, input_rows_count))
+            || (res = execute<Int16>(arguments, result_type, value_col, input_rows_count))
+            || (res = execute<Int32>(arguments, result_type, value_col, input_rows_count))
+            || (res = execute<Int64>(arguments, result_type, value_col, input_rows_count))))
             throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Illegal column {} of argument of function {}", value_col->getName(), getName());
 
         return res;
@@ -85,7 +89,7 @@ private:
     {
         if (const auto value_col = checkAndGetColumn<ColumnVector<T>>(value_col_untyped))
         {
-            bool is_const = false;
+            bool is_const;
             const auto const_mask = createConstMaskIfConst<T>(arguments, is_const);
             const auto & val = value_col->getData();
 
@@ -109,7 +113,7 @@ private:
         }
         if (const auto value_col_const = checkAndGetColumnConst<ColumnVector<T>>(value_col_untyped))
         {
-            bool is_const = false;
+            bool is_const;
             const auto const_mask = createConstMaskIfConst<T>(arguments, is_const);
             const auto val = value_col_const->template getValue<T>();
 
@@ -140,40 +144,27 @@ private:
 
         for (size_t i = 1; i < arguments.size(); ++i)
         {
-            if (addToConstMaskImpl<UInt8>(mask, arguments[i].column.get())
-                || addToConstMaskImpl<UInt16>(mask, arguments[i].column.get())
-                || addToConstMaskImpl<UInt32>(mask, arguments[i].column.get())
-                || addToConstMaskImpl<UInt64>(mask, arguments[i].column.get()))
-                continue;
-
-            out_is_const = false;
-            return {};
+            if (auto pos_col_const = checkAndGetColumnConst<ColumnVector<ValueType>>(arguments[i].column.get()))
+            {
+                const auto pos = pos_col_const->getUInt(0);
+                if (pos < 8 * sizeof(ValueType))
+                    mask = static_cast<ValueType>(mask | (static_cast<ValueType>(1) << pos));
+                else
+                    throw Exception(ErrorCodes::PARAMETER_OUT_OF_BOUND,
+                                   "The bit position argument {} is out of bounds for number", static_cast<UInt64>(pos));
+            }
+            else
+            {
+                out_is_const = false;
+                return {};
+            }
         }
 
         return mask;
     }
 
-    template <typename PosType, typename ValueType>
-    bool NO_SANITIZE_UNDEFINED addToConstMaskImpl(ValueType & mask, const IColumn * const pos_col_untyped) const
-    {
-        if (const auto pos_col_const = checkAndGetColumnConst<ColumnVector<PosType>>(pos_col_untyped))
-        {
-            const auto pos = pos_col_const->template getValue<PosType>();
-            if (pos >= 8 * sizeof(ValueType))
-                throw Exception(
-                    ErrorCodes::PARAMETER_OUT_OF_BOUND,
-                    "The bit position argument {} is out of bounds for number",
-                    static_cast<UInt64>(pos));
-
-            mask = static_cast<ValueType>(mask | (static_cast<ValueType>(1) << pos));
-            return true;
-        }
-
-        return false;
-    }
-
     template <typename ValueType>
-    [[nodiscard]] PaddedPODArray<ValueType> createMask(const size_t size, const ColumnsWithTypeAndName & arguments) const
+    PaddedPODArray<ValueType> createMask(const size_t size, const ColumnsWithTypeAndName & arguments) const
     {
         PaddedPODArray<ValueType> mask(size, ValueType{});
 

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <DataTypes/DataTypeString.h>
 #include <Storages/System/IStorageSystemOneBlock.h>
 
 
@@ -20,8 +21,6 @@ public:
 
 protected:
     using IStorageSystemOneBlock::IStorageSystemOneBlock;
-
-    bool supportsColumnsMask() const override { return true; }
 
     void fillData(MutableColumns & res_columns, ContextPtr context, const ActionsDAG::Node *, std::vector<UInt8>) const override;
 };

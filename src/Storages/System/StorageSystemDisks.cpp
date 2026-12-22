@@ -1,14 +1,10 @@
 #include <Storages/System/StorageSystemDisks.h>
-#include <Storages/System/SystemTableSourceRegistry.h>
-#include <DataTypes/DataTypesNumber.h>
 
 #include <Columns/ColumnString.h>
-#include <DataTypes/DataTypeLowCardinality.h>
-#include <DataTypes/DataTypeString.h>
 #include <Processors/Sources/SourceFromSingleChunk.h>
 #include <QueryPipeline/Pipe.h>
 #include <Interpreters/Context.h>
-#include <Interpreters/FileCache/FileCacheFactory.h>
+#include <Interpreters/Cache/FileCacheFactory.h>
 
 namespace DB
 {
@@ -19,37 +15,28 @@ namespace FileCacheSetting
 }
 
 StorageSystemDisks::StorageSystemDisks(const StorageID & table_id_)
-    : StorageWithCommonVirtualColumns(table_id_)
+    : IStorage(table_id_)
 {
     StorageInMemoryMetadata storage_metadata;
     storage_metadata.setColumns(ColumnsDescription(
     {
-        {"name", make_intrusive<DataTypeString>(), "Name of a disk in the server configuration."},
-        {"path", make_intrusive<DataTypeString>(), "Path to the mount point in the file system."},
-        {"free_space", make_intrusive<DataTypeUInt64>(), "Free space on disk in bytes."},
-        {"total_space", make_intrusive<DataTypeUInt64>(), "Disk volume in bytes."},
-        {"unreserved_space", make_intrusive<DataTypeUInt64>(), "Free space which is not taken by reservations (free_space minus the size of reservations taken by merges, inserts, and other disk write operations currently running)."},
-        {"keep_free_space", make_intrusive<DataTypeUInt64>(), "Amount of disk space that should stay free on disk in bytes. Defined in the keep_free_space_bytes parameter of disk configuration."},
-        {"type", make_intrusive<DataTypeString>(), "The disk type which tells where this disk stores the data - RAM, local drive or remote storage."},
-        {"object_storage_type", make_intrusive<DataTypeString>(), "Type of object storage if disk type is object_storage"},
-        {"metadata_type", make_intrusive<DataTypeString>(), "Type of metadata storage if disk type is object_storage"},
-        {"is_encrypted", make_intrusive<DataTypeUInt8>(), "Flag which shows whether this disk encrypts the underlying data."},
-        {"is_read_only", make_intrusive<DataTypeUInt8>(), "Flag which indicates that you can only perform read operations with this disk."},
-        {"is_write_once", make_intrusive<DataTypeUInt8>(), "Flag which indicates if disk is write-once. Which means that it does support BACKUP to this disk, but does not support INSERT into MergeTree table on this disk."},
-        {"is_remote", make_intrusive<DataTypeUInt8>(), "Flag which indicated what operations with this disk involve network interaction."},
-        {"is_broken", make_intrusive<DataTypeUInt8>(), "Flag which indicates if disk is broken. Broken disks will have 0 space and cannot be used."},
-        {"cache_path", make_intrusive<DataTypeString>(), "The path to the cache directory on local drive in case when the disk supports caching."},
+        {"name", std::make_shared<DataTypeString>(), "Name of a disk in the server configuration."},
+        {"path", std::make_shared<DataTypeString>(), "Path to the mount point in the file system."},
+        {"free_space", std::make_shared<DataTypeUInt64>(), "Free space on disk in bytes."},
+        {"total_space", std::make_shared<DataTypeUInt64>(), "Disk volume in bytes."},
+        {"unreserved_space", std::make_shared<DataTypeUInt64>(), "Free space which is not taken by reservations (free_space minus the size of reservations taken by merges, inserts, and other disk write operations currently running)."},
+        {"keep_free_space", std::make_shared<DataTypeUInt64>(), "Amount of disk space that should stay free on disk in bytes. Defined in the keep_free_space_bytes parameter of disk configuration."},
+        {"type", std::make_shared<DataTypeString>(), "The disk type which tells where this disk stores the data - RAM, local drive or remote storage."},
+        {"object_storage_type", std::make_shared<DataTypeString>(), "Type of object storage if disk type is object_storage"},
+        {"metadata_type", std::make_shared<DataTypeString>(), "Type of metadata storage if disk type is object_storage"},
+        {"is_encrypted", std::make_shared<DataTypeUInt8>(), "Flag which shows whether this disk ecrypts the underlying data. "},
+        {"is_read_only", std::make_shared<DataTypeUInt8>(), "Flag which indicates that you can only perform read operations with this disk."},
+        {"is_write_once", std::make_shared<DataTypeUInt8>(), "Flag which indicates if disk is write-once. Which means that it does support BACKUP to this disk, but does not support INSERT into MergeTree table on this disk."},
+        {"is_remote", std::make_shared<DataTypeUInt8>(), "Flag which indicated what operations with this disk involve network interaction."},
+        {"is_broken", std::make_shared<DataTypeUInt8>(), "Flag which indicates if disk is broken. Broken disks will have 0 space and cannot be used."},
+        {"cache_path", std::make_shared<DataTypeString>(), "The path to the cache directory on local drive in case when the disk supports caching."},
     }));
-    storage_metadata.setVirtuals(createVirtuals());
     setInMemoryMetadata(storage_metadata);
-}
-
-VirtualColumnsDescription StorageSystemDisks::createVirtuals()
-{
-    VirtualColumnsDescription desc;
-    desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    desc.addEphemeral("_database", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    return desc;
 }
 
 Pipe StorageSystemDisks::read(
@@ -128,6 +115,3 @@ Pipe StorageSystemDisks::read(
 }
 
 }
-
-/// Register the source file of this system table for `system.documentation`.
-namespace DB { REGISTER_SYSTEM_TABLE_SOURCE(StorageSystemDisks) }
