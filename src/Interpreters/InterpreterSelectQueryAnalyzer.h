@@ -8,6 +8,8 @@
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
 #include <Interpreters/Context_fwd.h>
 
+#include <functional>
+
 namespace DB
 {
 
@@ -16,6 +18,9 @@ class QueryPlan;
 
 struct BuiltSetsByHash;
 using BuiltSetsByHashPtr = std::shared_ptr<BuiltSetsByHash>;
+
+class IQuerySnapshotParticipant;
+using QuerySnapshotParticipantPtr = std::shared_ptr<IQuerySnapshotParticipant>;
 
 class InterpreterSelectQueryAnalyzer : public IInterpreter
 {
@@ -73,7 +78,9 @@ public:
 
     QueryPlan && extractQueryPlan() &&;
 
-    QueryPipelineBuilder buildQueryPipeline();
+    /// `after_plan_optimization`, if set, is called with the optimized plan before the pipeline is built from it.
+    using QueryPlanCallback = std::function<void(QueryPlan &, const QueryPlanOptimizationSettings &)>;
+    QueryPipelineBuilder buildQueryPipeline(const QueryPlanCallback & after_plan_optimization = {}, QuerySnapshotParticipantPtr query_snapshot_participant = nullptr);
 
     /// Registers the interpreter context as a distributed-plan decision context of the built plan and
     /// runs `applyDistributedPlanFallbackToLocal` on it. When the fallback applies, the plan writes
@@ -84,6 +91,8 @@ public:
     void applyDistributedPlanFallbackIfNeeded();
 
     void addStorageLimits(const StorageLimitsList & storage_limits);
+
+    void setPlanLogCapture(QueryPlanLogCapturePtr log_capture) override { plan_log_capture = std::move(log_capture); }
 
     bool supportsTransactions() const override { return true; }
 
@@ -114,10 +123,15 @@ private:
     ResultColumnOrigins result_column_origins;
     QueryTreeNodePtr query_tree;
     Planner planner;
+    QueryPlanLogCapturePtr plan_log_capture;
 
     QueryPlanWithParallelReplicasBuilder query_plan_with_parallel_replicas_builder;
 };
 
 void replaceStorageInQueryTree(QueryTreeNodePtr & query_tree, const ContextPtr & context, const StoragePtr & storage);
+
+/// The view source of `context` if the analysis reads it (`reads_view_source`), else nullptr.
+/// The inner query of an ordinary view always reads the table itself.
+StoragePtr getViewSourceIfRead(const ContextPtr & context, bool reads_view_source);
 
 }

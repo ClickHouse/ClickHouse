@@ -513,9 +513,6 @@ class QueryResult:
                     try:
                         res_row.append(str(int(c)))
                     except ValueError:
-                        # raise QueryExecutionError(
-                        #     f"Got non-integer result '{c}' for I type."
-                        # )
                         res_row.append(str(int(0)))
                     except OverflowError as ex:
                         raise QueryExecutionError(
