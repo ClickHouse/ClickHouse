@@ -1,4 +1,6 @@
 #include <memory>
+#include <span>
+#include <string_view>
 #include <Columns/ColumnConst.h>
 #include <Common/assert_cast.h>
 #include <Core/ColumnWithTypeAndName.h>
@@ -13,14 +15,18 @@
 #include <Functions/tuple.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/FullSortingMergeJoin.h>
 #include <Interpreters/HashTablesStatistics.h>
 #include <Interpreters/JoinUtils.h>
+#include <Interpreters/SplitBlockBloomFilter.h>
 #include <Processors/QueryPlan/BuildRuntimeFilterStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/JoinStepLogical.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Processors/QueryPlan/ReadFromObjectStorageStep.h>
+#include <Processors/QueryPlan/RuntimeFilterBloomSizing.h>
+#include <Processors/QueryPlan/UnionStep.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 #include <Processors/QueryPlan/Optimizations/RelationStatisticsEstimator.h>
 #include <Processors/QueryPlan/Optimizations/Utils.h>
@@ -31,6 +37,7 @@
 #include <Common/SipHash.h>
 #include <Common/logger_useful.h>
 #include <Common/thread_local_rng.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 
@@ -121,7 +128,7 @@ static String runtimeFilterName(UInt64 structural_hash)
 /// altogether, so there two carriers are told apart by the DAG around them.
 static const ActionsDAG::Node & addRuntimeFilterLabelColumn(ActionsDAG & actions_dag, const RuntimeFilterId & id)
 {
-    auto string_type = std::make_shared<DataTypeString>();
+    auto string_type = make_intrusive<DataTypeString>();
     auto id_column = string_type->createColumnConst(0, id.key);
     return actions_dag.addColumn(
         std::move(id_column), std::move(string_type), id.name,
@@ -145,6 +152,64 @@ static const ActionsDAG::Node & createRuntimeFilterCondition(
 
     auto filter_function = FunctionFactory::instance().get("__applyFilter", /*context*/ nullptr);
     return actions_dag.addFunction(filter_function, {&filter_label_node, filter_argument}, {});
+}
+
+/// Match the split-block sizing in `AdaptiveSetRuntimeFilter::switchToApproximateFilter`.
+static UInt64 streamBloomFilterBytesIfLeftToJoin(
+    const RuntimeFilterGeometry & geometry,
+    std::optional<UInt64> distinct_keys_hint,
+    std::optional<UInt64> build_rows_estimate,
+    JoinRuntimeBloomFilterBuiltByJoin built_by_join)
+{
+    const UInt64 bits_set_per_key = SplitBlockBloomFilter::BITS_PER_KEY;
+    const Float64 max_ratio_of_set_bits = maxRatioOfSetBitsAtBitsPerKey(
+        geometry.max_ratio_of_set_bits_in_bloom_filter, geometry.bloom_filter_hash_functions, bits_set_per_key);
+    const UInt64 bytes = distinct_keys_hint
+        ? growRuntimeBloomFilterBytesFromStats(*distinct_keys_hint, bits_set_per_key, geometry.bloom_filter_bytes, max_ratio_of_set_bits)
+        : geometry.bloom_filter_bytes;
+    /// Use the estimated distinct tuple count as an upper estimate for each key column.
+    const auto expected_keys = distinct_keys_hint ? distinct_keys_hint : build_rows_estimate;
+    /// Keep the stream filter when the estimated keys fit, so it can filter the first probe block.
+    if (built_by_join != JoinRuntimeBloomFilterBuiltByJoin::FORCED && expected_keys
+        && estimateRuntimeBloomFilterSetBitsRatio(static_cast<Float64>(*expected_keys), {bytes, bits_set_per_key}) <= max_ratio_of_set_bits)
+        return 0;
+    /// One key is enough to check the join's bits-per-key limit.
+    return joinBloomFilterBytesForKeys(1, max_ratio_of_set_bits) ? bytes : 0;
+}
+
+/// Assume that the probe values are equally frequent and that the smaller set of distinct values is contained in the larger one.
+static void estimatePassRatios(
+    QueryPlan::Node & probe_node,
+    QueryPlan::Node & build_node,
+    const ColumnsWithTypeAndName & probe_keys,
+    std::span<SharedRuntimeFilterDescriptor> descriptors,
+    const QueryPlanOptimizationSettings & optimization_settings)
+{
+    chassert(descriptors.size() == probe_keys.size());
+    /// The distinct counts below need only column statistics. With a throwing `max_rows_to_read`, an index analysis here
+    /// would be for the estimate only, and the read would run it again.
+    const RelationStatsOptions options{.find_single_node_read = &optimization_settings.find_single_node_read, .analyze_reads = false};
+    const auto probe_stats = estimateReadRowsCount(probe_node, options).column_stats;
+    const auto build_stats = estimateReadRowsCount(build_node, options).column_stats;
+    /// Ranking keys can use estimates that `ColumnStats::distinctCount` rejects, including counts clamped to estimated rows.
+    auto distinct_values = [](const auto & stats, const String & name) -> std::optional<UInt64>
+    {
+        const auto it = stats.find(name);
+        if (it == stats.end())
+            return {};
+        const auto origin = it->second.ndv_provenance.origin;
+        if (origin != ColumnStatsOrigin::MeasuredStatistics && origin != ColumnStatsOrigin::SyntheticOverride)
+            return {};
+        return it->second.num_distinct_values;
+    };
+
+    for (size_t i = 0; i < descriptors.size(); ++i)
+    {
+        const auto probe = distinct_values(probe_stats, probe_keys[i].name);
+        const auto build = distinct_values(build_stats, descriptors[i].build_key_name);
+        if (probe && build && *probe)
+            descriptors[i].estimated_pass_ratio = std::min(1.0, static_cast<Float64>(*build) / static_cast<Float64>(*probe));
+    }
 }
 
 static const ActionsDAG::Node & addJoinKeyRuntimeFilter(
@@ -174,7 +239,7 @@ static const ActionsDAG::Node & addJoinKeyRuntimeFilter(
 
     /// Add building filter to the build subtree of join.
     QueryPlan::Node * new_build_filter_node = &nodes.emplace_back();
-    new_build_filter_node->step = std::make_unique<BuildRuntimeFilterStep>(
+    auto build_step = std::make_unique<BuildRuntimeFilterStep>(
         build_filter_node->step->getOutputHeader(),
         join_key_build_side.name,
         common_type,
@@ -186,21 +251,31 @@ static const ActionsDAG::Node & addJoinKeyRuntimeFilter(
             .track_key_range = optimization_settings.enable_join_runtime_filters_index_analysis,
             .distinct_keys_hint = distinct_keys_hint,
             .distinct_keys_hint_matches_filter_key = distinct_keys_hint_matches_filter_key});
-    new_build_filter_node->step->setStepDescription(fmt::format("Build runtime join filter on {}", join_key_build_side.name), 200);
+    build_step->setStepDescription(fmt::format("Build runtime join filter on {}", join_key_build_side.name), 200);
+    const auto & stream_geometry = build_step->getGeometry();
+    new_build_filter_node->step = std::move(build_step);
     new_build_filter_node->children = {build_filter_node};
     build_filter_node = new_build_filter_node;
 
-    /// Record a descriptor so `HashJoin` can replace the `Set`/`BloomFilter` above with a
-    /// `SharedFixedHashTableRuntimeFilter` when its build side ends up as a `FixedHashMap`;
-    /// otherwise the `Set`/`BloomFilter` stays active. Carry the rendezvous key (`id.key`),
-    /// NOT the stable display name: the filter is registered in the lookup under that key, so
-    /// `HashJoin::publishSharedRuntimeFilters` must find/replace it under the same key. Also
-    /// carry `common_type`, because it is the type used both by the probe-side cast before
-    /// `__applyFilter` and by `BuildRuntimeFilterStep`.
-    if (join_step.getJoinSettings().join_runtime_filter_from_fixed_hash_table && !check_left_does_not_contain)
+    const auto & join_settings = join_step.getJoinSettings();
+    const auto built_by_join = join_settings.join_runtime_bloom_filter_built_by_join;
+    const bool built_by_join_enabled = built_by_join != JoinRuntimeBloomFilterBuiltByJoin::OFF;
+    if ((join_settings.join_runtime_filter_from_fixed_hash_table || built_by_join_enabled) && !check_left_does_not_contain)
     {
-        join_step.getJoinOperator().shared_runtime_filter_descriptors.push_back(
-            SharedRuntimeFilterDescriptor{id.key, join_key_build_side.name, common_type});
+        SharedRuntimeFilterDescriptor descriptor;
+        descriptor.filter_key = id.key;
+        descriptor.build_key_name = join_key_build_side.name;
+        descriptor.common_type = common_type;
+        descriptor.filter_type = common_type;
+        if (built_by_join_enabled)
+        {
+            descriptor.probe_rows_estimate = join_step.getInputRowsEstimation(JoinTableSide::Left);
+            descriptor.build_rows_estimate = join_step.getInputRowsEstimation(JoinTableSide::Right);
+            descriptor.stream_bloom_filter_bytes_if_left_to_join
+                = streamBloomFilterBytesIfLeftToJoin(stream_geometry, distinct_keys_hint, descriptor.build_rows_estimate, built_by_join);
+            descriptor.build_without_cost_check = built_by_join == JoinRuntimeBloomFilterBuiltByJoin::FORCED;
+        }
+        join_step.getJoinOperator().shared_runtime_filter_descriptors.push_back(std::move(descriptor));
     }
 
     return filter_condition;
@@ -216,6 +291,31 @@ static bool supportsRuntimeFilter(JoinAlgorithm join_algorithm, bool can_run_gra
     return
         join_algorithm == JoinAlgorithm::HASH ||
         (join_algorithm == JoinAlgorithm::GRACE_HASH && can_run_grace_hash && join_strictness != JoinStrictness::Asof);
+}
+
+/// Whether the first entry of `join_algorithm` that is not passed over is a full sorting merge algorithm that runs the step.
+static bool runsFullSortingMerge(const JoinSettings & join_settings, const JoinOperator & join_operator)
+{
+    for (auto algorithm : join_settings.join_algorithms)
+    {
+        /// Passed over for a plan step: `direct` needs a key-value right side, `inequality` an inequality `ON` condition
+        /// and `grace_hash` a spill threshold, see `JoinCommon::canBeExecutedByEnabledAlgorithm`.
+        if (algorithm == JoinAlgorithm::DIRECT || algorithm == JoinAlgorithm::INEQUALITY
+            || (algorithm == JoinAlgorithm::GRACE_HASH && !join_settings.canRunGraceHash()))
+            continue;
+        if (algorithm != JoinAlgorithm::FULL_SORTING_MERGE && algorithm != JoinAlgorithm::PARALLEL_FULL_SORTING_MERGE)
+            return false;
+        /// A merge algorithm declines a mixed condition, a one-sided filter and a disjunction, so only plain equi-joins qualify.
+        return FullSortingMergeJoin::isMergeAlgorithmStrictnessAndKindSupported(join_operator.kind, join_operator.strictness)
+            && !join_operator.expression.empty()
+            && std::ranges::all_of(join_operator.expression, [](const JoinActionRef & predicate)
+            {
+                auto [op, lhs, rhs] = predicate.asBinaryPredicate();
+                return (op == JoinConditionOperator::Equals || op == JoinConditionOperator::NullSafeEquals)
+                    && ((lhs.fromLeft() && rhs.fromRight()) || (lhs.fromRight() && rhs.fromLeft()));
+            });
+    }
+    return false;
 }
 
 /// Recorded on the step, see `isRuntimeFilterDeclinedForSmallProbe`.
@@ -361,7 +461,7 @@ bool tryAddJoinRuntimeFilter(QueryPlan::Node & node, QueryPlan::Nodes & nodes, c
         join_kind_supports_runtime_filter &&
         !use_hash_join_runtime_filter &&
         join_step->getPlannedAlgorithm() != JoinAlgorithm::FULL_SORTING_MERGE &&
-        join_settings.runsFullSortingMerge(join_operator) &&
+        runsFullSortingMerge(join_settings, join_operator) &&
         findMergeTreeReadBelowExpressionsAndFilters(node.children[0]) &&
         !findMergeTreeReadBelowExpressionsAndFilters(node.children[1]) &&
         hasSmallRightSideForFullSortingMerge(*join_step, *node.children[1], optimization_settings);
@@ -401,14 +501,13 @@ bool tryAddJoinRuntimeFilter(QueryPlan::Node & node, QueryPlan::Nodes & nodes, c
     /// Skip if the probe side is known to produce at most `join_runtime_filter_min_probe_rows` rows
     /// Planning and pipeline overhead outweighs any saving on a tiny probe.
     ///
-    /// The decision is recorded on the step and travels with a copy of it. It is the one decision
-    /// this pass takes from a row estimate, and estimates are not part of the plan format, so on a
-    /// step taken over the wire `getInputRowsEstimation` is always empty. A receiver re-deciding
-    /// from that empty estimate would add the filter its sender declined, and adding one erases
-    /// every non-hash algorithm below, which takes the sorting step with it. Under plan-based
-    /// parallel replicas that turns the coordinated side's read from `InOrder` into `Default`,
-    /// whose stream identity the initiator never registered with the coordinator, and the
-    /// coordinator then rejects the replica's read request with a logical error.
+    /// The decision is recorded on the step and travels with a copy of it. Estimates are not part of the
+    /// plan format, so on a step taken over the wire `getInputRowsEstimation` is always empty. A receiver
+    /// re-deciding from that empty estimate would add the filter its sender declined, and adding one erases
+    /// every non-hash algorithm below, which takes the sorting step with it. Under plan-based parallel
+    /// replicas that turns the coordinated side's read from `InOrder` into `Default`, whose stream identity
+    /// the initiator never registered with the coordinator, and the coordinator then rejects the replica's
+    /// read request with a logical error.
     if (join_step->isRuntimeFilterDeclinedForSmallProbe())
         return false;
 
@@ -634,7 +733,7 @@ bool tryAddJoinRuntimeFilter(QueryPlan::Node & node, QueryPlan::Nodes & nodes, c
     {
         auto id = make_id(0);
         const String filter_name = id.name;
-        auto tuple_type = std::make_shared<DataTypeTuple>(common_types);
+        auto tuple_type = make_intrusive<DataTypeTuple>(common_types);
         FunctionOverloadResolverPtr tuple_func = std::make_shared<FunctionToOverloadResolverAdaptor>(std::make_shared<FunctionTuple>());
 
         /// Build side: compute tuple(key1, key2, ...) and build a single runtime filter on the tuple column.
@@ -695,6 +794,8 @@ bool tryAddJoinRuntimeFilter(QueryPlan::Node & node, QueryPlan::Nodes & nodes, c
     {
         /// Standard per-column runtime filters (for INNER, SEMI, RIGHT, and single-key ANTI joins)
         ActionsDAG::NodeRawConstPtrs all_filter_conditions;
+        auto & descriptors = join_step->getJoinOperator().shared_runtime_filter_descriptors;
+        const size_t first_descriptor = descriptors.size();
         for (size_t i = 0; i < join_keys_build_side.size(); ++i)
         {
             if (skip_key[i])
@@ -724,6 +825,13 @@ bool tryAddJoinRuntimeFilter(QueryPlan::Node & node, QueryPlan::Nodes & nodes, c
                 check_left_does_not_contain ? addNullBypassForAntiJoin(filter_dag, &filter_condition, {join_key_probe_side})
                                             : &filter_condition);
         }
+
+        /// `node.children` are replaced only below, so the estimates see the join's inputs without the runtime filter steps.
+        const auto added = std::span(descriptors).subspan(first_descriptor);
+        if (added.size() > 1
+            && std::ranges::any_of(
+                added, [](const auto & descriptor) { return descriptor.stream_bloom_filter_bytes_if_left_to_join != 0; }))
+            estimatePassRatios(*node.children[0], *node.children[1], join_keys_probe_side, added, optimization_settings);
 
         if (all_filter_conditions.size() == 1)
         {
@@ -839,6 +947,49 @@ void collectDeliveredJoinRuntimeFilters(QueryPlan::Node & root, const NameSet & 
 {
     Stack stack;
     traverseQueryPlan(stack, root, [&](auto &) { collectAppliedJoinRuntimeFiltersImpl(stack, &delivered_filter_ids); });
+}
+
+void markRuntimeFiltersCheckingProbedRows(QueryPlan::Node & node)
+{
+    auto * join_step = typeid_cast<JoinStepLogical *>(node.step.get());
+    if (!join_step)
+        return;
+
+    auto & descriptors = join_step->getJoinOperator().shared_runtime_filter_descriptors;
+    if (std::ranges::none_of(
+            descriptors, [](const auto & descriptor) { return descriptor.stream_bloom_filter_bytes_if_left_to_join != 0; }))
+        return;
+
+    /// A copy pushed below a join or aggregation can check rows that never reach the probe.
+    UnorderedSetWithMemoryTracking<std::string_view> keys_at_join_input;
+    UnorderedSetWithMemoryTracking<std::string_view> keys_below;
+    VectorWithMemoryTracking<std::pair<const QueryPlan::Node *, bool>> pending{{node.children.front(), true}};
+    while (!pending.empty())
+    {
+        const auto [current, at_join_input] = pending.back();
+        pending.pop_back();
+
+        const auto * step = current->step.get();
+        const ActionsDAG * dag = nullptr;
+        if (const auto * filter_step = typeid_cast<const FilterStep *>(step))
+            dag = &filter_step->getExpression();
+        else if (const auto * expression_step = typeid_cast<const ExpressionStep *>(step))
+            dag = &expression_step->getExpression();
+        const bool passes_rows_on = dag ? !dag->hasArrayJoin() : typeid_cast<const UnionStep *>(step) != nullptr;
+
+        if (dag)
+        {
+            auto & keys = at_join_input ? keys_at_join_input : keys_below;
+            for (const auto & [_, filter_key] : findApplyFilterCalls(*dag))
+                keys.emplace(filter_key);
+        }
+
+        for (const auto * child : current->children)
+            pending.emplace_back(child, at_join_input && passes_rows_on);
+    }
+
+    for (auto & descriptor : descriptors)
+        descriptor.checks_probed_rows = keys_at_join_input.contains(descriptor.filter_key) && !keys_below.contains(descriptor.filter_key);
 }
 
 }

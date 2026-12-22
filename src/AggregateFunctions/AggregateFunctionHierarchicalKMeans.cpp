@@ -7,6 +7,7 @@
 #include <Core/ServerSettings.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypesNumber.h>
+#include <IO/ArraysLittleEndian.h>
 #include <IO/WriteHelpers.h>
 #include <IO/ReadHelpers.h>
 #include <IO/Operators_pcg_random.h>
@@ -21,6 +22,7 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/getNumberOfCPUCoresToUse.h>
 #include <Common/threadPoolCallbackRunner.h>
+#include <Common/iota.h>
 
 #include <pcg_random.hpp>
 
@@ -339,8 +341,8 @@ void decodeRow(const UInt8 * row, size_t dim, TypeIndex nested_type, Float * out
     }
     else
     {
-        const Float bias = unalignedLoad<Float>(row + dim);
-        const Float scale = unalignedLoad<Float>(row + dim + sizeof(Float));
+        const Float bias = unalignedLoadLittleEndian<Float>(row + dim);
+        const Float scale = unalignedLoadLittleEndian<Float>(row + dim + sizeof(Float));
         for (size_t coord = 0; coord < dim; ++coord)
             out[coord] = decodeLVQ8(bias, scale, row[coord]);
     }
@@ -452,7 +454,9 @@ void normalizeCentroids(Float * centroids, size_t num_centroids, size_t dim)
 }
 
 /// Transpose row-major centroids into the column-major layout `assignRows` wants, and their squared norms.
-void transposeCentroids(const Float * row_major, size_t num_centroids, size_t dim, Float * centroids_transposed, Float * centroid_sq_norms)
+/// Under `spherical` the centroids are unit length, so `sq_norm` is set to 0 to keep `2 * dot` of a small point from being rounded away next to 1 in `Float32`.
+void transposeCentroids(
+    const Float * row_major, size_t num_centroids, size_t dim, bool spherical, Float * centroids_transposed, Float * centroid_sq_norms)
 {
     for (size_t cluster = 0; cluster < num_centroids; ++cluster)
     {
@@ -463,7 +467,7 @@ void transposeCentroids(const Float * row_major, size_t num_centroids, size_t di
             centroids_transposed[coord * num_centroids + cluster] = centroid[coord];
             sq_norm += static_cast<double>(centroid[coord]) * static_cast<double>(centroid[coord]);
         }
-        centroid_sq_norms[cluster] = static_cast<Float>(sq_norm);
+        centroid_sq_norms[cluster] = spherical ? 0.0f : static_cast<Float>(sq_norm);
     }
 }
 
@@ -554,7 +558,7 @@ VectorWithMemoryTracking<Float> kMeansLloyd(
     {
         throwIfKilled();
 
-        transposeCentroids(centroids.data(), num_centroids, dim, centroids_transposed.data(), centroid_sq_norms.data());
+        transposeCentroids(centroids.data(), num_centroids, dim, params.spherical, centroids_transposed.data(), centroid_sq_norms.data());
 
         std::fill(changed_flags.begin(), changed_flags.end(), 0);
         parallelRanges(num_points, num_threads, [&](size_t begin, size_t end, size_t thread)
@@ -645,7 +649,7 @@ VectorWithMemoryTracking<size_t> apportion(const VectorWithMemoryTracking<size_t
     /// Seed one leaf per non-empty child, largest first, so that a `num_leaves` smaller than the number of
     /// non-empty children goes to the biggest ones.
     VectorWithMemoryTracking<size_t> by_population(num_children);
-    std::iota(by_population.begin(), by_population.end(), 0);
+    iota(by_population.data(), by_population.size(), size_t{0});
     std::sort(by_population.begin(), by_population.end(), [&](size_t lhs, size_t rhs) { return population[lhs] > population[rhs]; });
 
     size_t placed = 0;
@@ -678,7 +682,7 @@ VectorWithMemoryTracking<size_t> apportion(const VectorWithMemoryTracking<size_t
     /// Largest remainder first, then keep sweeping for anything the per-child capacity clamp displaced.
     /// Terminates: every sweep either places a leaf or stops, and total placement is bounded by `capacity`.
     VectorWithMemoryTracking<size_t> by_fraction(num_children);
-    std::iota(by_fraction.begin(), by_fraction.end(), 0);
+    iota(by_fraction.data(), by_fraction.size(), size_t{0});
     std::sort(by_fraction.begin(), by_fraction.end(), [&](size_t lhs, size_t rhs) { return fraction[lhs] > fraction[rhs]; });
 
     size_t still_to_place = remaining - placed_by_floor;
@@ -763,7 +767,7 @@ void processTask(
 
     VectorWithMemoryTracking<Float> centroids_transposed(dim * branching);
     VectorWithMemoryTracking<Float> centroid_sq_norms(branching);
-    transposeCentroids(node_centroids.data(), branching, dim, centroids_transposed.data(), centroid_sq_norms.data());
+    transposeCentroids(node_centroids.data(), branching, dim, params.spherical, centroids_transposed.data(), centroid_sq_norms.data());
 
     VectorWithMemoryTracking<UInt32> assignment(num_points);
     VectorWithMemoryTracking<Float> best_score(num_points);
@@ -1055,7 +1059,7 @@ struct HierarchicalKMeansData
 
         /// Same for `other`, but it is const, so permute an index array instead of the rows.
         VectorWithMemoryTracking<UInt64> order(have_theirs);
-        std::iota(order.begin(), order.end(), 0);
+        iota(order.data(), order.size(), UInt64{0});
         for (UInt64 slot = 0; slot < take_theirs; ++slot)
         {
             const UInt64 pick = slot + genRandom(have_theirs - slot);
@@ -1161,8 +1165,8 @@ public:
 
     static DataTypePtr createResultType()
     {
-        return std::make_shared<DataTypeArray>(
-            std::make_shared<DataTypeArray>(std::make_shared<DataTypeFloat32>()));
+        return make_intrusive<DataTypeArray>(
+            make_intrusive<DataTypeArray>(make_intrusive<DataTypeFloat32>()));
     }
 
     void create(AggregateDataPtr __restrict place) const override
@@ -1275,8 +1279,9 @@ public:
                     ? static_cast<UInt8>(std::clamp(std::round(offset / static_cast<double>(scale)), 0.0, 255.0))
                     : 0;
             }
-            unalignedStore<Float>(row + length, bias);
-            unalignedStore<Float>(row + length + sizeof(Float), scale);
+            /// The rows are the bytes of the state, so the numbers in them are little-endian on every platform.
+            unalignedStoreLittleEndian<Float>(row + length, bias);
+            unalignedStoreLittleEndian<Float>(row + length + sizeof(Float), scale);
         }
     }
 
@@ -1291,7 +1296,7 @@ public:
         writeVarUInt(state.dim, buf);
         writeVarUInt(state.seen, buf);
         writeVarUInt(state.samples.size(), buf);
-        buf.write(reinterpret_cast<const char *>(state.samples.data()), state.samples.size() * sizeof(T));
+        writeArrayLittleEndian(state.samples.data(), state.samples.size(), buf);
 
         /// The RNG is part of the state. Without it a deserialized state would resume from a default-constructed
         /// generator, so every shard would replay the same draws and the reservoir would stop being uniform.
@@ -1324,7 +1329,7 @@ public:
                 "requires exactly {}", have, state.seen, sample_cap, expected);
 
         state.samples.resize(num_values);
-        buf.readStrict(reinterpret_cast<char *>(state.samples.data()), num_values * sizeof(T));
+        readArrayLittleEndian(state.samples.data(), num_values, buf);
 
         /// `add` checks these on the way in, and a transported state never went through `add`.
         const Float limit = state.dim ? coordinateLimit(state.dim) : 0;
