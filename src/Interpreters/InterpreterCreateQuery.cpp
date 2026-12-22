@@ -1432,13 +1432,24 @@ void InterpreterCreateQuery::materializeBlockColumnSettings(ASTCreateQuery & cre
     add_if_enabled_and_absent("enable_block_offset_column", server_settings[MergeTreeSetting::enable_block_offset_column]);
 }
 
-static void collectAliasParameterNames(const IAST & ast, std::vector<String> & names)
+static void collectAliasParameters(const IAST & ast, ASTs & parameters)
 {
     checkStackSize();
     if (const auto * with_alias = dynamic_cast<const ASTWithAlias *>(&ast); with_alias && with_alias->parametrised_alias)
-        names.push_back(with_alias->parametrised_alias->name);
+        parameters.push_back(with_alias->parametrised_alias);
     for (const auto & child : ast.children)
-        collectAliasParameterNames(*child, names);
+        collectAliasParameters(*child, parameters);
+}
+
+static std::vector<String> sortedAliasParameterNames(const IAST & ast)
+{
+    ASTs parameters;
+    collectAliasParameters(ast, parameters);
+    std::vector<String> names;
+    for (const auto & parameter : parameters)
+        names.push_back(parameter->as<ASTQueryParameter &>().name);
+    std::ranges::sort(names);
+    return names;
 }
 
 [[noreturn]] static void throwAliasParametersLost(const ASTCreateQuery & create)
@@ -1465,10 +1476,7 @@ static void checkAliasParametersSurviveParsingBack(const ASTCreateQuery & create
     if (!parsed_back)
         throwAliasParametersLost(create);
 
-    std::vector<String> names_parsed_back;
-    collectAliasParameterNames(*parsed_back, names_parsed_back);
-    std::ranges::sort(names_parsed_back);
-    if (names != names_parsed_back)
+    if (names != sortedAliasParameterNames(*parsed_back))
         throwAliasParametersLost(create);
 }
 
@@ -2917,13 +2925,12 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
     if (isFreshDefinition(mode))
         checkXGBoostLayoutIsAllowed(create, getContext());
 
-    std::vector<String> alias_parameter_names;
+    ASTs alias_parameters;
     if (isFreshDefinition(mode) && create.is_ordinary_view && create.select)
     {
-        collectAliasParameterNames(*create.select, alias_parameter_names);
-        std::ranges::sort(alias_parameter_names);
-        if (!alias_parameter_names.empty())
-            checkAliasParametersSurviveParsingBack(create, alias_parameter_names, getContext()->getSettingsRef());
+        collectAliasParameters(*create.select, alias_parameters);
+        if (!alias_parameters.empty())
+            checkAliasParametersSurviveParsingBack(create, sortedAliasParameterNames(*create.select), getContext()->getSettingsRef());
     }
 
     if (!create.sql_security && create.supportSQLSecurity() && (create.refresh_strategy || !getContext()->getServerSettings()[ServerSetting::ignore_empty_sql_security_in_create_view_query]))
@@ -3179,14 +3186,14 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
     TableProperties properties = getTablePropertiesAndNormalizeCreateQuery(create, mode);
     rewriteTableFunctionToTableEngine(create, properties, mode);
 
-    /// The rewrites above may repeat an alias (an inlined CTE) but must not drop one.
-    if (!alias_parameter_names.empty())
+    /// The rewrites above may repeat an alias (an inlined CTE shares its alias parameters) but must not drop one.
+    if (!alias_parameters.empty())
     {
-        std::vector<String> names_after_rewrites;
-        collectAliasParameterNames(*create.select, names_after_rewrites);
-        std::ranges::sort(names_after_rewrites);
-        if (!std::ranges::includes(names_after_rewrites, alias_parameter_names))
-            throwAliasParametersLost(create);
+        ASTs parameters_after_rewrites;
+        collectAliasParameters(*create.select, parameters_after_rewrites);
+        for (const auto & parameter : alias_parameters)
+            if (std::ranges::find(parameters_after_rewrites, parameter) == parameters_after_rewrites.end())
+                throwAliasParametersLost(create);
     }
 
     /// Only here is an engine inherited through `AS` known. A table of a streaming engine defined by a user, with `CREATE`

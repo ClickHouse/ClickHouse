@@ -184,7 +184,9 @@ void qualifyJoinGetTableNames(IAST & ast, const String & database, const std::un
                     throw Exception(ErrorCodes::BAD_ARGUMENTS,
                         "The table argument of {} in the query of a handler cannot be the alias `{}`, write the table name instead",
                         function->name, identifier->name());
-                table_argument = make_intrusive<ASTIdentifier>(std::vector<String>{database, identifier->name()});
+                auto qualified_identifier = make_intrusive<ASTIdentifier>(std::vector<String>{database, identifier->name()});
+                qualified_identifier->copyAliasesFrom(*identifier);
+                table_argument = qualified_identifier;
             }
         }
         else if (auto * literal = table_argument->as<ASTLiteral>(); literal && literal->value.getType() == Field::Types::String)

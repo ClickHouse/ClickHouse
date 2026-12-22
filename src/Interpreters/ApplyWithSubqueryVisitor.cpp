@@ -358,10 +358,12 @@ void ApplyWithSubqueryVisitor::visit(ASTFunction & func, const Data & data)
             auto literal_it = data.literals.find(name);
             if (literal_it != data.literals.end())
             {
-                auto old_alias = dict_name_arg->tryGetAlias();
+                auto old_argument = dict_name_arg;
                 dict_name_arg = data.budget->replace(dict_name_arg, literal_it->second);
                 /// Always reset the alias name, otherwise the aliases will not match after AddDefaultDatabaseVisitor
-                dict_name_arg->setAlias(old_alias);
+                dict_name_arg->setAlias(old_argument->tryGetAlias());
+                if (auto * argument_with_alias = dynamic_cast<ASTWithAlias *>(dict_name_arg.get()))
+                    argument_with_alias->copyAliasesFrom(*old_argument);
             }
         }
     }

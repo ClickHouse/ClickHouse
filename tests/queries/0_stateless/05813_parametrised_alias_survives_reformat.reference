@@ -41,6 +41,12 @@ v_alias_table	[('a','Identifier')]	1
 0	1
 1
 4
+v_alias_dict	[('a','Identifier')]
+v_alias_dict_cte	[('a','Identifier')]
+v_alias_in	[('a','Identifier')]
+1	1	1
+42
+42
 []	0
 7
 1

@@ -112,6 +112,34 @@ SELECT sum(hit) FROM v_alias_division(a = 'q');
 DROP VIEW v_alias_division;
 DROP TABLE `divide(number, 2)`;
 
+-- Qualifying a table or dictionary name, and inlining a constant, keep the alias parameter of the replaced name.
+DROP VIEW IF EXISTS v_alias_in;
+DROP VIEW IF EXISTS v_alias_dict;
+DROP VIEW IF EXISTS v_alias_dict_cte;
+DROP DICTIONARY IF EXISTS d_alias;
+DROP TABLE IF EXISTS src_alias_dict;
+CREATE TABLE src_alias_dict (id UInt64, v UInt8) ENGINE = Memory;
+INSERT INTO src_alias_dict VALUES (1, 42);
+CREATE DICTIONARY d_alias (id UInt64, v UInt8) PRIMARY KEY id SOURCE(CLICKHOUSE(TABLE 'src_alias_dict')) LAYOUT(FLAT()) LIFETIME(0);
+CREATE VIEW v_alias_in AS WITH c AS (SELECT 1 AS {a:Identifier}) SELECT 7 IN (src_alias AS {a:Identifier}) AS h, (SELECT count() FROM c) AS n1, (SELECT count() FROM c) AS n2;
+CREATE VIEW v_alias_dict AS SELECT dictGet(d_alias AS {a:Identifier}, 'v', 1) AS v;
+CREATE VIEW v_alias_dict_cte AS WITH 'd_alias' AS d SELECT dictGet(d AS {a:Identifier}, 'v', 1) AS v;
+SELECT name, parameterized_view_parameters FROM system.tables WHERE database = currentDatabase() AND name IN ('v_alias_in', 'v_alias_dict', 'v_alias_dict_cte') ORDER BY name;
+DETACH TABLE v_alias_in;
+ATTACH TABLE v_alias_in;
+DETACH TABLE v_alias_dict;
+ATTACH TABLE v_alias_dict;
+DETACH TABLE v_alias_dict_cte;
+ATTACH TABLE v_alias_dict_cte;
+SELECT * FROM v_alias_in(a = 'y');
+SELECT * FROM v_alias_dict(a = 'y');
+SELECT * FROM v_alias_dict_cte(a = 'y');
+DROP VIEW v_alias_dict_cte;
+DROP VIEW v_alias_dict;
+DROP VIEW v_alias_in;
+DROP DICTIONARY d_alias;
+DROP TABLE src_alias_dict;
+
 DROP VIEW mv_alias;
 DROP TABLE src_alias;
 DROP VIEW v_alias_only;

@@ -528,7 +528,9 @@ private:
                                 continue;
 
                             auto qualified_dictionary_name = context->getExternalDictionariesLoader().qualifyDictionaryNameWithDatabase(identifier->name(), context);
-                            child->children[i] = make_intrusive<ASTIdentifier>(qualified_dictionary_name.getParts());
+                            auto qualified_identifier = make_intrusive<ASTIdentifier>(qualified_dictionary_name.getParts());
+                            qualified_identifier->copyAliasesFrom(*identifier);
+                            child->children[i] = qualified_identifier;
                         }
                         else if (auto * literal = child->children[i]->as<ASTLiteral>())
                         {
@@ -556,7 +558,10 @@ private:
                             /// If identifier is broken then we can do nothing and get an exception
                             auto maybe_table_identifier = identifier->createTable();
                             if (maybe_table_identifier)
+                            {
+                                maybe_table_identifier->copyAliasesFrom(*identifier);
                                 child->children[i] = maybe_table_identifier;
+                            }
                         }
 
                         /// Second argument of the "in" function (or similar) may be a table name or a subselect.

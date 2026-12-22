@@ -120,6 +120,16 @@ as_user "$U" "CREATE HANDLER h8e_${DB} URL '/${DB}/h8e' DEFINER = CURRENT_USER S
 ${CLICKHOUSE_CURL} -sS "${BASE}/${DB}/h8e?param_id=1"
 as_user "$U" "CREATE HANDLER h8f_${DB} URL '/${DB}/h8f' DEFINER = CURRENT_USER SQL SECURITY DEFINER AS SELECT id AS {a:Identifier} FROM ${DB}.t WHERE id = 1 FORMAT TSVWithNames"
 ${CLICKHOUSE_CURL} -sS "${BASE}/${DB}/h8f?a=x"
+$CLICKHOUSE_CLIENT -q "
+CREATE TABLE ${DB}.t8 (id UInt32) ENGINE = Memory;
+INSERT INTO ${DB}.t8 VALUES (5);
+CREATE TABLE ${DB}.j8 (id UInt32, v String) ENGINE = Join(ANY, LEFT, id);
+INSERT INTO ${DB}.j8 VALUES (1, 'j');
+GRANT SELECT ON ${DB}.t8 TO ${U};
+GRANT SELECT ON ${DB}.j8 TO ${U};"
+as_user "$U" "CREATE HANDLER h8g_${DB} URL '/${DB}/h8g' DEFINER = CURRENT_USER SQL SECURITY DEFINER AS SELECT 5 IN (t8 AS {a:Identifier}) AS r, joinGet(j8 AS {b:Identifier}, 'v', toUInt32(1)) AS s"
+handler_query "h8g_${DB}" query
+${CLICKHOUSE_CURL} -sS "${BASE}/${DB}/h8g?a=x&b=y"
 
 echo "--- 9. ALTER of the query"
 as_user "$U" "CREATE HANDLER h9_${DB} URL '/${DB}/h9' AS SELECT 1"

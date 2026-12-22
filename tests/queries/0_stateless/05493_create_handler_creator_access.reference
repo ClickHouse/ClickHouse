@@ -43,6 +43,9 @@ OK
 OK
 x
 1
+OK
+SELECT 5 IN (DB.t8 AS {a:Identifier}) AS r, joinGet(DB.j8 AS {b:Identifier}, \'v\', toUInt32(1)) AS s
+1	j
 --- 9. ALTER of the query
 OK
 (ACCESS_DENIED)
