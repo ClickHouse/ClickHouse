@@ -4113,6 +4113,10 @@ try
             int pool_size = server_settings[ServerSetting::distributed_ddl_pool_size];
             if (pool_size < 1)
                 throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND, "distributed_ddl.pool_size should be greater then 0");
+            if (ddl_queue_path.empty())
+                throw Exception(ErrorCodes::INVALID_CONFIG_PARAMETER, "distributed_ddl.path should not be empty");
+            if (ddl_replicas_path.empty())
+                throw Exception(ErrorCodes::INVALID_CONFIG_PARAMETER, "distributed_ddl.replicas_path should not be empty");
             global_context->setDDLWorker(
                 std::make_unique<DDLWorker>(
                     pool_size,
