@@ -1890,13 +1890,19 @@ class JobConfigs:
         allow_failure=False,
     )
     # The merge-queue counterpart of `integration_test_targeted_pr_jobs`, on the only
-    # build the queue makes. See `ci/workflows/merge_queue.py`.
+    # build the queue makes. See `ci/workflows/merge_queue.py`. Split into 2 batches that
+    # each run under the budget of the queue (`MERGE_QUEUE_TARGETED_CHECK_TIME_LIMIT`):
+    # one job with a 10-minute budget ran 18 to 25 of a selection of 100 modules. A
+    # second batch the selection does not need skips itself (`split_targeted_batches`).
     integration_test_targeted_mq_jobs = common_integration_test_job_config.parametrize(
-        Job.ParamSet(
-            parameter="amd_release, targeted",
-            runs_on=RunnerLabels.AMD_MEDIUM,
-            requires=[ArtifactNames.CH_AMD_RELEASE],
-        )
+        *[
+            Job.ParamSet(
+                parameter=f"amd_release, targeted, {batch}/2",
+                runs_on=RunnerLabels.AMD_MEDIUM,
+                requires=[ArtifactNames.CH_AMD_RELEASE],
+            )
+            for batch in range(1, 3)
+        ]
     )
     # Keeper stress job config — shared by PR and nightly workflows.
     # Mode (PR vs nightly faults vs nightly no-faults) is determined inside the job
