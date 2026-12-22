@@ -17,7 +17,7 @@
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/TypeTree.h>
 #include <Common/FieldVisitorToCastedLiteral.h>
-#include <Parsers/parseFieldFromCastedLiteral.h>
+#include <DataTypes/parseFieldFromCastedLiteral.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/Operators.h>
