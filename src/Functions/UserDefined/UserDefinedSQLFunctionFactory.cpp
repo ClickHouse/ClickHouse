@@ -250,12 +250,15 @@ bool UserDefinedSQLFunctionFactory::registerFunction(const ContextMutablePtr & c
 
     try
     {
+        auto & loader = current_context->getUserDefinedSQLObjectsStorage();
+        if (!throw_if_exists && !replace_if_exists && loader.has(function_name))
+            return false;
+
         auto & wasm_factory = UserDefinedWebAssemblyFunctionFactory::instance();
         std::optional<UserDefinedWebAssemblyFunctionFactory::RegisteredFunction> wasm_function;
         if (create_function_query->as<ASTCreateWasmFunctionQuery>())
             wasm_function = wasm_factory.prepareFunction(create_function_query, current_context->getWasmModuleManager());
 
-        auto & loader = current_context->getUserDefinedSQLObjectsStorage();
         bool stored = loader.storeObject(
             current_context,
             UserDefinedSQLObjectType::Function,
