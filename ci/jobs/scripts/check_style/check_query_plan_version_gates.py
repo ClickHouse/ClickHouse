@@ -89,7 +89,8 @@ def main():
     for path in source_files():
         with open(path, errors="replace") as f:
             text = without_comments(f.read())
-        if "QUERY_PLAN_SERIALIZATION_VERSION" not in text and "StepVersions" not in text:
+        # A registration can pass the step versions as an initializer, without the name `StepVersions`.
+        if not any(s in text for s in ("QUERY_PLAN_SERIALIZATION_VERSION", "StepVersions", "registerStep")):
             continue
 
         gate_spans = []
