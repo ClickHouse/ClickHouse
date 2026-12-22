@@ -54,7 +54,7 @@ bool isUnsafeToDuplicate(const QueryTreeNodePtr & node)
 
     /// Only check ORDINARY functions, WINDOW/AGGREGATE functions need
     /// to have their children checked instead, so we fall through to the recursive check.
-    if (auto * function = node->as<FunctionNode>(); function && function->isOrdinaryFunction())
+    if (auto * function = node->as<FunctionNode>(); function && function->isOrdinaryCall())
     {
         auto function_base = function->getFunctionOrThrow();
         if (!function_base->isDeterministicInScopeOfQuery() || function_base->isStateful() || function_base->hasObservableSideEffects())
@@ -175,8 +175,15 @@ public:
 
         /// The rest of the query was built around the result type of `arrayExists`, so skip the rewrite if it would change
         /// (for example, a `Nullable` haystack makes `like` return `Nullable(UInt8)`).
-        if (!replacement_node->getResultType()->equals(*node->getResultType()))
+        /// With `group_by_use_nulls`, the projection holds a copy of a grouping key converted to `Nullable`
+        /// (`FunctionNode::convertToNullable`) next to the key itself, and the planner matches the two by name.
+        /// So compare the type before that conversion, which is the same in every copy, and convert the replacement
+        /// the same way: then either every copy is rewritten to the same expression, or none is.
+        if (!replacement_node->getResultType()->equals(*array_exists_function_node->getFunctionOrThrow()->getResultType()))
             return;
+
+        if (array_exists_function_node->isConvertedToNullable())
+            replacement_node->convertToNullable();
 
         node = std::move(replacement_node);
     }
