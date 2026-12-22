@@ -10,7 +10,7 @@ from pyiceberg.partitioning import PartitionField, PartitionSpec
 from pyiceberg.schema import NestedField, Schema
 from pyiceberg.transforms import TruncateTransform
 from pyiceberg.typedef import Record
-from pyiceberg.types import BinaryType, LongType
+from pyiceberg.types import BinaryType, IntegerType, LongType
 
 from helpers.config_cluster import minio_access_key, minio_secret_key
 from helpers.iceberg_utils import get_uuid_str
@@ -88,11 +88,14 @@ SETTINGS catalog_type='rest', warehouse='demo', storage_endpoint='http://minio1:
     return database
 
 
-def append_with_partition(table, rows, partition_value):
-    """Appends `rows` in a data file whose recorded partition value is `partition_value`, without column statistics."""
-    arrow_table = pa.Table.from_pylist(
+def binary_rows(rows):
+    return pa.Table.from_pylist(
         [{"id": row[0], "p": row[1]} for row in rows], schema=ARROW_SCHEMA
     )
+
+
+def append_with_partition(table, arrow_table, *partition_values):
+    """Appends `arrow_table` in a data file whose recorded partition is `partition_values`, without column statistics."""
     with table.transaction() as transaction:
         with transaction.update_snapshot().fast_append() as append:
             for data_file in _dataframe_to_data_files(
@@ -104,7 +107,7 @@ def append_with_partition(table, rows, partition_value):
                         content=data_file.content,
                         file_path=data_file.file_path,
                         file_format=data_file.file_format,
-                        partition=Record(partition_value),
+                        partition=Record(*partition_values),
                         record_count=data_file.record_count,
                         file_size_in_bytes=data_file.file_size_in_bytes,
                         spec_id=table.spec().spec_id,
@@ -201,7 +204,7 @@ def test_binary_truncate_partition_recorded_by_older_versions(
         )
     append_with_partition(
         catalog.load_table(identifier),
-        [(2, b"\xc3\xa9AB"), (3, b"\xc3\xa9AC")],
+        binary_rows([(2, b"\xc3\xa9AB"), (3, b"\xc3\xa9AC")]),
         b"\xc3\xa9A",
     )
 
@@ -279,3 +282,108 @@ def test_binary_truncate_partition_recorded_by_older_versions(
     ) == [b"\xc3\xa9", b"\xc3\xa9A", b"\xc3\xa9A"]
     assert ids_where("1", 1) == "[1,30]"
     assert scan_ids() == [1, 30]
+
+    # A literal key is not cut: `abc` names no partition of `truncate[2]`.
+    instance.query(
+        f"ALTER TABLE {table_expression} DROP PARTITION 'abc'", settings=WRITE_SETTINGS
+    )
+    assert ids_where("1", 1) == "[1,30]"
+
+    # With the width 3 `icebergTruncate` gives `éA`, which names no partition of `truncate[2]`.
+    instance.query(
+        f"ALTER TABLE {table_expression} DROP PARTITION tuple(icebergTruncate(3, unhex('C3A941')))",
+        settings=WRITE_SETTINGS,
+    )
+    assert ids_where("1", 1) == "[1,30]"
+    assert partition_values(catalog.load_table(identifier), ManifestContent.DATA) == [
+        b"ab",
+        b"\xc3\xa9",
+        b"\xc3\xa9",
+        b"\xc3\xa9A",
+    ]
+
+    # `icebergTruncate` gives the key `éA`. The partition `é` holds the data files of both writers.
+    instance.query(
+        f"ALTER TABLE {table_expression} DROP PARTITION tuple(icebergTruncate(2, unhex('C3A94130')))",
+        settings=WRITE_SETTINGS,
+    )
+    assert ids_where("1", 1) == "[1]"
+    assert scan_ids() == [1]
+
+
+def test_binary_truncate_partition_with_an_int_field_recorded_by_older_versions(
+    started_cluster_iceberg_no_spark,
+):
+    """A data file of an older version records `éA` for `truncate[2]` of the `binary` value `éA0`.
+    It records the 32-bit key 2147483646 for `truncate[10]` of the `int` value -2147483648.
+    """
+    cluster = started_cluster_iceberg_no_spark
+    instance = cluster.instances["node1"]
+    namespace = f"clickhouse_{uuid.uuid4()}"
+    catalog = load_catalog_impl(cluster)
+
+    identifier = f"{namespace}.t_binary_truncate_with_an_int_field"
+    arrow_schema = pa.schema(
+        [
+            pa.field("id", pa.int64(), nullable=True),
+            pa.field("p", pa.binary(), nullable=True),
+            pa.field("i", pa.int32(), nullable=True),
+        ]
+    )
+    table = catalog.create_table(
+        identifier=identifier,
+        schema=Schema(
+            NestedField(field_id=1, name="id", field_type=LongType(), required=False),
+            NestedField(field_id=2, name="p", field_type=BinaryType(), required=False),
+            NestedField(field_id=3, name="i", field_type=IntegerType(), required=False),
+        ),
+        location=f"s3://warehouse-rest/{namespace}",
+        partition_spec=PartitionSpec(
+            PartitionField(
+                source_id=2,
+                field_id=1000,
+                transform=TruncateTransform(2),
+                name="p_trunc",
+            ),
+            PartitionField(
+                source_id=3,
+                field_id=1001,
+                transform=TruncateTransform(10),
+                name="i_trunc",
+            ),
+        ),
+    )
+    table.append(
+        pa.Table.from_pylist([{"id": 1, "p": b"abc", "i": 5}], schema=arrow_schema)
+    )
+    append_with_partition(
+        catalog.load_table(identifier),
+        pa.Table.from_pylist(
+            [{"id": 2, "p": b"\xc3\xa9A0", "i": -2147483648}], schema=arrow_schema
+        ),
+        b"\xc3\xa9A",
+        2147483646,
+    )
+
+    table_expression = f"{create_database(instance)}.`{identifier}`"
+    assert (
+        instance.query(
+            f"SELECT arraySort(groupArray(id)) FROM {table_expression}"
+        ).strip()
+        == "[1,2]"
+    )
+
+    instance.query(
+        f"ALTER TABLE {table_expression} DROP PARTITION tuple(icebergTruncate(2, unhex('C3A94130')), 2147483646)",
+        settings=WRITE_SETTINGS,
+    )
+    assert (
+        instance.query(
+            f"SELECT arraySort(groupArray(id)) FROM {table_expression}"
+        ).strip()
+        == "[1]"
+    )
+    assert [
+        row["id"]
+        for row in catalog.load_table(identifier).scan().to_arrow().to_pylist()
+    ] == [1]

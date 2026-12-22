@@ -25,6 +25,7 @@
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergMetadata.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergTableStatisticsNdv.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergWrites.h>
+#include <Storages/ObjectStorage/DataLakes/Iceberg/ManifestFilesPruning.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/MetadataGenerator.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/SchemaProcessor.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/SnapshotWriter.h>
@@ -101,6 +102,18 @@ bool partitionEquals(const Row & lhs, const Row & rhs)
     return true;
 }
 
+/// The recorded key of a data file of an older version is compared by its value of the spec, see `BinaryTruncate`.
+Row restoreBinaryTruncates(Row key, const std::vector<BinaryTruncate> & binary_truncates)
+{
+    for (const auto & binary_truncate : binary_truncates)
+    {
+        if (binary_truncate.tuple_index >= key.size())
+            continue;
+        binary_truncate.restore(key[binary_truncate.tuple_index]);
+    }
+    return key;
+}
+
 /// For W <= 2^30, an integer `truncate[W]` key in `int` range that is not a multiple of W is the 32-bit wrap Iceberg records
 /// for an `int` column (2147483646) of the `long` key that `icebergTruncate` and older ClickHouse versions give (-2147483650).
 /// Wider keys are compared as recorded: Java's 32-bit overflow also gives such keys for other partitions.
@@ -144,7 +157,8 @@ void validateDropPartitionAST(const ASTPartition & ast, const PartitionCommand &
 /// partition-key value; the `PARTITION BY` aliases such as `toYearNumSinceEpoch`
 /// evaluate as the matching `iceberg*` transform). Each resulting `Field` is then coerced to the
 /// corresponding partition-result type via `convertFieldToTypeOrThrow`.
-Row parsePartitionTuple(const IAST & value_ast, const DataTypes & partition_types, ContextPtr context)
+Row parsePartitionTuple(
+    const IAST & value_ast, const DataTypes & partition_types, const std::vector<BinaryTruncate> & binary_truncates, ContextPtr context)
 {
     const auto partitions_fields_count = partition_types.size();
     auto wrong_partition_fields_count = [&](size_t got)
@@ -204,6 +218,18 @@ Row parsePartitionTuple(const IAST & value_ast, const DataTypes & partition_type
         /// A literal alone keeps its type: `true` is a `Bool`, which a tuple reads back as `UInt64`.
         const Field value = args[i]->as<ASTLiteral>() ? evaluateConstantExpression(args[i], context).first : field.front();
         out[i] = convertFieldToTypeOrThrow(value, *partition_types[i]);
+    }
+
+    /// `icebergTruncate` with the literal width of the spec cuts a `binary` value by code points, as older versions did.
+    for (const auto & binary_truncate : binary_truncates)
+    {
+        const auto * function = args.at(binary_truncate.tuple_index)->as<ASTFunction>();
+        if (!function || function->name != "icebergTruncate" || !function->arguments || function->arguments->children.size() != 2)
+            continue;
+        const auto * width = function->arguments->children.front()->as<ASTLiteral>();
+        if (!width || !accurateEquals(width->value, Field(UInt64{binary_truncate.width})))
+            continue;
+        binary_truncate.restore(out[binary_truncate.tuple_index]);
     }
     return out;
 }
@@ -405,6 +431,11 @@ std::optional<AlterDropPartitionExecutor::SnapshotState> AlterDropPartitionExecu
 
     std::tie(state.partition_types, state.truncate_widths)
         = resolvePartitionTypes(*state.partition_spec, *current_schema, *components.schema_processor, state.schema_id, context);
+    state.binary_truncates = getBinaryTruncates(
+        buildPartitionKeyFromSpec(state.partition_spec->getArray(f_fields), state.schema_id, *components.schema_processor, context)
+            .partition_specification,
+        *components.schema_processor,
+        state.schema_id);
 
     if (state.partition_types.size() != state.partition_columns.size())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Partitions types count doesn't match with number of partition columns");
@@ -421,8 +452,9 @@ AlterDropPartitionExecutor::discoverTargetFilePaths(const SnapshotState & state,
     bool has_equality_deletes = false;
     auto matches = [&](const ProcessedManifestFileEntryPtr & entry)
     {
-        target_recorded = target_recorded || partitionEquals(entry->normalized_partition_key_value, target_partition);
-        return partitionEquals(canonicalPartitionKey(entry->normalized_partition_key_value, state.truncate_widths), canonical_target);
+        const Row recorded = restoreBinaryTruncates(entry->normalized_partition_key_value, state.binary_truncates);
+        target_recorded = target_recorded || partitionEquals(recorded, target_partition);
+        return partitionEquals(canonicalPartitionKey(recorded, state.truncate_widths), canonical_target);
     };
 
     TargetFilePaths targets;
@@ -516,7 +548,8 @@ AlterDropPartitionExecutor::buildDropPlan(const SnapshotState & state, const Tar
                 continue;
             }
 
-            assert_on_ambigious_partition_key(canonicalPartitionKey(entry->normalized_partition_key_value, state.truncate_widths));
+            assert_on_ambigious_partition_key(canonicalPartitionKey(
+                restoreBinaryTruncates(entry->normalized_partition_key_value, state.binary_truncates), state.truncate_widths));
 
             ++entries_to_remove;
             unprocessed_target_file_paths.erase(storage_path);
@@ -859,7 +892,7 @@ void AlterDropPartitionExecutor::run()
         }
         SnapshotState & state = *state_opt;
 
-        const auto target_partition = parsePartitionTuple(*partition_ast.value, state.partition_types, context);
+        const auto target_partition = parsePartitionTuple(*partition_ast.value, state.partition_types, state.binary_truncates, context);
 
         if (attempt == 0)
         {
