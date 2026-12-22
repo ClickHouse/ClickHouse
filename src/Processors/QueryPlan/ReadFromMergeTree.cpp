@@ -2405,6 +2405,12 @@ static void capStreamsByReadBytes(
         log);
 }
 
+static bool readsDistinctJSONPathsSubcolumn(const Names & column_names)
+{
+    const String suffix = String(".") + DataTypeObject::SPECIAL_SUBCOLUMN_NAME_FOR_DISTINCT_PATHS_CALCULATION;
+    return std::ranges::any_of(column_names, [&](const String & name) { return name.ends_with(suffix); });
+}
+
 Pipe ReadFromMergeTree::spreadMarkRangesAmongStreams(
     RangesInDataParts && parts_with_ranges,
     const MergeTreeIndexBuildContextPtr & index_build_context,
@@ -2537,7 +2543,8 @@ Pipe ReadFromMergeTree::spreadMarkRangesAmongStreams(
         !query_info.row_level_filter &&
         !query_info.prewhere_info &&
         !reader_settings.use_query_condition_cache && /// the query condition cache produces incorrect results with intersecting ranges
-        !isVectorColumnReplaced()) /// Vector search optimization needs ranges & offsets to be stable
+        !isVectorColumnReplaced() && /// Vector search optimization needs ranges & offsets to be stable
+        !readsDistinctJSONPathsSubcolumn(column_names)) /// its paths are in the first row of a block, which the layer filter can drop
     {
         NameSet column_names_set(column_names.begin(), column_names.end());
         Names in_order_column_names_to_read(column_names);
@@ -3772,6 +3779,128 @@ void ReadFromMergeTree::copyJoinRuntimeFilterIndexAnalysisDescriptors(const Read
 {
     for (const auto & descr : replaced_step.join_runtime_filters_for_index_analysis)
         addJoinRuntimeFilterIndexAnalysisOnDataRead(descr);
+}
+
+ReadFromMergeTree::RuntimeFilterPruning ReadFromMergeTree::makeRuntimeFilterPruning(
+    const RuntimeFilterLookupPtr & lookup,
+    const VectorWithMemoryTracking<RuntimeFilterIndexAnalysisDescriptor> & descriptors,
+    const StorageMetadataPtr & metadata,
+    const MergeTreeSettings & storage_settings,
+    bool use_skip_indexes,
+    bool part_starting_offsets_known,
+    const ContextPtr & local_context)
+{
+    RuntimeFilterPruning pruning;
+    if (!lookup || descriptors.empty())
+        return pruning;
+
+    const auto & settings = local_context->getSettingsRef();
+    std::unordered_set<String> ignored_index_names; // STYLE_CHECK_ALLOW_STD_CONTAINERS -- assigned from `parseIdentifiersOrStringLiteralsToSet`, which returns std::unordered_set
+    if (settings[Setting::ignore_data_skipping_indexes].changed)
+        ignored_index_names = parseIdentifiersOrStringLiteralsToSet(settings[Setting::ignore_data_skipping_indexes].toString(), settings);
+
+    const bool global_row_index_usable = part_starting_offsets_known && isRuntimeFilterGlobalRowIndexUsable(*metadata);
+    const auto & pk_columns = metadata->getPrimaryKey().column_names;
+    VectorWithMemoryTracking<RuntimeFilterIndexAnalysisDescriptor> key_descriptors;
+    VectorWithMemoryTracking<RuntimeFilterIndexAnalysisDescriptor> global_row_index_descriptors;
+    /// The filters that prune by something.
+    VectorWithMemoryTracking<String> pruning_filter_ids;
+    UnorderedSetWithMemoryTracking<String> seen_index_names;
+    for (const auto & descr : descriptors)
+    {
+        if (descr.isGlobalRowIndex())
+        {
+            if (global_row_index_usable)
+            {
+                global_row_index_descriptors.push_back(descr);
+                pruning_filter_ids.push_back(descr.filter_id);
+            }
+            continue;
+        }
+
+        /// The predicate on the join keys has a term for every key, even one that prunes nothing.
+        key_descriptors.push_back(descr);
+
+        /// A key in the primary key prunes by it, not by the skip indexes.
+        if (descr.readsAnyOf(pk_columns))
+        {
+            pruning.prune_primary_key = true;
+            pruning_filter_ids.push_back(descr.filter_id);
+            continue;
+        }
+        if (!use_skip_indexes)
+            continue;
+        bool prunes_by_skip_index = false;
+        for (const auto & index : metadata->getSecondaryIndices())
+        {
+            if (ignored_index_names.contains(index.name))
+                continue;
+            if (index.type != "minmax" && index.type != "set" && index.type != "bloom_filter")
+                continue;
+            if (!descr.readsAnyOf(index.column_names))
+                continue;
+            prunes_by_skip_index = true;
+            if (seen_index_names.insert(index.name).second)
+                pruning.skip_indexes.push_back(MergeTreeIndexFactory::instance().get(metadata, index, storage_settings));
+        }
+        if (prunes_by_skip_index)
+            pruning_filter_ids.push_back(descr.filter_id);
+    }
+
+    if (!key_descriptors.empty())
+    {
+        pruning.key_predicate_builder = [lookup, key_descriptors, local_context](ActionsDAG & dag) -> const ActionsDAG::Node *
+        {
+            return buildRuntimeRangePredicate(*lookup, key_descriptors, dag, local_context);
+        };
+
+        /// A `bloom_filter` index answers an `IN` of few values only; a large set or a range is not worth its read.
+        const UInt64 bloom_filter_in_cap = settings[Setting::join_runtime_filter_exact_values_limit] / 100;
+        pruning.skip_index_filter
+            = [lookup, keys = std::move(key_descriptors), bloom_filter_in_cap](const IMergeTreeIndex & index) -> bool
+        {
+            if (index.index.type != "bloom_filter")
+                return true;
+            for (const auto & descr : keys)
+            {
+                if (!descr.readsAnyOf(index.index.column_names))
+                    continue;
+                auto filter = lookup->find(descr.filter_id);
+                if (!filter)
+                    return false;
+                auto values = filter->getRecordedKeyValues();
+                return values && values->size() <= bloom_filter_in_cap;
+            }
+            return false;
+        };
+    }
+
+    if (!global_row_index_descriptors.empty())
+    {
+        pruning.global_row_index_predicate_builder
+            = [lookup, row_index_descriptors = std::move(global_row_index_descriptors), local_context](ActionsDAG & dag)
+            -> const ActionsDAG::Node *
+        {
+            return buildRuntimeRangePredicate(*lookup, row_index_descriptors, dag, local_context);
+        };
+    }
+
+    if (!pruning_filter_ids.empty())
+    {
+        pruning.filters_ready = [lookup, filter_ids = std::move(pruning_filter_ids)]
+        {
+            /// `find` also returns a filter that is still being built, which prunes nothing yet.
+            return std::ranges::all_of(
+                filter_ids,
+                [&](const String & filter_id)
+                {
+                    const auto filter = lookup->find(filter_id);
+                    return filter && filter->isReady();
+                });
+        };
+    }
+
+    return pruning;
 }
 
 void ReadFromMergeTree::buildPartitionPruningIndexes(
@@ -6888,15 +7017,11 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
         runtime_filter_lookup = query_context->getRuntimeFilterLookup();
 
     /// Now check if we have to use primary-key or skip indexes for join pruning
-    bool runtime_prune_primary_key = false;
-    bool runtime_prune_global_row_index = false;
     /// A masking policy rewrites columns at read time like a pending mutation, so the on-disk primary index
     /// does not describe the values the query sees and must not be used to prune granules during the read.
     const bool pending_mutations = mutations_snapshot->hasDataMutations() || mutations_snapshot->hasAlterMutations()
         || mutations_snapshot->hasPatchParts() || data.hasEnabledMaskingPolicies(context);
-    MergeTreeIndices runtime_skip_indexes;
-    /// The JOIN runtime filters that the read prunes by: through the primary key, the global row index or a skip index.
-    VectorWithMemoryTracking<String> runtime_pruning_filter_ids;
+    RuntimeFilterPruning runtime_filter_pruning;
     if (context->getSettingsRef()[Setting::use_skip_indexes_on_data_read]
         && runtime_filter_lookup
         && !runtime_filters_for_data_read.empty()
@@ -6923,55 +7048,20 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
         const bool collect_skip_indexes = context->getSettingsRef()[Setting::use_skip_indexes]
             && (!query_info.isFinal() || context->getSettingsRef()[Setting::use_skip_indexes_if_final]);
 
-        /// Need to check ignore_data_skipping_indices
-        std::unordered_set<String> ignored_index_names; // STYLE_CHECK_ALLOW_STD_CONTAINERS -- assigned from `parseIdentifiersOrStringLiteralsToSet`, which returns std::unordered_set
-        if (context->getSettingsRef()[Setting::ignore_data_skipping_indexes].changed)
-            ignored_index_names = parseIdentifiersOrStringLiteralsToSet(
-                context->getSettingsRef()[Setting::ignore_data_skipping_indexes].toString(),
-                context->getSettingsRef());
-
-        const auto & metadata = *storage_snapshot->metadata;
-        const auto & pk_columns = metadata.getPrimaryKey().column_names;
-        UnorderedSetWithMemoryTracking<String> seen_index_names;
-        for (const auto & descr : runtime_filters_for_data_read)
-        {
-            if (descr.isGlobalRowIndex())
-            {
-                runtime_prune_global_row_index = isRuntimeFilterGlobalRowIndexUsable(metadata);
-                if (runtime_prune_global_row_index)
-                    runtime_pruning_filter_ids.push_back(descr.filter_id);
-                continue;
-            }
-            if (descr.readsAnyOf(pk_columns))
-            {
-                runtime_prune_primary_key = true;
-                runtime_pruning_filter_ids.push_back(descr.filter_id);
-                continue;
-            }
-            if (!collect_skip_indexes)
-                continue;
-            bool prunes_by_skip_index = false;
-            for (const auto & index : metadata.getSecondaryIndices())
-            {
-                if (ignored_index_names.contains(index.name))
-                    continue;
-                if (index.type != "minmax" && index.type != "set" && index.type != "bloom_filter")
-                    continue;
-                if (!descr.readsAnyOf(index.column_names))
-                    continue;
-                prunes_by_skip_index = true;
-                if (seen_index_names.insert(index.name).second)
-                    runtime_skip_indexes.push_back(MergeTreeIndexFactory::instance().get(storage_snapshot->metadata, index, *data_settings));
-            }
-            if (prunes_by_skip_index)
-                runtime_pruning_filter_ids.push_back(descr.filter_id);
-        }
+        runtime_filter_pruning = makeRuntimeFilterPruning(
+            runtime_filter_lookup,
+            runtime_filters_for_data_read,
+            storage_snapshot->metadata,
+            *data_settings,
+            collect_skip_indexes,
+            /*part_starting_offsets_known=*/true,
+            context);
 
         /// A read that gets here with something to prune kept its descriptors through every rebuild of the
         /// step, which is the invariant the parallel-replicas paths kept breaking; the granule counters only
         /// move once a granule is actually examined, which depends on the coordinator's assignment and on
         /// the filter being ready, so they cannot stand in for it.
-        if (runtime_prune_primary_key || runtime_prune_global_row_index || !runtime_skip_indexes.empty())
+        if (runtime_filter_pruning.prunesAnything())
             ProfileEvents::increment(ProfileEvents::RuntimeFilterIndexAnalysisReads);
     }
 
@@ -7009,58 +7099,6 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
         }
     }
 
-    /// Use a callback to isolate MergeTreeReader from JoinRuntimeFilter. The global row index descriptors get a predicate
-    /// of their own (see `MergeTreeSkipIndexReader::read`).
-    MergeTreeSkipIndexReader::DynamicPredicateBuilder dynamic_predicate_builder;
-    MergeTreeSkipIndexReader::DynamicPredicateBuilder global_row_index_predicate_builder;
-    MergeTreeSkipIndexReader::DynamicSkipIndexFilter dynamic_skip_index_filter;
-    if (runtime_filter_lookup && !runtime_filters_for_data_read.empty())
-    {
-        VectorWithMemoryTracking<RuntimeFilterIndexAnalysisDescriptor> key_descriptors;
-        VectorWithMemoryTracking<RuntimeFilterIndexAnalysisDescriptor> global_row_index_descriptors;
-        std::ranges::partition_copy(
-            runtime_filters_for_data_read,
-            std::back_inserter(global_row_index_descriptors),
-            std::back_inserter(key_descriptors),
-            &RuntimeFilterIndexAnalysisDescriptor::isGlobalRowIndex);
-
-        if (!key_descriptors.empty())
-            dynamic_predicate_builder =
-                [lookup = runtime_filter_lookup, descriptors = key_descriptors, ctx = context]
-                (ActionsDAG & dag) -> const ActionsDAG::Node *
-                {
-                    return buildRuntimeRangePredicate(*lookup, descriptors, dag, ctx);
-                };
-
-        if (!global_row_index_descriptors.empty())
-            global_row_index_predicate_builder =
-                [lookup = runtime_filter_lookup, descriptors = std::move(global_row_index_descriptors), ctx = context]
-                (ActionsDAG & dag) -> const ActionsDAG::Node *
-                {
-                    return buildRuntimeRangePredicate(*lookup, descriptors, dag, ctx);
-                };
-
-        const UInt64 bloom_filter_in_cap = context->getSettingsRef()[Setting::join_runtime_filter_exact_values_limit] / 100;
-        dynamic_skip_index_filter =
-            [lookup = runtime_filter_lookup, descriptors = std::move(key_descriptors), bloom_filter_in_cap]
-            (const IMergeTreeIndex & index) -> bool
-            {
-                if (index.index.type != "bloom_filter")
-                    return true;
-                for (const auto & descr : descriptors)
-                {
-                    if (!descr.readsAnyOf(index.index.column_names))
-                        continue;
-                    auto filter = lookup->find(descr.filter_id);
-                    if (!filter)
-                        return false;
-                    auto values = filter->getRecordedKeyValues();
-                    return values && values->size() <= bloom_filter_in_cap;
-                }
-                return false;
-            };
-    }
-
     if (supportsSkipIndexesOnDataRead())
     {
         UsefulSkipIndexes applicable_skip_indexes = indexes->skip_indexes;
@@ -7084,10 +7122,10 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
                 context->getIndexUncompressedCache(),
                 context->getVectorSimilarityIndexCache(),
                 reader_settings,
-                dynamic_predicate_builder,
-                runtime_prune_primary_key,
-                runtime_skip_indexes,
-                dynamic_skip_index_filter,
+                runtime_filter_pruning.key_predicate_builder,
+                runtime_filter_pruning.prune_primary_key,
+                runtime_filter_pruning.skip_indexes,
+                runtime_filter_pruning.skip_index_filter,
                 context,
                 getLogger("MergeTreeSkipIndexReader"));
         }
@@ -7095,7 +7133,7 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
 
     /// Need a reader if the join runtime filter selected something to prune.
     /// The flags stay unset when the guard above bails (setting off or pending mutations).
-    if (!skip_index_reader && (runtime_prune_primary_key || runtime_prune_global_row_index || !runtime_skip_indexes.empty()))
+    if (!skip_index_reader && runtime_filter_pruning.prunesAnything())
     {
         skip_index_reader = std::make_shared<MergeTreeSkipIndexReader>(
             UsefulSkipIndexes{},
@@ -7106,10 +7144,10 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
             context->getIndexUncompressedCache(),
             context->getVectorSimilarityIndexCache(),
             reader_settings,
-            dynamic_predicate_builder,
-            runtime_prune_primary_key,
-            runtime_skip_indexes,
-            dynamic_skip_index_filter,
+            runtime_filter_pruning.key_predicate_builder,
+            runtime_filter_pruning.prune_primary_key,
+            runtime_filter_pruning.skip_indexes,
+            runtime_filter_pruning.skip_index_filter,
             context,
             getLogger("MergeTreeSkipIndexReader"));
     }
@@ -7134,28 +7172,15 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
             getLogger("MergeTreeSkipIndexReader"));
     }
 
-    if (skip_index_reader && runtime_prune_global_row_index && global_row_index_predicate_builder)
-        skip_index_reader->setGlobalRowIndexPruning(std::move(global_row_index_predicate_builder));
+    if (skip_index_reader && runtime_filter_pruning.global_row_index_predicate_builder)
+        skip_index_reader->setGlobalRowIndexPruning(std::move(runtime_filter_pruning.global_row_index_predicate_builder));
 
     if (skip_index_reader && top_k_primary_key_column_position)
         skip_index_reader->setTopKPrimaryKeyPruning(*top_k_primary_key_column_position, top_k_filter_info->threshold_tracker);
 
     /// A part opened before the JOIN runtime filters arrived is pruned by its tasks that start after they do.
-    if (skip_index_reader && runtime_filter_lookup && !runtime_pruning_filter_ids.empty())
-    {
-        skip_index_reader->setRuntimeFiltersReadyCheck(
-            [lookup = runtime_filter_lookup, filter_ids = std::move(runtime_pruning_filter_ids)]
-            {
-                /// `find` also returns a filter that is still being built, which prunes nothing yet.
-                return std::ranges::all_of(
-                    filter_ids,
-                    [&](const String & filter_id)
-                    {
-                        const auto filter = lookup->find(filter_id);
-                        return filter && filter->isReady();
-                    });
-            });
-    }
+    if (skip_index_reader && runtime_filter_pruning.filters_ready)
+        skip_index_reader->setRuntimeFiltersReadyCheck(std::move(runtime_filter_pruning.filters_ready));
 
     /// Account SelectedRanges / SelectedMarks here, once all reader-creation paths above have
     /// run. When a read-time skip-index reader is installed (the use_skip_indexes_on_data_read
