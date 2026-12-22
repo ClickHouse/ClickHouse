@@ -94,4 +94,29 @@ WITH c AS MATERIALIZED (SELECT 1 AS i)
 SELECT (WITH c AS MATERIALIZED (SELECT (1 IN c, 2 IN c) AS t) SELECT * FROM c);
 WITH c AS MATERIALIZED (SELECT i + 1 AS i FROM c)
 SELECT (WITH c AS (SELECT (2 IN c, 3 IN c)) SELECT * FROM c);
+
+-- The same in `FROM` (https://github.com/ClickHouse/ClickHouse/issues/143702): the body of the outer
+-- materialized CTE must read the table `c`, not recurse into itself (`TOO_DEEP_SUBQUERIES`).
+SELECT 'nested same name in FROM';
+WITH c AS MATERIALIZED (SELECT i + 1 AS i FROM c)
+SELECT count()
+FROM
+(
+    WITH c AS (SELECT i FROM c)
+    SELECT i FROM c
+);
+WITH c AS MATERIALIZED (SELECT i + 1 AS i FROM c)
+SELECT * FROM (WITH c AS (SELECT i FROM c) SELECT l.i, r.i FROM c AS l, c AS r);
+WITH c AS (SELECT i + 1 AS i FROM c)
+SELECT * FROM (WITH c AS (SELECT i FROM c) SELECT l.i, r.i FROM c AS l, c AS r)
+SETTINGS enable_materialized_cte = 0;
+WITH c AS MATERIALIZED (SELECT 1 AS i)
+SELECT (WITH c AS (SELECT (SELECT max(i) FROM c) AS a, (SELECT max(i) FROM c) AS b) SELECT (a, b) FROM c);
+
+-- A dead branch that throws while resolving the CTE body in `FROM` must not hide the CTE either.
+SELECT 'dead branch in FROM';
+WITH c AS MATERIALIZED (SELECT x AS i)
+SELECT if(1, (WITH 1 AS x SELECT max(i) FROM c), (SELECT max(i) FROM c));
+WITH c AS MATERIALIZED (SELECT x AS i)
+SELECT multiIf(1, (WITH 1 AS x SELECT max(i) FROM c), (SELECT max(i) FROM c));
 DROP TABLE c;

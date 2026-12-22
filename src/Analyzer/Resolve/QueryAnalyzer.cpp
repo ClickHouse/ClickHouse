@@ -1795,8 +1795,8 @@ IdentifierResolveResult QueryAnalyzer::tryResolveIdentifierFromCTE(
     /// With `analyzer_compatibility_allow_cte_redefinition` a name can have several definitions; the latest one
     /// not being resolved wins, so a redefinition reads the previous definition and the query body the last one.
     auto & cte_nodes = cte_nodes_it->second;
-    /// Every site that marks a scope-map CTE node as being resolved updates both sets. With one definition keep the
-    /// structural check: the materialized-CTE expression site inserts a clone, which only identity would miss.
+    /// Every site that marks a scope-map CTE node as being resolved updates both sets. With one definition the check is
+    /// structural, so a definition equal to one being resolved in another scope is skipped too.
     const bool several_definitions = cte_nodes.size() > 1;
     auto cte_node_it = std::find_if(cte_nodes.rbegin(), cte_nodes.rend(), [this, several_definitions](const QueryTreeNodePtr & node)
     {
@@ -8147,28 +8147,26 @@ void QueryAnalyzer::resolveQueryJoinTreeNode(QueryTreeNodePtr & join_tree_node, 
                 /// name refers to a table of that name, not to the CTE. The body is resolved at every reference
                 /// site (each clone gets its own copy), so the CTE is hidden at every site.
                 const auto & cte_name = materialized_cte_ptr->cte_name;
-                QueryTreeNodes cte_map_nodes;
-                for (auto * s = &scope; s; s = s->parent_scope)
+                auto cte_definition = findCTEDefinitionInScopes(cte_name, scope);
+                if (cte_definition)
                 {
-                    auto it = s->cte_name_to_query_node.find(cte_name);
-                    if (it != s->cte_name_to_query_node.end())
-                    {
-                        cte_map_nodes = it->second;
-                        break;
-                    }
+                    ctes_in_resolve_process.insert(cte_definition);
+                    cte_definitions_in_resolve_process.insert(cte_definition.get());
                 }
+
+                SCOPE_EXIT({
+                    if (cte_definition)
+                    {
+                        ctes_in_resolve_process.erase(cte_definition);
+                        cte_definitions_in_resolve_process.erase(cte_definition.get());
+                    }
+                });
 
                 /// Each clone gets a deep-cloned subquery (IQueryTreeNode::clone deep-clones children).
                 /// Use materialized_cte->storage (shared across clones) to distinguish first vs subsequent.
                 if (!materialized_cte_ptr->isStorageInitialized())
                 {
                     auto & subquery = table_node->getMaterializedCTESubquery();
-
-                    for (const auto & cte_map_node : cte_map_nodes)
-                    {
-                        ctes_in_resolve_process.insert(cte_map_node);
-                        cte_definitions_in_resolve_process.insert(cte_map_node.get());
-                    }
 
                     IdentifierResolveScope & subquery_scope = createIdentifierResolveScope(subquery, &scope);
                     subquery_scope.subquery_depth = scope.subquery_depth + 1;
@@ -8177,12 +8175,6 @@ void QueryAnalyzer::resolveQueryJoinTreeNode(QueryTreeNodePtr & join_tree_node, 
                         resolveQuery(subquery, subquery_scope);
                     else
                         resolveUnion(subquery, subquery_scope);
-
-                    for (const auto & cte_map_node : cte_map_nodes)
-                    {
-                        ctes_in_resolve_process.erase(cte_map_node);
-                        cte_definitions_in_resolve_process.erase(cte_map_node.get());
-                    }
 
                     checkMaterializedCTESubqueryIsNotCorrelated(subquery, cte_name, scope.scope_node);
 
@@ -8211,19 +8203,7 @@ void QueryAnalyzer::resolveQueryJoinTreeNode(QueryTreeNodePtr & join_tree_node, 
                     /// then reuse the existing storage.
                     auto & subquery = table_node->getMaterializedCTESubquery();
 
-                    for (const auto & cte_map_node : cte_map_nodes)
-                    {
-                        ctes_in_resolve_process.insert(cte_map_node);
-                        cte_definitions_in_resolve_process.insert(cte_map_node.get());
-                    }
-
                     resolveExpressionNode(subquery, scope, false /*allow_lambda_expression*/, true /*allow_table_expression*/, true /*ignore_alias=*/);
-
-                    for (const auto & cte_map_node : cte_map_nodes)
-                    {
-                        ctes_in_resolve_process.erase(cte_map_node);
-                        cte_definitions_in_resolve_process.erase(cte_map_node.get());
-                    }
 
                     /// A clone can resolve correlated even when the storage-initializing clone did not
                     /// (identifiers may bind to outer scope here). The first-reference branch above
