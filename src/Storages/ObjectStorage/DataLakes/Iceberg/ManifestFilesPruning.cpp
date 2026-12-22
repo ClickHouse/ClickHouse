@@ -19,6 +19,7 @@
 #include <Parsers/ASTLiteral.h>
 #include <IO/ReadHelpers.h>
 #include <Common/quoteString.h>
+#include <Common/UTF8Helpers.h>
 #include <fmt/ranges.h>
 
 #include <Interpreters/ExpressionActions.h>
@@ -200,6 +201,7 @@ ManifestFilesPruner::ManifestFilesPruner(
             require_ready_sets);
 
         int32_truncate_wraparounds = getInt32TruncateWraparounds(partition_specification, schema_processor, initial_schema_id);
+        binary_truncates = getBinaryTruncates(partition_specification, schema_processor, initial_schema_id);
     }
 
     UnorderedSetWithMemoryTracking<Int64> unbound_field_ids;
@@ -325,6 +327,35 @@ std::vector<Int32TruncateWraparound> getInt32TruncateWraparounds(
         const Int64 value = min_value - ((min_value % signed_width) + signed_width) % signed_width;
         if (value < min_value)
             result.push_back({static_cast<size_t>(field.tuple_index), value + (Int64{1} << 32), value, width <= (size_t{1} << 30)});
+    }
+    return result;
+}
+
+void BinaryTruncate::restore(DB::Field & value) const
+{
+    if (value.getType() != Field::Types::String)
+        return;
+
+    auto & bytes = value.safeGet<String>();
+    size_t code_points_end = 0;
+    for (size_t code_point = 0; code_point < width && code_points_end < bytes.size(); ++code_point)
+        code_points_end += UTF8::seqLength(static_cast<UInt8>(bytes[code_points_end]));
+
+    if (bytes.size() > width && code_points_end >= bytes.size())
+        bytes.resize(width);
+}
+
+std::vector<BinaryTruncate> getBinaryTruncates(
+    const PartitionSpecification & partition_specification, const IcebergSchemaProcessor & schema_processor, Int32 schema_id)
+{
+    std::vector<BinaryTruncate> result;
+    for (const auto & field : partition_specification)
+    {
+        const auto transform = parseTransformAndArgument(field.transform_name);
+        if (!transform || transform->argument.value_or(0) == 0 || field.tuple_index < 0
+            || !isTruncateOfBinary(field.transform_name, field.source_id, schema_processor, schema_id))
+            continue;
+        result.push_back({static_cast<size_t>(field.tuple_index), *transform->argument});
     }
     return result;
 }
@@ -556,6 +587,13 @@ PruningReturnStatus ManifestFilesPruner::canBePruned(
                     ambiguous_key |= !wraparound.exact;
                     field = wraparound.value;
                 }
+            }
+
+            for (const auto & binary_truncate : binary_truncates)
+            {
+                if (binary_truncate.tuple_index >= index_value.size())
+                    continue;
+                binary_truncate.restore(index_value[binary_truncate.tuple_index]);
             }
 
             bool can_be_true = ambiguous_key

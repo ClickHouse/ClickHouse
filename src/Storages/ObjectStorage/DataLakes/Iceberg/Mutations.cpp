@@ -124,7 +124,7 @@ struct DataFileWriteResultWithStats
 
 using DeletedPositionsByDataFile = std::map<String, roaring::Roaring64Map>;
 
-/// By data file path: the partition tuple index and the recorded value of each `truncate` field of a `long` column.
+/// By data file path: the partition tuple index and the recorded value of each `truncate` field of a `long` or `binary` column.
 using RecordedTruncateValues = UnorderedMapWithMemoryTracking<String, VectorWithMemoryTracking<std::pair<size_t, Field>>>;
 
 static Block getPositionDeleteFileSampleBlock()
@@ -1347,6 +1347,12 @@ void validateSnapshotForMutation(
         return spec_field->getValue<Int32>(f_source_id) == field.source_id
             && Poco::toLower(spec_field->getValue<String>(f_partition_transform)) == Poco::toLower(field.transform_name);
     };
+    const auto iceberg_types = IcebergSchemaProcessor::collectIcebergPrimitiveTypesById(getCurrentSchema(metadata)->getArray(f_fields));
+    auto is_binary = [&](Int32 source_id)
+    {
+        const auto type = iceberg_types.find(source_id);
+        return type != iceberg_types.end() && type->second == f_binary;
+    };
 
     auto manifest_list_path = IcebergPathFromMetadata::deserialize(current_snapshot->getValue<String>(f_manifest_list));
     auto manifest_list_entries = getManifestList(object_storage, persistent_table_components, context, manifest_list_path, log);
@@ -1385,10 +1391,16 @@ void validateSnapshotForMutation(
                 if (!source)
                     continue;
                 const WhichDataType source_type(removeNullable(source->type));
+                const auto & value = partition_value[partition_field.tuple_index];
+                /// An older ClickHouse version truncated a `binary` value by code points,
+                /// so the rows of its data file may truncate to another value.
+                if (is_binary(partition_field.source_id) && is_current_spec_field(partition_field))
+                    recorded_truncate_values[file_entry->parsed_entry->file_path_key.serialize()].emplace_back(
+                        partition_field.tuple_index, value);
+
                 if (!source_type.isInt32() && !source_type.isInt64())
                     continue;
 
-                const auto & value = partition_value[partition_field.tuple_index];
                 if (value.getType() != Field::Types::Int64)
                     continue;
 

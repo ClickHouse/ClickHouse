@@ -41,6 +41,7 @@ private:
         DB::KeyDescription partition_key;
         DB::KeyCondition condition;
         std::vector<Int32TruncateWraparound> int32_truncate_wraparounds;
+        std::vector<BinaryTruncate> binary_truncates;
         /// Index-aligned with the spec fields: the source column is one the name mapping leaves unbound.
         std::vector<bool> unbound_fields;
     };

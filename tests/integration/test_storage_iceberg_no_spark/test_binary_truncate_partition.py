@@ -4,10 +4,12 @@ import uuid
 
 import pyarrow as pa
 from pyiceberg.catalog import load_catalog
-from pyiceberg.manifest import ManifestContent
+from pyiceberg.io.pyarrow import _dataframe_to_data_files
+from pyiceberg.manifest import DataFile, ManifestContent
 from pyiceberg.partitioning import PartitionField, PartitionSpec
 from pyiceberg.schema import NestedField, Schema
 from pyiceberg.transforms import TruncateTransform
+from pyiceberg.typedef import Record
 from pyiceberg.types import BinaryType, LongType
 
 from helpers.config_cluster import minio_access_key, minio_secret_key
@@ -86,6 +88,30 @@ SETTINGS catalog_type='rest', warehouse='demo', storage_endpoint='http://minio1:
     return database
 
 
+def append_with_partition(table, rows, partition_value):
+    """Appends `rows` in a data file whose recorded partition value is `partition_value`, without column statistics."""
+    arrow_table = pa.Table.from_pylist(
+        [{"id": row[0], "p": row[1]} for row in rows], schema=ARROW_SCHEMA
+    )
+    with table.transaction() as transaction:
+        with transaction.update_snapshot().fast_append() as append:
+            for data_file in _dataframe_to_data_files(
+                table_metadata=table.metadata, df=arrow_table, io=table.io
+            ):
+                append.append_data_file(
+                    DataFile.from_args(
+                        _table_format_version=2,
+                        content=data_file.content,
+                        file_path=data_file.file_path,
+                        file_format=data_file.file_format,
+                        partition=Record(partition_value),
+                        record_count=data_file.record_count,
+                        file_size_in_bytes=data_file.file_size_in_bytes,
+                        spec_id=table.spec().spec_id,
+                    )
+                )
+
+
 def test_binary_truncate_partition(started_cluster_iceberg_no_spark):
     """`truncate[W]` keeps W bytes of an Iceberg `binary` value and W code points of a `string` value.
     ClickHouse reads both types as `String`, and must truncate a `binary` value by bytes
@@ -154,3 +180,102 @@ def test_binary_truncate_partition(started_cluster_iceberg_no_spark):
         row["id"]
         for row in catalog.load_table(identifier).scan().to_arrow().to_pylist()
     ) == [1, 3, 4]
+
+
+def test_binary_truncate_partition_recorded_by_older_versions(
+    started_cluster_iceberg_no_spark,
+):
+    """Older ClickHouse versions truncated a `binary` value by code points: for `truncate[2]` they recorded `éA` for `éAB`.
+    The first two bytes of such a value are the partition value of the spec, so its data file must not be skipped.
+    """
+    cluster = started_cluster_iceberg_no_spark
+    instance = cluster.instances["node1"]
+    namespace = f"clickhouse_{uuid.uuid4()}"
+    catalog = load_catalog_impl(cluster)
+
+    identifier = f"{namespace}.t_binary_truncate_recorded_by_older_versions"
+    table = create_binary_truncate_table(catalog, identifier, namespace)
+    for row in [(1, b"abc"), (4, b"\xc3\xa9AD")]:
+        table.append(
+            pa.Table.from_pylist([{"id": row[0], "p": row[1]}], schema=ARROW_SCHEMA)
+        )
+    append_with_partition(
+        catalog.load_table(identifier),
+        [(2, b"\xc3\xa9AB"), (3, b"\xc3\xa9AC")],
+        b"\xc3\xa9A",
+    )
+
+    table_expression = f"{create_database(instance)}.`{identifier}`"
+
+    def ids_where(condition, pruning):
+        return instance.query(
+            f"SELECT arraySort(groupArray(id)) FROM {table_expression} WHERE {condition}",
+            settings={"use_iceberg_partition_pruning": pruning},
+        ).strip()
+
+    def scan_ids():
+        return sorted(
+            row["id"]
+            for row in catalog.load_table(identifier).scan().to_arrow().to_pylist()
+        )
+
+    for condition, expected in (
+        ("p = unhex('C3A94142')", "[2]"),
+        ("p = unhex('C3A94144')", "[4]"),
+        ("p IN (unhex('C3A94143'), unhex('C3A94144'))", "[3,4]"),
+        ("p = unhex('616263')", "[1]"),
+    ):
+        for pruning in (0, 1):
+            assert ids_where(condition, pruning) == expected, (condition, pruning)
+
+    # Both data files of the partition `é` are skipped by the partition of `ab`.
+    query_id = f"binary_truncate_pruning_{uuid.uuid4().hex}"
+    instance.query(
+        f"SELECT count() FROM {table_expression} WHERE p = unhex('616263')",
+        query_id=query_id,
+    )
+    instance.query("SYSTEM FLUSH LOGS")
+    assert (
+        instance.query(
+            f"SELECT ProfileEvents['IcebergPartitionPrunedFiles'] FROM system.query_log WHERE query_id = '{query_id}' AND type = 'QueryFinish'"
+        ).strip()
+        == "2"
+    )
+
+    # A position delete file takes the partition value that its data file records.
+    instance.query(
+        f"DELETE FROM {table_expression} WHERE p = unhex('C3A94142')",
+        settings=WRITE_SETTINGS,
+    )
+    assert partition_values(
+        catalog.load_table(identifier), ManifestContent.DELETES
+    ) == [b"\xc3\xa9A"]
+    assert ids_where("1", 1) == "[1,3,4]"
+    assert scan_ids() == [1, 3, 4]
+
+    instance.query(
+        f"ALTER TABLE {table_expression} UPDATE id = 30 WHERE p = unhex('C3A94143')",
+        settings=WRITE_SETTINGS,
+    )
+    table = catalog.load_table(identifier)
+    assert partition_values(table, ManifestContent.DATA) == [
+        b"ab",
+        b"\xc3\xa9",
+        b"\xc3\xa9",
+        b"\xc3\xa9A",
+    ]
+    assert partition_values(table, ManifestContent.DELETES) == [
+        b"\xc3\xa9A",
+        b"\xc3\xa9A",
+    ]
+    assert ids_where("1", 1) == "[1,4,30]"
+    assert scan_ids() == [1, 4, 30]
+
+    instance.query(
+        f"DELETE FROM {table_expression} WHERE id = 4", settings=WRITE_SETTINGS
+    )
+    assert partition_values(
+        catalog.load_table(identifier), ManifestContent.DELETES
+    ) == [b"\xc3\xa9", b"\xc3\xa9A", b"\xc3\xa9A"]
+    assert ids_where("1", 1) == "[1,30]"
+    assert scan_ids() == [1, 30]

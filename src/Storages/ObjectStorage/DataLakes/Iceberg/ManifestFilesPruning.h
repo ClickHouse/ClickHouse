@@ -68,6 +68,20 @@ struct Int32TruncateWraparound
 std::vector<Int32TruncateWraparound> getInt32TruncateWraparounds(
     const PartitionSpecification & partition_specification, const IcebergSchemaProcessor & schema_processor, Int32 schema_id);
 
+/// Older ClickHouse versions recorded `leftUTF8(value, W)` for `truncate[W]` of a `binary` value. It has at most W code points as
+/// `leftUTF8` counts them, and a code point takes at least one byte. `restore` cuts only such a value that is longer than W bytes.
+/// Its first W bytes are the value of the spec. A value of at most W bytes is the value of the spec already.
+struct BinaryTruncate
+{
+    size_t tuple_index;
+    size_t width;
+
+    void restore(DB::Field & value) const;
+};
+
+std::vector<BinaryTruncate> getBinaryTruncates(
+    const PartitionSpecification & partition_specification, const IcebergSchemaProcessor & schema_processor, Int32 schema_id);
+
 /// NOTE: tricky part to support RENAME column.
 /// Takes ActionDAG representation of user's WHERE expression and
 /// renames columns to their original numeric ID's in iceberg.
@@ -89,6 +103,7 @@ private:
     const DB::KeyDescription * partition_key = nullptr;
     std::optional<DB::KeyCondition> partition_key_condition;
     std::vector<Int32TruncateWraparound> int32_truncate_wraparounds;
+    std::vector<BinaryTruncate> binary_truncates;
     /// The same key over Nullable inputs, for a partition tuple that holds NULL.
     std::optional<DB::KeyDescription> nullable_partition_key;
     std::optional<DB::KeyCondition> nullable_partition_key_condition;
