@@ -20,14 +20,19 @@ SELECT count(), sum(length(k)) FROM (SELECT k FROM t_lc_limit_by ORDER BY k LIMI
 
 SYSTEM FLUSH LOGS query_log;
 
+-- Read `system.query_log` with ordinary blocks: one row per block makes this read very slow on a busy server.
+SET max_block_size = 65536;
+
 WITH
     (
         SELECT memory_usage FROM system.query_log
-        WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '06251_base'
+        WHERE event_date >= yesterday() AND event_time >= now() - 600
+            AND current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '06251_base'
     ) AS base
 SELECT log_comment, memory_usage - base < 8000000
 FROM system.query_log
-WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment IN ('06251_asc', '06251_desc', '06251_negative')
+WHERE event_date >= yesterday() AND event_time >= now() - 600
+    AND current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment IN ('06251_asc', '06251_desc', '06251_negative')
 ORDER BY log_comment;
 
 DROP TABLE t_lc_limit_by;
