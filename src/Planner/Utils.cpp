@@ -1054,6 +1054,12 @@ ActionsDAG::NodeRawConstPtrs getConjunctsList(ActionsDAG::Node * predicate)
     return conjuncts;
 }
 
+static bool planHasCorrelatedExpressions(const QueryPlan::Node * node)
+{
+    return node->step->hasCorrelatedExpressions()
+        || std::ranges::any_of(node->children, [](const QueryPlan::Node * child) { return planHasCorrelatedExpressions(child); });
+}
+
 bool optimizePlanForExists(QueryPlan & query_plan, bool is_correlated)
 {
     auto * node = query_plan.getRootNode();
@@ -1074,8 +1080,9 @@ bool optimizePlanForExists(QueryPlan & query_plan, bool is_correlated)
             const auto & params = aggregation->getParams();
             bool keyless_one_row = params.keys_size == 0 && !params.empty_result_for_aggregation_by_empty_set;
             /// Decorrelation loses the row of an empty input of a keyless aggregate and applies `max_rows_to_group_by`
-            /// to all outer rows at once, so for a correlated subquery the steps above such an aggregate are ignored.
-            if (is_correlated && (keyless_one_row || params.max_rows_to_group_by != 0))
+            /// of a correlated aggregate to all outer rows at once, so for a correlated subquery the steps above such
+            /// an aggregate are ignored. An aggregate without correlated input is executed as is.
+            if (is_correlated && (keyless_one_row || (params.max_rows_to_group_by != 0 && planHasCorrelatedExpressions(node))))
             {
                 ignored_changes_number_of_rows |= changes_number_of_rows != nullptr;
                 changes_number_of_rows = nullptr;
