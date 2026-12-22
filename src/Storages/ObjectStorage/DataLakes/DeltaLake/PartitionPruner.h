@@ -33,6 +33,10 @@ public:
     /// The same by the transform of a data file, which holds its partition values.
     [[nodiscard]] bool canBePruned(const DB::ActionsDAG & schema_transform) const;
 
+    /// Whether the table is partitioned, so `canBePruned` can rule a file out by its partition values.
+    /// Otherwise `canBePruned` is false for every file, and does not need the file's transform.
+    [[nodiscard]] bool hasPartitionKeyCondition() const { return key_condition.has_value(); }
+
 private:
     std::optional<DB::KeyCondition> key_condition;
     DB::KeyDescription partition_key;

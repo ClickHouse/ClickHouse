@@ -110,6 +110,9 @@ private:
     {
         KernelSnapshotState(const IKernelHelper & helper_, std::optional<size_t> snapshot_version_);
 
+        [[nodiscard]] KernelExternEngine createQueryEngine(const IKernelHelper & helper_) const;
+
+        ObjectMetadataCachePtr object_metadata_cache;
         KernelExternEngine engine;
         KernelSnapshot snapshot;
         KernelScan scan;
@@ -166,9 +169,10 @@ private:
 
     std::shared_ptr<KernelSnapshotState> getKernelSnapshotState() const TSA_REQUIRES(mutex);
 
-    /// A scan of the snapshot, with `filter` as the predicate of delta-kernel-rs if `enable_engine_predicate`.
+    /// A scan of the snapshot by `engine`, with `filter` as the predicate of delta-kernel-rs if `enable_engine_predicate`.
     static KernelScan createScan(
         const KernelSnapshotState & state,
+        ::SharedExternEngine * engine,
         const DB::ActionsDAG * filter,
         bool enable_engine_predicate,
         std::exception_ptr & engine_predicate_exception,

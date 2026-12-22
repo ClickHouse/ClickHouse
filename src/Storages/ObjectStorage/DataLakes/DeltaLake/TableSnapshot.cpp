@@ -44,6 +44,7 @@ namespace DB::ErrorCodes
     extern const int BAD_ARGUMENTS;
     extern const int DELTA_KERNEL_ERROR;
     extern const int LOGICAL_ERROR;
+    extern const int S3_ERROR;
 }
 
 namespace DB::Setting
@@ -52,6 +53,7 @@ namespace DB::Setting
     extern const SettingsInt64 delta_lake_snapshot_version;
     extern const SettingsBool delta_lake_throw_on_engine_predicate_error;
     extern const SettingsBool delta_lake_enable_engine_predicate;
+    extern const SettingsBool delta_lake_report_scan_totals_upfront;
 }
 
 namespace ProfileEvents
@@ -84,20 +86,27 @@ bool hasDeletionVector(::SharedDvInfo * dv_info_ptr)
 class TableSnapshot::Iterator final : public DB::IObjectIterator, private DB::WithContext
 {
 private:
+    using KernelScan = KernelPointerWrapper<::SharedScan, ::free_scan>;
+    using KernelScanDataIterator = KernelPointerWrapper<::SharedScanMetadataIterator, ::free_scan_metadata_iter>;
+
     /// Struct to hold ObjectInfo along with FFI handles for lazy parsing
     struct ScannedDataFile
     {
         DB::ObjectInfoPtr object;
         KernelDvInfo dv_info_handle;
         std::optional<KernelExpression> transform_handle;
+        /// The transform is already parsed into the metadata of `object`: partition pruning needed it.
+        bool is_transform_parsed = false;
 
         ScannedDataFile(
             DB::ObjectInfoPtr object_,
             KernelDvInfo dv_info_,
-            std::optional<KernelExpression> transform_)
+            std::optional<KernelExpression> transform_,
+            bool is_transform_parsed_)
             : object(std::move(object_))
             , dv_info_handle(std::move(dv_info_))
             , transform_handle(std::move(transform_))
+            , is_transform_parsed(is_transform_parsed_)
         {}
     };
 
@@ -117,12 +126,15 @@ public:
         bool enable_expression_visitor_logging_,
         bool throw_on_engine_predicate_error_,
         bool enable_engine_predicate_,
+        bool report_scan_totals_upfront_,
+        std::optional<DB::ObjectIteratorScanTotals> known_scan_totals_,
         DB::ContextPtr query_context_,
         UpdateStatsFunc update_stats_func_,
         LoggerPtr log_)
         : DB::WithContext(query_context_)
         , kernel_snapshot_state(kernel_snapshot_state_)
         , captured_credentials_fingerprint(helper_->getCredentialsFingerprint())
+        , query_engine(kernel_snapshot_state_->createQueryEngine(*helper_))
         , helper(helper_)
         , read_schema(read_schema_)
         , table_schema(table_schema_)
@@ -134,6 +146,8 @@ public:
         , enable_expression_visitor_logging(enable_expression_visitor_logging_)
         , throw_on_engine_predicate_error(throw_on_engine_predicate_error_)
         , enable_engine_predicate(enable_engine_predicate_)
+        , report_scan_totals_upfront(report_scan_totals_upfront_)
+        , known_scan_totals(std::move(known_scan_totals_))
         , update_stats_func(update_stats_func_)
     {
         if (filter_)
@@ -187,9 +201,16 @@ public:
         schedule_next_batch_cv.notify_one();
         if (thread.joinable())
             thread.join();
+        /// Only the scanning thread starts it, so after that thread is joined.
+        if (scan_totals_thread.joinable())
+            scan_totals_thread.join();
     }
 
     const std::string & getTableLocation() const { return helper->getTableLocation(); }
+
+    ::SharedExternEngine * getEngine() const { return getEngine(*kernel_snapshot_state); }
+
+    ::SharedExternEngine * getEngine(const KernelSnapshotState & state) const { return query_engine.get() ? query_engine.get() : state.engine.get(); }
 
     /// Called on the scanning thread. Under the mutex, so that `next` does not miss the notification between
     /// checking the condition and starting to wait, and reads `scan_exception` after it is set.
@@ -203,18 +224,26 @@ public:
         }
     }
 
-    void initScanState()
+    /// A scan of the snapshot with the predicate of the query, if it is used.
+    /// `predicate_exception` is set when the predicate could not be made from the filter (then the scan has none).
+    KernelScan createScan(const KernelSnapshotState & state, std::exception_ptr & predicate_exception) const
     {
-        scan = createScan(
-            *kernel_snapshot_state,
+        return TableSnapshot::createScan(
+            state,
+            getEngine(state),
             filter.has_value() ? &filter.value() : nullptr,
             enable_engine_predicate,
-            engine_predicate_exception,
+            predicate_exception,
             getContext(),
             table_schema);
+    }
+
+    void initScanState()
+    {
+        scan = createScan(*kernel_snapshot_state, engine_predicate_exception);
 
         scan_data_iterator = KernelUtils::unwrapResult(
-            ::scan_metadata_iter_init(kernel_snapshot_state->engine.get(), scan.get()),
+            ::scan_metadata_iter_init(getEngine(), scan.get()),
             "scan_metadata_iter_init");
     }
 
@@ -222,7 +251,7 @@ public:
     /// enqueued yet — replaying would emit duplicates to the consumer.
     bool tryRefreshAndRetryScanState(const DB::Exception & e)
     {
-        if (e.code() != DB::ErrorCodes::DELTA_KERNEL_ERROR)
+        if (e.code() != DB::ErrorCodes::DELTA_KERNEL_ERROR && e.code() != DB::ErrorCodes::S3_ERROR)
             return false;
         const auto & msg = e.message();
         const bool stale_credentials_error =
@@ -310,16 +339,19 @@ public:
                                 shutdown.load());
 
                             if (!shutdown.load() && list_batch_size && data_files.size() >= list_batch_size)
-                            {
-                                schedule_next_batch_cv.wait(
-                                    lock,
-                                    [&]() { return (data_files.size() < list_batch_size) || shutdown.load(); });
-                            }
+                                waitForSpaceInQueue(lock);
                         }
                         else
                         {
+                            /// Read under the mutex, and only there: the thread that counts the totals
+                            /// of the scan saves its exception too, until the totals are known.
+                            bool has_scan_exception = false;
                             {
                                 std::lock_guard lock(next_mutex);
+                                has_scan_exception = bool(scan_exception);
+                                /// Before `next` can return the end of the files: its caller takes the totals then.
+                                if (!has_scan_exception)
+                                    setScanTotals(listed_totals);
                                 iterator_finished = true;
                                 LOG_TEST(log, "Set finished");
                             }
@@ -329,13 +361,13 @@ public:
                                 log, "All data files at version {} were listed "
                                 "(scan exception: {}, total data files: {}, total rows: {}, total bytes: {})",
                                 kernel_snapshot_state->snapshot_version,
-                                bool(scan_exception),
+                                has_scan_exception,
                                 total_data_files,
                                 total_rows ? DB::toString(*total_rows) : "Unknown",
                                 total_bytes);
 
                             if (update_stats_func
-                                && !scan_exception
+                                && !has_scan_exception
                                 && (!filter.has_value() || !enable_engine_predicate))
                             {
                                 update_stats_func(SnapshotStats{
@@ -414,35 +446,68 @@ public:
 
             auto object = std::move(scan_item->object);
 
-            /// Needed for partition values.
-            parseTransformHandle(*scan_item, object);
-            if (pruner.has_value() && pruner->canBePruned(*object))
-            {
-                ProfileEvents::increment(ProfileEvents::DeltaLakePartitionPrunedFiles);
-
-                LOG_TEST(log, "Skipping file {} according to partition pruning", object->getPath());
-                continue;
-            }
+            /// Needed for partition values. The files pruned by partition are dropped by the scanning thread.
+            if (!scan_item->is_transform_parsed)
+                parseTransformHandle(scan_item->transform_handle, *object);
 
             parseDVHandle(*scan_item, object);
 
-            if (callback)
+            if (scan_totals_requested.load(std::memory_order_relaxed))
+            {
+                /// The rows and the size of the file are in the totals of the scan, see `requestScanTotals`.
+                object->data_lake_metadata->num_rows.reset();
+            }
+            else if (callback)
+            {
                 callback(DB::FileProgress(0, object->getFileSizeHint().value_or(0)));
+            }
             return object;
         }
     }
 
-    void parseTransformHandle(ScannedDataFile & scan_item, DB::ObjectInfoPtr & object)
+    bool requestScanTotals() override
     {
-        auto & metadata = object->data_lake_metadata;
+        if (!report_scan_totals_upfront)
+            return false;
+
+        std::lock_guard lock(next_mutex);
+        scan_totals_requested.store(true);
+        /// The totals of a snapshot read as a whole can be known from an earlier read of it.
+        if (known_scan_totals)
+        {
+            LOG_TEST(log, "The statistics of the snapshot are the totals of the scan");
+            setScanTotals(*known_scan_totals);
+        }
+        return true;
+    }
+
+    std::optional<DB::ObjectIteratorScanTotals> takeScanTotals() override
+    {
+        /// Without `requestScanTotals` the objects carry their rows and bytes themselves,
+        /// and the totals on top of them would count everything twice.
+        if (!scan_totals_requested.load(std::memory_order_relaxed))
+            return std::nullopt;
+
+        /// Called for every chunk of every source, so no lock while there is nothing to take.
+        if (!has_scan_totals_to_take.load(std::memory_order_relaxed))
+            return std::nullopt;
+
+        std::lock_guard lock(next_mutex);
+        has_scan_totals_to_take.store(false, std::memory_order_relaxed);
+        return std::exchange(scan_totals_to_take, std::nullopt);
+    }
+
+    void parseTransformHandle(const std::optional<KernelExpression> & transform_handle, DB::ObjectInfo & object) const
+    {
+        auto & metadata = object.data_lake_metadata;
         chassert(metadata.has_value());
 
-        if (scan_item.transform_handle.has_value())
+        if (transform_handle.has_value())
         {
             if (!partition_columns.empty())
             {
                 metadata->schema_transform = visitScanCallbackExpression(
-                    scan_item.transform_handle->get(),
+                    transform_handle->get(),
                     read_schema,
                     expression_schema,
                     enable_expression_visitor_logging);
@@ -450,11 +515,212 @@ public:
                 LOG_TEST(
                     log,
                     "Parsed transform for file: {}, transform: {}",
-                    object->getPath(),
+                    object.getPath(),
                     metadata->schema_transform->dumpNames());
             }
         }
     }
+
+    /// Whether the partition values of the file rule it out. Parses its transform into the metadata of `object` for that.
+    bool pruneByPartition(const std::optional<KernelExpression> & transform_handle, DB::ObjectInfo & object) const
+    {
+        parseTransformHandle(transform_handle, object);
+        return pruner->canBePruned(object);
+    }
+
+    /// The totals of the scan are known. Only the first call counts: the listing, the pass which only counts,
+    /// and the statistics of the snapshot give the same totals, and they are reported once.
+    /// Called under `next_mutex`.
+    void setScanTotals(const DB::ObjectIteratorScanTotals & totals)
+    {
+        if (are_scan_totals_known.load())
+            return;
+
+        are_scan_totals_known.store(true);
+        scan_totals_to_take = totals;
+        has_scan_totals_to_take.store(true, std::memory_order_relaxed);
+
+        LOG_TEST(
+            log, "Scan totals: {} rows, {} bytes",
+            totals.rows ? DB::toString(*totals.rows) : "Unknown", totals.bytes);
+    }
+
+    /// Called on the scanning thread under `next_mutex`, when `data_files` is full.
+    void waitForSpaceInQueue(std::unique_lock<std::mutex> & lock)
+    {
+        startScanTotalsThreadIfNeeded();
+        schedule_next_batch_cv.wait(lock, [&]() { return (data_files.size() < list_batch_size) || shutdown.load(); });
+        /// `requestScanTotals` could be called while this thread waited.
+        startScanTotalsThreadIfNeeded();
+    }
+
+    /// Called on the scanning thread, which has to wait for the files to be read before it lists more of them:
+    /// the scan holds more files than `list_batch_size`, and the listing gets to the last of them only when the
+    /// read is almost over. A pass over the metadata which only counts tells the totals without waiting for the read.
+    void startScanTotalsThreadIfNeeded()
+    {
+        if (!scan_totals_requested.load() || are_scan_totals_known.load() || shutdown.load() || scan_totals_thread.joinable())
+            return;
+
+        LOG_TEST(log, "Starting a pass over the metadata for the totals of the scan");
+
+        /// The scanning thread no longer replaces the state of the snapshot once it has listed a file.
+        scan_totals_thread = ThreadFromGlobalPool(
+            DB::attachedJob(DB::ThreadName::DATALAKE_TABLE_SNAPSHOT, [this, state = kernel_snapshot_state]
+            {
+                scanTotalsFunc(*state);
+            }));
+    }
+
+    /// Counts the rows and the bytes of the files of the scan: the same files that `scanDataFunc` lists, without
+    /// keeping anything about them, so it is not held back by the reading of the files.
+    void scanTotalsFunc(const KernelSnapshotState & state)
+    {
+        struct Visitor
+        {
+            Visitor(const Iterator & iterator_, ::SharedExternEngine * engine_) : iterator(iterator_), engine(engine_) {}
+
+            const Iterator & iterator;
+            ::SharedExternEngine * const engine;
+            DB::ObjectIteratorScanTotals totals{.rows = 0, .bytes = 0};
+            bool stopped = false;
+            /// Set when a callback catches an exception; rethrown after `scan_metadata_next` returns
+            /// (the callbacks run inside a Rust `extern "C"` frame).
+            std::exception_ptr exception;
+
+            static bool visit(
+                ::NullableCvoid engine_context,
+                struct ::KernelStringSlice /* path */,
+                int64_t size,
+                int64_t /* mod_time */,
+                const ::Stats * stats,
+                ::SharedDvInfo * dv_info,
+                ::SharedExpression * transform,
+                const struct ::CStringMap * /* deprecated */)
+            {
+                /// Wrap handles in RAII immediately to ensure cleanup on any exit path
+                KernelDvInfo dv_info_handle(dv_info);
+                std::optional<KernelExpression> transform_handle;
+                if (transform)
+                    transform_handle.emplace(transform);
+
+                auto * visitor = static_cast<Visitor *>(engine_context);
+                try
+                {
+                    /// The listing can get to the end of a scan that is only a little over `list_batch_size` first.
+                    if (visitor->iterator.shutdown.load() || visitor->iterator.are_scan_totals_known.load())
+                    {
+                        visitor->stopped = true;
+                        return false; /// Break iteration
+                    }
+
+                    if (visitor->iterator.canPruneByPartition())
+                    {
+                        DB::ObjectInfo object;
+                        object.data_lake_metadata.emplace();
+                        if (visitor->iterator.pruneByPartition(transform_handle, object))
+                            return true;
+                    }
+
+                    if (size > 0)
+                        visitor->totals.bytes += static_cast<size_t>(size);
+                    if (stats && visitor->totals.rows.has_value())
+                        visitor->totals.rows.value() += stats->num_records;
+                    else
+                        visitor->totals.rows = std::nullopt;
+                    return true;
+                }
+                catch (...) // Ok: the exception is saved and rethrown by scanTotalsFunc
+                {
+                    visitor->exception = std::current_exception();
+                    return false; /// Stop iteration on exception
+                }
+            }
+
+            static void visitData(void * engine_context, ::SharedScanMetadata * scan_metadata)
+            {
+                auto * visitor = static_cast<Visitor *>(engine_context);
+                /// Release the handle on all exit paths to avoid leaking it.
+                SCOPE_EXIT({
+                    ::free_scan_metadata(scan_metadata);
+                });
+                try
+                {
+                    KernelUtils::unwrapResult(
+                        ::visit_scan_metadata(
+                            scan_metadata,
+                            visitor->engine,
+                            engine_context,
+                            Visitor::visit),
+                        "visit_scan_metadata");
+                }
+                catch (...) // Ok: the exception is saved and rethrown by scanTotalsFunc
+                {
+                    if (!visitor->exception)
+                        visitor->exception = std::current_exception();
+                }
+            }
+        };
+
+        try
+        {
+            /// The scanning thread reports a predicate that could not be made, and both scans then have none.
+            std::exception_ptr predicate_exception;
+            auto totals_scan = createScan(state, predicate_exception);
+            KernelScanDataIterator totals_scan_iterator(KernelUtils::unwrapResult(
+                ::scan_metadata_iter_init(getEngine(state), totals_scan.get()),
+                "scan_metadata_iter_init"));
+
+            Visitor visitor(*this, getEngine(state));
+            while (!visitor.stopped && !shutdown.load())
+            {
+                bool have_scan_data = KernelUtils::unwrapResult(
+                    ::scan_metadata_next(totals_scan_iterator.get(), &visitor, Visitor::visitData),
+                    "scan_metadata_next");
+
+                /// Rethrow only now that `scan_metadata_next` has returned to C++ (see `visitData`).
+                if (visitor.exception)
+                    std::rethrow_exception(visitor.exception);
+
+                /// A pass that was stopped has not counted all the files.
+                if (!have_scan_data && !visitor.stopped)
+                {
+                    std::lock_guard lock(next_mutex);
+                    setScanTotals(visitor.totals);
+                    return;
+                }
+            }
+        }
+        catch (...) // Ok: the exception is saved for `next`, or logged if the pass is not needed anymore
+        {
+            /// While this pass runs, only the listing can tell the totals: it has got to its last file, and this
+            /// pass was about to be stopped. Its failure then must not fail a query that has all it needs.
+            /// Otherwise the files of the scan cannot be listed either if their metadata cannot be read.
+            /// Both under the mutex, so the listing either tells the totals first, or sees the exception.
+            bool is_pass_needed = false;
+            {
+                std::lock_guard lock(next_mutex);
+                is_pass_needed = !are_scan_totals_known.load();
+                if (is_pass_needed && !scan_exception)
+                {
+                    scan_exception = std::current_exception();
+                    shutdown = true;
+                }
+            }
+
+            if (!is_pass_needed)
+            {
+                DB::tryLogCurrentException(log, "Ignoring an exception of the pass over the metadata for the totals of the scan");
+                return;
+            }
+
+            data_files_cv.notify_all();
+            schedule_next_batch_cv.notify_all();
+            LOG_DEBUG(log, "Exception during the pass over the metadata for the totals of the scan");
+        }
+    }
+
+    bool canPruneByPartition() const { return pruner.has_value() && pruner->hasPartitionKeyCondition(); }
 
     void parseDVHandle(ScannedDataFile & scan_item, DB::ObjectInfoPtr & object)
     {
@@ -468,7 +734,7 @@ public:
             ::KernelRowIndexArray row_indexes = KernelUtils::unwrapResult(
                 ::row_indexes_from_dv(
                     dv_info_ptr,
-                    kernel_snapshot_state->engine.get(),
+                    getEngine(),
                     KernelUtils::toDeltaString(getTableLocation())),
                 "row_indexes_from_dv");
 
@@ -506,7 +772,7 @@ public:
             KernelUtils::unwrapResult(
                 ::visit_scan_metadata(
                     scan_metadata,
-                    iter->kernel_snapshot_state->engine.get(),
+                    iter->getEngine(),
                     engine_context,
                     Iterator::scanCallback),
                 "visit_scan_metadata");
@@ -582,11 +848,7 @@ public:
                     context->log, "Callback pausing: queue size {}/{}",
                     context->data_files.size(), context->list_batch_size);
 
-                context->schedule_next_batch_cv.wait(lock, [&]()
-                {
-                    return (context->data_files.size() < context->list_batch_size)
-                        || context->shutdown.load();
-                });
+                context->waitForSpaceInQueue(lock);
             }
 
             if (context->shutdown.load())
@@ -615,11 +877,7 @@ public:
             "Scanned file: {}, size: {}, num records: {}",
             object->getPath(), size, stats ? DB::toString(stats->num_records) : "Unknown");
 
-        {
-            std::lock_guard lock(context->next_mutex);
-            context->data_files.emplace_back(std::move(object), std::move(dv_info_handle), std::move(transform_handle));
-        }
-
+        /// The statistics of the snapshot are about all the files the scan returns.
         context->total_data_files += 1;
         context->total_bytes += size;
         if (stats && !has_deletion_vector && context->total_rows.has_value())
@@ -627,14 +885,37 @@ public:
         else
             context->total_rows = std::nullopt;
 
+        /// Pruning here, not when the file is handed out, leaves in `data_files` only the files that are read:
+        /// the totals of the scan are then known as soon as its last file is listed.
+        const bool can_prune_by_partition = context->canPruneByPartition();
+        if (can_prune_by_partition && context->pruneByPartition(transform_handle, *object))
+        {
+            ProfileEvents::increment(ProfileEvents::DeltaLakePartitionPrunedFiles);
+
+            LOG_TEST(context->log, "Skipping file {} according to partition pruning", object->getPath());
+            return true;  /// Continue iteration
+        }
+
+        /// Unlike the statistics of the snapshot, the totals are for the progress of a read, which counts
+        /// the rows of a file before its deletion vector removes any.
+        if (size > 0)
+            context->listed_totals.bytes += static_cast<size_t>(size);
+        if (stats && context->listed_totals.rows.has_value())
+            context->listed_totals.rows.value() += stats->num_records;
+        else
+            context->listed_totals.rows = std::nullopt;
+
+        {
+            std::lock_guard lock(context->next_mutex);
+            context->data_files.emplace_back(
+                std::move(object), std::move(dv_info_handle), std::move(transform_handle), /* is_transform_parsed */ can_prune_by_partition);
+        }
+
         context->data_files_cv.notify_one();
         return true;  /// Continue iteration
     }
 
 private:
-    using KernelScan = KernelPointerWrapper<::SharedScan, ::free_scan>;
-    using KernelScanDataIterator = KernelPointerWrapper<::SharedScanMetadataIterator, ::free_scan_metadata_iter>;
-
     std::shared_ptr<KernelSnapshotState> kernel_snapshot_state;
     /// Fingerprint of the credentials embedded in `kernel_snapshot_state` at build time.
     /// Used by the retry path to detect SDK-side auto-refresh of rotating S3 providers
@@ -642,6 +923,7 @@ private:
     /// but `helper->getCredentialsFingerprint()` re-reads from the live S3 client and
     /// reflects any refresh the SDK performed transparently between attempts.
     DB::UInt128 captured_credentials_fingerprint;
+    KernelExternEngine query_engine;
     KernelScan scan;
     KernelScanDataIterator scan_data_iterator;
     std::optional<PartitionPruner> pruner;
@@ -659,6 +941,10 @@ private:
     const bool enable_expression_visitor_logging;
     const bool throw_on_engine_predicate_error;
     const bool enable_engine_predicate;
+    /// The setting `delta_lake_report_scan_totals_upfront`.
+    const bool report_scan_totals_upfront;
+    /// The totals of the scan, if the statistics of the snapshot already tell them.
+    const std::optional<DB::ObjectIteratorScanTotals> known_scan_totals;
     const UpdateStatsFunc update_stats_func;
 
     std::exception_ptr scan_exception;
@@ -684,8 +970,20 @@ private:
     std::deque<ScannedDataFile> data_files;
     std::mutex next_mutex;
 
+    /// See `requestScanTotals`.
+    std::atomic<bool> scan_totals_requested = false;
+    /// The rows and the bytes of the files put into `data_files` so far. Used by the scanning thread only.
+    DB::ObjectIteratorScanTotals listed_totals{.rows = 0, .bytes = 0};
+    /// Written under `next_mutex`.
+    std::atomic<bool> are_scan_totals_known = false;
+    /// Protected by `next_mutex`.
+    std::optional<DB::ObjectIteratorScanTotals> scan_totals_to_take;
+    std::atomic<bool> has_scan_totals_to_take = false;
+
     /// A thread for async data scanning.
     ThreadFromGlobalPool thread;
+    /// A thread for the pass that only counts the totals of the scan. Started by the scanning thread.
+    ThreadFromGlobalPool scan_totals_thread;
 };
 
 TableSnapshot::TableSnapshot(
@@ -741,12 +1039,14 @@ TableSnapshot::SnapshotStats TableSnapshot::getSnapshotStats() const
 TableSnapshot::SnapshotStats TableSnapshot::getSnapshotStatsImpl() const
 {
     auto state = getKernelSnapshotState();
+    const auto query_engine = state->createQueryEngine(*helper);
+    auto * engine = query_engine.get() ? query_engine.get() : state->engine.get();
 
     KernelScan fallback_scan;
     fallback_scan = KernelUtils::unwrapResult(
         ::scan(
             state->snapshot.get(),
-            state->engine.get(),
+            engine,
             /* predicate */nullptr,
             /* schema */nullptr),
         "scan");
@@ -754,7 +1054,7 @@ TableSnapshot::SnapshotStats TableSnapshot::getSnapshotStatsImpl() const
     KernelScanMetadataIterator fallback_scan_data_iterator;
     fallback_scan_data_iterator = KernelUtils::unwrapResult(
         ::scan_metadata_iter_init(
-            state->engine.get(), fallback_scan.get()),
+            engine, fallback_scan.get()),
         "scan_metadata_iter_init");
 
     struct StatsVisitor
@@ -825,7 +1125,7 @@ TableSnapshot::SnapshotStats TableSnapshot::getSnapshotStatsImpl() const
         }
     };
 
-    StatsVisitor visitor(state->engine.get());
+    StatsVisitor visitor(engine);
 
     while (true)
     {
@@ -875,7 +1175,7 @@ bool TableSnapshot::tryRefreshAfterStaleTokenError(
     DB::UInt128 pre_fingerprint,
     const char * context_for_log) const
 {
-    if (e.code() != DB::ErrorCodes::DELTA_KERNEL_ERROR)
+    if (e.code() != DB::ErrorCodes::DELTA_KERNEL_ERROR && e.code() != DB::ErrorCodes::S3_ERROR)
         return false;
     const auto & msg = e.message();
     const bool stale_credentials_error =
@@ -949,7 +1249,8 @@ TableSnapshot::KernelSnapshotState::KernelSnapshotState(const IKernelHelper & he
             "ExpiredToken: forced by delta_kernel_force_stale_token_error failpoint");
     });
 
-    auto * engine_builder = helper_.createBuilder();
+    object_metadata_cache = createObjectMetadataCache();
+    auto * engine_builder = helper_.createReadBuilder(object_metadata_cache);
     engine = KernelUtils::unwrapResult(::builder_build(engine_builder), "builder_build");
 
     using KernelSnapshotBuilder = KernelPointerWrapper<::ExclusiveSnapshotBuilder, ::free_snapshot_builder>;
@@ -975,6 +1276,7 @@ TableSnapshot::KernelSnapshotState::KernelSnapshotState(const IKernelHelper & he
 
 TableSnapshot::KernelScan TableSnapshot::createScan(
     const KernelSnapshotState & state,
+    ::SharedExternEngine * engine,
     const DB::ActionsDAG * filter,
     bool enable_engine_predicate,
     std::exception_ptr & engine_predicate_exception,
@@ -985,11 +1287,11 @@ TableSnapshot::KernelScan TableSnapshot::createScan(
     {
         auto predicate = getEnginePredicate(*filter, engine_predicate_exception, context, table_schema);
         return KernelScan(KernelUtils::unwrapResult(
-            ::scan(state.snapshot.get(), state.engine.get(), predicate.get(), /* schema */nullptr),
+            ::scan(state.snapshot.get(), engine, predicate.get(), /* schema */nullptr),
             "scan"));
     }
     return KernelScan(KernelUtils::unwrapResult(
-        ::scan(state.snapshot.get(), state.engine.get(), /* predicate */nullptr, /* schema */nullptr),
+        ::scan(state.snapshot.get(), engine, /* predicate */nullptr, /* schema */nullptr),
         "scan"));
 }
 
@@ -1138,9 +1440,13 @@ bool TableSnapshot::visitDataFileStatisticsImpl(
             DB::Context::getGlobalContextInstance(),
             /* require_ready_sets */ true);
 
+    const auto query_engine = state.createQueryEngine(*helper);
+    auto * engine = query_engine.get() ? query_engine.get() : state.engine.get();
+
     std::exception_ptr engine_predicate_exception;
     auto scan = createScan(
         state,
+        engine,
         filter_dag,
         settings[DB::Setting::delta_lake_enable_engine_predicate],
         engine_predicate_exception,
@@ -1150,7 +1456,7 @@ bool TableSnapshot::visitDataFileStatisticsImpl(
         std::rethrow_exception(engine_predicate_exception);
 
     KernelScanMetadataIterator scan_metadata_iterator(KernelUtils::unwrapResult(
-        ::scan_metadata_iter_init(state.engine.get(), scan.get()),
+        ::scan_metadata_iter_init(engine, scan.get()),
         "scan_metadata_iter_init"));
 
     const auto query_status = context->getProcessListElement();
@@ -1162,7 +1468,7 @@ bool TableSnapshot::visitDataFileStatisticsImpl(
             query_status->checkTimeLimit();
 
         auto * scan_metadata = KernelUtils::unwrapResult(
-            ::scan_metadata_next_arrow(scan_metadata_iterator.get(), state.engine.get()),
+            ::scan_metadata_next_arrow(scan_metadata_iterator.get(), engine),
             "scan_metadata_next_arrow");
         if (!scan_metadata)
             break;
@@ -1225,6 +1531,14 @@ bool TableSnapshot::visitDataFileStatisticsImpl(
     return pruned_by_partition;
 }
 
+TableSnapshot::KernelExternEngine TableSnapshot::KernelSnapshotState::createQueryEngine(const IKernelHelper & helper_) const
+{
+    if (!helper_.readsThroughObjectStorage())
+        return {};
+    return KernelExternEngine(KernelUtils::unwrapResult(
+        ::builder_build(helper_.createReadBuilder(object_metadata_cache)), "builder_build"));
+}
+
 DB::ObjectIterator TableSnapshot::iterate(
     const DB::ActionsDAG * filter_dag,
     DB::IDataLakeMetadata::FileProgressCallback callback,
@@ -1235,6 +1549,14 @@ DB::ObjectIterator TableSnapshot::iterate(
     std::lock_guard lock(mutex);
     initOrUpdateSchemaIfChanged();
     auto state = getKernelSnapshotState();
+
+    /// A read without a filter reads every data file of the snapshot, so the statistics of the snapshot, if an
+    /// earlier query has collected them, are the totals of the scan. They hold no number of rows if a file
+    /// has no `numRecords` or has a deletion vector; the totals are then found from the metadata again.
+    std::optional<DB::ObjectIteratorScanTotals> known_scan_totals;
+    if (!filter_dag && snapshot_stats.has_value() && snapshot_stats->total_rows.has_value() && snapshot_stats->total_bytes.has_value())
+        known_scan_totals = DB::ObjectIteratorScanTotals{.rows = *snapshot_stats->total_rows, .bytes = *snapshot_stats->total_bytes};
+
     auto update_stats_func = [self = shared_from_this(), version = state->snapshot_version, this]
         (SnapshotStats && stats)
         {
@@ -1263,6 +1585,8 @@ DB::ObjectIterator TableSnapshot::iterate(
         settings[DB::Setting::delta_lake_enable_expression_visitor_logging],
         settings[DB::Setting::delta_lake_throw_on_engine_predicate_error],
         settings[DB::Setting::delta_lake_enable_engine_predicate],
+        settings[DB::Setting::delta_lake_report_scan_totals_upfront],
+        std::move(known_scan_totals),
         context,
         std::move(update_stats_func),
         log);

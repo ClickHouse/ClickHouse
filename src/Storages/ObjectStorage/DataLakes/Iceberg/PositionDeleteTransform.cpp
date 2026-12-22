@@ -16,6 +16,7 @@
 #include <IO/ReadBufferFromFileBase.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/ProcessList.h>
 #include <Planner/AnalyzeExpression.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
@@ -117,6 +118,9 @@ IcebergPositionDeletesReader::IcebergPositionDeletesReader(
 
     for (const auto & position_deletes_object : iceberg_object_info->info.position_deletes_objects)
     {
+        if (auto query_status = context->getProcessListElementSafe())
+            query_status->checkTimeLimit();
+
         if (position_deletes_object.reference_data_file_path.has_value()
             && position_deletes_object.reference_data_file_path != iceberg_data_path)
         {
@@ -206,6 +210,9 @@ Chunk IcebergPositionDeletesReader::readPositionDeleteChunk(size_t file_index)
     auto & position_delete_file = position_delete_files[file_index];
     while (true)
     {
+        if (auto query_status = context->getProcessListElementSafe())
+            query_status->checkTimeLimit();
+
         auto chunk = position_delete_file.format->read();
         if (!chunk.hasRows() || filterChunkToCurrentDataFile(chunk, position_delete_file.filename_index) != 0)
             return chunk;
