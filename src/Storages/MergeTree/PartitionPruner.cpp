@@ -26,6 +26,7 @@ PartitionPruner::PartitionPruner(
           true /* single_point */,
           skip_analysis,
           require_ready_sets,
+          /* require_ready_sets_for_not_in_ = */ false,
           (skip_analysis || !filter_dag.predicate) ? nullptr : getAlternativeKeyExpression(partition_key, metadata->getColumns(), filter_dag.predicate, context))
     , useless((strict && partition_condition.isRelaxed()) || partition_condition.alwaysUnknownOrTrue())
 {
