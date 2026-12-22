@@ -1123,11 +1123,13 @@ namespace
         query_context = session->makeQueryContext(std::move(client_info));
 
         /// Extract query params from gRPC client context.
+        NameToNameMap query_params;
         for (const auto & [key, value] : call_responder->getClientHeaders())
         {
             if (key.starts_with("param_"))
-                query_context->setQueryParameter(key.substr(6), value);
+                query_params.emplace(key.substr(6), value);
         }
+        query_context->addQueryParameters(query_params);
 
         auto settings_changes = settingsChangesFromMap(query_info.settings());
         query_context->checkSettingsConstraints(settings_changes, SettingSource::QUERY);

@@ -308,6 +308,17 @@ def test_query_params():
     )
 
 
+def test_query_params_session():
+    session = "session query params"
+    query("SET param_x = 'session'", session_id=session)
+    assert query("SELECT {x:String}", session_id=session) == "session\n"
+    assert (
+        query("SELECT {x:String}", session_id=session, query_params={"x": "call"})
+        == "call\n"
+    )
+    assert query("SELECT {x:String}", session_id=session) == "session\n"
+
+
 def test_output_format():
     query("CREATE TABLE t (a UInt8) ENGINE = Memory")
     query("INSERT INTO t VALUES (1),(2),(3)")
