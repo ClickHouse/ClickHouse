@@ -18,12 +18,16 @@
 #include <Processors/Sinks/SinkToStorage.h>
 #include <QueryPipeline/ProfileInfo.h>
 #include <Storages/SetSettings.h>
+#include <Storages/StorageAlias.h>
 #include <Storages/StorageFactory.h>
+#include <Storages/StorageProxy.h>
 #include <Storages/StorageSet.h>
 #include <Common/CurrentThread.h>
 #include <Common/ServerOwnedMemory.h>
 #include <Common/MemoryTrackerUtils.h>
 #include <Common/StringUtils.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/formatReadable.h>
 #include <Common/logger_useful.h>
@@ -222,11 +226,12 @@ SetPtr StorageSet::getSet() const
 }
 
 
-void StorageSet::checkNoRowPolicy(const ContextPtr & context) const
+namespace
 {
-    auto storage_id = getStorageID();
-    auto metadata_snapshot = getInMemoryMetadataPtr(context, false);
-    context->checkAccess(AccessType::SELECT, storage_id, metadata_snapshot->getColumns().getNamesOfPhysical());
+
+void checkSetOperandAccess(const StorageID & storage_id, const Names & column_names, const ContextPtr & context)
+{
+    context->checkAccess(AccessType::SELECT, storage_id, column_names);
 
     auto row_policy_filter
         = context->getRowPolicyFilter(storage_id.getDatabaseName(), storage_id.getTableName(), RowPolicyFilterType::SELECT_FILTER);
@@ -237,6 +242,48 @@ void StorageSet::checkNoRowPolicy(const ContextPtr & context) const
             "Cannot use table {} on the right side of IN because a row policy applies to it. "
             "The Set engine has no read path that could filter the rows",
             storage_id.getNameForLogs());
+}
+
+}
+
+void StorageSet::checkNoRowPolicy(const ContextPtr & context) const
+{
+    auto metadata_snapshot = getInMemoryMetadataPtr(context, false);
+    checkSetOperandAccess(getStorageID(), metadata_snapshot->getColumns().getNamesOfPhysical(), context);
+}
+
+
+std::shared_ptr<StorageSet> getSetStorageFromTable(const StoragePtr & storage, const ContextPtr & context)
+{
+    VectorWithMemoryTracking<StorageID> alias_ids;
+    UnorderedSetWithMemoryTracking<StorageID, StorageID::DatabaseAndTableNameHash, StorageID::DatabaseAndTableNameEqual> visited;
+    StoragePtr current = storage;
+
+    while (current)
+    {
+        if (auto storage_set = castStorage<StorageSet>(current, DeferredTable::Load))
+        {
+            if (context && !alias_ids.empty())
+            {
+                const auto metadata = storage_set->getInMemoryMetadataPtr(context, false);
+                const Names column_names = metadata->getColumns().getNamesOfPhysical();
+                for (const auto & alias_id : alias_ids)
+                    checkSetOperandAccess(alias_id, column_names, context);
+            }
+            return storage_set;
+        }
+
+        auto alias = castStorage<StorageAlias>(current, DeferredTable::Load);
+        /// A repeated name means a cyclic chain, which reaches no table.
+        if (!alias || !visited.insert(alias->getStorageID()).second)
+            return nullptr;
+
+        alias_ids.push_back(alias->getStorageID());
+        /// As in `StorageAlias::read`, the target is looked up only once the user may see it.
+        current = context ? alias->getTargetTable(StorageAlias::TargetAccess{context, AccessType::SHOW_TABLES}) : alias->tryGetTargetTable();
+    }
+
+    return nullptr;
 }
 
 

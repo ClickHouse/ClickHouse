@@ -5365,6 +5365,28 @@ void InterpreterCreateQuery::convertMergeTreeTableIfPossible(ASTCreateQuery & cr
             "ReplicatedMergeTree. Turn it off with `ALTER TABLE ... MODIFY SETTING table_readonly = 0` first.",
             backQuoteIfNeed(create.getTable()));
 
+    /// The same for `leader_election`: `StorageReplicatedMergeTree` refuses to attach with it, so
+    /// converting would leave a persisted definition that cannot be attached any more. A table whose
+    /// own effective value enables it is refused as well, see `DatabaseOrdinary::hasLeaderElectionAsNotReplicated`.
+    if (to_replicated
+        && (DatabaseOrdinary::hasLeaderElectionAsReplicated(create, getContext())
+            || DatabaseOrdinary::hasLeaderElectionAsNotReplicated(create, getContext())))
+        throw Exception(
+            ErrorCodes::NOT_IMPLEMENTED,
+            "Cannot attach table {} as replicated: it has or would have `leader_election = 1` (from its definition or the "
+            "server's `merge_tree` / `replicated_merge_tree` defaults), which is not supported for ReplicatedMergeTree.",
+            backQuoteIfNeed(create.getTable()));
+
+    /// The other direction: the converted table would take `leader_election` from the server's `merge_tree`
+    /// defaults, which a table is not allowed to do (see `MergeTreeSettingsImpl::loadFromQuery`), so the
+    /// rewritten definition could not be attached.
+    if (!to_replicated && DatabaseOrdinary::hasLeaderElectionAsNotReplicated(create, getContext()))
+        throw Exception(
+            ErrorCodes::NOT_IMPLEMENTED,
+            "Cannot attach table {} as not replicated: it would have `leader_election = 1` from the server's `merge_tree` "
+            "defaults, which a table has to state in its own definition.",
+            backQuoteIfNeed(create.getTable()));
+
     const bool ordinary_database = database->getEngineName() == "Ordinary";
     const bool temporary_uuid = to_replicated && ordinary_database;
     if (temporary_uuid)
@@ -5376,7 +5398,13 @@ void InterpreterCreateQuery::convertMergeTreeTableIfPossible(ASTCreateQuery & cr
     /// metadata rewrite can be rolled back. The other direction takes no Keeper path at all.
     std::optional<TableZnodeInfo> znode_info;
     if (to_replicated)
+    {
         znode_info = DatabaseOrdinary::checkReplicaPathIsSafe(create, getContext(), /*stores_path_literally=*/ordinary_database);
+        if (getContext()->hasZooKeeper() || getContext()->hasAuxiliaryZooKeeper(znode_info->zookeeper_name))
+            StorageReplicatedMergeTree::throwIfReplicaIsActive(
+                getContext()->getDefaultOrAuxiliaryZooKeeper(znode_info->zookeeper_name),
+                znode_info->path + "/replicas/" + znode_info->replica_name);
+    }
 
     /// Ensure the old detached table instance is destroyed before we remove
     /// transaction metadata files. Otherwise the old table's parts still hold

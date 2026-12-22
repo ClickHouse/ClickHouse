@@ -1445,6 +1445,9 @@ def check_storage_proxy_forwards(files) -> str:
         "checkTableCanBeRenamedByDatabaseRename",
         # `QueryAnalyzer` resolves the proxy before asking, and skips a table that is not loaded.
         "getStorageForParallelReplicasRead",
+        # A database with `lazy_load_tables` refuses a table with `leader_election` both when it is created and when
+        # it is loaded, so a table behind the proxy never skips the cleanup, and the proxy's `false` is the answer.
+        "dropSkipsDataDirectoryCleanup",
     }
 
     # The header of every deferrable engine, found by its declaration, so a class added to the cast

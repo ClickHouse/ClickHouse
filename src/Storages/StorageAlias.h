@@ -186,6 +186,7 @@ public:
     bool supportsSubcolumns() const override { return getTargetTable()->supportsSubcolumns(); }
     bool supportsColumnsWithDynamicStructure() const override { return getTargetTable()->supportsColumnsWithDynamicStructure(); }
     bool supportsQuantizedCodec() const override { return getTargetTable()->supportsQuantizedCodec(); }
+    bool supportsSubcolumnCodecs() const override { return getTargetTable()->supportsSubcolumnCodecs(); }
     bool supportsPrewhere() const override { return getTargetTable()->supportsPrewhere(); }
     std::optional<NameSet> supportedPrewhereColumns() const override { return getTargetTable()->supportedPrewhereColumns(); }
     /// The storage snapshot of the alias is the one of the target, see `getStorageSnapshot`.
@@ -303,8 +304,14 @@ public:
         return target->getSerializationHints(metadata_snapshot);
     }
 
+    /// Whether the target is in an external database that owns its tables (`PostgreSQL`, `MySQL`, `Remote`, ...).
+    /// Such a table is never an `Alias`, and looking it up may contact another server.
+    bool isTargetInExternalDatabase() const;
+
     ActionLock getActionLock(StorageActionBlockType type) override
     {
+        if (isTargetInExternalDatabase())
+            return {};
         auto target = tryGetTargetTable();
         if (!target)
             return {};
