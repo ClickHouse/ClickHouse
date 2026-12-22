@@ -1908,6 +1908,7 @@ void MergeTreeData::checkProperties(
 
                     bloomFilterIndexTextCheckTotalSize(index, old_index);
                     textIndexCheckScoringAllowed(index, old_index, effective_settings);
+                    textIndexCheckCoarseGranularityAllowed(index, old_index, effective_settings);
                 }
 
                 /// An index the server generates from a setting is not the user's declaration, so it

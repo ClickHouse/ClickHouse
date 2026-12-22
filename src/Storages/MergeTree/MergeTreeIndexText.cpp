@@ -3565,11 +3565,6 @@ void textIndexValidator(const IndexDescription & index, bool is_stored_definitio
     auto coarse_granularity = extractFieldOption<UInt64>(options, ARGUMENT_COARSE_GRANULARITY);
     if (coarse_granularity && *coarse_granularity != 0)
     {
-        if (!is_stored_definition && !settings[MergeTreeSetting::allow_experimental_text_index_coarse_granularity])
-            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-                "Text index argument '{}' is experimental. Set the MergeTree setting `allow_experimental_text_index_coarse_granularity` to enable it",
-                ARGUMENT_COARSE_GRANULARITY);
-
         if (!isValidCoarseGranularity(*coarse_granularity))
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Text index argument '{}' must be a power of two between {} and {}, but got {}",
                 ARGUMENT_COARSE_GRANULARITY, MIN_COARSE_GRANULARITY, MAX_COARSE_GRANULARITY, *coarse_granularity);
@@ -3687,6 +3682,33 @@ void textIndexCheckScoringAllowed(const IndexDescription & index, const IndexDes
     throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
         "Text index scoring '{}' is experimental. Enable it with the MergeTree setting "
         "`allow_experimental_text_index_scoring = 1`.", toString(scoring));
+}
+
+static UInt64 getTextIndexCoarseGranularity(const IndexDescription & index)
+{
+    if (index.type != TEXT_INDEX_NAME)
+        return 0;
+
+    auto options = convertArgumentsToOptionsMap(index.arguments);
+    return extractFieldOption<UInt64>(options, ARGUMENT_COARSE_GRANULARITY).value_or(0);
+}
+
+void textIndexCheckCoarseGranularityAllowed(const IndexDescription & index, const IndexDescription * old_index, const MergeTreeSettings & settings)
+{
+    if (settings[MergeTreeSetting::allow_experimental_text_index_coarse_granularity])
+        return;
+
+    const UInt64 coarse_granularity = getTextIndexCoarseGranularity(index);
+    if (coarse_granularity == 0)
+        return;
+
+    /// An index inherited from the old metadata stays usable after the setting is turned off.
+    if (old_index && getTextIndexCoarseGranularity(*old_index) == coarse_granularity)
+        return;
+
+    throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+        "Text index argument '{}' is experimental. Enable it with the MergeTree setting "
+        "`allow_experimental_text_index_coarse_granularity = 1`.", ARGUMENT_COARSE_GRANULARITY);
 }
 
 }

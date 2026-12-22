@@ -484,6 +484,8 @@ MergeTreeIndexSubstreams textIndexPotentialSubstreams();
 /// the statement. The check is done only for indexes being declared, not on `ATTACH` and not for scoring indexes inherited from
 /// `old_index`, so that a table keeps loading and can be altered after the setting is turned off. Does nothing for other indexes.
 void textIndexCheckScoringAllowed(const IndexDescription & index, const IndexDescription * old_index, const MergeTreeSettings & settings);
+/// The same for a text index with `coarse_granularity` and `allow_experimental_text_index_coarse_granularity`.
+void textIndexCheckCoarseGranularityAllowed(const IndexDescription & index, const IndexDescription * old_index, const MergeTreeSettings & settings);
 
 String getIndexFileName(const String & index_name, bool escape_filename);
 

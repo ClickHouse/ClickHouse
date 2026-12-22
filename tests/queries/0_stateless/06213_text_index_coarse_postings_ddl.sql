@@ -44,4 +44,12 @@ ALTER TABLE tab ADD INDEX idx s TYPE text(tokenizer = ngrams(3), posting_list_co
 DETACH TABLE tab;
 ATTACH TABLE tab;
 SELECT name, type_full FROM system.data_skipping_indices WHERE database = currentDatabase() AND table = 'tab';
+
+-- After the setting is turned off, the table can be altered and the index is used, but a new coarse index is rejected.
+INSERT INTO tab VALUES ('hello world'), ('another row');
+ALTER TABLE tab MODIFY SETTING allow_experimental_text_index_coarse_granularity = 0;
+ALTER TABLE tab ADD COLUMN t String;
+SELECT count() FROM tab WHERE hasAnyTokens(s, 'wor') SETTINGS force_data_skipping_indices = 'idx';
+ALTER TABLE tab ADD INDEX idx_t t TYPE text(tokenizer = ngrams(3), posting_list_codec = 'pfor', coarse_granularity = 16); -- { serverError SUPPORT_IS_DISABLED }
+ALTER TABLE tab DROP INDEX idx, ADD INDEX idx s TYPE text(tokenizer = ngrams(3), posting_list_codec = 'pfor', coarse_granularity = 32); -- { serverError SUPPORT_IS_DISABLED }
 DROP TABLE tab;
