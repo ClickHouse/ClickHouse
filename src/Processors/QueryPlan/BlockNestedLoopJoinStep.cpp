@@ -5,6 +5,7 @@
 #include <Interpreters/QueryExecutionCounters.h>
 #include <IO/Operators.h>
 #include <Processors/DelayedPortsProcessor.h>
+#include <Processors/IInflatingTransform.h>
 #include <Processors/QueryPlan/BlockNestedLoopJoinStep.h>
 #include <Processors/QueryPlan/BuildQueryPipelineSettings.h>
 #include <Processors/QueryPlan/Profiling/Analysis/JoinStatsAnalyzer.h>
@@ -23,6 +24,55 @@ namespace ErrorCodes
 {
     extern const int INVALID_JOIN_ON_EXPRESSION;
     extern const int LOGICAL_ERROR;
+}
+
+namespace
+{
+
+/// Cuts large chunks of the probe side, so that the streams share the work on them. The work on a probe row with a spatial
+/// index depends on the size of its geometry, and few chunks can hold all large geometries of the input. Small rows stay in
+/// large chunks, which make larger groups of pairs with the same build row.
+class SplitLargeProbeChunksTransform final : public IInflatingTransform
+{
+public:
+    explicit SplitLargeProbeChunksTransform(const SharedHeader & header) : IInflatingTransform(header, header) {}
+
+    String getName() const override { return "SplitLargeProbeChunks"; }
+
+private:
+    static constexpr size_t MAX_CHUNK_BYTES = 4 * 1024 * 1024;
+
+    void consume(Chunk chunk) override
+    {
+        source = std::move(chunk);
+        offset = 0;
+        rows_per_chunk = std::max<size_t>(1, source.getNumRows() * MAX_CHUNK_BYTES / std::max<size_t>(source.bytes(), MAX_CHUNK_BYTES));
+    }
+
+    bool canGenerate() override { return offset < source.getNumRows(); }
+
+    Chunk generate() override
+    {
+        const size_t num_rows = std::min(rows_per_chunk, source.getNumRows() - offset);
+        if (num_rows == source.getNumRows())
+        {
+            offset = 0;
+            return std::exchange(source, {});
+        }
+
+        Columns columns;
+        columns.reserve(source.getNumColumns());
+        for (const auto & column : source.getColumns())
+            columns.push_back(column->cut(offset, num_rows));
+        offset += num_rows;
+        return Chunk(std::move(columns), num_rows);
+    }
+
+    Chunk source;
+    size_t offset = 0;
+    size_t rows_per_chunk = 1;
+};
+
 }
 
 bool BlockNestedLoopJoinStep::isSupportedJoinType(JoinKind kind, JoinStrictness strictness)
@@ -326,6 +376,18 @@ QueryPipelineBuilderPtr BlockNestedLoopJoinStep::updatePipeline(QueryPipelineBui
                         return nullptr;
                     return std::make_shared<SimpleSquashingChunksTransform>(header, min_input_block_size, min_input_block_bytes);
                 });
+        }
+
+        if (spatial_keys && max_streams > 1)
+        {
+            probe_pipeline->addSimpleTransform(
+                [&](const SharedHeader & header, QueryPipelineBuilder::StreamType stream_type) -> ProcessorPtr
+                {
+                    if (stream_type != QueryPipelineBuilder::StreamType::Main)
+                        return nullptr;
+                    return std::make_shared<SplitLargeProbeChunksTransform>(header);
+                });
+            probe_pipeline->resize(max_streams);
         }
 
         probe_pipeline->addSimpleTransform([&](const SharedHeader & header, QueryPipelineBuilder::StreamType stream_type) -> ProcessorPtr

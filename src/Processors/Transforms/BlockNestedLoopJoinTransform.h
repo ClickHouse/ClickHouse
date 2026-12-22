@@ -159,11 +159,13 @@ private:
         SpatialJoinIndex::Search search;
         /// A pair is two row numbers packed into one, the major one in the high half: the global number of the build row
         /// and the probe row, or the other way round if `probe_is_major`. The batch is grouped by build blocks in the order
-        /// of the store, and sorted within a block, so equal major rows are adjacent.
+        /// of the store, and sorted within a block, so equal major rows are adjacent. If `tiles_span_blocks`, the whole batch
+        /// is sorted, and the pairs of one probe row with different build blocks are adjacent too.
         PaddedPODArray<UInt64> candidates;
         bool probe_is_major = false;
+        bool tiles_span_blocks = false;
         size_t candidate_cursor = 0;
-        /// Where the candidates of the current build block end.
+        /// Where the candidates of the current build block end, or all of them if `tiles_span_blocks`.
         size_t candidate_block_end = 0;
 
         /// The pairs that satisfied the condition and are not emitted yet: a row index within the
@@ -198,6 +200,12 @@ private:
     size_t matchNextCandidates();
     /// Finds the next batch of candidate pairs. Turns the index off for the chunk if it does not exclude enough pairs.
     void findCandidates();
+    /// Reads a build block and makes it the current one.
+    void setCurrentBuildBlock(size_t block_index);
+    /// The values of a build column for rows given by their global numbers, which can be in different blocks.
+    ColumnPtr gatherBuildRows(size_t position, const PaddedPODArray<UInt64> & rows);
+    /// Splits pairs with global numbers of build rows into runs of one build block, and keeps them, see `appendMatchedPairs`.
+    void appendMatchedPairsOfManyBlocks(const IColumn & matched_probe, const IColumn & matched_build);
     /// Whether there are pairs left to evaluate for the current probe chunk.
     bool hasPairsToMatch() const;
     /// Evaluates the condition on `num_pairs` pairs.
