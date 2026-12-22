@@ -1435,12 +1435,12 @@ for the columns that the query uses in a way that wins this time back:
 
 - a column that is an argument of a function which does much more work on a value than that, such as matching
 a regular expression or extracting from JSON (the other arguments have to be constants);
-- a column that is the only key of a `GROUP BY`, of a `DISTINCT` or of a `LIMIT BY`, if at least 60% of its values turn out to be repeated.
+- a column that is the only key of a `GROUP BY`, of a `DISTINCT` or of a `LIMIT BY`, if at least 75% of its values turn out to be repeated.
 
 Other columns are read as usual: for example, a column that is only returned to the client, or a key of a `GROUP BY`
 by several columns. See also `deduplicate_strings_on_read_unconditionally`.
 
-The lookup is given up adaptively at runtime for a column in which too few values turn out to be repeated.
+The share of the repeated values of a column is checked after every batch of values that is read, starting from the first 16384 of them, and the lookup is given up for the column when the share falls too low.
 
 The values of the rows that an earlier step of `PREWHERE` has filtered out are not looked up and are not copied.
 

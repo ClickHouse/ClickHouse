@@ -39,14 +39,14 @@ namespace
 /// The share of the values that may turn out to be different for the deduplication to go on.
 /// A costly function is calculated once for the values that repeat, so a few of them are enough.
 /// An operation that skips the repeated values does not save more on a value than finding it has cost,
-/// so most of the values have to repeat: measured on `GROUP BY` by a column of URLs, it starts to win
-/// when about 60% of the values repeat.
+/// so most of the values have to repeat: measured on `GROUP BY` by a column of URLs, it still loses 5% to 8%
+/// with 16 threads when 64% of the values repeat, and wins 5% to 10% when 90% of them repeat.
 size_t getMaxStoredValuesPercent(StringDeduplicationUse use)
 {
     switch (use)
     {
         case StringDeduplicationUse::None: return 0;
-        case StringDeduplicationUse::RepeatedValuesAreSkipped: return 40;
+        case StringDeduplicationUse::RepeatedValuesAreSkipped: return 25;
         case StringDeduplicationUse::CostlyFunction: return 80;
         case StringDeduplicationUse::Unconditional: return 50;
     }
