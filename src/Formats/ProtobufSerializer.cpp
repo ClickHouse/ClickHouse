@@ -4077,34 +4077,44 @@ namespace
                 {
                     auto expected_name = oneof_descriptor->name();
 
+                    /// A column with the name of the oneof in the same case wins over the ones with it in another case.
+                    std::optional<size_t> found_idx;
                     for (size_t idx : collections::range(num_columns_))
                     {
-                        auto name = column_names_[idx];
+                        if (!ColumnNameWithProtobufFieldNameComparator::equals(column_names_[idx], expected_name))
+                            continue;
+                        bool same_case = column_names_[idx] == std::string_view{expected_name};
+                        if (!found_idx || same_case)
+                            found_idx = idx;
+                        if (same_case)
+                            break;
+                    }
+
+                    if (found_idx)
+                    {
+                        size_t idx = *found_idx;
                         auto data_type_id = data_types_[idx]->getTypeId();
 
-                        if (ColumnNameWithProtobufFieldNameComparator::equals(name, expected_name))
+                        bool strict_oneof_presence_check = (serializer_ptr_ref != nullptr);
+                        int oneof_presence_value = field_tag;
+                        if (data_type_id == TypeIndex::Enum8)
                         {
-                            bool strict_oneof_presence_check = (serializer_ptr_ref != nullptr);
-                            int oneof_presence_value = field_tag;
-                            if (data_type_id == TypeIndex::Enum8)
-                            {
-                                const auto * data_type_enum8 = assert_cast<const DataTypeEnum8 *>(data_types_[idx].get());
-                                oneof_presence_value = check_enum(data_type_enum8, field_tag, oneof_descriptor->name(), strict_oneof_presence_check);
-                            }
-                            else if (data_type_id == TypeIndex::Enum16)
-                            {
-                                const auto * data_type_enum16 = assert_cast<const DataTypeEnum16 *>(data_types_[idx].get());
-                                oneof_presence_value = check_enum(data_type_enum16, field_tag, oneof_descriptor->name(), strict_oneof_presence_check);
-                            }
-                            else
-                                check_int_type_suitable_for_oneof_presence(data_type_id, oneof_descriptor->name());
-
-                            serializer_ptr_ref = std::make_unique<ProtobufSerializerOneOf>(
-                                std::move(serializer_ptr_ref), oneof_descriptor->name(), used_columns_for_field.size(), oneof_presence_value);
-
-                            used_columns_for_field.push_back(idx);
-                            return true;
+                            const auto * data_type_enum8 = assert_cast<const DataTypeEnum8 *>(data_types_[idx].get());
+                            oneof_presence_value = check_enum(data_type_enum8, field_tag, oneof_descriptor->name(), strict_oneof_presence_check);
                         }
+                        else if (data_type_id == TypeIndex::Enum16)
+                        {
+                            const auto * data_type_enum16 = assert_cast<const DataTypeEnum16 *>(data_types_[idx].get());
+                            oneof_presence_value = check_enum(data_type_enum16, field_tag, oneof_descriptor->name(), strict_oneof_presence_check);
+                        }
+                        else
+                            check_int_type_suitable_for_oneof_presence(data_type_id, oneof_descriptor->name());
+
+                        serializer_ptr_ref = std::make_unique<ProtobufSerializerOneOf>(
+                            std::move(serializer_ptr_ref), oneof_descriptor->name(), used_columns_for_field.size(), oneof_presence_value);
+
+                        used_columns_for_field.push_back(idx);
+                        return true;
                     }
                 }
 
