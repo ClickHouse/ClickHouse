@@ -82,7 +82,9 @@ public:
     [[nodiscard]] bool isExhausted() const;
 
     /// Materializes the grouping key columns in place, so that estimates see their full size. The output
-    /// keeps the materialized values.
+    /// keeps the materialized values. The prepared chunk can have fewer rows than the input: when the keys
+    /// are replicated columns, rows that refer to the same values belong to one group, and the rows of
+    /// the chunk past the window of their group are dropped.
     void prepareForInsert(Chunk & chunk) const;
 
     /// Estimates peak additional memory assuming every row of the prepared chunk starts a new group:
@@ -146,8 +148,15 @@ private:
     /// Splits the rows into runs and counts them; returns false when cancellation stopped the loop. With
     /// `checked_insertion`, looks keys up first and stops before the first new group that `can_insert`
     /// rejects. Stores the number of processed rows in `processed_rows`.
+    template <bool checked_insertion, bool prefetch, typename Method>
+    NO_INLINE bool consumeImpl(
+        Method & hash_method, const ColumnRawPtrs & grouping_key_columns, UInt64 row_count,
+        const InsertionCheck * can_insert, UInt64 & processed_rows);
+
+    /// Chooses the `consumeImpl` instantiation for a chunk: the unchecked loop prefetches the hash table once it
+    /// outgrows the L2 cache.
     template <bool checked_insertion, typename Method>
-    bool consumeImpl(
+    bool consume(
         Method & hash_method, const ColumnRawPtrs & grouping_key_columns, UInt64 row_count,
         const InsertionCheck * can_insert, UInt64 & processed_rows);
 
@@ -163,6 +172,11 @@ private:
 
     [[nodiscard]] ColumnRawPtrs getKeyColumns(const Columns & columns) const;
     Chunk filterImpl(Chunk chunk, const InsertionCheck * can_insert, UInt64 & processed_rows);
+
+    /// The rows that refer to the same rows of the nested columns of replicated keys are of one group, so
+    /// those of them that follow the first `group_limit_end` ones in the chunk are past the window of the
+    /// group, whatever was counted before. Drops them before the keys are materialized and hashed.
+    void dropRowsPastWindow(Chunk & chunk) const;
 
     /// Positions of the non-constant grouping key columns in the chunk header.
     ColumnNumbers grouping_key_positions;
