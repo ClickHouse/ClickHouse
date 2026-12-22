@@ -17,6 +17,7 @@
 #include <DataTypes/TypeTree.h>
 
 #include <Common/DateLUT.h>
+#include <Common/DateLUTImpl.h>
 #include <Common/NaNUtils.h>
 #include <Common/quoteString.h>
 
