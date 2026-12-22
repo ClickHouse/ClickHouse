@@ -8,7 +8,6 @@ import math
 import string
 import sys
 import threading
-import traceback
 import uuid
 import pyarrow as pa
 from pyspark.sql import Row, SparkSession
@@ -414,8 +413,10 @@ class LakeDataGenerator:
         "UInt64": 2**64 - 1,
         "UInt128": 2**128 - 1,
         "UInt256": 2**256 - 1,
+        "UInt512": 2**512 - 1,
         "Int128": 2**127 - 1,
         "Int256": 2**255 - 1,
+        "Int512": 2**511 - 1,
     }
 
     def _rand_decimal(self, precision, scale, non_negative=False, max_abs=None):
@@ -463,12 +464,14 @@ class LakeDataGenerator:
         "UInt64": (0, 2**64 - 1),
         "UInt128": (0, 2**128 - 1),
         "UInt256": (0, 2**256 - 1),
+        "UInt512": (0, 2**512 - 1),
         "Int8": (-(2**7), 2**7 - 1),
         "Int16": (-(2**15), 2**15 - 1),
         "Int32": (-(2**31), 2**31 - 1),
         "Int64": (-(2**63), 2**63 - 1),
         "Int128": (-(2**127), 2**127 - 1),
         "Int256": (-(2**255), 2**255 - 1),
+        "Int512": (-(2**511), 2**511 - 1),
     }
 
     def _take_nested_budget(self, n: int) -> int:
@@ -1523,6 +1526,5 @@ class LakeDataGenerator:
                     self.run_query(spark, stmt)
         except Exception as e:
             # If an error happens, ignore it, but log it
-            traceback.print_exc()
             self.logger.exception(e)
         return True
