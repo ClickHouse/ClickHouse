@@ -687,7 +687,7 @@ VectorWithMemoryTracking<String> FormatWithNamesAndTypesSchemaReader::readNamesF
     for (const auto & field : fields)
     {
         ReadBufferFromString field_buf(field);
-        names.emplace_back(readStringByEscapingRule(field_buf, escaping_rule, format_settings));
+        names.emplace_back(readStringOrFieldByEscapingRule(field_buf, escaping_rule, format_settings));
     }
     return names;
 }
