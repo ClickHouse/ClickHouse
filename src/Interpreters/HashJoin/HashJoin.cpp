@@ -386,7 +386,7 @@ HashJoin::HashJoin(
         const auto & key_names_right = table_join->getOnlyClause().key_names_right;
         JoinCommon::splitAdditionalColumns(key_names_right, right_sample_block, right_table_keys, sample_block_with_columns_to_add);
         required_right_keys = table_join->getRequiredRightKeys(right_table_keys, required_right_keys_sources);
-        /// The blocks of a `Join` engine table do not keep the keys of an INNER or LEFT join.
+        /// The blocks of a `Join` engine table keep only the float keys of an INNER or LEFT join; `reuseJoinedData` moves those.
         if (!table_join->getStorageJoin())
             moveKeysThatCannotBeRestoredFromLeft(
                 *table_join, right_table_keys, required_right_keys, required_right_keys_sources, sample_block_with_columns_to_add);
