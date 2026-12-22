@@ -7064,8 +7064,8 @@ KeyCondition::Description KeyCondition::getDescription() const
     /// We need only `can_be_true` in result.
     struct Frame
     {
-        size_t can_be_true;
-        size_t can_be_false;
+        size_t can_be_true = 0;
+        size_t can_be_false = 0;
     };
 
     /// Combine two subtrees using logical operator.
