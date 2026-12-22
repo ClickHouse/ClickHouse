@@ -518,9 +518,6 @@ struct ComparisonFilterInfo
     /// Set when folding changed `function` or the constant: the node must be rebuilt on emission,
     /// so that the tightened predicate reaches downstream analysis.
     bool modified = false;
-    /// The values of the expression are integers (a number, a date, a time in seconds, an enum),
-    /// so no value is between a constant and the next integer.
-    bool has_integer_values = false;
 };
 
 /// A `Bool` column constant may be stored as `Types::Bool` (strict conversion) or as an integer
@@ -837,23 +834,6 @@ static std::optional<AddComparisonFilterResult> tryFoldBoundaryOrRewriteFloatFor
 /// Determine the relationship between two comparison conditions on the same expression.
 /// Returns PRUNE_LEFT/PRUNE_RIGHT when one condition subsumes the other,
 /// ALWAYS_FALSE when they are contradictory, or NONE when both must be kept.
-/// Whether `next` is the integer after `value`. The constants of a filter are `Int64` or `UInt64` for the types up to 64 bits.
-static bool isNextInteger(const Field & value, const Field & next)
-{
-    const auto to_wide_integer = [](const Field & field) -> std::optional<Int128>
-    {
-        if (field.getType() == Field::Types::UInt64)
-            return static_cast<Int128>(field.safeGet<UInt64>());
-        if (field.getType() == Field::Types::Int64)
-            return static_cast<Int128>(field.safeGet<Int64>());
-        return std::nullopt;
-    };
-
-    const auto wide_value = to_wide_integer(value);
-    const auto wide_next = to_wide_integer(next);
-    return wide_value && wide_next && *wide_value + 1 == *wide_next;
-}
-
 static ValueComparisonResult compareComparisonFilters(const ComparisonFilterInfo & left, const ComparisonFilterInfo & right)
 {
     if (!left.converted_value || !right.converted_value)
@@ -989,12 +969,6 @@ static ValueComparisonResult compareComparisonFilters(const ComparisonFilterInfo
         bool both_inclusive = (lf == ComparisonFunction::LESS_OR_EQUALS && rf == ComparisonFunction::GREATER_OR_EQUALS);
         if (both_inclusive)
             return accurateLessOrEqual(rc, lc) ? ValueComparisonResult::NONE : ValueComparisonResult::ALWAYS_FALSE;
-
-        /// Two strict bounds with no integer between them: `a < 2 AND a > 1` for an expression whose values are integers.
-        if (lf == ComparisonFunction::LESS && rf == ComparisonFunction::GREATER && left.has_integer_values && right.has_integer_values
-            && isNextInteger(rc, lc))
-            return ValueComparisonResult::ALWAYS_FALSE;
-
         return accurateLess(rc, lc) ? ValueComparisonResult::NONE : ValueComparisonResult::ALWAYS_FALSE;
     }
 
@@ -1030,6 +1004,42 @@ static void rebuildComparisonNode(ComparisonFilterInfo & filter, const ContextPt
 }
 
 /// NOLINTNEXTLINE(bugprone-return-const-ref-from-parameter)
+/// Whether `next` is the integer after `value`. The constants of a filter are `Int64` or `UInt64` for the types up to 64 bits.
+static bool isNextInteger(const Field & value, const Field & next)
+{
+    const auto to_wide_integer = [](const Field & field) -> std::optional<Int128>
+    {
+        if (field.getType() == Field::Types::UInt64)
+            return static_cast<Int128>(field.safeGet<UInt64>());
+        if (field.getType() == Field::Types::Int64)
+            return static_cast<Int128>(field.safeGet<Int64>());
+        return std::nullopt;
+    };
+
+    const auto wide_value = to_wide_integer(value);
+    const auto wide_next = to_wide_integer(next);
+    return wide_value && wide_next && *wide_value + 1 == *wide_next;
+}
+
+/// Whether the filters have two strict bounds with no integer between them, as in `x > 1 AND x < 2`, for an expression
+/// whose values are integers: a number, a date, a time in seconds, an enum. No value passes such filters.
+static bool hasEmptyIntegerRange(const DataTypePtr & expression_type, const std::vector<ComparisonFilterInfo> & range_filters)
+{
+    const WhichDataType which(removeLowCardinality(expression_type));
+    if (!which.isNativeInteger() && !which.isDateOrDate32() && !which.isDateTime() && !which.isEnum())
+        return false;
+
+    for (const auto & lower : range_filters)
+    {
+        if (lower.function != ComparisonFunction::GREATER || !lower.converted_value)
+            continue;
+        for (const auto & upper : range_filters)
+            if (upper.function == ComparisonFunction::LESS && upper.converted_value && isNextInteger(*lower.converted_value, *upper.converted_value))
+                return true;
+    }
+    return false;
+}
+
 static const QueryTreeNodePtr & getComparisonFilterExpressionNode(const QueryTreeNodePtr & expression) { return expression; }
 static const QueryTreeNodePtr & getComparisonFilterExpressionNode(const QueryTreeNodePtrWithLocalHash & expression) { return expression.node; }
 
@@ -1070,11 +1080,6 @@ static AddComparisonFilterResult addComparisonFilter(
     }
 
     new_filter.converted_value = tryConvertToColumnType(new_filter.constant_node, expr_type, context);
-
-    {
-        const WhichDataType which(expr_type);
-        new_filter.has_integer_values = which.isNativeInteger() || which.isDateOrDate32() || which.isDateTime() || which.isEnum();
-    }
 
     /// Step 2: for integer columns, try boundary folding / float-literal rewriting.
     if (enable_pruning)
@@ -2092,6 +2097,10 @@ public:
     TableExpressionNodes preserved_join_tables;
     /// the join evaluates an input-less conjunct of ON with its left side
     bool join_left_side_preserved = false;
+    /// The ON expression of a join is visited. A join takes its keys out of the operands of the expression, and some
+    /// joins need them: an ASOF join its inequality, a table of the `Join` engine its keys. So the expression has
+    /// to keep its operands: it is not a constant even if it cannot hold.
+    bool is_join_expression = false;
 
     /// Whether the join may evaluate `node` with a preserved side: it reads a column of `preserved_join_tables` (constant folding in the
     /// join can drop every other column), or no column outside lambda and `indexHint` arguments, as the join evaluates that on the left.
@@ -2131,13 +2140,15 @@ public:
         return !reads_other_table;
     }
 
-    void visitWithPreservedJoinSides(QueryTreeNodePtr & node, TableExpressionNodes tables, bool left_side_preserved)
+    void visitWithPreservedJoinSides(QueryTreeNodePtr & node, TableExpressionNodes tables, bool left_side_preserved, bool is_join)
     {
         std::swap(preserved_join_tables, tables);
         std::swap(join_left_side_preserved, left_side_preserved);
+        std::swap(is_join_expression, is_join);
         visit(node);
         std::swap(preserved_join_tables, tables);
         std::swap(join_left_side_preserved, left_side_preserved);
+        std::swap(is_join_expression, is_join);
     }
 
     bool needChildVisit(QueryTreeNodePtr & parent, QueryTreeNodePtr & child)
@@ -2151,7 +2162,7 @@ public:
         /// a subquery is a separate query, the sides of a join around it do not apply
         if (isQueryOrUnionNode(child))
         {
-            visitWithPreservedJoinSides(child, {}, false);
+            visitWithPreservedJoinSides(child, {}, false, false);
             return false;
         }
 
@@ -2173,7 +2184,7 @@ public:
                 || (join_node->getKind() == JoinKind::Right && isGlobalJoin(*join_node, getSettings()));
         }
 
-        visitWithPreservedJoinSides(child, std::move(tables), left_side_preserved);
+        visitWithPreservedJoinSides(child, std::move(tables), left_side_preserved, true);
         return false;
     }
 
@@ -2402,6 +2413,20 @@ private:
                 found_conflict = true;
 
             ++argument_index;
+        }
+
+        /// Two strict bounds of an expression with integer values and no integer between them: `x > 1 AND x < 2`.
+        /// Not in the ON expression of a join, which has to keep its operands.
+        if (enable_pruning && !found_conflict && !is_join_expression)
+        {
+            for (const auto & [expression, filters] : filter_map)
+            {
+                if (hasEmptyIntegerRange(getComparisonFilterExpressionNode(expression)->getResultType(), filters.range_filters))
+                {
+                    found_conflict = true;
+                    break;
+                }
+            }
         }
 
         /// The convertible comparisons are contradictory, so the AND evaluates to `false`.

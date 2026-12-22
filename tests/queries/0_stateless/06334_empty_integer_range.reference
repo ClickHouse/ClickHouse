@@ -24,6 +24,11 @@ WHERE (__table1.big > 1) AND (__table1.big < 2)
 WHERE (__table1.n > 1) AND (__table1.n < 2)
 WHERE (__table1.s > \'1\') AND (__table1.s < \'2\')
 WHERE (__table1.x > 1) AND (__table1.u < 2)
+-- kept: the ON expression of a join, which takes its keys out of the operands
+) AS __table3 ON (__table1.k = __table3.k) AND (__table1.k > 1) AND (__table1.k < 2) AND (__table3.k < 2) AND (__table3.k > 1)
+3
+3
+0
 -- kept without the setting
 WHERE (__table1.x > 1) AND (__table1.x < 2)
 -- the rows are the same with and without the optimization
