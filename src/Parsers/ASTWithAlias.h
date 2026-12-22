@@ -45,6 +45,7 @@ public:
     void appendColumnNameWithoutAlias(WriteBuffer & ostr) const final;
     String getAliasOrColumnName() const override { return alias.empty() ? getColumnName() : alias; }
     String tryGetAlias() const override { return alias; }
+    bool hasAlias() const override { return !tryGetAlias().empty() || parametrised_alias; }
     void setAlias(const String & to) override { alias = to; }
 
     /// Replace the alias of this node with the alias of `other`, plain or parametrised, if `other` has one.
