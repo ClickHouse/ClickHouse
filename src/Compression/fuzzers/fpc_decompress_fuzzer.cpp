@@ -8,13 +8,16 @@
 #include <Interpreters/Context.h>
 #include <base/types.h>
 
+namespace
+{
 struct AuxiliaryRandomData
 {
     size_t decompressed_size;
 };
+}
 
 using namespace DB;
-ContextMutablePtr context;
+static ContextMutablePtr context;
 extern "C" int LLVMFuzzerInitialize(int *, char ***);
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size);
 
