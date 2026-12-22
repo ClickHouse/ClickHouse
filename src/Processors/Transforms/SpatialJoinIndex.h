@@ -68,7 +68,7 @@ public:
     static constexpr size_t MAX_ROWS = std::numeric_limits<UInt32>::max();
 
     /// Row `i` of `boxes[j]` gets the number `i` plus the total size of the parts before `j`.
-    explicit SpatialJoinIndex(std::span<const SpatialBoxes> boxes);
+    SpatialJoinIndex(std::span<const SpatialBoxes> boxes, size_t max_threads);
 
     /// The position of a search, which can be suspended after any call of `next`.
     class Search
@@ -94,10 +94,10 @@ private:
     [[nodiscard]] size_t levelSize(size_t level) const { return level_offsets[level + 1] - level_offsets[level]; }
 
     /// The boxes in the order of the Hilbert curve, and the numbers of their rows.
-    SpatialBoxes leaves;
+    PaddedPODArray<SpatialBox> leaves;
     PaddedPODArray<UInt32> leaf_rows;
     /// All levels of the nodes, the parents of the leaves first. Level `l` starts at `level_offsets[l]`.
-    SpatialBoxes nodes;
+    PaddedPODArray<SpatialBox> nodes;
     VectorWithMemoryTracking<size_t> level_offsets;
 };
 

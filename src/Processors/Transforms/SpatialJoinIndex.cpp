@@ -10,14 +10,26 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <Functions/IFunction.h>
 #include <Interpreters/castColumn.h>
+#include <Common/CurrentMetrics.h>
 #include <Common/Exception.h>
 #include <Common/RadixSort.h>
+#include <Common/ThreadPool.h>
 #include <Common/assert_cast.h>
+#include <Common/setThreadName.h>
+#include <Common/threadPoolCallbackRunner.h>
 #include <Common/typeid_cast.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <optional>
+
+namespace CurrentMetrics
+{
+    extern const Metric SpatialJoinThreads;
+    extern const Metric SpatialJoinThreadsActive;
+    extern const Metric SpatialJoinThreadsScheduled;
+}
 
 namespace DB
 {
@@ -107,6 +119,38 @@ UInt32 gridCoordinate(Float64 min, Float64 max, Float64 origin, Float64 scale)
     /// The order of the entries affects only the speed, so a box that has no center can take any place. The comparison is
     /// false for NaN.
     return position > 0 ? static_cast<UInt32>(std::min(position, 65535.0)) : 0;
+}
+
+/// The index is built by one thread for every so many rows. Fewer rows are not worth starting a thread.
+constexpr size_t MIN_ROWS_PER_THREAD = 64 * 1024;
+/// More ranges than threads even out the work, and a smaller range is faster to sort.
+constexpr size_t RANGES_PER_THREAD = 4;
+constexpr size_t SAMPLES_PER_RANGE = 64;
+constexpr size_t NODES_PER_TASK = 4096;
+
+/// Calls `callback` with the number of a task and the number of a thread for all tasks. Uses one thread if there is no pool.
+template <typename Callback>
+void runInParallel(std::optional<ThreadPool> & pool, size_t num_threads, size_t num_tasks, Callback && callback)
+{
+    std::atomic<size_t> next_task = 0;
+    auto run_tasks = [&](size_t thread)
+    {
+        for (size_t task = next_task.fetch_add(1, std::memory_order_relaxed); task < num_tasks;
+             task = next_task.fetch_add(1, std::memory_order_relaxed))
+            callback(task, thread);
+    };
+
+    if (!pool || num_tasks <= 1)
+    {
+        run_tasks(0);
+        return;
+    }
+
+    /// Declared last, so that it joins the threads before what they use is destroyed.
+    ThreadPoolCallbackRunnerLocal<void> runner(*pool, ThreadName::SPATIAL_JOIN);
+    for (size_t thread = 0; thread < std::min(num_threads, num_tasks); ++thread)
+        runner.enqueueAndKeepTrack([&run_tasks, thread] { run_tasks(thread); });
+    runner.waitForAllToFinishAndRethrowFirstError();
 }
 
 }
@@ -212,20 +256,41 @@ SpatialBoxes computeSpatialBoxes(const ColumnPtr & column, const DataTypePtr & t
     return boxes;
 }
 
-SpatialJoinIndex::SpatialJoinIndex(std::span<const SpatialBoxes> boxes)
+SpatialJoinIndex::SpatialJoinIndex(std::span<const SpatialBoxes> boxes, size_t max_threads)
 {
+    VectorWithMemoryTracking<size_t> part_offsets;
+    part_offsets.reserve(boxes.size());
     size_t total_rows = 0;
-    SpatialBox extent;
     for (const auto & part : boxes)
     {
+        part_offsets.push_back(total_rows);
         total_rows += part.size();
-        for (const auto & box : part)
-            if (std::isfinite(box.min_x) && std::isfinite(box.min_y) && std::isfinite(box.max_x) && std::isfinite(box.max_y))
-                extent.extend(box);
     }
 
     if (total_rows > MAX_ROWS)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Too many rows for a spatial join index: {}", total_rows);
+
+    const size_t num_threads = std::clamp<size_t>(total_rows / MIN_ROWS_PER_THREAD, 1, std::max<size_t>(max_threads, 1));
+    std::optional<ThreadPool> pool;
+    if (num_threads > 1)
+        pool.emplace(
+            CurrentMetrics::SpatialJoinThreads,
+            CurrentMetrics::SpatialJoinThreadsActive,
+            CurrentMetrics::SpatialJoinThreadsScheduled,
+            num_threads);
+
+    VectorWithMemoryTracking<SpatialBox> thread_extents(num_threads);
+    runInParallel(pool, num_threads, boxes.size(), [&](size_t part, size_t thread)
+    {
+        SpatialBox part_extent;
+        for (const auto & box : boxes[part])
+            if (std::isfinite(box.min_x) && std::isfinite(box.min_y) && std::isfinite(box.max_x) && std::isfinite(box.max_y))
+                part_extent.extend(box);
+        thread_extents[thread].extend(part_extent);
+    });
+    SpatialBox extent;
+    for (const auto & thread_extent : thread_extents)
+        extent.extend(thread_extent);
 
     auto get_scale = [](Float64 min, Float64 max)
     {
@@ -236,58 +301,107 @@ SpatialJoinIndex::SpatialJoinIndex(std::span<const SpatialBoxes> boxes)
     const Float64 scale_y = get_scale(extent.min_y, extent.max_y);
 
     /// The position along the curve in the high half, the number of the row in the low half.
-    PaddedPODArray<UInt64> order;
-    order.reserve(total_rows);
-    VectorWithMemoryTracking<size_t> part_offsets;
-    part_offsets.reserve(boxes.size());
-    size_t part_offset = 0;
-    for (const auto & part : boxes)
+    auto get_key = [&](const SpatialBox & box, size_t row)
     {
-        part_offsets.push_back(part_offset);
-        for (size_t i = 0; i < part.size(); ++i)
+        const UInt32 position = hilbertIndex(
+            gridCoordinate(box.min_x, box.max_x, extent.min_x, scale_x),
+            gridCoordinate(box.min_y, box.max_y, extent.min_y, scale_y));
+        return (static_cast<UInt64>(position) << 32) | row;
+    };
+
+    /// Every range of the keys is sorted on its own. The bounds of the ranges come from a sample. All keys are different, so
+    /// the ranges have similar sizes even if most of the boxes are in one place.
+    const size_t num_ranges = num_threads == 1 ? 1 : num_threads * RANGES_PER_THREAD;
+    PaddedPODArray<UInt64> range_bounds;
+    if (num_ranges > 1)
+    {
+        const size_t sample_step = std::max<size_t>(1, total_rows / (num_ranges * SAMPLES_PER_RANGE));
+        PaddedPODArray<UInt64> sample;
+        for (size_t part = 0, row = 0; part < boxes.size(); ++part)
+            for (; row < part_offsets[part] + boxes[part].size(); row += sample_step)
+                if (const auto & box = boxes[part][row - part_offsets[part]]; !box.empty())
+                    sample.push_back(get_key(box, row));
+        std::ranges::sort(sample);
+        for (size_t range = 1; range < num_ranges && !sample.empty(); ++range)
+            range_bounds.push_back(sample[range * sample.size() / num_ranges]);
+    }
+
+    VectorWithMemoryTracking<VectorWithMemoryTracking<PaddedPODArray<UInt64>>> thread_keys(num_threads);
+    for (auto & keys : thread_keys)
+        keys.resize(num_ranges);
+    runInParallel(pool, num_threads, boxes.size(), [&](size_t part, size_t thread)
+    {
+        for (size_t i = 0; i < boxes[part].size(); ++i)
         {
-            const auto & box = part[i];
+            const auto & box = boxes[part][i];
             if (box.empty())
                 continue;
-            const UInt32 position = hilbertIndex(
-                gridCoordinate(box.min_x, box.max_x, extent.min_x, scale_x),
-                gridCoordinate(box.min_y, box.max_y, extent.min_y, scale_y));
-            order.push_back((static_cast<UInt64>(position) << 32) | (part_offset + i));
+            const UInt64 key = get_key(box, part_offsets[part] + i);
+            const size_t range = std::ranges::upper_bound(range_bounds, key) - range_bounds.begin();
+            thread_keys[thread][range].push_back(key);
         }
-        part_offset += part.size();
+    });
+
+    VectorWithMemoryTracking<size_t> range_offsets(num_ranges + 1, 0);
+    for (size_t range = 0; range < num_ranges; ++range)
+    {
+        range_offsets[range + 1] = range_offsets[range];
+        for (const auto & keys : thread_keys)
+            range_offsets[range + 1] += keys[range].size();
     }
 
-    if (order.empty())
+    const size_t num_leaves = range_offsets.back();
+    if (num_leaves == 0)
         return;
 
-    RadixSort<RadixSortUIntTraits<UInt64>>::executeLSD(order.data(), order.size());
-
-    leaves.reserve(order.size());
-    leaf_rows.reserve_exact(order.size());
-    for (const UInt64 entry : order)
+    leaves.resize_exact(num_leaves);
+    leaf_rows.resize_exact(num_leaves);
+    runInParallel(pool, num_threads, num_ranges, [&](size_t range, size_t)
     {
-        const auto row = static_cast<UInt32>(entry);
-        const size_t part = std::ranges::upper_bound(part_offsets, row) - part_offsets.begin() - 1;
-        leaves.push_back(boxes[part][row - part_offsets[part]]);
-        leaf_rows.push_back(row);
-    }
+        PaddedPODArray<UInt64> range_keys;
+        range_keys.reserve_exact(range_offsets[range + 1] - range_offsets[range]);
+        for (auto & keys : thread_keys)
+        {
+            range_keys.insert(keys[range].begin(), keys[range].end());
+            keys[range] = {};
+        }
+        RadixSort<RadixSortUIntTraits<UInt64>>::executeLSD(range_keys.data(), range_keys.size());
+
+        for (size_t i = 0; i < range_keys.size(); ++i)
+        {
+            const auto row = static_cast<UInt32>(range_keys[i]);
+            const size_t part = std::ranges::upper_bound(part_offsets, row) - part_offsets.begin() - 1;
+            leaves[range_offsets[range] + i] = boxes[part][row - part_offsets[part]];
+            leaf_rows[range_offsets[range] + i] = row;
+        }
+    });
 
     level_offsets.push_back(0);
-    size_t children_offset = 0;
-    size_t num_children = leaves.size();
-    do
+    for (size_t num_children = num_leaves; num_children > 1 || level_offsets.size() == 1;)
     {
-        for (size_t child = 0; child < num_children; child += NODE_SIZE)
+        num_children = (num_children + NODE_SIZE - 1) / NODE_SIZE;
+        level_offsets.push_back(level_offsets.back() + num_children);
+    }
+
+    nodes.resize_exact(level_offsets.back());
+    for (size_t level = 0; level + 1 < level_offsets.size(); ++level)
+    {
+        const auto & children = level == 0 ? leaves : nodes;
+        const size_t children_begin = level == 0 ? 0 : level_offsets[level - 1];
+        const size_t children_end = level == 0 ? num_leaves : level_offsets[level];
+        const size_t num_nodes = levelSize(level);
+        runInParallel(pool, num_threads, (num_nodes + NODES_PER_TASK - 1) / NODES_PER_TASK, [&](size_t task, size_t)
         {
-            SpatialBox node;
-            for (size_t i = child; i < std::min(child + NODE_SIZE, num_children); ++i)
-                node.extend(level_offsets.size() == 1 ? leaves[i] : nodes[children_offset + i]);
-            nodes.push_back(node);
-        }
-        children_offset = level_offsets.back();
-        num_children = nodes.size() - children_offset;
-        level_offsets.push_back(nodes.size());
-    } while (num_children > 1);
+            for (size_t node = task * NODES_PER_TASK; node < std::min((task + 1) * NODES_PER_TASK, num_nodes); ++node)
+            {
+                SpatialBox box;
+                const size_t begin = children_begin + node * NODE_SIZE;
+                for (size_t child = begin; child < std::min(begin + NODE_SIZE, children_end); ++child)
+                    box.extend(children[child]);
+                nodes[level_offsets[level] + node] = box;
+            }
+        });
+    }
 }
 
 void SpatialJoinIndex::start(Search & search, const SpatialBox & box) const

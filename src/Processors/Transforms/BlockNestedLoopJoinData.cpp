@@ -505,7 +505,8 @@ void BlockNestedLoopJoinData::finish()
         boxes.reserve(state->blocks.size());
         for (auto & entry : state->blocks)
             boxes.push_back(std::move(entry.spatial_boxes));
-        state->spatial_index.emplace(boxes);
+        /// The other build streams have finished, so their threads are free. The slot 0 of the sinks belongs to no stream.
+        state->spatial_index.emplace(boxes, state->spill_sinks.size() - 1);
     }
 
     if (rules.flag_matched_build_rows && offset != 0)

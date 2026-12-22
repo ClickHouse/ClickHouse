@@ -2122,6 +2122,14 @@ static void constructBlockNestedLoopJoinStep(
         .temporary_files_buffer_size = join_settings.temporary_files_buffer_size,
     };
 
+    /// With a spatial index, a row of the left side meets few rows of many blocks, instead of all rows of every block.
+    /// Decompressing the blocks for them costs much more than the evaluation of the condition.
+    if (spatial_keys)
+    {
+        store_settings.min_rows_to_compress = 0;
+        store_settings.min_bytes_to_compress = 0;
+    }
+
     const Names required_columns = post_join_actions.getRequiredColumnsNames();
     node.step = std::make_unique<BlockNestedLoopJoinStep>(
         join_left_node->step->getOutputHeader(), join_right_node->step->getOutputHeader(),
