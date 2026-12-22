@@ -15,8 +15,8 @@
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/checkStackSize.h>
 #include <Common/logger_useful.h>
-#include <Common/transformEndianness.h>
 #include <base/sanitizer_defs.h>
+#include <base/unaligned.h>
 
 #include <atomic>
 
@@ -1385,9 +1385,7 @@ void ColumnObject::serializeDynamicPathsAndSharedDataIntoArena(size_t n, Arena &
         num_paths += !column->isNullAt(n);
 
     char * pos = arena.allocContinue(sizeof(size_t), begin);
-    size_t num_paths_le = num_paths;
-    transformEndianness<std::endian::little>(num_paths_le);
-    memcpy(pos, &num_paths_le, sizeof(size_t));
+    unalignedStoreLittleEndian<size_t>(pos, num_paths);
     res = std::string_view{pos - res.size(), res.size() + sizeof(size_t)};
 
     auto dynamic_paths_it = sorted_dynamic_paths.begin();
@@ -1429,13 +1427,9 @@ void ColumnObject::serializePathAndValueIntoArena(DB::Arena & arena, const char 
     size_t value_size = value.size();
     size_t path_size = path.size();
     char * pos = arena.allocContinue(sizeof(size_t) + path_size + sizeof(size_t) + value_size, begin);
-    auto path_size_le = path_size;
-    transformEndianness<std::endian::little>(path_size_le);
-    memcpy(pos, &path_size_le, sizeof(size_t));
+    unalignedStoreLittleEndian<size_t>(pos, path_size);
     memcpy(pos + sizeof(size_t), path.data(), path_size);
-    auto value_size_le = value_size;
-    transformEndianness<std::endian::little>(value_size_le);
-    memcpy(pos + sizeof(size_t) + path_size, &value_size_le, sizeof(size_t));
+    unalignedStoreLittleEndian<size_t>(pos + sizeof(size_t) + path_size, value_size);
     memcpy(pos + sizeof(size_t) + path_size + sizeof(size_t), value.data(), value_size);
     res = std::string_view{pos - res.size(), res.size() + sizeof(size_t) + path_size + sizeof(size_t) + value_size};
 }
