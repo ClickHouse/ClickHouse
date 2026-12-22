@@ -364,7 +364,7 @@ const std::vector<Chart> & getCharts()
             {
                 {"Applied", "sum(ProfileEvent_FilesystemCacheAppliedPriorityIncreases)"},
                 {"BufferFull", "sum(ProfileEvent_FilesystemCachePriorityIncreaseBufferFull)"},
-                {"BufferHalfFull", "sum(ProfileEvent_FilesystemCachePriorityIncreaseBufferHalfFull)"},
+                {"BufferApplyRequested", "sum(ProfileEvent_FilesystemCachePriorityIncreaseBufferApplyRequested)"},
             },
         },
         {

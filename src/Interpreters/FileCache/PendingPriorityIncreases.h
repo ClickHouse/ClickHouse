@@ -27,7 +27,7 @@ using PriorityIncreases = boost::container::static_vector<
 class PendingPriorityIncreases
 {
 public:
-    /// As many buffers as CPU cores, of `buffer_size` increases each.
+    /// As many buffers as CPU cores, of `buffer_size` increases each, rounded up to a power of two.
     explicit PendingPriorityIncreases(size_t buffer_size);
     ~PendingPriorityIncreases();
 
@@ -38,11 +38,11 @@ public:
     {
         Full,
         Added,
-        AddedAndHalfFull,
+        AddedAndShouldApply,
     };
 
-    /// Returns `Full`, without moving from `increase`, if the buffer of the calling thread is full, and `AddedAndHalfFull`
-    /// if this increase filled the buffer to half.
+    /// Returns `Full`, without moving from `increase`, if the buffer of the calling thread is full, and `AddedAndShouldApply`
+    /// if the buffer now holds enough increases for the caller to wake the task which applies them.
     [[nodiscard]] AddResult tryAdd(PriorityIncrease & increase);
 
     /// Moves up to `max_increases` increases to the end of `increases`. Increases of one thread keep their order.

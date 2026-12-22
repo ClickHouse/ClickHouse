@@ -80,7 +80,8 @@ public:
             slots[i].pos.store(i, std::memory_order_relaxed);
     }
 
-    /// `value` is moved-out iff the return value is true.
+    /// `value` is moved-out iff the return value is true, and only then `size_after_push` is set, if
+    /// given: the number of elements up to the pushed one which are not popped yet.
     ///
     /// TSAN very rarely reports a data race between the `slot.value` write in `tryPush` and the
     /// `slot.value` read in `tryPop`, even though the acquire/release operations on `slot.pos`
@@ -94,7 +95,7 @@ public:
     /// `slot.value`), but the `dequeue_pos` CAS gives one consumer sole ownership of a slot before
     /// the move-out, so two pops never touch one payload concurrently, whatever the consumer count.
     /// A `tryPop` entry would be dead, and would also hide heap-use-after-free through that frame.
-    bool tryPush(T & value)
+    bool tryPush(T & value, size_t * size_after_push = nullptr)
     {
         chassert(mask);
         size_t pos = enqueue_pos.load(std::memory_order_relaxed);
@@ -121,6 +122,12 @@ public:
 
             slot.value = std::move(value);
             slot.pos.store(pos + 1, std::memory_order_release);
+            if (size_after_push)
+            {
+                /// A pop may already have passed this element, so the difference is kept from going below zero.
+                const size_t pushed = pos + 1;
+                *size_after_push = pushed - std::min(pushed, dequeue_pos.load(std::memory_order_relaxed));
+            }
             return true;
         }
     }
@@ -128,7 +135,18 @@ public:
     /// See the comment on `tryPush` about TSAN.
     bool tryPop(T & out_value)
     {
+        return tryPopBatch(1, [&](T && value) noexcept { out_value = std::move(value); }) == 1;
+    }
+
+    /// Pops up to `max_count` values in order with one update of `dequeue_pos`, passing each to
+    /// `consume`, which must not throw. Returns the number of popped values.
+    template <typename Consume>
+    size_t tryPopBatch(size_t max_count, Consume && consume)
+    {
         chassert(mask);
+        if (max_count == 0)
+            return 0;
+
         size_t pos = dequeue_pos.load(std::memory_order_relaxed);
         while (true)
         {
@@ -137,7 +155,7 @@ public:
             if (slot_pos < pos + 1)
             {
                 /// Queue is empty.
-                return false;
+                return 0;
             }
             else if (slot_pos > pos + 1)
             {
@@ -145,17 +163,29 @@ public:
                 pos = dequeue_pos.load(std::memory_order_relaxed);
                 continue;
             }
-            else if (!dequeue_pos.compare_exchange_weak(pos, pos + 1, std::memory_order_relaxed))
+
+            /// Count the values after the first one that can be popped together with it.
+            size_t count = 1;
+            while (count < max_count && slots[(pos + count) & mask].pos.load(std::memory_order_acquire) == pos + count + 1)
+                ++count;
+
+            if (!dequeue_pos.compare_exchange_weak(pos, pos + count, std::memory_order_relaxed))
             {
                 /// Another consumer won a different race.
                 continue;
             }
 
-            out_value = std::move(slot.value);
-            slot.pos.store(pos + mask + 1, std::memory_order_release);
-            return true;
+            for (size_t i = 0; i < count; ++i)
+            {
+                Slot & popped_slot = slots[(pos + i) & mask];
+                consume(std::move(popped_slot.value));
+                popped_slot.pos.store(pos + i + mask + 1, std::memory_order_release);
+            }
+            return count;
         }
     }
+
+    size_t capacity() const { return slots.size(); }
 
     /// Imprecise if called in parallel with other operations.
     size_t size() const

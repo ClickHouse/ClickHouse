@@ -65,7 +65,9 @@ const char * __tsan_default_suppressions()
     /// function, and the attribute additionally prevents it from being inlined.
     ///
     /// Of the queue entries, only `tryPush` is listed. Both Keeper queues have a single consumer
-    /// thread, so two `tryPop` calls never overlap and every reported pair contains the `tryPush` write.
+    /// thread, and a buffer of file cache priority increases is popped only under the write lock of
+    /// its priority queue, so two `tryPop` calls never overlap and every reported pair contains the
+    /// `tryPush` write.
     /// Patterns are matched against each frame's function, file and module name, so an unqualified
     /// name would also match this header's file name and the unrelated asynchronous logging queue.
     /// Keep them narrow: a `race:` entry also hides heap-use-after-free reports through the frame
@@ -108,6 +110,7 @@ const char * __tsan_default_suppressions()
     /// payload-carrying channel - not the futures and the queue around them.
     return "race:^NonblockingBoundedQueue<DB::KeeperRequestForSession>::tryPush\n"
            "race:^NonblockingBoundedQueue<DB::KeeperResponseForSession>::tryPush\n"
+           "race:^NonblockingBoundedQueue<DB::PriorityIncrease>::tryPush\n"
            "race:^DB::getRequestBytesCost\n"
            "race:oneshot::channel::Channel*::write_message\n"
            "race:oneshot::channel::Channel*::take_message\n"

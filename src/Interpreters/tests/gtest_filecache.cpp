@@ -6135,33 +6135,35 @@ std::vector<QueueNodes::iterator> makeIterators(QueueNodes & nodes)
 
 TEST_F(FileCacheTest, PendingPriorityIncreasesOneThread)
 {
-    /// The increases of one thread go to one buffer. Over many passes around the buffer it fills, reports half full once per
-    /// filling, reports full and is popped in order, whole or up to a limit.
-    constexpr size_t buffer_size = 4;
+    /// The increases of one thread go to one buffer. Over many passes around the buffer it fills, reports once per
+    /// filling that it should be applied, reports full and is popped in order, whole or up to a limit.
+    /// A buffer size of 3 is rounded up to a capacity of 4.
+    constexpr size_t buffer_size = 3;
+    constexpr size_t capacity = 4;
     constexpr size_t passes = 100;
-    QueueNodes nodes(buffer_size * passes + 1);
+    QueueNodes nodes(capacity * passes + 1);
     const auto iterators = makeIterators(nodes);
 
     PendingPriorityIncreases pending(buffer_size);
     CachePriorityGuard guard;
     const auto lock = guard.writeLock();
-    size_t half_full_adds = 0;
+    size_t should_apply_adds = 0;
     auto add = [&](size_t i)
     {
         PriorityIncrease increase{{}, iterators[i]};
         const auto result = pending.tryAdd(increase);
-        half_full_adds += result == PendingPriorityIncreases::AddResult::AddedAndHalfFull;
+        should_apply_adds += result == PendingPriorityIncreases::AddResult::AddedAndShouldApply;
         return result != PendingPriorityIncreases::AddResult::Full;
     };
 
     for (size_t pass = 0; pass < passes; ++pass)
     {
-        const size_t first = pass * buffer_size;
-        for (size_t i = 0; i < buffer_size; ++i)
+        const size_t first = pass * capacity;
+        for (size_t i = 0; i < capacity; ++i)
             ASSERT_TRUE(add(first + i));
-        ASSERT_FALSE(add(first + buffer_size));
-        ASSERT_EQ(half_full_adds, pass + 1);
-        ASSERT_EQ(pending.getSizeApprox(), buffer_size);
+        ASSERT_FALSE(add(first + capacity));
+        ASSERT_EQ(should_apply_adds, pass + 1);
+        ASSERT_EQ(pending.getSizeApprox(), capacity);
 
         PriorityIncreases increases;
         if (pass % 2 == 0)
@@ -6172,10 +6174,10 @@ TEST_F(FileCacheTest, PendingPriorityIncreasesOneThread)
         {
             pending.pop(increases, 1, lock);
             ASSERT_EQ(increases.size(), 1u);
-            pending.pop(increases, buffer_size, lock);
+            pending.pop(increases, capacity, lock);
         }
-        ASSERT_EQ(increases.size(), buffer_size);
-        for (size_t i = 0; i < buffer_size; ++i)
+        ASSERT_EQ(increases.size(), capacity);
+        for (size_t i = 0; i < capacity; ++i)
             ASSERT_TRUE(increases[i].iterator == iterators[first + i]);
         ASSERT_EQ(pending.getSizeApprox(), 0u);
     }
@@ -6196,7 +6198,7 @@ TEST_F(FileCacheTest, PendingPriorityIncreasesConcurrent)
 
     PendingPriorityIncreases pending(buffer_size);
     CachePriorityGuard guard;
-    std::atomic<size_t> half_full_adds = 0;
+    std::atomic<size_t> should_apply_adds = 0;
     std::atomic<size_t> finished_writers = 0;
 
     std::vector<std::thread> writers;
@@ -6213,7 +6215,7 @@ TEST_F(FileCacheTest, PendingPriorityIncreasesConcurrent)
                     std::this_thread::yield();
                     result = pending.tryAdd(increase);
                 }
-                half_full_adds += result == PendingPriorityIncreases::AddResult::AddedAndHalfFull;
+                should_apply_adds += result == PendingPriorityIncreases::AddResult::AddedAndShouldApply;
             }
             ++finished_writers;
         });
@@ -6247,7 +6249,7 @@ TEST_F(FileCacheTest, PendingPriorityIncreasesConcurrent)
         writer.join();
     ASSERT_EQ(popped, writers_count * increases_per_writer);
     ASSERT_EQ(pending.getSizeApprox(), 0u);
-    ASSERT_GT(half_full_adds, 0u);
+    ASSERT_GT(should_apply_adds, 0u);
 }
 
 TEST_F(FileCacheTest, DiskCacheProviderTemporaryModeEfficiency)

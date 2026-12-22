@@ -29,7 +29,7 @@ namespace ProfileEvents
     extern const Event FilesystemCacheEvictionReusedIterator;
     extern const Event FilesystemCacheBackgroundRemovedInvalidatedEntries;
     extern const Event FilesystemCachePriorityIncreaseBufferFull;
-    extern const Event FilesystemCachePriorityIncreaseBufferHalfFull;
+    extern const Event FilesystemCachePriorityIncreaseBufferApplyRequested;
     extern const Event FileSegmentFailToIncreasePriority;
     extern const Event FilesystemCacheAppliedPriorityIncreases;
     extern const Event FilesystemCacheApplyPriorityIncreasesMicroseconds;
@@ -895,8 +895,8 @@ bool LRUFileCachePriority::tryIncreasePriority(
     {
         case PendingPriorityIncreases::AddResult::Added:
             return true;
-        case PendingPriorityIncreases::AddResult::AddedAndHalfFull:
-            ProfileEvents::increment(ProfileEvents::FilesystemCachePriorityIncreaseBufferHalfFull);
+        case PendingPriorityIncreases::AddResult::AddedAndShouldApply:
+            ProfileEvents::increment(ProfileEvents::FilesystemCachePriorityIncreaseBufferApplyRequested);
             maintenance->priority_increases_job.wake();
             return true;
         case PendingPriorityIncreases::AddResult::Full:
