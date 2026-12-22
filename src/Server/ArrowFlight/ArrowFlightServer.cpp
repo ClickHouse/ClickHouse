@@ -8,6 +8,7 @@
 #include <Server/ArrowFlight/formatArrowScalar.h>
 #include <Server/ArrowFlight/PollSession.h>
 
+#include <Access/Common/AccessRightsElement.h>
 #include <Core/Block.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeLowCardinality.h>
@@ -668,7 +669,7 @@ public:
 
     grpc::Status DoAction(grpc::ServerContext * context, const protocol::Action * request, grpc::ServerWriter<protocol::Result> * writer) override
     {
-        return server.handleCall(*context, "DoAction", [&](const AuthMiddleware & auth) { return server.doAction(auth, *request, *writer); });
+        return server.handleCall(*context, "DoAction", [&](AuthMiddleware & auth) { return server.doAction(auth, *request, *writer); });
     }
 
     grpc::Status ListActions(grpc::ServerContext * context, const protocol::Empty *, grpc::ServerWriter<protocol::ActionType> *) override
@@ -684,7 +685,7 @@ private:
 Result<ArrowFlightServer::DecodeResult> ArrowFlightServer::decodeDescriptor(
     const FlightDescriptor & descriptor,
     bool for_put_operation,
-    const std::string & username) const
+    const UUID & user_id) const
 {
     switch (descriptor.type())
     {
@@ -709,7 +710,7 @@ Result<ArrowFlightServer::DecodeResult> ArrowFlightServer::decodeDescriptor(
             /// If the command resolved to a prepared statement handle, look up the actual query.
             if (isPreparedStatementHandle(sql_set->sql))
             {
-                FLIGHT_ASSIGN_OR_RAISE(auto ps_info, calls_data->getPreparedStatement(sql_set->sql, username))
+                FLIGHT_ASSIGN_OR_RAISE(auto ps_info, calls_data->getPreparedStatement(sql_set->sql, user_id))
                 FLIGHT_ASSIGN_OR_RAISE(auto resolved_query, buildQueryWithValues(ps_info.query_parts, ps_info.bound_parameters))
                 return DecodeResult {std::move(resolved_query), ArrowFlight::SchemaModifier{}, ArrowFlight::BlockModifier{}, ArrowFlight::TablePtr{}, false};
             }
@@ -839,7 +840,7 @@ UInt16 ArrowFlightServer::portNumber() const
 }
 
 grpc::Status ArrowFlightServer::handleCall(
-    grpc::ServerContext & context, std::string_view method_name, const std::function<Status(const AuthMiddleware &)> & func)
+    grpc::ServerContext & context, std::string_view method_name, const std::function<Status(AuthMiddleware &)> & func)
 {
     std::unique_ptr<AuthMiddleware> auth;
     Status auth_status;
@@ -984,6 +985,15 @@ static Blocks executeSQLtoBlocks(const std::shared_ptr<Session> & session, const
     return blocks;
 }
 
+static ArrowFlight::HandleOwner getHandleOwner(const AuthMiddleware & auth)
+{
+    const auto & context = auth.getSession()->sessionContext();
+    if (!context)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Arrow Flight call has no session context");
+    auto grants = context->getAuthenticationGrants();
+    return {auth.getUserID(), grants ? std::optional<String>(grants->toStringPrecise()) : std::nullopt};
+}
+
 Status ArrowFlightServer::getFlightInfo(const AuthMiddleware & auth, const FlightDescriptor & request, protocol::FlightInfo & info)
 {
     LOG_INFO(log, "GetFlightInfo is called for descriptor {}", descriptorForLogging(request));
@@ -997,7 +1007,7 @@ Status ArrowFlightServer::getFlightInfo(const AuthMiddleware & auth, const Fligh
     bool skip_query_cache = false;
     String schema;
 
-    FLIGHT_ASSIGN_OR_RAISE(std::tie(sql, schema_modifier, block_modifier, table, skip_query_cache), decodeDescriptor(request, false, auth.getUsername()))
+    FLIGHT_ASSIGN_OR_RAISE(std::tie(sql, schema_modifier, block_modifier, table, skip_query_cache), decodeDescriptor(request, false, auth.getUserID()))
     chassert(!sql.empty() || table);
 
     Int64 total_rows = 0;
@@ -1009,7 +1019,7 @@ Status ArrowFlightServer::getFlightInfo(const AuthMiddleware & auth, const Fligh
         schema = ArrowIPC::frameMessage(table->schema);
         total_rows = table->num_rows;
         total_bytes = table->num_bytes;
-        auto ticket_info = calls_data->createTicket(table);
+        auto ticket_info = calls_data->createTicket(table, getHandleOwner(auth));
         addEndpoint(result, ticket_info->ticket, ticket_info->expiration_time);
     }
     else
@@ -1027,7 +1037,7 @@ Status ArrowFlightServer::getFlightInfo(const AuthMiddleware & auth, const Fligh
         {
             total_rows += t->num_rows;
             total_bytes += t->num_bytes;
-            auto ticket_info = calls_data->createTicket(t);
+            auto ticket_info = calls_data->createTicket(t, getHandleOwner(auth));
             addEndpoint(result, ticket_info->ticket, ticket_info->expiration_time);
         }
     }
@@ -1051,8 +1061,8 @@ Status ArrowFlightServer::getSchema(const AuthMiddleware & auth, const FlightDes
     if ((request.type() == FlightDescriptor::CMD) && hasPollDescriptorPrefix(request.cmd()))
     {
         const String & poll_descriptor = request.cmd();
-        FLIGHT_RETURN_NOT_OK(calls_data->extendPollDescriptorExpirationTime(poll_descriptor));
-        FLIGHT_ASSIGN_OR_RAISE(auto poll_info, calls_data->getPollDescriptorInfo(poll_descriptor))
+        FLIGHT_RETURN_NOT_OK(calls_data->extendPollDescriptorExpirationTime(poll_descriptor, getHandleOwner(auth)));
+        FLIGHT_ASSIGN_OR_RAISE(auto poll_info, calls_data->getPollDescriptorInfo(poll_descriptor, getHandleOwner(auth)))
         schema = poll_info->schema;
     }
     else
@@ -1063,7 +1073,7 @@ Status ArrowFlightServer::getSchema(const AuthMiddleware & auth, const FlightDes
         TablePtr table;
         bool skip_query_cache = false;
 
-        FLIGHT_ASSIGN_OR_RAISE(std::tie(sql, schema_modifier, block_modifier, table, skip_query_cache), decodeDescriptor(request, false, auth.getUsername()))
+        FLIGHT_ASSIGN_OR_RAISE(std::tie(sql, schema_modifier, block_modifier, table, skip_query_cache), decodeDescriptor(request, false, auth.getUserID()))
         chassert(!sql.empty() || table);
 
         if (table)
@@ -1134,9 +1144,9 @@ Status ArrowFlightServer::pollFlightInfo(const AuthMiddleware & auth, const Flig
     if ((request.type() == FlightDescriptor::CMD) && hasPollDescriptorPrefix(request.cmd()))
     {
         const String & poll_descriptor = request.cmd();
-        FLIGHT_RETURN_NOT_OK(evaluatePollDescriptor(poll_descriptor));
-        FLIGHT_RETURN_NOT_OK(calls_data->extendPollDescriptorExpirationTime(poll_descriptor));
-        FLIGHT_ASSIGN_OR_RAISE(poll_info, calls_data->getPollDescriptorInfo(poll_descriptor))
+        FLIGHT_RETURN_NOT_OK(evaluatePollDescriptor(poll_descriptor, getHandleOwner(auth)));
+        FLIGHT_RETURN_NOT_OK(calls_data->extendPollDescriptorExpirationTime(poll_descriptor, getHandleOwner(auth)));
+        FLIGHT_ASSIGN_OR_RAISE(poll_info, calls_data->getPollDescriptorInfo(poll_descriptor, getHandleOwner(auth)))
         original_flight_descriptor = poll_info->original_flight_descriptor;
         query_id = poll_info->query_id;
         schema = poll_info->schema;
@@ -1152,12 +1162,12 @@ Status ArrowFlightServer::pollFlightInfo(const AuthMiddleware & auth, const Flig
         TablePtr table;
         bool skip_query_cache = false;
 
-        FLIGHT_ASSIGN_OR_RAISE(std::tie(sql, schema_modifier, block_modifier, table, skip_query_cache), decodeDescriptor(request, false, auth.getUsername()))
+        FLIGHT_ASSIGN_OR_RAISE(std::tie(sql, schema_modifier, block_modifier, table, skip_query_cache), decodeDescriptor(request, false, auth.getUserID()))
         chassert(!sql.empty() || table);
 
         if (table)
         {
-            auto ticket_info = calls_data->createTicket(table);
+            auto ticket_info = calls_data->createTicket(table, getHandleOwner(auth));
             protocol::PollInfo result;
             auto & flight_info = *result.mutable_info();
             addEndpoint(flight_info, ticket_info->ticket, ticket_info->expiration_time);
@@ -1196,7 +1206,7 @@ Status ArrowFlightServer::pollFlightInfo(const AuthMiddleware & auth, const Flig
 
         original_flight_descriptor = request;
         query_id = query_context->getCurrentQueryId();
-        auto next_info = calls_data->createPollDescriptor(std::move(poll_session), original_flight_descriptor, query_id);
+        auto next_info = calls_data->createPollDescriptor(std::move(poll_session), original_flight_descriptor, query_id, getHandleOwner(auth));
         next_poll_descriptor = *next_info;
     }
 
@@ -1246,14 +1256,14 @@ Status ArrowFlightServer::pollFlightInfo(const AuthMiddleware & auth, const Flig
 ///
 /// NOTE: The current implementation doesn't allow to set a timeout to avoid blocking calls as it's suggested in the documentation
 /// for PollFlightInfo (see https://arrow.apache.org/docs/format/Flight.html#downloading-data-by-running-a-heavy-query).
-Status ArrowFlightServer::evaluatePollDescriptor(const String & poll_descriptor)
+Status ArrowFlightServer::evaluatePollDescriptor(const String & poll_descriptor, const ArrowFlight::HandleOwner & owner)
 {
-    FLIGHT_ASSIGN_OR_RAISE(auto poll_session, calls_data->startEvaluation(poll_descriptor))
+    FLIGHT_ASSIGN_OR_RAISE(auto poll_session, calls_data->startEvaluation(poll_descriptor, owner))
 
     if (!poll_session)
     {
         /// Already evaluated.
-        FLIGHT_ASSIGN_OR_RAISE(auto info, calls_data->getPollDescriptorInfo(poll_descriptor))
+        FLIGHT_ASSIGN_OR_RAISE(auto info, calls_data->getPollDescriptorInfo(poll_descriptor, owner))
         if (!info->evaluated)
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Session is not attached to non-evaluated poll descriptor {}", poll_descriptor);
         return *info->status;
@@ -1278,7 +1288,7 @@ Status ArrowFlightServer::evaluatePollDescriptor(const String & poll_descriptor)
             Chunks chunks;
             chunks.emplace_back(Chunk{std::move(block).getColumns(), rows});
             auto table = ArrowFlight::flightTable(header, chunks, poll_session->queryContext(), poll_session->getSchema());
-            auto ticket_info = calls_data->createTicket(table);
+            auto ticket_info = calls_data->createTicket(table, owner);
             ticket = ticket_info->ticket;
             break;
         }
@@ -1296,7 +1306,7 @@ Status ArrowFlightServer::evaluatePollDescriptor(const String & poll_descriptor)
         return error_status;
     }
 
-    auto info_res = calls_data->getPollDescriptorInfo(poll_descriptor);
+    auto info_res = calls_data->getPollDescriptorInfo(poll_descriptor, owner);
     if (!info_res.ok())
     {
         if (ticket)
@@ -1323,7 +1333,7 @@ Status ArrowFlightServer::doGet(const AuthMiddleware & auth, const protocol::Tic
 
     if (hasTicketPrefix(request.ticket()))
     {
-        FLIGHT_ASSIGN_OR_RAISE(auto ticket_info, calls_data->getTicketInfo(request.ticket()))
+        FLIGHT_ASSIGN_OR_RAISE(auto ticket_info, calls_data->getTicketInfo(request.ticket(), getHandleOwner(auth)))
         table = ticket_info->table;
         should_cancel_ticket = cancel_ticket_after_do_get;
     }
@@ -1451,7 +1461,7 @@ Status ArrowFlightServer::doPut(
             LOG_DEBUG(log, "DoPut: binding parameters for prepared statement {}", handle);
 
             /// Before the parameters are read: there is nothing to bind them to if the handle is unknown.
-            FLIGHT_RETURN_NOT_OK(calls_data->getPreparedStatement(handle, auth.getUsername()).status());
+            FLIGHT_RETURN_NOT_OK(calls_data->getPreparedStatement(handle, auth.getUserID()).status());
 
             std::optional<Strings> params;
             {
@@ -1469,7 +1479,7 @@ Status ArrowFlightServer::doPut(
 
                 FLIGHT_ASSIGN_OR_RAISE(params, readParameterLiterals(next_message, query_context))
             }
-            FLIGHT_RETURN_NOT_OK(calls_data->bindParameters(handle, auth.getUsername(), std::move(params)));
+            FLIGHT_RETURN_NOT_OK(calls_data->bindParameters(handle, auth.getUserID(), std::move(params)));
 
             /// Return DoPutPreparedStatementResult with the same handle.
             protocol::sql::DoPutPreparedStatementResult result;
@@ -1488,7 +1498,7 @@ Status ArrowFlightServer::doPut(
     ArrowFlight::BlockModifier block_modifier;
     TablePtr table;
 
-    FLIGHT_ASSIGN_OR_RAISE(std::tie(sql, schema_modifier, block_modifier, table, std::ignore), decodeDescriptor(request, true, auth.getUsername()))
+    FLIGHT_ASSIGN_OR_RAISE(std::tie(sql, schema_modifier, block_modifier, table, std::ignore), decodeDescriptor(request, true, auth.getUserID()))
     /// DoPut command should only produce sql query
     chassert(!sql.empty() && !schema_modifier && !block_modifier && !table);
 
@@ -1575,7 +1585,7 @@ Status ArrowFlightServer::tryRunAndLogIfError(std::string_view method_name, cons
 }
 
 
-Status ArrowFlightServer::doAction(const AuthMiddleware & auth, const protocol::Action & action, grpc::ServerWriter<protocol::Result> & writer)
+Status ArrowFlightServer::doAction(AuthMiddleware & auth, const protocol::Action & action, grpc::ServerWriter<protocol::Result> & writer)
 {
     LOG_INFO(log, "DoAction is called for action {}", action.type());
 
@@ -1593,12 +1603,13 @@ Status ArrowFlightServer::doAction(const AuthMiddleware & auth, const protocol::
         protocol::CancelFlightInfoResult result;
         result.set_status(protocol::CANCEL_STATUS_NOT_CANCELLABLE);
 
-        /// The queries of the session are registered under the session context's user.
-        const auto user_name = session->tryGetSessionUserName();
-        if (!query_id.empty() && user_name)
+        /// The queries of the session are registered under the session context's user, whose name another user can reuse.
+        const auto user_id = session->sessionOrGlobalContext()->getUserID();
+        auto & process_list = server.context()->getProcessList();
+        const auto own_query = (!query_id.empty() && user_id) ? process_list.tryGetOwnRunningQuery(query_id, *user_id) : std::nullopt;
+        if (own_query)
         {
-            auto & process_list = server.context()->getProcessList();
-            auto cancel_result = process_list.sendCancelToQuery(query_id, *user_name);
+            auto cancel_result = process_list.sendCancelToQuery(query_id, own_query->user, *user_id);
             if (cancel_result == CancellationCode::CancelSent)
             {
                 result.set_status(protocol::CANCEL_STATUS_CANCELLED);
@@ -1728,6 +1739,24 @@ Status ArrowFlightServer::doAction(const AuthMiddleware & auth, const protocol::
 
         results.push_back(result.SerializeAsString());
     }
+    else if (action.type() == "CloseSession")
+    {
+        protocol::CloseSessionRequest request;
+        if (!request.ParseFromString(action.body()))
+            return Status::Invalid("Not a valid CloseSessionRequest");
+
+        const bool enable_close = server.config().getBool("enable_arrow_close_session", true);
+        protocol::CloseSessionResult result;
+        result.set_status(enable_close ? protocol::CloseSessionResult::CLOSED : protocol::CloseSessionResult::NOT_CLOSEABLE);
+
+        /// Tear down in `callCompleted`, matching `x-clickhouse-session-close`. Closing here
+        /// would leave the ordinary session-release path free to refresh a newly recreated
+        /// named session before this call finishes.
+        if (enable_close)
+            auth.requestCloseSession();
+
+        results.push_back(result.SerializeAsString());
+    }
     else if (action.type() == "CreatePreparedStatement")
     {
 
@@ -1812,13 +1841,13 @@ Status ArrowFlightServer::doAction(const AuthMiddleware & auth, const protocol::
         if (calls_data->usesSessionTimeoutForPsLifetime() && auth.getSessionTimeout().count() > 0)
             session_timeout_for_ps = std::chrono::duration_cast<ArrowFlight::Duration>(auth.getSessionTimeout());
 
-        FLIGHT_ASSIGN_OR_RAISE(auto handle, calls_data->createPreparedStatement(std::move(info), auth.getSessionId(), session_timeout_for_ps))
+        FLIGHT_ASSIGN_OR_RAISE(auto handle, calls_data->createPreparedStatement(std::move(info), auth.getUserID(), auth.getSessionId(), session_timeout_for_ps))
 
         /// Build the protobuf result.
         protocol::sql::ActionCreatePreparedStatementResult result;
         result.set_prepared_statement_handle(handle);
 
-        if (auto ps_res = calls_data->getPreparedStatement(handle, auth.getUsername()); ps_res.ok())
+        if (auto ps_res = calls_data->getPreparedStatement(handle, auth.getUserID()); ps_res.ok())
         {
             const auto & ps_info = ps_res.ValueUnsafe();
             if (ps_info.dataset_schema)
@@ -1852,14 +1881,14 @@ Status ArrowFlightServer::doAction(const AuthMiddleware & auth, const protocol::
         if (handle.empty())
         {
             const auto & sid = auth.getSessionId();
-            LOG_DEBUG(log, "ClosePreparedStatement request: closing all statements for user={}, session={}",
-                auth.getUsername(), sid.empty() ? "(none)" : sid);
-            calls_data->closeAllPreparedStatements(auth.getUsername(), sid);
+            LOG_DEBUG(log, "ClosePreparedStatement request: closing all statements for user={} ({}), session={}",
+                auth.getUsername(), auth.getUserID(), sid.empty() ? "(none)" : sid);
+            calls_data->closeAllPreparedStatements(auth.getUserID(), sid);
         }
         else
         {
             LOG_DEBUG(log, "ClosePreparedStatement request: handle={}", handle);
-            calls_data->closePreparedStatement(handle, auth.getUsername());
+            calls_data->closePreparedStatement(handle, auth.getUserID());
         }
 
         /// ClosePreparedStatement has no response body per the spec.

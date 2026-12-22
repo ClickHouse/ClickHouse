@@ -176,7 +176,7 @@ void StorageMySQL::readImpl(
             column_names,
             storage_snapshot->metadata->getColumns().getAllPhysical(),
             IdentifierQuotingStyle::BackticksMySQLRemote,
-            LiteralEscapingStyle::Regular,
+            LiteralEscapingStyle::MySQL,
             remote_database_name,
             remote_table_or_query.getTableName(),
             getStorageID(),
@@ -255,9 +255,11 @@ public:
         sqlbuf << backQuoteMySQL(remote_table_name);
         sqlbuf << " (" << dumpNamesWithBackQuote(block) << ") VALUES ";
 
-        /// Quotes escaped with quotes leave backslashes as is, and MySQL would read `\'` as an escaped quote.
+        /// The values are read by MySQL, not by ClickHouse, see `writeQuotedStringMySQL`. Quotes escaped with
+        /// quotes would leave backslashes as is, and MySQL would read `\'` as an escaped quote.
         auto format_settings = getFormatSettings(storage->getContext());
         format_settings.values.escape_quote_with_quote = false;
+        format_settings.values.mysql_string_literals = true;
         auto writer = FormatFactory::instance().getOutputFormat(
             "Values", sqlbuf, metadata_snapshot->getSampleBlock(), storage->getContext(), format_settings);
         writer->write(block);
@@ -584,7 +586,7 @@ StorageMySQL::Configuration StorageMySQL::getConfiguration(
 
         /// The 3rd argument is either a table name, or a query passed to MySQL as is - `(SELECT ...)` or `query('SELECT ...')`.
         auto maybe_query = tryGetExternalDatabaseQuery(
-            engine_args[2], context_, IdentifierQuotingStyle::BackticksMySQLRemote, LiteralEscapingStyle::Regular,
+            engine_args[2], context_, IdentifierQuotingStyle::BackticksMySQLRemote, LiteralEscapingStyle::MySQL,
             IdentifierQuotingRule::Always);
         for (size_t i = 0; i < engine_args.size(); ++i)
         {
@@ -656,7 +658,9 @@ void registerStorageMySQL(StorageFactory & factory)
         /// right after, takes precedence over it. On `RESTORE` we don't use the session context: it may contain a
         /// conflicting `mysql_datatypes_support_level` setting and make the `RESTORE` fail. The same for a short
         /// `ATTACH` in a `MySQL` database, which `DatabaseMySQL::createTable` rejects if the definition differs.
-        if (!args.is_restore_from_backup && !args.query.attach_short_syntax)
+        /// Nor when a `Replicated` database recovers the definition stored in Keeper: its context has this server's
+        /// settings, not the initiator's.
+        if (!args.is_restore_from_backup && !args.query.attach_short_syntax && !args.getLocalContext()->isRecoveryFromStoredMetadata())
             mysql_settings.loadFromQueryContext(args.getLocalContext(), *args.storage_def);
         if (args.storage_def->settings)
             mysql_settings.loadFromQuery(*args.storage_def);

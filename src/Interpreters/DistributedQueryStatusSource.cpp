@@ -157,7 +157,7 @@ ExecutionStatus DistributedQueryStatusSource::getExecutionStatus(const String & 
 
 ZooKeeperRetriesInfo DistributedQueryStatusSource::getRetriesInfo() const
 {
-    const auto & config_ref = Context::getGlobalContextInstance()->getConfigRef();
+    const auto & config_ref = Context::getGlobalContextInstance()->getConfigRefSlow();
     return ZooKeeperRetriesInfo(
         config_ref.getInt("distributed_ddl_keeper_max_retries", 5),
         config_ref.getInt("distributed_ddl_keeper_initial_backoff_ms", 100),
