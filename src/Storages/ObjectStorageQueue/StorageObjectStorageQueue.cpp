@@ -20,7 +20,6 @@
 #include <Interpreters/ProcessList.h>
 #include <Interpreters/InsertDependenciesBuilder.h>
 #include <Interpreters/InterpreterInsertQuery.h>
-#include <Interpreters/InsertDependenciesBuilder.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTInsertQuery.h>
@@ -1669,7 +1668,7 @@ void StorageObjectStorageQueue::commit(
     /// processed without moving the pointer). Never bypass the wait on shutdown: committing now would race the SELECT's own commit; it ends on shutdown, so this is bounded.
     const String queue_key = ObjectStorageQueueMetadataFactory::makeMetadataKey(zookeeper_name, zk_path);
     if (CommittingSelectLocks::isLocked(queue_key))
-        CommittingSelectLocks::waitUnlocked(queue_key, shutdown_called, /* abort_on_shutdown */ false);
+        CommittingSelectLocks::waitUnlocked(queue_key, shutdown_called, /* abort_on_shutdown */ true);
 
     Coordination::Requests requests;
     StoredObjects successful_objects;
