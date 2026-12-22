@@ -56,8 +56,8 @@
 #include <Common/logger_useful.h>
 #include <DataTypes/DataTypeSet.h>
 
-#include <absl/container/flat_hash_map.h>
-#include <absl/container/flat_hash_set.h>
+#include <Common/AbslFlatHashMap.h>
+#include <Common/AbslFlatHashSet.h>
 #include <absl/container/inlined_vector.h>
 
 
@@ -1284,7 +1284,7 @@ bool removeUnreachableNodes(
     using ActionType = ActionsDAG::ActionType;
 
     UnorderedSetWithMemoryTracking<const Node *> non_deterministic_nodes;
-    absl::flat_hash_set<const Node *> required_nodes;
+    AbslFlatHashSet<const Node *> required_nodes;
     required_nodes.reserve(nodes.size());
     bool has_folded_nodes = false;
 
@@ -2156,7 +2156,7 @@ Block ActionsDAG::updateHeader(const Block & header) const
 
     {
         using inline_vector = absl::InlinedVector<size_t, 7>; // 64B, holding max 7 size_t elements inlined
-        absl::flat_hash_map<std::string_view, inline_vector> input_positions;
+        AbslFlatHashMap<std::string_view, inline_vector> input_positions;
         input_positions.reserve(inputs.size());
 
         /// We insert from last to first in the inlinedVector so it's easier to pop_back matches later
@@ -2211,7 +2211,7 @@ ActionsDAG::MatchedInputPositions ActionsDAG::matchInputNodesToHeader(const Node
     MatchedInputPositions result;
 
     using inline_vector = absl::InlinedVector<size_t, 7>;
-    absl::flat_hash_map<std::string_view, inline_vector> input_positions;
+    AbslFlatHashMap<std::string_view, inline_vector> input_positions;
 
     for (size_t pos = input_nodes.size(); pos != 0; pos--)
         input_positions[input_nodes[pos - 1]->result_name].emplace_back(pos - 1);
@@ -2251,7 +2251,7 @@ ColumnsWithTypeAndName ActionsDAG::evaluatePartialResult(
     ColumnsWithTypeAndName result_columns;
     result_columns.reserve(outputs.size());
 
-    absl::flat_hash_set<const Node *> visited;
+    AbslFlatHashSet<const Node *> visited;
     visitNodesPostOrder(
         outputs,
         visited,

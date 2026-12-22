@@ -1105,62 +1105,14 @@ Aws::String SSOCredentialsProvider::loadAccessTokenFile(const Aws::String & sso_
 namespace
 {
 
-/// A copy of `Aws::Auth::ProfileConfigFileAWSCredentialsProvider` that serializes access with `Silk::FiberMutex` instead
-/// of the SDK `ReaderWriterLock` and reads the credentials file inside `Silk::ThreadModeScope`. Overriding `Reload` of
-/// the SDK provider is not enough: the SDK holds its native lock across `Reload`, so a fiber would enter thread mode
-/// with that lock held, and a fiber that waits for it would block its scheduler thread.
-class ProfileConfigFileAWSCredentialsProvider : public Aws::Auth::AWSCredentialsProvider
+/// `Aws::Auth::ProfileConfigFileAWSCredentialsProvider` that reads the credentials file inside `Silk::ThreadModeScope`.
+class ProfileConfigFileAWSCredentialsProvider : public Aws::Auth::ProfileConfigFileAWSCredentialsProvider
 {
-public:
-    ProfileConfigFileAWSCredentialsProvider()
-        : profile_to_use(Aws::Auth::GetConfigProfileName())
-        , credentials_file_loader(Aws::Auth::ProfileConfigFileAWSCredentialsProvider::GetCredentialsProfileFilename())
-    {
-        LOG_DEBUG(
-            getLogger("ProfileConfigFileAWSCredentialsProvider"),
-            "Setting provider to read credentials from {} for credentials file and {} for the config file, for use with profile {}",
-            Aws::Auth::ProfileConfigFileAWSCredentialsProvider::GetCredentialsProfileFilename(),
-            Aws::Auth::GetConfigProfileFilename(),
-            profile_to_use);
-    }
-
-    Aws::Auth::AWSCredentials GetAWSCredentials() override
-    {
-        std::lock_guard lock(get_aws_credentials_mutex);
-        if (IsTimeToRefresh(Aws::Auth::REFRESH_THRESHOLD))
-            Reload();
-
-        const auto & profiles = credentials_file_loader.GetProfiles();
-        const auto profile = profiles.find(profile_to_use);
-        if (profile == profiles.end())
-            return {};
-
-        auto credentials = profile->second.GetCredentials();
-        if (!credentials.IsEmpty())
-            credentials.AddUserAgentFeature(Aws::Client::UserAgentFeature::CREDENTIALS_PROFILE);
-        return credentials;
-    }
-
-    void SetNeedRefresh() override
-    {
-        std::lock_guard lock(get_aws_credentials_mutex);
-        AWSCredentialsProvider::SetNeedRefresh();
-    }
-
-private:
     void Reload() override
     {
-        {
-            Silk::ThreadModeScope thread_mode;
-            credentials_file_loader.Load();
-        }
-        /// Preserve the SDK's refresh interval even when the file is missing or empty.
-        AWSCredentialsProvider::Reload();
+        Silk::ThreadModeScope thread_mode;
+        Aws::Auth::ProfileConfigFileAWSCredentialsProvider::Reload();
     }
-
-    const Aws::String profile_to_use;
-    Aws::Config::AWSConfigFileProfileConfigLoader credentials_file_loader;
-    Silk::FiberMutex get_aws_credentials_mutex;
 };
 
 }

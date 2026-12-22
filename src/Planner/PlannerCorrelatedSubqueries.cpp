@@ -644,10 +644,13 @@ QueryPlan addMissingCorrelatedGroupsToAggregateResult(DecorrelationContext & con
 /// Every correlated aggregate without keys must count: a missing row of any other one would change the input of an
 /// aggregate above it, which the restore would then evaluate over the wrong rows. The restore joins the groups with the
 /// domain of the outer rows, so the outer input must be buffered: a clone of the outer plan could read other rows.
-bool canRestoreEmptyGroupsOfScalarSubquery(const DecorrelationContext & context)
+/// The aggregate filled after the result join (`filled_after_result_join`) needs no restore join, so only the others need the buffer.
+bool canRestoreEmptyGroupsOfScalarSubquery(const DecorrelationContext & context, const QueryPlan::Node * filled_after_result_join)
 {
-    if (!referencedInputAlwaysUsesInMemoryBuffer(context))
+    const bool restore_reads_buffer = referencedInputAlwaysUsesInMemoryBuffer(context);
+    if (!restore_reads_buffer && !filled_after_result_join)
         return false;
+
     for (const auto & [node, is_correlated] : context.correlated_plan_steps)
     {
         const auto * aggregating_step = typeid_cast<const AggregatingStep *>(node->step.get());
@@ -655,7 +658,8 @@ bool canRestoreEmptyGroupsOfScalarSubquery(const DecorrelationContext & context)
             continue;
         const auto & params = aggregating_step->getAggregatorParameters();
         if (params.keys.empty() && !params.empty_result_for_aggregation_by_empty_set
-            && !std::ranges::all_of(params.aggregates, countsToDefaultOverEmptyInput))
+            && ((node != filled_after_result_join && !restore_reads_buffer)
+                || !std::ranges::all_of(params.aggregates, countsToDefaultOverEmptyInput)))
             return false;
     }
     return true;
@@ -2083,9 +2087,10 @@ void buildQueryPlanForCorrelatedSubquery(
                 .scope_stack = { DecorrelationScope{} }
             };
 
-            context.restores_empty_groups_of_scalar_subquery = canRestoreEmptyGroupsOfScalarSubquery(context);
+            const auto * counting_aggregate = findCountingAggregateOfScalarSubqueryResult(context);
+            context.restores_empty_groups_of_scalar_subquery = canRestoreEmptyGroupsOfScalarSubquery(context, counting_aggregate);
             if (context.restores_empty_groups_of_scalar_subquery)
-                context.aggregate_filled_after_result_join = findCountingAggregateOfScalarSubqueryResult(context);
+                context.aggregate_filled_after_result_join = counting_aggregate;
             auto decorrelated_plan = decorrelateQueryPlan(context, context.correlated_query_plan.getRootNode());
             buildRenamingForScalarSubquery(decorrelated_plan, correlated_subquery);
 

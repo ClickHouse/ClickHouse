@@ -197,6 +197,14 @@ ClusterDiscovery::ClusterDiscovery(
         if (!password.empty() && !cluster_secret.empty())
             throw Exception(ErrorCodes::NO_ELEMENTS_IN_CONFIG, "Both 'password' and 'secret' are specified for cluster '{}', only one option can be used at the same time", key);
 
+        /// Warn here, once per cluster, and not in `makeCluster`, which runs on every change of the members.
+        if (!cluster_secret.empty() && !config.getBool(cluster_config_prefix + ".secure", false))
+            LOG_WARNING(log,
+                "Cluster '{}' has a `<secret>` in its `<discovery>` configuration, but not `<secure>1</secure>`. "
+                "The secret authenticates the queries between the servers, but it does not encrypt them and does not protect them "
+                "from changes on the network. Use `<secure>1</secure>` if the network between the servers is not trusted",
+                key);
+
         if (!zk_multicluster_name_and_root.empty())
         {
             if (!zk_name_and_root.empty())
