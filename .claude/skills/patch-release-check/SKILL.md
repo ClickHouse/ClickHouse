@@ -172,7 +172,7 @@ or scoping the guard query (see Known issue).
 ### 6. (gated) Make the missing release(s) manually
 
 For each version flagged `MISSING` in step 3, dispatch `CreateRelease` with
-`Use workflow from branch: master`, `type: patch`.
+`Use workflow from branch: master`.
 
 ⚠️ **Use a CI-green commit SHA, not the bare branch name.** `AutoReleaseInfo` does not
 release branch head — it derives candidates as `git rev-list --first-parent <latest-tag>..origin/<branch>`,
@@ -243,7 +243,7 @@ artifacts error):
 
 ```bash
 env -u GH_CONFIG_DIR gh workflow run create_release.yml --repo ClickHouse/ClickHouse \
-  --ref master -f ref="$CANDIDATE" -f type=patch
+  --ref master -f ref="$CANDIDATE"
 ```
 
 Then watch the run to completion (**do not cancel it**) and review + merge the
@@ -271,7 +271,7 @@ itself hit this). If you still see a false positive, tighten further with
   branch does not stop the others — but the guard failing (open version-bump PR)
   aborts the whole run before any dispatch.
 - `AutoReleases` runs daily on cron `45 11 * * *`; it dispatches `CreateRelease`
-  (`gh workflow run create_release.yml ... -f type=patch`) once per ready branch and
+  (`gh workflow run create_release.yml ... -f ref=<sha>`) once per ready branch and
   waits for each run to finish before starting the next.
 - **`EXCLUDE_VERSIONS`** currently defaults to a hardcoded skip (`25.8`) so it is left
   out of the analysis. This is intentional but goes stale — revisit it each cycle, or
