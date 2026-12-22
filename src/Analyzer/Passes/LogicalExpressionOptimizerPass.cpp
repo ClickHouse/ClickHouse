@@ -2178,9 +2178,10 @@ public:
     TableExpressionNodes preserved_join_tables;
     /// the join evaluates an input-less conjunct of ON with its left side
     bool join_left_side_preserved = false;
-    /// The ON expression of an ASOF join is visited. The join takes its keys and its inequality out of the expression,
-    /// so the expression has to keep them: it is not a constant even if it cannot hold.
-    bool is_asof_join_expression = false;
+    /// The ON expression of a join is visited. A join takes its keys out of the operands of the expression, and some
+    /// joins need them: an ASOF join its inequality, a table of the `Join` engine its keys. So the expression has
+    /// to keep its operands: it is not a constant even if it cannot hold.
+    bool is_join_expression = false;
 
     /// Whether the join may evaluate `node` with a preserved side: it reads a column of `preserved_join_tables` (constant folding in the
     /// join can drop every other column), or no column outside lambda and `indexHint` arguments, as the join evaluates that on the left.
@@ -2220,15 +2221,15 @@ public:
         return !reads_other_table;
     }
 
-    void visitWithPreservedJoinSides(QueryTreeNodePtr & node, TableExpressionNodes tables, bool left_side_preserved, bool is_asof)
+    void visitWithPreservedJoinSides(QueryTreeNodePtr & node, TableExpressionNodes tables, bool left_side_preserved, bool is_join)
     {
         std::swap(preserved_join_tables, tables);
         std::swap(join_left_side_preserved, left_side_preserved);
-        std::swap(is_asof_join_expression, is_asof);
+        std::swap(is_join_expression, is_join);
         visit(node);
         std::swap(preserved_join_tables, tables);
         std::swap(join_left_side_preserved, left_side_preserved);
-        std::swap(is_asof_join_expression, is_asof);
+        std::swap(is_join_expression, is_join);
     }
 
     bool needChildVisit(QueryTreeNodePtr & parent, QueryTreeNodePtr & child)
@@ -2264,7 +2265,7 @@ public:
                 || (join_node->getKind() == JoinKind::Right && isGlobalJoin(*join_node, getSettings()));
         }
 
-        visitWithPreservedJoinSides(child, std::move(tables), left_side_preserved, join_node->getStrictness() == JoinStrictness::Asof);
+        visitWithPreservedJoinSides(child, std::move(tables), left_side_preserved, true);
         return false;
     }
 
@@ -2408,9 +2409,9 @@ private:
         if (arguments.size() < 2 || isNothing(removeNullable(result_type)))
             return;
 
-        /// An ASOF join finds its keys and its inequality among the operands of its ON expression, and refuses
-        /// an expression without them, so the operands stay as they are written there.
-        if (is_asof_join_expression)
+        /// A join finds its keys among the operands of its ON expression, and an ASOF join or a table of the `Join`
+        /// engine refuses an expression without them, so the operands stay as they are written there.
+        if (is_join_expression)
             return;
 
         /// What was seen of an expression: bit 0 is set for the expression itself, bit 1 for its negation,

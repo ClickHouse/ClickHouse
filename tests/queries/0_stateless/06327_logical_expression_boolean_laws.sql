@@ -98,12 +98,19 @@ SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT x, s,
 SELECT x, s, x = 1 AND s LIKE '%1%' AND s LIKE '%1%' AS c, count() FROM t_boolean_laws WHERE id IN (1, 2) GROUP BY GROUPING SETS ((x, s), (x = 1 AND s LIKE '%1%')) ORDER BY ALL SETTINGS optimize_redundant_logical_operands = 1;
 SELECT x, s, x = 1 AND s LIKE '%1%' AND s LIKE '%1%' AS c, count() FROM t_boolean_laws WHERE id IN (1, 2) GROUP BY GROUPING SETS ((x, s), (x = 1 AND s LIKE '%1%')) ORDER BY ALL SETTINGS optimize_redundant_logical_operands = 0;
 
-SELECT '-- an ASOF join takes its keys and its inequality out of the operands of ON: they are kept as they are written';
+SELECT '-- a join takes its keys out of the operands of ON, and an ASOF join and a table of the Join engine need them:';
+SELECT '-- the operands of ON are kept as they are written';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM (SELECT number AS k, number AS ts, toBool(number % 2) AS p FROM numbers(3)) AS l LEFT JOIN (SELECT number AS k, number AS ts FROM numbers(3)) AS r ON l.k = r.k AND l.p AND NOT l.p AND l.k = r.k) WHERE explain LIKE '% ON %';
 SELECT count() FROM (SELECT number AS k, number AS ts, toBool(number % 2) AS p FROM numbers(3)) AS l ASOF LEFT JOIN (SELECT number AS k, number AS ts FROM numbers(3)) AS r ON l.k = r.k AND l.ts >= r.ts AND l.p AND NOT l.p;
 SELECT count() FROM (SELECT number AS k, number AS ts, toBool(number % 2) AS p FROM numbers(3)) AS l ASOF INNER JOIN (SELECT number AS k, number AS ts FROM numbers(3)) AS r ON l.k = r.k AND l.ts >= r.ts AND l.p AND NOT l.p;
-SELECT count() FROM (SELECT number AS k, number AS ts, toBool(number % 2) AS p FROM numbers(3)) AS l ASOF LEFT JOIN (SELECT number AS k, number AS ts FROM numbers(3)) AS r ON l.k = r.k AND l.ts >= r.ts AND l.p AND l.p AND 5;
-SELECT '-- the other joins take a constant';
 SELECT count() FROM (SELECT number AS k, number AS ts, toBool(number % 2) AS p FROM numbers(3)) AS l LEFT JOIN (SELECT number AS k, number AS ts FROM numbers(3)) AS r ON l.k = r.k AND l.p AND NOT l.p;
 SELECT count() FROM (SELECT number AS k, number AS ts, toBool(number % 2) AS p FROM numbers(3)) AS l INNER JOIN (SELECT number AS k, number AS ts FROM numbers(3)) AS r ON l.k = r.k AND l.p AND NOT l.p;
+DROP TABLE IF EXISTS t_boolean_laws_join;
+CREATE TABLE t_boolean_laws_join (k UInt64) ENGINE = Join(ANY, LEFT, k);
+INSERT INTO t_boolean_laws_join VALUES (1);
+SELECT l.k, r.k FROM (SELECT number AS k, number AS ts, toBool(number % 2) AS p FROM numbers(3)) AS l LEFT ANY JOIN t_boolean_laws_join AS r ON l.k = r.k AND l.p AND NOT l.p ORDER BY l.k;
+DROP TABLE t_boolean_laws_join;
+SELECT '-- a subquery inside ON is a query of its own';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM (SELECT number AS k, number AS ts, toBool(number % 2) AS p FROM numbers(3)) AS l LEFT JOIN (SELECT number AS k, number AS ts FROM numbers(3)) AS r ON l.k = r.k AND l.k IN (SELECT number FROM numbers(3) WHERE number = 1 AND number = 1 AND 5)) WHERE explain LIKE '%WHERE%';
 
 DROP TABLE t_boolean_laws;

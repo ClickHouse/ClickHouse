@@ -28,7 +28,7 @@ ALL INNER JOIN
 (
     SELECT nullIf(__table4.number, 0) AS a
     FROM numbers(3) AS __table4
-) AS __table3 ON (__table1.a = __table3.a) OR (__table1.a IS NULL)
+) AS __table3 ON (__table1.a = __table3.a) OR ((__table1.a IS NULL) AND (__table1.a IS NULL))
 SELECT
     __table1.a AS a,
     __table3.a AS `r.a`

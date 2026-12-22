@@ -83,10 +83,15 @@ WHERE (toUInt8(__table1.x + 2) AND toUInt8(__table1.x + 2))
 0		0	1
 1	1	1	1
 2	2	0	1
--- an ASOF join takes its keys and its inequality out of the operands of ON: they are kept as they are written
+-- a join takes its keys out of the operands of ON, and an ASOF join and a table of the Join engine need them:
+-- the operands of ON are kept as they are written
+) AS __table3 ON (__table1.k = __table3.k) AND __table1.p AND (NOT __table1.p) AND (__table1.k = __table3.k)
 3
 0
 3
--- the other joins take a constant
-3
 0
+0	0
+1	0
+2	0
+-- a subquery inside ON is a query of its own
+    WHERE __table1.number = 1
