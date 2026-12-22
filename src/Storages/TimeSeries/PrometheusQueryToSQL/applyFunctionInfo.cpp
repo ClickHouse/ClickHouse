@@ -407,7 +407,8 @@ SQLQueryPiece applyFunctionInfo(
     ASTPtr selector_argument = makeFunction("concat", std::move(selector_parts));
 
     const bool wide_ticks = needsWideTicks(context.node_range_getter.getEvaluationRange(function_node), context);
-    const bool first_step_only = std::ranges::all_of(function_node->getArguments(), isStepInvariant);
+    /// Only the first argument is evaluated per step; the second is an unevaluated label selector.
+    const bool first_step_only = isStepInvariant(function_node->getArguments().at(0));
     auto read_info = [&](SampleTimestampKind timestamp_kind)
     {
         return fromSelectorSampleTimestamps(
