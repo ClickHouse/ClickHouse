@@ -79,7 +79,13 @@
                 "clickstack/deployment/clickhouse-embedded"
               ]
             },
-            "clickstack/deployment/managed"
+            "clickstack/deployment/managed",
+            {
+              "group": "Private",
+              "pages": [
+                "clickstack/deployment/private-versions"
+              ]
+            }
           ]
         },
         "clickstack/features/search",

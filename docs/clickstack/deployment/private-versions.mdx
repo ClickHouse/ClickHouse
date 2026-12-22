@@ -1,0 +1,44 @@
+---
+slug: /use-cases/observability/clickstack/deployment/private/versions
+title: 'ClickHouse Observability Private component versions'
+sidebarTitle: 'Component versions'
+description: 'Current container image tags and compatible versions for ClickHouse Observability Private and its PromQL alerting add-on'
+doc_type: 'reference'
+keywords: ['clickstack', 'clickhouse observability private', 'versions', 'images', 'observability']
+---
+
+This page lists the current versions of the ClickHouse Observability Private components. Use these tags when you pull images, copy them into your own registry, and set them in a bundle's `settings.env`. There is one section for each install bundle: the base install, which every deployment needs, and the optional PromQL alerting add-on.
+
+All images are in a private Amazon ECR registry owned by ClickHouse, `654654567411.dkr.ecr.us-west-2.amazonaws.com`. ClickHouse grants pull access to an IAM role in your AWS account.
+
+<Warning>
+When you copy images into your own registry, keep the tags exactly as ClickHouse publishes them. Do not use `latest` or retag images, so that the version running in your cluster can always be matched to this page.
+</Warning>
+
+## Base install {#base-install}
+
+Every ClickHouse Observability Private deployment needs these components. Set the image settings in the `settings.env` of the install bundle.
+
+### Container images {#base-install-container-images}
+
+| Component | Repository | Tag | Setting | Description |
+|:----------|:-----------|:----|:--------|:------------|
+| ClickStack | `hyperdx` | `2.49.0-20261216225502-shab7c1efa` | `HYPERDX_IMAGE` | The ClickHouse Observability Private UI and API. It replaces the open-source HyperDX image in the `clickstack/clickstack` Helm chart. |
+
+## PromQL alerting {#promql-alerting}
+
+PromQL alerting is an optional add-on. You need these components only if you use it. Set the image settings in the `settings.env` of the PromQL alerting bundle.
+
+### Container images {#promql-alerting-container-images}
+
+| Component | Repository | Tag | Setting | Description |
+|:----------|:-----------|:----|:--------|:------------|
+| Ruler | `clickhouse-ruler` | `0.3.1` | `RULER_IMAGE` | Evaluates Prometheus-style alerting and recording rules against ClickHouse with PromQL or SQL queries, keeps alert state in the `alert_state` database, and sends notifications to Alertmanager. |
+| Ruler sidecar | `clickstack-ruler-sidecar` | `sha368609f` | `SIDECAR_IMAGE` | The `rule-loader` container in the `clickhouse-ruler` pod. It reads the rules saved through the ClickStack API from MongoDB and syncs them to the ruler. |
+
+### Compatible versions {#promql-alerting-compatible-versions}
+
+| Component | Version | Notes |
+|:----------|:--------|:------|
+| `clickstack/clickstack` Helm chart | `3.9.1` or newer | Minimum chart version for PromQL alerting. See [Helm](/clickstack/deployment/helm) for the chart. |
+| ClickHouse server and Keeper | `26.11.22.26-alpine` | PromQL alerting runs on the `TimeSeries` table engine. The PromQL alerting bundle sets this tag in the ClickStack Helm values. |
