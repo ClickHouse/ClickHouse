@@ -34,6 +34,8 @@ String getConstantNameForIndexAnalysis(const IColumn & constant, const DataTypeP
   * (see `IFunctionBase::dependsOnArgumentNames`), or that have such a node in their arguments.
   * Index analysis must not match them by name: the same name does not give the same value,
   * e.g. `formatRow('TabSeparatedWithNames', x, toUInt8(1))` and `formatRow('TabSeparatedWithNames', x, 1)`.
+  * Also the nodes with the name prefix that the predicate side gives to such a function, e.g. a column with that name, and the
+  * nodes that read them.
   */
 NameSet getNamesDependingOnArgumentNames(const ActionsDAG & dag);
 

@@ -227,6 +227,9 @@ static bool mayContainNaN(const IColumn & column, size_t row, const IDataType & 
     return true;
 }
 
+/// The prefix of the name of a predicate node that depends on the names of its arguments (see `appendColumnNameWithoutAlias`).
+static constexpr std::string_view depends_on_argument_names_prefix = "__depends_on_argument_names_";
+
 NameSet getNamesDependingOnArgumentNames(const ActionsDAG & dag)
 {
     NameSet names;
@@ -236,17 +239,21 @@ NameSet getNamesDependingOnArgumentNames(const ActionsDAG & dag)
         if (auto it = depends.find(&node); it != depends.end())
             return it->second;
 
+        /// A key column can have the name of a predicate node that depends on the names of its arguments, e.g. a column
+        /// `__depends_on_argument_names_formatRowNoNewline('JSONEachRow', x)`. Such a column and the nodes that read it are excluded too,
+        /// because the predicate node would match them by name.
+        bool result = node.result_name.contains(depends_on_argument_names_prefix);
+
         /// A lambda with only constant captures is folded into a `ColumnConst` of a `ColumnFunction`, which holds its body.
-        bool result = false;
         if (node.type == ActionsDAG::ActionType::FUNCTION)
-            result = node.function_base->dependsOnArgumentNames();
+            result |= node.function_base->dependsOnArgumentNames();
         else if (node.type == ActionsDAG::ActionType::COLUMN && node.column)
         {
             const IColumn * column = node.column.get();
             if (const auto * column_const = typeid_cast<const ColumnConst *>(column))
                 column = &column_const->getDataColumn();
             if (const auto * column_function = typeid_cast<const ColumnFunction *>(column))
-                result = column_function->getFunction()->dependsOnArgumentNames();
+                result |= column_function->getFunction()->dependsOnArgumentNames();
         }
 
         for (const auto * child : node.children)
@@ -470,10 +477,11 @@ void appendColumnNameWithoutAlias(
             else
             {
                 /// No key or index expression has this name, so such a function is never matched by name. The key side excludes
-                /// such expressions too (see `getNamesDependingOnArgumentNames`), but the property can differ between the key
-                /// and the query, e.g. for `tuple` with `enable_named_columns_in_function_tuple`.
+                /// such expressions too, and the columns with this prefix in the name (see `getNamesDependingOnArgumentNames`),
+                /// but the property can differ between the key and the query, e.g. for `tuple` with
+                /// `enable_named_columns_in_function_tuple`.
                 if (node.function_base->dependsOnArgumentNames())
-                    writeCString("__depends_on_argument_names_", out);
+                    writeString(depends_on_argument_names_prefix, out);
 
                 auto name = node.function_base->getName();
                 if (legacy && name == "modulo")
