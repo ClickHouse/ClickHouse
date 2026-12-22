@@ -2,8 +2,10 @@
 -- must not reuse entries written under other settings. Each case: the result without the cache, a query that primes
 -- the cache, then a query that must return the same result as the first one.
 
--- With plan-based parallel replicas a remote replica applies the outer filter with the view's settings.
+-- With plan-based parallel replicas, or with a serialized query plan, a remote replica applies a filter with settings
+-- other than the ones of its subquery, so even the result without the cache would be wrong.
 SET parallel_replicas_plan_based = 0;
+SET serialize_query_plan = 0;
 
 DROP VIEW IF EXISTS v_a;
 DROP VIEW IF EXISTS v_b;
