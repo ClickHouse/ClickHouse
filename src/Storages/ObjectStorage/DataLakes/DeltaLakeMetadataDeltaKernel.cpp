@@ -756,7 +756,9 @@ ReadFromFormatInfo DeltaLakeMetadataDeltaKernel::prepareReadingFromFormat(
             delta_schema,
             log);
 
-        if (readable)
+        /// A column with a `DEFAULT` that the Delta table does not have is read as missing and filled by `AddingDefaultsTransform`.
+        const auto name_in_storage = name_and_type.getNameInStorage();
+        if (readable || (!delta_schema.contains(name_in_storage) && storage_columns.hasDefault(name_in_storage)))
             info.format_header.insert(ColumnWithTypeAndName{result_name_and_type.type, result_name_and_type.name});
     }
 
