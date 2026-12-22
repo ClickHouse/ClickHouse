@@ -172,7 +172,7 @@ ColumnPtr ConvertImplFromDynamicToColumn::execute(
     const ColumnsWithTypeAndName & arguments,
     const DataTypePtr & result_type,
     size_t input_rows_count,
-    const std::function<ColumnPtr(ColumnsWithTypeAndName &, const DataTypePtr)> & nested_convert,
+    const std::function<ColumnPtr(ColumnsWithTypeAndName &, const DataTypePtr &)> & nested_convert,
     bool throw_on_null)
 {
     /// When casting Dynamic to regular column we should cast all variants from current Dynamic column
@@ -317,7 +317,7 @@ ColumnPtr ConvertImplFromVariantToColumn::execute(
     const ColumnsWithTypeAndName & arguments,
     const DataTypePtr & result_type,
     size_t input_rows_count,
-    const std::function<ColumnPtr(ColumnsWithTypeAndName &, const DataTypePtr)> & nested_convert,
+    const std::function<ColumnPtr(ColumnsWithTypeAndName &, const DataTypePtr &)> & nested_convert,
     bool throw_on_null)
 {
     const auto & variant_column = assert_cast<const ColumnVariant &>(*arguments.front().column.get());
@@ -731,7 +731,7 @@ FunctionCast::WrapperType FunctionCast::createStringParsingWrapper(bool requeste
     };
 }
 
-FunctionCast::WrapperType FunctionCast::createUInt8ToBoolWrapper(const DataTypePtr from_type, const DataTypePtr to_type) const
+FunctionCast::WrapperType FunctionCast::createUInt8ToBoolWrapper(const DataTypePtr & from_type, const DataTypePtr & to_type) const
 {
     return [from_type, to_type] (ColumnsWithTypeAndName & arguments, const DataTypePtr &, const ColumnNullable *, size_t /*input_rows_count*/) -> ColumnPtr
     {
@@ -4344,6 +4344,13 @@ FunctionCast::WrapperType FunctionCast::createColumnToVariantWrapper(const DataT
         {
             const auto & column = col_nullable->getNestedColumnPtr();
             auto null_map = col_nullable->tryGetNullMapData();
+            if (!null_map || memoryIsZero(null_map->data(), 0, null_map->size()))
+            {
+                auto discriminators = ColumnVariant::ColumnDiscriminators::create();
+                discriminators->getData().resize_fill(column->size(), variant_discr);
+                return createVariantFromDescriptorsAndOneNonEmptyVariant(variant_types, std::move(discriminators), column, variant_discr);
+            }
+
             IColumn::Filter filter;
             filter.reserve(column->size());
             auto discriminators = ColumnVariant::ColumnDiscriminators::create();
@@ -5585,7 +5592,7 @@ FunctionBasePtr createFunctionBaseCast(
     const char * name,
     const ColumnsWithTypeAndName & arguments,
     const DataTypePtr & return_type,
-    std::optional<CastDiagnostic> diagnostic,
+    const std::optional<CastDiagnostic> & diagnostic,
     CastType cast_type,
     bool nulls_from_source_only)
 {
