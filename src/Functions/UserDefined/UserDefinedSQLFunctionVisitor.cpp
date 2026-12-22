@@ -893,7 +893,8 @@ void UserDefinedSQLFunctionVisitor::replaceInChildren(
     /// Calls itself for the arguments of every call of a SQL function, so the depth is the depth of these calls.
     checkStackSize();
 
-    /// A node whose children are to be visited, and the arguments of the lambdas around these children.
+    /// A node whose children are to be visited, the arguments of the lambdas around these children,
+    /// and whether the node is the list of names of `COLUMNS(...)`.
     struct NodeToUpdate
     {
         ASTPtr node;
@@ -918,8 +919,10 @@ void UserDefinedSQLFunctionVisitor::replaceInChildren(
                     continue;
 
                 auto child_alias = child->tryGetAlias();
-                if (!child_alias.empty() || is_columns_list)
+                if (!child_alias.empty())
                     replacement->setAlias(child_alias);
+                else if (is_columns_list)
+                    replacement->setAlias("");
 
                 replaceChild(*ast_node_to_update, child, std::move(replacement));
 
