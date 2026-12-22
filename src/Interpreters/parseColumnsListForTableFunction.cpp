@@ -415,7 +415,7 @@ bool tryGetStringArgumentValue(ASTPtr & argument, const ContextPtr & context, St
                 return false;
         }
     }
-    catch (...)
+    catch (...) // Ok: stored definitions may not be evaluable in the current query context
     {
         /// Rendering a stored definition must not reevaluate its expressions in the current query
         /// context: settings may have changed since the definition was accepted. Leave it untouched.
@@ -667,7 +667,7 @@ void resetColumnUUIDsInTableFunctionStructure(IAST * ast_function, const Context
                 return;
             parsed_structure = std::move(*structure);
         }
-        catch (...)
+        catch (...) // Ok: stored definitions that cannot be parsed in the current context are kept as is
         {
             /// A stored definition that cannot be parsed in the current context is kept as is.
             return;
