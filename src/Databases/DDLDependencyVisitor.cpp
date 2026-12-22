@@ -15,7 +15,9 @@
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
+#include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
+#include <Parsers/ASTWithElement.h>
 #include <Parsers/ASTTablesInSelectQuery.h>
 #include <Parsers/ASTViewTargets.h>
 #include <Parsers/ParserSelectWithUnionQuery.h>
@@ -25,6 +27,8 @@
 #include <Core/Settings.h>
 #include <Core/UUID.h>
 #include <Poco/String.h>
+
+#include <functional>
 
 
 namespace DB
@@ -75,6 +79,10 @@ namespace
             else if (auto * dictionary = ast->as<ASTDictionary>())
             {
                 visitDictionaryDef(*dictionary);
+            }
+            else if (auto * select = ast->as<ASTSelectQuery>())
+            {
+                visitSelectQuery(*select);
             }
             else if (auto * expr = ast->as<ASTTableExpression>())
             {
@@ -237,6 +245,38 @@ namespace
                 tryVisitNestedSelect(info->query, *this);
                 current_database = current_database_;
             }
+        }
+
+        /// A table expression that names a CTE of the query (`WITH t AS (SELECT ...) SELECT ... FROM t`) reads the CTE,
+        /// not a table, in the query and in its subqueries.
+        void visitSelectQuery(const ASTSelectQuery & select)
+        {
+            if (!select.with())
+                return;
+
+            NameSet cte_names;
+            for (const auto & child : select.with()->children)
+                if (const auto * with_element = child->as<ASTWithElement>())
+                    cte_names.insert(with_element->name);
+
+            if (cte_names.empty())
+                return;
+
+            std::function<void(const ASTPtr &)> skip_cte_references = [&](const ASTPtr & node)
+            {
+                if (const auto * expr = node->as<ASTTableExpression>(); expr && expr->database_and_table_name)
+                {
+                    const auto * identifier = dynamic_cast<const ASTIdentifier *>(expr->database_and_table_name.get());
+                    if (identifier && !identifier->compound() && cte_names.contains(identifier->name()))
+                        skip_asts.insert(node.get());
+                }
+
+                for (const auto & child : node->children)
+                    skip_cte_references(child);
+            };
+
+            for (const auto & child : select.children)
+                skip_cte_references(child);
         }
 
         /// ASTTableExpression represents a reference to a table in SELECT query.
