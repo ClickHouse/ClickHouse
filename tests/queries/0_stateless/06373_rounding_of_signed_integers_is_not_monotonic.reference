@@ -1,0 +1,51 @@
+the values at the limits
+-128	126	126	-120	-120
+-121	-120	126	-120	-120
+-120	-120	-120	-120	-120
+120	120	120	120	120
+121	120	120	-126	120
+127	-126	120	-126	120
+a filter: with the key, and without it
+4
+4
+8
+8
+7
+7
+27
+27
+3
+3
+the order: with the key, and without it
+-120	-120
+-119	-120
+-118	-120
+-120	-120
+-119	-120
+-118	-120
+120	120
+119	120
+118	120
+120	120
+119	120
+118	120
+Int64
+4
+4
+4
+4
+-50
+-40
+-30
+-50
+-40
+-30
+away from the limits the key is still used
+10
+100
+1
+an unsigned integer does not wrap around, its result is the largest multiple of the scale
+15
+15
+106
+106
