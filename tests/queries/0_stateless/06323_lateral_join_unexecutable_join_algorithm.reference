@@ -27,3 +27,15 @@
 2	0
 -- an executable list is kept
 1
+-- correlated expression, LATERAL, direct
+0	0
+1	0
+2	1
+-- correlated expression, EXISTS, direct
+1
+2
+-- correlated expression, EXISTS, inequality
+1
+2
+-- correlated expression, an executable list is kept
+1

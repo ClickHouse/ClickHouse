@@ -970,6 +970,10 @@ QueryPlan decorrelateQueryPlan(
             SortingStep::Settings(settings));
         decorrelated_join->setStepDescription("JOIN to evaluate correlated expression");
         makeInternalDecorrelationJoinUnbounded(*decorrelated_join);
+        /// `query_plan_merge_filter_into_join_condition` can turn this join into an `ALL INNER` one with keys.
+        auto & decorrelated_join_settings = decorrelated_join->getJoinSettings();
+        if (!JoinCommon::canBeExecutedByEnabledAlgorithm(decorrelated_join_settings, JoinKind::Inner, JoinStrictness::All))
+            decorrelated_join_settings.join_algorithms = {JoinAlgorithm::HASH};
 
         /// Add CROSS JOIN to combine data streams from left and right plans.
         QueryPlan result_plan;
