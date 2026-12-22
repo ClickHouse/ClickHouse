@@ -2631,10 +2631,13 @@ BigEndianHelper<T>::BigEndianHelper(size_t input_size)
 template <typename T>
 void BigEndianHelper<T>::fixupValue(T & x) const
 {
-    x &= value_mask; // mask off the garbage bytes that we've read out of bounds
+    if constexpr (std::endian::native == std::endian::little)
+    {
+        x &= value_mask; // mask off the garbage bytes that we've read out of bounds
 
-    /// Convert to little-endian.
-    x = byteswap(x);
+        /// Convert to little-endian.
+        x = byteswap(x);
+    }
 
     /// Sign-extend.
     if (x & sign_mask)
@@ -2689,7 +2692,8 @@ T BigEndianHelper<T>::convertPaddedValue(const char * data) const
     /// The extra bytes are read after the value, from the right padding: the left padding is only for the element -1.
     T x{};
     memcpy(&x, data, sizeof(T));
-    x = byteswap(x);
+    if constexpr (std::endian::native == std::endian::little)
+        x = byteswap(x);
     /// The value is in the high bytes now: shift out the extra bytes, which also sign-extends it.
     return shiftRightBytes(x, value_offset);
 }
