@@ -28,7 +28,7 @@ static void writeParametrisedAlias(const ASTQueryParameter & alias, WriteBuffer 
 
 void ASTWithAlias::formatImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState & state, FormatStateStacked frame) const
 {
-    const bool has_alias = !alias.empty() || parametrised_alias;
+    const bool has_alias = hasAlias();
     const auto write_alias = [&]
     {
         if (parametrised_alias)
@@ -108,7 +108,7 @@ void ASTWithAlias::updateTreeHashImpl(SipHash & hash_state, bool ignore_aliases)
 
 void ASTWithAlias::copyAliasesFrom(const ASTWithAlias & other)
 {
-    if (other.alias.empty() && !other.parametrised_alias)
+    if (!other.hasAlias())
         return;
     setAlias(other.alias);
     parametrised_alias = other.parametrised_alias;

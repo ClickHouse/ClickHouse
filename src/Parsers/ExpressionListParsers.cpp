@@ -1384,7 +1384,7 @@ static bool allElementsAreCompatibleLiterals(const ASTs & elements, Field::Types
         const auto * literal = elem->as<ASTLiteral>();
         if (!literal)
             return false;
-        if (!elem->tryGetAlias().empty())
+        if (elem->hasAlias())
             return false;
         auto field_type = literal->value.getType();
         if (field_type == Field::Types::Array || field_type == Field::Types::Tuple)

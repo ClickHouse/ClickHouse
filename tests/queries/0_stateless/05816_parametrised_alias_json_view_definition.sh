@@ -34,6 +34,7 @@ $CLICKHOUSE_CLIENT -q "
     DROP VIEW IF EXISTS v_json_alias_columns;
     DROP VIEW IF EXISTS v_json_alias_rewritten;
     DROP VIEW IF EXISTS v_json_alias_twice;
+    DROP VIEW IF EXISTS v_json_alias_escape;
     DROP VIEW IF EXISTS v_json_alias_select;"
 
 echo '-- on a function argument'
@@ -46,12 +47,28 @@ echo '-- on an argument that the definition rewrites'
 json_with_alias "CREATE VIEW v_json_alias_rewritten AS SELECT * FROM merge(currentDatabase(), '^v_json_alias_none')" '"name":"currentDatabase"' | create_from_json
 echo '-- on a function argument and, with the same name, on an element of a subquery'
 json_with_alias 'CREATE VIEW v_json_alias_twice AS SELECT plus(1, 2) AS s, x AS val FROM (SELECT 3)' '"value":1}' '"value":3}' | create_from_json
+echo '-- on the escape character of LIKE, which the stored definition cannot keep'
+json_with_alias "CREATE VIEW v_json_alias_escape AS SELECT 'a' LIKE 'a' ESCAPE 'b' AS l" '"value":"b"}' | create_from_json
 echo '-- on an element of the select list'
 json_with_alias 'CREATE VIEW v_json_alias_select AS SELECT 7' '"value":7}' | create_from_json
 
 $CLICKHOUSE_CLIENT -q "
-    SELECT name, parameterized_view_parameters FROM system.tables WHERE database = currentDatabase() AND name LIKE 'v_json_alias_%' ORDER BY name;
-    DETACH TABLE v_json_alias_select;
-    ATTACH TABLE v_json_alias_select;
+    SELECT name, parameterized_view_parameters, position(create_table_query, 'AS {a:Identifier}') > 0
+    FROM system.tables WHERE database = currentDatabase() AND name LIKE 'v_json_alias_%' ORDER BY name;"
+
+for view in argument join columns rewritten twice select; do
+    $CLICKHOUSE_CLIENT -q "DETACH TABLE v_json_alias_$view; ATTACH TABLE v_json_alias_$view;"
+done
+
+$CLICKHOUSE_CLIENT -q "
+    SELECT * FROM v_json_alias_argument(a = 'x') FORMAT TSVWithNames;
+    SELECT * FROM v_json_alias_join(a = 'y') ORDER BY c FORMAT TSVWithNames;
+    SELECT * FROM v_json_alias_columns(a = 'y') ORDER BY c FORMAT TSVWithNames;
+    SELECT * FROM v_json_alias_twice(a = 'x') FORMAT TSVWithNames;
     SELECT * FROM v_json_alias_select(a = 'y') FORMAT TSVWithNames;
+    DROP VIEW v_json_alias_argument;
+    DROP VIEW v_json_alias_join;
+    DROP VIEW v_json_alias_columns;
+    DROP VIEW v_json_alias_rewritten;
+    DROP VIEW v_json_alias_twice;
     DROP VIEW v_json_alias_select;"

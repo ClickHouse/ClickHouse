@@ -816,7 +816,7 @@ ASTPtr UserDefinedSQLFunctionVisitor::tryToReplaceFunction(
                 argument = *passed_on;
                 argument.lambda_arguments = combineLambdaArguments(passed_on->lambda_arguments, outer_scope->lambda_arguments);
 
-                if (!function_argument->tryGetAlias().empty())
+                if (function_argument->hasAlias())
                 {
                     argument.node = budget.clone(argument.node);
                     if (auto * node_with_alias = dynamic_cast<ASTWithAlias *>(argument.node.get()))

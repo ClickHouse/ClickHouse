@@ -70,8 +70,7 @@ void formatLimitExpression(const IAST & expression, std::span<const std::string_
 
     /// `(expr) AS alias`, not `(expr AS alias)`: that is how the parenthesized expression is printed after parsing it back.
     std::string_view alias_text;
-    if (const auto * with_alias = dynamic_cast<const ASTWithAlias *>(&expression);
-        with_alias && (!with_alias->alias.empty() || with_alias->parametrised_alias))
+    if (const auto * with_alias = dynamic_cast<const ASTWithAlias *>(&expression); with_alias && with_alias->hasAlias())
     {
         WriteBufferFromOwnString alias_buf;
         alias_buf << " AS ";

@@ -15,7 +15,7 @@ void formatMatcherExpression(const IAST & expression, WriteBuffer & ostr, const 
     /// `1.*` would lex as the float `1.`, `x.*` is a qualified matcher, and `(t) AS x.*` would put the dot on the alias.
     const auto * literal = expression.as<ASTLiteral>();
     const bool parens = (literal && literal->value.getType() != Field::Types::Tuple && literal->value.getType() != Field::Types::Array)
-        || expression.as<ASTIdentifier>() || !expression.tryGetAlias().empty();
+        || expression.as<ASTIdentifier>() || expression.hasAlias();
     if (parens)
     {
         ostr << '(';

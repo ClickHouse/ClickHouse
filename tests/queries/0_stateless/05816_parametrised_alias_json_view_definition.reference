@@ -1,15 +1,32 @@
 -- on a function argument
-rejected
+created
 -- on the ON expression of a join
-rejected
+created
 -- the same with a column list
-rejected
+created
 -- on an argument that the definition rewrites
-rejected
+created
 -- on a function argument and, with the same name, on an element of a subquery
+created
+-- on the escape character of LIKE, which the stored definition cannot keep
 rejected
 -- on an element of the select list
 created
-v_json_alias_select	[('a','Identifier')]
+v_json_alias_argument	[('a','Identifier')]	1
+v_json_alias_columns	[('a','Identifier')]	1
+v_json_alias_join	[('a','Identifier')]	1
+v_json_alias_rewritten	[('a','Identifier')]	1
+v_json_alias_select	[('a','Identifier')]	1
+v_json_alias_twice	[('a','Identifier')]	1
+s	val
+3	2
+c
+0
+1
+c
+0
+1
+s	val
+3	1
 y
 7

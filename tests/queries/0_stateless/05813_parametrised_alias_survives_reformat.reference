@@ -24,6 +24,15 @@ y
 1	1
 7
 SELECT countIf(number > 0 AS p) FROM numbers(3)	1
+SELECT countIf(number > 0 AS {p:Identifier}) FROM numbers(3)	1
+[('p','Identifier')]	1
+2
+SELECT * FROM t INNER JOIN u ON (t.a = u.a AS {p:Identifier})	1
+SELECT [1 AS {p:Identifier}, 2], (1 AS {p:Identifier}, 2)	1
+SELECT x FROM t ORDER BY x ASC WITH FILL INTERPOLATE (`y` AS (y + 1 AS {p:Identifier}))	1
+ALTER TABLE t (DROP PARTITION (1 AS {p:Identifier}))	1
+ALTER TABLE t (UPDATE  c = (1 AS {p:Identifier}) WHERE 1)	1
+CREATE TABLE t (`a` UInt8 DEFAULT (1 AS {p:Identifier}), CONSTRAINT c CHECK (a > 0 AS {p:Identifier})) ENGINE = Memory	1
 v_alias_cte	[('a','Identifier')]	1
 v_alias_table	[('a','Identifier')]	1
 7

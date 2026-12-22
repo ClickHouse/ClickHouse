@@ -284,7 +284,7 @@ void ASTTTLElement::formatImpl(WriteBuffer & ostr, const FormatSettings & settin
 {
     auto ttl_expr = ttl();
     auto nested_frame = frame;
-    if (auto * ast_alias = dynamic_cast<ASTWithAlias *>(ttl_expr.get()); ast_alias && !ast_alias->tryGetAlias().empty())
+    if (auto * ast_alias = dynamic_cast<ASTWithAlias *>(ttl_expr.get()); ast_alias && ast_alias->hasAlias())
         nested_frame.need_parens = true;
     const bool parenthesize = frame.list_element_index > 0 && startsWithAssignment(formatASTWithoutWrapping(
         [&](WriteBuffer & out, FormatState & flat_state) { ttl_expr->format(out, settings, flat_state, nested_frame); }));
@@ -344,7 +344,7 @@ void ASTTTLElement::formatImpl(WriteBuffer & ostr, const FormatSettings & settin
     {
         ostr << " WHERE ";
         auto where_frame = frame;
-        if (auto * ast_alias = dynamic_cast<ASTWithAlias *>(where_expr.get()); ast_alias && !ast_alias->tryGetAlias().empty())
+        if (auto * ast_alias = dynamic_cast<ASTWithAlias *>(where_expr.get()); ast_alias && ast_alias->hasAlias())
             where_frame.need_parens = true;
         where_expr->format(ostr, settings, state, where_frame);
     }

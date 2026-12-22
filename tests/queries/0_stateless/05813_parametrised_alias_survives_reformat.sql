@@ -47,10 +47,26 @@ ATTACH TABLE mv_alias;
 INSERT INTO src_alias VALUES (7);
 SELECT z FROM mv_alias;
 
--- A FILTER condition becomes an argument of the aggregate, where a parametrised alias is not kept, so it is rejected.
+-- A FILTER condition becomes an argument of the aggregate, which keeps its parametrised alias.
 SELECT formatQuerySingleLine('SELECT count() FILTER (WHERE number > 0 AS p) FROM numbers(3)') AS f, formatQuerySingleLine(f) = f;
-SELECT formatQuerySingleLine('SELECT count() FILTER (WHERE number > 0 AS {p:Identifier}) FROM numbers(3)'); -- { serverError SYNTAX_ERROR }
-CREATE VIEW v_alias_filter AS SELECT count() FILTER (WHERE number > 0 AS {p:Identifier}) AS c FROM numbers(3); -- { clientError SYNTAX_ERROR }
+SELECT formatQuerySingleLine('SELECT count() FILTER (WHERE number > 0 AS {p:Identifier}) FROM numbers(3)') AS f, formatQuerySingleLine(f) = f;
+DROP VIEW IF EXISTS v_alias_filter;
+CREATE VIEW v_alias_filter AS SELECT count() FILTER (WHERE number > 0 AS {p:Identifier}) AS c FROM numbers(3);
+SELECT parameterized_view_parameters, position(create_table_query, 'countIf(number > 0 AS {p:Identifier})') > 0
+FROM system.tables WHERE database = currentDatabase() AND name = 'v_alias_filter';
+DETACH TABLE v_alias_filter;
+ATTACH TABLE v_alias_filter;
+SELECT * FROM v_alias_filter(p = 'f');
+DROP VIEW v_alias_filter;
+
+-- A parametrised alias needs the same parentheses as a plain one for the formatted query to parse back.
+SELECT formatQuerySingleLine(q) AS f, formatQuerySingleLine(f) = f FROM (SELECT arrayJoin([
+    'SELECT * FROM t JOIN u ON (t.a = u.a AS {p:Identifier})',
+    'SELECT [1 AS {p:Identifier}, 2], (1 AS {p:Identifier}, 2)',
+    'SELECT x FROM t ORDER BY x WITH FILL INTERPOLATE (y AS (y + 1 AS {p:Identifier}))',
+    'ALTER TABLE t DROP PARTITION (1 AS {p:Identifier})',
+    'ALTER TABLE t UPDATE c = (1 AS {p:Identifier}) WHERE 1',
+    'CREATE TABLE t (a UInt8 DEFAULT (1 AS {p:Identifier}), CONSTRAINT c CHECK (a > 0 AS {p:Identifier})) ENGINE = Memory']) AS q);
 
 -- CREATE qualifies the table name and expands a common table expression, keeping the alias of the table.
 DROP VIEW IF EXISTS v_alias_table;

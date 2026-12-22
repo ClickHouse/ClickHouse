@@ -95,7 +95,7 @@ bool normalize(IAST & ast, bool exact, const ContextPtr & context)
             for (const auto & expression : child->children)
             {
                 const auto * with_alias = dynamic_cast<const ASTWithAlias *>(expression.get());
-                const String original_name = with_alias && with_alias->alias.empty() && !with_alias->parametrised_alias
+                const String original_name = with_alias && !with_alias->hasAlias()
                     ? expression->getColumnName()
                     : String{};
                 if (normalize(*expression, exact, current_context))
