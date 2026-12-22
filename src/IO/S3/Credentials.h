@@ -18,8 +18,8 @@
 #    include <Common/Logger_fwd.h>
 #    include <Common/VectorWithMemoryTracking.h>
 #    include <Common/SecretString.h>
-#    include <Common/Silk/FiberMutex.h>
 
+#    include <mutex>
 #    include <vector>
 
 class SipHash;
@@ -93,7 +93,7 @@ private:
 
     const String endpoint;
     const AWS::ResourceClient client;
-    mutable Silk::FiberMutex token_mutex;
+    mutable std::mutex token_mutex;
     LoggerPtr logger;
 };
 
@@ -144,7 +144,7 @@ private:
     Int64 load_frequency_ms;
     CredentialsRefreshState refresh_state;
     LoggerPtr logger;
-    Silk::FiberMutex get_aws_credentials_mutex;
+    std::mutex get_aws_credentials_mutex;
 };
 
 struct ResolvedWebIdentitySettings
@@ -236,7 +236,7 @@ private:
     LoggerPtr logger;
     uint64_t expiration_window_seconds;
     CredentialsRefreshState refresh_state;
-    Silk::FiberMutex get_aws_credentials_mutex;
+    std::mutex get_aws_credentials_mutex;
 };
 
 /// The credentials of a role of AWS IAM Identity Center (the former AWS SSO), for the profile that is signed in
@@ -305,7 +305,7 @@ private:
     uint64_t expiration_window_seconds;
     CredentialsRefreshState refresh_state;
     LoggerPtr logger;
-    Silk::FiberMutex get_aws_credentials_mutex;
+    std::mutex get_aws_credentials_mutex;
 };
 
 struct CredentialsConfiguration
@@ -383,7 +383,7 @@ private:
     AWS::Credentials credentials;
     CredentialsRefreshState refresh_state;
     LoggerPtr logger;
-    Silk::FiberMutex get_aws_credentials_mutex;
+    std::mutex get_aws_credentials_mutex;
 };
 
 /// Asks its providers one by one, and remembers the one that has credentials.
@@ -406,7 +406,7 @@ private:
     /// Not changed after the constructor.
     VectorWithMemoryTracking<AWS::CredentialsProviderPtr> providers;
 
-    Silk::FiberMutex mutex;
+    std::mutex mutex;
     AWS::CredentialsProviderPtr cached_provider;
 };
 
@@ -528,7 +528,7 @@ private:
     AWS::Credentials credentials;
     CredentialsRefreshState refresh_state;
     LoggerPtr logger;
-    Silk::FiberMutex get_aws_credentials_mutex;
+    std::mutex get_aws_credentials_mutex;
 };
 
 AWS::CredentialsProviderPtr getCredentialsProvider(

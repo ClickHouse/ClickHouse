@@ -1515,7 +1515,7 @@ public:
 };
 
 /// The credentials of a profile of the shared credentials file (the file `credentials` in `~/.aws`).
-/// The file is read again every five minutes. Access is serialized with `Silk::FiberMutex`,
+/// The file is read again every five minutes. Access is serialized with `std::mutex`,
 /// and a fiber reads the file inside `Silk::ThreadModeScope`.
 class ProfileConfigFileCredentialsProvider : public AWS::ICredentialsProvider
 {
@@ -1563,7 +1563,7 @@ private:
     const String credentials_file_path;
     AWS::Credentials credentials;
     CredentialsRefreshState refresh_state;
-    Silk::FiberMutex get_aws_credentials_mutex;
+    std::mutex get_aws_credentials_mutex;
 };
 
 /// The URL of the credentials endpoint of a container.

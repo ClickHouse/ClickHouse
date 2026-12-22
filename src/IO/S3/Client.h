@@ -43,8 +43,6 @@ struct ServerSideEncryptionKMSConfig
 #include <IO/AWS/HTTPClient.h>
 #include <IO/AWS/Signer.h>
 
-#include <Common/Silk/FiberMutex.h>
-
 namespace DB::S3
 {
 
@@ -61,7 +59,7 @@ struct ClientCache
 
     void clearCache();
 
-    mutable Silk::FiberMutex region_cache_mutex;
+    mutable std::mutex region_cache_mutex;
     UnorderedMapWithMemoryTracking<std::string, std::string, StringHashForHeterogeneousLookup, StringHashForHeterogeneousLookup::transparent_key_equal>
         region_for_bucket_cache TSA_GUARDED_BY(region_cache_mutex);
 
