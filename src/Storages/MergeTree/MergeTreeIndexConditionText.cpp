@@ -1186,6 +1186,24 @@ static String serializeFieldAsText(const Field & value, const DataTypePtr & type
     return buf.str();
 }
 
+/// Vectorscan accepts inline comments and extended mode, where whitespace and comments can
+/// disappear from a match. The RE2-based literal analysis does not understand these constructs
+/// and can also miss an adjacent case-insensitive flag. A false positive here only disables pruning.
+static bool hasVectorscanExtendedSyntax(std::string_view pattern)
+{
+    for (size_t pos = pattern.find("(?"); pos != std::string_view::npos; pos = pattern.find("(?", pos + 2))
+    {
+        if (pattern.substr(pos + 2).starts_with('#'))
+            return true;
+
+        /// Check the entire flag list, including forms such as `(?ix:...)` and `(?i-x)`.
+        const size_t flag = pattern.find_first_not_of("ims-", pos + 2);
+        if (flag != std::string_view::npos && pattern[flag] == 'x')
+            return true;
+    }
+    return false;
+}
+
 static void validateRegexpPatterns(const Array & patterns, const Settings & settings)
 {
     VectorWithMemoryTracking<std::string_view> needles;
@@ -2143,6 +2161,13 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
             String pattern_string = pattern.safeGet<String>();
             if (const auto nul_pos = pattern_string.find('\0'); nul_pos != String::npos)
                 pattern_string.resize(nul_pos);
+
+            if (hasVectorscanExtendedSyntax(pattern_string))
+            {
+                /// A single unindexable alternative invalidates the entire OR.
+                out.text_search_queries.clear();
+                return false;
+            }
 
             auto tokens_for_queries = regexpToTokensForQueries(pattern_string);
 
