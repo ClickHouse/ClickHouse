@@ -1979,6 +1979,9 @@ namespace
             static PosOrError jodaTimezone(size_t, Pos cur, Pos end, const String &, ParsedValue<error_handling, return_type> & parsed_value)
             {
                 std::string_view read_time_zone{cur, end};
+                if (read_time_zone.empty())
+                    RETURN_ERROR(ErrorCodes::CANNOT_PARSE_DATETIME, "Expected a time zone name for Joda pattern 'z'")
+
                 const DateLUTImpl * date_time_zone = DateLUT::tryInstance(read_time_zone);
                 if (!date_time_zone)
                     RETURN_ERROR(
