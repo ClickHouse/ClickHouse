@@ -138,6 +138,20 @@ SELECT count() FROM mergeTreeIndex(currentDatabase(), MixedT); -- { serverError 
 SELECT count() FROM remote('127.0.0.2', currentDatabase(), 'MixedT'); -- 1
 SELECT count() FROM merge(REGEXP('^' || currentDatabase() || '$'), '^MixedT$'); -- { serverError UNKNOWN_FUNCTION }
 
+SELECT '-- a trivial stored view over a Distributed table is pushed down and resolved on the shard';
+-- The view body is read as written, except when it is trivial enough to be inlined into the Distributed
+-- read: the shard then applies the setting, so columns that differ only in case become ambiguous.
+CREATE TABLE t_push (id UInt64, Id UInt64) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_push VALUES (10, 20);
+CREATE TABLE d_push AS t_push ENGINE = Distributed('test_cluster_two_shards', currentDatabase(), t_push);
+CREATE VIEW v_push AS SELECT id, Id FROM d_push;
+SELECT * FROM v_push; -- { serverError AMBIGUOUS_IDENTIFIER }
+SELECT * FROM v_push ORDER BY ALL SETTINGS optimize_trivial_view_pushdown_to_distributed = 0;
+SELECT * FROM v_push ORDER BY ALL SETTINGS enable_case_insensitive_syntax = 0;
+DROP VIEW v_push;
+DROP TABLE d_push;
+DROP TABLE t_push;
+
 DROP TABLE t_lim;
 DROP TABLE t_map;
 DROP TABLE t_both;
