@@ -52,3 +52,5 @@ do
     sleep 0.5
 done
 echo "$result"
+
+${CLICKHOUSE_CLIENT} --query "DROP TABLE t"
