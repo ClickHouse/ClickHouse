@@ -37,18 +37,18 @@ SELECT number + 10, 'norm',
         arrayConcat(arrayMap(i -> toInt64((number + 10) * 100 + (23 - i)), range(24)), [toInt64(-999)]))
 FROM numbers(4);
 
--- Mixed-part reads match opt=1 vs opt=0 even before merge.
-SELECT count(), sum(m['k_00']), sum(m['k_12']), sum(m['k_23']) FROM t_lifecycle SETTINGS optimize_functions_to_subcolumns = 1;
-SELECT count(), sum(m['k_00']), sum(m['k_12']), sum(m['k_23']) FROM t_lifecycle SETTINGS optimize_functions_to_subcolumns = 0;
+-- Mixed-part direct key subcolumn reads match whole-map reads even before merge.
+SELECT count(), sum(m.key_k_00), sum(m.key_k_12), sum(m.key_k_23) FROM t_lifecycle;
+SELECT count(), sum(m['k_00']), sum(m['k_12']), sum(m['k_23']) FROM t_lifecycle;
 
 -- Vertical merge normalizes legacy Part 1 and stamps `map_normalize_keys = true`.
 SYSTEM START MERGES t_lifecycle;
 OPTIMIZE TABLE t_lifecycle FINAL;
 
-SELECT count(), countIf(mapKeys(m) = arraySort(arrayDistinct(mapKeys(m)))), sum(m['k_00']), sum(m['k_12']), sum(m['k_23'])
-FROM t_lifecycle SETTINGS optimize_functions_to_subcolumns = 1;
+SELECT count(), countIf(mapKeys(m) = arraySort(arrayDistinct(mapKeys(m)))), sum(m.key_k_00), sum(m.key_k_12), sum(m.key_k_23)
+FROM t_lifecycle;
 SELECT count(), sum(m['k_00']), sum(m['k_12']), sum(m['k_23'])
-FROM t_lifecycle SETTINGS optimize_functions_to_subcolumns = 0;
+FROM t_lifecycle;
 DROP TABLE t_lifecycle;
 
 SELECT '=== 2. ADD COLUMN DEFAULT & key-type evolution Map(Int64, String) -> Map(String, String) ===';
@@ -102,18 +102,18 @@ ALTER TABLE t_patch_rename RENAME COLUMN m TO new_m SETTINGS alter_sync = 0;
 INSERT INTO t_patch_rename VALUES (3, 'p2', {'d': 4, 'c': 5});
 OPTIMIZE TABLE t_patch_rename FINAL;
 
--- Pre-merge read while un-normalized lightweight UPDATE patch is still pending must match opt=1 vs opt=0.
-SELECT id, new_m['k_00'], new_m['k_12'], new_m['k_23'] FROM t_patch_rename ORDER BY id SETTINGS optimize_functions_to_subcolumns = 1;
-SELECT id, new_m['k_00'], new_m['k_12'], new_m['k_23'] FROM t_patch_rename ORDER BY id SETTINGS optimize_functions_to_subcolumns = 0;
+-- Pre-merge read while un-normalized lightweight UPDATE patch is still pending must match subcolumn vs whole-map reads.
+SELECT id, new_m.key_k_00, new_m.key_k_12, new_m.key_k_23 FROM t_patch_rename ORDER BY id;
+SELECT id, new_m['k_00'], new_m['k_12'], new_m['k_23'] FROM t_patch_rename ORDER BY id;
 
 ALTER TABLE t_patch_rename MODIFY SETTING apply_patches_on_merge = 1;
 INSERT INTO t_patch_rename VALUES (4, 'p3', {'e': 6});
 OPTIMIZE TABLE t_patch_rename FINAL;
 
+SELECT id, length(new_m), mapKeys(new_m) = arraySort(arrayDistinct(mapKeys(new_m))), new_m.key_k_00, new_m.key_k_12, new_m.key_k_23
+FROM t_patch_rename ORDER BY id;
 SELECT id, length(new_m), mapKeys(new_m) = arraySort(arrayDistinct(mapKeys(new_m))), new_m['k_00'], new_m['k_12'], new_m['k_23']
-FROM t_patch_rename ORDER BY id SETTINGS optimize_functions_to_subcolumns = 1;
-SELECT id, length(new_m), mapKeys(new_m) = arraySort(arrayDistinct(mapKeys(new_m))), new_m['k_00'], new_m['k_12'], new_m['k_23']
-FROM t_patch_rename ORDER BY id SETTINGS optimize_functions_to_subcolumns = 0;
+FROM t_patch_rename ORDER BY id;
 DROP TABLE t_patch_rename;
 
 SELECT '=== 4. MutateTask Path A (REWRITE PARTS) & Path B (Wide hardlink preserves un-normalized stamp) ===';
@@ -141,15 +141,15 @@ ALTER TABLE t_mut MODIFY SETTING map_normalize_keys = 1;
 
 -- Path B: Wide partial mutation touching only `tag` hardlinks un-normalized `m` -> must NOT assume sorted keys!
 ALTER TABLE t_mut UPDATE tag = 'hardlinked' WHERE id = 0;
-SELECT count(), countIf(mapKeys(m) = arraySort(arrayDistinct(mapKeys(m)))), sum(m['k_00']), sum(m['k_23'])
-FROM t_mut SETTINGS optimize_functions_to_subcolumns = 1;
+SELECT count(), countIf(mapKeys(m) = arraySort(arrayDistinct(mapKeys(m)))), sum(m.key_k_00), sum(m.key_k_23)
+FROM t_mut;
 SELECT count(), sum(m['k_00']), sum(m['k_23'])
-FROM t_mut SETTINGS optimize_functions_to_subcolumns = 0;
+FROM t_mut;
 
 -- Path A: DELETE matching a row rewrites all columns -> normalizes `m` and stamps `map_normalize_keys = true`.
 ALTER TABLE t_mut DELETE WHERE id = 2;
-SELECT count(), countIf(mapKeys(m) = arraySort(arrayDistinct(mapKeys(m)))), sum(m['k_00']), sum(m['k_23'])
-FROM t_mut SETTINGS optimize_functions_to_subcolumns = 1;
+SELECT count(), countIf(mapKeys(m) = arraySort(arrayDistinct(mapKeys(m)))), sum(m.key_k_00), sum(m.key_k_23)
+FROM t_mut;
 DROP TABLE t_mut;
 
 -- Path B (part 2): normalized Wide part + un-normalized lightweight UPDATE patch + unrelated heavy UPDATE
@@ -179,10 +179,10 @@ SETTINGS enable_lightweight_update = 1;
 ALTER TABLE t_mut_patch MODIFY SETTING map_normalize_keys = 1;
 
 ALTER TABLE t_mut_patch UPDATE tag = 'applied' WHERE id = 2;
+SELECT id, tag, length(m), mapKeys(m) = arraySort(arrayDistinct(mapKeys(m))), m.key_k_00, m.key_k_12, m.key_k_23
+FROM t_mut_patch ORDER BY id;
 SELECT id, tag, length(m), mapKeys(m) = arraySort(arrayDistinct(mapKeys(m))), m['k_00'], m['k_12'], m['k_23']
-FROM t_mut_patch ORDER BY id SETTINGS optimize_functions_to_subcolumns = 1;
-SELECT id, tag, length(m), mapKeys(m) = arraySort(arrayDistinct(mapKeys(m))), m['k_00'], m['k_12'], m['k_23']
-FROM t_mut_patch ORDER BY id SETTINGS optimize_functions_to_subcolumns = 0;
+FROM t_mut_patch ORDER BY id;
 DROP TABLE t_mut_patch;
 
 -- Path B (part 3): Hardlinked SPARSE column & Tuple(Map) must never lose SPARSE kind or leak map_normalize_keys!
@@ -227,10 +227,10 @@ INSERT INTO t_mut_partial_two_maps VALUES (1, {'z': 1, 'a': 2});
 ALTER TABLE t_mut_partial_two_maps MODIFY SETTING map_normalize_keys = 1;
 ALTER TABLE t_mut_partial_two_maps ADD COLUMN n Map(String, Int64) DEFAULT map('z', toInt64(10), 'a', toInt64(20), 'z', toInt64(30));
 ALTER TABLE t_mut_partial_two_maps MATERIALIZE COLUMN n;
-SELECT m, m['a'], m['z'], n, length(n), n['a'], n['z'] FROM t_mut_partial_two_maps SETTINGS optimize_functions_to_subcolumns = 1;
-SELECT m, m['a'], m['z'], n, length(n), n['a'], n['z'] FROM t_mut_partial_two_maps SETTINGS optimize_functions_to_subcolumns = 0;
+SELECT m, m.key_a, m.key_z, n, length(n), n.key_a, n.key_z FROM t_mut_partial_two_maps;
+SELECT m, m['a'], m['z'], n, length(n), n['a'], n['z'] FROM t_mut_partial_two_maps;
 ALTER TABLE t_mut_partial_two_maps UPDATE n = map('y', toInt64(5), 'b', toInt64(6), 'y', toInt64(9)) WHERE 1;
-SELECT m, n, length(n), n['b'], n['y'] FROM t_mut_partial_two_maps SETTINGS optimize_functions_to_subcolumns = 1;
+SELECT m, n, length(n), n.key_b, n.key_y FROM t_mut_partial_two_maps;
 DROP TABLE t_mut_partial_two_maps;
 
 SELECT '=== 5. Column TTL DEFAULT reset normalizes expired Map on merge ===';
@@ -250,8 +250,8 @@ SETTINGS serialization_info_version = 'with_types', map_normalize_keys = 1, min_
 
 INSERT INTO t_ttl VALUES (1, '2000-01-01 00:00:00', {'old': 1}), (2, '2099-01-01 00:00:00', {'z': 9, 'a': 1});
 OPTIMIZE TABLE t_ttl FINAL;
-SELECT id, length(m), mapKeys(m) = arraySort(arrayDistinct(mapKeys(m))), m['k_00'], m['k_23'], m['a']
-FROM t_ttl ORDER BY id SETTINGS optimize_functions_to_subcolumns = 1;
+SELECT id, length(m), mapKeys(m) = arraySort(arrayDistinct(mapKeys(m))), m.key_k_00, m.key_k_23, m.key_a
+FROM t_ttl ORDER BY id;
 DROP TABLE t_ttl;
 
 SELECT '=== 6. DDL guardrails ===';
@@ -292,6 +292,14 @@ CREATE TABLE t_ddl_bad_mat (id UInt64, m Map(String, Int64), mk Array(String) MA
 ENGINE = MergeTree ORDER BY id
 SETTINGS serialization_info_version = 'with_types', map_normalize_keys = 1; -- { serverError BAD_ARGUMENTS }
 
+CREATE TABLE t_ddl_bad_def (id UInt64, m Map(String, Int64), mk Array(String) DEFAULT mapKeys(m))
+ENGINE = MergeTree ORDER BY id
+SETTINGS serialization_info_version = 'with_types', map_normalize_keys = 1; -- { serverError BAD_ARGUMENTS }
+
+CREATE TABLE t_ddl_bad_eph (id UInt64, m Map(String, Int64), mk Array(String) EPHEMERAL mapKeys(m))
+ENGINE = MergeTree ORDER BY id
+SETTINGS serialization_info_version = 'with_types', map_normalize_keys = 1; -- { serverError BAD_ARGUMENTS }
+
 CREATE TABLE t_ddl_bad_proj_set (id UInt64, m Map(String, Int64), PROJECTION p (SELECT id, m['k'] ORDER BY id) WITH SETTINGS (serialization_info_version = 'basic'))
 ENGINE = MergeTree ORDER BY id
 SETTINGS serialization_info_version = 'with_types', map_normalize_keys = 1; -- { serverError BAD_ARGUMENTS }
@@ -325,10 +333,12 @@ CREATE TABLE t_ddl_ok
     m Map(String, Int64),
     a Map(String, Int64) ALIAS m,
     mk Int64 MATERIALIZED m['k'],
+    dk Int64 DEFAULT m['k'],
     mi Map(Int64, String),
     tup Tuple(m Map(String, Int64)),
     INDEX idx_val m['k'] TYPE minmax GRANULARITY 1,
     INDEX idx_has mapContains(a, 'k') TYPE minmax GRANULARITY 1,
+    INDEX idx_keys_has has(m.keys, 'k') TYPE minmax GRANULARITY 1,
     PROJECTION p_agg (SELECT id, m['k'], count() GROUP BY id, m['k']),
     PROJECTION p_cnt (SELECT id, count(*) GROUP BY id),
     CONSTRAINT c_ok CHECK mapContains(m, 'req') OR m['k'] >= 0

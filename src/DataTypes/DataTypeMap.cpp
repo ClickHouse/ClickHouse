@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <Common/StringUtils.h>
 #include <Formats/FormatSettings.h>
 #include <Columns/ColumnArray.h>
@@ -17,7 +18,6 @@
 #include <DataTypes/DataTypeArray.h>
 #include <Common/SipHash.h>
 #include <DataTypes/DataTypeTuple.h>
-#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/Serializations/SerializationMap.h>
@@ -128,15 +128,10 @@ Field DataTypeMap::getDefault() const
     return Map();
 }
 
-bool DataTypeMap::isNormalizableMap(const DataTypeMap & map_type)
-{
-    return isString(map_type.getKeyType());
-}
-
 bool DataTypeMap::isNormalizableMapType(const IDataType & type)
 {
     const auto * map = typeid_cast<const DataTypeMap *>(&type);
-    return map && isNormalizableMap(*map);
+    return map && isString(map->getKeyType());
 }
 
 SerializationPtr DataTypeMap::doGetSerialization(const SerializationInfoSettings & settings) const
@@ -161,7 +156,7 @@ SerializationPtr DataTypeMap::doGetSerialization(const SerializationInfoSettings
     auto key_serialization_named = std::static_pointer_cast<const SerializationNamed>(SerializationNamed::create(key_serialization, "keys", SubstreamType::TupleElement));
     auto value_serialization_named = std::static_pointer_cast<const SerializationNamed>(SerializationNamed::create(value_serialization, "values", SubstreamType::TupleElement));
     auto nested_serialization = SerializationArray::create(SerializationTuple::create(SerializationTuple::ElementSerializations{key_serialization_named, value_serialization_named}, DataTypes{key_type, value_type}, true), getNestedDataType());
-    const bool sorted_keys = settings.map_normalize_keys && isNormalizableMap(*this);
+    const bool sorted_keys = settings.map_normalize_keys && isString(key_type);
     return SerializationMap::create(key_serialization, value_serialization, key_type, value_type, nested_serialization, settings.map_serialization_version, sorted_keys);
 }
 
@@ -171,10 +166,7 @@ namespace
 ColumnPtr normalizeMapRows(const ColumnPtr & column)
 {
     const auto & map = checkAndGetColumn<ColumnMap>(*column);
-    const auto & raw_keys_ptr = map.getNestedData().getColumnPtr(0);
-    ColumnPtr full_keys_ptr = typeid_cast<const ColumnString *>(raw_keys_ptr.get())
-        ? raw_keys_ptr
-        : raw_keys_ptr->convertToFullIfWrapped();
+    ColumnPtr full_keys_ptr = map.getNestedData().getColumnPtr(0)->convertToFullIfWrapped();
     const auto & keys = checkAndGetColumn<ColumnString>(*full_keys_ptr);
     const auto & offsets = map.getNestedColumn().getOffsets();
 
@@ -226,30 +218,25 @@ ColumnPtr normalizeMapRows(const ColumnPtr & column)
     return ColumnMap::create(keys.index(*perm, 0), values.index(*perm, 0), std::move(new_offsets));
 }
 
-}
-
-ColumnPtr normalizeMapColumnKeys(const ColumnPtr & column, const IDataType & type)
+ColumnPtr normalizeMapColumnImpl(const ColumnPtr & column, const IDataType & type)
 {
-    if (!column || !DataTypeMap::isNormalizableMapType(type))
-        return column;
-
     if (const auto * col_const = typeid_cast<const ColumnConst *>(column.get()))
     {
-        auto normalized = normalizeMapColumnKeys(col_const->getDataColumnPtr(), type);
+        auto normalized = normalizeMapColumnImpl(col_const->getDataColumnPtr(), type);
         if (normalized.get() == col_const->getDataColumnPtr().get())
             return column;
         return ColumnConst::create(normalized, col_const->size());
     }
     if (const auto * col_sparse = typeid_cast<const ColumnSparse *>(column.get()))
     {
-        auto normalized = normalizeMapColumnKeys(col_sparse->getValuesPtr(), type);
+        auto normalized = normalizeMapColumnImpl(col_sparse->getValuesPtr(), type);
         if (normalized.get() == col_sparse->getValuesPtr().get())
             return column;
         return ColumnSparse::create(normalized, col_sparse->getOffsetsPtr(), col_sparse->size());
     }
     if (const auto * col_replicated = typeid_cast<const ColumnReplicated *>(column.get()))
     {
-        auto normalized = normalizeMapColumnKeys(col_replicated->getNestedColumn(), type);
+        auto normalized = normalizeMapColumnImpl(col_replicated->getNestedColumn(), type);
         if (normalized.get() == col_replicated->getNestedColumn().get())
             return column;
         return ColumnReplicated::create(normalized, col_replicated->getIndexesColumn());
@@ -261,11 +248,21 @@ ColumnPtr normalizeMapColumnKeys(const ColumnPtr & column, const IDataType & typ
     return normalizeMapRows(column);
 }
 
+}
+
+ColumnPtr normalizeMapColumnKeys(const ColumnPtr & column, const IDataType & type)
+{
+    if (!column || !DataTypeMap::isNormalizableMapType(type))
+        return column;
+
+    return normalizeMapColumnImpl(column, type);
+}
+
 void normalizeBlockMapKeys(Block & block, const NamesAndTypesList & physical_columns)
 {
     for (auto & col : block)
         if (col.column && col.type && DataTypeMap::isNormalizableMapType(*col.type) && physical_columns.contains(col.name))
-            col.column = normalizeMapColumnKeys(col.column, *col.type);
+            col.column = normalizeMapColumnImpl(col.column, *col.type);
 }
 
 bool DataTypeMap::equals(const IDataType & rhs) const
@@ -327,58 +324,6 @@ MutableColumnPtr DataTypeMap::tryParseSubcolumnKey(std::string_view subcolumn_na
 bool DataTypeMap::canResolveDynamicSubcolumn(std::string_view subcolumn_name) const
 {
     return tryParseSubcolumnKey(subcolumn_name) != nullptr;
-}
-
-bool DataTypeMap::isMapKeySubcolumnWithDifferentType(
-    const IDataType & storage_type,
-    const IDataType & part_type,
-    std::string_view subcolumn_name)
-{
-    if (subcolumn_name.empty() || &storage_type == &part_type)
-        return false;
-
-    switch (storage_type.getTypeId())
-    {
-        case TypeIndex::Map:
-            return subcolumn_name.starts_with(KEY_SUBCOLUMN_PREFIX) && !storage_type.equals(part_type);
-        case TypeIndex::Nullable:
-        {
-            const auto & storage_nullable = assert_cast<const DataTypeNullable &>(storage_type);
-            const auto * part_nullable = typeid_cast<const DataTypeNullable *>(&part_type);
-            return isMapKeySubcolumnWithDifferentType(
-                *storage_nullable.getNestedType(),
-                part_nullable ? *part_nullable->getNestedType() : part_type,
-                subcolumn_name);
-        }
-        case TypeIndex::Tuple:
-        {
-            auto dot_pos = subcolumn_name.find('.');
-            if (dot_pos == std::string_view::npos)
-                return false;
-
-            const auto & storage_tuple = assert_cast<const DataTypeTuple &>(storage_type);
-            auto elem_name = subcolumn_name.substr(0, dot_pos);
-            auto rest = subcolumn_name.substr(dot_pos + 1);
-            auto storage_pos = storage_tuple.tryGetPositionByName(elem_name);
-            if (!storage_pos)
-                return false;
-
-            const auto * part_tuple = typeid_cast<const DataTypeTuple *>(&part_type);
-            if (!part_tuple)
-                return isMapKeySubcolumnWithDifferentType(*storage_tuple.getElement(*storage_pos), part_type, rest);
-
-            auto part_pos = part_tuple->tryGetPositionByName(elem_name);
-            if (!part_pos)
-                return false;
-
-            return isMapKeySubcolumnWithDifferentType(
-                *storage_tuple.getElement(*storage_pos),
-                *part_tuple->getElement(*part_pos),
-                rest);
-        }
-        default:
-            return false;
-    }
 }
 
 /// Resolves a dynamic subcolumn like `map['key']` by parsing the key from the subcolumn name,

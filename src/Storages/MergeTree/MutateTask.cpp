@@ -1688,7 +1688,7 @@ getColumnsForNewDataPart(
     /// if any hardlinked column from an un-normalized source part is a normalizable `Map(String, V)`.
     const bool target_map_normalize_keys = table_settings[MergeTreeSetting::map_normalize_keys];
     bool has_hardlinked_unnormalized_map = false;
-    if (!rewrites_all_columns && !source_part->hasNormalizedMapKeys())
+    if (target_map_normalize_keys && !rewrites_all_columns && !source_part->hasNormalizedMapKeys())
     {
         for (const auto & src_col : source_part->getColumns())
         {

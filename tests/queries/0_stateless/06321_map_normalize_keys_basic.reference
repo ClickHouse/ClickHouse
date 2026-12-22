@@ -5,16 +5,11 @@
 basic_wide_diffs	0
 basic_compact_diffs	0
 buckets_diffs	0
-=== 3. Analyzer gating, filter_only anti-double-read, shadowing, secrets, skip index preservation ===
+=== 3. Subcolumn rewrite stays restricted to with_buckets; explicit key subcolumn works on basic ===
 0
-1	0	0
-0
-0
-0
-0
-2	777
-0
+10	10	1	1
 1
+10	1
 === 4. Specialized engines: AggregatingMergeTree (sumMap) + optimize_on_insert ===
 1	['a','b','m','z']	12	7	3	9
 1	{'z':1,'a':2}

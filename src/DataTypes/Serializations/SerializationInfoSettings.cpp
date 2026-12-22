@@ -46,7 +46,6 @@ SerializationInfoSettings::SerializationInfoSettings(
         nullable_serialization_version = MergeTreeNullableSerializationVersion::BASIC;
         map_serialization_version = MergeTreeMapSerializationVersion::BASIC;
         propagate_types_serialization_versions_to_nested_types = false;
-        map_normalize_keys = false;
     }
 }
 

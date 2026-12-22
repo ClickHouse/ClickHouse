@@ -61,32 +61,8 @@ public:
     SerializationPtr doGetSerialization(const SerializationInfoSettings & settings) const override;
 
     static bool isValidKeyType(DataTypePtr key_type);
-    /// Whether `map_type` is eligible for `map_normalize_keys` (top-level `Map(String, V)`).
-    static bool isNormalizableMap(const DataTypeMap & map_type);
+    /// Whether `type` is eligible for `map_normalize_keys` (top-level `Map(String, V)`).
     static bool isNormalizableMapType(const IDataType & type);
-
-    /// Fast check before part-column lookup: whether `subcolumn_name` can possibly address a `Map` key subcolumn.
-    static bool mayHaveMapKeySubcolumn(const IDataType & storage_type, std::string_view subcolumn_name)
-    {
-        switch (storage_type.getTypeId())
-        {
-            case TypeIndex::Map:
-                return subcolumn_name.starts_with(KEY_SUBCOLUMN_PREFIX);
-            case TypeIndex::Tuple:
-                return subcolumn_name.contains('.');
-            case TypeIndex::Nullable:
-                return !subcolumn_name.empty();
-            default:
-                return false;
-        }
-    }
-
-    /// Whether `subcolumn_name` accesses a `Map` key subcolumn (`key_<k>`) whose enclosing `Map`
-    /// type differs between `storage_type` and `part_type` (e.g. after an unfinished `ALTER MODIFY COLUMN`).
-    static bool isMapKeySubcolumnWithDifferentType(
-        const IDataType & storage_type,
-        const IDataType & part_type,
-        std::string_view subcolumn_name);
 
     size_t getNumberOfChildren() const override { return 2; }
     const DataTypePtr & getChild(size_t index) const override

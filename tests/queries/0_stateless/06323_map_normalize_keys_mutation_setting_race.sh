@@ -35,7 +35,7 @@ $CLICKHOUSE_CLIENT -q "
 # then disable `map_normalize_keys` concurrently before the mutation writes its blocks.
 $CLICKHOUSE_CLIENT -q "SYSTEM ENABLE FAILPOINT mt_mutate_task_pause_after_prepare"
 $CLICKHOUSE_CLIENT --mutations_sync 0 -q "ALTER TABLE mutation_setting_race DELETE WHERE id = 0"
-$CLICKHOUSE_CLIENT -q "SYSTEM WAIT FAILPOINT mt_mutate_task_pause_after_prepare PAUSE"
+timeout 60 $CLICKHOUSE_CLIENT -q "SYSTEM WAIT FAILPOINT mt_mutate_task_pause_after_prepare PAUSE"
 
 $CLICKHOUSE_CLIENT -q "ALTER TABLE mutation_setting_race MODIFY SETTING map_normalize_keys = 0"
 $CLICKHOUSE_CLIENT -q "SYSTEM DISABLE FAILPOINT mt_mutate_task_pause_after_prepare"

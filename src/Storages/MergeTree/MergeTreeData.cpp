@@ -1629,85 +1629,46 @@ bool MergeTreeData::hasBucketedMapSerialization() const
         || (*settings)[MergeTreeSetting::map_serialization_version_for_zero_level_parts] == MergeTreeMapSerializationVersion::WITH_BUCKETS;
 }
 
-bool MergeTreeData::hasNormalizedMapKeys(const MergeTreeSettings & settings)
-{
-    return settings[MergeTreeSetting::map_normalize_keys];
-}
-
-bool MergeTreeData::hasNormalizedMapKeys() const
-{
-    return hasNormalizedMapKeys(*getSettings());
-}
-
-bool MergeTreeData::sourcePartNeedsMapNormalization(
-    const IMergeTreeDataPart & source_part,
-    const AlterConversions * part_alter_conversions,
-    const NamesAndTypesList & target_columns)
-{
-    if (!source_part.hasNormalizedMapKeys())
-        return true;
-
-    const auto & part_columns = source_part.getColumns();
-    for (const auto & target_col : target_columns)
-    {
-        if (!DataTypeMap::isNormalizableMapType(*target_col.type))
-            continue;
-
-        String col_in_part = target_col.name;
-        if (part_alter_conversions)
-        {
-            if (part_alter_conversions->isColumnDropped(col_in_part))
-                return true;
-            if (part_alter_conversions->isColumnRenamed(col_in_part))
-                col_in_part = part_alter_conversions->getColumnOldName(col_in_part);
-        }
-
-        const auto part_col = part_columns.tryGetByName(col_in_part);
-        if (!part_col || !DataTypeMap::isNormalizableMapType(*part_col->type))
-            return true;
-    }
-    return false;
-}
-
 namespace
 {
 
-enum class TopLevelMapRefKind : UInt8
+const IAST * tryGetAliasExpression(const ColumnsDescription & columns, const String & name)
 {
-    None,
-    DirectMap,
-    MapKeys,
-};
+    if (!columns.has(name))
+        return nullptr;
+    const auto & desc = columns.get(name);
+    return desc.default_desc.kind == ColumnDefaultKind::Alias ? desc.default_desc.expression.get() : nullptr;
+}
 
-/// Resolves a column identifier (following `ALIAS` chains) to whether it refers to a top-level
-/// normalizable `Map(String, V)` column or its `.keys` subcolumn.
-TopLevelMapRefKind resolveTopLevelNormalizedMapRef(
-    const IAST & ast, const ColumnsDescription & columns, NameSet & visiting)
+/// Checks whether `ast` (following `ALIAS` chains) refers to a top-level normalizable
+/// `Map(String, V)` column; when `allow_keys` is true, also accepts `m.keys` and `mapKeys(m)`.
+bool isTopLevelNormalizedMapOrKeysRef(const IAST & ast, const ColumnsDescription & columns, bool allow_keys, NameSet & visiting)
 {
+    if (allow_keys)
+    {
+        if (const auto * fn = ast.as<ASTFunction>();
+            fn && fn->name == "mapKeys" && fn->arguments && fn->arguments->children.size() == 1)
+            return isTopLevelNormalizedMapOrKeysRef(*fn->arguments->children[0], columns, /*allow_keys=*/ false, visiting);
+    }
+
     const auto * ident = ast.as<ASTIdentifier>();
     if (!ident)
-        return TopLevelMapRefKind::None;
+        return false;
 
     const String & name = ident->name();
-    if (columns.has(name))
+    if (const auto * alias_expr = tryGetAliasExpression(columns, name))
     {
-        const auto & desc = columns.get(name);
-        if (desc.default_desc.kind == ColumnDefaultKind::Alias && desc.default_desc.expression)
-        {
-            if (!visiting.insert(name).second)
-                return TopLevelMapRefKind::None;
-            auto res = resolveTopLevelNormalizedMapRef(*desc.default_desc.expression, columns, visiting);
-            visiting.erase(name);
-            return res;
-        }
+        if (!visiting.insert(name).second)
+            return false;
+        const bool res = isTopLevelNormalizedMapOrKeysRef(*alias_expr, columns, allow_keys, visiting);
+        visiting.erase(name);
+        return res;
     }
 
     const auto col = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name);
     if (!col || !DataTypeMap::isNormalizableMapType(*col->getTypeInStorage()))
-        return TopLevelMapRefKind::None;
-    if (!col->isSubcolumn())
-        return TopLevelMapRefKind::DirectMap;
-    return col->getSubcolumnName() == "keys" ? TopLevelMapRefKind::MapKeys : TopLevelMapRefKind::None;
+        return false;
+    return !col->isSubcolumn() || (allow_keys && col->getSubcolumnName() == "keys");
 }
 
 /// Validates that `ast` only references top-level `Map(String, V)` columns through operations
@@ -1728,31 +1689,11 @@ void checkNormalizedMapExpression(
 
         if (func->arguments && func->arguments->children.size() == 2)
         {
-            const auto & first_arg = *func->arguments->children[0];
-            NameSet alias_guard;
-            if (func->name == "arrayElement" || func->name == "mapContains" || func->name == "mapContainsKey"
-                || func->name == "has" || func->name == "notHas")
+            const bool is_has = func->name == "has" || func->name == "notHas";
+            if (is_has || func->name == "arrayElement" || func->name == "mapContains" || func->name == "mapContainsKey")
             {
-                if (resolveTopLevelNormalizedMapRef(first_arg, columns, alias_guard) == TopLevelMapRefKind::DirectMap)
-                {
-                    checkNormalizedMapExpression(func->arguments->children[1].get(), columns, clause, has_normalizable_map, visiting);
-                    return;
-                }
-            }
-            if (func->name == "has" || func->name == "notHas")
-            {
-                bool is_keys = resolveTopLevelNormalizedMapRef(first_arg, columns, alias_guard) == TopLevelMapRefKind::MapKeys;
-                if (!is_keys)
-                {
-                    if (const auto * keys_fn = first_arg.as<ASTFunction>();
-                        keys_fn && keys_fn->name == "mapKeys" && keys_fn->arguments && keys_fn->arguments->children.size() == 1)
-                    {
-                        NameSet inner_guard;
-                        is_keys = resolveTopLevelNormalizedMapRef(*keys_fn->arguments->children[0], columns, inner_guard)
-                            == TopLevelMapRefKind::DirectMap;
-                    }
-                }
-                if (is_keys)
+                NameSet alias_guard;
+                if (isTopLevelNormalizedMapOrKeysRef(*func->arguments->children[0], columns, is_has, alias_guard))
                 {
                     checkNormalizedMapExpression(func->arguments->children[1].get(), columns, clause, has_normalizable_map, visiting);
                     return;
@@ -1773,18 +1714,14 @@ void checkNormalizedMapExpression(
     else if (const auto * ident = ast->as<ASTIdentifier>())
     {
         const String & name = ident->name();
-        if (columns.has(name))
+        if (const auto * alias_expr = tryGetAliasExpression(columns, name))
         {
-            const auto & desc = columns.get(name);
-            if (desc.default_desc.kind == ColumnDefaultKind::Alias && desc.default_desc.expression)
+            if (visiting.insert(name).second)
             {
-                if (visiting.insert(name).second)
-                {
-                    checkNormalizedMapExpression(desc.default_desc.expression.get(), columns, clause, has_normalizable_map, visiting);
-                    visiting.erase(name);
-                }
-                return;
+                checkNormalizedMapExpression(alias_expr, columns, clause, has_normalizable_map, visiting);
+                visiting.erase(name);
             }
+            return;
         }
 
         if (const auto col = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name);
@@ -1824,8 +1761,8 @@ void checkNormalizedMapKeysProperties(
     };
 
     for (const auto & col : metadata.columns)
-        if (col.default_desc.kind == ColumnDefaultKind::Materialized)
-            check_ast(col.default_desc.expression, "MATERIALIZED column");
+        if (col.default_desc.expression && col.default_desc.kind != ColumnDefaultKind::Alias)
+            check_ast(col.default_desc.expression, "Column default");
 
     check_ast(metadata.partition_key.expression_list_ast, "PARTITION BY");
     check_ast(metadata.sorting_key.expression_list_ast, "ORDER BY");
