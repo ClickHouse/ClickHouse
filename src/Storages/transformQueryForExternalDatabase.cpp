@@ -1062,10 +1062,20 @@ bool isCompatible(
         return true;
     }
 
-    if (node->as<ASTIdentifier>())
+    if (const auto * identifier = node->as<ASTIdentifier>())
     {
         /// Transact-SQL has no boolean type, so a column cannot stand for a condition there.
-        return !(literal_escaping_style == LiteralEscapingStyle::MSSQL && row_value_context == RowValueContext::BooleanPredicate);
+        if (literal_escaping_style == LiteralEscapingStyle::MSSQL && row_value_context == RowValueContext::BooleanPredicate)
+            return false;
+
+        /// PostgreSQL accepts only a `boolean` as a condition, which ClickHouse reads as `UInt8`.
+        if (literal_escaping_style == LiteralEscapingStyle::PostgreSQL && row_value_context == RowValueContext::BooleanPredicate)
+        {
+            const auto column = available_columns.tryGetByName(identifier->name());
+            return column && WhichDataType(removeLowCardinalityAndNullable(column->type)).isUInt8();
+        }
+
+        return true;
     }
 
     return false;
