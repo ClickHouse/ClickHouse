@@ -573,7 +573,7 @@ namespace
         }
 
         [[nodiscard]]
-        static Int32OrError daysSinceEpochFromDate(Int32 year_, Int32 month_, Int32 day_)
+        static ALWAYS_INLINE Int32OrError daysSinceEpochFromDate(Int32 year_, Int32 month_, Int32 day_)
         {
             if (!isDateValid(year_, month_, day_))
                 RETURN_ERROR(ErrorCodes::CANNOT_PARSE_DATETIME, "Invalid date, out of range (year: {} month: {} day_of_month: {})", year_, month_, day_)
@@ -1023,7 +1023,7 @@ namespace
 
                 /// literal:
                 RETURN_ERROR_IF_FAILED(checkSpace(cur, end, literal.size(), "insufficient space to parse literal", fragment))
-                if (std::string_view(cur, literal.size()) != literal)
+                if (literal.size() == 1 ? *cur != literal[0] : std::string_view(cur, literal.size()) != literal)
                     RETURN_ERROR(
                         ErrorCodes::CANNOT_PARSE_DATETIME,
                         "Unable to parse fragment {} from {} because literal {} is expected but {} provided",
@@ -1037,7 +1037,7 @@ namespace
 
             template <typename T, NeedCheckSpace need_check_space>
             [[nodiscard]]
-            static PosOrError readNumber2(Pos cur, Pos end, [[maybe_unused]] const String & fragment, T & res)
+            static ALWAYS_INLINE PosOrError readNumber2(Pos cur, Pos end, [[maybe_unused]] const String & fragment, T & res)
             {
                 if constexpr (need_check_space == NeedCheckSpace::Yes)
                     RETURN_ERROR_IF_FAILED(checkSpace(cur, end, 2, "readNumber2 requires size >= 2", fragment))
@@ -1050,7 +1050,7 @@ namespace
             }
 
             [[nodiscard]]
-            static PosOrError readDayOfMonthNumber(Pos cur, Pos end, const String & fragment, Int32 & day_of_month)
+            static ALWAYS_INLINE PosOrError readDayOfMonthNumber(Pos cur, Pos end, const String & fragment, Int32 & day_of_month)
             {
                 RETURN_ERROR_IF_FAILED(checkSpace(cur, end, 2, "two digits are expected for day of month", fragment))
                 if (cur[0] < '0' || cur[0] > '9' || cur[1] < '0' || cur[1] > '9') [[unlikely]]
@@ -1065,7 +1065,7 @@ namespace
 
             template <typename T, NeedCheckSpace need_check_space>
             [[nodiscard]]
-            static PosOrError readNumber3(Pos cur, Pos end, [[maybe_unused]] const String & fragment, T & res)
+            static ALWAYS_INLINE PosOrError readNumber3(Pos cur, Pos end, [[maybe_unused]] const String & fragment, T & res)
             {
                 if constexpr (need_check_space == NeedCheckSpace::Yes)
                     RETURN_ERROR_IF_FAILED(checkSpace(cur, end, 3, "readNumber3 requires size >= 3", fragment))
@@ -1080,7 +1080,7 @@ namespace
 
             template <typename T, NeedCheckSpace need_check_space>
             [[nodiscard]]
-            static PosOrError readNumber4(Pos cur, Pos end, [[maybe_unused]] const String & fragment, T & res)
+            static ALWAYS_INLINE PosOrError readNumber4(Pos cur, Pos end, [[maybe_unused]] const String & fragment, T & res)
             {
                 if constexpr (need_check_space == NeedCheckSpace::Yes)
                     RETURN_ERROR_IF_FAILED(checkSpace(cur, end, 4, "readNumber4 requires size >= 4", fragment))
@@ -1979,9 +1979,14 @@ namespace
             static PosOrError jodaTimezone(size_t, Pos cur, Pos end, const String &, ParsedValue<error_handling, return_type> & parsed_value)
             {
                 std::string_view read_time_zone{cur, end};
-                const DateLUTImpl & date_time_zone = DateLUT::instance(read_time_zone);
+                const DateLUTImpl * date_time_zone = DateLUT::tryInstance(read_time_zone);
+                if (!date_time_zone)
+                    RETURN_ERROR(
+                        ErrorCodes::BAD_ARGUMENTS,
+                        "Unable to parse date time because time zone {} is not supported. Use a name from `system.time_zones`",
+                        read_time_zone)
                 const bool has_offset_before_time_zone = parsed_value.has_time_zone_offset;
-                const auto result = parsed_value.buildDateTime(date_time_zone);
+                const auto result = parsed_value.buildDateTime(*date_time_zone);
                 if (result.has_value())
                 {
                     /// An offset parsed before the time zone name selects the instant, for example one of the two occurrences
@@ -1989,7 +1994,7 @@ namespace
                     /// keep the offset that `buildDateTime` resolved for the local time: the offset at the resulting instant
                     /// differs from it for a local time that does not exist.
                     if (has_offset_before_time_zone)
-                        parsed_value.time_zone_offset = date_time_zone.timezoneOffset(*result);
+                        parsed_value.time_zone_offset = date_time_zone->timezoneOffset(*result);
                     parsed_value.has_time_zone_offset = true;
                     return end;
                 }
