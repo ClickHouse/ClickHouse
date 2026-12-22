@@ -137,6 +137,14 @@ ContextMutablePtr makeFixtureContext(const ContextMutablePtr & caller)
              "async_insert", "wait_for_async_insert", "lightweight_delete_mode",
              "session_timezone", "dialect", "allow_experimental_analyzer", "flatten_nested",
              "default_table_engine", "default_temporary_table_engine",
+             "sql_compatible_division_for_integers", "function_concat_appends_elements_to_arrays_and_tuples",
+             "group_by_unwrap_nested_tuples", "lag_lead_use_nulls", "to_start_of_interval_preserves_argument_type",
+             "implicit_merge_of_aggregate_function_states", "json_extract_use_cast_string_to_date_time_mode",
+             "json_use_optimized_type_conversion",
+             /// The query-construction settings wrap every fixture query (`select = '0'` reads `SELECT 0 FROM (<probe>)`),
+             /// and result or table filters and the query cache change the rows a probe reads.
+             "select", "filter", "order", "sort", "page", "limit", "offset",
+             "additional_result_filter", "additional_table_filters", "use_query_cache",
              /// The parts a seed INSERT makes: a probe may count on them.
              "max_block_size", "max_insert_block_size", "min_insert_block_size_rows", "min_insert_block_size_bytes",
              "max_insert_threads", "max_threads",

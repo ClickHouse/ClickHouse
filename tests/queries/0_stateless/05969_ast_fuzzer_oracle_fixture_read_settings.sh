@@ -108,3 +108,53 @@ $CLICKHOUSE_CLIENT --query "
     DROP USER $user;
     DROP SETTINGS PROFILE $profile;
 "
+
+# A settings profile with the query-construction settings, which wrap every query of the session: `select = '0'`
+# runs `SELECT 0 FROM (<query>)`, so a probe that reads the wrapped query reads 0. They must not reach the fixture
+# probes (ARRAY JOIN identity) nor the oracle queries over the fuzzed query (TLP WHERE), which see the wrapped query.
+construction_profile="profile_05969_construction_${CLICKHOUSE_DATABASE}"
+construction_user="user_05969_construction_${CLICKHOUSE_DATABASE}"
+$CLICKHOUSE_CLIENT --query "
+    DROP USER IF EXISTS $construction_user;
+    DROP SETTINGS PROFILE IF EXISTS $construction_profile;
+    CREATE TABLE t_construction (x UInt64, s String) ENGINE = MergeTree ORDER BY x;
+    INSERT INTO t_construction SELECT number, toString(number % 7) FROM numbers(100);
+    CREATE SETTINGS PROFILE $construction_profile SETTINGS select = '0', filter = '1', order = '1';
+    CREATE USER $construction_user IDENTIFIED WITH no_password SETTINGS PROFILE $construction_profile;
+    GRANT SELECT, INSERT, ALTER, CREATE TABLE, DROP TABLE ON ${CLICKHOUSE_DATABASE}.* TO $construction_user;
+    GRANT TABLE ENGINE ON MergeTree TO $construction_user;
+    GRANT SELECT ON system.* TO $construction_user;
+"
+
+# Whether the ARRAY JOIN identity probe created its table, and whether TLP WHERE ran its partitions over t_construction.
+construction_probes()
+{
+    $CLICKHOUSE_CLIENT --query "
+        SYSTEM FLUSH LOGS query_log;
+        SELECT countIf(startsWith(query, 'CREATE TABLE __oracle_fx_arrayjoin_')) > 0
+            AND countIf(has(tables, currentDatabase() || '.t_construction') AND query LIKE '%isNull(%') > 0
+        FROM system.query_log
+        WHERE event_date >= yesterday() AND type = 'QueryFinish' AND is_internal AND current_database = currentDatabase()"
+}
+
+construction_rounds=$(for _ in $(seq 1 200); do echo "SELECT x, s FROM t_construction WHERE x % 3 = 1;"; done)
+construction_mismatches=0
+for _ in $(seq 1 10)
+do
+    batch_mismatches=$($CLICKHOUSE_CLIENT --user "$construction_user" --ignore-error --query "
+        SET send_logs_level = 'none';
+        SET ast_fuzzer_runs = 1, ast_fuzzer_oracle = 1, ast_fuzzer_oracles = 'ArrayJoinIdentity,TLPWhere';
+        $construction_rounds
+    " 2>&1 >/dev/null | grep -c 'oracle mismatch')
+    construction_mismatches=$((construction_mismatches + batch_mismatches))
+    [[ $(construction_probes) -eq 1 ]] && break
+done
+
+echo "query-construction profile: oracle mismatches $construction_mismatches, probes ran $(construction_probes)"
+$CLICKHOUSE_CLIENT --query "
+    SELECT 'fixture tables left', count() FROM system.tables
+    WHERE database = currentDatabase() AND name LIKE '\\\\_\\\\_oracle\\\\_fx\\\\_%';
+    DROP USER $construction_user;
+    DROP SETTINGS PROFILE $construction_profile;
+    DROP TABLE t_construction;
+"

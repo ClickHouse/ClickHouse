@@ -31,6 +31,18 @@ std::span<const PinnedSetting> oraclePinnedSettings()
         p.push_back({"date_time_64_output_format_cut_trailing_zeros_align_to_groups_of_thousands", Field(false),
                      "DateTime64 prints as the oracles expect"});
         p.push_back({"interval_output_format", Field("numeric"), "Interval prints as the oracles expect"});
+        p.push_back({"output_format_float_precision", Field(UInt64(0)), "floats print in their shortest round-trip form"});
+        p.push_back({"output_format_trim_fixed_string", Field(false), "FixedString prints with its trailing zero bytes"});
+        /// The query-construction settings wrap every query of the oracles: `select = '0'` makes each
+        /// `SELECT 0 FROM (<query>)`, and `filter` / `order` / `sort` / `page` (with `limit` / `offset` below)
+        /// filter, reorder or cut its rows. A result filter and table filters drop rows of one query
+        /// differently than of its rewrite (the filter of an aggregate's result is not the filter of its
+        /// partitions), and the query cache returns the rows of an earlier execution.
+        for (const auto * name : {"select", "filter", "order", "sort", "additional_result_filter"})
+            p.push_back({name, Field(String("")), "no query-construction wrapping or result filter on oracle queries"});
+        p.push_back({"page", Field(Float64(0)), "no query-construction paging on oracle queries"});
+        p.push_back({"additional_table_filters", Field(Map()), "oracle queries read every row of their tables"});
+        p.push_back({"use_query_cache", Field(false), "oracle queries execute, not read cached results"});
         /// GROUP BY and ORDER BY of a Variant or Dynamic key are refused by default because "it can lead to unexpected
         /// results": the fuzzer may allow them for its own queries, but an oracle cannot compare their results (DISTINCT
         /// and GROUP BY of a `Dynamic` holding `Array(JSON)` disagreed). With these off such a rewrite fails and is skipped.

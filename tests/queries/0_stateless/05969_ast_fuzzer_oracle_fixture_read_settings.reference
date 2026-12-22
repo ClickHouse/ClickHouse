@@ -3,3 +3,5 @@ DELETE probe ran: 1
 fixture tables left	0
 settings profile: oracle mismatches 0, probes ran 1
 fixture tables left	0
+query-construction profile: oracle mismatches 0, probes ran 1
+fixture tables left	0
