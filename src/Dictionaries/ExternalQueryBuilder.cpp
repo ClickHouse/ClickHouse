@@ -2,6 +2,7 @@
 
 
 #include <Columns/IColumn.h>
+#include <Common/FieldVisitorToString.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/IDataType.h>
 #include <DataTypes/TypeTree.h>
@@ -539,6 +540,16 @@ void ExternalQueryBuilder::writeKeyValue(size_t key_index, const IColumn & colum
         writeChar('\'', out);
         key_description.type_serialization->serializeText(column, row, out, format_settings);
         writeChar('\'', out);
+    }
+    else if (non_null_clickhouse_key && anyInTypeTree(type, [](const IDataType & nested) { return isMap(nested); }))
+    {
+        /// A map is quoted in the syntax of the text formats, which is not an SQL expression, and a string can't be cast to it.
+        /// It is written as an array of key-value tuples, which `CAST` converts to the declared type.
+        writeString("CAST(", out);
+        writeString(applyVisitor(FieldVisitorToString(), column[row]), out);
+        writeString(", ", out);
+        writeQuotedString(type.getName(), out);
+        writeChar(')', out);
     }
     else if (non_null_clickhouse_key && isArray(type) && anyInTypeTree(type, needsNumberQuoting))
     {
