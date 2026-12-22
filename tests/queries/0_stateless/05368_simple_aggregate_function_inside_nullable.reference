@@ -79,3 +79,5 @@
 1	0	1
 2	0	1
 1	7	Nullable(UInt64)
+a	LowCardinality(String)	a	LowCardinality(String)
+b	LowCardinality(String)		LowCardinality(String)
