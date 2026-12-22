@@ -228,7 +228,7 @@ void updateHashWithConstantIdentity(const IColumn & column, const IDataType & ty
         updateHashWithLambda(
             hash_state,
             function_expression->getCapture(),
-            function_expression->getAcionsDAG(),
+            function_expression->getActionsDAGForSemanticAnalysis(),
             /*build_independent=*/true,
             /*input_header=*/nullptr,
             /*with_variable_size_constant_values=*/false,
@@ -579,7 +579,7 @@ void ActionsDAG::Node::updateOwnHash(
         updateHashWithLambda(
             hash_state,
             function_capture->getCapture(),
-            function_capture->getAcionsDAG(),
+            function_capture->getActionsDAGForSemanticAnalysis(),
             build_independent,
             input_header,
             with_variable_size_constant_values,
@@ -598,7 +598,7 @@ void ActionsDAG::Node::updateOwnHash(
                 updateHashWithLambda(
                     hash_state,
                     function_expression->getCapture(),
-                    function_expression->getAcionsDAG(),
+                    function_expression->getActionsDAGForSemanticAnalysis(),
                     build_independent,
                     input_header,
                     with_variable_size_constant_values,
@@ -607,7 +607,6 @@ void ActionsDAG::Node::updateOwnHash(
         }
     }
 
-    hash_state.update(is_function_compiled);
     hash_state.update(is_deterministic_constant);
 
     if (column)
@@ -3346,9 +3345,17 @@ void ActionsDAG::mergeInplace(ActionsDAG && second, UnorderedMapWithMemoryTracki
 
 void ActionsDAG::mergeNodes(ActionsDAG && second, NodeRawConstPtrs * out_outputs)
 {
-    std::unordered_map<std::string, const ActionsDAG::Node *> node_name_to_node;
-    for (auto & node : nodes)
-        node_name_to_node.emplace(node.result_name, &node);
+    NodeNameToNode node_name_to_node;
+    mergeNodes(std::move(second), node_name_to_node, out_outputs);
+}
+
+void ActionsDAG::mergeNodes(ActionsDAG && second, NodeNameToNode & node_name_to_node, NodeRawConstPtrs * out_outputs)
+{
+    if (node_name_to_node.empty())
+    {
+        for (auto & node : nodes)
+            node_name_to_node.emplace(node.result_name, &node);
+    }
 
     struct Frame
     {
@@ -3442,6 +3449,7 @@ void ActionsDAG::mergeNodes(ActionsDAG && second, NodeRawConstPtrs * out_outputs
         auto node_to_move_it = second_node_it;
         ++second_node_it;
         nodes.splice(nodes.end(), second.nodes, node_to_move_it);
+        node_name_to_node.emplace(node_to_move_it->result_name, &*node_to_move_it);
 
         if (node_to_move_it->type == ActionType::INPUT)
             inputs.push_back(&(*node_to_move_it));
@@ -5504,7 +5512,7 @@ static void serializeConstant(
         /// way too. Without the header a capture of `__table1.id` and one of `__table2.id` normalize onto
         /// one name and two different higher-order filters share a statistics entry.
         serializeCapture(function_expression->getCapture(), out, version.dataTypeEncodingVersion(), registry, input_header);
-        function_expression->getAcionsDAG().serializeNodes(out, version, registry, input_header);
+        function_expression->getActionsDAGForSemanticAnalysis().serializeNodes(out, version, registry, input_header);
 
         const auto & captured_columns = column_function->getCapturedColumns();
         writeVarUInt(captured_columns.size(), out);
@@ -5896,7 +5904,7 @@ void ActionsDAG::serializeNodes(
             if (function_capture)
             {
                 serializeCapture(function_capture->getCapture(), out, version.dataTypeEncodingVersion(), registry, input_header);
-                function_capture->getAcionsDAG().serializeNodes(out, version, registry, input_header);
+                function_capture->getActionsDAGForSemanticAnalysis().serializeNodes(out, version, registry, input_header);
             }
         }
         else if (type == ActionType::ARRAY_JOIN)

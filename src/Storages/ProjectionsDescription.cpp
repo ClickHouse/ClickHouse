@@ -6,6 +6,7 @@
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnsNumber.h>
 #include <Columns/FilterDescription.h>
+#include <Common/FailPoint.h>
 #include <Common/iota.h>
 #include <Common/quoteString.h>
 #include <Core/Defines.h>
@@ -57,6 +58,11 @@
 namespace DB
 {
 
+namespace FailPoints
+{
+    extern const char projection_calculation_ignore_lightweight_delete_mask[];
+}
+
 namespace ErrorCodes
 {
     extern const int ILLEGAL_PROJECTION;
@@ -66,6 +72,11 @@ namespace ErrorCodes
     extern const int NO_SUCH_PROJECTION_IN_TABLE;
     extern const int BAD_ARGUMENTS;
     extern const int SUPPORT_IS_DISABLED;
+}
+
+namespace Setting
+{
+    extern const SettingsBool cast_keep_nullable;
 }
 
 namespace MergeTreeSetting
@@ -480,6 +491,11 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
 
     /// a stored projection was checked when it was defined; only a fresh definition is checked with the settings of the query
     ContextPtr key_context = check_settings_of_query ? query_context : createContextForStoredDefinition(query_context);
+    /// the projection is analyzed with the server's `cast_keep_nullable`, and the writer derives its key with it
+    auto projection_key_context = Context::createCopy(key_context);
+    projection_key_context->setSetting(
+        "cast_keep_nullable", query_context->getGlobalContext()->getSettingsRef()[Setting::cast_keep_nullable].value);
+    key_context = projection_key_context;
 
     /// make it a real `ORDER BY`; `tuple` because a matcher is valid only as a function argument
     auto & select_query = result.query_ast->as<ASTSelectQuery &>();
@@ -751,6 +767,19 @@ ProjectionDescription ProjectionDescription::getMinMaxCountProjection(
     return result;
 }
 
+void ProjectionDescription::insertRequiredColumn(Block & to, const Block & block, const String & name, const ColumnsDescription & columns)
+{
+    auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name);
+    const auto * parent = column && column->isSubcolumn() ? block.findByName(column->getNameInStorage()) : nullptr;
+    if (parent)
+        to.insert(ColumnWithTypeAndName(
+            parent->type->getSubcolumn(column->getSubcolumnName(), parent->column),
+            parent->type->getSubcolumnType(column->getSubcolumnName()),
+            name));
+    else if (const auto * exact = block.findByName(name))
+        to.insert(*exact);
+}
+
 StoragePtr ProjectionDescription::createQuerySource(const StorageInMemoryMetadata & table_metadata) const
 {
     return createProjectionQuerySource(table_metadata.getColumns(), MergeTreeData::createVirtuals(&table_metadata.partition_key));
@@ -826,7 +855,10 @@ Block ProjectionDescription::calculateByQuery(
     }
 
     /// Drop lightweight-deleted rows, after `_part_offset` is generated so the survivors keep their parent offsets
-    if (block.has(RowExistsColumn::name))
+    bool apply_deleted_mask = block.has(RowExistsColumn::name);
+    /// Calculates the projection from all rows, as older versions did in some cases, so that tests can create such projection parts.
+    fiu_do_on(FailPoints::projection_calculation_ignore_lightweight_delete_mask, { apply_deleted_mask = false; });
+    if (apply_deleted_mask)
     {
         FilterDescription row_exists_filter(*block.getByName(RowExistsColumn::name).column);
         const size_t existing_rows = row_exists_filter.countBytesInFilter();
