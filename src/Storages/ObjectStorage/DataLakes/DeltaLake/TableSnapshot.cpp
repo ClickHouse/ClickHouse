@@ -1459,28 +1459,55 @@ std::shared_ptr<TableSnapshot::InflightSnapshotLoad> TableSnapshot::startKernelS
         thread_group = std::make_shared<DB::ThreadGroup>(group_context, /* os_threads_nice_value */ 0);
         thread_group->memory_tracker.setDescription("Delta Lake snapshot load");
         thread_group->memory_tracker.setParent(&total_memory_tracker);
+        /// The counters of the build are charged once, to the query of the first waiter (see `waitForSnapshotLoad`),
+        /// so that its `ProfileEvents` show the reads it waited for; they reach the global counters from there.
+        thread_group->performance_counters.setParent(nullptr);
     }
-    else
+    const bool own_thread_group = thread_group != nullptr;
+    if (!thread_group)
         thread_group = DB::CurrentThread::getGroup();
 
     ThreadFromGlobalPool thread(
-        [job, kernel_helper, version_to_build, thread_group]
+        [job, kernel_helper, version_to_build, thread_group, own_thread_group]
         {
             /// Simulates the pool dropping the job before it runs (used by tests).
             fiu_do_on(DB::FailPoints::delta_kernel_snapshot_load_worker_dropped, { return; });
 
-            DB::ThreadGroupSwitcher switcher(thread_group, DB::ThreadName::DATALAKE_TABLE_SNAPSHOT);
-            try
+            std::shared_ptr<KernelSnapshotState> built;
+            std::exception_ptr error;
             {
-                /// Simulates a kernel call which never returns (used by tests).
-                DB::FailPointInjection::pauseFailPoint(DB::FailPoints::delta_kernel_snapshot_load_pause);
-                job->result.set_value(std::make_shared<KernelSnapshotState>(
-                    *kernel_helper, version_to_build, job->load->credentials_fingerprint));
+                DB::ThreadGroupSwitcher switcher(thread_group, DB::ThreadName::DATALAKE_TABLE_SNAPSHOT);
+                try
+                {
+                    /// Simulates a kernel call which never returns (used by tests).
+                    DB::FailPointInjection::pauseFailPoint(DB::FailPoints::delta_kernel_snapshot_load_pause);
+                    built = std::make_shared<KernelSnapshotState>(
+                        *kernel_helper, version_to_build, job->load->credentials_fingerprint);
+                }
+                catch (...)
+                {
+                    error = std::current_exception();
+                }
             }
-            catch (...)
+
+            /// After the switcher has detached the thread, so the group has all counters of the build.
+            if (own_thread_group)
             {
-                job->result.set_exception(std::current_exception());
+                try
+                {
+                    job->load->profile_counters = thread_group->performance_counters.getPartiallyAtomicSnapshot();
+                }
+                catch (...)
+                {
+                    /// Only the statistics of the build are lost; the waiters still get the result.
+                    DB::tryLogCurrentException(__PRETTY_FUNCTION__);
+                }
             }
+
+            if (error)
+                job->result.set_exception(error);
+            else
+                job->result.set_value(std::move(built));
             job->answered = true;
         });
     /// Waiters wait on the future; the job keeps the worker's data alive.
@@ -1556,6 +1583,25 @@ void TableSnapshot::waitForSnapshotLoad(InflightSnapshotLoad & load, const IKern
                 "Timeout exceeded while loading the snapshot of the Delta Lake table at {}: "
                 "waited {} ms, delta_lake_snapshot_load_timeout_ms is {} ms",
                 kernel_helper.getTableLocation(), watch.elapsedMilliseconds(), timeout_ms);
+    }
+
+    /// The future is ready, so the worker has written the counters.
+    if (load.profile_counters && !load.profile_counters_charged.exchange(true))
+    {
+        for (auto event = ProfileEvents::Event(0); event < ProfileEvents::end(); ++event)
+            if (const auto value = (*load.profile_counters)[event])
+                ProfileEvents::incrementNoTrace(event, value);
+    }
+}
+
+TableSnapshot::InflightSnapshotLoad::~InflightSnapshotLoad()
+{
+    /// Nobody has seen the result: keep the global counters complete.
+    if (profile_counters && !profile_counters_charged.load())
+    {
+        for (auto event = ProfileEvents::Event(0); event < ProfileEvents::end(); ++event)
+            if (const auto value = (*profile_counters)[event])
+                ProfileEvents::global_counters.incrementNoTrace(event, value);
     }
 }
 

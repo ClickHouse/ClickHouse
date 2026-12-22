@@ -7,6 +7,7 @@
 #include <Core/Types.h>
 #include <IO/S3/URI.h>
 #include <Common/Logger.h>
+#include <Common/ProfileEvents.h>
 #include <Storages/ObjectStorage/StorageObjectStorage.h>
 #include <Storages/ObjectStorage/IObjectIterator.h>
 #include <Storages/ObjectStorage/DataLakes/IDataLakeMetadata.h>
@@ -166,6 +167,13 @@ private:
         std::atomic<Int64> waiters{0};
         /// Written by the worker before the future is ready; the stale-token retry compares against it.
         DB::UInt128 credentials_fingerprint{};
+        /// What the worker's own thread group counted (the kernel's reads, the filesystem cache, ...), written before
+        /// the future is ready. These counters are not propagated anywhere by the worker: the first waiter that sees the
+        /// result charges them to its query, or, if nobody does, the destructor charges them to the global counters.
+        std::optional<ProfileEvents::Counters::Snapshot> profile_counters;
+        std::atomic<bool> profile_counters_charged{false};
+
+        ~InflightSnapshotLoad();
     };
     mutable std::shared_ptr<InflightSnapshotLoad> inflight_load TSA_GUARDED_BY(mutex);
 
@@ -225,6 +233,7 @@ private:
 
     /// The only cancellation point of a snapshot load: `KILL QUERY`, `max_execution_time` and
     /// `delta_lake_snapshot_load_timeout_ms` abort this waiter only; the build keeps running.
+    /// When the load is finished, the first waiter charges the profile events of the worker to its query.
     static void waitForSnapshotLoad(InflightSnapshotLoad & load, const IKernelHelper & kernel_helper);
 
     /// For a shared load, called under `mutex` together with the waiter unregistration.
