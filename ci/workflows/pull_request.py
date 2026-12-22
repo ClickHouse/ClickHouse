@@ -330,7 +330,12 @@ workflow = Workflow.Config(
         ArtifactConfigs.toolchain_pgo_bolt_arm,
     ],
     dockers=DOCKERS,
-    enable_dockers_manifest_merge=True,
+    # No `Dockers Build (multiplatform manifest)` job in PRs: every job runs its
+    # image by the per-arch tag `<digest>_amd`/`<digest>_arm` that the per-arch
+    # `Dockers Build (amd)`/`Dockers Build (arm)` jobs push, so nothing in a PR
+    # consumes the merged multiplatform manifest. It is only needed for the
+    # `latest` tag and for publishing, which PRs do not do.
+    enable_dockers_manifest_merge=False,
     secrets=SECRETS,
     enable_job_filtering_by_changes=True,
     enable_cache=True,

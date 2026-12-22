@@ -126,50 +126,12 @@ jobs:
           . ./ci/tmp/praktika_setup_env.sh
           PYTHONUNBUFFERED=1 python3 -m praktika run 'Dockers Build (arm)' --workflow "PR" --ci --timestamp
 
-  dockers_build_multiplatform_manifest:
-    runs-on: [self-hosted, pr-amd-small-ci-service]
-    needs:
-    - config_workflow
-    - dockers_build_amd
-    - dockers_build_arm
-    if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'RG9ja2VycyBCdWlsZCAobXVsdGlwbGF0Zm9ybSBtYW5pZmVzdCk=') }}
-    name: "Dockers Build (multiplatform manifest)"
-    outputs:
-      data: ${{ steps.run.outputs.DATA }}
-      pipeline_status: ${{ steps.run.outputs.pipeline_status || 'undefined' }}
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v6
-        with:
-          ref: ${{ env.CHECKOUT_REF }}
-      - name: Prepare env script
-        run: |
-          rm -rf ./ci/tmp
-          mkdir -p ./ci/tmp
-          cat > ./ci/tmp/praktika_setup_env.sh << 'ENV_SETUP_SCRIPT_EOF'
-          export PYTHONPATH=.:./ci
-
-          cat > ./ci/tmp/workflow_job.json << 'EOF'
-          ${{ toJson(job) }}
-          EOF
-          cat > ./ci/tmp/workflow_status.json << 'EOF'
-          ${{ toJson(needs) }}
-          EOF
-          ENV_SETUP_SCRIPT_EOF
-
-      - name: Run
-        id: run
-        run: |
-          . ./ci/tmp/praktika_setup_env.sh
-          PYTHONUNBUFFERED=1 python3 -m praktika run 'Dockers Build (multiplatform manifest)' --workflow "PR" --ci --timestamp
-
   style_check:
     runs-on: [self-hosted, pr-arm-tiny]
     needs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'U3R5bGUgY2hlY2s=') }}
     name: "Style check"
     outputs:
@@ -207,7 +169,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - style_check
     if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'Q29kZSBSZXZpZXc=') }}
     name: "Code Review"
@@ -247,7 +208,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - style_check
     if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'U2V0IHN5bmMgc3RhdHVz') }}
     name: "Set sync status"
@@ -286,7 +246,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'RG9jcyBjaGVjayAoTWludGxpZnkp') }}
     name: "Docs check (Mintlify)"
     outputs:
@@ -324,7 +283,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'RmFzdCB0ZXN0') }}
     name: "Fast test"
     outputs:
@@ -375,7 +333,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -431,7 +388,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'QnVpbGQgKGFybV90aWR5LCAxLzQp') }}
     name: "Build (arm_tidy, 1/4)"
     outputs:
@@ -469,7 +425,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'QnVpbGQgKGFybV90aWR5LCAyLzQp') }}
     name: "Build (arm_tidy, 2/4)"
     outputs:
@@ -507,7 +462,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'QnVpbGQgKGFybV90aWR5LCAzLzQp') }}
     name: "Build (arm_tidy, 3/4)"
     outputs:
@@ -545,7 +499,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'QnVpbGQgKGFybV90aWR5LCA0LzQp') }}
     name: "Build (arm_tidy, 4/4)"
     outputs:
@@ -588,7 +541,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - style_check
     if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'QnVpbGQgKGFtZF9kZWJ1Zyk=') }}
@@ -633,7 +585,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - style_check
     if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'QnVpbGQgKGFtZF9hc2FuX3Vic2FuKQ==') }}
@@ -678,7 +629,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - style_check
     if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'QnVpbGQgKGFtZF90c2FuKQ==') }}
@@ -723,7 +673,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - style_check
     if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'QnVpbGQgKGFtZF9tc2FuKQ==') }}
@@ -768,7 +717,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - style_check
     if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'QnVpbGQgKGFybV9kZWJ1Zyk=') }}
@@ -813,7 +761,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - style_check
     if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'QnVpbGQgKGFybV9hc2FuX3Vic2FuKQ==') }}
@@ -858,7 +805,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - style_check
     if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'QnVpbGQgKGFybV90c2FuKQ==') }}
@@ -903,7 +849,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - style_check
     if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'QnVpbGQgKGFybV9tc2FuKQ==') }}
@@ -948,7 +893,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - style_check
     if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'QnVpbGQgKGFtZF9yZWxlYXNlKQ==') }}
@@ -993,7 +937,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - style_check
     if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'QnVpbGQgKGFybV9yZWxlYXNlKQ==') }}
@@ -1045,7 +988,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -1113,7 +1055,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -1181,7 +1122,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -1242,7 +1182,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - style_check
     if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'QnVpbGQgKHdhc21fcGFyc2VyKQ==') }}
@@ -1287,7 +1226,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - style_check
     if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'QnVpbGQgKGFtZF93aW5kb3dzKQ==') }}
@@ -1332,7 +1270,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - style_check
     if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'QnVpbGQgKGxsdm1fY292ZXJhZ2VfYnVpbGQp') }}
@@ -1378,7 +1315,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - style_check
     if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'U3RhdGVsZXNzIHRlc3RzIChhcm1fYXNhbl91YnNhbiwgdGFyZ2V0ZWQp') }}
@@ -1424,7 +1360,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - style_check
     if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'SW50ZWdyYXRpb24gdGVzdHMgKGFtZF9hc2FuX3Vic2FuLCBkYiBkaXNrLCB0YXJnZXRlZCk=') }}
@@ -1476,7 +1411,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -1545,7 +1479,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -1613,7 +1546,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -1682,7 +1614,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -1751,7 +1682,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -1820,7 +1750,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -1889,7 +1818,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -1958,7 +1886,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -2027,7 +1954,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -2096,7 +2022,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -2165,7 +2090,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -2227,7 +2151,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - style_check
     if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'QVNUIGZ1enplciAoYW1kX2RlYnVnLCB0YXJnZXRlZCk=') }}
@@ -2273,7 +2196,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - style_check
     if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'QVNUIGZ1enplciAoYW1kX2RlYnVnLCB0YXJnZXRlZCwgb2xkX2NvbXBhdGliaWxpdHkp') }}
@@ -2319,7 +2241,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - style_check
     if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'U3RhdGVsZXNzIHRlc3RzIChhbWRfYXNhbl91YnNhbiwgZmxha3kgY2hlY2sp') }}
@@ -2365,7 +2286,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - style_check
     if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'U3RhdGVsZXNzIHRlc3RzIChhbWRfdHNhbiwgZmxha3kgY2hlY2sp') }}
@@ -2411,7 +2331,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - style_check
     if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'U3RhdGVsZXNzIHRlc3RzIChhbWRfbXNhbiwgZmxha3kgY2hlY2sp') }}
@@ -2457,7 +2376,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - style_check
     if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'U3RhdGVsZXNzIHRlc3RzIChhbWRfZGVidWcsIFBhcmFsbGVsUmVwbGljYXMsIHMzIHN0b3JhZ2UsIGZsYWt5IGNoZWNrKQ==') }}
@@ -2503,7 +2421,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - style_check
     if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'U3RhdGVsZXNzIHRlc3RzIChhbWRfcmVsZWFzZSwgZmxha3kgY2hlY2sp') }}
@@ -2549,7 +2466,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - style_check
     if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'SW50ZWdyYXRpb24gdGVzdHMgKGFtZF9hc2FuX3Vic2FuLCBmbGFreSk=') }}
@@ -2601,7 +2517,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -2669,7 +2584,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -2737,7 +2651,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -2805,7 +2718,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -2873,7 +2785,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -2942,7 +2853,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -3011,7 +2921,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -3080,7 +2989,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -3149,7 +3057,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -3218,7 +3125,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -3287,7 +3193,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -3356,7 +3261,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -3425,7 +3329,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -3494,7 +3397,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -3563,7 +3465,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -3632,7 +3533,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -3694,7 +3594,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - style_check
     if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'U3RhdGVsZXNzIHRlc3RzIChhbWRfZGVidWcsIHBhcmFsbGVsKQ==') }}
@@ -3746,7 +3645,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -3814,7 +3712,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -3882,7 +3779,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -3944,7 +3840,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - style_check
     if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'U3RhdGVsZXNzIHRlc3RzIChhcm1fcmVsZWFzZSwgcGFyYWxsZWwp') }}
@@ -3990,7 +3885,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - style_check
     if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'U3RhdGVsZXNzIHRlc3RzIChhcm1fcmVsZWFzZSwgc2VxdWVudGlhbCwgMS8yKQ==') }}
@@ -4036,7 +3930,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - style_check
     if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'U3RhdGVsZXNzIHRlc3RzIChhcm1fcmVsZWFzZSwgc2VxdWVudGlhbCwgMi8yKQ==') }}
@@ -4082,7 +3975,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - style_check
     if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'U3RhdGVsZXNzIHRlc3RzIChhbWRfYXNhbl91YnNhbiwgZGIgZGlzaywgZGlzdHJpYnV0ZWQgcGxhbiwgdGFyZ2V0ZWQp') }}
@@ -4135,7 +4027,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -4203,7 +4094,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -4271,7 +4161,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -4339,7 +4228,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -4407,7 +4295,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -4475,7 +4362,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -4543,7 +4429,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -4611,7 +4496,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -4679,7 +4563,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -4747,7 +4630,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -4815,7 +4697,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -4883,7 +4764,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -4951,7 +4831,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -5019,7 +4898,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -5087,7 +4965,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -5155,7 +5032,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -5223,7 +5099,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -5291,7 +5166,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -5360,7 +5234,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -5429,7 +5302,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -5498,7 +5370,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -5567,7 +5438,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -5636,7 +5506,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -5705,7 +5574,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -5774,7 +5642,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -5843,7 +5710,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -5912,7 +5778,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -5981,7 +5846,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -6050,7 +5914,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -6119,7 +5982,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -6188,7 +6050,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -6250,7 +6111,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - style_check
     if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'VW5pdCB0ZXN0cyAoYXJtX2RlYnVnKQ==') }}
@@ -6296,7 +6156,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - style_check
     if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'VW5pdCB0ZXN0cyAoYXJtX2FzYW5fdWJzYW4p') }}
@@ -6342,7 +6201,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - style_check
     if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'VW5pdCB0ZXN0cyAoYXJtX3RzYW4p') }}
@@ -6388,7 +6246,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - style_check
     if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'VW5pdCB0ZXN0cyAoYW1kX21zYW4p') }}
@@ -6434,7 +6291,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - style_check
     if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'VW5pdCB0ZXN0cyAoYXJtX2FzYW5fdWJzYW4sIGZ1bmN0aW9uX3Byb3BfZnV6emVyKQ==') }}
@@ -6480,7 +6336,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - style_check
     if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'VW5pdCB0ZXN0cyAoYXJtX3RzYW4sIGZ1bmN0aW9uX3Byb3BfZnV6emVyKQ==') }}
@@ -6526,7 +6381,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - style_check
     if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'VW5pdCB0ZXN0cyAoYW1kX21zYW4sIGZ1bmN0aW9uX3Byb3BfZnV6emVyKQ==') }}
@@ -6572,7 +6426,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - style_check
     if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'VW5pdCB0ZXN0cyAoYXJtX2RlYnVnLCB3eXJkKQ==') }}
@@ -6618,7 +6471,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - style_check
     if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'VW5pdCB0ZXN0cyAoYXJtX2FzYW5fdWJzYW4sIHd5cmQp') }}
@@ -6664,7 +6516,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - style_check
     if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'VW5pdCB0ZXN0cyAoYXJtX3RzYW4sIHd5cmQp') }}
@@ -6710,7 +6561,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - style_check
     if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'VW5pdCB0ZXN0cyAoYW1kX21zYW4sIHd5cmQp') }}
@@ -6763,7 +6613,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -6832,7 +6681,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -6901,7 +6749,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -6970,7 +6817,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -7039,7 +6885,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -7108,7 +6953,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -7176,7 +7020,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -7244,7 +7087,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -7312,7 +7154,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -7381,7 +7222,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -7449,7 +7289,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -7517,7 +7356,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -7585,7 +7423,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -7654,7 +7491,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -7722,7 +7558,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -7790,7 +7625,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -7858,7 +7692,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -7926,7 +7759,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -7994,7 +7826,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -8062,7 +7893,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -8131,7 +7961,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -8200,7 +8029,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -8268,7 +8096,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -8336,7 +8163,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -8405,7 +8231,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -8473,7 +8298,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -8542,7 +8366,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -8610,7 +8433,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -8678,7 +8500,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -8747,7 +8568,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -8815,7 +8635,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -8884,7 +8703,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -8953,7 +8771,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -9022,7 +8839,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -9091,7 +8907,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -9160,7 +8975,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -9229,7 +9043,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -9298,7 +9111,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -9367,7 +9179,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -9436,7 +9247,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -9505,7 +9315,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -9574,7 +9383,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -9643,7 +9451,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -9712,7 +9519,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -9781,7 +9587,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -9849,7 +9654,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -9917,7 +9721,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -9985,7 +9788,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -10053,7 +9855,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -10121,7 +9922,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -10189,7 +9989,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -10257,7 +10056,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -10325,7 +10123,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -10393,7 +10190,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -10461,7 +10257,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -10529,7 +10324,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -10597,7 +10391,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -10665,7 +10458,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -10733,7 +10525,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -10801,7 +10592,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -10869,7 +10659,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -10937,7 +10726,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -11005,7 +10793,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -11073,7 +10860,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -11141,7 +10927,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -11203,7 +10988,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - style_check
     if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'UGFyc2VyIG1lbW9yeSBjaGVjaw==') }}
@@ -11249,7 +11033,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - style_check
     if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'U3RvcmFnZSBtZW1vcnkgY2hlY2s=') }}
@@ -11302,7 +11085,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -11370,7 +11152,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -11439,7 +11220,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - integration_tests_amd_llvm_coverage_1_8
     - integration_tests_amd_llvm_coverage_2_8
@@ -11533,7 +11313,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - integration_tests_amd_asan_ubsan_db_disk_targeted
     - integration_tests_amd_llvm_coverage_1_8
@@ -11613,7 +11392,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - style_check
     if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'QnVpbGQgcHJvZmlsZSBkaWZm') }}
@@ -11665,7 +11443,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - stateless_tests_amd_asan_ubsan_db_disk_distributed_plan_targeted
     - stateless_tests_amd_debug_parallel
@@ -11727,7 +11504,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - fast_test
     - style_check
     if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'S2VlcGVyIFN0cmVzcyBUZXN0cyAoUFIp') }}
@@ -11768,7 +11544,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - style_check
     if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'QnVpbGQgVG9vbGNoYWluIChQR08sIEJPTFQpIChhbWQ2NCk=') }}
     name: "Build Toolchain (PGO, BOLT) (amd64)"
@@ -11809,7 +11584,6 @@ jobs:
     - config_workflow
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - style_check
     if: ${{ !cancelled() && !contains(needs.*.outputs.pipeline_status, 'failure') && !contains(needs.*.outputs.pipeline_status, 'undefined') && !contains(fromJson(needs.config_workflow.outputs.data).workflow_config.cache_success_base64, 'QnVpbGQgVG9vbGNoYWluIChQR08sIEJPTFQpIChhYXJjaDY0KQ==') }}
     name: "Build Toolchain (PGO, BOLT) (aarch64)"
@@ -11891,7 +11665,6 @@ jobs:
     - docker_server_image
     - dockers_build_amd
     - dockers_build_arm
-    - dockers_build_multiplatform_manifest
     - docs_check_mintlify
     - docs_examples
     - fast_test
