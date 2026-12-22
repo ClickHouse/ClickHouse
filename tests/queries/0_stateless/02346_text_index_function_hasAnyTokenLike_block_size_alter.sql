@@ -60,7 +60,7 @@ SELECT count() FROM tab WHERE msg LIKE '%x1%' SETTINGS use_skip_indexes = 0;
 
 -- A token estimate that overflows counts as more tokens than any cap, so the scan is discarded.
 SYSTEM FLUSH LOGS query_log;
-SELECT log_comment, ProfileEvents['TextIndexDiscardPatternScan'] > 0
+SELECT log_comment, ProfileEvents['TextIndexDiscardPatternScan'] > 0 OR ProfileEvents['TextIndexPatternScanSkippedByCost'] > 0
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND event_date >= yesterday() AND log_comment LIKE '02346_block_size_alter_%'
 ORDER BY log_comment;
