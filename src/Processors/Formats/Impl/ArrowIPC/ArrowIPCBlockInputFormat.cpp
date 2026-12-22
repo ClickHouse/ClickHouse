@@ -156,7 +156,8 @@ void ArrowIPCBlockInputFormat::prepareReader()
     for (const auto & header_column : getPort().getHeader())
     {
         requested_top_level_fields.insert(normalize(header_column.name));
-        requested_top_level_fields.insert(normalize(Nested::extractTableName(header_column.name)));
+        for (const auto & [table_name, _] : Nested::getAllColumnAndSubcolumnPairs(header_column.name))
+            requested_top_level_fields.insert(normalize(String(table_name)));
     }
 
     if (stream)
@@ -362,6 +363,7 @@ RequestedTypeCastSettings requestedTypeCastSettings(const FormatSettings & forma
         .null_as_default = format_settings.null_as_default,
         .case_insensitive = format_settings.arrow.case_insensitive_column_matching,
         .null_tuple_as_default = !format_settings.schema_inference_allow_nullable_tuple_type,
+        .check_conversion_from_numbers_to_enum = format_settings.check_conversion_from_numbers_to_enum,
     };
 }
 
@@ -715,7 +717,8 @@ std::pair<ColumnPtr, DataTypePtr> reinterpretRawBytes(
             /// The peeled wrapper's nulls make the rows under them invisible for every row-aligned
             /// descendant; compose them into the inherited set.
             NullMap combined_storage;
-            std::optional<NullMapView> combined = ArrowIPC::unionNullMaps(col_nullable->getNullMapData(), ancestor_nulls, combined_storage);
+            const std::optional<NullMapView> own_nulls = col_nullable->tryGetNullMapData();
+            std::optional<NullMapView> combined = own_nulls ? ArrowIPC::unionNullMaps(*own_nulls, ancestor_nulls, combined_storage) : ancestor_nulls;
             auto [new_nested, new_nested_type]
                 = reinterpretRawBytes(
                     col_nullable->getNestedColumnPtr(), from_no_null, to_type, combined, case_insensitive, field, format_settings,
@@ -725,7 +728,7 @@ std::pair<ColumnPtr, DataTypePtr> reinterpretRawBytes(
             if (new_nested.get() == col_nullable->getNestedColumnPtr().get() && new_nested_type.get() == from_no_null.get())
                 return {col, from_type};
             if (new_nested->canBeInsideNullable())
-                return {ColumnNullable::create(new_nested, col_nullable->getNullMapColumnPtr()),
+                return {ColumnNullable::create(new_nested, col_nullable->tryGetNullMapColumnPtr()),
                         make_intrusive<DataTypeNullable>(new_nested_type)};
             return {std::move(new_nested), std::move(new_nested_type)};
         }
@@ -825,7 +828,7 @@ std::pair<ColumnPtr, DataTypePtr> reinterpretRawBytes(
     const IColumn & nested = nullable ? nullable->getNestedColumn() : *col;
     std::optional<NullMapView> null_map;
     if (nullable)
-        null_map = nullable->getNullMapData();
+        null_map = nullable->tryGetNullMapData();
     /// A rewritten leaf keeps the source column's Nullable wrapper; the request's own wrappers are
     /// restored by the later cast.
     const auto with_source_nullability = [&](DataTypePtr type) -> DataTypePtr
@@ -859,7 +862,7 @@ std::pair<ColumnPtr, DataTypePtr> reinterpretRawBytes(
                 = ArrowIPC::deserializeOpaqueBinaryLeaf(*str, undefined_rows(), to_leaf, *field, format_settings))
             {
                 if (nullable && to_leaf->canBeInsideNullable())
-                    return {ColumnNullable::create(std::move(typed), nullable->getNullMapColumnPtr()),
+                    return {ColumnNullable::create(std::move(typed), nullable->tryGetNullMapColumnPtr()),
                             make_intrusive<DataTypeNullable>(to_leaf)};
                 return {ColumnPtr(std::move(typed)), to_leaf};
             }
@@ -908,7 +911,7 @@ std::pair<ColumnPtr, DataTypePtr> reinterpretRawBytes(
 
     ColumnPtr result = std::move(typed);
     if (nullable)
-        result = ColumnNullable::create(result, nullable->getNullMapColumnPtr());
+        result = ColumnNullable::create(result, nullable->tryGetNullMapColumnPtr());
     return {std::move(result), with_source_nullability(to_leaf)};
 }
 
@@ -1117,10 +1120,13 @@ Chunk ArrowIPC::buildChunk(
         {
             bool read_from_nested = false;
 
-            /// A subcolumn of a `Nested`/struct field: `table.a` is extracted from the Arrow field `table`.
-            const String nested_table_name = Nested::extractTableName(header_column.name);
-            if (const auto nested_index = find_decoded(nested_table_name))
+            /// A subcolumn of a `Nested`/struct field: `table.a` is extracted from the Arrow field `table`, the shortest
+            /// prefix of the name that is a field with this subcolumn.
+            for (const auto & [table_name, _] : Nested::getAllColumnAndSubcolumnPairs(header_column.name))
             {
+                const auto nested_index = find_decoded(String(table_name));
+                if (!nested_index)
+                    continue;
                 auto extractor_it = nested_extractors.find(*nested_index);
                 if (extractor_it == nested_extractors.end())
                 {
@@ -1139,9 +1145,9 @@ Chunk ArrowIPC::buildChunk(
                     if (case_insensitive)
                         column.name = header_column.name;
                     read_from_nested = true;
+                    break;
                 }
             }
-
             if (!read_from_nested)
             {
                 columns.push_back(createMissingColumn(header_column, num_rows, allow_missing_columns, i, block_missing_values_ptr));

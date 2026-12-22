@@ -23,9 +23,9 @@ class IPolygonDictionary : public IDictionary
 public:
     /** Controls the different types of polygons allowed as input.
      *  The structure of a multi-polygon is as follows:
-     *      - A multi-polygon is represented by a nonempty array of polygons.
-     *      - A polygon is represented by a nonempty array of rings. The first element represents the outer ring. Zero
-     *        or more following rings are cut out from the polygon.
+     *      - A multi-polygon is represented by an array of polygons. An empty one contains no point.
+     *      - A polygon is represented by an array of rings. The first element represents the outer ring. Zero
+     *        or more following rings are cut out from the polygon. A polygon without rings contains no point.
      *      - A ring is represented by a nonempty array of points.
      *      - A point is represented by its coordinates stored in an according structure (see below).
      *  A simple polygon is represented by an one-dimensional array of points, stored in the according structure.
@@ -149,7 +149,7 @@ private:
      *  All other values are stored in one column per attribute.
      */
     void setup();
-    void blockToAttributes(const Block & block);
+    void blockToAttributes(const Block & block, size_t first_row);
     void loadData();
 
     /** Checks whether a given attribute exists and returns its index */
@@ -184,9 +184,9 @@ private:
     VectorWithMemoryTracking<size_t> polygon_index_to_attribute_value_index;
 
     /** Extracts a list of polygons from a column according to input_type and point_type.
-     *  The polygons are appended to the dictionary with the corresponding ids.
+     *  The polygons are appended to the dictionary with the corresponding ids: `first_row` + the row of the multi-polygon.
      */
-    void extractPolygons(const ColumnPtr & column);
+    void extractPolygons(const ColumnPtr & column, size_t first_row);
 
     /** Extracts a list of points from two columns representing their x and y coordinates. */
     static VectorWithMemoryTracking<Point> extractPoints(const Columns &key_columns);

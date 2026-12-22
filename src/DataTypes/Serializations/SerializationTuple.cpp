@@ -95,26 +95,26 @@ void SerializationTuple::serializeForHashCalculation(const IColumn & column, siz
 }
 
 
+static void restoreElements(size_t num_elems, IColumn & column, size_t old_size)
+{
+    for (size_t i = 0; i < num_elems; ++i)
+    {
+        auto & element_column = extractElementColumn(column, i);
+        if (element_column.size() > old_size)
+        {
+            chassert(element_column.size() - old_size == 1);
+            element_column.popBack(1);
+        }
+    }
+}
+
+/// `old_size` is the size of the tuple before `impl` appended to its elements.
 template <typename ReturnType, typename F>
-static ReturnType addElementSafe(size_t num_elems, IColumn & column, F && impl)
+static ReturnType addElementSafe(size_t num_elems, IColumn & column, F && impl, size_t old_size)
 {
     static constexpr bool throw_exception = std::is_same_v<ReturnType, void>;
 
-    /// We use the assumption that tuples of zero size do not exist.
-    size_t old_size = column.size();
-
-    auto restore_elements = [&]()
-    {
-        for (size_t i = 0; i < num_elems; ++i)
-        {
-            auto & element_column = extractElementColumn(column, i);
-            if (element_column.size() > old_size)
-            {
-                chassert(element_column.size() - old_size == 1);
-                element_column.popBack(1);
-            }
-        }
-    };
+    auto restore_elements = [&]() { restoreElements(num_elems, column, old_size); };
 
     try
     {
@@ -159,9 +159,21 @@ static ReturnType addElementSafe(size_t num_elems, IColumn & column, F && impl)
     return ReturnType(true);
 }
 
-void SerializationTuple::readElementsSafe(DB::IColumn & column, absl::FunctionRef<void()> read_func)
+template <typename ReturnType, typename F>
+static ReturnType addElementSafe(size_t num_elems, IColumn & column, F && impl)
 {
-    addElementSafe<void>(assert_cast<ColumnTuple &>(column).getColumns().size(), column, [&](){ read_func(); return true; });
+    /// We use the assumption that tuples of zero size do not exist.
+    return addElementSafe<ReturnType>(num_elems, column, std::forward<F>(impl), column.size());
+}
+
+void SerializationTuple::restoreElementsAfterFailedRead(IColumn & column, size_t old_size)
+{
+    restoreElements(assert_cast<ColumnTuple &>(column).getColumns().size(), column, old_size);
+}
+
+void SerializationTuple::finishElementsRead(IColumn & column, size_t old_size)
+{
+    addElementSafe<void>(assert_cast<ColumnTuple &>(column).getColumns().size(), column, [] { return true; }, old_size);
 }
 
 SerializationTuple::SerializationTuple(ElementSerializations elems_, DataTypes elem_types_, bool has_explicit_names_)

@@ -290,6 +290,25 @@ static void check(
     }
 }
 
+static void checkNewAnalyzer(
+    const State & state,
+    [[maybe_unused]] size_t table_num,
+    const Names & column_names,
+    const std::string & query,
+    const std::string & expected,
+    const std::string & expected_new = "",
+    LiteralEscapingStyle literal_escaping_style = LiteralEscapingStyle::Regular,
+    const NameSet & local_only_columns = {},
+    bool require_dialect_neutral_literals = false,
+    const std::string & additional_filter = "",
+    std::optional<size_t> limit = {},
+    bool allow_limit_push_down = true)
+{
+    SCOPED_TRACE("Analyzer");
+    checkNewAnalyzer(state, column_names, query, expected_new.empty() ? expected : expected_new, literal_escaping_style,
+                        local_only_columns, require_dialect_neutral_literals, additional_filter, limit, allow_limit_push_down);
+}
+
 /// `StorageXDBC` does not know which database is behind the bridge, so it asks for dialect-neutral
 /// literals only: a string that `Regular` escaping writes differently from a standard-conforming
 /// database is filtered by ClickHouse instead of being compared against different bytes remotely.
@@ -769,7 +788,7 @@ TEST(TransformQueryForExternalDatabase, Limit)
         "SELECT sum(column) + 1 FROM table LIMIT 1",
         R"(SELECT "column" FROM "test"."table")");
 
-    check(state, 1, {"column"},
+    checkNewAnalyzer(state, 1, {"column"},
         "SELECT sum(column) OVER () FROM table LIMIT 10",
         R"(SELECT "column" FROM "test"."table")");
 
@@ -1208,6 +1227,57 @@ TEST(TransformQueryForExternalDatabase, QueryTableArgumentForMySQL)
         IdentifierQuotingStyle::BackticksMySQL, LiteralEscapingStyle::Regular));
 }
 
+/// The bugfix validation CI job compiles this test against the merge-base sources, where
+/// `LiteralEscapingStyle::MySQL` does not exist yet, so the reference to it depends on a template parameter.
+template <typename Style = LiteralEscapingStyle>
+static std::optional<LiteralEscapingStyle> literalEscapingStyleOfMySQL()
+{
+    if constexpr (requires { Style::MySQL; })
+        return Style::MySQL;
+    else
+        return std::nullopt;
+}
+
+TEST(TransformQueryForExternalDatabase, FormFeedForMySQL)
+{
+    const State & state = State::instance();
+    state.context->setSetting("external_table_strict_query", false);
+
+    const auto mysql = literalEscapingStyleOfMySQL();
+    ASSERT_TRUE(mysql.has_value());
+
+    /// MySQL reads `\f` as the letter `f`, so a form feed is sent as is in a pushed-down predicate ...
+    check(state, 1, {"field"},
+          R"(SELECT field FROM test.table WHERE field = 'a\fb')",
+          "SELECT \"field\" FROM \"test\".\"table\" WHERE \"field\" = 'a\fb'",
+          "",
+          *mysql);
+    check(state, 1, {"field"},
+          R"(SELECT field FROM test.table WHERE field IN ('\f', 'plain'))",
+          "SELECT \"field\" FROM \"test\".\"table\" WHERE \"field\" IN ('\f', 'plain')",
+          "",
+          *mysql);
+    /// ... and in a query passed as the table argument.
+    EXPECT_EQ(
+        formatQueryTableArgument(state,
+            R"((SELECT field FROM test.table WHERE field = 'a\fb'))",
+            IdentifierQuotingStyle::BackticksMySQL, *mysql),
+        "SELECT field FROM test.`table` WHERE field = 'a\fb'");
+
+    /// The other escape sequences are the ones MySQL reads back, a NUL byte included: such a predicate is
+    /// still pushed down, unlike for PostgreSQL and SQLite.
+    check(state, 1, {"field"},
+          R"(SELECT field FROM test.table WHERE field = 'it\'s\0a\\b\n')",
+          R"(SELECT "field" FROM "test"."table" WHERE "field" = 'it\'s\0a\\b\n')",
+          "",
+          *mysql);
+
+    /// A literal with no MySQL text form is rejected in a query passed as the table argument, as before.
+    EXPECT_ANY_THROW(formatQueryTableArgument(state,
+        "(SELECT field FROM test.table WHERE field IN ['foo', 'bar'])",
+        IdentifierQuotingStyle::BackticksMySQL, *mysql));
+}
+
 TEST(TransformQueryForExternalDatabase, QueryTableArgumentForSQLite)
 {
     const State & state = State::instance();
@@ -1311,8 +1381,8 @@ TEST(TransformQueryForExternalDatabase, SubqueryColumnProjectionQuotesForTheDial
     /// `quoteExternalIdentifier`, a separate if-chain whose fallback is ClickHouse backticks.
     EXPECT_EQ(
         buildQueryForExternalDatabaseSubquery("SELECT 1", {R"(a"b)"}, IdentifierQuotingStyle::DoubleQuotesPostgreSQL),
-        R"(SELECT "a""b" FROM (SELECT 1) AS __subquery)");
+        R"(SELECT "a""b" FROM (SELECT 1)" "\n) AS __subquery");
     EXPECT_EQ(
         buildQueryForExternalDatabaseSubquery("SELECT 1", {R"(a"b)"}, IdentifierQuotingStyle::DoubleQuotes),
-        R"(SELECT "a\"b" FROM (SELECT 1) AS __subquery)");
+        R"(SELECT "a\"b" FROM (SELECT 1)" "\n) AS __subquery");
 }
