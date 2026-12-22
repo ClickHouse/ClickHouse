@@ -6,6 +6,7 @@ DROP VIEW IF EXISTS v_lambda;
 DROP VIEW IF EXISTS v_lambda_subquery;
 DROP VIEW IF EXISTS v_not_lambda;
 
+-- `system.one` has 0, the table in the current database has 1.
 CREATE TABLE one (dummy UInt8) ENGINE = Memory;
 INSERT INTO one VALUES (1);
 
