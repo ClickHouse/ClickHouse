@@ -160,4 +160,16 @@ ${CLICKHOUSE_CLIENT} -m --query "
 ${CLICKHOUSE_CLIENT} -m --query "
     DROP VIEW vd SYNC;
     DROP USER ${username}, ${definer};
+    DROP VIEW v SYNC;
+    DROP VIEW v2 SYNC;
+    DROP VIEW v3 SYNC;
+    DROP VIEW v4 SYNC;
+    DROP VIEW v5 SYNC;
+    DROP VIEW v6 SYNC;
+    DROP VIEW vi SYNC;
+    DROP VIEW vi0 SYNC;
+    DROP TABLE t SYNC;
+    DROP DICTIONARY d SYNC;
+    DROP TABLE plain SYNC;
+    DROP TABLE src SYNC;
 "
