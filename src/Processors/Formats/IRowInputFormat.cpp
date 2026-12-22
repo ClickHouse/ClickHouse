@@ -148,13 +148,12 @@ Chunk IRowInputFormat::read()
     /// `ChunkInfoRowNumbers`). Stays empty while no row is skipped - the common case.
     IColumnFilter emitted_row_mask;
 
-    /// When the source is decoded through an intermediate buffer (decompression, UTF-16/UTF-32 conversion),
-    /// reading the prefix may consume much more of the source than the prefix itself: the decoded data
-    /// stays in the intermediate buffer and later chunks read it without advancing the source offset.
-    /// Charge these bytes to the first chunk, otherwise they are never accounted in `read_bytes`.
-    size_t chunk_start_offset = offset_before_prefix && !canUseDirectCountForDataOffset(getReadBuffer())
-        ? *offset_before_prefix
-        : getDataOffsetMaybeCompressed(getReadBuffer());
+    /// Charge the bytes consumed by the prefix (e.g. the header of `CSVWithNames`) to the first chunk,
+    /// otherwise they are never accounted in `read_bytes`. When the source is decoded through an intermediate
+    /// buffer (decompression, UTF-16/UTF-32 conversion), reading the prefix may also consume much more of the
+    /// source than the prefix itself: the decoded data stays in the intermediate buffer and later chunks read it
+    /// without advancing the source offset.
+    size_t chunk_start_offset = offset_before_prefix ? *offset_before_prefix : getDataOffsetMaybeCompressed(getReadBuffer());
     try
     {
         /// `countRows` skips rows without parsing them, so it cannot skip bad rows as allowed by `input_format_allow_errors_*`.
