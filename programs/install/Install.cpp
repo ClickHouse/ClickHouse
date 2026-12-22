@@ -1,5 +1,6 @@
 #include <base/clickhouseGetEnv.h>
 #include <base/pathToString.h>
+#include <algorithm>
 #include <iostream>
 #include <filesystem>
 #include <optional>
@@ -38,7 +39,10 @@
 #include <IO/Ask.h>
 #include <IO/ReadHelpers.h>
 #include <Access/AccessEntityIO.h>
+#include <Access/Authentication.h>
+#include <Access/AuthenticationData.h>
 #include <Access/User.h>
+#include <Access/UsersConfigParser.h>
 #include <Access/Common/AccessEntityType.h>
 #include <Common/StringUtils.h>
 #include <base/range.h>
@@ -276,38 +280,22 @@ static bool hasPassword(const Poco::Util::AbstractConfiguration & config, const 
     return false;
 }
 
-/// Whether the user at `user_path` in a users config can authenticate only with credentials, i.e. not with an empty password
-/// or `no_password`. Checks the same carriers as `UsersConfigParser`: the flat fields of the user and every entry of `auth_methods`.
-/// Any entry of `auth_methods` that needs no credentials makes the user accessible without them, unless the user has
-/// `time_based_one_time_password`: it applies to every authentication method, even `no_password` or an empty password
-/// (see `checkBasicAuthentication`).
-static bool hasCredentials(const Poco::Util::AbstractConfiguration & config, const std::string & user_path)
+/// Whether the user with the name `user_name` in a users config cannot log in with an empty password or `no_password`.
+/// It is answered by the code of the server, like `clickhouse extract-from-config --user-accepts-empty-password`, so that a hash
+/// of the empty password does not count as credentials.
+static bool hasCredentials(const Poco::Util::AbstractConfiguration & config, const std::string & user_name)
 {
-    if (config.has(user_path + ".time_based_one_time_password"))
-        return true;
-
-    auto has_credentials_at = [&](const std::string & path)
+    try
     {
-        if (hasPasswordAt(config, path))
-            return true;
-        for (const auto * key : {"ldap", "kerberos", "ssl_certificates", "ssh_keys", "http_authentication"})
-            if (config.has(path + "." + key))
-                return true;
+        const auto methods = UsersConfigParser::parseUserAuthenticationMethods(config, user_name);
+        return !std::ranges::any_of(methods, Authentication::acceptsEmptyPassword);
+    }
+    catch (...)
+    {
+        std::cerr << "Cannot check whether the user " << user_name << " needs credentials: "
+            << getCurrentExceptionMessage(false) << "\n";
         return false;
-    };
-
-    const std::string auth_methods_path = user_path + ".auth_methods";
-    if (!config.has(auth_methods_path))
-        return has_credentials_at(user_path);
-
-    Poco::Util::AbstractConfiguration::Keys auth_methods;
-    config.keys(auth_methods_path, auth_methods);
-    if (auth_methods.empty())
-        return false;
-    for (const auto & auth_method : auth_methods)
-        if (!has_credentials_at(auth_methods_path + "." + auth_method))
-            return false;
-    return true;
+    }
 }
 
 /// Whether a `DiskAccessStorage` at `directory_path` is known not to define the default user.
@@ -1189,7 +1177,7 @@ int mainEntryClickHouseInstall(int argc, char ** argv)
 
                 is_default_user_removed = false;
                 has_authentication_for_default_user = hasAuthentication(*configuration, "users.default");
-                has_credentials_for_default_user = hasCredentials(*configuration, "users.default");
+                has_credentials_for_default_user = hasCredentials(*configuration, "default");
                 has_password_for_default_user = hasPassword(*configuration, "users.default");
                 if (i != 0)
                 {
