@@ -146,6 +146,8 @@ void TableFunctionElasticsearch::parseArguments(const ASTPtr & ast_function, Con
 
     const ASTs unevaluated_args = args;
     configuration = std::make_shared<ElasticsearchConfiguration>(ElasticsearchConfiguration::fromArguments(args, context));
+    if (!arguments_from_stored_definition)
+        configuration->checkHeaders(context);
 
     auto & persisted_args = func_args.arguments->children;
     for (size_t i = 0; i < args.size(); ++i)

@@ -35,6 +35,9 @@ struct ElasticsearchConfiguration
 
     [[nodiscard]] HTTPHeaderEntries authorizationHeaders() const;
 
+    /// Throws if `http_forbid_headers` forbids the authorization header.
+    void checkHeaders(const ContextPtr & context) const;
+
     static ElasticsearchConfiguration fromArguments(ASTs & args, ContextPtr context, const StorageID * table_id = nullptr);
 };
 

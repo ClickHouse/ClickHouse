@@ -10,6 +10,7 @@ UPSTREAM_PORT = 9200
 state_lock = threading.Lock()
 root_reply = None
 sorts = []
+authorization_requests = 0
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -40,7 +41,7 @@ class Handler(BaseHTTPRequestHandler):
             self.rfile.readline()
 
     def handle_control(self, body):
-        global root_reply
+        global root_reply, authorization_requests
         if self.path == "/_mock/root":
             with state_lock:
                 root_reply = json.loads(body)
@@ -50,6 +51,13 @@ class Handler(BaseHTTPRequestHandler):
             with state_lock:
                 snapshot = list(sorts)
             self.reply(200, json.dumps(snapshot).encode())
+        elif self.path == "/_mock/authorization_requests":
+            # GET returns the number of proxied requests that carried `Authorization`, POST also resets it.
+            with state_lock:
+                count = authorization_requests
+                if self.command == "POST":
+                    authorization_requests = 0
+            self.reply(200, str(count).encode())
         else:
             self.reply(404, b"{}")
 
@@ -83,10 +91,15 @@ class Handler(BaseHTTPRequestHandler):
             connection.close()
 
     def dispatch(self):
+        global authorization_requests
         body = self.read_body()
         if self.path.startswith("/_mock/"):
             self.handle_control(body)
-        elif self.command == "GET" and self.path == "/":
+            return
+        if "Authorization" in self.headers:
+            with state_lock:
+                authorization_requests += 1
+        if self.command == "GET" and self.path == "/":
             self.handle_root()
         else:
             self.forward(body)
