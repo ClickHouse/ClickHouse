@@ -1256,6 +1256,14 @@ Number of bulk requests to the external data sources for the dictionaries of 'ca
 
 Number of nanoseconds spend in querying the external data sources for the dictionaries of 'cache' types.
 
+### DirectInsertedBytes {#directinsertedbytes}
+
+Number of uncompressed bytes counted at `INSERT` pipeline hops classified with the `Direct` source. This includes top-level and internal `INSERT` pipelines and fresh forwarded `INSERT` pipelines, such as `Distributed` shard writes. Bytes are counted once per pipeline hop, so the same logical bytes can be counted more than once when an insert is forwarded.
+
+### DirectInsertedRows {#directinsertedrows}
+
+Number of rows counted at `INSERT` pipeline hops classified with the `Direct` source. This includes top-level and internal `INSERT` pipelines and fresh forwarded `INSERT` pipelines, such as `Distributed` shard writes. Rows are counted once per pipeline hop, so the same logical row can be counted more than once when an insert is forwarded.
+
 ### DirectorySync {#directorysync}
 
 Number of times the F_FULLFSYNC/fsync/fdatasync function was called for directories.
@@ -4348,6 +4356,14 @@ Number of times an entry has not been found in the mark cache, so we had to load
 
 Number of times marks were loaded synchronously because they were already present in the cache.
 
+### MaterializedViewInsertedBytes {#materializedviewinsertedbytes}
+
+Number of uncompressed bytes counted at `INSERT` pipeline hops classified with the `MaterializedView` source. This includes dependent materialized-view output and same-query forwarding hops, such as `Alias`, that preserve this source. Bytes are counted once per pipeline hop, so the same logical bytes can be counted more than once when an insert is forwarded.
+
+### MaterializedViewInsertedRows {#materializedviewinsertedrows}
+
+Number of rows counted at `INSERT` pipeline hops classified with the `MaterializedView` source. This includes dependent materialized-view output and same-query forwarding hops, such as `Alias`, that preserve this source. Rows are counted once per pipeline hop, so the same logical row can be counted more than once when an insert is forwarded.
+
 ### MemoryAllocatedWithoutCheck {#memoryallocatedwithoutcheck}
 
 Number of times memory has been allocated without checking for memory constraints.
@@ -5256,6 +5272,10 @@ The total number of parquet row groups pruned by bloom filters.
 
 Number of Parquet column chunks without an offset index whose pages holding the rows read by lazy materialization were located from their page headers, so that only those pages were read
 
+### ParquetColumnChunksParsed {#parquetcolumnchunksparsed}
+
+Number of Parquet columns whose column chunk metadata was parsed from a file footer; each counts the chunks of the column in all row groups of the file.
+
 ### ParquetColumnDataReadAheadRowGroups {#parquetcolumndatareadaheadrowgroups}
 
 Row groups whose column data a Parquet reader of a file in object storage or at a URL started reading before their decoding was scheduled, within its share of max_download_threads, or one more if decoding uses up that share and the read is small and separate
@@ -5298,7 +5318,7 @@ Number of Parquet column chunks whose column index was taken from the parquet me
 
 ### ParquetMetadataCacheHits {#parquetmetadatacachehits}
 
-Number of times parquet metadata has been found in the cache.
+Number of times parquet metadata has been found in the cache or taken from another reader of the same file on this server.
 
 ### ParquetMetadataCacheMisses {#parquetmetadatacachemisses}
 
@@ -6120,6 +6140,10 @@ Number of times data parts of ReplicatedMergeTree tables were successfully merge
 
 Number of times data parts of ReplicatedMergeTree tables were successfully mutated.
 
+### ReplicatedQueueScheduleRejections {#replicatedqueueschedulerejections}
+
+Number of times a selected ReplicatedMergeTree replication queue entry was not handed to a background executor because the executor could not accept it (no free slots, or shutdown in progress). The entry stays in the queue and is retried.
+
 ### RestorePartsSkippedBytes {#restorepartsskippedbytes}
 
 Total size of files skipped while restoring parts
@@ -6216,6 +6240,26 @@ Number of reads set up to prune granules with a JOIN runtime filter at read time
 
 Number of times the index read result of a part was built again because the JOIN Runtime Filters became ready after it was built
 
+### RuntimeFilterJoinBloomFilterBuildMicroseconds {#runtimefilterjoinbloomfilterbuildmicroseconds}
+
+Elapsed microseconds spent building runtime Bloom filters in the join, summed across participating threads.
+
+### RuntimeFilterJoinBloomFiltersBuilt {#runtimefilterjoinbloomfiltersbuilt}
+
+Number of runtime filter targets published using a Bloom filter built from the whole build side.
+
+### RuntimeFilterJoinBloomFiltersDeclinedByCost {#runtimefilterjoinbloomfiltersdeclinedbycost}
+
+Number of runtime filter targets left to the join that a hash join declined at its first decision, because the estimated saving on the remaining probe rows did not cover the build cost or the filter could not be sized. Counted even if a later decision builds the filter.
+
+### RuntimeFilterJoinBloomFiltersDeclinedByFillLimit {#runtimefilterjoinbloomfiltersdeclinedbyfilllimit}
+
+Number of runtime filter targets left to the join that a grace hash join discarded because its Bloom filter exceeded the maximal ratio of set bits or set every bit.
+
+### RuntimeFilterJoinBloomFiltersNotBuiltForTable {#runtimefilterjoinbloomfiltersnotbuiltfortable}
+
+Number of runtime filter targets left to the join that a hash join did not build a Bloom filter for because its hash table is direct-addressed.
+
 ### RuntimeFilterLookupsBeforeBuildFinished {#runtimefilterlookupsbeforebuildfinished}
 
 Number of blocks looked up in a JOIN Runtime Filter whose build side had not finished yet, which pass through unfiltered
@@ -6247,6 +6291,10 @@ Number of rows in blocks that were skipped by JOIN Runtime Filters
 ### RuntimeFiltersCreated {#runtimefilterscreated}
 
 Number of distinct JOIN Runtime Filters created within a query
+
+### RuntimeFiltersLeftToJoinBloomFilter {#runtimefilterslefttojoinbloomfilter}
+
+Number of times a build stream or a merge left a runtime Bloom filter to the join when its exact set overflowed.
 
 ### RuntimeFilterStateBytesReceived {#runtimefilterstatebytesreceived}
 
@@ -6559,6 +6607,10 @@ Time elapsed from starting server to listening to sockets in milliseconds
 ### SetsBuiltFromSubquery {#setsbuiltfromsubquery}
 
 Number of `IN`/`JOIN` sets filled by running their subquery. A set taken from the prepared sets cache, or already built and reused, is not counted.
+
+### SetsElementsDropped {#setselementsdropped}
+
+Number of `IN` sets that stopped keeping their elements in explicit form while they were built, because there were more of them than `use_index_for_in_with_subqueries_max_values` or than the limits of the caller, such as `max_rows_to_transfer` and `max_bytes_to_transfer` for plan-based parallel replicas. Index analysis cannot use such a set, and plan-based parallel replicas cannot ship it as its values.
 
 ### SetsSpilledToDisk {#setsspilledtodisk}
 
@@ -7343,6 +7395,10 @@ Number of bitset containers created in the bitmaps of `bitpacking` or `pfor` tex
 ### TextIndexDecodedRunContainers {#textindexdecodedruncontainers}
 
 Number of run containers created in the bitmaps of `bitpacking` or `pfor` text index posting lists decoded from disk. A run container stores up to 65536 consecutive row ids as one range.
+
+### TextIndexDictionaryBytesRead {#textindexdictionarybytesread}
+
+Compressed bytes of the text index dictionary blocks read to look up tokens or to scan the dictionary for search patterns.
 
 ### TextIndexDictionaryDFABuilds {#textindexdictionarydfabuilds}
 
