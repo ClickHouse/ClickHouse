@@ -453,7 +453,7 @@ public:
     /// As in `addBatch`, `places[i]` selects the group for logical row `i`. The arguments
     /// come from position `value_indexes[i]` in each of the stored `columns`. Two rows can
     /// therefore add the same value to different groups without copying it.
-    void addBatchIndexed(
+    virtual void addBatchIndexed(
         size_t row_begin,
         size_t row_end,
         AggregateDataPtr * places,

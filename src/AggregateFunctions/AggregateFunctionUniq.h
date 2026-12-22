@@ -29,6 +29,7 @@
 #include <AggregateFunctions/UniqVariadicHash.h>
 #include <AggregateFunctions/UniquesHashSet.h>
 #include <Columns/ColumnFixedString.h>
+#include <Columns/ColumnIndex.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnsCommon.h>
 #include <Core/ProtocolDefines.h>
@@ -350,6 +351,25 @@ struct AggregateFunctionUniqTraits
             for (size_t k = 0; k < num_rows; ++k)
                 keys[k] = row_hashes[rows[k]];
         }
+    }
+
+    /// Hash only the positions used by this batch. A position may feed several groups.
+    static PaddedPODArray<UInt128> hashExactIndexed(const IColumn & column, const ColumnIndex & indexes, size_t begin, size_t end)
+        requires has_batched_hash_exact
+    {
+        PaddedPODArray<UInt32> rows;
+        rows.reserve(column.size());
+        indexes.forEachFirstReference(column.size(), begin, end, [&](size_t, size_t position)
+        {
+            rows.push_back(static_cast<UInt32>(position));
+        });
+
+        PaddedPODArray<UInt128> hashes(column.size());
+        if (rows.size() == column.size())
+            hashExactRange(column, 0, column.size(), hashes.data());
+        else
+            hashExactRows(column, 0, rows.data(), rows.size(), hashes.data());
+        return hashes;
     }
 
 private:
@@ -855,6 +875,35 @@ public:
         else
             IAggregateFunctionDataHelper<Data, AggregateFunctionUniq<T, ColumnType, Data>>::addBatch(
                 row_begin, row_end, places, place_offset, columns, arena, if_argument_pos);
+    }
+
+    void addBatchIndexed(
+        size_t row_begin, size_t row_end, AggregateDataPtr * places, size_t place_offset,
+        const IColumn ** columns, const ColumnIndex & value_indexes, Arena * arena) const override
+    {
+        using Traits = detail::AggregateFunctionUniqTraits<T, ColumnType>;
+        if constexpr (is_uniq_exact_set && Traits::has_batched_hash_exact)
+        {
+            /// Avoid a dictionary-sized buffer for a small slice of a large column.
+            const size_t positions = columns[0]->size();
+            if (positions <= row_end - row_begin && positions <= std::numeric_limits<UInt32>::max())
+            {
+                const auto hashes = Traits::hashExactIndexed(*columns[0], value_indexes, row_begin, row_end);
+                static constexpr auto hint = is_able_to_parallelize_merge ? SetLevelHint::unknown : SetLevelHint::singleLevel;
+                value_indexes.visitIndexes([&](const auto & indexes)
+                {
+                    for (size_t row = row_begin; row < row_end; ++row)
+                    {
+                        if (!places[row] || (row > row_begin && places[row] == places[row - 1] && indexes[row] == indexes[row - 1]))
+                            continue;
+                        auto & set = this->data(places[row] + place_offset).set;
+                        set.template insert<const UInt128 &, hint>(hashes[indexes[row]]);
+                    }
+                });
+                return;
+            }
+        }
+        IAggregateFunction::addBatchIndexed(row_begin, row_end, places, place_offset, columns, value_indexes, arena);
     }
 
     void addBatchWithNonNullPlaces(size_t row_begin, size_t row_end, AggregateDataPtr * places, size_t place_offset,

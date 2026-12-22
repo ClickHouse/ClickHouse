@@ -86,8 +86,10 @@ void Aggregator::PreparedAggregateInputs::prepareKeys(const AggregatedDataVarian
             /// `[1, 0, 1]`, rows 0 and 2 can share one lookup for Rome. Both rows
             /// still contribute to the group, even if they have different prices.
             const auto & key = indexed_keys ? indexed_keys->values[i] : view.full(pos);
-            materialized_columns.push_back(removeSpecialRepresentations(key)->convertToFullColumnIfConst());
-            keys[i] = materialized_columns.back().get();
+            auto full = removeSpecialRepresentations(key)->convertToFullColumnIfConst();
+            keys[i] = full.get();
+            if (full.get() != key.get())
+                materialized_columns.push_back(std::move(full));
         }
 
         if (low_cardinality_method)

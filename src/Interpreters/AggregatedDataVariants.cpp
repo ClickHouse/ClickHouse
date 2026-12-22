@@ -72,8 +72,8 @@ void AggregatedDataVariants::init(Type type_, const std::optional<SizeHint> & si
 
     /// A spill reinitializes the table. Release the lookup buffers charged to it too,
     /// otherwise the next small block can immediately exceed the spill threshold.
-    indexed_key_memo = {};
-    indexed_key_set_memo = {};
+    indexed_key_memo.reset();
+    indexed_key_set_memo.reset();
 
     /// `init` also reinitializes a table after an external-aggregation flush, so preserve
     /// whether the heap rejected anything before the old method is replaced.
@@ -180,8 +180,8 @@ void AggregatedDataVariants::resetAfterStateOwnershipTransfer()
 {
     chassert(!aggregator);
     cell_index.reset();
-    indexed_key_memo = {};
-    indexed_key_set_memo = {};
+    indexed_key_memo.reset();
+    indexed_key_set_memo.reset();
     switch (type)
     {
         case Type::EMPTY:
@@ -207,7 +207,11 @@ void AggregatedDataVariants::resetAfterStateOwnershipTransfer()
 
 size_t AggregatedDataVariants::allocatedBytes() const
 {
-    size_t res = hashTableBufferBytes() + indexed_key_memo.allocatedBytes() + indexed_key_set_memo.allocatedBytes();
+    size_t res = hashTableBufferBytes();
+    if (indexed_key_memo)
+        res += indexed_key_memo->allocatedBytes();
+    if (indexed_key_set_memo)
+        res += indexed_key_set_memo->allocatedBytes();
     for (const auto & pool : aggregates_pools)
         res += pool->allocatedBytes();
     return res;

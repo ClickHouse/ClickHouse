@@ -165,9 +165,9 @@ private:
     /// `checked_insertion`, looks keys up first and stops before the first new group that `can_insert`
     /// rejects. Report the number of input rows consumed in `processed_rows`. For indexed keys,
     /// compute each new group's fingerprint at the stored position selected by the row.
-    template <bool checked_insertion, bool prefetch, typename Method, typename State>
+    template <bool checked_insertion, bool prefetch, bool memoize_positions = false, typename Method>
     NO_INLINE bool consumeImpl(
-        Method & hash_method, State & state, const ColumnRawPtrs & grouping_key_columns, const ColumnIndex * value_indexes,
+        Method & hash_method, const ColumnRawPtrs & grouping_key_columns, const ColumnIndex * value_indexes,
         UInt64 row_count, const InsertionCheck * can_insert, UInt64 & processed_rows);
 
     /// Moves the state into an extractor for a single-level method that maps keys to group indices.

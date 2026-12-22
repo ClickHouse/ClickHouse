@@ -69,16 +69,17 @@ struct AggregatedDataVariants : private boost::noncopyable
 
     /// Reuse the buffers across blocks, clearing cached lookups at each block boundary.
     /// Aggregations cache pointers to group states. Key-only queries need just the visit flags.
-    ColumnsHashing::IndexedKeyMemo<AggregateDataPtr> indexed_key_memo;
-    ColumnsHashing::IndexedKeyMemo<void> indexed_key_set_memo;
+    /// Construct these only for indexed keys. In-order aggregation can call `init` once per group.
+    std::optional<ColumnsHashing::IndexedKeyMemo<AggregateDataPtr>> indexed_key_memo;
+    std::optional<ColumnsHashing::IndexedKeyMemo<void>> indexed_key_set_memo;
 
     template <typename Mapped>
     ColumnsHashing::IndexedKeyMemo<Mapped> & indexedKeyMemo()
     {
         if constexpr (std::is_void_v<Mapped>)
-            return indexed_key_set_memo;
+            return indexed_key_set_memo ? *indexed_key_set_memo : indexed_key_set_memo.emplace();
         else
-            return indexed_key_memo;
+            return indexed_key_memo ? *indexed_key_memo : indexed_key_memo.emplace();
     }
 
     // Disable consecutive key optimization for Uint8/16, because they use a FixedHashMap

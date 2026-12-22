@@ -656,24 +656,12 @@ bool LimitByGroupFilter::consumeKeys(
         if constexpr (!checked_insertion && IndexedKeyAggregationMethod<Method>)
         {
             if (value_indexes)
-            {
-                /// The group index stays valid as the table grows. Cache it so repeated rows
-                /// can update the same counter without another key lookup.
-                IndexedKeyStateOf<Method> state(
-                    &data->indexedKeyMemo<typename Method::Mapped>(), /*memoizes=*/true, grouping_key_columns,
-                    *value_indexes, data->key_sizes, hash_method_context);
-                const bool completed = consumeImpl<checked_insertion, false>(
-                    hash_method, state, grouping_key_columns, value_indexes, row_count, can_insert, processed_rows);
-                ProfileEvents::increment(ProfileEvents::ReplicatedColumnsRepeatedRowsSkipped, state.getRowsWithoutLookup());
-                return completed;
-            }
+                return consumeImpl<checked_insertion, false, /*memoize_positions=*/true>(
+                    hash_method, grouping_key_columns, value_indexes, row_count, can_insert, processed_rows);
         }
 
         chassert(checked_insertion || !value_indexes);
         using State = typename Method::State;
-        State state(
-            grouping_key_columns, data->key_sizes, hash_method_context,
-            {.skips_rows = value_indexes != nullptr, .asks_few_rows = value_indexes != nullptr});
         if constexpr (!checked_insertion)
         {
             using KeyHolder = decltype(std::declval<State &>().getKeyHolder(0, std::declval<Arena &>()));
@@ -686,18 +674,42 @@ bool LimitByGroupFilter::consumeKeys(
             {
                 /// A table that fits in L2 gains nothing from the prefetch.
                 if (hash_method.data.getBufferSizeInBytes() > getL2CacheSize())
-                    return consumeImpl<checked_insertion, true>(hash_method, state, grouping_key_columns, value_indexes, row_count, can_insert, processed_rows);
+                    return consumeImpl<checked_insertion, true>(hash_method, grouping_key_columns, value_indexes, row_count, can_insert, processed_rows);
             }
         }
-        return consumeImpl<checked_insertion, false>(hash_method, state, grouping_key_columns, value_indexes, row_count, can_insert, processed_rows);
+        return consumeImpl<checked_insertion, false>(hash_method, grouping_key_columns, value_indexes, row_count, can_insert, processed_rows);
     }
 }
 
-template <bool checked_insertion, bool prefetch, typename Method, typename State>
+template <bool checked_insertion, bool prefetch, bool memoize_positions, typename Method>
 bool LimitByGroupFilter::consumeImpl(
-    Method & hash_method, State & state, const ColumnRawPtrs & grouping_key_columns, const ColumnIndex * value_indexes,
+    Method & hash_method, const ColumnRawPtrs & grouping_key_columns, const ColumnIndex * value_indexes,
     UInt64 row_count, const InsertionCheck * can_insert, UInt64 & processed_rows)
 {
+    /// A local hash method state lets the compiler keep the last key and its group
+    /// in registers across lookups.
+    auto state = [&]
+    {
+        if constexpr (memoize_positions)
+        {
+            /// Group indexes stay valid as the table grows, so repeated positions can reuse them.
+            return IndexedKeyStateOf<Method>(
+                &data->indexedKeyMemo<typename Method::Mapped>(), /*memoizes=*/true, grouping_key_columns,
+                *value_indexes, data->key_sizes, hash_method_context);
+        }
+        else
+        {
+            const bool skips_rows = checked_insertion && value_indexes;
+            return typename Method::State(
+                grouping_key_columns, data->key_sizes, hash_method_context,
+                {.skips_rows = skips_rows, .asks_few_rows = skips_rows});
+        }
+    }();
+    SCOPE_EXIT({
+        if constexpr (memoize_positions)
+            ProfileEvents::increment(ProfileEvents::ReplicatedColumnsRepeatedRowsSkipped, state.getRowsWithoutLookup());
+    });
+
     /// The loop reads these through locals: its stores into the table may alias the members, so the
     /// members would be reloaded for every row.
     Arena & pool = *data->aggregates_pool;
@@ -707,14 +719,19 @@ bool LimitByGroupFilter::consumeImpl(
     /// If row 0 is in another group, it ends an empty run of group 0, which `processRun` leaves unchanged.
     size_t current_run_group_idx = 0;
 
-    auto insert_group = [&](auto & emplace_result, size_t row) ALWAYS_INLINE
+    auto insert_group = [&](auto & emplace_result, size_t key_row) ALWAYS_INLINE
     {
         /// Assign a stable index into `group_counts` to the grouping key just inserted. The key gets it
         /// before anything that can throw; see `num_assigned_groups`.
         const size_t group_idx = num_assigned_groups++;
         emplace_result.setMapped(mappedFromGroupIndex(group_idx));
         if (retains_fingerprints)
-            addGroupFingerprint(value_indexes ? value_indexes->getIndexAt(row) : row, grouping_key_columns);
+        {
+            /// Only the memoizing state translates the row passed to `emplaceKey` internally.
+            if constexpr (memoize_positions)
+                key_row = state.getPositionAt(key_row);
+            addGroupFingerprint(key_row, grouping_key_columns);
+        }
         group_counts.push_back(0);
         return group_idx;
     };
@@ -760,7 +777,7 @@ bool LimitByGroupFilter::consumeImpl(
                 {
                     auto key_emplace_result = state.emplaceKey(hash_method.data, position, pool);
                     chassert(key_emplace_result.isInserted());
-                    row_group_idx = insert_group(key_emplace_result, row_idx);
+                    row_group_idx = insert_group(key_emplace_result, position);
                 }
                 else
                 {
