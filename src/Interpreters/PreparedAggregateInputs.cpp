@@ -70,9 +70,10 @@ void Aggregator::PreparedAggregateInputs::prepareKeys(const AggregatedDataVarian
     if (!constant_keys && !top_k_active && result.takesIndexedKeys())
         indexed_keys = view.findValues(positions);
 
-    /// Serialized and packed-string methods can read a non-nullable dictionary in
-    /// place. A nullable dictionary needs its null map, and the heap needs full keys.
-    const bool read_dictionary = !top_k_active && (result.isSerialized() || AggregatedDataVariants::isKeysAndPackedString(result.type));
+    /// Packed-string methods read nullable dictionaries directly. Serialized methods
+    /// need the materialized null map, and an active top-K heap needs full keys.
+    const bool keys_and_packed_string = AggregatedDataVariants::isKeysAndPackedString(result.type);
+    const bool read_dictionary = !top_k_active && (result.isSerialized() || keys_and_packed_string);
     const bool low_cardinality_method = result.isLowCardinality();
     for (size_t i = 0; i < positions.size(); ++i)
     {
@@ -94,7 +95,7 @@ void Aggregator::PreparedAggregateInputs::prepareKeys(const AggregatedDataVarian
         if (read_dictionary)
         {
             const auto * lc = typeid_cast<const ColumnLowCardinality *>(keys[i]);
-            if (lc && !lc->getDictionary().nestedColumnIsNullable())
+            if (lc && (keys_and_packed_string || !lc->getDictionary().nestedColumnIsNullable()))
                 continue;
         }
 
