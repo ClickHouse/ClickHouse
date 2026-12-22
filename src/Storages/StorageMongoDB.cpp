@@ -2,6 +2,7 @@
 
 #if USE_MONGODB
 
+#include <Analyzer/AggregationUtils.h>
 #include <Analyzer/ColumnNode.h>
 #include <Analyzer/ConstantNode.h>
 #include <Analyzer/FunctionNode.h>
@@ -10,6 +11,7 @@
 #include <Analyzer/SortNode.h>
 #include <Analyzer/TableFunctionNode.h>
 #include <Analyzer/TableNode.h>
+#include <Analyzer/WindowFunctionsUtils.h>
 #include <Common/ErrorCodes.h>
 #include <Common/Exception.h>
 #include <Common/checkStackSize.h>
@@ -794,7 +796,10 @@ BSON::Document StorageMongoDB::buildMongoDBQuery(const ContextPtr & context, Mon
     {
         /// Otherwise it was already checked above.
         /// With `SHUFFLE`, the limit must be applied after shuffling all rows.
-        if (!query_tree.hasGroupBy() && !query_tree.hasLimitBy() && !query_tree.isShuffle())
+        /// With aggregate functions, window functions, `DISTINCT` or `HAVING`, the limit applies to their result, not to the read rows.
+        if (!query_tree.hasGroupBy() && !query_tree.hasLimitBy() && !query_tree.isShuffle()
+            && !query_tree.isDistinct() && !query_tree.hasHaving()
+            && !hasAggregateFunctionNodes(query.query_tree) && !hasWindowFunctionNodes(query.query_tree))
         {
             auto limit_value = limit ? limit->getValue().safeGet<UInt64>() : 0;
             auto offset_value = offset ? offset->getValue().safeGet<UInt64>() : 0;
