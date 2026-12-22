@@ -1,5 +1,6 @@
 #include <Storages/TimeSeries/validateExemplarsQuery.h>
 
+#include <Common/VectorWithMemoryTracking.h>
 #include <DataTypes/DataTypeDateTime64.h>
 #include <Interpreters/StorageID.h>
 #include <Parsers/Prometheus/PrometheusQueryTree.h>
@@ -29,11 +30,11 @@ namespace
 /// The SQL is never run, so it may name a table that doesn't exist.
 void checkConversionToSQL(const PrometheusQueryTree::Node & root, UInt32 time_scale)
 {
-    std::vector<std::unique_ptr<PrometheusQueryTree::Node>> nodes;
+    VectorWithMemoryTracking<std::unique_ptr<PrometheusQueryTree::Node>> nodes;
     const auto * new_root = root.clone(nodes);
     PrometheusQueryEvaluationSettings evaluation_settings;
     evaluation_settings.time_series_storage_id = StorageID{"default", "query_exemplars"};
-    evaluation_settings.table_timestamp_type = std::make_shared<DataTypeDateTime64>(3);
+    evaluation_settings.table_timestamp_type = make_intrusive<DataTypeDateTime64>(3);
     evaluation_settings.use_current_time = true;
     auto checked_query = std::make_shared<PrometheusQueryTree>(std::move(nodes), new_root, time_scale);
     (void)PrometheusQueryToSQL::Converter{checked_query, evaluation_settings}.getSQL();
@@ -42,7 +43,7 @@ void checkConversionToSQL(const PrometheusQueryTree::Node & root, UInt32 time_sc
 /// Prometheus checks the values of parameters and label names only when it evaluates a query, the SQL conversion checks them.
 /// So such an argument is replaced with a constant of the same type, after a non-literal one is checked on its own.
 void replaceParametersWithConstants(
-    PrometheusQueryTree::Node & node, std::vector<std::unique_ptr<PrometheusQueryTree::Node>> & constants, UInt32 time_scale)
+    PrometheusQueryTree::Node & node, VectorWithMemoryTracking<std::unique_ptr<PrometheusQueryTree::Node>> & constants, UInt32 time_scale)
 {
     bool has_scalar_parameter = false;
     size_t first_label_name = node.children.size();
@@ -102,9 +103,9 @@ bool validateExemplarsQuery(const String & query_text)
     };
 
     PrometheusQueryTree query{query_text};
-    std::vector<std::unique_ptr<PrometheusQueryTree::Node>> nodes;
+    VectorWithMemoryTracking<std::unique_ptr<PrometheusQueryTree::Node>> nodes;
     const auto * root = query.getRoot()->clone(nodes);
-    std::vector<std::unique_ptr<PrometheusQueryTree::Node>> constants;
+    VectorWithMemoryTracking<std::unique_ptr<PrometheusQueryTree::Node>> constants;
     bool has_selector = false;
     /// `clone` puts every node after its children, so the arguments of a node are rewritten before the node itself.
     for (auto & node : nodes)
