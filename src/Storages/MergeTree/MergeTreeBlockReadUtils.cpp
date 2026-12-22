@@ -183,9 +183,17 @@ bool injectRequiredColumnsRecursively(
 
     bool result = false;
     for (const auto & identifier : identifiers)
+    {
         result |= injectRequiredColumnsRecursively(
             identifier, storage_snapshot, alter_conversions, data_part_info_for_reader, index_read_tasks,
             options, columns, required_columns, injected_columns);
+
+        /// An input missing in the part is requested as well, so that its lightweight updates are applied before the default is evaluated.
+        if (storage_snapshot->metadata->getColumns().hasPhysical(identifier)
+            && !(alter_conversions && alter_conversions->isColumnRenamed(identifier))
+            && !data_part_info_for_reader.getColumnsDescription().tryGetPhysical(identifier))
+            add_column(identifier);
+    }
 
     return result;
 }

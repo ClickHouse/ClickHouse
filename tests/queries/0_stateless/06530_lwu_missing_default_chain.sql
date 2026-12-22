@@ -15,6 +15,7 @@ ALTER TABLE t_lwu_default_chain ADD COLUMN b UInt64 DEFAULT a + 1;
 UPDATE t_lwu_default_chain SET y = 100 WHERE id = 1;
 
 SELECT id, y, a, b FROM t_lwu_default_chain ORDER BY id;
+SELECT id, b FROM t_lwu_default_chain ORDER BY id;
 SELECT id, b FROM t_lwu_default_chain WHERE a = 101;
 
 UPDATE t_lwu_default_chain SET a = 1000 WHERE id = 2;
