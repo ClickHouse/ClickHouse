@@ -107,23 +107,44 @@ public:
         return it->second;
     }
 
+    /// Tells that the plan has a column with this name. A name with a number, such as `sum_1`, is never made equal
+    /// to a name that a column of the plan keeps. Call it for the columns of the plan before the first `get`.
+    void reserve(const String & plan_name)
+    {
+        const auto base = withoutTablePrefix(plan_name);
+        if (isValidIdentifier(base))
+            kept_names.insert(String(base));
+    }
+
 private:
-    String make(const String & plan_name)
+    static std::string_view withoutTablePrefix(std::string_view plan_name)
     {
         static constexpr std::string_view table_prefix = "__table";
 
-        String base = plan_name;
         const auto dot = plan_name.find('.');
-        const bool has_table_prefix = plan_name.starts_with(table_prefix) && dot != String::npos;
-        if (has_table_prefix)
-            base = plan_name.substr(dot + 1);
+        if (plan_name.starts_with(table_prefix) && dot != std::string_view::npos)
+            return plan_name.substr(dot + 1);
+        return plan_name;
+    }
+
+    String make(const String & plan_name)
+    {
+        const String base(withoutTablePrefix(plan_name));
+        const bool has_table_prefix = base.size() != plan_name.size();
 
         if (isValidIdentifier(base))
         {
-            /// A column as its table names it, or a name from the query: the name stays.
-            if (!has_table_prefix)
-                return base;
-            return makeUnique(base, /*always_numbered=*/ false);
+            if (has_table_prefix)
+                return makeUnique(base, /*always_numbered=*/ false);
+
+            /// A column as its table names it, or a name from the query: the name stays. Without this check a column
+            /// that was not reserved could get the name that another column already has with a number.
+            if (numbered_names.contains(base))
+                throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                    "Plan document: the plan has the column `{}`, and the document already uses this name for another column",
+                    base);
+            kept_names.insert(base);
+            return base;
         }
 
         size_t word_length = 0;
@@ -141,19 +162,30 @@ private:
     String makeUnique(const String & word, bool always_numbered)
     {
         if (!always_numbered && given_names.insert(word).second)
+        {
+            kept_names.insert(word);
             return word;
+        }
 
         for (size_t number = always_numbered ? 1 : 2;; ++number)
         {
             String name = fmt::format("{}_{}", word, number);
-            if (given_names.insert(name).second)
+            if (!kept_names.contains(name) && given_names.insert(name).second)
+            {
+                numbered_names.insert(name);
                 return name;
+            }
         }
     }
 
     MapWithMemoryTracking<String, String> name_of_plan_column;
     /// The names given to the columns that are not table columns as the table names them.
     NameSet given_names;
+    /// The names among them that have a number.
+    NameSet numbered_names;
+    /// The names that columns of the plan have in the document without a number: the name of a table column or a
+    /// name from the query.
+    NameSet kept_names;
 };
 
 String formatExpression(const ASTPtr & ast)
@@ -587,6 +619,7 @@ public:
     {
         checkAllStepsHaveForm(*plan.getRootNode());
         collectStepsThatSaveRows(*plan.getRootNode());
+        reserveNamesOfColumns(plan);
 
         auto result = exportStep(*plan.getRootNode());
         if (partial_sorts_without_final != 0)
@@ -652,6 +685,48 @@ private:
             node_that_saves_rows.emplace(save->getBufferId(), &plan_node);
         for (const auto * child : plan_node.children)
             collectStepsThatSaveRows(*child);
+    }
+
+    /// The names of all columns that the steps of the plan and of the plans of its sets return, see
+    /// `DocumentNames::reserve`.
+    void reserveNamesOfColumns(const QueryPlan & plan)
+    {
+        reserveNamesOfColumns(*plan.getRootNode());
+        /// The walk below does not reach the sets of a plan in `plans_of_sets`: that plan does not have the step with
+        /// its sets.
+        for (const auto & [_, plan_of_set] : plans_of_sets)
+            if (plan_of_set.getRootNode())
+                reserveNamesOfColumns(*plan_of_set.getRootNode());
+
+        forEachSubquerySet(&plan, [this](FutureSetFromSubquery & set)
+        {
+            if (const auto * plan_of_set = planOfSet(set); plan_of_set && plan_of_set->getRootNode())
+                reserveNamesOfColumns(*plan_of_set->getRootNode());
+            return true;
+        });
+    }
+
+    /// The plan that the document gets for a set: the plan in `plans_of_sets`, or the plan that the set still has.
+    const QueryPlan * planOfSet(const FutureSetFromSubquery & set) const
+    {
+        const auto known_plan = plans_of_sets.find(&set);
+        return known_plan != plans_of_sets.end() ? &known_plan->second : set.getQueryPlan();
+    }
+
+    void reserveNamesOfColumns(const QueryPlan::Node & plan_node)
+    {
+        checkStackSize();
+        for (const auto & column : *plan_node.step->getOutputHeader())
+            names.reserve(column.name);
+
+        /// A read does not return a column that only its `PREWHERE` uses, but the document names it.
+        if (const auto * read = typeid_cast<const ReadFromMergeTree *>(plan_node.step.get()))
+            if (const auto prewhere = read->getPrewhereInfo())
+                for (const auto * input : prewhere->prewhere_actions.getInputs())
+                    names.reserve(input->result_name);
+
+        for (const auto * child : plan_node.children)
+            reserveNamesOfColumns(*child);
     }
 
     /// A step that saves its rows returns the rows of its input, and the step that reads the saved rows returns
@@ -857,8 +932,7 @@ private:
     /// Adds the plan of the set to the document. The result of that plan has the columns of the set in their order.
     String exportSet(const FutureSetFromSubquery & set)
     {
-        const auto known_plan = plans_of_sets.find(&set);
-        const auto * plan = known_plan != plans_of_sets.end() ? &known_plan->second : set.getQueryPlan();
+        const auto * plan = planOfSet(set);
         if (!plan || !plan->getRootNode())
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                 "Plan document: the set of an `IN` does not have its plan any more, so it has no form in a plan document");
