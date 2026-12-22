@@ -1,0 +1,32 @@
+<clickhouse>
+    <stateless_worker_server>
+        <enabled>1</enabled>
+        <endpoint>localhost</endpoint>
+    </stateless_worker_server>
+
+    <stateless_worker_client>
+        <enabled>1</enabled>
+        <cluster>default</cluster>
+    </stateless_worker_client>
+
+    <distributed_query>
+        <streaming_exchange_port>9223</streaming_exchange_port>
+        <streaming_exchange_listen_host>0.0.0.0</streaming_exchange_listen_host>
+    </distributed_query>
+
+    <!-- The initiator is not a worker, so every task runs on the current build. -->
+    <remote_servers>
+        <default>
+            <shard>
+                <replica>
+                    <host>worker1</host>
+                    <port>9000</port>
+                </replica>
+                <replica>
+                    <host>worker2</host>
+                    <port>9000</port>
+                </replica>
+            </shard>
+        </default>
+    </remote_servers>
+</clickhouse>
