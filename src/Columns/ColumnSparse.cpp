@@ -175,6 +175,11 @@ std::string_view ColumnSparse::getDataAt(size_t n) const
 
 ColumnPtr ColumnSparse::convertToFullColumnIfSparse() const
 {
+    /// A sparse filter can select exactly the non-default rows. They are already
+    /// contiguous after the default at position zero.
+    if (getNumberOfDefaultRows() == 0)
+        return values->cut(1, _size);
+
     return values->createWithOffsets(getOffsetsData(), *createColumnConst(values, 0), _size, /*shift=*/ 1);
 }
 

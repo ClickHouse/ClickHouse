@@ -89,8 +89,9 @@ public:
         UnorderedMapWithMemoryTracking<ColumnPtr, ColumnPtr, std::hash<boost::intrusive_ptr<const IColumn>>> transformed_indexes;
     };
 
-    /// Controls how to repeat ordinary columns. Constants stay constant, and already
-    /// replicated columns repeat their indexes in every mode.
+    /// Controls how to repeat ordinary columns. Every mode returns the original columns
+    /// when each row occurs exactly once. Otherwise, constants stay constant and already
+    /// replicated columns repeat their indexes.
     enum class Replication
     {
         Eager,
@@ -112,6 +113,7 @@ public:
     private:
         IColumn::OffsetsView offsets;
         Replication mode;
+        bool is_identity;
         ColumnPtr indexes;
         Transform replicate;
     };

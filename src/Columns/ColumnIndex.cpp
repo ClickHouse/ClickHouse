@@ -473,7 +473,7 @@ ColumnIndex::Compaction ColumnIndex::buildCompaction(size_t indexed_data_size) c
 
     auto filter = buildUsedRowsFilter(indexed_data_size);
     if (!filter)
-        return {.compact_indexes = getIndexes(), .compact_size = indexed_data_size, .selection = std::monostate{}};
+        return keepAllValues(indexed_data_size);
 
     ColumnIndex compact_column_index(IColumn::mutate(getIndexes()));
     const size_t compact_size = compact_column_index.compactIndexes(*filter, indexed_data_size);

@@ -143,6 +143,12 @@ public:
     /// number of stored values. Call `Compaction::apply` on each column sharing these indexes.
     [[nodiscard]] Compaction buildCompaction(size_t indexed_data_size) const;
 
+    /// Reuse the indexes unchanged, including when some stored values are unreferenced.
+    [[nodiscard]] Compaction keepAllValues(size_t indexed_data_size) const
+    {
+        return {.compact_indexes = getIndexes(), .compact_size = indexed_data_size, .selection = std::monostate{}};
+    }
+
     /// Visit each stored position at its first use in `[row_begin, row_end)`. The `seen` array
     /// needs one flag per stored value (`indexed_data_size`). In the example above,
     /// `forEachFirstReference(4, 0, 6, callback)` calls `callback(0, 2)` for `Rome`, then

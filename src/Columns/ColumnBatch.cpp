@@ -6,6 +6,7 @@
 #include <Common/typeid_cast.h>
 
 #include <algorithm>
+#include <ranges>
 
 namespace DB
 {
@@ -68,12 +69,17 @@ void ColumnBatch::permute(IColumn::PermutationView permutation, size_t limit)
 ColumnBatch::Replicator::Replicator(IColumn::OffsetsView offsets_, Replication mode_)
     : offsets(offsets_)
     , mode(mode_)
+    , is_identity(offsets.empty() || (offsets.back() == offsets.size()
+        && std::ranges::equal(offsets, std::views::iota(size_t{1}, offsets.size() + 1))))
     , replicate([offsets_](const ColumnPtr & column) { return column->replicate(offsets_); })
 {
 }
 
 ColumnPtr ColumnBatch::Replicator::apply(const ColumnPtr & column)
 {
+    if (is_identity)
+        return column;
+
     if (mode == Replication::Eager || column->isReplicated() || column->isConst()
         || (mode == Replication::Lazy && !ColumnReplicated::isUsefulFor(*column)))
         return replicate.apply(column);
@@ -163,16 +169,16 @@ ReplicatedGroups findReplicatedGroups(std::span<const ColumnBatch::Slice> slices
 }
 
 void concatenateReplicatedGroup(
-    std::span<const ColumnBatch::Slice> slices, std::span<const size_t> positions, bool shared_values, Columns & result)
+    std::span<ColumnBatch::Slice> slices, std::span<const size_t> positions, bool shared_values, Columns & result)
 {
     auto replicated = [](const ColumnBatch::Slice & slice, size_t position) -> const ColumnReplicated &
     {
         return assert_cast<const ColumnReplicated &>(*slice.columns[position]);
     };
 
-    ColumnIndex indexes;
     if (shared_values)
     {
+        ColumnIndex indexes;
         for (const auto & slice : slices)
             indexes.insertIndexesRange(*replicated(slice, positions.front()).getIndexesColumn(), slice.offset, slice.length);
         for (size_t position : positions)
@@ -180,46 +186,53 @@ void concatenateReplicatedGroup(
         return;
     }
 
-    /// With different values, compact each slice and shift its indexes past the values
-    /// already appended. After `[Paris, Rome]`, a slice with values `[London]` and
-    /// indexes `[0, 0]` appends indexes `[2, 2]`.
-    MutableColumns nested_columns;
-    nested_columns.reserve(positions.size());
-    for (size_t position : positions)
-        nested_columns.push_back(replicated(slices.front(), position).getNestedColumn()->cloneEmpty());
-
-    /// Whole slices that keep all values give an exact size for the nested buffers. Stop at
-    /// the first selection so only one set of remapped indexes needs to be kept in memory.
-    VectorWithMemoryTracking<ColumnIndex::Compaction> prepared;
-    for (const auto & slice : slices)
+    /// Filtering copies each selected value twice, first into a temporary column and
+    /// then into the result. For whole columns with at least half the positions in use,
+    /// copying all values once also avoids remapping the indexes.
+    const bool keep_values = std::ranges::all_of(slices, [&](const ColumnBatch::Slice & slice)
     {
         const auto & first = replicated(slice, positions.front());
-        if (slice.length != first.size())
-            break;
-        prepared.push_back(first.buildCompaction());
-        if (!prepared.back().keepsAllRows())
-            break;
-    }
-    if (prepared.size() == slices.size() && prepared.back().keepsAllRows())
+        const size_t values = first.getNestedColumn()->size();
+        return slice.length == first.size() && (!values || !first.referencesAtMost((values - 1) / 2));
+    });
+    const auto select = [&](const ColumnBatch::Slice & slice)
     {
-        VectorWithMemoryTracking<ColumnPtr> sources;
-        sources.reserve(slices.size());
-        for (size_t i = 0; i < positions.size(); ++i)
+        const auto & first = replicated(slice, positions.front());
+        return keep_values
+            ? first.getIndexes().keepAllValues(first.getNestedColumn()->size())
+            : first.buildCompaction(slice.offset, slice.length);
+    };
+
+    /// Release the first slice's wrappers so we can append directly to its values
+    /// and indexes when they have no other owners.
+    auto & front = slices.front();
+    auto initial = select(front);
+    slices = slices.subspan(1);
+    MutableColumns nested_columns;
+    nested_columns.reserve(positions.size());
+    VectorWithMemoryTracking<ColumnPtr> sources;
+    for (size_t position : positions)
+    {
+        auto values = initial.apply(replicated(front, position).getNestedColumn());
+        front.columns[position].reset();
+        auto column = IColumn::mutate(std::move(values));
+        if (keep_values)
         {
             sources.clear();
             for (const auto & slice : slices)
-                sources.push_back(replicated(slice, positions[i]).getNestedColumn());
-            nested_columns[i]->prepareForSquashing(sources, /* factor */ 1);
+                sources.push_back(replicated(slice, position).getNestedColumn());
+            column->prepareForSquashing(sources, /* factor */ 1);
         }
+        nested_columns.push_back(std::move(column));
     }
+    ColumnIndex indexes(IColumn::mutate(std::move(initial.compact_indexes)));
 
-    for (size_t slice_index = 0; slice_index < slices.size(); ++slice_index)
+    /// Shift each slice's indexes past the values already appended. After `[Paris, Rome]`,
+    /// a slice with values `[London]` and indexes `[0, 0]` appends indexes `[2, 2]`.
+    for (const auto & slice : slices)
     {
-        const auto & slice = slices[slice_index];
         const auto & first = replicated(slice, positions.front());
-        const auto compact = slice_index < prepared.size()
-            ? std::move(prepared[slice_index])
-            : first.buildCompaction(slice.offset, slice.length);
+        const auto compact = select(slice);
         if (!compact.compact_size)
             continue;
 
