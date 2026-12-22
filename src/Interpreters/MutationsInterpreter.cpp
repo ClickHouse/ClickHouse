@@ -1469,6 +1469,8 @@ void MutationsInterpreter::prepare(bool dry_run)
                         affected_materialized.emplace(mat_column);
             }
 
+            const auto storage_id = source.getStorage()->getStorageID();
+
             for (const auto & [column_name, update_expr] : column_to_update)
             {
                 /// When doing UPDATE column = expression WHERE condition
@@ -1480,6 +1482,9 @@ void MutationsInterpreter::prepare(bool dry_run)
                 /// example: type is UInt64, UPDATE x = -1 or UPDATE x = x - 1.
                 ///
                 /// Outer CAST is added just in case if we don't trust the returning type of 'if'.
+                ///
+                /// The column is qualified with the table, so that an alias with the same name
+                /// in the command does not replace it, example: UPDATE x = 1 WHERE (y AS x) = 0.
 
                 DataTypePtr type;
                 if (auto physical_column = columns_desc.tryGetPhysical(column_name))
@@ -1497,6 +1502,8 @@ void MutationsInterpreter::prepare(bool dry_run)
                 }
 
                 auto type_literal = make_intrusive<ASTLiteral>(type->getName());
+                auto column_identifier = make_intrusive<ASTIdentifier>(
+                    std::vector<String>{storage_id.database_name, storage_id.table_name, column_name});
                 ASTPtr condition = base_condition ? base_condition->clone() : nullptr;
 
                 /// Nested validation still has to run for rows selected by the prefilter.
@@ -1546,7 +1553,7 @@ void MutationsInterpreter::prepare(bool dry_run)
                             makeASTFunction("_CAST",
                                 update_expr->clone(),
                                 type_literal),
-                            make_intrusive<ASTIdentifier>(column_name));
+                            column_identifier);
                     }
                     else
                     {
@@ -1563,7 +1570,7 @@ void MutationsInterpreter::prepare(bool dry_run)
                             makeASTFunction("_CAST",
                                 update_expr->clone(),
                                 type_literal),
-                            make_intrusive<ASTIdentifier>(column_name)),
+                            column_identifier),
                         type_literal);
                 }
 
