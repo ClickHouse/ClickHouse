@@ -1225,8 +1225,9 @@ static void convertNotEqualsChainToNotIn(
         }
 
         QueryTreeNodePtr expression_node = expression.node;
-        if (auto uint8_type = replaceBoolWithUInt8(expression_node->getResultType()))
-            expression_node = createCastFunction(expression_node, std::move(uint8_type), context);
+        auto uint8_expression_type = replaceBoolWithUInt8(expression_node->getResultType());
+        if (uint8_expression_type)
+            expression_node = createCastFunction(expression_node, uint8_expression_type, context);
 
         /// A `Bool` inside a `Tuple`, `Array` and so on.
         if (hasBoolInTypeTree(expression_node->getResultType()))
@@ -1280,6 +1281,10 @@ static void convertNotEqualsChainToNotIn(
 
             /// A `Bool` inside a `Tuple` constant is normalized in the set.
             if (hasBoolInTypeTree(literal_type))
+                all_constants_convert_losslessly = false;
+
+            /// A string compared with a `Bool` is parsed as `Bool`, with `bool_true_representation` and so on, not as `UInt8`.
+            if (uint8_expression_type && isStringOrFixedString(removeNullable(removeLowCardinality(literal_type))))
                 all_constants_convert_losslessly = false;
         }
 
@@ -3061,8 +3066,9 @@ private:
             }
 
             QueryTreeNodePtr expression_node = expression.node;
-            if (auto uint8_type = replaceBoolWithUInt8(expression_node->getResultType()))
-                expression_node = createCastFunction(expression_node, std::move(uint8_type), getContext());
+            auto uint8_expression_type = replaceBoolWithUInt8(expression_node->getResultType());
+            if (uint8_expression_type)
+                expression_node = createCastFunction(expression_node, uint8_expression_type, getContext());
 
             /// A `Bool` inside a `Tuple`, `Array` and so on.
             if (hasBoolInTypeTree(expression_node->getResultType()))
@@ -3125,6 +3131,10 @@ private:
 
                 /// A `Bool` inside a `Tuple` constant is normalized in the set.
                 if (hasBoolInTypeTree(literal_type))
+                    all_constants_convert_losslessly = false;
+
+                /// A string compared with a `Bool` is parsed as `Bool`, with `bool_true_representation` and so on, not as `UInt8`.
+                if (uint8_expression_type && isStringOrFixedString(removeNullable(removeLowCardinality(literal_type))))
                     all_constants_convert_losslessly = false;
 
                 if (anyInTypeTree(*literal->getResultType(), loses_type_in_field))
