@@ -68,7 +68,7 @@ public:
 
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
     {
-        checkGeometryArgumentIsNotPoint(getGeometryKind(arguments[0].type), getName());
+        checkGeometryArgumentIsNotPoint(getGeometryKind(arguments[0]), getName());
         return make_intrusive<DataTypeFloat64>();
     }
 

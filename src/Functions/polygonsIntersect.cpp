@@ -50,7 +50,7 @@ public:
 
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
     {
-        checkGeometryArgumentsAreAreal(getGeometryKind(arguments[0].type), getGeometryKind(arguments[1].type), getName());
+        checkGeometryArgumentsAreAreal(getGeometryKind(arguments[0]), getGeometryKind(arguments[1]), getName());
         return make_intrusive<DataTypeUInt8>();
     }
 

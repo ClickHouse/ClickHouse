@@ -53,7 +53,7 @@ public:
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
     {
         /// A non-geometry argument is refused during analysis, not only once a row reaches `executeImpl`.
-        checkGeometryArgumentIsGeometry(arguments[0].type);
+        checkGeometryArgumentIsGeometry(arguments[0]);
         return make_intrusive<DataTypeString>();
     }
 

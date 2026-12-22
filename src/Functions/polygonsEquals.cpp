@@ -70,7 +70,7 @@ public:
 
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
     {
-        checkGeometryArgumentsAreNotPoints(getGeometryKind(arguments[0].type), getGeometryKind(arguments[1].type), getName());
+        checkGeometryArgumentsAreNotPoints(getGeometryKind(arguments[0]), getGeometryKind(arguments[1]), getName());
         return make_intrusive<DataTypeUInt8>();
     }
 
