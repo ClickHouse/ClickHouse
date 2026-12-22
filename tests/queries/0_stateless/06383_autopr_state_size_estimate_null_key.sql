@@ -18,9 +18,9 @@ INSERT INTO t SELECT NULL, randomString(256) FROM numbers(5000);
 INSERT INTO t SELECT NULL, randomString(256) FROM numbers(5000);
 
 SELECT k, groupArray(s) FROM t GROUP BY k FORMAT Null
-    SETTINGS log_comment='06974_autopr_state_size_estimate_null_key_single_level', group_by_two_level_threshold=0, group_by_two_level_threshold_bytes=0;
+    SETTINGS log_comment='06383_autopr_state_size_estimate_null_key_single_level', group_by_two_level_threshold=0, group_by_two_level_threshold_bytes=0;
 SELECT k, groupArray(s) FROM t GROUP BY k FORMAT Null
-    SETTINGS log_comment='06974_autopr_state_size_estimate_null_key_two_level', group_by_two_level_threshold=1, group_by_two_level_threshold_bytes=1;
+    SETTINGS log_comment='06383_autopr_state_size_estimate_null_key_two_level', group_by_two_level_threshold=1, group_by_two_level_threshold_bytes=1;
 
 SET enable_parallel_replicas=0, automatic_parallel_replicas_mode=0;
 
@@ -30,7 +30,7 @@ SYSTEM FLUSH LOGS query_log;
 SELECT log_comment, ProfileEvents['RuntimeDataflowStatisticsOutputBytes'] BETWEEN 2e6 AND 3.5e6
 FROM system.query_log
 WHERE (event_date >= yesterday()) AND (event_time >= (NOW() - toIntervalMinute(15))) AND (current_database = currentDatabase())
-    AND (log_comment LIKE '06974_autopr_state_size_estimate_null_key_%') AND (type = 'QueryFinish')
+    AND (log_comment LIKE '06383_autopr_state_size_estimate_null_key_%') AND (type = 'QueryFinish')
 ORDER BY log_comment;
 
 DROP TABLE t;
