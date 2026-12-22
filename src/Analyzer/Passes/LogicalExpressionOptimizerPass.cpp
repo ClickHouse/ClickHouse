@@ -11,12 +11,14 @@
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/SortNode.h>
 #include <Analyzer/Utils.h>
+#include <Common/DateLUT.h>
 #include <Common/FieldAccurateComparison.h>
 #include <Common/NaNUtils.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Core/AccurateComparison.h>
 #include <Core/Settings.h>
+#include <DataTypes/DataTypeDateTime.h>
 #include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeDynamic.h>
 #include <DataTypes/DataTypeLowCardinality.h>
@@ -619,6 +621,18 @@ static std::optional<Field> tryConvertToColumnType(const ConstantNode * constant
 
     if (from_type->equals(*expr_type))
         return constant_node->getValue();
+
+    /// Comparing `Date32` with `DateTime` promotes both to `DateTime64(0)` in the session time zone.
+    /// A constant can round-trip in the `DateTime` zone but represent a different midnight there.
+    const auto column_type = removeLowCardinalityAndNullable(expr_type);
+    const auto constant_type = removeLowCardinalityAndNullable(from_type);
+    if (isDate32(column_type) || isDate32(constant_type))
+    {
+        const auto & other_type = isDate32(column_type) ? constant_type : column_type;
+        const auto * date_time = typeid_cast<const DataTypeDateTime *>(other_type.get());
+        if (date_time && &date_time->getTimeZone() != &DateLUT::instance())
+            return std::nullopt;
+    }
 
     /// The constant becomes a bound the fold compares exactly, so a lossy conversion forgoes the fold.
     auto converted = tryConvertFieldToTypeExact(constant_node->getValue(), *expr_type, from_type.get());
