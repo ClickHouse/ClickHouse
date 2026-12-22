@@ -1,7 +1,6 @@
 #pragma once
 
 #include <AggregateFunctions/IAggregateFunction_fwd.h>
-#include <Columns/ColumnIndex.h>
 #include <Columns/ColumnSparse.h>
 #include <Columns/ColumnsNumber.h>
 #include <Core/ColumnNumbers.h>
@@ -40,6 +39,7 @@ class Arena;
 class ReadBuffer;
 class WriteBuffer;
 class IColumn;
+class ColumnIndex;
 class IDataType;
 
 using DataTypes = VectorWithMemoryTracking<DataTypePtr>;
@@ -453,14 +453,14 @@ public:
     /// As in `addBatch`, `places[i]` selects the group for logical row `i`. The arguments
     /// come from position `value_indexes[i]` in each of the stored `columns`. Two rows can
     /// therefore add the same value to different groups without copying it.
-    virtual void addBatchIndexed(
+    void addBatchIndexed(
         size_t row_begin,
         size_t row_end,
         AggregateDataPtr * places,
         size_t place_offset,
         const IColumn ** columns,
         const ColumnIndex & value_indexes,
-        Arena * arena) const = 0;
+        Arena * arena) const;
 
     virtual void mergeBatch(
         size_t row_begin,
@@ -492,13 +492,13 @@ public:
 
     /// Like `addBatchIndexed` with one aggregate state for the entire range.
     /// The caller handles functions that can share the first occurrence of each position.
-    virtual void addBatchIndexedSinglePlace(
+    void addBatchIndexedSinglePlace(
         size_t row_begin,
         size_t row_end,
         AggregateDataPtr __restrict place,
         const IColumn ** columns,
         const ColumnIndex & value_indexes,
-        Arena * arena) const = 0;
+        Arena * arena) const;
 
     /** The same for single place when need to aggregate only filtered data.
       * Instead of using an if-column, the condition is combined inside the null_map
@@ -856,44 +856,6 @@ public:
 
             place += total_size_of_state;
         }
-    }
-
-    void addBatchIndexed(
-        size_t row_begin,
-        size_t row_end,
-        AggregateDataPtr * places,
-        size_t place_offset,
-        const IColumn ** columns,
-        const ColumnIndex & value_indexes,
-        Arena * arena) const override
-    {
-        /// Two consecutive rows can reuse the same value but belong to different groups.
-        /// Skip a repeat only if both the destination state and the argument position match.
-        const bool skips_repeats = this->getRowSelection().ignoresRepeatedRows();
-        value_indexes.visitIndexes([&](const auto & indexes)
-        {
-            for (size_t i = row_begin; i < row_end; ++i)
-            {
-                if (!places[i] || (skips_repeats && i > row_begin && places[i] == places[i - 1] && indexes[i] == indexes[i - 1]))
-                    continue;
-                static_cast<const Derived *>(this)->add(places[i] + place_offset, columns, indexes[i], arena);
-            }
-        });
-    }
-
-    void addBatchIndexedSinglePlace(
-        size_t row_begin,
-        size_t row_end,
-        AggregateDataPtr __restrict place,
-        const IColumn ** columns,
-        const ColumnIndex & value_indexes,
-        Arena * arena) const override
-    {
-        value_indexes.visitIndexes([&](const auto & indexes)
-        {
-            for (size_t i = row_begin; i < row_end; ++i)
-                static_cast<const Derived *>(this)->add(place, columns, indexes[i], arena);
-        });
     }
 
     void addBatchSparse(

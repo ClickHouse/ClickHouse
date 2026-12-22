@@ -2,6 +2,7 @@
 #include <cstring>
 #include <span>
 #include <type_traits>
+#include <variant>
 
 #include <Common/Arena.h>
 #include <Common/HashTable/HashTableKeyHolder.h>
@@ -83,22 +84,19 @@ namespace
     }
 }
 
-template <typename Method, typename State>
-AdaptiveStagedBytes NO_INLINE Aggregator::appendDelayedRecords(
-    const PreparedAggregateInputs & inputs,
+/// Share the writer across hash methods with the same record format. Only byte-staged keys
+/// need the probe state to read the original key columns.
+template <typename RecordKey, typename Format, typename State>
+static AdaptiveStagedBytes NO_INLINE appendRecords(
+    const Format & record_format,
+    const AdaptiveArgumentLayout * adaptive_argument_layout,
+    std::span<const PreparedAggregateArgument> columns,
     AdaptiveAggregationProducer & adaptive,
-    State & local_find_state,
-    Arena & scratch_pool) const
+    State && local_find_state,
+    Arena & scratch_pool)
 {
-    using RecordKey = AdaptiveRecordKey<Method>;
-
-    /// The writer reads the row of every slot of every record.
-    adaptive.misses.fillSlotRows();
     const auto & misses = adaptive.misses;
     const size_t total = misses.size();
-    if (!total)
-        return {};
-
     auto & partitions = *adaptive.partitions;
     const AdaptivePartitionLayout layout = adaptive.session->layout;
     const auto * hashes = misses.getHashes().data();
@@ -242,7 +240,7 @@ AdaptiveStagedBytes NO_INLINE Aggregator::appendDelayedRecords(
 
         /// Stage whole arguments at the selected rows. For example, the drain of `sumArray`
         /// needs each array before it can pass its elements to `sum`.
-        const StagedArgumentSources sources(argument_layout, misses, inputs.stagingArguments());
+        const StagedArgumentSources sources(argument_layout, misses, columns);
         const std::span<const StagedArgumentSource> arguments = sources.byPosition();
         StagedVariableArgumentsWriter variable_arguments(argument_layout, arguments);
         /// The divergence byte of each record, which names the sharing slots whose slot fields the record
@@ -334,33 +332,56 @@ AdaptiveStagedBytes NO_INLINE Aggregator::appendDelayedRecords(
         }
     };
 
-    visitStagedRecordFormat<Method>(
-        adaptive_argument_layout.get(),
-        is_simple_count,
-        adaptive_packed_key_bytes,
-        [&]<typename Record>(const Record & format) ALWAYS_INLINE
-        {
-            const auto append = [&]<bool with_positions>(std::bool_constant<with_positions> positions) ALWAYS_INLINE
-            {
-                if constexpr (Record::with_arguments)
-                    append_argument_records(format, positions);
-                else
-                    append_key_records(format, positions);
-            };
-            if (record_positions)
-            {
-                append(std::true_type{});
-                tails->recordsWritten(format);
-            }
-            else
-                append(std::false_type{});
-        });
+    const auto append = [&]<bool with_positions>(std::bool_constant<with_positions> positions) ALWAYS_INLINE
+    {
+        if constexpr (Format::with_arguments)
+            append_argument_records(record_format, positions);
+        else
+            append_key_records(record_format, positions);
+    };
+    if (record_positions)
+    {
+        append(std::true_type{});
+        tails->recordsWritten(record_format);
+    }
+    else
+        append(std::false_type{});
+
     /// The kernel and the writer decide on keeping the key bytes from the same state, and every kept byte belongs to
     /// exactly one record, or to all the records of a constant key.
     chassert(!batch_keeps_key_bytes
         || misses.getKeys().size() == (keys_are_const ? key_size_of(0) : static_cast<size_t>(kept_key_bytes - staged_keys)));
 
     return {.key_bytes = key_bytes, .record_bytes = record_bytes};
+}
+
+template <typename Method, typename State>
+AdaptiveStagedBytes NO_INLINE Aggregator::appendDelayedRecords(
+    const PreparedAggregateInputs & inputs,
+    AdaptiveAggregationProducer & adaptive,
+    State & local_find_state,
+    Arena & scratch_pool) const
+{
+    using RecordKey = AdaptiveRecordKey<Method>;
+
+    /// The writer reads the row of every slot of every record.
+    adaptive.misses.fillSlotRows();
+    if (adaptive.misses.empty())
+        return {};
+
+    const auto * layout = adaptive_argument_layout.get();
+    const auto columns = inputs.stagingArguments();
+    return visitStagedRecordFormat<Method>(
+        layout,
+        is_simple_count,
+        adaptive_packed_key_bytes,
+        [&](const auto & format) ALWAYS_INLINE
+        {
+            if constexpr (adaptive_key_stages_bytes<RecordKey>)
+                return appendRecords<RecordKey>(format, layout, columns, adaptive, local_find_state, scratch_pool);
+            else
+                return appendRecords<RecordKey>(format, layout, columns, adaptive, std::monostate{}, scratch_pool);
+        });
 }
 
 #define M(NAME) \

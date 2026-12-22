@@ -47,6 +47,47 @@ struct IndexedKeyMemo
     PaddedPODArray<UInt32> position_first_rows;
     PaddedPODArray<UInt32> counted_positions;
 
+    /// Counts positions independently of the hash method and the action taken for each key.
+    template <bool skip_marked_rows>
+    void countPositions(const ColumnIndex & index, size_t positions, size_t row_begin, size_t row_end, const UInt8 * skip_rows)
+    {
+        if (position_first_rows.size() < positions)
+            position_first_rows.resize(positions);
+        if (position_counts.size() < positions)
+            position_counts.resize_fill(positions, 0);
+
+        index.visitIndexes([&](const auto & indexes)
+        {
+            const auto count_row = [&](size_t row) ALWAYS_INLINE
+            {
+                const auto position = indexes[row];
+                if (position_counts[position] == 0)
+                {
+                    counted_positions.push_back(static_cast<UInt32>(position));
+                    position_first_rows[position] = static_cast<UInt32>(row - row_begin);
+                }
+                ++position_counts[position];
+            };
+
+            size_t row = row_begin;
+            if constexpr (skip_marked_rows)
+            {
+                for (; row + 64 <= row_end; row += 64)
+                    for (UInt64 kept = ~bytes64MaskToBits64Mask(skip_rows + row); kept; kept &= kept - 1)
+                        count_row(row + std::countr_zero(kept));
+            }
+            for (; row < row_end; ++row)
+            {
+                if constexpr (skip_marked_rows)
+                {
+                    if (skip_rows[row])
+                        continue;
+                }
+                count_row(row);
+            }
+        });
+    }
+
     [[nodiscard]] size_t allocatedBytes() const
     {
         /// An empty, never allocated `PaddedPODArray` points at static padding.
@@ -395,14 +436,9 @@ public:
     template <bool skip_marked_rows = false, typename F>
     void forEachPositionCount(size_t row_begin, size_t row_end, F && f, const UInt8 * skip_rows = nullptr)
     {
-        const size_t positions = source.positionsCount();
         auto & counts = memo->position_counts;
         auto & first_rows = memo->position_first_rows;
         auto & counted = memo->counted_positions;
-        if (first_rows.size() < positions)
-            first_rows.resize(positions);
-        if (counts.size() < positions)
-            counts.resize_fill(positions, 0);
 
         /// An external memo can outlive a failed insertion. Record each position before
         /// changing its count so allocation failures also leave the scratch reusable.
@@ -411,36 +447,7 @@ public:
             for (const UInt32 position : counted)
                 counts[position] = 0;
         });
-        source.getIndexes().visitIndexes([&](const auto & indexes)
-        {
-            const auto count_row = [&](size_t row) ALWAYS_INLINE
-            {
-                const auto position = indexes[row];
-                if (counts[position] == 0)
-                {
-                    counted.push_back(static_cast<UInt32>(position));
-                    first_rows[position] = static_cast<UInt32>(row - row_begin);
-                }
-                ++counts[position];
-            };
-
-            size_t row = row_begin;
-            if constexpr (skip_marked_rows)
-            {
-                for (; row + 64 <= row_end; row += 64)
-                    for (UInt64 kept = ~bytes64MaskToBits64Mask(skip_rows + row); kept; kept &= kept - 1)
-                        count_row(row + std::countr_zero(kept));
-            }
-            for (; row < row_end; ++row)
-            {
-                if constexpr (skip_marked_rows)
-                {
-                    if (skip_rows[row])
-                        continue;
-                }
-                count_row(row);
-            }
-        });
+        memo->template countPositions<skip_marked_rows>(source.getIndexes(), source.positionsCount(), row_begin, row_end, skip_rows);
 
         size_t counted_rows = 0;
         for (const UInt32 position : counted)

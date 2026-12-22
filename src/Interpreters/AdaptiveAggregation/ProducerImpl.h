@@ -22,7 +22,6 @@
 
 namespace ProfileEvents
 {
-    extern const Event AggregationOptimizedEqualRangesOfKeys;
     extern const Event ReplicatedColumnsRepeatedRowsSkipped;
 }
 
