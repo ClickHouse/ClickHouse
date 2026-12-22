@@ -5,6 +5,7 @@
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <DataTypes/DataTypeDynamic.h>
+#include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesBinaryEncoding.h>
@@ -265,6 +266,11 @@ ColumnPtr ExecutableFunctionDynamicAdaptor::executeImpl(const ColumnsWithTypeAnd
         /// In this case we return Nullable of this type (because Dynamic can contain NULLs).
         if (!isDynamic(result_type))
         {
+            /// LowCardinality cannot be inside Nullable, so without this the null-mask would not be applied
+            /// and the rows with NULLs would get default values.
+            nested_result = nested_result->convertToFullColumnIfLowCardinality();
+            nested_result_type = removeLowCardinality(nested_result_type);
+
             /// Expand filtered result. If it's already Nullable, it will be filled with NULLs.
             nested_result = expandColumnByFilter(std::move(nested_result), filter);
             /// If result wasn't Nullable, create null-mask from filter and make it Nullable.
@@ -285,9 +291,8 @@ ColumnPtr ExecutableFunctionDynamicAdaptor::executeImpl(const ColumnsWithTypeAnd
             return nested_result;
         }
 
-        /// If the result of nested function is Variant type, we cannot use it as single variant inside Dynamic.
-        /// In this case we cast the result to Dynamic result type.
-        if (isVariant(nested_result_type))
+        /// Cast types that cannot be stored directly as variants inside Dynamic.
+        if (isVariant(nested_result_type) || nested_result_type->isLowCardinalityNullable())
         {
             nested_result = castColumn(ColumnWithTypeAndName{nested_result, nested_result_type, ""}, result_type);
             nested_result_type = result_type;

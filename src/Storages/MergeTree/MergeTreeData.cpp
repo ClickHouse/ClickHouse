@@ -8848,7 +8848,7 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
     if (!columns_to_check_conversion.empty())
     {
         auto old_header = old_metadata.getSampleBlock();
-        performRequiredConversions(old_header, columns_to_check_conversion, local_context, new_metadata.getColumns().getDefaults(), true);
+        performRequiredConversions(old_header, columns_to_check_conversion, local_context, new_metadata.getColumns(), true);
     }
 
     if (old_metadata.hasSettingsChanges())
@@ -10401,13 +10401,23 @@ MergeTreeData::getColumnDefaultnessStatsUnavailableReason(ContextPtr query_conte
 bool MergeTreeData::hasEnabledMaskingPolicies(const ContextPtr & query_context) const
 {
 #if CLICKHOUSE_CLOUD
-    auto storage_id = getStorageID();
+    return hasEnabledMaskingPolicies(getStorageID(), query_context);
+#else
+    /// Masking policies only exist in the Cloud build.
+    (void)query_context;
+    return false;
+#endif
+}
+
+bool MergeTreeData::hasEnabledMaskingPolicies(const StorageID & storage_id, const ContextPtr & query_context)
+{
+#if CLICKHOUSE_CLOUD
     if (!storage_id.hasDatabase())
         return false;
     auto masking_policies = query_context->getAccess()->getEnabledMaskingPolicies();
     return masking_policies && masking_policies->hasPolicies(storage_id.getDatabaseName(), storage_id.getTableName());
 #else
-    /// Masking policies only exist in the Cloud build.
+    (void)storage_id;
     (void)query_context;
     return false;
 #endif

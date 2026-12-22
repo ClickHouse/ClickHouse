@@ -193,17 +193,6 @@ static bool subtreeHasUnshippableRead(const QueryPlan::Node * node)
     return false;
 }
 
-static bool subtreeHasNonClonableSets(const QueryPlan::Node * node)
-{
-    if (const auto * delayed = typeid_cast<const DelayedCreatingSetsStep *>(node->step.get());
-        delayed && !delayed->getSets().empty())
-        return true;
-    for (const auto * child : node->children)
-        if (subtreeHasNonClonableSets(child))
-            return true;
-    return false;
-}
-
 /// A fragment is cloned and then serialized, so every step in it must be serializable. Checking that
 /// generically (instead of enumerating step types) keeps new non-serializable steps out automatically:
 /// a prepared-lookup join (JoinStepLogicalLookup) and correlated-subquery decorrelation (which buffers a
@@ -211,10 +200,6 @@ static bool subtreeHasNonClonableSets(const QueryPlan::Node * node)
 /// are consumed when the fragment is built (see ConvertToDistributedVisitor) and never get serialized.
 static bool subtreeIsShippable(const QueryPlan::Node * node)
 {
-    /// `QueryPlan::cloneSubtree` rejects a `DelayedCreatingSetsStep` holding single-use set sources.
-    if (subtreeHasNonClonableSets(node))
-        return false;
-
     const auto ignore_split_marker
         = [](const IQueryPlanStep & step) { return typeid_cast<const ParallelReplicasSplitStep *>(&step) != nullptr; };
 
@@ -467,8 +452,11 @@ public:
     {
     }
 
-    bool visitTopDownImpl(QueryPlan::Node *, QueryPlan::Node *)
+    bool visitTopDownImpl(QueryPlan::Node * current_node, QueryPlan::Node *)
     {
+        /// A set of a subquery that returns no rows is not built, see `removeSetsOfAlwaysFalseScope`. Before any split is lifted, so
+        /// that a fragment does not ship such a set.
+        removeSetsOfAlwaysFalseScope(*current_node, nodes);
         return true;
     }
 
@@ -522,7 +510,13 @@ public:
         /// Only the broadcast side needs this: everything under a split marker was already validated when
         /// the marker was planted, or by a nested lift.
         const auto broadcast_side = coordinated_side == JoinSide::Left ? JoinSide::Right : JoinSide::Left;
-        if (subtreeHasUnshippableRead(node->children[static_cast<size_t>(broadcast_side)]))
+        auto * broadcast_child = node->children[static_cast<size_t>(broadcast_side)];
+        if (subtreeHasUnshippableRead(broadcast_child))
+            return;
+
+        /// A set that cannot be shipped would make the whole fragment local, see `ConvertToDistributedVisitor`, so the join
+        /// stays local and the coordinated read is distributed.
+        if (fragmentHasUnshippableSubquerySet(broadcast_child, optimization_settings.network_transfer_limits))
             return;
 
         auto & join_node = nodes.emplace_back();
@@ -594,6 +588,18 @@ public:
         {
             /// Move the split step above the expression/filter step and update its header to match
             /// the new child, since the split step just passes data through.
+            std::swap(current_node->step, parent_node->step);
+            parent_node->step->updateInputHeader(current_node->step->getOutputHeader());
+            return;
+        }
+
+        /// The step that builds the sets of a subquery goes to the fragment, so that the split goes on to the aggregation, the
+        /// join or the sort above the subquery. The local replica builds the sets in its copy of the fragment, and every remote
+        /// replica builds its own from the plans that the fragment carries, see `QueryPlan::serializeSets`. A fragment with a set
+        /// that cannot be shipped stays local, see `ConvertToDistributedVisitor`, so the split is not lifted then.
+        if (typeid_cast<const DelayedCreatingSetsStep *>(parent_step)
+            && !fragmentHasUnshippableSubquerySet(current_node->children.front(), optimization_settings.network_transfer_limits))
+        {
             std::swap(current_node->step, parent_node->step);
             parent_node->step->updateInputHeader(current_node->step->getOutputHeader());
             return;
@@ -811,11 +817,13 @@ private:
 class ConvertToDistributedVisitor : public QueryPlanVisitor<ConvertToDistributedVisitor>
 {
     QueryPlan & query_plan;
+    QueryPlan::Nodes & nodes;
 
 public:
-    explicit ConvertToDistributedVisitor(QueryPlan & query_plan_)
+    ConvertToDistributedVisitor(QueryPlan & query_plan_, QueryPlan::Nodes & nodes_)
         : QueryPlanVisitor<ConvertToDistributedVisitor>(query_plan_.getRootNode())
         , query_plan(query_plan_)
+        , nodes(nodes_)
     {
     }
 
@@ -843,7 +851,16 @@ public:
         if (fragmentHasUnshippableSubquerySet(plan_fragment->getRootNode(), transfer_limits))
             return;
 
-        auto parallel_replicas_plan = ClusterProxy::createParallelReplicasPlan(std::move(plan_fragment), context);
+        /// The local replica executes the original subtree, which holds the steps that build the sets of the subqueries in it.
+        const auto make_local_plan_fragment = [&]
+        {
+            auto local_plan_fragment
+                = std::make_unique<QueryPlan>(QueryPlan::extractSubplan(current_node->children.front(), nodes, query_plan));
+            prepareFragment(*local_plan_fragment);
+            return local_plan_fragment;
+        };
+
+        auto parallel_replicas_plan = ClusterProxy::createParallelReplicasPlan(std::move(plan_fragment), context, make_local_plan_fragment);
         if (!parallel_replicas_plan)
             return;
 
@@ -855,32 +872,40 @@ private:
     {
         /// The split marker is a unary pass-through; the fragment to distribute is the subtree below
         /// it. Clone it structurally: `QueryPlan::addStep` can only replay a linear chain and would
-        /// throw on a branching fragment (e.g. a view expanding to UNION ALL, or a JOIN).
-        auto plan_fragment = std::make_unique<QueryPlan>(QueryPlan::cloneSubtree(split_node->children.front(), query_plan));
+        /// throw on a branching fragment (e.g. a view expanding to UNION ALL, or a JOIN). The fragment is only serialized, so the
+        /// copy leaves out the steps that build the sets of subqueries: every replica builds them from the plans that the
+        /// fragment carries, see `QueryPlan::serializeSets`.
+        auto plan_fragment = std::make_unique<QueryPlan>(QueryPlan::cloneSubtreeForShipping(split_node->children.front(), query_plan));
+        auto context = prepareFragment(*plan_fragment);
+        return {std::move(plan_fragment), context};
+    }
 
+    /// Returns the context of the coordinated reads.
+    static ContextPtr prepareFragment(QueryPlan & plan_fragment)
+    {
         /// A fragment's result travels back from the replicas as a Block, whose row count is the size of
         /// its first column, so a fragment with no output columns cannot report how many rows it produced.
         /// Keep one materialized column so that count is always representable.
-        if (plan_fragment->getCurrentHeader()->columns() == 0)
+        if (plan_fragment.getCurrentHeader()->columns() == 0)
         {
             auto adding_dummy = ActionsDAG::makeAddingConstantColumnActions(
                 String(fragment_dummy_result_name), make_intrusive<DataTypeUInt8>(), Field(0));
-            auto dummy_step = std::make_unique<ExpressionStep>(plan_fragment->getCurrentHeader(), std::move(adding_dummy));
+            auto dummy_step = std::make_unique<ExpressionStep>(plan_fragment.getCurrentHeader(), std::move(adding_dummy));
             dummy_step->setStepDescription("Materialize dummy column of a distributed plan fragment");
-            plan_fragment->addStep(std::move(dummy_step));
+            plan_fragment.addStep(std::move(dummy_step));
         }
 
         ContextPtr context;
         /// Mark only the coordinated reads (collectReadsToDistribute follows a join's coordinated side) so they
         /// are deserialized in parallel-reading mode; the other side stays unmarked and is broadcast.
-        for (const auto & read : collectReadsToDistribute(plan_fragment->getRootNode()))
+        for (const auto & read : collectReadsToDistribute(plan_fragment.getRootNode()))
         {
             auto * read_step = typeid_cast<ReadFromMergeTree *>(read.node->step.get());
             read_step->enableParallelReadingFromReplicasForSerialization();
             context = read_step->getContext();
         }
 
-        return {std::move(plan_fragment), context};
+        return context;
     }
 };
 
@@ -1102,7 +1127,7 @@ void applyParallelReplicas(
 
     ApplyParallelReplicasVisitor(query_plan.getRootNode(), nodes, settings, extra_settings).visit();
 
-    ConvertToDistributedVisitor(query_plan).visit();
+    ConvertToDistributedVisitor(query_plan, nodes).visit();
 }
 
 }
