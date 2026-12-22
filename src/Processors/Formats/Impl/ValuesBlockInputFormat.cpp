@@ -689,9 +689,9 @@ namespace
             size_t src_tuple_size = tuple_value.size();
             size_t dst_tuple_size = element_types.size();
 
+            /// `convertFieldToType` reports the size mismatch.
             if (src_tuple_size != dst_tuple_size)
-                throw Exception(ErrorCodes::TYPE_MISMATCH, "Bad size of tuple. Expected size: {}, actual size: {}.",
-                    src_tuple_size, dst_tuple_size);
+                return source_type;
 
             const auto * source_tuple = typeid_cast<const DataTypeTuple *>(source);
             if (source_tuple && source_tuple->getElements().size() != src_tuple_size)
