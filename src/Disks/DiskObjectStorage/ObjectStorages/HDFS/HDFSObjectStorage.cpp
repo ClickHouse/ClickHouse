@@ -310,7 +310,7 @@ void HDFSObjectStorage::listObjects(const std::string & path, RelativePathsWithM
 void HDFSObjectStorage::throwIfReadonly() const
 {
     if (settings->read_only)
-        throw Exception(ErrorCodes::READONLY, "Cannot write to HDFS `{}`: tables of a DataLakeCatalog database located on HDFS are read-only", url);
+        throw Exception(ErrorCodes::READONLY, "Cannot write to HDFS `{}`: tables of an HDFS or DataLakeCatalog database are read-only", url);
 }
 
 void HDFSObjectStorage::copyObject( /// NOLINT

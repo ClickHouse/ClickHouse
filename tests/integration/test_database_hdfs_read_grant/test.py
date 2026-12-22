@@ -117,6 +117,26 @@ def test_hdfs_database_cache_is_checked(started_cluster):
     node.query("DROP USER u, f")
 
 
+def test_hdfs_database_is_read_only(started_cluster):
+    # The engine is documented as read-only, so a write through one of its tables is refused, also for a user
+    # that holds `WRITE ON HDFS`, and the file is left as it was.
+    hdfs_api = started_cluster.hdfs_api
+    hdfs_api.write_data("/read_only.csv", "1\n")
+
+    node.query("CREATE DATABASE hdfs_read_only_db ENGINE = HDFS('hdfs://hdfs1:9000')")
+    assert node.query("SELECT * FROM hdfs_read_only_db.`read_only.csv`") == "1\n"
+
+    error = node.query_and_get_error(
+        "INSERT INTO hdfs_read_only_db.`read_only.csv` SETTINGS hdfs_truncate_on_insert = 1 VALUES (2)"
+    )
+    assert "READONLY" in error, error
+    error = node.query_and_get_error("TRUNCATE TABLE hdfs_read_only_db.`read_only.csv`")
+    assert "READONLY" in error, error
+    assert hdfs_api.read_data("/read_only.csv") == "1\n"
+
+    node.query("DROP DATABASE hdfs_read_only_db SYNC")
+
+
 def test_hdfs_database_restore_is_checked(started_cluster):
     # `RESTORE DATABASE` replays a definition taken from a backup, which is user-controlled input, so
     # the remote host filter must reject it like a `CREATE`. Only the server's replay of its own stored

@@ -80,6 +80,8 @@ public:
             Configuration().addStructureAndFormatToArgsIfNeeded(args, structure, format, context, /*with_structure=*/true);
     }
 
+    StorageObjectStorageConfigurationPtr getConfiguration(ContextPtr context) const;
+
 protected:
     StoragePtr executeImpl(
         const ASTPtr & ast_function,
@@ -95,7 +97,6 @@ protected:
     void parseArguments(const ASTPtr & ast_function, ContextPtr context) override;
 
     ObjectStoragePtr getObjectStorage(const ContextPtr & context, bool create_readonly) const;
-    StorageObjectStorageConfigurationPtr getConfiguration(ContextPtr context) const;
 
     void checkPathsIfSourceGrantFiltered(const ContextPtr & context, bool is_insert_query) const;
 

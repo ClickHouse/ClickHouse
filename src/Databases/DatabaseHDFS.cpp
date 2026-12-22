@@ -12,13 +12,16 @@
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/parseQuery.h>
 #include <Parsers/ParserCreateQuery.h>
+#include <Storages/ObjectStorage/HDFS/Configuration.h>
 #include <Storages/ObjectStorage/HDFS/HDFSCommon.h>
 #include <Storages/IStorage.h>
 #include <TableFunctions/ITableFunction.h>
 #include <TableFunctions/TableFunctionFactory.h>
+#include <TableFunctions/TableFunctionObjectStorage.h>
 #include <Common/Logger.h>
 #include <Common/quoteString.h>
 #include <Common/re2.h>
+#include <Common/typeid_cast.h>
 #include <Common/RemoteHostFilter.h>
 #include <Core/Settings.h>
 
@@ -135,6 +138,10 @@ StoragePtr DatabaseHDFS::getTableImpl(const String & name, ContextPtr context_) 
         if (it != loaded_tables.end())
             return it->second;
     }
+
+    /// The engine only reads files, and its tables are shared with every later caller, so their HDFS client refuses writes.
+    auto & hdfs_function = typeid_cast<TableFunctionHDFS &>(*table_function);
+    typeid_cast<StorageHDFSConfiguration &>(*hdfs_function.getConfiguration(context_)).setReadOnly();
 
     /// TableFunctionHDFS throws exceptions, if table cannot be created.
     auto table_storage = table_function->execute(args, context_, name);
