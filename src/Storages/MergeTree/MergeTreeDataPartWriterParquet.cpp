@@ -526,9 +526,7 @@ MergeTreeDataPartWriterParquet::MergeTreeDataPartWriterParquet(
     {
         Poco::JSON::Object::Ptr metadata = new Poco::JSON::Object;
         metadata->set("columns", columns_metadata);
-        std::ostringstream oss; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-        Poco::JSON::Stringifier::stringify(metadata, oss);
-        key_value_metadata.emplace_back(MergeTreeDataPartParquet::COLUMNS_METADATA_KEY, oss.str());
+        key_value_metadata.emplace_back(MergeTreeDataPartParquet::COLUMNS_METADATA_KEY, Poco::JSON::Stringifier::stringify(metadata));
     }
 
     data_file = getDataPartStorage().writeFile(
