@@ -215,23 +215,14 @@ SpatialBoxReader::SpatialBoxReader(const ColumnPtr & column, const DataTypePtr &
     if (!tuple || !tuple_type || tuple->tupleSize() != 2)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot compute bounding boxes for a column of type {}", type->getName());
 
-    /// The predicates compare the coordinates as `Float64` whatever their type is.
-    const auto float64_type = make_intrusive<DataTypeFloat64>();
-    auto get_coordinates = [&](size_t i)
-    {
-        return castColumn({tuple->getColumnPtr(i), tuple_type->getElement(i), ""}, float64_type)->convertToFullColumnIfConst();
-    };
-    x_column = get_coordinates(0);
-    y_column = get_coordinates(1);
+    x_column = {tuple->getColumnPtr(0), tuple_type->getElement(0), ""};
+    y_column = {tuple->getColumnPtr(1), tuple_type->getElement(1), ""};
 }
 
 void SpatialBoxReader::read(size_t begin, size_t end, SpatialBoxes & boxes) const
 {
     boxes.clear();
     boxes.reserve(end - begin);
-
-    const auto & x = assert_cast<const ColumnFloat64 &>(*x_column).getData();
-    const auto & y = assert_cast<const ColumnFloat64 &>(*y_column).getData();
 
     /// The first point of the element `row` of the outermost level.
     auto first_point = [&](size_t row)
@@ -242,13 +233,31 @@ void SpatialBoxReader::read(size_t begin, size_t end, SpatialBoxes & boxes) cons
     };
 
     size_t point_begin = first_point(begin);
+
+    /// The predicates compare the coordinates as `Float64` whatever their type is. Only the coordinates of these rows are
+    /// converted, because the column can be shared by many readers that read other rows.
+    const size_t first_converted_point = point_begin;
+    const size_t num_points = first_point(end) - point_begin;
+    auto get_coordinates = [&](const ColumnWithTypeAndName & coordinates)
+    {
+        ColumnWithTypeAndName slice{coordinates.column->cut(first_converted_point, num_points), coordinates.type, coordinates.name};
+        return castColumn(slice, make_intrusive<DataTypeFloat64>())->convertToFullColumnIfConst();
+    };
+    const bool is_float64
+        = typeid_cast<const ColumnFloat64 *>(x_column.column.get()) && typeid_cast<const ColumnFloat64 *>(y_column.column.get());
+    const ColumnPtr x_float64 = is_float64 ? x_column.column : get_coordinates(x_column);
+    const ColumnPtr y_float64 = is_float64 ? y_column.column : get_coordinates(y_column);
+    const auto & x = assert_cast<const ColumnFloat64 &>(*x_float64).getData();
+    const auto & y = assert_cast<const ColumnFloat64 &>(*y_float64).getData();
+    const size_t point_offset = is_float64 ? 0 : first_converted_point;
+
     for (size_t row = begin; row < end; ++row)
     {
         const size_t point_end = first_point(row + 1);
 
         SpatialBox box;
         bool is_finite = true;
-        for (size_t i = point_begin; i < point_end; ++i)
+        for (size_t i = point_begin - point_offset; i < point_end - point_offset; ++i)
         {
             is_finite &= std::isfinite(x[i]) && std::isfinite(y[i]);
             box.extend({x[i], y[i], x[i], y[i]});

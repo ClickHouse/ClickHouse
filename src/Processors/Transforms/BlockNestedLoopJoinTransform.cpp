@@ -350,9 +350,16 @@ void BlockNestedLoopProbeTransform::startProbeChunk(Chunk chunk)
 {
     walk = {};
     walk.has_probe_chunk = true;
-    walk.probe_num_rows = chunk.getNumRows();
-    total_probe_rows += walk.probe_num_rows;
-    ProfileEvents::increment(ProfileEvents::JoinProbeTableRowCount, walk.probe_num_rows);
+    const size_t num_rows = chunk.getNumRows();
+    walk.probe_rows_end = num_rows;
+    if (const auto range = chunk.getChunkInfos().extract<ProbeRowsRange>())
+    {
+        walk.probe_rows_begin = range->begin;
+        walk.probe_rows_end = range->begin + range->size;
+    }
+    const size_t num_rows_to_match = walk.probe_rows_end - walk.probe_rows_begin;
+    total_probe_rows += num_rows_to_match;
+    ProfileEvents::increment(ProfileEvents::JoinProbeTableRowCount, num_rows_to_match);
     walk.probe_columns = chunk.detachColumns();
     /// The tile indexes into these columns and the output gathers from them; neither is possible
     /// on a Const or Sparse representation.
@@ -362,16 +369,10 @@ void BlockNestedLoopProbeTransform::startProbeChunk(Chunk chunk)
     /// A probe chunk with no rows has no pair to evaluate, and unmatched build rows - the only
     /// rows an empty probe side can still produce - are emitted by a stage of their own. It leaves
     /// the walk with no active probe row, which is what ends it.
-    if (walk.probe_num_rows == 0)
+    if (num_rows_to_match == 0)
         return;
 
-    walk.probe_row_bytes = estimateRowBytes(walk.probe_columns, output_columns.probe, walk.probe_num_rows);
-
-    if (track_probe_row_match)
-        walk.probe_row_matched.resize_fill(walk.probe_num_rows, 0);
-
-    walk.active_probe_rows.resize_exact(walk.probe_num_rows);
-    iota(walk.active_probe_rows.data(), walk.active_probe_rows.size(), UInt64(0));
+    walk.probe_row_bytes = estimateRowBytes(walk.probe_columns, output_columns.probe, num_rows);
 
     if (spatial_key)
     {
@@ -379,18 +380,43 @@ void BlockNestedLoopProbeTransform::startProbeChunk(Chunk chunk)
         if (spatial_index)
         {
             walk.use_spatial_index = true;
+            walk.probe_boxes_begin = walk.probe_rows_begin;
+            walk.probe_box_cursor = walk.probe_rows_begin;
+            walk.unmatched_probe_cursor = walk.probe_rows_begin;
+            if (track_probe_row_match)
+                walk.probe_row_matched.resize_fill(num_rows, 0);
             walk.probe_box_reader.emplace(
                 walk.probe_columns[spatial_key->position],
                 probe_header->getByPosition(spatial_key->position).type,
                 *spatial_key);
+            return;
         }
     }
+    startAllPairs();
+}
+
+void BlockNestedLoopProbeTransform::startAllPairs()
+{
+    const size_t num_rows = walk.probe_rows_end - walk.probe_rows_begin;
+    for (auto & column : walk.probe_columns)
+        if (column->size() != num_rows)
+            column = column->cut(walk.probe_rows_begin, num_rows);
+
+    walk.use_spatial_index = false;
+    walk.probe_box_reader.reset();
+    walk.probe_rows_begin = 0;
+    walk.probe_rows_end = num_rows;
+    walk.unmatched_probe_cursor = 0;
+    if (track_probe_row_match)
+        walk.probe_row_matched.assign(num_rows, UInt8(0));
+    walk.active_probe_rows.resize_exact(num_rows);
+    iota(walk.active_probe_rows.data(), num_rows, UInt64(0));
 }
 
 bool BlockNestedLoopProbeTransform::hasPairsToMatch() const
 {
     if (walk.use_spatial_index)
-        return walk.candidate_cursor < walk.candidates.size() || walk.probe_box_cursor < walk.probe_num_rows;
+        return walk.candidate_cursor < walk.candidates.size() || walk.probe_box_cursor < walk.probe_rows_end;
     return !walk.active_probe_rows.empty() && walk.build_block_cursor < data->getNumBlocks();
 }
 
@@ -427,7 +453,7 @@ void BlockNestedLoopProbeTransform::work()
             continue;
         }
 
-        if (rules.keep_unmatched_probe_rows && walk.unmatched_probe_cursor < walk.probe_num_rows)
+        if (rules.keep_unmatched_probe_rows && walk.unmatched_probe_cursor < walk.probe_rows_end)
         {
             /// A window in which every probe row matched yields nothing; the cursor still advances,
             /// so the walk ends.
@@ -494,7 +520,7 @@ size_t BlockNestedLoopProbeTransform::matchNextTile()
     const bool tile_is_single_build_row = tile_build_rows == 1;
     /// With nothing dropped from the walk on top of that, the probe side is a range of the chunk and
     /// needs no index at all.
-    const bool probe_window_is_range = tile_is_single_build_row && walk.active_probe_rows.size() == walk.probe_num_rows;
+    const bool probe_window_is_range = tile_is_single_build_row && walk.active_probe_rows.size() == walk.probe_rows_end;
 
     ColumnPtr probe_tile;
     ColumnPtr build_tile;
@@ -542,7 +568,7 @@ size_t BlockNestedLoopProbeTransform::matchNextTile()
         const bool from_probe = source.side == 0;
         const auto & column = from_probe ? walk.probe_columns[source.position] : block.columns[source.position];
         if (from_probe && probe_window_is_range)
-            condition_inputs.push_back(tile_probe_rows == walk.probe_num_rows
+            condition_inputs.push_back(tile_probe_rows == walk.probe_rows_end
                 ? column
                 : column->cut(walk.probe_window_cursor, tile_probe_rows));
         else if (!from_probe && tile_is_single_build_row)
@@ -652,17 +678,17 @@ void BlockNestedLoopProbeTransform::findCandidates()
     walk.probe_is_major = false;
     walk.tiles_span_blocks = false;
 
-    const bool is_first_batch = walk.probe_box_cursor == 0 && walk.search.isFinished();
+    const bool is_first_batch = walk.probe_box_cursor == walk.probe_rows_begin && walk.search.isFinished();
     size_t num_probe_rows_with_candidates = 0;
     size_t repeated_probe_bytes = 0;
     PaddedPODArray<UInt32> build_rows;
-    while (walk.probe_box_cursor < walk.probe_num_rows && walk.candidates.size() < MAX_CANDIDATE_PAIRS)
+    while (walk.probe_box_cursor < walk.probe_rows_end && walk.candidates.size() < MAX_CANDIDATE_PAIRS)
     {
         const size_t probe_row = walk.probe_box_cursor;
         if (probe_row == walk.probe_boxes_begin + walk.probe_boxes.size())
         {
             walk.probe_boxes_begin = probe_row;
-            walk.probe_box_reader->read(probe_row, std::min(probe_row + PROBE_BOXES_SLICE, walk.probe_num_rows), walk.probe_boxes);
+            walk.probe_box_reader->read(probe_row, std::min(probe_row + PROBE_BOXES_SLICE, walk.probe_rows_end), walk.probe_boxes);
         }
 
         const bool is_settled = rules.early_exit_per_probe_row && walk.probe_row_matched[probe_row];
@@ -702,12 +728,12 @@ void BlockNestedLoopProbeTransform::findCandidates()
 
     /// When most of the pairs are candidates, going over all pairs is cheaper than collecting and sorting them. Nothing of the
     /// chunk is evaluated yet, so it can still be done.
-    const size_t num_searched_rows = walk.probe_box_cursor + !walk.search.isFinished();
+    const size_t num_searched_rows = walk.probe_box_cursor - walk.probe_rows_begin + !walk.search.isFinished();
     if (is_first_batch && walk.candidates.size() >= MAX_CANDIDATE_PAIRS
         && walk.candidates.size() >= num_searched_rows * data->getTotalRows() / 2)
     {
-        walk.use_spatial_index = false;
         walk.candidates.clear();
+        startAllPairs();
         return;
     }
 
@@ -865,7 +891,7 @@ BlockNestedLoopProbeTransform::CandidateTile BlockNestedLoopProbeTransform::take
 
     /// What repeating the inputs of the condition costs for one pair. The rows of one block can be much larger than those of
     /// another, so a tile that spans blocks is cut below, where the block of every pair is known.
-    const size_t probe_input_bytes = conditionInputRowBytes(0, walk.probe_columns, walk.probe_num_rows);
+    const size_t probe_input_bytes = conditionInputRowBytes(0, walk.probe_columns, walk.probe_columns.front()->size());
     const size_t build_input_bytes = walk.tiles_span_blocks
         ? 0
         : conditionInputRowBytes(1, walk.current_build_block->columns, walk.current_build_block->num_rows);
@@ -1292,7 +1318,7 @@ Chunk BlockNestedLoopProbeTransform::takeUnmatchedProbeRows()
     /// The byte limit counts the probe side alone: what the padded build columns cost is a matter of
     /// their defaults, which for most types is nothing worth measuring.
     const size_t limit = maxOutputChunkRows(walk.probe_row_bytes);
-    while (walk.unmatched_probe_cursor < walk.probe_num_rows && unmatched.size() < limit)
+    while (walk.unmatched_probe_cursor < walk.probe_rows_end && unmatched.size() < limit)
     {
         if (!walk.probe_row_matched[walk.unmatched_probe_cursor])
             unmatched.push_back(walk.unmatched_probe_cursor);

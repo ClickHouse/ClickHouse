@@ -3,6 +3,7 @@
 #include <Common/PODArray.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Columns/IColumn_fwd.h>
+#include <Core/ColumnWithTypeAndName.h>
 #include <DataTypes/IDataType_fwd.h>
 #include <Interpreters/ActionsDAG.h>
 
@@ -72,8 +73,8 @@ private:
     ColumnPtr full_column;
     /// The array levels of a native geometry, which belong to `full_column`, and the coordinates.
     VectorWithMemoryTracking<const ColumnArray *> levels;
-    ColumnPtr x_column;
-    ColumnPtr y_column;
+    ColumnWithTypeAndName x_column;
+    ColumnWithTypeAndName y_column;
 };
 
 /// A static R-tree over the bounding boxes of the build side of a join. The entries are packed in the order of the Hilbert

@@ -80,6 +80,16 @@ struct BlockNestedLoopOutputColumns
     static BlockNestedLoopOutputColumns all(const Block & probe_header, const Block & build_header);
 };
 
+/// Tells `BlockNestedLoopProbeTransform` to take only these rows of the chunk. Other chunks with the same columns have the
+/// other rows.
+struct ProbeRowsRange final : public ChunkInfoCloneable<ProbeRowsRange>
+{
+    ProbeRowsRange(size_t begin_, size_t size_) : begin(begin_), size(size_) {}
+
+    size_t begin;
+    size_t size;
+};
+
 /// Matches every probe (left) row against the materialized build side by evaluating the join
 /// condition on tiles of candidate pairs. Runs only after the build phase is over, which the
 /// pipeline guarantees by holding the probe streams back until the build streams finish.
@@ -136,7 +146,9 @@ private:
     {
         /// The probe chunk being walked.
         Columns probe_columns;
-        size_t probe_num_rows = 0;
+        /// The rows of `probe_columns` to match. The others belong to other streams, see `ProbeRowsRange`.
+        size_t probe_rows_begin = 0;
+        size_t probe_rows_end = 0;
         bool has_probe_chunk = false;
 
         /// The walk goes over tiles of a bounded number of pairs: a window of the probe rows still
@@ -226,6 +238,8 @@ private:
     ColumnPtr evaluateCandidateTile(const CandidateTile & tile, BuildSideBlockReader & reader) const;
     /// Splits pairs with global numbers of build rows into runs of one build block, and keeps them, see `appendMatchedPairs`.
     void appendMatchedPairsOfManyBlocks(const IColumn & matched_probe, const IColumn & matched_build);
+    /// Prepares the walk over all pairs, which needs columns with only the rows to match.
+    void startAllPairs();
     /// Whether there are pairs left to evaluate for the current probe chunk.
     bool hasPairsToMatch() const;
     /// Evaluates the condition on `num_pairs` pairs.

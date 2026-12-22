@@ -1,3 +1,4 @@
+#include <Columns/ColumnSparse.h>
 #include <Core/Block.h>
 #include <Formats/FormatSettings.h>
 #include <Interpreters/CancellationBudget.h>
@@ -11,6 +12,7 @@
 #include <Processors/QueryPlan/Profiling/Analysis/JoinStatsAnalyzer.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>
 #include <Processors/Transforms/BlockNestedLoopJoinData.h>
+#include <Processors/Transforms/BlockNestedLoopJoinTransform.h>
 #include <Processors/Transforms/SquashingTransform.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Common/JSONBuilder.h>
@@ -32,6 +34,8 @@ namespace
 /// Cuts large chunks of the probe side, so that the streams share the work on them. The work on a probe row with a spatial
 /// index depends on the size of its geometry, and few chunks can hold all large geometries of the input. Small rows stay in
 /// large chunks, which make larger groups of pairs with the same build row.
+/// The pieces share the columns, because usually few of the rows have a match, and copying the others would take longer than
+/// the search.
 class SplitLargeProbeChunksTransform final : public IInflatingTransform
 {
 public:
@@ -44,7 +48,12 @@ private:
 
     void consume(Chunk chunk) override
     {
-        source = std::move(chunk);
+        /// Once here instead of in every piece.
+        const size_t num_source_rows = chunk.getNumRows();
+        auto columns = chunk.detachColumns();
+        for (auto & column : columns)
+            column = recursiveRemoveSparse(column->convertToFullColumnIfConst());
+        source.setColumns(std::move(columns), num_source_rows);
         offset = 0;
         rows_per_chunk = std::max<size_t>(1, source.getNumRows() * MAX_CHUNK_BYTES / std::max<size_t>(source.bytes(), MAX_CHUNK_BYTES));
     }
@@ -60,15 +69,13 @@ private:
             return std::exchange(source, {});
         }
 
-        Columns columns;
-        columns.reserve(source.getNumColumns());
-        for (const auto & column : source.getColumns())
-            columns.push_back(column->cut(offset, num_rows));
+        Chunk piece(source.getColumns(), source.getNumRows());
+        piece.getChunkInfos().add(std::make_shared<ProbeRowsRange>(offset, num_rows));
         offset += num_rows;
         /// Do not hold the whole chunk until the next one arrives.
         if (offset == source.getNumRows())
             source.clear();
-        return Chunk(std::move(columns), num_rows);
+        return piece;
     }
 
     Chunk source;
