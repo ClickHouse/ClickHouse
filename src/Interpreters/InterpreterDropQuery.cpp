@@ -177,7 +177,8 @@ static void checkTableIsEmpty(const StoragePtr & table, const String & table_nam
     /// A proxy that stores nothing itself (e.g. a never resolved table function) may still be dropped.
     /// A materialized view keeps its data in the inner table, which `DROP` deletes too.
     StoragePtr data_table = table;
-    if (const auto * materialized_view = dynamic_cast<const StorageMaterializedView *>(table.get()); materialized_view && materialized_view->hasInnerTable())
+    const auto * materialized_view = dynamic_cast<const StorageMaterializedView *>(table.get());
+    if (materialized_view && materialized_view->hasInnerTable())
         data_table = materialized_view->tryGetTargetTable();
 
     if (!rows && data_table && data_table->storesDataOnDisk())
