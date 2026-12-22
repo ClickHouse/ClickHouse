@@ -4,6 +4,7 @@
 #include <Common/AsynchronousMetricsKeyValuesMode.h>
 #include <Common/FilesystemIsolation.h>
 #include <Common/SeccompFilter.h>
+#include <Common/TransparentHugePages.h>
 #include <Core/FileCachePolicy.h>
 #include <Core/Joins.h>
 #include <Core/LoadBalancing.h>
@@ -514,6 +515,8 @@ DECLARE_SETTING_ENUM(AsynchronousMetricsKeyValuesMode)
 DECLARE_SETTING_ENUM(SeccompMode)
 
 DECLARE_SETTING_ENUM(FilesystemIsolationMode)
+
+DECLARE_SETTING_ENUM(TransparentHugePagesMode)
 
 DECLARE_SETTING_ENUM(MergeSelectorAlgorithm)
 

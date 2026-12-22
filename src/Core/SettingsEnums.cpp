@@ -485,6 +485,12 @@ IMPLEMENT_SETTING_ENUM(
      {"enforce", FilesystemIsolationMode::Enforce}})
 
 IMPLEMENT_SETTING_ENUM(
+    TransparentHugePagesMode,
+    ErrorCodes::BAD_ARGUMENTS,
+    {{"system", TransparentHugePagesMode::System},
+     {"disabled", TransparentHugePagesMode::Disabled}})
+
+IMPLEMENT_SETTING_ENUM(
     IdentifierQuotingStyle,
     ErrorCodes::BAD_ARGUMENTS,
     {{"Backticks", IdentifierQuotingStyle::Backticks},

@@ -160,6 +160,24 @@ The database receives the queries with the credentials of the source, which can 
 
 The queries are checked with the ClickHouse parser, so a valid query that the ClickHouse parser does not accept, or that contains comments, heredocs, typographic quotes, backslashes in quoted tokens, `INTO OUTFILE`, `FORMAT` or `SETTINGS`, is rejected too. For an ODBC source, whose database can be SQL Server, square brackets, curly braces, whitespace other than ASCII, aliases written without `AS`, and words after an expression other than the standard SQL keywords that SQL Server reserves (such as `QUALIFY`, `PREWHERE`, `DIV`, `LIMIT` or `FINAL`) are rejected too, because SQL Server can read them as several statements. This check of an ODBC query is a best effort: it rejects the known ways a query can be read differently, and does not prove that every database reads the query as one statement. Disable the setting to load such dictionaries as before, without the check and without its protection. Dictionaries from the server configuration are not checked.
 )", 0) \
+    DECLARE(TransparentHugePagesMode, transparent_huge_pages, TransparentHugePagesMode::System, R"(
+Controls transparent huge pages (THP) for the process. Applies to both ClickHouse server and ClickHouse Keeper.
+
+- `system`: leave THP as the system configures it in `/sys/kernel/mm/transparent_hugepage/enabled`.
+- `disabled`: disable THP for the process with `prctl(PR_SET_THP_DISABLE)`, even if the system-wide mode is `always`. The process fails to start if the call fails, and on platforms other than Linux.
+
+On Linux 6.18 and newer, explicit requests for huge pages with `madvise(MADV_HUGEPAGE)` are still honored when the setting is `disabled`. Such requests are made if the `remap_executable` setting is enabled, or by jemalloc if it is configured with `MALLOC_CONF=thp:always` and the system-wide mode is `madvise`. On older kernels, `disabled` overrides these requests.
+
+`disabled` stays in effect if the system-wide mode is changed after the process starts. It costs nothing if THP is off, so it is safe to set unconditionally.
+
+The setting is applied once at startup and requires a restart to change.
+
+See [Huge Pages](/operations/tips#huge-pages) for why THP can be harmful and how to configure it system-wide.
+
+```xml
+<transparent_huge_pages>disabled</transparent_huge_pages>
+```
+)", 0) \
     DECLARE(Bool, show_addresses_in_stack_traces, true, R"(If it is set true will show addresses in stack traces)", 0) \
     DECLARE(Bool, shutdown_wait_unfinished_queries, false, R"(If set true ClickHouse will wait for running queries finish before shutdown.)", 0) \
     DECLARE(Bool, totp_track_used_codes_in_keeper, false, R"(

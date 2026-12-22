@@ -176,6 +176,7 @@
 #include <unordered_set>
 
 #include <Common/Jemalloc.h>
+#include <Common/TransparentHugePages.h>
 #include <Common/JemallocCacheArena.h>
 #include <Common/JemallocMergeTreeArena.h>
 
@@ -408,6 +409,7 @@ namespace ServerSetting
     extern const ServerSettingsUInt64 reader_executor_memory_pressure_critical_level_pct;
     extern const ServerSettingsUInt64 max_local_read_bandwidth_for_server;
     extern const ServerSettingsUInt64 max_local_write_bandwidth_for_server;
+    extern const ServerSettingsTransparentHugePagesMode transparent_huge_pages;
     extern const ServerSettingsUInt64 max_server_memory_usage;
     extern const ServerSettingsDouble max_server_memory_usage_to_ram_ratio;
     extern const ServerSettingsUInt64 max_table_num_to_warn;
@@ -1221,6 +1223,8 @@ try
 
     ServerSettings server_settings;
     server_settings.loadSettingsFromConfig(config());
+
+    applyTransparentHugePagesMode(server_settings[ServerSetting::transparent_huge_pages], log);
 
     /// Fail closed if an operator is still on a legacy insert deduplication version. This build only
     /// writes the unified deduplication hash, so silently ignoring the setting would break the
