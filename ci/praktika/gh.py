@@ -2109,6 +2109,8 @@ class GH:
         info: str = ""
         comment: str = ""
         extra_links: List[tuple] = dataclasses.field(default_factory=list)
+        # Failed tests left out of `failed_results`.
+        not_shown: int = 0
 
         @classmethod
         def from_result(cls, result: Result, sha=""):
@@ -2202,14 +2204,12 @@ class GH:
                     if r.is_completed() and not r.is_ok()
                 ]
                 if len(failed_result.failed_results) > MAX_TEST_CASES_PER_JOB:
-                    remaining = (
+                    failed_result.not_shown = (
                         len(failed_result.failed_results) - MAX_TEST_CASES_PER_JOB
                     )
-                    note = f"{remaining} more test cases not shown"
                     failed_result.failed_results = failed_result.failed_results[
                         :MAX_TEST_CASES_PER_JOB
                     ]
-                    failed_result.failed_results.append(cls(name=note, status=""))
                 summary.failed_results.append(failed_result)
             if len(summary.failed_results) > MAX_JOBS_PER_SUMMARY:
                 remaining = len(summary.failed_results) - MAX_JOBS_PER_SUMMARY
@@ -2263,62 +2263,89 @@ class GH:
                 return str(text).replace("|", "\\|").replace("#", "\\#")
 
             if self.status == Result.Status.OK:
-                symbol = "✅"  # Green check mark
+                badge = status_badge("ci-passed", "CI passed")
             elif self.status == Result.Status.FAIL:
-                symbol = "❌"  # Red cross mark
+                badge = status_badge("ci-failed", "CI failed")
             else:
-                symbol = "⏳"  # Hourglass (in progress)
+                badge = status_badge("ci-running", "CI running")
 
-            body = f"**Summary:** {symbol}\n"
-            # Render each extra_links group as a plain bullet under the Summary
+            failed = [r for r in self.failed_results if r.status != Result.Status.DROPPED]
+            dropped = [r for r in self.failed_results if r.status == Result.Status.DROPPED]
+            counts = [f"{n} {what}" for n, what in ((len(failed), "failed"), (len(dropped), "dropped")) if n]
+            body = " · ".join([badge, *counts]) + "\n\n"
+            # Render each extra_links group as a plain bullet under the badge
             # line. Keeping the (un-bolded) job-name prefix tells the reader
             # which job(s) the labels came from without adding extra weight.
             for job_name, links_md in self.extra_links:
                 body += f"- {job_name}: {links_md}\n"
-            if self.failed_results:
-                # Blank line so the failure section isn't parsed as continuation
-                # of the Summary paragraph or the preceding bullet list.
+            if not ((pr_number or branch) and sha and workflow_name) and self.failed_results:
+                info = Info()
+                pr_number = info.pr_number
+                sha = info.sha
+                workflow_name = info.workflow_name
+                branch = info.git_branch
+
+            def short_name(name):
+                """`name` cut in the middle to `SUMMARY_TEST_NAME_LENGTH`, with the whole name on hover."""
+                if len(name) <= SUMMARY_TEST_NAME_LENGTH:
+                    return escape_pipes(name)
+                tail = (SUMMARY_TEST_NAME_LENGTH - 1) // 2
+                short = f"{name[:SUMMARY_TEST_NAME_LENGTH - 1 - tail]}…{name[-tail:]}"
+                return escape_pipes(f'<span title="{html.escape(name)}">{html.escape(short)}</span>')
+
+            def job_url(job):
+                return Info.get_specific_report_url_static(pr_number, branch, sha, job.name, workflow_name)
+
+            if failed:
+                # Blank line so the table isn't parsed as continuation
+                # of the badge paragraph or the preceding bullet list.
                 body += "\n"
-                if len(self.failed_results) > 15:
+                if len(failed) > 15:
                     # Unindented + terminated with a blank line, otherwise the
                     # 4-space indent turns this into an indented code block that
                     # swallows the table that follows.
-                    body += f"*15 failures out of {len(self.failed_results)} shown*:\n\n"
-                    self.failed_results = self.failed_results[:15]
-                body += "|job_name|test_name|status|info|comment|\n"
-                body += "|:--|:--|:-:|:--|:--|\n"
-                if not ((pr_number or branch) and sha and workflow_name):
-                    info = Info()
-                    pr_number = info.pr_number
-                    sha = info.sha
-                    workflow_name = info.workflow_name
-                    branch = info.git_branch
-                for failed_result in self.failed_results:
-                    job_report_url = Info.get_specific_report_url_static(
-                        pr_number,
-                        branch,
-                        sha,
-                        failed_result.name,
-                        workflow_name,
-                    )
-                    body += "|[{}]({})|{}|{}|{}|{}|\n".format(
-                        failed_result.name,
-                        job_report_url,
-                        "",
-                        failed_result.status,
-                        failed_result.info or "",
-                        failed_result.comment or "",
-                    )
-                    if failed_result.failed_results:
-                        for sub_failed_result in failed_result.failed_results:
-                            body += "|{}|{}|{}|{}|{}|\n".format(
-                                "",
-                                escape_pipes(sub_failed_result.name),
-                                sub_failed_result.status,
-                                escape_pipes(sub_failed_result.info or ""),
-                                escape_pipes(sub_failed_result.comment or ""),
-                            )
+                    body += f"*15 failures out of {len(failed)} shown*:\n\n"
+                    failed = failed[:15]
+                # A job is shown in the row of its first failed test; a status
+                # other than FAIL is named next to the test. Past the first
+                # failed tests of a job, one row counts the others.
+                body += "|Job|Test|Details|\n"
+                body += "|:--|:--|:--|\n"
+                for job in failed:
+                    rows = [
+                        (short_name(r.name), r.status, escape_pipes(r.info or ""), escape_pipes(r.comment or ""))
+                        for r in job.failed_results[:SUMMARY_TESTS_PER_JOB]
+                    ] or [("", job.status, job.info or "", job.comment or "")]
+                    more = len(job.failed_results[SUMMARY_TESTS_PER_JOB:]) + job.not_shown
+                    if more:
+                        rows.append((f"[+{more} more]({job_url(job)})", "", "", ""))
+                    for i, (test, status, info, comment) in enumerate(rows):
+                        if status and status != Result.Status.FAIL:
+                            test = f"{test} `{status}`".strip()
+                        details = " ".join(x for x in (info, comment) if x)
+                        job_cell = f"[{job.name}]({job_url(job)})" if i == 0 else ""
+                        body += f"|{job_cell}|{test}|{details}|\n"
+            if dropped:
+                links = ", ".join(f"[{job.name}]({job_url(job)})" for job in dropped)
+                body += f"\n<details><summary>Dropped · {len(dropped)}</summary>\n\n{links}\n\n</details>\n"
             return body
+
+
+# Failed tests a job shows in the PR comment summary, and the length of their shown names; the job report lists them all.
+SUMMARY_TESTS_PER_JOB = 3
+SUMMARY_TEST_NAME_LENGTH = 50
+
+
+def status_badge(name, alt):
+    """The `name` status badge of `Settings.GH_STATUS_BADGE_URL` for a PR comment, switching to its dark
+    variant with the GitHub theme, or `alt` in bold when the setting is empty."""
+    base = Settings.GH_STATUS_BADGE_URL
+    if not base:
+        return f"**{alt}**"
+    return (
+        f'<picture><source media="(prefers-color-scheme: dark)" srcset="{base}/{name}-dark.svg">'
+        f'<img src="{base}/{name}.svg" alt="{alt}" height="20" align="absmiddle"></picture>'
+    )
 
 
 class PR:

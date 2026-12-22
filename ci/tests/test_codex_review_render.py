@@ -1,0 +1,119 @@
+"""
+Tests for the layout of the AI review comment (`_render_review` of `ci/jobs/codex_review_job.py`): the verdict badge
+and finding counts first, severity badges in the findings table, the actions required before merge, secondary sections
+collapsed, the hidden severity tag of inline comments that the review-threads gate reads, and the CI failure
+table of the same comment (`GH.ResultSummaryForGH.to_markdown`).
+"""
+
+import os
+import sys
+import types
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "../.."))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+
+from ci.jobs import codex_review_job as job
+from ci.jobs.scripts.workflow_hooks.review_threads import NON_BLOCKING_THREAD_PATTERN
+
+INFO = types.SimpleNamespace(
+    pr_url="https://github.com/ClickHouse/ClickHouse/pull/1", repo_name="ClickHouse/ClickHouse", sha="04d139a7aaaabbbb"
+)
+
+CHANGES_REQUESTED = """\
+##### Summary
+
+Preserves literal empty fields during `TSV` schema inference. Two regressions remain.
+
+##### Missing context / blind spots
+
+- ⚠️ CI is still running.
+
+##### Findings
+
+| Severity | Finding | Where |
+|:--|:--|:--|
+| Blocker | An empty field in the first row drops that row | [`EscapingRuleUtils.cpp:407`](https://github.com/ClickHouse/ClickHouse/pull/1#discussion_r1) |
+| Blocker | Trailing blank lines turn numeric columns into `String` | [`EscapingRuleUtils.cpp:407`](https://github.com/ClickHouse/ClickHouse/pull/1#discussion_r2) |
+| Nit | Changelog category should be `Bug Fix` | PR description |
+
+##### Final Verdict
+
+Status: ⚠️ Request changes
+
+1. Fix both blockers.
+"""
+
+APPROVE = """\
+---
+#### AI Review
+
+##### Summary
+
+Restores read-in-order buffering.
+
+##### Final Verdict
+
+Status: ✅ Approve
+
+No remaining review findings require changes.
+"""
+
+LIST_FINDINGS = """\
+##### Findings
+
+**❌ Blockers**
+
+- `executeQuery.cpp:349` Credentials in an HTTP `log_comment` parameter reach the server log.
+
+##### Final Verdict
+
+Status: ❌ Block
+"""
+
+
+def test_changes_requested():
+    text = job._render_review(CHANGES_REQUESTED, INFO)
+    assert text.startswith("<picture>") and "changes-requested.svg" in text
+    assert "**AI review** · 2 blockers · 1 nit" in text
+    assert text.count("/blocker.svg") == 2 and "/nit.svg" in text
+    assert "**Before merge**\n\n1. Fix both blockers." in text
+    assert "<details><summary><b>Blind spots</b> · 1</summary>" in text
+    assert "Prompt to fix" in text and "Status:" not in text and "Final Verdict" not in text
+
+
+def test_approve():
+    text = job._render_review(APPROVE, INFO)
+    assert "approved.svg" in text and "**AI review** · no findings" in text
+    assert "AI Review" not in text and "---" not in text
+    assert "Before merge" not in text and "Prompt to fix" not in text
+
+
+def test_findings_without_table_are_not_reported_as_none():
+    text = job._render_review(LIST_FINDINGS, INFO)
+    assert "**AI review**\n" in text and "no findings" not in text and "blocked.svg" in text
+
+
+def test_inline_severity_line_keeps_gate():
+    assert NON_BLOCKING_THREAD_PATTERN.match(job._severity_line("Major") + " · Performance")
+    assert not NON_BLOCKING_THREAD_PATTERN.match(job._severity_line("Blocker") + " · Wrong result")
+    assert NON_BLOCKING_THREAD_PATTERN.match("[Major] old format")
+    assert not NON_BLOCKING_THREAD_PATTERN.match("[Blocker] old format")
+
+
+def test_ci_summary_table():
+    from ci.praktika.gh import GH
+    from ci.praktika.result import Result
+
+    summary = GH.ResultSummaryForGH
+    build = summary(name="Build (arm_tidy)", status="FAIL", failed_results=[summary(name="Build ClickHouse", status="FAIL", info="[cidb](x)")], not_shown=3)
+    fast = summary(name="Fast test", status="ERROR")
+    dropped = summary(name="Build (amd_debug)", status="DROPPED")
+    long_name = "test_prometheus_protocols/test_evaluation.py::test_range_functions_with_varying_scalar_on_float32_table"
+    integration = summary(name="Integration tests", status="FAIL", failed_results=[summary(name=long_name, status="FAIL")])
+    text = summary(name="PR", status=Result.Status.FAIL, failed_results=[build, fast, integration, dropped]).to_markdown(1, "abc", "PR", "")
+    assert " · 3 failed · 1 dropped\n" in text
+    assert f'|<span title="{long_name}">test_prometheus_protocols…_scalar_on_float32_table</span>|' in text
+    assert "|Job|Test|Details|" in text and "|Build ClickHouse|[cidb](x)|" in text
+    assert "|[+3 more](" in text
+    assert "|[Fast test](" in text and "|`ERROR`||" in text
+    assert "<details><summary>Dropped · 1</summary>\n\n[Build (amd_debug)](" in text and "DROPPED" not in text
