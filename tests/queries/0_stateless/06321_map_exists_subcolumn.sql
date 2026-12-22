@@ -685,6 +685,30 @@ SELECT id FROM t_exists_alter_compact WHERE mapContains(m, toInt64(1)) ORDER BY 
 SYSTEM START MERGES t_exists_alter_compact;
 DROP TABLE t_exists_alter_compact;
 
+-- Older `basic` Wide part with `Map(UInt64, String)` where the new key (`''` for `Map(String, String)`)
+-- does not parse as the part's old key type must still defer to converted parent rather than reading old `.keys.bin`.
+DROP TABLE IF EXISTS t_exists_alter_basic_to_str;
+CREATE TABLE t_exists_alter_basic_to_str (m Map(UInt64, String))
+ENGINE = MergeTree ORDER BY tuple()
+SETTINGS
+    map_serialization_version = 'basic',
+    map_serialization_version_for_zero_level_parts = 'basic',
+    min_bytes_for_wide_part = 0,
+    min_rows_for_wide_part = 0;
+
+INSERT INTO t_exists_alter_basic_to_str VALUES (map(toUInt64(0), 'value'));
+SYSTEM STOP MERGES t_exists_alter_basic_to_str;
+ALTER TABLE t_exists_alter_basic_to_str MODIFY SETTING
+    map_serialization_version = 'with_buckets',
+    map_serialization_version_for_zero_level_parts = 'with_buckets';
+ALTER TABLE t_exists_alter_basic_to_str MODIFY COLUMN m Map(String, String) SETTINGS mutations_sync = 0, alter_sync = 0;
+
+SELECT mapContains(m, '') FROM t_exists_alter_basic_to_str SETTINGS optimize_functions_to_subcolumns = 0;
+SELECT mapContains(m, '') FROM t_exists_alter_basic_to_str SETTINGS optimize_functions_to_subcolumns = 1;
+SELECT m, m.exists_, has(mapKeys(m), '') FROM t_exists_alter_basic_to_str SETTINGS optimize_functions_to_subcolumns = 0;
+SYSTEM START MERGES t_exists_alter_basic_to_str;
+DROP TABLE t_exists_alter_basic_to_str;
+
 SELECT '=== 10. Narrow SELECT grants (ALIAS-only and m.keys-only) do not fail with ACCESS_DENIED ===';
 
 DROP TABLE IF EXISTS t_exists_alias_grant;

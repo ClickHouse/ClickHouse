@@ -115,12 +115,15 @@ IMergeTreeReader::IMergeTreeReader(
         const auto & column_to_read = columns_to_read.emplace_back(std::move(column_and_serialization_in_part.column));
         auto & serialization = column_and_serialization_in_part.serialization;
 
-        if (!column_and_serialization_in_part.frozen
-            && column.isSubcolumn()
-            && !column_to_read.getTypeInStorage()->equals(*column.getTypeInStorage())
-            && SerializationMap::isKeyExistsSubcolumnInType(*column.getTypeInStorage(), column.getSubcolumnName()))
+        if (!column_and_serialization_in_part.frozen && column.isSubcolumn())
         {
-            subcolumns_with_mismatched_storage_type[col_pos] = true;
+            const auto parent_in_part = part_columns.tryGetPhysical(column_to_read.getNameInStorage());
+            if (parent_in_part
+                && !parent_in_part->type->equals(*column.getTypeInStorage())
+                && SerializationMap::isKeyExistsSubcolumnInType(*column.getTypeInStorage(), column.getSubcolumnName()))
+            {
+                subcolumns_with_mismatched_storage_type[col_pos] = true;
+            }
         }
         ++col_pos;
 
