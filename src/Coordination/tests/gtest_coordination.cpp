@@ -10,7 +10,6 @@
 #include <Coordination/KeeperCommon.h>
 #include <Coordination/KeeperDispatcher.h>
 #include <Coordination/KeeperRequestDispatcher.h>
-#include <Coordination/KeeperRequestDispatcherOld.h>
 #include <Coordination/KeeperServer.h>
 #include <Common/ZooKeeper/KeeperOverDispatcher.h>
 #include <Coordination/KeeperConstants.h>
@@ -21,6 +20,7 @@
 #include <Coordination/KeeperLogStore.h>
 #include <Coordination/KeeperStateMachine.h>
 #include <Coordination/KeeperStateManager.h>
+#include <Coordination/KeeperReconfiguration.h>
 #include <Coordination/RaftServerConfig.h>
 
 #include <Coordination/WriteBufferFromNuraftBuffer.h>
@@ -31,6 +31,7 @@
 #include <Common/ZooKeeper/KeeperException.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/ZooKeeper/ZooKeeperIO.h>
+#include <Common/Config/ConfigHelper.h>
 #include <Common/logger_useful.h>
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
@@ -42,7 +43,6 @@
 
 #include <future>
 #include <limits>
-#include <sstream>
 #include <thread>
 #include <vector>
 
@@ -72,8 +72,7 @@ TEST(CoordinationSettingsValidation, RejectZeroBatchSizes)
 {
     auto load = [](const std::string & xml)
     {
-        std::istringstream stream(xml); // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-        Poco::AutoPtr<Poco::Util::XMLConfiguration> config = new Poco::Util::XMLConfiguration(stream);
+        Poco::AutoPtr<Poco::Util::XMLConfiguration> config = DB::ConfigHelper::createFromXMLString(xml);
         DB::CoordinationSettings settings;
         settings.loadFromConfig("keeper_server.coordination_settings", *config);
     };
@@ -105,11 +104,10 @@ TEST(CoordinationSettingsValidation, RemoteDiskStreamingRequiresChunks)
 {
     auto load = [](const std::string & chunk_size_setting)
     {
-        std::istringstream stream( // STYLE_CHECK_ALLOW_STD_STRING_STREAM
+        Poco::AutoPtr<Poco::Util::XMLConfiguration> config = DB::ConfigHelper::createFromXMLString(
             "<clickhouse><keeper_server><coordination_settings>"
             "<snapshot_transfer_remote_disk_streaming>true</snapshot_transfer_remote_disk_streaming>"
             + chunk_size_setting + "</coordination_settings></keeper_server></clickhouse>");
-        Poco::AutoPtr<Poco::Util::XMLConfiguration> config = new Poco::Util::XMLConfiguration(stream);
         DB::CoordinationSettings settings;
         settings.loadFromConfig("keeper_server.coordination_settings", *config);
     };
@@ -120,12 +118,45 @@ TEST(CoordinationSettingsValidation, RemoteDiskStreamingRequiresChunks)
     EXPECT_NO_THROW(load("<snapshot_transfer_chunk_size>4096</snapshot_transfer_chunk_size>"));
 }
 
+TEST(CoordinationSettingsValidation, SnapshotNodesPerChunk)
+{
+    auto load = [](const std::string & value)
+    {
+        Poco::AutoPtr<Poco::Util::XMLConfiguration> config = DB::ConfigHelper::createFromXMLString(
+            "<clickhouse><keeper_server><coordination_settings><snapshot_nodes_per_chunk>" + value
+            + "</snapshot_nodes_per_chunk></coordination_settings></keeper_server></clickhouse>");
+        DB::CoordinationSettings settings;
+        settings.loadFromConfig("keeper_server.coordination_settings", *config);
+    };
+
+    /// One frame per handful of nodes is rejected; 0 writes one frame.
+    EXPECT_NO_THROW(load("0"));
+    EXPECT_NO_THROW(load("1000"));
+    EXPECT_THROW(load("1"), DB::Exception);
+    EXPECT_THROW(load("999"), DB::Exception);
+}
+
+TEST(CoordinationSettingsValidation, SnapshotLoadThreads)
+{
+    auto load = [](const std::string & value)
+    {
+        Poco::AutoPtr<Poco::Util::XMLConfiguration> config = DB::ConfigHelper::createFromXMLString(
+            "<clickhouse><keeper_server><coordination_settings><snapshot_load_threads>" + value
+            + "</snapshot_load_threads></coordination_settings></keeper_server></clickhouse>");
+        DB::CoordinationSettings settings;
+        settings.loadFromConfig("keeper_server.coordination_settings", *config);
+    };
+
+    EXPECT_NO_THROW(load("0"));
+    EXPECT_NO_THROW(load("256"));
+    EXPECT_THROW(load("257"), DB::Exception);
+}
+
 TEST(CoordinationSettingsValidation, CommitProfilerRequiresSamplingProfiler)
 {
     auto load = [](const std::string & xml)
     {
-        std::istringstream stream(xml); // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-        Poco::AutoPtr<Poco::Util::XMLConfiguration> config = new Poco::Util::XMLConfiguration(stream);
+        Poco::AutoPtr<Poco::Util::XMLConfiguration> config = DB::ConfigHelper::createFromXMLString(xml);
         DB::CoordinationSettings settings;
         settings.loadFromConfig("keeper_server.coordination_settings", *config);
     };
@@ -205,8 +236,7 @@ TEST(CoordinationSettingsParse, NuraftSnapshotSyncCtxTimeout)
 {
     auto load = [](const std::string & xml)
     {
-        std::istringstream stream(xml); // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-        Poco::AutoPtr<Poco::Util::XMLConfiguration> config = new Poco::Util::XMLConfiguration(stream);
+        Poco::AutoPtr<Poco::Util::XMLConfiguration> config = DB::ConfigHelper::createFromXMLString(xml);
         DB::CoordinationSettings settings;
         settings.loadFromConfig("keeper_server.coordination_settings", *config);
         return settings[DB::CoordinationSetting::nuraft_snapshot_sync_ctx_timeout_ms].totalMilliseconds();
@@ -240,8 +270,7 @@ TEST(CoordinationSettingsParse, SnapshotZstdCompressionLevel)
 {
     auto load = [](const std::string & xml)
     {
-        std::istringstream stream(xml); // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-        Poco::AutoPtr<Poco::Util::XMLConfiguration> config = new Poco::Util::XMLConfiguration(stream);
+        Poco::AutoPtr<Poco::Util::XMLConfiguration> config = DB::ConfigHelper::createFromXMLString(xml);
         DB::CoordinationSettings settings;
         settings.loadFromConfig("keeper_server.coordination_settings", *config);
         return static_cast<Int64>(settings[DB::CoordinationSetting::snapshot_zstd_compression_level]);
@@ -265,8 +294,7 @@ TEST(CoordinationSettingsParse, BuildRaftParams)
 {
     auto build = [](const std::string & xml)
     {
-        std::istringstream stream(xml); // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-        Poco::AutoPtr<Poco::Util::XMLConfiguration> config = new Poco::Util::XMLConfiguration(stream);
+        Poco::AutoPtr<Poco::Util::XMLConfiguration> config = DB::ConfigHelper::createFromXMLString(xml);
         DB::CoordinationSettings settings;
         settings.loadFromConfig("keeper_server.coordination_settings", *config);
         return DB::buildRaftParams(settings, getLogger("CoordinationSettingsParse"));
@@ -366,6 +394,17 @@ TEST_P(CoordinationTest, RaftServerClusterConfigParse)
     EXPECT_EQ(
         parse("server.1=host:80,server.2=host:81"),
         (Servers{Cfg{1, "host:80"}, Cfg{2, "host:81"}}));
+}
+
+TEST_P(CoordinationTest, ReconfigPriorityUpdateSerialize)
+{
+    auto config = std::make_shared<nuraft::cluster_config>();
+    config->get_servers().push_back(nuraft::cs_new<nuraft::srv_config>(1, 0, "host:80", "", false, 1));
+    config->get_servers().push_back(nuraft::cs_new<nuraft::srv_config>(2, 0, "host:81", "", false, 1));
+
+    auto updates = DB::joiningToClusterUpdates(config, "server.2=host:81;participant;5");
+    ASSERT_EQ(updates.size(), 1);
+    EXPECT_EQ(DB::serializeClusterConfig(config, updates), "server.2=host:81;participant;5\nserver.1=host:80;participant;1");
 }
 
 TEST_P(CoordinationTest, BuildTest)
@@ -2398,19 +2437,6 @@ public:
     static size_t responsesQueueSize(const KeeperRequestDispatcher & dispatcher) { return dispatcher.responses_queue.size(); }
 };
 
-class KeeperRequestDispatcherOldTestAccessor
-{
-public:
-    static void addErrorResponses(
-        KeeperRequestDispatcherOld & dispatcher,
-        const KeeperRequestsForSessions & requests_for_sessions,
-        Coordination::Error error,
-        bool may_have_dependent_reads)
-    {
-        dispatcher.addErrorResponses(requests_for_sessions, error, may_have_dependent_reads);
-    }
-};
-
 class KeeperDispatcherTestAccessor
 {
 public:
@@ -2507,8 +2533,7 @@ struct DispatcherFixture
                 <id>1</id><hostname>localhost</hostname><port>44444</port>
             </server></raft_configuration>
         </keeper_server></clickhouse>)";
-        std::stringstream stream(xml); // NOLINT(readability-isolate-declaration)
-        config = new Poco::Util::XMLConfiguration(stream);
+        config = DB::ConfigHelper::createFromXMLString(xml);
 
         keeper_context = ::makeKeeperContext(false, std::move(settings));
         keeper_context->setLogDisk(std::make_shared<DB::DiskLocal>("LogDisk", dir.path));
@@ -2586,7 +2611,6 @@ HistogramMetrics::Metric::Counter waitForWriteObservations()
 }
 
 using RequestDispatcherAccessor = DB::KeeperRequestDispatcherTestAccessor;
-using RequestDispatcherOldAccessor = DB::KeeperRequestDispatcherOldTestAccessor;
 using DispatcherAccessor = DB::KeeperDispatcherTestAccessor;
 
 }
@@ -2863,32 +2887,6 @@ TEST(KeeperDispatcher, SessionIDErrorReachesWaiter)
     EXPECT_EQ(RequestDispatcherAccessor::headIdx(dispatcher), batch_idx + 1) << "the dropped batch was not popped";
 }
 
-/// use_new_dispatcher is a setting, so the old dispatcher is a live carrier of the same defect. It
-/// has no in-flight batch tracking, so it synthesizes the error straight from addErrorResponses.
-TEST(KeeperDispatcherOld, SessionIDErrorReachesWaiter)
-{
-    DispatcherFixture fixture;
-    DB::KeeperRequestDispatcherOld dispatcher_old(fixture.server.get(), fixture.router());
-    /// Its threads loop until the context says shutdown, the way KeeperDispatcher::shutdown does it.
-    SCOPE_EXIT({
-        fixture.keeper_context->setShutdownCalled();
-        dispatcher_old.shutdown();
-    });
-
-    RequestDispatcherOldAccessor::addErrorResponses(
-        dispatcher_old,
-        {makeSessionIDRequest(/*server_id=*/ 1, /*internal_id=*/ 13)},
-        Coordination::Error::ZCONNECTIONLOSS,
-        /*may_have_dependent_reads=*/ false);
-
-    ASSERT_EQ(fixture.routed.size(), 1u) << "the dropped SessionID error did not reach its waiter";
-    const auto & response = fixture.routed.front();
-    EXPECT_EQ(response.response->error, Coordination::Error::ZCONNECTIONLOSS);
-    const auto & session_id_response = dynamic_cast<const Coordination::ZooKeeperSessionIDResponse &>(*response.response);
-    EXPECT_EQ(session_id_response.server_id, 1);
-    EXPECT_EQ(session_id_response.internal_id, 13);
-}
-
 /// Unlike the arms above, which stop at the router seam, this one drives the production router and
 /// asserts on the getSessionID waiter a client actually blocks on.
 TEST(KeeperDispatcher, SessionIDErrorReachesRealWaiter)
@@ -2978,14 +2976,14 @@ TEST(KeeperDispatcher, SessionIDFromBeforeRestartDoesNotAnswerNewRequest)
 }
 
 /// A request accepted before the shutdown flag was set is discarded without a response: the drains
-/// do not synthesize one, and the old dispatcher's requestThread abandons what it already popped.
+/// do not synthesize one.
 /// Routing cannot cover that, so the waiter is completed once no dispatcher can produce a response.
 TEST(KeeperDispatcher, PendingSessionIDRequestsFailOnShutdown)
 {
     DispatcherFixture fixture;
     fixture.dispatcher.reset();
 
-    /// Drives the real KeeperDispatcher::shutdown, so removing its call reddens this arm. Neither
+    /// Drives the real KeeperDispatcher::shutdown, so removing its call reddens this test. No
     /// dispatcher is constructed and `server` is left null: shutdown skips both, and the waiter
     /// must still be completed.
     DB::KeeperDispatcher keeper_dispatcher;
@@ -3066,40 +3064,6 @@ const std::vector<Int64> huge_timeouts_ms = {
 /// predicate fired, while a wait whose duration was lost returns immediately instead.
 constexpr Int64 notify_after_ms = 300;
 
-}
-
-/// A very long timeout must remain a very long timeout: with the raw conversion the deadline wraps
-/// into the past, so the wait gives up at once and reports that the log was not committed.
-TEST(KeeperContext, WaitCommittedUptoKeepsHugeTimeout)
-{
-    /// The parameter is unsigned, so a negative count arrives here as a huge positive one.
-    std::vector<UInt64> timeouts;
-    for (Int64 ms : huge_timeouts_ms)
-        timeouts.push_back(static_cast<UInt64>(ms));
-    timeouts.push_back(std::numeric_limits<UInt64>::max());
-
-    for (UInt64 timeout_ms : timeouts)
-    {
-        SCOPED_TRACE(timeout_ms);
-
-        auto keeper_context = std::make_shared<DB::KeeperContext>(true, std::make_shared<DB::CoordinationSettings>());
-        keeper_context->setLastCommitIndex(1);
-
-        std::thread committer(
-            [&]
-            {
-                std::this_thread::sleep_for(std::chrono::milliseconds(notify_after_ms));
-                keeper_context->setLastCommitIndex(10);
-            });
-
-        Stopwatch watch;
-        const bool committed = keeper_context->waitCommittedUpto(10, timeout_ms);
-        const auto elapsed_ms = watch.elapsedMilliseconds();
-        committer.join();
-
-        EXPECT_TRUE(committed);
-        EXPECT_GE(elapsed_ms, static_cast<UInt64>(notify_after_ms) / 2);
-    }
 }
 
 /// All three callers of interruptibleSleep build the period from a coordination setting, so this

@@ -1,7 +1,7 @@
 #pragma once
 
 #include <Parsers/IAST.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Core/UUID.h>
 
 #include <optional>
@@ -151,6 +151,10 @@ public:
 protected:
     void formatImpl(WriteBuffer & ostr, const FormatSettings & s, FormatState & state, FormatStateStacked frame) const override;
     void forEachPointerToChild(std::function<void(IAST **, boost::intrusive_ptr<IAST> *)> f) override;
+
+private:
+    /// Rebuilds `children` from `targets` in the order `formatTarget` writes the clauses.
+    void normalizeChildrenOrder();
 };
 
 }

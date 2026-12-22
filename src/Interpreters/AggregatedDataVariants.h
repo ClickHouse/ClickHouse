@@ -590,7 +590,7 @@ struct AggregatedDataVariants : private boost::noncopyable
         std::optional<size_t> keys_with_empty_string = std::nullopt;
     };
 
-    void init(Type type_, std::optional<SizeHint> size_hint = std::nullopt);
+    void init(Type type_, const std::optional<SizeHint> & size_hint = std::nullopt);
     /// Number of rows (different keys).
     size_t size() const;
     /// The number of keys with an empty string in a table of fixed-width keys and one `String` (see
@@ -742,6 +742,13 @@ concept LowCardinalityAggregationMethod = false
     APPLY_FOR_LOW_CARDINALITY_VARIANTS(M)
 #undef M
     ;
+
+/// The method of a variant that looks a key up once for the rows of a block that share it, when the key columns are
+/// replicated (see `Aggregator::executeImplByGroups`): a method whose keys may come replicated (see
+/// `aggregation_method_keys_may_be_replicated`) that keeps aggregate states and aggregates the rows of blocks.
+template <typename Method>
+concept AggregationMethodOfKeyGroups = aggregation_method_keys_may_be_replicated<Method>
+    && MapAggregationState<typename Method::StateNoCache> && !MergeBlocksOnlyAggregationMethod<Method>;
 
 /// The two-level twin of a convertible variant type; other types map to themselves.
 inline AggregatedDataVariants::Type convertToTwoLevelTypeIfPossible(AggregatedDataVariants::Type type)

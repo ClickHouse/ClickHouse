@@ -40,7 +40,7 @@ BUILD_TYPE_TO_FILES = {
 def check():
     info = Info()
     Shell.check("find ./ci/tmp/build/programs -type f", verbose=True)
-    if not info.pr_number and info.repo_name == "ClickHouse/ClickHouse":
+    if not info.pr_number and not info.is_merge_queue_event and info.repo_name == "ClickHouse/ClickHouse":
         for build_type, locations in BUILD_TYPE_TO_STATIC_LOCATION.items():
             if build_type in info.job_name:
                 print("Upload builds to static location")
