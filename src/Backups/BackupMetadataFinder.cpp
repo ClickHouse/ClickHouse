@@ -180,7 +180,7 @@ Strings BackupMetadataFinder::selectRootPaths(
         else if (policy == SelectionPolicy::RequireUnique)
         {
             std::sort(entries.begin(), entries.end());
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Multiple {}s in backup ({}); specify {}", axis, boost::algorithm::join(entries, ", "), setting);
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Multiple {}s in backup ({}); specify {}", axis, fmt::join(entries, ", "), setting);
         }
         else
         {
