@@ -107,6 +107,21 @@ startup = cstring("user") + cstring(os.environ["PG_USER"]) + cstring("database")
 sock.sendall(struct.pack(">ii", 8 + len(startup), 196608) + startup)
 until_ready()
 
+# `psql` can remove comments, so they are tested here, also through the simple query protocol.
+for command in (
+    "/* pool */ DISCARD ALL",
+    "DISCARD /* pool */ ALL",
+    "DISCARD ALL /* pool */;",
+    "DISCARD -- pool\nALL",
+    "/* pool */ DEALLOCATE /* pool */ ALL",
+):
+    simple("PREPARE s AS SELECT 1")
+    print(repr(command), "->", simple(command), "|", simple("EXECUTE s"))
+    simple("PREPARE s AS SELECT 1")
+    parse("", command)
+    execute("")
+    print("extended ->", sync(), "|", simple("EXECUTE s"))
+
 for command in ("DEALLOCATE ALL", "DEALLOCATE PREPARE ALL", "DISCARD ALL", "DEALLOCATE s", "DEALLOCATE PREPARE s"):
     simple("PREPARE s AS SELECT 1")
     parse("", command)

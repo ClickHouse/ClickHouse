@@ -22,6 +22,16 @@ Unknown statement
 Unknown statement
 Unknown statement
 Unknown statement
+'/* pool */ DISCARD ALL' -> DISCARD ALL | Unknown statement
+extended -> DISCARD ALL | Unknown statement
+'DISCARD /* pool */ ALL' -> DISCARD ALL | Unknown statement
+extended -> DISCARD ALL | Unknown statement
+'DISCARD ALL /* pool */;' -> DISCARD ALL | Unknown statement
+extended -> DISCARD ALL | Unknown statement
+'DISCARD -- pool\nALL' -> DISCARD ALL | Unknown statement
+extended -> DISCARD ALL | Unknown statement
+'/* pool */ DEALLOCATE /* pool */ ALL' -> DEALLOCATE | Unknown statement
+extended -> DEALLOCATE | Unknown statement
 DEALLOCATE ALL -> DEALLOCATE | DEALLOCATE
 EXECUTE s -> Unknown statement
 DEALLOCATE PREPARE ALL -> DEALLOCATE | DEALLOCATE

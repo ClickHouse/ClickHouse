@@ -420,11 +420,8 @@ UInt32 generateRandomUInt32()
 /// keywords (`UNLISTEN`, `RESET`, `DISCARD`) is a valid ClickHouse statement
 /// start, so there are no false positives.
 ///
-/// This is applied only in the simple-query (`Q`) protocol path, consistent with the other
-/// driver-compatibility no-ops (`BEGIN` / `COMMIT` / `SET application_name`): drivers emit these
-/// session-management commands as plain, unparameterized statements, so there is no reason to run
-/// them through the extended `Parse` / `Bind` / `Execute` flow, and the extended path deliberately
-/// performs no such driver-specific rewriting.
+/// This is applied in both the simple-query path and the extended `Parse` / `Bind` / `Execute` path.
+/// `DISCARD ALL` is not a pure no-op: it also removes the prepared statements, see `processSessionCommand`.
 /// Whether a simple-query packet consists of a single statement, that is, whether it contains no `;`
 /// that separates statements. The check has to be SQL-aware: a `;` inside a string literal, a quoted
 /// identifier, a dollar-quoted string or a comment is ordinary text, not a separator. In particular
@@ -578,8 +575,42 @@ bool isSingleStatementQuery(const String & query)
     return true;
 }
 
+/// Whether the first word of the query is one of `keywords`. It reads only the first token, so it is a cheap check
+/// before a full scan of a statement.
+bool startsWithKeyword(const String & query, std::initializer_list<std::string_view> keywords)
+{
+    Lexer lexer(query.data(), query.data() + query.size());
+    Token token = lexer.nextToken();
+    while (!token.isSignificant())
+        token = lexer.nextToken();
+
+    const std::string_view word(token.begin, token.size());
+    return std::ranges::any_of(keywords, [&](std::string_view keyword) { return boost::iequals(word, keyword); });
+}
+
+String replaceCommentsWithSpaces(const String & query)
+{
+    String result;
+    result.reserve(query.size());
+    size_t pos = 0;
+    while (pos < query.size())
+    {
+        const std::string_view rest = std::string_view(query).substr(pos);
+        const size_t end = std::max(PostgreSQLProtocol::PostgresPreparedStatements::skipOpaqueSQLToken(query, pos), pos + 1);
+        if (rest.starts_with("--") || rest.starts_with("/*"))
+            result.push_back(' ');
+        else
+            result.append(query, pos, end - pos);
+        pos = end;
+    }
+    return result;
+}
+
 std::optional<String> classifyNoOpDriverCommand(const String & query)
 {
+    if (!startsWithKeyword(query, {"UNLISTEN", "RESET", "SET", "DISCARD"}))
+        return std::nullopt;
+
     /// Only treat the packet as a no-op when it consists of a single statement. A simple-query
     /// packet may contain several `;`-separated statements; if we shortcut on the leading keyword
     /// we would acknowledge the whole packet and silently skip the rest (e.g. `RESET ALL; SELECT 1`
@@ -592,7 +623,8 @@ std::optional<String> classifyNoOpDriverCommand(const String & query)
     /// byte budget would push a perfectly valid no-op past the cap and execute it as a real
     /// ClickHouse `SET`, breaking connection setup. Normalization never grows the text, and the
     /// single-statement scan above already walked the whole packet, so this stays linear.
-    String prefix = PostgreSQLProtocol::Messaging::CommandComplete::extractNormalizedPrefix(query, query.size());
+    String prefix = PostgreSQLProtocol::Messaging::CommandComplete::extractNormalizedPrefix(
+        replaceCommentsWithSpaces(query), query.size());
 
     /// The single-statement guard above rejected any statement after a terminating `;`, so the only
     /// `;` that can remain at the end is that terminator itself (with trailing whitespace already
@@ -752,8 +784,7 @@ std::optional<String> classifyNoOpDriverCommand(const String & query)
         /// PostgreSQL accepts only `DISCARD { ALL | PLANS | SEQUENCES | TEMP | TEMPORARY }`
         /// (with `TEMPORARY` normalized to `TEMP`). Reject a bare `DISCARD` or an unknown
         /// subcommand such as `DISCARD FOO` instead of claiming success for a command we were
-        /// never asked to emulate. `DISCARD ALL` is not a pure no-op: it includes `DEALLOCATE ALL`,
-        /// which `processSessionCommand` does.
+        /// never asked to emulate.
         String arg = take_word();
         if (arg == "TEMPORARY")
             arg = "TEMP";
@@ -2466,9 +2497,11 @@ bool PostgreSQLHandler::processExecute(const String & query, ContextMutablePtr q
 namespace
 {
 
-/// Does not throw on other queries, because it runs for every statement.
 ASTPtr tryParseDeallocate(const String & query)
 {
+    if (!startsWithKeyword(query, {"DEALLOCATE"}))
+        return nullptr;
+
     ParserDeallocate parser;
     const char * pos = query.data();
     String error_message;
