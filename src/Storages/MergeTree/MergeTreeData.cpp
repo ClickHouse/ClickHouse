@@ -6274,9 +6274,10 @@ size_t MergeTreeData::renameTemporaryDirectoriesOfEarlierLeaders()
                 {
                     /// An operation of this server that was admitted in an earlier leadership epoch still works in
                     /// the directory. It is not a publication that can arrive late: the operation checks the epoch
-                    /// before every rename, and the listing has waited for the renames of this server that were in
-                    /// flight (a full reload of the metadata excludes its transactions). The token tells that the
-                    /// directory is the one of that operation: a name without it can be a directory of another server.
+                    /// before every rename, under `takeover_publication_mutex`, which the takeover holds since before
+                    /// its listing: a rename whose check has passed was finished before the listing, and a later one
+                    /// is refused. The token tells that the directory is the one of that operation: a name without
+                    /// it can be a directory of another server.
                     LOG_DEBUG(log, "Leaving the temporary directory {}: an operation of this server works in it", fullPath(disk, it->path()));
                     continue;
                 }
@@ -15581,6 +15582,7 @@ void MergeTreeData::Transaction::rollbackPartsToTemporaryState()
             DataPartsVector(precommitted_parts.begin(), precommitted_parts.end()));
     }
 
+    endLeadershipAfterAbandonedPublish();
     clear();
 }
 
@@ -15704,6 +15706,7 @@ void MergeTreeData::Transaction::rollback(DataPartsLock * acquired_lock)
         }
     }
 
+    endLeadershipAfterAbandonedPublish();
     clear();
 
     data.preactive_parts_cv.notify_all();
@@ -15726,6 +15729,9 @@ void MergeTreeData::Transaction::renameParts()
 {
     for (const auto & part_need_rename : precommitted_parts_need_rename)
     {
+        /// Held from the check of the epoch until the rename below is done, see `takeover_publication_mutex`.
+        std::shared_lock<SharedMutex> publication_lock;
+
         if (publish_fence_epoch)
         {
             /// Publishing a batch is not atomic: the lease can expire between two renames, and
@@ -15733,6 +15739,13 @@ void MergeTreeData::Transaction::renameParts()
             /// the fence before each rename, and undo the renames already done if it fails.
             try
             {
+                publication_lock = std::shared_lock(data.takeover_publication_mutex, std::try_to_lock);
+                if (!publication_lock.owns_lock())
+                    throw Exception(ErrorCodes::TABLE_IS_READ_ONLY,
+                        "Cannot publish part {}: this instance is taking over the leader lease, "
+                        "and the operation was admitted in an earlier leadership epoch",
+                        part_need_rename->name);
+
                 data.assertWritableLeaderAtEpoch(*publish_fence_epoch);
             }
             catch (...)
@@ -15767,6 +15780,12 @@ void MergeTreeData::Transaction::renameParts()
 /// write next to parts that it does not know: a merge of the parts that such a part replaces would then give a part
 /// that intersects it. So the leadership of the epoch of the publish ends here, and the takeover that follows, by
 /// this node or by another one, reads the parts from the storage as after any other change of the leader.
+void MergeTreeData::Transaction::endLeadershipAfterAbandonedPublish() noexcept
+{
+    if (published_renames_abandoned && publish_fence_epoch && !published_parts_pending_commit.empty())
+        data.stepDownFromLeadershipEpoch(data.currentLeadershipEpoch());
+}
+
 void MergeTreeData::Transaction::abandonPublishedParts(std::string_view reason) noexcept
 {
     published_renames_abandoned = true;
