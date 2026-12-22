@@ -77,9 +77,6 @@ private:
     /// What the sort would hold without the lowering: the chunk kept by its last re-merge, unshrunk, and the rest.
     size_t full_threshold_kept_bytes = 0;
     size_t full_threshold_new_bytes = 0;
-    /// The rows of the same window: a spill merges them in blocks of at most `max_merged_block_size` rows.
-    size_t full_threshold_kept_rows = 0;
-    size_t full_threshold_new_rows = 0;
     /// The bytes of the rows a lowered re-merge would keep, as far as measured at the last lookup; a lower bound
     /// while no result that pays off and fits could hold them.
     size_t lowered_result_bytes = 0;
@@ -112,9 +109,6 @@ private:
 
     /// A lowered re-merge holds its input and its result at once: only when the result is known to pay off and to fit.
     bool loweredThresholdRemergeDue(size_t bytes_for_remerge);
-
-    /// What a spill without the lowering holds besides its chunks: the block it merges.
-    double spillBlockBytes() const;
 
     /// Forgets the rows a re-merge at the lowered threshold would keep: the chunks they were found in are gone.
     void forgetLoweredResult();

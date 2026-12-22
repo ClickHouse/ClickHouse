@@ -143,7 +143,6 @@ void MergeSortingTransform::consume(Chunk chunk)
     const size_t chunk_bytes = chunk.allocatedBytes();
     sum_bytes_in_blocks += chunk_bytes;
     full_threshold_new_bytes += chunk_bytes;
-    full_threshold_new_rows += chunk.getNumRows();
     lowered_bytes_since_lookup += chunk_bytes;
     chunks.push_back(std::move(chunk));
 
@@ -256,8 +255,6 @@ std::shared_ptr<BufferingToFileSink> MergeSortingTransform::prepareSpill()
     rows_after_partial_sort = 0;
     full_threshold_kept_bytes = 0;
     full_threshold_new_bytes = 0;
-    full_threshold_kept_rows = 0;
-    full_threshold_new_rows = 0;
     forgetLoweredResult();
     return sink;
 }
@@ -437,15 +434,15 @@ bool MergeSortingTransform::loweredThresholdRemergeDue(size_t bytes_for_remerge)
     const double input = static_cast<double>(sum_bytes_in_blocks);
 
     /// The merge holds up to 3x its result: its columns grow to twice their bytes as they are filled, and a
-    /// reallocation keeps the old buffer too. Without the lowering the sort then holds at least
-    /// `max_bytes_before_remerge`, or the chunks and one block at a spill.
+    /// reallocation keeps the old buffer too. Without the lowering the sort holds at least this much before it reacts:
+    /// `max_bytes_before_remerge` by a re-merge, the spill level by a spill. The block a spill adds is not estimated.
     /// A spill waits for `min_bytes_before_external_sort` and the query memory ratio when the minimum is set, and for
     /// `max_bytes_before_external_sort` otherwise.
     const size_t spill_bytes_limit = min_bytes_in_block_before_external_sort
         ? min_bytes_in_block_before_external_sort
         : max_bytes_in_block_before_external_sort;
     const double held_next = spill_bytes_limit && spill_bytes_limit < max_bytes_before_remerge
-        ? static_cast<double>(spill_bytes_limit) + spillBlockBytes()
+        ? static_cast<double>(spill_bytes_limit)
         : static_cast<double>(max_bytes_before_remerge);
 
     const size_t lookup_again_after = std::max<size_t>(remergeThreshold() / 4, 1024 * 1024);
@@ -477,19 +474,6 @@ bool MergeSortingTransform::loweredThresholdRemergeDue(size_t bytes_for_remerge)
 
     const bool pays_off = ratio <= 0.0 || result * ratio <= input;
     return pays_off && input + 3.0 * result <= held_next;
-}
-
-double MergeSortingTransform::spillBlockBytes() const
-{
-    const size_t rows = full_threshold_kept_rows + full_threshold_new_rows;
-    if (!rows)
-        return 0.0;
-    /// The block a spill merges: cut to `max_block_bytes` by the average row, filled with up to twice their bytes.
-    const size_t bytes = full_threshold_kept_bytes + full_threshold_new_bytes;
-    const size_t block_rows
-        = MergeSorter::calculateMaxMergedBlockSize(max_merged_block_size, max_block_bytes, rows, bytes);
-    return 2.0 * static_cast<double>(std::min(rows, block_rows)) * static_cast<double>(bytes)
-        / static_cast<double>(rows);
 }
 
 void MergeSortingTransform::remerge(bool at_full_threshold)
@@ -555,8 +539,6 @@ void MergeSortingTransform::remerge(bool at_full_threshold)
     {
         full_threshold_kept_bytes = new_sum_bytes_unshrunk;
         full_threshold_new_bytes = 0;
-        full_threshold_kept_rows = new_sum_rows_in_blocks;
-        full_threshold_new_rows = 0;
     }
 
     /// If the memory consumption was not lowered enough - we will not perform remerge anymore.
