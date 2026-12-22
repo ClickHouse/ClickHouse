@@ -10,11 +10,11 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/MemoryPressureKiller.h>
 #include <Interpreters/ProcessList.h>
-#include <Interpreters/StorageID.h>
 #include <Parsers/ASTInsertQuery.h>
 #include <Parsers/ASTKillQueryQuery.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTSystemQuery.h>
+#include <Parsers/StorageID.h>
 #include <Storages/MergeTree/FutureMergedMutatedPart.h>
 #include <Storages/MergeTree/MergeList.h>
 #include <base/scope_guard.h>
