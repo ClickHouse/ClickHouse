@@ -308,13 +308,16 @@ static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_MIN_BYTES_B
 /// Version 6 is also the version of release 26.12, with the backport of the payloads
 /// (https://github.com/ClickHouse/ClickHouse/pull/142125). So the bytes of version 6 do not change anymore, and a later
 /// change of the task takes version 7.
-static constexpr auto DBMS_DISTRIBUTED_TASK_SERIALIZATION_VERSION = 6;
+/// Version 7 added the values that the messages of the query hide (`CurrentThread::attachQuerySecrets`).
+static constexpr auto DBMS_DISTRIBUTED_TASK_SERIALIZATION_VERSION = 7;
 /// First distributed-task serialization version that carries the runtime filter receive descriptors.
 static constexpr auto DBMS_MIN_DISTRIBUTED_TASK_SERIALIZATION_VERSION_WITH_RUNTIME_FILTERS = 4;
 /// First distributed-task serialization version of a `start_tasks` batch.
 static constexpr auto DBMS_MIN_DISTRIBUTED_TASK_SERIALIZATION_VERSION_WITH_TASK_BATCHES = 5;
 /// First distributed-task serialization version whose batch stages carry the payloads of the worker.
 static constexpr auto DBMS_MIN_DISTRIBUTED_TASK_SERIALIZATION_VERSION_WITH_WORKER_PAYLOADS = 6;
+/// First distributed-task serialization version whose batch carries the values that the messages of the query hide.
+static constexpr auto DBMS_MIN_DISTRIBUTED_TASK_SERIALIZATION_VERSION_WITH_QUERY_SECRETS = 7;
 
 static constexpr auto DBMS_MIN_REVISION_WITH_INTERSERVER_SECRET = 54441;
 

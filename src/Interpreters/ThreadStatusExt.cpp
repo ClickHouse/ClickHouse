@@ -408,6 +408,13 @@ void CurrentThread::attachQuerySecrets(const Strings & secrets)
     current_thread->attachQuerySecrets(secrets);
 }
 
+Strings CurrentThread::getQuerySecrets()
+{
+    if (unlikely(!current_thread) || !current_thread->getQuerySecrets())
+        return {};
+    return current_thread->getQuerySecrets()->getValues();
+}
+
 void CurrentThread::attachQueryForLog(const String & query_)
 {
     if (unlikely(!current_thread))

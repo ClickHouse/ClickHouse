@@ -310,6 +310,11 @@ void serializeTaskBatch(const DistributedQueryTaskBatch & batch, WriteBuffer & o
     writeStringBinary(batch.initial_query_id, out);
     writeExchanges(batch.exchanges, out);
     writeSettingsChanges(batch.settings_changes, out);
+    if (version >= DBMS_MIN_DISTRIBUTED_TASK_SERIALIZATION_VERSION_WITH_QUERY_SECRETS)
+        writeVectorBinary(batch.query_secrets, out);
+    else if (!batch.query_secrets.empty())
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "Distributed task serialization version {} cannot carry the values that the query hides", version);
     writeVarUInt(batch.stages.size(), out);
     for (const auto & stage : batch.stages)
     {
@@ -353,6 +358,9 @@ void deserializeTaskBatch(DistributedQueryTaskBatch & batch, ReadBuffer & in)
     /// Limits against a corrupt batch; real ones are far below them.
     constexpr size_t max_stages = 10000;
     constexpr size_t max_tasks = 100000;
+    constexpr size_t max_query_secrets = 100000;
+    if (version >= DBMS_MIN_DISTRIBUTED_TASK_SERIALIZATION_VERSION_WITH_QUERY_SECRETS)
+        readVectorBinary(batch.query_secrets, in, max_query_secrets);
     size_t stages_size = 0;
     readVarUInt(stages_size, in);
     if (stages_size > max_stages)

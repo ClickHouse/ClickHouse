@@ -296,6 +296,7 @@ StatelessTaskExecutor::StartResult StatelessTaskExecutor::startTasks(const Strin
             task_description.worker_payloads = stage.worker_payloads;
             task_description.exchanges = batch.exchanges;
             task_description.settings_changes = batch.settings_changes;
+            task_description.query_secrets = batch.query_secrets;
             task_description.serialization_version = batch.serialization_version;
             task_description.exchange_stream_sources = std::move(stream_sources);
             task_description.task = std::move(task);
@@ -403,6 +404,7 @@ void StatelessTaskExecutor::scheduleTask(const String & unique_task_id, TaskStat
                     query_context->setQueryConditionCacheSink(query_condition_cache_delta);
 
                 auto query_scope = QueryScope::create(query_context);
+                CurrentThread::attachQuerySecrets(task_description.query_secrets);
 
                 if (logs_queue)
                     CurrentThread::attachInternalTextLogsQueue(logs_queue, client_logs_level);

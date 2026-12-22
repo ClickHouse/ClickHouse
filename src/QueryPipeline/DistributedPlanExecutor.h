@@ -255,6 +255,8 @@ struct DistributedQueryTaskDescription
     /// The initiator's changed settings, applied on the worker so query limits and execution-affecting
     /// settings (e.g. max_memory_usage) are honored remotely.
     SettingsChanges settings_changes;
+    /// The values that the messages of the query hide (`CurrentThread::attachQuerySecrets`), hidden in those of the task too.
+    Strings query_secrets;
     /// Wire-format version of the batch the task was sent in.
     UInt64 serialization_version = DBMS_DISTRIBUTED_TASK_SERIALIZATION_VERSION;
 };
@@ -283,6 +285,7 @@ struct DistributedQueryTaskBatch
     String initial_query_id;
     ExchangeDescriptions exchanges;
     SettingsChanges settings_changes;
+    Strings query_secrets;
     VectorWithMemoryTracking<Stage> stages;
     UInt64 serialization_version = DBMS_DISTRIBUTED_TASK_SERIALIZATION_VERSION;
 };

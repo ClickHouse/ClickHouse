@@ -1214,6 +1214,7 @@ static void executeTask(const UUID & unique_query_id, const DistributedQueryTask
     }
 
     auto query_scope = QueryScope::create(task_context);
+    CurrentThread::attachQuerySecrets(task.query_secrets);
     setThreadName(ThreadName::DISTRIBUTED_QUERY_TASK);
 
     /// A query's log row reports the profile counters of its process-list entry's thread group.
@@ -1311,6 +1312,7 @@ protected:
         DistributedQueryTaskDescription task_description;
         task_description.serialized_query_plan = std::make_shared<const String>(serializeQueryPlan(stage.query_plan_fragment, context));
         task_description.exchanges = distributed_query_plan.exchange_descriptions; /// TODO: add only exchanges for this stage
+        task_description.query_secrets = CurrentThread::getQuerySecrets();
 
         /// All tasks run in this process, as on one worker, so they share one set of payloads.
         if (!stage.worker_payload_builders.empty())

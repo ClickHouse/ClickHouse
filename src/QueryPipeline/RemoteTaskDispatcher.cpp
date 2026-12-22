@@ -70,6 +70,7 @@ RemoteTaskDispatcher::RemoteTaskDispatcher(const UUID & unique_query_id_, const 
     , initial_query_id(std::move(initial_query_id_))
     , exchanges(std::move(exchanges_))
     , settings_changes(std::move(settings_changes_))
+    , query_secrets(CurrentThread::getQuerySecrets())
     , context(std::move(context_))
     , cancellation(std::move(cancellation_))
     , logger(std::move(logger_))
@@ -97,6 +98,7 @@ void RemoteTaskDispatcher::enqueueStage(StagePerWorker stage)
             batch->initial_query_id = initial_query_id;
             batch->exchanges = exchanges;
             batch->settings_changes = settings_changes;
+            batch->query_secrets = query_secrets;
         }
         batch->stages.push_back(std::move(worker_stage));
     }

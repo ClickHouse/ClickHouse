@@ -996,7 +996,7 @@ TEST(DistributedTaskSerialization, TaskBatchOfVersion5HasNoPayloads)
     EXPECT_FALSE(restored.stages[0].worker_payloads);
     EXPECT_FALSE(restored.stages[1].worker_payloads);
     EXPECT_EQ(serializeBatch(restored), bytes);
-    /// The same batch at the current version has one payload count per stage more.
-    batch.serialization_version = DBMS_DISTRIBUTED_TASK_SERIALIZATION_VERSION;
+    /// The same batch at version 6 has one payload count per stage more.
+    batch.serialization_version = DBMS_MIN_DISTRIBUTED_TASK_SERIALIZATION_VERSION_WITH_WORKER_PAYLOADS;
     EXPECT_EQ(serializeBatch(batch).size(), bytes.size() + batch.stages.size());
 }
