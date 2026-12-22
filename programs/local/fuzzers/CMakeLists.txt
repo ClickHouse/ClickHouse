@@ -1,3 +1,7 @@
+# Own binaries, not targets of `clickhouse-fuzzers`: `clickhouse_fuzzer.cpp` sets the sanitizer default options
+# (base/base/sanitizer_options.h), which apply to the whole binary, and replaces `ClientBase::runLibFuzzer`.
+set (FUZZER_OWN_BINARY ON)
+
 clickhouse_add_executable(clickhouse_fuzzer clickhouse_fuzzer.cpp)
 # Runs `clickhouse local` like `clickhouse_fuzzer`, with the hooks of `clickhouse_fuzzer.cpp` defined.
 clickhouse_add_executable(mergetree_part_fuzzer clickhouse_fuzzer.cpp mergetree_part_fuzzer.cpp)
