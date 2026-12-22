@@ -37,6 +37,7 @@ namespace
 constexpr UInt64 current_version = DBMS_QUERY_PLAN_SERIALIZATION_VERSION;
 constexpr UInt64 version_without_sides = DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_JOIN_INPUT_SIDES - 1;
 constexpr UInt64 step_version_without_assignments = 2;
+constexpr UInt64 step_version_without_positions = 3;
 
 SharedHeader makeHeader(const String & name)
 {
@@ -184,7 +185,49 @@ TEST_F(JoinStepLogicalInputSides, SourceAssignmentSurvivesRoundTrip)
 TEST_F(JoinStepLogicalInputSides, JoinWithoutSourceAssignmentsKeepsItsBytes)
 {
     const auto step = makeStep("l", "r");
-    EXPECT_EQ(serializeStep(*step, current_version), serializeStep(*step, current_version, step_version_without_assignments));
+    EXPECT_EQ(
+        serializeStep(*step, current_version, step_version_without_positions),
+        serializeStep(*step, current_version, step_version_without_assignments));
+}
+
+/// The left side has two columns `x`. The first input of the name reads the second column, which the names cannot say.
+TEST_F(JoinStepLogicalInputSides, SlotsOfRepeatedNameSurviveRoundTrip)
+{
+    auto type = make_intrusive<DataTypeUInt64>();
+    auto left_header = std::make_shared<const Block>(
+        Block{ColumnWithTypeAndName(type->createColumn(), type, "x"), ColumnWithTypeAndName(type->createColumn(), type, "x")});
+    auto right_header = makeHeader("r");
+
+    ActionsDAG dag;
+    const auto * second_x = &dag.addInput("x", type);
+    const auto * first_x = &dag.addInput("x", type);
+    const auto * r = &dag.addInput("r", type);
+    dag.getOutputs().push_back(second_x);
+    JoinExpressionActions actions(std::move(dag), {{second_x, {0, 1}}, {first_x, {0, 0}}, {r, {1, 0}}});
+
+    QueryPlanSerializationSettings plan_settings;
+    const JoinStepLogical step(
+        left_header, right_header, JoinOperator{}, std::move(actions), ActionsDAG::NodeRawConstPtrs{},
+        JoinSettings(plan_settings, current_version), SortingStep::Settings(plan_settings));
+
+    const auto bytes = serializeStep(step, current_version);
+    const auto restored = deserializeStep(bytes, step.getInputHeaders(), step, current_version);
+    const auto & restored_actions = restored->getExpressionActions();
+    const auto & inputs = restored_actions.getActionsDAG()->getInputs();
+    ASSERT_EQ(inputs.size(), 3);
+    EXPECT_EQ(restored_actions.getInputSlot(inputs[0]), (JoinInputSlot{0, 1}));
+    EXPECT_EQ(restored_actions.getInputSlot(inputs[1]), (JoinInputSlot{0, 0}));
+    EXPECT_EQ(restored_actions.getInputSlot(inputs[2]), (JoinInputSlot{1, 0}));
+
+    try
+    {
+        (void)serializeStep(step, current_version, step_version_without_positions);
+        FAIL() << "a join whose slots the names do not find was serialized for an older peer";
+    }
+    catch (const Exception & e)
+    {
+        EXPECT_EQ(e.code(), ErrorCodes::SUPPORT_IS_DISABLED);
+    }
 }
 
 TEST_F(JoinStepLogicalInputSides, SideThatContradictsTheHeaderIsRefused)

@@ -3585,8 +3585,8 @@ bool JoinStepLogical::headersShareColumnName(const Block & left_header, const Bl
     return std::ranges::any_of(left_header, [&right_header](const auto & column) { return right_header.has(column.name); });
 }
 
-/// The format has only the side of each input. The reader gives the n-th input of a name on a side the n-th column
-/// of that name. A step with other slots cannot be written.
+/// Step versions 2 and 3 have only the side of each input. Their reader gives the n-th input of a name on a side
+/// the n-th column of that name. A step with other slots cannot be written for them.
 static void checkReaderRecoversInputSlots(const JoinExpressionActions & expression_actions, const SharedHeaders & input_headers)
 {
     std::array<ActionsDAG::NodeRawConstPtrs, 2> side_inputs;
@@ -3608,9 +3608,11 @@ static void checkReaderRecoversInputSlots(const JoinExpressionActions & expressi
 
             const auto * input = side_inputs[side][header_columns.read_by[position]];
             if (expression_actions.getInputSlot(input).position != position)
-                throw Exception(ErrorCodes::LOGICAL_ERROR,
-                    "Cannot serialize a join: input {} reads position {} of [{}], and a reader would give it position {}",
-                    input->result_name, expression_actions.getInputSlot(input).position, input_headers[side]->dumpNames(), position);
+                throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+                    "Serializing a join whose input {} reads position {} of [{}], where the name finds position {}, "
+                    "requires query plan serialization version >= {}",
+                    input->result_name, expression_actions.getInputSlot(input).position, input_headers[side]->dumpNames(), position,
+                    DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_JOIN_INPUT_POSITIONS);
         }
     }
 }
@@ -3653,7 +3655,8 @@ void JoinStepLogical::serialize(Serialization & ctx) const
 
     /// The checks of the input bindings and of the peer run before the first byte.
     expression_actions.checkInputSlots(input_headers);
-    checkReaderRecoversInputSlots(expression_actions, input_headers);
+    if (ctx.step_version < 4)
+        checkReaderRecoversInputSlots(expression_actions, input_headers);
     if (ctx.step_version < 2 && headersShareColumnName(*input_headers.front(), *input_headers.back()))
         throw Exception(
             ErrorCodes::SUPPORT_IS_DISABLED,
@@ -3679,10 +3682,16 @@ void JoinStepLogical::serialize(Serialization & ctx) const
     actions_dag->serialize(ctx.out, ctx.actions_dag_version, ctx.registry);
 
     /// Inputs of both sides can share a name (`__join_result_dummy`), so the side cannot be inferred from it.
+    /// Two columns of one side can share a name too, so version 4 adds the position on the side.
     if (ctx.step_version >= 2)
     {
         for (const auto * input : actions_dag->getInputs())
-            writeIntBinary(UInt8(expression_actions.getInputSlot(input).relation), ctx.out);
+        {
+            const auto slot = expression_actions.getInputSlot(input);
+            writeIntBinary(UInt8(slot.relation), ctx.out);
+            if (ctx.step_version >= 4)
+                writeVarUInt(slot.position, ctx.out);
+        }
     }
 
     /// The DAG does not have the relations assigned to a node that reads no input. Every assignment is written,
@@ -3823,7 +3832,37 @@ QueryPlanStepPtr JoinStepLogical::deserialize(Deserialization & ctx)
             actions_dag.getInputs().size(), left_header->columns() + right_header->columns(), left_header->dumpNames(), right_header->dumpNames());
 
     JoinExpressionActions expression_actions;
-    if (ctx.step_version >= 2)
+    if (ctx.step_version >= 4)
+    {
+        const SharedHeaders headers{left_header, right_header};
+        std::array<VectorWithMemoryTracking<bool>, 2> is_read;
+        is_read[0].resize(left_header->columns(), false);
+        is_read[1].resize(right_header->columns(), false);
+
+        /// The slots are distinct and inside the headers, and their count is the number of columns (checked above),
+        /// so an input reads every column.
+        JoinExpressionActions::InputSlots input_slots;
+        for (const auto * input : actions_dag.getInputs())
+        {
+            UInt8 side = 0;
+            readIntBinary(side, ctx.in);
+            if (side > 1)
+                throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid side {} of a join input", UInt32(side));
+
+            UInt64 position = 0;
+            readVarUInt(position, ctx.in);
+            if (position >= headers[side]->columns() || is_read[side][position]
+                || headers[side]->getByPosition(position).name != input->result_name)
+                throw Exception(ErrorCodes::INCORRECT_DATA,
+                    "Input {} of a join cannot read position {} of the header [{}] of the {} side",
+                    input->result_name, position, headers[side]->dumpNames(), side == 0 ? "left" : "right");
+
+            is_read[side][position] = true;
+            input_slots[input] = {side, position};
+        }
+        expression_actions = JoinExpressionActions(std::move(actions_dag), std::move(input_slots));
+    }
+    else if (ctx.step_version >= 2)
     {
         const auto & inputs = actions_dag.getInputs();
         VectorWithMemoryTracking<JoinTableSide> input_sides(inputs.size());
@@ -3995,11 +4034,13 @@ void registerJoinStep(QueryPlanStepRegistry & registry)
 {
     /// Version 1 adds the set operation of the join. Version 2 adds the side of every input of the join.
     /// Version 3 adds the source relations assigned to expressions that read no input.
+    /// Version 4 adds the position of the column that each input reads on its side.
     const QueryPlanStepRegistry::StepVersions versions{
         {0, 0},
         {1, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_SET_OPERATION_AS_JOIN},
         {2, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_JOIN_INPUT_SIDES},
-        {3, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_JOIN_SOURCE_ASSIGNMENTS}};
+        {3, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_JOIN_SOURCE_ASSIGNMENTS},
+        {4, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_JOIN_INPUT_POSITIONS}};
     registry.registerStep("Join", JoinStepLogical::deserialize, versions);
 }
 
