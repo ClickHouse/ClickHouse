@@ -420,7 +420,7 @@ private:
 
     /// Per-column flags parallel to `columns_to_read` for altered `Map` dynamic key subcolumns
     /// skipped from direct part reads and extracted from their injected parent column instead.
-    std::vector<UInt8> altered_map_key_columns;
+    VectorWithMemoryTracking<UInt8> altered_map_key_columns;
 
     mutable std::optional<bool> may_evaluate_missing_defaults;
 

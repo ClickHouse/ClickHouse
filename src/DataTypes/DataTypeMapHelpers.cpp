@@ -702,6 +702,24 @@ bool mayContainMapAlongSubcolumn(const IDataType * cur, std::string_view remaini
     return false;
 }
 
+bool hasMapKeySubcolumnMarker(std::string_view subcolumn_name)
+{
+    return subcolumn_name.starts_with(DataTypeMap::KEY_SUBCOLUMN_PREFIX) || subcolumn_name.contains(map_key_marker);
+}
+
+std::optional<IDataType::SubcolumnInfo> tryGetMapKeySubcolumnInfo(
+    const IDataType & root_type, std::string_view subcolumn_name)
+{
+    if (!hasMapKeySubcolumnMarker(subcolumn_name) || !mayContainMapAlongSubcolumn(&root_type, subcolumn_name))
+        return std::nullopt;
+
+    auto info = root_type.tryGetSubcolumnInfo(subcolumn_name);
+    if (!info || !SerializationMap::isKeyValueSubcolumn(info->substreams_path))
+        return std::nullopt;
+
+    return info;
+}
+
 std::optional<std::string_view> tryGetOwnerSubcolumnName(
     std::string_view subcolumn_name, std::string_view key_subcolumn_name)
 {
@@ -729,17 +747,16 @@ DataTypePtr tryGetMapOwnerTypeAlongSubcolumn(
 
 }
 
+String MapKeySubcolumnSplit::getOwnerColumnName(const String & name_in_storage) const
+{
+    return owner_subcolumn_name.empty() ? name_in_storage : Nested::concatenateName(name_in_storage, owner_subcolumn_name);
+}
+
 std::optional<MapKeySubcolumnSplit> trySplitMapKeyValueSubcolumn(
     const IDataType & type_in_storage, std::string_view subcolumn_name)
 {
-    if (!subcolumn_name.starts_with(DataTypeMap::KEY_SUBCOLUMN_PREFIX) && !subcolumn_name.contains(map_key_marker))
-        return std::nullopt;
-
-    if (!mayContainMapAlongSubcolumn(&type_in_storage, subcolumn_name))
-        return std::nullopt;
-
-    auto info = type_in_storage.tryGetSubcolumnInfo(subcolumn_name);
-    if (!info || !SerializationMap::isKeyValueSubcolumn(info->substreams_path))
+    auto info = tryGetMapKeySubcolumnInfo(type_in_storage, subcolumn_name);
+    if (!info)
         return std::nullopt;
 
     const auto & key_subcolumn_name = info->substreams_path.back().name_of_substream;
@@ -762,21 +779,7 @@ std::optional<String> tryGetMapOwnerColumnName(
     auto split = trySplitMapKeyValueSubcolumn(type_in_storage, subcolumn_name);
     if (!split)
         return std::nullopt;
-    if (split->owner_subcolumn_name.empty())
-        return name_in_storage;
-    return Nested::concatenateName(name_in_storage, split->owner_subcolumn_name);
-}
-
-bool isMapKeyValueSubcolumn(const IDataType & type_in_storage, std::string_view subcolumn_name)
-{
-    if (!subcolumn_name.starts_with(DataTypeMap::KEY_SUBCOLUMN_PREFIX) && !subcolumn_name.contains(map_key_marker))
-        return false;
-
-    if (!mayContainMapAlongSubcolumn(&type_in_storage, subcolumn_name))
-        return false;
-
-    auto info = type_in_storage.tryGetSubcolumnInfo(subcolumn_name);
-    return info && SerializationMap::isKeyValueSubcolumn(info->substreams_path);
+    return split->getOwnerColumnName(name_in_storage);
 }
 
 bool isAlteredMapKeyValueSubcolumn(
@@ -787,10 +790,7 @@ bool isAlteredMapKeyValueSubcolumn(
 {
     /// Fast path: reject subcolumn names that cannot denote a `Map` dynamic key subcolumn (`key_<k>`)
     /// before inspecting any data types.
-    if (!subcolumn_name_in_storage.starts_with(DataTypeMap::KEY_SUBCOLUMN_PREFIX)
-        && !subcolumn_name_in_storage.contains(map_key_marker)
-        && !subcolumn_name_in_part.starts_with(DataTypeMap::KEY_SUBCOLUMN_PREFIX)
-        && !subcolumn_name_in_part.contains(map_key_marker))
+    if (!hasMapKeySubcolumnMarker(subcolumn_name_in_storage) && !hasMapKeySubcolumnMarker(subcolumn_name_in_part))
         return false;
 
     if (subcolumn_name_in_part == subcolumn_name_in_storage)
@@ -804,23 +804,17 @@ bool isAlteredMapKeyValueSubcolumn(
             return false;
     }
 
-    const bool storage_may_contain_map = mayContainMapAlongSubcolumn(&type_in_storage, subcolumn_name_in_storage);
-    const bool part_may_contain_map = mayContainMapAlongSubcolumn(&type_in_part, subcolumn_name_in_part);
-    if (!storage_may_contain_map && !part_may_contain_map)
-        return false;
-
-    auto storage_info = storage_may_contain_map ? type_in_storage.tryGetSubcolumnInfo(subcolumn_name_in_storage) : std::nullopt;
-    if (!storage_info || !SerializationMap::isKeyValueSubcolumn(storage_info->substreams_path))
+    auto storage_info = tryGetMapKeySubcolumnInfo(type_in_storage, subcolumn_name_in_storage);
+    if (!storage_info)
     {
         /// The part holds a `Map` key subcolumn (e.g. `m.key_a` on `Map(String, Int32)`), while
         /// the table altered the column to a non-`Map` type that also accepts `key_a` (e.g. `JSON`):
         /// reading `m.key_a` directly from the old `Map` would return `m['a']` instead of the
         /// converted column's `key_a` subcolumn.
-        auto part_info = part_may_contain_map ? type_in_part.tryGetSubcolumnInfo(subcolumn_name_in_part) : std::nullopt;
-        return part_info && SerializationMap::isKeyValueSubcolumn(part_info->substreams_path);
+        return tryGetMapKeySubcolumnInfo(type_in_part, subcolumn_name_in_part).has_value();
     }
 
-    if (!part_may_contain_map)
+    if (!mayContainMapAlongSubcolumn(&type_in_part, subcolumn_name_in_part))
         return true;
 
     const auto & key_subcolumn_name = storage_info->substreams_path.back().name_of_substream;

@@ -11,7 +11,6 @@
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeMapHelpers.h>
-#include <DataTypes/NestedUtils.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/IDataType.h>
@@ -166,6 +165,16 @@ ColumnPtr tryGetColumnFromBlock(const Block & block, const NameAndTypePair & req
     return castColumn({elem_column, elem_type, ""}, requested_column.type);
 }
 
+namespace
+{
+
+ColumnPtr materializeFullColumn(const ColumnPtr & col)
+{
+    return removeSpecialRepresentations(col->convertToFullColumnIfConst())->convertToFullColumnIfConst();
+}
+
+}
+
 ColumnPtr tryExtractAlteredMapKeySubcolumn(
     const ColumnPtr & source_owner_col,
     const DataTypePtr & source_owner_type,
@@ -175,11 +184,11 @@ ColumnPtr tryExtractAlteredMapKeySubcolumn(
     if (!source_owner_col || !source_owner_type || !target_owner_type)
         return nullptr;
 
-    ColumnPtr cur_col = removeSpecialRepresentations(source_owner_col->convertToFullColumnIfConst())->convertToFullColumnIfConst();
+    ColumnPtr cur_col = materializeFullColumn(source_owner_col);
     DataTypePtr cur_src_type = source_owner_type;
     DataTypePtr cur_dst_type = target_owner_type;
 
-    std::vector<ColumnPtr> outer_array_offsets;
+    VectorWithMemoryTracking<ColumnPtr> outer_array_offsets;
     while (const auto * src_arr_type = typeid_cast<const DataTypeArray *>(cur_src_type.get()))
     {
         const auto * dst_arr_type = typeid_cast<const DataTypeArray *>(cur_dst_type.get());
@@ -189,7 +198,7 @@ ColumnPtr tryExtractAlteredMapKeySubcolumn(
         if (!arr_col)
             return nullptr;
         outer_array_offsets.push_back(arr_col->getOffsetsPtr());
-        cur_col = removeSpecialRepresentations(arr_col->getDataPtr()->convertToFullColumnIfConst())->convertToFullColumnIfConst();
+        cur_col = materializeFullColumn(arr_col->getDataPtr());
         cur_src_type = src_arr_type->getNestedType();
         cur_dst_type = dst_arr_type->getNestedType();
     }
@@ -216,10 +225,9 @@ ColumnPtr tryExtractAlteredMapKeySubcolumn(
     const DataTypePtr & dst_val_type = dst_map_type->getValueType();
 
     if (!src_key_type->equals(*dst_key_type))
-        keys_col = removeSpecialRepresentations(
-            castColumn({keys_col, src_key_type, ""}, dst_key_type)->convertToFullColumnIfConst())->convertToFullColumnIfConst();
+        keys_col = materializeFullColumn(castColumn({keys_col, src_key_type, ""}, dst_key_type));
     else
-        keys_col = removeSpecialRepresentations(keys_col->convertToFullColumnIfConst())->convertToFullColumnIfConst();
+        keys_col = materializeFullColumn(keys_col);
 
     MutableColumnPtr result_col = dst_val_type->createColumn();
     if (num_rows > 0)
@@ -253,9 +261,8 @@ ColumnPtr tryExtractAlteredMapKeySubcolumn(
             }
             else
             {
-                ColumnPtr matched_new_values = removeSpecialRepresentations(
-                    castColumn({std::move(matched_old_values), src_val_type, ""}, dst_val_type)->convertToFullColumnIfConst())
-                    ->convertToFullColumnIfConst();
+                ColumnPtr matched_new_values = materializeFullColumn(
+                    castColumn({std::move(matched_old_values), src_val_type, ""}, dst_val_type));
                 result_col->reserve(num_rows);
                 size_t dense_idx = 0;
                 for (size_t i = 0; i < num_rows; ++i)
@@ -288,7 +295,7 @@ ColumnPtr tryGetSubcolumnFromBlock(const Block & block, const DataTypePtr & requ
         if (auto split = trySplitMapKeyValueSubcolumn(*requested_column_type, subcolumn_name);
             split && !split->owner_subcolumn_name.empty())
         {
-            auto owner_column_name = Nested::concatenateName(requested_subcolumn.getNameInStorage(), split->owner_subcolumn_name);
+            auto owner_column_name = split->getOwnerColumnName(requested_subcolumn.getNameInStorage());
             if (block.has(owner_column_name))
             {
                 return tryGetSubcolumnFromBlock(
@@ -316,39 +323,39 @@ ColumnPtr tryGetSubcolumnFromBlock(const Block & block, const DataTypePtr & requ
     {
         if (auto split = trySplitMapKeyValueSubcolumn(*requested_column_type, subcolumn_name))
         {
+            ColumnPtr owner_col;
+            DataTypePtr owner_type_in_block;
             if (split->owner_subcolumn_name.empty())
             {
-                if (auto extracted = tryExtractAlteredMapKeySubcolumn(
-                        elem->column->decompress(), elem->type, split->owner_type, split->key_subcolumn_name))
-                {
-                    auto elem_type = split->owner_type->tryGetSubcolumnType(split->key_subcolumn_name);
-                    if (!elem_type)
-                        return nullptr;
-                    return castColumn({extracted, elem_type, ""}, requested_subcolumn.type);
-                }
+                owner_col = elem->column->decompress();
+                owner_type_in_block = elem->type;
             }
-            else if (auto owner_type_in_block = elem->type->tryGetSubcolumnType(split->owner_subcolumn_name))
+            else if (owner_type_in_block = elem->type->tryGetSubcolumnType(split->owner_subcolumn_name); owner_type_in_block)
             {
-                auto owner_col = tryDecompressSubcolumn(*elem->type, *elem->column, split->owner_subcolumn_name);
+                owner_col = tryDecompressSubcolumn(*elem->type, *elem->column, split->owner_subcolumn_name);
                 if (!owner_col)
                     owner_col = elem->type->tryGetSubcolumn(
                         split->owner_subcolumn_name, elem->column->decompress()->convertToFullColumnIfConst());
-                if (owner_col)
+            }
+
+            if (owner_col)
+            {
+                auto elem_type = split->owner_type->tryGetSubcolumnType(split->key_subcolumn_name);
+                if (!elem_type)
+                    return nullptr;
+
+                auto extracted = tryExtractAlteredMapKeySubcolumn(
+                    owner_col, owner_type_in_block, split->owner_type, split->key_subcolumn_name);
+                if (!extracted && !split->owner_subcolumn_name.empty())
                 {
-                    auto elem_type = split->owner_type->tryGetSubcolumnType(split->key_subcolumn_name);
-                    if (!elem_type)
-                        return nullptr;
-
-                    if (auto extracted = tryExtractAlteredMapKeySubcolumn(
-                            owner_col, owner_type_in_block, split->owner_type, split->key_subcolumn_name))
-                        return castColumn({extracted, elem_type, ""}, requested_subcolumn.type);
-
                     auto cast_owner = castColumn({owner_col->convertToFullColumnIfConst(), owner_type_in_block, ""}, split->owner_type);
-                    auto elem_column = split->owner_type->tryGetSubcolumn(split->key_subcolumn_name, cast_owner);
-                    if (!elem_column)
-                        return nullptr;
-                    return castColumn({elem_column, elem_type, ""}, requested_subcolumn.type);
+                    extracted = split->owner_type->tryGetSubcolumn(split->key_subcolumn_name, cast_owner);
                 }
+
+                if (extracted)
+                    return elem_type->equals(*requested_subcolumn.type)
+                        ? extracted
+                        : castColumn({extracted, elem_type, ""}, requested_subcolumn.type);
             }
         }
     }

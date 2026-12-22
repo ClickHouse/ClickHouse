@@ -66,6 +66,9 @@ struct MapKeySubcolumnSplit
     String key_subcolumn_name;
     /// Resolved type of `owner_subcolumn_name` (or the root type when empty).
     DataTypePtr owner_type;
+
+    /// Full column name of the enclosing `Map` owner (e.g. `"t.m"` for `t.m.key_a`, or `"m"` for `m.key_a`).
+    String getOwnerColumnName(const String & name_in_storage) const;
 };
 
 /// If `subcolumn_name` resolves to a dynamic `Map` key-value subcolumn (`key_<k>`) of
@@ -79,10 +82,6 @@ std::optional<MapKeySubcolumnSplit> trySplitMapKeyValueSubcolumn(
 /// (e.g. `"t.m"` for `t.m.key_a`, or `"m"` for `m.key_a`). Returns `std::nullopt` otherwise.
 std::optional<String> tryGetMapOwnerColumnName(
     const String & name_in_storage, const IDataType & type_in_storage, std::string_view subcolumn_name);
-
-/// Returns true if `subcolumn_name` resolves to a dynamic `Map` key-value subcolumn (`key_<k>`)
-/// of `type_in_storage` (at top level or nested inside containers such as `Tuple` / `Array`).
-bool isMapKeyValueSubcolumn(const IDataType & type_in_storage, std::string_view subcolumn_name);
 
 /// Returns true if `subcolumn_name_in_storage` is a dynamic `Map` key-value subcolumn (`key_<k>`)
 /// of `type_in_storage` whose specific enclosing `Map` (or its resolved subcolumn type along the path)

@@ -447,11 +447,16 @@ void IMergeTreeReader::evaluateMissingDefaults(Block additional_columns, Columns
             if (res_columns[pos])
                 continue;
 
-            /// If a deferred subcolumn's parent (or enclosing `Map` owner) is already available in
-            /// `additional_columns`, extract it before default evaluation so default expressions
-            /// referencing that subcolumn (e.g. `ADD COLUMN x String DEFAULT m.key_a`) find it.
-            if (it->isSubcolumn() && !additional_columns.has(it->name))
+            /// If a deferred subcolumn is already in `additional_columns` or its parent / enclosing
+            /// `Map` owner is available there, extract it before default evaluation so default
+            /// expressions referencing that subcolumn (e.g. `ADD COLUMN x String DEFAULT m.key_a`) find it.
+            if (it->isSubcolumn())
             {
+                if (additional_columns.has(it->name))
+                {
+                    res_columns[pos] = additional_columns.getByName(it->name).column;
+                    continue;
+                }
                 if (auto extracted = tryGetSubcolumnFromBlock(additional_columns, it->getTypeInStorage(), *it))
                 {
                     additional_columns.insert({extracted, it->type, it->name});
@@ -460,13 +465,6 @@ void IMergeTreeReader::evaluateMissingDefaults(Block additional_columns, Columns
                         full_requested_columns.emplace_back(it->name, it->type);
                     continue;
                 }
-            }
-
-            if (it->isSubcolumn())
-            {
-                if (auto owner_name = tryGetMapOwnerColumnName(it->getNameInStorage(), *it->getTypeInStorage(), it->getSubcolumnName());
-                    owner_name && additional_columns.has(*owner_name))
-                    continue;
             }
 
             /// If column or subcolumn is missed, request full column for correct evaluation of defaults of subcolumns.
@@ -890,16 +888,22 @@ IMergeTreeReader::ColumnAndSerializationInPart IMergeTreeReader::getColumnAndSer
         /// see `injectRequiredColumnsRecursively`.
         if (const auto * missing = infos.getMissingColumnInfo(name_pair.first); missing && !missing->type_name.empty())
         {
-            if (isSubcolumnMissingFromMarkerType(*data_part_info_for_read, name_pair.first, name_pair.second, required_column.getTypeInStorage()))
+            auto marker_type = DataTypeFactory::instance().get(missing->type_name);
+            if (name_pair.second.empty())
             {
-                is_altered_map_key = isMapKeyValueSubcolumn(*required_column.getTypeInStorage(), required_column.getSubcolumnName());
+                type_in_part = std::move(marker_type);
+                requested_type_in_part = type_in_part;
+                frozen = true;
             }
-            else
+            else if (isAlteredMapKeyValueSubcolumn(
+                         *marker_type, *required_column.getTypeInStorage(), name_pair.second, required_column.getSubcolumnName()))
             {
-                type_in_part = DataTypeFactory::instance().get(missing->type_name);
-                requested_type_in_part = name_pair.second.empty()
-                    ? type_in_part
-                    : type_in_part->getSubcolumnType(name_pair.second);
+                is_altered_map_key = true;
+            }
+            else if (auto subcol_type = marker_type->tryGetSubcolumnType(name_pair.second))
+            {
+                type_in_part = std::move(marker_type);
+                requested_type_in_part = std::move(subcol_type);
                 frozen = true;
             }
         }

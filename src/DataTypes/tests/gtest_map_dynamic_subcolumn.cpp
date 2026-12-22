@@ -193,7 +193,7 @@ TEST(MapDynamicSubcolumn, DirectTypeWalkHandlesNestedMapsAndWideJSON)
     auto tuple_json_altered = make_intrusive<DataTypeTuple>(DataTypes{json_altered}, Strings{"j"});
 
     /// Ordinary `key_...` JSON paths inside Tuple are not Map key subcolumns.
-    EXPECT_FALSE(isMapKeyValueSubcolumn(*tuple_json_a, "j.key_p1"));
+    EXPECT_FALSE(trySplitMapKeyValueSubcolumn(*tuple_json_a, "j.key_p1").has_value());
     EXPECT_FALSE(isAlteredMapKeyValueSubcolumn(*tuple_json_a, *tuple_json_b, "j.key_p1", "j.key_p1"));
     EXPECT_FALSE(isAlteredMapKeyValueSubcolumn(*tuple_json_a, *tuple_json_altered, "j.key_p1", "j.key_p1"));
 
@@ -250,7 +250,7 @@ TEST(MapDynamicSubcolumn, DirectTypeWalkHandlesNestedMapsAndWideJSON)
     EXPECT_FALSE(isAlteredMapKeyValueSubcolumn(*overlap_part, *overlap_storage, "a.key_b.key_x", "a.key_b.key_x"));
 
     /// Declared tuple element `a.key_x` shadows dynamic key `key_x` of sibling map `a`.
-    EXPECT_FALSE(isMapKeyValueSubcolumn(*overlap_storage, "a.key_x"));
+    EXPECT_FALSE(trySplitMapKeyValueSubcolumn(*overlap_storage, "a.key_x").has_value());
     EXPECT_FALSE(isAlteredMapKeyValueSubcolumn(*overlap_part, *overlap_storage, "a.key_x", "a.key_x"));
 
     /// Nested Map reached through `.values` resolves owner `values` and detects inner alters.

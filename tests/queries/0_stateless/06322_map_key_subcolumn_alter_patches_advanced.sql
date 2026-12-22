@@ -268,3 +268,73 @@ ALTER TABLE t_patch_obsolete_key_type MODIFY COLUMN m Map(UInt64, Int32) SETTING
 
 SELECT id, m.key_1, m.key_99 FROM t_patch_obsolete_key_type ORDER BY id SETTINGS optimize_functions_to_subcolumns = 1;
 DROP TABLE t_patch_obsolete_key_type;
+
+SELECT '=== 22. Multi-step PREWHERE parent patch version propagation, whole-parent Tuple patch, and mutation + pre-ALTER patch ===';
+
+DROP TABLE IF EXISTS t_patch_prewhere_parent;
+CREATE TABLE t_patch_prewhere_parent (id UInt64, m Map(String, Int32))
+ENGINE = MergeTree ORDER BY id
+SETTINGS
+    serialization_info_version = 'with_types',
+    map_serialization_version = 'with_buckets',
+    map_serialization_version_for_zero_level_parts = 'with_buckets',
+    min_bytes_for_wide_part = 0,
+    min_rows_for_wide_part = 0,
+    enable_block_number_column = 1,
+    enable_block_offset_column = 1;
+
+SYSTEM STOP MERGES t_patch_prewhere_parent;
+INSERT INTO t_patch_prewhere_parent VALUES (1, {'a': 1}), (2, {'a': 2});
+UPDATE t_patch_prewhere_parent SET m = map('a', 10) WHERE id = 1;
+ALTER TABLE t_patch_prewhere_parent MODIFY COLUMN m Map(String, String) SETTINGS alter_sync = 0;
+UPDATE t_patch_prewhere_parent SET m = map('a', '200') WHERE id = 1;
+
+SELECT id, m, m.key_a, m.key_absent
+FROM t_patch_prewhere_parent
+PREWHERE length(m) > 0
+ORDER BY id
+SETTINGS optimize_functions_to_subcolumns = 1;
+DROP TABLE t_patch_prewhere_parent;
+
+DROP TABLE IF EXISTS t_patch_whole_tuple_parent;
+CREATE TABLE t_patch_whole_tuple_parent (id UInt64, t Tuple(a Int32))
+ENGINE = MergeTree ORDER BY id
+SETTINGS
+    serialization_info_version = 'with_types',
+    min_bytes_for_wide_part = 0,
+    min_rows_for_wide_part = 0,
+    enable_block_number_column = 1,
+    enable_block_offset_column = 1;
+
+SYSTEM STOP MERGES t_patch_whole_tuple_parent;
+INSERT INTO t_patch_whole_tuple_parent VALUES (1, tuple(1)), (2, tuple(2));
+UPDATE t_patch_whole_tuple_parent SET t = tuple(10) WHERE id = 1;
+ALTER TABLE t_patch_whole_tuple_parent MODIFY COLUMN t Tuple(a Int32, m Map(String, String)) SETTINGS alter_sync = 0;
+
+SELECT id, t.a, t.m.key_a FROM t_patch_whole_tuple_parent ORDER BY id SETTINGS optimize_functions_to_subcolumns = 1;
+DROP TABLE t_patch_whole_tuple_parent;
+
+DROP TABLE IF EXISTS t_patch_mut_meta_helper;
+CREATE TABLE t_patch_mut_meta_helper (id UInt64, flag UInt64, m Map(String, Int32))
+ENGINE = MergeTree ORDER BY id
+SETTINGS
+    serialization_info_version = 'with_types',
+    map_serialization_version = 'with_buckets',
+    map_serialization_version_for_zero_level_parts = 'with_buckets',
+    min_bytes_for_wide_part = 0,
+    min_rows_for_wide_part = 0,
+    enable_block_number_column = 1,
+    enable_block_offset_column = 1;
+
+SYSTEM STOP MERGES t_patch_mut_meta_helper;
+INSERT INTO t_patch_mut_meta_helper VALUES (1, 0, {'a': 1, 'c': 10}), (2, 0, {'a': 2, 'c': 20});
+ALTER TABLE t_patch_mut_meta_helper UPDATE flag = 1 WHERE id = 1 SETTINGS mutations_sync = 0;
+UPDATE t_patch_mut_meta_helper SET m = map('a', 20, 'c', 200) WHERE id = 1;
+ALTER TABLE t_patch_mut_meta_helper MODIFY COLUMN m Map(String, String) SETTINGS alter_sync = 0;
+
+SELECT id, flag, m.key_a, m.key_c, m.key_absent
+FROM t_patch_mut_meta_helper
+PREWHERE m.key_a = '20'
+ORDER BY id
+SETTINGS apply_mutations_on_fly = 1, optimize_functions_to_subcolumns = 1;
+DROP TABLE t_patch_mut_meta_helper;
