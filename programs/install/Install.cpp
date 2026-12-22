@@ -280,9 +280,10 @@ static bool hasPassword(const Poco::Util::AbstractConfiguration & config, const 
     return false;
 }
 
-/// Whether the user with the name `user_name` in a users config cannot log in with an empty password or `no_password`.
-/// It is answered by the code of the server, like `clickhouse extract-from-config --user-accepts-empty-password`, so that a hash
-/// of the empty password does not count as credentials.
+/// Whether the user `user_name` in a users config cannot log in with an empty password or `no_password`.
+/// Uses the same check as `clickhouse extract-from-config --user-accepts-empty-password`, so that a hash of the empty password
+/// does not count as credentials. The installer does not decrypt the config, so if the user cannot be parsed, e.g. because of
+/// an encrypted hash, it falls back to whether the user has a password.
 static bool hasCredentials(const Poco::Util::AbstractConfiguration & config, const std::string & user_name)
 {
     try
@@ -292,9 +293,7 @@ static bool hasCredentials(const Poco::Util::AbstractConfiguration & config, con
     }
     catch (...)
     {
-        std::cerr << "Cannot check whether the user " << user_name << " needs credentials: "
-            << getCurrentExceptionMessage(false) << "\n";
-        return false;
+        return hasPassword(config, "users." + user_name);
     }
 }
 
