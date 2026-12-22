@@ -66,7 +66,8 @@ run_case()
     $CLIENT -q "
         SELECT '$1', count(), sum(x) FROM dst_$1;
         DROP TABLE mv_$1 SYNC;
-        DROP TABLE queue_$1 SYNC;"
+        DROP TABLE queue_$1 SYNC;
+        DROP TABLE dst_$1 SYNC;"
 }
 
 run_case plain "processing_threads_num = 1"
