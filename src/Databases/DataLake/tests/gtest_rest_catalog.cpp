@@ -522,6 +522,14 @@ public:
             return;
         }
 
+        /// This catalog does not serve the view endpoints and does not list its endpoints in `/v1/config`,
+        /// so the views are requested, and the answer must be read as "no views".
+        if (path.starts_with("/v1/namespaces/") && path.ends_with("/views"))
+        {
+            writeError(response, Poco::Net::HTTPResponse::HTTP_NOT_FOUND, ENDPOINT_NOT_FOUND_BODY);
+            return;
+        }
+
         throw DB::Exception(DB::ErrorCodes::LOGICAL_ERROR, "Unexpected request to fake Iceberg REST catalog: {}", request.getURI());
     }
 
