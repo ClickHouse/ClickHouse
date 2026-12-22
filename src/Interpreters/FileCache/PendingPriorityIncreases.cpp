@@ -44,7 +44,7 @@ public:
     AddResult tryAdd(PriorityIncrease & increase)
     {
         auto & buffer = getBufferOfCurrentThread();
-        size_t size_after_add;
+        size_t size_after_add = 0;
         if (!buffer.tryPush(increase, &size_after_add))
             return AddResult::Full;
         /// Checks for exactly half so that a buffer which fills up reports it once. The report is missed if a pop left the
@@ -76,7 +76,7 @@ private:
 
     static size_t popBuffer(Buffer & buffer, PriorityIncreases & increases, size_t max_increases)
     {
-        const size_t free_space_in_increases = increases.capacity() - increases.size();
+        const size_t free_space_in_increases = PriorityIncreases::capacity() - increases.size();
         const size_t max_count = std::min({max_increases, buffer.capacity(), free_space_in_increases});
         /// Stops at the first increase which is not written yet: its add has taken the position but not finished.
         return buffer.tryPopBatch(max_count, [&](PriorityIncrease && increase) noexcept { increases.push_back(std::move(increase)); });

@@ -210,7 +210,7 @@ private:
     struct alignas(DB::CH_CACHE_LINE_SIZE) Slot
     {
         std::atomic<size_t> pos;
-        T value;
+        T value{};
     };
 
     size_t mask = 0; // capacity - 1
