@@ -1,7 +1,7 @@
 #pragma once
 
 #include <Core/SettingsEnums.h>
-#include <Interpreters/InDepthNodeVisitor.h>
+#include <Parsers/InDepthNodeVisitor.h>
 #include <Parsers/IAST_fwd.h>
 
 namespace DB

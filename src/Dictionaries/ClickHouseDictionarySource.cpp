@@ -34,16 +34,12 @@
 namespace DB
 {
 
-namespace Setting
-{
-    extern const SettingsMap additional_table_filters;
-}
-
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
     extern const int INCORRECT_DICTIONARY_DEFINITION;
     extern const int LOGICAL_ERROR;
+    extern const int SETTING_CONSTRAINT_VIOLATION;
     extern const int USER_EXPIRED;
 }
 
@@ -146,7 +142,7 @@ BlockIO ClickHouseDictionarySource::loadIds(const VectorWithMemoryTracking<UInt6
 
 BlockIO ClickHouseDictionarySource::loadKeys(const Columns & key_columns, const VectorWithMemoryTracking<size_t> & requested_rows)
 {
-    String query = query_builder->composeLoadKeysQuery(key_columns, requested_rows, ExternalQueryBuilder::IN_WITH_TUPLES);
+    String query = query_builder->composeLoadKeysQuery(key_columns, requested_rows, ExternalQueryBuilder::CLICKHOUSE_IN_WITH_TUPLES);
     return createStreamForQuery(query);
 }
 
@@ -260,18 +256,18 @@ ContextMutablePtr ClickHouseDictionarySource::createQueryContext() const
 
         auto query_context = sql_security.getSQLSecurityOverriddenContext(context);
 
-        /// For a view, the changed settings of the incoming context are the ones of its invoker, who must not add
-        /// filters to the body of the view, so `getSQLSecurityOverriddenContext` drops `additional_table_filters`.
-        /// Here they are the settings of the dictionary, and its filters are a part of its definition, like
-        /// the `WHERE` of its source: put them back. A definer who is not allowed to change the setting makes
-        /// the query fail: clamping the filters away would load the rows that the dictionary excludes.
-        const auto & filters_of_dictionary = context->getSettingsRef()[Setting::additional_table_filters];
-        if (filters_of_dictionary.changed)
+        /// `getSQLSecurityOverriddenContext` drops these as settings of an invoker, but here they are the dictionary's own,
+        /// a part of its definition like the `WHERE` of its source. A definer who is not allowed to change one makes the
+        /// query fail: clamping it away would load other rows than the dictionary defines.
+        const auto & settings_of_dictionary = context->getSettingsRef();
+        for (const auto * name : {"additional_table_filters", "additional_result_filter", "url_base", "s3_base"})
         {
-            const SettingChange filters{"additional_table_filters", filters_of_dictionary.value};
+            if (!settings_of_dictionary.isChanged(name))
+                continue;
+            const SettingChange change{name, settings_of_dictionary.get(name)};
             if (configuration.sql_security_type == SQLSecurityType::DEFINER)
-                query_context->checkSettingsConstraints(filters, SettingSource::QUERY);
-            query_context->applySettingChange(filters);
+                query_context->checkSettingsConstraints(change, SettingSource::QUERY);
+            query_context->applySettingChange(change);
         }
 
         query_context->setQueryKind(ClientInfo::QueryKind::INITIAL_QUERY);
@@ -465,7 +461,31 @@ void registerDictionarySourceClickHouse(DictionarySourceFactory & factory)
                 context->getRemoteHostFilter().checkHostAndPort(configuration->host, toString(configuration->port));
         }
 
-        context->applySettingsChanges(readSettingsFromDictionaryConfig(config, config_prefix));
+        auto settings_changes = readSettingsFromDictionaryConfig(config, config_prefix);
+        if (configuration->is_local && !configuration->sql_security_type)
+        {
+            /// Keep ignoring unknown names: the clamp throws on them.
+            const auto & access_control = context->getAccessControl();
+            std::erase_if(settings_changes, [&](const SettingChange & change)
+            {
+                return change.name != "profile" && !access_control.isSettingNameAllowed(change.name);
+            });
+
+            std::optional<Field> filters;
+            if (const auto * value = settings_changes.tryGet("additional_table_filters"))
+                filters = *value;
+
+            context->clampToSettingsConstraintsRejectingInvalidChanges(settings_changes, SettingSource::QUERY);
+
+            const auto * clamped_filters = settings_changes.tryGet("additional_table_filters");
+            if (filters && (!clamped_filters || *clamped_filters != *filters))
+            {
+                context->checkSettingsConstraints(SettingChange{"additional_table_filters", *filters}, SettingSource::QUERY);
+                throw Exception(ErrorCodes::SETTING_CONSTRAINT_VIOLATION,
+                    "The settings before additional_table_filters in the settings of the dictionary do not allow its source user to change them");
+            }
+        }
+        context->applySettingsChanges(settings_changes);
         /// The source query is stored in the dictionary definition: its table names are read as written.
         context->setAllowCompoundTableIdentifierQualification(false);
 
@@ -556,7 +576,7 @@ In ClickHouse Cloud, when a user other than `default` creates the dictionary, th
 
 When the source is the server that owns the dictionary (`host` is omitted or is a local address, and `port` is omitted or is the port of the server), the queries of the source are run inside the server, without a network connection.
 
-If `user` or `password` is specified, the server still authenticates this user, and the queries run with the privileges of the user.
+If `user` or `password` is specified, the server still authenticates this user, and the queries run with the privileges of the user. The `SETTINGS` of the dictionary apply within the constraints of this user: a value that the user is not allowed to set is adjusted to the nearest allowed one, or ignored. The exception is `additional_table_filters`: if the user is not allowed to change this setting, the dictionary fails to load instead of loading the rows that its filters exclude.
 
 If neither is specified, the queries run as the `SQL SECURITY` of the dictionary says, like the queries of a [refreshable materialized view](/reference/statements/create/view#refreshable-materialized-view):
 
@@ -577,12 +597,12 @@ DEFINER = dict_reader SQL SECURITY DEFINER;
 
 `SQL SECURITY INVOKER` is not supported: the data of a dictionary is loaded once and is shared by all its readers. Use `CREATE OR REPLACE DICTIONARY` to change the clause.
 
-The `SETTINGS` of the dictionary apply on top of the settings of the definer, within the constraints of the definer: a value that the definer is not allowed to set is adjusted to the nearest allowed one, or ignored. The exception is `additional_table_filters`: if the definer is not allowed to change this setting, the dictionary fails to load instead of loading the rows that its filters exclude.
+The `SETTINGS` of the dictionary apply on top of the settings of the definer, within the constraints of the definer: a value that the definer is not allowed to set is adjusted to the nearest allowed one, or ignored. The exceptions are `additional_table_filters`, `additional_result_filter`, `url_base` and `s3_base`. If the definer is not allowed to change one of them, the dictionary fails to load. Otherwise it would load rows that its filters exclude, or read a source other than the one its definition names.
 
 If the clause is omitted, the result depends on the [`dictionaries_without_credentials_use_sql_security`](/reference/settings/server-settings/settings/access-control#access_control_improvements) setting in the `access_control_improvements` section of the server configuration:
 
 - Enabled: the clause `DEFINER = CURRENT_USER SQL SECURITY DEFINER` is written to the definition of the dictionary, so the dictionary reads the source with the privileges of the user who created it. A dictionary defined in a configuration file has no creator, and reads the source without a user, like `SQL SECURITY NONE`.
-- Disabled (default): the source authenticates as the `default` user with an empty password, so the dictionary can be loaded only if such a user exists.
+- Disabled (default): the source authenticates as the `default` user with an empty password, so the dictionary can be loaded only if such a user exists. Its `SETTINGS` apply within the constraints of `default`, as for a specified user.
 
 A dictionary that was created without the clause keeps reading as the `default` user after the setting is enabled, until it is created again. `RESTORE` creates a dictionary again: with the setting enabled, the user who runs it becomes the definer of a dictionary that has no clause in the backup. If the dictionary exists already, `RESTORE` accepts it with this clause, but not with another definer or with `SQL SECURITY NONE`, unless `allow_different_table_def` is set.
 
