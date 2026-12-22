@@ -235,6 +235,7 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsBool enable_mixed_granularity_parts;
     extern const MergeTreeSettingsBool enable_replacing_merge_with_cleanup_for_min_age_to_force_merge;
     extern const MergeTreeSettingsBool enable_the_endpoint_id_with_zookeeper_name_prefix;
+    extern const MergeTreeSettingsBool leader_election;
     extern const MergeTreeSettingsFloat fault_probability_after_part_commit;
     extern const MergeTreeSettingsFloat fault_probability_before_part_commit;
     extern const MergeTreeSettingsBool fsync_after_insert;
@@ -371,6 +372,12 @@ void StorageReplicatedMergeTree::setZooKeeper()
     current_zookeeper = new_keeper;
 }
 
+void StorageReplicatedMergeTree::throwIfReplicaIsActive(const zkutil::ZooKeeperPtr & zookeeper, const String & replica_path)
+{
+    if (zookeeper->exists(replica_path + "/is_active"))
+        throw Exception(ErrorCodes::REPLICA_ALREADY_EXISTS, "There already is an active replica with this replica path {}", replica_path);
+}
+
 zkutil::ZooKeeperPtr StorageReplicatedMergeTree::tryGetZooKeeper() const
 {
     std::lock_guard lock(current_zookeeper_mutex);
@@ -488,6 +495,17 @@ StorageReplicatedMergeTree::StorageReplicatedMergeTree(
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "ReplicatedMergeTree doesn't work with 's3_with_keeper' disk type");
     }
 
+    if ((*getSettings())[MergeTreeSetting::leader_election])
+    {
+        /// `leader_election` is implemented only for `StorageMergeTree`. On `ReplicatedMergeTree`
+        /// the active/standby semantics are already provided by ZooKeeper coordination, so a
+        /// stray `leader_election = true` here would be a no-op with a misleading name. Reject
+        /// it at attach/create so a misconfiguration cannot reach production.
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "The `leader_election` setting is only supported on the `MergeTree` engine. "
+            "`ReplicatedMergeTree` already uses ZooKeeper for active/standby coordination.");
+    }
+
     initializeDirectoriesAndFormatVersion(relative_data_path_, expectsExistingState(mode), date_column_name);
 
     /// We create and deactivate all tasks for consistency.
@@ -557,10 +575,8 @@ StorageReplicatedMergeTree::StorageReplicatedMergeTree(
     {
         try
         {
-            if (isAttachQuery(mode) && current_zookeeper && current_zookeeper->exists(replica_path + "/is_active"))
-            {
-                throw Exception(ErrorCodes::REPLICA_ALREADY_EXISTS, "There already is an active replica with this replica path {}", replica_path);
-            }
+            if (isAttachQuery(mode) && current_zookeeper)
+                throwIfReplicaIsActive(current_zookeeper, replica_path);
 
             if (current_zookeeper && current_zookeeper->exists(replica_path + "/host"))
             {
@@ -2913,7 +2929,14 @@ bool StorageReplicatedMergeTree::executeFetch(LogEntry & entry, bool need_to_che
                 /// Also during this time a completely new replica could be created.
                 /// But if a part does not appear on the old, then it can not be on the new one either.
 
-                if (replica.empty())
+                /// A part covering this one, even on an inactive replica, keeps its rows, and fetching it completes a parallel quorum.
+                String covering_replica;
+                if (replica.empty() && zookeeper->exists(zkutil::joinZooKeeperPath(zookeeper_path, "quorum", "parallel", entry.new_part_name)))
+                    covering_replica = findReplicaHavingStrictlyCoveringPart(entry.new_part_name, zookeeper);
+                if (!covering_replica.empty())
+                    LOG_DEBUG(log, "Replica {} has a part covering {}, will not mark its quorum as failed", covering_replica, entry.new_part_name);
+
+                if (replica.empty() && covering_replica.empty())
                 {
                     Coordination::Stat quorum_stat;
                     const String quorum_unparallel_path = zkutil::joinZooKeeperPath(zookeeper_path, "quorum", "status");
@@ -5552,6 +5575,25 @@ bool StorageReplicatedMergeTree::findReplicaHavingCoveringPart(
 {
     String dummy;
     return !findReplicaHavingCoveringPartImplLowLevel(/* entry */ nullptr, part_name, dummy, active).empty();
+}
+
+String StorageReplicatedMergeTree::findReplicaHavingStrictlyCoveringPart(const String & part_name, const zkutil::ZooKeeperPtr & zookeeper)
+{
+    Strings replicas = zookeeper->getChildren(zkutil::joinZooKeeperPath(zookeeper_path, "replicas"));
+    for (const String & replica : replicas)
+    {
+        if (replica == replica_name)
+            continue;
+
+        Strings parts = zookeeper->getChildren(zkutil::joinZooKeeperPath(zookeeper_path, "replicas", replica, "parts"));
+        for (const String & part_on_replica : parts)
+        {
+            if (part_on_replica != part_name && MergeTreePartInfo::contains(part_on_replica, part_name, format_version))
+                return replica;
+        }
+    }
+
+    return {};
 }
 
 
@@ -11417,10 +11459,9 @@ bool StorageReplicatedMergeTree::addOpsToDropAllPartsInPartition(
     /// Cancel concurrent inserts in range
     clearLockedBlockNumbersInPartition(zookeeper, partition_id, drop_range_info.min_block, drop_range_info.max_block);
 
-    clearBlocksInPartition(zookeeper, partition_id, drop_range_info.min_block, drop_range_info.max_block);
-
     if (detach && supportsPatchParts())
     {
+        /// The wait in clearLockedBlockNumbersInPartition above makes the patches of in-flight updates in the range visible here.
         auto sync_timeout_ms = getContext()->getSettingsRef()[Setting::receive_timeout].totalMilliseconds();
         if (!waitForProcessingQueue(sync_timeout_ms, SyncReplicaMode::LIGHTWEIGHT, {}))
             throw Exception(ErrorCodes::TIMEOUT_EXCEEDED, "Failed to sync replica with timeout {} to satisfy update_sequential_consistency", sync_timeout_ms);
@@ -11488,6 +11529,13 @@ void StorageReplicatedMergeTree::dropAllPartsInPartitions(
 
         /// Just update version, because merges assignment relies on it
         ops.emplace_back(zkutil::makeSetRequest(zkutil::joinZooKeeperPath(zookeeper_path, "log"), "", -1));
+
+        /// Only after every partition passed the checks, so a rejected query keeps its deduplication blocks.
+        for (const auto & entry : entries)
+        {
+            auto drop_range_info = MergeTreePartInfo::fromPartName(entry->new_part_name, format_version);
+            clearBlocksInPartition(zookeeper, drop_range_info.getPartitionId(), drop_range_info.min_block, drop_range_info.max_block);
+        }
 
         if (auto txn = query_context->getZooKeeperMetadataTransaction())
             txn->moveOpsTo(ops);
