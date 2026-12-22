@@ -1,0 +1,8 @@
+<clickhouse>
+    <profiles>
+        <default>
+            <postgresql_connection_pool_size>1</postgresql_connection_pool_size>
+            <postgresql_connection_pool_wait_timeout>100</postgresql_connection_pool_wait_timeout>
+        </default>
+    </profiles>
+</clickhouse>
