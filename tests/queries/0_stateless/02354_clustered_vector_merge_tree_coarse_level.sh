@@ -72,3 +72,5 @@ FROM
     FROM (SELECT $POINT AS q FROM numbers(50000, 50))
     CROSS JOIN (SELECT groupArray((cid, vec)) AS leaves FROM $(centroids_of tab_large) WHERE level = 0)
 )"
+
+$CLICKHOUSE_CLIENT -q "DROP TABLE IF EXISTS tab_large; DROP TABLE IF EXISTS tab_small; DROP TABLE IF EXISTS samples;"

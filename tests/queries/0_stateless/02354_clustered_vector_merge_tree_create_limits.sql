@@ -47,3 +47,9 @@ CREATE TABLE {CLICKHOUSE_DATABASE_1:Identifier}.tab (id UInt64, vec Array(Float3
 ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples', clustering = groupArray(2)) ORDER BY id; -- { serverError TOO_MANY_TABLES }
 SHOW TABLES FROM {CLICKHOUSE_DATABASE_1:Identifier};
 DROP DATABASE {CLICKHOUSE_DATABASE_1:Identifier};
+
+DROP TABLE IF EXISTS tab_filter;
+DROP TABLE IF EXISTS tab_large;
+DROP TABLE IF EXISTS tab;
+DROP TABLE IF EXISTS samples_large;
+DROP TABLE IF EXISTS samples;

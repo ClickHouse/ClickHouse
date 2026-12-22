@@ -23,3 +23,5 @@ for nprobe in 0 1; do
         --data-urlencode "query=$QUERY SETTINGS ivf_nprobe = $nprobe" \
         --data-urlencode "filter=id != 1"
 done
+
+$CLICKHOUSE_CLIENT -q "DROP TABLE IF EXISTS tab; DROP TABLE IF EXISTS samples;"

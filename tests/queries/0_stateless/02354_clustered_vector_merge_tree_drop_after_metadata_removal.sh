@@ -23,3 +23,5 @@ $CLICKHOUSE_CLIENT -q "DROP TABLE t" 2>&1 | grep -o -m1 "FAULT_INJECTED"
 $CLICKHOUSE_CLIENT -q "SYSTEM DISABLE FAILPOINT drop_table_fail_after_metadata_drop"
 
 $CLICKHOUSE_CLIENT -q "SELECT name FROM system.tables WHERE database = currentDatabase() ORDER BY name"
+
+$CLICKHOUSE_CLIENT -q "DROP TABLE IF EXISTS t; DROP TABLE IF EXISTS samples;"

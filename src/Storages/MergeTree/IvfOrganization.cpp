@@ -709,8 +709,13 @@ Block executeInternalSelect(const String & select_query, ContextPtr select_conte
         PullingPipelineExecutor executor(io.pipeline);
         Block block;
         while (executor.pull(block))
-            if (block.rows() != 0)
-                blocks.push_back(std::move(block));
+        {
+            if (block.rows() == 0)
+                continue;
+            /// Parts of one table can store a column sparse or not, and concatenateBlocks needs one representation.
+            removeSpecialColumnRepresentations(block);
+            blocks.push_back(std::move(block));
+        }
     }
     catch (...)
     {

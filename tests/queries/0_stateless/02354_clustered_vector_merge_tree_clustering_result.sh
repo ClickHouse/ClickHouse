@@ -57,3 +57,5 @@ $CLICKHOUSE_CLIENT -q "SELECT count() FROM system.tables WHERE database = curren
 echo "Other result types are rejected"
 create_table_error tab_unnamed samples_unnamed "BAD_ARGUMENTS"
 create_table_error tab_no_parent samples_no_parent "BAD_ARGUMENTS"
+
+$CLICKHOUSE_CLIENT -q "DROP TABLE IF EXISTS tab_unnamed; DROP TABLE IF EXISTS tab_no_parent; DROP TABLE IF EXISTS tab_duplicate_cid; DROP TABLE IF EXISTS tab_top_parent; DROP TABLE IF EXISTS tab_tree; DROP TABLE IF EXISTS tab; DROP TABLE IF EXISTS samples_duplicate_cid; DROP TABLE IF EXISTS samples_no_parent; DROP TABLE IF EXISTS samples_top_parent; DROP TABLE IF EXISTS samples_tree; DROP TABLE IF EXISTS samples_unnamed; DROP TABLE IF EXISTS samples;"

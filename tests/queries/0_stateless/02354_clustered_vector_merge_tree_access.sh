@@ -68,3 +68,5 @@ ENGINE = ClusteredVectorMergeTree(vec, 'L2Distance', 2, samples = 'samples', clu
 $CLICKHOUSE_CLIENT -q "DROP ROW POLICY ${DB}_hide_samples ON $DB.samples"
 
 $CLICKHOUSE_CLIENT -q "DROP USER $USER_RW, $USER_CREATE"
+
+$CLICKHOUSE_CLIENT -q "DROP TABLE IF EXISTS tab2; DROP TABLE IF EXISTS tab3; DROP TABLE IF EXISTS tab4; DROP TABLE IF EXISTS tab; DROP TABLE IF EXISTS samples;"

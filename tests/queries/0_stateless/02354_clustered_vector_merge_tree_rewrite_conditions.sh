@@ -34,3 +34,5 @@ $CLICKHOUSE_CLIENT -q "SELECT count() FROM (SELECT id FROM tab WHERE cid = $FAR_
 
 echo "Non-constant reference vector: not rewritten"
 $CLICKHOUSE_CLIENT -q "EXPLAIN indexes = 1 SELECT id FROM tab ORDER BY L2Distance(vec, arrayMap(x -> toFloat32(randCanonical()), range(4))) LIMIT 5 SETTINGS ivf_nprobe = 2" | grep -c "element set" || true
+
+$CLICKHOUSE_CLIENT -q "DROP TABLE IF EXISTS tab; DROP TABLE IF EXISTS samples;"

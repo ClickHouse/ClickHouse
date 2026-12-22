@@ -175,3 +175,11 @@ SELECT count() FROM tab;
 
 DROP TABLE tab;
 DROP TABLE samples_other_column;
+
+DROP TABLE IF EXISTS samples_view;
+DROP TABLE IF EXISTS tab_copy;
+DROP TABLE IF EXISTS tab_vec_default;
+DROP TABLE IF EXISTS tab_vec_ttl;
+DROP TABLE IF EXISTS tab;
+DROP TABLE IF EXISTS samples_other_column;
+DROP TABLE IF EXISTS samples;

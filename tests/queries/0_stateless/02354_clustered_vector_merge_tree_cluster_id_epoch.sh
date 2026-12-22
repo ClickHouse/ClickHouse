@@ -34,3 +34,5 @@ FROM (SELECT cid, cid_end FROM $centroids WHERE level = 0 ORDER BY cid)"
 
 echo "Rows of the table are assigned ids of epoch 0"
 $CLICKHOUSE_CLIENT -q "SELECT count(), countIf(bitShiftRight(cid, 55) = 0) FROM tab"
+
+$CLICKHOUSE_CLIENT -q "DROP TABLE IF EXISTS tab; DROP TABLE IF EXISTS samples;"

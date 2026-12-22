@@ -115,3 +115,5 @@ $CLICKHOUSE_CLIENT -q "DROP TABLE line SYNC"
 $CLICKHOUSE_CLIENT -q "SELECT count() FROM system.dropped_tables WHERE database = currentDatabase() AND startsWith(table, '_ivf_quantizer_')"
 
 $CLICKHOUSE_CLIENT -q "DROP USER $user"
+
+$CLICKHOUSE_CLIENT -q "DROP TABLE IF EXISTS cos; DROP TABLE IF EXISTS cos64; DROP TABLE IF EXISTS line; DROP TABLE IF EXISTS nested; DROP TABLE IF EXISTS small; DROP TABLE IF EXISTS samples_line; DROP TABLE IF EXISTS samples_nested; DROP TABLE IF EXISTS samples;"

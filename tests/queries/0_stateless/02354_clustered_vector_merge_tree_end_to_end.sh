@@ -63,3 +63,5 @@ done
 echo "recall >= 0.9: $((found >= 90))"
 
 $CLICKHOUSE_CLIENT -q "DROP TABLE tab; DROP TABLE samples;"
+
+$CLICKHOUSE_CLIENT -q "DROP TABLE IF EXISTS tab; DROP TABLE IF EXISTS samples;"

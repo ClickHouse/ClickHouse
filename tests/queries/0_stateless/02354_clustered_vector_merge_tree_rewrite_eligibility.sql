@@ -58,3 +58,6 @@ SELECT id AS cid FROM tab ORDER BY L2Distance(vec, [100., 100.]) LIMIT 1 SETTING
 
 SELECT 'Distance of the vector of an outer query';
 SELECT s.vec, (SELECT id FROM tab ORDER BY L2Distance(s.vec, [0., 0.]), id DESC LIMIT 1) FROM samples AS s ORDER BY s.vec;
+
+DROP TABLE IF EXISTS tab;
+DROP TABLE IF EXISTS samples;

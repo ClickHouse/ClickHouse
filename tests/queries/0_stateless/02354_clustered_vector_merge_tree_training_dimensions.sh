@@ -24,3 +24,5 @@ grep -o -m1 "The clustering function must return centroids with 2 dimensions" <<
 
 $CLICKHOUSE_CLIENT -q "EXISTS TABLE tab"
 $CLICKHOUSE_CLIENT -q "SELECT count() FROM system.tables WHERE database = currentDatabase() AND startsWith(name, '_ivf_')"
+
+$CLICKHOUSE_CLIENT -q "DROP TABLE IF EXISTS tab; DROP TABLE IF EXISTS samples;"

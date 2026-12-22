@@ -34,3 +34,7 @@ WHERE event_date >= yesterday() AND event_time >= now() - 600 AND logger_name = 
 SELECT count()
 FROM system.text_log
 WHERE event_date >= yesterday() AND event_time >= now() - 600 AND logger_name = 'IvfMergeObserver' AND message LIKE '%IVF table ' || currentDatabase() || '.tab\\_no\\_target %';
+
+DROP TABLE IF EXISTS tab_no_target;
+DROP TABLE IF EXISTS tab;
+DROP TABLE IF EXISTS samples;
