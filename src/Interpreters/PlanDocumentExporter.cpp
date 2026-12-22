@@ -661,8 +661,18 @@ private:
     {
         auto relation = relation_of_saved_input.find(&node_of_save_step);
         if (relation == relation_of_saved_input.end())
+        {
             relation = relation_of_saved_input.emplace(&node_of_save_step, exportStep(*node_of_save_step.children.front())).first;
+            nodes_of_saved_inputs.insert(relation->second.node);
+        }
         return relation->second;
+    }
+
+    /// More than one node of the document reads the rows of such a node. A change of the node for one of them
+    /// would change the rows of the others too.
+    [[nodiscard]] bool hasSeveralUses(size_t position) const
+    {
+        return nodes_of_saved_inputs.contains(position);
     }
 
     Relation exportStep(const QueryPlan::Node & plan_node)
@@ -791,7 +801,7 @@ private:
 
         const bool is_above_subtotals = position && document.nodes[*position].kind == NodeKind::Aggregate
             && !document.nodes[*position].grouping.empty() && document.nodes[*position].phase != PlanDocument::Phase::Partial;
-        if (!is_above_subtotals)
+        if (!is_above_subtotals || hasSeveralUses(*position))
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                 "Plan document: the function `grouping` has a form in a plan document only above an aggregation with `ROLLUP` "
                 "or `CUBE`, with only filters, sorts, limits and exchanges between them");
@@ -821,7 +831,8 @@ private:
     Relation exportSubtotals(const char * grouping, Relation input)
     {
         const size_t partial_position = positionBelowExchanges(input.node);
-        if (!isPartial(document.nodes[partial_position], NodeKind::Aggregate) || !document.nodes[partial_position].grouping.empty())
+        if (!isPartial(document.nodes[partial_position], NodeKind::Aggregate) || !document.nodes[partial_position].grouping.empty()
+            || hasSeveralUses(partial_position))
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                 "Plan document: `ROLLUP` and `CUBE` have a form in a plan document only above the aggregation that makes "
                 "the states, with only exchanges between them");
@@ -1232,12 +1243,42 @@ private:
         return PlanDocument::RuntimeFilterUse{.id = runtimeFilterId(String(lookup_key->getDataAt(0))), .key = name};
     }
 
+    /// The step of a filter computes its columns on all rows of its input. The document computes them in a node
+    /// above the filter, on the rows that pass. A function whose result depends on more than its arguments, such as
+    /// `rand` or `rowNumberInBlock`, would give other values there, so a plan with such a column has no document.
+    static void checkColumnsCanBeComputedAfterFilter(const ActionsDAG & dag, const Block & header)
+    {
+        VectorWithMemoryTracking<const ActionsDAG::Node *> nodes_to_check;
+        for (const auto * output : dag.getOutputs())
+            if (header.has(output->result_name))
+                nodes_to_check.push_back(output);
+
+        SetWithMemoryTracking<const ActionsDAG::Node *> checked;
+        while (!nodes_to_check.empty())
+        {
+            const auto * node = nodes_to_check.back();
+            nodes_to_check.pop_back();
+            if (!checked.insert(node).second)
+                continue;
+
+            const bool is_function = node->type == ActionsDAG::ActionType::FUNCTION && node->function_base;
+            if (is_function && (!node->function_base->isDeterministicInScopeOfQuery() || node->function_base->isStateful()))
+                throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                    "Plan document: a filter of the plan returns a column that the function `{}` makes. The plan computes the "
+                    "column before the filter removes rows, and a plan document computes it after that, which gives other values",
+                    node->function_base->getName());
+
+            nodes_to_check.insert(nodes_to_check.end(), node->children.begin(), node->children.end());
+        }
+    }
+
     /// A filter by the output `filter_column` of `dag`, which returns the columns of `header`.
     Relation exportFilter(const ActionsDAG & dag, const String & filter_column, const Block & header, Relation input)
     {
         const auto * condition_node = dag.tryFindInOutputs(filter_column);
         if (!condition_node)
             throw Exception(ErrorCodes::LOGICAL_ERROR, "The filter column '{}' is not an output of its expression", filter_column);
+        checkColumnsCanBeComputedAfterFilter(dag, header);
 
         VectorWithMemoryTracking<const ActionsDAG::Node *> conjuncts;
         collectConjuncts(*condition_node, conjuncts);
@@ -1269,9 +1310,10 @@ private:
         const auto sets = positionsOfSets(condition_writer);
 
         Relation filtered = input;
-        if (document.nodes[input.node].kind == NodeKind::Read)
+        if (document.nodes[input.node].kind == NodeKind::Read && !hasSeveralUses(input.node))
         {
-            /// The condition goes to the `read` node, so that the read can use it for the indexes of the table.
+            /// The condition goes to the `read` node, so that the read can use it for the indexes of the table. A
+            /// `read` node with several uses keeps all its rows: the condition of one use gets its own `filter` node.
             auto & read = document.nodes[input.node];
             if (!condition.empty())
                 read.condition = read.condition.empty() ? condition : fmt::format("({}) AND ({})", read.condition, condition);
@@ -1668,7 +1710,8 @@ private:
         }
 
         auto & sort_node = document.nodes[input.node];
-        if (sort_node.kind != NodeKind::Sort || sort_node.phase != PlanDocument::Phase::Single || sort_node.sort_by != sort_by)
+        if (sort_node.kind != NodeKind::Sort || sort_node.phase != PlanDocument::Phase::Single || sort_node.sort_by != sort_by
+            || hasSeveralUses(input.node))
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                 "Plan document: `WITH FILL` has a form in a plan document only when its step is directly above the step "
                 "that sorts by the same elements, in one phase");
@@ -1849,7 +1892,7 @@ private:
         /// node is the node of the sort step directly below, so no other step reads its rows.
         const bool is_node_of_sorting_below = sorting_below && sorting_below->getLimit() != 0 && input_node.kind == NodeKind::Sort
             && input_node.phase == PlanDocument::Phase::Single && input_node.offset == 0
-            && input_node.limit == sorting_below->getLimit();
+            && input_node.limit == sorting_below->getLimit() && !hasSeveralUses(input.node);
         const bool skips_first_rows_of_sort = limit.getOffset() != 0 && sorting_below && sorting_below->getLimit() >= limit.getOffset()
             && sorting_below->getLimit() - limit.getOffset() == limit.getLimit();
         if (is_node_of_sorting_below && skips_first_rows_of_sort)
@@ -1900,7 +1943,7 @@ private:
             return input;
 
         /// The planner puts the two steps of a `DISTINCT` one above the other. Together they are a node without a phase.
-        if (!is_partial && isPartial(document.nodes[input.node], NodeKind::Distinct))
+        if (!is_partial && isPartial(document.nodes[input.node], NodeKind::Distinct) && !hasSeveralUses(input.node))
         {
             document.nodes[input.node].phase = PlanDocument::Phase::Single;
             document.nodes[input.node].keeps_order = distinct.preservesInputOrder();
@@ -1995,6 +2038,8 @@ private:
     MapWithMemoryTracking<UUID, const QueryPlan::Node *> node_that_saves_rows;
     /// What the document has for the input of such a step, by the plan node of the step.
     MapWithMemoryTracking<const QueryPlan::Node *, Relation> relation_of_saved_input;
+    /// The positions of the nodes that stand for these inputs, see `hasSeveralUses`.
+    SetWithMemoryTracking<size_t> nodes_of_saved_inputs;
 
     /// A step that makes a runtime filter for a join, and the name that its key column has in the input of the join.
     struct MadeRuntimeFilter
