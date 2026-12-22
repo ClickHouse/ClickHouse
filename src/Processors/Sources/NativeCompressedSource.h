@@ -8,11 +8,12 @@
 namespace DB
 {
 
+/// Reads an exchange stream. Its rows are not counted as read: the producer task reports the rows it read.
 class NativeCompressedSource final : public ISource
 {
 public:
     NativeCompressedSource(SharedHeader header_, std::unique_ptr<ReadBuffer> in_, const String & stream_name_)
-        : ISource(std::move(header_))
+        : ISource(std::move(header_), /*enable_auto_progress=*/ false)
         , stream_name(stream_name_)
         , in(std::move(in_))
     {

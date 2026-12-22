@@ -25,6 +25,8 @@ MEMORY_DATABASE_TABLE_SECRET = "nodump_memory_database_table_secret_8c2e5a9f3b7d
 REMOTE_DATABASE_PASSWORD = "nodump_remote_database_password_1d9f3b7e5c2a8046"
 URL_TABLE_HEADER = "nodump_url_table_header_6b1e4d8a2f9c3075"
 ELASTICSEARCH_API_KEY = "nodump_elasticsearch_api_key_3f7a1c9e5b2d8046"
+SFTP_PASSWORD = "nodump_sftp_password_7c3e9a1f5b2d8064"
+SFTP_URL_PASSWORD = "nodump_sftp_url_password_2b6d0e4a8c1f3957"
 S3_PRESIGNED_URL_SIGNATURE = "nodump_s3_presigned_url_signature_7e3b9d1f5a2c4068"
 ARROWFLIGHT_PASSWORD = "nodump_arrowflight_password_2c8e4a6f1b9d3075"
 AVRO_SCHEMA_REGISTRY_PASSWORD = "nodump_avro_schema_registry_password_5b1d9e3f7a2c8064"
@@ -48,6 +50,8 @@ SECRETS = [
     REMOTE_DATABASE_PASSWORD,
     URL_TABLE_HEADER,
     ELASTICSEARCH_API_KEY,
+    SFTP_PASSWORD,
+    SFTP_URL_PASSWORD,
     S3_PRESIGNED_URL_SIGNATURE,
     ARROWFLIGHT_PASSWORD,
     AVRO_SCHEMA_REGISTRY_PASSWORD,
@@ -130,6 +134,14 @@ def test_core_dump_has_no_secrets(started_cluster):
         "CREATE TABLE elasticsearch_table "
         f"ENGINE = Elasticsearch('http://localhost:1', 'index', api_key = '{ELASTICSEARCH_API_KEY}')",
         settings={"enable_elasticsearch": 1},
+    )
+    node.query(
+        "CREATE TABLE sftp_table (x UInt64) "
+        f"ENGINE = SFTP('sftp://user@localhost:1/data.csv', 'CSV', password = '{SFTP_PASSWORD}')"
+    )
+    node.query(
+        "CREATE TABLE sftp_url_table (x UInt64) "
+        f"ENGINE = SFTP('sftp://user:{SFTP_URL_PASSWORD}@localhost:1/data.csv', 'CSV')"
     )
 
     node.query(
