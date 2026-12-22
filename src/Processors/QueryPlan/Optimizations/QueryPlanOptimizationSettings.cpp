@@ -2,8 +2,6 @@
 
 #include <Core/ServerSettings.h>
 #include <Core/Settings.h>
-#include <Common/getMultipleKeysFromConfig.h>
-#include <Poco/Util/AbstractConfiguration.h>
 
 #include <Interpreters/Cluster.h>
 #include <Interpreters/ClusterProxy/executeQuery.h>
@@ -41,6 +39,7 @@ namespace Setting
     extern const SettingsBool exact_rows_before_limit;
     extern const SettingsBool distributed_plan_optimize_exchanges;
     extern const SettingsBool cascades_aggregation_pushdown;
+    extern const SettingsBool cascades_distinct_aggregation_split;
     extern const SettingsBool enable_cascades_optimizer;
     extern const SettingsBool enable_full_text_index;
     extern const SettingsBool enable_join_runtime_filters;
@@ -102,6 +101,7 @@ namespace Setting
     extern const SettingsBool optimize_move_to_prewhere;
     extern const SettingsBool query_plan_lazy_materialization_for_join;
     extern const SettingsBool query_plan_push_down_volume_reducing_functions;
+    extern const SettingsBool query_plan_push_down_expressions_below_window;
     extern const SettingsBool optimize_prewhere_after_pushdown;
     extern const SettingsBool query_plan_push_down_limit;
     extern const SettingsBool query_plan_push_limit_by_into_sort;
@@ -288,6 +288,8 @@ QueryPlanOptimizationSettings::QueryPlanOptimizationSettings(
     short_circuit_function_evaluation_disabled = from[Setting::short_circuit_function_evaluation] == ShortCircuitFunctionEvaluation::DISABLE;
     push_down_volume_reducing_functions
         = from[Setting::query_plan_enable_optimizations] && from[Setting::query_plan_push_down_volume_reducing_functions];
+    push_down_expressions_below_window
+        = from[Setting::query_plan_enable_optimizations] && from[Setting::query_plan_push_down_expressions_below_window];
     convert_outer_join_to_inner_join = from[Setting::query_plan_enable_optimizations] && from[Setting::query_plan_convert_outer_join_to_inner_join];
     convert_outer_join_to_inner_join_transitively = convert_outer_join_to_inner_join && from[Setting::query_plan_convert_outer_join_to_inner_join_transitively];
     short_circuit_constant_false_join = from[Setting::query_plan_enable_optimizations] && from[Setting::query_plan_short_circuit_constant_false_join];
@@ -433,6 +435,7 @@ QueryPlanOptimizationSettings::QueryPlanOptimizationSettings(
 
     enable_cascades_optimizer = from[Setting::enable_cascades_optimizer];
     cascades_aggregation_pushdown = from[Setting::cascades_aggregation_pushdown];
+    cascades_distinct_aggregation_split = from[Setting::cascades_distinct_aggregation_split];
 
     optimize_lazy_materialization = from[Setting::query_plan_optimize_lazy_materialization];
     optimize_lazy_materialization_for_object_storage = from[Setting::query_plan_optimize_lazy_materialization_for_object_storage];
@@ -546,18 +549,12 @@ QueryPlanOptimizationSettings::QueryPlanOptimizationSettings(ContextPtr from)
     }
 
 #if defined(OS_LINUX) || defined(OS_DARWIN)
-    /// Auto-select the exchange kind when it is not forced: use Streaming only when its listener will
-    /// run (both the port and a listen host are configured), otherwise Persisted. This avoids planning
+    /// Auto-select the exchange kind when it is not forced: use Streaming only when its listener is
+    /// running (both the port and a listen host are configured), otherwise Persisted. This avoids planning
     /// Streaming exchanges that would connect to a listener that was never started. A forced kind and
     /// local execution (which routes exchanges through in-memory queues) are left untouched.
     if (distributed_plan_force_exchange_kind.empty() && !distributed_plan_execute_locally)
-    {
-        const auto & config = from->getConfigRef();
-        const bool streaming_listener_configured =
-            config.getUInt("distributed_query.streaming_exchange_port", 0) != 0
-            && !getMultipleValuesFromConfig(config, "distributed_query", "streaming_exchange_listen_host").empty();
-        distributed_plan_force_exchange_kind = streaming_listener_configured ? "Streaming" : "Persisted";
-    }
+        distributed_plan_force_exchange_kind = from->getStreamingExchangeListenerPort() != 0 ? "Streaming" : "Persisted";
 #endif
 
     if (make_distributed_plan && !enable_cascades_optimizer && distributed_plan_default_reader_bucket_count == 0)

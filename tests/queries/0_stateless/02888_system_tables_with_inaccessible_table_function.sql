@@ -1,8 +1,12 @@
 -- Tags: no-fasttest
 
 DROP DATABASE IF EXISTS {CLICKHOUSE_DATABASE:Identifier};
+DROP DATABASE IF EXISTS {CLICKHOUSE_DATABASE_1:Identifier};
 
 CREATE DATABASE {CLICKHOUSE_DATABASE:Identifier};
+-- A new `CREATE TABLE ... AS merge(...)` is stored as a `Merge` table. A full `ATTACH` keeps the table function,
+-- and needs no `UUID` in a `Memory` database.
+CREATE DATABASE {CLICKHOUSE_DATABASE_1:Identifier} ENGINE = Memory;
 
 
 CREATE TABLE {CLICKHOUSE_DATABASE:Identifier}.tablefunc01 (x int) AS postgresql('127.121.0.1:5432', 'postgres_db', 'postgres_table', 'postgres_user', '124444');
@@ -57,16 +61,16 @@ SELECT name, data_compressed_bytes, data_uncompressed_bytes, marks_bytes
 -- Once the table function is resolved, the nested storage answers again.
 CREATE TABLE {CLICKHOUSE_DATABASE:Identifier}.mem (x UInt64) ENGINE = Memory;
 INSERT INTO {CLICKHOUSE_DATABASE:Identifier}.mem SELECT number FROM numbers(5);
-CREATE TABLE {CLICKHOUSE_DATABASE:Identifier}.tablefunc08 (x UInt64) AS merge(currentDatabase(), '^mem$');
+ATTACH TABLE {CLICKHOUSE_DATABASE_1:Identifier}.tablefunc08 (x UInt64) AS merge(currentDatabase(), '^mem$');
 SELECT total_rows,
        total_bytes = (SELECT total_bytes FROM system.tables
                       WHERE database = currentDatabase() AND name = 'mem')
-    FROM system.tables WHERE database = currentDatabase() AND name = 'tablefunc08';
-SELECT count() FROM {CLICKHOUSE_DATABASE:Identifier}.tablefunc08;
+    FROM system.tables WHERE database = {CLICKHOUSE_DATABASE_1:String} AND name = 'tablefunc08';
+SELECT count() FROM {CLICKHOUSE_DATABASE_1:Identifier}.tablefunc08;
 SELECT total_rows,
        total_bytes = (SELECT total_bytes FROM system.tables
                       WHERE database = currentDatabase() AND name = 'mem')
-    FROM system.tables WHERE database = currentDatabase() AND name = 'tablefunc08';
+    FROM system.tables WHERE database = {CLICKHOUSE_DATABASE_1:String} AND name = 'tablefunc08';
 
 -- A resolved table function answers with the nested storage's own data paths.
 INSERT INTO FUNCTION file(currentDatabase() || '_02888_data_paths.tsv', TSVWithNamesAndTypes, 'x UInt64')
@@ -84,11 +88,11 @@ SELECT length(data_paths) = 1
 
 -- A never resolved proxy reports an unknown row count, so the emptiness interlock no longer
 -- refuses it. Only the proxy's own name goes away; the rows it would have read are untouched.
-CREATE TABLE {CLICKHOUSE_DATABASE:Identifier}.tablefunc10 (x UInt64) AS merge(currentDatabase(), '^mem$');
+ATTACH TABLE {CLICKHOUSE_DATABASE_1:Identifier}.tablefunc10 (x UInt64) AS merge(currentDatabase(), '^mem$');
 -- ignore_drop_queries_probability = 0: the stress runner sets it, and because this table stores no
 -- data on disk a rewritten DROP becomes a TRUNCATE that resolves the table function.
-DROP TABLE IF EMPTY {CLICKHOUSE_DATABASE:Identifier}.tablefunc10 SETTINGS ignore_drop_queries_probability = 0;
-SELECT count() FROM system.tables WHERE database = currentDatabase() AND name = 'tablefunc10';
+DROP TABLE IF EMPTY {CLICKHOUSE_DATABASE_1:Identifier}.tablefunc10 SETTINGS ignore_drop_queries_probability = 0;
+SELECT count() FROM system.tables WHERE database = {CLICKHOUSE_DATABASE_1:String} AND name = 'tablefunc10';
 SELECT count() FROM {CLICKHOUSE_DATABASE:Identifier}.mem;
 
 -- The column sizes of a resolved proxy come from the nested storage. Only a wide part tracks them
@@ -98,17 +102,18 @@ CREATE TABLE {CLICKHOUSE_DATABASE:Identifier}.sizes_src (x String) ENGINE = Merg
 INSERT INTO {CLICKHOUSE_DATABASE:Identifier}.sizes_src SELECT toString(number) FROM numbers(10000);
 SELECT data_compressed_bytes > 0 FROM system.columns
     WHERE database = currentDatabase() AND table = 'sizes_src';
-CREATE TABLE {CLICKHOUSE_DATABASE:Identifier}.tablefunc11 (x String) AS merge(currentDatabase(), '^sizes_src$');
+ATTACH TABLE {CLICKHOUSE_DATABASE_1:Identifier}.tablefunc11 (x String) AS merge(currentDatabase(), '^sizes_src$');
 SELECT data_compressed_bytes > 0 FROM system.columns
-    WHERE database = currentDatabase() AND table = 'tablefunc11';
-SELECT count() FROM {CLICKHOUSE_DATABASE:Identifier}.tablefunc11;
+    WHERE database = {CLICKHOUSE_DATABASE_1:String} AND table = 'tablefunc11';
+SELECT count() FROM {CLICKHOUSE_DATABASE_1:Identifier}.tablefunc11;
 SELECT (data_compressed_bytes, data_uncompressed_bytes, marks_bytes)
      = (SELECT (data_compressed_bytes, data_uncompressed_bytes, marks_bytes) FROM system.columns
         WHERE database = currentDatabase() AND table = 'sizes_src' AND name = 'x')
-    FROM system.columns WHERE database = currentDatabase() AND table = 'tablefunc11';
+    FROM system.columns WHERE database = {CLICKHOUSE_DATABASE_1:String} AND table = 'tablefunc11';
 
 -- Not covered: `lifetime_rows`/`lifetime_bytes` (only `Buffer` reports them), a forwarded lock
 -- (only a `timeSeries*` target holds one), `tryGetColumnSizes` (no proxy overrides it) and the
 -- `StorageTableProxy` stand-in of `lazy_load_tables`.
 
+DROP DATABASE IF EXISTS {CLICKHOUSE_DATABASE_1:Identifier};
 DROP DATABASE IF EXISTS {CLICKHOUSE_DATABASE:Identifier};

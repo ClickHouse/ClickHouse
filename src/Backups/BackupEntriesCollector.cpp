@@ -12,7 +12,7 @@
 #include <Databases/IDatabase.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Storages/IStorage.h>
 #include <Storages/MergeTree/extractZooKeeperPathFromReplicatedTableDef.h>
@@ -131,14 +131,14 @@ BackupEntriesCollector::BackupEntriesCollector(
     , read_settings(read_settings_)
     , context(context_)
     , process_list_element(context->getProcessListElement())
-    , collect_metadata_timeout(context->getConfigRef().getUInt64(
-          "backups.collect_metadata_timeout", context->getConfigRef().getUInt64("backups.consistent_metadata_snapshot_timeout", 600000)))
-    , attempts_to_collect_metadata_before_sleep(context->getConfigRef().getUInt("backups.attempts_to_collect_metadata_before_sleep", 2))
+    , collect_metadata_timeout(context->getConfigRefSlow().getUInt64(
+          "backups.collect_metadata_timeout", context->getConfigRefSlow().getUInt64("backups.consistent_metadata_snapshot_timeout", 600000)))
+    , attempts_to_collect_metadata_before_sleep(context->getConfigRefSlow().getUInt("backups.attempts_to_collect_metadata_before_sleep", 2))
     , min_sleep_before_next_attempt_to_collect_metadata(
-          context->getConfigRef().getUInt64("backups.min_sleep_before_next_attempt_to_collect_metadata", 100))
+          context->getConfigRefSlow().getUInt64("backups.min_sleep_before_next_attempt_to_collect_metadata", 100))
     , max_sleep_before_next_attempt_to_collect_metadata(
-          context->getConfigRef().getUInt64("backups.max_sleep_before_next_attempt_to_collect_metadata", 5000))
-    , compare_collected_metadata(context->getConfigRef().getBool(
+          context->getConfigRefSlow().getUInt64("backups.max_sleep_before_next_attempt_to_collect_metadata", 5000))
+    , compare_collected_metadata(context->getConfigRefSlow().getBool(
           "backups.compare_collected_metadata",
           !context->getSettingsRef()[Setting::cloud_mode])) /// Collected metadata shouldn't be compared by default in our Cloud
     /// (because in the Cloud only Replicated databases are used)
@@ -1129,6 +1129,7 @@ void BackupEntriesCollector::addBackupEntryUnlocked(const String & file_name, Ba
     if (current_stage == Stage::WRITING_BACKUP)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Adding backup entries is not allowed");
     backup_entries.emplace_back(file_name, backup_entry);
+    BackupUtils::checkMemoryLimitPeriodically(backup_entries.size());
 }
 
 void BackupEntriesCollector::addBackupEntry(const String & file_name, BackupEntryPtr backup_entry)
@@ -1150,7 +1151,9 @@ void BackupEntriesCollector::addBackupEntries(const BackupEntries & backup_entri
     std::lock_guard lock(mutex);
     if (current_stage == Stage::WRITING_BACKUP)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Adding of backup entries is not allowed");
+    size_t num_entries_before = backup_entries.size();
     backup_entries.insert(backup_entries.end(), backup_entries_.begin(), backup_entries_.end());
+    BackupUtils::checkMemoryLimitPeriodically(num_entries_before, backup_entries.size());
 }
 
 void BackupEntriesCollector::addBackupEntries(BackupEntries && backup_entries_)
@@ -1158,8 +1161,10 @@ void BackupEntriesCollector::addBackupEntries(BackupEntries && backup_entries_)
     std::lock_guard lock(mutex);
     if (current_stage == Stage::WRITING_BACKUP)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Adding of backup entries is not allowed");
+    size_t num_entries_before = backup_entries.size();
     backup_entries.insert(
         backup_entries.end(), std::make_move_iterator(backup_entries_.begin()), std::make_move_iterator(backup_entries_.end()));
+    BackupUtils::checkMemoryLimitPeriodically(num_entries_before, backup_entries.size());
 }
 
 void BackupEntriesCollector::addPostTask(std::function<void()> task)
@@ -1168,6 +1173,14 @@ void BackupEntriesCollector::addPostTask(std::function<void()> task)
     if (current_stage == Stage::WRITING_BACKUP)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Adding of post tasks is not allowed");
     post_tasks.push(std::move(task));
+}
+
+void BackupEntriesCollector::countBackupEntriesHeldByPostTask(size_t num_entries)
+{
+    std::lock_guard lock(mutex);
+    size_t num_entries_before = num_backup_entries_held_by_post_tasks;
+    num_backup_entries_held_by_post_tasks += num_entries;
+    BackupUtils::checkMemoryLimitPeriodically(num_entries_before, num_backup_entries_held_by_post_tasks);
 }
 
 /// Runs all the tasks added with addPostCollectingTask().

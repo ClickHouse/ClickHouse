@@ -13,7 +13,8 @@ always cross-compiled, as they are for macOS and FreeBSD.
 :::note
 The Windows port is **not finished**. CI links `clickhouse.exe` on every pull request to
 `master` (not on backport pull requests to release branches) and then executes it under Wine
-(see [CI](#ci)) - `clickhouse-local` over a trivial query. On Windows itself, the binary has
+(see [CI](#ci)) - `clickhouse-local` over a trivial query, and the server with a client of it.
+On Windows itself, the binary has
 only been tried by hand (see [Try it on Windows](#try-it-on-windows)), and no test suite
 runs against it. [Remaining work](#remaining-work) is an inventory of what is left, by
 subsystem.
@@ -80,7 +81,7 @@ ninja -C build-windows clickhouse
 
 `ENABLE_LIBRARIES=OFF` is what keeps the optional third-party libraries - HDFS, the
 cloud storage SDKs and so on - out of the build. None of them has been looked at for
-Windows, and the client and local modes do not need them.
+Windows, and the client, the local mode and the server run without them.
 
 The resulting binaries are in the PE format and cannot be run on Linux. To test them without
 a Windows machine, use Wine - but note that an `x86_64` PE binary needs an `x86_64` host, or
@@ -156,11 +157,61 @@ Not built for Windows, and why:
 | Component | Reason |
 |---|---|
 | `libuv` | Needs its `src/win/` sources selected. Only reached through nats-io, Cassandra and AMQP-CPP. |
-| `libxml2` | Wants `iconv.h`, and its `off_t` use assumes LP64. Only reached through libhdfs3 and the Azure SDK. |
 | `libarchive` | Its `config.h` in `contrib/libarchive-cmake` describes a POSIX host. Until one exists for Windows, `clickhouse-local` there cannot read archives. |
 | `jemalloc` | Builds, but its `pages_map` cannot honour our `MADV_DONTNEED`-based purging. A client does not need a custom allocator. |
 | Keeper, the JIT, the DWARF parser, `libfiu`, `liburing`, `numactl`, Rust | Server-side, Linux-specific, or no Windows target in the CI image. See `cmake/target.cmake`. |
 | `Poco::Net::NetworkInterface`, `MulticastSocket` | Upstream's Windows implementation needs members our Poco fork removed along with the rest of its Windows support. Nothing in ClickHouse uses either. |
+
+## The server {#the-server}
+
+`clickhouse.exe server` is a console program. Without `--daemon` it runs in the foreground
+until it is asked to terminate. Windows has no signals to ask a process with, so `BaseDaemon`
+takes the request from what there is instead: Ctrl+C and Ctrl+Break, the console being closed,
+and `raise(SIGTERM)` of the C runtime, which is what `SYSTEM SHUTDOWN` does. The first request
+shuts the server down the way `SIGTERM` does on Linux, and the second one exits at once. After
+the console is closed Windows terminates the process in a few seconds whatever it does, so a
+server with a long shutdown has to be stopped with `SYSTEM SHUTDOWN` or Ctrl+C.
+
+A logoff of the user and a shutdown of the system are not among the requests. Windows reports
+them to a console program as events of the console too, but not to one that has loaded
+`user32.dll`, which `clickhouse.exe` has: such a program is expected to have a window and to
+handle `WM_QUERYENDSESSION` in it. So a logoff or a shutdown ends the server the way it ends
+any program, without a shutdown of its own, and the server recovers at the next start as it
+does after a loss of power. Stop it before that.
+
+With `--daemon` the server runs in the background:
+
+```powershell
+.\clickhouse.exe server --daemon --config-file=C:\clickhouse\config.xml --pid-file=C:\clickhouse\clickhouse.pid
+```
+
+Windows has no `fork`, so the process that was started (the launcher) starts the same program
+with the same command line again, and that second process is the daemon. The rest is what
+`--daemon` does on Linux, with the counterparts that Windows has:
+
+- The daemon starts in the console of the launcher, and with its standard output and error.
+  So an error at startup, such as a broken configuration or a log file that can't be opened,
+  is shown where the command was typed. The launcher waits until the daemon has initialized,
+  that is, has loaded the configuration, opened the logs and written the pid file, and exits
+  with 0. If the daemon exits before that, the launcher exits with its code.
+- Then the daemon detaches from the console (`FreeConsole`), which is what `setsid` does on
+  Linux: the console can be closed, and its Ctrl+C is not for the daemon. The standard output
+  and error are attached to `NUL`, unless they are files. With a log file in the
+  configuration, they are the files `stdout.log` and `stderr.log` next to it, as on Linux.
+- The daemon doesn't keep the directory where it was started: its working directory becomes
+  the directory of its log, or the directory of the temporary files of the user if it has no
+  log. (On Linux it is the directory for core dumps, which Windows doesn't have.) A relative
+  `path` of the data is resolved against the directory where the command was run. The other
+  relative paths of the configuration are not, so give the daemon a configuration with
+  absolute paths.
+- The daemon inherits no handles of the launcher but the standard ones. If the launcher is in
+  a job that allows a process to leave it, the daemon is started outside of the job: a job is
+  how a process is terminated together with the one that has started it, and the first run of
+  the [self-extracting executable](#the-self-extracting-executable) is such a case.
+
+To stop the daemon, run `clickhouse.exe client --query "SYSTEM SHUTDOWN"`, which shuts it
+down the way Ctrl+C does in the foreground. Terminating the process by the id in the pid file
+(`Stop-Process`, `taskkill /F`) is what `kill -9` is on Linux.
 
 ## Remaining work {#remaining-work}
 
@@ -168,8 +219,8 @@ What stands between a binary that links and one that works.
 
 **Run more of it.** CI executes `clickhouse.exe local --query "SELECT 1"` under Wine on every
 pull request - the startup path and one pipeline - plus the focused checks in
-`utils/windows-selftest`. Past that, there are only the few manual runs on Windows listed in
-[Try it on Windows](#try-it-on-windows). No test suite has been run, neither on Wine, which
+`utils/windows-selftest`, one of which runs the server. Past that, there are only the few
+manual runs on Windows listed in [Try it on Windows](#try-it-on-windows). No test suite has been run, neither on Wine, which
 stubs enough of the platform that some behaviour cannot be checked there at all (see
 [CI](#ci)), nor on Windows, where the binary that CI publishes can be run without a
 cross-build. Note for a development host that is
@@ -199,10 +250,13 @@ whose name contains a backslash on an object-storage disk therefore cannot be na
 completed by `clickhouse-disks.exe`. The fix is to do the path handling of `clickhouse-disks`
 in string space, with `std::filesystem` only for the `local` disk.
 
-**The `server` mode is rejected up front.** `clickhouse server` prints that the server is not
-supported on Windows and exits: its startup goes through `BaseDaemon`, which needs POSIX
-signals and `fork`. The `clickhouse-server` alias is not installed. `clickhouse-server-lib`
-itself is still built and linked, because `clickhouse-local` needs it.
+**The server has no watchdog, no fault handler, and it is not a service.** The watchdog, the
+process that restarts the server or reports how it has ended, is implemented with `fork`: the
+server is not run under it, and asking for it with `CLICKHOUSE_WATCHDOG_ENABLE=1` is an error.
+Nothing handles a fault: where the server on Linux writes the stack trace of a crash to its
+log, on Windows the process just ends the way the system ends it. And the daemon of
+`--daemon` (see [The server](#the-server)) is a process of the user who has started it, not a
+Windows service: nothing starts it at boot, and it ends when the user logs off.
 
 **No symlink aliases.** On Linux the install tree offers `clickhouse-client`, `clickhouse-local`
 and the rest as extensionless symlinks to `clickhouse`; next to `clickhouse.exe` such a symlink
@@ -295,8 +349,8 @@ The job is part of the `PR` and `MasterCI` workflows. The `BackportPR` and `Rele
 workflows do not run it, so a cherry-pick to a release branch can break the Windows build
 without a CI signal.
 
-The job then **runs** what it built, under Wine: `clickhouse.exe --version` and
-`clickhouse.exe local --query "SELECT 1"`. That is why this cross-build, alone among the ones
+The job then **runs** what it built, under Wine: `clickhouse.exe --version`,
+`clickhouse.exe local --query "SELECT 1"` and the server. That is why this cross-build, alone among the ones
 here, runs on an `amd64` runner - an `x86_64` PE needs an `x86_64` host, and the ARM build of
 Wine ships no `x86` emulator - and why `binary-builder` installs `wine64` on `amd64`.
 `clickhouse-local` answering a trivial query covers the whole startup path: configuration, the
@@ -316,6 +370,36 @@ and `common`, that the same step runs right after `clickhouse.exe`. It covers th
 `MSG_DONTWAIT`, which Winsock has no equivalent for, and the memory limit a job object imposes,
 which is what a Windows container caps a process with. Add a check there for anything the port
 implements that a query does not exercise.
+
+The step also runs `utils/windows-selftest/server.sh`, because the server is the only program
+of the binary that listens: its startup, the accept loops of its protocols and its shutdown
+are checked nowhere else. The script does four things.
+
+- It runs `clickhouse.exe server --version`, which has to print the version and to exit. It
+  did not before: Poco takes options in the style of Windows (`/version`) on the platforms
+  that are not Unix, so `--version`, `--config-file` and the other options of the server were
+  arguments that it ignored, and the command started a server.
+- It starts `clickhouse.exe server` without a configuration file in an empty directory,
+  queries it over HTTP from the host and over the native protocol with `clickhouse.exe client`,
+  and stops it with `SYSTEM SHUTDOWN`, after which the server has to exit with 0.
+- It starts the server again on the data that it has left, with a configuration file, a log
+  file and a pid file given by their Windows paths. The configuration file has to stay what it
+  was. It did not before: the name of the preprocessed configuration is made of the path of
+  the configuration file, with `/` replaced, and a path with a drive and backslashes was still
+  an absolute path after that, so the server wrote the preprocessed configuration over the
+  configuration file itself.
+- It starts the server with `--daemon` on the same data: the command has to return when the
+  daemon has initialized, and after `SYSTEM SHUTDOWN` the daemon has to remove its pid file.
+  Started with a configuration file that doesn't exist, the command has to show the error and
+  to exit with a code other than 0. That the daemon doesn't keep the standard streams of the
+  command, which matters when they are pipes, cannot be checked there: a process of Wine keeps
+  the descriptors that it was started with, whatever the program does with its handles.
+
+What the script does not do is to press Ctrl+C or to close the console: these come from a
+console, and the job runs without one. It runs the clients with `--tcp_keep_alive_timeout 0`,
+because of another limit of Wine: of the socket options of TCP, Wine 9.0 implements only
+`TCP_NODELAY`, and a connection that sets the keepalive timeout (`TCP_KEEPIDLE`, which Windows
+has) fails there with `Protocol not available`.
 
 The step also runs `utils/windows-selftest/backup-non-ascii-names.sh`, which makes
 `clickhouse.exe local` back a table up to a `Disk` and to a `File` destination whose names are

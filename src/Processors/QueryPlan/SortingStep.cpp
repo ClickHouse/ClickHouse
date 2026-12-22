@@ -6,6 +6,7 @@
 #include <IO/Operators.h>
 #include <Interpreters/Context.h>
 #include <Processors/Merges/MergingSortedTransform.h>
+#include <Processors/PrefetchingConcatProcessor.h>
 #include <Processors/QueryPlan/BufferChunksTransform.h>
 #include <Processors/QueryPlan/QueryPlanSerializationSettings.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>
@@ -85,6 +86,7 @@ namespace Setting
     extern const SettingsNonZeroUInt64 max_block_size;
     extern const SettingsUInt64 max_bytes_before_external_sort;
     extern const SettingsDouble max_bytes_ratio_before_external_sort;
+    extern const SettingsUInt64 min_bytes_before_external_sort;
     extern const SettingsUInt64 max_bytes_before_remerge_sort;
     extern const SettingsUInt64 max_bytes_to_sort;
     extern const SettingsUInt64 max_rows_to_sort;
@@ -93,6 +95,7 @@ namespace Setting
     extern const SettingsUInt64 prefer_external_sort_block_bytes;
     extern const SettingsBool read_in_order_use_virtual_row;
     extern const SettingsBool read_in_order_use_virtual_row_per_block;
+    extern const SettingsUInt64 read_in_order_max_bytes_to_prefetch;
     extern const SettingsBool read_in_order_use_buffering;
     extern const SettingsFloat remerge_sort_lowered_memory_bytes_ratio;
     extern const SettingsOverflowMode sort_overflow_mode;
@@ -105,6 +108,7 @@ namespace QueryPlanSerializationSetting
     extern const QueryPlanSerializationSettingsNonZeroUInt64 max_block_size;
     extern const QueryPlanSerializationSettingsUInt64 max_bytes_before_external_sort;
     extern const QueryPlanSerializationSettingsDouble max_bytes_ratio_before_external_sort;
+    extern const QueryPlanSerializationSettingsUInt64 min_bytes_before_external_sort;
     extern const QueryPlanSerializationSettingsUInt64 max_bytes_before_remerge_sort;
     extern const QueryPlanSerializationSettingsUInt64 max_bytes_to_sort;
     extern const QueryPlanSerializationSettingsUInt64 max_rows_to_sort;
@@ -141,12 +145,14 @@ SortingStep::Settings::Settings(const DB::Settings & settings)
     max_bytes_ratio_before_external_sort = settings[Setting::max_bytes_ratio_before_external_sort];
     max_bytes_in_block_before_external_sort = settings[Setting::max_bytes_before_external_sort];
     max_bytes_in_query_before_external_sort = getMaxBytesInQueryBeforeExternalSort(settings[Setting::max_bytes_ratio_before_external_sort]);
+    min_bytes_in_block_before_external_sort = settings[Setting::min_bytes_before_external_sort];
 
     max_external_merge_fan_in = settings[Setting::max_external_merge_fan_in];
     min_free_disk_space = settings[Setting::min_free_disk_space_for_temporary_data];
     max_block_bytes = settings[Setting::prefer_external_sort_block_bytes];
     read_in_order_use_virtual_row_per_block = settings[Setting::read_in_order_use_virtual_row] && settings[Setting::read_in_order_use_virtual_row_per_block];
     read_in_order_use_buffering = settings[Setting::read_in_order_use_buffering];
+    read_in_order_max_bytes_to_prefetch = settings[Setting::read_in_order_max_bytes_to_prefetch];
     temporary_files_codec = settings[Setting::temporary_files_codec];
     temporary_files_buffer_size = settings[Setting::temporary_files_buffer_size];
 }
@@ -166,6 +172,7 @@ SortingStep::Settings::Settings(const QueryPlanSerializationSettings & settings)
     max_bytes_ratio_before_external_sort = settings[QueryPlanSerializationSetting::max_bytes_ratio_before_external_sort];
     max_bytes_in_block_before_external_sort = settings[QueryPlanSerializationSetting::max_bytes_before_external_sort];
     max_bytes_in_query_before_external_sort = getMaxBytesInQueryBeforeExternalSort(settings[QueryPlanSerializationSetting::max_bytes_ratio_before_external_sort]);
+    min_bytes_in_block_before_external_sort = settings[QueryPlanSerializationSetting::min_bytes_before_external_sort];
 
     max_external_merge_fan_in = settings[QueryPlanSerializationSetting::max_external_merge_fan_in];
     min_free_disk_space = settings[QueryPlanSerializationSetting::min_free_disk_space_for_temporary_data];
@@ -187,6 +194,8 @@ void SortingStep::Settings::updatePlanSettings(QueryPlanSerializationSettings & 
     settings[QueryPlanSerializationSetting::remerge_sort_lowered_memory_bytes_ratio] = remerge_lowered_memory_bytes_ratio;
     settings[QueryPlanSerializationSetting::max_bytes_before_external_sort] = max_bytes_in_block_before_external_sort;
     settings[QueryPlanSerializationSetting::max_bytes_ratio_before_external_sort] = max_bytes_ratio_before_external_sort;
+    if (version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_MIN_BYTES_BEFORE_EXTERNAL_SORT)
+        settings[QueryPlanSerializationSetting::min_bytes_before_external_sort] = min_bytes_in_block_before_external_sort;
 
     /// Unlimited merging uses the reader's default without introducing a new setting name.
     if (version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_EXTERNAL_MERGE_FAN_IN && max_external_merge_fan_in != 0)
@@ -331,6 +340,13 @@ void SortingStep::updateLimit(size_t limit_)
         use_buffering = false;
 }
 
+void SortingStep::setLimitWithTies(UInt64 limit_with_ties_)
+{
+    limit_with_ties = limit_with_ties_;
+    if (limit_with_ties)
+        transform_traits.preserves_number_of_rows = false;
+}
+
 void SortingStep::convertToFinishSorting(SortDescription prefix_description_, bool use_buffering_, bool apply_virtual_row_conversions_)
 {
     type = Type::FinishSorting;
@@ -460,7 +476,28 @@ void SortingStep::mergingSorted(
         /// virtual rows (and the prefetch window below keeps its meaning). Once the merge
         /// releases a source, buffering works for it as usual.
         bool use_virtual_row_per_block = apply_virtual_row_conversions && sort_settings.read_in_order_use_virtual_row_per_block;
-        if (use_buffering && sort_settings.read_in_order_use_buffering && !use_virtual_row_per_block)
+        bool can_buffer = use_buffering && sort_settings.read_in_order_use_buffering && !use_virtual_row_per_block;
+
+        /// The streams are consecutive ranges of one data part, so their concatenation is sorted: no merge is needed.
+        /// The later streams read ahead within the budget while the earlier ones are consumed. With a limit the query
+        /// usually stops before the later streams are reached, so reading them ahead only competes with the first one.
+        /// 0 is the budget under `compatibility` below 26.12, so it must give the merge of those versions.
+        if (can_buffer && sort_settings.read_in_order_max_bytes_to_prefetch && !read_ahead_limit && input_streams_are_consecutive_ranges)
+        {
+            /// The merge lets every stream buffer `max_block_bytes`. A smaller shared budget would read ahead less than the merge.
+            const size_t num_streams = pipeline.getNumStreams();
+            const size_t max_buffered_bytes
+                = std::max<size_t>(sort_settings.read_in_order_max_bytes_to_prefetch, num_streams * sort_settings.max_block_bytes);
+
+            pipeline.addTransform(std::make_shared<PrefetchingConcatProcessor>(pipeline.getSharedHeader(), num_streams, max_buffered_bytes));
+
+            if (apply_virtual_row_conversions)
+                pipeline.addSimpleTransform(RemoveVirtualRowTransform::create);
+
+            return;
+        }
+
+        if (can_buffer)
         {
             const size_t num_streams = pipeline.getNumStreams();
             std::shared_ptr<ReadInOrderReadAheadTracker> read_ahead_tracker;
@@ -508,7 +545,7 @@ void SortingStep::mergingSorted(
 }
 
 void SortingStep::mergeSorting(
-    QueryPipelineBuilder & pipeline, const Settings & sort_settings, const SortDescription & result_sort_desc, UInt64 limit_, TopKThresholdTrackerPtr threshold_tracker, bool sort_totals)
+    QueryPipelineBuilder & pipeline, const Settings & sort_settings, const SortDescription & result_sort_desc, UInt64 limit_, TopKThresholdTrackerPtr threshold_tracker, bool sort_totals, bool with_ties)
 {
     bool increase_sort_description_compile_attempts = !sort_totals;
     const size_t num_streams = sort_totals ? 1 : pipeline.getNumStreams();
@@ -523,8 +560,17 @@ void SortingStep::mergeSorting(
             .spilled_to_disk_operator = "sort"},
             sort_settings.temporary_files_buffer_size, sort_settings.temporary_files_codec);
 
-    if (sort_settings.max_bytes_in_block_before_external_sort && tmp_data_on_disk == nullptr)
+    if ((sort_settings.max_bytes_in_block_before_external_sort || sort_settings.min_bytes_in_block_before_external_sort)
+        && tmp_data_on_disk == nullptr)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Temporary data storage for external sorting is not provided");
+
+    const size_t max_bytes_in_block_before_external_sort = sort_settings.max_bytes_in_block_before_external_sort / num_streams;
+    const size_t max_bytes_in_query_before_external_sort_per_stream = sort_settings.max_bytes_in_query_before_external_sort / num_streams;
+    size_t min_bytes_in_block_before_external_sort = sort_settings.min_bytes_in_block_before_external_sort;
+    if (max_bytes_in_block_before_external_sort)
+        min_bytes_in_block_before_external_sort = std::min(min_bytes_in_block_before_external_sort, max_bytes_in_block_before_external_sort);
+    if (max_bytes_in_query_before_external_sort_per_stream)
+        min_bytes_in_block_before_external_sort = std::min(min_bytes_in_block_before_external_sort, max_bytes_in_query_before_external_sort_per_stream);
 
     pipeline.addSimpleTransform(
         [&, increase_sort_description_compile_attempts](
@@ -549,10 +595,12 @@ void SortingStep::mergeSorting(
                 increase_sort_description_compile_attempts_current,
                 sort_settings.max_bytes_before_remerge / num_streams,
                 sort_settings.remerge_lowered_memory_bytes_ratio,
-                sort_settings.max_bytes_in_block_before_external_sort / num_streams,
+                max_bytes_in_block_before_external_sort,
                 sort_settings.max_bytes_in_query_before_external_sort,
+                min_bytes_in_block_before_external_sort,
                 tmp_data_on_disk,
-                sort_settings.min_free_disk_space, sort_settings.max_external_merge_fan_in, threshold_tracker);
+                sort_settings.min_free_disk_space, sort_settings.max_external_merge_fan_in, threshold_tracker,
+                with_ties ? MergeSorter::Mode::WithTies : MergeSorter::Mode::PreserveRows);
         });
 }
 
@@ -563,7 +611,8 @@ void SortingStep::fullSortStreams(
     const UInt64 limit_,
     const bool skip_partial_sort,
     TopKThresholdTrackerPtr threshold_tracker,
-    const bool sort_totals)
+    const bool sort_totals,
+    const bool with_ties)
 {
     const auto sorted_stream_type = sort_totals ? QueryPipelineBuilder::StreamType::Totals : QueryPipelineBuilder::StreamType::Main;
 
@@ -577,7 +626,7 @@ void SortingStep::fullSortStreams(
                 if (stream_type != sorted_stream_type)
                     return nullptr;
 
-                return std::make_shared<PartialSortingTransform>(header, result_sort_desc, limit_, threshold_tracker, threshold_collector);
+                return std::make_shared<PartialSortingTransform>(header, result_sort_desc, limit_, threshold_tracker, threshold_collector, with_ties);
             });
 
         StreamLocalLimits limits;
@@ -594,7 +643,7 @@ void SortingStep::fullSortStreams(
             });
     }
 
-    mergeSorting(pipeline, sort_settings, result_sort_desc, limit_, threshold_tracker, sort_totals);
+    mergeSorting(pipeline, sort_settings, result_sort_desc, limit_, threshold_tracker, sort_totals, with_ties);
 }
 
 /// With all-constant keys every row ties, so a merge drains its inputs one after another, and a fan-out
@@ -616,7 +665,11 @@ void SortingStep::fullSort(QueryPipelineBuilder & pipeline, const SortDescriptio
     scatterByPartitionIfNeeded(pipeline);
     scatter_stage = collector.detachProcessors(static_cast<size_t>(SortingStage::Scatter));
 
-    fullSortStreams(pipeline, sort_settings, result_sort_desc, limit_, skip_partial_sort, threshold_tracker);
+    /// each stream keeps its ties, so the merge of the streams takes no limit
+    const bool with_ties = usesLimitWithTies();
+    fullSortStreams(
+        pipeline, sort_settings, result_sort_desc, with_ties ? limit_with_ties : limit_, skip_partial_sort, threshold_tracker,
+        /*sort_totals=*/ false, with_ties);
 
     addPerStreamLimitByIfNeeded(pipeline, result_sort_desc);
 
@@ -778,6 +831,8 @@ void SortingStep::describeActions(FormatSettings & settings) const
 
     if (limit)
         settings.out << prefix << "Limit " << limit << '\n';
+    else if (usesLimitWithTies())
+        settings.out << prefix << "Limit " << limit_with_ties << " with ties\n";
 
     if (skip_scatter_by_partition)
         settings.out << prefix << "Skip scatter by partition: 1\n";
@@ -816,6 +871,8 @@ void SortingStep::describeActions(JSONBuilder::JSONMap & map) const
 
     if (limit)
         map.add("Limit", limit);
+    else if (usesLimitWithTies())
+        map.add("Limit With Ties", limit_with_ties);
 
     if (skip_scatter_by_partition)
         map.add("Skip scatter by partition", true);
@@ -959,6 +1016,7 @@ QueryPlanStepPtr SortingStep::clone() const
     else
         cloned = std::make_unique<SortingStep>(
             input_headers.front(), result_description, partition_by_description, limit, sort_settings);
+    cloned->limit_with_ties = limit_with_ties;
     cloned->always_read_till_end = always_read_till_end;
     cloned->is_partial_top_n = is_partial_top_n;
     cloned->is_window_sorting = is_window_sorting;
