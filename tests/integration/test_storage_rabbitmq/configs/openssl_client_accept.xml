@@ -1,0 +1,10 @@
+<clickhouse>
+    <!-- The global handler accepts any certificate, so only the engine's own verification can refuse the wrong CA. -->
+    <openSSL>
+        <client>
+            <invalidCertificateHandler>
+                <name>AcceptCertificateHandler</name>
+            </invalidCertificateHandler>
+        </client>
+    </openSSL>
+</clickhouse>

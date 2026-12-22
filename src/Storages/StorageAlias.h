@@ -28,6 +28,9 @@ public:
 
     bool isMergeTree() const override;
 
+    /// Answers for the target, as `isMergeTree` and `isRemote` do.
+    bool producesMergeableState(const ContextPtr & query_context) const override;
+
     bool readsFromOtherTables() const override { return true; }
     std::vector<StoragePtr> getUnderlyingStorages() const override
     {
@@ -56,6 +59,11 @@ public:
     /// Same, for the target named in this alias's own definition only. For callers that expose that
     /// definition and resolve nothing through it.
     bool isDeclaredTargetGranted(ContextPtr query_context, AccessType access_type, const String & column_name) const;
+
+    /// Throws `ACCESS_DENIED` if `storage` is an `Alias` and `access_type` is not granted on every table it resolves through,
+    /// since its metadata is its target's. Does nothing for any other storage.
+    static void checkTargetGrantedIfAlias(
+        const StoragePtr & storage, const ContextPtr & query_context, AccessType access_type, const StorageID & table_id);
 
     /// Returns the subset of `column_names` the current user has this access to on every table this
     /// alias resolves through. Resolves the chain once, whatever the grants look like.
@@ -178,6 +186,7 @@ public:
     bool supportsSubcolumns() const override { return getTargetTable()->supportsSubcolumns(); }
     bool supportsColumnsWithDynamicStructure() const override { return getTargetTable()->supportsColumnsWithDynamicStructure(); }
     bool supportsQuantizedCodec() const override { return getTargetTable()->supportsQuantizedCodec(); }
+    bool supportsSubcolumnCodecs() const override { return getTargetTable()->supportsSubcolumnCodecs(); }
     bool supportsPrewhere() const override { return getTargetTable()->supportsPrewhere(); }
     std::optional<NameSet> supportedPrewhereColumns() const override { return getTargetTable()->supportedPrewhereColumns(); }
     bool supportedPrewhereColumnsIncludeSubcolumns() const override { return getTargetTable()->supportedPrewhereColumnsIncludeSubcolumns(); }
@@ -290,8 +299,14 @@ public:
         return target->getSerializationHints(metadata_snapshot);
     }
 
+    /// Whether the target is in an external database that owns its tables (`PostgreSQL`, `MySQL`, `Remote`, ...).
+    /// Such a table is never an `Alias`, and looking it up may contact another server.
+    bool isTargetInExternalDatabase() const;
+
     ActionLock getActionLock(StorageActionBlockType type) override
     {
+        if (isTargetInExternalDatabase())
+            return {};
         auto target = tryGetTargetTable();
         if (!target)
             return {};
@@ -352,6 +367,9 @@ public:
 private:
     /// The target, after checking the grants that `commands` need on it.
     StoragePtr getTargetTableForPartitionCommands(const PartitionCommands & commands, const ContextPtr & local_context) const;
+
+    /// `alter` of this alias, forwarded to it by the aliases in `aliases`.
+    void forwardAlter(const AlterCommands & params, ContextPtr local_context, DDLGuardPtr & ddl_guard, std::vector<StorageID> aliases);
 
 protected:
     String target_database;

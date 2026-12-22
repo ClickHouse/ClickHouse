@@ -47,7 +47,8 @@ protected:
     /// Report decompression errors as CANNOT_DECOMPRESS, not CORRUPTED_DATA
     bool external_data;
 
-    UInt64 statistics_hint = 0;
+    /// See `refuseGatedCodecs`.
+    bool refuse_gated_codecs = false;
 
     /// Read compressed data into compressed_buffer. Get size of decompressed data from block header. Checksum if need.
     ///
@@ -123,12 +124,17 @@ public:
         disable_checksum = true;
     }
 
+    /// Refuse the blocks of the codecs gated by a setting, experimental or beta, also when they are nested in `Multiple`, and
+    /// the gated variants of the other codecs, see `CompressionCodecFactory::checkMethodByteIsNotGated`. For data received
+    /// from a client or another server: unlike `external_data`, which a client can turn off by declaring a secondary query.
+    void refuseGatedCodecs()
+    {
+        refuse_gated_codecs = true;
+    }
+
     /// Makes the buffer append the range in the file, [offset, offset + compressed size with the header and the checksum),
     /// of every block it decompresses or takes decompressed from a cache, every time it loads it. `nullptr` stops it.
     void setRangesReadSink(CompressedBlockRanges * ranges_read_) { ranges_read = ranges_read_; }
-
-    /// Identifies the column this buffer reads, see LZ4StatisticsHint.h.
-    void setStatisticsHint(UInt64 hint) { statistics_hint = hint; }
 
     /// Some compressed read buffer can do useful seek operation
     virtual void seek(size_t /* offset_in_compressed_file */, size_t /* offset_in_decompressed_block */);

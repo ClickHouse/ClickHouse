@@ -1,6 +1,9 @@
 #include <Storages/Statistics/Statistics.h>
 
 #include <AggregateFunctions/IAggregateFunction.h>
+#include <Columns/ColumnNullable.h>
+#include <Columns/ColumnSparse.h>
+#include <Columns/ColumnString.h>
 #include <Core/Field.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -78,6 +81,11 @@ void StatisticsUtils::updateMax(Field & accumulator, const Field & value)
         accumulator = value;
     else if (!isNaNField(value) && accumulator < value)
         accumulator = value;
+}
+
+bool StatisticsUtils::hasNaNInOneBoundOnly(const Field & min, const Field & max)
+{
+    return isNaNField(min) != isNaNField(max);
 }
 
 namespace
@@ -327,11 +335,45 @@ ColumnStatistics::ColumnStatistics(const ColumnStatisticsDescription & stats_des
 {
 }
 
+namespace
+{
+
+/// Every row holds the default of its type. For Nullable, the values under the NULLs must be defaults too.
+bool isFullColumnOfTypeDefaults(const IColumn & column)
+{
+    if (column.isConst() || column.isSparse())
+        return false;
+    if (const auto * nullable = typeid_cast<const ColumnNullable *>(&column))
+        return nullable->hasOnlyTypeDefaults() && isFullColumnOfTypeDefaults(nullable->getNestedColumn());
+    if (typeid_cast<const ColumnString *>(&column) || column.isFixedAndContiguous())
+        return column.hasOnlyTypeDefaults();
+    return false;
+}
+
+}
+
 void ColumnStatistics::build(const ColumnPtr & column)
 {
     rows += column->size();
+
+    /// `basic` and `uniq_v2` read only the values of a sparse column, so for a non-empty column of type defaults a sparse
+    /// column without values gives the same statistics. Not for an empty one: sparse values always hold the default.
+    ColumnPtr type_defaults;
+    if (!column->empty() && (stats.contains(StatisticsType::Basic) || stats.contains(StatisticsType::UniqV2))
+        && isFullColumnOfTypeDefaults(*column))
+    {
+        auto sparse = ColumnSparse::create(column->cloneEmpty());
+        sparse->insertManyDefaults(column->size());
+        type_defaults = std::move(sparse);
+    }
+
     for (const auto & stat : stats)
-        stat.second->build(column);
+    {
+        if (type_defaults && (stat.first == StatisticsType::Basic || stat.first == StatisticsType::UniqV2))
+            stat.second->build(type_defaults);
+        else
+            stat.second->build(column);
+    }
 }
 
 void ColumnStatistics::merge(const ColumnStatisticsPtr & other)
@@ -911,13 +953,13 @@ String ColumnStatistics::getNameForLogs() const
     return ret;
 }
 
-ColumnsStatistics::ColumnsStatistics(const ColumnsDescription & columns)
+ColumnsStatistics::ColumnsStatistics(const ColumnsDescription & columns, const NameSet & exclude_columns)
 {
     const auto & factory = MergeTreeStatisticsFactory::instance();
 
     for (const auto & column : columns)
     {
-        if (!column.statistics.empty())
+        if (!column.statistics.empty() && !exclude_columns.contains(column.name))
             emplace(column.name, factory.get(column));
     }
 }
