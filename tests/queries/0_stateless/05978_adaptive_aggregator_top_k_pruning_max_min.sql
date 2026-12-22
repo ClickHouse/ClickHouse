@@ -13,7 +13,7 @@ SET max_threads = 4, max_threads_min_free_memory_per_thread = 0, max_block_size 
     group_by_two_level_threshold = 1000, group_by_two_level_threshold_bytes = 0,
     max_bytes_before_external_group_by = 0, max_bytes_ratio_before_external_group_by = 0, max_rows_to_group_by = 0,
     query_plan_enable_optimizations = 1, query_plan_push_down_limit = 1, query_plan_aggregation_bucket_top_k = 1,
-    enable_adaptive_aggregator = 1, adaptive_aggregator_combine_arg_min_max = 1,
+    enable_adaptive_aggregator = 1, adaptive_aggregator_combine_rows = 1,
     adaptive_aggregator_freeze_threshold = 1024, adaptive_aggregator_freeze_threshold_bytes = 0,
     enable_parallel_replicas = 0, automatic_parallel_replicas_mode = 0, serialize_query_plan = 0,
     exact_rows_before_limit = 0;
@@ -42,11 +42,17 @@ SELECT 'max and count, staged, decreasing',
 FROM (SELECT k, max(v) AS m, count() AS c FROM (SELECT toUInt64(if(number < 1024, number + 1000000, 100 + number % 32)) AS k, if(number >= 1024, toUInt64(1000000000 + 10000000 * (k - 100) + 100000 - number), number % 1000) AS v, number FROM numbers(20000)) GROUP BY k ORDER BY m DESC LIMIT 10)
 SETTINGS log_comment = '05978/max and count, staged, decreasing', max_threads = 1, max_block_size = 1024, adaptive_aggregator_freeze_threshold = 512, adaptive_aggregator_disable_thaw = 1;
 
+SELECT 'max in the second ordering group',
+    arraySort(groupArray((a, m))) = (SELECT arraySort(groupArray((a, m))) FROM (SELECT k, argMin(v, number) AS a, max(v) AS m FROM (SELECT toUInt64(if(number < 1024, number + 1000000, 100 + intDiv(number, 2) % 32)) AS k, toUInt64(multiIf(number < 1024, number % 1000, k < 105, if(number % 2 = 1 AND number < 1088, 3000000000, 5), 2000000000 + k)) AS v, number FROM numbers(20000)) GROUP BY k ORDER BY m DESC, k LIMIT 10 SETTINGS enable_adaptive_aggregator = 0, max_threads = 1)),
+    countIf((k, a, m) NOT IN (SELECT k, argMin(v, number) AS a, max(v) AS m FROM (SELECT toUInt64(if(number < 1024, number + 1000000, 100 + intDiv(number, 2) % 32)) AS k, toUInt64(multiIf(number < 1024, number % 1000, k < 105, if(number % 2 = 1 AND number < 1088, 3000000000, 5), 2000000000 + k)) AS v, number FROM numbers(20000)) GROUP BY k SETTINGS query_plan_aggregation_bucket_top_k = 0, max_threads = 1)) = 0
+FROM (SELECT k, argMin(v, number) AS a, max(v) AS m FROM (SELECT toUInt64(if(number < 1024, number + 1000000, 100 + intDiv(number, 2) % 32)) AS k, toUInt64(multiIf(number < 1024, number % 1000, k < 105, if(number % 2 = 1 AND number < 1088, 3000000000, 5), 2000000000 + k)) AS v, number FROM numbers(20000)) GROUP BY k ORDER BY m DESC LIMIT 10)
+SETTINGS log_comment = '05978/max in the second ordering group', max_threads = 1, max_block_size = 1024, adaptive_aggregator_freeze_threshold = 512, adaptive_aggregator_disable_thaw = 1;
+
 SELECT 'max, staged, no combining',
     arraySort(groupArray(m)) = (SELECT arraySort(groupArray(m)) FROM (SELECT k, max(v) AS m FROM (SELECT toUInt64(if(number < 1024, number + 1000000, 100 + number % 32)) AS k, if(number >= 1024, toUInt64(1000000000 + number), number % 1000) AS v, number FROM numbers(20000)) GROUP BY k ORDER BY m DESC, k LIMIT 10 SETTINGS enable_adaptive_aggregator = 0, max_threads = 1)),
     countIf((k, m) NOT IN (SELECT k, max(v) AS m FROM (SELECT toUInt64(if(number < 1024, number + 1000000, 100 + number % 32)) AS k, if(number >= 1024, toUInt64(1000000000 + number), number % 1000) AS v, number FROM numbers(20000)) GROUP BY k SETTINGS query_plan_aggregation_bucket_top_k = 0, max_threads = 1)) = 0
 FROM (SELECT k, max(v) AS m FROM (SELECT toUInt64(if(number < 1024, number + 1000000, 100 + number % 32)) AS k, if(number >= 1024, toUInt64(1000000000 + number), number % 1000) AS v, number FROM numbers(20000)) GROUP BY k ORDER BY m DESC LIMIT 10)
-SETTINGS log_comment = '05978/max, staged, no combining', max_threads = 1, max_block_size = 1024, adaptive_aggregator_freeze_threshold = 512, adaptive_aggregator_disable_thaw = 1, adaptive_aggregator_combine_arg_min_max = 0;
+SETTINGS log_comment = '05978/max, staged, no combining', max_threads = 1, max_block_size = 1024, adaptive_aggregator_freeze_threshold = 512, adaptive_aggregator_disable_thaw = 1, adaptive_aggregator_combine_rows = 0;
 
 SELECT 'max, staged on four threads',
     arraySort(groupArray(m)) = (SELECT arraySort(groupArray(m)) FROM (SELECT k, max(v) AS m FROM (SELECT toUInt64(if(number < 32768, number + 1000000, 100 + intDiv(number - 32768, 8192))) AS k, if(number >= 32768, toUInt64(1000000000 + number), number % 1000) AS v, number FROM numbers_mt(131072)) GROUP BY k ORDER BY m DESC, k LIMIT 10 SETTINGS enable_adaptive_aggregator = 0, max_threads = 1)),

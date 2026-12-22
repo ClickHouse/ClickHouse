@@ -2,6 +2,7 @@ v	Sparse
 max, table-held	1	1
 max, staged, replaced	1	1
 max and count, staged, decreasing	1	1
+max in the second ordering group	1	1
 max, staged, no combining	1	1
 max, staged on four threads	1	1
 min, Int64	1	1
@@ -53,6 +54,7 @@ EXPLAIN Decimal128	Bucket top-K by result: 10 descending
 max, table-held	1	1	1	0	0	0
 max, staged, replaced	1	1	1	0	1	0
 max and count, staged, decreasing	1	1	1	0	1	0
+max in the second ordering group	1	1	1	0	1	0
 max, staged, no combining	1	1	1	0	0	0
 max, staged on four threads	1	1	1	0	1	0
 min, Int64	1	1	1	0	0	0
