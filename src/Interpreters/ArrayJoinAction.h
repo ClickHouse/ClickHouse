@@ -10,7 +10,6 @@
 namespace DB
 {
 
-class Chunk;
 class IFunctionOverloadResolver;
 using FunctionOverloadResolverPtr = std::shared_ptr<IFunctionOverloadResolver>;
 
@@ -33,7 +32,6 @@ class ArrayJoinAction
 {
 public:
     NameSet columns;
-    /// only the sizes of these are used, the result has no such column
     NameSet only_sizes_columns;
     bool is_left = false;
     bool is_unaligned = false;
@@ -54,7 +52,6 @@ public:
     ArrayJoinAction(const Names & columns_, bool is_left_, bool is_unaligned_, size_t max_block_size_, bool enable_lazy_columns_replication_);
     static void prepare(const NameSet & columns, ColumnsWithTypeAndName & sample);
     static void prepare(const Names & columns, ColumnsWithTypeAndName & sample);
-    static Block transformHeader(const Block & header, const NameSet & columns, const NameSet & only_sizes_columns);
 
     ArrayJoinResultIteratorPtr execute(Block block);
 };
@@ -67,13 +64,13 @@ public:
     explicit ArrayJoinResultIterator(const ArrayJoinAction * array_join_, Block block_, bool enable_lazy_columns_replication_);
     ~ArrayJoinResultIterator() = default;
 
-    Chunk next();
+    Block next();
     [[nodiscard]] bool hasNext() const;
 
 private:
     /// Element-space filtered variant of next(): runs the element filter over one window (row columns
     /// it reads are broadcast to the elements) and expands only the survivors.
-    Chunk nextWithElementFilter();
+    Block nextWithElementFilter();
 
     void initAnyArray();
     [[nodiscard]] PaddedSpan<const UInt64> anyOffsets() const;

@@ -20,7 +20,6 @@
 #include <Functions/array/emptyArrayToSingle.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ArrayJoinAction.h>
-#include <Processors/Chunk.h>
 
 namespace DB
 {
@@ -121,20 +120,9 @@ void ArrayJoinAction::prepare(const NameSet & columns, ColumnsWithTypeAndName & 
     }
 }
 
-Block ArrayJoinAction::transformHeader(const Block & header, const NameSet & columns, const NameSet & only_sizes_columns)
-{
-    auto sample = header.getColumnsWithTypeAndName();
-    std::erase_if(sample, [&](const auto & column) { return only_sizes_columns.contains(column.name); });
-    prepare(columns, sample);
-    Block res{std::move(sample)};
-    res.setColumns(res.mutateColumns());
-    return res;
-}
-
-/// an array of Nothing with the sizes of the column, so the array code works as is
+/// Use `Array(Nothing)` to check offsets without materializing elements.
 static ColumnWithTypeAndName getArrayOfSizes(const ColumnWithTypeAndName & column, bool is_left)
 {
-    /// read the sizes of a replicated column without making it full
     auto full_column = column.column->convertToFullColumnIfConst()->convertToFullColumnIfSparse();
     const auto * replicated = typeid_cast<const ColumnReplicated *>(full_column.get());
     const auto & values = replicated ? replicated->getNestedColumn() : full_column;
@@ -149,9 +137,9 @@ static ColumnWithTypeAndName getArrayOfSizes(const ColumnWithTypeAndName & colum
     UInt64 total = 0;
     for (size_t row = 0; row < offsets.size(); ++row)
     {
-        size_t index = replicated ? replicated->getIndexes().getIndexAt(row) : row;
-        UInt64 size = sizes ? sizes->getData()[index] : array->getOffsets()[index] - array->getOffsets()[static_cast<ssize_t>(index) - 1];
-        /// a forged plan can pass any UInt64 column as the sizes
+        const size_t index = replicated ? replicated->getIndexes().getIndexAt(row) : row;
+        const UInt64 size = sizes ? sizes->getData()[index] : array->getSize(index);
+        /// A serialized plan can supply arbitrary `UInt64` sizes.
         if (common::addOverflow(total, is_left ? std::max<UInt64>(size, 1) : size, total))
             throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, "The total size of the arrays in ARRAY JOIN is too large");
         offsets[row] = total;
@@ -257,7 +245,6 @@ ArrayJoinResultIterator::ArrayJoinResultIterator(const ArrayJoinAction * array_j
         for (const auto & name : columns)
         {
             const auto & src_col = block.getByName(name);
-            /// it has no empty arrays already
             if (array_join->only_sizes_columns.contains(name))
             {
                 non_empty_array_columns[name] = src_col.column;
@@ -327,7 +314,7 @@ bool ArrayJoinResultIterator::hasNext() const
 }
 
 
-Chunk ArrayJoinResultIterator::next()
+Block ArrayJoinResultIterator::next()
 {
     if (!hasNext())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "No more elements in ArrayJoinResultIterator.");
@@ -391,10 +378,12 @@ Chunk ArrayJoinResultIterator::next()
     }
 
     current_row = next_row;
-    return Chunk(res.getColumns(), cut_any_array->getOffsets().back());
+    if (!res.columns())
+        res.setRowsWithoutColumns(cut_any_array->getOffsets().back());
+    return res;
 }
 
-Chunk ArrayJoinResultIterator::nextWithElementFilter()
+Block ArrayJoinResultIterator::nextWithElementFilter()
 {
     const size_t max_block_size = array_join->max_block_size;
     const auto & offsets = anyOffsets();
@@ -531,7 +520,7 @@ Chunk ArrayJoinResultIterator::nextWithElementFilter()
         }
 
         current_row = next_row;
-        return Chunk(res.getColumns(), survivors);
+        return res;
     }
 
     return {};

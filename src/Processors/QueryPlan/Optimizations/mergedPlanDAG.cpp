@@ -428,10 +428,9 @@ std::optional<Built> tryBuildFromStep(QueryPlan::Node & node, VectorWithMemoryTr
 
         auto built = std::move(children.front());
 
-        /// a joined column that the step does not return is still read by it
-        const auto & joined_columns = array_join_step->getColumns();
+        /// Sizes-only inputs are still needed below the `LIMIT`.
         for (const auto * output : built.dag.getOutputs())
-            if (std::ranges::contains(joined_columns, output->result_name) && !step->getOutputHeader()->has(output->result_name))
+            if (!step->getOutputHeader()->has(output->result_name))
                 built.dag.step_read_nodes.push_back(output);
 
         /// Everything below is repeated by this step, as by a join.

@@ -704,19 +704,15 @@ bool optimizeLazyMaterialization2(QueryPlan::Node & root, QueryPlan & query_plan
         }
         else if (const auto * array_join_step = typeid_cast<ArrayJoinStep *>(step))
         {
-            /// The step stays in the main plan as a whole: it repeats the row index with the other columns, and the lazy
-            /// read gives the repeated rows the same values. The columns that the step reads are required.
+            /// The step repeats the row index but omits sizes-only inputs from its output.
             const auto & input_header = *array_join_step->getInputHeaders().front();
-            /// a sizes-only column has no output, so the input positions differ from the output ones
-            const auto input_positions = array_join_step->getInputPositionsOfOutputs();
             VectorWithMemoryTracking<bool> required_inputs(input_header.columns(), false);
-            for (size_t i = 0; i < input_positions.size(); ++i)
-                required_inputs[input_positions[i]] = required_columns[i];
+            for (const auto [input, required] : std::views::zip(array_join_step->getInputPositionsOfOutputs(), required_columns))
+                required_inputs[input] = required;
             for (const auto & name : array_join_step->getReadColumns())
                 required_inputs[input_header.getPositionByName(name)] = true;
             required_columns = std::move(required_inputs);
-            for (const auto & name : array_join_step->getColumns())
-                array_joined_columns.insert(name);
+            array_joined_columns.insert_range(array_join_step->getColumns());
         }
         else
             return false;
@@ -862,10 +858,10 @@ bool optimizeLazyMaterialization2(QueryPlan::Node & root, QueryPlan & query_plan
         }
         else if (const auto * array_join_step = typeid_cast<ArrayJoinStep *>(step_to_split.step))
         {
-            VectorWithMemoryTracking<bool> available_outputs;
-            for (const size_t input_position : array_join_step->getInputPositionsOfOutputs())
-                available_outputs.push_back(required_columns[input_position]);
-            required_columns = std::move(available_outputs);
+            size_t output = 0;
+            for (size_t input : array_join_step->getInputPositionsOfOutputs())
+                required_columns[output++] = required_columns[input];
+            required_columns.resize(output);
             main_steps.push_back(array_join_step->clone());
             lazy_steps.push_back(std::nullopt);
         }

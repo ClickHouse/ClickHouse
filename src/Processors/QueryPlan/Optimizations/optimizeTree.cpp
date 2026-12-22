@@ -264,9 +264,7 @@ void optimizeTreeFirstPass(
     if (!apply_local_optimizations(/*remove_unused_columns_locally=*/false))
         return;
 
-    /// Removing unused columns looks at the whole plan at once, so it runs after the local optimizations. Fewer columns
-    /// can let more of them apply, so they run again, and the local mode of removing unused columns with them: a change
-    /// of a step can leave columns below it unread. It counts as one optimization, under the same limit.
+    /// Pruning columns first lets `ARRAY JOIN` request just `size0` for unused arrays.
     const bool remove_unused_columns = optimization_settings.remove_unused_columns;
     if (remove_unused_columns && !limit_reached() && removeUnusedColumns(root, RemoveUnusedColumnsMode::Global))
     {
@@ -275,8 +273,6 @@ void optimizeTreeFirstPass(
             return;
     }
 
-    /// a pass over the whole plan, so the local optimizations run again after it
-    /// after the unused columns are gone, so an unread column does not keep its source whole
     if (optimization_settings.remove_unused_subcolumns && !limit_reached() && removeUnusedSubcolumns(root))
     {
         ++total_applied_optimizations;
