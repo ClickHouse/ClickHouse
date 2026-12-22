@@ -2061,6 +2061,8 @@ public:
     TableExpressionNodes preserved_join_tables;
     /// the join evaluates an input-less conjunct of ON with its left side
     bool join_left_side_preserved = false;
+    /// ON of the ASOF join that is visited
+    const IQueryTreeNode * asof_join_expression = nullptr;
 
     /// Whether the join may evaluate `node` with a preserved side: it reads a column of `preserved_join_tables` (constant folding in the
     /// join can drop every other column), or no column outside lambda and `indexHint` arguments, as the join evaluates that on the left.
@@ -2142,7 +2144,10 @@ public:
                 || (join_node->getKind() == JoinKind::Right && isGlobalJoin(*join_node, getSettings()));
         }
 
+        const auto * outer_asof_join_expression
+            = std::exchange(asof_join_expression, join_node->getStrictness() == JoinStrictness::Asof ? child.get() : nullptr);
         visitWithPreservedJoinSides(child, std::move(tables), left_side_preserved);
+        asof_join_expression = outer_asof_join_expression;
         return false;
     }
 
@@ -2394,6 +2399,10 @@ private:
 
             /// The constant would also drop the kept operands, and with them the query's aggregation or `arrayJoin`.
             if (hasAggregateFunctionNodes(node) || hasFunctionNode(node, "arrayJoin"))
+                return;
+
+            /// The constant would drop the keys and the inequality of an ASOF join.
+            if (node.get() == asof_join_expression)
                 return;
 
             node = std::make_shared<ConstantNode>(0u, function_node.getResultType());
