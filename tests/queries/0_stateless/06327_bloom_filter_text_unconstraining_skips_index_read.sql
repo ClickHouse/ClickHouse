@@ -43,7 +43,7 @@ SETTINGS log_comment = 'index_read_oracle_3_has_token' FORMAT Null;
 SELECT count() FROM (EXPLAIN indexes = 1 SELECT count() FROM tok_read WHERE length(s) > 100)
 SETTINGS log_comment = 'index_read_oracle_4_no_bloom_atom' FORMAT Null;
 SELECT count() FROM (EXPLAIN indexes = 1 SELECT count() FROM tok_read WHERE (multiSearchAny(s, ['google']) AND x = 5) OR hasToken(s, 'realtoken'))
-SETTINGS log_comment = 'index_read_oracle_5_mixed_or' FORMAT Null;
+SETTINGS ignore_data_skipping_indices = 'idx_x', log_comment = 'index_read_oracle_5_mixed_or' FORMAT Null;
 
 SYSTEM FLUSH LOGS query_log;
 
@@ -111,11 +111,16 @@ SETTINGS max_threads = 1, enable_parallel_replicas = 0, use_columns_cache = 0, f
 SELECT count() FROM tok_read WHERE multiSearchAny(s, ['google'])
 SETTINGS max_threads = 1, enable_parallel_replicas = 0, use_columns_cache = 0, use_skip_indexes = 0,
     log_comment = 'read_time_oracle_without_index' FORMAT Null;
+-- The read pool's refiner drops marks only on the read-time path, and the refiner setting does not choose that path.
+SELECT count() FROM tok_read WHERE hasToken(s, 'realtoken')
+SETTINGS max_threads = 1, enable_parallel_replicas = 0, use_columns_cache = 0, force_data_skipping_indices = 'idx',
+    use_indexes_refiner_in_read_pools = 1, log_comment = 'read_time_oracle_control_has_token' FORMAT Null;
 SYSTEM FLUSH LOGS query_log;
 SELECT
     sumIf(ProfileEvents['ReadCompressedBytes'], log_comment = 'read_time_oracle_with_index')
         = sumIf(ProfileEvents['ReadCompressedBytes'], log_comment = 'read_time_oracle_without_index') AS same_bytes,
-    sumIf(ProfileEvents['ReadCompressedBytes'], log_comment = 'read_time_oracle_without_index') > 0 AS data_read
+    sumIf(ProfileEvents['ReadCompressedBytes'], log_comment = 'read_time_oracle_without_index') > 0 AS data_read,
+    sumIf(ProfileEvents['ReadPoolRangeRefinerDroppedMarks'], log_comment = 'read_time_oracle_control_has_token') > 0 AS applied_at_read_time
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment LIKE 'read\\_time\\_oracle\\_%';
 

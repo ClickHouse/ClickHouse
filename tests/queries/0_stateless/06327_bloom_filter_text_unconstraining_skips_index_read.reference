@@ -19,4 +19,4 @@ results
 the disjunction merge still prunes a mixed condition
 1
 index read at read time
-1	1
+1	1	1
