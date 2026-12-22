@@ -28,15 +28,6 @@ namespace ErrorCodes
 namespace
 {
 
-/// The planner passes the value of a constant `JOIN ON` explicitly. An explicit cartesian join matches unconditionally.
-bool computeConstantPredicateValue(const TableJoin & table_join)
-{
-    if (auto join_expression_value = table_join.getJoinExpressionValue())
-        return *join_expression_value;
-
-    return isCrossOrComma(table_join.kind());
-}
-
 /// The captured selected right row must not stay replicated: a one-row replicated copy would pin the source
 /// block's nested columns, and `ConstantJoinSelectedRowResult` repeats the row into full output columns
 /// with one bulk `insertManyFrom` per column.
@@ -49,18 +40,22 @@ Columns materializeSelectedRowColumns(Columns columns)
 
 }
 
-ConstantJoin::ConstantJoin(std::shared_ptr<TableJoin> table_join_, SharedHeader right_sample_block_, bool any_take_last_row_)
+ConstantJoin::ConstantJoin(
+    std::shared_ptr<TableJoin> table_join_, SharedHeader right_sample_block_, bool predicate_value_, bool any_take_last_row_)
     : table_join(std::move(table_join_))
     , tmp_data(table_join->getTempDataOnDisk())
-    , constant_predicate_value(computeConstantPredicateValue(*table_join))
+    , constant_predicate_value(predicate_value_)
     , plan(makeOutputPlan(table_join->kind(), table_join->strictness(), constant_predicate_value, any_take_last_row_))
     , any_take_last_row(any_take_last_row_)
     , max_joined_block_rows(table_join->maxJoinedBlockRows())
     , max_joined_block_bytes(table_join->maxJoinedBlockBytes())
     , log(getLogger("ConstantJoin"))
 {
-    if (!isCrossOrComma(table_join->kind()) && !table_join->isJoinWithConstant() && !table_join->getClauses().empty())
+    if (!table_join->getClauses().empty() || isPaste(table_join->kind()))
         throw Exception(ErrorCodes::LOGICAL_ERROR, "ConstantJoin expects CROSS, comma or JOIN ON constant, got {}", table_join->kind());
+
+    if (isCrossOrComma(table_join->kind()) && !constant_predicate_value)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "ConstantJoin cannot execute {} JOIN with a false predicate", table_join->kind());
 
     Block right_header = *right_sample_block_;
     JoinCommon::createMissedColumns(right_header);

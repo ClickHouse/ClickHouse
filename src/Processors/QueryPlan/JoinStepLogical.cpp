@@ -42,6 +42,7 @@
 #include <Functions/tuple.h>
 
 #include <Interpreters/ActionsDAG.h>
+#include <Interpreters/ConstantJoin.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DirectJoinMergeTreeEntity.h>
 #include <Interpreters/ExpressionActions.h>
@@ -2175,11 +2176,11 @@ static QueryPlanNode buildPhysicalJoinImpl(
     /// ASOF JOIN is excluded: a constant expression cannot contain the required inequality predicate,
     /// and marking the join as a join with constant would leave `table_join_clauses` empty.
     /// Instead, it is rejected below with INVALID_JOIN_ON_EXPRESSION.
+    std::optional<bool> folded_predicate_value;
     if (join_operator.strictness != JoinStrictness::Asof && (is_always_true_predicate || is_always_false_predicate))
     {
-        bool join_expression_value = join_expression.empty();
+        folded_predicate_value = join_expression.empty();
         join_expression.clear();
-        table_join->setJoinExpressionValue(join_expression_value);
     }
 
     VectorWithMemoryTracking<JoinActionRef> used_expressions;
@@ -2229,7 +2230,7 @@ static QueryPlanNode buildPhysicalJoinImpl(
     bool use_block_nested_loop = false;
     std::optional<InequalityJoinPlanDescription> inequality_join_description;
     auto & table_join_clauses = table_join->getClauses();
-    if (!is_join_without_expression && !table_join->isJoinWithConstant())
+    if (!is_join_without_expression && !folded_predicate_value)
     {
         /// The position of `inequality` in the `join_algorithm` list sets its priority: listed first,
         /// it claims the join before the equality conditions are claimed as hash join keys
@@ -2743,12 +2744,28 @@ static QueryPlanNode buildPhysicalJoinImpl(
                 table_join->setRightColumnComputed(output->result_name);
     }
 
-    JoinPtr join_algorithm_ptr = chooseJoinAlgorithm(
-        table_join,
-        prepared_join_storage,
-        left_sample_block,
-        right_sample_block,
-        join_algorithm_params);
+    /// A cartesian join, a join with a folded `ON` and a `PASTE JOIN` have one implementation each, so the `join_algorithm`
+    /// setting does not apply to them. A table of the `Join` engine checks the join itself.
+    JoinPtr join_algorithm_ptr;
+    if (!table_join->getStorageJoin())
+    {
+        if (isCrossOrComma(join_operator.kind))
+            join_algorithm_ptr = std::make_shared<ConstantJoin>(
+                table_join, right_sample_block, /*predicate_value_=*/ true, join_algorithm_params.join_any_take_last_row);
+        else if (folded_predicate_value)
+            join_algorithm_ptr = std::make_shared<ConstantJoin>(
+                table_join, right_sample_block, *folded_predicate_value, join_algorithm_params.join_any_take_last_row);
+        else if (isPaste(join_operator.kind))
+            join_algorithm_ptr = std::make_shared<PasteJoin>(table_join, right_sample_block);
+    }
+
+    if (!join_algorithm_ptr)
+        join_algorithm_ptr = chooseJoinAlgorithm(
+            table_join,
+            prepared_join_storage,
+            left_sample_block,
+            right_sample_block,
+            join_algorithm_params);
 
     QueryPlanNode node;
     node.children = std::move(children);

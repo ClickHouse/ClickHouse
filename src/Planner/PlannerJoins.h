@@ -77,6 +77,8 @@ struct JoinAlgorithmParams
 /** Choose JOIN algorithm for table join, right table expression, right table expression header and planner context.
   * Table join structure can be modified during JOIN algorithm choosing for special JOIN algorithms.
   * For example JOIN with Dictionary engine, or JOIN with JOIN engine.
+  * The join has keys, or its right side is a table of the `Join` engine. The caller constructs `ConstantJoin` and
+  * `PasteJoin` itself: they are the only implementations of their joins.
   */
 std::shared_ptr<IJoin> chooseJoinAlgorithm(
     std::shared_ptr<TableJoin> & table_join,

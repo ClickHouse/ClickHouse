@@ -6,6 +6,7 @@
 #include <Interpreters/IJoin.h>
 #include <Interpreters/QueryExecutionCounters.h>
 #include <Interpreters/TableJoin.h>
+#include <Interpreters/ConstantJoin.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/FullSortingMergeJoin.h>
 #include <Interpreters/HashJoin/HashJoin.h>
@@ -76,8 +77,9 @@ VectorWithMemoryTracking<std::pair<String, String>> describeJoinActions(const Jo
     description.emplace_back("Strictness", strictness);
     description.emplace_back("Algorithm", join->getName());
 
-    if (const auto join_expression_value = table_join.getJoinExpressionValue())
-        description.emplace_back("Constant expression value", *join_expression_value ? "true" : "false");
+    /// A cartesian join has no `ON`, so only a folded `ON` has a value to show.
+    if (const auto * constant_join = typeid_cast<const ConstantJoin *>(join.get()); constant_join && !isCrossOrComma(table_join.kind()))
+        description.emplace_back("Constant expression value", constant_join->getPredicateValue() ? "true" : "false");
 
     if (table_join.strictness() == JoinStrictness::Asof)
         description.emplace_back("ASOF inequality", toString(table_join.getAsofInequality()));

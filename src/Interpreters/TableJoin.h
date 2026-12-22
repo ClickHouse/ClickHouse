@@ -176,8 +176,6 @@ private:
 
     std::shared_ptr<const IKeyValueEntity> right_kv_storage;
 
-    std::optional<bool> join_expression_value = std::nullopt;
-
 
     /// Which statistics EXPLAIN ANALYZ` needs from this join
     JoinAnalyzeMode analyze_mode = JoinAnalyzeMode::None;
@@ -307,21 +305,6 @@ public:
 
     /// The right keys that the join returns. `right_column_labels` gives the names of the keys in the result.
     [[nodiscard]] NameSet requiredRightKeys(const JoinRightColumnLabels & right_column_labels = {}) const;
-
-    [[nodiscard]] bool isJoinWithConstant() const
-    {
-        return join_expression_value.has_value();
-    }
-
-    [[nodiscard]] std::optional<bool> getJoinExpressionValue() const
-    {
-        return join_expression_value;
-    }
-
-    void setJoinExpressionValue(bool join_expression_value_)
-    {
-        join_expression_value = join_expression_value_;
-    }
 
     void setAsofInequality(ASOFJoinInequality inequality) { asof_inequality = inequality; }
     [[nodiscard]] ASOFJoinInequality getAsofInequality() const { return asof_inequality; }

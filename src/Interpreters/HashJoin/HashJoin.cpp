@@ -356,7 +356,7 @@ HashJoin::HashJoin(
     if (isCrossOrComma(kind))
         throw Exception(ErrorCodes::LOGICAL_ERROR, "HashJoin cannot execute {}", kind);
 
-    if (table_join->getClauses().empty() || table_join->isJoinWithConstant())
+    if (table_join->getClauses().empty())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "HashJoin cannot execute JOIN without keys or with constant keys");
 
     if (joined_block_split_single_row && max_joined_block_rows == 0)
