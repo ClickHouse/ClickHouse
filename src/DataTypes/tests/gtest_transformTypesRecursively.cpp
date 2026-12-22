@@ -41,7 +41,7 @@ struct Walk
                 ++simple_calls;
                 if (std::ranges::all_of(leaves, [](const DataTypePtr & leaf) { return isUInt8(leaf); }))
                     for (auto & leaf : leaves)
-                        leaf = std::make_shared<DataTypeUInt16>();
+                        leaf = make_intrusive<DataTypeUInt16>();
             },
             [&](DataTypes &, TypeIndexesSet &) { ++complex_calls; },
             /*format_settings=*/ nullptr,
@@ -100,11 +100,11 @@ TEST(TransformTypesRecursively, Variant)
     EXPECT_EQ(getNames(assert_cast<const DataTypeVariant &>(*result[0]).getVariants()), (Names{"UInt32", "UInt16"}));
 
     /// Neither the same alternatives in another discriminator order nor a different set of alternatives is walked.
-    auto uint8 = std::make_shared<DataTypeUInt8>();
-    auto string = std::make_shared<DataTypeString>();
+    auto uint8 = make_intrusive<DataTypeUInt8>();
+    auto string = make_intrusive<DataTypeString>();
     DataTypes reordered{
-        std::make_shared<DataTypeVariant>(DataTypes{uint8, string}, DataTypeVariant::FixedDiscriminatorOrder{}),
-        std::make_shared<DataTypeVariant>(DataTypes{string, uint8}, DataTypeVariant::FixedDiscriminatorOrder{})};
+        make_intrusive<DataTypeVariant>(DataTypes{uint8, string}, DataTypeVariant::FixedDiscriminatorOrder{}),
+        make_intrusive<DataTypeVariant>(DataTypes{string, uint8}, DataTypeVariant::FixedDiscriminatorOrder{})};
     Walk walk;
     auto reordered_result = walk(reordered);
     EXPECT_EQ(reordered_result[0].get(), reordered[0].get());

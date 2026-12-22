@@ -74,7 +74,7 @@ addOp
     ;
 
 compareOp
-    : (DEQ | NE | GT | LT | GE | LE) BOOL? grouping?
+    : (DEQ | NE | GT | LT | GE | LE | TRIM_LOWER | TRIM_UPPER) BOOL? grouping?
     ;
 
 andUnlessOp
@@ -111,7 +111,7 @@ parens
 // Timestamps and durations
 
 timestamp
-    : NUMBER
+    : (ADD | SUB)? NUMBER
     | START LEFT_PAREN RIGHT_PAREN
     | END LEFT_PAREN RIGHT_PAREN
     ;
