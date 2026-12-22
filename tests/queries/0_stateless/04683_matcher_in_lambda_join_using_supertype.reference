@@ -59,6 +59,14 @@ lambda consumes a direct expansion
 1
 nested lambda reads the outer lambda argument
 1
+two parameter lambda with a matcher
+1
+second parameter consumes a lambda expansion
+1
+both parameters consume an expansion
+1
+arrayFold accumulator beside a lambda expansion
+1
 subquery in PREWHERE keeps its own supertype
 Array(Tuple(UInt64, Int16))
 subquery inside a lambda is not visited

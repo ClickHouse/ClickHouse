@@ -132,6 +132,19 @@ SELECT count() FROM r1 INNER JOIN r2 USING (a) PREWHERE arrayMap(t -> t.2, [tupl
 SELECT 'nested lambda reads the outer lambda argument';
 SELECT count() FROM r1 INNER JOIN r2 USING (a)
 PREWHERE arrayMap(t -> arrayMap(u -> t.1 + u, [1])[1], arrayMap(z -> tuple(* EXCEPT w), [1]))[1] != 0;
+-- A lambda with several parameters binds each one to the type of its own input.
+SELECT 'two parameter lambda with a matcher';
+SELECT count() FROM r1 INNER JOIN r2 USING (a)
+PREWHERE ((arrayMap((x, y) -> tuple(* EXCEPT w), [1], [2])[1]).2) != 0;
+SELECT 'second parameter consumes a lambda expansion';
+SELECT count() FROM r1 INNER JOIN r2 USING (a)
+PREWHERE arrayMap((x, t) -> t.1 + x, [1], arrayMap(z -> tuple(* EXCEPT w), [1]))[1] != 0;
+SELECT 'both parameters consume an expansion';
+SELECT count() FROM r1 INNER JOIN r2 USING (a)
+PREWHERE arrayMap((t, u) -> t.1 + u.2, arrayMap(z -> tuple(* EXCEPT w), [1]), arrayMap(z -> tuple(z, * EXCEPT w), [1]))[1] != 0;
+SELECT 'arrayFold accumulator beside a lambda expansion';
+SELECT count() FROM r1 INNER JOIN r2 USING (a)
+PREWHERE arrayFold((acc, t) -> acc + t.1, arrayMap(z -> tuple(* EXCEPT w), [1]), toUInt64(0)) != 0;
 
 DROP TABLE IF EXISTS s1;
 CREATE TABLE s1 (`k` UInt32, `p` Int16) ENGINE = MergeTree ORDER BY tuple()
