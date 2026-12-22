@@ -1,0 +1,6 @@
+Tuple(UInt64, UInt64)
+Tuple(UInt64, UInt64)
+Tuple(UInt64, UInt64)
+Tuple(Tuple(String, String), Tuple(String, String))
+Tuple(Tuple(String, String, String, String), Tuple(String, String, String, String))
+1

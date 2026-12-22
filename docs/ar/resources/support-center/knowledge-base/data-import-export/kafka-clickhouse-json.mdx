@@ -92,26 +92,27 @@ FROM wiki_queue;
 ## الاستعلام عن بيانات JSON في ClickHouse {#querying-json-data-in-clickhouse}
 
 يمكننا بعد ذلك إجراء استعلامات على جدول `wiki`.
+المسارات في عمود `json` من نوع `Dynamic`، وهو نوع لا يُسمح افتراضيًا باستخدامه مفتاحًا في `GROUP BY`، لذا تقرأ الاستعلامات أدناه المسارات التي تُجمِّع البيانات حسبها بوصفها [أعمدة فرعية محددة النوع](/ar/reference/data-types/newjson#reading-json-paths-as-sub-columns).
 على سبيل المثال، يمكننا إحصاء عدد الروبوتات التي أدخلت تعديلات:
 
 ```sql
-SELECT json.bot, count()
+SELECT json.bot.:Bool AS bot, count()
 FROM wiki
 GROUP BY ALL
 ```
 
 ```text
-   ┌─json.bot─┬─count()─┐
-1. │ true     │    2526 │
-2. │ false    │    4691 │
-   └──────────┴─────────┘
+   ┌─bot───┬─count()─┐
+1. │ true  │    2526 │
+2. │ false │    4691 │
+   └───────┴─────────┘
 ```
 
 أو يمكننا معرفة المستخدمين الذين يجرون أكبر عدد من التعديلات في `en.wikipedia.org`:
 
 ```sql
 SELECT
-    json.user,
+    json.user.:String AS user,
     count()
 FROM wiki
 WHERE json.server_name = 'en.wikipedia.org'
@@ -121,7 +122,7 @@ LIMIT 10
 ```
 
 ```text
-    ┌─json.user──────────────────────────────┬─count()─┐
+    ┌─user───────────────────────────────────┬─count()─┐
  1. │ Monkbot                                │     267 │
  2. │ Onel5969                               │     107 │
  3. │ Bangwiki                               │      37 │

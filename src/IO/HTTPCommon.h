@@ -8,7 +8,6 @@
 #include <Poco/Net/HTTPRequest.h>
 #include <Poco/Net/HTTPResponse.h>
 #include <Poco/URI.h>
-#include <Poco/URIStreamFactory.h>
 #include <Common/HTTPConnectionPool.h>
 #include <Common/ProxyConfiguration.h>
 #include <Core/Types.h>

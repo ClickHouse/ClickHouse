@@ -109,9 +109,6 @@ def _get_workflows(
                 print(f"Skip [{py_file.name}]")
         except Exception:
             pass
-            # print(
-            #     f"WARNING: Failed to add WORKFLOWS config from [{module_name}], exception [{e}]"
-            # )
     if not res:
         Utils.raise_with_error(f"Failed to find [{name or file or 'any'}] workflow")
 

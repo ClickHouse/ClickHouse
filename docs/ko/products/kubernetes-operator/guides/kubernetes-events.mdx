@@ -78,12 +78,13 @@ kubectl -n $NS get events --watch
 
 ### 클러스터 준비 상태 {#cluster-readiness}
 
-클러스터가 준비 상태 경계를 넘을 때 두 Kind 모두에서 발생합니다.
+클러스터가 준비 상태 경계를 넘을 때 두 Kind 모두에서 발생합니다. 클러스터를 0으로 스케일링하여
+중지해도 `ClusterNotReady`는 발생하지 않습니다.
 
-| 사유                | 유형      | 의미                                                                                                                                |
-| ----------------- | ------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| `ClusterReady`    | Normal  | 클러스터가 준비 상태가 되었습니다. 즉, 각 ClickHouse 세그먼트에 Ready 상태인 레플리카가 최소 1개 이상 있거나, Keeper 쿼럼에 리더와 충분한 수의 팔로워가 있습니다(또는 단일 독립형 레플리카가 실행 중입니다). |
-| `ClusterNotReady` | Warning | 클러스터가 준비 상태를 벗어났습니다. 즉, ClickHouse 세그먼트에 Ready 상태인 레플리카가 더 이상 없거나, Keeper 쿼럼이 리더를 잃었거나 팔로워가 너무 많이 사라졌습니다.                         |
+| 사유                | 유형      | 의미                                                                                                                                                                  |
+| ----------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ClusterReady`    | Normal  | 클러스터가 준비 상태가 되었습니다. 즉, 각 ClickHouse 세그먼트에 Ready 상태인 복제본(replicas)이 최소 1개 이상 있거나, Keeper 정족수(quorum)에 리더와 충분한 수의 팔로워가 있거나(또는 단일 독립형 복제본(replicas)이 실행 중이거나), 클러스터가 0으로 스케일링되어 남아 있는 복제본(replicas)이 없습니다. |
+| `ClusterNotReady` | 경고 | 클러스터가 준비 상태를 벗어났습니다. 즉, ClickHouse 세그먼트에 Ready 상태인 복제본(replicas)이 더 이상 없거나, Keeper 정족수(quorum)이 리더를 잃었거나 팔로워가 너무 많이 사라졌습니다.                                                           |
 
 ### 스케일링 {#scaling}
 
@@ -113,6 +114,17 @@ kubectl -n $NS get events --watch
 | ------------------------ | ------- | ------------------------------------------------ |
 | `ExternalSecretNotFound` | Warning | 참조된 시크릿이 클러스터의 네임스페이스에 존재하지 않습니다.                |
 | `ExternalSecretInvalid`  | Warning | 시크릿은 존재하지만 필수 키가 누락되어 있습니다(`Observe` 정책에서만 보고됨). |
+
+### Keeper 가용성 {#keeper-availability}
+
+클러스터에 복제본(replicas)이 있지만 해당
+Keeper에 노드가 없는 동안 `ClickHouseCluster`에서 반복적으로 발생합니다. 예를 들어 `ClickHouseCluster`보다 `KeeperCluster`를 먼저
+[0으로 스케일링](/ko/products/kubernetes-operator/guides/scaling#scaling-to-zero)한
+경우가 이에 해당합니다.
+
+| 사유              | 유형 | 의미                                                                             |
+| --------------- | -- | ------------------------------------------------------------------------------ |
+| `NoKeeperNodes` | 경고 | Keeper에 노드가 없으므로 Keeper가 스케일 업될 때까지 복제된 테이블(replicated tables)은 읽기 전용 상태가 됩니다. |
 
 ### 버전 확인 {#version-checks}
 
@@ -165,7 +177,7 @@ kubectl -n $NS get events \
   잘못된 spec)가 포함됩니다. 리컨실리에이션은 재시도되므로 일시적인 원인은 저절로 해소되지만,
   지속되는 원인은 spec 또는 클러스터를 수정해야 합니다.
 * **이에 대응하는 `ClusterReady` 없이 `ClusterNotReady`가 발생** — 클러스터가
-  복구되지 못하고 있습니다. 이벤트 메시지에는 준비되지 않은 세그먼트나 quorum
+  복구되지 못하고 있습니다. 이벤트 메시지에는 준비되지 않은 세그먼트나 정족수(quorum)
   문제가 명시되므로, 해당 파드를 확인하십시오.
 * **`HorizontalScaleBlocked`** — 의도한 수평 확장/축소가 안전을 위해
   보류된 상태입니다. 강제로 진행하기 전에 정확한 제약 사항을 메시지에서 확인하십시오.
@@ -174,6 +186,8 @@ kubectl -n $NS get events \
   `True`로 바뀝니다.
 * **`ClickHouseWarning`** — 문제는 연산자가 아니라 ClickHouse 내부에 있습니다.
   메시지는 `system.warnings`의 행을 보듯이 해석하십시오.
+* **`NoKeeperNodes`** — `KeeperCluster`가 0으로 축소된 상태에서 ClickHouse가 실행 중입니다.
+  Keeper를 다시 확장하거나, 먼저 `ClickHouseCluster`를 중지하십시오.
 
 ## 관련 가이드 {#related-guides}
 

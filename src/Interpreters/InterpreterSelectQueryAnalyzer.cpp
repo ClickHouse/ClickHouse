@@ -28,8 +28,10 @@
 #include <Analyzer/Passes/DisableParallelReplicasPass.h>
 #include <Analyzer/QueryTreeBuilder.h>
 #include <Analyzer/QueryTreePassManager.h>
+#include <Analyzer/Passes/FunctionToSubcolumnsPass.h>
 #include <Analyzer/getResultColumnOrigins.h>
 #include <Analyzer/IdentifierNode.h>
+#include <Analyzer/QueryFoldedConstantsCache.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/UnionNode.h>
 #include <Analyzer/TableNode.h>
@@ -74,6 +76,7 @@ extern const SettingsBool use_concurrency_control;
 extern const SettingsBool parallel_replicas_local_plan;
 extern const SettingsString cluster_for_parallel_replicas;
 extern const SettingsBool make_distributed_plan;
+extern const SettingsBool enable_shared_storage_snapshot_in_query;
 extern const SettingsBool parallel_replicas_plan_based;
 extern const SettingsUInt64 query_plan_max_step_description_length;
 }
@@ -149,11 +152,14 @@ ContextMutablePtr buildContext(const ContextPtr & context, const SelectQueryOpti
     if (select_query_options.shard_num)
         result_context->addSpecialScalar(
             "_shard_num",
-            Block{{DataTypeUInt32().createColumnConst(1, *select_query_options.shard_num), std::make_shared<DataTypeUInt32>(), "_shard_num"}});
+            Block{{DataTypeUInt32().createColumnConst(1, *select_query_options.shard_num), make_intrusive<DataTypeUInt32>(), "_shard_num"}});
     if (select_query_options.shard_count)
         result_context->addSpecialScalar(
             "_shard_count",
-            Block{{DataTypeUInt32().createColumnConst(1, *select_query_options.shard_count), std::make_shared<DataTypeUInt32>(), "_shard_count"}});
+            Block{{DataTypeUInt32().createColumnConst(1, *select_query_options.shard_count), make_intrusive<DataTypeUInt32>(), "_shard_count"}});
+
+    if (select_query_options.allow_compound_table_identifier_qualification)
+        result_context->setAllowCompoundTableIdentifierQualification(*select_query_options.allow_compound_table_identifier_qualification);
 
     const auto & settings = result_context->getSettingsRef();
     // If `automatic_parallel_replicas_mode` is not zero, the heuristic for automatic parallel replicas decides whether
@@ -168,6 +174,11 @@ ContextMutablePtr buildContext(const ContextPtr & context, const SelectQueryOpti
             || Context::getAutomaticParallelReplicasMode(settings) == 0
             || settings[Setting::parallel_replicas_mode] != ParallelReplicasMode::READ_TASKS))
         result_context->setSetting("automatic_parallel_replicas_mode", Field(0));
+
+    /// The heuristic compares the plan of this query with a plan with parallel replicas, which comes from an analysis
+    /// of its own (see `buildQueryPlanForAutomaticParallelReplicas`). A nested query keeps the cache of the outer one.
+    if (settings[Setting::automatic_parallel_replicas_mode] != 0 && !result_context->getQueryFoldedConstantsCache())
+        result_context->setQueryFoldedConstantsCache(std::make_shared<QueryFoldedConstantsCache>());
 
     /// Injecting `SHUFFLE` (the setting `inject_random_order_for_select_without_order_by`) is only valid
     /// for a query processed up to the stage `Complete`: the injection wraps the query into
@@ -245,6 +256,21 @@ PlanWithParallelReplicas buildQueryPlanForAutomaticParallelReplicas(
         /// matter: everything on this path only tests it against zero, and the outer one is known non-zero.
         eligibility_context->setSetting("automatic_parallel_replicas_mode", Field{0});
         eligibility_context->setSetting("enable_parallel_replicas", Field{1});
+
+        /// The analysis below folds `now()` and the like to what the analysis of the single-node plan folded them to.
+        ctx->setQueryFoldedConstantsCache(eligibility_context->getQueryFoldedConstantsCache());
+
+        /// Adopting the plan hands its reads the index analysis of the single-node plan, which is only valid
+        /// for the very snapshot it was made on, and `transplantAnalysisToAllReads` declines otherwise. Without
+        /// a query-wide snapshot every plan takes its own, so the plan built here could never be adopted, and
+        /// statistics collected for it in `automatic_parallel_replicas_mode = 2` would never be used.
+        if (!eligibility_context->getSettingsRef()[Setting::enable_shared_storage_snapshot_in_query])
+        {
+            LOG_TRACE(
+                logger,
+                "Setting 'enable_shared_storage_snapshot_in_query' is disabled. Skipping building query plan with parallel replicas.");
+            return PlanWithParallelReplicas{.plan = nullptr, .skip_reason = PlanWithParallelReplicas::SkipReason::Settings};
+        }
 
         if (!eligibility_context->canUseParallelReplicasOnInitiator())
         {
@@ -472,6 +498,26 @@ static QueryTreeNodePtr buildQueryTreeAndRunPasses(const ASTPtr & query,
     {
         query_tree_pass_manager.runOnlyResolve(query_tree);
         result_column_origins = getResultColumnOrigins(query_tree);
+
+        /// Shards of distributed queries (and `StorageMerge` child plans built via `is_local_plan_for_distributed_query`)
+        /// run only the resolve passes, and the outer table cannot rewrite functions to subcolumns because it does not
+        /// know the underlying tables' schema and indexes. Rewrites inside WHERE/PREWHERE do not change the header, so
+        /// they are applied here. Skip parallel-replica secondary queries (the initiator already ran the full pass
+        /// against its replica) and serialized logical plans (`build_logical_plan`), including those built while
+        /// handling a nested `SECONDARY_QUERY`, because the builder only sees its local copy of the table rather than
+        /// the target shard's metadata.
+        bool is_query_on_shard = !context->getClientInfo().collaborate_with_initiator
+            && !select_query_options.build_logical_plan
+            && (context->getClientInfo().query_kind == ClientInfo::QueryKind::SECONDARY_QUERY
+                || select_query_options.is_local_plan_for_distributed_query);
+
+        if (is_query_on_shard && !select_query_options.is_create_view)
+        {
+            QueryTreePassManager function_to_subcolumns_pass_manager(context);
+            function_to_subcolumns_pass_manager.addPass(std::make_unique<FunctionToSubcolumnsPass>(/*only_filter_clauses=*/ true));
+            function_to_subcolumns_pass_manager.run(query_tree);
+        }
+
         /// Not an optimization: a shard plans view bodies the initiator never analyzed, so this pass has not run on them.
         DisableParallelReplicasPass{}.run(query_tree, context);
     }
@@ -646,7 +692,7 @@ void InterpreterSelectQueryAnalyzer::applyDistributedPlanFallbackIfNeeded()
     query_plan.applyDistributedPlanFallbackToLocal(probe_settings);
 }
 
-QueryPipelineBuilder InterpreterSelectQueryAnalyzer::buildQueryPipeline()
+QueryPipelineBuilder InterpreterSelectQueryAnalyzer::buildQueryPipeline(const QueryPlanCallback & after_plan_optimization, QuerySnapshotParticipantPtr query_snapshot_participant)
 {
     planner.buildQueryPlanIfNeeded();
     auto & query_plan = planner.getQueryPlan();
@@ -659,6 +705,7 @@ QueryPipelineBuilder InterpreterSelectQueryAnalyzer::buildQueryPipeline()
     optimization_settings.query_plan_with_parallel_replicas_builder = query_plan_with_parallel_replicas_builder;
 
     BuildQueryPipelineSettings build_pipeline_settings(context);
+    build_pipeline_settings.query_snapshot_participant = std::move(query_snapshot_participant);
 
     query_plan.setConcurrencyControl(context->getSettingsRef()[Setting::use_concurrency_control]);
 
@@ -671,6 +718,9 @@ QueryPipelineBuilder InterpreterSelectQueryAnalyzer::buildQueryPipeline()
     /// Otherwise buildQueryPipeline would optimize internally and QueryPipelineBuildMicroseconds
     /// would double-count the optimization phase.
     query_plan.optimize(optimization_settings);
+
+    if (after_plan_optimization)
+        after_plan_optimization(query_plan, optimization_settings);
 
     ProfileEventTimeIncrement<Microseconds> pipeline_build_time_watch(ProfileEvents::QueryPipelineBuildMicroseconds);
     return std::move(*query_plan.buildQueryPipeline(
