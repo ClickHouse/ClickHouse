@@ -86,10 +86,13 @@ String inputTableName(size_t position)
     return "__plan_input_" + std::to_string(position);
 }
 
-/// The name of the table that stands for the plan of the set of a node at this position.
-String setTableName(size_t position)
+/// The name of the table that stands for the plan of a set. `root` is the position of the root node of that plan in
+/// the document, so each set of the document has its own name. The planner makes the identity of a set from this
+/// name: with one name for the sets of two nodes, a distributed plan would send only one of them to its nodes and
+/// use it in both places.
+String setTableName(size_t root)
 {
-    return "__plan_set_" + std::to_string(position);
+    return "__plan_set_" + std::to_string(root);
 }
 
 /// The name of the function that applies a runtime filter to a column.
@@ -1488,7 +1491,7 @@ private:
             set.plan = importSeparatePlan(set.root, [&] { return importNode(set.root); });
             set.sets_of_plan = std::exchange(sets_of_current_plan, std::move(sets_of_consumer));
             set.storage = std::make_shared<StorageDummy>(
-                StorageID{INPUT_TABLES_DATABASE, setTableName(position)},
+                StorageID{INPUT_TABLES_DATABASE, setTableName(set.root)},
                 ColumnsDescription(set.plan.getCurrentHeader()->getNamesAndTypesList()));
         }
         return sets;
