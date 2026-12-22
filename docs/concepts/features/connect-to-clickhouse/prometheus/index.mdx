@@ -120,11 +120,13 @@ remote_write:
     protobuf_message: io.prometheus.write.v2.Request
 ```
 
-ClickHouse stores the float samples, the [native histograms](#remote-write-native-histograms) and the metadata of the metrics of a request of either version. A `TimeSeries` table stores neither exemplars nor start timestamps, so ClickHouse drops them from the requests of both versions and writes the rest. The dropped exemplars are counted in the `PrometheusRemoteWriteDroppedExemplars` profile event. A remote-write 1.0 request with exemplars gets HTTP status 204. Remote-write 2.0 forbids a success status when a part of the request is not written, so a remote-write 2.0 request with exemplars gets HTTP status 400 after the rest of it is written. Keep `send_exemplars` disabled in Prometheus, which is its default.
+For both versions, ClickHouse stores float samples, [native histograms](#remote-write-native-histograms) and metric metadata. A `TimeSeries` table drops [exemplars](#remote-write-exemplars) and start timestamps.
 
 A time series of a remote-write 2.0 request carries the metadata of its metric, and ClickHouse stores it under the name of the metric family. For a classic histogram or a summary that is the metric name without its suffix (`_bucket`, `_count`, `_sum`), the name which Prometheus sends over remote-write 1.0. For the other types it is the metric name. So the family of a counter `requests_total` is `requests_total`, while a remote-write 1.0 sender which scraped the OpenMetrics format names it `requests`. ClickHouse takes the metadata only from the time series which have samples. Prometheus sends the metadata over remote-write 2.0 only when it runs with `--enable-feature=metadata-wal-records` or `--enable-feature=type-and-unit-labels`.
 
-ClickHouse rejects an invalid request as a whole with HTTP status 400, and Prometheus drops the request without retrying, as it does with any 4xx status. The response to a remote-write 2.0 request tells how much of the request is written: the headers `X-Prometheus-Remote-Write-Samples-Written` and `X-Prometheus-Remote-Write-Histograms-Written` have the numbers of the samples and of the histograms written, and the header `X-Prometheus-Remote-Write-Exemplars-Written` is always 0. A response has none of these headers when the insert failed or timed out, because a part of the request can be in the table.
+With remote-write 2.0, HTTP 400 can mean that ClickHouse rejected the whole request or [wrote part of it](https://prometheus.io/docs/specs/prw/remote_write_spec_2_0/#partial-write). Prometheus does not retry the request. Check the response body for the reason and the `X-Prometheus-Remote-Write-*-Written` headers for the number of samples, histograms and exemplars accepted. If the insert fails or times out, ClickHouse omits these headers because it cannot determine how much of the request reached the table.
+
+### Asynchronous inserts {#remote-write-asynchronous-inserts}
 
 To batch data from many concurrent remote-write requests into fewer parts, ClickHouse uses [asynchronous inserts](/reference/settings/session-settings/async-insert#async_insert). They are enabled by default, and the `async_insert` setting in the URL (or in the user profile) turns them on or off.
 
@@ -135,6 +137,26 @@ Because each request waits for its flush, asynchronous inserts limit how fast on
 - Raise `max_shards` (50 by default) or `max_samples_per_send` in the `queue_config` of [`remote_write`](https://prometheus.io/docs/prometheus/latest/configuration/configuration/#remote_write). Prometheus adds shards on its own when it falls behind, up to `max_shards`.
 - Lower `async_insert_busy_timeout_max_ms` in the URL or in the user profile, for example `&async_insert_busy_timeout_max_ms=50`. Flushes then happen more often, and each flush creates new parts in the inner tables.
 - Disable asynchronous inserts with `async_insert=0`. Each request then creates its own parts in the inner tables.
+
+### Exemplars {#remote-write-exemplars}
+
+Keep [`send_exemplars`](https://prometheus.io/docs/prometheus/latest/configuration/configuration/#remote_write) set to `false` (the Prometheus default) for ClickHouse. ClickHouse counts dropped exemplars in the `PrometheusRemoteWriteDroppedExemplars` profile event for both versions.
+
+When a request contains exemplars, ClickHouse writes the supported data and returns HTTP 204 for remote-write 1.0 or **HTTP 400 for remote-write 2.0**. The 2.0 response makes the loss visible even to senders that check only the HTTP status. In this example, ClickHouse wrote one sample and dropped two exemplars.
+
+```http
+HTTP/1.1 400 Bad Request
+X-Prometheus-Remote-Write-Samples-Written: 1
+X-Prometheus-Remote-Write-Histograms-Written: 0
+X-Prometheus-Remote-Write-Exemplars-Written: 0
+
+Dropped 2 exemplars: a `TimeSeries` table stores no exemplars
+```
+
+The [remote-write 2.0 definition of `Written`](https://prometheus.io/docs/specs/prw/remote_write_spec_2_0/#glossary) lets a receiver accept data without storing it. Other receivers handle this differently.
+
+- [Thanos](https://github.com/thanos-io/thanos/blob/36aaab61c162ff18460fa380e9693cb1eb46ce75/pkg/receive/handler.go#L709-L718) returns HTTP 204 and counts every exemplar in a successful request. In ClickHouse, this would hide the loss even from senders that check the counts.
+- [Grafana Mimir](https://github.com/grafana/mimir/blob/9db9bcc5d06d8ed9fa4eaf536aec117be32067c3/pkg/distributor/push.go#L162-L167) can return success with a count of zero when exemplar storage is disabled. [Prometheus](https://github.com/prometheus/prometheus/blob/v3.17.0/storage/remote/queue_manager.go#L2305-L2323) logs an error if a successful response reports fewer exemplars than it sent.
 
 ### Native histograms {#remote-write-native-histograms}
 

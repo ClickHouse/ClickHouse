@@ -519,7 +519,8 @@ public:
             throw;
         }
 
-        /// A partial write must not get a 2xx status. What is dropped is already counted, so no exception is thrown.
+        /// A 204 would hide dropped exemplars or histograms from senders that check only the HTTP status.
+        /// Keep the counts from `writeV2` so the sender knows how much of the request succeeded.
         if (written.dropped_histograms || written.dropped_exemplars)
         {
             response.setStatusAndReason(Poco::Net::HTTPResponse::HTTPStatus::HTTP_BAD_REQUEST);
