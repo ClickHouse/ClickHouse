@@ -1,4 +1,5 @@
 #include <Common/Exception.h>
+#include <Common/LoggingHelpers.h>
 #include <Common/OptimizedRegularExpression.h>
 #include <Common/SensitiveDataMasker.h>
 #include <Common/logger_useful.h>
@@ -94,8 +95,9 @@ bool matchesQueryRegexp(const Settings & settings, std::string_view query)
         if (e.code() != ErrorCodes::CANNOT_COMPILE_REGEXP)
             throw;
 
+        /// The setting can come from a profile, so the same mistake would repeat for every query.
         LOG_WARNING(
-            getLogger("QueryPlanLogCapture"),
+            LogFrequencyLimiter(getLogger("QueryPlanLogCapture"), 60),
             "Not storing the query plan in 'system.query_log', because the regular expression of setting"
             " `log_query_plans_query_regexp` is invalid: {}",
             e.message());
