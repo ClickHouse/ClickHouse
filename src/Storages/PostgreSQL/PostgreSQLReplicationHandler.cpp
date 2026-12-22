@@ -562,8 +562,8 @@ void PostgreSQLReplicationHandler::adoptLegacyReplicationIdentityIfNeeded(pqxx::
 
 void PostgreSQLReplicationHandler::startSynchronization(bool throw_on_error)
 {
-    postgres::Connection replication_connection(connection_info, /* replication */true, connection_interrupter);
-    pqxx::nontransaction tx(replication_connection.getRef());
+    postgres::Connection connection(connection_info, /* replication */false, connection_interrupter);
+    pqxx::nontransaction tx(connection.getRef());
     adoptLegacyReplicationIdentityIfNeeded(tx);
     createPublicationIfNeeded(tx);
 

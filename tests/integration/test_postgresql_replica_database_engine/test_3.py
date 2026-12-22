@@ -3922,6 +3922,45 @@ def test_server_stops_while_database_startup_waits_for_postgresql(started_cluste
     cursor.execute(f'DROP TABLE "{table}"')
 
 
+def test_detach_table_while_startup_waits_for_postgresql(started_cluster):
+    # `DETACH TABLE` must not wait for the startup either.
+    table = "detach_waits"
+    cursor = pg_manager.get_db_cursor()
+    create_postgres_table(cursor, table)
+    instance.query(
+        f"INSERT INTO postgres_database.{table} SELECT number, number FROM numbers(50)"
+    )
+
+    lock_conn = get_postgres_conn(
+        ip=started_cluster.postgres_ip,
+        port=started_cluster.postgres_port,
+        database=True,
+        auto_commit=False,
+    )
+    try:
+        lock_conn.cursor().execute(f'LOCK TABLE "{table}" IN ACCESS EXCLUSIVE MODE')
+
+        instance.query(f"DROP TABLE IF EXISTS {table} SYNC")
+        instance.query(
+            f"""
+            ATTACH TABLE {table} UUID '{uuid.uuid4()}' (key Int32, value Int32)
+            ENGINE=MaterializedPostgreSQL('{started_cluster.postgres_ip}:{started_cluster.postgres_port}', 'postgres_database', '{table}', 'postgres', '{pg_pass}')
+            ORDER BY key
+            """
+        )
+        wait_for_create_publication_waiting_for_lock(cursor)
+
+        instance.query(f"DETACH TABLE {table}", timeout=30)
+    finally:
+        lock_conn.rollback()
+        lock_conn.close()
+
+    instance.query(f"ATTACH TABLE {table}")
+    assert_eq_with_retry(instance, f"SELECT count() FROM {table}", "50\n")
+    instance.query(f"DROP TABLE {table} SYNC")
+    cursor.execute(f'DROP TABLE "{table}"')
+
+
 if __name__ == "__main__":
     cluster.start()
     input("Cluster created, press any key to destroy...")

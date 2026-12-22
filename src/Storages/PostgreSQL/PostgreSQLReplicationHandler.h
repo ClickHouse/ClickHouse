@@ -128,7 +128,7 @@ private:
     /// Connection string and address for logs.
     postgres::ConnectionInfo connection_info;
 
-    /// The startup's connections use it; the owner interrupts it when it stops without a `DROP`.
+    /// The startup's connections use it; the owner interrupts it on the stops that need no cleanup.
     const postgres::ConnectionInterrupterPtr connection_interrupter;
 
     /// max_block_size for replication stream.
