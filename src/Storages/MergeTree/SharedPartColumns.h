@@ -73,9 +73,15 @@ public:
     using NameToSlot = std::unordered_map<String, std::pair<UInt32, UInt32>>;
     using NameToSlotPtr = std::shared_ptr<const NameToSlot>;
 
+    /// Name of a `Nested` column collected from the flattened columns of the part (see `Nested::collect`) ->
+    /// subcolumn name -> serialization. Kept apart from the map above, where the full name `n.a` of the
+    /// subcolumn `a` of `n` is the name of the flattened column.
+    using CollectedNestedSerializations = std::unordered_map<String, std::unordered_map<String, SerializationPtr>>;
+    using CollectedNestedSerializationsPtr = std::shared_ptr<const CollectedNestedSerializations>;
+
     PartSerializations() = default;
-    PartSerializations(NameToSlotPtr name_to_slot_, std::vector<ColumnGroupPtr> groups_)
-        : name_to_slot(std::move(name_to_slot_)), groups(std::move(groups_)) {}
+    PartSerializations(NameToSlotPtr name_to_slot_, std::vector<ColumnGroupPtr> groups_, CollectedNestedSerializationsPtr collected_nested_)
+        : name_to_slot(std::move(name_to_slot_)), groups(std::move(groups_)), collected_nested(std::move(collected_nested_)) {}
 
     [[nodiscard]] SerializationPtr tryGet(const String & name) const
     {
@@ -86,7 +92,8 @@ public:
     }
 
     /// The serialization of the static subcolumn `subcolumn_name` of the column `column_name`, or nothing
-    /// when `column_name` is not a column of the part or the subcolumn is not in its group. Dynamic
+    /// when `column_name` is neither a column of the part nor a `Nested` column collected from its flattened
+    /// columns, or the column has no such subcolumn. Dynamic
     /// subcolumns are not stored, and the full name alone is ambiguous: it can be a column or a subcolumn
     /// of another column (e.g. `n.b.t` of the column `n.b` and of a collected `Nested` column `n`).
     [[nodiscard]] SerializationPtr tryGetSubcolumnSerialization(const String & column_name, const String & subcolumn_name) const;
@@ -106,6 +113,8 @@ public:
 private:
     NameToSlotPtr name_to_slot = getEmptyNameToSlot();
     std::vector<ColumnGroupPtr> groups;
+    /// Null when the part has no such columns.
+    CollectedNestedSerializationsPtr collected_nested;
 
     static const NameToSlotPtr & getEmptyNameToSlot();
 };
@@ -254,6 +263,10 @@ private:
 
     SerializationsCacheKey buildSerializationsCacheKey(const SerializationInfoByName & infos) const;
 
+    /// The serializations of the subcolumns of `collected_nested_columns`, shared by the parts with equal
+    /// settings: a collected column has no serialization info of its own, so they depend on nothing else.
+    PartSerializations::CollectedNestedSerializationsPtr getCollectedNestedSerializations(const SerializationInfoByName & infos) const;
+
     mutable SharedMutex serializations_cache_mutex;
     mutable std::unordered_map<SerializationsCacheKey, std::weak_ptr<const PartSerializations>, SerializationsCacheKeyHash>
         serializations_cache TSA_GUARDED_BY(serializations_cache_mutex);
@@ -271,6 +284,11 @@ private:
 
     mutable std::unordered_map<UInt128, std::weak_ptr<const PartSerializations::NameToSlot>, ContentHashKeyHash>
         serialization_name_slots_cache TSA_GUARDED_BY(serializations_cache_mutex);
+
+    /// Keyed by the settings normalized as in `SerializationGroupKey`. The parts of a table have very few distinct
+    /// ones, so it is searched linearly.
+    mutable std::vector<std::pair<SerializationInfoSettings, std::weak_ptr<const PartSerializations::CollectedNestedSerializations>>>
+        collected_nested_cache TSA_GUARDED_BY(serializations_cache_mutex);
 
     mutable SharedMutex substreams_cache_mutex;
     mutable std::unordered_map<UInt128, std::weak_ptr<const ColumnsSubstreams>, ContentHashKeyHash>
@@ -291,6 +309,10 @@ private:
     /// effective kind encoding of a column with no serialization info entry (see
     /// `SerializationGroupKey`). Computed once per bundle.
     const std::vector<String> default_kind_encodings;
+
+    /// The `Nested` columns that `columns_description_with_collected_nested` has instead of flattened columns, which
+    /// the readers of wide parts read as subcolumns of them. Without the ones whose serialization cannot be shared.
+    const NamesAndTypesList collected_nested_columns;
 
     /// See `onPartRelease`. `holders` counts the parts holding this bundle, not the cache reference.
     mutable std::atomic<UInt64> holders{0};
