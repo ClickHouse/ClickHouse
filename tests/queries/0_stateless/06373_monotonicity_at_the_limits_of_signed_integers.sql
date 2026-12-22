@@ -27,6 +27,13 @@ SELECT j, identity(floor(j, -1)) AS x FROM t_rounding_int8 ORDER BY x, j LIMIT 3
 SELECT j, ceil(j, -1) AS x FROM t_rounding_int8 ORDER BY x DESC, j DESC LIMIT 3;
 SELECT j, identity(ceil(j, -1)) AS x FROM t_rounding_int8 ORDER BY x DESC, j DESC LIMIT 3;
 
+
+SELECT '`floor` cannot wrap around at the maximum, `ceil` at the minimum: the key is used there';
+SELECT count() FROM t_rounding_int8 WHERE floor(j, -1) = 120 SETTINGS force_primary_key = 1;
+SELECT count() FROM t_rounding_int8 WHERE identity(floor(j, -1)) = 120;
+SELECT count() FROM t_rounding_int8 WHERE ceil(j, -1) = -120 SETTINGS force_primary_key = 1;
+SELECT count() FROM t_rounding_int8 WHERE identity(ceil(j, -1)) = -120;
+
 DROP TABLE t_rounding_int8;
 
 DROP TABLE IF EXISTS t_rounding_int64;
@@ -40,6 +47,17 @@ SELECT count() FROM t_rounding_int64 WHERE ceil(j, -1) < -100;
 SELECT count() FROM t_rounding_int64 WHERE identity(ceil(j, -1)) < -100;
 SELECT floor(j, -1) AS x FROM t_rounding_int64 ORDER BY x LIMIT 3;
 SELECT identity(floor(j, -1)) AS x FROM t_rounding_int64 ORDER BY x LIMIT 3;
+
+
+SELECT '`trunc` rounds towards zero and never wraps around: it is monotonic everywhere, and the order of the key is used for it';
+SELECT trunc(j, -1) AS x FROM t_rounding_int64 ORDER BY x LIMIT 3;
+SELECT identity(trunc(j, -1)) AS x FROM t_rounding_int64 ORDER BY x LIMIT 3;
+SELECT trunc(j, -1) AS x FROM t_rounding_int64 ORDER BY x DESC LIMIT 3;
+SELECT identity(trunc(j, -1)) AS x FROM t_rounding_int64 ORDER BY x DESC LIMIT 3;
+SELECT count() FROM t_rounding_int64 WHERE trunc(j, -1) > 100;
+SELECT count() FROM t_rounding_int64 WHERE identity(trunc(j, -1)) > 100;
+SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT trunc(j, -1) AS x FROM t_rounding_int64 ORDER BY x LIMIT 3 SETTINGS optimize_read_in_order = 1, query_plan_read_in_order = 1, enable_parallel_replicas = 0) WHERE explain LIKE '%Read type%';
+SELECT trimLeft(explain) FROM (EXPLAIN indexes = 1 SELECT floor(j, -1) AS x FROM t_rounding_int64 ORDER BY x LIMIT 3 SETTINGS optimize_read_in_order = 1, query_plan_read_in_order = 1, enable_parallel_replicas = 0) WHERE explain LIKE '%Read type%';
 
 DROP TABLE t_rounding_int64;
 

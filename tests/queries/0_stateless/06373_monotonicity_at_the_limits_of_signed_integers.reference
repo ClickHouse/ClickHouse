@@ -29,6 +29,11 @@ the order: with the key, and without it
 120	120
 119	120
 118	120
+`floor` cannot wrap around at the maximum, `ceil` at the minimum: the key is used there
+8
+8
+9
+9
 Int64
 4
 4
@@ -40,6 +45,23 @@ Int64
 -50
 -40
 -30
+`trunc` rounds towards zero and never wraps around: it is monotonic everywhere, and the order of the key is used for it
+-9223372036854775800
+-9223372036854775800
+-50
+-9223372036854775800
+-9223372036854775800
+-50
+9223372036854775800
+9223372036854775800
+10
+9223372036854775800
+9223372036854775800
+10
+2
+2
+Read type: InOrder
+Read type: Default
 away from the limits the key is still used
 10
 100

@@ -917,7 +917,9 @@ public:
 
         /** A signed integer is rounded in its own type, and with a negative scale the result can be outside of the
           * type. Then it wraps around: `round(toInt8(-128), -1)` is 126, and `ceil(toInt8(121), -1)` is -126.
-          * So these functions are not monotonic over all the values of a signed integer, only away from its limits.
+          * So these functions are not monotonic over all the values of a signed integer, only away from its limits:
+          * `floor` away from the minimum, `ceil` away from the maximum, `round` away from both. `trunc` rounds
+          * towards zero, so its result is always in the type.
           *
           * The scale is not known here. For every scale, the result is in the type for the values up to the largest
           * multiple of the largest power of ten of the type (100 for `Int8`, 30000 for `Int16`): it is a multiple
@@ -932,9 +934,9 @@ public:
             nested_type = nullable_type->getNestedType().get();
 
         const WhichDataType which(*nested_type);
-        if (which.isInt())
+        if (which.isInt() && rounding_mode != RoundingMode::Trunc)
         {
-            if (!which.isNativeInt() || left.isNull() || right.isNull())
+            if (!which.isNativeInt())
                 return {};
 
             const Int64 max_value = std::numeric_limits<Int64>::max() >> (8 * (sizeof(Int64) - nested_type->getSizeOfValueInMemory()));
@@ -943,7 +945,11 @@ public:
                 power_of_ten *= 10;
             const Int64 largest_multiple = max_value / power_of_ten * power_of_ten;
 
-            if (!accurateLessOrEqual(Field(-largest_multiple), left) || !accurateLessOrEqual(right, Field(largest_multiple)))
+            const bool can_wrap_at_minimum = rounding_mode != RoundingMode::Ceil;
+            const bool can_wrap_at_maximum = rounding_mode != RoundingMode::Floor;
+            if (can_wrap_at_minimum && (left.isNull() || !accurateLessOrEqual(Field(-largest_multiple), left)))
+                return {};
+            if (can_wrap_at_maximum && (right.isNull() || !accurateLessOrEqual(right, Field(largest_multiple))))
                 return {};
             return { .is_monotonic = true };
         }
