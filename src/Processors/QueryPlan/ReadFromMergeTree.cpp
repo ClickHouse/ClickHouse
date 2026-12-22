@@ -5004,8 +5004,13 @@ ReadFromMergeTree::AnalysisResultPtr ReadFromMergeTree::selectRangesToRead(
     /// An SMT solver can prove it. A question to the solver takes a fraction of a millisecond, about as long as
     /// reading tens of thousands of rows, so it is asked only about a read that is much larger, and once for all
     /// the analyses of the step.
-    if (settings[Setting::use_smt_solver] && query_info_.filter_actions_dag && !result.parts_with_ranges.empty()
-        && sum_rows >= settings[Setting::smt_solver_min_rows_to_read])
+    ///
+    /// The filter is the conjunction of everything that is applied to the rows of the table, and the proof is
+    /// about one row: every condition has to see the same values of the columns. With `FINAL` it does not:
+    /// `PREWHERE` and the row policies see the rows of the parts, and `WHERE` sees the rows that the merge has
+    /// made of them, with other values in a `SummingMergeTree` or an `AggregatingMergeTree`.
+    if (settings[Setting::use_smt_solver] && query_info_.filter_actions_dag && !query_info_.isFinal()
+        && !result.parts_with_ranges.empty() && sum_rows >= settings[Setting::smt_solver_min_rows_to_read])
     {
         if (!indexes->is_filter_never_true)
             indexes->is_filter_never_true = isFilterNeverTrue(

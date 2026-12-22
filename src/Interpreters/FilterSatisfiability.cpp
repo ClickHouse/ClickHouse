@@ -68,6 +68,9 @@ struct SolverInstance
     SolverInstance()
         : solver(context, z3::solver::simple())
     {
+        /// By default a check installs a handler of `SIGINT` of its own for its duration, so that Ctrl+C stops
+        /// the solver. The handlers of a process are not for a library to replace: the server has its own one.
+        solver.set("ctrl_c", false);
     }
 };
 

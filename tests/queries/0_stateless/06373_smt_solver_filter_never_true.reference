@@ -50,3 +50,6 @@ WHERE x < y AND y < z AND z < x, use_smt_solver = 0	0	0
 EXPLAIN
 SMTSolver
 Description: The filter is never true
+With FINAL, PREWHERE and WHERE see different rows, so the solver is not asked
+FINAL PREWHERE a + b = 1 WHERE a = c AND c - b = 0	1	0
+PREWHERE a + b = 1 WHERE a = c AND c - b = 0	0	1

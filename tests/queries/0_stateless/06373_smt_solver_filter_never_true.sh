@@ -8,16 +8,17 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 # Prints the filter, the number of rows that pass it, and whether the solver has proved that it is never true:
 # the read with such a filter has a row `SMTSolver` among its indexes in `EXPLAIN`.
-# The second argument is appended to the settings of the explained query.
+# The second argument is appended to the settings of the explained query, the third one is the table.
 function check()
 {
     local filter=$1
     local settings=${2:-}
+    local table=${3:-t_smt_solver}
     local label=${filter//\\/\\\\}
     label=${label//\'/\\\'}
     echo "SELECT '${label}${settings}',
-        (SELECT count() FROM t_smt_solver $filter),
-        (SELECT count() FROM (EXPLAIN indexes = 1 SELECT count() FROM t_smt_solver $filter SETTINGS enable_parallel_replicas = 0${settings}) WHERE explain LIKE '%SMTSolver%');"
+        (SELECT count() FROM $table $filter),
+        (SELECT count() FROM (EXPLAIN indexes = 1 SELECT count() FROM $table $filter SETTINGS enable_parallel_replicas = 0${settings}) WHERE explain LIKE '%SMTSolver%');"
 }
 
 {
@@ -96,4 +97,17 @@ function check()
         WHERE explain LIKE '%SMTSolver%' OR explain LIKE '%Description%';"
 
     echo "DROP TABLE t_smt_solver;"
+
+    # The two rows of the key pass PREWHERE as they are in the parts, and the row that FINAL makes of them passes WHERE.
+    # No single row passes both, and that is all the solver could tell.
+    echo "SELECT 'With FINAL, PREWHERE and WHERE see different rows, so the solver is not asked';"
+    echo "DROP TABLE IF EXISTS t_smt_solver_final;"
+    echo "CREATE TABLE t_smt_solver_final (k UInt8, a UInt8, b UInt8, c UInt8) ENGINE = SummingMergeTree((a, b, c)) ORDER BY k SETTINGS index_granularity = 8192;"
+    echo "SYSTEM STOP MERGES t_smt_solver_final;"
+    echo "INSERT INTO t_smt_solver_final SELECT 0, 0, 1, 1;"
+    echo "INSERT INTO t_smt_solver_final SELECT 0, 1, 0, 0;"
+    echo "SET apply_prewhere_after_final = 0, optimize_move_to_prewhere = 0;"
+    check "FINAL PREWHERE a + b = 1 WHERE a = c AND c - b = 0" "" t_smt_solver_final
+    check "PREWHERE a + b = 1 WHERE a = c AND c - b = 0" "" t_smt_solver_final
+    echo "DROP TABLE t_smt_solver_final;"
 } | $CLICKHOUSE_CLIENT --format TSVRaw

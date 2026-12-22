@@ -42,6 +42,9 @@ struct FilterSatisfiabilityLimits
   *   is used: a function that is not listed above, a column of another type.
   * A filter with a function that is not deterministic in the scope of a query is not analyzed: such a function is
   * calculated anew wherever a part of the filter is evaluated.
+  *
+  * The answer is about one set of values of the inputs. A filter whose parts are applied to different rows, as
+  * `PREWHERE` and `WHERE` of a read with `FINAL` are, is not to be asked about.
   */
 bool isFilterNeverTrue(const ActionsDAG & filter_dag, const FilterSatisfiabilityLimits & limits);
 
