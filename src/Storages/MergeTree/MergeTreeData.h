@@ -38,7 +38,7 @@
 #include <Storages/MergeTree/Streaming/Cursors/CursorPromoter.h>
 #include <Storages/Streaming/SubscriptionManager.h>
 #include <Storages/IndicesDescription.h>
-#include <Storages/DataDestinationType.h>
+#include <Parsers/DataDestinationType.h>
 #include <Storages/extractKeyExpressionList.h>
 #include <Storages/PartitionCommands.h>
 #include <Storages/MergeTree/EphemeralLockInZooKeeper.h>
@@ -52,8 +52,9 @@
 #include <boost/multi_index_container.hpp>
 #include <boost/multi_index/ordered_index.hpp>
 #include <boost/multi_index/global_fun.hpp>
-#include <boost/range/iterator_range_core.hpp>
 #include <QueryPipeline/QueryPipeline.h>
+
+#include <ranges>
 
 namespace DB
 {
@@ -405,8 +406,12 @@ public:
     public:
         Transaction(MergeTreeData & data_, MergeTreeTransaction * txn_);
 
-        DataPartsVector commit();
-        DataPartsVector commit(DataPartsLock & lock);
+        /// `is_refresh` skips `assertCanCommitTransaction`. Used by `loadNewlyAppearedParts`
+        /// to add parts discovered on shared storage into the in-memory part set on follower
+        /// replicas under `leader_election`, where the leadership assertion would otherwise
+        /// reject the commit even though no new data is being produced.
+        DataPartsVector commit(bool is_refresh = false);
+        DataPartsVector commit(DataPartsLock & lock, bool is_refresh = false);
 
         /// Rename should be done explicitly, before calling commit(), to
         /// guarantee that no lock held during rename (since rename is IO
@@ -782,6 +787,20 @@ public:
     /// The same as above but does not hold vector of data parts.
     StorageSnapshotPtr getStorageSnapshotWithoutData(const StorageMetadataPtr & metadata_snapshot, ContextPtr query_context) const override;
 
+    /// Whether this node may currently write to the (possibly shared) storage that backs the
+    /// parts — removing duplicate parts, detaching broken parts, and persisting removal TIDs
+    /// during loading and refresh. A standalone table
+    /// owns its data outright and always may. `StorageMergeTree` with `leader_election` overrides
+    /// this to allow such writes only while the lease is held, so that a follower (or a node that
+    /// has not yet acquired the lease) loads and refreshes its part view strictly read-only and
+    /// never mutates shared object-storage metadata owned by the current leader.
+    /// A part does not repair its own `checksums.txt` / `columns.txt` while it is loaded under
+    /// `leader_election` at all, whoever holds the lease: see `IMergeTreeDataPart::loadChecksums`.
+    virtual bool mayMutateSharedStorage() const { return true; }
+
+    /// Whether this table coordinates writes via `leader_election`.
+    virtual bool hasLeaderElection() const { return false; }
+
     /// Removes the snapshot and the metadata of this table from the query-scoped caches of
     /// `enable_shared_storage_snapshot_in_query`, so that the next reads in the query take fresh ones.
     /// Holders of the removed snapshot keep it.
@@ -796,6 +815,45 @@ public:
     /// `refreshDataPartsOnce` performs a single refresh and is also used by `SYSTEM RESTART DISK`.
     void refreshDataParts(UInt64 interval_milliseconds);
     void refreshDataPartsOnce(UInt64 interval_milliseconds);
+
+    /// Scan shared storage for new parts and add them to the in-memory set.
+    /// Unlike `refreshDataParts`, does not reschedule a periodic task and does not require
+    /// all disks to be read-only. Used by `leader_election` to sync a new leader's view
+    /// of parts written by the previous leader before resuming writes.
+    /// The caller is responsible for invalidating the disk metadata cache via
+    /// `disk->refresh(...)` before this call when it needs the freshest view.
+    /// Returns the number of newly loaded parts.
+    ///
+    /// When `strict_takeover` is true (a `leader_election` leadership acquisition), broken and
+    /// duplicate parts get the same treatment startup loading would have given them on a
+    /// standalone writer — detach ("broken-on-start") and remove respectively. The read-only
+    /// pre-lease/follower startup loaders (`mayMutateSharedStorage`) skip that cleanup and are
+    /// one-shot, so the takeover scan is where the skipped work is deterministically replayed,
+    /// now under a held lease. Aborting instead would livelock leadership acquisition on the
+    /// same broken part forever. The detaching is bounded by `max_suspicious_broken_parts` /
+    /// `max_suspicious_broken_parts_bytes`: mass breakage still aborts the takeover, so the new
+    /// leader never enables writes having detached a suspiciously large slice of the active set.
+    /// The periodic follower refresh leaves `strict_takeover` false and stays best-effort
+    /// read-only (a follower merely skips parts it cannot load).
+    size_t loadNewlyAppearedParts(bool strict_takeover = false);
+
+    /// The part directories a refresh scan found, keyed by the disk holding them. A disk that was
+    /// scanned but holds no part directory is present with an empty set; a broken disk, which is
+    /// not scanned at all, is absent altogether.
+    using PartDirectoriesByDisk = std::unordered_map<String, NameSet>;
+
+    /// Retire (forget) active parts that are no longer present on the shared storage, according to
+    /// the listing collected by `loadNewlyAppearedParts`. Only for `leader_election`, and only on a
+    /// replica that is not currently writing (a follower refresh, or a takeover scan that runs
+    /// before writes are enabled). Returns the number of retired parts.
+    /// See the implementation for why it is needed.
+    /// `Outdated` parts whose directories are gone are forgotten too. The active
+    /// parts for which `should_keep_active_part` returns true are kept; it is called with the lock
+    /// of the parts held.
+    /// `may_retire_parts` is `mayRetirePartsFromMemory`, which the caller reads once for the whole scan.
+    size_t retirePartsVanishedFromStorage(
+        const PartDirectoriesByDisk & part_directories_by_disk, bool may_retire_parts,
+        const std::function<bool(const DataPartPtr &)> & should_keep_active_part);
 
     /// Returns a pointer to primary index cache if it is enabled.
     PrimaryIndexCachePtr getPrimaryIndexCache() const;
@@ -1194,6 +1252,11 @@ public:
     /// In case of error at some point for the rest of the parts its part's state is rollback Deleting - > Outdated.
     /// That allows to schedule them for deletion a bit later
     size_t clearPartsFromFilesystemAndRollbackIfError(const DataPartsVector & parts_to_delete, const String & parts_type);
+
+    /// Whether destructive background cleanup (removing outdated parts from the filesystem, ...)
+    /// is currently allowed. Always true here; `StorageMergeTree` overrides it under
+    /// `leader_election` with a leadership-lease freshness check.
+    virtual bool canRunDestructiveCleanup() const { return true; }
 
     /// Root-level temporary directory prefixes used by periodic cleanup.
     /// Intentionally does not include `delete_tmp_`: active part removal owns those directories.
@@ -1766,7 +1829,8 @@ public:
     std::shared_ptr<QueryIdHolder> getQueryIdHolder(const String & query_id, UInt64 max_concurrent_queries) const;
 
     /// Record current query id where querying the table. Throw if there are already `max_queries` queries accessing the same table.
-    /// Returns false if the `query_id` already exists in the running set, otherwise return true.
+    /// Returns false if the `query_id` already exists in the running set, otherwise return true. Either way the
+    /// caller owns a reference to the id and must release it with `removeQueryId`.
     bool insertQueryIdOrThrow(const String & query_id, size_t max_queries) const;
     bool insertQueryIdOrThrowNoLock(const String & query_id, size_t max_queries) const TSA_REQUIRES(query_id_set_mutex);
 
@@ -1786,10 +1850,11 @@ public:
     /// In merge tree we do inserts with several steps. One of them:
     /// X. write part to temporary directory with some temp name
     /// Y. rename temporary directory to final name with correct block number value
-    /// As temp name MergeTree use just ordinary in memory counter, but in some cases
-    /// it can be useful to add additional part in temp name to avoid collisions on FS.
-    /// FIXME: Currently unused.
-    virtual std::string getPostfixForTempInsertName() const { return ""; }
+    /// As temp name MergeTree use just ordinary in memory counter or the deterministic name of
+    /// the produced part, but in some cases it can be useful to add additional token in temp name
+    /// to avoid collisions on FS (e.g. `StorageMergeTree` under `leader_election`, where several
+    /// server processes create temporary names under the same shared data path).
+    virtual std::string getPostfixForTempPartName() const { return ""; }
 
     /// For generating names of temporary parts during insertion.
     SimpleIncrement insert_increment;
@@ -1954,6 +2019,7 @@ protected:
     friend class StorageReplicatedMergeTree;
     friend class MergeTreeDataWriter;
     friend class MergeTask;
+    friend class MutateTask;
     friend class IPartMetadataManager;
     friend class IMergedBlockOutputStream; // for access to log
     friend struct DataPartsLock; // for access to shared_parts_list/shared_ranges_in_parts
@@ -1965,6 +2031,10 @@ protected:
     friend class DeleteBitmapStore; // for access to outdated_data_parts_loading_finished
 
     bool require_part_metadata;
+
+    /// Called from Transaction::commit to verify the instance is allowed to commit changes.
+    /// Overridden in StorageMergeTree to check leader election status.
+    virtual void assertCanCommitTransaction() const {}
 
     /// Relative path data, changes during rename for ordinary databases use
     /// under lockForShare if rename is possible.
@@ -2163,19 +2233,22 @@ protected:
     using DataPartIteratorByInfo = DataPartsIndexes::index<TagByInfo>::type::iterator;
     using DataPartIteratorByStateAndInfo = DataPartsIndexes::index<TagByStateAndInfo>::type::iterator;
 
-    boost::iterator_range<DataPartIteratorByStateAndInfo> getDataPartsStateRange(DataPartState state, DataPartKind kind) const
+    std::ranges::subrange<DataPartIteratorByStateAndInfo> getDataPartsStateRange(DataPartState state, DataPartKind kind) const
     {
-        return data_parts_by_state_and_info.equal_range(DataPartStateAndKind{state, kind}, LessStateDataPart());
+        auto [begin, end] = data_parts_by_state_and_info.equal_range(DataPartStateAndKind{state, kind}, LessStateDataPart());
+        return {begin, end};
     }
 
-    boost::iterator_range<DataPartIteratorByStateAndInfo> getDataPartsStateRange(DataPartState state) const
+    std::ranges::subrange<DataPartIteratorByStateAndInfo> getDataPartsStateRange(DataPartState state) const
     {
-        return data_parts_by_state_and_info.equal_range(state, LessStateDataPart());
+        auto [begin, end] = data_parts_by_state_and_info.equal_range(state, LessStateDataPart());
+        return {begin, end};
     }
 
-    boost::iterator_range<DataPartIteratorByInfo> getDataPartsPartitionRange(const String & partition_id) const
+    std::ranges::subrange<DataPartIteratorByInfo> getDataPartsPartitionRange(const String & partition_id) const
     {
-        return data_parts_by_info.equal_range(PartitionID(partition_id), LessDataPart());
+        auto [begin, end] = data_parts_by_info.equal_range(PartitionID(partition_id), LessDataPart());
+        return {begin, end};
     }
 
     std::optional<UInt64> totalRowsByPartitionPredicateImpl(
@@ -2475,6 +2548,9 @@ protected:
     struct LoadPartResult
     {
         bool is_broken = false;
+        /// Set together with `part->is_duplicate` when the already indexed part with the same part info is stored in
+        /// the same directory, i.e. it is not another copy, and removing the duplicate would remove the indexed part.
+        bool is_duplicate_of_own_directory = false;
         std::optional<size_t> size_of_part;
         MutableDataPartPtr part;
     };
@@ -2680,6 +2756,15 @@ private:
     void addPartContributionToUncompressedBytesInPatches(const DataPartPtr & part);
     void removePartContributionToUncompressedBytesInPatches(const DataPartPtr & part);
 
+    /// Whether a refresh scan may drop active parts from memory to match the shared storage: only
+    /// under `leader_election`, and only on a replica that is not currently writing — a writing
+    /// leader can have just published a part that a cached listing does not show yet.
+    bool mayRetirePartsFromMemory(bool strict_takeover) const;
+
+    /// Drop the in-memory record of the given active parts. Shared by the two retirement passes of
+    /// `loadNewlyAppearedParts`; the caller logs why each part is being retired.
+    void forgetRetiredParts(const DataPartsVector & retired_parts, DataPartsLock & parts_lock);
+
     std::atomic<size_t> total_active_size_bytes = 0;
     std::atomic<size_t> total_active_size_rows = 0;
     std::atomic<size_t> total_active_size_parts = 0;
@@ -2687,8 +2772,8 @@ private:
     mutable std::atomic<size_t> total_outdated_parts_count = 0;
     std::atomic<size_t> total_uncompressed_bytes_in_patches = 0;
 
-    // Record all query ids which access the table. It's guarded by `query_id_set_mutex` and is always mutable.
-    mutable std::set<String> query_id_set TSA_GUARDED_BY(query_id_set_mutex);
+    // Query ids which access the table, each with the number of readers holding it: the last one frees the slot.
+    mutable UnorderedMapWithMemoryTracking<String, size_t> query_id_set TSA_GUARDED_BY(query_id_set_mutex);
     mutable std::mutex query_id_set_mutex;
 
     // Get partition matcher for FREEZE / UNFREEZE queries.
