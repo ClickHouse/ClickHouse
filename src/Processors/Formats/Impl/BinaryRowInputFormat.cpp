@@ -74,6 +74,7 @@ bool BinaryRowInputFormat<with_defaults>::readRow(DB::MutableColumns & columns, 
 template <bool with_defaults>
 BinaryFormatReader<with_defaults>::BinaryFormatReader(ReadBuffer & in_, const FormatSettings & format_settings_) : FormatWithNamesAndTypesReader(in_, format_settings_)
 {
+    format_settings.binary.read_nonzero_bool_as_true = true;
 }
 
 template <bool with_defaults>
@@ -207,6 +208,9 @@ BinaryWithNamesAndTypesSchemaReader::BinaryWithNamesAndTypesSchemaReader(ReadBuf
 void registerInputFormatRowBinary(FormatFactory & factory);
 void registerInputFormatRowBinary(FormatFactory & factory)
 {
+    /// A row is read with the types of the read, there is no way to skip it without them.
+    const auto num_rows_depend_on_header = [](const FormatSettings &) { return true; };
+
     auto register_func = [&](const String & format_name, bool with_names, bool with_types)
     {
         factory.registerInputFormat(format_name, [with_names, with_types](
@@ -217,6 +221,7 @@ void registerInputFormatRowBinary(FormatFactory & factory)
         {
             return std::make_shared<BinaryRowInputFormat<false>>(buf, std::make_shared<const Block>(sample), params, with_names, with_types, settings);
         }, /*supports_reset_parser=*/ true);
+        factory.registerNumRowsDependOnColumnNamesChecker(format_name, num_rows_depend_on_header);
     };
 
     registerWithNamesAndTypes("RowBinary", register_func);
@@ -230,6 +235,7 @@ void registerInputFormatRowBinary(FormatFactory & factory)
     {
         return std::make_shared<BinaryRowInputFormat<true>>(buf, std::make_shared<const Block>(sample), params, false, false, settings);
     }, /*supports_reset_parser=*/ true);
+    factory.registerNumRowsDependOnColumnNamesChecker("RowBinaryWithDefaults", num_rows_depend_on_header);
 
     factory.registerInputFormat("RowBinaryWithNamesAndTypesAndDefaults", [](
          ReadBuffer & buf,
@@ -239,6 +245,7 @@ void registerInputFormatRowBinary(FormatFactory & factory)
     {
         return std::make_shared<BinaryRowInputFormat<true>>(buf, std::make_shared<const Block>(sample), params, /*with_names=*/true, /*with_types=*/true, settings);
     }, /*supports_reset_parser=*/ true);
+    factory.registerNumRowsDependOnColumnNamesChecker("RowBinaryWithNamesAndTypesAndDefaults", num_rows_depend_on_header);
 
     factory.setDocumentation("RowBinary", Documentation{
         .description = R"DOCS_MD(
@@ -294,6 +301,7 @@ Boolean values are encoded as a single byte, and can be deserialized similarly t
 
 - `0` is `false`
 - `1` is `true`
+- any other value is read as `true`
 
 ### Float32, Float64 {#float32-float64}
 
@@ -1667,6 +1675,23 @@ void registerRowBinaryWithNamesAndTypesSchemaReader(FormatFactory & factory)
     {
         return std::make_shared<BinaryWithNamesAndTypesSchemaReader>(buf, settings);
     });
+
+    auto get_additional_info = [](const FormatSettings & settings)
+    {
+        return fmt::format("read_json_as_string={}", settings.binary.read_json_as_string);
+    };
+    factory.registerAdditionalInfoForSchemaCacheGetter("RowBinary", get_additional_info);
+    factory.registerAdditionalInfoForSchemaCacheGetter("RowBinaryWithNames", get_additional_info);
+    factory.registerAdditionalInfoForSchemaCacheGetter("RowBinaryWithDefaults", get_additional_info);
+
+    auto get_additional_info_with_types = [](const FormatSettings & settings)
+    {
+        return fmt::format(
+            "read_json_as_string={}, decode_types_in_binary_format={}, with_types_use_header={}",
+            settings.binary.read_json_as_string, settings.binary.decode_types_in_binary_format, settings.with_types_use_header);
+    };
+    factory.registerAdditionalInfoForSchemaCacheGetter("RowBinaryWithNamesAndTypes", get_additional_info_with_types);
+    factory.registerAdditionalInfoForSchemaCacheGetter("RowBinaryWithNamesAndTypesAndDefaults", get_additional_info_with_types);
 }
 
 

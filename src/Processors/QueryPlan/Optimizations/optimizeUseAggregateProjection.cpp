@@ -67,6 +67,7 @@ namespace ErrorCodes
 
 namespace Setting
 {
+    extern const SettingsBool cast_keep_nullable;
     extern const SettingsBool force_optimize_projection;
     extern const SettingsMaxThreads max_threads;
     extern const SettingsBool prefer_optimize_projection;
@@ -197,6 +198,10 @@ static bool doesQueryFilterImplyProjectionWhere(
 {
     if (!projection_where)
         return true;
+    /// the rows of a projection are filtered with the server's `cast_keep_nullable`, and a filter of an enclosing
+    /// query, which can have another value, must have the types that it gives
+    if (context->getSettingsRef()[Setting::cast_keep_nullable] != context->getGlobalContext()->getSettingsRef()[Setting::cast_keep_nullable])
+        return false;
     if (!query_filter_node)
         return false;
 
@@ -228,7 +233,7 @@ static bool doesQueryFilterImplyProjectionWhere(
         bool found = std::any_of(
             query_atoms.begin(),
             query_atoms.end(),
-            [&](const auto * atom) { return matchDAGNodeToAST(atom, proj_conj); });
+            [&](const auto * atom) { return matchDAGNodeToAST(atom, proj_conj) && hasTypesOfContext(*atom, context); });
         if (!found)
             return false;
     }
@@ -241,7 +246,8 @@ static bool doesQueryFilterImplyProjectionWhere(
 static const ActionsDAG::Node * buildResidualFilterNode(
     const ActionsDAG::Node * query_filter_node,
     const ASTPtr & projection_where,
-    ActionsDAG & dag)
+    ActionsDAG & dag,
+    const ContextPtr & context)
 {
     if (!query_filter_node || !projection_where)
         return query_filter_node;
@@ -262,7 +268,7 @@ static const ActionsDAG::Node * buildResidualFilterNode(
         bool matched = std::any_of(
             proj_conjuncts.begin(),
             proj_conjuncts.end(),
-            [&](const ASTPtr & proj_conj) { return matchDAGNodeToAST(atom, proj_conj); });
+            [&](const ASTPtr & proj_conj) { return matchDAGNodeToAST(atom, proj_conj) && hasTypesOfContext(*atom, context); });
         if (!matched)
             residual_atoms.push_back(atom);
     }
@@ -866,14 +872,15 @@ static void addRealAggregateProjectionCandidate(
     const ProjectionDescription & projection,
     AggregateProjectionInfo info,
     size_t max_set_size_for_match,
-    const char * cannot_compute_reason)
+    const char * cannot_compute_reason,
+    const ContextPtr & context)
 {
     /// When the projection has a WHERE, strip the implied conjuncts from the query
     /// filter so that analyzeAggregateProjection does not require the filter column
     /// to be computable from projection keys (it is already satisfied by the projection).
     const auto * original_filter = dag.filter_node;
     if (projection.where_clause_ast && dag.filter_node && dag.dag)
-        dag.filter_node = buildResidualFilterNode(original_filter, projection.where_clause_ast, *dag.dag);
+        dag.filter_node = buildResidualFilterNode(original_filter, projection.where_clause_ast, *dag.dag, context);
 
     if (auto proj_dag = analyzeAggregateProjection(info, dag, query_index, keys, aggregates, max_set_size_for_match))
     {
@@ -918,7 +925,7 @@ static void addRealAggregateProjectionCandidates(
         addRealAggregateProjectionCandidate(
             candidates, dag, query_index, keys, aggregates, *projection,
             getAggregatingProjectionInfo(*projection, *metadata, context, key_virtual_columns),
-            max_set_size_for_match, cannot_compute_reason);
+            max_set_size_for_match, cannot_compute_reason, context);
     }
 }
 
@@ -2162,7 +2169,8 @@ static bool tryUseAggregateProjectionThroughJoin(
         addRealAggregateProjectionCandidate(
             candidates, query, analysis->getIndex(), analysis->getGroupKeys(), aggregates, *projection, std::move(info),
             optimization_settings.max_set_size_for_projection_match,
-            "the projection cannot compute what the join and the aggregation above it read of the table");
+            "the projection cannot compute what the join and the aggregation above it read of the table",
+            context);
 
         if (candidates.real.size() != num_candidates)
             analyses.push_back(std::move(analysis));
