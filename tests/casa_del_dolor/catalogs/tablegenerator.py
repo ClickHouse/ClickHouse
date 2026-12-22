@@ -687,6 +687,18 @@ class IcebergTableGenerator(LakeTableGenerator):
         timestamp_types = (sp.TimestampType,) + (
             (sp.TimestampNTZType,) if hasattr(sp, "TimestampNTZType") else ()
         )
+        string_types = (sp.StringType,) + tuple(
+            getattr(sp, n) for n in ("CharType", "VarcharType") if hasattr(sp, n)
+        )
+        # Iceberg `truncate` takes int, long, decimal, string and binary sources
+        truncate_types = (
+            sp.ByteType,
+            sp.ShortType,
+            sp.IntegerType,
+            sp.LongType,
+            sp.DecimalType,
+            sp.BinaryType,
+        ) + string_types
         flattened_columns = table.flat_columns()
         for k, val in flattened_columns.items():
             # Iceberg cannot partition by container or VARIANT types
@@ -696,20 +708,17 @@ class IcebergTableGenerator(LakeTableGenerator):
                 continue
             res.append(k)
             is_timestamp = isinstance(val, timestamp_types)
-            if (
-                is_timestamp
-                or isinstance(val, sp.DateType)
-                or random.randint(0, 9) == 0
-            ):
-                res.append(f"year({k})")
-                res.append(f"month({k})")
-                res.append(f"day({k})")
-                # `hour` is invalid on DATE columns
-                if is_timestamp or not isinstance(val, sp.DateType):
-                    res.append(f"hour({k})")
-            # bucket count and truncate width must be positive
-            res.append(f"bucket({random.randint(1, 1000)}, {k})")
-            res.append(f"truncate({random.randint(1, 1000)}, {k})")
+            # Time transforms need a DATE or TIMESTAMP source (`hour` a TIMESTAMP). Offer one per call:
+            # a spec with two on the same column (e.g. `year(c), month(c)`) is rejected as redundant
+            if is_timestamp or isinstance(val, sp.DateType):
+                fns = ["year", "month", "day"] + (["hour"] if is_timestamp else [])
+                res.append(f"{random.choice(fns)}({k})")
+            # bucket count and truncate width must be positive; `bucket` also takes DATE and
+            # TIMESTAMP sources, neither takes boolean or floating-point ones
+            if isinstance(val, truncate_types + timestamp_types + (sp.DateType,)):
+                res.append(f"bucket({random.randint(1, 1000)}, {k})")
+            if isinstance(val, truncate_types):
+                res.append(f"truncate({random.randint(1, 1000)}, {k})")
         return res
 
     def add_generated_col(
