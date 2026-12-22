@@ -230,4 +230,4 @@ Java 言語クライアントでは、ログに [SLF4J](https://www.slf4j.org/) 
 | `org.apache.hc.client5.http.headers`<br />`com.clickhouse.shaded.org.apache.hc.client5.http.headers`<br />`com.clickhouse.client.internal.org.apache.hc.client5.http.headers` | `INFO` 以上。本番環境では決して `DEBUG` にしない | Apache HttpClient のヘッダーロガー (本来の名前と、シェーディングされたアーティファクト内での名前) 。`DEBUG` では、`Authorization` と `X-ClickHouse-Key` の認証情報を含む、すべてのリクエストヘッダーとレスポンスヘッダーが書き込まれます ([HTTP wire ログ](#http-wire-logs) を参照) 。                |
 | `org.apache.hc.client5.http.wire`                                                                                                                                             | 設定不要                             | Apache HttpClient の wire ロガー。クライアントは、どのレベルでもこのロガーに書き込みません ([HTTP wire ログ](#http-wire-logs) を参照) 。                                                                                                         |
 
-[変更ログ](https://github.com/ClickHouse/clickhouse-java/blob/main/CHANGELOG.md)
+[変更ログ](https://github.com/ClickHouse/clickhouse-java/releases)
