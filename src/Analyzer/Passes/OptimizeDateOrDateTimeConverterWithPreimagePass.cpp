@@ -66,11 +66,6 @@ struct FloatInterval
 
     [[nodiscard]] bool isEmpty() const { return lower > upper || (lower == upper && !(is_lower_included && is_upper_included)); }
 
-    [[nodiscard]] bool has(Float64 value) const
-    {
-        return (value > lower || (value == lower && is_lower_included)) && (value < upper || (value == upper && is_upper_included));
-    }
-
     /// Is every value of `other`, which is not empty, a value of this interval?
     [[nodiscard]] bool hasAll(const FloatInterval & other) const
     {
@@ -334,13 +329,20 @@ private:
       * a constant and comparisons of the argument of the function with constants. `floor(x) = 3` holds for `x` from 3
       * to 4, which is the preimage of 3, so:
       *     floor(x) = 3 AND x > 10    ->  false
-      *     floor(x) = 3 AND x >= 2    ->  floor(x) = 3
+      *     floor(x) = 3 AND x = 3.5   ->  x = 3.5
       *     floor(x) >= 3 AND x >= 5   ->  x >= 5
       *
-      * The comparison of the function is not replaced by the comparisons of the argument that are equal to it,
-      * `x >= 3 AND x < 4`. The index analysis reads `floor(x) = 3` through the monotonicity of the function already,
-      * and the range is slower to calculate: its two comparisons are two steps of a filter, while `floor` is one
-      * vectorized pass. So a condition is only removed here, never added.
+      * A filter is calculated one operand after another, on the rows that passed the previous operands, so a change
+      * of it must not make any operand see more rows, or do more work for a row. Only two changes are like that.
+      * A filter that cannot hold is `false`. And a comparison of the function is replaced by one comparison of the
+      * argument that implies it, which takes its place if it was written later: it passes the same rows or fewer,
+      * and it is cheaper than the function with a comparison.
+      *
+      * So the comparison of the function is not replaced by the comparisons of the argument that are equal to it,
+      * `x >= 3 AND x < 4`: the index analysis reads `floor(x) = 3` through the monotonicity of the function already,
+      * and two comparisons are two steps of a filter, while `floor` is one vectorized pass. And a comparison of the
+      * argument that follows from the comparison of the function stays: in `x >= 2 AND floor(x) = 3` it rejects rows
+      * before the function is calculated for them.
       *
       * A comparison of the function that is removed stays as a hint for the indexes on the function.
       */
@@ -419,10 +421,12 @@ private:
         if (function_comparisons.empty())
             return;
 
-        /// A comparison of a function either removes comparisons of its argument and stays, or is removed because of
-        /// them. So everything that is removed follows from what stays.
-        std::vector<bool> is_removed(conjuncts.size());
+        /// A comparison of a function that is removed, and the position of the comparison of the argument that takes
+        /// its place, if it was written later.
         std::vector<bool> is_function_removed(conjuncts.size());
+        std::vector<std::optional<size_t>> replacement_of_function(conjuncts.size());
+        /// Where a comparison of an argument is now, if it has taken the place of a comparison of a function.
+        std::vector<std::optional<size_t>> new_position(conjuncts.size());
         bool is_anything_removed = false;
         bool is_always_false = false;
 
@@ -441,14 +445,9 @@ private:
 
             /// The values of the argument that pass its own comparisons, but for `!=`.
             FloatInterval values;
-            bool has_values = false;
             for (const auto & argument_comparison : it->second)
-            {
-                if (argument_comparison.comparator == "notEquals")
-                    continue;
-                values.intersectWith(getIntervalOfComparison(argument_comparison.comparator, argument_comparison.constant));
-                has_values = true;
-            }
+                if (argument_comparison.comparator != "notEquals")
+                    values.intersectWith(getIntervalOfComparison(argument_comparison.comparator, argument_comparison.constant));
 
             auto common = interval;
             common.intersectWith(values);
@@ -463,24 +462,21 @@ private:
             if (is_always_false)
                 break;
 
-            if (has_values && interval.hasAll(values))
-            {
-                is_removed[index] = true;
-                is_function_removed[index] = true;
-                is_anything_removed = true;
-                continue;
-            }
-
+            /// The first comparison of the argument that implies the comparison of the function: `floor(x) = 3 AND x = 3.5`.
             for (const auto & argument_comparison : it->second)
             {
-                const bool is_implied = argument_comparison.comparator == "notEquals"
-                    ? !interval.has(argument_comparison.constant)
-                    : getIntervalOfComparison(argument_comparison.comparator, argument_comparison.constant).hasAll(interval);
-                if (is_implied)
+                if (argument_comparison.comparator == "notEquals"
+                    || !interval.hasAll(getIntervalOfComparison(argument_comparison.comparator, argument_comparison.constant)))
+                    continue;
+
+                is_function_removed[index] = true;
+                is_anything_removed = true;
+                if (new_position[argument_comparison.index].value_or(argument_comparison.index) > index)
                 {
-                    is_removed[argument_comparison.index] = true;
-                    is_anything_removed = true;
+                    replacement_of_function[index] = argument_comparison.index;
+                    new_position[argument_comparison.index] = index;
                 }
+                break;
             }
         }
 
@@ -499,35 +495,28 @@ private:
         QueryTreeNodes index_hints;
         for (size_t i = 0; i < conjuncts.size(); ++i)
         {
-            if (!is_removed[i])
+            if (is_function_removed[i])
             {
-                new_conjuncts.push_back(conjuncts[i]);
-            }
-            else if (is_function_removed[i])
-            {
+                if (replacement_of_function[i])
+                    new_conjuncts.push_back(conjuncts[*replacement_of_function[i]]);
+
                 /// An index on the function itself is still asked through the comparison that is removed.
                 auto index_hint = std::make_shared<FunctionNode>("indexHint");
                 index_hint->getArguments().getNodes().push_back(conjuncts[i]);
                 index_hint->resolveAsFunction(FunctionIndexHint::createImplied());
                 index_hints.push_back(std::move(index_hint));
             }
+            else if (!new_position[i])
+            {
+                new_conjuncts.push_back(conjuncts[i]);
+            }
         }
         new_conjuncts.append_range(index_hints);
 
-        /// A comparison of a function is what is left alone: the comparisons of its argument are removed because of it.
-        QueryTreeNodePtr new_filter;
-        if (new_conjuncts.size() == 1)
-        {
-            new_filter = new_conjuncts.front();
-        }
-        else
-        {
-            auto new_and_node = std::make_shared<FunctionNode>("and");
-            new_and_node->markAsOperator();
-            new_and_node->getArguments().getNodes() = std::move(new_conjuncts);
-            resolveOrdinaryFunctionNodeByName(*new_and_node, "and", getContext());
-            new_filter = std::move(new_and_node);
-        }
+        auto new_filter = std::make_shared<FunctionNode>("and");
+        new_filter->markAsOperator();
+        new_filter->getArguments().getNodes() = std::move(new_conjuncts);
+        resolveOrdinaryFunctionNodeByName(*new_filter, "and", getContext());
 
         if (new_filter->getResultType()->equals(*type) && new_filter->getResultType()->getName() == type->getName())
             filter = std::move(new_filter);
