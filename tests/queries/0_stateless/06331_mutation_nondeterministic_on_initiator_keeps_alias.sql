@@ -14,4 +14,7 @@ SELECT id, s, v FROM t_mutation_alias ORDER BY id;
 ALTER TABLE t_mutation_alias DELETE WHERE (currentDatabase() AS s) != s;
 SELECT count() FROM t_mutation_alias;
 
+ALTER TABLE t_mutation_alias DELETE WHERE toYear(now('UTC' AS s)) > 0 AND s != 'UTC';
+SELECT count() FROM t_mutation_alias;
+
 DROP TABLE t_mutation_alias;

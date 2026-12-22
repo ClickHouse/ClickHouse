@@ -77,6 +77,20 @@ public:
 using FirstNonDeterministicFunctionFinder = InDepthNodeVisitor<FirstNonDeterministicFunctionMatcher, true>;
 using FirstNonDeterministicFunctionData = FirstNonDeterministicFunctionMatcher::Data;
 
+bool containsAliasedExpression(const ASTPtr & ast)
+{
+    if (!ast->tryGetAlias().empty())
+        return true;
+
+    for (const auto & child : ast->children)
+    {
+        if (containsAliasedExpression(child))
+            return true;
+    }
+
+    return false;
+}
+
 /// Executes and replaces with literals
 /// non-deterministic functions in query.
 /// Similar to ExecuteScalarSubqueriesVisitor.
@@ -111,6 +125,10 @@ public:
         /// in scope of query because they are usually constant expressions.
         auto builder = FunctionFactory::instance().get(function.name, data.context);
         if (builder->isDeterministic() || !builder->isDeterministicInScopeOfQuery())
+            return;
+
+        /// The literal cannot keep the aliases defined in the arguments, which may be referenced elsewhere.
+        if (function.arguments && containsAliasedExpression(function.arguments))
             return;
 
         Field field;
