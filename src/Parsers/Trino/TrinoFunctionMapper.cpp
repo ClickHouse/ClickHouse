@@ -683,12 +683,18 @@ const UnorderedMapWithMemoryTracking<String, Rewriter> & getRewriters()
         {
             /// DANGER if unmapped: TO_UNIXTIME in ClickHouse is an alias of parseDateTime.
             requireArguments(function, arguments, 1, 1, "(timestamp)");
-            /// `addSeconds(x, 0)` makes a timestamp of a date and keeps the precision of a `DateTime64`.
-            /// The `if` widens a `Date` to `Date32`, so a date after 2106 does not wrap through the 32-bit `DateTime`.
-            ASTPtr date32 = makeFunctionWithArguments("toDate32", {make_intrusive<ASTLiteral>(UInt64(0))});
-            ASTPtr timestamp = makeFunctionWithArguments("if", {make_intrusive<ASTLiteral>(UInt64(1)), arguments[0], std::move(date32)});
-            node = makeFunctionWithArguments(
-                "toFloat64", {makeFunctionWithArguments("addSeconds", {std::move(timestamp), make_intrusive<ASTLiteral>(UInt64(0))})});
+            /// `addSeconds(x, 0)` makes a timestamp of a date and keeps the precision of a `DateTime64`, but a `Date`
+            /// after 2106 wraps through the 32-bit `DateTime`. `toDateTime64(x, 0)` does not wrap and only drops the
+            /// fraction, so it is taken when the two differ by more than that. Both work per type inside `Variant` and `Dynamic`.
+            ASTPtr seconds = makeFunctionWithArguments(
+                "toFloat64", {makeFunctionWithArguments("addSeconds", {arguments[0], make_intrusive<ASTLiteral>(UInt64(0))})});
+            ASTPtr whole_seconds = makeFunctionWithArguments(
+                "toFloat64", {makeFunctionWithArguments("toDateTime64", {arguments[0], make_intrusive<ASTLiteral>(UInt64(0))})});
+            ASTPtr not_wrapped = makeFunctionWithArguments(
+                "lessOrEquals",
+                {makeFunctionWithArguments("abs", {makeFunctionWithArguments("minus", {seconds, whole_seconds})}),
+                 make_intrusive<ASTLiteral>(UInt64(1))});
+            node = makeFunctionWithArguments("if", {not_wrapped, seconds, whole_seconds});
         }},
         {"from_iso8601_timestamp", [](ASTPtr &, ASTFunction & function, ASTs & arguments)
         {
