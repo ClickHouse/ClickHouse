@@ -1227,19 +1227,16 @@ QueryTreeNodePtr createCastFunction(QueryTreeNodePtr node, DataTypePtr result_ty
     return createResolvedFunction(context, "_CAST", {std::move(node), std::move(type_name_node)});
 }
 
-QueryTreeNodePtr foldConstantCast(const QueryTreeNodePtr & cast_node)
+QueryTreeNodePtr foldConstantFunction(const QueryTreeNodePtr & node, bool all_arguments_are_deterministic)
 {
-    const auto * cast_function = cast_node->as<FunctionNode>();
-    if (!cast_function || !cast_function->isResolved())
-        return cast_node;
-
-    auto function_base = cast_function->getFunction();
+    const auto & function = node->as<FunctionNode &>();
+    auto function_base = function.getFunction();
     if (!function_base || !function_base->isSuitableForConstantFolding())
-        return cast_node;
+        return node;
 
-    auto argument_columns = cast_function->getArgumentColumns();
+    auto argument_columns = function.getArgumentColumns();
     if (!std::all_of(argument_columns.begin(), argument_columns.end(), [](const auto & arg) { return arg.column && isColumnConst(*arg.column); }))
-        return cast_node;
+        return node;
 
     auto result_type = function_base->getResultType();
     auto executable_function = function_base->prepare(argument_columns);
@@ -1249,15 +1246,27 @@ QueryTreeNodePtr foldConstantCast(const QueryTreeNodePtr & cast_node)
 
     const auto * column_const = column ? typeid_cast<const ColumnConst *>(column.get()) : nullptr;
     if (!column_const || column_const->getDataColumn().isDummy())
-        return cast_node;
+        return node;
 
     /// Sanity check mirrored from resolveFunction.
     if (!columnMatchesType(*column, *result_type))
-        return cast_node;
+        return node;
 
-    /// Match resolveFunction's `byteSize() < 1_MiB` guard. A large folded value is left as a `_CAST` function
+    /// Match resolveFunction's `byteSize() < 1_MiB` guard. A large folded value is left as a function
     /// by the shard, so the initiator must not fold it either, otherwise the action-node names diverge again.
     if (column->byteSize() >= 1_MiB)
+        return node;
+
+    const bool is_deterministic = all_arguments_are_deterministic && function_base->isDeterministic();
+
+    return std::make_shared<ConstantNode>(
+        ConstantValue{column_const->getPtr(), std::move(result_type)}, node, is_deterministic);
+}
+
+QueryTreeNodePtr foldConstantCast(const QueryTreeNodePtr & cast_node)
+{
+    const auto * cast_function = cast_node->as<FunctionNode>();
+    if (!cast_function || !cast_function->isResolved())
         return cast_node;
 
     /// Mirror resolveFunction's determinism propagation: a value folded from a non-deterministic source must
@@ -1269,10 +1278,7 @@ QueryTreeNodePtr foldConstantCast(const QueryTreeNodePtr & cast_node)
         if (const auto * argument_constant = argument->as<ConstantNode>())
             all_arguments_are_deterministic &= argument_constant->isDeterministic();
     }
-    const bool is_deterministic = all_arguments_are_deterministic && function_base->isDeterministic();
-
-    return std::make_shared<ConstantNode>(
-        ConstantValue{column_const->getPtr(), std::move(result_type)}, cast_node, is_deterministic);
+    return foldConstantFunction(cast_node, all_arguments_are_deterministic);
 }
 
 ColumnPtr tryGetScalarConstantColumn(const QueryTreeNodePtr & node, const ContextPtr & context)
@@ -2348,6 +2354,38 @@ void removeAliasesRecursive(QueryTreeNodePtr & node)
 
     for (auto & child : node->getChildren())
         removeAliasesRecursive(child);
+}
+
+bool queryTreeNodeContainsNonDeterministicFunction(const QueryTreeNodePtr & node)
+{
+    if (!node)
+        return false;
+
+    if (const auto * constant_node = node->as<ConstantNode>())
+    {
+        if (!constant_node->isDeterministic())
+            return true;
+        if (constant_node->hasSourceExpression() && queryTreeNodeContainsNonDeterministicFunction(constant_node->getSourceExpression()))
+            return true;
+        return false;
+    }
+
+    if (const auto * function_node = node->as<FunctionNode>())
+    {
+        if (function_node->isOrdinaryCall())
+        {
+            if (auto func = function_node->getFunction(); func && !func->isDeterministic())
+                return true;
+        }
+    }
+
+    for (const auto & child : node->getChildren())
+    {
+        if (child && queryTreeNodeContainsNonDeterministicFunction(child))
+            return true;
+    }
+
+    return false;
 }
 
 }

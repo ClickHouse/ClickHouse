@@ -6,7 +6,7 @@
 #include <Parsers/ASTIdentifier.h>
 #include <Common/SipHash.h>
 #include <Common/assert_cast.h>
-
+#include <algorithm>
 
 namespace DB
 {
@@ -61,6 +61,10 @@ void ColumnNode::dumpTreeImpl(WriteBuffer & buffer, FormatState & state, size_t 
 
     buffer << ", column_name: " << column.name << ", result_type: " << column.type->getName();
 
+    if (pushdown_metadata)
+        for (const auto & name : pushdown_metadata->access_check_column_names)
+            buffer << ", access_check_column: " << name;
+
     auto column_source_ptr = source.lock();
     if (column_source_ptr)
         buffer << ", source_id: " << state.getNodeId(column_source_ptr.get());
@@ -77,7 +81,12 @@ void ColumnNode::dumpTreeImpl(WriteBuffer & buffer, FormatState & state, size_t 
 bool ColumnNode::isEqualImpl(const IQueryTreeNode & rhs, CompareOptions /*compare_options*/) const
 {
     const auto & rhs_typed = assert_cast<const ColumnNode &>(rhs);
-    return column.name == rhs_typed.column.name && column.type->equals(*rhs_typed.column.type);
+    if (column.name != rhs_typed.column.name || !column.type->equals(*rhs_typed.column.type))
+        return false;
+    if (static_cast<bool>(pushdown_metadata) != static_cast<bool>(rhs_typed.pushdown_metadata))
+        return false;
+    return !pushdown_metadata
+        || pushdown_metadata->access_check_column_names == rhs_typed.pushdown_metadata->access_check_column_names;
 }
 
 void ColumnNode::updateTreeHashImpl(HashState & hash_state, CompareOptions /*compare_options*/) const
@@ -86,15 +95,37 @@ void ColumnNode::updateTreeHashImpl(HashState & hash_state, CompareOptions /*com
     hash_state.update(column.name);
 
     column.type->updateHash(hash_state);
+
+    if (pushdown_metadata)
+    {
+        hash_state.update(pushdown_metadata->access_check_column_names.size());
+        for (const auto & name : pushdown_metadata->access_check_column_names)
+        {
+            hash_state.update(name.size());
+            hash_state.update(name);
+        }
+    }
+}
+
+void ColumnNode::setPushdownMetadata(VectorWithMemoryTracking<String> names, const IQueryTreeNode & original_lookup)
+{
+    std::sort(names.begin(), names.end());
+    names.erase(std::unique(names.begin(), names.end()), names.end());
+    pushdown_metadata = std::make_unique<PushdownMetadata>(std::move(names), original_lookup.clone());
 }
 
 QueryTreeNodePtr ColumnNode::cloneImpl() const
 {
-    return std::make_shared<ColumnNode>(column, source);
+    auto cloned = std::make_shared<ColumnNode>(column, source);
+    if (pushdown_metadata)
+        cloned->pushdown_metadata = std::make_unique<PushdownMetadata>(*pushdown_metadata);
+    return cloned;
 }
 
 ASTPtr ColumnNode::toASTImpl(const ConvertToASTOptions & options) const
 {
+    if (pushdown_metadata)
+        return pushdown_metadata->original_node->toAST(options);
     std::vector<std::string> column_identifier_parts;
 
     auto column_source = getColumnSourceOrNull();

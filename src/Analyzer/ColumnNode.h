@@ -1,6 +1,8 @@
 #pragma once
 
 #include <Core/NamesAndTypes.h>
+#include <Common/VectorWithMemoryTracking.h>
+#include <span>
 
 #include <Analyzer/IQueryTreeNode.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -139,6 +141,19 @@ public:
         source = source_;
     }
 
+    /// A simplified lookup can eliminate several explicitly referenced columns.
+    /// An alias contributes its own name, never its implementation dependencies.
+    [[nodiscard]] std::span<const String> getAccessCheckColumnNames() const
+    {
+        if (pushdown_metadata)
+            return pushdown_metadata->access_check_column_names;
+        return {&column.name, 1};
+    }
+
+    [[nodiscard]] bool hasPushdownMetadata() const { return pushdown_metadata != nullptr; }
+
+    void setPushdownMetadata(VectorWithMemoryTracking<String> names, const IQueryTreeNode & original_lookup);
+
     [[nodiscard]] DataTypePtr getResultType() const override
     {
         return column.type;
@@ -164,6 +179,13 @@ private:
 
     NameAndTypePair column;
     TableExpressionNodeWeakPtr source;
+    /// The original lookup is a read-only snapshot for `toAST`. Clones can share it.
+    struct PushdownMetadata
+    {
+        VectorWithMemoryTracking<String> access_check_column_names;
+        std::shared_ptr<const IQueryTreeNode> original_node;
+    };
+    std::unique_ptr<PushdownMetadata> pushdown_metadata;
 
     static constexpr size_t expression_child_index = 0;
     static constexpr size_t children_size = expression_child_index + 1;
