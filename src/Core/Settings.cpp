@@ -7875,6 +7875,15 @@ Possible values:
 - 1 - Enabled
 )", 0, \
         {"26.3", false, true, "Enables cache of parquet file metadata."}) \
+    DECLARE(Bool, use_vortex_metadata_cache, true, R"(
+If turned on, a read of a `Vortex` file by the `file` table function, the `File` table engine or an object storage takes the parsed footer of the file (its schema, statistics and layout) from a cache of the server, and puts it there after it reads the footer. The key is the path of the file and a version token, the ETag of an object or the modification time, inode and size of a local file not modified in the last seconds. For an object, the key also has the identity of the credentials of the read, because a hit sends no request with them, and the object is cached only if each request of the read checks its ETag (`s3_validate_etag_on_read`, `azure_validate_etag_on_read`). Credentials without a known identity, such as those of Azure, use the cache only after a request with them has authorized the read. Files in archives, files read through decompression and files smaller than 64 KiB are not cached. See the server settings `vortex_metadata_cache_size` and `vortex_metadata_cache_max_entries`.
+
+Possible values:
+
+- 0 - Disabled
+- 1 - Enabled
+)", 0, \
+        {"27.1", false, true, "New setting to cache the footers of Vortex files."}) \
     DECLARE(Seconds, iceberg_compaction_delay_bias, 60 * 60 * 3, R"(
 Minimum time of delay between 2 background compaction operations.
 )", 0, \
@@ -9066,7 +9075,7 @@ Enable multithreading after evaluating window functions to allow parallel stream
     DECLARE(Bool, query_plan_optimize_lazy_materialization, true, R"(
 Enables the lazy materialization optimization for `ORDER BY ... LIMIT n` queries: the columns that are not needed for sorting and filtering are read only for the `n` rows that remain after `LIMIT`, instead of for all the rows read. This reduces the amount of data read for top-N queries over wide tables.
 
-The optimization is not used if `n` is greater than `query_plan_max_limit_for_lazy_materialization`, or with `LIMIT ... WITH TIES`.
+The optimization is not used if `n` is greater than `query_plan_max_limit_for_lazy_materialization`. For `LIMIT ... WITH TIES`, see `query_plan_lazy_materialization_with_ties`.
 )", 0, \
         {"25.4", false, true, "Added new setting to use query plan for lazy materialization optimisation"}) \
     DECLARE(Bool, query_plan_optimize_lazy_materialization_for_object_storage, true, R"(
@@ -9087,6 +9096,10 @@ again is computed twice, cheaply, above the `LIMIT`, instead of becoming a colum
 in between. Takes effect only if `query_plan_optimize_lazy_materialization` is enabled.
 )", 0, \
         {"26.11", false, true, "New setting to use lazy materialization for `LIMIT n` queries over joins."}) \
+    DECLARE(Bool, query_plan_lazy_materialization_with_ties, true, R"(
+Use lazy materialization for `ORDER BY ... LIMIT n WITH TIES` queries, on one table and over joins. It is used only when the query sorts all the rows it reads, and not when the rows come already sorted, for example from a read in the order of the table's sorting key, because the number of rows after the `LIMIT` has no bound. The lazy read keeps all the rows after the `LIMIT` in memory, and it cannot spill them to disk as the sort can. Takes effect only if `query_plan_optimize_lazy_materialization` is enabled.
+)", 0, \
+        {"27.1", false, true, "New setting to use lazy materialization for `ORDER BY ... LIMIT n WITH TIES` queries."}) \
     DECLARE(UInt64, query_plan_max_limit_for_lazy_materialization, 10000, R"(Control maximum limit value that allows to use query plan for lazy materialization optimization. If zero, there is no limit.
 )", 0, \
         {"25.12", 100, 10000, "Increase the limit after performance improvement"}, \
@@ -11411,6 +11424,8 @@ In `clickhouse-local` it is enabled by default and can be explicitly disabled.
 Allow extracting common expressions from disjunctions in WHERE, PREWHERE, ON, HAVING and QUALIFY expressions. A logical expression like `(A AND B) OR (A AND C)` can be rewritten to `A AND (B OR C)`, which might help to utilize:
 - indices in simple filtering expressions
 - cross to inner join optimization
+
+In WHERE and PREWHERE, the disjuncts that several conjuncts share are also taken out of them if what is left of the conjuncts cannot be true together: `(A OR C) AND (B OR C)` is rewritten to `C` if `A AND B` is always false, for example `(x > 5 OR id = 7) AND (x < 3 OR id = 7)` is rewritten to `id = 7`.
 )", 0, \
         {"25.1", false, true, "Optimize WHERE, PREWHERE, ON, HAVING and QUALIFY expressions by extracting common expressions out from disjunction of conjunctions."}, \
         {"24.12", false, false, "Introduce setting to optimize WHERE, PREWHERE, ON, HAVING and QUALIFY expressions by extracting common expressions out from disjunction of conjunctions."}) \
