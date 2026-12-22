@@ -490,7 +490,9 @@ public:
             for (const auto & read : collectReadsToDistribute(child->children.front()))
                 if (!tables.insert(read.storage_id).second)
                 {
-                    shipSortingIntoBranches(node);
+                    /// Two branches read the same table, so every branch is coordinated separately and the union
+                    /// stays on the initiator. Try to push a sort above it, with or without a limit, into the branches.
+                    pushDownSortingUnderUnion(node);
                     return;
                 }
 
@@ -543,10 +545,10 @@ public:
     }
 
     /// The branches of `union_node` are distributed separately, so a sort above the union would stay on the initiator,
-    /// and the replicas would read their whole share instead of reading in order. Ship the sort, with its limit, in
-    /// every branch, as for a single fragment. A sort that cannot be shipped this way keeps the union on the initiator,
-    /// where its reads can still be in order.
-    void shipSortingIntoBranches(QueryPlan::Node * union_node)
+    /// and the replicas would read their whole share instead of reading in order. Push the sort, with its limit, down
+    /// into every branch, and merge the sorted branches above the union. If the sort cannot be pushed down, the whole
+    /// union stays on the initiator, where its reads can still be in order.
+    void pushDownSortingUnderUnion(QueryPlan::Node * union_node)
     {
         /// The ancestors of the union, from its parent up: a sort above expressions and filters.
         QueryPlan::Node * sorting_node = nullptr;
