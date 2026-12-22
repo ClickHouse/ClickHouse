@@ -47,5 +47,5 @@ RabbitMQ	rabbitmq_password	1
 format_csv_delimiter	,	0	1
 input_format_skip_unknown_fields	1	0	1
 1	0
-IcebergS3	10
+IcebergS3	8
 PaimonS3	0

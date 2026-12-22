@@ -60,8 +60,16 @@ FROM system.engine_settings WHERE engine_name = 'YTsaurus';
 SELECT engine_name, countIf(inherited) FROM system.engine_settings
 WHERE engine_name IN ('IcebergS3', 'PaimonS3')
     AND name IN ('allow_experimental_iceberg_compaction', 'enable_cleanup_old_data_files_compaction',
-        'iceberg_compaction_delay_bias', 'iceberg_compaction_data_cleanup', 'iceberg_compaction_commit_batch_size',
-        'iceberg_compaction_max_rows_in_data_file', 'iceberg_compaction_max_bytes_in_data_file',
-        'iceberg_max_number_datafiles_to_compact', 'iceberg_data_file_size_lower_threshold_compaction',
-        'iceberg_data_file_size_upper_threshold_compaction')
+        'iceberg_compaction_delay_bias', 'iceberg_compaction_data_cleanup', 'iceberg_max_number_datafiles_to_compact',
+        'iceberg_data_file_size_lower_threshold_compaction', 'iceberg_compaction_max_bytes_to_merge',
+        'iceberg_compaction_max_rows_to_merge')
 GROUP BY engine_name ORDER BY engine_name;
+
+-- Of the `Iceberg` and compaction settings, exactly those whose descriptions call them the counterparts of query
+-- settings are inherited: a renamed setting is listed under its new name, an obsolete one, which has no effect, is not.
+SELECT name, inherited, is_obsolete FROM system.engine_settings
+WHERE engine_name = 'IcebergS3'
+    AND (name LIKE 'iceberg%' OR name LIKE '%compaction%'
+        OR description LIKE '%Per-table counterpart of the query-level setting%')
+    AND inherited != (description LIKE '%Per-table counterpart of the query-level setting%')
+ORDER BY name;

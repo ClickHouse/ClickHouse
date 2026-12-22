@@ -1206,7 +1206,7 @@ A setting that a table takes from elsewhere unless its definition states it has 
 - The security and compression settings of `Kafka`, taken from the `kafka` section of the server configuration.
 - `keeper_path` of `S3Queue` and `AzureQueue`, built from the server's `s3queue_default_zookeeper_path` and the table.
 - `min_insert_block_size_rows_for_materialized_views` and `min_insert_block_size_bytes_for_materialized_views` of `S3Queue` and `AzureQueue`, which follow the query settings of the same names.
-- The compaction settings of the `Iceberg` engines, such as `allow_experimental_iceberg_compaction` and `iceberg_compaction_commit_batch_size`, which follow the query settings of the same names.
+- The compaction settings of the `Iceberg` engines, such as `allow_experimental_iceberg_compaction` and `iceberg_compaction_max_bytes_to_merge`, which follow the query settings of the same names.
 
 `WHERE NOT inherited` leaves only the settings whose `value` a new table uses.
 
