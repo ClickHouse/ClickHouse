@@ -598,7 +598,7 @@
     M(IcebergVersionHintUsed, "Number of times version-hint.text has been used.", ValueType::Number) \
     M(IcebergMinMaxIndexPrunedFiles, "Number of skipped files by using MinMax index in Iceberg", ValueType::Number) \
     M(IcebergRuntimeFilterPrunedFiles, "Number of Iceberg data files skipped because their manifest bounds cannot contain a key of a JOIN runtime filter", ValueType::Number) \
-    M(IcebergTopKPrunedFiles, "Number of Iceberg data files of an ORDER BY ... LIMIT read skipped without being opened, because their manifest bound of the sort column was beyond the top-K threshold", ValueType::Number) \
+    M(IcebergTopKPrunedFiles, "Number of Iceberg data files of an ORDER BY ... LIMIT read skipped without being opened, because their manifest bound of the sort column was beyond the top-K threshold (with one `ORDER BY` column, also equal to it)", ValueType::Number) \
     M(JoinBuildTableRowCount, "Total number of rows in the build table for a JOIN operation.", ValueType::Number) \
     M(JoinProbeTableRowCount, "Total number of rows in the probe table for a JOIN operation.", ValueType::Number) \
     M(JoinProbeAmacRows, "Number of hash join probe rows processed by AMAC, including skipped rows (see `enable_amac_in_hash_join`).", ValueType::Number) \

@@ -259,9 +259,7 @@ struct IcebergIterator::TopKFileOrder
     {
         if (file.bound.isNull() || (file.may_have_nulls && (nulls_first || !sort_column_is_nullable)))
             return false;
-        const auto & tracker = *filter->threshold_tracker;
-        /// A value equal to the threshold may still enter the heap by the other sort columns.
-        return tracker.isSet() && !tracker.isValueInsideThreshold(file.bound);
+        return filter->isBeyondThreshold(file.bound);
     }
 
     /// Files without a bound first: they are read anyway. Otherwise the order of the manifest.

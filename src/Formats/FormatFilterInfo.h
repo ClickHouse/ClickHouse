@@ -47,6 +47,10 @@ struct FormatTopKFilterInfo
     String column_name;
     TopKThresholdTrackerPtr threshold_tracker;
     bool single_sort_column = false;
+    /// Whether rows whose values of the sort column all sort no earlier than `bound` cannot improve the result.
+    /// With several sort columns a value equal to the threshold may still tie-break into the heap on the remaining
+    /// columns. With one sort column it cannot while the threshold is backed by rows of the sort this read feeds.
+    [[nodiscard]] bool isBeyondThreshold(const Field & bound) const;
     /// Hash of the planning-time parameters of the TopK (sort column and its type, number of sort
     /// columns, `LIMIT`, direction, NULLS FIRST/LAST, collation). Which row groups the filter lets
     /// through depends on these, so a query condition cache entry written by a TopK read is keyed
