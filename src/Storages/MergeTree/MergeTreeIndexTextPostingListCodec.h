@@ -240,9 +240,9 @@ private:
     /// Decodes one compressed block of `out.size()` row ids into `out` and reconstructs absolute row ids.
     ///
     /// - Delegates the block payload to `block_codec` (bitpacking reads a bits-width byte), which restores the row ids
-    ///   from the stored deltas, starting from `prev_row_id`
+    ///   from the stored deltas, starting from `prev_row_id`, and throws CORRUPTED_DATA if they do not strictly increase
     /// - Updates prev_row_id to the last decoded row id
-    void decodeBlock(std::span<const std::byte> & in, std::span<uint32_t> out);
+    void decodeBlock(std::span<const std::byte> & in, std::span<uint32_t> out, bool is_first_block);
 
     /// Decodes all row id blocks of `segment_data` and appends the row ids to `row_ids`.
     void decodeRowIds(SegmentData & segment_data, PaddedPODArray<UInt32> & row_ids);
