@@ -3,6 +3,8 @@
 #include <Columns/ColumnsNumber.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypesNumber.h>
+#include <Disks/DiskFactory.h>
+#include <Disks/registerDisks.h>
 #include <IO/SharedThreadPools.h>
 #include <Interpreters/MergeTreeTransaction/VersionMetadata.h>
 #include <Parsers/ASTFunction.h>
@@ -58,6 +60,18 @@ struct TableFixture
     explicit TableFixture(bool with_unique_key = false)
     {
         MainThreadStatus::getInstance();
+
+        /// The storage policy of the table creates the disks of the global context on first use, which needs the
+        /// disk types. Death tests run before all other tests, so nothing has registered them yet. Unregistered
+        /// afterwards: the disk tests register them themselves and refuse a type registered twice.
+        const bool register_disks = DiskFactory::instance().getAllRegisteredNames().empty();
+        if (register_disks)
+            registerDisks(/*global_skip_access_check=*/ true);
+        SCOPE_EXIT({
+            if (register_disks)
+                clearDiskRegistry();
+        });
+
         tryRegisterFunctions();
         tryRegisterAggregateFunctions();
         getActivePartsLoadingThreadPool().initializeWithDefaultSettingsIfNotInitialized();
