@@ -32,7 +32,7 @@ namespace ErrorCodes
 }
 
 FunctionNode::FunctionNode(String function_name_)
-    : IQueryTreeNode(children_size)
+    : IQueryTreeNode(QueryTreeNodeType::FUNCTION, children_size)
     , function_name(function_name_)
 {
     children[parameters_child_index] = std::make_shared<ListNode>();
@@ -65,7 +65,7 @@ ColumnsWithTypeAndName FunctionNode::getArgumentColumns() const
         auto * constant = argument->as<ConstantNode>();
         if (isNameOfInFunction(function_name) && i == 1)
         {
-            argument_column.type = std::make_shared<DataTypeSet>();
+            argument_column.type = make_intrusive<DataTypeSet>();
             if (constant)
             {
                 /// Created but not filled for the analysis during function resolution.
