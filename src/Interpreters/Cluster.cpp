@@ -310,6 +310,38 @@ void Clusters::setCluster(const String & cluster_name, const std::shared_ptr<Clu
 }
 
 
+void Clusters::validateHosts(const Poco::Util::AbstractConfiguration & config, const String & config_prefix)
+{
+    /// Walks the keys as `updateClusters` and the `Cluster` constructor do; any other error is left to them.
+    Poco::Util::AbstractConfiguration::Keys cluster_keys;
+    config.keys(config_prefix, cluster_keys);
+    for (const auto & cluster_key : cluster_keys)
+    {
+        const String cluster_prefix = config_prefix + "." + cluster_key;
+        if (config.has(cluster_prefix + ".discovery"))
+            continue;
+
+        Poco::Util::AbstractConfiguration::Keys shard_keys;
+        config.keys(cluster_prefix, shard_keys);
+        for (const auto & shard_key : shard_keys)
+        {
+            const String shard_prefix = cluster_prefix + "." + shard_key;
+            if (startsWith(shard_key, "node"))
+            {
+                getHostFromConfig(config, shard_prefix + ".host");
+            }
+            else if (startsWith(shard_key, "shard"))
+            {
+                Poco::Util::AbstractConfiguration::Keys replica_keys;
+                config.keys(shard_prefix, replica_keys);
+                for (const auto & replica_key : replica_keys)
+                    if (startsWith(replica_key, "replica"))
+                        getHostFromConfig(config, shard_prefix + "." + replica_key + ".host");
+            }
+        }
+    }
+}
+
 void Clusters::updateClusters(const Poco::Util::AbstractConfiguration & new_config, const Settings & settings, const String & config_prefix, Poco::Util::AbstractConfiguration * old_config)
 {
     Poco::Util::AbstractConfiguration::Keys new_config_keys;

@@ -435,6 +435,11 @@ public:
 
     void updateClusters(const Poco::Util::AbstractConfiguration & new_config, const Settings & settings, const String & config_prefix, Poco::Util::AbstractConfiguration * old_config = nullptr);
 
+    /// Throws on a replica host that `Cluster::Address` would reject, without building any cluster.
+    /// A config reload calls it before it replaces the live config: `updateClusters` drops the removed clusters
+    /// before it builds the new ones, so a bad host found there would leave neither the old nor the new clusters.
+    static void validateHosts(const Poco::Util::AbstractConfiguration & config, const String & config_prefix = "remote_servers");
+
     using Impl = std::map<String, ClusterPtr>;
 
     Impl getContainer() const;
