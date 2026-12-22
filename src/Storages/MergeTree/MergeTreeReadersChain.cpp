@@ -907,6 +907,30 @@ Block MergeTreeReadersChain::executeSortingKeyExpressions(const Block & result_h
 
     auto main_block = result_header.cloneWithColumns(read_result.columns);
 
+    /// Keys are compared in the requested types: convert the physical key columns of a part that stores them in another type.
+    NameSet key_column_names;
+    for (const auto & patch_reader : patch_readers)
+    {
+        const auto & patch = patch_reader->getPatchPart();
+        if (patch.mode == PatchMode::MergeOnKey && patch.sorting_key)
+            key_column_names.insert(patch.sorting_key->column_names.begin(), patch.sorting_key->column_names.end());
+    }
+
+    Columns key_columns(read_result.columns.size());
+    for (size_t pos = 0; pos < key_columns.size(); ++pos)
+    {
+        if (key_column_names.contains(result_header.getByPosition(pos).name))
+            key_columns[pos] = read_result.columns[pos];
+    }
+
+    range_readers.front().getReader()->performRequiredConversions(key_columns);
+
+    for (size_t pos = 0; pos < key_columns.size(); ++pos)
+    {
+        if (key_columns[pos])
+            main_block.getByPosition(pos).column = key_columns[pos];
+    }
+
     /// Materialize the sort-key result columns of MergeOnKey patches on `main_block` once per main block.
     for (const auto & patch_reader : patch_readers)
     {

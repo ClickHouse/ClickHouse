@@ -11,6 +11,7 @@
 #include <Columns/ColumnLowCardinality.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <Interpreters/ExpressionActions.h>
+#include <Interpreters/castColumn.h>
 #include <base/range.h>
 #include <Common/Stopwatch.h>
 #include <Common/SipHash.h>
@@ -312,6 +313,16 @@ PatchReadResultPtr MergeTreePatchReaderMergeOnKey::readPatch(const MarkRange & r
     for (const auto & name : patch_part.sorting_key->column_names)
     {
         auto & column = patch_read_result->block.getByName(name);
+
+        if (!patch_part.perform_alter_conversions)
+        {
+            if (auto requested = reader->getColumns().tryGetByName(name); requested && !requested->type->equals(*column.type))
+            {
+                column.column = castColumn(column, requested->type);
+                column.type = requested->type;
+            }
+        }
+
         column.column = recursiveRemoveLowCardinality(removeSpecialRepresentations(column.column->convertToFullColumnIfConst()));
         column.type = recursiveRemoveLowCardinality(column.type);
     }
