@@ -112,6 +112,10 @@ namespace detail
         PaddedPODArray<IColumn::Offset> offsets;
         offsets.reserve(hierarchy_keys_size);
 
+        /// Tail of a row that stopped at a loop is incomplete for other keys of that loop
+        PaddedPODArray<UInt8> offset_ends_in_loop;
+        offset_ends_in_loop.reserve(hierarchy_keys_size);
+
         struct OffsetInArray
         {
             size_t offset_index;
@@ -125,12 +129,14 @@ namespace detail
         {
             auto hierarchy_key = keys[i];
             size_t current_hierarchy_depth = 0;
+            bool ends_in_loop = false;
 
             bool is_key_valid = is_key_valid_func(hierarchy_key);
 
             if (!is_key_valid)
             {
                 offsets.emplace_back(elements.size());
+                offset_ends_in_loop.emplace_back(ends_in_loop);
                 continue;
             }
 
@@ -147,16 +153,22 @@ namespace detail
                     bool is_loop = (offset == offsets.size());
 
                     if (unlikely(is_loop))
+                    {
+                        ends_in_loop = true;
                         break;
+                    }
 
-                    size_t array_element_offset = index.array_element_offset;
+                    if (!offset_ends_in_loop[offset])
+                    {
+                        size_t array_element_offset = index.array_element_offset;
 
-                    size_t previous_offset_size = offsets[static_cast<ssize_t>(offset) - 1];
-                    size_t start_index = previous_offset_size + array_element_offset;
-                    size_t end_index = offsets[offset];
+                        size_t previous_offset_size = offsets[static_cast<ssize_t>(offset) - 1];
+                        size_t start_index = previous_offset_size + array_element_offset;
+                        size_t end_index = offsets[offset];
 
-                    elements.insertFromItself(elements.begin() + start_index, elements.begin() + end_index);
-                    break;
+                        elements.insertFromItself(elements.begin() + start_index, elements.begin() + end_index);
+                        break;
+                    }
                 }
 
                 if (current_hierarchy_depth >= DBMS_HIERARCHICAL_DICTIONARY_MAX_DEPTH)
@@ -175,6 +187,7 @@ namespace detail
             }
 
             offsets.emplace_back(elements.size());
+            offset_ends_in_loop.emplace_back(ends_in_loop);
         }
 
         ElementsAndOffsets result = {std::move(elements), std::move(offsets)};
