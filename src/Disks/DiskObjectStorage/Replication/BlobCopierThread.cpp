@@ -222,13 +222,7 @@ void BlobCopierThread::startup()
 {
     started = true;
 
-    if (!metadata_storage->hasMissingBlobsQueue())
-    {
-        LOG_INFO(log, "Execution is not needed: the metadata storage has nothing to replicate");
-        return;
-    }
-
-    if (enabled)
+    if (enabled && metadata_storage->hasMissingBlobsQueue())
     {
         LOG_INFO(log, "Execution started");
         task->activateAndSchedule();
@@ -243,7 +237,6 @@ void BlobCopierThread::shutdown()
 
 void BlobCopierThread::triggerAndWait()
 {
-    /// The task is never scheduled for such a storage, so waiting for a round to finish would never return.
     if (!metadata_storage->hasMissingBlobsQueue())
         return;
 
