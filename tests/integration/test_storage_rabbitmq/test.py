@@ -1923,6 +1923,7 @@ def test_rabbitmq_headers_virtual_column(rabbitmq_cluster, db, unique):
         CREATE TABLE {db}.rabbitmq_headers (key UInt64)
             ENGINE = RabbitMQ
             SETTINGS rabbitmq_host_port = 'rabbitmq1:5672',
+                     rabbitmq_username = 'root', rabbitmq_password = 'clickhouse',
                      rabbitmq_exchange_name = '{unique}_headers',
                      rabbitmq_flush_interval_ms = 1000,
                      rabbitmq_max_block_size = 100,
@@ -1930,6 +1931,7 @@ def test_rabbitmq_headers_virtual_column(rabbitmq_cluster, db, unique):
         CREATE TABLE {db}.rabbitmq_headers_column (key UInt64, _headers String)
             ENGINE = RabbitMQ
             SETTINGS rabbitmq_host_port = 'rabbitmq1:5672',
+                     rabbitmq_username = 'root', rabbitmq_password = 'clickhouse',
                      rabbitmq_exchange_name = '{unique}_headers_column',
                      rabbitmq_flush_interval_ms = 1000,
                      rabbitmq_max_block_size = 100,
@@ -1937,6 +1939,7 @@ def test_rabbitmq_headers_virtual_column(rabbitmq_cluster, db, unique):
         CREATE TABLE {db}.rabbitmq_headers_nested (key UInt64, _headers Nested(name String, value String))
             ENGINE = RabbitMQ
             SETTINGS rabbitmq_host_port = 'rabbitmq1:5672',
+                     rabbitmq_username = 'root', rabbitmq_password = 'clickhouse',
                      rabbitmq_exchange_name = '{unique}_headers_nested',
                      rabbitmq_flush_interval_ms = 1000,
                      rabbitmq_max_block_size = 100,
