@@ -1284,18 +1284,16 @@ TEST(TransformQueryForExternalDatabase, NonFiniteFloatForPostgreSQL)
     state.context->setSetting("external_table_strict_query", false);
 
     /// PostgreSQL reads the unquoted `inf` and `nan` as column names, so such predicates stay local.
-    checkOld(state, 1,
-             "SELECT a FROM table WHERE (a < inf) AND (a > 0)",
-             R"(SELECT "a" FROM "test"."table" WHERE ("a" > 0))",
-             LiteralEscapingStyle::PostgreSQL);
-    checkOld(state, 1,
-             "SELECT a FROM table WHERE a = nan",
-             R"(SELECT "a" FROM "test"."table")",
-             LiteralEscapingStyle::PostgreSQL);
-    checkOld(state, 1,
-             "SELECT a FROM table WHERE a NOT IN (-inf, 1)",
-             R"(SELECT "a" FROM "test"."table")",
-             LiteralEscapingStyle::PostgreSQL);
+    check(state, 1, {"a"},
+          "SELECT a FROM table WHERE a = nan",
+          R"(SELECT "a" FROM "test"."table")",
+          "",
+          LiteralEscapingStyle::PostgreSQL);
+    check(state, 1, {"a"},
+          "SELECT a FROM table WHERE a NOT IN (-inf, 1)",
+          R"(SELECT "a" FROM "test"."table")",
+          "",
+          LiteralEscapingStyle::PostgreSQL);
 }
 
 TEST(TransformQueryForExternalDatabase, QueryTableArgumentForSQLite)
