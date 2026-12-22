@@ -1,6 +1,8 @@
 #include <Processors/QueryPlan/AdaptivePrewhereStepOrder.h>
 
 #include <Core/Settings.h>
+#include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/Utils.h>
 #include <Functions/FunctionsMiscellaneous.h>
 #include <Functions/logical.h>
 #include <Interpreters/ActionsDAGTraversal.h>
@@ -30,6 +32,48 @@ bool isFunctionNamed(const ActionsDAG::Node * node, std::string_view name)
     return node->type == ActionsDAG::ActionType::FUNCTION && node->function_base && node->function_base->getName() == name;
 }
 
+/// Whether `node` is a runtime filter key that can't throw:
+/// - a column;
+/// - a safe cast of a key between integers, floats and `String`, `Nullable` or `LowCardinality` ones too. `canBeSafelyCast` alone
+///   accepts a cast that throws: it compares `Tuple` elements by position, and `CAST` maps named ones by name;
+/// - a tuple of keys.
+bool isSafeKey(const ActionsDAG::Node * node)
+{
+    node = node->getWithoutAlias();
+    if (node->type == ActionsDAG::ActionType::INPUT)
+        return true;
+    auto is_simple = [](const DataTypePtr & type) { return WhichDataType(removeLowCardinalityAndNullable(type)).isSimple(); };
+    if ((isFunctionNamed(node, "_CAST") || isFunctionNamed(node, "CAST"))
+        && is_simple(node->children.front()->result_type) && is_simple(node->result_type)
+        && canBeSafelyCast(node->children.front()->result_type, node->result_type))
+        return isSafeKey(node->children.front());
+    return isFunctionNamed(node, "tuple") && std::ranges::all_of(node->children, isSafeKey);
+}
+
+/// Whether the condition is a join runtime filter lookup on a key that can't throw, `__applyFilter(filter_id, key)`, alone or inside
+/// the `or(..., isNull(key))` that an ANTI join adds. `canRunOnOtherRows` rejects a lookup: `__applyFilter` doesn't say whether it can
+/// throw, which counts as it can.
+bool isRuntimeFilterLookup(const ActionsDAG::Node * condition)
+{
+    const auto * node = condition->getWithoutAlias();
+    if (isFunctionNamed(node, "or"))
+    {
+        const ActionsDAG::Node * filter = nullptr;
+        for (const auto * child : node->children)
+        {
+            if (isFunctionNamed(child, "__applyFilter") && !filter)
+                filter = child;
+            else if (!isFunctionNamed(child, "isNull") || !isSafeKey(child->children.front()))
+                return false;
+        }
+        if (!filter)
+            return false;
+        node = filter;
+    }
+    return isFunctionNamed(node, "__applyFilter") && node->children.size() == 2 && node->children.front()->column
+        && isSafeKey(node->children.back());
+}
+
 /// Whether the condition may run on rows that another condition would have removed: it can't throw, and its result for a row doesn't
 /// depend on the other rows of the block.
 bool canRunOnOtherRows(const ActionsDAG::Node * condition)
@@ -46,7 +90,7 @@ bool canRunOnOtherRows(const ActionsDAG::Node * condition)
 /// Whether the condition can move: it may run on other rows, and reads only columns the file reads as stored.
 bool isConditionMovable(const ActionsDAG::Node * condition, const NameSet & columns_read_as_stored)
 {
-    return canRunOnOtherRows(condition)
+    return (isRuntimeFilterLookup(condition) || canRunOnOtherRows(condition))
         && allReachableNodes({condition}, [&](const ActionsDAG::Node * node)
         {
             return node->type != ActionsDAG::ActionType::INPUT || columns_read_as_stored.contains(node->result_name);

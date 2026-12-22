@@ -6514,8 +6514,6 @@ public:
 
     bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
-    bool canThrow(const DataTypesWithConstInfo & arguments) const override;
-
     bool hasInformationAboutMonotonicity() const override
     {
         return static_cast<bool>(monotonicity_for_range);

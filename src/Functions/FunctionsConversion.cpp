@@ -7,7 +7,6 @@
 #include <Common/re2.h>
 #include <DataTypes/NullableUtils.h>
 #include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
-#include <DataTypes/Utils.h>
 #include <Interpreters/castColumn.h>
 #include <IO/WriteBufferFromString.h>
 #include <Formats/JSONExtractTree.h>
@@ -481,19 +480,6 @@ ExecutableFunctionPtr FunctionCast::prepare(const ColumnsWithTypeAndName & /*sam
                          " to destination column " + backQuoteIfNeed(diagnostic->column_to));
         throw;
     }
-}
-
-/// A plain cast can't throw when:
-/// - its argument and its result, without `LowCardinality` and `Nullable`, are integers, floats or `String`;
-/// - every value of the argument's type passes it (`canBeSafelyCast`).
-bool FunctionCast::canThrow(const DataTypesWithConstInfo & /*arguments*/) const
-{
-    if (cast_type != CastType::nonAccurate)
-        return true;
-
-    const auto & from_type = getArgumentTypes()[0];
-    const auto is_simple = [](const DataTypePtr & type) { return WhichDataType(removeLowCardinalityAndNullable(type)).isSimple(); };
-    return !is_simple(from_type) || !is_simple(getResultType()) || !canBeSafelyCast(from_type, getResultType());
 }
 
 /// `adaptor` of `function`, which converts the nested column of a `Nullable` source with its null map when `skips_source_nulls`:

@@ -61,13 +61,6 @@ public:
 
     [[nodiscard]] bool isSuitableForConstantFolding() const override { return false; }
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
-    /// With a constant filter id, the key has the type of that filter's keys, so a lookup compares or hashes it as it is stored.
-    [[nodiscard]] std::optional<bool> canThrowIfKnown(const DataTypesWithConstInfo & arguments) const override
-    {
-        if (arguments[0].is_const)
-            return false;
-        return {};
-    }
     [[nodiscard]] size_t getNumberOfArguments() const override { return 2; }
 
     [[nodiscard]] String getSignatureString() const override
