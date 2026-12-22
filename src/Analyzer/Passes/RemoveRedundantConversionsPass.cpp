@@ -9,7 +9,6 @@
 #include <Core/Settings.h>
 
 #include <DataTypes/DataTypeLowCardinality.h>
-#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/IDataType.h>
 
 namespace DB
@@ -32,23 +31,11 @@ bool isRedundantConversion(const FunctionNode & function_node)
     const auto & arguments = function_node.getArguments().getNodes();
     const auto & function_name = function_node.getFunctionName();
 
-    if (function_name == "toString")
-    {
-        if (arguments.size() != 1 || !isString(removeLowCardinalityAndNullable(arguments[0]->getResultType())))
-            return false;
-    }
-    else if (function_name == "ifNull")
-    {
-        /// The other argument is not calculated at all then. Only a constant is dropped: an expression can throw,
-        /// and without it the function could become a constant.
-        if (arguments.size() != 2 || arguments[1]->getNodeType() != QueryTreeNodeType::CONSTANT
-            || canContainNull(*arguments[0]->getResultType()))
-            return false;
-    }
-    else
-    {
+    /// Only `toString`. A redundant `ifNull` or `coalesce` is unwrapped in the analysis of indexes (see `KeyCondition`),
+    /// and not in the query itself: there it would merge `arrayJoin(a)` and `arrayJoin(ifNull(a, []))` into one
+    /// expansion, and a filter would stop matching a key that contains the same `ifNull`.
+    if (function_name != "toString" || arguments.size() != 1 || !isString(removeLowCardinalityAndNullable(arguments[0]->getResultType())))
         return false;
-    }
 
     /// The type is not the same for a GROUP BY key that was made Nullable by `group_by_use_nulls`.
     return isSameType(*function_node.getResultType(), *arguments[0]->getResultType());

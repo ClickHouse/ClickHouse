@@ -1,7 +1,8 @@
--- The conversions that do nothing are removed: `toString` of a string, and `ifNull` with a constant of a value
--- that cannot be NULL. What remains is the value itself, so that the optimizations of a column apply to it,
--- such as the analysis of the primary key. A query that is generated without the knowledge of the types
--- of the columns, like the translation of the LogsQL dialect, has such conversions around every column.
+-- The conversions that do nothing are removed: `toString` of a string. What remains is the value itself, so that
+-- the optimizations of a column apply to it, such as the analysis of the primary key. A query that is generated
+-- without the knowledge of the types of the columns, like the translation of the LogsQL dialect, has such conversions
+-- around every column. `ifNull` of a value that cannot be NULL is left in the query: the analysis of indexes looks
+-- through it by itself.
 
 SET enable_analyzer = 1;
 
@@ -18,7 +19,7 @@ FROM t_conversions ORDER BY n LIMIT 2 FORMAT TSVWithNamesAndTypes;
 SELECT toString(s), ifNull(s, 'x'), ifNull(toString(s), ''), toString(ls), toTypeName(toString(ls)), toString(ns), ifNull(n, 0), ifNull(n = 5, 0)
 FROM t_conversions ORDER BY n LIMIT 2 SETTINGS optimize_redundant_conversions = 0 FORMAT TSVWithNamesAndTypes;
 
-SELECT 'The conversions are removed';
+SELECT 'The conversions are removed, ifNull remains';
 SELECT countIf(explain LIKE '%function_name: toString,%') AS to_string, countIf(explain LIKE '%function_name: ifNull,%') AS if_null
 FROM (EXPLAIN QUERY TREE SELECT toString(s), ifNull(s, 'x'), ifNull(toString(toString(s)), ''), toString(ls), toString(ns), ifNull(n, 0), ifNull(n = 5, 0) FROM t_conversions);
 
@@ -59,3 +60,6 @@ SELECT countIf(explain LIKE '%function_name: toString,%') AS to_string, countIf(
 FROM (EXPLAIN QUERY TREE SELECT ifNull(toString(s), '') FROM t_conversions SETTINGS optimize_redundant_conversions = 0);
 
 DROP TABLE t_conversions;
+
+SELECT 'The query is not changed by ifNull: arrayJoin(a) and arrayJoin(ifNull(a, [])) are two expansions';
+SELECT count() FROM (SELECT [1, 2] AS a) WHERE arrayJoin(a) > 0 AND arrayJoin(ifNull(a, [])) > 0;

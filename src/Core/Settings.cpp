@@ -8167,7 +8167,7 @@ Rewrite `tupleElement(dictGet('dict', ('a', 'b', 'c'), key), 2)` into `dictGet('
 )", 0, \
         {"26.5", false, true, "Rewrite tupleElement(dictGet(..., tuple_of_attrs, ...), N) into a single-attribute dictGet call."}) \
     DECLARE(Bool, optimize_redundant_conversions, true, R"(
-Remove the conversions that do nothing, so that the optimizations of the value itself apply: `toString(x)` if `x` is a string, and `ifNull(x, c)` with a constant `c` if `x` cannot be `NULL`.
+Remove the conversions that do nothing, so that the optimizations of the value itself apply: `toString(x)` if `x` is a string.
 )", 0, \
         {"27.1", false, true, "New setting"}) \
     DECLARE(Bool, optimize_rewrite_like_perfect_affix, true, R"(

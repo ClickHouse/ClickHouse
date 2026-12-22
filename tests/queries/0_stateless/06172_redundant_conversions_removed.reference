@@ -7,8 +7,8 @@ toString(s)	ifNull(s, \'x\')	ifNull(toString(s), \'\')	toString(ls)	toTypeName(t
 String	String	String	LowCardinality(String)	String	Nullable(String)	UInt64	UInt8
 0	0	0	0	LowCardinality(String)	\N	0	0
 1	1	1	1	LowCardinality(String)	1	1	0
-The conversions are removed
-0	0
+The conversions are removed, ifNull remains
+0	4
 The primary key is used
 10
 20
@@ -52,3 +52,5 @@ The keys of ROLLUP and GROUPING SETS remain different expressions
 1
 The setting disables it
 1	1
+The query is not changed by ifNull: arrayJoin(a) and arrayJoin(ifNull(a, [])) are two expansions
+4
