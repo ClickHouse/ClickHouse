@@ -15,6 +15,7 @@ READER="reader_${CLICKHOUSE_DATABASE}"
 function cleanup()
 {
     $CLICKHOUSE_CLIENT -q "SYSTEM DISABLE FAILPOINT alias_read_pause_before_target_lookup"
+    $CLICKHOUSE_CLIENT -q "DROP TABLE IF EXISTS reader_alias, target, replacement, protected"
     $CLICKHOUSE_CLIENT -q "DROP ROW POLICY IF EXISTS p_protected ON ${CLICKHOUSE_DATABASE}.protected"
     $CLICKHOUSE_CLIENT -q "DROP USER IF EXISTS ${READER}"
 }
