@@ -909,7 +909,12 @@ static Int64 sumRecordCounts(const std::vector<ProcessedManifestFileEntryPtr> & 
 
 /// The size a delete file contributes to the `total-files-size` of a snapshot: the blob of a deletion vector,
 /// which may share its Puffin file with other vectors, and the whole file of a position delete file.
-static Int64 sumContentSizes(const std::vector<ProcessedManifestFileEntryPtr> & entries)
+static Int64 sumContentSizes(
+    const std::vector<ProcessedManifestFileEntryPtr> & entries,
+    const ObjectStoragePtr & object_storage,
+    ExternalStorageCache & external_storages,
+    const ContextPtr & context,
+    const PersistentTableComponents & persistent_table_components)
 {
     Int64 result = 0;
     for (const auto & entry : entries)
@@ -918,10 +923,20 @@ static Int64 sumContentSizes(const std::vector<ProcessedManifestFileEntryPtr> & 
         if (parsed_entry.isDeletionVector())
         {
             if (!parsed_entry.content_size_in_bytes)
+            {
+                /// The diagnostic names the delete file, which the user may not be allowed to read.
+                checkPathReadable(
+                    persistent_table_components.table_location,
+                    parsed_entry.file_path_key.serialize(),
+                    object_storage,
+                    external_storages,
+                    context,
+                    persistent_table_components.path_resolver);
                 throw Exception(
                     ErrorCodes::LOGICAL_ERROR,
                     "Iceberg deletion vector in {} has no `content_size_in_bytes`",
                     parsed_entry.file_path_key.serialize());
+            }
             result += *parsed_entry.content_size_in_bytes;
         }
         else
@@ -1111,7 +1126,9 @@ static bool writeMetadataFiles(
         const auto & plan = deletion_vectors->plan;
         removals.position_delete_files = static_cast<Int64>(plan.replaced_deletion_vectors.size() + plan.replaced_position_delete_files.size());
         removals.position_deletes = sumRecordCounts(plan.replaced_deletion_vectors) + sumRecordCounts(plan.replaced_position_delete_files);
-        removals.files_size = sumContentSizes(plan.replaced_deletion_vectors) + sumContentSizes(plan.replaced_position_delete_files);
+        removals.files_size
+            = sumContentSizes(plan.replaced_deletion_vectors, object_storage, external_storages, context, persistent_table_components)
+            + sumContentSizes(plan.replaced_position_delete_files, object_storage, external_storages, context, persistent_table_components);
     }
 
     auto result = MetadataGenerator(metadata, context->getSettingsRef()[Setting::iceberg_metadata_previous_versions_max]).generateNextMetadata(
@@ -1416,6 +1433,15 @@ void validateSnapshotForMutation(
                 const Int64 recorded_value = value.safeGet<Int64>();
                 if (source_type.isInt32()
                     && (recorded_value < std::numeric_limits<Int32>::min() || recorded_value > std::numeric_limits<Int32>::max()))
+                {
+                    /// The diagnostic names the data file, which the user may not be allowed to read.
+                    checkPathReadable(
+                        persistent_table_components.table_location,
+                        file_entry->parsed_entry->file_path_key.serialize(),
+                        object_storage,
+                        external_storages,
+                        context,
+                        persistent_table_components.path_resolver);
                     throw Exception(
                         ErrorCodes::NOT_IMPLEMENTED,
                         "Iceberg DELETE and UPDATE are not supported for this table: data file `{}` has `{}` partition value {}, "
@@ -1424,6 +1450,7 @@ void validateSnapshotForMutation(
                         file_entry->parsed_entry->file_path_key.serialize(),
                         partition_field.partition_name,
                         recorded_value);
+                }
 
                 /// The data file may predate an `int` -> `long` promotion, and Iceberg truncates an `int` in 32-bit arithmetic,
                 /// so a `long` truncation of its rows may give another value.
