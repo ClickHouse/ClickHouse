@@ -3,6 +3,7 @@
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <memory>
 #include <optional>
+#include <ranges>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnSet.h>
 #include <Core/Joins.h>
@@ -550,11 +551,11 @@ public:
     /// union stays on the initiator, where its reads can still be in order.
     void pushDownSortingUnderUnion(QueryPlan::Node * union_node)
     {
-        /// The ancestors of the union, from its parent up: a sort above expressions and filters.
+        /// The ancestors of the union, from its parent up: a sort above expressions and filters. The top frame is the union.
         QueryPlan::Node * sorting_node = nullptr;
-        for (size_t i = stack.size() - 1; i > 0; --i)
+        for (const auto & frame : stack | std::views::reverse | std::views::drop(1))
         {
-            auto * ancestor = stack[i - 1].node;
+            auto * ancestor = frame.node;
             if (typeid_cast<const SortingStep *>(ancestor->step.get()))
             {
                 sorting_node = ancestor;
