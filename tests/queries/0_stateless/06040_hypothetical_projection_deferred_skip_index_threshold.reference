@@ -1,8 +1,0 @@
--- the threshold is in the span, the skip index leaves 1 mark
-verdict: too close to call
-reason: the optimizer compares a projection of up to 100 marks with 200 marks of the base table, and a larger projection with the 1 mark that the skip indexes of the base table leave, so the comparison comes out both ways over `marks_span`
--- the threshold is in the span, the skip index leaves 190 marks, which is more than the span
-verdict: chosen
--- the projections that the twin table read
-skip_index_leaves_less	[]
-skip_index_leaves_more	['p_b']

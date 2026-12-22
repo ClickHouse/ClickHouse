@@ -27,9 +27,7 @@
 namespace DB
 {
 
-class ASTAlterCommand;
 class ASTExpressionList;
-class ASTColumns;
 class ASTFunction;
 class ASTIdentifier;
 class ASTOrderByElement;
@@ -37,8 +35,6 @@ class ASTCreateQuery;
 class ASTInsertQuery;
 class ASTColumnDeclaration;
 class ASTDropQuery;
-class ASTDictionaryLayout;
-class ASTFunctionWithKeyValueArguments;
 class ASTIndexDeclaration;
 class ASTProjectionDeclaration;
 class ASTRefreshStrategy;
@@ -86,21 +82,19 @@ public:
     /// query structure for oracle correctness testing.
     bool oracle_mode = false;
 
-    /// The queries repeating `full_query` on the fuzzed copies of its table (or database)
-    ASTs getQueriesForFuzzedTables(const IAST & ast, std::string_view full_query);
     ASTs getDropQueriesForFuzzedTables(const ASTDropQuery & drop_query);
     void notifyQueryFailed(ASTPtr ast);
 
     static bool isSuitableForFuzzing(const ASTCreateQuery & create);
 
-    [[nodiscard]] UInt64 getSeed() const { return seed; }
+    UInt64 getSeed() const { return seed; }
 
     /// Returns the total number of accumulated AST fragments (column-like + table-like).
-    [[nodiscard]] size_t getAccumulatedStateSize() const { return column_like.size() + table_like.size(); }
+    size_t getAccumulatedStateSize() const { return column_like.size() + table_like.size(); }
 
     /// Returns query parameters collected/generated during the last fuzzMain() call.
     /// Callers should pass these to the execution context via setQueryParameters().
-    [[nodiscard]] const NameToNameMap & getLastQueryParameters() const { return last_query_parameters; }
+    const NameToNameMap & getLastQueryParameters() const { return last_query_parameters; }
 
     void setSeed(const UInt64 new_seed)
     {
@@ -110,9 +104,6 @@ public:
 
     /// When measuring performance, sometimes change settings
     void getRandomSettings(SettingsChanges & settings_changes);
-
-    /// Whether to run an `INSERT` once more as it is, as a client retry does, to exercise insert deduplication
-    [[nodiscard]] bool shouldRetryInsert() { return fuzz_rand() % 10 == 0; }
 
 private:
     template <typename Parser>
@@ -272,12 +263,8 @@ private:
 
     // Various helper functions follow, normally you shouldn't have to call them.
     Field getRandomField(int type);
-    /// A `(key, value)` tuple, the element type of `Map`
-    Field getRandomMapEntry();
     Field fuzzField(Field field);
     ASTPtr getRandomColumnLike();
-    const ASTIdentifier * getRandomColumnIdentifier();
-    String getRandomColumnName();
     /// Builds a fuzzed asterisk/matcher (`*`, `* LIKE/ILIKE '<pattern>'`, `table.*`, `COLUMNS(...)`),
     /// optionally with column transformers, exercising the parser path added in
     /// https://github.com/ClickHouse/ClickHouse/pull/104569.
@@ -341,19 +328,15 @@ private:
     void fuzzWindowFrame(ASTWindowDefinition & def);
     void fuzzWindowDefinition(ASTWindowDefinition & def);
     void fuzzCreateQuery(ASTCreateQuery & create);
-    void fuzzOnCluster(IAST & ast);
+    void swapEngineToCollapsing(ASTStorage & storage, ASTExpressionList * columns_list);
     void fuzzRefreshStrategy(ASTRefreshStrategy & strategy, bool allow_incremental);
-    void fuzzTableStorage(ASTStorage & storage, ASTColumns * columns_list);
+    void fuzzTableStorage(ASTStorage & storage);
     void fuzzExplainQuery(ASTExplainQuery & explain);
     ASTExplainQuery::ExplainKind fuzzExplainKind(ASTExplainQuery::ExplainKind kind = ASTExplainQuery::ExplainKind::QueryPipeline);
     void fuzzExplainSettings(ASTSetQuery & settings_ast, ASTExplainQuery::ExplainKind kind);
-    void fuzzCodecFunction(ASTFunction & codec_fn, bool always = false);
+    void fuzzCodecFunction(ASTFunction & codec_fn);
     void fuzzColumnDeclaration(ASTColumnDeclaration & column);
     void fuzzColumnDeclarationList(ASTExpressionList & columns);
-    /// The `CODEC <path> (...)` entries of a column list, added to a list that has none.
-    void fuzzCodecDeclarations(ASTColumns & columns_list);
-    /// Point a codec target at a subcolumn inside it, or at its parent.
-    void fuzzCodecTarget(String & name);
     ASTPtr makeTextIndexTokenizer();
     String makeTextTokenizerArgument();
     void fuzzIndexDeclaration(ASTIndexDeclaration & index);
@@ -381,24 +364,10 @@ private:
 
     void fuzzTableFunctionName(ASTPtr & table_function);
     void fuzzClusterFunctionArguments(ASTFunction & fn);
-    void fuzzStorageArguments(ASTFunction & fn, ASTSetQuery * engine_settings);
-    String fuzzStructure(const String & structure);
-    String fuzzHivePath(String path);
-    String fuzzQueryText(const String & text, bool is_expression);
-    ASTPtr makeScalarSubquery(ASTPtr expr);
-    void fuzzDictionaryLayout(ASTDictionaryLayout & layout);
-    void fuzzDictionarySource(ASTFunctionWithKeyValueArguments & source);
-    void addQueueSettings(SettingsChanges & changes, bool on_s3);
-    void addMemorySettings(SettingsChanges & changes);
-    void fuzzExistingEngineParameters(ASTStorage & storage);
-    void fuzzProxyDatabaseEngine(ASTStorage & storage);
-    void fuzzStorageDatabaseEngine(ASTStorage & storage);
     void fuzzMergeFunctionArguments(ASTFunction & fn);
     String makeFuzzedLikePattern();
     String makeBraceExpansion();
     String makeRemoteHostDescriptor(bool secure);
-    ASTPtr makeShardingKey();
-    ASTPtr makeLoopbackTableFunction(const ASTs & args);
     void wrapTableAsDistributed(ASTTableExpression & table);
     void callTableAsParameterizedView(ASTTableExpression & table);
     void wrapTableAsMerge(ASTTableExpression & table);
@@ -412,15 +381,10 @@ private:
     ASTPtr addArrayJoinClause();
     ASTPtr generatePredicate();
     void addOrReplacePredicate(ASTSelectQuery * sel, ASTSelectQuery::Expression expr);
-    void addStreamTimeAttribute(ASTSelectQuery & select);
     void fuzzMandatoryPredicate(ASTPtr & predicate, ASTs & children);
-    void fuzzAssignments(ASTs & assignments);
-    void swapDeleteUpdate(ASTAlterCommand & command);
-    ASTPtr fuzzMutationForm(ASTPtr alter);
     void fuzz(ASTs & asts);
     void fuzz(ASTPtr & ast);
     void fuzzChildrenWithAlias(IAST & parent, ASTPtr & aliased_member);
-    void fuzzChildrenAndUpdatePointers(IAST & parent);
     String nextFuzzedTableName(const String & full_name);
     void collectFuzzInfoMain(ASTPtr ast);
     void addTableLike(ASTPtr ast);

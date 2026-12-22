@@ -19,6 +19,8 @@ echo '0' > ${USER_FILES_PATH}/file_8.csv
 echo '0' > ${USER_FILES_PATH}/file_9.csv
 echo '0' > ${USER_FILES_PATH}/file_10.csv
 
+# echo '' > ${USER_FILES_PATH}/file_10.csv
+
 ${CLICKHOUSE_CLIENT} -q "DROP TABLE IF EXISTS t_regex;"
 
 ${CLICKHOUSE_CLIENT} -q "CREATE TABLE t_regex (id UInt64) ENGINE = MergeTree() order by id;"

@@ -7,16 +7,12 @@
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnsNumber.h>
 #include <Common/CurrentThread.h>
-#include <Common/FailPoint.h>
 #include <Common/QueryScope.h>
 #include <Common/DateLUTImpl.h>
 #include <Common/SettingsChanges.h>
 #include <Common/setThreadName.h>
 #include <Common/Stopwatch.h>
 #include <Common/ThreadPool.h>
-#include <Common/ThreadStatus.h>
-#include <Common/UnorderedMapWithMemoryTracking.h>
-#include <Common/saturatedDuration.h>
 #include <Core/ServerSettings.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeFactory.h>
@@ -47,13 +43,11 @@
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <QueryPipeline/QueryPipeline.h>
 #include <Server/IServer.h>
-#include <Server/TCPServer.h>
 #include <Storages/IStorage.h>
 #include <Poco/FileStream.h>
 #include <Poco/StreamCopier.h>
 #include <Poco/Util/LayeredConfiguration.h>
 #include <base/range.h>
-#include <base/scope_guard.h>
 #include <Common/logger_useful.h>
 
 #include <absl/base/log_severity.h>
@@ -82,7 +76,6 @@ namespace Setting
     extern const SettingsString input_format;
     extern const SettingsString output_format;
     extern const SettingsUInt64 interactive_delay;
-    extern const SettingsMaxThreads max_generic_compression_threads;
     extern const SettingsLogsLevel send_logs_level;
     extern const SettingsString send_logs_source_regexp;
     extern const SettingsNonZeroUInt64 max_insert_block_size;
@@ -99,9 +92,9 @@ namespace Setting
 
 namespace ServerSetting
 {
-    extern const ServerSettingsString default_session_user;
     extern const ServerSettingsUInt64 handshake_timeout_milliseconds;
-    extern const ServerSettingsUInt32 listen_backlog;
+    extern const ServerSettingsInt32 max_connections;
+    extern const ServerSettingsString default_session_user;
 }
 
 namespace ErrorCodes
@@ -115,13 +108,7 @@ namespace ErrorCodes
     extern const int NO_DATA_TO_INSERT;
     extern const int SUPPORT_IS_DISABLED;
     extern const int BAD_REQUEST_PARAMETER;
-    extern const int CANNOT_SCHEDULE_TASK;
     extern const int TIMEOUT_EXCEEDED;
-}
-
-namespace FailPoints
-{
-    extern const char grpc_call_start_thread_fail[];
 }
 
 namespace
@@ -679,20 +666,19 @@ namespace
             changed.wait(lock, [this, wanted_value]() { return value == wanted_value; });
         }
 
-        bool waitFor(bool wanted_value, std::chrono::milliseconds timeout) const
-        {
-            std::unique_lock lock{mutex};
-            return changed.wait_for(lock, timeout, [this, wanted_value]() { return value == wanted_value; });
-        }
-
-        /// Like `waitFor`, but a timeout of any length is waited in slices that `wait_for` can take.
+        /// Like `wait`, but at most `timeout_ms` milliseconds. Returns false on timeout.
         bool waitForMilliseconds(bool wanted_value, UInt64 timeout_ms) const
         {
             Stopwatch watch;
+            std::unique_lock lock{mutex};
             for (UInt64 elapsed_ms = 0; elapsed_ms < timeout_ms; elapsed_ms = watch.elapsedMilliseconds())
-                if (waitFor(wanted_value, saturatedMilliseconds(timeout_ms - elapsed_ms)))
+            {
+                /// Waited in slices of at most an hour, so that a huge timeout cannot overflow `wait_for`.
+                auto slice = std::chrono::milliseconds(std::min<UInt64>(timeout_ms - elapsed_ms, 3600 * 1000));
+                if (changed.wait_for(lock, slice, [this, wanted_value]() { return value == wanted_value; }))
                     return true;
-            return false;
+            }
+            return value == wanted_value;
         }
 
     private:
@@ -702,221 +688,18 @@ namespace
     };
 
 
-    /// The responder of a call with the state shared with its fatal error callback.
-    /// The callback captures it by `weak_ptr` and runs on another thread, possibly after the call is destroyed.
-    class CallResponder
-    {
-    public:
-        explicit CallResponder(std::unique_ptr<BaseResponder> responder_) : responder(std::move(responder_)) {}
-
-        Poco::Net::SocketAddress getClientAddress() const
-        {
-            std::lock_guard lock{mutex};
-            return responder->getClientAddress();
-        }
-
-        std::optional<String> getClientHeader(const String & key) const
-        {
-            std::lock_guard lock{mutex};
-            return responder->getClientHeader(key);
-        }
-
-        void setTransportCompression(const TransportCompression & transport_compression)
-        {
-            std::lock_guard lock{mutex};
-            /// Initial metadata cannot change once the call is finished.
-            if (!finished)
-                responder->setTransportCompression(transport_compression);
-        }
-
-        void setLogsQueue(InternalTextLogsQueuePtr logs_queue_)
-        {
-            std::lock_guard lock{mutex};
-            logs_queue = std::move(logs_queue_);
-        }
-
-        /// The logs taken from the queue are sent with the next result.
-        void takeLogsFromQueue()
-        {
-            std::lock_guard lock{mutex};
-            if (logs_queue)
-                addLogsToResult(*logs_queue, unsent_logs);
-        }
-
-        bool hasUnsentLogs() const
-        {
-            std::lock_guard lock{mutex};
-            return unsent_logs.logs_size() != 0;
-        }
-
-        void read(GRPCQueryInfo & query_info, const CompletionCallback & callback)
-        {
-            std::lock_guard lock{mutex};
-            if (!responder || finished)
-            {
-                callback(false);
-                return;
-            }
-            responder->read(query_info, callback);
-        }
-
-        /// Starts sending `result` with the unsent logs. Returns false if the call is finished.
-        /// gRPC allows only one write at a time, so the previous write must be completed, see `waitWritten`.
-        bool startWrite(GRPCResult & result, bool final)
-        {
-            std::lock_guard lock{mutex};
-            if (!responder || finished)
-                return false;
-            startWriteLocked(result, final);
-            return true;
-        }
-
-        void waitWritten() const { sending.wait(false); }
-
-        /// Waits for the pending write at most `timeout_ms` milliseconds, then cancels the call: the write completes with `ok = false`.
-        void waitWrittenOrCancel(UInt64 timeout_ms)
-        {
-            if (sending.waitForMilliseconds(false, timeout_ms))
-                return;
-            {
-                std::lock_guard lock{mutex};
-                if (responder)
-                    responder->cancel();
-            }
-            sending.wait(false);
-        }
-
-        bool failedToSend() const { return failed_to_send; }
-
-        bool isFinished() const
-        {
-            std::lock_guard lock{mutex};
-            return !responder || finished;
-        }
-
-        bool fatalErrorReceived() const { return fatal_error; }
-
-        /// Makes a pending read complete. If the call is finished, the read completes on its own.
-        void cancel()
-        {
-            std::lock_guard lock{mutex};
-            if (responder && !finished)
-                responder->cancel();
-        }
-
-        /// No read may be in progress: its completion tag is owned by the responder. A pending write is canceled.
-        void close()
-        {
-            std::lock_guard lock{mutex};
-            if (responder && sending.get())
-            {
-                /// The pending write completes with `ok = false`.
-                responder->cancel();
-                sending.wait(false);
-            }
-            responder.reset();
-        }
-
-        /// Sends the final `FatalError` result with the remaining logs, and makes the call thread cancel the query.
-        void sendFatalError()
-        {
-            std::unique_lock lock{mutex, fatal_error_lock_timeout};
-            fatal_error = true;
-            if (!lock.owns_lock() || !responder || finished)
-                return;
-            try
-            {
-                if (logs_queue)
-                    addLogsToResult(*logs_queue, unsent_logs);
-                GRPCResult result;
-                result.mutable_exception()->set_name("FatalError");
-                if (!waitWrittenOrCancelLocked())
-                    return;
-                startWriteLocked(result, /* final= */ true);
-                /// A fatal signal terminates the process when this returns.
-                waitWrittenOrCancelLocked();
-            }
-            catch (const std::exception &) // NOLINT(bugprone-empty-catch)
-            {
-            }
-        }
-
-    private:
-        static void addLogsToResult(InternalTextLogsQueue & logs_queue, GRPCResult & result);
-
-        /// `mutex` must be locked. If starting the write throws, nothing is changed.
-        void startWriteLocked(GRPCResult & result, bool final)
-        {
-            result.mutable_logs()->Swap(unsent_logs.mutable_logs());
-            sending.set(true);
-            try
-            {
-                auto callback = [this](bool ok) { onWritten(ok); };
-                if (final)
-                    responder->writeAndFinish(result, {}, callback);
-                else
-                    responder->write(result, callback);
-            }
-            catch (...)
-            {
-                sending.set(false);
-                result.mutable_logs()->Swap(unsent_logs.mutable_logs());
-                throw;
-            }
-            if (final)
-                finished = true;
-        }
-
-        void onWritten(bool ok)
-        {
-            /// Called on queue_thread.
-            if (!ok)
-                failed_to_send = true;
-            sending.set(false);
-        }
-
-        /// `mutex` must be locked. Returns false if the client did not read the pending write in time and the call was canceled.
-        bool waitWrittenOrCancelLocked()
-        {
-            if (sending.waitFor(false, fatal_error_write_timeout))
-                return true;
-            /// The pending write completes with `ok = false`.
-            responder->cancel();
-            sending.wait(false);
-            return false;
-        }
-
-        /// The faulting thread can be the call thread, stopped in the signal handler while it holds `mutex`.
-        static constexpr auto fatal_error_lock_timeout = std::chrono::seconds(1);
-
-        /// For each write, well below the 300 s that the faulting thread waits for the fatal error to be handled.
-        static constexpr auto fatal_error_write_timeout = std::chrono::seconds(10);
-
-        /// Guards `responder`, `finished`, `logs_queue` and `unsent_logs`. Held only for short operations, never while waiting
-        /// for the client, except by `sendFatalError`, for at most `fatal_error_write_timeout` per write.
-        mutable std::timed_mutex mutex;
-        std::unique_ptr<BaseResponder> responder;
-        bool finished = false;
-        InternalTextLogsQueuePtr logs_queue;
-        GRPCResult unsent_logs;
-
-        BoolState sending{false};
-        std::atomic<bool> failed_to_send = false;
-        std::atomic<bool> fatal_error = false;
-    };
-
-
     /// Handles a connection after a responder is started (i.e. after getting a new call).
     class Call // NOLINT(clang-analyzer-optin.performance.Padding)
     {
     public:
-        Call(CallType call_type_, std::shared_ptr<CallResponder> call_responder_, IServer & iserver_, LoggerRawPtr log_);
+        Call(CallType call_type_, std::unique_ptr<BaseResponder> responder_, IServer & iserver_, LoggerRawPtr log_);
+        ~Call();
 
-        void run();
-
-        void cancel() { call_responder->cancel(); }
+        void start(const std::function<void()> & on_finish_call_callback);
 
     private:
+        void run();
+
         void receiveQuery();
         void executeQuery();
 
@@ -928,6 +711,7 @@ namespace
 
         void finishQuery();
         void onException(const Exception & exception);
+        void onFatalError();
         void releaseQueryIDAndSessionID();
         void close();
 
@@ -943,13 +727,13 @@ namespace
         void addTotalsToResult(const Block & totals);
         void addExtremesToResult(const Block & extremes);
         void addProfileInfoToResult(const ProfileInfo & info);
-        void addOutputToResult(bool final);
+        void addLogsToResult();
         void sendResult();
         void throwIfFailedToSendResult();
         void sendException(const Exception & exception);
 
         const CallType call_type;
-        const std::shared_ptr<CallResponder> call_responder;
+        std::unique_ptr<BaseResponder> responder;
         IServer & iserver;
         LoggerRawPtr log = nullptr;
 
@@ -975,6 +759,7 @@ namespace
 
         BlockIO io;
         Progress progress;
+        InternalTextLogsQueuePtr logs_queue;
 
         GRPCQueryInfo query_info; /// We reuse the same messages multiple times.
         GRPCResult result;
@@ -982,6 +767,7 @@ namespace
         bool initial_query_info_read = false;
         bool authenticated = false;
         bool finalize = false;
+        bool responder_finished = false;
         bool cancelled = false;
 
         std::unique_ptr<ReadBuffer> read_buffer;
@@ -1005,11 +791,47 @@ namespace
         GRPCQueryInfo next_query_info_while_reading;
         std::atomic<bool> want_to_cancel = false;
         std::atomic<bool> check_query_info_contains_cancel_only = false;
+        BoolState sending_result{false};
+        std::atomic<bool> failed_to_send_result = false;
+
+        ThreadFromGlobalPool call_thread;
     };
 
-    Call::Call(CallType call_type_, std::shared_ptr<CallResponder> call_responder_, IServer & iserver_, LoggerRawPtr log_)
-        : call_type(call_type_), call_responder(std::move(call_responder_)), iserver(iserver_), log(log_)
+    Call::Call(CallType call_type_, std::unique_ptr<BaseResponder> responder_, IServer & iserver_, LoggerRawPtr log_)
+        : call_type(call_type_), responder(std::move(responder_)), iserver(iserver_), log(log_)
     {
+    }
+
+    Call::~Call()
+    {
+        if (call_thread.joinable())
+            call_thread.join();
+    }
+
+    void Call::start(const std::function<void()> & on_finish_call_callback)
+    {
+        auto runner_function = [this, on_finish_call_callback]
+        {
+            try
+            {
+                run();
+            }
+            catch (...)
+            {
+                tryLogCurrentException("GRPCServer");
+            }
+            on_finish_call_callback();
+        };
+        try
+        {
+            call_thread = ThreadFromGlobalPool(runner_function);
+        }
+        catch (...)
+        {
+            /// Nothing else would finish the call for the client.
+            responder->cancel();
+            throw;
+        }
     }
 
     void Call::run()
@@ -1055,7 +877,7 @@ namespace
         std::string user = query_info.user_name();
         std::string password = query_info.password();
         std::string quota_key = query_info.quota();
-        Poco::Net::SocketAddress user_address = call_responder->getClientAddress();
+        Poco::Net::SocketAddress user_address = responder->getClientAddress();
 
         /// Authentication. The session is created before the empty-user-name check below, so that
         /// a prohibited anonymous attempt is recorded in `system.session_log` as a login failure.
@@ -1084,7 +906,7 @@ namespace
         ClientInfo client_info = session->getClientInfo();
 
         /// Parse the OpenTelemetry traceparent header.
-        auto traceparent = call_responder->getClientHeader("traceparent");
+        auto traceparent = responder->getClientHeader("traceparent");
         if (traceparent)
         {
             String error;
@@ -1094,7 +916,7 @@ namespace
                     "Failed to parse OpenTelemetry traceparent header '{}': {}",
                     traceparent.value(), error);
             }
-            auto tracestate = call_responder->getClientHeader("tracestate");
+            auto tracestate = responder->getClientHeader("tracestate");
             client_info.client_trace_context.tracestate = tracestate.value_or("");
         }
 
@@ -1113,12 +935,7 @@ namespace
         query_context->applySettingsChanges(settings_changes);
 
         query_context->setCurrentQueryId(query_info.query_id());
-        query_scope = QueryScope::create(query_context, /* fatal_error_callback */
-            [weak_call_responder = std::weak_ptr<CallResponder>(call_responder)]
-            {
-                if (auto shared_call_responder = weak_call_responder.lock())
-                    shared_call_responder->sendFatalError();
-            });
+        query_scope = QueryScope::create(query_context, /* fatal_error_callback */ [this]{ onFatalError(); });
 
         /// Set up tracing context for this query on current thread
         thread_trace_context = std::make_unique<OpenTelemetry::TracingContextHolder>("GRPCServer",
@@ -1133,10 +950,9 @@ namespace
         const auto client_logs_level = settings[Setting::send_logs_level];
         if (client_logs_level != LogsLevel::none)
         {
-            auto logs_queue = std::make_shared<InternalTextLogsQueue>();
+            logs_queue = std::make_shared<InternalTextLogsQueue>();
             logs_queue->max_priority = Poco::Logger::parseLevel(client_logs_level.toString());
             logs_queue->setSourceRegexp(settings[Setting::send_logs_source_regexp]);
-            call_responder->setLogsQueue(logs_queue);
             CurrentThread::attachInternalTextLogsQueue(logs_queue, client_logs_level);
         }
 
@@ -1156,7 +972,7 @@ namespace
 
         /// Apply transport compression for this call.
         if (auto transport_compression = TransportCompression::fromQueryInfo(query_info))
-            call_responder->setTransportCompression(*transport_compression);
+            responder->setTransportCompression(*transport_compression);
 
         /// The interactive delay will be used to show progress.
         interactive_delay = settings[Setting::interactive_delay];
@@ -1239,12 +1055,13 @@ namespace
         });
 
         /// Set callbacks to execute function input().
-        query_context->setInputInitializer([this] (ContextPtr context, const ColumnsDescription &, const Block & header)
+        query_context->setInputInitializer([this] (ContextPtr context, const StoragePtr & input_storage)
         {
             if (context != query_context)
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected context in Input initializer");
             input_function_is_used = true;
-            initializePipeline(header);
+            auto metadata_snapshot = input_storage->getInMemoryMetadataPtr(context, false);
+            initializePipeline(metadata_snapshot->getSampleBlock());
         });
 
         query_context->setInputBlocksReaderCallback([this](ContextPtr context) -> Block
@@ -1295,7 +1112,7 @@ namespace
         executor.start();
 
         Block block;
-        while (!isQueryCancelled() && pipeline_executor->pull(block))
+        while (pipeline_executor->pull(block))
         {
             if (!block.empty())
                 executor.push(block);
@@ -1532,11 +1349,11 @@ namespace
         {
             write_buffer = wrapWriteBufferWithCompressionMethod(
                 std::move(write_buffer), output_compression_method, output_compression_level,
-                /*zstd_window_log=*/ 0, query_context->getSettingsRef()[Setting::snappy_mode],
-                DBMS_DEFAULT_BUFFER_SIZE, /* existing_memory */ nullptr, /* alignment */ 0, /* compress_empty */ true,
-                query_context->getSettingsRef()[Setting::max_generic_compression_threads]);
+                /*zstd_window_log=*/ 0, query_context->getSettingsRef()[Setting::snappy_mode]);
             compressing_write_buffer = write_buffer.get();
         }
+
+        auto has_output = [&] { return (nested_write_buffer->position() != output.data()) || (compressing_write_buffer && compressing_write_buffer->offset()); };
 
         output_format_processor = query_context->getOutputFormat(output_format, *write_buffer, header);
         Stopwatch after_send_progress;
@@ -1581,8 +1398,10 @@ namespace
                     after_send_progress.restart();
                 }
 
-                call_responder->takeLogsFromQueue();
-                sendResult();
+                addLogsToResult();
+
+                if (has_output() || result.has_progress() || result.logs_size())
+                    sendResult();
 
                 throwIfFailedToSendResult();
                 if (!check_for_cancel())
@@ -1603,9 +1422,9 @@ namespace
             {
                 throwIfFailedToSendResult();
                 addProgressToResult();
-                call_responder->takeLogsFromQueue();
+                addLogsToResult();
 
-                if (result.has_progress() || call_responder->hasUnsentLogs())
+                if (has_output() || result.has_progress() || result.logs_size())
                     sendResult();
 
                 throwIfFailedToSendResult();
@@ -1622,13 +1441,10 @@ namespace
     void Call::finishQuery()
     {
         finalize = true;
-        /// A cancelled call is finished as a success, and an executor that never started has not cancelled the pipeline.
-        if (cancelled)
-            io.pipeline.cancel();
         io.onFinish();
         addProgressToResult();
         query_scope->logPeakMemoryUsage();
-        call_responder->takeLogsFromQueue();
+        addLogsToResult();
         releaseQueryIDAndSessionID();
         sendResult();
         close();
@@ -1644,18 +1460,16 @@ namespace
 
     void Call::onException(const Exception & exception)
     {
-        /// Stops the format's writing thread before the output buffer is finalized.
-        output_format_processor.reset();
         io.onException();
 
         LOG_ERROR(log, getExceptionMessageAndPattern(exception, send_exception_with_stacktrace));
 
-        if (!call_responder->isFinished())
+        if (responder && !responder_finished)
         {
             try
             {
                 /// Try to send logs to client, but it could be risky too.
-                call_responder->takeLogsFromQueue();
+                addLogsToResult();
             }
             catch (...)
             {
@@ -1677,14 +1491,29 @@ namespace
         close();
     }
 
+    void Call::onFatalError()
+    {
+        if (responder && !responder_finished)
+        {
+            try
+            {
+                result.mutable_exception()->set_name("FatalError");
+                addLogsToResult();
+                sendResult();
+            }
+            catch (const std::exception &) // NOLINT(bugprone-empty-catch)
+            {
+            }
+        }
+    }
+
     void Call::releaseQueryIDAndSessionID()
     {
         /// releaseQueryIDAndSessionID() should be called before sending the final result to the client
         /// because the client may decide to send another query with the same query ID or session ID
         /// immediately after it receives our final result, and it's prohibited to have
         /// two queries executed at the same time with the same query ID or session ID.
-        /// `io` goes as a whole: its callbacks read the process list elements of their contexts.
-        io = {};
+        io.process_list_entries.clear();
         if (query_context)
             query_context->setProcessListElement(nullptr);
         if (session)
@@ -1699,18 +1528,16 @@ namespace
         if (reading_query_info.get())
         {
             /// If the call has not been finished, nothing would complete that read on its own.
-            call_responder->cancel();
+            if (!responder_finished)
+                responder->cancel();
             reading_query_info.wait(false);
         }
 
-        call_responder->close();
+        responder.reset();
         pipeline_executor.reset();
         pipeline = nullptr;
         output_format_processor.reset();
         read_buffer.reset();
-        /// Not finalized when `sendFatalError` finished the call first.
-        if (write_buffer)
-            write_buffer->cancel();
         write_buffer.reset();
         nested_write_buffer = nullptr;
         compressing_write_buffer = nullptr;
@@ -1726,7 +1553,7 @@ namespace
         auto start_reading = [&]
         {
             reading_query_info.set(true);
-            call_responder->read(next_query_info_while_reading, [this](bool ok)
+            responder->read(next_query_info_while_reading, [this](bool ok)
             {
                 /// Called on queue_thread.
                 if (ok)
@@ -1800,9 +1627,10 @@ namespace
         if (reading_query_info.waitForMilliseconds(false, timeout_ms))
             return;
 
-        call_responder->cancel();
+        /// The pending read completes with `ok = false`. Nothing more is written to the cancelled call.
+        responder->cancel();
         reading_query_info.wait(false);
-        call_responder->close();
+        responder_finished = true;
         throw Exception(ErrorCodes::TIMEOUT_EXCEEDED,
             "Handshake timeout exceeded ({} milliseconds): the initial QueryInfo was not received, see the `handshake_timeout_milliseconds` server setting",
             timeout_ms);
@@ -1826,7 +1654,7 @@ namespace
             return true;
         }
 
-        if (want_to_cancel || call_responder->fatalErrorReceived())
+        if (want_to_cancel)
         {
             LOG_INFO(log, "Query cancelled");
             cancelled = true;
@@ -1885,9 +1713,7 @@ namespace
         std::unique_ptr<WriteBuffer> buf = std::make_unique<WriteBufferFromVector<PODArray<char>>>(memory);
         buf = wrapWriteBufferWithCompressionMethod(
             std::move(buf), output_compression_method, output_compression_level,
-            /*zstd_window_log=*/ 0, query_context->getSettingsRef()[Setting::snappy_mode],
-            DBMS_DEFAULT_BUFFER_SIZE, /* existing_memory */ nullptr, /* alignment */ 0, /* compress_empty */ true,
-            query_context->getSettingsRef()[Setting::max_generic_compression_threads]);
+            /*zstd_window_log=*/ 0, query_context->getSettingsRef()[Setting::snappy_mode]);
         auto format = query_context->getOutputFormat(output_format, *buf, totals);
         format->write(materializeBlock(totals));
         format->finalize();
@@ -1907,9 +1733,7 @@ namespace
         std::unique_ptr<WriteBuffer> buf = std::make_unique<WriteBufferFromVector<PODArray<char>>>(memory);
         buf = wrapWriteBufferWithCompressionMethod(
             std::move(buf), output_compression_method, output_compression_level,
-            /*zstd_window_log=*/ 0, query_context->getSettingsRef()[Setting::snappy_mode],
-            DBMS_DEFAULT_BUFFER_SIZE, /* existing_memory */ nullptr, /* alignment */ 0, /* compress_empty */ true,
-            query_context->getSettingsRef()[Setting::max_generic_compression_threads]);
+            /*zstd_window_log=*/ 0, query_context->getSettingsRef()[Setting::snappy_mode]);
         auto format = query_context->getOutputFormat(output_format, *buf, extremes);
         format->write(materializeBlock(extremes));
         format->finalize();
@@ -1930,45 +1754,11 @@ namespace
         stats.set_rows_before_aggregation(info.getRowsBeforeAggregation());
     }
 
-    void Call::addOutputToResult(bool final)
+    void Call::addLogsToResult()
     {
-        /// The output format can write to the buffer from another thread, and a failed write cancels the buffer,
-        /// so the buffer is checked and copied under the format's writing lock.
-        std::unique_lock<std::mutex> writing_lock;
-        if (output_format_processor)
-            writing_lock = output_format_processor->lockWriting();
-
-        /// A canceled buffer holds incomplete output which can be neither finalized nor sent.
-        if (!write_buffer || write_buffer->isCanceled())
+        if (!logs_queue)
             return;
 
-        size_t output_size = 0;
-        if (final)
-        {
-            if (compressing_write_buffer)
-                LOG_DEBUG(log, "Compressing final {} bytes", compressing_write_buffer->offset());
-            write_buffer->finalize();
-            output_size = output.size();
-        }
-        else
-        {
-            if (compressing_write_buffer && compressing_write_buffer->offset())
-            {
-                LOG_DEBUG(log, "Compressing {} bytes", compressing_write_buffer->offset());
-                compressing_write_buffer->sync();
-            }
-            output_size = nested_write_buffer->position() - output.data();
-        }
-
-        if (output_size)
-        {
-            result.mutable_output()->assign(output.data(), output_size);
-            nested_write_buffer->restart(); /// We're going to reuse the same buffer again for next block of data.
-        }
-    }
-
-    void CallResponder::addLogsToResult(InternalTextLogsQueue & logs_queue, GRPCResult & result)
-    {
         static_assert(::clickhouse::grpc::LOG_NONE        == 0);
         static_assert(::clickhouse::grpc::LOG_FATAL       == static_cast<int>(Poco::Message::PRIO_FATAL));
         static_assert(::clickhouse::grpc::LOG_CRITICAL    == static_cast<int>(Poco::Message::PRIO_CRITICAL));
@@ -1981,7 +1771,7 @@ namespace
         static_assert(::clickhouse::grpc::LOG_TEST        == static_cast<int>(Poco::Message::PRIO_TEST));
 
         MutableColumns columns;
-        while (logs_queue.tryPop(columns))
+        while (logs_queue->tryPop(columns))
         {
             if (columns.empty() || columns[0]->empty())
                 continue;
@@ -2015,7 +1805,7 @@ namespace
     void Call::sendResult()
     {
         /// gRPC doesn't allow to write anything to a finished responder.
-        if (call_responder->isFinished())
+        if (responder_finished)
             return;
 
         /// If output is not streaming then only the final result can be sent.
@@ -2023,24 +1813,68 @@ namespace
         if (!send_final_message && !isOutputStreaming(call_type))
             return;
 
-        addOutputToResult(send_final_message);
+        /// Copy output to `result.output`, with optional compressing.
+        if (write_buffer)
+        {
+            size_t output_size = 0;
+            if (send_final_message)
+            {
+                if (compressing_write_buffer)
+                    LOG_DEBUG(log, "Compressing final {} bytes", compressing_write_buffer->offset());
+                write_buffer->finalize();
+                output_size = output.size();
+            }
+            else
+            {
+                if (compressing_write_buffer && compressing_write_buffer->offset())
+                {
+                    LOG_DEBUG(log, "Compressing {} bytes", compressing_write_buffer->offset());
+                    compressing_write_buffer->sync();
+                }
+                output_size = nested_write_buffer->position() - output.data();
+            }
 
-        if (!send_final_message && result.output().empty() && result.totals().empty() && result.extremes().empty() && !call_responder->hasUnsentLogs()
+            if (output_size)
+            {
+                result.mutable_output()->assign(output.data(), output_size);
+                nested_write_buffer->restart(); /// We're going to reuse the same buffer again for next block of data.
+            }
+        }
+
+        if (!send_final_message && result.output().empty() && result.totals().empty() && result.extremes().empty() && !result.logs_size()
             && !result.has_progress() && !result.has_stats() && !result.has_exception() && !result.cancelled())
             return; /// Nothing to send.
 
         /// Wait for previous write to finish.
         /// (gRPC doesn't allow to start sending another result while the previous is still being sending.)
-        Stopwatch client_reading_watch;
-        call_responder->waitWritten();
-        waited_for_client_reading += client_reading_watch.elapsedNanoseconds();
+        if (sending_result.get())
+        {
+            Stopwatch client_reading_watch;
+            sending_result.wait(false);
+            waited_for_client_reading += client_reading_watch.elapsedNanoseconds();
+        }
         throwIfFailedToSendResult();
 
-        Stopwatch client_reading_final_watch;
-        if (!call_responder->startWrite(result, send_final_message))
-            return;
-
+        /// Start sending the result.
         LOG_DEBUG(log, "Sending {} result to the client: {}", (send_final_message ? "final" : "intermediate"), getResultDescription(result));
+
+        sending_result.set(true);
+        auto callback = [this](bool ok)
+        {
+            /// Called on queue_thread.
+            if (!ok)
+                failed_to_send_result = true;
+            sending_result.set(false);
+        };
+
+        Stopwatch client_reading_final_watch;
+        if (send_final_message)
+        {
+            responder_finished = true;
+            responder->writeAndFinish(result, {}, callback);
+        }
+        else
+            responder->write(result, callback);
 
         /// gRPC has already retrieved all data from `result`, so we don't have to keep it.
         result.Clear();
@@ -2050,10 +1884,12 @@ namespace
             /// Wait until the result is actually sent.
             /// A client that has not authenticated must not hold the call's thread by not taking its error.
             const UInt64 timeout_ms = authenticated ? 0 : iserver.context()->getServerSettings()[ServerSetting::handshake_timeout_milliseconds];
-            if (timeout_ms)
-                call_responder->waitWrittenOrCancel(timeout_ms);
-            else
-                call_responder->waitWritten();
+            if (timeout_ms && !sending_result.waitForMilliseconds(false, timeout_ms))
+            {
+                /// The pending write completes with `ok = false`.
+                responder->cancel();
+            }
+            sending_result.wait(false);
             waited_for_client_reading += client_reading_final_watch.elapsedNanoseconds();
             throwIfFailedToSendResult();
             LOG_TRACE(log, "Final result has been sent to the client");
@@ -2062,7 +1898,7 @@ namespace
 
     void Call::throwIfFailedToSendResult()
     {
-        if (call_responder->failedToSend())
+        if (failed_to_send_result)
             throw Exception(ErrorCodes::NETWORK_ERROR, "Failed to send result to the client");
     }
 
@@ -2085,7 +1921,7 @@ public:
     explicit Runner(GRPCServer & owner_)
         : owner(owner_)
         , log(owner.log)
-        , max_waiting_calls(owner.iserver.context()->getServerSettings()[ServerSetting::listen_backlog])
+        , max_calls(static_cast<size_t>(std::max<Int32>(owner.iserver.context()->getServerSettings()[ServerSetting::max_connections], 1)))
     {
     }
 
@@ -2128,18 +1964,6 @@ public:
         std::lock_guard lock{mutex};
         should_stop = true;
 
-        /// Drop the calls that wait for a thread: other servers can hold every thread until a later phase of the shutdown.
-        for (auto & [call, pending] : waiting_calls)
-        {
-            std::lock_guard pending_lock{pending->mutex};
-            if (!pending->call)
-                continue; /// Its job has taken it.
-            pending->call = nullptr;
-            call->cancel();
-            current_calls.erase(call);
-        }
-        waiting_calls.clear();
-
         if (current_calls.empty())
         {
             /// If there are no current calls then we call shutdownQueue() to signal the queue to stop waiting for next events.
@@ -2157,22 +1981,9 @@ public:
         return current_calls.size();
     }
 
-    size_t getNumCurrentThreads() const
-    {
-        std::lock_guard lock{mutex};
-        return current_calls.size() - std::min(current_calls.size(), waiting_calls.size());
-    }
-
     size_t getNumRefusedCalls() const { return num_refused_calls; }
 
 private:
-    /// Shared by a waiting call's job and the runner, so that the job of a dropped call ends without using the runner.
-    struct PendingCall
-    {
-        std::mutex mutex;
-        Call * call = nullptr;
-    };
-
     void startReceivingNewCalls()
     {
         std::lock_guard lock{mutex};
@@ -2199,99 +2010,45 @@ private:
             return;
         makeResponderForNewCall(call_type);
         if (responder_started_ok)
-            startCall(call_type, std::move(responder));
-    }
-
-    void startCall(CallType call_type, std::unique_ptr<BaseResponder> responder)
-    {
-        /// `mutex` is already locked. An exception here would stop the queue thread, and with it every other call.
-        std::shared_ptr<CallResponder> call_responder;
-        Call * new_call_ptr = nullptr;
-        try
         {
-            if (waiting_calls.size() >= max_waiting_calls)
+            /// Connection established and the responder has been started.
+            /// So we pass this responder to a Call and make another responder for next connection.
+            /// Each call holds a thread of the global pool, also before the client authenticates.
+            if (current_calls.size() >= max_calls)
             {
                 ++num_refused_calls;
                 responder->cancel();
-                LOG_WARNING(log, "Refusing call {}: {} calls wait for a thread, which is the `listen_backlog` limit",
-                    getCallName(call_type), waiting_calls.size());
+                LOG_WARNING(log, "Refusing call {}: {} calls are running, which is the `max_connections` limit",
+                    getCallName(call_type), current_calls.size());
                 return;
             }
 
-            auto pending = std::make_shared<PendingCall>();
-            call_responder = std::make_shared<CallResponder>(std::move(responder));
-            auto new_call = std::make_unique<Call>(call_type, call_responder, owner.iserver, owner.log);
-            new_call_ptr = current_calls.emplace(new_call.get(), std::move(new_call)).first->first;
-            pending->call = new_call_ptr;
-            waiting_calls.emplace(new_call_ptr, pending);
-
-            fiu_do_on(FailPoints::grpc_call_start_thread_fail,
+            auto new_call = std::make_unique<Call>(call_type, std::move(responder), owner.iserver, owner.log);
+            auto * new_call_ptr = new_call.get();
+            current_calls[new_call_ptr] = std::move(new_call);
+            try
             {
-                throw Exception(ErrorCodes::CANNOT_SCHEDULE_TASK, "Cannot schedule a task: failpoint `grpc_call_start_thread_fail`");
-            });
-
-            auto job = [self = this, pending]
+                new_call_ptr->start([this, new_call_ptr]() { onFinishCall(new_call_ptr); });
+            }
+            catch (...)
             {
-                Call * call = nullptr;
-                {
-                    std::lock_guard pending_lock{pending->mutex};
-                    call = std::exchange(pending->call, nullptr);
-                }
-                /// Dropped by `stop`: the runner can be destroyed already.
-                if (call)
-                    self->serveCall(call);
-            };
-            if (!owner.thread_pool.trySchedule(std::move(job)))
-                throw Exception(ErrorCodes::CANNOT_SCHEDULE_TASK, "Cannot schedule a thread for the call");
-        }
-        catch (...)
-        {
-            tryLogCurrentException(log, "Cannot start a call");
-            ++num_refused_calls;
-            /// Nothing else would finish the call for the client.
-            if (call_responder)
-                call_responder->cancel();
-            else if (responder)
-                responder->cancel(); /// NOLINT(bugprone-use-after-move): null once moved into `call_responder`
-            if (new_call_ptr)
-            {
-                /// No job holds it: scheduling failed or was not reached.
-                waiting_calls.erase(new_call_ptr);
+                /// An exception here would stop the queue thread, and with it every other call.
+                tryLogCurrentException(log, "Cannot start a call");
+                ++num_refused_calls;
                 current_calls.erase(new_call_ptr);
             }
         }
     }
 
-    void serveCall(Call * call)
-    {
-        SCOPE_EXIT({ onFinishCall(call); });
-        {
-            std::lock_guard lock{mutex};
-            waiting_calls.erase(call);
-        }
-        try
-        {
-            ThreadStatus thread_status;
-            const auto & global_pool = GlobalThreadPool::instance();
-            if (unlikely(global_pool.global_profiler_real_time_period_ns != 0 || global_pool.global_profiler_cpu_time_period_ns != 0))
-                thread_status.initGlobalProfiler(
-                    global_pool.global_profiler_real_time_period_ns, global_pool.global_profiler_cpu_time_period_ns);
-            call->run();
-        }
-        catch (...)
-        {
-            tryLogCurrentException(log, "Cannot serve a call");
-            call->cancel();
-        }
-    }
-
     void onFinishCall(Call * call)
     {
-        /// Called on the call's thread, as its last access to the `call` and to the runner. Here we only move the `call`
-        /// from `current_calls` to `finished_calls` (no allocation), and run() will actually destroy the `call`.
+        /// Called on call_thread. That's why we can't destroy the `call` right now
+        /// (thread can't join to itself). Thus here we only move the `call` from
+        /// `current_calls` to `finished_calls` and run() will actually destroy the `call`.
         std::lock_guard lock{mutex};
-        waiting_calls.erase(call);
-        finished_calls.insert(current_calls.extract(call));
+        auto it = current_calls.find(call);
+        finished_calls.push_back(std::move(it->second));
+        current_calls.erase(it);
     }
 
     void run()
@@ -2339,20 +2096,18 @@ private:
     ThreadFromGlobalPool queue_thread;
     bool queue_is_shut_down = false;
     std::vector<std::unique_ptr<BaseResponder>> responders_for_new_calls;
-    const size_t max_waiting_calls;
     std::map<Call *, std::unique_ptr<Call>> current_calls;
-    std::map<Call *, std::unique_ptr<Call>> finished_calls;
-    UnorderedMapWithMemoryTracking<Call *, std::shared_ptr<PendingCall>> waiting_calls;
-    std::atomic<size_t> num_refused_calls = 0;
+    std::vector<std::unique_ptr<Call>> finished_calls;
     bool should_stop = false;
+    const size_t max_calls;
+    std::atomic<size_t> num_refused_calls = 0;
     mutable std::mutex mutex;
 };
 
 
-GRPCServer::GRPCServer(IServer & iserver_, const Poco::Net::SocketAddress & address_to_listen_, TCPServerThreadPool & thread_pool_)
+GRPCServer::GRPCServer(IServer & iserver_, const Poco::Net::SocketAddress & address_to_listen_)
     : iserver(iserver_)
     , address_to_listen(address_to_listen_)
-    , thread_pool(thread_pool_)
     , log(getRawLogger("GRPCServer"))
     , runner(std::make_unique<Runner>(*this))
 {}
@@ -2394,11 +2149,6 @@ void GRPCServer::stop()
 size_t GRPCServer::currentConnections() const
 {
     return runner->getNumCurrentCalls();
-}
-
-size_t GRPCServer::currentThreads() const
-{
-    return runner->getNumCurrentThreads();
 }
 
 size_t GRPCServer::refusedConnections() const

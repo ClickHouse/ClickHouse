@@ -12,6 +12,7 @@
 #include <Interpreters/InterpreterCreateQuery.h>
 #include <Interpreters/ExpressionAnalyzer.h>
 #include <memory>
+#include <mutex>
 
 
 namespace DB
@@ -83,13 +84,8 @@ public:
         std::unique_ptr<MaterializedPostgreSQLSettings> replication_settings);
 
     String getName() const override { return "MaterializedPostgreSQL"; }
-    bool hasUnreplicatedTableDataOnDisk() const override { return true; }
 
     void shutdown(bool is_drop) override;
-
-    /// A standalone table stops its replication here and keeps the nested table writable until `shutdown`.
-    void stopBackgroundWrites() override;
-    bool hasBackgroundWrites() const override { return !is_materialized_postgresql_database; }
 
     /// Used only for single MaterializedPostgreSQL storage.
     void dropInnerTableIfAny(bool sync, ContextPtr local_context) override;
@@ -110,7 +106,6 @@ public:
     bool supportedPrewhereColumnsIncludeSubcolumns() const override;
     bool supportsSubcolumns() const override;
     bool supportsOptimizationToSubcolumns() const override;
-    bool supportsSubcolumnOptimizationWithFinal() const override;
     bool hasBucketedMapSerialization() const override;
 
     ColumnSizeByName getColumnSizes() const override;
@@ -208,6 +203,9 @@ private:
     /// Save nested storageID to be able to fetch it. It is set once nested is created and will be
     /// updated only when nested is reloaded or renamed.
     std::optional<StorageID> nested_table_id;
+    /// The nested table with its UUID, found by the first attempt of `dropInnerTableIfAny` (empty if there was none),
+    /// so that a later attempt does not drop another table that took its name.
+    std::optional<StorageID> nested_table_id_to_drop TSA_GUARDED_BY(replication_handler_mutex);
 
     /// Needed only for the case of single MaterializedPostgreSQL storage - in order to make
     /// delayed storage forwarding into replication handler.

@@ -12,7 +12,6 @@
 
 #include <algorithm>
 #include <vector>
-#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -98,7 +97,7 @@ ASTPtr findOwningChild(const IAST & owner, const IAST * raw)
 template <typename Visitor>
 void visitAllNodes(const ASTPtr & ast, Visitor && visit)
 {
-    VectorWithMemoryTracking<IAST *> nodes_to_process{ast.get()};
+    std::vector<IAST *> nodes_to_process{ast.get()};
     while (!nodes_to_process.empty())
     {
         auto * node = nodes_to_process.back();
@@ -220,14 +219,15 @@ void removeSettingsFromQuery(const ASTPtr & ast, std::span<const std::string_vie
             if (auto * backup_query = node.as<ASTBackupQuery>())
             {
                 /// BACKUP/RESTORE store their core settings in `settings` (not the inherited
-                /// `settings_ast`); applySettingsFromQuery's backup branch reads it via
-                /// extractCoreSettingsFromQuery.
+                /// `settings_ast`), and it is not registered in `children`, so the traversal would never
+                /// reach it; applySettingsFromQuery's backup branch reads it via extractCoreSettingsFromQuery.
+                /// Reach it directly and reset the slot (not via IAST::reset, which expects a child).
                 if (backup_query->settings)
                     if (auto * set_query = backup_query->settings->as<ASTSetQuery>())
                     {
                         stripMatchingNamesFromSetQuery(*set_query, is_stripped);
                         if (isEmptySetQuery(*set_query))
-                            detachChild(*backup_query, backup_query->settings);
+                            backup_query->settings.reset();
                     }
             }
         });

@@ -26,10 +26,7 @@
 #include <Storages/SelectQueryInfo.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/StorageMaterializedView.h>
-#include <Storages/StreamingSQLSecurity.h>
-#include <Storages/AlterCommands.h>
 #include <Storages/checkAndGetLiteralArgument.h>
-#include <Common/CurrentThread.h>
 #include <Common/Exception.h>
 #include <Common/Macros.h>
 #include <Common/StringUtils.h>
@@ -86,10 +83,9 @@ namespace
 {
     const auto MAX_THREAD_WORK_DURATION_MS = 60000;
 
-    ContextMutablePtr configureContext(ContextPtr context, const FileLogSettings & filelog_settings)
+    ContextMutablePtr configureContext(ContextPtr context)
     {
         auto new_context = Context::createCopy(context);
-        new_context->applySettingsChanges(filelog_settings.getFormatSettings());
         /// It does not make sense to use auto detection here, since the format
         /// will be reset for each message, plus, auto detection takes CPU
         /// time.
@@ -119,7 +115,7 @@ public:
     {
     }
 
-    [[nodiscard]] String getName() const override { return "ReadFromStorageFileLog"; }
+    String getName() const override { return "ReadFromStorageFileLog"; }
 
 private:
     Pipe makePipe() final
@@ -145,7 +141,7 @@ private:
             return Pipe(std::make_unique<NullSource>(std::make_shared<const Block>(header)));
         }
 
-        auto modified_context = configureContext(getContext(), *file_log.filelog_settings);
+        auto modified_context = configureContext(getContext());
 
         auto max_streams_number = std::min<UInt64>((*file_log.filelog_settings)[FileLogSetting::max_threads], file_log.file_infos.file_names.size());
 
@@ -196,6 +192,7 @@ StorageFileLog::StorageFileLog(
     LoadingStrictnessLevel mode)
     : IStorage(table_id_)
     , WithContext(context_->getGlobalContext())
+    , filelog_context(configureContext(getContext()))
     , filelog_settings(std::move(settings))
     , path(resolveFileLogPath(path_, getContext()->getUserFilesPath()))
     , metadata_base_path(std::filesystem::path(metadata_base_path_) / "metadata")
@@ -204,18 +201,15 @@ StorageFileLog::StorageFileLog(
     , disk(getContext()->getStoragePolicy("default")->getDisks().at(0))
     , milliseconds_to_wait((*filelog_settings)[FileLogSetting::poll_directory_watch_events_backoff_init].totalMilliseconds())
 {
-    filelog_context = configureContext(getContext(), *filelog_settings);
-
     StorageInMemoryMetadata storage_metadata;
     storage_metadata.setColumns(columns_);
     storage_metadata.setComment(comment);
     storage_metadata.setVirtuals(createVirtuals((*filelog_settings)[FileLogSetting::handle_error_mode]));
     setInMemoryMetadata(storage_metadata);
 
-    if (getContext()->getApplicationType() != Context::ApplicationType::LOCAL
-        && !fileOrSymlinkPathStartsWith(path, getContext()->getUserFilesPath()))
+    if (!fileOrSymlinkPathStartsWith(path, getContext()->getUserFilesPath()))
     {
-        if (!isFreshDefinition(mode))
+        if (LoadingStrictnessLevel::SECONDARY_CREATE <= mode)
         {
             LOG_ERROR(log, "The absolute data path should be inside `user_files_path`({})", getContext()->getUserFilesPath());
             return;
@@ -227,7 +221,7 @@ StorageFileLog::StorageFileLog(
     bool created_metadata_directory = false;
     try
     {
-        if (!expectsExistingState(mode))
+        if (mode < LoadingStrictnessLevel::ATTACH)
         {
             if (disk->existsDirectory(metadata_base_path))
             {
@@ -240,7 +234,7 @@ StorageFileLog::StorageFileLog(
             created_metadata_directory = true;
         }
 
-        loadMetaFiles(expectsExistingState(mode));
+        loadMetaFiles(LoadingStrictnessLevel::ATTACH <= mode);
         loadFiles();
 
         chassert(file_infos.file_names.size() == file_infos.meta_by_inode.size());
@@ -259,7 +253,7 @@ StorageFileLog::StorageFileLog(
     }
     catch (...)
     {
-        if (!isLoadingFromExistingMetadata(mode))
+        if (mode <= LoadingStrictnessLevel::ATTACH)
         {
             if (created_metadata_directory)
                 disk->removeRecursive(metadata_base_path);
@@ -274,14 +268,14 @@ VirtualColumnsDescription StorageFileLog::createVirtuals(StreamingHandleErrorMod
 {
     VirtualColumnsDescription desc;
 
-    desc.addEphemeral("_filename", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Reader);
-    desc.addEphemeral("_offset", make_intrusive<DataTypeUInt64>(), "", VirtualsMaterializationPlace::Reader);
-    desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Reader);
+    desc.addEphemeral("_filename", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Reader);
+    desc.addEphemeral("_offset", std::make_shared<DataTypeUInt64>(), "", VirtualsMaterializationPlace::Reader);
+    desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Reader);
 
     if (handle_error_mode == StreamingHandleErrorMode::STREAM)
     {
-        desc.addEphemeral("_raw_record", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Reader);
-        desc.addEphemeral("_error", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Reader);
+        desc.addEphemeral("_raw_record", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Reader);
+        desc.addEphemeral("_error", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Reader);
     }
 
     return desc;
@@ -548,9 +542,6 @@ void StorageFileLog::reduceStreams()
 
 void StorageFileLog::drop()
 {
-    const auto metadata_handle = getInMemoryMetadataPtr(CurrentThread::tryGetQueryContext(), /*bypass_metadata_cache=*/ false);
-    metadata_handle->removeDefinerDependency(getStorageID());
-
     try
     {
         disk->removeRecursive(metadata_base_path);
@@ -561,18 +552,6 @@ void StorageFileLog::drop()
     }
 }
 
-void StorageFileLog::checkAlterIsPossible(const AlterCommands & commands, ContextPtr /*context*/) const
-{
-    StreamingSQLSecurity::checkAlter(commands, getName());
-}
-
-void StorageFileLog::alter(const AlterCommands & commands, ContextPtr local_context, AlterLockHolder & table_lock_holder, DDLGuardPtr & ddl_guard)
-{
-    IStorage::alter(commands, local_context, table_lock_holder, ddl_guard);
-    const auto metadata_handle = getInMemoryMetadataPtr(local_context, /*bypass_metadata_cache=*/ false);
-    metadata_handle->updateDefinerDependency(getStorageID());
-}
-
 void StorageFileLog::startup()
 {
     if (task)
@@ -580,11 +559,6 @@ void StorageFileLog::startup()
 }
 
 void StorageFileLog::shutdown(bool)
-{
-    stopBackgroundWrites();
-}
-
-void StorageFileLog::stopBackgroundWrites()
 {
     if (task)
     {
@@ -657,14 +631,6 @@ void StorageFileLog::openFilesAndSetPos()
             }
             auto & reader = file_ctx.reader.value();
             assertStreamGood(reader);
-            /// The file was renamed and another file took its name. Skip it: the rename events, processed in this or a later
-            /// pass, will move the offset to the new name.
-            if (!file_ctx.open_failed && isTrackedByDirectoryEvents(file) && getInode(getFullDataPath(file)) != file_ctx.inode)
-            {
-                file_ctx.reader.reset();
-                file_ctx.status = FileStatus::NO_CHANGE;
-                continue;
-            }
             if (file_ctx.open_failed)
             {
                 /// The path may lead to another file now: read it from the start.
@@ -954,6 +920,10 @@ bool StorageFileLog::streamToViews()
 
     auto new_context = Context::createCopy(filelog_context);
 
+    /// The files are consumed here without a user, so they must not be run as code: see `Context::areExpressionsInInputDataAllowed`.
+    /// A direct `SELECT` is another matter: it reads the files with the context of the query, with the access rights of its user.
+    new_context->forbidExpressionsInInputData();
+
     /// Create a fresh query context from filelog_context, discarding any caches attached to the previous context to
     /// ensure no stale state is reused.
     new_context->makeQueryContext();
@@ -968,13 +938,6 @@ bool StorageFileLog::streamToViews()
 
     auto block_io = interpreter.execute();
 
-    /// Parse the data with the rights of the table's `SQL SECURITY`; the insert into the views keeps using `new_context`.
-    auto parsing_context = StreamingSQLSecurity::makeParsingContext(new_context, *metadata_snapshot);
-    /// Pin the format settings to the engine context, so the definer's profile cannot change how the data is parsed.
-    /// `FileLog` reads local files and never takes a definer key from a named collection.
-    const auto parsing_format_settings = StreamingSQLSecurity::makeParsingFormatSettings(
-        new_context, *metadata_snapshot, /*takes_definer_key_from_named_collection=*/ false);
-
     read_more_after_skipped_records = false;
     /// Each stream responsible for closing it's files and store meta
     openFilesAndSetPos();
@@ -983,19 +946,17 @@ bool StorageFileLog::streamToViews()
     pipes.reserve(max_streams_number);
     for (size_t stream_number = 0; stream_number < max_streams_number; ++stream_number)
     {
-        auto source = std::make_shared<FileLogSource>(
+        pipes.emplace_back(std::make_shared<FileLogSource>(
             *this,
             storage_snapshot,
-            parsing_context,
+            new_context,
             block_io.pipeline.getHeader().getNames(),
             getPollMaxBatchSize(),
             getPollTimeoutMillisecond(),
             stream_number,
             max_streams_number,
             (*filelog_settings)[FileLogSetting::handle_error_mode],
-            /* skip_broken_records */ true);
-        source->setParsingFormatSettings(parsing_format_settings);
-        pipes.emplace_back(std::move(source));
+            /* skip_broken_records */ true));
     }
 
     auto input= Pipe::unitePipes(std::move(pipes));
@@ -1116,7 +1077,6 @@ void registerStorageFileLog(StorageFactory & factory)
         SecretArgumentsSpec{},
         StorageFactory::StorageFeatures{
             .supports_settings = true,
-            .parses_background_data_as_definer = true,
             .source_access_type = AccessTypeObjects::Source::FILE,
             .has_builtin_setting_fn = FileLogSettings::hasBuiltin,
         },
@@ -1151,7 +1111,7 @@ CREATE TABLE [IF NOT EXISTS] [db.]table_name [ON CLUSTER cluster]
 Engine arguments:
 
 - `path_to_logs` – Path to log files to subscribe. It can be path to a directory with log files or to a single log file. A relative path is resolved against the `user_files_path` directory, like in the [file](/reference/functions/table-functions/file) table function; a relative path that is already inside `user_files_path` from the working directory of the server (for example, `user_files/my_app/app.log` when the server runs in its data directory, as in the official Docker image) keeps that meaning. The file name in the path can have [globs](/reference/functions/table-functions/file#globs-in-path) (`*`, `?`, `{abc,def}`, `{N..M}`) to read only the matching files of the directory, see [Selecting files with globs](#selecting-files-with-globs). Note that ClickHouse allows only paths inside `user_files` directory.
-- `format_name` - Record format. Note that FileLog process each line in a file as a separate record and not all data formats are suitable for it. A line is read once it ends with a newline, so a last line that is still being written is read on a later poll, after it is completed.
+- `format_name` - Record format. Note that FileLog process each line in a file as a separate record and not all data formats are suitable for it.
 
 Optional parameters:
 
@@ -1159,11 +1119,10 @@ Optional parameters:
 - `poll_max_batch_size` — Maximum amount of records to be polled in a single poll. Default: [max_block_size](/reference/settings/session-settings/max#max_block_size).
 - `max_block_size` — The maximum batch size (in records) for poll. Default: [max_insert_block_size](/reference/settings/session-settings/max-insert#max_insert_block_size).
 - `max_threads` - Number of max threads to parse files, default is 0, which means the number will be max(1, physical_cpu_cores / 4).
-- `poll_directory_watch_events_backoff_init` - The initial sleep value for the streaming task of the table, which backs off while there are no new data. On macOS it is also the initial sleep value of the thread that watches the directory. Default: `500`.
-- `poll_directory_watch_events_backoff_max` - The max sleep value for the streaming task of the table. On macOS it is also the max sleep value of the thread that watches the directory. Default: `32000`.
+- `poll_directory_watch_events_backoff_init` - The initial sleep value for watch directory thread. Default: `500`.
+- `poll_directory_watch_events_backoff_max` - The max sleep value for watch directory thread. Default: `32000`.
 - `poll_directory_watch_events_backoff_factor` - The speed of backoff, exponential by default. Default: `2`.
 - `handle_error_mode` — How to handle errors for FileLog engine. Possible values: default (a direct `SELECT` throws an exception if a record fails to parse; while the table streams into materialized views, such a record is skipped and the error is written to the server log), stream (the exception message and raw record will be saved in virtual columns `_error` and `_raw_record`).
-- Format settings, for example `format_csv_delimiter`, can also be set in the `SETTINGS` clause.
 
 ## Description {#description}
 
@@ -1239,7 +1198,7 @@ Additional virtual columns when `handle_error_mode='stream'`:
 
 Note: `_raw_record` and `_error` virtual columns are filled only in case of exception during parsing, they are always `NULL` when message was parsed successfully.
 
-)DOCS_MD" + StreamingSQLSecurity::documentation("FileLog('path_to_logs', 'format')") + R"DOCS_MD(## Data durability {#data-durability}
+## Data durability {#data-durability}
 
 The `FileLog` engine records the offset it has consumed for a chunk before the insert that chunk belongs to has been committed, so an interrupted server can leave the recorded offset ahead of the data that reached the target table. On restart each log file resumes from the offset recorded in its metadata directory, so those rows are never re-read: they are lost with no error and `count()` is simply smaller. An ordinary process failure is enough to expose this, and it does not require a power loss, because the offset is recorded in a metadata file that is renamed into place while the target part is still being written.
 

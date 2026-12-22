@@ -11,9 +11,7 @@
 #include <theta_intersection.hpp>
 #include <theta_a_not_b.hpp>
 
-#include <Common/AllocatorWithMemoryTracking.h>
 #include <Common/Exception.h>
-#include <IO/ReadHelpers.h>
 
 
 namespace DB
@@ -21,9 +19,7 @@ namespace DB
 
 namespace ErrorCodes
 {
-    extern const int CANNOT_READ_ALL_DATA;
     extern const int CORRUPTED_DATA;
-    extern const int TOO_LARGE_ARRAY_SIZE;
 }
 
 
@@ -31,30 +27,22 @@ template <typename Key>
 class ThetaSketchData : private boost::noncopyable
 {
 private:
-    /// Not std::allocator: operator new is tracked but, by default, never refused at the memory limit.
-    using SketchAllocator = AllocatorWithMemoryTracking<uint64_t>;
-    using UpdateSketch = datasketches::update_theta_sketch_alloc<SketchAllocator>;
-    using UnionSketch = datasketches::theta_union_alloc<SketchAllocator>;
-    using IntersectionSketch = datasketches::theta_intersection_alloc<SketchAllocator>;
-    using ANotBSketch = datasketches::theta_a_not_b_alloc<SketchAllocator>;
-    using CompactSketch = datasketches::compact_theta_sketch_alloc<SketchAllocator>;
-
     /// Used for insertions
-    std::unique_ptr<UpdateSketch> sk_update;
+    std::unique_ptr<datasketches::update_theta_sketch> sk_update;
     /// Used for merging
-    std::unique_ptr<UnionSketch> sk_union;
+    std::unique_ptr<datasketches::theta_union> sk_union;
 
-    UpdateSketch * getSkUpdate()
+    datasketches::update_theta_sketch * getSkUpdate()
     {
         if (!sk_update)
-            sk_update = std::make_unique<UpdateSketch>(UpdateSketch::builder().build());
+            sk_update = std::make_unique<datasketches::update_theta_sketch>(datasketches::update_theta_sketch::builder().build());
         return sk_update.get();
     }
 
-    UnionSketch * getSkUnion()
+    datasketches::theta_union * getSkUnion()
     {
         if (!sk_union)
-            sk_union = std::make_unique<UnionSketch>(UnionSketch::builder().build());
+            sk_union = std::make_unique<datasketches::theta_union>(datasketches::theta_union::builder().build());
         return sk_union.get();
     }
 
@@ -90,7 +78,7 @@ public:
         }
     }
 
-    [[nodiscard]] UInt64 size() const
+    UInt64 size() const
     {
         if (sk_union)
             return static_cast<UInt64>(sk_union->get_result().get_estimate());
@@ -101,7 +89,7 @@ public:
 
     void merge(const ThetaSketchData & rhs)
     {
-        UnionSketch * u = getSkUnion();
+        datasketches::theta_union * u = getSkUnion();
 
         if (sk_update)
         {
@@ -132,7 +120,7 @@ public:
             return;
         }
 
-        UnionSketch * u = getSkUnion();
+        datasketches::theta_union * u = getSkUnion();
 
         if (sk_update)
         {
@@ -140,7 +128,7 @@ public:
             sk_update.reset(nullptr);
         }
 
-        IntersectionSketch theta_intersection;
+        datasketches::theta_intersection theta_intersection;
 
         theta_intersection.update(u->get_result());
 
@@ -156,7 +144,7 @@ public:
 
     void aNotB(const ThetaSketchData & rhs)
     {
-        UnionSketch * u = getSkUnion();
+        datasketches::theta_union * u = getSkUnion();
 
         if (sk_update)
         {
@@ -164,18 +152,18 @@ public:
             sk_update.reset(nullptr);
         }
 
-        ANotBSketch a_not_b;
+        datasketches::theta_a_not_b a_not_b;
 
         if (rhs.sk_update)
         {
-            CompactSketch result = a_not_b.compute(u->get_result(), *rhs.sk_update);
+            datasketches::compact_theta_sketch result = a_not_b.compute(u->get_result(), *rhs.sk_update);
             sk_union.reset(nullptr);
             u = getSkUnion();
             u->update(result);
         }
         else if (rhs.sk_union)
         {
-            CompactSketch result = a_not_b.compute(u->get_result(), rhs.sk_union->get_result());
+            datasketches::compact_theta_sketch result = a_not_b.compute(u->get_result(), rhs.sk_union->get_result());
             sk_union.reset(nullptr);
             u = getSkUnion();
             u->update(result);
@@ -185,29 +173,14 @@ public:
     /// You can only call for an empty object.
     void read(DB::ReadBuffer & in)
     {
-        size_t size = 0;
-        readVarUInt(size, in);
-        if (size > DEFAULT_MAX_STRING_SIZE)
-            throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, "Too large array size (maximum: {})", DEFAULT_MAX_STRING_SIZE);
-        if (size == 0)
+        datasketches::compact_theta_sketch::vector_bytes bytes;
+        readVectorBinary(bytes, in);
+        if (bytes.empty())
             return;
-
-        /// The size comes from the state, so the bytes are appended as they arrive rather than allocated up front.
-        CompactSketch::vector_bytes bytes;
-        while (bytes.size() < size)
-        {
-            if (in.eof())
-                throw Exception(ErrorCodes::CANNOT_READ_ALL_DATA,
-                    "Cannot read all data. Bytes read: {}. Bytes expected: {}.", bytes.size(), size);
-            const size_t done = bytes.size();
-            const size_t chunk = std::min(size - done, in.available());
-            bytes.resize(done + chunk);
-            in.readStrict(reinterpret_cast<char *>(bytes.data() + done), chunk);
-        }
 
         try
         {
-            auto sk = CompactSketch::deserialize(bytes.data(), bytes.size());
+            auto sk = datasketches::compact_theta_sketch::deserialize(bytes.data(), bytes.size());
             getSkUnion()->update(sk);
         }
         catch (const DB::Exception &)
@@ -249,7 +222,7 @@ public:
         }
         else
         {
-            CompactSketch::vector_bytes bytes;
+            datasketches::compact_theta_sketch::vector_bytes bytes;
             writeVectorBinary(bytes, out);
         }
     }
