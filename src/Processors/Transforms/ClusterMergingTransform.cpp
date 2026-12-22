@@ -411,13 +411,28 @@ void readExactBucketKeys(
     }
 
     /// Remaining supported types fit Float64's exact-integer range; canonicalize `-0.0`.
+    /// Compare with zero instead of adding `0.0`: the addition quiets a signaling NaN and could
+    /// merge it with the quiet NaN that has the same payload.
     for (size_t i = 0; i < total_rows; ++i)
     {
-        Float64 v = col.getFloat64(i) + 0.0;
+        Float64 v = col.getFloat64(i);
+        if (v == 0.0)
+            v = 0.0;
         Int64 key = 0;
         std::memcpy(&key, &v, sizeof(Int64));
         out[i] = key;
     }
+}
+
+/// `-0.0` and `+0.0` are distinct exact groups whose keys compare equal, so the cluster
+/// representative chosen among them would depend on the input order. Prefer `+0.0`, so the emitted
+/// key does not depend on the order of the groups. Whether row `a` should replace row `b` as the
+/// representative when their keys compare equal.
+bool isPreferredOnEqualClusterKey(const IColumn & col, const DataTypePtr & type, size_t a, size_t b)
+{
+    if (!WhichDataType(type).isFloat())
+        return false;
+    return !std::signbit(col.getFloat64(a)) && std::signbit(col.getFloat64(b));
 }
 
 }
@@ -607,7 +622,7 @@ Chunk ClusterMergingTransform::generate1D()
         Int64 bucket_id = 0;
         /// `min/max_cluster_key` bound each bucket for the `distance > 0` cross-bucket range
         /// check. At `distance == 0` every row in a bucket shares an identical key, so the
-        /// bounds are unused (Phase B is skipped) and the leader stays the first row seen.
+        /// bounds are unused (Phase B is skipped), and the leader changes only between signed zeros.
         Float64 cluster_val = 0.0;
         if (cluster_distance > 0)
         {
@@ -636,7 +651,9 @@ Chunk ClusterMergingTransform::generate1D()
         if (found != std::numeric_limits<size_t>::max())
         {
             auto & bucket = buckets[found];
-            if (cluster_val < bucket.min_cluster_key)
+            if (cluster_val < bucket.min_cluster_key
+                || (cluster_val == bucket.min_cluster_key
+                    && isPreferredOnEqualClusterKey(*key_view.column, key_view.type, i, bucket.leader_row_index)))
             {
                 /// New minimum key: row `i` becomes the accumulator and absorbs the running state.
                 mergeAggregateStates(merged_columns, aggregates_mask, i, bucket.leader_row_index);
@@ -1088,7 +1105,25 @@ Chunk ClusterMergingTransform::generate2D()
         {
             size_t & rep = component_rep_row[root];
             int cmp_x = x_col.compareAt(r, rep, x_col, 1);
-            if (cmp_x < 0 || (cmp_x == 0 && y_col.compareAt(r, rep, y_col, 1) < 0))
+            if (cmp_x < 0)
+            {
+                rep = r;
+                continue;
+            }
+            if (cmp_x > 0)
+                continue;
+            int cmp_y = y_col.compareAt(r, rep, y_col, 1);
+            if (cmp_y < 0)
+            {
+                rep = r;
+                continue;
+            }
+            if (cmp_y > 0)
+                continue;
+            /// Equal keys differ only by signed zeros: break the tie the same way as in `generate1D`.
+            if (isPreferredOnEqualClusterKey(*x_view.column, x_view.type, r, rep)
+                || (!isPreferredOnEqualClusterKey(*x_view.column, x_view.type, rep, r)
+                    && isPreferredOnEqualClusterKey(*y_view.column, y_view.type, r, rep)))
                 rep = r;
         }
     }
@@ -1240,10 +1275,39 @@ Chunk ClusterMergingTransform::generateString()
                  |  static_cast<UInt32>(static_cast<uint8_t>(p[2]));
         };
 
-        /// Multiset semantics on posting lists are required for the Ukkonen bound.
+        /// The Ukkonen bound counts shared q-grams as a multiset, so a posting stores how many
+        /// times its row contains the q-gram, and a probe adds the smaller of the two counts.
+        /// One posting per distinct q-gram of a row keeps a repeated q-gram from turning the probe
+        /// quadratic in the number of its occurrences.
         /// `small_rows` tracks rows where the bound collapses to zero — these need a
         /// pairwise fallback because pairs may share zero q-grams yet still merge.
-        UnorderedMapWithMemoryTracking<UInt32, VectorWithMemoryTracking<size_t>> index;
+        struct QGramPosting
+        {
+            size_t row;
+            size_t count;
+        };
+        UnorderedMapWithMemoryTracking<UInt32, VectorWithMemoryTracking<QGramPosting>> index;
+
+        /// Fills `distinct_qgrams` with the distinct q-grams of `str` and their occurrence counts.
+        VectorWithMemoryTracking<UInt32> qgrams_scratch;
+        VectorWithMemoryTracking<std::pair<UInt32, size_t>> distinct_qgrams;
+        auto collect_distinct_qgrams = [&](std::string_view str)
+        {
+            qgrams_scratch.clear();
+            distinct_qgrams.clear();
+            const size_t qgrams = str.size() - Q + 1;
+            for (size_t k = 0; k < qgrams; ++k)
+                qgrams_scratch.push_back(pack_qgram(str.data() + k));
+            std::sort(qgrams_scratch.begin(), qgrams_scratch.end());
+            for (UInt32 qgram : qgrams_scratch)
+            {
+                if (!distinct_qgrams.empty() && distinct_qgrams.back().first == qgram)
+                    ++distinct_qgrams.back().second;
+                else
+                    distinct_qgrams.emplace_back(qgram, 1);
+            }
+        };
+
         VectorWithMemoryTracking<size_t> short_rows;
         VectorWithMemoryTracking<size_t> small_rows;
         /// `Q * max_edits` saturated to `size_t` max — silent overflow would turn the
@@ -1259,8 +1323,9 @@ Chunk ClusterMergingTransform::generateString()
                 continue;
             }
             const size_t qgrams = s.size() - Q + 1;
-            for (size_t k = 0; k < qgrams; ++k)
-                index[pack_qgram(s.data() + k)].push_back(i);
+            collect_distinct_qgrams(s);
+            for (const auto & [qgram, count] : distinct_qgrams)
+                index[qgram].push_back({i, count});
             if (qgrams <= small_qgrams_bound)
                 small_rows.push_back(i);
         }
@@ -1288,12 +1353,13 @@ Chunk ClusterMergingTransform::generateString()
             }
 
             const size_t qgrams_i = si.size() - Q + 1;
-            for (size_t k = 0; k < qgrams_i; ++k)
+            collect_distinct_qgrams(si);
+            for (const auto & [qgram, count_i] : distinct_qgrams)
             {
-                auto it = index.find(pack_qgram(si.data() + k));
+                auto it = index.find(qgram);
                 if (it == index.end())
                     continue;
-                for (size_t j : it->second)
+                for (const auto & [j, count_j] : it->second)
                 {
                     if (++probes_since_cancellation_check == CANCELLATION_CHECK_PERIOD)
                     {
@@ -1305,7 +1371,7 @@ Chunk ClusterMergingTransform::generateString()
                         continue;
                     if (counter[j] == 0)
                         dirty.push_back(j);
-                    ++counter[j];
+                    counter[j] += std::min(count_i, count_j);
                 }
             }
 
