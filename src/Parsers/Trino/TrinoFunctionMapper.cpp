@@ -686,6 +686,7 @@ const UnorderedMapWithMemoryTracking<String, Rewriter> & getRewriters()
             /// `addSeconds(x, 0)` makes a timestamp of a date and keeps the precision of a `DateTime64`, but a `Date`
             /// after 2106 wraps through the 32-bit `DateTime`. `toDateTime64(x, 0)` does not wrap and only drops the
             /// fraction, so it is taken when the two differ by more than that. Both work per type inside `Variant` and `Dynamic`.
+            /// The check costs about 3x, so it runs only for types that may hold a `Date`; the type test folds to a constant.
             ASTPtr seconds = makeFunctionWithArguments(
                 "toFloat64", {makeFunctionWithArguments("addSeconds", {arguments[0], make_intrusive<ASTLiteral>(UInt64(0))})});
             ASTPtr whole_seconds = makeFunctionWithArguments(
@@ -694,7 +695,11 @@ const UnorderedMapWithMemoryTracking<String, Rewriter> & getRewriters()
                 "lessOrEquals",
                 {makeFunctionWithArguments("abs", {makeFunctionWithArguments("minus", {seconds, whole_seconds})}),
                  make_intrusive<ASTLiteral>(UInt64(1))});
-            node = makeFunctionWithArguments("if", {not_wrapped, seconds, whole_seconds});
+            ASTPtr may_hold_date = makeFunctionWithArguments(
+                "match",
+                {makeFunctionWithArguments("toTypeName", {arguments[0]}), make_intrusive<ASTLiteral>(String("\\b(Date|Dynamic)\\b"))});
+            node = makeFunctionWithArguments(
+                "if", {may_hold_date, makeFunctionWithArguments("if", {not_wrapped, seconds, whole_seconds}), seconds});
         }},
         {"from_iso8601_timestamp", [](ASTPtr &, ASTFunction & function, ASTs & arguments)
         {

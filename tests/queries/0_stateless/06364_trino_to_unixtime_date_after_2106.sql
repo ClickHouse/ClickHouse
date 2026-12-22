@@ -11,6 +11,7 @@ SET session_timezone = 'UTC';
 
 SELECT to_unixtime(DATE '2149-06-06'), to_unixtime(DATE '2106-02-08'), to_unixtime(DATE '2024-01-01');
 SELECT to_unixtime(x) FROM (SELECT DATE '2149-06-06' AS x UNION ALL SELECT DATE '1970-01-01' AS x) ORDER BY x;
+SELECT to_unixtime(toNullable(DATE '2149-06-06'));
 SELECT to_unixtime(TIMESTAMP '2024-01-01 00:01:30.5'), to_unixtime(toDateTime('2106-02-07 06:28:15'));
 SELECT to_unixtime(v), to_unixtime(d) FROM trino_to_unixtime_dates ORDER BY id;
 
