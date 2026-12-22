@@ -70,6 +70,8 @@ struct FileBucketInfo
     [[nodiscard]] virtual String getIdentifier() const = 0;
     [[nodiscard]] virtual String getFormatName() const = 0;
     [[nodiscard]] virtual std::shared_ptr<FileBucketInfo> filterByMatchingRowGroups(const RowGroupIndices & matching_row_groups) const = 0;
+    /// The rows of the bucket, if they are known without reading the file.
+    [[nodiscard]] virtual std::optional<size_t> getNumRows() const { return std::nullopt; }
 
     virtual ~FileBucketInfo() = default;
 };

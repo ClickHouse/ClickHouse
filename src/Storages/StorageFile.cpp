@@ -2361,14 +2361,6 @@ std::optional<Strings> StorageFileSource::FilesIterator::tryGetFiles() const
     return files;
 }
 
-void StorageFileSource::countRowsToReadOfCurrentFile(std::optional<size_t> rows)
-{
-    if (!rows_to_read_total || !std::exchange(rows_to_read_of_current_file_pending, false))
-        return;
-    if (auto increase = rows_to_read_total->addFile(rows))
-        addTotalRowsApprox(*increase);
-}
-
 const String & StorageFileSource::FilesIterator::getFileNameInArchive()
 {
     if (archive_info->path_in_archive.empty())
@@ -2403,7 +2395,7 @@ StorageFileSource::StorageFileSource(
     , query_condition_cache_table_id(query_condition_cache_table_id_)
     , top_k_query_condition_cache_key(std::move(top_k_query_condition_cache_key_))
     , split_file(std::move(split_file_))
-    , rows_to_read_total(std::move(rows_to_read_total_))
+    , rows_to_read_counter(*this, std::move(rows_to_read_total_))
     , columns_description(info.columns_description)
     , requested_columns(info.requested_columns)
     , requested_virtual_columns(info.requested_virtual_columns)
@@ -2575,7 +2567,7 @@ bool StorageFileSource::tryGetCountFromCache(const struct stat & file_stat)
     if (!num_rows_from_cache)
         return false;
 
-    countRowsToReadOfCurrentFile(*num_rows_from_cache);
+    rows_to_read_counter.countFile(*num_rows_from_cache);
 
     /// We should not return single chunk with all number of rows,
     /// because there is a chance that this chunk will be materialized later
@@ -2744,8 +2736,6 @@ Chunk StorageFileSource::generate()
                 }
                 else
                 {
-                    /// The previous file, if it was skipped without being read, has no rows to read.
-                    countRowsToReadOfCurrentFile(0);
                     if (split_file)
                     {
                         split_file_bucket = split_file->next_bucket.fetch_add(1);
@@ -2756,7 +2746,7 @@ Chunk StorageFileSource::generate()
                         current_path = files_iterator->next();
                     }
                     current_archive_entry_cache_key.reset();
-                    rows_to_read_of_current_file_pending = !current_path.empty();
+                    rows_to_read_counter.nextFile(!current_path.empty());
                     if (current_path.empty())
                     {
                         read_buf.reset();
@@ -3117,7 +3107,7 @@ Chunk StorageFileSource::generate()
         const bool has_chunk = reader->pull(chunk);
         /// The format knows the rows of the file once it has read the file's metadata, so after the first pull.
         if (input_format)
-            countRowsToReadOfCurrentFile(input_format->getApproxTotalRowsToRead());
+            rows_to_read_counter.countFile(input_format->getApproxTotalRowsToRead());
 
         if (has_chunk)
         {
@@ -3820,6 +3810,19 @@ StorageFileSource::TopKQueryConditionCacheKeyPtr ReadFromFile::makeTopKQueryCond
     return key;
 }
 
+std::optional<size_t> StorageFileSource::SplitFile::getNumRows() const
+{
+    size_t rows = 0;
+    for (const auto & bucket : buckets)
+    {
+        auto bucket_rows = bucket->getNumRows();
+        if (!bucket_rows)
+            return std::nullopt;
+        rows += *bucket_rows;
+    }
+    return rows;
+}
+
 StorageFileSource::SplitFilePtr ReadFromFile::trySplitSingleFile(
     const FormatFilterInfoPtr & format_filter_info, const UUID & query_condition_cache_table_id, RWLockImpl::LockHolder & read_lock) const
 {
@@ -4004,9 +4007,15 @@ void ReadFromFile::initializePipeline(QueryPipelineBuilder & pipeline, const Bui
     if (split_file)
         num_streams = std::min(split_file->buckets.size(), max_num_streams);
 
-    /// Only if the files to read are known before reading, see `RowsToReadTotal`.
+    /// The buckets of a split file have its footer, so the total is known before reading. Not with a filter, which may prune
+    /// some of their row groups once they are opened.
+    std::optional<size_t> split_file_rows;
+    if (split_file && !format_filter_info->hasFilter())
+        split_file_rows = split_file->getNumRows();
+
+    /// Otherwise, only if the files to read are known before reading, see `RowsToReadTotal`.
     RowsToReadTotalPtr rows_to_read_total;
-    if (!storage->use_table_fd && storage->format_name != "Distributed")
+    if (!split_file_rows && !storage->use_table_fd && storage->format_name != "Distributed")
     {
         if (split_file)
             rows_to_read_total = std::make_shared<RowsToReadTotal>(split_file->buckets.size(), getQueryInfo().trivial_limit);
@@ -4050,6 +4059,12 @@ void ReadFromFile::initializePipeline(QueryPipelineBuilder & pipeline, const Bui
             query_condition_cache_table_id,
             split_file,
             rows_to_read_total);
+
+        if (i == 0 && split_file_rows)
+        {
+            const UInt64 limit = getQueryInfo().trivial_limit;
+            source->addTotalRowsApprox(limit ? std::min<UInt64>(*split_file_rows, limit) : *split_file_rows);
+        }
 
         pipes.emplace_back(std::move(source));
     }

@@ -709,7 +709,7 @@ StorageURLSource::StorageURLSource(
     , hive_partition_columns_to_read_from_file_path(info.hive_partition_columns_to_read_from_file_path)
     , hive_partition_columns_read_by_defaults(info.hive_partition_columns_read_by_defaults)
     , allow_query_condition_cache((http_method.empty() || http_method == Poco::Net::HTTPRequest::HTTP_GET) && !callback && params.empty())
-    , rows_to_read_total(std::move(rows_to_read_total_))
+    , rows_to_read_counter(*this, std::move(rows_to_read_total_))
 {
     /// Lazy initialization. We should not perform requests in constructor, because we need to do it in query pipeline.
     initialize = [=, this]()
@@ -739,12 +739,10 @@ StorageURLSource::StorageURLSource(
         {
             do
             {
-                /// The previous URL, if it was skipped without being read, has no rows to read.
-                countRowsToReadOfCurrentFile(0);
                 current_uri_options = (*uri_iterator)();
+                rows_to_read_counter.nextFile(!current_uri_options.empty());
                 if (current_uri_options.empty())
                     return false;
-                rows_to_read_of_current_file_pending = true;
 
                 auto first_option = current_uri_options.cbegin();
                 uri_and_buf = getFirstAvailableURIAndReadBuffer(
@@ -863,7 +861,7 @@ StorageURLSource::StorageURLSource(
 
         if (num_rows_from_cache)
         {
-            countRowsToReadOfCurrentFile(*num_rows_from_cache);
+            rows_to_read_counter.countFile(*num_rows_from_cache);
 
             /// We should not return single chunk with all number of rows,
             /// because there is a chance that this chunk will be materialized later
@@ -936,14 +934,6 @@ StorageURLSource::StorageURLSource(
 
 StorageURLSource::~StorageURLSource() = default;
 
-void StorageURLSource::countRowsToReadOfCurrentFile(std::optional<size_t> rows)
-{
-    if (!rows_to_read_total || !std::exchange(rows_to_read_of_current_file_pending, false))
-        return;
-    if (auto increase = rows_to_read_total->addFile(rows))
-        addTotalRowsApprox(*increase);
-}
-
 /// Release the reader, the format and the HTTP buffer on every exit from the reading loop, not only
 /// at the end of a file: `ISource::work` merely marks the source finished, the processor itself is
 /// destroyed only when the whole query is, and a query cancelled softly - a `max_execution_time`
@@ -1015,7 +1005,7 @@ Chunk StorageURLSource::generate()
             pulled = reader->pull(chunk);
             /// The format knows the rows of the file once it has read the file's metadata, so after the first pull.
             if (input_format)
-                countRowsToReadOfCurrentFile(input_format->getApproxTotalRowsToRead());
+                rows_to_read_counter.countFile(input_format->getApproxTotalRowsToRead());
 
             /// `pull` may complete after the source was cancelled. Do not return this chunk:
             /// `ISource::prepare` pushes the result before it notices cancellation.

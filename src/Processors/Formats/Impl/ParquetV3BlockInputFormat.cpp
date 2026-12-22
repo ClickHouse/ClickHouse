@@ -891,6 +891,16 @@ ParquetFileBucketInfo::ParquetFileBucketInfo(UInt64 offset, UInt64 length)
 {
 }
 
+std::optional<size_t> ParquetFileBucketInfo::getNumRows() const
+{
+    if (!file_footer)
+        return std::nullopt;
+    size_t rows = 0;
+    for (size_t row_group : row_group_ids)
+        rows += size_t(file_footer->metadata.row_groups.at(row_group).num_rows);
+    return rows;
+}
+
 std::shared_ptr<FileBucketInfo> ParquetFileBucketInfo::filterByMatchingRowGroups(const RowGroupIndices & matching_row_groups) const
 {
     if (byte_range)

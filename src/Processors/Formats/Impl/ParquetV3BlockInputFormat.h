@@ -48,6 +48,7 @@ struct ParquetFileBucketInfo : public FileBucketInfo
         return "Parquet";
     }
     [[nodiscard]] std::shared_ptr<FileBucketInfo> filterByMatchingRowGroups(const RowGroupIndices & matching_row_groups) const override;
+    [[nodiscard]] std::optional<size_t> getNumRows() const override;
 };
 using ParquetFileBucketInfoPtr = std::shared_ptr<ParquetFileBucketInfo>;
 

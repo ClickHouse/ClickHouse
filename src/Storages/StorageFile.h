@@ -371,6 +371,9 @@ private:
         VectorWithMemoryTracking<FileBucketInfoPtr> buckets;
         std::atomic<size_t> next_bucket = 0;
 
+        /// The rows of all buckets, if known.
+        std::optional<size_t> getNumRows() const;
+
         /// Every source reads only the row groups of the buckets it takes, so the query condition cache entry
         /// for the file can be written only after all buckets are read.
         std::mutex mutex;
@@ -490,12 +493,8 @@ private:
     SplitFilePtr split_file;
     size_t split_file_bucket = 0;
 
-    /// See `RowsToReadTotal`. Unset if the total is not counted, e.g. for an archive.
-    RowsToReadTotalPtr rows_to_read_total;
-    /// The current file, or bucket of a split file, has been taken but is not counted in `rows_to_read_total` yet.
-    bool rows_to_read_of_current_file_pending = false;
-    /// Counts the current file in `rows_to_read_total` if it is not counted yet, and reports by how much the total grows.
-    void countRowsToReadOfCurrentFile(std::optional<size_t> rows);
+    /// Counts each file, or bucket of a split file, for the total of the progress bar.
+    RowsToReadCounter rows_to_read_counter;
 
     std::shared_ptr<IArchiveReader> archive_reader;
     std::unique_ptr<IArchiveReader::FileEnumerator> file_enumerator;

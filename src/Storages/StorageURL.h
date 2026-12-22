@@ -385,12 +385,8 @@ private:
     std::unique_ptr<QueryPipeline> pipeline;
     std::unique_ptr<PullingPipelineExecutor> reader;
 
-    /// See `RowsToReadTotal`. Unset if the total is not counted, e.g. for `urlCluster`.
-    RowsToReadTotalPtr rows_to_read_total;
-    /// The current URL has been taken but is not counted in `rows_to_read_total` yet.
-    bool rows_to_read_of_current_file_pending = false;
-    /// Counts the current URL in `rows_to_read_total` if it is not counted yet, and reports by how much the total grows.
-    void countRowsToReadOfCurrentFile(std::optional<size_t> rows);
+    /// Counts each URL for the total of the progress bar.
+    RowsToReadCounter rows_to_read_counter;
 };
 
 class StorageURLSink final : public SinkToStorage
