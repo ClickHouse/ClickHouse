@@ -73,6 +73,7 @@ public:
     bool isPlain() const override;
     bool isWriteOnce() const override;
     [[nodiscard]] bool cachesObjectMetadata() const override;
+    bool writesMetadataSnapshot() const override;
     bool supportsHardLinks() const override;
     bool supportWritingWithAppend() const override;
 
