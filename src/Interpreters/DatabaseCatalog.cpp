@@ -3096,6 +3096,11 @@ std::optional<StorageID> findAccessDeniedBeforeLoadingLazyTable(
     if (!isUnloadedLazyTable(chain->last))
         return {};
 
+    /// The rights on the named alias come first: a user who may not access the alias itself must be told about
+    /// the alias, as by the checks of the named table that follow, and not learn the name of its target.
+    if (!isAnyAccessGrantedByName(table_id, context, accesses))
+        return table_id;
+
     for (const auto & hop : chain->intermediate)
         if (!isAnyAccessGrantedByName(hop, context, accesses))
             return hop;

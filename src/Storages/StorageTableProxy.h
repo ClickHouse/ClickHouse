@@ -118,14 +118,15 @@ public:
         nested_storage->startup();
         {
             /// Renamed under the same lock as `renameInMemory` below, so that a concurrent `RENAME` either sees
-            /// the new storage or is seen by it.
+            /// the new storage or is seen by it. `is_loaded` is published under it too: `renameInMemory` finds
+            /// the storage with `getLoadedTable`, and would skip it if the flag were set after the lock is released.
             std::lock_guard resolved_lock{resolved_nested_mutex};
             nested_storage->renameInMemory(getStorageID());
             nested = nested_storage;
+            is_loaded.store(true, std::memory_order_release);
         }
         get_nested = {};
         pending_action_locks.clear();
-        is_loaded.store(true, std::memory_order_release);
         return nested;
     }
 
