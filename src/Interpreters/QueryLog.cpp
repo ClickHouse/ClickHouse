@@ -32,6 +32,7 @@
 #include <Common/DateLUTImpl.h>
 #include <Common/IPv6ToBinary.h>
 #include <Common/ProfileEvents.h>
+#include <Common/logger_useful.h>
 #include <Common/typeid_cast.h>
 
 #include <Poco/Net/IPAddress.h>
@@ -42,11 +43,6 @@
 
 namespace DB
 {
-
-namespace ErrorCodes
-{
-    extern const int LOGICAL_ERROR;
-}
 
 ColumnsDescription QueryLogElement::getColumnsDescription()
 {
@@ -215,8 +211,13 @@ void QueryLogElement::appendToBlock(MutableColumns & columns) const
     if (!forwarded_row.empty())
     {
         if (forwarded_row.size() != columns.size())
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "A forwarded row of system.query_log has {} columns, expected {}",
+        {
+            /// Only a bug can cause this. The row is skipped, because an exception here loses the whole batch of the flush.
+            LOG_ERROR(getLogger("QueryLog"), "Skipping a forwarded row of system.query_log: it has {} columns, expected {}",
                 forwarded_row.size(), columns.size());
+            chassert(false, "A forwarded row of system.query_log has a wrong number of columns");
+            return;
+        }
         for (size_t col = 0; col < columns.size(); ++col)
             columns[col]->insert(forwarded_row[col]);
         return;
