@@ -4410,6 +4410,10 @@ static std::optional<VectorWithMemoryTracking<FuzzedCopy>> assignUUIDsToFuzzedCr
                     if (table_database.empty())
                         table_database = context->getCurrentDatabase();
                     const auto database = DatabaseCatalog::instance().tryGetDatabase(table_database);
+                    /// A data lake catalog keeps no instance of the tables it creates, so the copy could not be dropped
+                    /// through the one its statement created.
+                    if (database && database->isDatalakeCatalog())
+                        return std::nullopt;
                     if (database && database->getUUID() == UUIDHelpers::Nil)
                     {
                         database_name = std::move(table_database);
