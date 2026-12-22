@@ -6,6 +6,7 @@
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnsNumber.h>
 #include <Columns/FilterDescription.h>
+#include <Common/FailPoint.h>
 #include <Common/iota.h>
 #include <Common/quoteString.h>
 #include <Core/Defines.h>
@@ -57,6 +58,11 @@
 namespace DB
 {
 
+namespace FailPoints
+{
+    extern const char projection_calculation_ignore_lightweight_delete_mask[];
+}
+
 namespace ErrorCodes
 {
     extern const int ILLEGAL_PROJECTION;
@@ -70,9 +76,7 @@ namespace ErrorCodes
 
 namespace Setting
 {
-
-extern const SettingsBool cast_keep_nullable;
-
+    extern const SettingsBool cast_keep_nullable;
 }
 
 namespace MergeTreeSetting
@@ -301,10 +305,10 @@ Block makeEmptyBlock(const NamesAndTypes & columns)
 }
 
 /// A projection part stores a persistent virtual column only when its query selects it, so only ephemeral ones are always available.
-VirtualColumnsDescription createProjectionVirtuals(const KeyDescription * partition_key)
+VirtualColumnsDescription createProjectionVirtuals(const VirtualColumnsDescription & table_virtuals)
 {
     VirtualColumnsDescription virtuals;
-    for (const auto & virtual_column : MergeTreeData::createVirtuals(partition_key))
+    for (const auto & virtual_column : table_virtuals)
         if (virtual_column.isEphemeral())
             virtuals.add(virtual_column);
 
@@ -487,6 +491,11 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
 
     /// a stored projection was checked when it was defined; only a fresh definition is checked with the settings of the query
     ContextPtr key_context = check_settings_of_query ? query_context : createContextForStoredDefinition(query_context);
+    /// the projection is analyzed with the server's `cast_keep_nullable`, and the writer derives its key with it
+    auto projection_key_context = Context::createCopy(key_context);
+    projection_key_context->setSetting(
+        "cast_keep_nullable", query_context->getGlobalContext()->getSettingsRef()[Setting::cast_keep_nullable].value);
+    key_context = projection_key_context;
 
     /// The projection writer derives the sorting key in the storage's global context.
     ContextPtr global_key_context = query_context->getGlobalContext();
@@ -516,10 +525,7 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
     /// without the values of scalar subqueries, which `planProjectionQuery` stores with the types of this context
     ASTPtr key_query_ast = projection_order_by ? result.query_ast->clone() : nullptr;
 
-    /// Resolve `CAST` nullability as a reload of the stored definition does, which analyzes it with the server settings.
-    auto analysis_context = Context::createCopy(key_context);
-    analysis_context->setSetting("cast_keep_nullable", global_key_context->getSettingsRef()[Setting::cast_keep_nullable].value);
-    auto [planner, source_columns] = planProjectionQuery(result, columns, partition_key, analysis_context);
+    auto [planner, source_columns] = planProjectionQuery(result, columns, partition_key, key_context);
     const auto & query_tree = planner.getQueryTree();
     const auto & query_node = query_tree->as<QueryNode &>();
 
@@ -674,7 +680,9 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
     }
 
     metadata.setColumns(std::move(metadata_columns));
-    metadata.setVirtuals(createProjectionVirtuals(partition_key));
+    /// `partition_key` is the parent's, and a read through this projection materializes the parent's
+    /// partition values, so the produced key is derived from the parent's columns.
+    metadata.setVirtuals(createProjectionVirtuals(MergeTreeData::createVirtuals(partition_key, columns, query_context)));
 
     /// Initialize implicit-minmax skip indices from the effective projection-level MergeTree settings
     /// (defaults from the projection index plus any user-supplied WITH SETTINGS overrides).
@@ -768,12 +776,25 @@ ProjectionDescription ProjectionDescription::getMinMaxCountProjection(
     result.type = ProjectionDescription::Type::Aggregate;
     StorageInMemoryMetadata metadata;
     metadata.setColumns(ColumnsDescription(result.sample_block.getNamesAndTypesList()));
-    metadata.setVirtuals(createProjectionVirtuals(partition_key));
+    metadata.setVirtuals(createProjectionVirtuals(MergeTreeData::createVirtuals(partition_key)));
     metadata.partition_key = KeyDescription::buildEmptyKey();
     metadata.sorting_key = KeyDescription::buildEmptyKey();
     metadata.primary_key = KeyDescription::buildEmptyKey();
     result.metadata = std::make_shared<StorageInMemoryMetadata>(metadata);
     return result;
+}
+
+void ProjectionDescription::insertRequiredColumn(Block & to, const Block & block, const String & name, const ColumnsDescription & columns)
+{
+    auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name);
+    const auto * parent = column && column->isSubcolumn() ? block.findByName(column->getNameInStorage()) : nullptr;
+    if (parent)
+        to.insert(ColumnWithTypeAndName(
+            parent->type->getSubcolumn(column->getSubcolumnName(), parent->column),
+            parent->type->getSubcolumnType(column->getSubcolumnName()),
+            name));
+    else if (const auto * exact = block.findByName(name))
+        to.insert(*exact);
 }
 
 StoragePtr ProjectionDescription::createQuerySource(const StorageInMemoryMetadata & table_metadata) const
@@ -851,7 +872,10 @@ Block ProjectionDescription::calculateByQuery(
     }
 
     /// Drop lightweight-deleted rows, after `_part_offset` is generated so the survivors keep their parent offsets
-    if (block.has(RowExistsColumn::name))
+    bool apply_deleted_mask = block.has(RowExistsColumn::name);
+    /// Calculates the projection from all rows, as older versions did in some cases, so that tests can create such projection parts.
+    fiu_do_on(FailPoints::projection_calculation_ignore_lightweight_delete_mask, { apply_deleted_mask = false; });
+    if (apply_deleted_mask)
     {
         FilterDescription row_exists_filter(*block.getByName(RowExistsColumn::name).column);
         const size_t existing_rows = row_exists_filter.countBytesInFilter();

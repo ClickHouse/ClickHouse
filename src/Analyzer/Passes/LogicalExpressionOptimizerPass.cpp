@@ -18,6 +18,7 @@
 #include <Core/AccurateComparison.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeDateTime64.h>
+#include <DataTypes/DataTypeDynamic.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
@@ -29,6 +30,7 @@
 #include <Functions/FunctionFactory.h>
 #include <Functions/indexHint.h>
 #include <Formats/FormatFactory.h>
+#include <Interpreters/JoinUtils.h>
 #include <Interpreters/convertFieldToType.h>
 
 #include <algorithm>
@@ -70,6 +72,41 @@ static std::optional<UInt64> tryGetBooleanConstant(const QueryTreeNodePtr & node
     return value;
 }
 
+/// Only a column is a key: a JOIN computes a key expression for every row, without the short-circuit `f` may apply to it.
+static const IQueryTreeNode * getTableOfKeyColumn(const IQueryTreeNode & node)
+{
+    const auto * column = node.as<ColumnNode>();
+    if (!column)
+        return nullptr;
+    const auto source = column->getColumnSourceOrNull();
+    if (!source || !isTableExpressionNodeType(source->getNodeType()))
+        return nullptr;
+    return source.get();
+}
+
+/// `x = y`, or an `and`/`or` of such, over columns of two tables, on one type where a JOIN key matches exactly the pairs `equals` matches.
+static bool isJoinKeyCondition(const FunctionNode & function)
+{
+    const auto & arguments = function.getArguments().getNodes();
+    const auto & function_name = function.getFunctionName();
+    if (function_name == "and" || function_name == "or")
+        return std::ranges::all_of(arguments, [](const QueryTreeNodePtr & argument)
+        {
+            const auto * argument_function = argument->as<FunctionNode>();
+            return argument_function && isJoinKeyCondition(*argument_function);
+        });
+    if (function_name != "equals" || arguments.size() != 2)
+        return false;
+    const auto * lhs_table = getTableOfKeyColumn(*arguments[0]);
+    const auto * rhs_table = getTableOfKeyColumn(*arguments[1]);
+    const auto & lhs_type = arguments[0]->getResultType();
+    const auto & rhs_type = arguments[1]->getResultType();
+    return lhs_table && rhs_table && lhs_table != rhs_table
+        && removeLowCardinalityAndNullable(lhs_type)->equals(*removeLowCardinalityAndNullable(rhs_type))
+        && !hasDynamicType(lhs_type) && !hasDynamicType(rhs_type)
+        && !JoinCommon::keyMatchesValuesEqualsRejects(lhs_type) && !JoinCommon::keyMatchesValuesEqualsRejects(rhs_type);
+}
+
 /// Matches a comparison of `f` with 0 or 1 that returns the same value as `f` or `NOT f`: returns `f` and whether it is negated.
 static std::optional<std::pair<QueryTreeNodePtr, bool>> matchRedundantBooleanComparison(const FunctionNode & function_node)
 {
@@ -93,8 +130,11 @@ static std::optional<std::pair<QueryTreeNodePtr, bool>> matchRedundantBooleanCom
     if (!child)
         return {};
     const auto child_function = child->getFunction();
+    if (!child_function || !child_function->isBooleanValued())
+        return {};
     /// A Nullable `f` keeps its wrapper: `IS TRUE` and `nullIn` turn NULL into 0, and text index direct read drops the NULLs of a bare `f`.
-    if (!child_function || !child_function->isBooleanValued() || isNullableOrLowCardinalityNullable(child->getResultType()))
+    /// `f = 0/1` loses it when `f` is JOIN keys of two tables, which no index answers.
+    if (isNullableOrLowCardinalityNullable(child->getResultType()) && (name != "equals" || !isJoinKeyCondition(*child)))
         return {};
     /// `RPNBuilder` splits `and`/`or`/`not`, which hides an index on the whole expression, and a `Bool` `f` would turn
     /// the UInt8 result into `Bool`: only `f = 0/1` is removed around them.
@@ -961,6 +1001,42 @@ static void rebuildComparisonNode(ComparisonFilterInfo & filter, const ContextPt
     new_node->getArguments().getNodes() = std::move(new_args);
     resolveOrdinaryFunctionNodeByName(*new_node, func_name, context);
     filter.original_node = std::move(new_node);
+}
+
+/// Whether `next` is the integer after `value`. The constants of a filter are `Int64` or `UInt64` for the types up to 64 bits.
+static bool isNextInteger(const Field & value, const Field & next)
+{
+    const auto to_wide_integer = [](const Field & field) -> std::optional<Int128>
+    {
+        if (field.getType() == Field::Types::UInt64)
+            return static_cast<Int128>(field.safeGet<UInt64>());
+        if (field.getType() == Field::Types::Int64)
+            return static_cast<Int128>(field.safeGet<Int64>());
+        return std::nullopt;
+    };
+
+    const auto wide_value = to_wide_integer(value);
+    const auto wide_next = to_wide_integer(next);
+    return wide_value && wide_next && *wide_value + 1 == *wide_next;
+}
+
+/// Whether the filters have two strict bounds with no integer between them, as in `x > 1 AND x < 2`, for an expression
+/// whose values are integers: a number, a date, a time in seconds, an enum. No value passes such filters.
+static bool hasEmptyIntegerRange(const DataTypePtr & expression_type, const std::vector<ComparisonFilterInfo> & range_filters)
+{
+    const WhichDataType which(removeLowCardinality(expression_type));
+    if (!which.isNativeInteger() && !which.isDateOrDate32() && !which.isDateTime() && !which.isEnum())
+        return false;
+
+    for (const auto & lower : range_filters)
+    {
+        if (lower.function != ComparisonFunction::GREATER || !lower.converted_value)
+            continue;
+        for (const auto & upper : range_filters)
+            if (upper.function == ComparisonFunction::LESS && upper.converted_value && isNextInteger(*lower.converted_value, *upper.converted_value))
+                return true;
+    }
+    return false;
 }
 
 /// NOLINTNEXTLINE(bugprone-return-const-ref-from-parameter)
@@ -2021,6 +2097,10 @@ public:
     TableExpressionNodes preserved_join_tables;
     /// the join evaluates an input-less conjunct of ON with its left side
     bool join_left_side_preserved = false;
+    /// The ON expression of a join is visited. A join takes its keys out of the operands of the expression, and some
+    /// joins need them: an ASOF join its inequality, a table of the `Join` engine its keys. So the expression has
+    /// to keep its operands: it is not a constant even if it cannot hold.
+    bool is_join_expression = false;
 
     /// Whether the join may evaluate `node` with a preserved side: it reads a column of `preserved_join_tables` (constant folding in the
     /// join can drop every other column), or no column outside lambda and `indexHint` arguments, as the join evaluates that on the left.
@@ -2060,13 +2140,15 @@ public:
         return !reads_other_table;
     }
 
-    void visitWithPreservedJoinSides(QueryTreeNodePtr & node, TableExpressionNodes tables, bool left_side_preserved)
+    void visitWithPreservedJoinSides(QueryTreeNodePtr & node, TableExpressionNodes tables, bool left_side_preserved, bool is_join)
     {
         std::swap(preserved_join_tables, tables);
         std::swap(join_left_side_preserved, left_side_preserved);
+        std::swap(is_join_expression, is_join);
         visit(node);
         std::swap(preserved_join_tables, tables);
         std::swap(join_left_side_preserved, left_side_preserved);
+        std::swap(is_join_expression, is_join);
     }
 
     bool needChildVisit(QueryTreeNodePtr & parent, QueryTreeNodePtr & child)
@@ -2080,7 +2162,7 @@ public:
         /// a subquery is a separate query, the sides of a join around it do not apply
         if (isQueryOrUnionNode(child))
         {
-            visitWithPreservedJoinSides(child, {}, false);
+            visitWithPreservedJoinSides(child, {}, false, false);
             return false;
         }
 
@@ -2102,7 +2184,7 @@ public:
                 || (join_node->getKind() == JoinKind::Right && isGlobalJoin(*join_node, getSettings()));
         }
 
-        visitWithPreservedJoinSides(child, std::move(tables), left_side_preserved);
+        visitWithPreservedJoinSides(child, std::move(tables), left_side_preserved, true);
         return false;
     }
 
@@ -2331,6 +2413,23 @@ private:
                 found_conflict = true;
 
             ++argument_index;
+        }
+
+        /// Two strict bounds of an expression with integer values and no integer between them: `x > 1 AND x < 2`.
+        /// Not in the ON expression of a join, which has to keep its operands. And not in the clauses after
+        /// aggregation of a query whose keys are filled in (ROLLUP, CUBE, GROUPING SETS, WITH TOTALS, WITH FILL):
+        /// a key that is folded is not the expression that its copies for `group_by_use_nulls` are anymore.
+        const bool is_kept_as_written = !nodes_keeping_redundant_equals.empty() && nodes_keeping_redundant_equals.back().contains(node.get());
+        if (enable_pruning && !found_conflict && !is_join_expression && !is_kept_as_written)
+        {
+            for (const auto & [expression, filters] : filter_map)
+            {
+                if (hasEmptyIntegerRange(expression.node->getResultType(), filters.range_filters))
+                {
+                    found_conflict = true;
+                    break;
+                }
+            }
         }
 
         /// The convertible comparisons are contradictory, so the AND evaluates to `false`.
