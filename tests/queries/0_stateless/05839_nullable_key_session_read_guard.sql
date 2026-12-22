@@ -16,6 +16,9 @@ DROP TABLE IF EXISTS t_null_greatest;
 DROP TABLE IF EXISTS t_variant_key;
 DROP TABLE IF EXISTS t_concat_key;
 DROP TABLE IF EXISTS t_concat_dynamic;
+DROP TABLE IF EXISTS t_json_dynamic;
+DROP TABLE IF EXISTS t_json_variant;
+DROP TABLE IF EXISTS t_count_dynamic;
 
 CREATE TABLE t_null_plain (x Nullable(UInt32), v UInt32) ENGINE = MergeTree ORDER BY tuple();
 INSERT INTO t_null_plain VALUES (5, 1);
@@ -61,6 +64,17 @@ INSERT INTO t_concat_key VALUES ([1], 2, 1);
 CREATE TABLE t_concat_dynamic (d Dynamic, b UInt8, v UInt32) ENGINE = MergeTree ORDER BY length(concat(d, b))
 SETTINGS allow_nullable_key = 1, index_granularity = 1;
 INSERT INTO t_concat_dynamic VALUES ([1]::Array(UInt8), 2, 1);
+
+CREATE TABLE t_json_dynamic (s Dynamic, v UInt32, INDEX i_j JSON_VALUE(s, '$.a') TYPE set(100) GRANULARITY 1)
+ENGINE = MergeTree ORDER BY JSON_VALUE(s, '$.a') SETTINGS allow_nullable_key = 1, index_granularity = 1;
+INSERT INTO t_json_dynamic VALUES ('{"a":"x"}', 1), ('{"b":"y"}', 2);
+
+CREATE TABLE t_json_variant (s Variant(String, UInt64), v UInt32) ENGINE = MergeTree ORDER BY JSON_VALUE(s, '$.a')
+SETTINGS allow_nullable_key = 1, index_granularity = 1;
+INSERT INTO t_json_variant VALUES ('{"a":"x"}', 1), ('{"b":"y"}', 2);
+
+CREATE TABLE t_count_dynamic (a Dynamic, v UInt32) ENGINE = MergeTree ORDER BY dynamicType(arrayCount(a)) SETTINGS index_granularity = 1;
+INSERT INTO t_count_dynamic VALUES ([1, 0, 1]::Array(UInt8), 1);
 
 SELECT '-- baseline session: the key and the skip indexes are used';
 SELECT v FROM t_null_pk WHERE toUInt32OrDefault(x) = 5 SETTINGS force_primary_key = 1;
@@ -148,6 +162,26 @@ SELECT v FROM t_concat_dynamic WHERE length(concat(d, b)) = 4 SETTINGS force_pri
 SELECT min(length(concat(d, b))), max(length(concat(d, b))) FROM t_concat_dynamic SETTINGS optimize_use_projections = 1, optimize_use_implicit_projections = 1;
 SET function_concat_appends_elements_to_arrays_and_tuples = 1;
 
+SELECT '-- a function over Dynamic or Variant: the adaptor returns the same type in both sessions, but not the same value';
+SELECT v FROM t_json_dynamic WHERE JSON_VALUE(s, '$.a') = 'x' SETTINGS force_primary_key = 1;
+SELECT v FROM t_json_dynamic WHERE JSON_VALUE(s, '$.a') = 'x' SETTINGS use_primary_key = 0, force_data_skipping_indices = 'i_j', use_query_condition_cache = 0;
+SELECT count() FROM (EXPLAIN SELECT min(JSON_VALUE(s, '$.a')), max(JSON_VALUE(s, '$.a')) FROM t_json_dynamic SETTINGS optimize_use_projections = 1, optimize_use_implicit_projections = 1, enable_parallel_replicas = 0) WHERE explain LIKE '%_minmax_count_projection%';
+SELECT v FROM t_json_variant WHERE JSON_VALUE(s, '$.a') = 'x' SETTINGS force_primary_key = 1;
+SELECT v FROM t_count_dynamic WHERE dynamicType(arrayCount(a)) = 'UInt64' SETTINGS force_primary_key = 1;
+SET function_json_value_return_type_allow_nullable = 1;
+SELECT groupArray(v) FROM t_json_dynamic WHERE JSON_VALUE(s, '$.a') IS NULL SETTINGS use_query_condition_cache = 0;
+SELECT v FROM t_json_dynamic WHERE JSON_VALUE(s, '$.a') IS NULL SETTINGS force_primary_key = 1; -- { serverError INDEX_NOT_USED }
+SELECT v FROM t_json_dynamic WHERE JSON_VALUE(s, '$.a') IS NULL SETTINGS force_data_skipping_indices = 'i_j'; -- { serverError INDEX_NOT_USED }
+SELECT count() FROM (EXPLAIN SELECT min(JSON_VALUE(s, '$.a')), max(JSON_VALUE(s, '$.a')) FROM t_json_dynamic SETTINGS optimize_use_projections = 1, optimize_use_implicit_projections = 1, enable_parallel_replicas = 0) WHERE explain LIKE '%_minmax_count_projection%';
+SELECT min(JSON_VALUE(s, '$.a')), max(JSON_VALUE(s, '$.a')) FROM t_json_dynamic SETTINGS optimize_use_projections = 1, optimize_use_implicit_projections = 1;
+SELECT groupArray(v) FROM t_json_variant WHERE JSON_VALUE(s, '$.a') IS NULL SETTINGS use_query_condition_cache = 0;
+SELECT v FROM t_json_variant WHERE JSON_VALUE(s, '$.a') IS NULL SETTINGS force_primary_key = 1; -- { serverError INDEX_NOT_USED }
+SET function_json_value_return_type_allow_nullable = 0;
+SET array_count_legacy_uint32_result = 1;
+SELECT v FROM t_count_dynamic WHERE dynamicType(arrayCount(a)) = 'UInt32' SETTINGS use_query_condition_cache = 0;
+SELECT v FROM t_count_dynamic WHERE dynamicType(arrayCount(a)) = 'UInt32' SETTINGS force_primary_key = 1; -- { serverError INDEX_NOT_USED }
+SET array_count_legacy_uint32_result = 0;
+
 DROP TABLE t_null_plain;
 DROP TABLE t_null_pk;
 DROP TABLE t_null_minmax;
@@ -159,3 +193,6 @@ DROP TABLE t_null_greatest;
 DROP TABLE t_variant_key;
 DROP TABLE t_concat_key;
 DROP TABLE t_concat_dynamic;
+DROP TABLE t_json_dynamic;
+DROP TABLE t_json_variant;
+DROP TABLE t_count_dynamic;

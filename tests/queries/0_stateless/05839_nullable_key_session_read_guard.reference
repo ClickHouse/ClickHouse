@@ -60,3 +60,14 @@ NULL
 -- a leading Dynamic argument: the same type, another value
 1
 4	4
+-- a function over Dynamic or Variant: the adaptor returns the same type in both sessions, but not the same value
+1
+1
+1
+1
+1
+[2]
+0
+x	x
+[2]
+1

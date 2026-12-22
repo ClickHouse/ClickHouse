@@ -5,7 +5,9 @@
 #include <DataTypes/TypeTree.h>
 
 #include <Columns/ColumnConst.h>
+#include <Functions/FunctionDynamicAdaptor.h>
 #include <Functions/FunctionFactory.h>
+#include <Functions/FunctionVariantAdaptor.h>
 #include <Functions/FunctionsMiscellaneous.h>
 #include <Functions/IFunction.h>
 #include <Parsers/ASTIdentifier.h>
@@ -286,10 +288,6 @@ NameSet getKeySubexpressionsWithSessionDependentValues(const ExpressionActions &
     /// the result NULL or is skipped, and the result type is the same either way.
     const bool least_greatest_deviates = settings[Setting::least_greatest_legacy_null_behavior]
         != baseline[Setting::least_greatest_legacy_null_behavior];
-    /// concat with a leading Dynamic argument returns Nullable(String) in both modes, but an array in it is either
-    /// extended by the other arguments or converted to a string with them.
-    const bool concat_deviates = settings[Setting::function_concat_appends_elements_to_arrays_and_tuples]
-        != baseline[Setting::function_concat_appends_elements_to_arrays_and_tuples];
     /// The settings that change the result type of a key function: the session's expression then has
     /// another type than the stored key, and with it another value for some rows (NULL instead of a
     /// default, a non-truncated date instead of a truncated one).
@@ -304,8 +302,11 @@ NameSet getKeySubexpressionsWithSessionDependentValues(const ExpressionActions &
             return true;
         if (least_greatest_deviates && (name == "least" || name == "greatest"))
             return std::ranges::any_of(function.getArgumentTypes(), [](const DataTypePtr & type) { return canContainNull(*type); });
-        if (concat_deviates && name == "concat")
-            return function.getArgumentTypes().size() > 1 && isDynamic(function.getArgumentTypes().front());
+        /// The Dynamic and Variant adaptors build the function again for every type in the column, so their result
+        /// type does not show the types that a deviating setting gives it there (and the values with them).
+        if (types_may_deviate
+            && (typeid_cast<const FunctionBaseDynamicAdaptor *>(&function) || typeid_cast<const FunctionBaseVariantAdaptor *>(&function)))
+            return true;
         if (!geo_distance_deviates || (name != "geoDistance" && name != "greatCircleDistance" && name != "greatCircleAngle"))
             return false;
         return std::ranges::any_of(function.getArgumentTypes(), [](const DataTypePtr & type)
