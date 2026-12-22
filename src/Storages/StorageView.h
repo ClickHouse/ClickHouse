@@ -52,7 +52,9 @@ public:
     /// A plain projection of a `MergeTree` table hides no rows unless the view's context has a row policy on it,
     /// or the invoker has a row policy on the view itself, so it stays transparent.
     /// No view is sealed when `sql_security_view_isolation` is `transparent` in the view's own context.
-    /// The row policies of the view are looked up by `view_id`: pass the name the query resolved the view by.
+    bool isSealed(const StorageInMemoryMetadata & metadata, const ContextPtr & context) const;
+
+    /// The same, but the row policies of the view are looked up by `view_id`: pass the name the query resolved the view by.
     bool isSealed(const StorageInMemoryMetadata & metadata, const ContextPtr & context, const StorageID & view_id) const;
 
     /// The same for a caller that has already built the context the query of the view runs with

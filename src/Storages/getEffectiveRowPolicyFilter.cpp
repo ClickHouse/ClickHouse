@@ -35,6 +35,11 @@ void collectRowPolicyFilters(
 
 }
 
+RowPolicyFilterPtr getRowPolicyFilterForStorage(const IStorage & storage, const ContextPtr & context)
+{
+    return getRowPolicyFilterForStorage(storage, storage.getStorageID(), context);
+}
+
 RowPolicyFilterPtr getRowPolicyFilterForStorage(const IStorage & storage, const StorageID & storage_id, const ContextPtr & context)
 {
     RowPolicyFilterPtr result;

@@ -189,9 +189,7 @@ StoragePtr JoinedTables::getLeftTableStorage()
     }
 
     /// Read from table. Even without table expression (implicit SELECT ... FROM system.one).
-    auto storage = DatabaseCatalog::instance().getTable(table_id, context);
-    left_table_id = table_id;
-    return storage;
+    return DatabaseCatalog::instance().getTable(table_id, context);
 }
 
 bool JoinedTables::resolveTables()

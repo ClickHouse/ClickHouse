@@ -1818,7 +1818,6 @@ std::optional<QueryPipeline> StorageDistributed::distributedWrite(const ASTInser
     auto & select = query.select->as<ASTSelectWithUnionQuery &>();
 
     StoragePtr src_storage;
-    StorageID src_id = StorageID::createEmpty();
     bool src_is_table_function = false;
 
     /// Distributed write only works in the most trivial case INSERT ... SELECT
@@ -1836,7 +1835,6 @@ std::optional<QueryPipeline> StorageDistributed::distributedWrite(const ASTInser
             if (joined_tables.tablesCount() == 1)
             {
                 src_storage = joined_tables.getLeftTableStorage();
-                src_id = joined_tables.getLeftTableID();
                 src_is_table_function = joined_tables.isLeftTableFunction();
             }
         }
@@ -1847,8 +1845,7 @@ std::optional<QueryPipeline> StorageDistributed::distributedWrite(const ASTInser
 
     /// This is the only place source SELECT access is enforced in this case
     /// (table functions have been already checked in ITableFunction::execute)
-    if (src_id.empty())
-        src_id = src_storage->getStorageID();
+    const auto src_id = src_storage->getStorageID();
     if (!src_is_table_function
         && !local_context->getAccess()->isGranted(AccessType::SELECT, src_id.database_name, src_id.table_name))
         return {};
