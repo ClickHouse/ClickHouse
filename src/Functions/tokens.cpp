@@ -78,10 +78,10 @@ std::unique_ptr<ITokenizer> createTokenizer(const ColumnsWithTypeAndName & argum
         if (arguments[i].type->onlyNull())
             return TokenizerFactory::instance().get(SplitByNonAlphaTokenizer::getExternalName());
 
-        /// The type validation accepts `Nullable` and `LowCardinality` constants, so look through them.
         if (col->isNullAt(0))
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Argument {} of function {} cannot be NULL", i + 1 /*1-based*/, function_name);
 
+        /// The type validation accepts `Nullable` and `LowCardinality` constants, so look through them.
         WhichDataType which_type(removeLowCardinalityAndNullable(arguments[i].type));
         if (which_type.isUInt())
         {
