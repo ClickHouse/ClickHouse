@@ -1,7 +1,7 @@
 -- `enable_case_insensitive_syntax`: names of ordinary, aggregate (with combinators) and window
--- functions are matched ignoring case, in calls and where an identifier names a function. A name
--- registered as written keeps its meaning and result name. A lambda alias and a column named like a
--- function win ignoring case.
+-- functions are matched ignoring case, in calls and where an identifier names a function. The call is
+-- lower-cased, so its result column name is the lower-cased spelling (`ABS(-1)` is named `abs(-1)`). A
+-- lambda alias and a column named like a function win ignoring case.
 
 SELECT '-- registered spellings, setting off: the twins of the case-insensitive lines below';
 SET enable_case_insensitive_syntax = 0;

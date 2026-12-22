@@ -23,8 +23,8 @@ struct IdentifierResolveScope;
 /// The only gate: used by `QueryTreeBuilder` to lower-case a tree and by the resolver to compare names ignoring case.
 bool isCaseInsensitiveSyntaxSettingActive(const ContextPtr & context);
 
-/// A context that reads identifiers as written, for text compared with real names (a stored definition, a DDL expression, a
-/// table function argument). Returns `context` unchanged when the setting is inactive, so nothing is copied with it off.
+/// A context that reads identifiers as written, for text compared with real names (a stored definition, a DDL expression, an
+/// argument a table function analyses itself). Returns `context` unchanged when the setting is inactive, so nothing is copied with it off.
 ContextPtr copyContextReadingIdentifiersAsWritten(const ContextPtr & context);
 
 /// With `enable_case_insensitive_syntax` identifiers are lower-cased: helpers for the names that are compared with them.
