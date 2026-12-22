@@ -354,15 +354,16 @@ def _render_review(text, info):
     title = "Summary"
     lines = text.splitlines()
     for line, outside in zip(lines, _unfenced(lines)):
-        heading = outside and re.match(r"^#{1,6}\s+(.+?)\s*$", line)
+        heading = outside and re.match(r"^ {0,3}#{1,6}\s+(.+?)\s*$", line)
         if heading:
             title = re.sub(r"\s+#+$", "", heading.group(1)).strip("*: ")
             continue
         if outside and line.strip() == "---":
             continue
         sections.setdefault(title, []).append(line)
-    sections = {t: "\n".join(lines).strip() for t, lines in sections.items()}
-    sections = {t: body for t, body in sections.items() if body}
+    # Only blank lines are trimmed: the indentation of a code fence sets that of its contents.
+    sections = {t: "\n".join(lines).strip("\n") for t, lines in sections.items()}
+    sections = {t: body for t, body in sections.items() if body.strip()}
 
     # Rows of the findings table, not of an example in a code block, get counted and a badge.
     counts = {severity: 0 for severity in SEVERITIES}
@@ -383,9 +384,10 @@ def _render_review(text, info):
     parts = [header, sections.get("Summary", ""), findings]
 
     actions = re.sub(rf"^\W*{STATUS_PREFIX}.*\n?", "", sections.get("Final Verdict", ""), count=1, flags=re.MULTILINE)
+    actions = actions.strip("\n")
     # An approval requires nothing, whatever the agent wrote under it.
     if actions.strip() and verdicts != [VERDICT_APPROVE]:
-        parts.append(f"**Before merge**\n\n{actions.strip()}")
+        parts.append(f"**Before merge**\n\n{actions}")
     for t, body in sections.items():
         if t in OPEN_SECTIONS:
             continue
@@ -430,24 +432,53 @@ query($owner: String!, $name: String!, $number: Int!, $after: String) {
 """
 
 
+_QUOTE_MARKER_RE = re.compile(r" {0,3}> ?")
+_LIST_MARKER_RE = re.compile(r" {0,3}(?:[-+*]|\d{1,9}[.)])(?: {1,4}|$)")
+_FENCE_OPEN_RE = re.compile(r" {0,3}(?:(`{3,})[^`]*|(~{3,}).*)$")
+
+
+def _strip_quote_markers(line, depth=None):
+    """`line` without its leading quote markers, at most `depth` of them, and how many were removed."""
+    removed = 0
+    while depth is None or removed < depth:
+        marker = _QUOTE_MARKER_RE.match(line)
+        if not marker:
+            break
+        line, removed = line[marker.end():], removed + 1
+    return line, removed
+
+
 def _unfenced(lines):
-    """For each of `lines`, whether it is Markdown outside a fenced code block, whose lines are literal text.
-    A fence may be inside a quote. A backtick fence has no backtick after it, otherwise it is inline code."""
-    flags, fence = [], None
+    """For each of `lines`, whether it is Markdown outside a code block, whose lines are literal text. As in GFM, a
+    fenced block belongs to the quote and the list item it opens in and ends with them, and a line indented by four
+    spaces more than its list item is code unless it continues a paragraph."""
+    flags, fence, item, paragraph = [], None, (0, 0), False
     for line in lines:
-        line = re.sub(r"^\s*(?:>\s*)*", "", line)
-        mark = re.match(r"(`{3,})[^`]*$|(~{3,})", line)
-        mark = mark and (mark.group(1) or mark.group(2))
-        if fence is None and mark:
-            fence = mark
-            flags.append(False)
-        elif fence is not None:
-            closing = line.strip()
-            if mark and mark[0] == fence[0] and len(closing) >= len(fence) and not closing.strip(fence[0]):
-                fence = None
-            flags.append(False)
-        else:
-            flags.append(True)
+        if fence:
+            kind, length, depth, indent = fence
+            body, removed = _strip_quote_markers(line, depth)
+            spaces = len(body) - len(body.lstrip(" "))
+            if removed == depth and (not body.strip() or spaces >= indent + (4 if kind == "indented" else 0)):
+                if kind != "indented" and re.fullmatch(rf" {{0,3}}{re.escape(kind)}{{{length},}}\s*", body[indent:]):
+                    fence = None
+                flags.append(False)
+                continue
+            fence = None
+        body, depth = _strip_quote_markers(line)
+        marker = _LIST_MARKER_RE.match(body)
+        if marker:
+            item, paragraph = (depth, marker.end()), False
+        elif item[0] != depth or (body.strip() and len(body) - len(body.lstrip(" ")) < item[1]):
+            item = (depth, 0)
+        rest = body[item[1]:]
+        opener = _FENCE_OPEN_RE.match(rest)
+        if opener:
+            mark = opener.group(1) or opener.group(2)
+            fence = (mark[0], len(mark), depth, item[1])
+        elif rest.startswith("    ") and rest.strip() and not paragraph:
+            fence = ("indented", 0, depth, item[1])
+        flags.append(not fence)
+        paragraph = bool(rest.strip()) and not fence and not re.match(r" {0,3}#{1,6}(\s|$)", rest)
     return flags
 
 

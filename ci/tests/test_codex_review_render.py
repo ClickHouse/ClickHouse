@@ -155,3 +155,17 @@ def test_fenced_lines_are_literal():
     closed = f"##### Findings #####\n\n| Severity | Finding | Where |\n|:--|:--|:--|\n| Blocker | Real | x |\n\n{example}\n\n##### Final Verdict #####\n\nStatus: ❌ Block\n\n1. Fix it.\n"
     text = job._render_review(closed, INFO)
     assert "· 1 blocker\n" in text and example in text and "**Before merge**\n\n1. Fix it." in text
+
+
+def test_code_blocks_follow_their_containers():
+    """A code block ends with the quote or list item it opens in, and a quoted or indented fence inside one is text."""
+    block = "\n\n##### Final Verdict\n\nStatus: ❌ Block\n\n1. Fix it.\n"
+    example = "```\n##### Final Verdict\nStatus: ✅ Approve\n```"
+    for context in ("1. ```text\n   First example.\n   ```", "> ```text\n> First example.", "```\n> ```\n    ```\n```"):
+        assert job._review_verdicts(f"##### Summary\n\n{context}\n\n{example}{block}") == [job.VERDICT_BLOCK]
+    indented = "    ##### Final Verdict\n    Status: ✅ Approve"
+    assert job._review_verdicts(f"##### Final Verdict\n\nStatus: ❌ Block\n\n{indented}\n") == [job.VERDICT_BLOCK]
+    text = job._render_review(f"##### Summary\n\nA.\n\n  ##### Findings\n\n| Severity | Finding | Where |\n|:--|:--|:--|\n| Blocker | B | x |{block}", INFO)
+    assert "· 1 blocker\n" in text
+    repro = "   ```bash\n   cat <<'SQL'\n   SQL\n   ```"
+    assert f"\n{repro}\n" in job._render_review(f"##### Summary\n\nA.\n\n##### Pre-existing issues\n\n{repro}{block}", INFO)
