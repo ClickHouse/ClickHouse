@@ -208,6 +208,9 @@ BlockIO InterpreterDropQuery::executeToTableImpl(const ContextPtr & context_, AS
     auto [database, table] = query.if_exists ? DatabaseCatalog::instance().tryGetDatabaseAndTable(table_id, context_)
                                              : DatabaseCatalog::instance().getDatabaseAndTable(table_id, context_);
 
+    if (expected_table && table != expected_table)
+        return {};
+
     if (database && table)
     {
         const auto & settings = getContext()->getSettingsRef();

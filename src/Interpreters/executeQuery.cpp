@@ -4293,11 +4293,13 @@ static bool isReadOnlyQuery(const ASTPtr & ast)
 }
 
 /// A database engine without UUIDs ignores `uuid` in the top-level statement (a nested one rejects it), so a database copy on a
-/// name that was free before the statement also keeps that name, and carries its UUID as its comment to be told from other databases.
+/// name that was free before the statement, or a table copy in such a database, also keeps its name, and carries its UUID as its
+/// comment to be told from other objects.
 struct FuzzedCopy
 {
     UUID uuid;
     String database_name;
+    String table_name;
 };
 
 /// No database of this name, attached or detached.
@@ -4345,21 +4347,35 @@ static std::optional<VectorWithMemoryTracking<FuzzedCopy>> assignUUIDsToFuzzedCr
                 create->replace_view = false;
                 create->uuid = UUIDHelpers::generateV4();
                 String database_name;
+                String table_name;
                 /// Only `MaterializedPostgreSQL`, which keeps the UUID, accepts TABLE OVERRIDE, and a COMMENT after it does not reparse.
                 if (statement == ast && !create->table && !create->table_overrides && isDatabaseNameFree(create->getDatabase(), context))
-                {
                     database_name = create->getDatabase();
+                else if (statement == ast && create->table && !create->attach)
+                {
+                    String table_database = create->getDatabase();
+                    if (table_database.empty())
+                        table_database = context->getCurrentDatabase();
+                    const auto database = DatabaseCatalog::instance().tryGetDatabase(table_database);
+                    if (database && database->getUUID() == UUIDHelpers::Nil)
+                    {
+                        database_name = std::move(table_database);
+                        table_name = create->getTable();
+                    }
+                }
+                if (!database_name.empty())
+                {
                     create->reset(create->comment);
                     create->set(create->comment, make_intrusive<ASTLiteral>(toString(create->uuid)));
                 }
-                copies.push_back({.uuid = create->uuid, .database_name = std::move(database_name)});
+                copies.push_back({.uuid = create->uuid, .database_name = std::move(database_name), .table_name = std::move(table_name)});
             }
         }
     }
     return copies;
 }
 
-/// Drops the database or table the fuzzer created with this UUID, or the database copy without a UUID under its recorded name,
+/// Drops the database or table the fuzzer created with this UUID, or the copy without a UUID under its recorded name,
 /// if it still exists, under its current name.
 static void dropFuzzedCopy(const FuzzedCopy & copy, const ContextPtr & context)
 {
@@ -4372,10 +4388,28 @@ static void dropFuzzedCopy(const FuzzedCopy & copy, const ContextPtr & context)
         /// Checked under the DDL guard of the drop, so a later object with the same name is not dropped.
         drop->uuid = copy.uuid;
         DatabasePtr expected_database;
+        StoragePtr expected_table;
         {
             /// Released before the drop, which waits until nothing uses the table.
             auto [database, table] = DatabaseCatalog::instance().tryGetByUUID(copy.uuid);
-            if (!database && !copy.database_name.empty())
+            if (!database && !copy.table_name.empty())
+            {
+                database = DatabaseCatalog::instance().tryGetDatabase(copy.database_name);
+                /// The instance is read before the definition, so a marked definition is the one of this instance.
+                table = database ? database->tryGetTable(copy.table_name, context) : nullptr;
+                const auto definition = table ? database->tryGetCreateTableQuery(copy.table_name, context) : nullptr;
+                const auto * create = definition ? definition->as<ASTCreateQuery>() : nullptr;
+                const auto * comment = create ? typeid_cast<const ASTLiteral *>(create->comment) : nullptr;
+                if (table && table->getStorageID().uuid == UUIDHelpers::Nil && comment
+                    && comment->value.getType() == Field::Types::String && comment->value.safeGet<String>() == toString(copy.uuid))
+                {
+                    expected_table = table;
+                    drop->uuid = UUIDHelpers::Nil;
+                }
+                else
+                    database = nullptr;
+            }
+            else if (!database && !copy.database_name.empty())
             {
                 database = DatabaseCatalog::instance().tryGetDatabase(copy.database_name);
                 if (database && database->getUUID() == UUIDHelpers::Nil && database->getDatabaseComment() == toString(copy.uuid))
@@ -4406,6 +4440,7 @@ static void dropFuzzedCopy(const FuzzedCopy & copy, const ContextPtr & context)
         drop_context->setSetting("ignore_drop_queries_probability", Field(0.0));
         InterpreterDropQuery interpreter(drop, drop_context);
         interpreter.setExpectedDatabase(std::move(expected_database));
+        interpreter.setExpectedTable(std::move(expected_table));
         interpreter.execute();
     }
     catch (...)
