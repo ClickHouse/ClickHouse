@@ -4,6 +4,7 @@
 #if USE_PROMETHEUS_PROTOBUFS
 
 #include <Common/Logger_fwd.h>
+#include <Core/Block_fwd.h>
 #include <Interpreters/Context_fwd.h>
 #include <Storages/IStorage_fwd.h>
 #include <prompb/remote.pb.h>
@@ -41,6 +42,9 @@ public:
     WrittenCounts write(const io::prometheus::write::v2::Request & request);
 
 private:
+    void insert(
+        Block block, size_t num_time_series, size_t num_metrics_metadata, size_t num_dropped_histograms, size_t num_dropped_exemplars);
+
     std::shared_ptr<StorageTimeSeries> time_series_storage;
     LoggerPtr log;
 };
