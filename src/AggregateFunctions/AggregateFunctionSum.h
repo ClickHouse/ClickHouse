@@ -543,14 +543,14 @@ struct AggregateFunctionSumKahanData
     template <typename Out>
     void write(Out & out) const
     {
-        writeBinaryLittleEndian(sum, out);
-        writeBinaryLittleEndian(compensation, out);
+        writeBinary(sum, out);
+        writeBinary(compensation, out);
     }
 
     void read(ReadBuffer & buf)
     {
-        readBinaryLittleEndian(sum, buf);
-        readBinaryLittleEndian(compensation, buf);
+        readBinary(sum, buf);
+        readBinary(compensation, buf);
     }
 
     [[nodiscard]] T get() const

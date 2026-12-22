@@ -1,5 +1,6 @@
 #include <Parsers/IAST.h>
 
+#include <Formats/FormatSettings.h>
 #include <IO/Operators.h>
 #include <Poco/JSON/Object.h>
 #include <Poco/JSON/Array.h>

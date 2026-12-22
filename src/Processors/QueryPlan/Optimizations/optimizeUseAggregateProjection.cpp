@@ -60,7 +60,6 @@ namespace DB
 {
 namespace Setting
 {
-    extern const SettingsBool cast_keep_nullable;
     extern const SettingsBool force_optimize_projection;
     extern const SettingsMaxThreads max_threads;
     extern const SettingsBool prefer_optimize_projection;
@@ -191,10 +190,6 @@ static bool doesQueryFilterImplyProjectionWhere(
 {
     if (!projection_where)
         return true;
-    /// the rows of a projection are filtered with the server's `cast_keep_nullable`, and a filter of an enclosing
-    /// query, which can have another value, must have the types that it gives
-    if (context->getSettingsRef()[Setting::cast_keep_nullable] != context->getGlobalContext()->getSettingsRef()[Setting::cast_keep_nullable])
-        return false;
     if (!query_filter_node)
         return false;
 
@@ -226,7 +221,7 @@ static bool doesQueryFilterImplyProjectionWhere(
         bool found = std::any_of(
             query_atoms.begin(),
             query_atoms.end(),
-            [&](const auto * atom) { return matchDAGNodeToAST(atom, proj_conj) && hasTypesOfContext(*atom, context); });
+            [&](const auto * atom) { return matchDAGNodeToAST(atom, proj_conj); });
         if (!found)
             return false;
     }
@@ -239,8 +234,7 @@ static bool doesQueryFilterImplyProjectionWhere(
 static const ActionsDAG::Node * buildResidualFilterNode(
     const ActionsDAG::Node * query_filter_node,
     const ASTPtr & projection_where,
-    ActionsDAG & dag,
-    const ContextPtr & context)
+    ActionsDAG & dag)
 {
     if (!query_filter_node || !projection_where)
         return query_filter_node;
@@ -261,7 +255,7 @@ static const ActionsDAG::Node * buildResidualFilterNode(
         bool matched = std::any_of(
             proj_conjuncts.begin(),
             proj_conjuncts.end(),
-            [&](const ASTPtr & proj_conj) { return matchDAGNodeToAST(atom, proj_conj) && hasTypesOfContext(*atom, context); });
+            [&](const ASTPtr & proj_conj) { return matchDAGNodeToAST(atom, proj_conj); });
         if (!matched)
             residual_atoms.push_back(atom);
     }
@@ -934,7 +928,7 @@ static AggregateProjectionCandidates getAggregateProjectionCandidates(
             /// to be computable from projection keys (it is already satisfied by the projection).
             const auto * original_filter = dag.filter_node;
             if (projection->where_clause_ast && dag.filter_node && dag.dag)
-                dag.filter_node = buildResidualFilterNode(original_filter, projection->where_clause_ast, *dag.dag, context);
+                dag.filter_node = buildResidualFilterNode(original_filter, projection->where_clause_ast, *dag.dag);
 
             auto info = getAggregatingProjectionInfo(*projection, *metadata, context, key_virtual_columns);
             if (auto proj_dag = analyzeAggregateProjection(info, dag, query_index, keys, aggregates, max_set_size_for_match))
@@ -1018,7 +1012,7 @@ static AggregateProjectionCandidates getAggregateProjectionCandidates(
         /// Strip implied conjuncts from the query filter (see aggregation path above).
         const auto * original_filter = dag.filter_node;
         if (projection->where_clause_ast && dag.filter_node && dag.dag)
-            dag.filter_node = buildResidualFilterNode(original_filter, projection->where_clause_ast, *dag.dag, context);
+            dag.filter_node = buildResidualFilterNode(original_filter, projection->where_clause_ast, *dag.dag);
 
         auto info = getAggregatingProjectionInfo(*projection, *metadata, context, key_virtual_columns);
         if (auto proj_dag = analyzeAggregateProjection(info, dag, query_index, keys, aggregates, max_set_size_for_match))
@@ -1144,8 +1138,7 @@ static Block makeBlockFromStatistics(
             /// after `KILL MUTATION`). A conversion that keeps the representation (e.g. an extended
             /// `Enum`) leaves the values, and so the statistics, valid. A part without the column
             /// (added after the part was written) is read, so that its `DEFAULT` is evaluated.
-            /// A column that the part does not hold is not taken for a subcolumn of another column named like it.
-            auto part_column = part->tryGetColumnForTable(stats_aggregate.column_name, metadata->getColumns());
+            auto part_column = part->tryGetColumn(stats_aggregate.column_name);
             const auto * metadata_column = metadata->getColumns().tryGet(stats_aggregate.column_name);
             if (!part_column || !metadata_column
                 || !isRepresentationPreservingConversion(part_column->type.get(), metadata_column->type.get()))
@@ -1639,11 +1632,10 @@ UseProjectionsResult optimizeUseAggregateProjections(
                 size_t parent_reading_marks = parent_reading_select_result->selected_marks;
                 if (candidate.projection == hypothetical_projection)
                 {
-                    hypothetical->outcome.forced
-                        = relax_projection_checks && !projectionBeatsParent(candidate.sum_marks, parent_reading_marks, true);
+                    hypothetical->outcome.forced = relax_projection_checks && candidate.sum_marks > parent_reading_marks;
                     hypothetical->outcome.parent_marks = parent_reading_marks;
                 }
-                if (!relax_projection_checks && !projectionBeatsParent(candidate.sum_marks, parent_reading_marks, true))
+                if (!relax_projection_checks && candidate.sum_marks > parent_reading_marks)
                 {
                     auto message = PreformattedMessage::create(
                         "Projection {} is usable but requires reading {} marks, which is not better than the original table with {} marks",

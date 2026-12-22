@@ -20,8 +20,10 @@ constexpr auto cancellation_check_interval = std::chrono::milliseconds(100);
 
 size_t getTaskWeight(const ObjectInfoPtr & object_info)
 {
-    if (auto size = getKnownObjectSize(*object_info))
+    if (auto size = object_info->getFileSizeHint())
         return std::max<size_t>(1, *size);
+    if (auto metadata = object_info->getObjectMetadata(); metadata && metadata->is_size_known && metadata->size_bytes)
+        return metadata->size_bytes;
     return 1;
 }
 

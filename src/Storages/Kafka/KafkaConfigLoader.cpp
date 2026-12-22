@@ -2,7 +2,6 @@
 
 #include "config.h"
 
-#include <Access/Common/SQLSecurityDefs.h>
 #include <Access/KerberosInit.h>
 #include <Storages/Kafka/AWSMSKIAMAuth.h>
 #include <Storages/Kafka/Clients/Error.h>
@@ -1076,20 +1075,6 @@ void loadProducerConfig(KafkaProperties & properties, const KafkaConfigLoader::L
     loadFromConfig(properties, params, producer_path);
 }
 
-/// The brokers set by the sections of the server configuration that this client reads, if any.
-std::optional<String> configuredBrokers(const KafkaConfigLoader::LoadConfigParams & params, ClientRole role)
-{
-    KafkaProperties properties;
-    loadFromConfig(properties, params, KafkaConfigLoader::CONFIG_KAFKA_TAG);
-    if (role == ClientRole::Consumer)
-        loadConsumerConfig(properties, params);
-    else
-        loadProducerConfig(properties, params);
-    if (const auto * brokers = properties.tryGet("metadata.broker.list"))
-        return *brokers;
-    return std::nullopt;
-}
-
 /// Sensitive properties must not be logged in cleartext: the log records can reach not only the
 /// server log, but also clients that set `send_logs_level`.
 bool isSensitiveProperty(std::string_view name)
@@ -1458,10 +1443,9 @@ Kafka::SASLConfig makeOAuthBearerConfig(const KafkaProperties & properties, cons
 template <typename TKafkaStorage>
 Kafka::SASLConfig makeSASLConfig(
     const KafkaProperties & properties,
-    TKafkaStorage & storage,
+    [[maybe_unused]] TKafkaStorage & storage,
     const KafkaConfigLoader::LoadConfigParams & params,
-    bool is_msk_iam,
-    bool use_server_credentials)
+    bool is_msk_iam)
 {
     if (is_msk_iam)
     {
@@ -1498,17 +1482,6 @@ Kafka::SASLConfig makeSASLConfig(
                 "Kafka properties `sasl.username` and `sasl.password` are required for the SASL mechanism {}",
                 mechanism);
 
-        const auto & kafka_settings = storage.getKafkaSettings();
-        if (!use_server_credentials
-            && (kafka_settings[KafkaSetting::kafka_sasl_username].value.empty()
-                || kafka_settings[KafkaSetting::kafka_sasl_password].value.empty()))
-            throw Exception(
-                ErrorCodes::BAD_ARGUMENTS,
-                "The SASL username and password of the `<kafka>` section of the server configuration are used only for the "
-                "brokers that the server configuration sets. Set `kafka_sasl_username` and `kafka_sasl_password` in the table, "
-                "set the brokers in the `<kafka>` section (`bootstrap_servers`), or use a named collection defined in the "
-                "server configuration");
-
         if (is_plain)
             return Kafka::SASLPlainConfig{.username = *username, .password = *password, .authorization_id = {}};
         return Kafka::SASLSCRAMConfig{
@@ -1527,15 +1500,7 @@ Kafka::SASLConfig makeSASLConfig(
     }
 
     if (boost::iequals(mechanism, "OAUTHBEARER"))
-    {
-        if (!use_server_credentials)
-            throw Exception(
-                ErrorCodes::BAD_ARGUMENTS,
-                "The OAUTHBEARER credentials of the `<kafka>` section of the server configuration are used only for the "
-                "brokers that the server configuration sets. Set the brokers in the `<kafka>` section (`bootstrap_servers`), "
-                "or use a named collection defined in the server configuration");
         return makeOAuthBearerConfig(properties, params.log);
-    }
 
     throw Exception(
         ErrorCodes::BAD_ARGUMENTS,
@@ -1551,8 +1516,7 @@ void fillClientConfig(
     const KafkaProperties & properties,
     TKafkaStorage & storage,
     const KafkaConfigLoader::LoadConfigParams & params,
-    bool is_msk_iam,
-    bool use_server_credentials)
+    bool is_msk_iam)
 {
     checkNotSet(properties, "plugin.library.paths", "plugins of librdkafka cannot be loaded");
 
@@ -1609,7 +1573,7 @@ void fillClientConfig(
         client.tls = makeTLSConfig(properties);
 
     if (Kafka::usesSASL(protocol))
-        client.sasl = makeSASLConfig(properties, storage, params, is_msk_iam, use_server_credentials);
+        client.sasl = makeSASLConfig(properties, storage, params, is_msk_iam);
     else if (properties.has("sasl.mechanisms") || properties.has("sasl.username") || properties.has("sasl.password"))
         LOG_WARNING(
             params.log,
@@ -1691,32 +1655,6 @@ KafkaConfigLoader::getConsumerConfiguration(TKafkaStorage & storage, const Consu
 
     loadFromConfig(properties, params, CONFIG_KAFKA_TAG);
     loadConsumerConfig(properties, params);
-    /// Compared with the client's own list, because the configuration can be reloaded between the two reads.
-    const auto configured_brokers = configuredBrokers(params, ClientRole::Consumer);
-    const bool use_server_credentials = !params.collection_name.empty()
-        || (configured_brokers && *configured_brokers == properties.getString("metadata.broker.list"));
-
-    /// A table that parses the data it consumes as its definer must take the broker list from its own definition,
-    /// so that the definer's grants are only ever applied to the broker the definer chose. A SQL named collection
-    /// can override the broker list through a librdkafka property (`kafka.bootstrap_servers`, which librdkafka
-    /// aliases to `metadata.broker.list`, or `kafka.metadata_broker_list`). The create-time check does not see such
-    /// a property, and the collection is read again here every time a consumer is built, so `ALTER NAMED COLLECTION`
-    /// could point the table at another broker whose messages would then be parsed with the definer's grants.
-    /// Refuse to build the consumer rather than connect to a broker the definer did not choose. A collection defined
-    /// in the server configuration is immutable from SQL, so it is trusted the same as the server configuration.
-    if (const auto merged_broker_list = properties.getString("metadata.broker.list"); merged_broker_list != params.brokers)
-    {
-        const auto metadata_snapshot = storage.getInMemoryMetadataPtr(params.context, /*bypass_metadata_cache=*/ false);
-        if (metadata_snapshot->sql_security_type == SQLSecurityType::DEFINER && !params.collection_name.empty()
-            && NamedCollectionFactory::instance().tryGetSourceId(params.collection_name) != NamedCollection::SourceId::CONFIG)
-            throw Exception(
-                ErrorCodes::BAD_ARGUMENTS,
-                "The named collection `{}` sets the Kafka broker list, but the table parses the data it consumes as its "
-                "definer (SQL SECURITY DEFINER). Set the broker list in the table definition instead of the named "
-                "collection, or parse the data without a user with SQL SECURITY INVOKER.",
-                params.collection_name);
-    }
-
     const bool is_msk_iam = finishLoadingProperties(properties, storage, params, params.brokers);
 
     /// These cannot be changed: the engine commits the offsets itself, after a block is written.
@@ -1727,7 +1665,7 @@ KafkaConfigLoader::getConsumerConfiguration(TKafkaStorage & storage, const Consu
     logProperties(properties, ClientRole::Consumer, params.log);
 
     ConsumerConfiguration res;
-    fillClientConfig(res.client, properties, storage, params, is_msk_iam, use_server_credentials);
+    fillClientConfig(res.client, properties, storage, params, is_msk_iam);
 
     if (properties.getString("group.protocol", "classic") != "classic")
         throwNotSupported("group.protocol", "the only supported protocol of consumer groups is `classic`");
@@ -1850,16 +1788,12 @@ KafkaConfigLoader::getProducerConfiguration(TKafkaStorage & storage, const Produ
 
     loadFromConfig(properties, params, CONFIG_KAFKA_TAG);
     loadProducerConfig(properties, params);
-    /// Compared with the client's own list, because the configuration can be reloaded between the two reads.
-    const auto configured_brokers = configuredBrokers(params, ClientRole::Producer);
-    const bool use_server_credentials = !params.collection_name.empty()
-        || (configured_brokers && *configured_brokers == properties.getString("metadata.broker.list"));
     const bool is_msk_iam = finishLoadingProperties(properties, storage, params, params.brokers);
 
     logProperties(properties, ClientRole::Producer, params.log);
 
     ProducerConfiguration res;
-    fillClientConfig(res.client, properties, storage, params, is_msk_iam, use_server_credentials);
+    fillClientConfig(res.client, properties, storage, params, is_msk_iam);
 
     /// A producer without these gives weaker guarantees, so they are not ignored.
     checkNotSet(properties, "transactional.id", "transactions are not implemented");

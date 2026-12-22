@@ -218,26 +218,6 @@ public:
     void insertDefault() override;
     void insertManyDefaults(size_t length) override;
 
-    /// Insert a default value (NULL) if the column has exactly `expected_size` rows.
-    void ALWAYS_INLINE insertDefaultIfSizeIs(size_t expected_size)
-    {
-        auto & offsets_data = getOffsets();
-        if (offsets_data.size() != expected_size)
-            return;
-
-        auto & local_discriminators_data = getLocalDiscriminators();
-        local_discriminators_data.push_back(NULL_DISCRIMINATOR);
-        try
-        {
-            offsets_data.emplace_back();
-        }
-        catch (...)
-        {
-            local_discriminators_data.pop_back();
-            throw;
-        }
-    }
-
     void popBack(size_t n) override;
     std::string_view serializeValueIntoArena(size_t n, Arena & arena, char const *& begin, const IColumn::SerializationSettings * settings) const override;
     void deserializeAndInsertFromArena(ReadBuffer & in, const IColumn::SerializationSettings * settings) override;

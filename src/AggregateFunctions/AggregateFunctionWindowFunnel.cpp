@@ -122,11 +122,11 @@ struct AggregateFunctionWindowFunnelData
     void serialize(WriteBuffer & buf) const
     {
         writeBinary(sorted, buf);
-        writeBinaryLittleEndian(events_list.size(), buf);
+        writeBinary(events_list.size(), buf);
 
         for (const auto & events : events_list)
         {
-            writeBinaryLittleEndian(events.first, buf);
+            writeBinary(events.first, buf);
             writeBinary(events.second, buf);
         }
     }
@@ -136,7 +136,7 @@ struct AggregateFunctionWindowFunnelData
         readBinary(sorted, buf);
 
         size_t size = 0;
-        readBinaryLittleEndian(size, buf);
+        readBinary(size, buf);
 
         if (size > 100'000'000) /// The constant is arbitrary
             throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, "Too large size of the state of windowFunnel");
@@ -150,7 +150,7 @@ struct AggregateFunctionWindowFunnelData
 
         for (size_t i = 0; i < size; ++i)
         {
-            readBinaryLittleEndian(timestamp, buf);
+            readBinary(timestamp, buf);
             readBinary(event, buf);
             events_list.emplace_back(timestamp, event);
         }
@@ -252,13 +252,13 @@ struct AggregateFunctionWindowFunnelStrictOnceData
     void serialize(WriteBuffer & buf) const
     {
         writeBinary(sorted, buf);
-        writeBinaryLittleEndian(events_list.size(), buf);
+        writeBinary(events_list.size(), buf);
 
         for (const auto & event : events_list)
         {
-            writeBinaryLittleEndian(event.timestamp, buf);
+            writeBinary(event.timestamp, buf);
             writeBinary(event.event_type, buf);
-            writeBinaryLittleEndian(event.unique_id, buf);
+            writeBinary(event.unique_id, buf);
         }
     }
 
@@ -267,7 +267,7 @@ struct AggregateFunctionWindowFunnelStrictOnceData
         readBinary(sorted, buf);
 
         size_t events_size = 0;
-        readBinaryLittleEndian(events_size, buf);
+        readBinary(events_size, buf);
 
         if (events_size > 100'000'000) /// Arbitrary limit to prevent excessive memory allocation
             throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, "Too large size of the state of windowFunnel");
@@ -282,9 +282,9 @@ struct AggregateFunctionWindowFunnelStrictOnceData
 
         for (size_t i = 0; i < events_size; ++i)
         {
-            readBinaryLittleEndian(timestamp, buf);
+            readBinary(timestamp, buf);
             readBinary(event_type, buf);
-            readBinaryLittleEndian(unique_id, buf);
+            readBinary(unique_id, buf);
             if (unique_id >= max_unique_id)
                 throw Exception(ErrorCodes::INCORRECT_DATA, "Too large event identifier in the state of windowFunnel");
             next_unique_id = std::max(next_unique_id, unique_id + 1);
@@ -439,37 +439,14 @@ private:
             }
             else if (strict_deduplication && !event_sequences[event_idx].empty())
             {
-                /// Under strict_once, an event from a row that was already used in an active chain
-                /// cannot match subsequent steps in that chain and does not constitute a duplicate
-                /// occurrence of this condition for that chain.
-                bool is_duplicate = false;
-                for (const auto & seq : event_sequences[event_idx])
+                /// Same fix as in getEventLevelNonStrictOnce — return actual max level,
+                /// not the previous event's type. See #37177.
+                for (size_t event = event_sequences.size(); event > 0; --event)
                 {
-                    bool already_in_chain = false;
-                    for (size_t j = 0; j <= static_cast<size_t>(event_idx); ++j)
-                    {
-                        if (seq.event_path[j] == unique_id)
-                        {
-                            already_in_chain = true;
-                            break;
-                        }
-                    }
-                    if (!already_in_chain)
-                    {
-                        is_duplicate = true;
-                        break;
-                    }
+                    if (!event_sequences[event - 1].empty())
+                        return static_cast<UInt8>(event);
                 }
-
-                if (is_duplicate)
-                {
-                    for (size_t event = event_sequences.size(); event > 0; --event)
-                    {
-                        if (!event_sequences[event - 1].empty())
-                            return static_cast<UInt8>(event);
-                    }
-                    return 0;
-                }
+                return 0;
             }
             else if (strict_order && has_first_event && event_sequences[event_idx - 1].empty())
             {

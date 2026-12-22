@@ -146,8 +146,7 @@ using NodesInfo = std::unordered_map<const ActionsDAG::Node *, NodeInfo>;
 void appendGroups(
     std::vector<ConditionGroup> & groups,
     const ActionsDAG::NodeRawConstPtrs & nodes,
-    const NodesInfo & info,
-    const UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> * step_starts = nullptr)
+    const NodesInfo & info)
 {
     for (size_t i = 0; i < nodes.size(); ++i)
     {
@@ -161,9 +160,8 @@ void appendGroups(
             && isDynamicRuntimePrewhereFilter(node) != isDynamicRuntimePrewhereFilter(groups.back().nodes.front());
 
         const bool may_throw = current.may_throw && !prewhereConditionCannotThrow(node);
-        const bool starts_step = step_starts && step_starts->contains(node);
 
-        if (same_columns && !may_throw && !crosses_dynamic_filter_boundary && !starts_step)
+        if (same_columns && !may_throw && !crosses_dynamic_filter_boundary)
             groups.back().nodes.push_back(node);
         else
             groups.push_back({{node}, may_throw});
@@ -545,9 +543,7 @@ bool tryBuildPrewhereSteps(
     PrewhereExprInfo & prewhere,
     bool force_short_circuit_execution,
     bool read_ahead_columns,
-    const IndexReadTasks * index_read_tasks,
-    VectorWithMemoryTracking<ActionsDAG::NodeRawConstPtrs> * step_conditions,
-    const UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> * step_starts)
+    const IndexReadTasks * index_read_tasks)
 {
     if (!prewhere_info)
         return true;
@@ -604,7 +600,7 @@ bool tryBuildPrewhereSteps(
     /// a throwing predicate over the same column adjacent, so the may_throw check below is what keeps
     /// the guard effective.
     std::vector<ConditionGroup> condition_groups;
-    appendGroups(condition_groups, condition_nodes, nodes_info, step_starts);
+    appendGroups(condition_groups, condition_nodes, nodes_info);
     splitter.splitAliases(condition_groups, nodes_info);
 
     /// For every group, the index of the group whose step reads its columns. A group that was split
@@ -769,8 +765,6 @@ bool tryBuildPrewhereSteps(
             };
 
             prewhere.steps.push_back(std::make_shared<PrewhereExprStep>(std::move(new_step)));
-            if (step_conditions)
-                step_conditions->push_back(condition_groups[step_index].nodes);
         }
 
         prewhere.steps.back()->remove_filter_column = prewhere_info->remove_prewhere_column;

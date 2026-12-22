@@ -104,8 +104,6 @@ inline std::string_view toDescription(OvercommitResult result)
     }
 }
 
-thread_local bool memory_samples_blocked = false;
-
 bool shouldTrackAllocation(Float64 probability, void * ptr)
 {
 #pragma clang diagnostic push
@@ -116,21 +114,9 @@ bool shouldTrackAllocation(Float64 probability, void * ptr)
 
 }
 
-MemorySamplingBlockerInThread::MemorySamplingBlockerInThread(bool block)
-    : was_blocked(memory_samples_blocked)
-{
-    if (block)
-        memory_samples_blocked = true;
-}
-
-MemorySamplingBlockerInThread::~MemorySamplingBlockerInThread()
-{
-    memory_samples_blocked = was_blocked;
-}
-
 void AllocationTrace::onAllocImpl(void * ptr, [[maybe_unused]] size_t size) const
 {
-    if (memory_samples_blocked || (sample_probability < 1 && !shouldTrackAllocation(sample_probability, ptr)))
+    if (sample_probability < 1 && !shouldTrackAllocation(sample_probability, ptr))
         return;
 
     [[maybe_unused]] auto memory_blocked_context = MemoryTrackerBlockerInThread::getLevel();
@@ -146,7 +132,7 @@ void AllocationTrace::onAllocImpl(void * ptr, [[maybe_unused]] size_t size) cons
 
 void AllocationTrace::onFreeImpl(void * ptr, [[maybe_unused]] size_t size) const
 {
-    if (memory_samples_blocked || (sample_probability < 1 && !shouldTrackAllocation(sample_probability, ptr)))
+    if (sample_probability < 1 && !shouldTrackAllocation(sample_probability, ptr))
         return;
 
     [[maybe_unused]] auto memory_blocked_context = MemoryTrackerBlockerInThread::getLevel();
@@ -534,10 +520,11 @@ AllocationTrace MemoryTracker::allocImpl(Int64 size, bool enforce_memory_limit, 
             }
 
             /// Then the columns cache, which also gives its memory back on demand.
-            if (overcommit_result == OvercommitResult::NONE && level == VariableContext::Global)
+            DB::IMemoryReleasableCache * releasable_cache_ptr = nullptr;
+            if (overcommit_result == OvercommitResult::NONE && level == VariableContext::Global
+                && (releasable_cache_ptr = DB::getMemoryReleasableCache()))
             {
-                DB::IMemoryReleasableCache * releasable_cache_ptr = DB::getMemoryReleasableCache();
-                if (releasable_cache_ptr && releasable_cache_ptr->autoResize(std::max(will_be, will_be_rss), current_hard_limit))
+                if (releasable_cache_ptr->autoResize(std::max(will_be, will_be_rss), current_hard_limit))
                     overcommit_result = OvercommitResult::MEMORY_FREED;
             }
 

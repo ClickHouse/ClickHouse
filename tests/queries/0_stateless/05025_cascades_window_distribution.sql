@@ -21,7 +21,7 @@ SET query_plan_enable_multithreading_after_window_functions = 1;
 SET param__internal_cascades_cluster_node_count = 4;
 -- A high work weight makes the sort and window work decide the plan: splitting that work
 -- across nodes saves far more than the extra exchange costs.
-SET param__internal_cascades_cost_config = '{"work_weight":1000,"network_weight":0.01,"sequential_weight":1,"row_cost":1,"hash_table_build_factor":2,"filter_column_read_weight":0,"exchange_fixed_overhead":3000,"task_start_overhead":0}';
+SET param__internal_cascades_cost_config = '{"work_weight":1000,"network_weight":0.01,"sequential_weight":1}';
 
 DROP TABLE IF EXISTS t_win;
 
@@ -106,10 +106,10 @@ SYSTEM STOP MERGES t_ord;
 INSERT INTO t_ord SELECT number % 8, number FROM numbers(24);
 EXPLAIN SELECT k, v, sum(v) OVER (PARTITION BY k % 3 ORDER BY v) AS s FROM t_ord ORDER BY k % 3, v
 SETTINGS query_plan_enable_multithreading_after_window_functions = 0, max_threads = 4,
-    param__internal_cascades_cost_config = '{"work_weight":1,"network_weight":1000,"sequential_weight":1,"row_cost":1,"hash_table_build_factor":2,"filter_column_read_weight":0,"exchange_fixed_overhead":3000,"task_start_overhead":0}';
+    param__internal_cascades_cost_config = '{"work_weight":1,"network_weight":1000,"sequential_weight":1}';
 SELECT k, v, sum(v) OVER (PARTITION BY k % 3 ORDER BY v) AS s FROM t_ord ORDER BY k % 3, v
 SETTINGS query_plan_enable_multithreading_after_window_functions = 0, max_threads = 4,
-    param__internal_cascades_cost_config = '{"work_weight":1,"network_weight":1000,"sequential_weight":1,"row_cost":1,"hash_table_build_factor":2,"filter_column_read_weight":0,"exchange_fixed_overhead":3000,"task_start_overhead":0}';
+    param__internal_cascades_cost_config = '{"work_weight":1,"network_weight":1000,"sequential_weight":1}';
 DROP TABLE t_ord;
 
 -- The inner window's shuffle and sort already give the distribution and order the outer

@@ -3,7 +3,7 @@
 #include <TableFunctions/ITableFunction.h>
 #include <Storages/Distributed/parseRemoteFunctionArguments.h>
 #include <Interpreters/Cluster.h>
-#include <Parsers/StorageID.h>
+#include <Interpreters/StorageID.h>
 
 
 namespace DB

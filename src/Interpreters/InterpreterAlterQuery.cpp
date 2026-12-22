@@ -5,7 +5,6 @@
 #include <Access/AccessControl.h>
 #include <Access/Common/AccessRightsElement.h>
 #include <Access/Common/SQLSecurityDefs.h>
-#include <Access/ContextAccess.h>
 #include <Access/EnabledRowPolicies.h>
 #include <Access/User.h>
 #include <Backups/BackupsWorker.h>
@@ -21,7 +20,6 @@
 #include <Interpreters/AddDefaultDatabaseVisitor.h>
 #include <Interpreters/Access/RowPolicyAlterColumns.h>
 #include <Interpreters/Context.h>
-#include <Interpreters/DDLTask.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/ExpandedASTBudget.h>
 #include <Interpreters/FunctionNameNormalizer.h>
@@ -36,7 +34,6 @@
 #include <Interpreters/QueryMetadataCache.h>
 #include <Interpreters/RequiredSourceColumnsVisitor.h>
 #include <Interpreters/executeDDLQueryOnCluster.h>
-#include <Interpreters/getColumnsReadByExpressionsOverTable.h>
 #include <Parsers/ASTAlterQuery.h>
 #include <Parsers/ASTAssignment.h>
 #include <Parsers/ASTIdentifier.h>
@@ -44,7 +41,6 @@
 #include <Parsers/ASTIdentifier_fwd.h>
 #include <Parsers/ASTColumnDeclaration.h>
 #include <Parsers/ASTSetQuery.h>
-#include <Parsers/ASTTTLElement.h>
 #include <Disks/DiskFromAST.h>
 #include <QueryPipeline/QueryPlanResourceHolder.h>
 #include <Storages/AlterCommands.h>
@@ -59,13 +55,10 @@
 #include <Storages/ColumnsDescription.h>
 #include <Storages/ConstraintsDescription.h>
 #include <Storages/IStorage.h>
-#include <Storages/IStreamingStorage.h>
 #include <Storages/StorageProxy.h>
-#include <Storages/StreamingSQLSecurity.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/MergeTree/MergeTreeVirtualColumns.h>
-#include <Storages/getEffectiveRowPolicyFilter.h>
 
 #include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 #include <Functions/UserDefined/UserDefinedSQLFunctionVisitor.h>
@@ -138,22 +131,6 @@ void checkAddedConstraintPermissions(const ASTAlterQuery & alter, const String &
         AddDefaultDatabaseVisitor visitor(context, database_name);
         visitor.visit(constraint);
         ConstraintsDescription::validateNoSubqueries({constraint}, context);
-    }
-}
-
-/// The hosts of a `Replicated` database and of `ON CLUSTER` do not have the temporary tables of the session,
-/// so a dependency on one is rejected here (see `AddDefaultDatabaseVisitor`), before the statement is handed over.
-void checkRefreshDependencies(const ASTAlterQuery & alter, const String & database_name, const ContextPtr & context)
-{
-    for (const auto & child : alter.command_list->children)
-    {
-        const auto & command = child->as<const ASTAlterCommand &>();
-        if (command.type != ASTAlterCommand::MODIFY_REFRESH || !command.refresh)
-            continue;
-
-        ASTPtr refresh = command.refresh->clone();
-        AddDefaultDatabaseVisitor visitor(context, database_name);
-        visitor.visit(refresh);
     }
 }
 
@@ -689,7 +666,7 @@ BlockIO runCommandSegments(CommandSegments & segments, const StoragePtr & table,
         {
             if (mutation_commands->hasNonEmptyMutationCommands())
             {
-                auto share_lock = table->lockForShare(context->getInitialQueryId(), settings[Setting::lock_acquire_timeout]);
+                auto share_lock = table->lockForShare(context->getCurrentQueryId(), settings[Setting::lock_acquire_timeout]);
                 /// Before the snapshot: on a lazily loaded table this loads the nested storage, and only
                 /// then does the snapshot carry the sorting key, partition key and projections that
                 /// `MutationsInterpreter` validates against, instead of the stand-in's columns-only metadata.
@@ -760,75 +737,6 @@ void checkNoRowPolicyForExport(const ASTAlterQuery & alter, const String & datab
     }
 }
 
-/// `ATTACH PARTITION ... FROM` and `REPLACE PARTITION ... FROM` copy the parts of another table, and
-/// `MOVE PARTITION ... TO TABLE` moves the parts of the table to another one. The parts are taken as they are stored,
-/// so the row policies of the table they come from do not filter the rows, and the user would read in the destination
-/// the rows that a row policy hides in the source. So the command is refused if a row policy restricts the source.
-/// `hosts_run_without_user` is for the initiator of an `ON CLUSTER` query whose hosts do not run it as the initiating user:
-/// then nobody but the initiator checks the row policies.
-void checkNoRowPolicyForPartitionSources(
-    const ASTAlterQuery & alter, const String & database, const ContextPtr & context, bool hosts_run_without_user)
-{
-    for (const auto & child : alter.command_list->children)
-    {
-        const auto & command = child->as<const ASTAlterCommand &>();
-
-        StorageID source = StorageID::createEmpty();
-        if (command.type == ASTAlterCommand::REPLACE_PARTITION)
-        {
-            /// The name is resolved as in `getRequiredAccessForCommand`.
-            source = StorageID{command.from_database, command.from_table};
-            if (command.from_database.empty())
-            {
-                if (auto temporary_id = context->tryResolveStorageID(source, Context::ResolveExternal))
-                    source = temporary_id;
-                else
-                    source.database_name = context->resolveDatabase(command.from_database);
-            }
-        }
-        else if (command.type == ASTAlterCommand::MOVE_PARTITION && command.move_destination_type == DataDestinationType::TABLE)
-        {
-            source = StorageID{database, alter.getTable()};
-        }
-        else
-        {
-            continue;
-        }
-
-        /// The table may be absent here: with `ON CLUSTER` it is not required on the initiator.
-        RowPolicyFilterPtr row_policy_filter;
-        if (auto storage = DatabaseCatalog::instance().tryGetTable(source, context))
-        {
-            row_policy_filter = getEffectiveRowPolicyFilter(*storage, context);
-        }
-        else
-        {
-            /// Which tables a table reads (an `Alias`, a `Merge` table), and so which row policies apply to its rows, is known
-            /// only where the table is. If a row policy restricts some rows for the user, and the hosts are not going
-            /// to check it as the user, nobody can tell that the parts have no such rows.
-            if (hosts_run_without_user && context->hasRestrictingRowPolicyFilter(RowPolicyFilterType::SELECT_FILTER))
-                throw Exception(
-                    ErrorCodes::UNKNOWN_TABLE,
-                    "Table {}.{} does not exist on the initiator. The other hosts do not run the query as the initiating user. "
-                    "So the initiator must check whether a row policy restricts for the user the rows of the table whose parts "
-                    "are taken to another table, and it cannot do it for a table that it does not have. Run the query on a host "
-                    "that has this table. Alternatively, let every host check the table as the initiating user. For that, "
-                    "enable the server setting distributed_ddl_use_initial_user_and_roles on every host, and set "
-                    "distributed_ddl_entry_format_version to at least {}",
-                    backQuoteIfNeed(source.database_name), backQuoteIfNeed(source.table_name), DDLLogEntry::INITIATOR_USER_VERSION);
-
-            row_policy_filter = context->getRowPolicyFilter(source.database_name, source.table_name, RowPolicyFilterType::SELECT_FILTER);
-        }
-
-        if (row_policy_filter && !row_policy_filter->isAlwaysTrue())
-            throw Exception(
-                ErrorCodes::ACCESS_DENIED,
-                "Cannot take the parts of table {}.{} to another table because a row policy applies to it. "
-                "The parts are taken as they are stored, so their rows cannot be filtered",
-                backQuoteIfNeed(source.database_name), backQuoteIfNeed(source.table_name));
-    }
-}
-
 }
 
 InterpreterAlterQuery::InterpreterAlterQuery(const ASTPtr & query_ptr_, ContextMutablePtr context_) : WithMutableContext(context_), query_ptr(query_ptr_)
@@ -859,7 +767,9 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
     for (auto & child : alter.command_list->children)
     {
         auto * command_ast = child->as<ASTAlterCommand>();
-        if (!command_ast->sql_security && command_ast->type == ASTAlterCommand::MODIFY_QUERY)
+        if (command_ast->sql_security)
+            InterpreterCreateQuery::processSQLSecurityOption(getContext(), command_ast->sql_security->as<ASTSQLSecurity &>());
+        else if (command_ast->type == ASTAlterCommand::MODIFY_QUERY)
             modify_query = command_ast->select->as<ASTSelectWithUnionQuery>();
     }
 
@@ -885,27 +795,6 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
         /// Resolve once here so every branch below validates against the real structure instead of
         /// the columns-only metadata a lazily loaded table reports.
         table = resolveStorageProxyLoading(DatabaseCatalog::instance().tryGetTable(table_id, getContext()));
-    }
-
-    /// A streaming table refuses the clause before `processSQLSecurityOption` checks the grants of `NONE` and stores
-    /// an ephemeral definer. Without the table on this host, the hosts of `ON CLUSTER` refuse it. Not for a user who
-    /// can't alter the table, so that the error does not tell its engine.
-    const bool check_streaming_definer = table && StreamingSQLSecurity::parsesBackgroundDataAsDefiner(*table)
-        && (skip_access_check || getContext()->getAccess()->isGranted(getRequiredAccess(table)));
-
-    for (auto & child : alter.command_list->children)
-    {
-        auto * command_ast = child->as<ASTAlterCommand>();
-        if (!command_ast->sql_security)
-            continue;
-        auto & sql_security = command_ast->sql_security->as<ASTSQLSecurity &>();
-        if (check_streaming_definer)
-        {
-            StreamingSQLSecurity::throwIfEmptySecurityType(sql_security, table->getName());
-            if (auto streaming_table = castStorage<IStreamingStorage>(table, DeferredTable::Load))
-                streaming_table->checkDefinerNotFromNamedCollection(sql_security);
-        }
-        InterpreterCreateQuery::processSQLSecurityOption(getContext(), sql_security);
     }
 
     if (!alter.cluster.empty() && !maybeRemoveOnCluster(query_ptr, getContext()))
@@ -934,8 +823,6 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
                 "on the initiator, so it must be run from a host that has the view",
                 backQuoteIfNeed(alter.getDatabase()), backQuoteIfNeed(alter.getTable()));
 
-        checkRefreshDependencies(alter, getContext()->resolveDatabase(alter.getDatabase()), getContext());
-
         DDLQueryOnClusterParams params;
         params.access_to_check = getRequiredAccess(table);
 
@@ -952,7 +839,6 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
 
             /// The hosts run the entry without the user, so the row policy is checked here before the entry is enqueued.
             checkNoRowPolicyForExport(captured_alter, default_database, context);
-            checkNoRowPolicyForPartitionSources(captured_alter, default_database, context, /*hosts_run_without_user=*/ throw_if_unresolved);
 
             /// `throw_if_unresolved` means the hosts do not run the query as this user.
             if (throw_if_unresolved)
@@ -983,9 +869,6 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
         checkNoRowPolicyForExport(alter, getContext()->resolveDatabase(alter.getDatabase()), getContext());
     }
 
-    /// Also when the caller has checked the access by itself (`CREATE OR REPLACE TABLE ... CLONE AS`).
-    checkNoRowPolicyForPartitionSources(alter, getContext()->resolveDatabase(alter.getDatabase()), getContext(), /*hosts_run_without_user=*/ false);
-
     if (!table_id)
         throw Exception(ErrorCodes::UNKNOWN_DATABASE, "Database {} does not exist", backQuoteIfNeed(alter.getDatabase()));
 
@@ -1013,7 +896,6 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
     if (database->shouldReplicateQuery(getContext(), query_ptr))
     {
         checkAddedConstraintPermissions(alter, table_id.database_name, getContext());
-        checkRefreshDependencies(alter, table_id.database_name, getContext());
         /// The other replicas evaluate a partition value without the user, see `rejectPartitionValuesInReplicatedDatabase`.
         rejectPartitionValuesInReplicatedDatabase(*query_ptr, table_id);
         auto guard = DatabaseCatalog::instance().getDDLGuard(table_id.database_name, table_id.table_name, database.get());
@@ -1106,7 +988,7 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
     validateReplicatedDatabaseSegments(segments, database);
 
     {
-        auto table_lock = table->lockForShare(getContext()->getInitialQueryId(), settings[Setting::lock_acquire_timeout]);
+        auto table_lock = table->lockForShare(getContext()->getCurrentQueryId(), settings[Setting::lock_acquire_timeout]);
         if (auto lightweight_result = tryRewriteToLightweightUpdate(segments, table, getContext(), query_ptr))
         {
             /// The patch part is committed while the pipeline runs, so the share lock must outlive this
@@ -1249,73 +1131,6 @@ void InterpreterAlterQuery::addRequiredAccessForModifyQuerySQLSecurity(
         required_access.emplace_back(AccessType::SET_DEFINER, definer_name);
 }
 
-ASTs InterpreterAlterQuery::getExpressionsEvaluatedByUpdate(
-    const ASTs & assignments, const ASTPtr & predicate, RowExistsColumnKind row_exists_column_kind)
-{
-    /// `_row_exists = 0` (what `DELETE FROM` becomes) reads nothing, so skip it, but only if `_row_exists` is
-    /// really the hidden delete marker. The predicate is always checked.
-    ASTs expressions;
-    for (const ASTPtr & assignment_ast : assignments)
-    {
-        const auto & assignment = assignment_ast->as<const ASTAssignment &>();
-        if (isLightweightDeleteAssignment(assignment) && row_exists_column_kind == RowExistsColumnKind::LightweightDeleteMarker)
-            continue;
-        expressions.push_back(assignment.expression());
-    }
-    if (predicate)
-        expressions.push_back(predicate);
-    return expressions;
-}
-
-ASTs InterpreterAlterQuery::getExpressionsEvaluatedByCommand(const ASTAlterCommand & command, RowExistsColumnKind row_exists_column_kind)
-{
-    switch (command.type)
-    {
-        case ASTAlterCommand::ADD_COLUMN:
-        case ASTAlterCommand::MODIFY_COLUMN:
-        {
-            if (!command.col_decl)
-                return {};
-            const auto & declaration = command.col_decl->as<const ASTColumnDeclaration &>();
-            return {declaration.getDefaultExpression(), declaration.getTTL()};
-        }
-        case ASTAlterCommand::UPDATE:
-        {
-            return getExpressionsEvaluatedByUpdate(
-                command.update_assignments->children, command.predicate ? command.predicate->ptr() : nullptr, row_exists_column_kind);
-        }
-        case ASTAlterCommand::DELETE:
-        {
-            if (!command.predicate)
-                return {};
-            return {command.predicate->ptr()};
-        }
-        case ASTAlterCommand::MODIFY_TTL:
-        {
-            ASTs expressions;
-            if (!command.ttl)
-                return expressions;
-            for (const auto & child : command.ttl->children)
-            {
-                const auto * element = child->as<ASTTTLElement>();
-                if (!element)
-                {
-                    expressions.push_back(child);
-                    continue;
-                }
-                expressions.push_back(element->ttl());
-                expressions.push_back(element->where());
-                expressions.insert(expressions.end(), element->group_by_key.begin(), element->group_by_key.end());
-                for (const auto & assignment_ast : element->group_by_assignments)
-                    expressions.push_back(assignment_ast->as<const ASTAssignment &>().expression());
-            }
-            return expressions;
-        }
-        default:
-            return {};
-    }
-}
-
 AccessRightsElements InterpreterAlterQuery::getRequiredAccess(const StoragePtr & storage) const
 {
     AccessRightsElements required_access;
@@ -1334,14 +1149,6 @@ AccessRightsElements InterpreterAlterQuery::getRequiredAccess(const StoragePtr &
         alter.command_list->children,
         [](const auto & child) { return child->template as<ASTAlterCommand &>().sql_security != nullptr; });
 
-    /// The expressions of the commands need `SELECT` on the columns they read, otherwise e.g. `ADD COLUMN c ALIAS secret`
-    /// exposes a column the user cannot read. A column added by an earlier command of this `ALTER` does not exist yet
-    /// and is not read; `ADD COLUMN IF NOT EXISTS` does not count, the column may exist. The hosts of `ON CLUSTER` may
-    /// have other columns than this host, so its table is not consulted then.
-    const StorageMetadataHandle metadata = storage && alter.cluster.empty()
-        ? storage->getInMemoryMetadataPtr(getContext(), /*bypass_metadata_cache=*/ false)
-        : StorageMetadataHandle{};
-    NameSet columns_added_by_statement;
     for (const auto & child : alter.command_list->children)
     {
         const auto & command = child->as<ASTAlterCommand &>();
@@ -1366,17 +1173,6 @@ AccessRightsElements InterpreterAlterQuery::getRequiredAccess(const StoragePtr &
             else
                 required_access.emplace_back(AccessType::SELECT, alter.getDatabase(), alter.getTable());
         }
-
-        if (const ASTs expressions = getExpressionsEvaluatedByCommand(command, row_exists_column_kind); !expressions.empty())
-        {
-            const Names columns_read = getColumnsReadByExpressionsOverTable(
-                expressions, StorageID(alter.getDatabase(), alter.getTable()), metadata, getContext(), columns_added_by_statement);
-            if (!columns_read.empty())
-                required_access.emplace_back(AccessType::SELECT, alter.getDatabase(), alter.getTable(), columns_read);
-        }
-
-        if (command.type == ASTAlterCommand::ADD_COLUMN && !command.if_not_exists && command.col_decl)
-            columns_added_by_statement.insert(command.col_decl->as<const ASTColumnDeclaration &>().name);
     }
 
     if (!alter.cluster.empty() && DiskFromAST::usesCustomDisk(alter.command_list->ptr(), getContext()))
@@ -1615,7 +1411,7 @@ AccessRightsElements InterpreterAlterQuery::getRequiredAccessForCommand(
                     required_access.emplace_back(AccessType::ALTER_MOVE_PARTITION, database, table);
                     break;
                 case DataDestinationType::TABLE:
-                    required_access.emplace_back(AccessType::ALTER_MOVE_PARTITION | AccessType::SELECT, database, table);
+                    required_access.emplace_back(AccessType::ALTER_MOVE_PARTITION, database, table);
                     required_access.emplace_back(AccessType::INSERT, command.to_database, command.to_table);
                     break;
                 case DataDestinationType::SHARD:

@@ -14,7 +14,7 @@ using namespace DB;
 
 using DiscriminatorVec = VectorWithMemoryTracking<ColumnVariant::Discriminator>;
 
-static ContextMutablePtr context;
+ContextMutablePtr context;
 
 extern "C" int LLVMFuzzerInitialize(int *, char ***);
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size);

@@ -147,10 +147,6 @@ struct DecomposedFloat
             return rhs >= 0 ? -1 : 1;
         }
 
-        /// Infinity or NaN: larger in magnitude than any integer.
-        if (!isFinite())
-            return isNegative() ? -1 : 1;
-
         /// The case of the most negative integer
         if constexpr (is_signed_v<Int>)
         {
@@ -169,7 +165,7 @@ struct DecomposedFloat
             }
         }
 
-        /// Too large number: abs(float) > abs(rhs).
+        /// Too large number: abs(float) > abs(rhs). Also the case with infinities and NaN.
         if (normalizedExponent() >= static_cast<int16_t>(8 * sizeof(Int) - is_signed_v<Int>))
             return isNegative() ? -1 : 1;
 

@@ -9,7 +9,6 @@
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 #include <Interpreters/AdaptiveAggregation/AdaptiveAggregationImpl.h>
-#include <Interpreters/AdaptiveAggregation/Combining/AdaptiveRowSelection.h>
 #include <Interpreters/Aggregator.h>
 #include <Interpreters/HashTablesStatistics.h>
 #include <Common/PaddedSpan.h>
@@ -20,7 +19,6 @@ namespace ProfileEvents
     extern const Event AdaptiveAggregationThaws;
     extern const Event AdaptiveAggregationStagedRecords;
     extern const Event AdaptiveAggregationStagedBytes;
-    extern const Event AdaptiveAggregationStagedRecordBytes;
     extern const Event AdaptiveAggregationSpills;
     extern const Event AdaptiveAggregationSpilledRecords;
     extern const Event AdaptiveAggregationSpilledBytes;
@@ -88,23 +86,6 @@ bool Aggregator::adaptiveStagingRepeats(const AdaptiveAggregationProducer & adap
         > state_bytes * frozen.staged_records * state_cost_multiplier;
 }
 
-void Aggregator::addExtremumRanksToBins(const Columns & columns, AdaptiveAggregationProducer & adaptive) const
-{
-    const auto & misses = adaptive.misses;
-    const size_t total = misses.size();
-    const UInt64 * hashes = misses.getHashes().data();
-    const IColumn & column = *columns[aggregates_positions[params.bucket_top_k_rank_index][0]];
-    /// A record that keeps a row per ordering group holds the best row of the rank aggregate in its slot.
-    size_t slot = 0;
-    if (adaptive_row_selection)
-        slot = adaptive_row_selection->aggregate_slots[params.bucket_top_k_rank_index].value_or(0);
-    auto & images = adaptive.extremum_images;
-    images.resize(total);
-    fillOrderedImages(bucket_top_k_extremum_type, column, misses.slotRows(slot), total, images.data());
-    for (size_t i = 0; i < total; ++i)
-        adaptive.count_bins.addExtreme(hashes[i], extremumRankKey(images[i]));
-}
-
 void Aggregator::accountStagedBatch(
     const Columns & columns, AdaptiveAggregationProducer & adaptive, const AdaptiveStagedBytes & staged) const
 {
@@ -123,9 +104,7 @@ void Aggregator::accountStagedBatch(
     /// and that of a row selection that counts rows once a record stands for several rows. Every record of
     /// any other batch stands for one row. A record that replaced an earlier one also carries the rows of
     /// that record, which left the bins with it (see `AdaptiveMissCombiner`).
-    if (adaptive.count_bins.isExtremum())
-        addExtremumRanksToBins(columns, adaptive);
-    else if (adaptive.count_bins.holdsRowCounts())
+    if (adaptive.count_bins.isAllocated())
     {
         const bool has_multiplicities = misses.hasMultiplicities();
         const auto & multiplicities = misses.getMultiplicities();
@@ -222,8 +201,6 @@ void Aggregator::accountStagedBatch(
 
     ProfileEvents::increment(ProfileEvents::AdaptiveAggregationStagedRecords, records);
     ProfileEvents::increment(ProfileEvents::AdaptiveAggregationStagedBytes, staged.key_bytes - replaced_bytes.key_bytes);
-    /// A record that replaces an earlier one may be shorter than it, so the bytes are counted as written.
-    ProfileEvents::increment(ProfileEvents::AdaptiveAggregationStagedRecordBytes, staged.record_bytes);
 }
 
 AdaptiveAggregationSessionPtr Aggregator::createAdaptiveSession(size_t producers) const
@@ -238,15 +215,11 @@ AdaptiveAggregationSessionPtr Aggregator::createAdaptiveSession(size_t producers
         const size_t buffer_bytes = std::min(tmp_data->getSettings().buffer_size, std::max(buffers_share, adaptive_spill_min_buffer_bytes));
         spill_scope = tmp_data->childScope(tmp_data->getSettings().metrics, buffer_bytes);
     }
-    const bool extremum_rank = params.bucket_top_k && bucket_top_k_rank == BucketTopKRank::Extremum;
-    auto session = std::make_shared<AdaptiveAggregationSession>(
+    return std::make_shared<AdaptiveAggregationSession>(
         producers,
         layout,
         std::move(spill_scope),
-        params.adaptiveTopKPrunes() ? std::make_unique<AdaptiveTopKPruning>(extremum_rank) : nullptr);
-    if (extremum_rank)
-        session->top_k_null_key.setRanksCombineByMax();
-    return session;
+        params.adaptiveTopKPrunes() ? std::make_unique<AdaptiveTopKPruning>() : nullptr);
 }
 
 bool Aggregator::advanceAdaptiveProducer(
@@ -360,7 +333,7 @@ void Aggregator::freezeAdaptive(AggregatedDataVariants & result, AdaptiveAggrega
             layout.maxChunkBytes());
     }
     if (params.adaptiveTopKPrunes() && !adaptive.count_bins.isAllocated())
-        adaptive.count_bins.allocate(/*extremum=*/bucket_top_k_rank == BucketTopKRank::Extremum);
+        adaptive.count_bins.allocate();
     const size_t keys = result.sizeWithoutOverflowRow();
     adaptive.freeze(result.usedArenaBytes(), result.memoryUsage());
     ProfileEvents::increment(ProfileEvents::AdaptiveAggregationLocalFreezes);
@@ -437,9 +410,6 @@ void Aggregator::finishAdaptiveProducer(AggregatedDataVariants & local_variants,
     if (count_bins)
         bins = AdaptiveTopKPruning::finalizeProducerCounts(std::move(*count_bins));
 
-    /// The tails point into the records that the producer hands over, and no tail may roll a record back
-    /// once the appending finishes.
-    adaptive.tails.reset();
     if (froze)
         adaptive.partitions->finishAppending();
 
@@ -456,7 +426,6 @@ void Aggregator::finishAdaptiveProducer(AggregatedDataVariants & local_variants,
     /// The producer stages nothing more, so it frees the arrays of its misses here, in its own thread. The transform
     /// that owns the producer lives until the pipeline is destroyed, which one thread does for every transform.
     adaptive.misses = {};
-    adaptive.extremum_images = {};
 
     std::lock_guard lock(shared.producer_buffers_mutex);
     shared.estimated_merge_work += estimated_merge_work;
@@ -521,7 +490,7 @@ void Aggregator::prepareAdaptiveTopK(
     shared.top_k_null_key.offerBeforeMerge(
         *shared.top_k_threshold,
         params.bucket_top_k_ascending,
-        /*exact_ranks=*/bucket_top_k_rank != BucketTopKRank::FinalizedResult && bucket_top_k_rank != BucketTopKRank::Extremum,
+        /*exact_ranks=*/bucket_top_k_rank != BucketTopKRank::FinalizedResult,
         /*every_producer_finished=*/shared.finished_producers == producers);
 }
 
@@ -645,9 +614,8 @@ void AdaptiveAggregationSession::endHandedOverSpills()
 
 void Aggregator::spillAdaptiveStagedRecords(AdaptiveAggregationProducer & adaptive) const
 {
-    /// The tails point into the records that the spill writes out and releases.
-    adaptive.tails.reset();
     spillAdaptivePartitions(*adaptive.session, *adaptive.partitions);
+    adaptive.tails.reset();
 }
 
 void Aggregator::spillAdaptivePartitions(AdaptiveAggregationSession & shared, PartitionedRecordBuffer & partitions) const

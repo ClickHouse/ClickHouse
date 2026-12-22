@@ -19,7 +19,7 @@ Customers enabling SAML integrations can also designate the default role that wi
 
 ## Before you begin {#before-you-begin}
 
-You will need permission to create a SAML application in your IdP (or help from your IdP administrator), the ability to add a TXT record to the DNS settings for your domain, and the **Admin** role in your ClickHouse Cloud organization. We recommend setting up a **direct link to your organization** in addition to your SAML connection to simplify the login process. Each IdP handles this differently. Read on for how to do this for your IdP.
+You will need Admin permissions in your IdP, the ability to add a TXT record to the DNS settings for your domain, the **Admin** role in your ClickHouse Cloud organization. We recommend setting up a **direct link to your organization** in addition to your SAML connection to simplify the login process. Each IdP handles this differently. Read on for how to do this for your IdP.
 
 ## How it works {#how-it-works}
 
@@ -39,19 +39,17 @@ If SAML is already enabled and you need admin access, see [Configure your admin 
 <Steps titleSize="h3">
 <Step title="Access Organization settings" id="access-organization-settings">
 
-Open the organization menu in the lower left corner and select **Organization settings**.
+Click on your organization name in the lower left corner and select Organization details.
 </Step>
 <Step title="Enable SAML single sign-on" id="enable-saml-sso">
 
-Under **SAML Single Sign-On (SSO)**, turn on **Enable SAML Single Sign-On** to open **SAML and SCIM settings**. On the **Domain setup** tab, start with **Configure your identity provider**. Leave this panel open while you configure your IdP.
-
-If you already started setup, click **Continue Setup** to resume.
+Click the toggle next to `Enable SAML single sign-on`. Leave this screen open as you will refer back to it several times during the setup process.
 
 <div className="ch-image-lg">
 
 <Frame>
 
-![Enable SAML Single Sign-On toggle in Organization settings](/images/cloud/security/saml-self-serve-1.webp)
+![Start SAML setup](/images/cloud/security/saml-self-serve-1.webp)
 
 </Frame>
 
@@ -59,7 +57,7 @@ If you already started setup, click **Continue Setup** to resume.
 </Step>
 <Step title="Create an application in your identity provider" id="create-idp-application">
 
-Create a SAML application in your identity provider. Copy the **Single Sign-On URL** and **Service Provider Entity ID** from the **Configure your identity provider** step into your IdP configuration. Configure the application username and email attribute mapping using the instructions for your identity provider below:
+Create an application within your identity provider and copy the values on the `Enable SAML single sign-on` screen to your identity provider configuration. For more information on this step, refer to your specific identity provider below.
 
 - [Okta](#okta)
 - [Google](#google)
@@ -67,14 +65,14 @@ Create a SAML application in your identity provider. Copy the **Single Sign-On U
 - [Duo](#duo)
 
 <Tip>
-ClickHouse doesn't support identity provider initiated sign-in. To make it easy for your users to access ClickHouse Cloud, set up a bookmark for your users using this sign-in URL format: `https://console.clickhouse.cloud/?connection={orgId}` where the `{orgID}` is your organization ID on the **Organization settings** page.
+ClickHouse doesn't support identity provider initiated sign-in. To make it easy for your users to access ClickHouse Cloud, set up a bookmark for your users using this sign-in URL format: `https://console.clickhouse.cloud/?connection={orgId}` where the `{orgID}` is your organization ID on the Organization details page.
 </Tip>
 
 <div className="ch-image-lg">
 
 <Frame>
 
-![Configure your identity provider with the SSO URL, entity ID, and email attribute mapping](/images/cloud/security/saml-self-serve-2.webp)
+![Create identity provider application](/images/cloud/security/saml-self-serve-2.webp)
 
 </Frame>
 
@@ -82,13 +80,13 @@ ClickHouse doesn't support identity provider initiated sign-in. To make it easy 
 </Step>
 <Step title="Add the metadata URL to your SAML configuration" id="add-metadata-url">
 
-Obtain the metadata URL from your identity provider. Return to ClickHouse Cloud, click **Next: provide metadata URL**, and paste the URL into **Metadata URL**.
+Obtain the `Metadata URL` from your SAML provider. Return to ClickHouse Cloud, click `Next: Provide metadata URL` and paste the URL in the text box.
 
 <div className="ch-image-lg">
 
 <Frame>
 
-![Provide the identity provider metadata URL](/images/cloud/security/saml-self-serve-3.webp)
+![Add metadata URL](/images/cloud/security/saml-self-serve-3.webp)
 
 </Frame>
 
@@ -96,13 +94,13 @@ Obtain the metadata URL from your identity provider. Return to ClickHouse Cloud,
 </Step>
 <Step title="Get domain verification code" id="get-domain-verification-code">
 
-Click **Next: verify your domains**. Enter the email domain your users will sign in with and click **Check domain**. The console displays **TXT record name** and **TXT record value** for that domain. Use these values to create a TXT record with your DNS provider.
+Click `Next: Verify your domains`. Enter your domain in the text box and click `Check domain`. The system will generate a random verification code for you to add to a TXT record with your DNS provider.
 
 <div className="ch-image-lg">
 
 <Frame>
 
-![Enter an email domain and select Check domain](/images/cloud/security/saml-self-serve-4.webp)
+![Add domain to verify](/images/cloud/security/saml-self-serve-4.webp)
 
 </Frame>
 
@@ -110,7 +108,7 @@ Click **Next: verify your domains**. Enter the email domain your users will sign
 </Step>
 <Step title="Verify your domain" id="verify-your-domain">
 
-Create a TXT record with your DNS provider. Copy **TXT record name** (`@` in the example below) to your DNS provider's Name or Host field. Copy the full **TXT record value**, including the `clickhouse-verification=` prefix, to the Value or Content field. Use the values from your own console, then click **Verify & finish setup**.
+Create a TXT record with your DNS provider. Copy the `TXT record name` to the TXT record Name field with your DNS provider. Copy the `Value` to the Content field with your DNS provider. Click `Verify and Finish` to complete the process.
 
 <Note>
 It may take several minutes for the DNS record to update and be verified. You may leave the setup page and return later to complete the process without restarting. The verification value is valid for 48 hours from when it is first generated.
@@ -120,7 +118,7 @@ It may take several minutes for the DNS record to update and be verified. You ma
 
 <Frame>
 
-![Domain verification details with TXT record name @ and a placeholder verification value](/images/cloud/security/saml-self-serve-5.webp)
+![Verify your domain](/images/cloud/security/saml-self-serve-5.webp)
 
 </Frame>
 
@@ -128,7 +126,7 @@ It may take several minutes for the DNS record to update and be verified. You ma
 </Step>
 <Step title="Update default role and session timeout" id="update-defaults">
 
-Once the SAML setup is complete, open **Default role and session timeout** in **SAML and SCIM settings** to set the default role(s) users will be assigned when they log in and adjust session timeout settings. For a list of available system roles that may be assigned, please review [Console roles and permissions](/products/cloud/reference/security/console-roles).
+Once the SAML setup is complete, you can set the default role(s) all users will be assigned when they log in and also adjust session timeout settings. For a list of available system roles that may be assigned, please review [Console roles and permissions](/products/cloud/reference/security/console-roles).
 </Step>
 <Step title="Configure your admin user" id="configure-your-admin-user">
 

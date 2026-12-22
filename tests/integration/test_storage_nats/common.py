@@ -1,5 +1,4 @@
 import asyncio
-import json
 import logging
 import os.path as p
 import shlex
@@ -54,29 +53,6 @@ def check_result(query_result, check=False, ref_file="test_nats_json.reference")
             return TSV(query_result) == TSV(reference)
 
 
-# A header block that nats-py would not write: the server forwards it unchanged, it does not start with `NATS/1.0`.
-MALFORMED_HEADERS = b"XYZ/1.0\r\n\r\n"
-
-async def publish_with_malformed_headers(cluster_inst, subject, num_keys, malformed_key):
-    # Publishes `{"key": k, "value": k}` for k in 1..num_keys. The message of `malformed_key`, and a message without
-    # payload right after it, have `MALFORMED_HEADERS`, so they are sent as a raw `HPUB`.
-    nc = await nats_connect_ssl(cluster_inst)
-
-    async def publish_raw(payload):
-        await nc._send_command(b"HPUB %s %d %d\r\n%s%s\r\n" % (
-            subject.encode(), len(MALFORMED_HEADERS), len(MALFORMED_HEADERS) + len(payload), MALFORMED_HEADERS, payload))
-
-    for key in range(1, num_keys + 1):
-        payload = json.dumps({"key": key, "value": key}).encode()
-        if key == malformed_key:
-            await publish_raw(payload)
-            await publish_raw(b"")
-        else:
-            await nc.publish(subject, payload)
-        await nc.flush()
-    await nc.close()
-
-
 def kill_nats(cluster):
     p = subprocess.Popen(("docker", "stop", cluster.nats_docker_id), stdout=subprocess.PIPE)
     p.communicate()
@@ -104,11 +80,12 @@ def wait_query_result(instance, query, wait_query_result, sleep_timeout = 0.5, r
     
     assert int(query_result) == wait_query_result
 
-def wait_for_table_is_ready(instance, table_name, sleep_timeout = 0.5, time_limit_sec = 60, max_wait_ms = 100):
+def wait_for_table_is_ready(instance, table_name, sleep_timeout = 0.5, time_limit_sec = 60):
     deadline = time.monotonic() + time_limit_sec
-    while not check_table_is_ready(instance, table_name, max_wait_ms):
-        assert time.monotonic() < deadline, f"{table_name} is not ready after {time_limit_sec} seconds"
+    while (not check_table_is_ready(instance, table_name)) and time.monotonic() < deadline:
         time.sleep(sleep_timeout)
+
+    assert(check_table_is_ready(instance, table_name))
 
 # waiting for subscription to nats subjects (after subscription direct selection is not available and completed with an error)
 def wait_for_mv_attached_to_table(instance, table_name, sleep_timeout = 0.5, time_limit_sec = 60):
@@ -192,11 +169,9 @@ def count_in_log_after(instance, pattern, after_line):
     )
     return int(result.strip() or 0)
 
-def check_table_is_ready(instance, table_name, max_wait_ms = 100):
+def check_table_is_ready(instance, table_name):
     try:
-        # Only whether the `SELECT` throws matters, not what it reads. The setting also bounds
-        # its wait for a consumer that a streaming cycle holds.
-        instance.query("SELECT * FROM {} SETTINGS rabbitmq_max_wait_ms = {}".format(table_name, max_wait_ms))
+        instance.query("SELECT * FROM {}".format(table_name))
         return True
     except Exception:
         return False

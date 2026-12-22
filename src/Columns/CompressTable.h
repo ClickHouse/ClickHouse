@@ -1,27 +1,29 @@
 #pragma once
 
 #include <base/defines.h>
-#include <base/simd.h>
 #include <base/types.h>
 
 #include <array>
 
-#if defined(__SSSE3__) || CH_SIMD_ARM
+#if defined(__SSSE3__) || (defined(__aarch64__) && defined(__ARM_NEON))
 namespace DB
 {
 
 /// Returns `source[control[i]]` in lane `i`; every index must be less than the number of lanes. Clang lowers this loop to one
 /// `vpermd` for the dwords of a 32-byte vector (AVX2) and to one `pshufb` (SSSE3) or `tbl` (NEON) for the bytes of a 16-byte one.
 template <typename Vector>
-ALWAYS_INLINE inline Vector permute(const Vector & source, const Vector & control)
+ALWAYS_INLINE inline Vector permute(Vector source, Vector control)
 {
     Vector res{};
-    for (size_t i = 0; i < SIMD::lanes<Vector>; ++i)
+    for (size_t i = 0; i < sizeof(Vector) / sizeof(source[0]); ++i)
         res[i] = source[control[i]];
     return res;
 }
 
 #if defined(__AVX2__)
+using UInt32x8 = UInt32 __attribute__((vector_size(32)));
+using UInt8x8 = UInt8 __attribute__((vector_size(8)));
+
 /// 4 and 8-byte elements are permuted as dwords in a 32-byte vector (`vpermd`), which moves twice as many rows per lookup.
 /// It needs AVX2: without it the 32-byte permute is split or scalarized and is slower than two 16-byte shuffles.
 /// NEON has no such permute, so ARM keeps the 16-byte shuffle.

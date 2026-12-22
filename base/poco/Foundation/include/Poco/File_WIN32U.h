@@ -76,7 +76,7 @@ private:
 	friend class DirectoryIteratorImpl;
 	friend class WindowsDirectoryWatcherStrategy;
 	friend class FileStreamBuf;
-	friend class FileDescriptor;
+	friend class LogFileImpl;
 };
 
 
