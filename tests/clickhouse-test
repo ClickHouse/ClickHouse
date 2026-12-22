@@ -943,7 +943,7 @@ def terminate_workers(processes):
         p.join(timeout=5)
 
 
-def kill_process_group(pgid, fatal_log, diagnostics=True):
+def kill_process_group(pgid, fatal_log, diagnostics=True, cgroup_name=None):
     # `diagnostics=False` skips the evidence gathering: both delays (60 s + 10 s) and the
     # per-group listing, whose `pgrep` shells out to an unbounded full `ps`. Walked serially
     # per record, that is what `cleanup_test_groups` would otherwise pay.
@@ -993,30 +993,42 @@ def kill_process_group(pgid, fatal_log, diagnostics=True):
                     # later detach/quit fails after many frames were printed),
                     # so bound it here to keep it from flooding job.log.
                     print(trim_for_log(get_stacktraces_from_lldb(child)))
-        # NOTE: this still may leave some processes, that had been
-        # created by timeout(1), since it also creates new process
-        # group. But this should not be a problem with default
-        # options, since the default time for each test is 10min,
-        # and this is way bigger than the timeout for each
-        # timeout(1) invocation.
-        #
-        # But as a workaround we are sending SIGTERM first, and
-        # only after SIGKILL, that way timeout(1) will have an
-        # ability to terminate children (though not always since
-        # signals are asynchronous).
+    except OSError as e:
+        if e.errno not in (ESRCH, EPERM):
+            raise
+    kill_test_group(pgid, cgroup_name)
+    print(f"Process group {pgid} should be killed")
+
+
+def kill_test_group(pgid, cgroup_name):
+    if cgroup_name and CGROUP_VERSION == 2:
+        # The cgroup also holds members that left the process group, e.g. via `setsid` or timeout(1).
+        path = cgroup_path(cgroup_name)
+        # Absent when `preexec_fn` failed before creating it.
+        if not os.path.exists(path):
+            return
+        with open(os.path.join(path, "cgroup.kill"), "w") as f:
+            f.write("1")
+        with open(os.path.join(path, "cgroup.events"), "r") as events:
+            poller = select.poll()
+            poller.register(events, select.POLLPRI)
+            while "populated 1" in events.read():
+                assert poller.poll(60_000), f"cgroup {path} still populated 60 s after cgroup.kill"
+                events.seek(0)
+        os.rmdir(path)
+        return
+    if test_process_group_is_gone(pgid):
+        return
+    try:
+        # SIGTERM first lets timeout(1) terminate the children it put into their own group.
         os.killpg(pgid, signal.SIGTERM)
-        # We need minimal delay to let processes handle SIGTERM - 0.1 (this may
-        # not be enough, but at least something)
         sleep(0.1)
         os.killpg(pgid, signal.SIGKILL)
     except OSError as e:
         # EPERM is how macOS reports a group whose members have all exited but are not
         # reaped yet: its `killpg` skips zombies, so it finds nothing it may signal.
-        if e.errno in (ESRCH, EPERM):
-            print(f"Got {e.strerror} while killing {pgid}. Ignoring.")
-        else:
+        if e.errno not in (ESRCH, EPERM):
             raise
-    print(f"Process group {pgid} should be killed")
 
 
 def cleanup_child_processes(pid):
@@ -2729,17 +2741,6 @@ def setup_cgroup_with_memory_limit_cb(cgroup_name: str, memory_limit_bytes: int)
     return preexec_fn
 
 
-def cleanup_cgroup(cgroup_name: str):
-    if CGROUP_VERSION is None:
-        return
-
-    try:
-        path = cgroup_path(cgroup_name)
-        if os.path.exists(path):
-            os.rmdir(path)
-    except Exception as e:
-        print(f"Failed to cleanup cgroup {cgroup_name}: {e}", file=sys.stderr)
-
 
 class TestResult:
     def __init__(
@@ -3997,7 +3998,7 @@ class TestCase:
                 f = io.StringIO()
                 try:
                     with redirect_stdout(f):
-                        kill_process_group(pgid, self.fatal_sanitizer_prefix)
+                        kill_process_group(pgid, self.fatal_sanitizer_prefix, cgroup_name=self.cgroup_name)
                 except Exception as e:
                     # An escaping exception returns UNKNOWN without stopping the run, so
                     # the group would stay live.
@@ -4020,9 +4021,11 @@ class TestCase:
                     # `Terminated`), so removal is gated on the group being gone.
                     if test_process_group_is_gone(pgid):
                         forget_test_process_group(pgid)
-            elif test_process_group_is_gone(pgid):
-                # The leader exited, but a backgrounded member can outlive it.
-                forget_test_process_group(pgid)
+            else:
+                # The leader exited; whatever it left running dies with the test.
+                kill_test_group(pgid, self.cgroup_name)
+                if test_process_group_is_gone(pgid):
+                    forget_test_process_group(pgid)
 
         description = ""
 
@@ -4541,11 +4544,11 @@ class TestCase:
             command = pattern.format(**params)
 
         preexec_fn = None
-        cgroup_name = None
+        self.cgroup_name = cgroup_name = None
         if args.memory_limit:
             if CGROUP_VERSION is None:
                 report_cgroups_unavailable()
-            cgroup_name = f"clickhouse-test-{os.getpid()}"
+            self.cgroup_name = cgroup_name = f"clickhouse-test-{os.getpid()}"
             preexec_fn = setup_cgroup_with_memory_limit_cb(cgroup_name, self.memory_limit)
 
         # Pre-create both files: a fatal `preexec_fn` exits before bash execs, so the
@@ -4569,12 +4572,6 @@ class TestCase:
         except subprocess.TimeoutExpired:
             # Whether the test timed out will be decided later
             pass
-        finally:
-            if cgroup_name:
-                cleanup_cgroup(cgroup_name)
-            # NOT the place to drop the PGID record: on a timeout the group is still
-            # running, and only that record can lead a reaper to it.
-            # `process_result_impl` drops it once the group is gone.
 
         total_time = (datetime.now() - start_time).total_seconds()
 
