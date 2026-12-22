@@ -17,11 +17,14 @@
 #include <Storages/ObjectStorage/StorageObjectStorage.h>
 #include <Storages/ObjectStorage/IObjectIterator.h>
 #include <Formats/FormatFilterInfo.h>
+#include <Interpreters/FileCache/FileCacheKey.h>
 
 namespace DB
 {
 
 class SchemaCache;
+
+FileCacheKey getObjectStorageFileCacheKey(const IObjectStorage & object_storage, const String & path, const String & content_token);
 
 struct LazyObjectStorageFileRegistry;
 using LazyObjectStorageFileRegistryPtr = std::shared_ptr<LazyObjectStorageFileRegistry>;
@@ -141,6 +144,13 @@ public:
 
     void onFinish() override;
 
+    /// The source of the lazy branch of lazy materialization reads the rows already selected by the main branch,
+    /// and a partial result still needs them, so such a source must not stop on `CancelReason::PartialResult`.
+    void keepReadingOnPartialResult() { keep_reading_on_partial_result = true; }
+
+    void cancel(CancelReason reason) noexcept override;
+    using ISource::cancel;
+
     static std::shared_ptr<IObjectIterator> createFileIterator(
         StorageObjectStorageConfigurationPtr configuration,
         const StorageObjectStorageQuerySettings & query_settings,
@@ -190,6 +200,7 @@ protected:
     const UInt64 max_block_size;
     const bool need_only_count;
     const bool count_in_one_chunk;
+    bool keep_reading_on_partial_result = false;
     FormatParserSharedResourcesPtr parser_shared_resources;
     FormatFilterInfoPtr format_filter_info;
     /// The `table_id` of the query condition cache entries (see `QueryConditionCache::getTableIdForFileEntries`).
@@ -389,7 +400,8 @@ private:
         const std::string & path_to_archive,
         const std::string & path_in_archive,
         std::optional<size_t> read_source_index,
-        std::optional<size_t> archive_entry_index);
+        std::optional<size_t> archive_entry_index,
+        std::optional<size_t> listed_archive_size);
 
     ClusterFunctionReadTaskCallback callback;
     ObjectInfos buffer;
