@@ -96,7 +96,7 @@ void loadActionLockProvider(StoragePtr table)
                 return;
             table = materialized_view->tryGetTargetTable();
         }
-        else if (const auto * alias = dynamic_cast<const StorageAlias *>(table.get()))
+        else if (const auto * alias = dynamic_cast<const StorageAlias *>(table.get()); alias && !alias->isTargetInExternalDatabase())
             table = alias->tryGetTargetTable();
         else
             return;

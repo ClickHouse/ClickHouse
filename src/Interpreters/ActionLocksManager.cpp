@@ -101,7 +101,7 @@ std::shared_ptr<StorageTableProxy> findUnloadedActionLockProvider(StoragePtr tab
                 return nullptr;
             table = materialized_view->tryGetTargetTable();
         }
-        else if (const auto * alias = dynamic_cast<const StorageAlias *>(table.get()))
+        else if (const auto * alias = dynamic_cast<const StorageAlias *>(table.get()); alias && !alias->isTargetInExternalDatabase())
             table = alias->tryGetTargetTable();
         else
             return nullptr;

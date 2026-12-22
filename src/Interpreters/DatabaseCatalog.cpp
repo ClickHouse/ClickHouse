@@ -2997,6 +2997,9 @@ struct AliasChain
     /// then `last_id` is the name the chain ends with.
     StoragePtr last;
     StorageID last_id = StorageID::createEmpty();
+    /// The last table is in an external database (`PostgreSQL`, `MySQL`, ...). It is not looked up, because that may
+    /// contact its server, and it is never a lazily loaded table.
+    bool last_is_external = false;
 };
 
 std::optional<AliasChain> resolveAliasChain(const StoragePtr & table, const ContextPtr & context)
@@ -3014,6 +3017,15 @@ std::optional<AliasChain> resolveAliasChain(const StoragePtr & table, const Cont
         result.intermediate.emplace_back(chain[i].first, chain[i].second);
 
     result.last_id = StorageID(chain.back().first, chain.back().second);
+    if (!result.last_id.database_name.empty())
+    {
+        auto database = DatabaseCatalog::instance().tryGetDatabase(result.last_id.database_name);
+        if (database && database->isExternal() && database->ownsTables())
+        {
+            result.last_is_external = true;
+            return result;
+        }
+    }
     auto target = DatabaseCatalog::instance().tryGetTable(result.last_id, context);
     if (target && !dynamic_cast<const StorageAlias *>(target.get()))
         result.last = std::move(target);
@@ -3080,6 +3092,10 @@ std::optional<StorageID> findAccessDeniedBeforeLoadingLazyTable(
             return table_id;
         return {};
     }
+
+    /// Nothing is loaded through a chain that ends in an external database.
+    if (chain->last_is_external)
+        return {};
 
     /// A broken chain: asking the alias anything reports an error about the table it misses, which a user who
     /// may not access the tables of the chain must not see either.

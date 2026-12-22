@@ -183,6 +183,9 @@ std::vector<std::pair<String, String>> StorageAlias::getTargetChain() const
     while (alias && visited.emplace(alias->target_database, alias->target_table).second)
     {
         chain.emplace_back(alias->target_database, alias->target_table);
+        /// A table of an external database is never an `Alias`, and looking it up may contact its server.
+        if (alias->isTargetInExternalDatabase())
+            break;
         alias_holder = alias->tryGetTargetTable();
         alias = alias_holder ? alias_holder->as<StorageAlias>() : nullptr;
     }
