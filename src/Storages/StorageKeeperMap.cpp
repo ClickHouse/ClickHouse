@@ -1530,6 +1530,7 @@ UInt64 StorageKeeperMap::keysLimit() const
 
 std::optional<UInt64> StorageKeeperMap::totalRows(ContextPtr) const
 {
+    auto component_guard = Coordination::setCurrentComponent("StorageKeeperMap::totalRows");
     Coordination::Stat data_stat;
     if (!getClient()->exists(zk_data_path, &data_stat))
         return {};
