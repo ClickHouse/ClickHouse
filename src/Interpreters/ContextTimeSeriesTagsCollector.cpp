@@ -70,8 +70,8 @@ namespace
     {
     public:
         explicit TagsVectorSource(const VectorWithMemoryTracking<TagNamesAndValuesPtr> & tags_vector_) : tags_vector(tags_vector_) {}
-        TagNamesAndValuesPtr getTags(size_t row) const override { return tags_vector[row]; }
-        bool hasTags(size_t row, const TagNamesAndValues & tags) const override { return *tags_vector[row] == tags; }
+        [[nodiscard]] TagNamesAndValuesPtr getTags(size_t row) const override { return tags_vector[row]; }
+        [[nodiscard]] bool hasTags(size_t row, const TagNamesAndValues & tags) const override { return *tags_vector[row] == tags; }
 
     private:
         const VectorWithMemoryTracking<TagNamesAndValuesPtr> & tags_vector;

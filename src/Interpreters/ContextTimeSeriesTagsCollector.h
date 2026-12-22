@@ -75,10 +75,10 @@ public:
         virtual ~ITagsSource() = default;
 
         /// Returns the tags of a row.
-        virtual TagNamesAndValuesPtr getTags(size_t row) const = 0;
+        [[nodiscard]] virtual TagNamesAndValuesPtr getTags(size_t row) const = 0;
 
         /// Returns true if a row has exactly the specified tags.
-        virtual bool hasTags(size_t row, const TagNamesAndValues & tags) const = 0;
+        [[nodiscard]] virtual bool hasTags(size_t row, const TagNamesAndValues & tags) const = 0;
     };
 
     /// Same as the overload above, but takes the tags of each row of `id_column` from `tags_source`.

@@ -53,14 +53,14 @@ public:
         bool with_separate_tags = true);
     ~TagNamesAndValuesRefs() override;
 
-    size_t size() const { return offsets.size(); }
+    [[nodiscard]] size_t size() const { return offsets.size(); }
 
-    TagNamesAndValuesPtr getTags(size_t row) const override;
-    bool hasTags(size_t row, const TagNamesAndValues & other_tags) const override;
+    [[nodiscard]] TagNamesAndValuesPtr getTags(size_t row) const override;
+    [[nodiscard]] bool hasTags(size_t row, const TagNamesAndValues & other_tags) const override;
 
 private:
     using TagRef = std::pair<std::string_view, std::string_view>;
-    std::span<const TagRef> getRow(size_t row) const;
+    [[nodiscard]] std::span<const TagRef> getRow(size_t row) const;
 
     /// Keeps alive the converted columns which `tags` refer to.
     Columns columns_holder;
