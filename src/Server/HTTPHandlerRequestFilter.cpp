@@ -26,6 +26,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int CANNOT_COMPILE_REGEXP;
+    extern const int INVALID_CONFIG_PARAMETER;
     extern const int UNKNOWN_ELEMENT_IN_CONFIG;
 }
 
@@ -80,9 +81,11 @@ bool checkExpression(std::string_view match_str, const FilterExpression & expres
     return match_str == expression.value;
 }
 
-CompiledRegexPtr compileRegex(const std::string & regex)
+CompiledRegexPtr compileRegex(const std::string & regex, bool case_sensitive = true)
 {
-    auto compiled_regex = std::make_shared<const re2::RE2>(regex);
+    re2::RE2::Options options;
+    options.set_case_sensitive(case_sensitive);
+    auto compiled_regex = std::make_shared<const re2::RE2>(regex, options);
 
     if (!compiled_regex->ok())
         throw Exception(ErrorCodes::CANNOT_COMPILE_REGEXP, "cannot compile re2: {} for http handling rule, error: {}. "
@@ -125,6 +128,40 @@ FilterExpression getExpression(const std::string & expression, HTTPRequestFilter
     return {.value = expression, .ignore_query_string = ignore_query_string};
 }
 
+/// Removes the port from a value in the form of the `Host` header, `uri-host [ ":" port ]`:
+/// "example.com:8443" -> "example.com", "[::1]:8123" -> "[::1]".
+std::string_view removePort(std::string_view host)
+{
+    /// An IPv6 address is enclosed in square brackets, and its colons are not the separator of the port.
+    if (host.starts_with('['))
+    {
+        const auto end_of_address = host.find(']');
+        return end_of_address == std::string_view::npos ? host : host.substr(0, end_of_address + 1);
+    }
+
+    return host.substr(0, host.find(':'));
+}
+
+/// Removes the trailing dot of a fully qualified domain name: "example.com." -> "example.com".
+std::string_view removeTrailingDot(std::string_view host)
+{
+    if (host.ends_with('.'))
+        host.remove_suffix(1);
+    return host;
+}
+
+/// The host name that the request is addressed to: the value of the `Host` header without the port and without
+/// the trailing dot of a fully qualified domain name. Empty if the request has no `Host` header.
+/// The returned view refers to the headers of the request.
+std::string_view getHostName(const HTTPServerRequest & request)
+{
+    const auto host = request.find(HTTPServerRequest::HOST);
+    if (host == request.end())
+        return {};
+
+    return removeTrailingDot(removePort(host->second));
+}
+
 }
 
 HTTPRequestFilter methodsFilter(const Poco::Util::AbstractConfiguration & config, const std::string & config_path)
@@ -157,6 +194,62 @@ HTTPRequestFilter fullUrlFilter(const Poco::Util::AbstractConfiguration & config
             request.getURI());
 
         return checkExpression(url, expression);
+    };
+}
+
+HTTPRequestFilter hostFilter(const Poco::Util::AbstractConfiguration & config, const std::string & config_path)
+{
+    const auto host_names_list = config.getString(config_path);
+    std::vector<String> host_names;
+
+    std::string_view rest = host_names_list;
+    while (true)
+    {
+        const auto comma = rest.find(',');
+        const auto host_name = trimWhitespace(rest.substr(0, comma));
+
+        /// The port of the request is not compared, so a name with a port would silently never match.
+        /// An IPv6 address without the square brackets looks like a name with a port as well.
+        if (removePort(host_name) != host_name)
+            throw Exception(ErrorCodes::INVALID_CONFIG_PARAMETER,
+                "Host name '{}' in {} for http handling rule must not contain a port: the host name of a request "
+                "is matched without the port. An IPv6 address must be enclosed in square brackets", host_name, config_path);
+
+        /// Names are compared as they are, so a wildcard would silently never match as well.
+        if (host_name.contains('*'))
+            throw Exception(ErrorCodes::INVALID_CONFIG_PARAMETER,
+                "Host name '{}' in {} for http handling rule must not contain a wildcard: "
+                "use host_regexp to match host names against a regular expression", host_name, config_path);
+
+        const auto host_name_without_trailing_dot = removeTrailingDot(host_name);
+        if (host_name_without_trailing_dot.empty())
+            throw Exception(ErrorCodes::INVALID_CONFIG_PARAMETER,
+                "Empty host name in {} for http handling rule, expected a comma-separated list of host names", config_path);
+
+        host_names.emplace_back(host_name_without_trailing_dot);
+
+        if (comma == std::string_view::npos)
+            break;
+        rest.remove_prefix(comma + 1);
+    }
+
+    return [host_names](const HTTPServerRequest & request)
+    {
+        const auto request_host_name = getHostName(request);
+        return std::any_of(host_names.begin(), host_names.end(),
+            [&](const String & host_name) { return equalsCaseInsensitive(request_host_name, host_name); });
+    };
+}
+
+HTTPRequestFilter hostRegexpFilter(const Poco::Util::AbstractConfiguration & config, const std::string & config_path)
+{
+    /// Host names are case-insensitive.
+    return [regex = compileRegex(config.getString(config_path), /* case_sensitive= */ false)](const HTTPServerRequest & request)
+    {
+        /// A request without a host name is not addressed to any host, so it does not match
+        /// even if the regular expression accepts an empty string (like `.*`).
+        const auto request_host_name = getHostName(request);
+        return !request_host_name.empty() && checkRegexExpression(request_host_name, regex);
     };
 }
 
@@ -225,6 +318,12 @@ std::vector<HTTPRequestFilter> extractHTTPRequestFiltersFromConfig(const Poco::U
         /// Complete URL matched as a regular expression
         else if (filter_type == "full_url_regexp")
             filters.push_back(fullUrlFilter(config, config_prefix + ".full_url_regexp", HTTPRequestFilterMatchType::Regexp));
+        /// Host name of the request (the `Host` header without the port), a comma-separated list of names
+        else if (filter_type == "host")
+            filters.push_back(hostFilter(config, config_prefix + ".host"));
+        /// Host name of the request matched as a regular expression
+        else if (filter_type == "host_regexp")
+            filters.push_back(hostRegexpFilter(config, config_prefix + ".host_regexp"));
         else if (filter_type == "empty_query_string")
             filters.push_back(emptyQueryStringFilter());
         else if (filter_type == "headers")
