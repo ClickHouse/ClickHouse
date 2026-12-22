@@ -814,8 +814,8 @@ namespace QueryPlanFormat
         }
     }
 
-    /// Names children and child plans before the node itself, so every node sees its inputs as
-    /// already-rendered names. Iterative, because plan depth is not bounded by the query text.
+    /// Post-order, without recursion because a plan can be deeper than the stack: children last to first, then the
+    /// sending fragment, then child plans front to back, then the node. `RF<n>` and `subquery<n>` are numbered in this order.
     static void buildPrettyNamesForNode(
         const QueryPlan::Node * root,
         PrettyColumnNameMap & root_columns,
@@ -843,7 +843,6 @@ namespace QueryPlanFormat
             const auto * node = stack.back().node;
             auto * columns = stack.back().columns;
 
-            /// One child per iteration, last to first, matching the order each name is first defined in.
             if (stack.back().children_taken < node->children.size())
             {
                 const auto * child = node->children[node->children.size() - 1 - stack.back().children_taken];
@@ -881,7 +880,6 @@ namespace QueryPlanFormat
                 /// so they stay shared across the whole tree.
                 auto child_plans
                     = only_built_child_plans ? node->step->getBuiltChildPlans() : node->step->getChildPlans(/*for_explain=*/ true);
-                /// Pushed back to front so they come off the stack front to back.
                 for (auto it = child_plans.rbegin(); it != child_plans.rend(); ++it)
                     if (*it && (*it)->getRootNode())
                         stack.push_back({(*it)->getRootNode(), &per_plan_columns[*it]});
