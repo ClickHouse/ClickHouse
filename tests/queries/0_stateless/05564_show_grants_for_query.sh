@@ -28,6 +28,17 @@ function client()
 
 function cleanup()
 {
+    ${CLICKHOUSE_CLIENT} -n -q "
+        DROP VIEW IF EXISTS vi;
+        DROP VIEW IF EXISTS vd;
+        DROP TABLE IF EXISTS al;
+        DROP TABLE IF EXISTS m;
+        DROP DICTIONARY IF EXISTS d;
+        DROP TABLE IF EXISTS dsrc;
+        DROP TABLE IF EXISTS mytable1;
+        DROP TABLE IF EXISTS t2;
+        DROP TABLE IF EXISTS t3;
+    "
     ${CLICKHOUSE_CLIENT} -q "DROP USER IF EXISTS $all_users"
     ${CLICKHOUSE_CLIENT} -q "DROP ROLE IF EXISTS $r1"
     ${CLICKHOUSE_CLIENT} -q "DROP DATABASE IF EXISTS ${CLICKHOUSE_DATABASE_1}"
