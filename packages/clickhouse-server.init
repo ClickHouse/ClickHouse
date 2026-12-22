@@ -110,7 +110,7 @@ systemd_service_exists()
 
 service_or_func()
 {
-    if [ -n "${SYSTEMCTL_SKIP_REDIRECT+x}" ]; then
+    if [ -n "${SYSTEMCTL_SKIP_REDIRECT:-}" ]; then
         $1
         return
     fi
