@@ -13,10 +13,12 @@ SYSTEM STOP MERGES t;
 
 -- Four parts, so that the aggregation in order runs in several streams and merges them batch by batch.
 -- Only 200 keys: each batch of the aggregation in order is estimated, so more keys make the test slow.
-INSERT INTO t SELECT number % 200, number FROM numbers(50000);
-INSERT INTO t SELECT number % 200, number FROM numbers(50000);
-INSERT INTO t SELECT number % 200, number FROM numbers(50000);
-INSERT INTO t SELECT number % 200, number FROM numbers(50000);
+-- Only two rows per key in each part: with `max_block_size = 2` every two rows are a chunk, and the thread fuzzer
+-- sleeps on every chunk, so more rows make the test slow.
+INSERT INTO t SELECT number % 200, number FROM numbers(400);
+INSERT INTO t SELECT number % 200, number FROM numbers(400);
+INSERT INTO t SELECT number % 200, number FROM numbers(400);
+INSERT INTO t SELECT number % 200, number FROM numbers(400);
 
 SELECT k, min(v), max(v), sum(v), avg(v), any(v), anyLast(v), count(), groupBitOr(v), groupBitAnd(v), groupBitXor(v)
 FROM t GROUP BY k FORMAT Null
