@@ -340,8 +340,6 @@ static std::shared_ptr<IJoin> tryCreateJoin(
         && table_join->preferParallelHashLayout(HashJoinLayout::PARALLEL, params.rhs_size_estimation, params.parallel_hash_join_threshold))
         build_layout = build_layout.withProbeStreamsCutoff(params.probe_streams_cutoff);
 
-    if (table_join->kind() == JoinKind::Paste)
-        return std::make_shared<PasteJoin>(table_join, right_table_expression_header);
     /// Direct JOIN with special storages that support key value access. For example JOIN with Dictionary
     if (algorithm == JoinAlgorithm::DIRECT || algorithm == JoinAlgorithm::DEFAULT)
     {
@@ -553,6 +551,10 @@ std::shared_ptr<IJoin> chooseJoinAlgorithm(
       */
     if (isCrossOrComma(table_join->kind()) || table_join->isJoinWithConstant())
         return std::make_shared<ConstantJoin>(table_join, right_table_expression_header, params.join_any_take_last_row);
+
+    /// `PasteJoin` is the only way to execute a `PASTE JOIN`, so the `join_algorithm` setting does not apply to it either.
+    if (isPaste(table_join->kind()))
+        return std::make_shared<PasteJoin>(table_join, right_table_expression_header);
 
     if (!table_join->oneDisjunct() && !table_join->isEnabledAlgorithm(JoinAlgorithm::HASH) && !table_join->isEnabledAlgorithm(JoinAlgorithm::AUTO))
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Only `hash` join supports multiple ORs for keys in JOIN ON section");
