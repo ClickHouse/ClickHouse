@@ -857,6 +857,7 @@ ColumnsDescription InterpreterCreateQuery::getColumnsDescription(
         && !already_normalized_on_initiator
         && !is_restore_from_backup;
 
+    NameSet columns_without_type_to_make_nullable;
     for (const auto & ast : columns_ast.children)
     {
         const auto & col_decl = ast->as<ASTColumnDeclaration &>();
@@ -872,6 +873,9 @@ ColumnsDescription InterpreterCreateQuery::getColumnsDescription(
 
         /// add column to postprocessing if there is a default_expression specified
         getDefaultExpressionInfoInto(col_decl, column_names_and_types.back().type, default_expr_info);
+
+        if (!col_decl.getType() && col_decl.getDefaultExpression() && col_decl.null_modifier.value_or(make_columns_nullable))
+            columns_without_type_to_make_nullable.insert(col_decl.name);
     }
 
     Block defaults_sample_block;
@@ -891,14 +895,6 @@ ColumnsDescription InterpreterCreateQuery::getColumnsDescription(
 
         /// Set nullability for columns declared w/o type but with default expression. The defaults that read
         /// such a column must see the final type too, so infer them again with the column cast to it.
-        NameSet columns_without_type_to_make_nullable;
-        for (const auto & ast : columns_ast.children)
-        {
-            const auto & col_decl = ast->as<ASTColumnDeclaration &>();
-            if (!col_decl.getType() && col_decl.getDefaultExpression() && col_decl.null_modifier.value_or(make_columns_nullable))
-                columns_without_type_to_make_nullable.insert(col_decl.name);
-        }
-
         if (!columns_without_type_to_make_nullable.empty())
         {
             for (auto & expr : default_expr_info.expr_list->children)
