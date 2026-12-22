@@ -182,11 +182,13 @@ size_t estimateRowBytes(const Columns & columns, size_t num_rows)
 
 size_t estimateRowBytes(const Columns & columns, const VectorWithMemoryTracking<size_t> & positions, size_t num_rows)
 {
-    Columns selected;
-    selected.reserve(positions.size());
+    if (num_rows == 0)
+        return 0;
+
+    size_t bytes = 0;
     for (const size_t position : positions)
-        selected.push_back(columns[position]);
-    return estimateRowBytes(selected, num_rows);
+        bytes += columns[position]->byteSize();
+    return (bytes + num_rows - 1) / num_rows;
 }
 
 /// How many rows one output chunk may hold under both limits, for rows of about `row_bytes` each.
@@ -225,6 +227,10 @@ constexpr size_t MIN_PAIRS_WITH_CONSTANT_ROW = 32;
 /// The same if repeating the row for its pairs would copy so many bytes, however few pairs it has: preprocessing a large
 /// geometry again for every pair costs more than a separate evaluation.
 constexpr size_t MIN_REPEATED_BYTES_WITH_CONSTANT_ROW = 64 * 1024;
+
+/// A shorter run of pairs with the same build block is copied to the output row by row. Pairs in the order of the probe rows
+/// can have a run of their own each, and temporary columns for every run would cost more than the values.
+constexpr size_t MIN_RUN_ROWS_TO_GATHER = 16;
 
 /// The limit on the values that are copied for one tile of candidate pairs. A geometry can be large, and a tile repeats it
 /// for every pair, unless it is a constant.
@@ -696,6 +702,16 @@ void BlockNestedLoopProbeTransform::findCandidates()
         std::views::iota(size_t{0}, data->getNumBlocks()), [&](size_t index) { return data->isBlockSharedInMemory(index); });
     if (walk.tiles_span_blocks)
     {
+        if (build_input_row_bytes.empty())
+        {
+            build_input_row_bytes.reserve(data->getNumBlocks());
+            for (size_t i = 0; i < data->getNumBlocks(); ++i)
+            {
+                const auto block = build_reader.read(i);
+                build_input_row_bytes.push_back(conditionInputRowBytes(1, block->columns, block->num_rows));
+            }
+        }
+
         for (auto & pair : walk.candidates)
             pair = packPair(minorRow(pair), majorRow(pair));
         RadixSort<RadixSortUIntTraits<UInt64>>::executeLSD(walk.candidates.data(), walk.candidates.size());
@@ -726,6 +742,15 @@ void BlockNestedLoopProbeTransform::setCurrentBuildBlock(size_t block_index)
         = estimateRowBytes(walk.current_build_block->columns, output_columns.build, walk.current_build_block->num_rows);
 }
 
+size_t BlockNestedLoopProbeTransform::conditionInputRowBytes(size_t side, const Columns & columns, size_t num_rows) const
+{
+    size_t bytes = 0;
+    for (const auto & source : predicate.inputs)
+        if (source.side == side)
+            bytes += estimateRowBytes({columns[source.position]}, num_rows);
+    return bytes;
+}
+
 /// Calls `callback` with the number of a block, and the begin and the end of a run of consecutive `rows` in this block.
 template <typename Callback>
 static void forEachRunOfOneBlock(std::span<const UInt64> rows, std::span<const size_t> row_offsets, Callback && callback)
@@ -744,33 +769,24 @@ static void forEachRunOfOneBlock(std::span<const UInt64> rows, std::span<const s
 ColumnPtr BlockNestedLoopProbeTransform::gatherBuildRows(size_t position, const PaddedPODArray<UInt64> & rows)
 {
     const auto & row_offsets = data->getRowOffsets();
-    MutableColumnPtr result;
+    auto result = data->getHeader()->getByPosition(position).type->createColumn();
+    result->reserve(rows.size());
     forEachRunOfOneBlock({rows.data(), rows.size()}, row_offsets, [&](size_t block_index, size_t begin, size_t end)
     {
-        /// The blocks can hold the same column in different representations.
         const auto block = build_reader.read(block_index);
-        ColumnPtr column = block->columns[position];
-        size_t offset = row_offsets[block_index];
-        if (column->isSparse() || column->isReplicated() || isColumnConst(*column))
+        const auto & column = block->columns[position];
+        const size_t offset = row_offsets[block_index];
+        /// The store keeps `Replicated` columns as they are, and only some of the blocks can have them.
+        if (column->isReplicated())
         {
             auto indexes = ColumnUInt64::create();
+            indexes->getData().reserve_exact(end - begin);
             for (size_t i = begin; i < end; ++i)
                 indexes->getData().push_back(rows[i] - offset);
-            column = recursiveRemoveSparse(column->index(*indexes, 0)->convertToFullIfWrapped());
-            if (!result)
-            {
-                result = column->cloneEmpty();
-                result->reserve(rows.size());
-            }
-            result->insertRangeFrom(*column, 0, end - begin);
+            result->insertRangeFrom(*column->index(*indexes, 0)->convertToFullColumnIfReplicated(), 0, end - begin);
             return;
         }
 
-        if (!result)
-        {
-            result = column->cloneEmpty();
-            result->reserve(rows.size());
-        }
         for (size_t i = begin; i < end; ++i)
             result->insertFrom(*column, rows[i] - offset);
     });
@@ -782,12 +798,13 @@ void BlockNestedLoopProbeTransform::appendMatchedPairsOfManyBlocks(const IColumn
     const auto & probe_values = assert_cast<const ColumnUInt64 &>(matched_probe).getData();
     const auto & build_values = assert_cast<const ColumnUInt64 &>(matched_build).getData();
     const auto & row_offsets = data->getRowOffsets();
+    /// The runs can be short, so they share the memory.
+    auto probe_rows = ColumnUInt64::create();
+    auto build_rows = ColumnUInt64::create();
     forEachRunOfOneBlock({build_values.data(), build_values.size()}, row_offsets, [&](size_t block_index, size_t begin, size_t end)
     {
-        auto probe_rows = ColumnUInt64::create();
-        auto build_rows = ColumnUInt64::create();
-        probe_rows->getData().insert(probe_values.begin() + begin, probe_values.begin() + end);
-        build_rows->getData().reserve_exact(end - begin);
+        probe_rows->getData().assign(probe_values.begin() + begin, probe_values.begin() + end);
+        build_rows->getData().clear();
         for (size_t i = begin; i < end; ++i)
             build_rows->getData().push_back(build_values[i] - row_offsets[block_index]);
 
@@ -819,22 +836,15 @@ size_t BlockNestedLoopProbeTransform::matchNextCandidates()
             [&](UInt64 pair) { return build_row_of(pair) < *next_block; }) - walk.candidates.begin();
     }
 
-    if (walk.tiles_span_blocks && !walk.current_build_block)
-        setCurrentBuildBlock(0);
-    /// Any block will do for the estimates below if the tile spans many of them.
-    const auto & block = *walk.current_build_block;
+    /// There is no current block for a tile that spans many of them, and the build rows keep their global numbers.
     const size_t block_row_offset = walk.tiles_span_blocks ? 0 : row_offsets[walk.build_block_cursor];
 
-    /// What repeating the inputs of the condition costs for one pair.
-    size_t probe_input_bytes = 0;
-    size_t build_input_bytes = 0;
-    for (const auto & source : predicate.inputs)
-    {
-        if (source.side == 0)
-            probe_input_bytes += estimateRowBytes({walk.probe_columns[source.position]}, walk.probe_num_rows);
-        else
-            build_input_bytes += estimateRowBytes({block.columns[source.position]}, block.num_rows);
-    }
+    /// What repeating the inputs of the condition costs for one pair. The rows of one block can be much larger than those of
+    /// another, so a tile that spans blocks is cut below, where the block of every pair is known.
+    const size_t probe_input_bytes = conditionInputRowBytes(0, walk.probe_columns, walk.probe_num_rows);
+    const size_t build_input_bytes = walk.tiles_span_blocks
+        ? 0
+        : conditionInputRowBytes(1, walk.current_build_block->columns, walk.current_build_block->num_rows);
     const size_t major_input_bytes = walk.probe_is_major ? probe_input_bytes : build_input_bytes;
     const size_t minor_input_bytes = walk.probe_is_major ? build_input_bytes : probe_input_bytes;
     auto max_pairs = [](size_t bytes_per_pair)
@@ -861,7 +871,7 @@ size_t BlockNestedLoopProbeTransform::matchNextCandidates()
             if ((source.side == 0) != walk.probe_is_major)
                 continue;
             const size_t row = majorRow(walk.candidates[begin]) - (walk.probe_is_major ? 0 : block_row_offset);
-            bytes += (walk.probe_is_major ? walk.probe_columns : block.columns)[source.position]->byteSizeAt(row);
+            bytes += (walk.probe_is_major ? walk.probe_columns : walk.current_build_block->columns)[source.position]->byteSizeAt(row);
         }
         return (end - begin) * bytes >= MIN_REPEATED_BYTES_WITH_CONSTANT_ROW;
     };
@@ -886,7 +896,6 @@ size_t BlockNestedLoopProbeTransform::matchNextCandidates()
         }
         tile_end = std::min(tile_end, limit);
     }
-    walk.candidate_cursor = tile_end;
 
     auto probe_indexes = ColumnUInt64::create();
     auto build_indexes = ColumnUInt64::create();
@@ -894,14 +903,31 @@ size_t BlockNestedLoopProbeTransform::matchNextCandidates()
     auto & build_rows = build_indexes->getData();
     probe_rows.reserve(tile_end - tile_begin);
     build_rows.reserve(tile_end - tile_begin);
+    size_t tile_bytes = 0;
+    size_t block_index = 0;
     for (size_t i = tile_begin; i < tile_end; ++i)
     {
         const size_t probe_row = probe_row_of(walk.candidates[i]);
+        const size_t build_row = build_row_of(walk.candidates[i]);
         if (rules.early_exit_per_probe_row && walk.probe_row_matched[probe_row])
             continue;
+
+        if (walk.tiles_span_blocks)
+        {
+            if (build_row < row_offsets[block_index] || build_row >= row_offsets[block_index + 1])
+                block_index = std::ranges::upper_bound(row_offsets, build_row) - row_offsets.begin() - 1;
+            tile_bytes += build_input_row_bytes[block_index] + (major_is_constant ? 0 : probe_input_bytes);
+            if (tile_bytes > MAX_CANDIDATE_TILE_BYTES && !probe_rows.empty())
+            {
+                tile_end = i;
+                break;
+            }
+        }
+
         probe_rows.push_back(probe_row);
-        build_rows.push_back(build_row_of(walk.candidates[i]) - block_row_offset);
+        build_rows.push_back(build_row - block_row_offset);
     }
+    walk.candidate_cursor = tile_end;
 
     const size_t num_pairs = probe_rows.size();
     if (num_pairs == 0)
@@ -915,11 +941,15 @@ size_t BlockNestedLoopProbeTransform::matchNextCandidates()
     for (const auto & source : predicate.inputs)
     {
         const bool from_probe = source.side == 0;
-        const auto & column = from_probe ? walk.probe_columns[source.position] : block.columns[source.position];
+        if (!from_probe && walk.tiles_span_blocks)
+        {
+            condition_inputs.push_back(gatherBuildRows(source.position, build_rows));
+            continue;
+        }
+
+        const auto & column = (from_probe ? walk.probe_columns : walk.current_build_block->columns)[source.position];
         if (major_is_constant && from_probe == walk.probe_is_major)
             condition_inputs.push_back(tileColumnFromSingleRow(column, from_probe ? probe_rows[0] : build_rows[0], num_pairs));
-        else if (!from_probe && walk.tiles_span_blocks)
-            condition_inputs.push_back(gatherBuildRows(source.position, build_rows));
         else
             condition_inputs.push_back(tileColumn(column, from_probe ? probe_tile : build_tile));
     }
@@ -1073,48 +1103,59 @@ Chunk BlockNestedLoopProbeTransform::takeMatchedRows()
 
     /// The pairs of one output chunk can span several stored blocks; each group is gathered from
     /// its own block and the pieces are concatenated. A single group is the common case and needs
-    /// no concatenation. The gather indexes of a group are the same for every column of its block,
-    /// so they are built once here rather than per column.
+    /// no concatenation.
     VectorWithMemoryTracking<BuildRun> emitted_runs;
-    VectorWithMemoryTracking<ColumnPtr> emitted_run_indexes;
-    for (size_t rest = num_rows, offset = 0; rest != 0;)
+    for (size_t rest = num_rows; rest != 0;)
     {
         const auto & run = walk.build_runs.at(emitted_runs.size());
         const size_t length = std::min(rest, run.length);
-
-        auto indexes = ColumnUInt64::create();
-        indexes->getData().insert(pending_build_begin + offset, pending_build_begin + offset + length);
-        emitted_run_indexes.push_back(std::move(indexes));
-
         emitted_runs.push_back({run.block_index, length, run.block});
-        offset += length;
         rest -= length;
     }
 
+    /// The gather indexes of a group are the same for every column of its block, so they are built once, by the first column
+    /// that needs them.
+    VectorWithMemoryTracking<ColumnPtr> emitted_run_indexes(emitted_runs.size());
+    auto gather_run = [&](const IColumn & column, size_t run_index, const UInt64 * rows_begin)
+    {
+        auto & run_indexes = emitted_run_indexes[run_index];
+        if (!run_indexes)
+        {
+            auto indexes = ColumnUInt64::create();
+            indexes->getData().insert(rows_begin, rows_begin + emitted_runs[run_index].length);
+            run_indexes = std::move(indexes);
+        }
+        return column.index(*run_indexes, 0);
+    };
+
     for (const size_t i : output_columns.build)
     {
-        MutableColumnPtr target;
+        if (emitted_runs.size() == 1)
+        {
+            result.push_back(gather_run(*emitted_runs[0].block->columns[i], 0, pending_build_begin));
+            continue;
+        }
+
+        auto target = data->getHeader()->getByPosition(i).type->createColumn();
+        target->reserve(num_rows);
+        const auto * rows_begin = pending_build_begin;
         for (size_t run_index = 0; run_index < emitted_runs.size(); ++run_index)
         {
             const auto & run = emitted_runs[run_index];
-            auto part = run.block->columns[i]->index(*emitted_run_indexes[run_index], 0);
-            if (emitted_runs.size() == 1)
+            const auto & column = *run.block->columns[i];
+            if (run.length < MIN_RUN_ROWS_TO_GATHER && !column.isReplicated())
             {
-                result.push_back(std::move(part));
-                break;
+                for (size_t row = 0; row < run.length; ++row)
+                    target->insertFrom(column, rows_begin[row]);
             }
-
-            part = part->convertToFullColumnIfReplicated();
-            if (!target)
+            else
             {
-                target = data->getHeader()->getByPosition(i).type->createColumn();
-                target->reserve(num_rows);
+                const auto part = gather_run(column, run_index, rows_begin)->convertToFullColumnIfReplicated();
+                target->insertRangeFrom(*part, 0, part->size());
             }
-            target->insertRangeFrom(*part, 0, part->size());
+            rows_begin += run.length;
         }
-
-        if (target)
-            result.push_back(std::move(target));
+        result.push_back(std::move(target));
     }
 
     walk.matched_rows_offset += num_rows;

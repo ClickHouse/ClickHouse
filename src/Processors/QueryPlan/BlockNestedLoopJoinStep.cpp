@@ -65,6 +65,9 @@ private:
         for (const auto & column : source.getColumns())
             columns.push_back(column->cut(offset, num_rows));
         offset += num_rows;
+        /// Do not hold the whole chunk until the next one arrives.
+        if (offset == source.getNumRows())
+            source.clear();
         return Chunk(std::move(columns), num_rows);
     }
 
@@ -316,7 +319,7 @@ QueryPipelineBuilderPtr BlockNestedLoopJoinStep::updatePipeline(QueryPipelineBui
 
         build_pipeline->resize(num_build_streams);
 
-        /// A tile of candidate pairs never spans two stored blocks, so a right input made of small
+        /// Without a spatial index, a tile of candidate pairs never spans two stored blocks, so a right input made of small
         /// blocks costs one evaluation of the condition per block per probe chunk, and a stage that
         /// walks the store emits one chunk per block. Squashing the build side makes both a matter
         /// of the settings rather than of how the right input happened to be written.

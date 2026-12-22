@@ -202,6 +202,8 @@ private:
     void findCandidates();
     /// Reads a build block and makes it the current one.
     void setCurrentBuildBlock(size_t block_index);
+    /// The average size of the inputs of the condition that one side has: 0 = probe, 1 = build.
+    size_t conditionInputRowBytes(size_t side, const Columns & columns, size_t num_rows) const;
     /// The values of a build column for rows given by their global numbers, which can be in different blocks.
     ColumnPtr gatherBuildRows(size_t position, const PaddedPODArray<UInt64> & rows);
     /// Splits pairs with global numbers of build rows into runs of one build block, and keeps them, see `appendMatchedPairs`.
@@ -268,6 +270,9 @@ private:
     /// of its rows, and `prepare` runs under the executor's node lock and is not timed as this
     /// processor's own time, so it happens in `work`.
     std::optional<Chunk> pending_probe_chunk;
+
+    /// `conditionInputRowBytes` of every build block, which tiles that span blocks are limited by. Filled on the first use.
+    VectorWithMemoryTracking<size_t> build_input_row_bytes;
 
     Walk walk;
 
