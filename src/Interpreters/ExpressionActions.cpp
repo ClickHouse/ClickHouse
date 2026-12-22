@@ -26,6 +26,7 @@
 #include <base/scope_guard.h>
 #include <base/sort.h>
 #include <Common/JSONBuilder.h>
+#include <Common/SensitiveDataMasker.h>
 #include <Functions/FunctionsMiscellaneous.h>
 #include <Storages/ColumnSize.h>
 
@@ -639,6 +640,35 @@ static UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> findReorderableS
     return res;
 }
 
+UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> ExpressionActions::findLazyExecutedNodesThatCannotBeExecutedOnMoreRows(
+    const ActionsDAG & actions_dag, const ExpressionActionsSettings & settings)
+{
+    std::unordered_map<const ActionsDAG::Node *, size_t> short_circuit_eager_arguments;
+    auto lazy_executed_nodes = processShortCircuitFunctions(
+        actions_dag,
+        settings.short_circuit_function_evaluation,
+        settings.short_circuit_function_evaluation_reorder_arguments,
+        short_circuit_eager_arguments);
+
+    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> res;
+    if (lazy_executed_nodes.empty())
+        return res;
+
+    std::unordered_map<const ActionsDAG::Node *, bool> cache;
+    for (const auto & node : actions_dag.getNodes())
+    {
+        /// The column of a lazily executed function is passed through aliases as is.
+        const auto * function = &node;
+        while (function->type == ActionsDAG::ActionType::ALIAS)
+            function = function->children.front();
+
+        if (lazy_executed_nodes.contains(function) && !canBeExecutedOnMoreRows(function, lazy_executed_nodes, cache))
+            res.insert(&node);
+    }
+
+    return res;
+}
+
 void ExpressionActions::linearizeActions(
     const UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> & lazy_executed_nodes,
     const UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> & reorderable_short_circuit_arguments,
@@ -803,13 +833,22 @@ std::string ExpressionActions::Action::toString() const
 {
     WriteBufferFromOwnString out;
 
-    auto display_preview = [&](auto && name)
+    auto display_preview = [&](std::string_view name)
     {
         static constexpr size_t max_length_to_display = 100;
         if (name.size() <= max_length_to_display)
+        {
             out << name;
+            return;
+        }
+        /// Masked before it is cut: the masking of the whole message does not find a cut secret.
+        String masked(name);
+        maskMessageText(masked);
+        std::string_view shown = masked;
+        if (shown.size() <= max_length_to_display)
+            out << shown;
         else
-            out << std::string_view(name).substr(0, max_length_to_display) << "...";
+            out << shown.substr(0, max_length_to_display) << "...";
         /// Note: it will cut UTF-8 strings incorrectly, but it's acceptable here.
     };
 
