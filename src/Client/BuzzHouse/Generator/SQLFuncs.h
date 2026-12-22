@@ -155,7 +155,7 @@ const std::vector<CHTableFunction> CHTableFuncs = {
     CHTableFunction(SQLTableFunc::TFtimeSeriesMetricFamilies, 1, 2),
     CHTableFunction(SQLTableFunc::TFtimeSeriesMetrics, 1, 2),
     CHTableFunction(SQLTableFunc::TFtimeSeriesSamples, 1, 2),
-    CHTableFunction(SQLTableFunc::TFtimeSeriesSelector, 5, 6),
+    CHTableFunction(SQLTableFunc::TFtimeSeriesSelector, 2, 3),
     CHTableFunction(SQLTableFunc::TFtimeSeriesTags, 1, 2),
     CHTableFunction(SQLTableFunc::TFtimeSeriesTimeRanges, 1, 2),
     CHTableFunction(SQLTableFunc::TFurl, 1, 4),
