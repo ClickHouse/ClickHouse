@@ -11,6 +11,7 @@
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
 #include <Common/ProfileEvents.h>
+#include <Common/ThreadStatus.h>
 #include <Common/logger_useful.h>
 
 #include <exception>
@@ -112,7 +113,11 @@ void CreatingSetsTransform::work()
             /// set_exception can also throw
             try
             {
-                promise_to_build->set_exception(std::current_exception());
+                /// A build stopped by the cancellation of this task is abandoned, not failed: the tasks waiting for the set build it.
+                if (CurrentThread::isInitialized() && CurrentThread::get().isQueryCanceled())
+                    promise_to_build->set_value(nullptr);
+                else
+                    promise_to_build->set_exception(std::current_exception());
                 promise_to_build.reset();
             }
             catch (...)
