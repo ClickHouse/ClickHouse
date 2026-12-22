@@ -82,6 +82,16 @@ SELECT '-- kept: the ON expression of a join, which takes its keys out of the op
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM (SELECT number AS k, number AS ts FROM numbers(3)) AS l LEFT JOIN (SELECT number AS k, number AS ts FROM numbers(3)) AS r ON l.k = r.k AND l.ts IN (1, 2) AND l.ts IN (3, 4)) WHERE explain LIKE '% ON %';
 SELECT count() FROM (SELECT number AS k, number AS ts FROM numbers(3)) AS l LEFT JOIN (SELECT number AS k, number AS ts FROM numbers(3)) AS r ON l.k = r.k AND l.ts IN (1, 2) AND l.ts IN (3, 4);
 SELECT count() FROM (SELECT number AS k, number AS ts FROM numbers(3)) AS l ASOF LEFT JOIN (SELECT number AS k, number AS ts FROM numbers(3)) AS r ON l.k = r.k AND l.ts >= r.ts AND l.k IN (1, 2) AND l.k IN (3, 4);
+SELECT '-- kept: the clauses after aggregation of a query whose keys are filled in. As `x = 0` the expression would be the key';
+SELECT '-- and read 0 in the row of the empty set; and a key keeps the form that its copies for group_by_use_nulls have';
+SELECT grouping(x, k) AS g, x = 0 AS k, x IN (0, 1) AND x IN (0, 2) AS p FROM values('x UInt8', 0) GROUP BY GROUPING SETS ((x, k), ()) ORDER BY g;
+SELECT grouping(x, k) AS g, x = 0 AS k FROM values('x UInt8', 0) GROUP BY GROUPING SETS ((x, k), ()) HAVING x IN (0, 1) AND x IN (0, 2) ORDER BY g;
+SELECT x IN (0, 1) AND x IN (0, 2) AS p, x = 0 AS k, count() FROM values('x UInt8', 0, 3) GROUP BY ROLLUP (x, k) ORDER BY ALL;
+SELECT (number IN (0, 1) AND number IN (1, 2)) AS p, count() FROM numbers(3) GROUP BY p WITH ROLLUP ORDER BY p SETTINGS group_by_use_nulls = 1;
+SELECT (number IN (0, 1) AND number IN (1, 2)) AS p, count() FROM numbers(3) GROUP BY p WITH TOTALS ORDER BY p;
+SELECT '-- the filter of such a query, and a query without filled-in keys, are still rewritten';
+SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT x, count() FROM t_in_lists WHERE x IN (0, 1) AND x IN (0, 2) GROUP BY ROLLUP (x, x = 0)) WHERE explain LIKE 'WHERE%';
+SELECT (number IN (0, 1) AND number IN (1, 2)) AS p, count() FROM numbers(3) GROUP BY p ORDER BY p;
 SELECT '-- kept without the setting';
 SELECT explain FROM (EXPLAIN QUERY TREE dump_tree = 0, dump_ast = 1 SELECT count() FROM t_in_lists WHERE x IN (1, 2) AND x IN (3, 4) SETTINGS optimize_redundant_comparisons = 0) WHERE explain LIKE 'WHERE%';
 

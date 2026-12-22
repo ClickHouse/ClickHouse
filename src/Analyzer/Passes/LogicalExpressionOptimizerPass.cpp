@@ -2562,6 +2562,12 @@ private:
 
         /// The operands that can be `expr [NOT] IN (constants)`, by expression.
         QueryTreeNodePtrWithLocalHashMap<IndexedNodes> in_list_candidates;
+        /// With filled-in keys (ROLLUP, CUBE, GROUPING SETS, WITH TOTALS, WITH FILL) the lists of the clauses after
+        /// aggregation are kept as they are written. The list that is left could be equal to a key, as `x = 0` for
+        /// `x IN (0, 1) AND x IN (0, 2)`, and read the filled-in value of the key instead of computing its own. And
+        /// a key that is rewritten is not the expression that its copies for `group_by_use_nulls` are anymore.
+        const bool can_intersect_in_lists = enable_pruning && !is_join_expression
+            && (nodes_keeping_redundant_equals.empty() || !nodes_keeping_redundant_equals.back().contains(node.get()));
 
         /// Pass 1: iterate over AND operands, classify each as comparison-with-constant or other.
         IndexedNodes all_operands;
@@ -2576,7 +2582,7 @@ private:
 
             /// A list of constants for an expression: it is intersected with the other conditions on the expression below.
             /// Not in the ON expression of a join, which has to keep its operands.
-            if (!comparison_func && enable_pruning && !is_join_expression)
+            if (!comparison_func && can_intersect_in_lists)
             {
                 if (auto expression = tryGetExpressionOfInList(argument);
                     expression && !hasNonDeterministicFunction(expression) && !hasAggregateFunctionNodes(expression))
