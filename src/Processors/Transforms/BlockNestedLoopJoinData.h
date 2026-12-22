@@ -1,7 +1,9 @@
 #pragma once
 
 #include <Columns/IColumn.h>
+#include <Common/ThreadPool_fwd.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Common/callOnce.h>
 #include <Common/DequeWithMemoryTracking.h>
 #include <Core/Block.h>
 #include <Core/Joins.h>
@@ -9,6 +11,7 @@
 #include <Processors/Transforms/SpatialJoinIndex.h>
 #include <QueryPipeline/SizeLimits.h>
 
+#include <algorithm>
 #include <atomic>
 #include <deque>
 #include <memory>
@@ -215,6 +218,13 @@ public:
     size_t getTotalRows() const { return total_rows.load(std::memory_order_relaxed); }
     size_t getTotalBytes() const { return total_bytes.load(std::memory_order_relaxed); }
 
+    /// How many probe streams are at work at the moment. A stream that has most of the work uses the threads of the others.
+    void enterProbe() { num_active_probes.fetch_add(1, std::memory_order_relaxed); }
+    void leaveProbe() { num_active_probes.fetch_sub(1, std::memory_order_relaxed); }
+    size_t getNumActiveProbes() const { return std::max<size_t>(1, num_active_probes.load(std::memory_order_relaxed)); }
+    /// The threads to evaluate the condition with, shared by the probe streams. Created by the first call.
+    ThreadPool & getProbePool(size_t num_threads);
+
     /// What `EXPLAIN ANALYZE` reports about the build side beyond its row count: how many of its rows
     /// some probe row matched, the peak it occupied in memory, whether any of it was compressed, and
     /// what it wrote to disk.
@@ -366,6 +376,10 @@ private:
     std::atomic<size_t> num_spilled_blocks{0};
     std::atomic<bool> has_compressed_blocks{false};
     std::atomic<bool> finished{false};
+
+    std::atomic<size_t> num_active_probes{0};
+    OnceFlag probe_pool_created;
+    std::unique_ptr<ThreadPool> probe_pool;
 };
 
 using BlockNestedLoopJoinDataPtr = std::shared_ptr<BlockNestedLoopJoinData>;

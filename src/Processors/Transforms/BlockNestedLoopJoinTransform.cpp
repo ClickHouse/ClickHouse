@@ -11,6 +11,9 @@
 #include <Common/RadixSort.h>
 #include <Common/assert_cast.h>
 #include <Common/iota.h>
+#include <Common/setThreadName.h>
+#include <Common/threadPoolCallbackRunner.h>
+#include <base/scope_guard.h>
 
 #include <algorithm>
 #include <limits>
@@ -220,6 +223,9 @@ constexpr size_t MIN_PROBE_WINDOW_PAIRS = 8192;
 /// larger one reads a spilled build side back fewer times.
 constexpr size_t MAX_CANDIDATE_PAIRS = 16 * TILE_PAIRS;
 
+/// The bounding boxes of so many probe rows are computed at a time.
+constexpr size_t PROBE_BOXES_SLICE = 1024;
+
 /// So many candidate pairs of one row are evaluated with that row as a constant, which lets a predicate preprocess its
 /// geometry once. Shorter groups are not worth a separate evaluation of the condition.
 constexpr size_t MIN_PAIRS_WITH_CONSTANT_ROW = 32;
@@ -275,6 +281,7 @@ BlockNestedLoopProbeTransform::BlockNestedLoopProbeTransform(
     , max_block_size(max_block_size_)
     , max_block_bytes(max_block_bytes_)
     , max_retained_build_bytes(maxRetainedBuildBytesPerStream(num_probe_streams_))
+    , num_probe_streams(std::max<size_t>(1, num_probe_streams_))
     , rules(data->getRules())
     /// `EXPLAIN ANALYZE matches = 1` asks how many probe rows matched, so it records them where the
     /// result itself has no use for the record.
@@ -372,10 +379,10 @@ void BlockNestedLoopProbeTransform::startProbeChunk(Chunk chunk)
         if (spatial_index)
         {
             walk.use_spatial_index = true;
-            walk.probe_boxes = computeSpatialBoxes(
+            walk.probe_box_reader.emplace(
                 walk.probe_columns[spatial_key->position],
                 probe_header->getByPosition(spatial_key->position).type,
-                spatial_key->can_match_without_box);
+                *spatial_key);
         }
     }
 }
@@ -383,12 +390,15 @@ void BlockNestedLoopProbeTransform::startProbeChunk(Chunk chunk)
 bool BlockNestedLoopProbeTransform::hasPairsToMatch() const
 {
     if (walk.use_spatial_index)
-        return walk.candidate_cursor < walk.candidates.size() || walk.probe_box_cursor < walk.probe_boxes.size();
+        return walk.candidate_cursor < walk.candidates.size() || walk.probe_box_cursor < walk.probe_num_rows;
     return !walk.active_probe_rows.empty() && walk.build_block_cursor < data->getNumBlocks();
 }
 
 void BlockNestedLoopProbeTransform::work()
 {
+    data->enterProbe();
+    SCOPE_EXIT({ data->leaveProbe(); });
+
     if (pending_probe_chunk)
     {
         auto chunk = std::move(*pending_probe_chunk);
@@ -646,9 +656,15 @@ void BlockNestedLoopProbeTransform::findCandidates()
     size_t num_probe_rows_with_candidates = 0;
     size_t repeated_probe_bytes = 0;
     PaddedPODArray<UInt32> build_rows;
-    while (walk.probe_box_cursor < walk.probe_boxes.size() && walk.candidates.size() < MAX_CANDIDATE_PAIRS)
+    while (walk.probe_box_cursor < walk.probe_num_rows && walk.candidates.size() < MAX_CANDIDATE_PAIRS)
     {
         const size_t probe_row = walk.probe_box_cursor;
+        if (probe_row == walk.probe_boxes_begin + walk.probe_boxes.size())
+        {
+            walk.probe_boxes_begin = probe_row;
+            walk.probe_box_reader->read(probe_row, std::min(probe_row + PROBE_BOXES_SLICE, walk.probe_num_rows), walk.probe_boxes);
+        }
+
         const bool is_settled = rules.early_exit_per_probe_row && walk.probe_row_matched[probe_row];
         if (is_settled)
         {
@@ -658,7 +674,7 @@ void BlockNestedLoopProbeTransform::findCandidates()
         }
 
         if (walk.search.isFinished())
-            spatial_index->start(walk.search, walk.probe_boxes[probe_row]);
+            spatial_index->start(walk.search, walk.probe_boxes[probe_row - walk.probe_boxes_begin]);
 
         const size_t size_before = walk.candidates.size();
         while (!walk.search.isFinished() && walk.candidates.size() < MAX_CANDIDATE_PAIRS)
@@ -726,7 +742,9 @@ void BlockNestedLoopProbeTransform::findCandidates()
 
         for (auto & pair : walk.candidates)
             pair = packPair(minorRow(pair), majorRow(pair));
-        RadixSort<RadixSortUIntTraits<UInt64>>::executeLSD(walk.candidates.data(), walk.candidates.size());
+        /// The pairs of a single probe row are in the order of the build rows already.
+        if (num_probe_rows_with_candidates > 1)
+            RadixSort<RadixSortUIntTraits<UInt64>>::executeLSD(walk.candidates.data(), walk.candidates.size());
         walk.candidate_block_end = walk.candidates.size();
         return;
     }
@@ -778,14 +796,15 @@ static void forEachRunOfOneBlock(std::span<const UInt64> rows, std::span<const s
     }
 }
 
-ColumnPtr BlockNestedLoopProbeTransform::gatherBuildRows(size_t position, const PaddedPODArray<UInt64> & rows)
+ColumnPtr BlockNestedLoopProbeTransform::gatherBuildRows(
+    size_t position, std::span<const UInt64> rows, BuildSideBlockReader & reader) const
 {
     const auto & row_offsets = data->getRowOffsets();
     auto result = data->getHeader()->getByPosition(position).type->createColumn();
     result->reserve(rows.size());
-    forEachRunOfOneBlock({rows.data(), rows.size()}, row_offsets, [&](size_t block_index, size_t begin, size_t end)
+    forEachRunOfOneBlock(rows, row_offsets, [&](size_t block_index, size_t begin, size_t end)
     {
-        const auto block = build_reader.read(block_index);
+        const auto block = reader.read(block_index);
         const auto & column = block->columns[position];
         const size_t offset = row_offsets[block_index];
         /// The store keeps `Replicated` columns as they are, and only some of the blocks can have them.
@@ -825,15 +844,8 @@ void BlockNestedLoopProbeTransform::appendMatchedPairsOfManyBlocks(const IColumn
     });
 }
 
-size_t BlockNestedLoopProbeTransform::matchNextCandidates()
+BlockNestedLoopProbeTransform::CandidateTile BlockNestedLoopProbeTransform::takeCandidateTile()
 {
-    if (walk.candidate_cursor == walk.candidates.size())
-    {
-        findCandidates();
-        if (walk.candidates.empty())
-            return 0;
-    }
-
     const auto & row_offsets = data->getRowOffsets();
     auto build_row_of = [&](UInt64 pair) { return walk.probe_is_major ? minorRow(pair) : majorRow(pair); };
     auto probe_row_of = [&](UInt64 pair) { return walk.probe_is_major ? majorRow(pair) : minorRow(pair); };
@@ -940,13 +952,14 @@ size_t BlockNestedLoopProbeTransform::matchNextCandidates()
         build_rows.push_back(build_row - block_row_offset);
     }
     walk.candidate_cursor = tile_end;
+    return {std::move(probe_indexes), std::move(build_indexes), major_is_constant};
+}
 
+ColumnPtr BlockNestedLoopProbeTransform::evaluateCandidateTile(const CandidateTile & tile, BuildSideBlockReader & reader) const
+{
+    const auto & probe_rows = assert_cast<const ColumnUInt64 &>(*tile.probe_rows).getData();
+    const auto & build_rows = assert_cast<const ColumnUInt64 &>(*tile.build_rows).getData();
     const size_t num_pairs = probe_rows.size();
-    if (num_pairs == 0)
-        return 0;
-
-    const ColumnPtr probe_tile = std::move(probe_indexes);
-    const ColumnPtr build_tile = std::move(build_indexes);
 
     Columns condition_inputs;
     condition_inputs.reserve(predicate.inputs.size());
@@ -955,23 +968,72 @@ size_t BlockNestedLoopProbeTransform::matchNextCandidates()
         const bool from_probe = source.side == 0;
         if (!from_probe && walk.tiles_span_blocks)
         {
-            condition_inputs.push_back(gatherBuildRows(source.position, build_rows));
+            condition_inputs.push_back(gatherBuildRows(source.position, {build_rows.data(), build_rows.size()}, reader));
             continue;
         }
 
         const auto & column = (from_probe ? walk.probe_columns : walk.current_build_block->columns)[source.position];
-        if (major_is_constant && from_probe == walk.probe_is_major)
+        if (tile.major_is_constant && from_probe == walk.probe_is_major)
             condition_inputs.push_back(tileColumnFromSingleRow(column, from_probe ? probe_rows[0] : build_rows[0], num_pairs));
         else
-            condition_inputs.push_back(tileColumn(column, from_probe ? probe_tile : build_tile));
+            condition_inputs.push_back(tileColumn(column, from_probe ? tile.probe_rows : tile.build_rows));
     }
 
-    const ColumnPtr condition = evaluateCondition(std::move(condition_inputs), num_pairs);
-    FilterDescription matched(*condition);
-    if (const size_t num_matched = matched.countBytesInFilter(); num_matched != 0)
+    return evaluateCondition(std::move(condition_inputs), num_pairs);
+}
+
+size_t BlockNestedLoopProbeTransform::matchNextCandidates()
+{
+    if (walk.candidate_cursor == walk.candidates.size())
     {
-        const auto matched_probe = matched.filter(*probe_tile, num_matched);
-        const auto matched_build = matched.filter(*build_tile, num_matched);
+        findCandidates();
+        if (walk.candidates.empty())
+            return 0;
+    }
+
+    /// One probe row can have most of the pairs of the join. When the other streams have nothing to do, this one evaluates
+    /// several tiles at a time with their threads. A match must not exclude the pairs of the next tiles then.
+    const size_t max_tiles = walk.tiles_span_blocks && !rules.early_exit_per_probe_row
+        ? std::max<size_t>(1, num_probe_streams / data->getNumActiveProbes())
+        : 1;
+
+    VectorWithMemoryTracking<CandidateTile> tiles;
+    size_t num_pairs = 0;
+    do
+    {
+        auto tile = takeCandidateTile();
+        if (tile.probe_rows->empty())
+            continue;
+        num_pairs += tile.probe_rows->size();
+        tiles.push_back(std::move(tile));
+    } while (tiles.size() < max_tiles && walk.candidate_cursor < walk.candidate_block_end);
+
+    Columns conditions(tiles.size());
+    if (tiles.size() == 1)
+    {
+        conditions[0] = evaluateCandidateTile(tiles[0], build_reader);
+    }
+    else if (tiles.size() > 1)
+    {
+        ThreadPoolCallbackRunnerLocal<void> runner(data->getProbePool(num_probe_streams), ThreadName::SPATIAL_JOIN);
+        for (size_t i = 0; i < tiles.size(); ++i)
+            runner.enqueueAndKeepTrack([this, &tiles, &conditions, i]
+            {
+                BuildSideBlockReader reader(data);
+                conditions[i] = evaluateCandidateTile(tiles[i], reader);
+            });
+        runner.waitForAllToFinishAndRethrowFirstError();
+    }
+
+    for (size_t i = 0; i < tiles.size(); ++i)
+    {
+        FilterDescription matched(*conditions[i]);
+        const size_t num_matched = matched.countBytesInFilter();
+        if (num_matched == 0)
+            continue;
+
+        const auto matched_probe = matched.filter(*tiles[i].probe_rows, num_matched);
+        const auto matched_build = matched.filter(*tiles[i].build_rows, num_matched);
         if (walk.tiles_span_blocks)
             appendMatchedPairsOfManyBlocks(*matched_probe, *matched_build);
         else

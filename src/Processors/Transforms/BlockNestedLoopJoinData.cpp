@@ -5,6 +5,7 @@
 #include <Processors/Transforms/BlockNestedLoopJoinData.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/ProfileEvents.h>
+#include <Common/ThreadPool.h>
 
 #include <algorithm>
 #include <optional>
@@ -20,6 +21,9 @@ namespace ProfileEvents
 namespace CurrentMetrics
 {
     extern const Metric TemporaryFilesForJoin;
+    extern const Metric SpatialJoinThreads;
+    extern const Metric SpatialJoinThreadsActive;
+    extern const Metric SpatialJoinThreadsScheduled;
 }
 
 namespace DB
@@ -209,6 +213,19 @@ BlockNestedLoopJoinData::BlockNestedLoopJoinData(
 
 BlockNestedLoopJoinData::~BlockNestedLoopJoinData() = default;
 
+ThreadPool & BlockNestedLoopJoinData::getProbePool(size_t num_threads)
+{
+    callOnce(probe_pool_created, [&]
+    {
+        probe_pool = std::make_unique<ThreadPool>(
+            CurrentMetrics::SpatialJoinThreads,
+            CurrentMetrics::SpatialJoinThreadsActive,
+            CurrentMetrics::SpatialJoinThreadsScheduled,
+            num_threads);
+    });
+    return *probe_pool;
+}
+
 bool BlockNestedLoopJoinData::canSpill() const
 {
     /// A build side of columnless rows is row-count metadata rather than data: the `Native` format
@@ -285,10 +302,11 @@ BlockNestedLoopJoinData::StoreSize BlockNestedLoopJoinData::appendBlock(BuildBlo
     /// Before the block can be compressed or spilled, and outside of the lock.
     SpatialBoxes spatial_boxes;
     if (spatial_key)
-        spatial_boxes = computeSpatialBoxes(
-            build_block.columns.at(spatial_key->position),
-            build_header->getByPosition(spatial_key->position).type,
-            spatial_key->can_match_without_box);
+    {
+        const SpatialBoxReader reader(
+            build_block.columns.at(spatial_key->position), build_header->getByPosition(spatial_key->position).type, *spatial_key);
+        reader.read(0, num_rows, spatial_boxes);
+    }
 
     /// Compressing a block is per-block work with nothing shared in it, and under the store lock it
     /// would serialize the build streams. It has to happen before the lock decides whether the block

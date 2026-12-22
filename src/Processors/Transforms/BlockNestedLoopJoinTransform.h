@@ -11,6 +11,7 @@
 
 #include <deque>
 #include <optional>
+#include <span>
 
 namespace DB
 {
@@ -154,7 +155,12 @@ private:
         /// The walk with a spatial index goes over batches of candidate pairs instead: the pairs of rows with intersecting
         /// bounding boxes, found for one probe row after another.
         bool use_spatial_index = false;
+        std::optional<SpatialBoxReader> probe_box_reader;
+        /// The boxes of a slice of the probe rows, which starts at `probe_boxes_begin`. A slice is small enough to stay in the
+        /// cache until its boxes are used.
         SpatialBoxes probe_boxes;
+        size_t probe_boxes_begin = 0;
+        /// The probe row to search the index for.
         size_t probe_box_cursor = 0;
         SpatialJoinIndex::Search search;
         /// A pair is two row numbers packed into one, the major one in the high half: the global number of the build row
@@ -205,7 +211,19 @@ private:
     /// The average size of the inputs of the condition that one side has: 0 = probe, 1 = build.
     size_t conditionInputRowBytes(size_t side, const Columns & columns, size_t num_rows) const;
     /// The values of a build column for rows given by their global numbers, which can be in different blocks.
-    ColumnPtr gatherBuildRows(size_t position, const PaddedPODArray<UInt64> & rows);
+    ColumnPtr gatherBuildRows(size_t position, std::span<const UInt64> rows, BuildSideBlockReader & reader) const;
+    /// Candidate pairs to evaluate together. The build rows have numbers in the current block, or global ones if
+    /// `tiles_span_blocks`.
+    struct CandidateTile
+    {
+        ColumnPtr probe_rows;
+        ColumnPtr build_rows;
+        bool major_is_constant;
+    };
+    /// Cuts the next tile off the current batch. The tile is empty if the pairs left in it do not matter any more.
+    CandidateTile takeCandidateTile();
+    /// Thread-safe if `tiles_span_blocks` and every thread has its own `reader`.
+    ColumnPtr evaluateCandidateTile(const CandidateTile & tile, BuildSideBlockReader & reader) const;
     /// Splits pairs with global numbers of build rows into runs of one build block, and keeps them, see `appendMatchedPairs`.
     void appendMatchedPairsOfManyBlocks(const IColumn & matched_probe, const IColumn & matched_build);
     /// Whether there are pairs left to evaluate for the current probe chunk.
@@ -252,6 +270,7 @@ private:
     /// What this stream may keep alive of a build side it had to materialize, which is the other
     /// reason to cut an output chunk short.
     const size_t max_retained_build_bytes;
+    const size_t num_probe_streams;
 
     /// What the kind and strictness decide about which pairs and which unmatched rows are emitted.
     const BlockNestedLoopJoinRules rules;

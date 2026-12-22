@@ -38,5 +38,15 @@ WHERE r.p.1 > s.x AND r.p.1 < s.x + s.size AND r.p.2 > s.y AND r.p.2 < s.y + s.s
 SELECT 'FULL', count(), countIf(isNaN(r.p.1)) FROM squares AS s FULL JOIN points AS r ON pointInPolygon(r.p, s.g)
 SETTINGS use_spatial_index_in_join = 1;
 
+-- One large polygon has all pairs of the join, and the threads share the work on it.
+WITH arrayMap(i -> (500 + 450 * cos(2 * pi() * i / 1000), 500 + 450 * sin(2 * pi() * i / 1000)), range(1000)) AS circle
+SELECT 'one polygon', count(), sum(cityHash64(r.id)) FROM (SELECT 1 AS id, circle::Ring AS g) AS l JOIN points AS r ON pointInPolygon(r.p, l.g)
+SETTINGS use_spatial_index_in_join = 1;
+WITH arrayMap(i -> (500 + 450 * cos(2 * pi() * i / 1000), 500 + 450 * sin(2 * pi() * i / 1000)), range(1000)) AS circle
+SELECT 'filter', count(), sum(cityHash64(id)) FROM points WHERE pointInPolygon(p, circle);
+WITH arrayMap(i -> (500 + 450 * cos(2 * pi() * i / 1000), 500 + 450 * sin(2 * pi() * i / 1000)), range(1000)) AS circle
+SELECT 'one polygon, FULL', count(), countIf(l.id = 1) FROM (SELECT 1 AS id, circle::Ring AS g) AS l FULL JOIN points AS r ON pointInPolygon(r.p, l.g)
+SETTINGS use_spatial_index_in_join = 1;
+
 DROP TABLE squares;
 DROP TABLE points;
