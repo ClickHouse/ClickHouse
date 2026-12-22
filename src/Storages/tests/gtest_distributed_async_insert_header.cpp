@@ -25,6 +25,14 @@ using namespace DB;
 namespace
 {
 
+/// The checksum of the header, as `DistributedSink` writes it: two little-endian numbers.
+void writeHeaderChecksum(std::string_view header, WriteBuffer & out)
+{
+    const auto checksum = CityHash_v1_0_2::CityHash128(header.data(), header.size());
+    writeBinaryLittleEndian(checksum.low64, out);
+    writeBinaryLittleEndian(checksum.high64, out);
+}
+
 /// A queue file in the current layout, carrying an embedded `ClientInfo` with the given version.
 void writeCurrentLayout(WriteBuffer & out, const String & query, UInt64 version_major, UInt64 version_minor, UInt64 version_patch)
 {
@@ -48,7 +56,7 @@ void writeCurrentLayout(WriteBuffer & out, const String & query, UInt64 version_
     const std::string_view header = header_buf.stringView();
     writeVarUInt(DBMS_DISTRIBUTED_SIGNATURE_HEADER, out);
     writeStringBinary(header, out);
-    writePODBinary(CityHash_v1_0_2::CityHash128(header.data(), header.size()), out);
+    writeHeaderChecksum(header, out);
 }
 
 /// Serializes a queue file with `write_layout`, then reads it back through `DistributedAsyncInsertHeader::read`.
@@ -119,7 +127,7 @@ TEST(DistributedAsyncInsertHeader, HTTPHandlerFieldsDoNotShiftEmbeddedLayout)
         const std::string_view header_data = header_buf.stringView();
         writeVarUInt(DBMS_DISTRIBUTED_SIGNATURE_HEADER, out);
         writeStringBinary(header_data, out);
-        writePODBinary(CityHash_v1_0_2::CityHash128(header_data.data(), header_data.size()), out);
+        writeHeaderChecksum(header_data, out);
     });
 
     /// `rows` and `bytes` immediately follow the embedded `ClientInfo`; they parse correctly only if the
@@ -175,7 +183,7 @@ TEST(DistributedAsyncInsertHeader, HTTPHandlerFieldsPropagateAsTrailingFields)
         const std::string_view header_data = header_buf.stringView();
         writeVarUInt(DBMS_DISTRIBUTED_SIGNATURE_HEADER, out);
         writeStringBinary(header_data, out);
-        writePODBinary(CityHash_v1_0_2::CityHash128(header_data.data(), header_data.size()), out);
+        writeHeaderChecksum(header_data, out);
     });
 
     EXPECT_EQ(header.client_info.http_handler_name, "some_handler");
