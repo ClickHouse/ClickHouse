@@ -54,6 +54,7 @@ ORDER BY log_comment;
 
 SELECT 'the index is still used';
 SELECT count() FROM tok_read WHERE multiSearchAny(s, ['google']) SETTINGS force_data_skipping_indices = 'idx';
+SELECT count() FROM tok_read WHERE s LIKE '%goog%' SETTINGS force_data_skipping_indices = 'idx';
 
 SELECT 'a rejecting index next to it still prunes';
 SELECT min(sel) < max(tot) AS prunes FROM
@@ -65,7 +66,8 @@ SELECT min(sel) < max(tot) AS prunes FROM
 );
 
 SELECT 'results';
-SET use_skip_indexes_for_disjunctions = 0;
+-- The index is applied at read time (the default).
+SET use_skip_indexes_for_disjunctions = 0, use_skip_indexes_on_data_read = 1;
 SELECT (SELECT count() FROM tok_read WHERE multiSearchAny(s, ['google']) OR x = 5)
      = (SELECT count() FROM plain_read WHERE multiSearchAny(s, ['google']) OR x = 5) AS same_rows;
 SELECT (SELECT count() FROM tok_read WHERE multiSearchAny(s, ['google']) AND x = 5)
@@ -74,7 +76,8 @@ SELECT (SELECT count() FROM tok_read WHERE (multiSearchAny(s, ['google']) AND x 
      = (SELECT count() FROM plain_read WHERE (multiSearchAny(s, ['google']) AND x = 5) OR hasToken(s, 'realtoken')) AS same_rows,
        (SELECT count() FROM plain_read WHERE (multiSearchAny(s, ['google']) AND x = 5) OR hasToken(s, 'realtoken')) > 0 AS rows_returned;
 
-SET use_skip_indexes_for_disjunctions = 1;
+-- The index is applied at planning, with the disjunction merge.
+SET use_skip_indexes_for_disjunctions = 1, use_skip_indexes_on_data_read = 0;
 SELECT (SELECT count() FROM tok_read WHERE multiSearchAny(s, ['google']) OR x = 5)
      = (SELECT count() FROM plain_read WHERE multiSearchAny(s, ['google']) OR x = 5) AS same_rows;
 SELECT (SELECT count() FROM tok_read WHERE multiSearchAny(s, ['google']) AND x = 5)
@@ -82,6 +85,28 @@ SELECT (SELECT count() FROM tok_read WHERE multiSearchAny(s, ['google']) AND x =
 SELECT (SELECT count() FROM tok_read WHERE (multiSearchAny(s, ['google']) AND x = 5) OR hasToken(s, 'realtoken'))
      = (SELECT count() FROM plain_read WHERE (multiSearchAny(s, ['google']) AND x = 5) OR hasToken(s, 'realtoken')) AS same_rows,
        (SELECT count() FROM plain_read WHERE (multiSearchAny(s, ['google']) AND x = 5) OR hasToken(s, 'realtoken')) > 0 AS rows_returned;
+
+SELECT 'index read at read time';
+SET use_skip_indexes_on_data_read = 1, use_skip_indexes_for_disjunctions = 0;
+-- One stream, local reads and no columns cache, so that both logged runs read the same column data. The first two runs
+-- load the marks.
+SELECT count() FROM tok_read WHERE multiSearchAny(s, ['google'])
+SETTINGS max_threads = 1, enable_parallel_replicas = 0, use_columns_cache = 0 FORMAT Null;
+SELECT count() FROM tok_read WHERE multiSearchAny(s, ['google'])
+SETTINGS max_threads = 1, enable_parallel_replicas = 0, use_columns_cache = 0, use_skip_indexes = 0 FORMAT Null;
+SELECT count() FROM tok_read WHERE multiSearchAny(s, ['google'])
+SETTINGS max_threads = 1, enable_parallel_replicas = 0, use_columns_cache = 0, force_data_skipping_indices = 'idx',
+    log_comment = 'read_time_oracle_with_index' FORMAT Null;
+SELECT count() FROM tok_read WHERE multiSearchAny(s, ['google'])
+SETTINGS max_threads = 1, enable_parallel_replicas = 0, use_columns_cache = 0, use_skip_indexes = 0,
+    log_comment = 'read_time_oracle_without_index' FORMAT Null;
+SYSTEM FLUSH LOGS query_log;
+SELECT
+    sumIf(ProfileEvents['ReadCompressedBytes'], log_comment = 'read_time_oracle_with_index')
+        = sumIf(ProfileEvents['ReadCompressedBytes'], log_comment = 'read_time_oracle_without_index') AS same_bytes,
+    sumIf(ProfileEvents['ReadCompressedBytes'], log_comment = 'read_time_oracle_without_index') > 0 AS data_read
+FROM system.query_log
+WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment LIKE 'read\\_time\\_oracle\\_%';
 
 DROP TABLE tok_read;
 DROP TABLE plain_read;

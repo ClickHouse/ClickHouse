@@ -5,6 +5,7 @@ index_read_oracle_3_has_token	1
 index_read_oracle_4_no_bloom_atom	0
 the index is still used
 3
+3
 a rejecting index next to it still prunes
 1
 results
@@ -13,4 +14,6 @@ results
 1	1
 1
 1
+1	1
+index read at read time
 1	1
