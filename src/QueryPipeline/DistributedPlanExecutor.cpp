@@ -1047,6 +1047,7 @@ void doExecuteTask(const DistributedQueryTaskDescription & task_description, Obj
         context,
         /*query_for_logging*/ task.task_id,
         query_plan_hash,
+        context->shouldNormalizeQueriesInLogs(),
         no_ast, pipeline,
         /*interpreter*/ nullptr,
         /*internal*/ false,

@@ -618,8 +618,54 @@ static String formattedASTForQueryLog(String text, size_t max_length)
     return wipeSensitiveDataAndCutToLength(std::move(text), max_length, false);
 }
 
-String formatQueryForLogging(const String & query, const Settings & settings)
+/// `formatASTForQueryLog`, or `nullopt` for an AST that cannot be formatted, like one of the MySQL dialect.
+static std::optional<String> tryFormatASTForQueryLog(const IAST & ast)
 {
+    try
+    {
+        return formatASTForQueryLog(ast);
+    }
+    catch (const Exception & e)
+    {
+        if (e.code() != ErrorCodes::NOT_IMPLEMENTED)
+            throw;
+        return std::nullopt;
+    }
+}
+
+/// The literals of the whole text replaced by `?`, then cut: a literal cut before its end, like a heredoc, is not lexed as one.
+static String normalizeQueryTextForLogging(const String & text, size_t max_length)
+{
+    PaddedPODArray<UInt8> normalized;
+    normalizeQueryToPODArray(text.data(), text.data() + text.size(), normalized, /*keep_names=*/ true);
+    return wipeSensitiveDataAndCutToLength(
+        String(reinterpret_cast<const char *>(normalized.data()), normalized.size()), max_length, false);
+}
+
+QueryTextForLogging prepareQueryTextForLogging(const IAST & ast, size_t max_length, bool normalize)
+{
+    QueryTextForLogging res;
+    if (!normalize)
+    {
+        res.text = formatASTForQueryLog(ast, max_length);
+        res.normalized_query_hash = normalizedQueryHash(res.text, false);
+        return res;
+    }
+
+    const auto text = tryFormatASTForQueryLog(ast);
+    if (!text)
+    {
+        res.normalized_query_hash = normalizedQueryHash(res.text, false);
+        return res;
+    }
+    res.normalized_query_hash = normalizedQueryHash(wipeSensitiveDataAndCutToLength(*text, max_length, false), false);
+    res.text = normalizeQueryTextForLogging(*text, max_length);
+    return res;
+}
+
+String formatQueryForLogging(const String & query, const ContextPtr & context)
+{
+    const Settings & settings = context->getSettingsRef();
     const char * pos = query.data();
     const char * end = pos + query.size();
     ParserQuery parser(end, settings[Setting::allow_settings_after_format_in_insert], settings[Setting::implicit_select]);
@@ -636,7 +682,9 @@ String formatQueryForLogging(const String & query, const Settings & settings)
         settings[Setting::max_parser_depth],
         settings[Setting::max_parser_backtracks],
         /*skip_insignificant*/ true);
-    return ast ? formatASTForQueryLog(*ast, settings[Setting::log_queries_cut_to_length]) : "";
+    if (!ast)
+        return "";
+    return prepareQueryTextForLogging(*ast, settings[Setting::log_queries_cut_to_length], context->shouldNormalizeQueriesInLogs()).text;
 }
 
 QueryLogElement logQueryStart(
@@ -644,6 +692,7 @@ QueryLogElement logQueryStart(
     const ContextMutablePtr & context,
     const String & query_for_logging,
     UInt64 normalized_query_hash,
+    bool normalize_queries_in_logs,
     const ASTPtr & query_ast,
     const QueryPipeline & pipeline,
     const IInterpreter * interpreter,
@@ -666,7 +715,7 @@ QueryLogElement logQueryStart(
     elem.current_database = context->getCurrentDatabase();
     elem.query = query_for_logging;
     if (query_ast && settings[Setting::log_formatted_queries])
-        elem.formatted_query = formatASTForQueryLog(*query_ast);
+        elem.formatted_query = prepareQueryTextForLogging(*query_ast, /*max_length=*/ 0, normalize_queries_in_logs).text;
     elem.normalized_query_hash = normalized_query_hash;
     elem.query_kind = query_ast ? query_ast->getQueryKind() : IAST::QueryKind::Select;
 
@@ -995,6 +1044,18 @@ static String formatHidingSecretsOnly(const IAST & ast, HiddenSecretsCollector &
     return buf.str();
 }
 
+/// `hidden_values` are sorted and already hidden in the messages of the query.
+static void hideLiteralsInQueryMessages(const IAST & ast, std::string_view formatted_text, const Strings & hidden_values)
+{
+    HiddenSecretsCollector collector;
+    collector.addLiterals(ast);
+    collector.addLiteralsOfText(formatted_text);
+    const Strings values = std::move(collector).extractValues();
+    Strings new_values;
+    std::ranges::set_difference(values, hidden_values, std::back_inserter(new_values));
+    CurrentThread::attachQuerySecrets(new_values);
+}
+
 /// The document is written into a buffer that grows from here up to the limit, rather than
 /// starting at `DBMS_DEFAULT_BUFFER_SIZE`, which every plan would then allocate in full.
 static constexpr size_t PLAN_RENDER_INITIAL_CHUNK_SIZE = 4096;
@@ -1023,6 +1084,20 @@ static void writeQueryPlanError(String & query_plan, String reason)
     }
 }
 
+static bool hasNormalizedSQLSecurityOverriddenBody(const Context::QueryAccessInfo & access_info)
+{
+    std::vector<std::shared_ptr<const Context::SQLSecurityOverriddenBody>> bodies;
+    {
+        std::lock_guard lock(access_info.mutex);
+        bodies = access_info.sql_security_overridden_bodies;
+    }
+
+    for (const auto & body : bodies)
+        if (body->normalize_queries_in_logs || hasNormalizedSQLSecurityOverriddenBody(*body->access_info))
+            return true;
+    return false;
+}
+
 static void attachQueryPlan(const ContextPtr & context, QueryLogElement & elem)
 {
     auto plan_log_capture = context->getPlanLogCapture();
@@ -1032,6 +1107,14 @@ static void attachQueryPlan(const ContextPtr & context, QueryLogElement & elem)
     const auto & captured = plan_log_capture->getCapturedPlan();
     if (!captured)
         return;
+
+    /// The plan contains the plans of the view bodies that are not sealed.
+    if (hasNormalizedSQLSecurityOverriddenBody(*context->getQueryAccessInfoPtr()))
+    {
+        QueryPlanLogCapture::declineCapture(
+            context, "the texts of a view body that the query reads are normalized, and the plan would show the literals they leave out");
+        return;
+    }
 
     /// Runs on the logging path of a query that has already returned its result, so failing to
     /// write the plan must not fail the query.
@@ -1093,8 +1176,9 @@ static void logSQLSecurityOverriddenBodies(
         row.exception = elem.exception;
 
         row.current_database = body->current_database;
-        row.query = formatASTForQueryLog(*body->query, max_query_length);
-        row.normalized_query_hash = normalizedQueryHash(row.query, false);
+        auto prepared = prepareQueryTextForLogging(*body->query, max_query_length, body->normalize_queries_in_logs);
+        row.query = std::move(prepared.text);
+        row.normalized_query_hash = prepared.normalized_query_hash;
         row.query_kind = body->query->getQueryKind();
 
         row.client_info = elem.client_info;
@@ -1398,6 +1482,7 @@ void logQueryException(
 void logExceptionBeforeStart(
     const String & query_for_logging,
     UInt64 normalized_query_hash,
+    bool normalize_queries_in_logs,
     ContextPtr context,
     ASTPtr ast,
     const std::shared_ptr<OpenTelemetry::SpanHolder> & query_span,
@@ -1438,7 +1523,7 @@ void logExceptionBeforeStart(
     {
         elem.query_kind = ast->getQueryKind();
         if (settings[Setting::log_formatted_queries])
-            elem.formatted_query = formatASTForQueryLog(*ast);
+            elem.formatted_query = prepareQueryTextForLogging(*ast, /*max_length=*/ 0, normalize_queries_in_logs).text;
     }
 
     addPrivilegesInfoToQueryLogElement(elem, context);
@@ -2891,6 +2976,10 @@ static BlockIO executeQueryImpl(
     String query_for_logging;
     UInt64 normalized_query_hash = 0;
     size_t log_queries_cut_to_length = settings[Setting::log_queries_cut_to_length];
+    /// The value the query starts with on the server, before its own `SETTINGS` clause: all its texts follow it.
+    const bool normalize_queries_in_logs = context->shouldNormalizeQueriesInLogs();
+    /// With `normalize_queries_in_logs`, the values of the query that its messages hide, sorted.
+    Strings hidden_query_values;
 
     /// Whether the text of the query is ClickHouse SQL, read by `ParserQuery`, rather than a text in another dialect.
     bool is_clickhouse_sql = false;
@@ -3224,25 +3313,42 @@ static BlockIO executeQueryImpl(
         /// parameters), to keep query as-is in query_log and server log.
         /// Credentials anywhere in the text, like in a URL in a string literal, are hidden by `maskCredentialsInText`
         /// before the text is cut, which could leave a partial credential it no longer recognizes.
+        String text_to_normalize;
+        /// An error can quote a value the query text hides, like a setting value it rejects: the messages of
+        /// the query hide these values too.
+        HiddenSecretsCollector hidden_values;
         if (out_ast && out_ast->hasSecretParts())
         {
-            /// An error can quote a value the query text hides, like a setting value it rejects: the messages of
-            /// the query hide these values too.
-            HiddenSecretsCollector hidden_secrets;
-            String hiding_secrets = formatHidingSecretsOnly(*out_ast, hidden_secrets);
-            CurrentThread::attachQuerySecrets(std::move(hidden_secrets).extractValues());
-
-            query_for_logging = formattedASTForQueryLog(std::move(hiding_secrets), log_queries_cut_to_length);
+            String hiding_secrets = formatHidingSecretsOnly(*out_ast, hidden_values);
+            if (normalize_queries_in_logs)
+            {
+                text_to_normalize = formattedASTForQueryLog(std::move(hiding_secrets), /*max_length=*/ 0);
+                query_for_logging = wipeSensitiveDataAndCutToLength(text_to_normalize, log_queries_cut_to_length, false);
+            }
+            else
+                query_for_logging = formattedASTForQueryLog(std::move(hiding_secrets), log_queries_cut_to_length);
         }
         else
         {
             query_for_logging = maskQueryTextForLogging(query, log_queries_cut_to_length);
+            if (normalize_queries_in_logs && out_ast)
+                text_to_normalize = tryFormatASTForQueryLog(*out_ast).value_or("");
         }
+        if (normalize_queries_in_logs && out_ast)
+        {
+            hidden_values.addLiterals(*out_ast);
+            hidden_values.addLiteralsOfText(text_to_normalize);
+        }
+        hidden_query_values = std::move(hidden_values).extractValues();
+        CurrentThread::attachQuerySecrets(hidden_query_values);
 
         normalized_query_hash = normalizedQueryHash(query_for_logging, false);
         /// Make the hash available to the parts of execution that account `NORMALIZED_QUERY_HASH`
         /// quotas but do not otherwise have it (e.g. the insert path).
         context->setNormalizedQueryHash(normalized_query_hash);
+        /// The hash stays that of the text that is not normalized.
+        if (normalize_queries_in_logs)
+            query_for_logging = normalizeQueryTextForLogging(text_to_normalize, log_queries_cut_to_length);
     }
     catch (...)
     {
@@ -3278,10 +3384,24 @@ static BlockIO executeQueryImpl(
             query_for_logging = wipeSensitiveDataAndCutToLength(std::move(text), log_queries_cut_to_length, false);
         }
 
+        normalized_query_hash = normalizedQueryHash(query_for_logging, false);
+        if (normalize_queries_in_logs)
+        {
+            if (out_ast)
+            {
+                const String text = tryFormatASTForQueryLog(*out_ast).value_or("");
+                hideLiteralsInQueryMessages(*out_ast, text, hidden_query_values);
+                query_for_logging = normalizeQueryTextForLogging(text, log_queries_cut_to_length);
+            }
+            else
+                query_for_logging.clear();
+        }
+
         logQuery(query_for_logging, context, internal, stage);
 
-        normalized_query_hash = normalizedQueryHash(query_for_logging, false);
-        logExceptionBeforeStart(query_for_logging, normalized_query_hash, context, out_ast, query_span, start_watch.elapsedMilliseconds(), internal, log_as_internal);
+        logExceptionBeforeStart(
+            query_for_logging, normalized_query_hash, normalize_queries_in_logs, context, out_ast, query_span,
+            start_watch.elapsedMilliseconds(), internal, log_as_internal);
         throw;
     }
 
@@ -3478,6 +3598,10 @@ static BlockIO executeQueryImpl(
                 ReplaceQueryParameterVisitor visitor(query_parameters);
                 visitor.visit(out_ast);
             }
+
+            /// The construction settings add literals that the logged text, made before them, does not have.
+            if (normalize_queries_in_logs)
+                hideLiteralsInQueryMessages(*out_ast, /*formatted_text=*/ {}, hidden_query_values);
 
             /// A server-owned query lifted above the caller's parser limits must survive being formatted
             /// back to SQL and re-parsed on another node: a `Distributed` / `remote()` fan-out sends the
@@ -3873,7 +3997,7 @@ static BlockIO executeQueryImpl(
                     context->setQueryMetadataCache(query_metadata_cache);
                 }
 
-                if (QueryPlanLogCapture::canCapturePlan(context, out_ast, query, internal))
+                if (QueryPlanLogCapture::canCapturePlan(context, out_ast, query, internal, normalize_queries_in_logs))
                     context->enablePlanLogCapture(QueryPlanLogCapture::collectedStatisticsFromSettings(settings));
 
                 /// The fuzzer starts from the statement as sent, before the interpreter rewrites it in place
@@ -4113,6 +4237,7 @@ static BlockIO executeQueryImpl(
                 context,
                 query_for_logging,
                 normalized_query_hash,
+                normalize_queries_in_logs,
                 out_ast,
                 pipeline,
                 interpreter.get(),
@@ -4223,7 +4348,9 @@ static BlockIO executeQueryImpl(
         }
 
         if (!background_query_dispatched)
-            logExceptionBeforeStart(query_for_logging, normalized_query_hash, context, out_ast, query_span, start_watch.elapsedMilliseconds(), internal, log_as_internal, /* charge_quota = */ !quota_ignored);
+            logExceptionBeforeStart(
+                query_for_logging, normalized_query_hash, normalize_queries_in_logs, context, out_ast, query_span,
+                start_watch.elapsedMilliseconds(), internal, log_as_internal, /* charge_quota = */ !quota_ignored);
 
         throw;
     }

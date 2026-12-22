@@ -153,7 +153,17 @@ void finishExecutedQuery(BlockIO & io, const QueryFinishCallback & query_finish_
 void normalizeAnalyzerSettings(ASTPtr ast);
 
 /// Parses the query only to produce text with secrets hidden; returns an empty string if the query does not parse.
-String formatQueryForLogging(const String & query, const Settings & settings);
+String formatQueryForLogging(const String & query, const ContextPtr & context);
+
+struct QueryTextForLogging
+{
+    String text;
+    UInt64 normalized_query_hash = 0;
+};
+
+/// `ast` formatted with its secrets hidden, cut to `max_length` (`0`: not cut). With `normalize`, its literals are replaced
+/// by `?` as `normalizeQueryKeepNames` does, before the cut. The hash does not depend on `normalize`.
+QueryTextForLogging prepareQueryTextForLogging(const IAST & ast, size_t max_length, bool normalize);
 
 /// Prepares a QueryLogElement and, if enabled, logs it to system.query_log
 QueryLogElement logQueryStart(
@@ -161,6 +171,7 @@ QueryLogElement logQueryStart(
     const ContextMutablePtr & context,
     const String & query_for_logging,
     UInt64 normalized_query_hash,
+    bool normalize_queries_in_logs,
     const ASTPtr & query_ast,
     const QueryPipeline & pipeline,
     const IInterpreter * interpreter,
@@ -195,6 +206,7 @@ void logQueryException(
 void logExceptionBeforeStart(
     const String & query_for_logging,
     UInt64 normalized_query_hash,
+    bool normalize_queries_in_logs,
     ContextPtr context,
     ASTPtr ast,
     const std::shared_ptr<OpenTelemetry::SpanHolder> & query_span,

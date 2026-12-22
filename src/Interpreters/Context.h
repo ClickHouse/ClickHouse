@@ -592,6 +592,7 @@ public:
         String current_database;
         ASTPtr query;
         QueryAccessInfoPtr access_info;
+        bool normalize_queries_in_logs = false;
     };
 
 protected:
@@ -1475,6 +1476,8 @@ public:
     void setMacros(std::unique_ptr<Macros> && macros);
 
     bool displaySecretsInShowAndSelect() const;
+    /// The server setting `normalize_queries_in_logs_mode`, and under `per_query` the setting `normalize_queries_in_logs`.
+    bool shouldNormalizeQueriesInLogs() const;
     Settings getSettingsCopy() const;
     const Settings & getSettingsRef() const { return *settings; }
     void setSettings(const Settings & settings_);

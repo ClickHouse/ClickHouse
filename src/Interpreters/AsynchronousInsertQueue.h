@@ -103,7 +103,7 @@ public:
     {
     public:
         ASTPtr query;
-        /// Never log it, use `serializeQuery` on `query` instead.
+        /// Never log it, use `prepareQueryTextForLogging` on `query` instead.
         String query_str_with_secrets;
         std::optional<UUID> user_id;
         std::vector<UUID> current_roles;

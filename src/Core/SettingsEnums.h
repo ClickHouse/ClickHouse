@@ -515,6 +515,14 @@ DECLARE_SETTING_ENUM(SeccompMode)
 
 DECLARE_SETTING_ENUM(FilesystemIsolationMode)
 
+enum class NormalizeQueriesInLogsMode : uint8_t
+{
+    Disabled,
+    PerQuery,
+    All,
+};
+DECLARE_SETTING_ENUM(NormalizeQueriesInLogsMode)
+
 DECLARE_SETTING_ENUM(MergeSelectorAlgorithm)
 
 enum class DatabaseDataLakeCatalogType : uint8_t

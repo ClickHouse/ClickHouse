@@ -93,7 +93,8 @@ void maskStatistics(AnalyzedStepData & statistics, const SensitiveDataMasker * m
 
 }
 
-bool QueryPlanLogCapture::canCapturePlan(const ContextPtr & context, const ASTPtr & ast, std::string_view query, bool internal)
+bool QueryPlanLogCapture::canCapturePlan(
+    const ContextPtr & context, const ASTPtr & ast, std::string_view query, bool internal, bool normalize_queries_in_logs)
 {
     const auto & settings = context->getSettingsRef();
 
@@ -134,6 +135,9 @@ bool QueryPlanLogCapture::canCapturePlan(const ContextPtr & context, const ASTPt
     /// values, and there is no reliable way to find them there, so no plan is stored at all.
     if (ast->hasSecretParts())
         return declined("the query has secret arguments, which the plan would show unmasked");
+
+    if (normalize_queries_in_logs)
+        return declined("the texts of the query in the logs are normalized, and the plan would show the literals they leave out");
 
     /// Each text of the plan is masked when it is captured, but that only catches what still
     /// matches a rule. The plan holds what the analyzer made of the query: a masked literal can
