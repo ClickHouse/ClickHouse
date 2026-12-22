@@ -20,13 +20,20 @@ namespace ErrorCodes
 template <bool reverse>
 struct ArrayFillImpl
 {
+    /// Declarative signature — fills positions where the lambda returns
+    /// false with the previous (or next, for the reverse variant) element;
+    /// element type of the source array is preserved. Lambda return type
+    /// follows the boolean-predicate convention used by `arrayFilter`.
+    static constexpr auto signature =
+        "(Function((Any, ...), MaybeNullable(UInt8) | NULL | IsNothing), Array(T : Any), ...) -> Array(T)";
+
     static bool needBoolean() { return true; }
     static bool needExpression() { return true; }
     static bool needOneArray() { return false; }
 
     static DataTypePtr getReturnType(const DataTypePtr & /*expression_return*/, const DataTypePtr & array_element)
     {
-        return std::make_shared<DataTypeArray>(array_element);
+        return make_intrusive<DataTypeArray>(array_element);
     }
 
     static ColumnPtr execute(const ColumnArray & array, ColumnPtr mapped)
@@ -34,51 +41,38 @@ struct ArrayFillImpl
         const ColumnUInt8 * column_fill = typeid_cast<const ColumnUInt8 *>(&*mapped);
 
         const IColumn & in_data = array.getData();
-        const IColumn::Offsets & in_offsets = array.getOffsets();
+        IColumn::OffsetsView in_offsets = array.getOffsets();
         auto column_data = in_data.cloneEmpty();
         IColumn & out_data = *column_data.get();
 
         if (column_fill)
         {
-            const IColumn::Filter & fill = column_fill->getData();
+            IColumn::FilterView fill = column_fill->getData();
 
             size_t array_begin = 0;
-            size_t array_end = 0;
             size_t begin = 0;
-            size_t end = 0;
 
             out_data.reserve(in_data.size());
 
             for (auto in_offset : in_offsets)
             {
-                array_end = in_offset;
+                const size_t array_end = in_offset;
 
-                for (; end < array_end; ++end)
+                while (begin < array_end)
                 {
-                    if (end + 1 == array_end || fill[end + 1] != fill[begin])
-                    {
-                        if (fill[begin])
-                            out_data.insertRangeFrom(in_data, begin, end + 1 - begin);
-                        else
-                        {
-                            if constexpr (reverse)
-                            {
-                                if (end + 1 == array_end)
-                                    out_data.insertManyFrom(in_data, end, end + 1 - begin);
-                                else
-                                    out_data.insertManyFrom(in_data, end + 1, end + 1 - begin);
-                            }
-                            else
-                            {
-                                if (begin == array_begin)
-                                    out_data.insertManyFrom(in_data, array_begin, end + 1 - begin);
-                                else
-                                    out_data.insertManyFrom(in_data, begin - 1, end + 1 - begin);
-                            }
-                        }
+                    const UInt8 value = fill[begin];
+                    size_t end = begin + 1;
+                    while (end < array_end && fill[end] == value)
+                        ++end;
 
-                        begin = end + 1;
-                    }
+                    if (value)
+                        out_data.insertRangeFrom(in_data, begin, end - begin);
+                    else if constexpr (reverse)
+                        out_data.insertManyFrom(in_data, end == array_end ? end - 1 : end, end - begin);
+                    else
+                        out_data.insertManyFrom(in_data, begin == array_begin ? array_begin : begin - 1, end - begin);
+
+                    begin = end;
                 }
 
                 array_begin = array_end;
