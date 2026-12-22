@@ -21,3 +21,8 @@ SELECT seriesPeriodDetectFFT(arrayMap(x -> x * 1e-200, [1, 4, 6, 1, 4, 6, 1, 4, 
 
 -- The unscaled Nyquist coefficient overflows before it can be halved.
 SELECT seriesPeriodDetectFFT([1.35e308, -6e307, -1.5e307, -6e307]);
+
+-- Scaling must not turn FFT round-off of a constant series into a period.
+SELECT seriesPeriodDetectFFT(arrayWithConstant(7, 7e-200));
+SELECT seriesPeriodDetectFFT(arrayWithConstant(100, 42e-200));
+SELECT seriesPeriodDetectFFT(arrayWithConstant(7, 7e200));
