@@ -7025,6 +7025,7 @@ KeyCondition::Description KeyCondition::getDescription() const
 
     /// That's a binary tree. Explicit.
     /// Build and optimize it simultaneously.
+    /// The tree is as deep as the number of conditions, so it is stored in a vector and traversed without recursion.
     struct Node
     {
         enum class Type : uint8_t
@@ -7046,8 +7047,16 @@ KeyCondition::Description KeyCondition::getDescription() const
         /// This means that logical NOT is applied to leaf.
         bool negate = false;
 
-        std::unique_ptr<Node> left = nullptr;
-        std::unique_ptr<Node> right = nullptr;
+        /// Only for binary operators: positions of the children in `nodes`.
+        size_t left = 0;
+        size_t right = 0;
+    };
+
+    std::vector<Node> nodes;
+    auto add_node = [&nodes](Node node)
+    {
+        nodes.push_back(node);
+        return nodes.size() - 1;
     };
 
     /// The algorithm is the same as in KeyCondition::checkInHyperrectangle
@@ -7055,57 +7064,57 @@ KeyCondition::Description KeyCondition::getDescription() const
     /// We need only `can_be_true` in result.
     struct Frame
     {
-        std::unique_ptr<Node> can_be_true;
-        std::unique_ptr<Node> can_be_false;
+        size_t can_be_true;
+        size_t can_be_false;
     };
 
     /// Combine two subtrees using logical operator.
-    auto combine = [](std::unique_ptr<Node> left, std::unique_ptr<Node> right, Node::Type type)
+    auto combine = [&nodes, &add_node](size_t left, size_t right, Node::Type type)
     {
         /// Simplify operators with for one constant condition.
 
         if (type == Node::Type::And)
         {
             /// false AND right
-            if (left->type == Node::Type::False)
+            if (nodes[left].type == Node::Type::False)
                 return left;
 
             /// left AND false
-            if (right->type == Node::Type::False)
+            if (nodes[right].type == Node::Type::False)
                 return right;
 
             /// true AND right
-            if (left->type == Node::Type::True)
+            if (nodes[left].type == Node::Type::True)
                 return right;
 
             /// left AND true
-            if (right->type == Node::Type::True)
+            if (nodes[right].type == Node::Type::True)
                 return left;
         }
 
         if (type == Node::Type::Or)
         {
             /// false OR right
-            if (left->type == Node::Type::False)
+            if (nodes[left].type == Node::Type::False)
                 return right;
 
             /// left OR false
-            if (right->type == Node::Type::False)
+            if (nodes[right].type == Node::Type::False)
                 return left;
 
             /// true OR right
-            if (left->type == Node::Type::True)
+            if (nodes[left].type == Node::Type::True)
                 return left;
 
             /// left OR true
-            if (right->type == Node::Type::True)
+            if (nodes[right].type == Node::Type::True)
                 return right;
         }
 
-        return std::make_unique<Node>(Node{
+        return add_node(Node{
                 .type = type,
-                .left = std::move(left),
-                .right = std::move(right)
+                .left = left,
+                .right = right
             });
     };
 
@@ -7116,9 +7125,9 @@ KeyCondition::Description KeyCondition::getDescription() const
         {
             case RPNElement::FUNCTION_UNKNOWN:
             {
-                auto can_be_true = std::make_unique<Node>(Node{.type = Node::Type::True});
-                auto can_be_false = std::make_unique<Node>(Node{.type = Node::Type::True});
-                rpn_stack.emplace_back(Frame{.can_be_true = std::move(can_be_true), .can_be_false = std::move(can_be_false)});
+                auto can_be_true = add_node(Node{.type = Node::Type::True});
+                auto can_be_false = add_node(Node{.type = Node::Type::True});
+                rpn_stack.emplace_back(Frame{.can_be_true = can_be_true, .can_be_false = can_be_false});
                 break;
             }
             case RPNElement::FUNCTION_IN_RANGE:
@@ -7130,9 +7139,9 @@ KeyCondition::Description KeyCondition::getDescription() const
             case RPNElement::FUNCTION_ARGS_IN_HYPERRECTANGLE:
             case RPNElement::FUNCTION_POINT_IN_POLYGON:
             {
-                auto can_be_true = std::make_unique<Node>(Node{.type = Node::Type::Leaf, .element = &element, .negate = false});
-                auto can_be_false = std::make_unique<Node>(Node{.type = Node::Type::Leaf, .element = &element, .negate = true});
-                rpn_stack.emplace_back(Frame{.can_be_true = std::move(can_be_true), .can_be_false = std::move(can_be_false)});
+                auto can_be_true = add_node(Node{.type = Node::Type::Leaf, .element = &element, .negate = false});
+                auto can_be_false = add_node(Node{.type = Node::Type::Leaf, .element = &element, .negate = true});
+                rpn_stack.emplace_back(Frame{.can_be_true = can_be_true, .can_be_false = can_be_false});
                 break;
             }
             case RPNElement::FUNCTION_NOT:
@@ -7143,50 +7152,50 @@ KeyCondition::Description KeyCondition::getDescription() const
             case RPNElement::FUNCTION_AND:
             {
                 chassert(!rpn_stack.empty());
-                auto arg1 = std::move(rpn_stack.back());
+                auto arg1 = rpn_stack.back();
 
                 rpn_stack.pop_back();
 
                 chassert(!rpn_stack.empty());
-                auto arg2 = std::move(rpn_stack.back());
+                auto arg2 = rpn_stack.back();
 
                 Frame frame;
-                frame.can_be_true = combine(std::move(arg1.can_be_true), std::move(arg2.can_be_true), Node::Type::And);
-                frame.can_be_false = combine(std::move(arg1.can_be_false), std::move(arg2.can_be_false), Node::Type::Or);
+                frame.can_be_true = combine(arg1.can_be_true, arg2.can_be_true, Node::Type::And);
+                frame.can_be_false = combine(arg1.can_be_false, arg2.can_be_false, Node::Type::Or);
 
-                rpn_stack.back() = std::move(frame);
+                rpn_stack.back() = frame;
                 break;
             }
             case RPNElement::FUNCTION_OR:
             {
                 chassert(!rpn_stack.empty());
-                auto arg1 = std::move(rpn_stack.back());
+                auto arg1 = rpn_stack.back();
 
                 rpn_stack.pop_back();
 
                 chassert(!rpn_stack.empty());
-                auto arg2 = std::move(rpn_stack.back());
+                auto arg2 = rpn_stack.back();
 
                 Frame frame;
-                frame.can_be_true = combine(std::move(arg1.can_be_true), std::move(arg2.can_be_true), Node::Type::Or);
-                frame.can_be_false = combine(std::move(arg1.can_be_false), std::move(arg2.can_be_false), Node::Type::And);
+                frame.can_be_true = combine(arg1.can_be_true, arg2.can_be_true, Node::Type::Or);
+                frame.can_be_false = combine(arg1.can_be_false, arg2.can_be_false, Node::Type::And);
 
-                rpn_stack.back() = std::move(frame);
+                rpn_stack.back() = frame;
                 break;
             }
             case RPNElement::ALWAYS_FALSE:
             {
-                auto can_be_true = std::make_unique<Node>(Node{.type = Node::Type::False});
-                auto can_be_false = std::make_unique<Node>(Node{.type = Node::Type::True});
+                auto can_be_true = add_node(Node{.type = Node::Type::False});
+                auto can_be_false = add_node(Node{.type = Node::Type::True});
 
-                rpn_stack.emplace_back(Frame{.can_be_true = std::move(can_be_true), .can_be_false = std::move(can_be_false)});
+                rpn_stack.emplace_back(Frame{.can_be_true = can_be_true, .can_be_false = can_be_false});
                 break;
             }
             case RPNElement::ALWAYS_TRUE:
             {
-                auto can_be_true = std::make_unique<Node>(Node{.type = Node::Type::True});
-                auto can_be_false = std::make_unique<Node>(Node{.type = Node::Type::False});
-                rpn_stack.emplace_back(Frame{.can_be_true = std::move(can_be_true), .can_be_false = std::move(can_be_false)});
+                auto can_be_true = add_node(Node{.type = Node::Type::True});
+                auto can_be_false = add_node(Node{.type = Node::Type::False});
+                rpn_stack.emplace_back(Frame{.can_be_true = can_be_true, .can_be_false = can_be_false});
                 break;
             }
             case RPNElement::FUNCTION_ATOM_GROUP:
@@ -7216,24 +7225,24 @@ KeyCondition::Description KeyCondition::getDescription() const
             auto & atom_frame = rpn_stack.back();
             if (atom.argument_num_of_space_filling_curve)
             {
-                atom_frame.can_be_true = std::make_unique<Node>(Node{.type = Node::Type::True});
-                atom_frame.can_be_false = std::make_unique<Node>(Node{.type = Node::Type::True});
+                atom_frame.can_be_true = add_node(Node{.type = Node::Type::True});
+                atom_frame.can_be_false = add_node(Node{.type = Node::Type::True});
             }
             else if (atom.relaxed)
             {
                 const bool is_complement = atom.function == RPNElement::FUNCTION_NOT_IN_RANGE
                     || atom.function == RPNElement::FUNCTION_NOT_IN_SET;
                 auto & unconstrained = is_complement ? atom_frame.can_be_true : atom_frame.can_be_false;
-                unconstrained = std::make_unique<Node>(Node{.type = Node::Type::True});
+                unconstrained = add_node(Node{.type = Node::Type::True});
             }
 
             if (i)
             {
-                auto atom_mask = std::move(rpn_stack.back());
+                auto atom_mask = rpn_stack.back();
                 rpn_stack.pop_back();
                 auto & group = rpn_stack.back();
-                group.can_be_true = combine(std::move(atom_mask.can_be_true), std::move(group.can_be_true), Node::Type::And);
-                group.can_be_false = combine(std::move(atom_mask.can_be_false), std::move(group.can_be_false), Node::Type::And);
+                group.can_be_true = combine(atom_mask.can_be_true, group.can_be_true, Node::Type::And);
+                group.can_be_false = combine(atom_mask.can_be_false, group.can_be_false, Node::Type::And);
             }
         }
     }
@@ -7249,9 +7258,25 @@ KeyCondition::Description KeyCondition::getDescription() const
 
     WriteBufferFromOwnString buf;
 
-    std::function<void(const Node *)> describe;
-    describe = [&describe, &key_names, &is_key_used, &buf](const Node * node)
+    /// A node to describe, or a separator to write if `node` is null.
+    struct Item
     {
+        const Node * node = nullptr;
+        std::string_view separator;
+    };
+
+    std::vector<Item> items{{.node = &nodes[rpn_stack.front().can_be_true]}};
+    while (!items.empty())
+    {
+        auto [node, separator] = items.back();
+        items.pop_back();
+
+        if (!node)
+        {
+            buf << separator;
+            continue;
+        }
+
         switch (node->type)
         {
             case Node::Type::Leaf:
@@ -7277,23 +7302,16 @@ KeyCondition::Description KeyCondition::getDescription() const
                 buf << "false";
                 break;
             case Node::Type::And:
-                buf << "and(";
-                describe(node->left.get());
-                buf << ", ";
-                describe(node->right.get());
-                buf << ")";
-                break;
             case Node::Type::Or:
-                buf << "or(";
-                describe(node->left.get());
-                buf << ", ";
-                describe(node->right.get());
-                buf << ")";
+                buf << (node->type == Node::Type::And ? "and(" : "or(");
+                items.push_back({.separator = ")"});
+                items.push_back({.node = &nodes[node->right]});
+                items.push_back({.separator = ", "});
+                items.push_back({.node = &nodes[node->left]});
                 break;
         }
-    };
+    }
 
-    describe(rpn_stack.front().can_be_true.get());
     description.condition = std::move(buf.str());
 
     for (size_t i = 0; i < key_names.size(); ++i)
