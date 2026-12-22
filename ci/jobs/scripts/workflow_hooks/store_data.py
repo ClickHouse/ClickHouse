@@ -47,6 +47,8 @@ def new_stateless_test_files(statuses):
 # chain it has instead of failing the whole hook.
 MASTER_TRACK_COMMITS = 50
 MASTER_TRACK_MAX_PAGES = 10
+# How many ancestors of a merge queue commit to record; `THINLTO_CACHE_ANCESTORS` in build_clickhouse.py reads as many.
+THINLTO_CACHE_COMMITS = 10
 
 
 def _list_master_commits_page(anchor_sha):
@@ -353,6 +355,15 @@ if __name__ == "__main__":
             commits.pop(0)
 
         info.store_kv_data("master_track_commits_sha", commits)
+
+    if info.is_merge_queue_event:
+        # Read by `download_thinlto_cache` in build_clickhouse.py: the queue entries ahead of this one, then master.
+        info.store_kv_data(
+            "thinlto_cache_commits_sha",
+            Shell.get_output(
+                f"git rev-list --first-parent --max-count={THINLTO_CACHE_COMMITS} {info.sha}^1", verbose=True
+            ).split(),
+        )
 
     if info.pr_number > 0:
         # Store how many lines of product code the PR changes: `filter_job.py` skips
