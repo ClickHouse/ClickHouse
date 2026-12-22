@@ -351,9 +351,18 @@ def test_pushdown(started_cluster):
     strict = {"external_table_strict_query": 1}
     assert node.query(f"SELECT count() FROM {numbers_table} WHERE ID > 29990", settings=strict) == "10\n"
     assert node.query(f"SELECT count() FROM {numbers_table} WHERE ID > 29990 AND 1", settings=strict) == "10\n"
-    for condition in ["ID > 29990 AND true", "ID > 29990 AND 5", "ID > 29990 AND GRP", "NAME = 'name7'"]:
+    # A constant operand that is true is removed from the conjunction before the filter gets to the table.
+    for condition in ["ID > 29990 AND true", "ID > 29990 AND 5"]:
+        assert node.query(f"SELECT count() FROM {numbers_table} WHERE {condition}", settings=strict) == "10\n", condition
+    keep_operands = {**strict, "optimize_redundant_logical_operands": 0}
+    for condition, settings in [
+        ("ID > 29990 AND true", keep_operands),
+        ("ID > 29990 AND 5", keep_operands),
+        ("ID > 29990 AND GRP", strict),
+        ("NAME = 'name7'", strict),
+    ]:
         assert "external_table_strict_query" in node.query_and_get_error(
-            f"SELECT count() FROM {numbers_table} WHERE {condition}", settings=strict
+            f"SELECT count() FROM {numbers_table} WHERE {condition}", settings=settings
         ), condition
 
     # ClickHouse converts a string to the type of the column that it is compared with: it drops the digits of the
