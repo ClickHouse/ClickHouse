@@ -515,6 +515,41 @@ def test_replicated_conditional_drop_preserves_nested_uuid(started_cluster):
     assert table_column_uuids(node_1, "uuid_conditional_atomic") == {"n.a": uuid_na, "sep": uuid_sep}
 
 
+def test_replicated_conditional_modify_preserves_nested_uuid(started_cluster):
+    """
+    Commands are prepared before any of them is applied. After `DROP COLUMN n`, a following
+    `MODIFY COLUMN IF EXISTS n` is a no-op and must not move the surviving `name.*` group so
+    that the final `DROP COLUMN n` erases its UUID.
+    """
+    keeper_path = "/clickhouse/tables/uuid_replicated_conditional_modify"
+    uuid_na = "66666666-6666-4666-8666-666666666661"
+    uuid_sep = "66666666-6666-4666-8666-666666666662"
+    uuid_nb = "66666666-6666-4666-8666-666666666663"
+
+    node_1.query("DROP TABLE IF EXISTS default.uuid_conditional_modify SYNC")
+    node_2.query("DROP TABLE IF EXISTS uuid_conditional_modify_mem_db.uuid_conditional_modify_memory SYNC")
+    node_2.query("DROP DATABASE IF EXISTS uuid_conditional_modify_mem_db")
+    node_2.query("CREATE DATABASE uuid_conditional_modify_mem_db ENGINE = Memory")
+    node_1.query(
+        f"CREATE TABLE uuid_conditional_modify (n UInt8, `n.a` Array(UInt8) COLUMN_UUID '{uuid_na}', "
+        f"sep UInt8 COLUMN_UUID '{uuid_sep}', `n.b` Array(UInt8) COLUMN_UUID '{uuid_nb}') "
+        f"ENGINE = ReplicatedMergeTree('{keeper_path}', 'r1') ORDER BY tuple()"
+    )
+    node_2.query(
+        "CREATE TABLE uuid_conditional_modify_mem_db.uuid_conditional_modify_memory "
+        "(n UInt8, `n.a` Array(UInt8), sep UInt8, `n.b` Array(UInt8)) "
+        f"ENGINE = ReplicatedMergeTree('{keeper_path}', 'r2') ORDER BY tuple()"
+    )
+
+    node_2.query(
+        "ALTER TABLE uuid_conditional_modify_mem_db.uuid_conditional_modify_memory "
+        "DROP COLUMN n, MODIFY COLUMN IF EXISTS n UInt8 AFTER sep, DROP COLUMN n "
+        "SETTINGS alter_sync = 2"
+    )
+    node_1.query("SYSTEM SYNC REPLICA uuid_conditional_modify")
+    assert table_column_uuids(node_1, "uuid_conditional_modify") == {"sep": uuid_sep, "n.b": uuid_nb}
+
+
 def test_replicated_memory_drop_non_contiguous_nested_group(started_cluster):
     """
     `DROP COLUMN n` without an exact `n` removes only the first contiguous `n.*` group, matching
@@ -2023,6 +2058,34 @@ def test_url_headers_without_structure_renders(started_cluster):
         )
     finally:
         node_1.query("DROP TABLE IF EXISTS uuid_url_headers_render")
+
+
+def test_object_storage_path_is_not_rewritten(started_cluster):
+    """
+    An Azure blob path can look like a column declaration list. Only the resolved structure
+    argument may have its UUID clauses stripped; the path must keep its exact text.
+    """
+    payload_path = "x UInt8 COLUMN_UUID '11111111-1111-4111-8111-111111111111'"
+    payload_sql = payload_path.replace("'", "''")
+    db = "uuid_object_path_review"
+    node_1.query(f"DROP DATABASE IF EXISTS {db}")
+    node_1.query(f"CREATE DATABASE {db} ENGINE = Memory")
+    try:
+        node_1.query(
+            f"CREATE TABLE {db}.t (x UInt8) AS azureBlobStorage("
+            f"'http://127.0.0.1:1/account', 'container', '{payload_sql}', 'CSV', 'none', 'auto')"
+        )
+        rendered = node_1.query(f"SHOW CREATE TABLE {db}.t FORMAT TSVRaw")
+        assert "x UInt8 COLUMN_UUID" in rendered
+        assert (
+            node_1.query(
+                "SELECT position(create_table_query, 'x UInt8 COLUMN_UUID') > 0 FROM system.tables "
+                f"WHERE database = '{db}' AND name = 't'"
+            ).strip()
+            == "1"
+        )
+    finally:
+        node_1.query(f"DROP DATABASE {db}")
 
 
 def test_table_function_structure_column_uuid_disabled(started_cluster):
