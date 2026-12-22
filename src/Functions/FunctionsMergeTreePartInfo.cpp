@@ -122,6 +122,10 @@ UnpackedPartSegments unpackPartName(std::string_view data)
     }
     case 5: /// prefix_partition_min_max_level or partition_min_max_level_mutation
     {
+        /// Still ambiguous for an unknown prefix: `custom_1_5_5_0` parses as a regular part
+        /// with `partition_id = custom`, `min_block = 1`, `max_block = 5`, `level = 5`, `mutation = 0`
+        /// rather than as prefix `custom` with part `1_5_5_0`. `DetachedPartInfo::parseDetachedPartName`
+        /// has the same ambiguity. Known detach reasons are handled above and are not affected.
         if (auto info = tryParseMergeTreePartInfo(data.substr(0, right)))
         {
             unpacked.prefix = "";
