@@ -25,7 +25,7 @@ def token_counts(usage):
 def convert(rows):
     records = []
     model = None
-    previous_total = None
+    previous_legacy_total = None
     seen_responses = set()
     has_request_records = False
 
@@ -45,7 +45,9 @@ def convert(rows):
         elif kind == 'turn_context':
             model = p.get('model')
         elif kind == 'response_item' and p.get('type') == 'message':
-            if p['role'] not in ('user', 'assistant') or p.get('phase') not in (None, 'commentary', 'final_answer'):
+            if p['role'] not in ('user', 'assistant'):
+                continue
+            if p.get('phase') not in (None, 'commentary', 'partial_answer', 'final_answer'):
                 continue
             text = visible_text(p)
             if text.strip():
@@ -60,16 +62,18 @@ def convert(rows):
                     continue
                 seen_responses.add(response)
                 usage = p['usage']
-                total = p.get('thread_token_usage')
             else:
-                if has_request_records:
-                    continue
                 info = p.get('info') or {}
                 usage = info.get('last_token_usage')
                 total = info.get('total_token_usage')
-                if not usage or (total and total == previous_total):
+                if not usage or (total and total == previous_legacy_total):
                     continue
-            previous_total = total
+                # On resume, thread_token_usage can start at zero while the legacy
+                # total carries over. Track the latter even for requests already
+                # exported, as the next turn can repeat it on a rate update.
+                previous_legacy_total = total
+                if has_request_records:
+                    continue
             # Keep one usage block per request for long-context pricing. Empty
             # content accounts for tool-only calls without exposing their data.
             msg = records[-1]['message'] if records else None
