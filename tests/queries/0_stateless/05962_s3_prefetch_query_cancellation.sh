@@ -114,6 +114,7 @@ for stage in timeout marks replace remote refiner retry; do
     query -q "SYSTEM FLUSH LOGS query_log, text_log"
     read -r after failures <<< "$(logged "$gets, $errors" "$query_id")"
     if [[ "$stage" == timeout ]]; then
+        grep -Fq 'Timeout exceeded: elapsed' "$out"
         quiet=$(query -q "SELECT count() > 0 AND countIf(logger_name='ReadBuffer' AND
             startsWith(message, 'ReadBuffer is canceled by the exception')) = 0
             FROM system.text_log WHERE event_time >= now() - INTERVAL 10 MINUTE AND query_id='$query_id' AND level='Debug'")

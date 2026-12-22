@@ -67,7 +67,7 @@ void ReadCancellationScope::check(bool enabled)
     {
         try
         {
-            status->throwIfKilled();
+            status->checkTimeLimit();
         }
         catch (const Exception & e)
         {
