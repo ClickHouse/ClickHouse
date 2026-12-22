@@ -15,24 +15,24 @@ CREATE DATABASE {CLICKHOUSE_DATABASE_1:Identifier} ENGINE = Memory;
 USE {CLICKHOUSE_DATABASE_1:Identifier};
 
 CREATE TABLE q_path (a UInt32)
-ENGINE = S3Queue('http://localhost:11111/test/06964/*.csv', NOSIGN, CSV)
-SETTINGS mode = 'ordered', processing_threads_num = 1, last_processed_path = '06964/b.csv',
-         keeper_path = '/clickhouse/{database}/06964';
+ENGINE = S3Queue('http://localhost:11111/test/06396/*.csv', NOSIGN, CSV)
+SETTINGS mode = 'ordered', processing_threads_num = 1, last_processed_path = '06396/b.csv',
+         keeper_path = '/clickhouse/{database}/06396';
 
 SELECT 'pointer before', JSONExtractString(value, 'file_path') FROM system.zookeeper
-WHERE path = '/clickhouse/' || currentDatabase() || '/06964' AND name = 'processed';
+WHERE path = '/clickhouse/' || currentDatabase() || '/06396' AND name = 'processed';
 
 -- The metadata as 24.5 wrote it: no `last_processed_file`.
 DETACH TABLE q_path;
 INSERT INTO system.zookeeper (path, name, value)
-SELECT '/clickhouse/' || currentDatabase() || '/06964', 'metadata',
+SELECT '/clickhouse/' || currentDatabase() || '/06396', 'metadata',
 '{"after_processing":"keep","columns":"columns format version: 1\\n1 columns:\\n`a` UInt32\\n","format_name":"CSV","mode":"ordered","s3queue_processing_threads_num":1,"s3queue_total_shards_num":1,"s3queue_tracked_file_ttl_sec":0,"s3queue_tracked_files_limit":1000}';
 ATTACH TABLE q_path;
 
 -- The metadata as 24.6 - 24.8 wrote it: an empty `last_processed_file`.
 DETACH TABLE q_path;
 INSERT INTO system.zookeeper (path, name, value)
-SELECT '/clickhouse/' || currentDatabase() || '/06964', 'metadata',
+SELECT '/clickhouse/' || currentDatabase() || '/06396', 'metadata',
 '{"after_processing":"keep","buckets":0,"columns":"columns format version: 1\\n1 columns:\\n`a` UInt32\\n","format_name":"CSV","last_processed_file":"","mode":"ordered","processing_threads_num":1,"tracked_file_ttl_sec":0,"tracked_files_limit":1000}';
 ATTACH TABLE q_path;
 
@@ -41,17 +41,17 @@ DETACH TABLE q_path;
 ATTACH TABLE q_path;
 
 SELECT 'pointer after', JSONExtractString(value, 'file_path') FROM system.zookeeper
-WHERE path = '/clickhouse/' || currentDatabase() || '/06964' AND name = 'processed';
+WHERE path = '/clickhouse/' || currentDatabase() || '/06396' AND name = 'processed';
 
 -- A path stored in keeper is still compared.
 CREATE TABLE q_stored (a UInt32)
-ENGINE = S3Queue('http://localhost:11111/test/06964_stored/*.csv', NOSIGN, CSV)
-SETTINGS mode = 'ordered', processing_threads_num = 1, last_processed_path = '06964_stored/b.csv',
-         keeper_path = '/clickhouse/{database}/06964_stored';
+ENGINE = S3Queue('http://localhost:11111/test/06396_stored/*.csv', NOSIGN, CSV)
+SETTINGS mode = 'ordered', processing_threads_num = 1, last_processed_path = '06396_stored/b.csv',
+         keeper_path = '/clickhouse/{database}/06396_stored';
 CREATE TABLE q_other (a UInt32)
-ENGINE = S3Queue('http://localhost:11111/test/06964_stored/*.csv', NOSIGN, CSV)
-SETTINGS mode = 'ordered', processing_threads_num = 1, last_processed_path = '06964_stored/c.csv',
-         keeper_path = '/clickhouse/{database}/06964_stored'; -- { serverError METADATA_MISMATCH }
+ENGINE = S3Queue('http://localhost:11111/test/06396_stored/*.csv', NOSIGN, CSV)
+SETTINGS mode = 'ordered', processing_threads_num = 1, last_processed_path = '06396_stored/c.csv',
+         keeper_path = '/clickhouse/{database}/06396_stored'; -- { serverError METADATA_MISMATCH }
 
 DROP TABLE q_stored;
 DROP TABLE q_path;
