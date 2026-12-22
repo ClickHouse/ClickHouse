@@ -53,8 +53,7 @@
 #    include <boost/algorithm/string.hpp>
 #    include <boost/container/flat_map.hpp>
 #    include <boost/container/flat_set.hpp>
-#    include <boost/numeric/conversion/cast.hpp>
-#    include <boost/range/algorithm.hpp>
+#    include <algorithm>
 #    include <memory>
 #    include <google/protobuf/descriptor.h>
 #    include <google/protobuf/descriptor.pb.h>
@@ -452,6 +451,11 @@ namespace
         Int64 readSInt() { return reader->readSInt(); }
         UInt64 readUInt() { return reader->readUInt(); }
 
+        /// A 32-bit field keeps the low 32 bits of the varint, as Protobuf parsers do.
+        Int32 readInt32() { return static_cast<Int32>(reader->readUInt()); }
+        Int32 readSInt32() { return decodeZigZag32(static_cast<UInt32>(reader->readUInt())); }
+        UInt32 readUInt32() { return static_cast<UInt32>(reader->readUInt()); }
+
         template <typename FieldType>
         FieldType readFixed()
         {
@@ -474,7 +478,11 @@ namespace
             {
                 DestType result{};
                 ReadBufferFromMemory buf(str.data(), str.length());
-                readText(result, buf);
+                if constexpr (is_integer<DestType>)
+                    readIntText<ReadIntTextCheckOverflow::CHECK_OVERFLOW>(result, buf);
+                else
+                    readText(result, buf);
+                assertEOF(buf);
                 return result;
             }
             catch (const Exception &)
@@ -488,32 +496,48 @@ namespace
         {
             if constexpr (std::is_same_v<DestType, SrcType>)
                 return value;
-            if constexpr (is_floating_point<SrcType> && !is_floating_point<DestType>)
+            else
             {
-                /// `boost::numeric_cast` does not reject NaN.
-                if (isNaN(value))
+                DestType result{};
+                if (!tryCastNumber(value, result))
                     cannotConvertValue(toString(value), TypeName<SrcType>, TypeName<DestType>);
+                return result;
             }
-            if constexpr (is_floating_point<SrcType> && is_floating_point<DestType>)
+        }
+
+        /// Like `accurate::convertNumeric`, but a float is accepted when its integer part fits, as a cast truncates it.
+        template <typename DestType, typename SrcType>
+        static bool tryCastNumber(SrcType value, DestType & result)
+        {
+            if constexpr (std::is_same_v<SrcType, IPv4>)
+                return tryCastNumber(value.toUnderType(), result);
+            else if constexpr (std::is_same_v<DestType, IPv4>)
             {
-                /// `boost::numeric_cast` rejects an infinity as an overflow, but every floating-point type has it.
-                if (!isFinite(value))
-                    return static_cast<DestType>(value);
+                if constexpr (std::is_integral_v<SrcType> && std::is_signed_v<SrcType>)
+                {
+                    /// Signed 32-bit fields hold the addresses from `128.0.0.0` up as negative numbers.
+                    if (value < 0)
+                    {
+                        Int32 address{};
+                        if (!accurate::convertNumeric<SrcType, Int32, /* strict= */ false>(value, address))
+                            return false;
+                        result = IPv4(static_cast<IPv4::UnderlyingType>(address));
+                        return true;
+                    }
+                }
+                IPv4::UnderlyingType address{};
+                if (!tryCastNumber(value, address))
+                    return false;
+                result = IPv4(address);
+                return true;
             }
-            DestType result{};
-            try
+            else if constexpr (is_floating_point<SrcType> && !is_floating_point<DestType>)
             {
-                /// TODO: use accurate::convertNumeric() maybe?
-                if constexpr (std::is_same_v<SrcType, IPv4>)
-                    result = boost::numeric_cast<DestType>(value.toUnderType());
-                else
-                    result = boost::numeric_cast<DestType>(value);
+                /// Not `convertNumeric` alone: it orders a `Float32` infinity below the largest 256- and 512-bit integers.
+                return isFinite(value) && accurate::convertNumeric<SrcType, DestType, /* strict= */ false>(std::trunc(value), result);
             }
-            catch (boost::numeric::bad_numeric_cast &)
-            {
-                cannotConvertValue(toString(value), TypeName<SrcType>, TypeName<DestType>);
-            }
-            return result;
+            else
+                return accurate::convertNumeric<SrcType, DestType, /* strict= */ false>(value, result);
         }
 
         [[noreturn]] void incompatibleColumnType(std::string_view column_type) const
@@ -604,7 +628,7 @@ namespace
                 case FieldTypeId::TYPE_INT32:
                 {
                     write_function = [this](NumberType value) { writeInt(castNumber<Int32>(castNumber<Int64>(value))); };
-                    read_function = [this]() -> NumberType { return castNumber<NumberType>(readInt()); };
+                    read_function = [this]() -> NumberType { return castNumber<NumberType>(readInt32()); };
                     default_function = [this]() -> NumberType { return castNumber<NumberType>(field_descriptor.default_value_int32()); };
                     break;
                 }
@@ -612,7 +636,7 @@ namespace
                 case FieldTypeId::TYPE_SINT32:
                 {
                     write_function = [this](NumberType value) { writeSInt(castNumber<Int32>(castNumber<Int64>(value))); };
-                    read_function = [this]() -> NumberType { return castNumber<NumberType>(readSInt()); };
+                    read_function = [this]() -> NumberType { return castNumber<NumberType>(readSInt32()); };
                     default_function = [this]() -> NumberType { return castNumber<NumberType>(field_descriptor.default_value_int32()); };
                     break;
                 }
@@ -620,7 +644,7 @@ namespace
                 case FieldTypeId::TYPE_UINT32:
                 {
                     write_function = [this](NumberType value) { writeUInt(castNumber<UInt32>(castNumber<UInt64>(value))); };
-                    read_function = [this]() -> NumberType { return castNumber<NumberType>(readUInt()); };
+                    read_function = [this]() -> NumberType { return castNumber<NumberType>(readUInt32()); };
                     default_function = [this]() -> NumberType { return castNumber<NumberType>(field_descriptor.default_value_uint32()); };
                     break;
                 }
@@ -755,7 +779,7 @@ namespace
                         writeInt(number);
                     };
 
-                    read_function = [this]() -> NumberType { return castNumber<NumberType>(readInt()); };
+                    read_function = [this]() -> NumberType { return castNumber<NumberType>(readInt32()); };
                     default_function = [this]() -> NumberType { return castNumber<NumberType>(field_descriptor.default_value_enum()->number()); };
                     break;
                 }
@@ -929,37 +953,51 @@ namespace
         }
 
     private:
+        /// ColumnFixedString::getDataAt returns all N bytes, including the trailing zero padding.
+        /// Drop the padding before parsing a number, like CAST does (FunctionsConversion.h), so that
+        /// a short FixedString value is not rejected as trailing garbage.
+        template <typename DestType>
+        DestType parseNumberFromStr(std::string_view str) const
+        {
+            if constexpr (is_fixed_string)
+            {
+                while (!str.empty() && str.back() == 0)
+                    str.remove_suffix(1);
+            }
+            return parseFromStr<DestType>(str);
+        }
+
         void setFunctions()
         {
             switch (field_typeid)
             {
                 case FieldTypeId::TYPE_INT32:
                 {
-                    write_function = [this](std::string_view str) { writeInt(parseFromStr<Int32>(str)); };
-                    read_function = [this](PaddedPODArray<UInt8> & str) { toStringAppend(readInt(), str); };
+                    write_function = [this](std::string_view str) { writeInt(parseNumberFromStr<Int32>(str)); };
+                    read_function = [this](PaddedPODArray<UInt8> & str) { toStringAppend(readInt32(), str); };
                     default_function = [this]() -> String { return toString(field_descriptor.default_value_int32()); };
                     break;
                 }
 
                 case FieldTypeId::TYPE_SINT32:
                 {
-                    write_function = [this](std::string_view str) { writeSInt(parseFromStr<Int32>(str)); };
-                    read_function = [this](PaddedPODArray<UInt8> & str) { toStringAppend(readSInt(), str); };
+                    write_function = [this](std::string_view str) { writeSInt(parseNumberFromStr<Int32>(str)); };
+                    read_function = [this](PaddedPODArray<UInt8> & str) { toStringAppend(readSInt32(), str); };
                     default_function = [this]() -> String { return toString(field_descriptor.default_value_int32()); };
                     break;
                 }
 
                 case FieldTypeId::TYPE_UINT32:
                 {
-                    write_function = [this](std::string_view str) { writeUInt(parseFromStr<UInt32>(str)); };
-                    read_function = [this](PaddedPODArray<UInt8> & str) { toStringAppend(readUInt(), str); };
+                    write_function = [this](std::string_view str) { writeUInt(parseNumberFromStr<UInt32>(str)); };
+                    read_function = [this](PaddedPODArray<UInt8> & str) { toStringAppend(readUInt32(), str); };
                     default_function = [this]() -> String { return toString(field_descriptor.default_value_uint32()); };
                     break;
                 }
 
                 case FieldTypeId::TYPE_INT64:
                 {
-                    write_function = [this](std::string_view str) { writeInt(parseFromStr<Int64>(str)); };
+                    write_function = [this](std::string_view str) { writeInt(parseNumberFromStr<Int64>(str)); };
                     read_function = [this](PaddedPODArray<UInt8> & str) { toStringAppend(readInt(), str); };
                     default_function = [this]() -> String { return toString(field_descriptor.default_value_int64()); };
                     break;
@@ -967,7 +1005,7 @@ namespace
 
                 case FieldTypeId::TYPE_SINT64:
                 {
-                    write_function = [this](std::string_view str) { writeSInt(parseFromStr<Int64>(str)); };
+                    write_function = [this](std::string_view str) { writeSInt(parseNumberFromStr<Int64>(str)); };
                     read_function = [this](PaddedPODArray<UInt8> & str) { toStringAppend(readSInt(), str); };
                     default_function = [this]() -> String { return toString(field_descriptor.default_value_int64()); };
                     break;
@@ -975,7 +1013,7 @@ namespace
 
                 case FieldTypeId::TYPE_UINT64:
                 {
-                    write_function = [this](std::string_view str) { writeUInt(parseFromStr<UInt64>(str)); };
+                    write_function = [this](std::string_view str) { writeUInt(parseNumberFromStr<UInt64>(str)); };
                     read_function = [this](PaddedPODArray<UInt8> & str) { toStringAppend(readUInt(), str); };
                     default_function = [this]() -> String { return toString(field_descriptor.default_value_uint64()); };
                     break;
@@ -983,7 +1021,7 @@ namespace
 
                 case FieldTypeId::TYPE_FIXED32:
                 {
-                    write_function = [this](std::string_view str) { writeFixed<UInt32>(parseFromStr<UInt32>(str)); };
+                    write_function = [this](std::string_view str) { writeFixed<UInt32>(parseNumberFromStr<UInt32>(str)); };
                     read_function = [this](PaddedPODArray<UInt8> & str) { toStringAppend(readFixed<UInt32>(), str); };
                     default_function = [this]() -> String { return toString(field_descriptor.default_value_uint32()); };
                     break;
@@ -991,7 +1029,7 @@ namespace
 
                 case FieldTypeId::TYPE_SFIXED32:
                 {
-                    write_function = [this](std::string_view str) { writeFixed<Int32>(parseFromStr<Int32>(str)); };
+                    write_function = [this](std::string_view str) { writeFixed<Int32>(parseNumberFromStr<Int32>(str)); };
                     read_function = [this](PaddedPODArray<UInt8> & str) { toStringAppend(readFixed<Int32>(), str); };
                     default_function = [this]() -> String { return toString(field_descriptor.default_value_int32()); };
                     break;
@@ -999,7 +1037,7 @@ namespace
 
                 case FieldTypeId::TYPE_FIXED64:
                 {
-                    write_function = [this](std::string_view str) { writeFixed<UInt64>(parseFromStr<UInt64>(str)); };
+                    write_function = [this](std::string_view str) { writeFixed<UInt64>(parseNumberFromStr<UInt64>(str)); };
                     read_function = [this](PaddedPODArray<UInt8> & str) { toStringAppend(readFixed<UInt64>(), str); };
                     default_function = [this]() -> String { return toString(field_descriptor.default_value_uint64()); };
                     break;
@@ -1007,7 +1045,7 @@ namespace
 
                 case FieldTypeId::TYPE_SFIXED64:
                 {
-                    write_function = [this](std::string_view str) { writeFixed<Int64>(parseFromStr<Int64>(str)); };
+                    write_function = [this](std::string_view str) { writeFixed<Int64>(parseNumberFromStr<Int64>(str)); };
                     read_function = [this](PaddedPODArray<UInt8> & str) { toStringAppend(readFixed<Int64>(), str); };
                     default_function = [this]() -> String { return toString(field_descriptor.default_value_int64()); };
                     break;
@@ -1015,7 +1053,7 @@ namespace
 
                 case FieldTypeId::TYPE_FLOAT:
                 {
-                    write_function = [this](std::string_view str) { writeFixed<Float32>(parseFromStr<Float32>(str)); };
+                    write_function = [this](std::string_view str) { writeFixed<Float32>(parseNumberFromStr<Float32>(str)); };
                     read_function = [this](PaddedPODArray<UInt8> & str) { toStringAppend(readFixed<Float32>(), str); };
                     default_function = [this]() -> String { return toString(field_descriptor.default_value_float()); };
                     break;
@@ -1023,7 +1061,7 @@ namespace
 
                 case FieldTypeId::TYPE_DOUBLE:
                 {
-                    write_function = [this](std::string_view str) { writeFixed<Float64>(parseFromStr<Float64>(str)); };
+                    write_function = [this](std::string_view str) { writeFixed<Float64>(parseNumberFromStr<Float64>(str)); };
                     read_function = [this](PaddedPODArray<UInt8> & str) { toStringAppend(readFixed<Float64>(), str); };
                     default_function = [this]() -> String { return toString(field_descriptor.default_value_double()); };
                     break;
@@ -1409,7 +1447,7 @@ namespace
                 case FieldTypeId::TYPE_INT32:
                 {
                     write_function = [this](const DecimalType & decimal) { writeInt(decimalToNumber<Int32>(decimal)); };
-                    read_function = [this]() -> DecimalType { return numberToDecimal(readInt()); };
+                    read_function = [this]() -> DecimalType { return numberToDecimal(readInt32()); };
                     default_function = [this]() -> DecimalType { return numberToDecimal(field_descriptor.default_value_int32()); };
                     break;
                 }
@@ -1417,7 +1455,7 @@ namespace
                 case FieldTypeId::TYPE_SINT32:
                 {
                     write_function = [this](const DecimalType & decimal) { writeSInt(decimalToNumber<Int32>(decimal)); };
-                    read_function = [this]() -> DecimalType { return numberToDecimal(readSInt()); };
+                    read_function = [this]() -> DecimalType { return numberToDecimal(readSInt32()); };
                     default_function = [this]() -> DecimalType { return numberToDecimal(field_descriptor.default_value_int32()); };
                     break;
                 }
@@ -1425,7 +1463,7 @@ namespace
                 case FieldTypeId::TYPE_UINT32:
                 {
                     write_function = [this](const DecimalType & decimal) { writeUInt(decimalToNumber<UInt32>(decimal)); };
-                    read_function = [this]() -> DecimalType { return numberToDecimal(readUInt()); };
+                    read_function = [this]() -> DecimalType { return numberToDecimal(readUInt32()); };
                     default_function = [this]() -> DecimalType { return numberToDecimal(field_descriptor.default_value_uint32()); };
                     break;
                 }
@@ -3646,7 +3684,7 @@ namespace
             missing_column_indices.reserve(column_names.size() - used_column_indices.size());
             auto used_column_indices_sorted = std::move(used_column_indices);
             ::sort(used_column_indices_sorted.begin(), used_column_indices_sorted.end());
-            boost::range::set_difference(collections::range(column_names.size()), used_column_indices_sorted,
+            std::ranges::set_difference(collections::range(column_names.size()), used_column_indices_sorted,
                                          std::back_inserter(missing_column_indices));
 
             if (!with_envelope)
@@ -4074,6 +4112,7 @@ namespace
             };
 
             VectorWithMemoryTracking<std::pair<const FieldDescriptor *, std::string_view>> field_descriptors_with_suffixes;
+            VectorWithMemoryTracking<std::pair<const FieldDescriptor *, std::string_view>> other_field_descriptors_with_suffixes;
 
             /// We're going through all the passed columns.
             for (size_t column_idx : collections::range(num_columns))
@@ -4132,6 +4171,11 @@ namespace
                         std::string_view other_suffix;
                         if (!columnNameStartsWithFieldName(column_names[j], *field_descriptor, other_suffix)
                             || otherFieldMatchesWithSameCase(column_names[j], *field_descriptor, message_descriptor))
+                            continue;
+                        /// Skip a column which exactly matches another field, it's read from that field.
+                        findFieldsByColumnName(column_names[j], message_descriptor, other_field_descriptors_with_suffixes, google_wrappers_special_treatment);
+                        if (std::none_of(other_field_descriptors_with_suffixes.begin(), other_field_descriptors_with_suffixes.end(),
+                                [&](const auto & other) { return other.first == field_descriptor; }))
                             continue;
                         nested_column_indices.push_back(j);
                         nested_column_names.push_back(other_suffix);
