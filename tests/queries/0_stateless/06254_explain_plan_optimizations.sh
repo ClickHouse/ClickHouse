@@ -2,8 +2,8 @@
 
 # The `optimizations` option of `EXPLAIN PLAN` shows the plan as it is after the first N optimizations that change the plan
 # as `EXPLAIN PLAN actions = 1` prints it. The fixed checks below do not depend on how many optimizations a query needs; the
-# second part runs every N up to a bound and checks properties of the sequence of plans, so that a new optimization in the
-# optimizer does not change the reference.
+# second part records the plans of N = 0, 1, 2, ... until the fully optimized plan and checks properties of the sequence of
+# plans, so that a new optimization in the optimizer does not change the reference.
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -91,53 +91,66 @@ EXPLAIN optimizations = 1 SELECT v FROM t_explain_plan_optimizations WHERE k = 1
     SETTINGS force_optimize_projection = 1, optimize_use_projections = 1; -- { serverError PROJECTION_NOT_USED }
 EOF
 
-# The plans of every N up to this bound; a query must need fewer optimizations.
-MAX_N=40
+# The plans are recorded in batches of N, until a batch has the fully optimized plan and the plan of a larger N, which has
+# fewer optimizations than N, so it is the same plan. A query that needs more optimizations than the bound fails the check
+# that the full plan is reached.
+BATCH=5
+MAX_N=100
 # -1 is the fully optimized plan, -2 the plan of `optimize = 0`. The names of the sets are random.
 PLAN="groupArray(replaceRegexpAll(explain, '__set_[0-9_]+', '__set'))"
 
 function record_plans
 {
-    local name=$1 query=$2
-    echo "INSERT INTO t_explain_plan_optimizations_plans SELECT '$name', -1, $PLAN FROM (EXPLAIN actions = 1 $query);"
-    echo "INSERT INTO t_explain_plan_optimizations_plans SELECT '$name', -2, $PLAN FROM (EXPLAIN actions = 1, optimize = 0 $query);"
-    for n in $(seq 0 $MAX_N); do
-        echo "INSERT INTO t_explain_plan_optimizations_plans SELECT '$name', $n, $PLAN FROM (EXPLAIN actions = 1, optimizations = $n $query);"
+    local name=$1 query=$2 from=0 finished=0
+    while [ "$finished" != 1 ] && [ "$from" -le "$MAX_N" ]; do
+        finished=$(
+            {
+                echo "${SETTINGS}"
+                if [ "$from" = 0 ]; then
+                    echo "INSERT INTO t_explain_plan_optimizations_plans SELECT '$name', -1, $PLAN FROM (EXPLAIN actions = 1 $query);"
+                    echo "INSERT INTO t_explain_plan_optimizations_plans SELECT '$name', -2, $PLAN FROM (EXPLAIN actions = 1, optimize = 0 $query);"
+                fi
+                for n in $(seq "$from" $((from + BATCH - 1))); do
+                    echo "INSERT INTO t_explain_plan_optimizations_plans SELECT '$name', $n, $PLAN FROM (EXPLAIN actions = 1, optimizations = $n $query);"
+                done
+                echo "WITH (SELECT plan FROM t_explain_plan_optimizations_plans WHERE name = '$name' AND n = -1) AS full_plan
+                    SELECT countIf(plan = full_plan) > 0 AND max(n) > minIf(n, plan = full_plan)
+                    FROM t_explain_plan_optimizations_plans WHERE name = '$name' AND n >= 0;"
+            } | ${CLICKHOUSE_CLIENT}
+        )
+        from=$((from + BATCH))
     done
 }
 
-# An exception at any N fails the test. A plan at a large N must be the plan of `EXPLAIN`: the snapshots taken during the
-# optimization must not change it, e.g. by running the analysis of the primary key before its condition is known.
-{
-    echo "${SETTINGS}"
-    record_plans join "SELECT a.number, b.number FROM numbers(10) AS a INNER JOIN numbers(10) AS b ON a.number = b.number WHERE b.number > 5
-        SETTINGS enable_join_runtime_filters = 1"
-    record_plans join_mergetree "SELECT t.k, j.w FROM t_explain_plan_optimizations AS t INNER JOIN t_explain_plan_optimizations_join AS j ON t.k = j.k
-        WHERE t.v > 3 ORDER BY t.k LIMIT 5"
-    record_plans in "SELECT number FROM numbers(10) WHERE number IN (SELECT number FROM numbers(3))"
-    record_plans in_primary_key "SELECT v FROM t_explain_plan_optimizations
-        WHERE k IN (SELECT a.number FROM numbers(5) AS a JOIN numbers(5) AS b ON a.number = b.number WHERE b.number > 1)"
-    record_plans cte_primary_key "WITH c AS MATERIALIZED (SELECT a.number AS k FROM numbers(10) AS a JOIN numbers(10) AS b ON a.number = b.number WHERE b.number > 5),
-        r AS MATERIALIZED (SELECT k FROM t_explain_plan_optimizations WHERE k IN (SELECT k FROM c))
-        SELECT * FROM r AS x, r AS y SETTINGS enable_materialized_cte = 1, use_index_for_in_with_subqueries = 1"
-    record_plans cte_prewhere "WITH c AS MATERIALIZED (SELECT a.number AS k FROM numbers(10) AS a JOIN numbers(10) AS b ON a.number = b.number WHERE b.number > 5),
-        r AS MATERIALIZED (SELECT k FROM t_explain_plan_optimizations WHERE v IN (SELECT k FROM c))
-        SELECT * FROM r AS x, r AS y SETTINGS enable_materialized_cte = 1, use_index_for_in_with_subqueries = 0, optimize_move_to_prewhere = 1"
-    record_plans merge "SELECT v FROM t_explain_plan_optimizations_merge WHERE k > 5 ORDER BY k LIMIT 3"
-    record_plans merge_table "SELECT v FROM t_explain_plan_optimizations_merge WHERE _table = 't_explain_plan_optimizations' AND v = 3"
-    record_plans projection_analysis "SELECT * FROM t_explain_plan_optimizations_projection WHERE k > 5000 AND v = 3
-        SETTINGS optimize_use_projections = 1"
-    record_plans aggregation_in_order "SELECT k, count() FROM t_explain_plan_optimizations GROUP BY k ORDER BY k LIMIT 10
-        SETTINGS optimize_aggregation_in_order = 1"
-    record_plans window "SELECT k, sum(v) OVER (PARTITION BY v % 3 ORDER BY k) FROM t_explain_plan_optimizations ORDER BY k LIMIT 5"
-    record_plans distinct "SELECT DISTINCT v % 7 FROM (SELECT v FROM t_explain_plan_optimizations ORDER BY v) LIMIT 3"
-    record_plans top_k "SELECT k, v FROM (SELECT k, v FROM t_explain_plan_optimizations ORDER BY v LIMIT 3) WHERE k % 2 = 0"
-    record_plans union "SELECT * FROM (SELECT k FROM t_explain_plan_optimizations WHERE v = 1 UNION ALL SELECT k FROM t_explain_plan_optimizations WHERE v = 2)
-        ORDER BY k LIMIT 4"
-    record_plans projection "SELECT v FROM t_explain_plan_optimizations WHERE k = 1"
-    record_plans count_primary_key "SELECT count() FROM t_explain_plan_optimizations WHERE k BETWEEN 10 AND 50"
-    record_plans prewhere "SELECT v FROM t_explain_plan_optimizations WHERE k > 50 AND v % 3 = 1"
-} | ${CLICKHOUSE_CLIENT}
+# An exception at any N fails the test. A plan at an N past the full plan must be the plan of `EXPLAIN`: the snapshots taken
+# during the optimization must not change it, e.g. by running the analysis of the primary key before its condition is known.
+record_plans join "SELECT a.number, b.number FROM numbers(10) AS a INNER JOIN numbers(10) AS b ON a.number = b.number WHERE b.number > 5
+    SETTINGS enable_join_runtime_filters = 1"
+record_plans join_mergetree "SELECT t.k, j.w FROM t_explain_plan_optimizations AS t INNER JOIN t_explain_plan_optimizations_join AS j ON t.k = j.k
+    WHERE t.v > 3 ORDER BY t.k LIMIT 5"
+record_plans in "SELECT number FROM numbers(10) WHERE number IN (SELECT number FROM numbers(3))"
+record_plans in_primary_key "SELECT v FROM t_explain_plan_optimizations
+    WHERE k IN (SELECT a.number FROM numbers(5) AS a JOIN numbers(5) AS b ON a.number = b.number WHERE b.number > 1)"
+record_plans cte_primary_key "WITH c AS MATERIALIZED (SELECT a.number AS k FROM numbers(10) AS a JOIN numbers(10) AS b ON a.number = b.number WHERE b.number > 5),
+    r AS MATERIALIZED (SELECT k FROM t_explain_plan_optimizations WHERE k IN (SELECT k FROM c))
+    SELECT * FROM r AS x, r AS y SETTINGS enable_materialized_cte = 1, use_index_for_in_with_subqueries = 1"
+record_plans cte_prewhere "WITH c AS MATERIALIZED (SELECT a.number AS k FROM numbers(10) AS a JOIN numbers(10) AS b ON a.number = b.number WHERE b.number > 5),
+    r AS MATERIALIZED (SELECT k FROM t_explain_plan_optimizations WHERE v IN (SELECT k FROM c))
+    SELECT * FROM r AS x, r AS y SETTINGS enable_materialized_cte = 1, use_index_for_in_with_subqueries = 0, optimize_move_to_prewhere = 1"
+record_plans merge "SELECT v FROM t_explain_plan_optimizations_merge WHERE k > 5 ORDER BY k LIMIT 3"
+record_plans merge_table "SELECT v FROM t_explain_plan_optimizations_merge WHERE _table = 't_explain_plan_optimizations' AND v = 3"
+record_plans projection_analysis "SELECT * FROM t_explain_plan_optimizations_projection WHERE k > 5000 AND v = 3
+    SETTINGS optimize_use_projections = 1"
+record_plans aggregation_in_order "SELECT k, count() FROM t_explain_plan_optimizations GROUP BY k ORDER BY k LIMIT 10
+    SETTINGS optimize_aggregation_in_order = 1"
+record_plans window "SELECT k, sum(v) OVER (PARTITION BY v % 3 ORDER BY k) FROM t_explain_plan_optimizations ORDER BY k LIMIT 5"
+record_plans distinct "SELECT DISTINCT v % 7 FROM (SELECT v FROM t_explain_plan_optimizations ORDER BY v) LIMIT 3"
+record_plans top_k "SELECT k, v FROM (SELECT k, v FROM t_explain_plan_optimizations ORDER BY v LIMIT 3) WHERE k % 2 = 0"
+record_plans union "SELECT * FROM (SELECT k FROM t_explain_plan_optimizations WHERE v = 1 UNION ALL SELECT k FROM t_explain_plan_optimizations WHERE v = 2)
+    ORDER BY k LIMIT 4"
+record_plans projection "SELECT v FROM t_explain_plan_optimizations WHERE k = 1"
+record_plans count_primary_key "SELECT count() FROM t_explain_plan_optimizations WHERE k BETWEEN 10 AND 50"
+record_plans prewhere "SELECT v FROM t_explain_plan_optimizations WHERE k > 50 AND v % 3 = 1"
 
 ${CLICKHOUSE_CLIENT} <<EOF
 SELECT '-- every query: 0 is optimize = 0, each N up to the full plan changes the plan, the full plan is kept for every larger N';
@@ -164,12 +177,14 @@ ORDER BY s.name;
 
 SELECT '-- the snapshots do not run the analysis of the primary key: the full plan reads only the granules of its condition';
 SELECT name, arrayStringConcat(arrayMap(x -> trimLeft(x), arrayFilter(x -> x LIKE '%Granules:%', plan)), ' ')
-FROM t_explain_plan_optimizations_plans WHERE n = 40 AND name IN ('prewhere', 'count_primary_key', 'projection_analysis')
+FROM t_explain_plan_optimizations_plans
+WHERE (name, n) IN (SELECT name, max(n) FROM t_explain_plan_optimizations_plans GROUP BY name)
+    AND name IN ('prewhere', 'count_primary_key', 'projection_analysis')
 ORDER BY name;
 
 SELECT '-- the snapshots do not build the plans of the tables of Merge: the full plan does not read the table that _table excludes';
 SELECT countIf(x LIKE '%ReadFromMergeTree%') FROM t_explain_plan_optimizations_plans ARRAY JOIN plan AS x
-WHERE n = 40 AND name = 'merge_table';
+WHERE (name, n) IN (SELECT name, max(n) FROM t_explain_plan_optimizations_plans GROUP BY name) AND name = 'merge_table';
 
 SELECT '-- the join is still logical at some N, and physical before the full plan: N reaches into the second pass';
 SELECT
