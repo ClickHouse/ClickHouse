@@ -141,6 +141,23 @@ public:
         return mask;
     }
 
+    /// The same as `matchBlock`, but bit `i` is set iff byte `i` is in the set on every target. It is slower on AArch64.
+    ALWAYS_INLINE UInt16 matchBlockDense(const char * pos) const
+    {
+#if defined(__SSSE3__) || CH_SIMD_ARM
+        if (vectorized)
+        {
+            UInt8x16 bytes;
+            SIMD::load(bytes, pos);
+            return SIMD::bitMask16(containsVector(bytes));
+        }
+#endif
+        UInt16 mask = 0;
+        for (size_t i = 0; i < BLOCK_SIZE; ++i)
+            mask |= static_cast<UInt16>(contains(pos[i]) << i);
+        return mask;
+    }
+
 private:
     static constexpr ptrdiff_t SCALAR_PREFIX = 16;
 

@@ -854,7 +854,7 @@ struct RegexpMaskedTokenizer final : public ITokenizerHelper<RegexpMaskedTokeniz
         for (size_t block = 0; block < length; block += ByteSetLookup::BLOCK_SIZE)
         {
             const size_t block_length = std::min<size_t>(length - block, ByteSetLookup::BLOCK_SIZE);
-            UInt32 separator_bits = 0;
+            UInt64 separator_bits = 0;
 
             if (block_length == ByteSetLookup::BLOCK_SIZE)
             {
@@ -863,12 +863,12 @@ struct RegexpMaskedTokenizer final : public ITokenizerHelper<RegexpMaskedTokeniz
             else
             {
                 for (size_t i = 0; i < block_length; ++i)
-                    separator_bits |= static_cast<UInt32>(separators.contains(data[block + i])) << i;
+                    separator_bits |= static_cast<UInt64>(separators.contains(data[block + i])) << (i * ByteSetLookup::MATCH_STRIDE);
             }
 
             while (separator_bits != 0)
             {
-                const size_t separator = block + std::countr_zero(separator_bits);
+                const size_t separator = block + std::countr_zero(separator_bits) / ByteSetLookup::MATCH_STRIDE;
                 separator_bits &= separator_bits - 1;
 
                 if (separator > token_start && on_base_token(token_start, separator))

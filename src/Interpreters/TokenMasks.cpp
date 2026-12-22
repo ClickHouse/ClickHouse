@@ -78,7 +78,7 @@ size_t skipBytes(const ByteSetLookup & set, const char * data, size_t length, si
 {
     if (pos + ByteSetLookup::BLOCK_SIZE <= length)
     {
-        const size_t run = std::countr_one(set.matchBlock(data + pos));
+        const size_t run = std::countr_one(set.matchBlockDense(data + pos));
         if (run < ByteSetLookup::BLOCK_SIZE)
             return pos + run;
         pos += ByteSetLookup::BLOCK_SIZE;
@@ -357,14 +357,14 @@ void classifyChunk(const char * data, size_t length, size_t begin, bool builtin,
         const char * pos = chunk + block;
         if (builtin)
         {
-            classes[DIGIT] |= static_cast<UInt64>(digit_chars.matchBlock(pos)) << block;
-            classes[HEX_DIGIT] |= static_cast<UInt64>(hex_digit_chars.matchBlock(pos)) << block;
-            classes[PATH_SEGMENT] |= static_cast<UInt64>(path_segment_chars.matchBlock(pos)) << block;
-            classes[SLASH] |= static_cast<UInt64>(slash_chars.matchBlock(pos)) << block;
-            classes[COLON] |= static_cast<UInt64>(colon_chars.matchBlock(pos)) << block;
+            classes[DIGIT] |= static_cast<UInt64>(digit_chars.matchBlockDense(pos)) << block;
+            classes[HEX_DIGIT] |= static_cast<UInt64>(hex_digit_chars.matchBlockDense(pos)) << block;
+            classes[PATH_SEGMENT] |= static_cast<UInt64>(path_segment_chars.matchBlockDense(pos)) << block;
+            classes[SLASH] |= static_cast<UInt64>(slash_chars.matchBlockDense(pos)) << block;
+            classes[COLON] |= static_cast<UInt64>(colon_chars.matchBlockDense(pos)) << block;
         }
         if (custom)
-            classes[CUSTOM_FIRST_BYTE] |= static_cast<UInt64>(custom->matchBlock(pos)) << block;
+            classes[CUSTOM_FIRST_BYTE] |= static_cast<UInt64>(custom->matchBlockDense(pos)) << block;
     }
 
     classes[CUSTOM_FIRST_BYTE] &= valid;
