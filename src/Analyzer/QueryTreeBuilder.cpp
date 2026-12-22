@@ -49,7 +49,6 @@
 #include <Analyzer/ArrayJoinNode.h>
 #include <Analyzer/JoinNode.h>
 #include <Analyzer/UnionNode.h>
-#include <Analyzer/Resolve/CaseInsensitiveResolution.h>
 
 #include <Core/Settings.h>
 
@@ -65,6 +64,7 @@ namespace Setting
 {
     extern const SettingsBool allow_experimental_shuffle_query;
     extern const SettingsBool any_join_distinct_right_table_keys;
+    extern const SettingsBool enable_case_insensitive_syntax;
     extern const SettingsJoinStrictness join_default_strictness;
     extern const SettingsBool enable_order_by_all;
     extern const SettingsBool use_variant_as_common_type;
@@ -186,7 +186,7 @@ private:
 
 QueryTreeBuilder::BuildState QueryTreeBuilder::getQueryBuildState(const ContextPtr & context) const
 {
-    return {.lower_case_identifiers = isCaseInsensitiveSyntaxSettingActive(context)};
+    return {.lower_case_identifiers = context->getSettingsRef()[Setting::enable_case_insensitive_syntax]};
 }
 
 Identifier QueryTreeBuilder::lowerIdentifier(Identifier identifier, BuildState state)

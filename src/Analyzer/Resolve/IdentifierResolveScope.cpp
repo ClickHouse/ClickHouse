@@ -12,6 +12,7 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsBool enable_case_insensitive_syntax;
     extern const SettingsBool group_by_use_nulls;
     extern const SettingsBool join_use_nulls;
 }
@@ -64,12 +65,7 @@ IdentifierResolveScope::IdentifierResolveScope(QueryTreeNodePtr scope_node_, Ide
         if (parent_scope && parent_scope->context)
             union_node->getMutableContext()->setDistributed(parent_scope->context->isDistributed());
         if (!allow_compound_table_identifier_qualification)
-        {
-            /// The table-namespaces marker must not flip the case decision the builder already made for this (sub)query.
-            bool read_as_written = union_node->getContext()->areIdentifiersReadAsWritten();
             union_node->getMutableContext()->setAllowCompoundTableIdentifierQualification(false);
-            union_node->getMutableContext()->setIdentifiersReadAsWritten(read_as_written);
-        }
         inheritSettingsDifferFromEnclosingScope(union_node->getMutableContext(), parent_scope);
 
         context = union_node->getContext();
@@ -79,12 +75,7 @@ IdentifierResolveScope::IdentifierResolveScope(QueryTreeNodePtr scope_node_, Ide
         if (parent_scope && parent_scope->context)
             query_node->getMutableContext()->setDistributed(parent_scope->context->isDistributed());
         if (!allow_compound_table_identifier_qualification)
-        {
-            /// The table-namespaces marker must not flip the case decision the builder already made for this (sub)query.
-            bool read_as_written = query_node->getContext()->areIdentifiersReadAsWritten();
             query_node->getMutableContext()->setAllowCompoundTableIdentifierQualification(false);
-            query_node->getMutableContext()->setIdentifiersReadAsWritten(read_as_written);
-        }
         inheritSettingsDifferFromEnclosingScope(query_node->getMutableContext(), parent_scope);
 
         context = query_node->getContext();
@@ -101,7 +92,7 @@ IdentifierResolveScope::IdentifierResolveScope(QueryTreeNodePtr scope_node_, Ide
 bool IdentifierResolveScope::isCaseInsensitiveSyntaxEnabled() const
 {
     /// One predicate over the context, the same the builder used to lower-case the tree.
-    return isCaseInsensitiveSyntaxSettingActive(context);
+    return context->getSettingsRef()[Setting::enable_case_insensitive_syntax];
 }
 
 [[maybe_unused]] const IdentifierResolveScope * IdentifierResolveScope::getNearestQueryScope() const

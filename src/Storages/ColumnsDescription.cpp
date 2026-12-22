@@ -75,6 +75,7 @@ namespace DB
 
 namespace Setting
 {
+    extern const SettingsBool enable_case_insensitive_syntax;
 }
 
 namespace ErrorCodes
@@ -1645,6 +1646,8 @@ std::optional<Block> validateDefaultsWithAnalyzer(ASTPtr default_expr_list, cons
     auto execution_context = Context::createCopy(context);
     /// Column defaults are stored SQL: read table names in them as written.
     execution_context->setAllowCompoundTableIdentifierQualification(false);
+    if (execution_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+        execution_context->setSetting("enable_case_insensitive_syntax", false);
 
     NameSet table_column_names;
     table_column_names.reserve(all_columns.size());

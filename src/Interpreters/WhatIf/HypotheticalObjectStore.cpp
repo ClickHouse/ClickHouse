@@ -4,7 +4,6 @@
 #include <AggregateFunctions/Combinators/AggregateFunctionCombinatorFactory.h>
 #include <Analyzer/MatcherNode.h>
 #include <Analyzer/QueryTreeBuilder.h>
-#include <Analyzer/Resolve/CaseInsensitiveResolution.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/ExpressionActions.h>
@@ -23,8 +22,15 @@
 
 #include <fmt/ranges.h>
 
+#include <Core/Settings.h>
+
 namespace DB
 {
+
+namespace Setting
+{
+    extern const SettingsBool enable_case_insensitive_syntax;
+}
 
 namespace ErrorCodes
 {
@@ -238,7 +244,13 @@ HypotheticalBinding bindDefinition(
     for (const auto & name : required_columns)
         bindColumn(name, columns, binding);
     /// The matchers are built from AST names and compared with real columns: read the names as written.
-    auto build_context = copyContextReadingIdentifiersAsWritten(context);
+    ContextPtr build_context = context;
+    if (context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+    {
+        auto context_copy = Context::createCopy(context);
+        context_copy->setSetting("enable_case_insensitive_syntax", false);
+        build_context = std::move(context_copy);
+    }
     bindNames(*definition, columns, build_context, {}, binding);
     bindExpansions(definition, columns, build_context, binding);
     for (const auto & [matcher, names] : binding.expansions)

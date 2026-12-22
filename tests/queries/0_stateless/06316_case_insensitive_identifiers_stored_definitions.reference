@@ -54,3 +54,7 @@ Id	UserName
 1
 1
 -- a column used by an unfinished mutation cannot be dropped
+-- view() follows the setting as an argument and is read as written in a stored view
+1
+-- the value of the setting inside a stored body
+true	false

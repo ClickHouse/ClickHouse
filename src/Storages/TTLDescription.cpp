@@ -61,6 +61,12 @@
 
 namespace DB
 {
+
+namespace Setting
+{
+    extern const SettingsBool enable_case_insensitive_syntax;
+}
+
 namespace ErrorCodes
 {
 extern const int BAD_ARGUMENTS;
@@ -1220,6 +1226,8 @@ ContextPtr getTTLExpressionContext(const ContextPtr & context)
     if (!same_settings)
         ttl_context->setSettings(global_settings);
     ttl_context->setAllowCompoundTableIdentifierQualification(false);
+    if (ttl_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+        ttl_context->setSetting("enable_case_insensitive_syntax", false);
     return ttl_context;
 }
 

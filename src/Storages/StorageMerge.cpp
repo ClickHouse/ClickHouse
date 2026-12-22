@@ -122,6 +122,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool distributed_aggregation_memory_efficient;
+    extern const SettingsBool enable_case_insensitive_syntax;
     extern const SettingsSeconds lock_acquire_timeout;
     extern const SettingsFloat max_streams_multiplier_for_merge_tables;
     extern const SettingsUInt64 merge_table_max_tables_to_look_for_schema_inference;
@@ -1616,6 +1617,8 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
             modified_context->forkDistributedPlanLocalObject();
             /// A child is read by its bound identity: names generated for it and its stored definitions are read as written.
             modified_context->setAllowCompoundTableIdentifierQualification(false);
+            if (modified_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+                modified_context->setSetting("enable_case_insensitive_syntax", false);
             /// See `getChildPlanOptimizationSettings`: a child plan must never use parallel
             /// replicas. The setting is cleared in the context as well, because the
             /// parallel-replicas conversion re-checks `canUseParallelReplicasOnInitiator` against

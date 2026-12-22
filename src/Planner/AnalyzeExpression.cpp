@@ -12,7 +12,6 @@
 #include <Analyzer/InDepthQueryTreeVisitor.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/QueryTreeBuilder.h>
-#include <Analyzer/Resolve/CaseInsensitiveResolution.h>
 #include <Analyzer/Resolve/QueryAnalyzer.h>
 #include <Analyzer/TableNode.h>
 #include <Analyzer/UnionNode.h>
@@ -55,9 +54,16 @@
 #include <algorithm>
 #include <unordered_map>
 
+#include <Core/Settings.h>
+
 
 namespace DB
 {
+
+namespace Setting
+{
+    extern const SettingsBool enable_case_insensitive_syntax;
+}
 
 namespace ErrorCodes
 {
@@ -306,7 +312,8 @@ static CoreAnalysisResult buildExpressionCoreDAG(
 
     auto execution_context = Context::createCopy(context);
     /// A DDL expression is case-sensitive: read its identifiers as written.
-    execution_context->setIdentifiersReadAsWritten(true);
+    if (execution_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+        execution_context->setSetting("enable_case_insensitive_syntax", false);
 
     /// `rewrite_in_to_join` turns `x IN (SELECT ...)` into a correlated `EXISTS`, whose subquery
     /// only the planner of a whole query can execute. Standalone actions are executed on a block

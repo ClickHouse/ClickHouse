@@ -5,7 +5,6 @@
 #include <Core/Settings.h>
 #include <Analyzer/Utils.h>
 #include <Analyzer/QueryTreeBuilder.h>
-#include <Analyzer/Resolve/CaseInsensitiveResolution.h>
 #include <Interpreters/MutationsInterpreter.h>
 #include <Parsers/ASTAlterQuery.h>
 #include <Parsers/ASTAssignment.h>
@@ -40,6 +39,7 @@ namespace FailPoints
 
 namespace Setting
 {
+    extern const SettingsBool enable_case_insensitive_syntax;
     extern const SettingsSeconds lock_acquire_timeout;
     extern const SettingsUpdateParallelMode update_parallel_mode;
 }
@@ -425,7 +425,13 @@ UpdateAffectedColumns getUpdateAffectedColumns(const MutationCommands & commands
     UpdateAffectedColumns res;
 
     /// The "used" identifier names are compared with the real "updated" column names: read them as written.
-    auto build_context = copyContextReadingIdentifiersAsWritten(context);
+    ContextPtr build_context = context;
+    if (context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+    {
+        auto context_copy = Context::createCopy(context);
+        context_copy->setSetting("enable_case_insensitive_syntax", false);
+        build_context = std::move(context_copy);
+    }
 
     for (const auto & command : commands)
     {

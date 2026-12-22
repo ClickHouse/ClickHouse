@@ -34,6 +34,11 @@
 namespace DB
 {
 
+namespace Setting
+{
+    extern const SettingsBool enable_case_insensitive_syntax;
+}
+
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
@@ -274,6 +279,8 @@ ContextMutablePtr ClickHouseDictionarySource::createQueryContext() const
         query_context->setInitiatorVersionIfUnset();
         /// The source query is stored in the dictionary definition: its table names are read as written.
         query_context->setAllowCompoundTableIdentifierQualification(false);
+        if (query_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+            query_context->setSetting("enable_case_insensitive_syntax", false);
         return query_context;
     }
 
@@ -488,6 +495,8 @@ void registerDictionarySourceClickHouse(DictionarySourceFactory & factory)
         context->applySettingsChanges(settings_changes);
         /// The source query is stored in the dictionary definition: its table names are read as written.
         context->setAllowCompoundTableIdentifierQualification(false);
+        if (context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+            context->setSetting("enable_case_insensitive_syntax", false);
 
         String dictionary_name = config.getString(".dictionary.name", "");
         String dictionary_database = config.getString(".dictionary.database", "");

@@ -130,8 +130,6 @@ static std::optional<EvaluateConstantExpressionColumnResult> evaluateConstantExp
         result_name = ast->formatForLogging();
 
         auto execution_context = Context::createCopy(context);
-        /// A constant expression (e.g. a table function argument) is read as written.
-        execution_context->setIdentifiersReadAsWritten(true);
         auto expression = buildQueryTree(ast, execution_context);
 
         ColumnsDescription fake_column_descriptions(source_columns);

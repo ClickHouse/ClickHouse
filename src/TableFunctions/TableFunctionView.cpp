@@ -52,14 +52,9 @@ ColumnsDescription TableFunctionView::getActualTableStructure(ContextPtr context
     chassert(create.children.size() == 1);
     chassert(create.children[0]->as<ASTSelectWithUnionQuery>());
 
-    /// The query argument is a part of the calling query, unless the call creates a table. A `view(...)` nested in a stored
-    /// body (read as written) inherits that, so its identifiers are not lower-cased although it is a table function argument.
-    auto subquery_context = Context::createCopy(context);
-    const bool read_as_written = creates_table || context->areIdentifiersReadAsWritten();
-    subquery_context->setAllowCompoundTableIdentifierQualification(!creates_table);
-    subquery_context->setIdentifiersReadAsWritten(read_as_written);
+    /// The query argument is a part of the calling query, unless the call creates a table.
     SharedHeader sample_block = InterpreterSelectQueryAnalyzer::getSampleBlock(
-        create.children[0], subquery_context, SelectQueryOptions());
+        create.children[0], context, SelectQueryOptions().allowCompoundTableIdentifierQualification(!creates_table));
 
     return ColumnsDescription(sample_block->getNamesAndTypesList());
 }

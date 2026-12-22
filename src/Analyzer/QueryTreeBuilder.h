@@ -15,7 +15,7 @@ namespace DB
   * AST that represent expression ASTIdentifier, ASTAsterisk, ASTLiteral, ASTFunction.
   *
   * For QUERY and UNION nodes contexts are created with respect to specified SETTINGS.
-  * Identifiers and aliases are lower-cased iff `isCaseInsensitiveSyntaxSettingActive(context)`.
+  * Identifiers and aliases are lower-cased iff `enable_case_insensitive_syntax` is set in `context`.
   */
 QueryTreeNodePtr buildQueryTree(ASTPtr query, ContextPtr context);
 

@@ -6737,13 +6737,13 @@ void QueryAnalyzer::resolveTableFunction(QueryTreeNodePtr & table_function_node,
         }
     }
 
-    /// A stored body (read as written) resolves the tables of its table functions, including a `view(...)` subquery, as
-    /// written too, but the table function is resolved with the query context, which does not carry that marker.
-    if (scope_context->getSettingsRef()[Setting::enable_case_insensitive_syntax]
-        && scope_context->areIdentifiersReadAsWritten() && !execution_context->areIdentifiersReadAsWritten())
+    /// A stored body (the setting is off) resolves the tables of its table functions, including a `view(...)` subquery,
+    /// as written too, but the table function is resolved with the query context, which may still have the setting on.
+    if (!scope_context->getSettingsRef()[Setting::enable_case_insensitive_syntax]
+        && execution_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
     {
         auto read_as_written_context = Context::createCopy(execution_context);
-        read_as_written_context->setIdentifiersReadAsWritten(true);
+        read_as_written_context->setSetting("enable_case_insensitive_syntax", false);
         execution_context = std::move(read_as_written_context);
     }
 

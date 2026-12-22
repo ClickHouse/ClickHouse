@@ -9,6 +9,7 @@ DROP TABLE IF EXISTS t_dist;
 DROP TABLE IF EXISTS t_dist2;
 DROP TABLE IF EXISTS lowt;
 DROP VIEW IF EXISTS v_base;
+DROP VIEW IF EXISTS vc;
 
 SET enable_case_insensitive_syntax = 1;
 SET prefer_localhost_replica = 0;
@@ -137,6 +138,14 @@ SELECT * FROM vj;
 SELECT j.Abc.:Int64 FROM cluster('test_shard_localhost', currentDatabase(), tj2);
 SELECT j.abc FROM cluster('test_shard_localhost', currentDatabase(), tj) SETTINGS prefer_localhost_replica = 1;
 
+SELECT '-- a stored view over a remote table is read as written on the shard too';
+-- The view body resolves its colliding auto-aliases on the initiator; the resolved text reaches the shard,
+-- which does not re-apply the setting to it, so it does not fail with `MULTIPLE_EXPRESSIONS_FOR_ALIAS`.
+CREATE VIEW vc AS SELECT countIf(name = 'A'), countIf(name = 'a') FROM remote('127.0.0.2', currentDatabase(), 'lowt');
+SELECT * FROM vc;
+SELECT * FROM vc SETTINGS enable_case_insensitive_syntax = 0;
+
+DROP VIEW vc;
 DROP VIEW vj;
 DROP TABLE dj;
 DROP TABLE tj2;

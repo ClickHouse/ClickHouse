@@ -53,7 +53,6 @@
 #include <Analyzer/ConstantNode.h>
 #include <Analyzer/ColumnNode.h>
 #include <Analyzer/FunctionNode.h>
-#include <Analyzer/Resolve/CaseInsensitiveResolution.h>
 #include <Analyzer/TableNode.h>
 #include <Analyzer/TableFunctionNode.h>
 #include <Analyzer/QueryNode.h>
@@ -142,6 +141,7 @@ namespace Setting
     extern const SettingsBool apply_mutations_on_fly;
     extern const SettingsBool apply_patch_parts;
     extern const SettingsUInt64 automatic_parallel_replicas_mode;
+    extern const SettingsBool enable_case_insensitive_syntax;
     extern const SettingsBool optimize_trivial_view_pushdown_to_distributed;
     extern const SettingsUInt64 distributed_group_by_no_merge;
     extern const SettingsBool optimize_skip_unused_shards;
@@ -1261,7 +1261,7 @@ void parseAdditionalFilterAstIfNeeded(const StoragePtr & storage,
 
     /// With `enable_case_insensitive_syntax` the alias and the table name of the query are lower-cased, so the key of the
     /// setting is matched ignoring case too; otherwise the filter would silently not apply to a mixed-case table or alias.
-    const bool ignore_case = isCaseInsensitiveSyntaxSettingActive(query_context);
+    const bool ignore_case = query_context->getSettingsRef()[Setting::enable_case_insensitive_syntax];
     auto names_equal = [ignore_case](std::string_view a, std::string_view b)
     {
         return ignore_case ? equalsCaseInsensitive(a, b) : a == b;
@@ -1843,8 +1843,9 @@ void pushOrderByIntoView(
 
         /// As in `getViewContext`: only the query of a table function such as `view` is not a stored definition.
         view_context->setAllowCompoundTableIdentifierQualification(view && view->isQueryTableFunctionArgument());
-        /// A stored body is read as written; a `view(...)` argument inherits what its caller is.
-        view_context->setIdentifiersReadAsWritten(!(view && view->isQueryTableFunctionArgument()) || query_context->areIdentifiersReadAsWritten());
+        /// A stored body is read as written; a `view(...)` argument follows the setting (inherited through the context).
+        if (!(view && view->isQueryTableFunctionArgument()) && view_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+            view_context->setSetting("enable_case_insensitive_syntax", false);
 
         /// The injected inner `ORDER BY`/`LIMIT` is analyzed and executed under the
         /// view's effective context (`getSQLSecurityOverriddenContext`), not the outer

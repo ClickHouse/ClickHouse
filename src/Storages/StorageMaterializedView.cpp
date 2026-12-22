@@ -70,6 +70,7 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsBool enable_case_insensitive_syntax;
     extern const SettingsSeconds lock_acquire_timeout;
     extern const SettingsUInt64 log_queries_cut_to_length;
 }
@@ -856,6 +857,8 @@ ContextMutablePtr StorageMaterializedView::createRefreshContext(const String & l
     auto refresh_context = view_metadata->getSQLSecurityOverriddenContext(table_context, &client_info);
     /// The view query is stored SQL: read table names in it as written.
     refresh_context->setAllowCompoundTableIdentifierQualification(false);
+    if (refresh_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+        refresh_context->setSetting("enable_case_insensitive_syntax", false);
     /// For `SQL SECURITY DEFINER`, `getSQLSecurityOverriddenContext` fills the empty user names in
     /// the context's `ClientInfo` with the definer. Do not assign the local `client_info` copy to
     /// the context: `setClientInfo` replaces the whole struct and would wipe that identity out.

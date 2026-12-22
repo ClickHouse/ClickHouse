@@ -58,7 +58,6 @@
 #include <Analyzer/Identifier.h>
 #include <Analyzer/ListNode.h>
 #include <Analyzer/QueryTreeBuilder.h>
-#include <Analyzer/Resolve/CaseInsensitiveResolution.h>
 #include <Analyzer/QueryTreePassManager.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/Resolve/IdentifierResolver.h>
@@ -95,6 +94,7 @@ namespace Setting
 {
     extern const SettingsBool allow_nondeterministic_mutations;
     extern const SettingsBool analyzer_compatibility_prefer_alias_over_subcolumn;
+    extern const SettingsBool enable_case_insensitive_syntax;
     extern const SettingsBool prefer_column_name_to_alias;
     extern const SettingsUInt64 interactive_delay;
     extern const SettingsNonZeroUInt64 max_block_size;
@@ -274,7 +274,13 @@ QueryTreeNodePtr prepareQueryAffectedQueryTree(
     if (result == QueryAffectedResult::DeletedRowsByCommands)
         ast->as<ASTSelectQuery &>().select()->children = {makeDeletedRowsByCommandsExpression(commands, storage, context)};
     /// Mutation commands are stored SQL: read their identifiers as written.
-    auto build_context = copyContextReadingIdentifiersAsWritten(context);
+    ContextPtr build_context = context;
+    if (context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+    {
+        auto context_copy = Context::createCopy(context);
+        context_copy->setSetting("enable_case_insensitive_syntax", false);
+        build_context = std::move(context_copy);
+    }
     auto query_tree = buildQueryTree(ast, build_context);
 
     auto & query_node = query_tree->as<QueryNode &>();
@@ -923,6 +929,8 @@ MutationsInterpreter::MutationsInterpreter(
     new_context->setSetting("enable_parallel_replicas", Field(0));
     /// Mutation commands are stored SQL: read table names in them as written.
     new_context->setAllowCompoundTableIdentifierQualification(false);
+    if (new_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+        new_context->setSetting("enable_case_insensitive_syntax", false);
     /// A mutation runs locally, its set subqueries too.
     new_context->setSetting("make_distributed_plan", Field(0));
     /// `JOIN` -> `IN` in a set subquery would make the right side of the join the source of a new set,
@@ -3235,6 +3243,8 @@ std::optional<String> MutationsInterpreter::findNonDeterministicVirtualColumn(
                 auto analysis_context = Context::createCopy(context);
                 /// Read table names in the mutation as written, like its execution does.
                 analysis_context->setAllowCompoundTableIdentifierQualification(false);
+                if (analysis_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+                    analysis_context->setSetting("enable_case_insensitive_syntax", false);
                 analysis_context->setSetting("analyzer_compatibility_prefer_alias_over_subcolumn", name_resolution_settings.prefer_alias_over_subcolumn);
                 analysis_context->setSetting("prefer_column_name_to_alias", name_resolution_settings.prefer_column_name_to_alias);
 

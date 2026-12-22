@@ -67,7 +67,6 @@
 
 #include <Analyzer/QueryTreeBuilder.h>
 #include <Analyzer/QueryTreePassManager.h>
-#include <Analyzer/Resolve/CaseInsensitiveResolution.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/TableNode.h>
 #include <Analyzer/UnionNode.h>
@@ -80,6 +79,7 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsBool enable_case_insensitive_syntax;
     extern const SettingsSetOperationMode except_default_mode;
     extern const SettingsBool extremes;
     extern const SettingsBool final;
@@ -421,8 +421,9 @@ ContextMutablePtr getViewContext(
     view_context->setIsViewInnerQuery(true);
     /// The query of a table function such as `view` is a part of the query that calls it, not a stored definition.
     view_context->setAllowCompoundTableIdentifierQualification(view->isQueryTableFunctionArgument());
-    /// A stored body is read as written; a `view(...)` argument inherits what its caller is.
-    view_context->setIdentifiersReadAsWritten(!view->isQueryTableFunctionArgument() || context->areIdentifiersReadAsWritten());
+    /// A stored body is read as written; a `view(...)` argument follows the setting (inherited through the context).
+    if (!view->isQueryTableFunctionArgument() && view_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+        view_context->setSetting("enable_case_insensitive_syntax", false);
     return view_context;
 }
 
@@ -806,7 +807,13 @@ StoragePtr StorageView::getUnderlyingMergeTreeStorageForParallelReplicas(const C
     auto inner_query_ast = metadata_snapshot->getSelectQuery().inner_query;
 
     /// A stored view body reads its names as written; only the query of a table function such as `view` is query text.
-    ContextPtr build_context = query_is_table_function_argument ? context : copyContextReadingIdentifiersAsWritten(context);
+    ContextPtr build_context = context;
+    if (!query_is_table_function_argument && context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+    {
+        auto context_copy = Context::createCopy(context);
+        context_copy->setSetting("enable_case_insensitive_syntax", false);
+        build_context = std::move(context_copy);
+    }
 
     QueryTreeNodePtr inner_query_tree;
     try
@@ -1355,6 +1362,8 @@ ContextPtr StorageView::getViewSubqueryContext(ContextPtr context, const Storage
     view_context->setIsViewInnerQuery(true);
     /// The view body is stored SQL: read table names in it as written.
     view_context->setAllowCompoundTableIdentifierQualification(false);
+    if (view_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+        view_context->setSetting("enable_case_insensitive_syntax", false);
     return view_context;
 }
 

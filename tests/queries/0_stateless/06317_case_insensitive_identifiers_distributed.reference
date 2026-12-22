@@ -84,3 +84,6 @@ Id	UserName	id
 1
 1
 2
+-- a stored view over a remote table is read as written on the shard too
+1	1
+1	1

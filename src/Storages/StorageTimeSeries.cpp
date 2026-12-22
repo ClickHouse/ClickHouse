@@ -65,6 +65,7 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsBool enable_case_insensitive_syntax;
     extern const SettingsBool enable_time_series_table;
 }
 
@@ -921,6 +922,8 @@ void StorageTimeSeries::readImpl(
     auto read_context = Context::createCopy(local_context);
     /// The generated query names resolved tables: they are read as written.
     read_context->setAllowCompoundTableIdentifierQualification(false);
+    if (read_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+        read_context->setSetting("enable_case_insensitive_syntax", false);
     read_context->applySettingsChanges(getSettingsForSelectFromTimeSeries(*getStorageSettings(), query_info.isFinal()));
 
     NameSet requested_columns{column_names.begin(), column_names.end()};

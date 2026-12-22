@@ -8,11 +8,9 @@
 
 #include <Common/Exception.h>
 #include <Common/StringUtils.h>
-#include <Core/Settings.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/IDataType.h>
 #include <DataTypes/NestedUtils.h>
-#include <Interpreters/Context.h>
 #include <Parsers/ASTIdentifier.h>
 
 #include <fmt/ranges.h>
@@ -22,29 +20,9 @@
 namespace DB
 {
 
-namespace Setting
-{
-    extern const SettingsBool enable_case_insensitive_syntax;
-}
-
 namespace ErrorCodes
 {
     extern const int AMBIGUOUS_IDENTIFIER;
-}
-
-bool isCaseInsensitiveSyntaxSettingActive(const ContextPtr & context)
-{
-    return context->getSettingsRef()[Setting::enable_case_insensitive_syntax]
-        && !context->areIdentifiersReadAsWritten();
-}
-
-ContextPtr copyContextReadingIdentifiersAsWritten(const ContextPtr & context)
-{
-    if (!isCaseInsensitiveSyntaxSettingActive(context))
-        return context;
-    auto copy = Context::createCopy(context);
-    copy->setIdentifiersReadAsWritten(true);
-    return copy;
 }
 
 namespace

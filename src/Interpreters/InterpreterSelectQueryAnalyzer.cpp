@@ -69,6 +69,7 @@ namespace Setting
 {
 extern const SettingsUInt64 allow_experimental_parallel_reading_from_replicas;
 extern const SettingsUInt64 automatic_parallel_replicas_mode;
+extern const SettingsBool enable_case_insensitive_syntax;
 extern const SettingsBool inject_random_order_for_select_without_order_by;
 extern const SettingsParallelReplicasMode parallel_replicas_mode;
 extern const SettingsBool use_concurrency_control;
@@ -158,7 +159,13 @@ ContextMutablePtr buildContext(const ContextPtr & context, const SelectQueryOpti
             Block{{DataTypeUInt32().createColumnConst(1, *select_query_options.shard_count), make_intrusive<DataTypeUInt32>(), "_shard_count"}});
 
     if (select_query_options.allow_compound_table_identifier_qualification)
+    {
         result_context->setAllowCompoundTableIdentifierQualification(*select_query_options.allow_compound_table_identifier_qualification);
+        /// A stored/resolved text (the flag is false) is read as written: the setting no longer applies to it.
+        if (!*select_query_options.allow_compound_table_identifier_qualification
+            && result_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
+            result_context->setSetting("enable_case_insensitive_syntax", false);
+    }
 
     const auto & settings = result_context->getSettingsRef();
     // If `automatic_parallel_replicas_mode` is not zero, the heuristic for automatic parallel replicas decides whether

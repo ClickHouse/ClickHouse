@@ -17,6 +17,7 @@ DROP TABLE IF EXISTS tbmixed_l;
 DROP TABLE IF EXISTS t_chk;
 DROP TABLE IF EXISTS t_chk_mixed;
 DROP TABLE IF EXISTS t_drop;
+DROP VIEW IF EXISTS vs;
 DROP ROW POLICY IF EXISTS t_rp_pol ON t_rp;
 
 SET enable_case_insensitive_syntax = 1;
@@ -129,6 +130,15 @@ ALTER TABLE t_drop UPDATE s = 'x' WHERE Mixed = 1 SETTINGS mutations_sync = 0;
 ALTER TABLE t_drop DROP COLUMN Mixed SETTINGS alter_sync = 0; -- { serverError BAD_ARGUMENTS }
 SYSTEM START MERGES t_drop;
 
+SELECT '-- view() follows the setting as an argument and is read as written in a stored view';
+-- A `view(...)` argument of the running query follows the setting: `X` is lower-cased, so `x` resolves.
+SELECT x FROM view(SELECT 1 AS X);
+
+SELECT '-- the value of the setting inside a stored body';
+-- A stored body is read as written: the setting is off inside it, so `getSetting` returns `false` there.
+CREATE VIEW vs AS SELECT getSetting('enable_case_insensitive_syntax') AS v;
+SELECT getSetting('enable_case_insensitive_syntax'), (SELECT v FROM vs);
+
 DROP TABLE t_chk;
 DROP TABLE t_chk_mixed;
 DROP TABLE t_drop;
@@ -144,3 +154,4 @@ DROP TABLE t_dist;
 DROP TABLE t_rp;
 DROP TABLE TbMixed;
 DROP TABLE tbmixed_l;
+DROP VIEW vs;
