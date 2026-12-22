@@ -67,6 +67,7 @@ SCANNED_TREES=(
     "$SOURCE_ROOT/src/Formats"
     "$SOURCE_ROOT/src/WindowFunctions"
     "$SOURCE_ROOT/src/Storages/ObjectStorage/StorageObjectStorageDefinitions.h"
+    "$SOURCE_ROOT/src/Core/Streaming/StreamColumns.cpp"
 )
 
 # A missing path is a nonzero grep just like an empty match set is, and the
@@ -334,6 +335,15 @@ done >> "$LABEL_FRAGMENTS_FILE"
         "$SOURCE_ROOT/src/AggregateFunctions" \
         "$SOURCE_ROOT/src/TableFunctions" \
         | tr '\0' '\n' | optional_grep -aoE '"[^"]+"' | tr -d '"' | identifiers_only
+
+    # Names of the stream column accessor functions (timeAttribute, ...),
+    # registered as factory.registerFunction(getStreamColumnAccessorName(
+    # StreamColumn::TimeAttribute), ...): the helper returns them from a switch,
+    # which the brace-free helper pass above does not match.
+    awk '/getStreamColumnAccessorName\(/, /^}/' \
+        "$SOURCE_ROOT/src/Core/Streaming/StreamColumns.cpp" \
+        | optional_grep -aoE 'return[[:space:]]+"[^"]+"' \
+        | optional_grep -aoE '"[^"]+"' | tr -d '"' | identifiers_only
 
     # Functions, aliases and data type families registered with a string
     # literal, e.g. factory.registerAlias("SUBSTRING", ...), including calls
