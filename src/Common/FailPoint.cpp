@@ -22,6 +22,7 @@ namespace DB
     ONCE(parquet_read_manager_throw_after_row_group_read) \
     ONCE(reattach_tables_throw_after_detach) \
     REGULAR(replicated_queue_unfail_entries) \
+    REGULAR(projection_calculation_ignore_lightweight_delete_mask) \
     REGULAR(ldap_access_storage_fail_role_reconciliation_after_first_user) \
     REGULAR(executing_graph_add_node_fail) \
     ONCE(transaction_metadata_store_fail) \
@@ -35,7 +36,10 @@ namespace DB
     ONCE(local_directory_sync_fail) \
     ONCE(replicated_merge_tree_insert_quorum_fail_0) \
     REGULAR(replicated_merge_tree_commit_zk_fail_when_recovering_from_hw_fault) \
+    REGULAR(rmt_dedup_conflict_node_missing) \
+    REGULAR(rmt_dedup_cache_keeps_vanished_hash) \
     REGULAR(rmt_dedup_conflict_part_name_missing) \
+    REGULAR(rmt_delay_dedup_conflict_resolution) \
     REGULAR(replicas_status_replica_turns_readonly) \
     REGULAR(parallel_sync_paths_fail_fsync) \
     REGULAR(deduplication_log_fail_durable_drop_sync) \
@@ -148,7 +152,9 @@ namespace DB
     REGULAR(file_cache_stall_free_space_ratio_keeping_thread) \
     PAUSEABLE(file_cache_pause_before_do_eviction) \
     PAUSEABLE(file_cache_pause_eviction_with_locked_key) \
+    PAUSEABLE_ONCE(file_cache_background_eviction_pause_after_push) \
     PAUSEABLE_ONCE(file_cache_slru_pause_promotion_before_downgrade) \
+    PAUSEABLE_ONCE(file_cache_pause_free_space_keeping_after_size_read) \
     PAUSEABLE(file_segment_pause_before_write) \
     PAUSEABLE(remote_fs_gather_pause_in_read) \
     PAUSEABLE(plain_object_storage_pause_on_file_copy) \
@@ -181,6 +187,7 @@ namespace DB
     REGULAR(check_table_query_delay_for_part) \
     ONCE(check_table_inject_retryable_zk_error) \
     ONCE(check_table_inject_shutdown_abort) \
+    ONCE(check_table_inject_no_keeper) \
     ONCE(check_table_inject_part_check_cancelled) \
     REGULAR(database_catalog_throw_on_table_shutdown) \
     REGULAR(database_catalog_throw_on_table_prepare_shutdown) \
@@ -220,6 +227,7 @@ namespace DB
     PAUSEABLE_ONCE(rmt_mutation_prune_pause_before_block_allocation) \
     PAUSEABLE_ONCE(smt_mutation_prune_pause_before_block_allocation) \
     PAUSEABLE_ONCE(rmt_mutation_prune_pause_before_zk_partition_list) \
+    PAUSEABLE_ONCE(rmt_commit_part_pause_before_multi) \
     PAUSEABLE_ONCE(rmt_mutate_pause_before_wait) \
     PAUSEABLE_ONCE(kafka2_remove_zk_before_get_children) \
     PAUSEABLE_ONCE(kafka2_remove_zk_before_final_multi) \
@@ -343,10 +351,12 @@ namespace DB
     REGULAR(pulling_async_pipeline_executor_delay_first_pull) \
     REGULAR(slowdown_skip_index_read_result_build) \
     REGULAR(slowdown_index_analysis_per_part) \
+    REGULAR(slowdown_vector_similarity_index_load) \
     ONCE(iceberg_writes_cleanup) \
     PAUSEABLE_ONCE(iceberg_writes_pause_before_commit) \
     ONCE(iceberg_writes_lose_metadata_commit_response) \
     ONCE(iceberg_writes_lose_metadata_commit_request) \
+    ONCE(iceberg_writes_lose_statistics_write_response) \
     ONCE(iceberg_mutation_lose_metadata_commit_response) \
     ONCE(iceberg_mutation_lose_metadata_commit_request) \
     PAUSEABLE_ONCE(glue_catalog_pause_before_update_table) \
@@ -366,6 +376,7 @@ namespace DB
     ONCE(backup_from_snapshot_fail_before_batch_checkpoint) \
     ONCE(backup_from_snapshot_fail_before_manifest_init) \
     ONCE(backup_from_snapshot_fail_before_progress_cleanup) \
+    ONCE(backup_fail_writing_file) \
     ONCE(backup_fail_before_writing_metadata) \
     ONCE(backup_fail_after_writing_encryption_config) \
     ONCE(backup_fail_lock_file_check_after_creation) \
@@ -374,6 +385,7 @@ namespace DB
     ONCE(backup_fail_lock_file_write_after_open) \
     ONCE(backup_fail_reading_archive_size) \
     ONCE(backup_coordination_finish_zk_fail_before_op) \
+    REGULAR(backup_coordination_prepare_memory_limit_exceeded) \
     PAUSEABLE_ONCE(backup_pause_before_lock_file_creation) \
     PAUSEABLE_ONCE(backup_pause_after_lock_file_creation) \
     PAUSEABLE(backup_pause_before_reading_file_contents) \
@@ -382,9 +394,11 @@ namespace DB
     PAUSEABLE(backup_from_snapshot_pause_before_holder_multi) \
     PAUSEABLE(backup_from_snapshot_pause_before_mount_parent_removal) \
     PAUSEABLE(backup_from_snapshot_pause_before_collecting_snapshot_file) \
+    PAUSEABLE_ONCE(backup_pause_before_writing_file) \
     PAUSEABLE_ONCE(backup_pause_on_start) \
     PAUSEABLE_ONCE(restore_pause_on_start) \
     PAUSEABLE_ONCE(restore_pause_before_data_restore_tasks) \
+    ONCE(backup_metadata_finder_fail_to_track_task) \
     PAUSEABLE_ONCE(backups_pause_before_publishing_progress) \
     REGULAR(backups_hold_registration_until_ddl_worker_stops) \
     PAUSEABLE_ONCE(restore_pause_before_publishing_final_progress) \
@@ -409,6 +423,7 @@ namespace DB
     PAUSEABLE_ONCE(merge_checkpoint_pause_before_column_commit) \
     REGULAR(mutate_task_random_sleep_in_prepare) \
     PAUSEABLE(merge_task_projection_stage_pause) \
+    PAUSEABLE(merge_task_pause_after_temporary_directory_created) \
     PAUSEABLE_ONCE(merge_text_indexes_task_pause_before_reading_headers) \
     PAUSEABLE(merge_mutate_task_pause_after_part_handoff) \
     REGULAR(merge_task_throw_while_preparing_next_column) \
@@ -470,6 +485,10 @@ namespace DB
     REGULAR(lightweight_show_tables) \
     REGULAR(smt_part_update_duplicated_part) \
     REGULAR(check_database_datalake_negative) \
+    REGULAR(rest_catalog_create_namespace_http_error) \
+    REGULAR(rest_catalog_skip_namespace_existence_check) \
+    ONCE(rest_catalog_lose_request_response) \
+    REGULAR(rest_catalog_update_schema_http_error) \
     REGULAR(restart_replica_fail_after_detach) \
     REGULAR(database_replicated_force_metadata_digest_check) \
     ONCE(oom_canary_force_oom_evidence) \
@@ -481,6 +500,8 @@ namespace DB
     REGULAR(datalake_paimon_list_page_size_one) \
     REGULAR(datalake_simulate_missing_table_state) \
     PAUSEABLE_ONCE(drop_database_before_exclusive_ddl_lock) \
+    ONCE(drop_table_fail_before_metadata_drop) \
+    ONCE(drop_table_fail_after_metadata_drop) \
     PAUSEABLE_ONCE(rename_database_after_dependency_check) \
     PAUSEABLE_ONCE(rename_table_pause_after_locks) \
     PAUSEABLE_ONCE(create_or_replace_before_rename) \
@@ -495,6 +516,7 @@ namespace DB
     PAUSEABLE(database_catalog_drop_finally_after_notify) \
     REGULAR(storage_merge_tree_background_schedule_merge_fail) \
     ONCE(mt_skip_scheduling_merge_once) \
+    REGULAR(mt_background_executor_pretend_busy) \
     ONCE(mt_drop_selected_ttl_merge_once) \
     ONCE(mt_fail_selected_merge_before_start_once) \
     REGULAR(patch_parts_reverse_column_order) \
@@ -510,6 +532,7 @@ namespace DB
     PAUSEABLE_ONCE(unique_key_delete_pause_before_commit) \
     PAUSEABLE_ONCE(unique_key_insert_pause_before_commit) \
     PAUSEABLE_ONCE(unique_key_merge_pause_before_commit) \
+    ONCE(unique_key_merge_throw_before_publish) \
     ONCE(attach_to_group_failure) \
     ONCE(thread_group_switcher_post_attach_failure) \
     REGULAR(tx_log_abort_cleanup_multi) \
@@ -536,6 +559,7 @@ namespace DB
     PAUSEABLE_ONCE(datalake_background_pause_before_loading_metadata) \
     PAUSEABLE_ONCE(datalake_shutdown_pause_between_drains) \
     REGULAR(tcp_handler_fail_connection_setup) \
+    REGULAR(distributed_plan_read_empty_snapshot_on_deserialize) \
     PAUSEABLE(keeper_changelog_read_plan_resolved) \
     PAUSEABLE(keeper_changelog_removed_from_disk_set) \
     PAUSEABLE(keeper_changelog_readahead_fill_wedge) \
@@ -551,6 +575,10 @@ namespace DB
     REGULAR(keeper_changelog_readahead_fill_exception) \
     ONCE(keeper_changelog_preallocate_no_space) \
     PAUSEABLE(keeper_changelog_write_thread_before_append) \
+    REGULAR(keeper_changelog_zero_tail_truncate_error) \
+    REGULAR(keeper_changelog_finalize_truncate_error) \
+    REGULAR(keeper_changelog_prefill_write_error) \
+    PAUSEABLE(keeper_changelog_prefill_before_write) \
     ONCE(distributed_plan_record_failure_while_starting_tasks) \
     ONCE(distributed_plan_local_start_stage_fails_after_first_task) \
     ONCE(distributed_plan_delay_root_cause_report) \
@@ -564,6 +592,8 @@ namespace DB
     ONCE(distributed_plan_cancel_query_lost) \
     REGULAR(distributed_plan_runtime_filter_receive_branch_fails_before_connect) \
     PAUSEABLE_ONCE(distributed_plan_runtime_filter_merge_pause_before_finalize) \
+    PAUSEABLE_ONCE(distributed_plan_runtime_filter_pause_after_register) \
+    PAUSEABLE_ONCE(index_read_result_pause_before_runtime_filters) \
     REGULAR(distributed_plan_runtime_filter_merge_fails_before_finalize) \
     ONCE(distributed_plan_task_fail_before_start) \
     ONCE(zk_send_thread_request_window_throw) \
@@ -594,8 +624,10 @@ namespace DB
     PAUSEABLE_ONCE(storage_url_pause_before_handling_option_error) \
     PAUSEABLE_ONCE(http_read_buffer_pause_before_metadata_fallback) \
     ONCE(aggregating_in_order_transform_cancel_mid_loop) \
+    ONCE(aggregating_in_order_transform_throw_after_first_key_states) \
     ONCE(mysql_output_format_cancel_mid_loop) \
     ONCE(postgresql_output_format_cancel_mid_loop) \
+    ONCE(hash_output_format_cancel_mid_loop) \
     PAUSEABLE_ONCE(external_group_limit_seen_run_prepared_pause) \
     REGULAR(external_group_limit_skip_spill_floor) \
     ONCE(hash_join_throw_after_data_release) \
@@ -610,6 +642,7 @@ namespace DB
     REGULAR(host_resolvers_pool_drop_cache_during_resolve) \
     REGULAR(aggregate_function_state_transfer_throw) \
     REGULAR(aggregate_function_state_transfer_throw_after_child) \
+    PAUSEABLE(creating_sets_transform_pause) \
     REGULAR(marks_loader_hold_task_until_canceled) \
     REGULAR(whatif_projection_scan_cut_short) \
     REGULAR(http_connection_socket_inode_unavailable) \

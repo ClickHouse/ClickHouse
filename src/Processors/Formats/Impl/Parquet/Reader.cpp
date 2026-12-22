@@ -9,11 +9,13 @@
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/ElapsedTimeProfileEventIncrement.h>
 #include <Common/ProfileEvents.h>
+#include <Common/Stopwatch.h>
 #include <Common/StringUtils.h>
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnDecimal.h>
 #include <Columns/ColumnDynamic.h>
 #include <DataTypes/DataTypesNumber.h>
+#include <DataTypes/Utils.h>
 #include <Processors/Formats/Impl/ArrowGeoTypes.h>
 #include <Columns/ColumnMap.h>
 #include <Columns/ColumnNullable.h>
@@ -57,6 +59,7 @@
 #include <Storages/MergeTree/ColumnsCache.h>
 #include <Storages/MergeTree/MergeTreeRangeReader.h>
 #include <Storages/MergeTree/MergeTreeSplitPrewhereIntoReadSteps.h>
+#include <Processors/QueryPlan/AdaptivePrewhereStepOrderMeasurements.h>
 
 #include <algorithm>
 #include <bit>
@@ -90,6 +93,7 @@ namespace ProfileEvents
     extern const Event ParquetColumnChunksPagesLocatedFromHeaders;
     extern const Event ParquetRowsDecodedAsDictionaryIndexes;
     extern const Event ParquetFooterReadMicroseconds;
+    extern const Event ParquetColumnChunksParsed;
     extern const Event ParquetDecompressedBytes;
     extern const Event ParquetPagesDecompressedToSkipRows;
     extern const Event ColumnsCacheHits;
@@ -100,6 +104,9 @@ namespace ProfileEvents
     extern const Event ParquetTopKRowGroupsBoundedByDictionary;
     extern const Event ParquetMetadataCacheOffsetIndexHits;
     extern const Event ParquetMetadataCacheColumnIndexHits;
+    extern const Event ParquetPrewhereConditionsReordered;
+    extern const Event RuntimeFilterBlocksProcessed;
+    extern const Event RuntimeFilterBlocksSkipped;
 }
 
 namespace DB::Parquet
@@ -277,6 +284,22 @@ private:
     ZstdDCtxPtr ctx;
     ZstdDCtxPtr * outer;
 };
+
+/// The number of blocks this thread's runtime filter lookups have processed with their filter, or skipped because the filter is
+/// disabled. A lookup whose filter isn't ready counts neither.
+UInt64 countRuntimeFilterBlocks()
+{
+    const auto & events = CurrentThread::getProfileEvents();
+    return events[ProfileEvents::RuntimeFilterBlocksProcessed] + events[ProfileEvents::RuntimeFilterBlocksSkipped];
+}
+
+/// The step measurements count reads in granules. Parquet has none, so a row subgroup of `rows` rows counts as granules of 8192 rows
+/// (the default `index_granularity`). It passes all of them or none: the later steps skip a row subgroup only if a step empties it.
+size_t countGranules(size_t rows)
+{
+    constexpr size_t rows_per_granule = 8192;
+    return (rows + rows_per_granule - 1) / rows_per_granule;
+}
 
 }
 
@@ -487,11 +510,18 @@ void Reader::fixUpColumnChunk(parq::ColumnChunk & column, bool written_by_old_du
 static void parseColumnChunksOfFooter(
     const FileFooter & footer, const ColumnIndices & column_indices, VectorWithMemoryTracking<FileColumnChunks> & parsed)
 {
+    ProfileEvents::increment(ProfileEvents::ParquetColumnChunksParsed, column_indices.size());
     deserializeColumnChunks(footer.serialized.data(), footer.serialized.size(), footer.column_chunk_offsets, column_indices, parsed);
     const bool written_by_old_duckdb = footer.metadata.created_by == "DuckDB";
     for (auto & columns : parsed)
         for (auto & column : columns.chunks)
             Reader::fixUpColumnChunk(column, written_by_old_duckdb);
+}
+
+SharedFileFooter::SharedFileFooter(std::shared_ptr<const FileFooter> footer_)
+    : footer(std::move(footer_))
+    , column_chunks(std::make_shared<SharedFileColumnChunks>())
+{
 }
 
 void Reader::setFileFooter(
@@ -557,7 +587,15 @@ void Reader::ensureColumnChunks(const ColumnIndices & column_indices)
         if (column_chunks[column_idx])
             continue;
         if (column_idx < cached_column_chunks.size() && cached_column_chunks[column_idx])
+        {
             column_chunks[column_idx] = cached_column_chunks[column_idx];
+            if (shared && (column_idx >= shared->size() || !(*shared)[column_idx]))
+            {
+                if (column_idx >= shared->size())
+                    shared->resize(column_idx + 1);
+                (*shared)[column_idx] = column_chunks[column_idx];
+            }
+        }
         else if (shared && column_idx < shared->size() && (*shared)[column_idx])
             column_chunks[column_idx] = (*shared)[column_idx];
         else
@@ -585,6 +623,8 @@ std::optional<UnorderedSetWithMemoryTracking<UInt64>> Reader::selectRowGroups(co
 {
     if (!std::holds_alternative<RowGroupByteRange>(row_group_selection))
         return selectRowGroups(*file_footer, row_group_selection, nullptr);
+    if (const auto * row_group_starts = getRowGroupStarts())
+        return selectByteRange(*row_group_starts, std::get<RowGroupByteRange>(row_group_selection));
     ensureColumnChunks({0});
     return selectRowGroups(*file_footer, row_group_selection, column_chunks[0].get());
 }
@@ -597,6 +637,11 @@ std::optional<UnorderedSetWithMemoryTracking<UInt64>> Reader::selectRowGroups(
     if (const auto * row_group_ids = std::get_if<UnorderedSetWithMemoryTracking<UInt64>>(&row_group_selection))
         return *row_group_ids;
 
+    return selectRowGroupsStartingInRange(getRowGroupStartOffsets(footer, first_column), std::get<RowGroupByteRange>(row_group_selection));
+}
+
+VectorWithMemoryTracking<UInt64> Reader::getRowGroupStartOffsets(const FileFooter & footer, const FileColumnChunks * first_column)
+{
     VectorWithMemoryTracking<FileColumnChunks> parsed;
     if (!first_column)
     {
@@ -604,8 +649,8 @@ std::optional<UnorderedSetWithMemoryTracking<UInt64>> Reader::selectRowGroups(
         first_column = parsed.data();
     }
 
-    const auto [range_begin, range_size] = std::get<RowGroupByteRange>(row_group_selection);
-    UnorderedSetWithMemoryTracking<UInt64> selected;
+    VectorWithMemoryTracking<UInt64> offsets;
+    offsets.reserve(footer.metadata.row_groups.size());
     for (size_t row_group_idx = 0; row_group_idx < footer.metadata.row_groups.size(); ++row_group_idx)
     {
         if (footer.numColumnChunks(row_group_idx) == 0)
@@ -616,10 +661,118 @@ std::optional<UnorderedSetWithMemoryTracking<UInt64>> Reader::selectRowGroups(
             offset = column.dictionary_page_offset;
         if (offset < 0)
             throw Exception(ErrorCodes::INCORRECT_DATA, "Negative column chunk offset in row group: {}", offset);
-        if (range_begin <= UInt64(offset) && UInt64(offset) - range_begin < range_size)
+        offsets.push_back(UInt64(offset));
+    }
+    return offsets;
+}
+
+UnorderedSetWithMemoryTracking<UInt64> Reader::selectRowGroupsStartingInRange(
+    const VectorWithMemoryTracking<UInt64> & row_group_start_offsets, const RowGroupByteRange & range)
+{
+    UnorderedSetWithMemoryTracking<UInt64> selected;
+    for (size_t row_group_idx = 0; row_group_idx < row_group_start_offsets.size(); ++row_group_idx)
+    {
+        const UInt64 offset = row_group_start_offsets[row_group_idx];
+        if (range.offset <= offset && offset - range.offset < range.length)
             selected.insert(row_group_idx);
     }
     return selected;
+}
+
+std::shared_ptr<const VectorWithMemoryTracking<size_t>> Reader::buildFirstRows(const FileFooter & footer)
+{
+    const auto & row_groups = footer.metadata.row_groups;
+    auto first_rows = std::make_shared<VectorWithMemoryTracking<size_t>>();
+    first_rows->reserve(row_groups.size() + 1);
+    size_t rows = 0;
+    first_rows->push_back(rows);
+    for (size_t row_group_idx = 0; row_group_idx < row_groups.size(); ++row_group_idx)
+    {
+        if (row_groups[row_group_idx].num_rows < 0)
+            throw Exception(
+                ErrorCodes::INCORRECT_DATA, "Row group {} has negative row count: {}", row_group_idx, row_groups[row_group_idx].num_rows);
+        rows += size_t(row_groups[row_group_idx].num_rows);
+        first_rows->push_back(rows);
+    }
+    return first_rows;
+}
+
+std::shared_ptr<const VectorWithMemoryTracking<std::pair<UInt64, size_t>>> Reader::buildRowGroupStarts(
+    const FileFooter & footer, const FileColumnChunks & first_column)
+{
+    const auto offsets = getRowGroupStartOffsets(footer, &first_column);
+    auto starts = std::make_shared<VectorWithMemoryTracking<std::pair<UInt64, size_t>>>();
+    starts->reserve(offsets.size());
+    for (size_t row_group_idx = 0; row_group_idx < offsets.size(); ++row_group_idx)
+        starts->emplace_back(offsets[row_group_idx], row_group_idx);
+    std::sort(starts->begin(), starts->end());
+    return starts;
+}
+
+UnorderedSetWithMemoryTracking<UInt64> Reader::selectByteRange(
+    const VectorWithMemoryTracking<std::pair<UInt64, size_t>> & row_group_starts, const RowGroupByteRange & range)
+{
+    UnorderedSetWithMemoryTracking<UInt64> selected;
+    auto it = std::lower_bound(row_group_starts.begin(), row_group_starts.end(), std::pair<UInt64, size_t>(range.offset, 0));
+    for (; it != row_group_starts.end() && it->first - range.offset < range.length; ++it)
+        selected.insert(it->second);
+    return selected;
+}
+
+std::shared_ptr<const VectorWithMemoryTracking<size_t>> Reader::getFirstRows(const FileFooter & footer, SharedFileColumnChunks & shared)
+{
+    std::lock_guard lock(shared.row_group_index_mutex);
+    if (!shared.first_rows)
+        shared.first_rows = buildFirstRows(footer);
+    return shared.first_rows;
+}
+
+std::shared_ptr<const VectorWithMemoryTracking<std::pair<UInt64, size_t>>> Reader::getRowGroupStarts(
+    const FileFooter & footer, SharedFileColumnChunks & shared)
+{
+    {
+        std::lock_guard lock(shared.row_group_index_mutex);
+        if (shared.row_group_starts)
+            return shared.row_group_starts;
+    }
+
+    FileColumnChunksPtr first_column;
+    {
+        std::lock_guard lock(shared.mutex);
+        if (!shared.column_chunks.empty() && shared.column_chunks[0])
+        {
+            first_column = shared.column_chunks[0];
+        }
+        else
+        {
+            VectorWithMemoryTracking<FileColumnChunks> parsed;
+            parseColumnChunksOfFooter(footer, {0}, parsed);
+            first_column = std::make_shared<const FileColumnChunks>(std::move(parsed[0]));
+            if (shared.column_chunks.empty())
+                shared.column_chunks.resize(1);
+            shared.column_chunks[0] = first_column;
+        }
+    }
+
+    std::lock_guard lock(shared.row_group_index_mutex);
+    if (!shared.row_group_starts)
+        shared.row_group_starts = buildRowGroupStarts(footer, *first_column);
+    return shared.row_group_starts;
+}
+
+const VectorWithMemoryTracking<size_t> * Reader::getFirstRows()
+{
+    if (!shared_column_chunks)
+        return nullptr;
+    return getFirstRows(*file_footer, *shared_column_chunks).get();
+}
+
+const VectorWithMemoryTracking<std::pair<UInt64, size_t>> * Reader::getRowGroupStarts()
+{
+    if (!shared_column_chunks)
+        return nullptr;
+    ensureColumnChunks({0});
+    return getRowGroupStarts(*file_footer, *shared_column_chunks).get();
 }
 
 void Reader::getHyperrectangleForRowGroup(size_t row_group_idx, Hyperrectangle & hyperrectangle, bool only_spatial_bbox) const
@@ -1522,8 +1675,23 @@ void Reader::prefilterAndInitRowGroups(const RowGroupSelection & row_group_selec
             if (idx < extended_sample_block.columns())
                 key_condition_column_ranges.push_back({.idx = idx, .ranges = {}, .bytes = 0});
     size_t key_condition_column_ranges_bytes = 0;
-    for (size_t row_group_idx = 0; row_group_idx < file_metadata().row_groups.size(); ++row_group_idx)
+    const size_t num_row_groups = file_metadata().row_groups.size();
+    /// Recording the key condition ranges needs all row groups.
+    const VectorWithMemoryTracking<size_t> * first_rows
+        = row_groups_to_read.has_value() && !record_key_condition_ranges ? getFirstRows() : nullptr;
+    VectorWithMemoryTracking<size_t> selected_row_groups;
+    if (first_rows)
     {
+        selected_row_groups.reserve(row_groups_to_read->size());
+        for (UInt64 row_group_idx : *row_groups_to_read)
+            if (row_group_idx < num_row_groups)
+                selected_row_groups.push_back(row_group_idx);
+        std::sort(selected_row_groups.begin(), selected_row_groups.end());
+    }
+    const size_t num_row_groups_to_visit = first_rows ? selected_row_groups.size() : num_row_groups;
+    for (size_t visit_idx = 0; visit_idx < num_row_groups_to_visit; ++visit_idx)
+    {
+        const size_t row_group_idx = first_rows ? selected_row_groups[visit_idx] : visit_idx;
         const auto * meta = &file_metadata().row_groups[row_group_idx];
         if (meta->num_rows < 0)
             throw Exception(ErrorCodes::INCORRECT_DATA, "Row group {} has negative row count: {}", row_group_idx, meta->num_rows);
@@ -1532,7 +1700,10 @@ void Reader::prefilterAndInitRowGroups(const RowGroupSelection & row_group_selec
         if (numColumnChunks(row_group_idx) != total_primitive_columns_in_file)
             throw Exception(ErrorCodes::INCORRECT_DATA, "Row group {} has unexpected number of columns: {} != {}", row_group_idx, numColumnChunks(row_group_idx), total_primitive_columns_in_file);
 
-        total_rows += size_t(meta->num_rows); // before potentially skipping the row group
+        if (first_rows)
+            total_rows = (*first_rows)[row_group_idx + 1];
+        else
+            total_rows += size_t(meta->num_rows); // before potentially skipping the row group
 
         /// A row group of another bucket is read by another reader. Don't make it go through the stages
         /// of reading (e.g. reading the dictionary page for filtering), only to skip it at the end:
@@ -1641,6 +1812,8 @@ void Reader::prefilterAndInitRowGroups(const RowGroupSelection & row_group_selec
             some_top_k_range_to_read = true;
     }
 
+    if (first_rows)
+        total_rows = (*first_rows)[num_row_groups];
     key_condition_column_ranges_complete = record_key_condition_ranges;
     if (!only_by_statistics)
         ProfileEvents::increment(ProfileEvents::ParquetRuntimeFilterPrunedRowGroups, row_groups_pruned_by_join_runtime_filter);
@@ -2261,11 +2434,14 @@ void Reader::initializePrefetches()
     prefetcher.finalizeRanges();
 }
 
-void Reader::preparePrewhere()
+bool Reader::addSteps(FileSteps & file_steps)
 {
     const auto & row_level_filter = format_filter_info->row_level_filter;
     const auto & prewhere_info = format_filter_info->prewhere_info;
     UnorderedSetWithMemoryTracking<size_t> prewhere_output_column_idxs;
+    auto & steps = file_steps.steps;
+    for (const auto & pc : primitive_columns)
+        file_steps.first_step_to_calculate.push_back(pc.first_step_to_calculate == SIZE_MAX ? SIZE_MAX : 0);
 
     /// TODO [parquet]: Steps run one after another, each after all of its columns are decoded.
     ///     Single-column steps could instead run in parallel, as soon as their column is decoded.
@@ -2276,16 +2452,21 @@ void Reader::preparePrewhere()
     /// Slots of the intermediates the steps of the current `add_step` call pass to each other.
     UnorderedMapWithMemoryTracking<String, size_t> intermediate_slots;
 
-    auto add_single_step = [&] (const ActionsDAG & dag, const String & filter_column_name, bool needs_filter, size_t step_idx)
+    auto to_actions = [&] (const ActionsDAG & dag)
     {
         if (!actions_settings.has_value())
             actions_settings.emplace();
-        Step step { .actions = ExpressionActions(dag.clone(), actions_settings.value()) };
+        return std::make_shared<ExpressionActions>(dag.clone(), actions_settings.value());
+    };
+
+    auto add_single_step = [&] (ExpressionActionsPtr actions, const String & filter_column_name, bool needs_filter, size_t step_idx)
+    {
+        Step step { .actions = std::move(actions) };
         if (needs_filter)
             step.filter_column_name = filter_column_name;
 
         /// Find inputs in extended sample block.
-        for (const auto & col : step.actions.getRequiredColumnsWithTypes())
+        for (const auto & col : step.actions->getRequiredColumnsWithTypes())
         {
             if (auto it = intermediate_slots.find(col.name); it != intermediate_slots.end())
             {
@@ -2301,8 +2482,8 @@ void Reader::preparePrewhere()
                 output_info.step_idx = step_idx + 1;
 
                 for (size_t primitive_idx = output_info.primitive_start; primitive_idx < output_info.primitive_end; ++primitive_idx)
-                    if (primitive_columns[primitive_idx].first_step_to_calculate == 0)
-                        primitive_columns[primitive_idx].first_step_to_calculate = steps.size() + 1;
+                    if (file_steps.first_step_to_calculate[primitive_idx] == 0)
+                        file_steps.first_step_to_calculate[primitive_idx] = steps.size() + 1;
             }
             else
             {
@@ -2314,7 +2495,7 @@ void Reader::preparePrewhere()
         }
 
         /// Find outputs in sample block.
-        for (const auto * node : dag.getOutputs())
+        for (const auto * node : step.actions->getActionsDAG().getOutputs())
         {
             if (auto it = intermediate_slots.find(node->result_name); it != intermediate_slots.end())
             {
@@ -2335,7 +2516,8 @@ void Reader::preparePrewhere()
         steps.push_back(std::move(step));
     };
 
-    auto add_step = [&](const ActionsDAG & dag, const String & filter_column_name, bool needs_filter)
+    auto add_step
+        = [&](const ActionsDAG & dag, const String & filter_column_name, bool needs_filter, const AdaptivePrewhereStepOrder::Plan * plan)
     {
         if (!actions_settings.has_value())
             actions_settings.emplace();
@@ -2348,14 +2530,22 @@ void Reader::preparePrewhere()
         /// used only when needs_filter is true; otherwise fall through to the single step below.
         if (needs_filter)
         {
-            auto prewhere_info_patched = std::make_shared<PrewhereInfo>(dag.clone(), filter_column_name);
-            prewhere_info_patched->need_filter = needs_filter;
+            if (plan)
+            {
+                prewhere_expr_info = plan->prewhere;
+                success = true;
+            }
+            else
+            {
+                auto prewhere_info_patched = std::make_shared<PrewhereInfo>(dag.clone(), filter_column_name);
+                prewhere_info_patched->need_filter = needs_filter;
 
-            success = tryBuildPrewhereSteps(
-                prewhere_info_patched,
-                *actions_settings,
-                prewhere_expr_info,
-                /*force_short_circuit_execution*/ false);
+                success = tryBuildPrewhereSteps(
+                    prewhere_info_patched,
+                    *actions_settings,
+                    prewhere_expr_info,
+                    /*force_short_circuit_execution*/ false);
+            }
 
             /// A step may read an original prewhere input, a prewhere output of an earlier step, or an earlier
             /// step's column named like no column of `extended_sample_block`; anything else falls back to one step.
@@ -2396,6 +2586,10 @@ void Reader::preparePrewhere()
             }
         }
 
+        /// The slots of the intermediates are made for the planned order: a moved order that needs one isn't made.
+        if (!new_intermediates.empty() && &file_steps != &planned_file_steps)
+            success = false;
+
         if (success)
         {
             for (const auto & column : new_intermediates)
@@ -2408,7 +2602,9 @@ void Reader::preparePrewhere()
             for (size_t i = 0; i < prewhere_expr_info.steps.size(); ++i)
             {
                 auto filter = prewhere_expr_info.steps[i];
-                add_single_step(filter->actions->getActionsDAG(), filter->filter_column_name, true, i);
+                add_single_step(filter->actions, filter->filter_column_name, true, i);
+                if (plan && plan->measured_steps.at(i))
+                    steps.back().measured = &*plan->measured_steps[i];
             }
 
             intermediate_slots.clear();
@@ -2416,8 +2612,9 @@ void Reader::preparePrewhere()
         else
         {
             /// Execute everything as one large step
-            add_single_step(dag, filter_column_name, needs_filter, 0);
+            add_single_step(to_actions(dag), filter_column_name, needs_filter, 0);
         }
+        return success;
     };
 
     /// TopN dynamic filtering: drop rows that cannot enter the query's top-K heap by comparing
@@ -2433,14 +2630,14 @@ void Reader::preparePrewhere()
         const auto & filter_node = dag.addFunction(
             createInternalFunctionTopKFilterResolver(top_k.threshold_tracker), {dag.getInputs().front()}, {});
         dag.getOutputs().push_back(&filter_node);
-        add_single_step(dag, filter_node.result_name, /*needs_filter=*/ true, /*step_idx=*/ 0);
+        add_single_step(to_actions(dag), filter_node.result_name, /*needs_filter=*/ true, /*step_idx=*/ 0);
     }
 
     if (row_level_filter)
-        add_step(row_level_filter->actions, row_level_filter->column_name, true);
+        add_step(row_level_filter->actions, row_level_filter->column_name, true, /*plan=*/ nullptr);
     const size_t first_prewhere_step = steps.size();
-    if (prewhere_info)
-        add_step(prewhere_info->prewhere_actions, prewhere_info->prewhere_column_name, prewhere_info->need_filter);
+    const bool split_steps_added = prewhere_info
+        && add_step(prewhere_info->prewhere_actions, prewhere_info->prewhere_column_name, prewhere_info->need_filter, file_steps.plan.get());
     for (size_t i = first_prewhere_step; i < steps.size(); ++i)
     {
         steps[i].is_query_filter = true;
@@ -2463,11 +2660,29 @@ void Reader::preparePrewhere()
     /// A primitive whose output slot is past `sample_block` is discarded by `applyPrewhere` after the
     /// last step, and no step above claimed this one, so nothing can read it. Never schedule it:
     /// the main step would decode into a slot that is already gone.
-    for (auto & pc : primitive_columns)
-        if (pc.first_step_to_calculate == 0
-            && pc.idx_in_output_block < extended_sample_block.columns()
-            && pc.idx_in_output_block >= sample_block->columns())
-            pc.first_step_to_calculate = SIZE_MAX;
+    for (size_t i = 0; i < primitive_columns.size(); ++i)
+        if (file_steps.first_step_to_calculate[i] == 0
+            && primitive_columns[i].idx_in_output_block < extended_sample_block.columns()
+            && primitive_columns[i].idx_in_output_block >= sample_block->columns())
+            file_steps.first_step_to_calculate[i] = SIZE_MAX;
+
+    chooseColumnDecodedAsReplicated(file_steps);
+    return split_steps_added;
+}
+
+void Reader::preparePrewhere()
+{
+    const auto & row_level_filter = format_filter_info->row_level_filter;
+    const auto & prewhere_info = format_filter_info->prewhere_info;
+
+    prewhere_step_order = format_filter_info->getPrewhereStepOrder();
+    if (prewhere_step_order)
+        planned_file_steps.plan = prewhere_step_order->getPlannedPlan(getColumnsReadAsStored(prewhere_info->prewhere_actions));
+    /// Nothing to choose: the step order has no plan for this file's columns, the PREWHERE runs as one step, or no step can move.
+    if (!addSteps(planned_file_steps) || !planned_file_steps.plan || planned_file_steps.plan->segments.empty())
+        prewhere_step_order = nullptr;
+    for (size_t i = 0; i < primitive_columns.size(); ++i)
+        primitive_columns[i].first_step_to_calculate = planned_file_steps.first_step_to_calculate[i];
 
     /// Push down substring search conditions from PREWHERE into string decoding: values that do not
     /// match are decoded as empty strings without copying their data (see `StringValueFilter`).
@@ -2515,11 +2730,15 @@ void Reader::preparePrewhere()
             }
         }
     }
+}
 
+void Reader::chooseColumnDecodedAsReplicated(FileSteps & file_steps)
+{
+    const auto & steps = file_steps.steps;
     /// `decode_dictionary_as_replicated`: the last step's single input, a plain column no other step reads.
     if (steps.empty() || steps.back().input_idxs.size() != 1
         || steps.back().input_idxs[0] >= extended_sample_block.columns()
-        || QueryPlanOptimizations::isSensitiveToEvaluationCount(steps.back().actions.getActionsDAG()))
+        || QueryPlanOptimizations::isSensitiveToEvaluationCount(steps.back().actions->getActionsDAG()))
         return;
     const auto & output_idx = sample_block_to_output_columns_idx.at(steps.back().input_idxs[0]);
     if (!output_idx.has_value())
@@ -2533,11 +2752,11 @@ void Reader::preparePrewhere()
     /// so that the cache does not get a `ColumnReplicated`.
     if (columns_cache_writes_possible && columns_cache_identities.at(pc.idx_in_output_block) != 0)
         return;
-    if (pc.first_step_to_calculate == steps.size() && !pc.output_nullable && !pc.group_nullable && pc.levels.back().rep == 0
-        && isLazyReplicationUseful(pc.decoded_type->createColumn()))
+    if (file_steps.first_step_to_calculate.at(output_info.primitive_start) == steps.size() && !pc.output_nullable && !pc.group_nullable
+        && pc.levels.back().rep == 0 && isLazyReplicationUseful(pc.decoded_type->createColumn()))
     {
-        pc.decode_dictionary_as_replicated = true;
-        for (const auto & node : steps.back().actions.getActionsDAG().getNodes())
+        file_steps.decode_dictionary_as_replicated = &pc;
+        for (const auto & node : steps.back().actions->getActionsDAG().getNodes())
         {
             /// A function whose result is already known is not executed.
             if (node.type != ActionsDAG::ActionType::FUNCTION || node.column)
@@ -2548,7 +2767,7 @@ void Reader::preparePrewhere()
                 arguments.push_back({child->result_type, child->column && isColumnConst(*child->column)});
             if (!node.function_base || node.function_base->canThrow(arguments))
             {
-                pc.last_step_can_throw = true;
+                file_steps.last_step_can_throw = true;
                 break;
             }
         }
@@ -3453,7 +3672,8 @@ void Reader::setRangeFromStatistics(
     }
 
     const bool stats_usable
-        = (!min || column_info.decoder.decodeField(*min, /*is_max=*/ false, *column_info.decoded_type, output_block_type, range.left))
+        = (!min || !max || !column_info.decoder.statsInverted(*min, *max))
+        && (!min || column_info.decoder.decodeField(*min, /*is_max=*/ false, *column_info.decoded_type, output_block_type, range.left))
         && (!max || column_info.decoder.decodeField(*max, /*is_max=*/ true, *column_info.decoded_type, output_block_type, range.right));
 
     if (!stats_usable || !adjustRangeFromIndexIfNeeded(range, column_info, can_be_null))
@@ -4103,7 +4323,7 @@ void Reader::decodePrimitiveColumn(ColumnChunk & column, const PrimitiveColumnIn
         subchunk.null_map->reserve(output_num_values_estimate);
     }
 
-    if (column_info.decode_dictionary_as_replicated && !column.need_null_map && column.dictionary.isInitialized()
+    if (row_subgroup.file_steps->decode_dictionary_as_replicated == &column_info && !column.need_null_map && column.dictionary.isInitialized()
         && column.dictionary.count * 2 <= row_subgroup.filter.rows_pass
         && !(column.page.initialized && !column.page.is_dictionary_encoded))
     {
@@ -4299,7 +4519,7 @@ void Reader::decodePrimitiveColumn(ColumnChunk & column, const PrimitiveColumnIn
         subchunk.dictionary_values = nullptr;
         ColumnIndex indexes(std::move(subchunk.column));
         /// Drop the values no read row references: the step must not evaluate them.
-        if (column_info.last_step_can_throw)
+        if (row_subgroup.file_steps->last_step_can_throw)
             values = indexes.removeUnusedRowsInIndexedData(values);
         subchunk.column = ColumnReplicated::create(values, std::move(indexes))->assumeMutable();
         ProfileEvents::increment(ProfileEvents::ParquetRowsDecodedAsDictionaryIndexes, row_subgroup.filter.rows_pass);
@@ -5310,10 +5530,13 @@ MutableColumnPtr Reader::formOutputColumn(RowSubgroup & row_subgroup, size_t out
         std::optional<NullMapView> null_map;
         if (rows_without_values)
             null_map = assert_cast<const ColumnUInt8 &>(*rows_without_values).getData();
+        const bool check_enum = options.format.check_conversion_from_numbers_to_enum;
         if (null_map && !memoryIsZero(null_map->data(), 0, null_map->size()))
-            castColumnToRequestedType(column, output_info.output_type, *null_map);
+            castColumnToRequestedType(
+                column, output_info.output_type, *null_map, RequestedTypeCastSettings{.check_conversion_from_numbers_to_enum = check_enum});
         else
-            column.column = castColumn(column, output_info.output_type);
+            column.column = castColumn(
+                column, output_info.output_type, InternalCastSettings{.check_conversion_from_numbers_to_enum = check_enum});
         chassert(column.column->use_count() == 1);
         res = IColumn::mutate(std::move(column.column));
     }
@@ -5390,6 +5613,126 @@ ColumnPtr & Reader::getOrFormOutputColumn(const RowGroup & row_group, RowSubgrou
     return state.column;
 }
 
+NameSet Reader::getColumnsReadAsStored(const ActionsDAG & dag) const
+{
+    NameSet columns_read_as_stored;
+    for (const auto * input : dag.getInputs())
+    {
+        const auto idx = extended_sample_block.findPositionByName(input->result_name);
+        if (!idx)
+            continue;
+        const auto & output_idx = sample_block_to_output_columns_idx.at(*idx);
+        if (output_idx && outputColumnIsReadAsStored(*output_idx))
+            columns_read_as_stored.insert(input->result_name);
+    }
+    return columns_read_as_stored;
+}
+
+/// Called before the columns of the row subgroup's first step are scheduled. Until then the order is free: the stages before work per
+/// column, and the row subgroups of a row group run one after another, so a column chunk's pages are consumed in order whichever step
+/// reads them.
+void Reader::chooseFileSteps(RowSubgroup & row_subgroup, const RowGroup & row_group)
+{
+    row_subgroup.file_steps = &planned_file_steps;
+    /// A row subgroup with no row to read runs no step. One in a row group with `filter_passes_all_rows` runs no step of a segment.
+    /// With `prewhere_intermediates`, the planned steps run: the slots are made once, for them.
+    if (!prewhere_step_order || !prewhere_intermediates.empty() || row_subgroup.filter.rows_pass == 0
+        || row_group.filter_passes_all_rows)
+        return;
+    const auto plan = prewhere_step_order->choosePlan();
+    if (plan == planned_file_steps.plan)
+        return;
+    std::lock_guard lock(reordered_file_steps_mutex);
+    auto [it, inserted] = reordered_file_steps.try_emplace(plan.get());
+    if (inserted)
+    {
+        FileSteps file_steps;
+        file_steps.plan = plan;
+        /// Besides `file_steps`, `addSteps` writes `OutputColumnInfo::step_idx`, which no row subgroup reads.
+        if (addSteps(file_steps))
+            it->second = std::move(file_steps);
+    }
+    if (!it->second)
+        return;
+    ProfileEvents::increment(ProfileEvents::ParquetPrewhereConditionsReordered);
+    row_subgroup.file_steps = &*it->second;
+}
+
+bool Reader::outputColumnIsReadAsStored(size_t output_column_idx) const
+{
+    const OutputColumnInfo & info = output_columns.at(output_column_idx);
+    if (info.is_missing_column || info.report_as_missing || info.nullable_group)
+        return false;
+    if (info.needs_cast && !canBeSafelyCast(info.input_type, info.output_type))
+        return false;
+    /// `decodeVariantColumn` throws on a value that the type the column is read as can't hold.
+    const TypeIndex kind = removeNullable(info.input_type)->getColumnType();
+    if (kind == TypeIndex::Dynamic || kind == TypeIndex::Object || kind == TypeIndex::Variant)
+        return false;
+    for (size_t i = info.primitive_start; i < info.primitive_end; ++i)
+    {
+        const auto & column = primitive_columns[i];
+        const auto & decoder = column.decoder;
+        if ((decoder.fixed_size_converter && decoder.fixed_size_converter->canThrow())
+            || (decoder.string_converter && !decoder.string_converter->isTrivial()))
+            return false;
+        /// `decodePrimitiveColumn` throws on a NULL read as a non-`Nullable` type.
+        if (!column.levels.back().is_array && !column.output_nullable && !column.group_nullable && !options.format.null_as_default)
+            return false;
+    }
+    return std::ranges::all_of(info.nested_columns, [&](size_t nested) { return outputColumnIsReadAsStored(nested); });
+}
+
+void Reader::applyPrewhereAndMeasure(RowSubgroup & row_subgroup, const RowGroup & row_group, size_t step_idx)
+{
+    const auto * measured = row_subgroup.file_steps->steps.at(step_idx - 1).measured;
+    /// In a row group with `filter_passes_all_rows` the step doesn't run, so there is nothing to measure.
+    if (!measured || row_group.filter_passes_all_rows)
+    {
+        applyPrewhere(row_subgroup, row_group, step_idx);
+        return;
+    }
+
+    const size_t rows_in = row_subgroup.filter.rows_pass;
+    Stopwatch watch;
+    const UInt64 blocks_before = countRuntimeFilterBlocks();
+    applyPrewhere(row_subgroup, row_group, step_idx);
+    const UInt64 evaluate_ns = watch.elapsedNanoseconds();
+    /// `filters_ready`: each runtime filter lookup of the step processed or skipped the block. A lookup whose filter isn't built yet
+    /// does neither, and passes every row.
+    const bool filters_ready = countRuntimeFilterBlocks() - blocks_before == measured->runtime_filter_lookups;
+    const UInt64 decode_ns = row_subgroup.step_decode_ns.exchange(0, std::memory_order_relaxed);
+
+    /// Not measured: a row group no longer processed, whose rows are dropped, not rejected; and a call whose filters weren't ready,
+    /// which passed every row and says nothing of the step once its filter is built. A lookup that skipped the block because its filter
+    /// is disabled is measured: passing every row at almost no cost is what that filter does.
+    if (!row_group.need_to_process)
+        return;
+    const bool first = measured->first;
+    row_subgroup.segment_filters_ready = (first || row_subgroup.segment_filters_ready) && filters_ready;
+    if (!filters_ready)
+        return;
+
+    /// The segment's call is added once, with the step that ends the segment for this row subgroup: its last step, or a step passing
+    /// no row. Added step by step, a `chooseOrder` in between would count the row subgroup's rows without its later steps' time.
+    const size_t granules = countGranules(row_subgroup.filter.rows_total);
+    const size_t rows_out = row_subgroup.filter.rows_pass;
+    PrewhereStepMeasurement step_call;
+    step_call.addCall(
+        /*granules_in_=*/ granules, /*granules_out_=*/ rows_out != 0 ? granules : 0, rows_in, rows_out,
+        /*read_ns_=*/ decode_ns, evaluate_ns);
+    auto & segment_call = row_subgroup.segment_call;
+    if (first)
+        segment_call = {.granules_in = static_cast<Float64>(granules), .rows_in = static_cast<Float64>(rows_in)};
+    segment_call.ns += static_cast<Float64>(decode_ns + evaluate_ns);
+    const bool segment_ends = row_subgroup.segment_filters_ready && (measured->last || rows_out == 0);
+    const auto & segment = row_subgroup.file_steps->plan->segments.at(measured->segment_idx);
+    auto & store = prewhere_step_order->getStore();
+    store.add(measured->planned_step_idx, step_call);
+    if (segment_ends)
+        store.addSegmentCall(measured->segment_idx, segment.order, segment_call);
+}
+
 bool Reader::copiesOutputColumnFromColumnsCache(const RowGroup & row_group, const RowSubgroup & row_subgroup, size_t idx_in_output_block) const
 {
     if (row_subgroup.filter.rows_pass == 0)
@@ -5439,15 +5782,17 @@ size_t Reader::approxBytesRead(const RowGroup & row_group, size_t num_rows) cons
     return selected_columns_compressed_bytes * num_rows / std::max(size_t(1), size_t(row_group.meta->num_rows));
 }
 
-size_t Reader::approxBytesReadByFilterSteps(const RowGroup & row_group, size_t num_rows, size_t last_step) const
+size_t Reader::approxBytesReadByFilterSteps(const RowGroup & row_group, const RowSubgroup & row_subgroup, size_t last_step) const
 {
     /// `first_step_to_calculate` is the step that reads the column first: 0 for the main step, which never runs here,
     /// and `SIZE_MAX` for a column that is never read.
+    const auto & first_step_to_calculate = row_subgroup.file_steps->first_step_to_calculate;
+    const size_t num_rows = row_subgroup.filter.rows_total;
     size_t filter_columns_compressed_bytes = 0;
-    for (const auto & primitive_column : primitive_columns)
-        if (primitive_column.first_step_to_calculate >= 1 && primitive_column.first_step_to_calculate <= last_step)
+    for (size_t i = 0; i < primitive_columns.size(); ++i)
+        if (first_step_to_calculate[i] >= 1 && first_step_to_calculate[i] <= last_step)
             filter_columns_compressed_bytes += size_t(
-                getColumnChunk(row_group.row_group_idx, primitive_column.column_idx).meta_data.total_compressed_size);
+                getColumnChunk(row_group.row_group_idx, primitive_columns[i].column_idx).meta_data.total_compressed_size);
     return filter_columns_compressed_bytes * num_rows / std::max(size_t(1), size_t(row_group.meta->num_rows));
 }
 
@@ -5456,6 +5801,7 @@ static constexpr size_t min_bytes_to_free_by_shrinking = 4096;
 
 void Reader::applyPrewhere(RowSubgroup & row_subgroup, const RowGroup & row_group, size_t step_idx)
 {
+    const auto & steps = row_subgroup.file_steps->steps;
     {
         const Step & step = steps.at(step_idx - 1);
 
@@ -5508,7 +5854,7 @@ void Reader::applyPrewhere(RowSubgroup & row_subgroup, const RowGroup & row_grou
             row_subgroup.filter.rows_pass = 0;
             return;
         }
-        step.actions.execute(block);
+        step.actions->execute(block);
 
         for (const auto & [name, idx] : step.idxs_in_output_block)
         {

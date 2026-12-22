@@ -43,6 +43,7 @@ namespace
         AzureBlobStorage::ConnectionParams connection_params;
         String blob_path;
         String archive_name;
+        NamedCollectionPtr collection;
     };
 
     String stripOneTrailingSlash(String str)
@@ -103,6 +104,7 @@ namespace
 
         if (auto collection = backup_info.getNamedCollection(context))
         {
+            location.collection = collection;
             const String connection_url = collection->getAnyOrDefault<String>({"connection_string", "storage_account_url"}, "");
             const String container_name = collection->get<String>("container");
             location.blob_path = collection->getOrDefault<String>("blob_path", "");
@@ -277,6 +279,12 @@ void registerBackupEngineAzureBlobStorage(BackupFactory & factory)
 #if CLICKHOUSE_CLOUD
             auto snapshot_reader_creator = [&](const String & endpoint, const String & blob_namespace)
             {
+                BackupFactory::checkSourceAccessForMetadataLocation(
+                    params.context,
+                    AccessTypeObjects::Source::AZURE,
+                    location.collection,
+                    {"connection_string", "container", "blob_path"},
+                    azureBackupSecretArguments());
                 return std::make_shared<BackupReaderAzureBlobStorage>(
                     makeSnapshotSourceConnectionParams(connection_params, endpoint, blob_namespace),
                     "",

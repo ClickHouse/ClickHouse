@@ -1,6 +1,9 @@
 #include <Client/BuzzHouse/Generator/FuzzConfig.h>
 #include <Client/BuzzHouse/Generator/RandomGenerator.h>
+#include <Client/BuzzHouse/Generator/RestorePlan.h>
+#include <Client/BuzzHouse/Generator/SQLCatalog.h>
 
+#include <charconv>
 #include <ranges>
 #include <Core/Settings.h>
 #include <IO/copyData.h>
@@ -522,6 +525,7 @@ FuzzConfig::FuzzConfig(DB::ClientBase * c, const String & path)
         {"allow_client_restarts", [&](const JSONValue & v) { allow_client_restarts = v.getBool(); }},
         {"set_smt_disk", [&](const JSONValue & v) { set_smt_disk = v.getBool(); }},
         {"has_distributed_cache", [&](const JSONValue & v) { has_distributed_cache = v.getBool(); }},
+        {"emit_restore_plans", [&](const JSONValue & v) { emit_restore_plans = v.getBool(); }},
         {"allow_query_oracles", [&](const JSONValue & v) { allow_query_oracles = v.getBool(); }},
         {"allow_health_check", [&](const JSONValue & v) { allow_health_check = v.getBool(); }},
         {"enable_compatibility_settings", [&](const JSONValue & v) { enable_compatibility_settings = v.getBool(); }},
@@ -621,7 +625,25 @@ FuzzConfig::FuzzConfig(DB::ClientBase * c, const String & path)
     if (!read_log)
     {
         outf = std::ofstream(log_path, std::ios::out | std::ios::trunc);
+        if (emit_restore_plans)
+        {
+            restore_plan_log.open(log_path.string() + ".restore.jsonl", std::ios::out | std::ios::trunc);
+            if (!restore_plan_log)
+                throw DB::Exception(DB::ErrorCodes::BUZZHOUSE, "Cannot open the restore plan log next to {}", log_path.string());
+        }
     }
+}
+
+void FuzzConfig::logRestorePlan(const RandomGenerator & rg, const SQLBase & obj, SQLObject sobject)
+{
+    if (!restore_plan_log.is_open() || sobject != SQLObject::TABLE || !obj.isMergeTreeFamily())
+        return;
+
+    /// Read the original seed without advancing the query generator.
+    writeRestorePlan(restore_plan_log, rg.getSeed() + restore_plan_index++);
+    restore_plan_log.flush();
+    if (!restore_plan_log)
+        throw DB::Exception(DB::ErrorCodes::BUZZHOUSE_ORACLE, "Cannot write restore plan");
 }
 
 bool FuzzConfig::processServerQuery(const bool outlog, const String & query)
@@ -1189,6 +1211,13 @@ void FuzzConfig::loadServerConfigurations(RandomGenerator & rg)
         this->failpoints = std::move(shuffled);
     }
     loadServerSettings<String>(this->tokenizers, "tokenizers", R"(SELECT "name" FROM "system"."tokenizers")");
+    /// `system.tokenizers` lists `japanese` also when the server has no dictionary for it, and then every use of it fails
+    if (std::ranges::find(this->tokenizers, "japanese") != this->tokenizers.end()
+        && !processServerQuery(false, helperQuery(R"(SELECT tokens('日本語', 'japanese'))")))
+    {
+        std::erase(this->tokenizers, "japanese");
+        LOG_INFO(log, "Not using the japanese tokenizer: the server cannot load its dictionary");
+    }
     loadFunctions();
 }
 
@@ -1478,6 +1507,19 @@ String FuzzConfig::getRandomDistributedCacheServer(const uint64_t rand_val)
 
 void FuzzConfig::validateClickHouseHealth()
 {
+    /// A replica with `always_fetch_merged_part` never merges and fails each assigned merge with `NO_REPLICA_HAS_PART` until another
+    /// replica has the merged part, forever when it is the only one. Only the last clause, `SETTINGS`, sets it; the last assignment wins.
+    /// Quoted strings and names are removed first, since their text can look like that clause or an assignment
+    static const String always_fetch_merged_part_on
+        = R"(arrayElement(extractAll(extract(replaceRegexpAll("engine_full", '\'(?:[^\'\\\\]|\\\\.)*\'|`(?:[^`\\\\]|\\\\.)*`', ''), )"
+          R"('.* SETTINGS (.*)'), '(?:^|, )(always_fetch_merged_part = [^ ,]+)'), -1) )"
+          R"(IN ('always_fetch_merged_part = 1', 'always_fetch_merged_part = true'))";
+    static const String always_fetch_merged_part_table
+        = R"(("database", "table") IN (SELECT "database", "name" FROM "system"."tables" WHERE )" + always_fetch_merged_part_on + ")";
+    /// `part_log` keeps the name a table had at the time of the event, so a table with a UUID is matched by it, which `RENAME` and
+    /// `EXCHANGE` keep
+    static const String always_fetch_merged_part_logged_table = R"(if(empty("table_uuid"), )" + always_fetch_merged_part_table
+        + R"(, "table_uuid" IN (SELECT "uuid" FROM "system"."tables" WHERE )" + always_fetch_merged_part_on + "))";
     /// Errors caused by the data, not the server, e.g. a mutation stuck on `MODIFY COLUMN` to a non-Nullable type
     /// over NULLs retries forever. `CANNOT_PARSE_*`, `CANNOT_CONVERT_TYPE`, out of range, `CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN`,
     /// `CANNOT_READ_ARRAY_FROM_TEXT` (`MODIFY COLUMN` from `String` to `Array`), `NO_COMMON_TYPE`,
@@ -1511,13 +1553,21 @@ void FuzzConfig::validateClickHouseHealth()
         + R"(AND NOT (startsWith("last_exception", 'Code: 344.') AND "last_exception" LIKE '%merges with CLEANUP are not allowed%'))"
         /// A Keeper interruption fails the tasks until the session is back, and a replica that never reconnects fails check 6
         + R"( AND NOT (startsWith("last_exception", 'Code: 999.') AND )"
-          R"(match("last_exception", 'Coordination error: (Connection loss|Session expired|Operation timeout)')))";
-    /// Temporary data only in the distributed cache fails merges while no cache server is registered, e.g. after a restart.
+          R"(match("last_exception", 'Coordination error: (Connection loss|Session expired|Operation timeout)')))"
+        + R"( AND NOT ("type" = 'MERGE_PARTS' AND startsWith("last_exception", 'Code: 234.') AND )" + always_fetch_merged_part_table + ")"
+        /// Temporary data only in a filesystem cache fails the tasks while the cache has no space for the temporary file
+        + R"( AND NOT (startsWith("last_exception", 'Code: 243.') AND )"
+          R"("last_exception" LIKE '%Failed to reserve % bytes for temporary file: reason cannot evict enough space %'))";
+    /// Temporary data only in the distributed cache fails merges while no cache server is registered, e.g. after a restart,
+    /// and temporary data only in a filesystem cache (`temporary_data_in_cache` without `tmp_policy`) fails them while the cache
+    /// has no space for the temporary file.
     /// A merge or mutation cancelled by `SYSTEM STOP MERGES`, `KILL MUTATION`, `TRUNCATE` or a partition operation is retried, not failed
     static const String unexpected_part_error = "exception != '' AND error NOT IN (236, 710) AND error NOT IN " + data_conversion_errors
         + " AND NOT (error IN " + data_function_errors + " AND exception LIKE '%while executing%FUNCTION%')"
         + " AND NOT (error = 241 AND exception LIKE '%fault injected%')"
         + " AND NOT (error = 900 AND exception LIKE '%no server is available%')"
+        + " AND NOT (error = 243 AND exception LIKE '%Failed to reserve % bytes for temporary file: reason cannot evict enough space %')"
+        + " AND NOT (error = 234 AND event_type = 'MergeParts' AND " + always_fetch_merged_part_logged_table + ")"
         + " AND NOT (error = 344 AND exception LIKE '%merges with CLEANUP are not allowed%')";
     /// `SYSTEM RESTORE DATABASE REPLICA` on a healthy database with tables fails on its replica's `digest` node, which is expected.
     /// So does the refresh of a view without APPEND into a replicated table whose Keeper path has no `{uuid}`: it creates a copy
