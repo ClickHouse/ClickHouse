@@ -4344,6 +4344,13 @@ FunctionCast::WrapperType FunctionCast::createColumnToVariantWrapper(const DataT
         {
             const auto & column = col_nullable->getNestedColumnPtr();
             auto null_map = col_nullable->tryGetNullMapData();
+            if (!null_map || memoryIsZero(null_map->data(), 0, null_map->size()))
+            {
+                auto discriminators = ColumnVariant::ColumnDiscriminators::create();
+                discriminators->getData().resize_fill(column->size(), variant_discr);
+                return createVariantFromDescriptorsAndOneNonEmptyVariant(variant_types, std::move(discriminators), column, variant_discr);
+            }
+
             IColumn::Filter filter;
             filter.reserve(column->size());
             auto discriminators = ColumnVariant::ColumnDiscriminators::create();
