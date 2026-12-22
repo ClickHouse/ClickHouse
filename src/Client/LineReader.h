@@ -156,8 +156,6 @@ public:
     void addQueryToHistory(const String & query);
 
     /// Replay raw terminal bytes typed while a query ran as key presses of the next readLine call.
-    /// A trailing incomplete UTF-8 character or escape sequence is held back until its
-    /// continuation arrives in a later call.
     void addTypedInput(const String & bytes);
 
     [[nodiscard]] bool hasInputData() const;
@@ -200,10 +198,6 @@ private:
     /// the whole query. The string is shared with the callback of the completions that `suggest`
     /// keeps: `suggest` outlives this reader.
     std::shared_ptr<String> previous_lines = std::make_shared<String>();
-
-    /// The bytes of a typed input held back because the last UTF-8 character or escape sequence
-    /// is not complete yet; completed by the next `addTypedInput` call.
-    std::string pending_typed_input;
 
     const int in_fd;
 
