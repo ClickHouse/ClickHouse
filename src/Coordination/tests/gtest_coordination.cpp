@@ -2514,6 +2514,13 @@ public:
     }
 
     static size_t responsesQueueSize(const KeeperRequestDispatcher & dispatcher) { return dispatcher.responses_queue.size(); }
+
+    static int64_t requestsQueueBytes(const KeeperRequestDispatcher & dispatcher) { return dispatcher.requests_queue_bytes.load(); }
+
+    static bool tryPopRequest(KeeperRequestDispatcher & dispatcher, KeeperRequestForSession & request)
+    {
+        return dispatcher.tryPopRequest(request);
+    }
 };
 
 class KeeperDispatcherTestAccessor
@@ -3314,6 +3321,35 @@ TEST(KeeperDispatcher, FullRequestQueueWaiterGivesUpOnShutdown)
     EXPECT_LT(elapsed_ms, operation_timeout_ms / 2);
 
     dispatcher.drainAndCheckQueues(/*closed_all_connections=*/ true);
+}
+
+/// A request's queue byte cost is computed once, when it is queued, and travels with it: popping it
+/// subtracts the stored number, so requests_queue_bytes returns to zero.
+TEST(KeeperDispatcher, RequestQueueBytesUseCostStoredAtPush)
+{
+    DispatcherFixture fixture;
+    auto & dispatcher = *fixture.dispatcher;
+
+    Coordination::Requests gets;
+    for (size_t i = 0; i < 100; ++i)
+        gets.push_back(zkutil::makeGetRequest("/node_" + std::to_string(i)));
+    const auto multi_read = makeMultiRequest(gets);
+    const auto create = makeCreateRequest("/a", "data");
+    const size_t multi_read_cost = multi_read->bytesSize() + sizeof(Coordination::ZooKeeperRequest);
+    const size_t create_cost = create->bytesSize() + sizeof(Coordination::ZooKeeperRequest);
+
+    ASSERT_TRUE(dispatcher.putRequest(multi_read, /*session_id=*/ 1, /*use_xid_64=*/ false));
+    ASSERT_TRUE(dispatcher.putRequest(create, /*session_id=*/ 1, /*use_xid_64=*/ false));
+    EXPECT_EQ(RequestDispatcherAccessor::requestsQueueBytes(dispatcher), static_cast<int64_t>(multi_read_cost + create_cost));
+
+    DB::KeeperRequestForSession popped;
+    ASSERT_TRUE(RequestDispatcherAccessor::tryPopRequest(dispatcher, popped));
+    EXPECT_EQ(popped.request.get(), multi_read.get());
+    EXPECT_EQ(popped.request_bytes_cost, multi_read_cost);
+    EXPECT_EQ(RequestDispatcherAccessor::requestsQueueBytes(dispatcher), static_cast<int64_t>(create_cost));
+
+    dispatcher.drainAndCheckQueues(/*closed_all_connections=*/ true);
+    EXPECT_EQ(RequestDispatcherAccessor::requestsQueueBytes(dispatcher), 0);
 }
 
 #endif
