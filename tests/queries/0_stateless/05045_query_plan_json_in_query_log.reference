@@ -1,4 +1,4 @@
-off	1	{}
-query_start	1	{}
+off	1	0
+query_start	1	0
 finish	1	1	1	1	1	1	1	1	1	1
 exception	1	1	1	0
