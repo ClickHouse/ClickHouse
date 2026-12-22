@@ -34,7 +34,7 @@ using namespace DB;
 namespace DB::Iceberg
 {
 
-DB::ASTPtr getASTFromTransform(const String & transform_name_src, const String & column_name)
+DB::ASTPtr getASTFromTransform(const String & transform_name_src, const String & column_name, bool source_is_binary)
 {
     auto transform_and_argument = parseTransformAndArgument(transform_name_src);
     if (!transform_and_argument)
@@ -50,18 +50,40 @@ DB::ASTPtr getASTFromTransform(const String & transform_name_src, const String &
     if (transform_name == "void")
         return makeASTOperator("tuple");
 
+    const auto function = getTransformFunction(*transform_and_argument, source_is_binary);
+    if (function.parameter_is_last)
+        return makeASTFunction(
+            function.name, make_intrusive<ASTIdentifier>(column_name), make_intrusive<ASTLiteral>(*transform_and_argument->argument));
+
     if (transform_and_argument->argument.has_value())
     {
         return makeASTFunction(
-                transform_and_argument->transform_name, make_intrusive<ASTLiteral>(*transform_and_argument->argument), make_intrusive<ASTIdentifier>(column_name));
+                function.name, make_intrusive<ASTLiteral>(*transform_and_argument->argument), make_intrusive<ASTIdentifier>(column_name));
     }
-    return makeASTFunction(transform_and_argument->transform_name, make_intrusive<ASTIdentifier>(column_name));
+    return makeASTFunction(function.name, make_intrusive<ASTIdentifier>(column_name));
 }
 
 namespace
 {
     constexpr const char * row_id_column = "_row_id";
     constexpr const char * last_sequence_number_column = "_last_updated_sequence_number";
+
+    bool isTruncateOfBinary(
+        const String & transform_name, Int32 source_id, const IcebergSchemaProcessor & schema_processor, Int32 schema_id)
+    {
+        const auto transform = parseTransformAndArgument(transform_name);
+        if (!transform || transform->transform_name != "icebergTruncate")
+            return false;
+
+        const auto source = schema_processor.tryGetFieldCharacteristics(schema_id, source_id);
+        if (!source || !WhichDataType(removeNullable(source->type)).isString())
+            return false;
+
+        const auto schema = schema_processor.getIcebergTableSchemaById(schema_id);
+        const auto types = IcebergSchemaProcessor::collectIcebergPrimitiveTypesById(schema->getArray(f_fields));
+        const auto type = types.find(source_id);
+        return type != types.end() && type->second == f_binary;
+    }
 }
 
 std::unique_ptr<DB::ActionsDAG> renameFilterDagColumnsToFieldIds(
@@ -257,7 +279,8 @@ PartitionKeyFromSpec buildPartitionKeyFromSpec(
         auto transform_name = partition_specification_field->getValue<String>(f_partition_transform);
         auto partition_name = partition_specification_field->getValue<String>(f_partition_name);
         result.partition_specification.emplace_back(source_id, transform_name, partition_name, static_cast<Int32>(i));
-        auto partition_ast = getASTFromTransform(transform_name, numeric_column_name);
+        const bool source_is_binary = isTruncateOfBinary(transform_name, source_id, schema_processor, schema_id);
+        auto partition_ast = getASTFromTransform(transform_name, numeric_column_name, source_is_binary);
         /// Unsupported partition key expression
         if (partition_ast == nullptr)
             continue;

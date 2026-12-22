@@ -1,0 +1,156 @@
+#!/usr/bin/env python3
+
+import uuid
+
+import pyarrow as pa
+from pyiceberg.catalog import load_catalog
+from pyiceberg.manifest import ManifestContent
+from pyiceberg.partitioning import PartitionField, PartitionSpec
+from pyiceberg.schema import NestedField, Schema
+from pyiceberg.transforms import TruncateTransform
+from pyiceberg.types import BinaryType, LongType
+
+from helpers.config_cluster import minio_access_key, minio_secret_key
+from helpers.iceberg_utils import get_uuid_str
+
+BASE_URL = "http://rest:8181/v1"
+
+WRITE_SETTINGS = {
+    "allow_insert_into_iceberg": 1,
+    "write_full_path_in_iceberg_metadata": 1,
+}
+
+ARROW_SCHEMA = pa.schema(
+    [
+        pa.field("id", pa.int64(), nullable=True),
+        pa.field("p", pa.binary(), nullable=True),
+    ]
+)
+
+# `é` is the two bytes C3 A9: the first two bytes of these values are `é`, their first two code points are `éA`.
+ROWS = [(1, b"abc"), (2, b"\xc3\xa9AB"), (3, b"\xc3\xa9AC")]
+
+
+def load_catalog_impl(started_cluster):
+    return load_catalog(
+        "demo",
+        **{
+            "uri": f"http://localhost:{started_cluster.iceberg_rest_catalog_port}",
+            "type": "rest",
+            "s3.endpoint": f"http://{started_cluster.minio_ip}:{started_cluster.minio_port}",
+            "s3.access-key-id": minio_access_key,
+            "s3.secret-access-key": minio_secret_key,
+        },
+    )
+
+
+def partition_values(table, content):
+    """The partition value, as bytes, of every live file of `content` in the current snapshot."""
+    values = []
+    for manifest in table.current_snapshot().manifests(table.io):
+        if manifest.content != content:
+            continue
+        for entry in manifest.fetch_manifest_entry(table.io):
+            value = entry.data_file.partition[0]
+            values.append(value.encode() if isinstance(value, str) else value)
+    return sorted(values)
+
+
+def create_binary_truncate_table(catalog, identifier, namespace):
+    return catalog.create_table(
+        identifier=identifier,
+        schema=Schema(
+            NestedField(field_id=1, name="id", field_type=LongType(), required=False),
+            NestedField(field_id=2, name="p", field_type=BinaryType(), required=False),
+        ),
+        location=f"s3://warehouse-rest/{namespace}",
+        partition_spec=PartitionSpec(
+            PartitionField(
+                source_id=2,
+                field_id=1000,
+                transform=TruncateTransform(2),
+                name="p_trunc",
+            )
+        ),
+    )
+
+
+def create_database(instance):
+    database = f"demo_{get_uuid_str()}"
+    instance.query(f"""
+SET allow_database_iceberg=true;
+SET write_full_path_in_iceberg_metadata=1;
+CREATE DATABASE {database} ENGINE = DataLakeCatalog('{BASE_URL}', 'minio', '{minio_secret_key}')
+SETTINGS catalog_type='rest', warehouse='demo', storage_endpoint='http://minio1:9001/warehouse-rest'
+    """)
+    return database
+
+
+def test_binary_truncate_partition(started_cluster_iceberg_no_spark):
+    """`truncate[W]` keeps W bytes of an Iceberg `binary` value and W code points of a `string` value.
+    ClickHouse reads both types as `String`, and must truncate a `binary` value by bytes
+    when it prunes files by partition and when it writes a partition value."""
+    cluster = started_cluster_iceberg_no_spark
+    instance = cluster.instances["node1"]
+    namespace = f"clickhouse_{uuid.uuid4()}"
+    catalog = load_catalog_impl(cluster)
+
+    identifier = f"{namespace}.t_binary_truncate"
+    table = create_binary_truncate_table(catalog, identifier, namespace)
+    # One manifest per append, so that the manifest list has the bounds of one partition for each manifest.
+    for row in ROWS:
+        table.append(
+            pa.Table.from_pylist([{"id": row[0], "p": row[1]}], schema=ARROW_SCHEMA)
+        )
+
+    table_expression = f"{create_database(instance)}.`{identifier}`"
+
+    def ids_where(condition, pruning):
+        return instance.query(
+            f"SELECT arraySort(groupArray(id)) FROM {table_expression} WHERE {condition}",
+            settings={"use_iceberg_partition_pruning": pruning},
+        ).strip()
+
+    for condition, expected in (
+        ("p = unhex('616263')", "[1]"),
+        ("p = unhex('C3A94142')", "[2]"),
+        ("p IN (unhex('C3A94142'), unhex('C3A94143'))", "[2,3]"),
+        ("p >= unhex('C3A94142')", "[2,3]"),
+        ("p < unhex('C3A94143')", "[1,2]"),
+        ("startsWith(p, unhex('C3A941'))", "[2,3]"),
+    ):
+        for pruning in (0, 1):
+            assert ids_where(condition, pruning) == expected, (condition, pruning)
+
+    assert partition_values(catalog.load_table(identifier), ManifestContent.DATA) == [
+        b"ab",
+        b"\xc3\xa9",
+        b"\xc3\xa9",
+    ]
+
+    instance.query(
+        f"INSERT INTO {table_expression} SELECT 4, unhex('C3A94144')",
+        settings=WRITE_SETTINGS,
+    )
+
+    assert partition_values(catalog.load_table(identifier), ManifestContent.DATA) == [
+        b"ab",
+        b"\xc3\xa9",
+        b"\xc3\xa9",
+        b"\xc3\xa9",
+    ]
+    assert ids_where("p = unhex('C3A94144')", 1) == "[4]"
+
+    # A position delete file applies to the data files of its own partition.
+    instance.query(
+        f"DELETE FROM {table_expression} WHERE id = 2", settings=WRITE_SETTINGS
+    )
+
+    assert partition_values(
+        catalog.load_table(identifier), ManifestContent.DELETES
+    ) == [b"\xc3\xa9"]
+    assert ids_where("1", 1) == "[1,3,4]"
+    assert sorted(
+        row["id"]
+        for row in catalog.load_table(identifier).scan().to_arrow().to_pylist()
+    ) == [1, 3, 4]

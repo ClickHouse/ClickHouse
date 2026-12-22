@@ -146,6 +146,15 @@ struct TransformAndArgument
 
 std::optional<TransformAndArgument> parseTransformAndArgument(const String & transform_name_src);
 
+struct TransformFunction
+{
+    String name;
+    bool parameter_is_last = false;
+};
+
+/// `truncate[W]` keeps W code points of a `string` and W bytes of a `binary`, and both read as `String`.
+TransformFunction getTransformFunction(const TransformAndArgument & transform, bool source_is_binary);
+
 /// Maps a `PARTITION BY` alias of an Iceberg date transform (e.g. `toRelativeDayNum`) to its `iceberg*` function.
 String normalizeIcebergTransformFunctionName(const String & function_name);
 

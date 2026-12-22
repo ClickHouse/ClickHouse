@@ -51,6 +51,7 @@ private:
 
     std::vector<FunctionOverloadResolverPtr> functions;
     std::vector<std::optional<size_t>> function_params;
+    std::vector<bool> parameter_is_last;
     std::vector<String> columns_to_apply;
     std::vector<String> partition_field_names;
     DataTypes result_data_types;

@@ -50,6 +50,12 @@ DataTypePtr icebergPartitionFieldType(
     return transform_result_type->isNullable() ? makeNullable(field_type) : field_type;
 }
 
+void orderTransformArguments(ColumnsWithTypeAndName & arguments, bool parameter_is_last)
+{
+    if (parameter_is_last)
+        std::reverse(arguments.begin(), arguments.end());
+}
+
 }
 
 ChunkPartitioner::ChunkPartitioner(
@@ -69,6 +75,7 @@ ChunkPartitioner::ChunkPartitioner(
                 id_to_iceberg_type[field_id] = field_type.extract<String>();
         }
     }
+    const auto canonical_iceberg_types = Iceberg::IcebergSchemaProcessor::collectIcebergPrimitiveTypesById(schema_fields);
     for (size_t i = 0; i != partition_specification->size(); ++i)
     {
         auto partition_specification_field = partition_specification->getObject(static_cast<UInt32>(i));
@@ -87,16 +94,20 @@ ChunkPartitioner::ChunkPartitioner(
         if (!transform_and_argument)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown transform {}", transform_name);
 
-        auto function = factory.get(transform_and_argument->transform_name, context);
+        String source_iceberg_type;
+        if (auto it = id_to_iceberg_type.find(source_id); it != id_to_iceberg_type.end())
+            source_iceberg_type = it->second;
+
+        const auto canonical_type = canonical_iceberg_types.find(source_id);
+        const bool source_is_binary = canonical_type != canonical_iceberg_types.end() && canonical_type->second == Iceberg::f_binary;
+        const auto transform_function = Iceberg::getTransformFunction(*transform_and_argument, source_is_binary);
+        auto function = factory.get(transform_function.name, context);
 
         ColumnsWithTypeAndName columns_for_function;
         if (transform_and_argument->argument)
             columns_for_function.push_back(ColumnWithTypeAndName(nullptr, make_intrusive<DataTypeUInt64>(), ""));
         columns_for_function.push_back(sample_block_->getByName(column_name));
-
-        String source_iceberg_type;
-        if (auto it = id_to_iceberg_type.find(source_id); it != id_to_iceberg_type.end())
-            source_iceberg_type = it->second;
+        orderTransformArguments(columns_for_function, transform_function.parameter_is_last);
 
         auto transform_result_type = function->getReturnType(columns_for_function);
         transform_result_data_types.push_back(transform_result_type);
@@ -104,6 +115,7 @@ ChunkPartitioner::ChunkPartitioner(
         is_truncate_of_int.push_back(isTruncateOfInt(transform_and_argument->transform_name, source_iceberg_type));
         functions.push_back(function);
         function_params.push_back(transform_and_argument->argument);
+        parameter_is_last.push_back(transform_function.parameter_is_last);
         columns_to_apply.push_back(column_name);
         partition_field_names.push_back(partition_specification_field->getValue<String>(Iceberg::f_name));
     }
@@ -156,6 +168,7 @@ ChunkPartitioner::partitionChunk(const Chunk & chunk)
             arguments.push_back(ColumnWithTypeAndName(const_column->clone(), type, "#"));
         }
         arguments.push_back(name_to_column[columns_to_apply[transform_ind]]);
+        orderTransformArguments(arguments, parameter_is_last[transform_ind]);
         const auto & transform_result_type = transform_result_data_types[transform_ind];
         const auto & partition_field_type = result_data_types[transform_ind];
         auto result
