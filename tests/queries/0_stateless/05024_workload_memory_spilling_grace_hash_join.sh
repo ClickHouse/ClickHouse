@@ -21,7 +21,7 @@ settings=(
   --workload "$workload"
   --max_rows_to_read 0
   --grace_hash_join_initial_buckets 1
-  --min_bytes_to_spill 20Mi
+  --min_bytes_to_spill 10Mi
   --max_bytes_ratio_before_external_join 0
   --max_bytes_before_external_join 1Ti
 )
@@ -29,12 +29,12 @@ $CLICKHOUSE_CLIENT -nm "${settings[@]}" -q "
 CREATE OR REPLACE RESOURCE memory (MEMORY RESERVATION);
 
 -- { echo }
-CREATE WORKLOAD $workload SETTINGS max_memory = '1Gi', max_memory_before_spill = '500Mi';
-SELECT count() FROM numbers(20e6) l INNER JOIN numbers(20e6) r USING (number) SETTINGS max_memory_usage='1Gi';
+CREATE WORKLOAD $workload SETTINGS max_memory = '512Mi', max_memory_before_spill = '250Mi';
+SELECT count() FROM numbers(10e6) l INNER JOIN numbers(10e6) r USING (number) SETTINGS max_memory_usage='512Mi';
 
-CREATE OR REPLACE WORKLOAD $workload SETTINGS max_memory = '1Gi', max_memory_before_spill = '500Mi';
-SELECT * FROM numbers(20e6) l LEFT JOIN numbers(20e6) r USING (number) FORMAT Null SETTINGS max_memory_usage='500Mi';
+CREATE OR REPLACE WORKLOAD $workload SETTINGS max_memory = '512Mi', max_memory_before_spill = '250Mi';
+SELECT * FROM numbers(10e6) l LEFT JOIN numbers(10e6) r USING (number) FORMAT Null SETTINGS max_memory_usage='250Mi';
 
-CREATE OR REPLACE WORKLOAD $workload SETTINGS max_memory = '1Gi', max_memory_before_spill = '200Mi';
-SELECT count() FROM numbers(20e6) l INNER JOIN numbers(20e6) r USING (number) SETTINGS max_memory_usage='500Mi';
+CREATE OR REPLACE WORKLOAD $workload SETTINGS max_memory = '512Mi', max_memory_before_spill = '100Mi';
+SELECT count() FROM numbers(10e6) l INNER JOIN numbers(10e6) r USING (number) SETTINGS max_memory_usage='250Mi';
 "
