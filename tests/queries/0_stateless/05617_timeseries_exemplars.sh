@@ -37,7 +37,7 @@ $CLIENT -q "CREATE TABLE ts_clause ENGINE = TimeSeries EXEMPLARS INNER ENGINE = 
 $CLIENT -q "SHOW CREATE TABLE ts_clause" | grep -o "store_exemplars = true" | head -1
 $CLIENT -q "SELECT count() FROM system.tables WHERE database = currentDatabase() AND name LIKE '.inner_id.exemplars.%'"
 
-echo "-- the exemplars table requires version 13 and can't be disabled with a clause"
+echo "-- the exemplars table requires version 17 and can't be disabled with a clause"
 $CLIENT -q "CREATE TABLE ts_bad ENGINE = TimeSeries SETTINGS version = 12, store_exemplars = 1" 2>&1 | grep -o -m1 "INVALID_SETTING_VALUE"
 $CLIENT -q "CREATE TABLE ts_bad ENGINE = TimeSeries SETTINGS version = 12 EXEMPLARS INNER ENGINE = MergeTree ORDER BY (id, timestamp)" 2>&1 | grep -o -m1 "INCORRECT_QUERY"
 $CLIENT -q "CREATE TABLE ts_bad ENGINE = TimeSeries SETTINGS store_exemplars = 0 EXEMPLARS INNER ENGINE = MergeTree ORDER BY (id, timestamp)" 2>&1 | grep -o -m1 "INCORRECT_QUERY"
