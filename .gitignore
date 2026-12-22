@@ -23,6 +23,7 @@ ci/local.env
 .env
 /tests/integration/.env
 /ci/tmp
+/ci/tmp_result
 /tests/venv
 /obj-x86_64-linux-gnu/
 

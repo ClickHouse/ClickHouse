@@ -1,0 +1,127 @@
+---
+title: '如何将包含array的字符串解析为 Array 列'
+sidebarTitle: '将字符串解析为array'
+slug: /resources/support-center/knowledge-base/queries-sql/parse-string-as-array
+description: '如何使用 JSONExtract 将存有 JSON 风格array的 String 转换为 Array(String)，为什么直接使用 CAST 会失败，以及如何处理 NULL 值。'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Functions', 'Data Formats']
+keywords: ['Array', 'String to Array', 'JSONExtract', 'CAST', 'CANNOT_PARSE_QUOTED_STRING', 'parse array', 'Nullable']
+---
+
+如果 `String` 列中存储的是 JSON 风格的array，例如 `["0x0000000a","0x0000000b"]`，请使用 [`JSONExtract`](/zh/reference/functions/regular-functions/json-functions#JSONExtract) 进行转换：`JSONExtract(s, 'Array(String)')`。对于此类输入，直接使用 `CAST(s AS Array(String))` 会失败，因为 `CAST` 要求字符串元素用单引号括起。
+
+## 示例 {#example}
+
+```sql
+CREATE TABLE raw_events
+(
+    id UInt32,
+    tags Nullable(String)
+)
+ENGINE = MergeTree
+ORDER BY id;
+
+INSERT INTO raw_events VALUES
+    (1, '["0x0000000a","0x0000000b","0x0000000c"]'),
+    (2, '["it\'s"]'),
+    (3, '[]'),
+    (4, NULL);
+```
+
+```sql
+SELECT
+    id,
+    JSONExtract(tags, 'Array(String)') AS tags_array,
+    toTypeName(tags_array) AS type
+FROM raw_events
+ORDER BY id;
+```
+
+```text
+   ┌─id─┬─tags_array───────────────────────────────┬─type──────────┐
+1. │  1 │ ['0x0000000a','0x0000000b','0x0000000c'] │ Array(String) │
+2. │  2 │ ['it\'s']                                │ Array(String) │
+3. │  3 │ []                                       │ Array(String) │
+4. │  4 │ []                                       │ Array(String) │
+   └────┴──────────────────────────────────────────┴───────────────┘
+```
+
+对于 `NULL`、空字符串以及不是有效 JSON array的字符串，`JSONExtract` 都会返回空array，因此无需在参数外层包裹 `ifNull`。如果需要将这类行与真正的空array区分开，请使用 `JSONType(tags) = 'Array'` 检查该字符串。
+
+第二个参数指定返回的类型，因此同一个函数也可以解析其他类型的array：
+
+```sql
+SELECT
+    JSONExtract('[1, 2, 3]', 'Array(UInt32)') AS numbers,
+    JSONExtract('["a", null, "b"]', 'Array(Nullable(String))') AS nullable_strings,
+    JSONExtract('[1, "a", null, 2.5]', 'Array(String)') AS mixed;
+```
+
+```text
+   ┌─numbers─┬─nullable_strings─┬─mixed──────────────┐
+1. │ [1,2,3] │ ['a',NULL,'b']   │ ['1','a','','2.5'] │
+   └─────────┴──────────────────┴────────────────────┘
+```
+
+如需在表中保留解析后的 array，请添加一个由该字符串计算得出的列：
+
+```sql
+ALTER TABLE raw_events
+    ADD COLUMN tags_array Array(String) MATERIALIZED JSONExtract(tags, 'Array(String)');
+```
+
+## 为什么 CAST 不起作用 {#why-cast-does-not-work}
+
+使用 [`CAST`](/zh/reference/functions/regular-functions/type-conversion-functions#CAST) 将 `String` 转换为 `Array` 时，解析的是 ClickHouse 自身表示数组所用的文本格式，该格式中的字符串需用单引号括起来：`['a','b']`。双引号不被接受：
+
+```sql
+SELECT CAST('["0x0000000a","0x0000000b"]' AS Array(String)) AS tags_array;
+```
+
+```text
+Code: 26. DB::Exception: Cannot parse quoted string: expected opening quote ''', got '"': In scope SELECT CAST('["0x0000000a","0x0000000b"]', 'Array(String)') AS tags_array. (CANNOT_PARSE_QUOTED_STRING)
+```
+
+当目标类型不是 `Nullable` 时，`CAST` 同样不接受 `NULL`。遇到 `NULL` 值时，它会报错 `Cannot convert NULL value to non-Nullable type` (`CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN`) 。
+
+数值数组不带引号，因此 `CAST('[1, 2, 3]' AS Array(UInt32))` 可以正常执行。
+
+## replaceAll 变通方案及其局限性 {#the-replaceall-workaround-and-its-limits}
+
+将双引号替换为单引号，并将 `NULL` 替换为空数组，即可让该字符串能被 `CAST` 接受：
+
+```sql
+SELECT
+    id,
+    CAST(replaceAll(ifNull(tags, '[]'), '"', '\'') AS Array(String)) AS tags_array
+FROM raw_events
+WHERE id != 2
+ORDER BY id;
+```
+
+```text
+   ┌─id─┬─tags_array───────────────────────────────┐
+1. │  1 │ ['0x0000000a','0x0000000b','0x0000000c'] │
+2. │  3 │ []                                       │
+3. │  4 │ []                                       │
+   └────┴──────────────────────────────────────────┘
+```
+
+仅当值本身不含引号时，此方法才有效。上例中排除了 `id = 2` 所在的行，因为其值包含撇号，替换后会导致字符串提前结束：
+
+```sql
+SELECT CAST(replaceAll('["it\'s"]', '"', '\'') AS Array(String)) AS tags_array;
+```
+
+```text
+Code: 130. DB::Exception: Cannot read array from text, expected comma or end of array, found 's': In scope SELECT CAST(replaceAll('["it\'s"]', '"', '\''), 'Array(String)') AS tags_array. (CANNOT_READ_ARRAY_FROM_TEXT)
+```
+
+`JSONExtract` 会将字符串按 JSON 进行解析，并能处理其中已转义的字符，因此应优先使用它，而非文本替换。
+
+## 相关页面 {#related-pages}
+
+* [JSON 函数](/zh/reference/functions/regular-functions/json-functions)
+* [`Array(T)` 数据类型](/zh/reference/data-types/array)
+* [类型转换函数](/zh/reference/functions/regular-functions/type-conversion-functions)

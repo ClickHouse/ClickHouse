@@ -1,0 +1,22 @@
+u_small	UInt64	200000	0	0	0	0	0	0	0	0	0	0	0	0	0
+u_late_p0	UInt64	140000	0	0	0	0	0	0	0	0	0	0	0	0	0
+u_late_p15	UInt64	140000	0	0	0	0	0	0	0	0	0	0	0	0	0
+u_late_p16	UInt64	140000	0	0	0	0	0	0	0	0	0	0	0	0	0
+u_late_p1023	UInt64	140000	0	0	0	0	0	0	0	0	0	0	0	0	0
+u_half	UInt64	140000	0	0	0	0	0	0	0	0	0	0	0	0	0
+u_runs	UInt64	300000	0	0	0	0	0	0	0	0	0	0	0	0	0
+u_top	UInt64	6000	0	0	0	0	0	0	0	0	0	0	0	0	0
+u_cross	UInt64	6000	0	0	0	0	0	0	0	0	0	0	0	0	0
+u_max	UInt64	3000	0	0	0	0	0	0	0	0	0	0	0	0	0
+s_small	Int64	200000	0	0	0	0	0	0	0	0	0	0
+s_top	Int64	6000	0	0	0	0	0	0	0	0	0	0
+s_bottom	Int64	6000	0	0	0	0	0	0	0	0	0	0
+s_cross_high	Int64	6000	0	0	0	0	0	0	0	0	0	0
+s_cross_low	Int64	6000	0	0	0	0	0	0	0	0	0	0
+s_late_p0	Int64	140000	0	0	0	0	0	0	0	0	0	0
+s_late_p1023	Int64	140000	0	0	0	0	0	0	0	0	0	0
+s_runs	Int64	300000	0	0	0	0	0	0	0	0	0	0
+nullable	Nullable(UInt64)	140000	46667	0
+low_cardinality	LowCardinality(UInt64)	140000	0
+nullable	Nullable(UInt64)	140000	46667	0
+low_cardinality	LowCardinality(UInt64)	140000	0
