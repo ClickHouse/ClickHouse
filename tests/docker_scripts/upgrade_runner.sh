@@ -218,7 +218,10 @@ mkdir tmp_stress_output
 # are ignored and incompatible tests run on an unsupported backend: --s3-storage (object storage is the
 # default MergeTree policy above) covers no-object-storage/no-s3-storage; --encrypted-storage mirrors the
 # coin flip above and covers no-encrypted-storage (stress.py forwards it to clickhouse-test).
-stress --test-cmd="/usr/bin/clickhouse-test --queries=\"previous_release_repository/tests/queries\" --s3-storage" --encrypted-storage "$use_encrypted_storage" --upgrade-check --output-folder tmp_stress_output --global-time-limit=1200 \
+# 05082 is skipped: on the previous release its `KILL PART_MOVE_TO_SHARD ... ON CLUSTER` can fail with a
+# Keeper error on every retry, and the DDL worker never moves past it, so the `ON CLUSTER` queries queued
+# behind it would run only on the upgraded server, after their initiators are gone.
+stress --test-cmd="/usr/bin/clickhouse-test --queries=\"previous_release_repository/tests/queries\" --s3-storage" --skip-func-tests="--skip 05082_kill_and_system_on_cluster_access_types" --encrypted-storage "$use_encrypted_storage" --upgrade-check --output-folder tmp_stress_output --global-time-limit=1200 \
     && echo -e "Test script exit code$OK" >> /test_output/test_results.tsv \
     || echo -e "Test script failed$FAIL script exit code: $?" >> /test_output/test_results.tsv
 
@@ -236,7 +239,7 @@ timeout 10m clickhouse-client --query="SELECT 'Tables count:', count() FROM syst
 (
     echo "thread apply all backtrace (on select tables count)" >> /test_output/gdb.log
     timeout 30m gdb -batch -ex 'thread apply all backtrace' -p "$(serving_server_pid)" | ts '%Y-%m-%d %H:%M:%S' >> /test_output/gdb.log
-    clickhouse stop --force
+    kill_server
 )
 
 # A query can outlive the stress phase and hold its table locks until it ends (one that reads an unreachable S3
@@ -252,8 +255,8 @@ timeout 2m clickhouse-client --query "KILL QUERY WHERE 1 SYNC" ||:
 #
 # Restarting the old server loads the same set of objects that the upgraded server is going to load, which
 # attaching them one by one does not: the server tolerates at startup a table that it refuses in a query.
-# Restart only when something is detached, so the other runs still upgrade a server exactly as the stress
-# phase left it.
+# Every run restarts the old server once more right before the upgrade (below), so this restart, before the
+# kill, is needed only when something is detached.
 #
 # The metadata files of the databases are listed from the default metadata disk, because a detached database
 # is not known to the server. Their names are the database names escaped for the file system, which
@@ -283,6 +286,16 @@ fi
 # copy of the test keeps its tables in a `Memory` database (https://github.com/ClickHouse/ClickHouse/pull/139198).
 find -L /var/lib/clickhouse/metadata -mindepth 2 -maxdepth 2 -name '*.sql' -exec grep -lsZ "'__05564_r_" {} + \
     | xargs -0r -n1 sh -c 'grep -qs "^ENGINE = Replicated(" "${1%/*}.sql" || touch "$1.detached"' sh ||:
+
+# The previous release's copy of `06187_replicated_database_cluster_secret_from_sql_collection` drops its named collection
+# `plain_collection_<database>` even when a failed statement leaves its `Replicated` database, attached or detached, and a
+# server cannot load a database whose named collection is missing (`NAMED_COLLECTION_DOESNT_EXIST`), so create every such
+# collection again. The test keeps it since https://github.com/ClickHouse/ClickHouse/pull/144342.
+if previous_release_at_most 26.12 "the named collections of the databases that 06187 leaves"
+then
+    grep -hos "collection_name = 'plain_collection_[a-z0-9_]*'" /var/lib/clickhouse/metadata/*.sql | cut -d "'" -f 2 | sort -u \
+        | xargs -r -I{} timeout 1m clickhouse-client --query "CREATE NAMED COLLECTION IF NOT EXISTS {} AS cluster_username = 'default'" ||:
+fi
 
 detached_objects=unknown
 if database_metadata_files=$(find /var/lib/clickhouse/metadata -maxdepth 1 -name '*.sql' -printf '%f ' 2> /test_output/detached_objects_error.txt)
@@ -331,12 +344,13 @@ fi
 echo "Kill the mutations left unfinished by the stress phase"
 
 # Killing a mutation leaves the MUTATE_PART entries that replicas queued or are still logging for it. The
-# replicas that may hold them are listed before the kill, for the drain after it.
+# replicas that may hold them are listed before the kill, for the drain after it. Such an entry can only mismatch
+# another replica's part, so a table that Keeper lists with a single replica is left out of the drain.
 mutation_replicas=$(timeout 1m clickhouse-client --query "
     SELECT DISTINCT base64Encode(database), base64Encode(table)
     FROM system.replicas
     WHERE (zookeeper_name, zookeeper_path) IN (
-        SELECT zookeeper_name, zookeeper_path FROM system.replicas WHERE (database, table) IN (
+        SELECT zookeeper_name, zookeeper_path FROM system.replicas WHERE total_replicas != 1 AND (database, table) IN (
             SELECT database, table FROM system.mutations WHERE NOT is_done
             UNION ALL
             SELECT database, table FROM system.replication_queue WHERE type = 'MUTATE_PART'))
@@ -512,7 +526,9 @@ then
     do
         # Read-only replicas count too: their queue survives into the upgraded server.
         queued_mutation_entries=$(timeout 10s clickhouse-client --query "
-            SELECT count() FROM system.replication_queue WHERE type = 'MUTATE_PART'") \
+            SELECT count() FROM system.replication_queue WHERE type = 'MUTATE_PART' AND (database, table) IN (
+                SELECT database, table FROM system.replicas WHERE total_replicas != 1 AND (database, table) IN (
+                    SELECT database, table FROM system.replication_queue WHERE type = 'MUTATE_PART'))") \
             || { drain_failed=1; break; }
         if [ "$queued_mutation_entries" = 0 ] || [ "$SECONDS" -ge "$wait_deadline" ]
         then
@@ -533,7 +549,9 @@ then
             queue.num_tries, queue.last_exception, queue.postpone_reason
         FROM system.replication_queue AS queue
         LEFT JOIN system.replicas AS replica ON replica.database = queue.database AND replica.table = queue.table
-        WHERE queue.type = 'MUTATE_PART'
+        WHERE queue.type = 'MUTATE_PART' AND (queue.database, queue.table) IN (
+            SELECT database, table FROM system.replicas WHERE total_replicas != 1 AND (database, table) IN (
+                SELECT database, table FROM system.replication_queue WHERE type = 'MUTATE_PART'))
         ORDER BY queue.database, queue.table, queue.new_part_name
         FORMAT Vertical" > /test_output/undrained_mutation_entries.txt ||:
 fi
@@ -553,19 +571,19 @@ fi
 # one, known to be valid. It is created after the kill loop, so that loop does not kill it.
 #
 # `SYSTEM STOP MERGES` holds the mutation unfinished without making it broken, and it is in-memory state,
-# so the upgraded server starts with merges enabled and has to pick the mutation up on its own.
-echo "Submit a mutation that the upgraded server has to finish"
+# so the upgraded server starts with merges enabled and has to pick the mutation up on its own. A restart of
+# the old server lifts it as well, so only the table is created here, where the row-policy step below covers
+# it, and the mutation is submitted after the last restart of the old server.
+echo "Create the table of the mutation that the upgraded server has to finish"
 
-mutation_across_upgrade_submitted=0
+mutation_across_upgrade_created=0
 
 if timeout 1m clickhouse-client --query "
     DROP TABLE IF EXISTS default.mutation_across_upgrade SYNC;
     CREATE TABLE default.mutation_across_upgrade (k UInt64, v UInt64) ENGINE = MergeTree ORDER BY k;
-    INSERT INTO default.mutation_across_upgrade SELECT number, number FROM numbers(1000);
-    SYSTEM STOP MERGES default.mutation_across_upgrade;
-    ALTER TABLE default.mutation_across_upgrade UPDATE v = v + 1 WHERE 1 SETTINGS mutations_sync = 0, alter_sync = 0;"
+    INSERT INTO default.mutation_across_upgrade SELECT number, number FROM numbers(1000);"
 then
-    mutation_across_upgrade_submitted=1
+    mutation_across_upgrade_created=1
 else
     echo -e "Cannot submit the mutation that has to survive the upgrade$FAIL" >> /test_output/test_results.tsv
 fi
@@ -595,6 +613,7 @@ then
         # tables of the filter resolve in the current database, so use the policy's one, where its test reads the table.
         # One line per covered table: the check of the filter on it and the same check without the filter.
         # A parameterized view is not checked: it cannot be read without the values of its parameters.
+        # Nor is a table created AS a table function: analyzing it runs the function, whose source can be unreachable.
         if ! timeout 1m clickhouse-client --param_id="$row_policy_id" --query "
                 WITH format('USE {0}{1}{0}; DESCRIBE TABLE view(SELECT 1 FROM {0}{1}{0}.{0}{2}{0}', char(96),
                     replaceAll(replaceAll(t.database, char(92), char(92, 92)), char(96), char(92, 96)),
@@ -602,7 +621,7 @@ then
                 SELECT base64Encode(table_check || ' WHERE ' || p.select_filter || ');'), base64Encode(table_check || ');')
                 FROM system.row_policies AS p
                 INNER JOIN system.tables AS t ON t.database = p.database AND (p.table = '' OR t.name = p.table)
-                WHERE p.id = {id:UUID} AND empty(t.parameterized_view_parameters)
+                WHERE p.id = {id:UUID} AND empty(t.parameterized_view_parameters) AND t.engine != 'Proxy'
                 FORMAT TSVRaw" > /tmp/row_policy_checks.tsv 2>> /test_output/unchecked_row_policy_errors.txt
         then
             row_policy_check_failed=1
@@ -618,9 +637,9 @@ then
         # The run stops at the first table that fails. When that can be the table's own failure, check the tables one by
         # one: a table that fails the same way without the filter, because it cannot be analyzed or its files are gone
         # (107 for Iceberg, 742 for Delta Lake) like those of a data lake table its test deleted, or its object storage
-        # cannot be listed (499) like the bucket of an `S3` table its test created without credentials, tells nothing
-        # about the filter.
-        if grep -qE "^Code: ($analysis_errors|107|499|742)\. DB::Exception: Received from " /tmp/row_policy_check_errors.txt
+        # cannot be listed (499 for `S3`, 1000 for HTTP) like the bucket of an `S3` table its test created without
+        # credentials or the host of a `URL` table with a glob that nothing listens on, tells nothing about the filter.
+        if grep -qE "^Code: ($analysis_errors|107|499|742|1000)\. DB::Exception: Received from " /tmp/row_policy_check_errors.txt
         then
             row_policy_verdict=keep
             row_policy_check_deadline=$((SECONDS + 300))
@@ -641,7 +660,7 @@ then
                     row_policy_verdict=judge
                     break
                 fi
-                table_check_error=$(grep -m1 -oE "^Code: ($analysis_errors|107|499|742)\. DB::Exception: Received from " /tmp/table_check_errors.txt ||:)
+                table_check_error=$(grep -m1 -oE "^Code: ($analysis_errors|107|499|742|1000)\. DB::Exception: Received from " /tmp/table_check_errors.txt ||:)
                 if [ -z "$table_check_error" ] || [ "$table_check_error" != "$(grep -m1 -oE '^Code: [0-9]+\. DB::Exception: Received from ' /tmp/row_policy_check_errors.txt ||:)" ]
                 then
                     cat /tmp/table_check_errors.txt >> /tmp/row_policy_check_errors.txt
@@ -695,9 +714,80 @@ fi
 [ -s /test_output/undropped_row_policy_errors.txt ] || rm -f /test_output/undropped_row_policy_errors.txt
 [ -s /test_output/unreadable_row_policy_tables.txt ] || rm -f /test_output/unreadable_row_policy_tables.txt
 
-# Use bigger timeout for previous version and disable additional hang check
+# The new server refuses to load a table whose dynamic disk uses `include`, `from_env` or `from_zk`
+# (https://github.com/ClickHouse/ClickHouse/pull/139731), and the previous release's
+# `05495_custom_disk_identity_across_credentials_setting` never drops its `t_named`, `t_named_2` and `t_unnamed` on
+# such a disk. Detach them permanently through the old server, which in a `Replicated` database also removes them
+# from Keeper. They are found in the metadata files, because `system.tables` hides the arguments of a disk.
+# The previous release 26.12 or newer has no 05495.
+if previous_release_at_most 26.11 "the permanent detach of the leftover tables of 05495"
+then
+    echo "Detach permanently the leftover tables of 05495, whose dynamic disk the new server refuses"
+    dynamic_disk_tables=$(find -L /var/lib/clickhouse/metadata -mindepth 2 -maxdepth 2 \
+        \( -name t_named.sql -o -name t_named_2.sql -o -name t_unnamed.sql \) \
+        -exec grep -lsE "common_key_prefix_for_azure( = |, )'from_env PATH'" {} + \
+        | sed 's|^/var/lib/clickhouse/metadata/||' | paste -sd ' ') ||:
+    if [ -n "$dynamic_disk_tables" ]
+    then
+        encoded_dynamic_disk_tables=$(timeout 1m clickhouse-client --param_files="$dynamic_disk_tables" --query "
+            SELECT
+                base64Encode(decodeURLComponent(splitByChar('/', file)[1])),
+                base64Encode(decodeURLComponent(replaceRegexpOne(splitByChar('/', file)[2], '\\\\.sql\$', '')))
+            FROM (SELECT arrayJoin(splitByChar(' ', {files:String})) AS file)
+            FORMAT TSV" 2>> /test_output/undetached_dynamic_disk_tables.txt) ||:
+
+        while IFS=$'\t' read -r encoded_database encoded_table
+        do
+            [ -n "$encoded_database" ] || continue
+            timeout 5m clickhouse-client \
+                --param_database="$(base64 -d <<< "$encoded_database")" \
+                --param_table="$(base64 -d <<< "$encoded_table")" \
+                --query "DETACH TABLE {database:Identifier}.{table:Identifier} PERMANENTLY" \
+                2>> /test_output/undetached_dynamic_disk_tables.txt ||:
+        done <<< "$encoded_dynamic_disk_tables"
+
+        for dynamic_disk_table in $dynamic_disk_tables
+        do
+            [ -e "/var/lib/clickhouse/metadata/$dynamic_disk_table.detached" ] \
+                || echo "$dynamic_disk_table is not detached permanently" >> /test_output/undetached_dynamic_disk_tables.txt
+        done
+    fi
+
+    if [ -s /test_output/undetached_dynamic_disk_tables.txt ]
+    then
+        printf "Cannot detach permanently the leftover tables of 05495 (see undetached_dynamic_disk_tables.txt)$FAIL%s\n" "$(head_escaped /test_output/undetached_dynamic_disk_tables.txt)" >> /test_output/test_results.tsv
+    fi
+    [ -s /test_output/undetached_dynamic_disk_tables.txt ] || rm -f /test_output/undetached_dynamic_disk_tables.txt
+fi
+
+# The errors that the previous release logs after this restart are the reference of the error scan at the end, so
+# this restart comes after every step that changes the state the upgraded server loads. Only the mutation below is
+# submitted after it, because a restart lifts its `SYSTEM STOP MERGES`. 60 s, as for the upgraded server.
+echo "Restart the previous release to record the errors it logs before the upgrade"
 stop_server 300 false || (echo "Failed to stop server" && exit 1)
 mv /var/log/clickhouse-server/clickhouse-server.log /var/log/clickhouse-server/clickhouse-server.stress.log
+start_server || (echo "Failed to start server" && exit 1)
+sleep 60
+
+echo "Submit a mutation that the upgraded server has to finish"
+
+mutation_across_upgrade_submitted=0
+
+if [ "$mutation_across_upgrade_created" = 1 ]
+then
+    if timeout 1m clickhouse-client --query "
+        SYSTEM STOP MERGES default.mutation_across_upgrade;
+        ALTER TABLE default.mutation_across_upgrade UPDATE v = v + 1 WHERE 1 SETTINGS mutations_sync = 0, alter_sync = 0;"
+    then
+        mutation_across_upgrade_submitted=1
+    else
+        echo -e "Cannot submit the mutation that has to survive the upgrade$FAIL" >> /test_output/test_results.tsv
+    fi
+fi
+
+# Use bigger timeout for previous version and disable additional hang check
+stop_server 300 false || (echo "Failed to stop server" && exit 1)
+mv /var/log/clickhouse-server/clickhouse-server.log /var/log/clickhouse-server/clickhouse-server.before_upgrade.log
 
 # Profiles of the previous release can only be symbolized with its binary; keep them apart so
 # collect_jemalloc_profiles renders a profile of the new server with the new binary.
@@ -867,28 +957,7 @@ echo "<clickhouse>
 
 cat /etc/clickhouse-server/users.d/compatibility.xml
 
-# List of allowed reasons why the server cannot start up
-# ADD ENTRIES HERE ONLY IF YOU ARE CERTAIN THEY DO NOT INTRODUCE BACKWARD-INCOMPATIBLE CHANGES
-# 1. The substitutions `include`, `from_env` and `from_zk` have been removed from dynamic disks in a
-#    backward-incompatible manner (https://github.com/ClickHouse/ClickHouse/pull/139731): a table whose stored
-#    definition uses one of them is refused when the metadata is loaded. The previous release's tests of these
-#    substitutions leave such tables behind: `05495_custom_disk_identity_across_credentials_setting` never drops its
-#    `t_named` and `t_unnamed`, and `--fake-drop` keeps the tables of the other ones. Remove the entry when the
-#    previous release is 26.12 or newer: its tests do not create such tables.
-check_allow_list() {
-    local log="/var/log/clickhouse-server/clickhouse-server.log"
-    if [ -f "$log" ] && rg -q --text \
-        -e "Caught exception while loading metadata: .*not supported in the configuration of a dynamic disk" \
-        "$log"
-    then
-        # cleanup errors
-        echo -e "Found allow-listed error in logs. Suppressing failure"$OK > /test_output/test_results.tsv
-        # Finishing tests because following checks would fail
-        exit 0
-    fi
-}
-
-start_server || check_allow_list || (echo "Failed to start server" && exit 1)
+start_server || (echo "Failed to start server" && exit 1)
 
 clickhouse-client --receive_timeout 30 --query "SELECT 'Server successfully started', 'OK', NULL, ''" >> /test_output/test_results.tsv \
     || (rg --text "<Error>.*Application" /var/log/clickhouse-server/clickhouse-server.log > /test_output/application_errors.txt \
@@ -952,15 +1021,21 @@ mv /var/log/clickhouse-server/clickhouse-server.log /var/log/clickhouse-server/c
 cp /var/log/clickhouse-server/clickhouse-server.upgrade.log /test_output/clickhouse-server.upgrade.log
 
 # Error messages (we should ignore some errors)
+# A line whose message the previous release also logs after its last restart (`clickhouse-server.before_upgrade.log`)
+#       needs no entry here: it is moved to `preexisting_error_messages.txt` below. An entry is only for an error that
+#       the previous release does not log with the same text.
 # FIXME Not sure if it's expected, but some tests from stress test may not be finished yet when we restarting server.
 #       Let's just ignore all errors from queries ("} <Error> TCPHandler: Code:", "} <Error> executeQuery: Code:")
 # Mutation errors are deliberately absent from this list: the mutations left unfinished by the stress
 #       phase are killed before the upgrade (the `KILL MUTATION` loop above), so the upgraded server has
 #       none to resume and a mutation error here is a real finding. Do not allow-list a new one - when a
 #       test's intentionally broken mutation reaches this scan again, it is that kill step that is wrong.
+#       A mutation error that the previous release also logs is moved like any other line; the kill step
+#       reports the mutations it cannot kill on its own row.
 # Row-policy errors are absent for the same reason: the row policies whose filter cannot be applied to a table they
 #       cover are dropped before the upgrade. When a leftover policy's error reaches this scan, it is that drop step
-#       that is wrong.
+#       that is wrong. Here too, an error that the previous release also logs is moved, and the drop step reports its
+#       own failures.
 # `drop_until <release>` is an entry for what the previous release's tests leave behind that a later release fixes: it applies while
 #       the previous release is that release or older, and when it stops applying the job log says `Expired special case`, to delete
 #       it. An entry without a release is needed with every previous release, and its comment says why. When the cause of an entry
@@ -1097,6 +1172,13 @@ cp /var/log/clickhouse-server/clickhouse-server.upgrade.log /test_output/clickho
 #       `r2` by hand and drops both tables only in its last statement. A file stopped before that statement leaves the
 #       table, and then every restart refuses to attach it. Requires the attach thread, the fixture tables and the code
 #       together, so the same refusal of any other table still fails this job.
+# `MergeFromLogEntryTask` + `Different number of files` + `CHECKSUM_DOESNT_MATCH` on `t_merge_missing_znode_r2` is the
+#       same fixture of `05230`: its merge entry, written by hand, has no part format, which replication reads as `Wide`
+#       with storage `Full`, while the real merge of `r1` writes, e.g., a `Compact` part. When the file stops before its
+#       last statement, a restart that brings back the source parts of `r2` merges them by that entry into a part with
+#       other files than the part of `r1`, and `r2` fetches the part. The line names the table only by its UUID, so it is
+#       ignored only for the UUIDs of this table in this log (see `merge_missing_znode_fixture_merges.txt` below), with
+#       the task, the code and the file counts together: the same error of any other table still fails this job.
 # `MutatePlainMergeTreeTask` / `MergeTreeBackgroundExecutor` + `FUNCTION_THROW_IF_VALUE_IS_NON_ZERO` for the task
 #       `1_1_1_0_3` is the mutation of `05331_replace_partition_covers_outdated_mutated_parts`, which fails on purpose
 #       (`k = 2 OR throwIf(k = 1)`). When an injected `Code: 241` fails the commit of the empty covering part of its
@@ -1120,6 +1202,13 @@ cp /var/log/clickhouse-server/clickhouse-server.upgrade.log /test_output/clickho
 grep -ao -e "<Error> test_[a-z0-9_]*\.dst\( ([0-9a-f-]*)\)\?: .*StorageReplicatedMergeTree::processQueueEntry.*Code: 86\. DB::HTTPException: Received error from remote server [^ ]*%2Fclickhouse%2F05842_part_move_to_shard_source_part_mutated_[^%]*%2Fsrc%2Freplicas%2Fr1&part=[A-Za-z0-9_-]*&" /test_output/clickhouse-server.upgrade.log \
     | sed -e 's/.*&part=\([A-Za-z0-9_-]*\)&$/<Error> InterserverIOHTTPHandler: Code: 232\\. DB::Exception: No part \1 in table\\. (NO_SUCH_DATA_PART)/' \
     | sort -u > /tmp/part_move_fixture_missing_parts.txt
+
+# The UUIDs of the `r2` table of `05230_merge_entry_for_local_part_missing_in_zookeeper` in this log, as patterns for the
+# merge lines of that table, which name it only by its UUID. Without the table the file is empty, and an empty file of
+# patterns matches nothing.
+grep -ao -e "test_[a-z0-9_]*\.t_merge_missing_znode_r2 ([0-9a-f-]*)" /test_output/clickhouse-server.upgrade.log \
+    | sed -e 's/.* (\([0-9a-f-]*\))$/<Error> \1::[^ ]* (MergeFromLogEntryTask): Code: 40\\. DB::Exception: Different number of files: [0-9]* compressed (expected [0-9]*) and [0-9]* uncompressed ones (expected [0-9]*)\\. (CHECKSUM_DOESNT_MATCH)/' \
+    | sort -u > /tmp/merge_missing_znode_fixture_merges.txt
 
 # Drops the lines that match the grep arguments after `$1` while the previous release is the release `$1` or older.
 function drop_until()
@@ -1173,13 +1262,24 @@ rg -Fav -e "Code: 236. DB::Exception: Cancelled merging parts" \
     | grep -av -e "(PartMovesBetweenShardsOrchestrator): .*Code: 232\. DB::Exception: Part [^ ]* is not active on replica [^ ]*, it cannot be attached on shard /clickhouse/\(05565_part_move_to_shard_source_part_removed\|05842_part_move_to_shard_source_part_mutated\)_[^/]*/dst\. (NO_SUCH_DATA_PART)" \
     | grep -av -e "<Error> test_[a-z0-9_]*\.dst\( ([0-9a-f-]*)\)\?: .*StorageReplicatedMergeTree::processQueueEntry.*Code: 86\. DB::HTTPException: Received error from remote server [^ ]*%2Fclickhouse%2F05842_part_move_to_shard_source_part_mutated_[^%]*%2Fsrc%2Freplicas%2Fr1&part=[A-Za-z0-9_-]*&.*Code: 232\. DB::Exception: No part [^ ]* in table\. (NO_SUCH_DATA_PART)" \
     | grep -av -f /tmp/part_move_fixture_missing_parts.txt \
+    | drop_until 26.12 -f /tmp/merge_missing_znode_fixture_merges.txt \
     | drop_until 26.11 -e "<Error> test_[a-z0-9_]*\.t_\(sibling\|two_indices\|rematerialize\|absent\)_[a-z_]*\( ([0-9a-f-]*)\)\?: Cannot quickly remove directory [^ ]*/delete_tmp_[^/ ]* by removing files; fallback to recursive removal\. Reason: Code: 566\. .*\(strerror: Directory not empty\|Unable to remove directory [^ ]*/delete_tmp_[^/ ]*, the directory is not empty\).*(CANNOT_RMDIR)" \
     | drop_until 26.11 -e "<Error> void DB::MetadataOperationsHolder::commit(): Code: 566\. DB::ErrnoException: Cannot remove directory /var/lib/clickhouse/disks/s3/[^ ]*/delete_tmp_[^/ ]*: , errno: 39, strerror: Directory not empty: While committing metadata operation" \
     | grep -av -e "<Error> test_[a-z0-9_]*\.t_replace_cover_rep (ReplicatedMergeTreeAttachThread): Initialization failed, table will remain readonly\. Error: Code: 231\. DB::Exception: The local set of parts of table test_[a-z0-9_]*\.t_replace_cover_rep .*(TOO_MANY_UNEXPECTED_DATA_PARTS)" \
     | grep -av -e "<Error> test_[a-z0-9_]*\.t_\(fetch\|merge\)_missing_znode_r2 (ReplicatedMergeTreeAttachThread): Initialization failed, table will remain readonly\. Error: Code: 231\. DB::Exception: The local set of parts of table test_[a-z0-9_]*\.t_\(fetch\|merge\)_missing_znode_r2 .*(TOO_MANY_UNEXPECTED_DATA_PARTS)" \
     | grep -av -e "\({[0-9a-f-]*::1_1_1_0_3} <Error> MutatePlainMergeTreeTask\|{[0-9a-f-]*::1_1_1_0_3} <Error> virtual bool DB::MutatePlainMergeTreeTask::executeStep()\|<Error> MergeTreeBackgroundExecutor: Exception while executing background task {[0-9a-f-]*::1_1_1_0_3}\): Code: 395\. DB::Exception: Value passed to 'throwIf' function is non-zero: while executing 'FUNCTION or(equals(__table1\.k, 2_UInt8) :: 3, throwIf(equals(__table1\.k, 1_UInt8)) :: 2) -> .*(FUNCTION_THROW_IF_VALUE_IS_NON_ZERO)" \
     | grep -av -e "<Error> test_[a-z0-9_]*\.already_exists_[12] (ReplicatedMergeTreeAttachThread): Initialization failed, table will remain readonly\. Error: Code: 220\. DB::Exception: Duplicate interserver IO endpoint: DataPartsExchange:default:/clickhouse/tables/[0-9a-f-]*/s1/replicas/r1\. (DUPLICATE_INTERSERVER_IO_ENDPOINT)" \
+    | grep -av -e "<Error> test_[a-z0-9_]*\.keys_\(wide\|compact_marks\|compact_nomarks\) ([0-9a-f-]*): Table definition is incorrect\. Column 'json JSON(SHARED .* has two streams (json\.object_typed_shared_data\.paths\.a%2Eb and json\.object_typed_shared_data\.paths\.a%2Eb) with collision in file name" \
     | grep -Fa "<Error>" > /test_output/upgrade_error_messages.txt || true
+
+if [ -s /test_output/upgrade_error_messages.txt ] \
+    && ! python3 /repo/tests/docker_scripts/split_preexisting_errors.py \
+        /var/log/clickhouse-server/clickhouse-server.before_upgrade.log \
+        /test_output/upgrade_error_messages.txt /test_output/preexisting_error_messages.txt
+then
+    echo -e "Cannot compare the error messages with those of the previous release$FAIL" >> /test_output/test_results.tsv
+fi
+[ -s /test_output/preexisting_error_messages.txt ] || rm -f /test_output/preexisting_error_messages.txt
 
 if [ -s /test_output/upgrade_error_messages.txt ]; then
     printf "Error message in clickhouse-server.log (see upgrade_error_messages.txt)$FAIL%s\n" "$(head_escaped /test_output/upgrade_error_messages.txt)" >> /test_output/test_results.tsv

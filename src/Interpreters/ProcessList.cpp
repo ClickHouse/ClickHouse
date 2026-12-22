@@ -851,7 +851,8 @@ ProcessList::EntryPtr ProcessList::insert(
                     /// `user_to_queries`, invalidating the iterator. References to its elements stay valid
                     /// (entries are never erased), so only the reference is used after this point.
                     ProcessListForUser & user_process_list = user_process_list_it->second;
-                    if (!is_unlimited_query && settings[Setting::max_concurrent_queries_for_user]
+                    /// A query of the DDL queue runs an entry of an already counted query, which may be waiting for it on this host.
+                    if (!is_unlimited_query && !is_ddl_or_on_cluster_internal && settings[Setting::max_concurrent_queries_for_user]
                         && user_process_list.non_internal_queries >= settings[Setting::max_concurrent_queries_for_user])
                     {
                         const size_t limit = settings[Setting::max_concurrent_queries_for_user];
@@ -933,11 +934,15 @@ ProcessList::EntryPtr ProcessList::insert(
             user_process_list.startNewPeriod();
 
         /// Track memory usage for all simultaneously running queries from single user.
+        /// A value above the Int64 range would turn into a negative limit.
+        const Int64 max_memory_usage_for_user = static_cast<Int64>(
+            std::min<UInt64>(settings[Setting::max_memory_usage_for_user], std::numeric_limits<Int64>::max()));
         if (starts_a_new_period)
-            user_process_list.user_memory_tracker.setHardLimit(settings[Setting::max_memory_usage_for_user]);
+            user_process_list.user_memory_tracker.setHardLimit(max_memory_usage_for_user);
         else
-            user_process_list.user_memory_tracker.setOrRaiseHardLimit(settings[Setting::max_memory_usage_for_user]);
-        user_process_list.user_memory_tracker.setSoftLimit(settings[Setting::memory_overcommit_ratio_denominator_for_user]);
+            user_process_list.user_memory_tracker.setOrRaiseHardLimit(max_memory_usage_for_user);
+        user_process_list.user_memory_tracker.setSoftLimit(static_cast<Int64>(
+            std::min<UInt64>(settings[Setting::memory_overcommit_ratio_denominator_for_user], std::numeric_limits<Int64>::max())));
         user_process_list.user_memory_tracker.setDescription("User");
 
         /// Actualize thread group info
