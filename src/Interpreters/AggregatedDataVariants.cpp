@@ -66,7 +66,7 @@ auto constructWithReserveIfPossible(AggregatedDataVariants::SizeHint size_hint)
         return std::make_unique<Method>();
 }
 
-void AggregatedDataVariants::init(Type type_, std::optional<SizeHint> size_hint)
+void AggregatedDataVariants::init(Type type_, const std::optional<SizeHint> & size_hint)
 {
     cell_index.reset();
     /// `init` also reinitializes a table after an external-aggregation flush, so preserve
@@ -403,9 +403,9 @@ bool AggregatedDataVariants::isLowCardinality() const
     }
 }
 
-bool AggregatedDataVariants::isSerialized() const
+bool AggregatedDataVariants::isSerialized(Type type_)
 {
-    switch (type)
+    switch (type_)
     {
         case Type::serialized:
         case Type::nullable_serialized:

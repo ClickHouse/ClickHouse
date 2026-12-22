@@ -67,10 +67,10 @@ DataTypePtr makeDataType(ColumnKind kind)
 {
     switch (kind)
     {
-        case ColumnKind::UInt64: return std::make_shared<DataTypeUInt64>();
-        case ColumnKind::Float64: return std::make_shared<DataTypeFloat64>();
-        case ColumnKind::String: return std::make_shared<DataTypeString>();
-        case ColumnKind::NullableUInt64: return std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt64>());
+        case ColumnKind::UInt64: return make_intrusive<DataTypeUInt64>();
+        case ColumnKind::Float64: return make_intrusive<DataTypeFloat64>();
+        case ColumnKind::String: return make_intrusive<DataTypeString>();
+        case ColumnKind::NullableUInt64: return make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt64>());
     }
 
     UNREACHABLE();
