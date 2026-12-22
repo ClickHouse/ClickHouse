@@ -12,6 +12,8 @@
 #include <Storages/TimeSeries/PrometheusQueryToSQL/applyFunctionOverRange.h>
 #include <Storages/TimeSeries/timeSeriesTypesToAST.h>
 
+#include <algorithm>
+
 
 namespace DB::PrometheusQueryToSQL
 {
@@ -26,7 +28,7 @@ namespace
             make_intrusive<ASTLiteral>(PROMETHEUS_STALE_MARKER_BITS));
     }
 
-    SQLQueryPiece fromRangeSelector(std::string_view instant_selector_text,
+    SQLQueryPiece fromRangeSelector(const PrometheusQueryTree::InstantSelector * instant_selector_node,
                                     const Node * node,
                                     bool filter_stale_markers,
                                     ConverterContext & context,
@@ -44,6 +46,15 @@ namespace
         /// for a table of an earlier version storing one sample per row.
         const bool table_has_bucketed_samples = (context.time_series_version >= TimeSeriesVersion::MIN_WITH_BUCKETED_SAMPLES);
         SQLQueryPiece res{node, ResultType::RANGE_VECTOR, table_has_bucketed_samples ? StoreMethod::SAMPLES : StoreMethod::TIMESTAMP_AND_VALUE};
+        /// A matcher `__name__="m"` with a non-empty name selects the series of one metric.
+        const bool single_metric_name = std::ranges::any_of(
+            instant_selector_node->matchers,
+            [](const PrometheusQueryTree::Matcher & matcher)
+            {
+                return (matcher.label_name == kMetricName) && (matcher.matcher_type == PrometheusQueryTree::MatcherType::EQ)
+                    && !matcher.label_value.empty();
+            });
+        res.metric_name_count = single_metric_name ? MetricNameCount::ONE : MetricNameCount::UNKNOWN;
 
         /// SELECT timeSeriesIdToGroup(id) AS group, samples
         /// FROM timeSeriesSelector(<database>, <time_series_table>, <selector>, <min_time>, <max_time>, 'samples')
@@ -199,9 +210,8 @@ namespace
 
 SQLQueryPiece fromSelector(const PrometheusQueryTree::InstantSelector * instant_selector_node, ConverterContext & context)
 {
-    auto instant_selector_text = instant_selector_node->toString(*context.promql_tree);
     auto range_selector = fromRangeSelector(
-        instant_selector_text, instant_selector_node, /* filter_stale_markers = */ false, context);
+        instant_selector_node, instant_selector_node, /* filter_stale_markers = */ false, context);
     auto vector_grid = applyFunctionOverRange(
         instant_selector_node, "last_over_time", {std::move(range_selector)}, context);
     return replaceStaleMarkersWithNulls(std::move(vector_grid), context);
@@ -347,9 +357,8 @@ SQLQueryPiece fromSelectorSampleTimestamps(
 
 SQLQueryPiece fromSelector(const PrometheusQueryTree::RangeSelector * range_selector_node, ConverterContext & context)
 {
-    auto instant_selector_text = range_selector_node->getInstantSelector()->toString(*context.promql_tree);
     return fromRangeSelector(
-        instant_selector_text, range_selector_node, /* filter_stale_markers = */ true, context);
+        range_selector_node->getInstantSelector(), range_selector_node, /* filter_stale_markers = */ true, context);
 }
 
 }

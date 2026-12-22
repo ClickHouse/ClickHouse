@@ -180,7 +180,7 @@ void DictionarySourceCoordinator::initialize(const Names & column_names)
         {
             if (dictionary_structure.id.has_value() && column_name == dictionary_structure.id->name)
             {
-                column_with_type.type = std::make_shared<DataTypeUInt64>();
+                column_with_type.type = make_intrusive<DataTypeUInt64>();
             }
             else if (dictionary_structure.range_min.has_value() && column_name == dictionary_structure.range_min->name)
             {

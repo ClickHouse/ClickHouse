@@ -488,6 +488,14 @@ Nous exécutons des tests fonctionnels, d’intégration, de stress et unitaires
 Nous exécutons, à chaque commit, les tests fonctionnels, d’intégration, de stress et unitaires avec UBSan.
 Le code de certaines bibliothèques tierces n’est pas instrumenté pour détecter les comportements indéfinis.
 
+Nous activons en outre la vérification `unsigned-integer-overflow`, qui ne fait pas partie de
+`-fsanitize=undefined`, car le dépassement de capacité d’un entier non signé est un comportement bien défini : la valeur reboucle
+modulo 2<sup>N</sup>. Un rebouclage *involontaire* n’en reste pas moins un bogue ; les endroits qui
+rebouclent intentionnellement (fonctions de hachage, sommes de contrôle, générateurs de nombres pseudo-aléatoires, sémantique de
+l’arithmétique de ClickHouse sur les types non signés) sont donc annotés avec l’attribut `NO_SANITIZE_UNSIGNED_OVERFLOW`
+(voir `base/base/sanitizer_defs.h`). Pour des fichiers entiers, ainsi que pour le code tiers composé uniquement d’en-têtes,
+la vérification est plutôt désactivée dans `tests/ubsan_ignorelist.txt`.
+
 ### Valgrind (memcheck) {#valgrind-memcheck}
 
 Nous exécutions autrefois les tests fonctionnels sous Valgrind pendant la nuit, mais ce n’est plus le cas.
@@ -559,19 +567,19 @@ Nous utilisons également `shellcheck` pour l’analyse statique des scripts she
 
 ## Durcissement {#hardening}
 
-Dans la compilation de débogage, nous utilisons un allocator personnalisé qui applique l’ASLR aux allocations au niveau utilisateur.
+Dans la version de débogage, nous utilisons un allocator personnalisé qui applique l’ASLR aux allocations au niveau utilisateur.
 
 Nous protégeons également manuellement les régions mémoire qui sont censées être en lecture seule après l’allocation.
 
-Dans la compilation de débogage, nous utilisons également une personnalisation de libc qui garantit qu’aucune fonction « nocive » (Obsolete, non sécurisée, non thread-safe) n’est appelée.
+Dans chaque construction, nous utilisons également une personnalisation de libc qui garantit qu’aucune fonction « nocive » (obsolète, non sécurisée, non thread-safe) n’est appelée : l’appel d’une telle fonction met fin au programme. La libc que nous lions statiquement sous Linux (musl) ne contient pas du tout ces fonctions.
 
 Les assertions de débogage sont largement utilisées.
 
-Dans la compilation de débogage, si une exception avec le code « logical error » (ce qui indique un bug) est levée, le programme est arrêté prématurément.
-Cela permet d’utiliser des exceptions dans la compilation de release, tout en les transformant en assertions dans la compilation de débogage.
+Dans la version de débogage, si une exception avec le code « logical error » (ce qui indique un bogue) est levée, le programme est arrêté prématurément.
+Cela permet d’utiliser des exceptions dans la version de production, tout en les transformant en assertions dans la version de débogage.
 
-La version de débogage de jemalloc est utilisée pour les compilations de débogage.
-La version de débogage de libc++ est utilisée pour les compilations de débogage.
+La version de débogage de jemalloc est utilisée pour les versions de débogage.
+La version de débogage de libc++ est utilisée pour les versions de débogage.
 
 ## Contrôles d’intégrité à l’exécution {#runtime-integrity-checks}
 
