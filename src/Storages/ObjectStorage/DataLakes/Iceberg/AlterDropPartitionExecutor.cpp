@@ -138,7 +138,7 @@ void validateDropPartitionAST(const ASTPartition & ast, const PartitionCommand &
 ///   - `ASTLiteral` with `Field::Types::Tuple`      — e.g. `DROP PARTITION (3, '4')`
 ///   - `ASTFunction{name=="tuple"}`                 — e.g. `DROP PARTITION (icebergBucket(4, 'abc'))`
 ///
-/// For the function form, each argument is constant-folded with
+/// For the function form, the arguments are constant-folded together with one
 /// `evaluateConstantExpression` (so transforms like `icebergBucket(4, 'abc')`
 /// or `icebergYear(toDate('2025-01-01'))` evaluate to their
 /// partition-key value; the `PARTITION BY` aliases such as `toYearNumSinceEpoch`
@@ -184,19 +184,25 @@ Row parsePartitionTuple(const IAST & value_ast, const DataTypes & partition_type
     if (args.size() != partitions_fields_count)
         throw wrong_partition_fields_count(args.size());
 
+    /// Each evaluation gives `randConstant` a new value, so all fields come from one evaluation.
+    /// Each field is in a tuple of its own: `untuple` could give it no value or several and shift the next fields.
+    auto fields = makeASTFunction("tuple");
+    for (const auto & arg : args)
+    {
+        auto field = arg->clone();
+        if (auto * function = field->as<ASTFunction>())
+            function->name = normalizeIcebergTransformFunctionName(function->name);
+        fields->arguments->children.push_back(makeASTFunction("tuple", std::move(field)));
+    }
+    const Field values = evaluateConstantExpression(fields, context).first;
     for (size_t i = 0; i < partitions_fields_count; ++i)
     {
-        ASTPtr element = args[i];
-        if (const auto * function = element->as<ASTFunction>())
-        {
-            String name = normalizeIcebergTransformFunctionName(function->name);
-            if (name != function->name)
-            {
-                element = element->clone();
-                element->as<ASTFunction &>().name = std::move(name);
-            }
-        }
-        Field value = evaluateConstantExpression(element, context).first;
+        const auto & field = values.safeGet<Tuple>().at(i).safeGet<Tuple>();
+        if (field.size() != 1)
+            throw Exception(
+                ErrorCodes::INVALID_PARTITION_VALUE, "Field {} of the partition expression gives {} values", i + 1, field.size());
+        /// A literal alone keeps its type: `true` is a `Bool`, which a tuple reads back as `UInt64`.
+        const Field value = args[i]->as<ASTLiteral>() ? evaluateConstantExpression(args[i], context).first : field.front();
         out[i] = convertFieldToTypeOrThrow(value, *partition_types[i]);
     }
     return out;
