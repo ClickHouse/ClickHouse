@@ -3051,6 +3051,8 @@ If there were problems with mutating some data parts, the following columns cont
 - `latest_fail_time` ([DateTime](/reference/data-types/datetime)) — The date and time of the most recent part mutation failure.
 - `latest_fail_reason` ([String](/reference/data-types/string)) — The exception message that caused the most recent part mutation failure.
 
+`latest_fail_reason` is empty without the `SELECT` privilege on the table, or when a row policy or a masking policy restricts the table for you, because an exception message can contain the table's values. Before version 27.1, `SHOW TABLES` was enough.
+
 For `DELETE` and `UPDATE` commands on `MergeTree` and `ReplicatedMergeTree` tables, the following column shows how many rows the command has changed:
 
 - `affected_rows` ([UInt64](/reference/data-types/int-uint)) — The number of rows affected by the command in the parts mutated so far. It counts:
@@ -3159,6 +3161,8 @@ is_session_expired:  0
     attach<StorageSystemReplicationQueue>(context, system_database, "replication_queue", R"DOCS_MD(
 .description
 Contains information about tasks from replication queues stored in ClickHouse Keeper, or ZooKeeper, for tables in the `ReplicatedMergeTree` family.
+
+`last_exception` is empty without the `SELECT` privilege on the table, or when a row policy or a masking policy restricts the table for you, because an exception message can contain the table's values. Before version 27.1, `SHOW TABLES` was enough.
 
 .examples
 ```sql

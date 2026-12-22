@@ -13,6 +13,7 @@
 #include <Analyzer/Utils.h>
 #include <Common/FieldAccurateComparison.h>
 #include <Common/NaNUtils.h>
+#include <Common/SetWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Core/AccurateComparison.h>
@@ -156,6 +157,37 @@ static UnorderedSetWithMemoryTracking<const IQueryTreeNode *> collectNodesReadin
         return {};
 
     return copyFiltersSharingNodes(query_node, /*keep_subqueries=*/ false);
+}
+
+/// Does an expression that the query fills in have an `and` function, also inside a subquery? The expressions are
+/// the `GROUP BY` keys (for `ROLLUP`, `CUBE`, `GROUPING SETS` and `WITH TOTALS`), and for `WITH FILL` every expression
+/// of `ORDER BY` and of `INTERPOLATE`: in the rows that are added, the expressions before the one that is filled keep
+/// their values (`use_with_fill_by_sorting_prefix`), and the ones of `INTERPOLATE` are calculated.
+static bool filledInExpressionsHaveAnd(QueryNode & query_node)
+{
+    QueryTreeNodes nodes_to_process = getGroupByKeys(query_node);
+    const auto & sort_nodes = query_node.getOrderBy().getNodes();
+    if (std::ranges::any_of(sort_nodes, [](const auto & sort_node) { return sort_node->template as<const SortNode &>().withFill(); }))
+    {
+        for (const auto & sort_node : sort_nodes)
+            nodes_to_process.push_back(sort_node->as<const SortNode &>().getExpression());
+        if (query_node.hasInterpolate())
+            nodes_to_process.push_back(query_node.getInterpolate());
+    }
+
+    while (!nodes_to_process.empty())
+    {
+        const auto current = std::move(nodes_to_process.back());
+        nodes_to_process.pop_back();
+
+        if (const auto * function_node = current->as<FunctionNode>(); function_node && function_node->getFunctionName() == "and")
+            return true;
+
+        for (const auto & child : current->getChildren())
+            if (child)
+                nodes_to_process.push_back(child);
+    }
+    return false;
 }
 
 
@@ -310,6 +342,35 @@ static bool isImpliedIndexHint(const QueryTreeNodePtr & node)
         return false;
     const auto * index_hint = FunctionIndexHint::tryGet(function_node->getFunction());
     return index_hint && index_hint->isImplied();
+}
+
+/// The comparison rewrites decide by the order of the constants as `Field` values. For the plain types it is the order
+/// of the comparison functions. For the composite ones it is not: a `NULL` inside an array is the greatest element for
+/// the functions and the least one for `Field`, a `String` inside a tuple is compared with a `FixedString` after padding
+/// with zero bytes, and the type of a value inside a `Dynamic` is not in its `Field`.
+static bool isComparedInTheOrderOfFields(const DataTypePtr & type)
+{
+    const WhichDataType which(removeNullable(removeLowCardinality(type)));
+    return which.isInteger() || which.isFloat() || which.isDecimal() || which.isDateOrDate32() || which.isDateTimeOrDateTime64()
+        || which.isStringOrFixedString() || which.isEnum() || which.isUUID() || which.isIPv4() || which.isIPv6();
+}
+
+/// The comparison rewrites convert the constant to the type of the expression and compare the values of this type.
+/// The comparison functions do something else for some pairs of types: a `FixedString` is padded with zero bytes to the
+/// length of the other `FixedString` or `String` (`'a' < toFixedString('a', 2)` is false, and so is `'a' >= 'a\0'`),
+/// the name of an `Enum` is compared with a `FixedString` without its padding, and a `String` is converted to the `Enum`
+/// it is compared with. A comparison of such a pair decides nothing in the rewrites.
+static bool isConstantComparedInTypeOfExpression(const DataTypePtr & expression_type, const DataTypePtr & constant_type)
+{
+    const auto expression = removeNullable(removeLowCardinality(expression_type));
+    const auto constant = removeNullable(removeLowCardinality(constant_type));
+    const WhichDataType which_expression(expression);
+    const WhichDataType which_constant(constant);
+    if (which_expression.isFixedString() || which_constant.isFixedString() || which_constant.isEnum())
+        return expression->equals(*constant);
+    if (which_expression.isString())
+        return which_constant.isString();
+    return true;
 }
 
 /// Appends the arguments of `node`, lifting those of nested functions with the same name, recursively.
@@ -1001,6 +1062,42 @@ static void rebuildComparisonNode(ComparisonFilterInfo & filter, const ContextPt
     new_node->getArguments().getNodes() = std::move(new_args);
     resolveOrdinaryFunctionNodeByName(*new_node, func_name, context);
     filter.original_node = std::move(new_node);
+}
+
+/// Whether `next` is the integer after `value`. The constants of a filter are `Int64` or `UInt64` for the types up to 64 bits.
+static bool isNextInteger(const Field & value, const Field & next)
+{
+    const auto to_wide_integer = [](const Field & field) -> std::optional<Int128>
+    {
+        if (field.getType() == Field::Types::UInt64)
+            return static_cast<Int128>(field.safeGet<UInt64>());
+        if (field.getType() == Field::Types::Int64)
+            return static_cast<Int128>(field.safeGet<Int64>());
+        return std::nullopt;
+    };
+
+    const auto wide_value = to_wide_integer(value);
+    const auto wide_next = to_wide_integer(next);
+    return wide_value && wide_next && *wide_value + 1 == *wide_next;
+}
+
+/// Whether the filters have two strict bounds with no integer between them, as in `x > 1 AND x < 2`, for an expression
+/// whose values are integers: a number, a date, a time in seconds, an enum. No value passes such filters.
+static bool hasEmptyIntegerRange(const DataTypePtr & expression_type, const std::vector<ComparisonFilterInfo> & range_filters)
+{
+    const WhichDataType which(removeLowCardinality(expression_type));
+    if (!which.isNativeInteger() && !which.isDateOrDate32() && !which.isDateTime() && !which.isEnum())
+        return false;
+
+    for (const auto & lower : range_filters)
+    {
+        if (lower.function != ComparisonFunction::GREATER || !lower.converted_value)
+            continue;
+        for (const auto & upper : range_filters)
+            if (upper.function == ComparisonFunction::LESS && upper.converted_value && isNextInteger(*lower.converted_value, *upper.converted_value))
+                return true;
+    }
+    return false;
 }
 
 /// NOLINTNEXTLINE(bugprone-return-const-ref-from-parameter)
@@ -2054,13 +2151,35 @@ public:
     /// Shared nodes (identifier resolve cache) are rewritten once, after their arguments, and every reference reuses the result.
     std::unordered_map<QueryTreeNodePtr, QueryTreeNodePtr> visited_nodes;
 
-    /// Per enclosing query: the nodes where a redundant comparison is kept, since removing it can make an expression equal to a key.
+    /// Per enclosing query: the nodes that are kept as they are, since a rewrite can make an expression equal to a key.
     VectorWithMemoryTracking<UnorderedSetWithMemoryTracking<const IQueryTreeNode *>> nodes_keeping_redundant_equals;
+
+    /// Per enclosing query: whether the nodes above include an expression that is filled in and has an `and` function,
+    /// see `filledInExpressionsHaveAnd`.
+    VectorWithMemoryTracking<bool> filled_in_expressions_have_and;
+
+    /// The number of the subqueries around the node that are in a clause that is kept as it is written, see
+    /// `nodes_keeping_redundant_equals`. Such a subquery is kept whole: a rewrite inside it changes the expression
+    /// around it, which could then be equal to a filled-in key, or not equal to it anymore.
+    /// The ON expressions of its joins are the exception. A join finds its keys in what the rewrites make of the
+    /// expression (`a = b OR (isNull(a) AND isNull(b))`, `(a = b) = 1`, a key that is repeated in every disjunct), and
+    /// an ASOF join refuses the expression as it is written. So they are rewritten as everywhere else.
+    size_t kept_subquery_depth = 0;
+
+    [[nodiscard]] bool isKeptAsWritten(const QueryTreeNodePtr & node) const
+    {
+        return (kept_subquery_depth > 0 && !is_join_expression)
+            || (!nodes_keeping_redundant_equals.empty() && nodes_keeping_redundant_equals.back().contains(node.get()));
+    }
 
     /// a conjunct over these can't leave ON, and full_sorting_merge rejects it there
     TableExpressionNodes preserved_join_tables;
     /// the join evaluates an input-less conjunct of ON with its left side
     bool join_left_side_preserved = false;
+    /// The ON expression of a join is visited. A join takes its keys out of the operands of the expression, and some
+    /// joins need them: an ASOF join its inequality, a table of the `Join` engine its keys. So the expression has
+    /// to keep its operands: it is not a constant even if it cannot hold.
+    bool is_join_expression = false;
 
     /// Whether the join may evaluate `node` with a preserved side: it reads a column of `preserved_join_tables` (constant folding in the
     /// join can drop every other column), or no column outside lambda and `indexHint` arguments, as the join evaluates that on the left.
@@ -2100,13 +2219,15 @@ public:
         return !reads_other_table;
     }
 
-    void visitWithPreservedJoinSides(QueryTreeNodePtr & node, TableExpressionNodes tables, bool left_side_preserved)
+    void visitWithPreservedJoinSides(QueryTreeNodePtr & node, TableExpressionNodes tables, bool left_side_preserved, bool is_join)
     {
         std::swap(preserved_join_tables, tables);
         std::swap(join_left_side_preserved, left_side_preserved);
+        std::swap(is_join_expression, is_join);
         visit(node);
         std::swap(preserved_join_tables, tables);
         std::swap(join_left_side_preserved, left_side_preserved);
+        std::swap(is_join_expression, is_join);
     }
 
     bool needChildVisit(QueryTreeNodePtr & parent, QueryTreeNodePtr & child)
@@ -2120,7 +2241,7 @@ public:
         /// a subquery is a separate query, the sides of a join around it do not apply
         if (isQueryOrUnionNode(child))
         {
-            visitWithPreservedJoinSides(child, {}, false);
+            visitWithPreservedJoinSides(child, {}, false, false);
             return false;
         }
 
@@ -2142,14 +2263,25 @@ public:
                 || (join_node->getKind() == JoinKind::Right && isGlobalJoin(*join_node, getSettings()));
         }
 
-        visitWithPreservedJoinSides(child, std::move(tables), left_side_preserved);
+        visitWithPreservedJoinSides(child, std::move(tables), left_side_preserved, true);
         return false;
     }
 
     void enterImpl(QueryTreeNodePtr & node)
     {
-        if (mode == Mode::OTHER_REWRITES && node->getNodeType() == QueryTreeNodeType::QUERY)
-            nodes_keeping_redundant_equals.push_back(collectNodesReadingFilledInKeys(node->as<QueryNode &>()));
+        /// The set of the query around a subquery has the subquery itself, and not what is inside it.
+        if (isQueryOrUnionNode(node) && isKeptAsWritten(node))
+            ++kept_subquery_depth;
+
+        if (auto * query_node = node->as<QueryNode>())
+        {
+            /// The filled-in expressions of the query around a kept subquery are what its chains could become equal to.
+            const bool outer_expressions_have_and
+                = kept_subquery_depth > 0 && !filled_in_expressions_have_and.empty() && filled_in_expressions_have_and.back();
+            nodes_keeping_redundant_equals.push_back(collectNodesReadingFilledInKeys(*query_node));
+            filled_in_expressions_have_and.push_back(
+                outer_expressions_have_and || (!nodes_keeping_redundant_equals.back().empty() && filledInExpressionsHaveAnd(*query_node)));
+        }
 
         if (auto * join_node = node->as<JoinNode>())
         {
@@ -2167,7 +2299,17 @@ public:
             auto * function_node = node->as<FunctionNode>();
             if (function_node && function_node->getFunctionName() == "and" && getSettings()[Setting::optimize_and_compare_chain]
                 && !chainReadsGroupByKey(*function_node, node))
-                tryOptimizeAndCompareChain(node);
+            {
+                /// A derived comparison is appended to the chain, and it can make an expression equal to a filled-in one,
+                /// or not equal to it anymore: `x = y AND y = 1` with `x = 1` added to it is the key
+                /// `x = y AND y = 1 AND x = 1`, and so is an expression around the chain. An expression that is equal to
+                /// a filled-in one reads the filled-in value, so this changes the result. It needs a filled-in expression
+                /// with an `and`: an expression with a chain is not equal to one without. So if there is one, the chains
+                /// of the clauses after aggregation, the keys among them, are left as they are written. Otherwise the
+                /// derivation is done: the hints it adds to HAVING are pushed below the aggregation.
+                if (!isKeptAsWritten(node) || !filled_in_expressions_have_and.back())
+                    tryOptimizeAndCompareChain(node);
+            }
         }
     }
 
@@ -2182,6 +2324,12 @@ public:
         if (chainReadsGroupByKey(*function_node, node))
             return;
 
+        /// With filled-in keys every rewrite below can make an expression equal to a key, which then reads the filled-in
+        /// value instead of computing its own: `x = 1 AND y = 1 AND x = 1` without its redundant comparison is the key
+        /// `x = 1 AND y = 1`, and `x = 1 OR x = 2` as `x IN (1, 2)` is the key `x IN (1, 2)`.
+        if (isKeptAsWritten(node))
+            return;
+
         if (function_node->getFunctionName() == "or")
         {
             tryReplaceOrEqualsChainWithIn(node);
@@ -2194,14 +2342,21 @@ public:
             return;
         }
 
-        if (nodes_keeping_redundant_equals.empty() || !nodes_keeping_redundant_equals.back().contains(node.get()))
-            tryOptimizeOutRedundantEquals(node);
+        tryOptimizeOutRedundantEquals(node);
     }
 
     void leaveImpl(QueryTreeNodePtr & node)
     {
-        if (mode == Mode::OTHER_REWRITES && node->getNodeType() == QueryTreeNodeType::QUERY)
+        if (node->getNodeType() == QueryTreeNodeType::QUERY)
+        {
             nodes_keeping_redundant_equals.pop_back();
+            filled_in_expressions_have_and.pop_back();
+        }
+
+        /// Every subquery that is entered inside a kept one is counted, so this is the one that was counted for the node.
+        const bool is_in_kept_subquery = kept_subquery_depth > 0;
+        if (is_in_kept_subquery && isQueryOrUnionNode(node))
+            --kept_subquery_depth;
 
         /// A node with a single reference is not reached again, so it needs no entry.
         QueryTreeNodePtr original_node;
@@ -2221,7 +2376,7 @@ public:
             return;
 
         auto * query_node = node->as<QueryNode>();
-        if (!query_node)
+        if (!query_node || is_in_kept_subquery)
             return;
 
         const auto try_optimize_if_function = [this](QueryTreeNodePtr & maybe_node)
@@ -2232,6 +2387,7 @@ public:
             if (!function_node)
                 return;
             tryOptimizeCommonExpressions(maybe_node, *function_node, getContext());
+            tryExtractCommonDisjuncts(maybe_node);
         };
 
         // TODO: This optimization can also be applied to HAVING and QUALIFY clauses,
@@ -2252,6 +2408,230 @@ private:
             const auto * nested = argument->template as<FunctionNode>();
             return nested && nested->getFunctionName() == function.getFunctionName() && chainReadsGroupByKey(*nested, argument);
         });
+    }
+
+    /** Factors the disjuncts that several conjuncts of a filter share out of them, if what is left of the conjuncts
+      * cannot hold together: `(A OR C) AND (B OR C)` is `C OR (A AND B)`, which is `C` if `A AND B` is always false.
+      * A conjunct that consists of the shared disjuncts alone implies the others: `C AND (B OR C)` is `C`.
+      * Otherwise the conjuncts are kept: separate conjuncts serve PREWHERE and index analysis better than their combination.
+      */
+    void tryExtractCommonDisjuncts(QueryTreeNodePtr & node)
+    {
+        const auto * and_node = node->as<FunctionNode>();
+        if (!and_node || and_node->getFunctionName() != "and")
+            return;
+
+        QueryTreeNodes conjuncts;
+        collectFlattenedLogicalArguments(*and_node, "and", conjuncts);
+
+        /// The disjuncts of every conjunct; a conjunct that is not an `or` is its own only disjunct.
+        std::vector<QueryTreeNodes> disjuncts(conjuncts.size());
+        size_t or_conjuncts = 0;
+        for (size_t i = 0; i < conjuncts.size(); ++i)
+        {
+            const auto * conjunct_function = conjuncts[i]->as<FunctionNode>();
+            if (conjunct_function && conjunct_function->getFunctionName() == "or")
+            {
+                collectFlattenedLogicalArguments(*conjunct_function, "or", disjuncts[i]);
+                ++or_conjuncts;
+            }
+            else
+                disjuncts[i].push_back(conjuncts[i]);
+        }
+
+        /// Dropping a conjunct also drops the rows of an `arrayJoin` inside it.
+        if (or_conjuncts == 0 || conjuncts.size() < 2 || hasFunctionNode(node, "arrayJoin"))
+            return;
+
+        CommonExpressionKeys keys;
+        std::vector<QueryTreeNodePtrWithLocalHashSet> disjunct_sets(conjuncts.size());
+        /// For every disjunct, the conjuncts it is in; the disjuncts are tried in the order they are written in.
+        QueryTreeNodePtrWithLocalHashMap<std::vector<size_t>> conjuncts_of_disjunct;
+        QueryTreeNodes disjuncts_in_order;
+        for (size_t i = 0; i < conjuncts.size(); ++i)
+        {
+            for (const auto & disjunct : disjuncts[i])
+            {
+                const auto & key = keys(disjunct);
+                if (!disjunct_sets[i].insert(key).second)
+                    continue;
+                auto [it, inserted] = conjuncts_of_disjunct.try_emplace(key);
+                if (inserted)
+                    disjuncts_in_order.push_back(disjunct);
+                it->second.push_back(i);
+            }
+        }
+
+        /// The conjunct that replaces a group of conjuncts, at the position of the first one of the group.
+        std::vector<QueryTreeNodePtr> replacements(conjuncts.size());
+        std::vector<bool> is_replaced(conjuncts.size(), false);
+        bool replaced_anything = false;
+        /// The groups that are kept as they are. Every disjunct that the conjuncts of a group share leads to the same
+        /// group, with the same answer.
+        SetWithMemoryTracking<VectorWithMemoryTracking<size_t>> kept_groups;
+
+        for (const auto & disjunct : disjuncts_in_order)
+        {
+            /// A hint is implied or not while it compares equal, and non-deterministic functions are left alone.
+            if (isImpliedIndexHint(disjunct) || hasNonDeterministicFunction(disjunct))
+                continue;
+
+            VectorWithMemoryTracking<size_t> group;
+            for (size_t i : conjuncts_of_disjunct.at(keys(disjunct)))
+                if (!is_replaced[i])
+                    group.push_back(i);
+            if (group.size() < 2 || kept_groups.contains(group))
+                continue;
+
+            /// The disjuncts that every conjunct of the group has, in the order of the first conjunct.
+            QueryTreeNodes common;
+            QueryTreeNodePtrWithLocalHashSet common_set;
+            for (const auto & candidate : disjuncts[group.front()])
+            {
+                const auto & key = keys(candidate);
+                const bool in_every_conjunct = std::ranges::all_of(group, [&](size_t i) { return disjunct_sets[i].contains(key); });
+                if (in_every_conjunct && !isImpliedIndexHint(candidate) && !hasNonDeterministicFunction(candidate)
+                    && common_set.insert(key).second)
+                    common.push_back(candidate);
+            }
+
+            /// What is left of every conjunct without the common disjuncts.
+            QueryTreeNodes rests;
+            bool has_empty_rest = false;
+            for (size_t i : group)
+            {
+                QueryTreeNodes rest;
+                for (const auto & candidate : disjuncts[i])
+                    if (!common_set.contains(keys(candidate)))
+                        rest.push_back(candidate);
+
+                if (rest.empty())
+                {
+                    has_empty_rest = true;
+                    break;
+                }
+
+                if (rest.size() == 1)
+                    rests.push_back(std::move(rest.front()));
+                else
+                {
+                    auto rest_node = std::make_shared<FunctionNode>("or");
+                    rest_node->markAsOperator();
+                    rest_node->getArguments().getNodes() = std::move(rest);
+                    resolveOrdinaryFunctionNodeByName(*rest_node, "or", getContext());
+                    rests.push_back(std::move(rest_node));
+                }
+            }
+
+            if (!has_empty_rest && !isAlwaysFalseConjunction(std::move(rests)))
+            {
+                kept_groups.insert(std::move(group));
+                continue;
+            }
+
+            QueryTreeNodePtr replacement;
+            if (common.size() == 1)
+                replacement = std::move(common.front());
+            else
+            {
+                auto common_node = std::make_shared<FunctionNode>("or");
+                common_node->markAsOperator();
+                common_node->getArguments().getNodes() = std::move(common);
+                resolveOrdinaryFunctionNodeByName(*common_node, "or", getContext());
+                replacement = std::move(common_node);
+            }
+
+            for (size_t i : group)
+                is_replaced[i] = true;
+            replacements[group.front()] = std::move(replacement);
+            replaced_anything = true;
+        }
+
+        if (!replaced_anything)
+            return;
+
+        QueryTreeNodes new_conjuncts;
+        new_conjuncts.reserve(conjuncts.size());
+        for (size_t i = 0; i < conjuncts.size(); ++i)
+        {
+            if (replacements[i])
+                new_conjuncts.push_back(std::move(replacements[i]));
+            else if (!is_replaced[i])
+                new_conjuncts.push_back(std::move(conjuncts[i]));
+        }
+
+        auto new_node = buildAndNodeWithResultType(std::move(new_conjuncts), node->getResultType(), getContext());
+        if (!new_node)
+            return;
+        node = std::move(new_node);
+
+        /// A factored disjunct can contradict another conjunct: `(x = 1 OR y = 1) AND (x = 1 OR y != 1) AND x != 1`.
+        if (const auto * new_and_node = node->as<FunctionNode>();
+            new_and_node && new_and_node->getFunctionName() == "and" && areComparisonsInTheOrderOfFields(*new_and_node))
+            tryOptimizeAndCompareNotEqualsChain(node);
+    }
+
+    /// The comparison rewrites must not decide on a conjunction that this rewrite has made, if one of its comparisons
+    /// is of values that are not compared in the order of `Field`, see `isComparedInTheOrderOfFields`, or is not
+    /// a comparison of values of one type, see `isConstantComparedInTypeOfExpression` (issue #116850).
+    static bool areComparisonsInTheOrderOfFields(const FunctionNode & and_node)
+    {
+        for (const auto & conjunct : and_node.getArguments().getNodes())
+        {
+            const auto * comparison = conjunct->as<FunctionNode>();
+            if (!comparison || !toComparisonFunction(comparison->getFunctionName()))
+                continue;
+            const auto & lhs = comparison->getArguments().getNodes()[0];
+            const auto & rhs = comparison->getArguments().getNodes()[1];
+            const auto & lhs_type = lhs->getResultType();
+            const auto & rhs_type = rhs->getResultType();
+            if (!isComparedInTheOrderOfFields(lhs_type) || !isComparedInTheOrderOfFields(rhs_type))
+                return false;
+
+            /// A constant is compared with an expression, and two expressions are compared both ways in a chain.
+            const bool is_lhs_constant = lhs->as<ConstantNode>() != nullptr;
+            const bool is_rhs_constant = rhs->as<ConstantNode>() != nullptr;
+            if (!is_lhs_constant && !isConstantComparedInTypeOfExpression(lhs_type, rhs_type))
+                return false;
+            if (!is_rhs_constant && !isConstantComparedInTypeOfExpression(rhs_type, lhs_type))
+                return false;
+        }
+        return true;
+    }
+
+    /// Whether the conjunction of `conjuncts` is always false according to the comparison rewrites.
+    bool isAlwaysFalseConjunction(QueryTreeNodes conjuncts)
+    {
+        QueryTreeNodePtr conjunction;
+        {
+            auto and_node = std::make_shared<FunctionNode>("and");
+            and_node->markAsOperator();
+            and_node->getArguments().getNodes() = std::move(conjuncts);
+            resolveOrdinaryFunctionNodeByName(*and_node, "and", getContext());
+            /// The comparison rewrites look at the direct operands only.
+            auto flattened = getFlattenedLogicalExpression(*and_node, getContext());
+            conjunction = flattened ? std::move(flattened) : std::move(and_node);
+        }
+
+        if (!areComparisonsInTheOrderOfFields(conjunction->as<FunctionNode &>()))
+            return false;
+
+        const auto is_false = [&] { return tryGetBooleanConstant(conjunction) == std::optional<UInt64>(0); };
+        const auto is_and = [&]
+        {
+            const auto * function = conjunction->as<FunctionNode>();
+            return function && function->getFunctionName() == "and";
+        };
+
+        tryOptimizeAndCompareNotEqualsChain(conjunction);
+        if (is_false() || !is_and() || !getSettings()[Setting::optimize_and_compare_chain])
+            return is_false();
+
+        /// A contradiction can also follow from a chain of comparisons: `x = w AND w > 5 AND x < 3`.
+        tryOptimizeAndCompareChain(conjunction);
+        if (is_and())
+            tryOptimizeAndCompareNotEqualsChain(conjunction);
+        return is_false();
     }
 
     /** Optimize AND chains by analyzing comparison conditions on the same expression.
@@ -2371,6 +2751,23 @@ private:
                 found_conflict = true;
 
             ++argument_index;
+        }
+
+        /// Two strict bounds of an expression with integer values and no integer between them: `x > 1 AND x < 2`.
+        /// Not in the ON expression of a join, which has to keep its operands. And not in the clauses after
+        /// aggregation of a query whose keys are filled in (ROLLUP, CUBE, GROUPING SETS, WITH TOTALS, WITH FILL):
+        /// a key that is folded is not the expression that its copies for `group_by_use_nulls` are anymore.
+        const bool is_kept_as_written = !nodes_keeping_redundant_equals.empty() && nodes_keeping_redundant_equals.back().contains(node.get());
+        if (enable_pruning && !found_conflict && !is_join_expression && !is_kept_as_written)
+        {
+            for (const auto & [expression, filters] : filter_map)
+            {
+                if (hasEmptyIntegerRange(expression.node->getResultType(), filters.range_filters))
+                {
+                    found_conflict = true;
+                    break;
+                }
+            }
         }
 
         /// The convertible comparisons are contradictory, so the AND evaluates to `false`.
