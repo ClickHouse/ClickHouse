@@ -6,6 +6,7 @@
 #include <Columns/ColumnVector.h>
 #include <Columns/IColumn.h>
 #include <Common/Arena.h>
+#include <Common/iota.h>
 #include <Common/SipHash.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -527,7 +528,7 @@ Chunk ClusterMergingTransform::generate1D()
     {
         /// Reference O(n log n) sort-merge implementation, kept around for benchmarks.
         VectorWithMemoryTracking<size_t> row_order(total_rows);
-        std::iota(row_order.begin(), row_order.end(), 0);
+        iota(row_order.data(), row_order.size(), size_t{0});
 
         std::sort(row_order.begin(), row_order.end(), [&](size_t a, size_t b)
         {
@@ -677,7 +678,7 @@ Chunk ClusterMergingTransform::generate1D()
     /// Phase B: sort buckets by `(non_cluster_keys, bucket_id)`, then merge adjacent
     /// buckets whose `[min, max]` ranges are within `cluster_distance`.
     VectorWithMemoryTracking<size_t> bucket_order(buckets.size());
-    std::iota(bucket_order.begin(), bucket_order.end(), 0);
+    iota(bucket_order.data(), bucket_order.size(), size_t{0});
 
     std::sort(bucket_order.begin(), bucket_order.end(), [&](size_t a, size_t b)
     {
@@ -755,7 +756,7 @@ struct DisjointSetUnion
 
     explicit DisjointSetUnion(size_t n) : parent(n), size(n, 1)
     {
-        std::iota(parent.begin(), parent.end(), size_t{0});
+        iota(parent.data(), parent.size(), size_t{0});
     }
 
     size_t find(size_t x)
@@ -1413,7 +1414,7 @@ Chunk ClusterMergingTransform::generateString()
     /// order-sensitive aggregates such as `any` independent of input (Aggregator hash-table)
     /// order. `component_rep_row` is indexed by row; only roots are read.
     VectorWithMemoryTracking<size_t> component_rep_row(total_rows);
-    std::iota(component_rep_row.begin(), component_rep_row.end(), size_t{0});
+    iota(component_rep_row.data(), component_rep_row.size(), size_t{0});
 
     for (size_t i = 0; i < total_rows; ++i)
     {
