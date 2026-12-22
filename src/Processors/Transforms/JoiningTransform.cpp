@@ -521,9 +521,11 @@ void FillingRightJoinSideTransform::work()
 DelayedJoinedBlocksWorkerTransform::DelayedJoinedBlocksWorkerTransform(
     SharedHeader output_header_,
     NonJoinedStreamBuilder non_joined_stream_builder_,
-    size_t stream_)
+    size_t stream_,
+    ISpillable * build_spillable_)
     : IProcessor(InputPorts{Block()}, OutputPorts{output_header_})
     , stream(stream_)
+    , build_spillable(build_spillable_)
     , non_joined_stream_builder(std::move(non_joined_stream_builder_))
 {
 }
@@ -686,14 +688,9 @@ void DelayedJoinedBlocksTransform::work()
         return;
 
     /// The build of the next delayed blocks goes to the workers first, when the join has one for them to share.
-    if (!build_done)
-    {
-        build = join->getDelayedBlocksBuild(outputs.size());
-        if (build)
-            return;
-    }
-
-    build_done = false;
+    build = join->getDelayedBlocksBuild(outputs.size());
+    if (build)
+        return;
     delayed_blocks = join->getDelayedBlocks();
     finished = finished || delayed_blocks == nullptr;
 }
@@ -743,7 +740,6 @@ IProcessor::Status DelayedJoinedBlocksTransform::prepare()
             output.push(std::move(chunk));
         }
         build = nullptr;
-        build_done = true;
         return Status::PortFull;
     }
 
