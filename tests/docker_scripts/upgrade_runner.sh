@@ -1102,6 +1102,12 @@ cp /var/log/clickhouse-server/clickhouse-server.upgrade.log /test_output/clickho
 #       `04092_kafka_named_tuple_dot_access`: its broker `localhost:10000` is Azurite's HTTP port in this job, and `--fake-drop`
 #       keeps the table and its view, so the upgraded server polls it twice a second. Another table, frame size or Kafka error
 #       still fails this job. The copy of 26.12 uses a closed port.
+# `StorageKafka` + a `k` table + `The schema query of format_schema_source='query' can only be executed on behalf of a user` is
+#       the table of the copy of 26.12 of `05996_kafka_sql_security_definer_format_schema_query`, which takes its broker, topic
+#       and format from a named collection and has a definer: a file stopped before its cleanup drops the collection leaves it
+#       (`--fake-drop` keeps the table). The previous release parses as that definer, and since
+#       https://github.com/ClickHouse/ClickHouse/pull/139841 a stored table like this one parses without a user, twice a second.
+#       Another table, engine or error still fails this job. When 27.1 is the previous release, it logs this line itself.
 # `PartMovesBetweenShardsOrchestrator` + `NO_SUCH_DATA_PART` on the shard of `05565_part_move_to_shard_source_part_removed`
 #       or of `05842_part_move_to_shard_source_part_mutated` is the move of these tests, whose part they remove or replace
 #       by a mutation on purpose: the stress phase can stop the file before its `KILL PART_MOVE_TO_SHARD`, and the upgraded
@@ -1234,6 +1240,7 @@ rg -Fav -e "Code: 236. DB::Exception: Cancelled merging parts" \
     | grep -av -e "StorageFileLog::StorageFileLog(.*): Code: 36\. DB::Exception: Globs are supported only in the file name of the path .*/user_files/05316_file_log_globs_" \
     | grep -av -e "StorageFileLog::StorageFileLog(.*): Code: 36\. DB::Exception: The directory .*/user_files/05316_file_log_globs_.* of the path .* does not exist" \
     | drop_until 26.11 -e "<Error> StorageKafka (test_[a-z0-9_]*\.users): Exception during poll: Invalid frame size 1213486160 (a response has at most [0-9]* bytes" \
+    | drop_until 26.12 -e "<Error> StorageKafka (test_[a-z0-9_]*\.k): void DB::StorageKafka::threadFunc(size_t) Code: 497\. DB::Exception: The schema query of format_schema_source='query' can only be executed on behalf of a user, and the current context has none\." \
     | grep -av -e "(PartMovesBetweenShardsOrchestrator): .*Code: 232\. DB::Exception: Part [^ ]* is not active on replica [^ ]*, it cannot be attached on shard /clickhouse/\(05565_part_move_to_shard_source_part_removed\|05842_part_move_to_shard_source_part_mutated\)_[^/]*/dst\. (NO_SUCH_DATA_PART)" \
     | grep -av -e "<Error> test_[a-z0-9_]*\.dst\( ([0-9a-f-]*)\)\?: .*StorageReplicatedMergeTree::processQueueEntry.*Code: 86\. DB::HTTPException: Received error from remote server [^ ]*%2Fclickhouse%2F05842_part_move_to_shard_source_part_mutated_[^%]*%2Fsrc%2Freplicas%2Fr1&part=[A-Za-z0-9_-]*&.*Code: 232\. DB::Exception: No part [^ ]* in table\. (NO_SUCH_DATA_PART)" \
     | grep -av -f /tmp/part_move_fixture_missing_parts.txt \
