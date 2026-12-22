@@ -1123,7 +1123,8 @@ if (ENABLE_TESTS)
         target_link_libraries(unit_tests_dbms PRIVATE clickhouse_pulsar_proto)
     endif()
 
-    # `gtest_memchr_strlen_page_boundary` calls every x86_64 `memchr` / `strlen` tier directly.
+    # `gtest_memchr_strlen_page_boundary` calls every x86_64 `memchr` / `strlen` tier directly,
+    # and `gtest_memcmp_bcmp_page_boundary` the AVX2 `memcmp` / `bcmp`.
     if (TARGET libllvmlibc_str_test_candidates)
         target_link_libraries(unit_tests_dbms PRIVATE libllvmlibc_str_test_candidates)
     endif()
