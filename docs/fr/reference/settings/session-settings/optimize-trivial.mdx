@@ -20,10 +20,10 @@ Ces paramètres sont disponibles dans [system.settings](/fr/reference/system-tab
 
 Utilise une valeur approximative pour optimiser les requêtes de comptage triviales sur les stockages qui prennent en charge ce type d’estimation, par exemple EmbeddedRocksDB.
 
-Valeurs possibles :
+Valeurs possibles :
 
 * 0 — Optimisation désactivée.
-  * 1 — Optimisation activée.
+* 1 — Optimisation activée.
 
 ## optimize_trivial_count_query {#optimize_trivial_count_query}
 
@@ -31,12 +31,12 @@ Valeurs possibles :
 
 Active ou désactive l’optimisation de la requête triviale `SELECT count() FROM table` à l’aide des métadonnées de MergeTree. Si vous devez utiliser la sécurité au niveau des lignes, désactivez ce paramètre.
 
-Valeurs possibles :
+Valeurs possibles :
 
 * 0 — Optimisation désactivée.
-  * 1 — Optimisation activée.
+* 1 — Optimisation activée.
 
-Voir aussi :
+Voir aussi :
 
 * [optimize&#95;functions&#95;to&#95;subcolumns](/fr/reference/settings/session-settings/optimize#optimize_functions_to_subcolumns)
 
@@ -46,7 +46,7 @@ Voir aussi :
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.8"},{"label": "1"},{"label": "Passage en BÊTA et activation par défaut : traiter `SELECT count() FROM t WHERE <pred>` à partir des compteurs persistants `num_defaults` \/ `num_rows` par colonne lorsque `<pred>` répartit les lignes entre valeurs par défaut et valeurs non par défaut. Nécessite le paramètre MergeTree `compute_exact_num_defaults_for_sparse_columns` (désormais également activé par défaut)."}]}, {"id": "row-2","items": [{"label": "26.7"},{"label": "0"},{"label": "Nouveau paramètre (expérimental) permettant de traiter `SELECT count() FROM t WHERE <pred>` à partir des compteurs `num_defaults` \/ `num_rows` par colonne enregistrés dans `serialization.json` lorsque `<pred>` répartit les lignes entre valeurs par défaut et valeurs non par défaut."}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.8"},{"label": "1"},{"label": "Passage en BÊTA et activation par défaut : traiter `SELECT count() FROM t WHERE <pred>` à partir des compteurs persistants `num_defaults` \/ `num_rows` par colonne lorsque `<pred>` répartit les lignes entre valeurs par défaut et valeurs non par défaut. Nécessite le paramètre MergeTree `compute_exact_num_defaults_for_sparse_columns` (désormais également activé par défaut)."}]}, {"id": "row-2","items": [{"label": "26.7"},{"label": "0"},{"label": "Nouveau paramètre (expérimental) permettant de traiter `SELECT count() FROM t WHERE <pred>` à partir des compteurs `num_defaults` \/ `num_rows` par colonne enregistrés dans `serialization.json` lorsque `<pred>` répartit les lignes entre valeurs par défaut et valeurs non par défaut."}]}]} />
 
 Étend l’optimisation [optimize&#95;trivial&#95;count&#95;query](/fr/reference/settings/session-settings/optimize-trivial#optimize_trivial_count_query) aux
 requêtes de la forme `SELECT count() FROM t WHERE col <op> const`, où `<op> const`
@@ -54,7 +54,7 @@ répartit exactement les lignes entre les valeurs par défaut et les valeurs non
 obtenu à partir des compteurs `num_defaults` / `num_rows` par colonne que MergeTree
 conserve déjà dans `serialization.json`, sans parcours des données.
 
-Motifs reconnus :
+Motifs reconnus :
 
 * `col = default(col)` / `col != default(col)` pour `Int*` / `UInt*`, `String` /
   `FixedString`, `Date` / `DateTime` / `DateTime64`, `Decimal*`, `UUID`, `IPv4` / `IPv6`.
@@ -64,7 +64,7 @@ Motifs reconnus :
 * `col > 0`, `col >= 1`, `col < 1`, `col <= 0` sur les colonnes d’entiers non signés.
 * `col` / `NOT col` seuls sur les colonnes `Int*`, `UInt*`, `Bool` (test de vérité).
 
-Les motifs d’égalité ne s’appliquent pas à `Float*`, `Enum*`, `Nullable`, `LowCardinality`,
+Les motifs d’égalité ne s’appliquent pas à `Float*`, `Enum*`, `Date32`, `Nullable`, `LowCardinality`,
 ni aux types composés (`Tuple`, `Array`, `Map`, ...) — pour ceux-ci, le décompte suit le
 chemin de parcours normal.
 
@@ -75,16 +75,16 @@ activer uniquement `optimize_trivial_count_with_sparsity_filter` ne suffit pas.
 
 Pour les motifs `IS NULL` / `IS NOT NULL` sur les colonnes `Nullable`, la colonne doit aussi
 avoir une entrée `num_defaults` dans `serialization.json`, ce qui n’arrive que lorsque le paramètre de table MergeTree
-`nullable_serialization_version` est défini sur `allow_sparse` au moment de l’insert /
-merge. Avec la valeur par défaut `basic`, les colonnes `Nullable` n’obtiennent aucune entrée par colonne, donc
+`nullable_serialization_version` est défini sur `allow_sparse` au moment de l’insertion /
+fusion. Avec la valeur par défaut `basic`, les colonnes `Nullable` n’obtiennent aucune entrée par colonne, donc
 l’optimisation ne s’applique tout simplement pas.
 
-Valeurs possibles :
+Valeurs possibles :
 
 * 0 — Optimisation désactivée.
-  * 1 — Optimisation activée.
+* 1 — Optimisation activée.
 
-Voir aussi :
+Voir aussi :
 
 * [optimize&#95;trivial&#95;count&#95;query](/fr/reference/settings/session-settings/optimize-trivial#optimize_trivial_count_query)
 
@@ -96,9 +96,9 @@ Voir aussi :
 
 Active ou désactive l’optimisation d’une requête triviale `SELECT ... FROM table GROUP BY key_expr LIMIT n` (sans clauses `HAVING`/`ORDER BY`/`QUALIFY`/`LIMIT BY`/`DISTINCT`/de fenêtre ni modificateurs `GROUP BY`) en limitant l’agrégation à `n + offset` clés distinctes.
 
-Si la projection ne contient aucune fonction d’agrégation, cette limite est appliquée en définissant `max_rows_to_group_by = n + offset` avec `group_by_overflow_mode = 'any'` (ce mécanisme s’applique également aux requêtes distribuées partitionnées). Si la projection contient des fonctions d’agrégation, la limite n’est appliquée que lorsque le serveur effectue l’intégralité de l’agrégation localement : dès qu’un thread d’agrégation la dépasse, tous les threads sont restreints à un même ensemble de `n + offset` clés conservées, ce qui garantit l’exactitude des valeurs agrégées pour les clés renvoyées.
+Si la projection ne contient aucune fonction d’agrégation, l’agrégation d’une telle requête (ou d’une sous-requête de même forme, ainsi que sur les partitionnés des requêtes distribuées) fonctionne comme si les paramètres étaient définis sur `max_rows_to_group_by = n + offset` et `group_by_overflow_mode = 'any'`. Les paramètres ne sont pas modifiés : les agrégations dans les vues et les sous-requêtes dont la requête lit les données ne sont donc pas affectées, sauf si elles présentent elles-mêmes cette forme. Si la projection contient des fonctions d’agrégation, la limite n’est appliquée que lorsque le serveur effectue l’intégralité de l’agrégation localement : dès qu’un fil d’exécution d’agrégation la dépasse, tous les fils d’exécution sont restreints à un seul ensemble partagé de `n + offset` clés conservées, ce qui garantit l’exactitude des valeurs agrégées pour les clés renvoyées.
 
-L’optimisation n’est pas appliquée lorsque l’utilisateur a explicitement défini `group_by_overflow_mode` sur une valeur autre que `any` (afin de préserver le comportement `throw`/`break` choisi), lorsqu’il a déjà défini une limite `max_rows_to_group_by` plus stricte, ou lorsque [exact&#95;rows&#95;before&#95;limit](/fr/reference/settings/session-settings/other#exact_rows_before_limit) est activé (la limite conduirait `rows_before_limit_at_least` à indiquer au plus `n + offset`).
+L’optimisation n’est pas appliquée lorsque l’utilisateur a explicitement défini `group_by_overflow_mode` sur une valeur autre que `any` (afin de préserver le comportement `throw`/`break` choisi), lorsqu’il a déjà défini une limite `max_rows_to_group_by` plus stricte, dans une sous-requête corrélée ou dans une requête dont la projection contient une sous-requête corrélée, lorsque [make&#95;distributed&#95;plan](/fr/reference/settings/session-settings/other#make_distributed_plan) est activé (même si seule une requête englobante l’active), ou lorsque [exact&#95;rows&#95;before&#95;limit](/fr/reference/settings/session-settings/other#exact_rows_before_limit) est activé (la limite conduirait `rows_before_limit_at_least` à indiquer au plus `n + offset`).
 
 Pour les requêtes dont la projection contient des fonctions d’agrégation, cette optimisation et le tas top-K de `GROUP BY` fourni par [enable&#95;group&#95;by&#95;top&#95;k&#95;optimization](/fr/reference/settings/session-settings/enable#enable_group_by_top_k_optimization) sont mutuellement exclusifs. Le tas étant plus rapide, cette limite n’est appliquée que lorsque le tas ne peut pas être utilisé : s’il est désactivé, si `n + offset` dépasse [query&#95;plan&#95;max&#95;limit&#95;for&#95;top&#95;k&#95;optimization](/fr/reference/settings/session-settings/query-plan#query_plan_max_limit_for_top_k_optimization), si `max_rows_to_group_by` est défini ou si le plan de requête est sérialisé.
 
@@ -117,6 +117,27 @@ Optimiser la requête triviale &#39;INSERT INTO table SELECT ... FROM TABLES&#39
 
 Associez ce paramètre à une valeur explicite du paramètre `max_insert_threads` : l’optimisation limite le `SELECT` à
 `max_insert_threads` threads de lecture, ce qui modifie le nombre de blocs produits par le `SELECT`.
+
+## optimize_trivial_min_max_query {#optimize_trivial_min_max_query}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "Nouveau paramètre permettant de calculer `min`, `max` et `count` sur les tables Iceberg à partir des statistiques des fichiers manifest."}]}]} />
+
+Active ou désactive le traitement des requêtes de la forme `SELECT min(c), max(c), count(), count(c) FROM table` (sans `WHERE`, `PREWHERE` ni `GROUP BY`) à partir des métadonnées de la table, sans lire les données.
+
+Actuellement pris en charge pour les tables Iceberg, à partir des bornes des colonnes et des nombres de valeurs NULL stockés dans les fichiers manifest. L&#39;optimisation ne s&#39;applique que si le snapshot ne contient aucun fichier de suppression et que chaque fichier de données contient les statistiques des colonnes demandées : les nombres de valeurs NULL pour `count(c)`, ainsi que les bornes pour `min(c)` et `max(c)`. `min` et `max` ne sont pris en charge que pour les types Iceberg `int`, `long`, `date`, `time`, `timestamp`, `timestamptz`, `timestamp_ns` et `timestamptz_ns`. Pour les autres types, les bornes enregistrées dans les manifestes ne sont pas exactes : les bornes `string` et `binary` peuvent être tronquées, les bornes `decimal` peuvent être arrondies, et les bornes `float` et `double` ne tiennent pas compte de `NaN`.
+
+L&#39;optimisation suppose que le rédacteur de la table a stocké des bornes strictes, c&#39;est-à-dire le minimum et le maximum exacts de chaque colonne dans chaque fichier de données. La spécification Iceberg autorise des bornes plus larges : si un rédacteur stocke une borne inférieure en dessous du minimum réel ou une borne supérieure au-dessus du maximum réel, `min` et `max` renvoient la borne au lieu de la valeur réelle. Désactivez ce paramètre pour les tables écrites par de tels rédacteurs.
+
+Valeurs possibles :
+
+* 0 — Optimisation désactivée.
+* 1 — Optimisation activée.
+
+Voir aussi :
+
+* [optimize&#95;trivial&#95;count&#95;query](/fr/reference/settings/session-settings/optimize-trivial#optimize_trivial_count_query)
 
 ## optimize_trivial_view_pushdown_to_distributed {#optimize_trivial_view_pushdown_to_distributed}
 

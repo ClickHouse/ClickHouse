@@ -1,4 +1,5 @@
 #include <AggregateFunctions/IAggregateFunction.h>
+#include <Formats/FormatSettings.h>
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <AggregateFunctions/Helpers.h>
 #include <AggregateFunctions/FactoryHelpers.h>
@@ -10,11 +11,13 @@
 
 #include <Common/ArenaAllocator.h>
 #include <Common/Exception.h>
+#include <Common/NaNUtils.h>
 #include <Common/RadixSort.h>
 #include <Common/assert_cast.h>
 
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
+#include <DataTypes/Serializations/ISerialization.h>
 
 #include <DataTypes/IDataType.h>
 #include <DataTypes/DataTypeArray.h>
@@ -59,6 +62,15 @@ struct GroupArraySortedData
 
     static constexpr size_t partial_sort_max_elements_factor = 2;
 
+    /// The sort strategy trims the values only when there are `max_elements * partial_sort_max_elements_factor` of them.
+    static size_t maxStateSize(size_t max_elements)
+    {
+        if constexpr (strategy == GroupArraySortedStrategy::heap)
+            return max_elements;
+        else
+            return max_elements * partial_sort_max_elements_factor - 1;
+    }
+
     Array values;
 
     static bool compare(const T & lhs, const T & rhs)
@@ -69,7 +81,7 @@ struct GroupArraySortedData
         }
         else
         {
-            return CompareHelper<T>::less(lhs, rhs, -1);
+            return CompareHelper<T>::less(lhs, rhs, 1);
         }
     }
 
@@ -133,7 +145,13 @@ struct GroupArraySortedData
         {
             bool try_sort = trySort(values.begin(), values.end(), Comparator());
             if (!try_sort)
-                RadixSort<RadixSortNumTraits<T>>::executeLSD(values.data(), values.size());
+            {
+                auto * sort_end = values.end();
+                /// RadixSort puts NaNs with the sign bit set first, so move all NaNs to the end and sort the rest.
+                if constexpr (is_floating_point<T>)
+                    sort_end = std::partition(values.begin(), values.end(), [](T value) { return !isNaN(value); });
+                RadixSort<RadixSortNumTraits<T>>::executeLSD(values.data(), static_cast<size_t>(sort_end - values.begin()));
+            }
         }
 
         if (values.size() > max_elements)
@@ -237,7 +255,7 @@ public:
     explicit GroupArraySorted(
         const DataTypePtr & data_type_, const Array & parameters_, UInt64 max_elements_)
         : IAggregateFunctionDataHelper<Data, GroupArraySorted<Data, T>>(
-            {data_type_}, parameters_, std::make_shared<DataTypeArray>(data_type_))
+            {data_type_}, parameters_, make_intrusive<DataTypeArray>(data_type_))
         , max_elements(max_elements_)
         , serialization(data_type_->getDefaultSerialization())
     {
@@ -247,7 +265,7 @@ public:
                 aggregate_function_group_array_sorted_max_element_size);
     }
 
-    String getName() const override { return "groupArraySorted"; }
+    [[nodiscard]] String getName() const override { return "groupArraySorted"; }
 
     void add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena * arena) const override
     {
@@ -287,7 +305,7 @@ public:
                 else
                 {
                     writeBinary(true, buf);
-                    serialization->serializeBinary(element, buf, {});
+                    serialization->serializeBinary(element, buf, getDefaultFormatSettings());
                 }
             }
         }
@@ -310,8 +328,9 @@ public:
         size_t size = 0;
         readVarUInt(size, buf);
 
-        if (unlikely(size > max_elements))
-            throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, "Too large array size, it should not exceed {}", max_elements);
+        const size_t max_size = Data::maxStateSize(max_elements);
+        if (unlikely(size > max_size))
+            throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, "Too large array size {}, it should not exceed {}", size, max_size);
 
         auto & values = this->data(place).values;
 
@@ -323,7 +342,7 @@ public:
                 bool has_value = false;
                 readBinary(has_value, buf);
                 if (has_value)
-                    serialization->deserializeBinary(element, buf, {});
+                    serialization->deserializeBinary(element, buf, getDefaultFormatSettings());
             }
         }
         else
@@ -346,7 +365,7 @@ public:
         this->data(place).insertResultInto(to, max_elements, arena);
     }
 
-    bool allocatesMemoryInArena() const override { return true; }
+    [[nodiscard]] bool allocatesMemoryInArena() const override { return true; }
 
 private:
     UInt64 max_elements;

@@ -1,7 +1,9 @@
 #include <Common/VectorWithMemoryTracking.h>
+#include <Common/SetWithMemoryTracking.h>
 #include <algorithm>
 #include <limits>
 #include <set>
+#include <tuple>
 #include <Interpreters/Aggregator.h>
 #include <Interpreters/sortBlock.h>
 #include <Processors/ISimpleTransform.h>
@@ -26,11 +28,11 @@ GroupingAggregatedTransform::GroupingAggregatedTransform(const Block & header_, 
 {
 }
 
-std::vector<Int32> GroupingAggregatedTransform::getDelayedBucketsBefore(Int32 bucket) const
+VectorWithMemoryTracking<Int32> GroupingAggregatedTransform::getDelayedBucketsBefore(Int32 bucket) const
 {
     /// A bucket with a smaller id can be pushed after `bucket` if either we already have its data buffered,
     /// or some of the inputs told us that it delayed that bucket and it still can arrive.
-    std::set<Int32> delayed;
+    SetWithMemoryTracking<Int32> delayed;
 
     for (const auto & [delayed_bucket, num_inputs_delayed_that_bucket] : out_of_order_buckets)
         if (delayed_bucket < bucket && num_inputs_delayed_that_bucket > 0)
@@ -47,14 +49,14 @@ std::vector<Int32> GroupingAggregatedTransform::getDelayedBucketsBefore(Int32 bu
     return {delayed.begin(), delayed.end()};
 }
 
-void GroupingAggregatedTransform::pushData(VectorWithMemoryTracking<Chunk> chunks, Int32 bucket, bool is_overflows)
+void GroupingAggregatedTransform::pushData(Chunks chunks, Int32 bucket, bool is_overflows)
 {
     auto & output = outputs.front();
 
     auto info = std::make_shared<ChunksToMerge>();
     info->bucket_num = bucket;
     info->is_overflows = is_overflows;
-    info->chunks = std::make_shared<VectorWithMemoryTracking<Chunk>>(std::move(chunks));
+    info->chunks = std::make_shared<Chunks>(std::move(chunks));
     if (!is_overflows)
         info->out_of_order_buckets = getDelayedBucketsBefore(bucket);
 
@@ -66,6 +68,22 @@ void GroupingAggregatedTransform::pushData(VectorWithMemoryTracking<Chunk> chunk
     Chunk chunk;
     chunk.getChunkInfos().add(std::move(info));
     output.push(std::move(chunk));
+}
+
+Chunks GroupingAggregatedTransform::takeInInputOrder(InputChunks & chunks)
+{
+    std::sort(chunks.begin(), chunks.end(), [](const InputChunk & lhs, const InputChunk & rhs)
+    {
+        return std::tie(lhs.input, lhs.arrival) < std::tie(rhs.input, rhs.arrival);
+    });
+
+    Chunks result;
+    result.reserve(chunks.size());
+    for (auto & input_chunk : chunks)
+        result.emplace_back(std::move(input_chunk.chunk));
+
+    chunks.clear();
+    return result;
 }
 
 /// An input which has finished cannot send anything else, so it does not hold a bucket back. An input
@@ -86,14 +104,14 @@ bool GroupingAggregatedTransform::tryPushTwoLevelData()
         if (batch_it == chunks_map.end())
             return false;
 
-        VectorWithMemoryTracking<Chunk> & cur_chunks = batch_it->second;
+        InputChunks & cur_chunks = batch_it->second;
         if (cur_chunks.empty())
         {
             chunks_map.erase(batch_it);
             return false;
         }
 
-        pushData(std::move(cur_chunks), batch_it->first, false);
+        pushData(takeInInputOrder(cur_chunks), batch_it->first, false);
         chunks_map.erase(batch_it);
         return true;
     };
@@ -148,7 +166,7 @@ bool GroupingAggregatedTransform::tryPushSingleLevelData()
     if (single_level_chunks.empty())
         return false;
 
-    pushData(std::move(single_level_chunks), -1, false);
+    pushData(takeInInputOrder(single_level_chunks), -1, false);
     return true;
 }
 
@@ -157,7 +175,7 @@ bool GroupingAggregatedTransform::tryPushOverflowData()
     if (overflow_chunks.empty())
         return false;
 
-    pushData(std::move(overflow_chunks), -1, true);
+    pushData(takeInInputOrder(overflow_chunks), -1, true);
     return true;
 }
 
@@ -340,18 +358,20 @@ void GroupingAggregatedTransform::addChunk(Chunk chunk, size_t input)
     if (chunk.getChunkInfos().empty())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Chunk info was not set for chunk in GroupingAggregatedTransform.");
 
+    const size_t arrival = next_arrival++;
+
     if (auto agg_info = chunk.getChunkInfos().get<AggregatedChunkInfo>())
     {
         Int32 bucket = agg_info->bucket_num;
         bool is_overflows = agg_info->is_overflows;
 
         if (is_overflows)
-            overflow_chunks.emplace_back(std::move(chunk));
+            overflow_chunks.emplace_back(InputChunk{input, arrival, std::move(chunk)});
         else if (bucket < 0)
-            single_level_chunks.emplace_back(std::move(chunk));
+            single_level_chunks.emplace_back(InputChunk{input, arrival, std::move(chunk)});
         else
         {
-            chunks_map[bucket].emplace_back(std::move(chunk));
+            chunks_map[bucket].emplace_back(InputChunk{input, arrival, std::move(chunk)});
             has_two_level = true;
             last_bucket_number[input] = bucket;
             forgetOutOfOrderBucketsOfInput(input);
@@ -362,7 +382,7 @@ void GroupingAggregatedTransform::addChunk(Chunk chunk, size_t input)
     }
     else if (chunk.getChunkInfos().get<ChunkInfoWithAllocatedBytes>())
     {
-        single_level_chunks.emplace_back(std::move(chunk));
+        single_level_chunks.emplace_back(InputChunk{input, arrival, std::move(chunk)});
     }
     else
     {
@@ -376,9 +396,11 @@ void GroupingAggregatedTransform::work()
     /// Convert single level data to two level.
     if (!single_level_chunks.empty())
     {
-        auto & src_chunk = single_level_chunks.back();
-        auto rows = src_chunk.getNumRows();
-        auto columns = src_chunk.detachColumns();
+        auto & src = single_level_chunks.back();
+        const size_t input = src.input;
+        const size_t arrival = src.arrival;
+        auto rows = src.chunk.getNumRows();
+        auto columns = src.chunk.detachColumns();
         single_level_chunks.pop_back();
         auto split_chunks = params->aggregator.convertBlockToTwoLevel(columns, rows);
 
@@ -393,7 +415,7 @@ void GroupingAggregatedTransform::work()
 
             agg_chunk.chunk.getChunkInfos().add(std::move(chunk_info));
 
-            chunks_map[bucket].emplace_back(std::move(agg_chunk.chunk));
+            chunks_map[bucket].emplace_back(InputChunk{input, arrival, std::move(agg_chunk.chunk)});
         }
     }
 }
@@ -475,12 +497,12 @@ SortingAggregatedTransform::SortingAggregatedTransform(size_t num_inputs_, Aggre
 {
 }
 
-std::vector<Int32> SortingAggregatedTransform::getDelayedBucketsBefore(Int32 bucket) const
+VectorWithMemoryTracking<Int32> SortingAggregatedTransform::getDelayedBucketsBefore(Int32 bucket) const
 {
     /// This transform never delays a bucket on its own: it always pushes the smallest bucket it has.
     /// Hence a bucket with a smaller id can be pushed after `bucket` only if it hasn't arrived yet,
     /// and in that case the input which will deliver it has already reported it as delayed.
-    std::set<Int32> delayed;
+    SetWithMemoryTracking<Int32> delayed;
 
     for (const auto & buckets_of_input : input_out_of_order_buckets)
         for (const auto delayed_bucket : buckets_of_input)

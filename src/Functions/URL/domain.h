@@ -70,7 +70,7 @@ inline std::string_view getURLHostRFC(const char * data, size_t size)
     }
     else if (isAlphaASCII(*pos))
     {
-        Pos scheme_end = data + std::min(size, 16UL);
+        Pos scheme_end = data + std::min(size, 16uz);
         for (++pos; pos < scheme_end; ++pos)
         {
             if (!isAlphaNumericASCII(*pos))
@@ -258,7 +258,7 @@ inline std::string_view getURLHost(const char * data, size_t size)
     }
     else
     {
-        Pos scheme_end = data + std::min(size, 16UL);
+        Pos scheme_end = data + std::min(size, 16uz);
         for (++pos; pos < scheme_end; ++pos)
         {
             if (!isAlphaNumericASCII(*pos))
@@ -306,13 +306,18 @@ exloop: if ((scheme_end - pos) > 2 && *pos == ':' && *(pos + 1) == '/' && *(pos 
         case '.':
             dot_pos = pos;
             break;
-        case ':': /// end symbols
-        case '/':
+        case ':':
+            /// A password in the userinfo is not supported: `user:password@host` gives an empty result.
+            if (const char * delim = find_first_symbols<'@', '/', '?', '#'>(pos + 1, end); delim != end && *delim == '@')
+                return std::string_view{};
+            return checkAndReturnHost(pos, dot_pos, start_of_host);
+        case '/': /// end symbols
         case '?':
         case '#':
             return checkAndReturnHost(pos, dot_pos, start_of_host);
         case '@': /// myemail@gmail.com
             start_of_host = pos + 1;
+            dot_pos = nullptr;
             break;
         case ' ': /// restricted symbols in whole URL
         case '\t':
