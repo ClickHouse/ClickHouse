@@ -228,6 +228,10 @@ constexpr size_t MIN_PAIRS_WITH_CONSTANT_ROW = 32;
 /// geometry again for every pair costs more than a separate evaluation.
 constexpr size_t MIN_REPEATED_BYTES_WITH_CONSTANT_ROW = 64 * 1024;
 
+/// Pairs of a probe row with different build blocks are evaluated together if repeating the probe rows would copy so many
+/// bytes for a pair on average. For smaller geometries it costs less to repeat them than to go over the blocks out of order.
+constexpr size_t MIN_REPEATED_PAIR_BYTES_TO_SPAN_BLOCKS = 1024;
+
 /// A shorter run of pairs with the same build block is copied to the output row by row. Pairs in the order of the probe rows
 /// can have a run of their own each, and temporary columns for every run would cost more than the values.
 constexpr size_t MIN_RUN_ROWS_TO_GATHER = 16;
@@ -640,6 +644,7 @@ void BlockNestedLoopProbeTransform::findCandidates()
 
     const bool is_first_batch = walk.probe_box_cursor == 0 && walk.search.isFinished();
     size_t num_probe_rows_with_candidates = 0;
+    size_t repeated_probe_bytes = 0;
     PaddedPODArray<UInt32> build_rows;
     while (walk.probe_box_cursor < walk.probe_boxes.size() && walk.candidates.size() < MAX_CANDIDATE_PAIRS)
     {
@@ -663,7 +668,13 @@ void BlockNestedLoopProbeTransform::findCandidates()
             for (const UInt32 build_row : build_rows)
                 walk.candidates.push_back(packPair(build_row, probe_row));
         }
-        num_probe_rows_with_candidates += walk.candidates.size() != size_before;
+        if (const size_t num_pairs = walk.candidates.size() - size_before)
+        {
+            ++num_probe_rows_with_candidates;
+            for (const auto & source : predicate.inputs)
+                if (source.side == 0)
+                    repeated_probe_bytes += num_pairs * walk.probe_columns[source.position]->byteSizeAt(probe_row);
+        }
 
         /// An unfinished search goes on with the next batch.
         if (walk.search.isFinished())
@@ -698,8 +709,9 @@ void BlockNestedLoopProbeTransform::findCandidates()
 
     /// The pairs of one probe row can be spread thinly over many blocks. Blocks that stay in memory can be visited in any
     /// order, so such pairs are evaluated together, with the probe row as a constant. Other blocks are read one by one.
-    walk.tiles_span_blocks = std::ranges::all_of(
-        std::views::iota(size_t{0}, data->getNumBlocks()), [&](size_t index) { return data->isBlockSharedInMemory(index); });
+    walk.tiles_span_blocks = repeated_probe_bytes / walk.candidates.size() >= MIN_REPEATED_PAIR_BYTES_TO_SPAN_BLOCKS
+        && std::ranges::all_of(
+            std::views::iota(size_t{0}, data->getNumBlocks()), [&](size_t index) { return data->isBlockSharedInMemory(index); });
     if (walk.tiles_span_blocks)
     {
         if (build_input_row_bytes.empty())
