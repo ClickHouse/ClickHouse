@@ -1276,7 +1276,8 @@ class Targeting:
 
     def get_change_diff(self):
         """The change diff that the Config Workflow stored for this run, see
-        `Info.get_change_diff`. In the merge queue it is the diff of the linked PR."""
+        `Info.get_change_diff`. In the merge queue it is the diff of the merge-group
+        commit against the queue base, so its line numbers are those of current `master`."""
         change_diff = self.info.get_change_diff()
         if change_diff is None:
             raise GitHubUnavailableError(
