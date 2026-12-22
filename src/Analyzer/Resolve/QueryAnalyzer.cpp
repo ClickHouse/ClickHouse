@@ -8514,6 +8514,7 @@ struct IdentifierUsage
     UnorderedMapWithMemoryTracking<std::string, size_t> alias_definitions;
     /// The aliases defined outside of the nested queries, the only ones that the identifiers of the root's query can name.
     UnorderedSetWithMemoryTracking<std::string> visible_aliases;
+    /// Matchers and the SQL UDFs that are called or passed by name: the columns that they read are not named.
     size_t matchers = 0;
 
     void add(const QueryTreeNodePtr & root, const UnorderedSetWithMemoryTracking<const IQueryTreeNode *> & skip = {})
@@ -8543,12 +8544,21 @@ struct IdentifierUsage
                     for (const auto & spelling : getNameSpellings(part))
                         ++name_parts[spelling];
                 if (identifier.isShort())
+                {
                     ++single_part_identifiers[Poco::toLower(identifier.getFullName())];
+                    if (UserDefinedSQLFunctionFactory::instance().has(identifier.getFullName()))
+                        ++matchers;
+                }
             }
             else if (const auto * column_node = node->as<ColumnNode>())
             {
                 for (const auto & spelling : getNameSpellings(column_node->getColumnName()))
                     ++name_parts[spelling];
+            }
+            else if (const auto * function_node = node->as<FunctionNode>())
+            {
+                if (UserDefinedSQLFunctionFactory::instance().has(function_node->getFunctionName()))
+                    ++matchers;
             }
             else if (node->getNodeType() == QueryTreeNodeType::MATCHER)
             {
@@ -8607,14 +8617,12 @@ bool mayAggregate(const QueryTreeNodePtr & node, const UnorderedSetWithMemoryTra
     return false;
 }
 
-/// Whether removing the projection node cannot change the rows of its query.
+/// Whether removing the projection node changes neither the rows of its query nor the rest of the analysis, which
+/// executes the subqueries and numbers them.
 bool isOrdinaryExpression(const QueryTreeNodePtr & node, const UnorderedSetWithMemoryTracking<std::string> & alias_names)
 {
-    if (mayAggregate(node, alias_names))
+    if (isQueryOrUnionNode(node) || mayAggregate(node, alias_names))
         return false;
-
-    if (isQueryOrUnionNode(node))
-        return true;
 
     VectorWithMemoryTracking<const IQueryTreeNode *> nodes_to_visit{node.get()};
     while (!nodes_to_visit.empty())
@@ -8641,8 +8649,13 @@ bool isOrdinaryExpression(const QueryTreeNodePtr & node, const UnorderedSetWithM
         }
 
         for (const auto & child : current->getChildren())
-            if (child && !isQueryOrUnionNode(child))
-                nodes_to_visit.push_back(child.get());
+        {
+            if (!child)
+                continue;
+            if (isQueryOrUnionNode(child))
+                return false;
+            nodes_to_visit.push_back(child.get());
+        }
     }
 
     return true;
@@ -8782,6 +8795,11 @@ void removeUnreadProjectionNodesOfSubqueries(
     add_scope_aliases(scope.global_with_aliases);
     for (const auto * parent_scope = scope.parent_scope; parent_scope; parent_scope = parent_scope->parent_scope)
         add_scope_aliases(parent_scope->aliases);
+
+    /// An identifier that names a lambda argument stands for the argument of the call, e.g. an `arrayJoin`.
+    for (const auto * current_scope = &scope; current_scope; current_scope = current_scope->parent_scope)
+        for (const auto & [argument_name, _] : current_scope->expression_argument_name_to_node)
+            scope_alias_names.insert(Poco::toLower(argument_name));
 
     if (outer.matchers != 0)
         return;

@@ -121,3 +121,10 @@ SELECT id, x, al FROM v ORDER BY id
 3
 2
 2
+--- the columns that a SQL UDF, a lambda argument or a subquery reads
+(1,2)
+2
+[3]
+1
+6
+20

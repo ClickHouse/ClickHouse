@@ -133,6 +133,30 @@ ${CLICKHOUSE_CLIENT} -m --query "
     SELECT count() FROM vi0 SETTINGS analyzer_inline_views = 1, input_format_allow_errors_num = 10;
 "
 
+echo "--- the columns that a SQL UDF, a lambda argument or a subquery reads"
+# The functions are global, so their names contain the name of the database of the test.
+F="f_${CLICKHOUSE_DATABASE}"
+${CLICKHOUSE_CLIENT} -m --query "
+    DROP FUNCTION IF EXISTS ${F}_star;
+    DROP FUNCTION IF EXISTS ${F}_free;
+    DROP FUNCTION IF EXISTS ${F}_add_b;
+    DROP FUNCTION IF EXISTS ${F}_count;
+    CREATE FUNCTION ${F}_star AS () -> tuple(*);
+    CREATE FUNCTION ${F}_free AS () -> b;
+    CREATE FUNCTION ${F}_add_b AS x -> x + b;
+    CREATE FUNCTION ${F}_count AS x -> (SELECT count() FROM (SELECT 1 AS a, x AS b FROM numbers(3)));
+    SELECT ${F}_star() FROM (SELECT 1 AS a, 2 AS b);
+    SELECT ${F}_free() FROM (SELECT 1 AS a, 2 AS b);
+    SELECT arrayMap(${F}_add_b, [1]) FROM (SELECT 1 AS a, 2 AS b);
+    SELECT a FROM (SELECT 1 AS a, 2 AS b WHERE ${F}_free() = 2);
+    SELECT ${F}_count(arrayJoin([1, 2]));
+    SELECT _subquery_3 FROM (SELECT 1 AS a, (SELECT 10) AS unused, (SELECT 20), (SELECT 30));
+    DROP FUNCTION ${F}_star;
+    DROP FUNCTION ${F}_free;
+    DROP FUNCTION ${F}_add_b;
+    DROP FUNCTION ${F}_count;
+"
+
 ${CLICKHOUSE_CLIENT} -m --query "
     DROP VIEW vd SYNC;
     DROP USER ${username}, ${definer};
