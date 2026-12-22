@@ -11,6 +11,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include <Common/CurrentMetrics.h>
 #include <Common/Exception.h>
 #include <Common/OptimizedRegularExpression.h>
 #include <Common/PODArray.h>
@@ -35,6 +36,12 @@
 #include <llvm/IR/Intrinsics.h>
 #include <llvm/IR/Module.h>
 #include <llvm/IR/Verifier.h>
+
+namespace CurrentMetrics
+{
+    extern const Metric CompiledExpressionCacheBytes;
+    extern const Metric CompiledExpressionCacheCount;
+}
 
 namespace ProfileEvents
 {
@@ -106,15 +113,22 @@ class CompiledRegexpHolder : public CompiledExpressionCacheEntry
 {
 public:
     CompiledRegexpHolder(
-        CHJIT::CompiledModule module_, std::shared_ptr<CHJIT> jit_, JITRegexpMatcherFunc func_, JITRegexpMatcherFunc code_points_func_,
-        int num_captures_)
+        CHJIT::CompiledModule module_, std::shared_ptr<CHJIT> jit_, void * symbol, void * code_points_symbol,
+        const RegexpProgram & program)
         : CompiledExpressionCacheEntry(module_.size)
         , module(module_)
         , jit(std::move(jit_))
-        , func(func_)
-        , code_points_func(code_points_func_)
-        , num_captures(num_captures_)
+        , num_captures(program.num_captures)
     {
+        if (program.token_end)
+        {
+            token_func = reinterpret_cast<JITRegexpTokenMatcherFunc>(symbol);
+        }
+        else
+        {
+            func = reinterpret_cast<JITRegexpMatcherFunc>(symbol);
+            code_points_func = reinterpret_cast<JITRegexpMatcherFunc>(code_points_symbol);
+        }
     }
 
     ~CompiledRegexpHolder() override
@@ -131,8 +145,10 @@ public:
 
     CHJIT::CompiledModule module;
     std::shared_ptr<CHJIT> jit;
+    /// The matchers of a program without `token_end`, otherwise `token_func`.
     JITRegexpMatcherFunc func = nullptr;
     JITRegexpMatcherFunc code_points_func = nullptr;
+    JITRegexpTokenMatcherFunc token_func = nullptr;
     int num_captures = 1;
 };
 
@@ -218,6 +234,10 @@ bool isZeroWidthOp(const Op & op)
 /// "give-back" loop for quantifiers and a body/skip fork for optionals - which keeps the matcher
 /// equivalent to RE2 on the supported subset without an explicit backtracking stack.
 /// With `code_point_mode`, a set with bytes >= 0x80 matches code points, else bytes: see `RegexpJITMatcher`.
+///
+/// With `token_end` (see `getRegexpJITTokenMatcher`), the search does not stop at the first success: it tries every
+/// path, keeps the end of the longest match that ends at a token end, and returns its length. That is the longest
+/// match of RE2 with `longest_match`, restricted to matches that end at a token end.
 class RegexpEmitter
 {
 public:
@@ -232,6 +252,12 @@ public:
 
     void emit(const char * name)
     {
+        if (program.token_end)
+        {
+            emitTokenMatcher(name);
+            return;
+        }
+
         auto * i8_ptr = bytePtrTy();
         auto * i8_ptr_ptr = i8_ptr->getPointerTo();
         auto * func_type = llvm::FunctionType::get(b.getInt8Ty(), {i8_ptr, i8_ptr, i8_ptr, i8_ptr_ptr, i8_ptr_ptr}, false);
@@ -341,6 +367,37 @@ public:
     }
 
 private:
+    void emitTokenMatcher(const char * name)
+    {
+        auto * i8_ptr = bytePtrTy();
+        auto * func_type = llvm::FunctionType::get(b.getInt64Ty(), {i8_ptr, i8_ptr}, false);
+        function = llvm::Function::Create(func_type, llvm::Function::ExternalLinkage, name, module);
+        setJITFunctionType<JITRegexpTokenMatcherFunc>(*function);
+
+        begin_arg = function->getArg(0);
+        end_arg = function->getArg(1);
+        match_start = begin_arg;
+
+        auto * entry = newBB("entry");
+        b.SetInsertPoint(entry);
+        best_end = b.CreateAlloca(i8_ptr);
+        b.CreateStore(begin_arg, best_end);
+        separators_table = bakeSetTable(program.token_separators);
+
+        top_ops = program.ops;
+        auto * done = newBB("done");
+        Cont top{&top_ops, 0, nullptr};
+        matchAt(&top, begin_arg, done);
+
+        b.SetInsertPoint(done);
+        b.CreateRet(ptrDiff(b.CreateLoad(i8_ptr, best_end), begin_arg));
+
+        std::string verify_error;
+        llvm::raw_string_ostream os(verify_error);
+        if (llvm::verifyFunction(*function, &os))
+            throw Exception(ErrorCodes::CANNOT_COMPILE_CODE, "JIT regexp token matcher produced invalid IR: {}", verify_error);
+    }
+
     /// A frame of the continuation: "match `ops[index..]`, then continue with `next`".
     struct Cont
     {
@@ -369,6 +426,10 @@ private:
     /// at the current start position. See `emit` and `emitCharQuant`.
     const Op * leading_quant_op = nullptr;
     llvm::Value * leading_run_end = nullptr;
+
+    /// With `token_end`: the end of the longest match found so far (`begin` if none), and the table of the separators.
+    llvm::Value * best_end = nullptr;
+    llvm::GlobalVariable * separators_table = nullptr;
 
     /// Without `code_point_mode`, an `i32`: not zero if a byte >= 0x80 was read, see `RegexpJITMatcher::READ_NON_ASCII`.
     llvm::AllocaInst * non_ascii_slot = nullptr;
@@ -417,6 +478,9 @@ private:
 
     void storeCapture(llvm::Value * array_arg, int index, llvm::Value * value)
     {
+        /// A token matcher reports no captures.
+        if (program.token_end)
+            return;
         auto * elem = b.CreateInBoundsGEP(bytePtrTy(), array_arg, b.getInt32(index));
         b.CreateStore(value, elem);
     }
@@ -1097,8 +1161,10 @@ private:
             scan_limit = b.CreateSelect(b.CreateICmpUGT(max_ptr, end_arg), end_arg, max_ptr);
         }
 
-        /// The leading unbounded quantifier needs no known run: a failed attempt resumes past its run.
-        const bool use_known_run = !program.anchored_start && &op != leading_quant_op && op.max > MAX_REPEATS_WITHOUT_KNOWN_RUN;
+        /// The leading unbounded quantifier needs no known run: a failed attempt resumes past its run. A token matcher
+        /// makes one attempt, like an anchored program.
+        const bool use_known_run = !program.anchored_start && !program.token_end && &op != leading_quant_op
+            && op.max > MAX_REPEATS_WITHOUT_KNOWN_RUN;
         const bool code_points = code_point_mode && !op.set.isAsciiOnly();
         llvm::Value * run_end = use_known_run
             ? emitKnownRunEnd(cursor, op.set, scan_limit, /* bounded */ op.max != UNBOUNDED, code_points)
@@ -1130,7 +1196,8 @@ private:
         }
 
         /// Greedy give-back: try the rest of the program at `hi`, then at `hi - 1`, ... down to `cursor + min`.
-        chassert(op.set.isAsciiOnly());
+        /// The sets of a token matcher match bytes, so it gives back any of them, see `tryCompileToTokenProgram`.
+        chassert(program.token_end || op.set.isAsciiOnly());
         auto * lower = gepByte(cursor, static_cast<int64_t>(op.min));
         auto * pre = b.GetInsertBlock();
         auto * try_bb = newBB("gb_try");
@@ -1173,18 +1240,57 @@ private:
         matchAt(rest, cursor, fail);
     }
 
-    void emitSuccess(llvm::Value * cursor)
+    void emitSuccess(llvm::Value * cursor, llvm::BasicBlock * fail)
     {
+        if (program.token_end)
+        {
+            emitTokenSuccess(cursor, fail);
+            return;
+        }
+
         storeCapture(capture_starts_arg, 0, match_start);
         storeCapture(capture_ends_arg, 0, cursor);
         emitReturn(RegexpJITMatcher::MATCHED);
+    }
+
+    llvm::Value * isSeparator(llvm::Value * byte)
+    {
+        auto * elem = b.CreateInBoundsGEP(
+            llvm::ArrayType::get(b.getInt8Ty(), 256), separators_table, {b.getInt64(0), b.CreateZExt(byte, b.getInt64Ty())});
+        return b.CreateICmpNE(loadByte(elem), b.getInt8(0));
+    }
+
+    /// A match that ends at a token end (it is not empty, its last byte is not a separator, and a separator or the end of
+    /// the input follows it) becomes the best one if it is longer. Then the search goes on with the other paths.
+    void emitTokenSuccess(llvm::Value * cursor, llvm::BasicBlock * fail)
+    {
+        auto * check_last = newBB("tok_check_last");
+        auto * check_end = newBB("tok_check_end");
+        auto * check_next = newBB("tok_check_next");
+        auto * accept = newBB("tok_accept");
+
+        b.CreateCondBr(b.CreateICmpUGT(cursor, begin_arg), check_last, fail);
+
+        b.SetInsertPoint(check_last);
+        b.CreateCondBr(isSeparator(loadByte(gepByte(cursor, -1))), fail, check_end);
+
+        b.SetInsertPoint(check_end);
+        b.CreateCondBr(b.CreateICmpEQ(cursor, end_arg), accept, check_next);
+
+        b.SetInsertPoint(check_next);
+        b.CreateCondBr(isSeparator(loadByte(cursor)), accept, fail);
+
+        b.SetInsertPoint(accept);
+        auto * best = b.CreateLoad(bytePtrTy(), best_end);
+        b.CreateStore(b.CreateSelect(b.CreateICmpUGT(cursor, best), cursor, best), best_end);
+        b.CreateBr(fail);
     }
 
     void matchAt(const Cont * cont, llvm::Value * cursor, llvm::BasicBlock * fail)
     {
         if (!cont)
         {
-            emitSuccess(cursor);
+            emitSuccess(cursor, fail);
             return;
         }
         if (cont->index >= cont->ops->size())
@@ -1308,12 +1414,12 @@ std::shared_ptr<CompiledRegexpHolder> compileMatcher(const RegexpProgram & progr
             RegexpEmitter(module, program, /* code_point_mode */ true).emit("regexp_code_points");
     });
 
-    auto get_function = [&](const std::string & name)
+    auto get_symbol = [&](const std::string & name)
     {
         auto it = compiled_module.function_name_to_symbol.find(name);
         if (it == compiled_module.function_name_to_symbol.end())
             throw Exception(ErrorCodes::CANNOT_COMPILE_CODE, "Compiled regexp module has no `{}` symbol", name);
-        return reinterpret_cast<JITRegexpMatcherFunc>(it->second);
+        return it->second;
     };
 
     /// `compileModule` has already registered the module in the JIT instance; it is released only by
@@ -1325,9 +1431,9 @@ std::shared_ptr<CompiledRegexpHolder> compileMatcher(const RegexpProgram & progr
     std::shared_ptr<CompiledRegexpHolder> holder;
     try
     {
-        auto func = get_function("regexp_match");
-        auto code_points_func = program.matches_code_points ? get_function("regexp_code_points") : nullptr;
-        holder = std::make_shared<CompiledRegexpHolder>(compiled_module, jit, func, code_points_func, program.num_captures);
+        void * symbol = get_symbol("regexp_match");
+        void * code_points_symbol = program.matches_code_points ? get_symbol("regexp_code_points") : nullptr;
+        holder = std::make_shared<CompiledRegexpHolder>(compiled_module, jit, symbol, code_points_symbol, program);
     }
     catch (...)
     {
@@ -1398,6 +1504,57 @@ RegexpJITMatcher getRegexpJITMatcher(
     result.func = holder->func;
     result.code_points_func = holder->code_points_func;
     result.num_captures = holder->num_captures;
+    result.keep_alive = std::move(holder);
+    return result;
+}
+
+/// A tokenizer needs its matchers in a process without a compiled-expression cache too (tools, unit tests), where they
+/// are kept in a cache of their own, so that every tokenizer does not compile them again.
+static CompiledExpressionCache & getTokenMatcherCache()
+{
+    if (auto * cache = CompiledExpressionCacheFactory::instance().tryGetCache())
+        return *cache;
+
+    constexpr size_t max_size_in_bytes = 64 << 20;
+    constexpr size_t max_count = 1000;
+    [[clang::no_destroy]] static CompiledExpressionCache process_cache(
+        CurrentMetrics::CompiledExpressionCacheBytes, CurrentMetrics::CompiledExpressionCacheCount, max_size_in_bytes, max_count);
+    return process_cache;
+}
+
+RegexpJITTokenMatcher getRegexpJITTokenMatcher(const std::string & pattern, bool case_insensitive, bool latin1, const CharSet & separators)
+{
+    ParseFlags flags;
+    flags.case_insensitive = case_insensitive;
+    flags.latin1 = latin1;
+
+    auto program = tryCompileToTokenProgram(pattern, flags, separators);
+    if (!program)
+        return {};
+
+    SipHash hash;
+    hash.update(std::string_view("token"));
+    hash.update(pattern.data(), pattern.size());
+    hash.update(case_insensitive);
+    hash.update(latin1);
+    for (UInt64 word : separators.bitmap)
+        hash.update(word);
+    const UInt128 key = hash.get128();
+
+    bool compiled_here = false;
+    auto [entry, _] = getTokenMatcherCache().getOrSet(key, [&]() -> std::shared_ptr<CompiledExpressionCacheEntry>
+    {
+        auto compiled = compileMatcher(*program);
+        compiled_here = true;
+        return compiled;
+    });
+
+    if (compiled_here)
+        ProfileEvents::increment(ProfileEvents::CompileRegexpFunction);
+
+    auto holder = std::static_pointer_cast<CompiledRegexpHolder>(entry);
+    RegexpJITTokenMatcher result;
+    result.func = holder->token_func;
     result.keep_alive = std::move(holder);
     return result;
 }
@@ -1603,6 +1760,11 @@ namespace DB
 {
 
 RegexpJITMatcher getRegexpJITMatcher(const std::string &, bool, bool, size_t)
+{
+    return {};
+}
+
+RegexpJITTokenMatcher getRegexpJITTokenMatcher(const std::string &, bool, bool, const RegexpJIT::CharSet &)
 {
     return {};
 }
