@@ -46,31 +46,6 @@ ColumnDefaultSpecifier columnDefaultSpecifierFromString(std::string_view str)
     return ColumnDefaultSpecifier::Empty;
 }
 
-ColumnDefaultSpecifier toColumnDefaultSpecifier(ColumnDefaultKind kind)
-{
-    switch (kind)
-    {
-        case ColumnDefaultKind::Default: return ColumnDefaultSpecifier::Default;
-        case ColumnDefaultKind::Materialized: return ColumnDefaultSpecifier::Materialized;
-        case ColumnDefaultKind::Alias: return ColumnDefaultSpecifier::Alias;
-        case ColumnDefaultKind::Ephemeral: return ColumnDefaultSpecifier::Ephemeral;
-    }
-}
-
-ColumnDefaultKind toColumnDefaultKind(ColumnDefaultSpecifier specifier)
-{
-    switch (specifier)
-    {
-        case ColumnDefaultSpecifier::Empty:
-        case ColumnDefaultSpecifier::Default:
-        case ColumnDefaultSpecifier::AutoIncrement:
-            return ColumnDefaultKind::Default;
-        case ColumnDefaultSpecifier::Materialized: return ColumnDefaultKind::Materialized;
-        case ColumnDefaultSpecifier::Alias: return ColumnDefaultKind::Alias;
-        case ColumnDefaultSpecifier::Ephemeral: return ColumnDefaultKind::Ephemeral;
-    }
-}
-
 String ASTColumnDeclaration::getName() const
 {
     if (const auto & name_id = getChildOrNull(NAME))
