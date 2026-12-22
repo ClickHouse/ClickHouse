@@ -1,0 +1,50 @@
+-- plain
+10
+-- overflow
+9.98846567431158e307	inf
+-- negative overflow
+-9.98846567431158e307	-inf
+-- sum at the limit
+5.992310449541054e307	5.992310449541053e307
+-- rounding errors of the mean
+8.988465674311577e307
+-- grouping
+1	-70025.225
+-- mixed signs
+0
+-- not finite
+[-inf,1]	-inf
+[1,inf]	inf
+[inf,-inf]	nan
+[inf,1]	inf
+[nan,1]	nan
+-- no rows
+nan	nan
+-- Float32 values
+0.15000000223517418	Float64
+-- several groups
+-big	-9.98846567431158e307
+big	9.98846567431158e307
+bigzero	0
+ten	10
+-- ForEach
+[10,9.98846567431158e307]
+-- ForEach with NULLs
+[9.98846567431158e307,10,NULL]	Array(Nullable(Float64))
+-- combined states
+10
+9.98846567431158e307
+0
+4.99423283715579e307
+-3.329488558103859e307
+7.491349255733684e307
+-- stored state
+10
+9.98846567431158e307
+-- stored state that is refused
+01000000000000003E400000000000000000030000000000000000
+10
+-- wrong calls
+-- table setting only
+10
+-- settings off
