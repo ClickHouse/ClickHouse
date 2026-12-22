@@ -1,0 +1,11 @@
+a malformed HLL sketch of the parent statistics is skipped
+1
+1
+a statistics file outside of the statistics directory is neither read nor removed
+1
+0
+2
+the log of the other table is intact
+an empty string in a nullable partition column is stored and counted as NULL
+1	3
+1
