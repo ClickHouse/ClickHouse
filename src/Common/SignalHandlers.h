@@ -84,9 +84,6 @@ bool isCrashed();
 
 void blockSignals(const std::vector<int> & signals);
 
-/// The handled signals a sender directs at the whole process. In a daemon only the signal listener thread takes them.
-const std::vector<int> & processDirectedHandledSignals();
-
 /// The handled signals that are delivered asynchronously, as opposed to the deadly signals
 /// (`SIGSEGV`, `SIGBUS`, ...) that are raised synchronously by the faulting instruction and therefore
 /// cannot be usefully blocked. Their handlers only write to the signal pipe, so blocking them in every
@@ -94,12 +91,13 @@ const std::vector<int> & processDirectedHandledSignals();
 /// some thread unblocks it again.
 const std::vector<int> & asynchronousHandledSignals();
 
-/// Blocks (or, with `how = SIG_UNBLOCK`, unblocks) the given signals in the calling thread and restores the previous
-/// signal mask on destruction. Threads created while the scope is active inherit the mask.
+/// Blocks the given signals in the calling thread and restores the previous signal mask on destruction.
+/// Threads created while the scope is active inherit the mask, which is how the signal listener thread
+/// is kept out of the signal handling path.
 class BlockSignalsScope
 {
 public:
-    explicit BlockSignalsScope(const std::vector<int> & signals, int how = SIG_BLOCK);
+    explicit BlockSignalsScope(const std::vector<int> & signals);
     ~BlockSignalsScope();
 
     BlockSignalsScope(const BlockSignalsScope &) = delete;
