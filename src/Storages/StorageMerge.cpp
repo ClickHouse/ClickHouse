@@ -741,16 +741,21 @@ bool isTupleElementMissing(const DataTypePtr & child_type, const DataTypePtr & m
 }
 
 /// Whether the child reads nothing for `column_name`, a `Tuple` element it lacks: it gets the default, like a missing column.
+/// A name that the child resolves itself (see `getChildColumnToRead`) is read as it is.
 bool childReadsNothingForMissingTupleElement(
-    const IStorage & child, const String & column_name, const ColumnsDescription & child_columns, const ColumnsDescription & merge_columns)
+    const IStorage & child,
+    const String & column_name,
+    const ColumnsDescription & child_columns,
+    const ColumnsDescription & merge_columns,
+    bool is_child_dependency = false)
 {
     /// A remote child keeps reading the column, so the query it sends reads at least one of its columns.
-    if (child.isRemote() || child_columns.has(column_name))
+    if (child.isRemote())
         return false;
 
     /// A default expression of the column would be computed from columns that are not read.
-    auto parent = getColumnToReadInsteadOfSubcolumn(column_name, child_columns, merge_columns);
-    if (!parent || child_columns.hasDefault(*parent))
+    auto parent = getChildColumnToRead(column_name, child_columns, merge_columns, is_child_dependency);
+    if (!parent || *parent == column_name || child_columns.hasDefault(*parent))
         return false;
 
     return isTupleElementMissing(
@@ -1930,9 +1935,9 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
                 const bool child_supports_subcolumns = storage->supportsSubcolumns();
                 for (auto & column_name : column_names_to_read)
                 {
-                    auto name_to_read = getChildColumnToRead(
-                        column_name, child_columns, merge_columns, read_through_aliases || child_dependency_names.contains(column_name));
-                    if (childReadsNothingForMissingTupleElement(*storage, column_name, child_columns, merge_columns))
+                    const bool is_child_dependency = read_through_aliases || child_dependency_names.contains(column_name);
+                    auto name_to_read = getChildColumnToRead(column_name, child_columns, merge_columns, is_child_dependency);
+                    if (childReadsNothingForMissingTupleElement(*storage, column_name, child_columns, merge_columns, is_child_dependency))
                         continue;
                     /// The subcolumn is extracted from the whole column in `convertAndFilterSourceStream`.
                     if (name_to_read && !child_supports_subcolumns && !child_columns.has(*name_to_read))
@@ -2373,7 +2378,12 @@ SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & mo
                 /// the whole column and extracting the subcolumn from it after the cast to the `Merge`
                 /// type (see `getColumnToReadInsteadOfSubcolumn`), so read that column instead.
                 if (!resolved_pair && !isSubcolumnOfAliasColumn(storage_columns, column)
-                    && !childReadsNothingForMissingTupleElement(*storage, column, storage_columns, merge_storage_snapshot->metadata->getColumns()))
+                    && !childReadsNothingForMissingTupleElement(
+                        *storage,
+                        column,
+                        storage_columns,
+                        merge_storage_snapshot->metadata->getColumns(),
+                        child_dependency_names.contains(required_column_name)))
                 {
                     if (auto column_to_read = getColumnToReadInsteadOfSubcolumn(
                             column, storage_columns, merge_storage_snapshot->metadata->getColumns()))

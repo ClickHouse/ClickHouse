@@ -37,6 +37,13 @@
 1
 0	0	0
 1	1	0
+-- the ALIAS column and the row policy of a child read its own subcolumn t.y.z
+1	5
+2	6
+1	5	0
+2	6	0
+1
+1	9	0
 -- merge() over both versions
 Tuple(x UInt64, y UInt64)
 0	0	0
