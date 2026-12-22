@@ -37,11 +37,11 @@ proc run_slow_query {seconds} {
     sleep 0.5
 }
 
-# CLICKHOUSE_CLIENT_EXPECT_OPT turns the progress table toggle off: drop that, so the space is a hotkey.
+# CLICKHOUSE_CLIENT_EXPECT_OPT turns the progress table off: drop that, so the space is a hotkey.
 set history_file $CLICKHOUSE_TMP/$basename.history
 spawn bash -c {
     source "$1/../shell_config.sh"
-    ${CLICKHOUSE_CLIENT_BINARY} ${CLICKHOUSE_CLIENT_EXPECT_OPT/--enable-progress-table-toggle 0/} --history_file="$2"
+    ${CLICKHOUSE_CLIENT_BINARY} ${CLICKHOUSE_CLIENT_EXPECT_OPT/--progress-table off/} --history_file="$2"
 } bash $basedir $history_file
 expect ":) "
 
