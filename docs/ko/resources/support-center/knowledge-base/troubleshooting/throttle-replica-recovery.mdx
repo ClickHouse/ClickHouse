@@ -1,0 +1,120 @@
+---
+title: '레플리카 복구 속도를 제한하는 방법'
+sidebarTitle: '레플리카 복구 속도 제한'
+slug: /resources/support-center/knowledge-base/troubleshooting/throttle-replica-recovery
+description: '복구 중인 레플리카는 대역폭 제한 없이 다른 레플리카에서 모든 파트를 다운로드합니다. 네트워크 속도와 병렬 가져오기 수를 제한하는 설정을 알아봅니다.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Deployments and Scaling', 'Server Admin', 'Settings']
+keywords: ['replica recovery', 'replication', 'fetches', 'max_replicated_fetches_network_bandwidth', 'background_fetches_pool_size', 'ReplicatedMergeTree']
+---
+
+자체 관리형 ClickHouse에서 `ReplicatedMergeTree` 테이블에 새로 추가되거나 복원된 레플리카는 과거의 삽입과 머지를 다시 수행하지 않습니다. 대신 다른 레플리카에서 기존 데이터 파트를 다운로드(가져오기)합니다. 기본적으로 가져오기에는 대역폭 제한이 없고 최대 16개가 병렬로 실행되므로, 관련 레플리카의 네트워크나 디스크가 포화될 수 있습니다. 복구 속도를 제한하려면 복구 중인 레플리카의 가져오기 속도, 소스 레플리카의 전송 속도, 또는 병렬 가져오기 수를 제한하십시오.
+
+## 복구 중인 레플리카의 동작 {#what-a-recovering-replica-does}
+
+레플리카가 비어 있는 상태로 생성되거나 데이터 손실 후 복원되면([장애 발생 후 복구](/ko/reference/engines/table-engines/mergetree-family/replication#recovery-after-failures) 참고), 소스 레플리카의 파트마다 `GET_PART` 엔트리를 하나씩 자신의 복제 큐(replication queue)에 추가합니다. 복구 중인 서버에서 큐를 확인하십시오.
+
+```sql
+SELECT
+    type,
+    count() AS entries,
+    countIf(is_currently_executing) AS executing
+FROM system.replication_queue
+GROUP BY type
+ORDER BY entries DESC;
+```
+
+복구 중에는 거의 모든 엔트리가 `GET_PART` 유형입니다. `MERGE_PARTS` 또는 `MUTATE_PART` 엔트리도 일부 나타날 수 있습니다.
+
+## 가져오기를 제한하는 설정 {#settings-that-throttle-the-fetches}
+
+| 설정                                                                                                                                                                       | 설정 위치               | 제한 대상                          | 기본값     |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------------------- | ------------------------------ | ------- |
+| [`max_replicated_fetches_network_bandwidth_for_server`](/ko/reference/settings/server-settings/settings/max-replicated#max_replicated_fetches_network_bandwidth_for_server) | 복구 중인 레플리카의 서버 구성   | 서버 전체 가져오기 속도(초당 바이트)            | 0 (무제한) |
+| [`max_replicated_sends_network_bandwidth_for_server`](/ko/reference/settings/server-settings/settings/max-replicated#max_replicated_sends_network_bandwidth_for_server)     | 소스 레플리카의 서버 구성      | 다른 레플리카로 전송되는 전체 파트 속도(초당 바이트) | 0 (무제한) |
+| [`background_fetches_pool_size`](/ko/reference/settings/server-settings/settings/background#background_fetches_pool_size)                                                   | 복구 중인 레플리카의 서버 구성   | 동시에 실행되는 가져오기 수                  | 16      |
+| [`max_replicated_fetches_network_bandwidth`](/ko/reference/settings/merge-tree-settings/max-replicated#max_replicated_fetches_network_bandwidth)                            | 테이블의 `MergeTree` 설정 | 테이블 하나의 가져오기 속도(초당 바이트)          | 0 (무제한) |
+| [`max_replicated_sends_network_bandwidth`](/ko/reference/settings/merge-tree-settings/max-replicated#max_replicated_sends_network_bandwidth)                                | 테이블의 `MergeTree` 설정 | 테이블 하나의 전송 속도(초당 바이트)          | 0 (무제한) |
+
+서버 설정(server settings)은 서버 구성의 최상위 수준에 지정하며, 예를 들어 `config.d` 디렉터리의 파일에 추가할 수 있습니다. 다음 예시는 서버의 가져오기 속도를 초당 50 MiB로, 동시 가져오기 수를 4개로 제한합니다:
+
+```xml
+<clickhouse>
+    <max_replicated_fetches_network_bandwidth_for_server>52428800</max_replicated_fetches_network_bandwidth_for_server>
+    <background_fetches_pool_size>4</background_fetches_pool_size>
+</clickhouse>
+```
+
+서버는 두 대역폭 설정을 시작 시에 읽으며, `background_fetches_pool_size`는 서버가 실행 중일 때 낮출 수 없습니다. 복구할 서버를 시작하기 전에 제한을 적용하거나, 제한을 적용한 후 서버를 재시작하십시오.
+
+테이블 수준 설정(table-level settings)은 `CREATE TABLE`의 `SETTINGS` 절에서 지정하거나, `ALTER TABLE`로 변경하거나, 서버 구성의 [`merge_tree`](/ko/reference/settings/server-settings/settings/merge#merge_tree) 섹션에서 모든 테이블에 일괄 적용할 수 있습니다:
+
+```sql
+ALTER TABLE db.events MODIFY SETTING max_replicated_fetches_network_bandwidth = 10485760;
+```
+
+```xml
+<clickhouse>
+    <merge_tree>
+        <max_replicated_fetches_network_bandwidth>10485760</max_replicated_fetches_network_bandwidth>
+    </merge_tree>
+</clickhouse>
+```
+
+테이블은 로드될 때 자체 제한 값을 읽으므로, 값을 변경하면 다음 서버 재시작 이후에 적용됩니다. 테이블 제한과 서버 제한이 모두 설정되어 있으면 가져오기 속도는 두 제한을 모두 받습니다. 이러한 제한이 완벽하게 정확히 지켜지지는 않습니다.
+
+## 재시작 없이 페치 일시 중지하기 {#pause-the-fetches-without-a-restart}
+
+피크 시간대 등 일정 기간 동안 페치를 멈추려면 복구 중인 레플리카에서 [`SYSTEM STOP FETCHES`](/ko/reference/statements/system#stop-fetches)를 사용하여 특정 테이블 또는 전체 테이블의 페치를 중지하십시오. 큐의 엔트리는 그대로 유지되며 `SYSTEM START FETCHES`를 실행한 후에 처리됩니다:
+
+```sql
+SYSTEM STOP FETCHES db.events;
+SYSTEM START FETCHES db.events;
+```
+
+## 복구 모니터링 {#monitor-the-recovery}
+
+현재 실행 중인 페치는 [`system.replicated_fetches`](/ko/reference/system-tables/replicated_fetches)에서 확인할 수 있습니다:
+
+```sql
+SELECT
+    database,
+    `table`,
+    result_part_name,
+    round(progress * 100, 1) AS progress_percent,
+    formatReadableSize(total_size_bytes_compressed) AS part_size,
+    source_replica_hostname,
+    round(elapsed) AS elapsed_seconds
+FROM system.replicated_fetches
+ORDER BY elapsed DESC;
+```
+
+제한 때문에 대기 중인 엔트리는 [`system.replication_queue`](/ko/reference/system-tables/replication_queue)의 `postpone_reason` 컬럼에 대기 사유가 표시됩니다. 예를 들면 다음과 같습니다:
+
+```text
+Not executing fetch of part all_0_0_0 because 4 fetches already executing, max 4.
+Not executing fetch of part all_0_0_0 because fetches have already throttled by network settings <max_replicated_fetches_network_bandwidth> or <max_replicated_fetches_network_bandwidth_for_server>.
+```
+
+큐가 비어 있으면 복구가 완료된 것입니다:
+
+```sql
+SELECT
+    database,
+    `table`,
+    queue_size,
+    inserts_in_queue,
+    absolute_delay
+FROM system.replicas
+ORDER BY queue_size DESC
+LIMIT 10;
+```
+
+가져오기 풀과 서버 전체 제한은 새로 삽입된 파트의 일반 복제에도 적용됩니다. 레플리카가 다른 레플리카를 따라잡은 후에는 제한을 해제하거나, 평상시 삽입 속도를 감당할 수 있을 만큼 충분히 높게 유지하십시오.
+
+## 관련 페이지 {#related-pages}
+
+* [데이터 복제](/ko/reference/engines/table-engines/mergetree-family/replication)
+* [스토리지 장애 후 레플리카를 복원하는 방법](/ko/resources/support-center/knowledge-base/troubleshooting/restore-replica-after-storage-failure)
+* [`system.replication_queue`](/ko/reference/system-tables/replication_queue)

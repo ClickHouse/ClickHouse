@@ -147,7 +147,7 @@ public:
     ~MergeTreeIndexConditionVectorSimilarity() override = default;
 
     [[nodiscard]] bool alwaysUnknownOrTrue() const override;
-    [[nodiscard]] bool mayBeTrueOnGranule(MergeTreeIndexGranulePtr granule, const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn) const override;
+    [[nodiscard]] bool mayBeTrueOnGranule(const MergeTreeIndexGranulePtr & granule, const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn) const override;
     [[nodiscard]] NearestNeighbours calculateApproximateNearestNeighbors(MergeTreeIndexGranulePtr granule) const override;
     [[nodiscard]] std::string getDescription() const override { return ""; }
 

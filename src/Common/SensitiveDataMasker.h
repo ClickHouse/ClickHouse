@@ -2,6 +2,8 @@
 
 #include <memory>
 #include <mutex>
+#include <optional>
+#include <string>
 #include <string_view>
 #include <vector>
 #include <base/defines.h>
@@ -66,6 +68,10 @@ public:
     size_t wipeSensitiveData(std::string & data) const;
     size_t wipeSensitiveDataThrow(std::string & data) const;
 
+    /// Like `wipeSensitiveDataThrow`, but `data` is not copied unless a rule matches: returns the wiped copy of `data`,
+    /// or nothing if no rule matched, which is the common case.
+    [[nodiscard]] std::optional<std::string> tryWipeSensitiveDataThrow(std::string_view data) const;
+
     /// Whether `wipeSensitiveData` would mask anything in `data`. Leaves `data` and the
     /// `QueryMaskingRulesMatch` profile event alone, since nothing is masked.
     [[nodiscard]] bool hasSensitiveData(std::string_view data) const;
@@ -97,5 +103,12 @@ public:
 /// Wipes sensitive data and cuts to a specified maximum length in one function call.
 /// If the maximum length is zero then the function doesn't cut to the maximum length.
 std::string wipeSensitiveDataAndCutToLength(std::string str, size_t max_length, bool wipe_sensitive);
+
+/// The masking of exception messages: `query_masking_rules` first, as they may match text that the built-in masking would
+/// change, then `maskSecretsInText`. For a part of a message that is cut before the message is masked.
+void maskMessageText(std::string & text);
+
+/// The masking of `EXPLAIN` output: `query_masking_rules`, then `maskCredentialsInText`.
+void maskExplainText(std::string & text);
 
 }
