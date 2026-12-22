@@ -66,15 +66,23 @@ def test_drop_database_failed_on_secondary_node_before_removing_keeper_path(
     node2.query(f"SYSTEM DISABLE FAILPOINT {failpoint_name}")
 
 
-def test_drop_database_again_after_failure_after_removing_keeper_path(started_cluster):
-    db = "test_drop_again"
+@pytest.mark.parametrize("second_replica", [False, True])
+def test_drop_database_again_after_failure_after_removing_keeper_path(
+    started_cluster, second_replica: bool
+):
+    db = "test_drop_again_2" if second_replica else "test_drop_again"
     failpoint_name = "database_replicated_drop_after_removing_keeper_failed"
     count_query = f"SELECT count() FROM system.databases WHERE name = '{db}'"
 
     node1.query(f"DROP DATABASE IF EXISTS {db} SYNC")
+    node2.query(f"DROP DATABASE IF EXISTS {db} SYNC")
     node1.query(
         f"CREATE DATABASE {db} ENGINE=Replicated('/clickhouse/db/{db}', 's1', 'r1')"
     )
+    if second_replica:
+        node2.query(
+            f"CREATE DATABASE {db} ENGINE=Replicated('/clickhouse/db/{db}', 's1', 'r2')"
+        )
     node1.query(f"CREATE TABLE {db}.t (x INT) ENGINE=MergeTree ORDER BY x")
 
     node1.query(f"SYSTEM ENABLE FAILPOINT {failpoint_name}")
@@ -90,5 +98,24 @@ def test_drop_database_again_after_failure_after_removing_keeper_path(started_cl
     node1.query(f"DROP DATABASE {db} SYNC")
     assert node1.query(count_query).strip() == "0"
 
+    if second_replica:
+        # The repeated drop on node1 left the Keeper state of the other replica intact.
+        assert (
+            node2.query(
+                f"SELECT name FROM system.zookeeper WHERE path = '/clickhouse/db/{db}/replicas' ORDER BY name"
+            ).strip()
+            == "s1|r2"
+        )
+        node2.query(f"CREATE TABLE {db}.t2 (x INT) ENGINE=MergeTree ORDER BY x")
+        assert (
+            node2.query(
+                f"SELECT count() FROM system.tables WHERE database = '{db}' AND name = 't2'"
+            ).strip()
+            == "1"
+        )
+
     node1.restart_clickhouse()
     assert node1.query(count_query).strip() == "0"
+
+    if second_replica:
+        node2.query(f"DROP DATABASE {db} SYNC")
