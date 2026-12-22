@@ -499,6 +499,9 @@ public:
 
     void enterImpl(QueryTreeNodePtr & node)
     {
+        if (isAliasColumn(node))
+            ++alias_column_depth;
+
         if (!getSettings()[Setting::optimize_inverse_dictionary_lookup] || !node->as<FunctionNode>())
             return;
 
@@ -513,6 +516,12 @@ public:
         QueryTreeNodePtr original_node = node;
         rewrite(node);
         rewritten_nodes.emplace(std::move(original_node), node);
+    }
+
+    void leaveImpl(QueryTreeNodePtr & node)
+    {
+        if (isAliasColumn(node))
+            --alias_column_depth;
     }
 
     void rewrite(QueryTreeNodePtr & node)
@@ -942,6 +951,11 @@ private:
         if (getSettings()[Setting::make_distributed_plan] && getSettings()[Setting::enable_cascades_optimizer])
             return false;
 
+        /// The planner does not build the sets of subqueries in the expression of an `ALIAS` column, which cannot
+        /// contain subqueries itself. The constant-fold rewrites stay enabled there.
+        if (alias_column_depth > 0)
+            return false;
+
         /// We build an `IN` set from the dictionary subquery, which respects `max_rows_in_set`,
         /// `max_bytes_in_set` and `set_overflow_mode`. With `set_overflow_mode = 'break'`, the set
         /// can be truncated and not contain all required elements, so the optimization can produce
@@ -1087,8 +1101,22 @@ private:
         }
     }
 
+    static bool isAliasColumn(const QueryTreeNodePtr & node)
+    {
+        const auto * column_node = node->as<ColumnNode>();
+        if (!column_node || !column_node->hasExpression())
+            return false;
+        const auto column_source = column_node->getColumnSourceOrNull();
+        if (!column_source)
+            return false;
+        const auto source_type = column_source->getNodeType();
+        return source_type != QueryTreeNodeType::JOIN && source_type != QueryTreeNodeType::CROSS_JOIN
+            && source_type != QueryTreeNodeType::ARRAY_JOIN;
+    }
+
     std::optional<bool> create_temporary_table_granted;
     std::unordered_map<QueryTreeNodePtr, QueryTreeNodePtr> rewritten_nodes;
+    size_t alias_column_depth = 0;
 };
 
 }
