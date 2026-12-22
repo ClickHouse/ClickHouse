@@ -23,7 +23,7 @@ constexpr UInt64 current_step_version = ReadFromFormatInfo::SERIALIZATION_VERSIO
 ReadFromFormatInfo makeInfo(NameSet columns_added_after_format)
 {
     ReadFromFormatInfo info;
-    NamesAndTypesList columns{{"id", std::make_shared<DataTypeInt64>()}, {"_change_type", std::make_shared<DataTypeString>()}};
+    NamesAndTypesList columns{{"id", DB::make_intrusive<DataTypeInt64>()}, {"_change_type", DB::make_intrusive<DataTypeString>()}};
     for (const auto & column : columns)
     {
         info.source_header.insert({column.type->createColumn(), column.type, column.name});
@@ -39,9 +39,7 @@ String serialize(const ReadFromFormatInfo & info, UInt64 step_version)
 {
     WriteBufferFromOwnString out;
     SerializedSetsRegistry registry;
-    QueryPlanStepSerialization ctx{out, registry};
-    ctx.version = DBMS_QUERY_PLAN_SERIALIZATION_VERSION;
-    ctx.step_version = step_version;
+    QueryPlanStepSerialization ctx(out, registry, QueryPlanSerializationVersion(), step_version);
     info.serialize(ctx);
     return out.str();
 }
@@ -55,8 +53,8 @@ ReadFromFormatInfo deserialize(const String & bytes, UInt64 step_version)
     SharedHeaders input_headers;
     SharedHeader output_header;
 
-    QueryPlanStepDeserialization ctx{
-        in, registry, {}, context, input_headers, output_header, settings, 0, DBMS_QUERY_PLAN_SERIALIZATION_VERSION, step_version, false};
+    QueryPlanStepDeserialization ctx(
+        in, registry, context, input_headers, output_header, settings, QueryPlanSerializationVersion(), step_version);
     auto info = ReadFromFormatInfo::deserialize(ctx);
     EXPECT_TRUE(in.eof());
     return info;

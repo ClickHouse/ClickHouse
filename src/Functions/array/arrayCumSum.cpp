@@ -34,42 +34,42 @@ struct ArrayCumSumImpl
         if (which.isUInt())
         {
             if (which.isNativeUInt())
-                return std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt64>());
+                return make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt64>());
             if (which.isUInt128())
-                return std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt128>());
+                return make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt128>());
             if (which.isUInt256())
-                return std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt256>());
+                return make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt256>());
             if (which.isUInt512())
-                return std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt512>());
+                return make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt512>());
             UNREACHABLE();
         }
 
         if (which.isInt())
         {
             if (which.isNativeInt())
-                return std::make_shared<DataTypeArray>(std::make_shared<DataTypeInt64>());
+                return make_intrusive<DataTypeArray>(make_intrusive<DataTypeInt64>());
             if (which.isInt128())
-                return std::make_shared<DataTypeArray>(std::make_shared<DataTypeInt128>());
+                return make_intrusive<DataTypeArray>(make_intrusive<DataTypeInt128>());
             if (which.isInt256())
-                return std::make_shared<DataTypeArray>(std::make_shared<DataTypeInt256>());
+                return make_intrusive<DataTypeArray>(make_intrusive<DataTypeInt256>());
             if (which.isInt512())
-                return std::make_shared<DataTypeArray>(std::make_shared<DataTypeInt512>());
+                return make_intrusive<DataTypeArray>(make_intrusive<DataTypeInt512>());
             UNREACHABLE();
         }
 
         if (which.isFloat())
-            return std::make_shared<DataTypeArray>(std::make_shared<DataTypeFloat64>());
+            return make_intrusive<DataTypeArray>(make_intrusive<DataTypeFloat64>());
         if (which.isDecimal())
         {
             UInt32 scale = getDecimalScale(*expression_return);
             DataTypePtr nested;
             if (which.isDecimal512())
-                nested = std::make_shared<DataTypeDecimal<Decimal512>>(DecimalUtils::max_precision<Decimal512>, scale);
+                nested = make_intrusive<DataTypeDecimal<Decimal512>>(static_cast<UInt32>(DecimalUtils::max_precision<Decimal512>), scale);
             else if (which.isDecimal256())
-                nested = std::make_shared<DataTypeDecimal<Decimal256>>(DecimalUtils::max_precision<Decimal256>, scale);
+                nested = make_intrusive<DataTypeDecimal<Decimal256>>(static_cast<UInt32>(DecimalUtils::max_precision<Decimal256>), scale);
             else
-                nested = std::make_shared<DataTypeDecimal<Decimal128>>(DecimalUtils::max_precision<Decimal128>, scale);
-            return std::make_shared<DataTypeArray>(nested);
+                nested = make_intrusive<DataTypeDecimal<Decimal128>>(static_cast<UInt32>(DecimalUtils::max_precision<Decimal128>), scale);
+            return make_intrusive<DataTypeArray>(nested);
         }
 
         throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "arrayCumSum cannot add values of type {}", expression_return->getName());
@@ -127,7 +127,7 @@ struct ArrayCumSumImpl
                 return false;
 
             const Element x = column_const->template getValue<Element>();
-            const IColumn::Offsets & offsets = array.getOffsets();
+            IColumn::OffsetsView offsets = array.getOffsets();
 
             typename ColVecResult::MutablePtr res_nested;
             if constexpr (is_decimal<Element>)
@@ -145,8 +145,8 @@ struct ArrayCumSumImpl
             return true;
         }
 
-        const typename ColVecType::Container & data = column->getData();
-        const IColumn::Offsets & offsets = array.getOffsets();
+        typename ColVecType::ContainerView data = column->getData();
+        IColumn::OffsetsView offsets = array.getOffsets();
 
         typename ColVecResult::MutablePtr res_nested;
         if constexpr (is_decimal<Element>)
@@ -171,6 +171,7 @@ struct ArrayCumSumImpl
             || executeType<Int8, Int64>(mapped, array, res) || executeType<Int16, Int64>(mapped, array, res)
             || executeType<Int32, Int64>(mapped, array, res) || executeType<Int64, Int64>(mapped, array, res)
             || executeType<Int128, Int128>(mapped, array, res) || executeType<Int256, Int256>(mapped, array, res)
+            || executeType<BFloat16, Float64>(mapped, array, res)
             || executeType<Float32, Float64>(mapped, array, res) || executeType<Float64, Float64>(mapped, array, res)
             || executeType<Decimal32, Decimal128>(mapped, array, res) || executeType<Decimal64, Decimal128>(mapped, array, res)
             || executeType<Decimal128, Decimal128>(mapped, array, res) || executeType<Decimal256, Decimal256>(mapped, array, res)
@@ -196,7 +197,7 @@ REGISTER_FUNCTION(ArrayCumSum)
         {"arr1", "The source array of numeric values.", {"Array(T)"}},
         {"[arr2, ..., arrN]", "Optional. Additional arrays of the same size, passed as arguments to the lambda function if specified.", {"Array(T)"}}
     };
-    FunctionDocumentation::ReturnedValue returned_value = {"Returns an array of the partial sums of the elements in the source array. The result type matches the input array's numeric type.", {"Array(T)"}};
+    FunctionDocumentation::ReturnedValue returned_value = {"Returns an array of the partial sums of the elements in the source array. The element type is widened: `(U)Int8` to `(U)Int64` become `(U)Int64`, floats become `Float64` and `Decimal32` to `Decimal128` become `Decimal(38, S)`. Wider integers keep their type, and wider decimals get the largest precision of their type.", {"Array((U)Int*)", "Array(Float64)", "Array(Decimal*)"}};
     FunctionDocumentation::Examples examples = {
         {"Basic usage", "SELECT arrayCumSum([1, 1, 1, 1]) AS res", "[1,2,3,4]"},
         {"With lambda", "SELECT arrayCumSum(x -> x * 2, [1, 2, 3]) AS res", "[2,6,12]"}

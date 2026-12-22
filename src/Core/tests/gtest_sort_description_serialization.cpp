@@ -35,7 +35,7 @@ std::string serialize(const SortColumnDescription & column)
     SortDescription description;
     description.push_back(column);
     WriteBufferFromOwnString out;
-    serializeSortDescription(description, out, DBMS_QUERY_PLAN_SERIALIZATION_VERSION);
+    serializeSortDescription(description, out, QueryPlanSerializationVersion());
     return out.str();
 }
 
@@ -43,7 +43,7 @@ SortDescription deserialize(const std::string & blob)
 {
     SortDescription description;
     ReadBufferFromString in(blob);
-    deserializeSortDescription(description, in, DBMS_QUERY_PLAN_SERIALIZATION_VERSION);
+    deserializeSortDescription(description, in);
     return description;
 }
 

@@ -7,6 +7,7 @@
 #include <Parsers/ASTBackupQuery.h>
 #include <Storages/IStorage_fwd.h>
 #include <Storages/TableLockHolder.h>
+#include <Common/ListWithMemoryTracking.h>
 #include <Common/ThreadPool_fwd.h>
 #include <Common/setThreadName.h>
 
@@ -55,8 +56,8 @@ protected:
     void findRootPathsInBackup();
 
     /// Finds specific database in the backup.
-    void findDatabaseInBackup(const String & database_name_in_backup, const std::set<DatabaseAndTableName> & except_table_names);
-    void findDatabaseInBackupImpl(const String & database_name_in_backup, const std::set<DatabaseAndTableName> & except_table_names);
+    void findDatabaseInBackup(const String & database_name_in_backup, const SetWithMemoryTracking<DatabaseAndTableName> & except_table_names);
+    void findDatabaseInBackupImpl(const String & database_name_in_backup, const SetWithMemoryTracking<DatabaseAndTableName> & except_table_names);
 
     /// Finds specific table in the backup.
     void
@@ -65,7 +66,7 @@ protected:
         const QualifiedTableName & table_name_in_backup, bool skip_if_inner_table, const std::optional<ASTs> & partitions);
 
     /// Finds all databases and tables in the backup except specified ones.
-    void findEverythingInBackup(const std::set<String> & except_database_names, const std::set<DatabaseAndTableName> & except_table_names);
+    void findEverythingInBackup(const SetWithMemoryTracking<String> & except_database_names, const SetWithMemoryTracking<DatabaseAndTableName> & except_table_names);
 
     /// Returns the number of discovered databases and tables.
     size_t getNumDatabases() const;
@@ -124,7 +125,7 @@ protected:
     std::map<QualifiedTableName, TableInfo> table_infos TSA_GUARDED_BY(mutex);
     TablesDependencyGraph tables_dependencies TSA_GUARDED_BY(mutex);
 
-    std::vector<std::future<void>> futures TSA_GUARDED_BY(mutex);
+    ListWithMemoryTracking<std::future<void>> futures TSA_GUARDED_BY(mutex);
     std::atomic<bool> exception_caught = false;
     ThreadPool & thread_pool;
     mutable std::mutex mutex;

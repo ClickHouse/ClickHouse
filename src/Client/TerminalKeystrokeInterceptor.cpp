@@ -4,6 +4,7 @@
 
 #include <Common/Exception.h>
 #include <Common/ErrnoException.h>
+#include <IO/Operators.h>
 
 #include <mutex>
 #include <ostream>
@@ -177,7 +178,7 @@ void restoreMode(int fd, const TerminalState & state, bool flush_input)
 
 #endif
 
-TerminalKeystrokeInterceptor::TerminalKeystrokeInterceptor(int fd_, std::ostream & error_stream_) : fd(fd_), error_stream(error_stream_)
+TerminalKeystrokeInterceptor::TerminalKeystrokeInterceptor(int fd_, WriteBuffer & error_stream_) : fd(fd_), error_stream(error_stream_)
 {
 }
 
@@ -189,7 +190,7 @@ TerminalKeystrokeInterceptor::~TerminalKeystrokeInterceptor()
     }
     catch (...)
     {
-        error_stream << getCurrentExceptionMessage(false);
+        error_stream << getCurrentExceptionMessage(false) << flush;
     }
 }
 

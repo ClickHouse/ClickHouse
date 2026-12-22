@@ -12,6 +12,8 @@
 namespace DB
 {
 
+class WriteBuffer;
+
 /// The terminal settings this interceptor replaced, to be put back when it stops. What they are
 /// differs by platform - a `termios` on POSIX, a console mode word on Windows - and neither
 /// belongs in a header, so the type is opaque here and defined in the implementation.
@@ -23,7 +25,8 @@ class TerminalKeystrokeInterceptor
     using CallbackMap = std::unordered_map<char, Callback>;
 
 public:
-    explicit TerminalKeystrokeInterceptor(int fd_, std::ostream & error_stream_);
+    /// `error_stream_` is written by the thread that owns the interceptor, not by the one that reads the keys.
+    TerminalKeystrokeInterceptor(int fd_, WriteBuffer & error_stream_);
     ~TerminalKeystrokeInterceptor();
     void registerCallback(char key, Callback cb);
 
@@ -38,7 +41,7 @@ private:
     void runImpl(const CallbackMap &);
 
     const int fd;
-    std::ostream & error_stream;
+    WriteBuffer & error_stream;
 
     std::mutex mutex;
 

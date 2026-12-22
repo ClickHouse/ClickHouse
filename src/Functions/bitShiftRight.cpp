@@ -153,7 +153,7 @@ struct BitShiftRightImpl
             const size_t new_size = old_size + n;
 
             /// Fill 0 to the left
-            out_vec.resize_fill(out_vec.size() + old_size + shift_right_bytes);
+            out_vec.resize_fill(old_size + shift_right_bytes);
             out_vec.resize(new_size);
 
             /// We start from the byte on the right and shift right shift_right_bits bit by byte

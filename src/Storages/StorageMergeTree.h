@@ -263,6 +263,11 @@ private:
     /// statement would add another `_tryN` directory next to it.
     void clonePartsToDetached(const DataPartsVector & parts, ContextPtr query_context);
 
+    /// A fast path for `clonePartsToDetached`, like `checkPartsCanBeRemovedNonTransactionally` is for the
+    /// removal: since the clone runs after the removal is committed, a clone that cannot pick a free name
+    /// in `detached/` would leave the parts neither in the table nor in `detached/`. Find that out first.
+    static void checkPartsCanBeClonedToDetached(const DataPartsVector & parts);
+
     /// Make part state outdated and queue it to remove without timeout
     /// If force, then stop merges and block them until part state became outdated. Throw exception if part doesn't exists
     /// If not force, then take merges selector and check that part is not participating in background operations.
@@ -377,6 +382,10 @@ private:
     /// errors if mutation was successful. Otherwise update last_failed* fields
     /// in mutation entries.
     void updateMutationEntriesErrors(FutureMergedMutatedPartPtr result_part, bool is_successful, const String & exception_message, const String & error_code_name);
+
+    /// Add the rows affected by the commands of mutations in a mutated part to the mutation entries.
+    /// Must be called after the part is committed.
+    void addAffectedRowsToMutationEntries(const AffectedRowsByMutationCommandsMap & affected_rows);
 
     /// Return empty optional if mutation was killed. Otherwise return partially
     /// filled mutation status with information about error (latest_fail*) and
