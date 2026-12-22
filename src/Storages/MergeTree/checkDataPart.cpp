@@ -449,8 +449,16 @@ static IMergeTreeDataPart::Checksums checkDataPart(
     if (require_checksums || data_part_storage.existsFile("checksums.txt"))
     {
         auto buf = read_file(data_part_storage, "checksums.txt");
-        checksums_txt.read(*buf);
-        assertEOF(*buf);
+
+        /// An existing but empty `checksums.txt` (left by an interrupted repair) lists nothing, the same
+        /// as an absent one, unless the caller requires the checksums. `IMergeTreeDataPart::loadChecksums`
+        /// relies on it to recalculate the checksums of such a part without removing the file first:
+        /// under `leader_election` a part that is being loaded leaves the file in place.
+        if (require_checksums || !buf->eof())
+        {
+            checksums_txt.read(*buf);
+            assertEOF(*buf);
+        }
     }
 
     NameSet projections_on_disk;
