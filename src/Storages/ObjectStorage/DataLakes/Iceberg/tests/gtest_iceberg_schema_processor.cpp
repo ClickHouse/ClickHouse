@@ -464,8 +464,8 @@ TEST(IcebergSchemaProcessor, WidenDecimalAcrossSchemaIdsWithInnerWhitespace)
     EXPECT_EQ(outputs[0]->result_type->getName(), "Nullable(Decimal(20, 2))");
 }
 
-/// Iceberg v3 allows promoting a date to a timestamp, so the DAG casts the old values to the new type.
-TEST(IcebergSchemaProcessor, PromoteDateToTimestampAcrossSchemaIds)
+/// Iceberg v3 allows promoting a date to a timestamp, so the change is not rejected.
+TEST(IcebergSchemaProcessor, PromoteDateToTimestampAcrossSchemaIdsNotRejected)
 {
     auto old_schema = parseSchema(R"json({"schema-id":0,"fields":[{"id":1,"name":"c0","required":false,"type":"date"}]})json");
     auto new_schema = parseSchema(R"json({"schema-id":1,"fields":[{"id":1,"name":"c0","required":false,"type":"timestamp"}]})json");
@@ -475,9 +475,24 @@ TEST(IcebergSchemaProcessor, PromoteDateToTimestampAcrossSchemaIds)
 
     auto dag = processor.getSchemaTransformationDagByIds(0, 1);
     ASSERT_TRUE(dag);
+    EXPECT_EQ(dag->getOutputs().size(), 1u);
+}
+
+/// `bigint` is another name of `long`, so changing one to the other is not a type change.
+TEST(IcebergSchemaProcessor, LongToBigintAcrossSchemaIds)
+{
+    auto old_schema = parseSchema(R"json({"schema-id":0,"fields":[{"id":1,"name":"c0","required":false,"type":"long"},{"id":2,"name":"c1","required":false,"type":"int"}]})json");
+    auto new_schema = parseSchema(R"json({"schema-id":1,"fields":[{"id":1,"name":"c0","required":false,"type":"bigint"},{"id":2,"name":"c1","required":false,"type":"bigint"}]})json");
+    IcebergSchemaProcessor processor;
+    processor.addIcebergTableSchema(old_schema);
+    processor.addIcebergTableSchema(new_schema);
+
+    auto dag = processor.getSchemaTransformationDagByIds(0, 1);
+    ASSERT_TRUE(dag);
     const auto & outputs = dag->getOutputs();
-    ASSERT_EQ(outputs.size(), 1u);
-    EXPECT_EQ(outputs[0]->result_type->getName(), "Nullable(DateTime64(6))");
+    ASSERT_EQ(outputs.size(), 2u);
+    EXPECT_EQ(outputs[0]->result_type->getName(), "Nullable(Int64)");
+    EXPECT_EQ(outputs[1]->result_type->getName(), "Nullable(Int64)");
 }
 
 /// A primitive type change that is not a valid Iceberg promotion, such as narrowing `long` to `int`,

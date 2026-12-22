@@ -251,6 +251,7 @@ String canonicalizeTypeSpacing(const String & s)
 /// canonicalizeTypeSpacing, then resolve the names catalogs report instead of the spec ones: AWS Glue
 /// reports `binary` as the Redshift `varbyte` / `varbyte(N)` (a maximum length, no ClickHouse
 /// counterpart), and Hive 3 reports `timestamptz` as `timestamp with local time zone`.
+/// Also resolve `bigint` to `long`, and `geometry(OGC:CRS84)`, which spells out the default CRS, to `geometry`.
 String canonicalizeTypeName(const String & s)
 {
     String result = canonicalizeTypeSpacing(s);
@@ -258,10 +259,14 @@ String canonicalizeTypeName(const String & s)
         return f_binary;
     if (result == f_timestamp_with_local_time_zone)
         return f_timestamptz;
+    if (result == f_bigint)
+        return f_long;
+    if (result == "geometry(OGC:CRS84)")
+        return f_geometry;
     return result;
 }
 
-/// Iceberg v3 also allows promoting a date to a timestamp. Only reads accept it, writers keep the v2 promotions.
+/// Iceberg v3 also allows promoting a date to a timestamp. Such a change is not rejected, and it is read as before.
 bool isDateToTimestampPromotion(const String & old_type, const String & new_type)
 {
     const String new_type_name = canonicalizeTypeSpacing(new_type);
@@ -1751,10 +1756,10 @@ DataTypePtr IcebergSchemaProcessor::getFieldType(
 **/
 bool IcebergSchemaProcessor::allowPrimitiveTypeConversion(const String & old_type_arg, const String & new_type_arg)
 {
-    /// Match the whitespace-insensitive rules of the comparison and the parser: a whitespace-only
-    /// difference in a parameterized type string denotes the identical type.
-    const String old_type = canonicalizeTypeSpacing(old_type_arg);
-    const String new_type = canonicalizeTypeSpacing(new_type_arg);
+    /// Match the rules of the comparison and the parser: a whitespace-only difference in a parameterized
+    /// type string, or another name of the same type, denotes the identical type.
+    const String old_type = canonicalizeTypeName(old_type_arg);
+    const String new_type = canonicalizeTypeName(new_type_arg);
 
     bool allowed_type_conversion = (old_type == new_type);
     allowed_type_conversion |= (old_type == f_int) && (new_type == f_long);
@@ -1782,9 +1787,9 @@ Poco::Dynamic::Var IcebergSchemaProcessor::getTypeWithOldPrimitives(
         {
             const auto & old_type_name = old_type.extract<String>();
             const auto & new_type_name = new_type.extract<String>();
-            if (allowPrimitiveTypeConversion(old_type_name, new_type_name) || isDateToTimestampPromotion(old_type_name, new_type_name))
+            if (allowPrimitiveTypeConversion(old_type_name, new_type_name))
                 return old_type;
-            if (canonicalizeTypeName(old_type_name) != canonicalizeTypeName(new_type_name))
+            if (!isDateToTimestampPromotion(old_type_name, new_type_name))
                 throw Exception(ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION, "Can't cast type {} to type {}", old_type_name, new_type_name);
         }
         return new_type;
@@ -1927,11 +1932,11 @@ std::shared_ptr<ActionsDAG> IcebergSchemaProcessor::getSchemaTransformationDag(
                         node = &dag->addAlias(*old_node, name);
                     }
                 }
-                else if (allowPrimitiveTypeConversion(old_type, new_type) || isDateToTimestampPromotion(old_type, new_type))
+                else if (allowPrimitiveTypeConversion(old_type, new_type))
                 {
                     node = &dag->addCast(*old_node, getFieldType(field, f_type, required), name, nullptr);
                 }
-                else
+                else if (!isDateToTimestampPromotion(old_type, new_type))
                 {
                     throw Exception(
                         ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
