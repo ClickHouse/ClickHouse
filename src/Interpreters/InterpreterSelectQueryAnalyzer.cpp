@@ -161,7 +161,7 @@ ContextMutablePtr buildContext(const ContextPtr & context, const SelectQueryOpti
     if (select_query_options.allow_compound_table_identifier_qualification)
     {
         result_context->setAllowCompoundTableIdentifierQualification(*select_query_options.allow_compound_table_identifier_qualification);
-        /// A stored/resolved text (the flag is false) is read as written: the setting no longer applies to it.
+        /// A stored or resolved text (the flag is false) is read as written: switch the setting off for it.
         if (!*select_query_options.allow_compound_table_identifier_qualification
             && result_context->getSettingsRef()[Setting::enable_case_insensitive_syntax])
             result_context->setSetting("enable_case_insensitive_syntax", false);

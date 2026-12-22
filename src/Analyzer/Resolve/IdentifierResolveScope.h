@@ -185,7 +185,7 @@ struct IdentifierResolveScope
     /// False inside stored SQL resolved in a scope of the reading query (`ALIAS` expressions): table names are read as written.
     bool allow_compound_table_identifier_qualification = true;
 
-    /// `enable_case_insensitive_syntax` is on and the scope is not inside stored SQL, which is read as written.
+    /// `enable_case_insensitive_syntax` is on in the scope's context.
     bool isCaseInsensitiveSyntaxEnabled() const;
 
     std::list<std::unordered_map<std::string, ColumnNodePtr> *> join_using_columns;

@@ -1569,9 +1569,7 @@ std::optional<QueryPipeline> StorageDistributed::distributedWriteBetweenDistribu
     ContextMutablePtr query_context = Context::createCopy(local_context);
     query_context->increaseDistributedDepth();
     /// Read the generated name as written, not also as a table path of the current database.
-    /// NB: do NOT switch `enable_case_insensitive_syntax` off here. This context's settings are shipped to the
-    /// shards, which must apply the setting to the user's SELECT text; the member mechanism was initiator-local
-    /// and never shipped, but a setting change on this context would reach the shards.
+    /// The setting stays on here: these settings are sent to the shards, which apply it to the user's SELECT.
     if (source_table_name_is_generated)
         query_context->setAllowCompoundTableIdentifierQualification(false);
     query_context->setSetting("enable_parallel_replicas", Field{0}); // TODO: allow parallel inserts with PR for distributed tables
