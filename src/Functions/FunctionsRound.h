@@ -3,6 +3,8 @@
 #include <Functions/FunctionHelpers.h>
 #include <DataTypes/getLeastSupertype.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesDecimal.h>
 #include <Core/AccurateComparison.h>
 #include <Core/callOnTypeIndex.h>
@@ -10,12 +12,13 @@
 #include <Columns/ColumnVector.h>
 #include <Common/intExp10.h>
 #include <Interpreters/castColumn.h>
-#include <Functions/FieldInterval.h>
 #include <Functions/IFunction.h>
 #include <Common/intExp.h>
+#include <Common/FieldAccurateComparison.h>
 #include <Common/NaNUtils.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/assert_cast.h>
+#include <Common/typeid_cast.h>
 #include <Core/Defines.h>
 #include <cmath>
 #include <type_traits>
@@ -868,46 +871,6 @@ public:
     }
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
 
-    /// `floor(x)` of a float is the largest integer that is not greater than `x`, so the values with `floor(x) = c`
-    /// are the left-closed and right-open interval from `c` to `c + 1`. The other rounding functions have no interval
-    /// of this form: the values with `ceil(x) = c` are right-closed.
-    [[nodiscard]] bool hasInformationAboutPreimage() const override { return rounding_mode == RoundingMode::Floor; }
-
-    [[nodiscard]] FieldIntervalPtr getPreimage(const IDataType & type, const Field & point) const override
-    {
-        if (rounding_mode != RoundingMode::Floor || !isFloat(type))
-            return nullptr;
-
-        Float64 value = 0;
-        switch (point.getType())
-        {
-            case Field::Types::UInt64:
-                value = static_cast<Float64>(point.safeGet<UInt64>());
-                break;
-            case Field::Types::Int64:
-                value = static_cast<Float64>(point.safeGet<Int64>());
-                break;
-            case Field::Types::Float64:
-                value = point.safeGet<Float64>();
-                break;
-            default:
-                return nullptr;
-        }
-
-        /// For a `c` that is not an integer the interval is empty and stands at the least integer above `c`,
-        /// so that `floor(x) < c` is still `x < first`, and `floor(x) > c` is `x >= second`.
-        const Float64 first = std::ceil(value);
-        const Float64 second = std::floor(value) + 1;
-
-        /// Every integer up to 2^53 is a `Float64`, so the ends are exact, and so is the comparison of a float with them.
-        static constexpr Float64 max_exact_integer = 9007199254740992.0;
-        if (!std::isfinite(value) || std::abs(first) >= max_exact_integer || std::abs(second) >= max_exact_integer)
-            return nullptr;
-
-        const auto to_field = [](Float64 integer) { return integer < 0 ? Field(static_cast<Int64>(integer)) : Field(static_cast<UInt64>(integer)); };
-        return std::make_shared<FieldInterval>(FieldInterval{to_field(first), to_field(second)});
-    }
-
     [[nodiscard]] String getSignatureString() const override
     {
         return "(T : Number, [NativeInteger]) -> T";
@@ -942,15 +905,59 @@ public:
         return res;
     }
 
+    /// Rounding of a native number to a constant scale cannot throw: an integer that does not fit its type wraps around
+    /// or stops at the largest multiple of the scale, and a scale beyond the digits of the type gives zero.
+    [[nodiscard]] std::optional<bool> canThrowIfKnown(const DataTypesWithConstInfo & arguments) const override
+    {
+        if (arguments.empty() || arguments.size() > 2 || (arguments.size() == 2 && !arguments[1].is_const)
+            || !isNativeNumber(removeNullable(removeLowCardinality(arguments[0].type))))
+            return {};
+        return false;
+    }
+
     [[nodiscard]] bool hasInformationAboutMonotonicity() const override
     {
         return true;
     }
 
-    [[nodiscard]] Monotonicity getMonotonicityForRange(const IDataType &, const Field & left, const Field & right) const override
+    [[nodiscard]] Monotonicity getMonotonicityForRange(const IDataType & type, const Field & left, const Field & right) const override
     {
         if (isNaNField(left) || isNaNField(right))
             return {};
+
+        /** A signed integer is rounded in its own type, and with a negative scale the result can be outside of the
+          * type. Then it wraps around: `round(toInt8(-128), -1)` is 126, and `ceil(toInt8(121), -1)` is -126.
+          * So these functions are not monotonic over all the values of a signed integer, only away from its limits.
+          *
+          * The scale is not known here. For every scale, the result is in the type for the values up to the largest
+          * multiple of the largest power of ten of the type (100 for `Int8`, 30000 for `Int16`): it is a multiple
+          * of every smaller power of ten as well, and for a larger scale the result is zero.
+          *
+          * An unsigned integer does not wrap around: its result is the largest multiple of the scale instead.
+          */
+        const IDataType * nested_type = &type;
+        if (const auto * low_cardinality_type = typeid_cast<const DataTypeLowCardinality *>(nested_type))
+            nested_type = low_cardinality_type->getDictionaryType().get();
+        if (const auto * nullable_type = typeid_cast<const DataTypeNullable *>(nested_type))
+            nested_type = nullable_type->getNestedType().get();
+
+        const WhichDataType which(*nested_type);
+        if (which.isInt())
+        {
+            if (!which.isNativeInt() || left.isNull() || right.isNull())
+                return {};
+
+            const Int64 max_value = std::numeric_limits<Int64>::max() >> (8 * (sizeof(Int64) - nested_type->getSizeOfValueInMemory()));
+            Int64 power_of_ten = 1;
+            while (power_of_ten <= max_value / 10)
+                power_of_ten *= 10;
+            const Int64 largest_multiple = max_value / power_of_ten * power_of_ten;
+
+            if (!accurateLessOrEqual(Field(-largest_multiple), left) || !accurateLessOrEqual(right, Field(largest_multiple)))
+                return {};
+            return { .is_monotonic = true };
+        }
+
         return { .is_monotonic = true, .is_always_monotonic = true };
     }
 };

@@ -6818,10 +6818,14 @@ Possible values:
 Optimize Date and DateTime predicates by converting functions into equivalent comparisons without conversions (e.g. `toYear(col) = 2023 -> col >= '2023-01-01' AND col <= '2023-12-31'`)
 )", 0, \
         {"24.2", true, true, "Optimize Date and DateTime predicates by converting functions into equivalent comparisons without conversions (e.g. toYear(col) = 2023 -> col >= '2023-01-01' AND col <= '2023-12-31')"}) \
-    DECLARE(Bool, optimize_numeric_filter_with_preimage, true, R"(
-Simplify a `WHERE` or `PREWHERE` condition that compares a function of a floating-point expression with a constant and also compares the expression itself with constants, if the function knows the values it maps to the constant (its preimage). `floor(x) = 3` holds for `x` from 3 to 4, so `floor(x) = 3 AND x > 10` is rewritten to `false`, and a comparison of the function is replaced by a comparison of the expression that implies it: `floor(x) = 3 AND x = 3.5` is rewritten to `x = 3.5`, and `floor(x) >= 3 AND x >= 5` to `x >= 5`. Nothing else is changed: the comparison of the function is not replaced by a range of the expression. Only `floor` with one argument has a preimage now. See also `optimize_time_filter_with_preimage` for the functions of dates and times.
+    DECLARE(Bool, optimize_comparisons_of_monotonic_functions, true, R"(
+Simplify a `WHERE` or `PREWHERE` condition that compares a monotonic function of a numeric expression with a constant and also compares the expression itself with constants.
+
+A function tells where it is monotonic, and this is how an index is used for `floor(x) = 3` or `intDiv(x, 10) < 5`. The same property tells what a comparison of the expression says about a comparison of the function: while `x > 10`, `floor(x)` is at least 10. So `floor(x) = 3 AND x > 10` is rewritten to `false`, and a comparison of the function is replaced by a comparison of the expression that implies it: `floor(x) = 3 AND x = 3.5` is rewritten to `x = 3.5`, and `ceil(x) >= 3 AND x >= 5` to `x >= 5`. It works for every function of one argument (with constants after it) that describes where it is monotonic and that it cannot throw: `floor`, `ceil`, `round`, `trunc`, `roundBankers`, `negate`, `abs`, `sign`, `intDiv`, addition, subtraction and division with a constant, and for the functions of such functions, like `floor(x / 2)`.
+
+Nothing else is changed: the comparison of the function is not replaced by a range of the expression, as the function with one comparison is faster than two comparisons, and indexes use the function as it is.
 )", 0, \
-        {"27.1", false, true, "New setting to simplify a filter with a comparison of `floor` of a floating-point expression and comparisons of the expression itself."}) \
+        {"27.1", false, true, "New setting to simplify a filter with a comparison of a monotonic function of a numeric expression and comparisons of the expression itself."}) \
     DECLARE(Bool, normalize_function_names, true, R"(
 Normalize function names to their canonical names
 )", 0, \

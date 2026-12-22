@@ -1,0 +1,94 @@
+-- a contradiction: no value of the function passes its comparison
+WHERE 0
+WHERE 0
+WHERE 0
+WHERE 0
+WHERE 0
+WHERE 0
+WHERE 0
+WHERE 0
+WHERE 0
+WHERE 0
+WHERE 0
+WHERE 0
+WHERE 0
+WHERE 0
+WHERE 0
+-- a function of a function
+WHERE 0
+WHERE 0
+WHERE (__table1.g = 9) AND indexHint(ceil(__table1.g / 2) >= 3)
+WHERE 0
+WHERE (__table1.f >= 20) AND indexHint(floor(round(__table1.f, 1) / 2) > 7)
+-- a comparison of the argument implies the comparison of the function: it takes its place, and the function stays as a hint for the indexes
+WHERE (__table1.f = 3.5) AND indexHint(floor(__table1.f) = 3)
+WHERE (__table1.f >= 5) AND (__table1.i = 1) AND indexHint(ceil(__table1.f) >= 3)
+WHERE (__table1.f < 4) AND indexHint(floor(__table1.f) <= 4)
+WHERE (__table1.f < 1) AND indexHint(round(__table1.f, 1) < 2)
+WHERE (__table1.f > 0) AND indexHint((-__table1.f) < 5)
+WHERE (__table1.i < 20) AND indexHint(intDiv(__table1.i, 10) < 5)
+WHERE (__table1.f > 5) AND indexHint(sign(__table1.f) >= 1)
+WHERE (__table1.f = 1.5) AND (__table1.i = 1) AND indexHint(floor(__table1.f) < 3) AND indexHint(floor(__table1.f) >= 0)
+WHERE (__table1.f >= 7) AND indexHint(floor(__table1.f) >= 3)
+WHERE (__table1.f = -inf) AND indexHint(floor(__table1.f) < 3)
+WHERE (5 <= __table1.f) AND indexHint(3 <= trunc(__table1.f))
+-- Float32, Nullable, integers, an expression
+WHERE 0
+WHERE (__table1.g = 3.5) AND indexHint(floor(__table1.g) = 3)
+WHERE _CAST(0, \'Nullable(UInt8)\')
+WHERE (__table1.n >= 5) AND indexHint(floor(__table1.n) >= 3)
+WHERE 0
+WHERE 0
+WHERE (((__table1.f / 2) + __table1.g) > 20) AND indexHint(floor((__table1.f / 2) + __table1.g) > 7)
+WHERE 0
+-- kept: a comparison of the argument that follows from the comparison of the function, as it can reject rows before
+-- the function is calculated, and comparisons that imply the comparison of the function only together
+WHERE (floor(__table1.f) = 3) AND (__table1.f >= 2)
+WHERE (__table1.f >= 2) AND (floor(__table1.f) = 3)
+WHERE (floor(__table1.f) = 3) AND (__table1.f != 7)
+WHERE (floor(__table1.f) = 3) AND (__table1.f >= 3.25) AND (__table1.f < 3.75)
+-- kept: alone, the values overlap, an end of an interval that is excluded (the function has the same value on both sides of it),
+-- a constant that the function never returns, a condition on another expression, a disjunction, `!=` (it is true for a NaN)
+WHERE floor(__table1.f) = 3
+WHERE (floor(__table1.f) = 3) AND (__table1.f >= 3.5)
+WHERE (floor(__table1.f) >= 3) AND (__table1.f < 5)
+WHERE (floor(__table1.f) > 3) AND (__table1.f < 4)
+WHERE floor(__table1.f) = 3.5
+WHERE (floor(__table1.f) = 3) AND (__table1.g > 10)
+WHERE (floor(__table1.f) = 3) AND ((__table1.f > 10) OR (__table1.i = 1))
+WHERE ((floor(__table1.f) = 3) AND (__table1.f > 10)) OR (__table1.i = 1)
+WHERE (floor(__table1.f) != 3) AND (__table1.f > 10)
+-- kept: a function that does not tell that it is monotonic there, an argument that is not the first one,
+-- a non-deterministic expression, types that are not plain numbers, a constant that is not a value of the type of the argument, a NaN
+WHERE ((__table1.f * 2) > 100) AND (__table1.f >= 5) AND (__table1.f <= 10)
+WHERE (abs(__table1.f) < 2) AND (__table1.f > 5)
+WHERE ((__table1.f % 10) = 3) AND (__table1.f > 100) AND (__table1.f < 200)
+WHERE (pow(2, __table1.i) > 100) AND (__table1.i < 1)
+WHERE (floor(rand() / 1000000) = 3) AND ((rand() / 1000000) > 10)
+WHERE (floor(__table1.b) = 3) AND (__table1.b > 10)
+WHERE (floor(__table1.dec) = 3) AND (__table1.dec > 10)
+WHERE (floor(__table1.f) = 3) AND (__table1.f > 9007199254740993)
+WHERE (floor(__table1.i) = 3) AND (__table1.i >= _CAST(11, \'Int8\'))
+WHERE (floor(__table1.f) = 3) AND (__table1.f > nan)
+-- kept: a function that does not tell that it cannot throw, as it would be calculated for a constant that no row may have;
+-- and nothing is removed while another operand can throw, as it could then be calculated for other rows
+WHERE (factorial(__table1.u % 10) > 5) AND ((__table1.u % 10) = 100)
+WHERE (toInt32(__table1.g) = 3) AND (__table1.g > 10) AND (__table1.g < 20)
+WHERE (toUInt8(__table1.i) = 44) AND (__table1.i = 300)
+WHERE (roundToExp2(__table1.i) = 16) AND (__table1.i > 100) AND (__table1.i < 200)
+WHERE (ceil(__table1.f) >= 3) AND (toInt32(__table1.g) = 1) AND (__table1.f >= 5)
+-- PREWHERE, a subquery, a filter after aggregation is kept
+PREWHERE 0
+PREWHERE (__table1.f >= 5) AND indexHint(ceil(__table1.f) >= 3)
+    WHERE (__table2.g < 2) AND indexHint(round(__table2.g) < 3)
+WHERE 0
+HAVING (floor(__table1.f) = 3) AND (__table1.f > 10)
+-- kept without the setting
+WHERE (floor(__table1.f) = 3) AND (__table1.f > 10)
+WHERE (ceil(__table1.f) >= 3) AND (__table1.f >= 5)
+-- an index on `floor(f)` is used through the hint
+5
+5
+-- the rows are the same with and without the optimization, also for NaN, inf, -0 and NULL
+0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	5	0	3926	5	4	5206	5060	4878	400	4637	0	4547	118	4642	0	5	0	3800	0	0	4290	0	49	49	49	25	49	25	97	0	0	0	0	20	4399	0	0	0	0	0	0	0	0	0	0	0	0	20	0	0	5206	4739	111	118	111	4628	172	128	128	3840	4080	4000	9000	2000	220	214	4878	0	0	4642	0
+0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	0	5	0	3926	5	4	5206	5060	4878	400	4637	0	4547	118	4642	0	5	0	3800	0	0	4290	0	49	49	49	25	49	25	97	0	0	0	0	20	4399	0	0	0	0	0	0	0	0	0	0	0	0	20	0	0	5206	4739	111	118	111	4628	172	128	128	3840	4080	4000	9000	2000	220	214	4878	0	0	4642	0

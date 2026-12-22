@@ -7,6 +7,8 @@
 #include <Columns/ColumnsNumber.h>
 #include <DataTypes/DataTypeFixedString.h>
 #include <DataTypes/DataTypeInterval.h>
+#include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesDecimal.h>
 #include <DataTypes/DataTypesNumber.h>
@@ -207,6 +209,16 @@ public:
     [[nodiscard]] bool isInjective(const ColumnsWithTypeAndName &) const override { return is_injective; }
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override
     {
+        return false;
+    }
+
+    /// Only the operations on native numbers that are known not to throw are described: `factorial`, for example, can.
+    [[nodiscard]] std::optional<bool> canThrowIfKnown(const DataTypesWithConstInfo & arguments) const override
+    {
+        constexpr std::string_view name_view = Name::name;
+        if ((name_view != "negate" && name_view != "abs" && name_view != "sign") || arguments.size() != 1
+            || !isNativeNumber(removeNullable(removeLowCardinality(arguments[0].type))))
+            return {};
         return false;
     }
 
