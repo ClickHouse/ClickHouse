@@ -476,159 +476,37 @@ ColumnsDescription applyZookeeperColumnUUIDs(
 }
 
 /// A replica whose database cannot store identities still has to publish the identities that are
-/// already stored in the shared schema. Follow the alter commands over the shared identities so
-/// that renamed columns keep their UUID and a dropped-and-readded name starts without one.
+/// already stored in the shared schema. Replay the column ALTER commands on the shared columns with
+/// the real `AlterCommand::apply` so renames, conditional no-ops and nested column handling match.
 ColumnsDescription carrySharedColumnUUIDs(
-    const ColumnsDescription & shared_columns, ColumnsDescription columns, const AlterCommands & commands, ContextPtr context)
+    const ColumnsDescription & shared_columns,
+    ColumnsDescription columns,
+    const AlterCommands & commands,
+    ContextPtr context,
+    bool share_nested_offsets)
 {
-    /// Keep the column order: `ColumnsDescription::remove` removes an exact column when its name
-    /// exists, otherwise only the first contiguous `name.*` group. A later group of `name.*`
-    /// columns survives the DROP and must keep its shared identity.
-    VectorWithMemoryTracking<String> column_names;
-    std::map<String, UUID> identities;
-    for (const auto & column : shared_columns)
-    {
-        column_names.push_back(column.name);
-        if (UUID uuid = shared_columns.getUUID(column.name); uuid != UUIDHelpers::Nil)
-            identities.emplace(column.name, uuid);
-    }
-
-    auto find_column_range = [&](const String & column_name) -> std::pair<size_t, size_t>
-    {
-        if (auto exact = std::find(column_names.begin(), column_names.end(), column_name); exact != column_names.end())
-        {
-            const size_t pos = static_cast<size_t>(exact - column_names.begin());
-            return {pos, pos + 1};
-        }
-
-        const String prefix = column_name + ".";
-        auto begin = std::find_if(column_names.begin(), column_names.end(),
-            [&](const String & name) { return startsWith(name, prefix); });
-        if (begin == column_names.end())
-            return {column_names.size(), column_names.size()};
-
-        auto end = begin;
-        while (end != column_names.end() && startsWith(*end, prefix))
-            ++end;
-        return {
-            static_cast<size_t>(begin - column_names.begin()),
-            static_cast<size_t>(end - column_names.begin())};
-    };
-
-    auto erase_range = [&](size_t begin, size_t end)
-    {
-        for (size_t i = begin; i < end; ++i)
-            identities.erase(column_names[i]);
-        column_names.erase(column_names.begin() + begin, column_names.begin() + end);
-    };
-
-    auto insert_column = [&](const String & name, const String & after_column, bool first)
-    {
-        size_t pos = column_names.size();
-        if (first)
-            pos = 0;
-        else if (!after_column.empty())
-            pos = find_column_range(after_column).second;
-        column_names.insert(column_names.begin() + pos, name);
-    };
-
-    auto move_column_range = [&](const String & column_name, const String & after_column, bool first)
-    {
-        if (!first && (after_column.empty() || after_column == column_name))
-            return;
-
-        const auto range = find_column_range(column_name);
-        if (range.first == range.second)
-            return;
-
-        VectorWithMemoryTracking<String> moving(
-            column_names.begin() + range.first, column_names.begin() + range.second);
-        column_names.erase(
-            column_names.begin() + range.first, column_names.begin() + range.second);
-
-        const size_t pos = first ? 0 : find_column_range(after_column).second;
-        column_names.insert(column_names.begin() + pos, moving.begin(), moving.end());
-    };
+    StorageInMemoryMetadata simulated_metadata;
+    simulated_metadata.columns = shared_columns;
 
     for (const auto & command : commands)
     {
         if (command.ignore)
             continue;
 
-        if (command.type == AlterCommand::ADD_COLUMN)
-        {
-            VectorWithMemoryTracking<String> names_to_add;
-            if (context->getSettingsRef()[Setting::flatten_nested] && command.data_type && isNested(command.data_type))
-            {
-                const auto * array_type = typeid_cast<const DataTypeArray *>(command.data_type.get());
-                const auto * tuple_type = array_type ? typeid_cast<const DataTypeTuple *>(array_type->getNestedType().get()) : nullptr;
-                if (tuple_type && tuple_type->hasExplicitNames())
-                {
-                    for (const auto & element : tuple_type->getElementNames())
-                        names_to_add.push_back(Nested::concatenateName(command.column_name, element));
-                }
-                else
-                    names_to_add.push_back(command.column_name);
-            }
-            else
-                names_to_add.push_back(command.column_name);
+        if (command.type == AlterCommand::DROP_COLUMN && (command.clear || command.partition))
+            continue;
 
-            if (command.if_not_exists)
-            {
-                std::erase_if(names_to_add, [&](const String & name)
-                {
-                    return std::find(column_names.begin(), column_names.end(), name) != column_names.end();
-                });
-            }
-
-            if (!command.after_column.empty() || command.first)
-            {
-                for (auto it = names_to_add.rbegin(); it != names_to_add.rend(); ++it)
-                    insert_column(*it, command.after_column, command.first);
-            }
-            else
-            {
-                for (const auto & name : names_to_add)
-                    insert_column(name, command.after_column, command.first);
-            }
-        }
-        else if (command.type == AlterCommand::MODIFY_COLUMN)
-        {
-            move_column_range(command.column_name, command.after_column, command.first);
-        }
-        else if (command.type == AlterCommand::RENAME_COLUMN)
-        {
-            if (auto it = std::find(column_names.begin(), column_names.end(), command.column_name);
-                it != column_names.end())
-                *it = command.rename_to;
-
-            auto it = identities.find(command.column_name);
-            if (it != identities.end())
-            {
-                const UUID uuid = it->second;
-                identities.erase(it);
-                identities.erase(command.rename_to);
-                identities.emplace(command.rename_to, uuid);
-            }
-        }
-        else if (command.type == AlterCommand::DROP_COLUMN)
-        {
-            if (command.clear || command.partition)
-                continue;
-
-            /// Mirror `AlterCommand::apply`: with IF EXISTS, an absent exact column is a no-op
-            /// rather than a request to drop a `name.*` group.
-            if (command.if_exists
-                && std::find(column_names.begin(), column_names.end(), command.column_name) == column_names.end())
-                continue;
-
-            /// Mirror `ColumnsDescription::remove`: an exact column takes precedence and removes
-            /// only itself; otherwise only the first contiguous `name.*` group is removed.
-            const auto range = find_column_range(command.column_name);
-            if (range.first != range.second)
-                erase_range(range.first, range.second);
-        }
+        if (command.type == AlterCommand::ADD_COLUMN
+            || command.type == AlterCommand::DROP_COLUMN
+            || command.type == AlterCommand::MODIFY_COLUMN
+            || command.type == AlterCommand::RENAME_COLUMN)
+            command.apply(simulated_metadata, context, share_nested_offsets);
     }
+
+    std::map<String, UUID> identities;
+    for (const auto & column : simulated_metadata.columns)
+        if (UUID uuid = simulated_metadata.columns.getUUID(column.name); uuid != UUIDHelpers::Nil)
+            identities.emplace(column.name, uuid);
 
     for (const auto & column : columns)
         if (columns.getUUID(column.name) == UUIDHelpers::Nil)
@@ -7876,7 +7754,11 @@ void StorageReplicatedMergeTree::alter(
             String shared_columns_str;
             if (zookeeper->tryGet(zkutil::joinZooKeeperPath(zookeeper_path, "columns"), shared_columns_str))
                 columns_to_publish = carrySharedColumnUUIDs(
-                    ColumnsDescription::parse(shared_columns_str), std::move(columns_to_publish), commands, query_context);
+                    ColumnsDescription::parse(shared_columns_str),
+                    std::move(columns_to_publish),
+                    commands,
+                    query_context,
+                    (*old_settings)[MergeTreeSetting::share_nested_offsets]);
         }
         String new_columns_str = columns_to_publish.toString(/*include_comments=*/ true, /*include_codecs=*/ true, /*include_column_uuids=*/ true);
         ops.emplace_back(zkutil::makeSetRequest(zkutil::joinZooKeeperPath(zookeeper_path, "columns"), new_columns_str, -1));

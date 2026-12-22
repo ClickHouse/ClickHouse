@@ -63,6 +63,13 @@ public:
             validateColumnUUIDClausesInStructure(configuration->structure, context);
     }
 
+    std::optional<String> getStructureForColumnUUIDReset() const override
+    {
+        if (configuration && !configuration->structure.empty() && configuration->structure != "auto")
+            return configuration->structure;
+        return std::nullopt;
+    }
+
     virtual void parseArgumentsImpl(ASTs & args, const ContextPtr & context)
     {
         auto configuration_to_initialize = getConfiguration(context);

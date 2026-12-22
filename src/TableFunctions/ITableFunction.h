@@ -100,6 +100,10 @@ public:
     /// before a proxy storage is created for `CREATE TABLE ... (outer columns) AS table_function(...)`.
     virtual void validateUserColumnUUIDClauses(const ContextPtr & /*context*/) const {}
 
+    /// Returns the structure argument resolved by `parseArguments` when it can be used to find and reset
+    /// `COLUMN_UUID` clauses in a stored definition. `std::nullopt` means no static structure argument.
+    virtual std::optional<String> getStructureForColumnUUIDReset() const { return std::nullopt; }
+
     /// Check if table function needs a structure hint from SELECT query in case of
     /// INSERT INTO FUNCTION ... SELECT ... and INSERT INTO ... SELECT ... FROM table_function(...)
     /// It's used for schema inference.

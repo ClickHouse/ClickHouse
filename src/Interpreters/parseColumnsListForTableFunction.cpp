@@ -33,6 +33,7 @@
 #include <Parsers/ASTSetQuery.h>
 #include <Parsers/ParserCreateQuery.h>
 #include <Parsers/parseQuery.h>
+#include <TableFunctions/TableFunctionFactory.h>
 
 namespace DB
 {
@@ -394,25 +395,42 @@ bool tryResetColumnUUIDsInStructureString(const String & structure, String & res
     return true;
 }
 
-bool tryResetColumnUUIDsInStructureArgument(
-    ASTPtr & argument, const ContextPtr & context, bool require_valid_column_declaration_list = false)
+bool tryGetStringArgumentValue(ASTPtr & argument, const ContextPtr & context, String & structure)
 {
     if (!argument)
         return false;
 
+    try
+    {
+        if (const auto * literal = argument->as<ASTLiteral>())
+        {
+            if (!literal->value.tryGet(structure))
+                return false;
+        }
+        else
+        {
+            ASTPtr evaluated = evaluateConstantExpressionOrIdentifierAsLiteral(argument, context);
+            const auto * evaluated_literal = evaluated->as<ASTLiteral>();
+            if (!evaluated_literal || !evaluated_literal->value.tryGet(structure))
+                return false;
+        }
+    }
+    catch (...)
+    {
+        /// Rendering a stored definition must not reevaluate its expressions in the current query
+        /// context: settings may have changed since the definition was accepted. Leave it untouched.
+        return false;
+    }
+
+    return true;
+}
+
+bool tryResetColumnUUIDsInStructureArgument(
+    ASTPtr & argument, const ContextPtr & context, bool require_valid_column_declaration_list = false)
+{
     String structure;
-    if (const auto * literal = argument->as<ASTLiteral>())
-    {
-        if (!literal->value.tryGet(structure))
-            return false;
-    }
-    else
-    {
-        ASTPtr evaluated = evaluateConstantExpressionOrIdentifierAsLiteral(argument, context);
-        const auto * evaluated_literal = evaluated->as<ASTLiteral>();
-        if (!evaluated_literal || !evaluated_literal->value.tryGet(structure))
-            return false;
-    }
+    if (!tryGetStringArgumentValue(argument, context, structure))
+        return false;
 
     if (!containsCaseInsensitive(structure, "COLUMN_UUID"))
         return false;
@@ -623,19 +641,63 @@ void resetColumnUUIDsInTableFunctionStructure(IAST * ast_function, const Context
 
     if (isObjectStorageTableFunction(name))
     {
+        bool has_structure_key_value = false;
         for (auto & arg : args)
         {
-            if (arg->as<ASTSetQuery>())
-                continue;
             if (ASTPtr * value = getStructureKeyValueArgument(arg.get()))
             {
                 tryResetColumnUUIDsInStructureArgument(*value, context);
-                continue;
+                has_structure_key_value = true;
             }
-            const auto * arg_function = arg->as<ASTFunction>();
-            if (arg->as<ASTLiteral>() || (arg_function && isScalarStringExpression(*arg_function)))
-                tryResetColumnUUIDsInStructureArgument(arg, context);
         }
+        if (has_structure_key_value)
+            return;
+
+        /// Let the object-storage parser resolve which positional argument is the structure. Its
+        /// grammar depends on the function, argument count and discriminator values, so scanning
+        /// every string argument can rewrite paths or other data.
+        String parsed_structure;
+        try
+        {
+            ASTPtr ast_copy = ast_function->clone();
+            auto table_function = TableFunctionFactory::instance().get(
+                ast_copy, context, /*is_replayed_definition=*/ true, /*creates_table=*/ true);
+            auto structure = table_function->getStructureForColumnUUIDReset();
+            if (!structure)
+                return;
+            parsed_structure = std::move(*structure);
+        }
+        catch (...)
+        {
+            /// A stored definition that cannot be parsed in the current context is kept as is.
+            return;
+        }
+
+        if (!containsCaseInsensitive(parsed_structure, "COLUMN_UUID"))
+            return;
+
+        /// The parser's structure string came from one of these arguments. Only rewrite when it
+        /// matches exactly one argument, so a path or another value with the same text is never
+        /// modified.
+        VectorWithMemoryTracking<ASTPtr *> matching_args;
+        for (auto & arg : args)
+        {
+            if (arg->as<ASTSetQuery>() || getStructureKeyValueArgument(arg.get()))
+                continue;
+
+            const auto * arg_function = arg->as<ASTFunction>();
+            if (arg_function && (arg_function->name == "headers" || arg_function->name == "extra_credentials"))
+                continue;
+            if (!arg->as<ASTLiteral>() && !(arg_function && isScalarStringExpression(*arg_function)))
+                continue;
+
+            String value;
+            if (tryGetStringArgumentValue(arg, context, value) && value == parsed_structure)
+                matching_args.push_back(&arg);
+        }
+
+        if (matching_args.size() == 1)
+            tryResetColumnUUIDsInStructureArgument(*matching_args[0], context);
     }
 }
 
