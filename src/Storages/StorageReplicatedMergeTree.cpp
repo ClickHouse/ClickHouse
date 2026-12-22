@@ -10477,7 +10477,7 @@ std::unique_ptr<ReplicatedMergeTreeLogEntryData> StorageReplicatedMergeTree::rep
 
         String drop_range_fake_part_name = getPartNamePossiblyFake(format_version, drop_range);
 
-        std::set<String> replaced_parts;
+        std::map<String, size_t> replaced_parts;
         for (const auto & src_part : src_all_parts)
         {
             /// We also make some kind of deduplication to avoid duplicated parts in case of ATTACH PARTITION
@@ -10490,15 +10490,19 @@ std::unique_ptr<ReplicatedMergeTreeLogEntryData> StorageReplicatedMergeTree::rep
                                 "' has inconsistent granularity with table", partition_id, src_part->name);
 
             String hash_hex = src_part->checksums.getTotalChecksumHex();
-            const bool is_duplicated_part = replaced_parts.contains(hash_hex);
-            replaced_parts.insert(hash_hex);
+            const size_t duplicate_index = replaced_parts[hash_hex]++;
 
             if (replace)
                 LOG_INFO(log, "Trying to replace {} with hash_hex {}", src_part->name, hash_hex);
             else
                 LOG_INFO(log, "Trying to attach {} with hash_hex {}", src_part->name, hash_hex);
 
-            std::vector<std::string> block_id_path = (replace || is_duplicated_part) ? std::vector<std::string>() : std::vector<std::string>{zkutil::joinZooKeeperPath(zookeeper_path, "blocks", partition_id + "_replace_from_" + hash_hex)};
+            /// Byte-identical parts get distinct block ids, so that a retry skips all of them and not only the first one
+            String block_id = partition_id + "_replace_from_" + hash_hex;
+            if (duplicate_index)
+                block_id += "_" + toString(duplicate_index);
+
+            std::vector<std::string> block_id_path = replace ? std::vector<std::string>() : std::vector<std::string>{zkutil::joinZooKeeperPath(zookeeper_path, "blocks", block_id)};
 
             auto lock = allocateBlockNumber(
                 partition_id,
