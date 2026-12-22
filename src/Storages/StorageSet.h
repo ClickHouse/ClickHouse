@@ -33,6 +33,8 @@ public:
     SinkToStoragePtr write(const ASTPtr & query, const StorageMetadataPtr & /*metadata_snapshot*/, ContextPtr context, bool async_insert) override;
 
     bool storesDataOnDisk() const override { return true; }
+    /// With `persistent = 0` the table keeps its data only in memory, like `Memory`.
+    bool hasUnreplicatedTableDataOnDisk() const override { return persistent; }
     Strings getDataPaths() const override { return {path}; }
 
     void backupData(BackupEntriesCollector & backup_entries_collector, const String & data_path_in_backup, const std::optional<ASTs> & partitions) override;
@@ -116,5 +118,10 @@ private:
     void finishInsert() override;
     size_t getSize(ContextPtr) const override;
 };
+
+/// The `StorageSet` behind a chain of `StorageAlias` wrappers, shared because the caller holds only the wrapper, or nullptr.
+/// With a `context`, each alias needs `SHOW_TABLES` on its target before it is resolved, and if the chain ends in a set,
+/// what `checkNoRowPolicy` requires of the target, which the caller still checks.
+std::shared_ptr<StorageSet> getSetStorageFromTable(const StoragePtr & storage, const ContextPtr & context = nullptr);
 
 }

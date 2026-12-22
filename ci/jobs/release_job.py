@@ -10,36 +10,47 @@ reuse. The repo is always shallow at the start (hence the unconditional
 
 import argparse
 import dataclasses
+import json
 import os
 import re
-import shlex
 import shutil
 import tempfile
 from pathlib import Path
 from typing import List, Tuple
 
-from ci.praktika.git import Git
+from ci.praktika.docker import Docker
 from ci.praktika.info import Info
 from ci.praktika.result import Result
 from ci.praktika.secret import Secret
+from ci.praktika.settings import Settings
 from ci.praktika.utils import Shell, Utils
+from ci.jobs.scripts.buildx import (
+    APT_MIRROR_REGION,
+    build_rotating_apt_mirrors,
+    buildx_timeout,
+    with_timeout,
+)
 from ci.jobs.scripts.create_release import (
+    GITHUB_REPOSITORY,
+    PackageDownloader,
     ReleaseContextManager,
     ReleaseInfo,
     ReleaseProgress,
 )
+from ci.jobs.scripts.release_changelog import add_changelogs_to_merge_queue
 
 _GH_TOKEN_SECRET = Secret.Config(
     name="/github-tokens/robot-1",
     type=Secret.Type.AWS_SSM_PARAMETER,
 )
-# Docker Hub robot credentials for pushing release images. The legacy
+# Docker Hub credentials for pushing release images. The legacy
 # `release-maker` runner was logged in to Docker Hub out-of-band; the
 # ephemeral `release-maker-asg` runners are not, so the registry push must
 # authenticate explicitly (mirrors `docker_login` in ci/jobs/docker_server.py).
-_DOCKERHUB_USERNAME = "robotclickhouse"
+# The credential is the shared clickhouse-dockerhub-registry JSON secret
+# ({"username", "password"}), same as praktika's native docker login.
 _DOCKERHUB_SECRET = Secret.Config(
-    name="dockerhub_robot_password",
+    name=Settings.SECRET_DOCKER_REGISTRY,
     type=Secret.Type.AWS_SSM_PARAMETER,
 )
 
@@ -126,6 +137,15 @@ def parse_args() -> argparse.Namespace:
 
 RELEASE_INFO_FILE = "/tmp/release_info.json"
 
+# The `timeout` of the `Create Release` job in `ci/workflows/create_release.py`.
+RELEASE_JOB_TIMEOUT = 2 * 3600
+# Kept back from the job's cap for the steps after the image builds: checking out back,
+# the deferred version bump, the pull request with the changelog and recording the
+# result. The changelog of a patch release takes under a minute to generate and the
+# one of the first release of a version took 15 (888 seconds for 26.12); adding the
+# pull request to the merge queue can wait up to 5 minutes for GitHub.
+RELEASE_DOCKER_RESERVE = 1800
+
 
 def main():
     stopwatch = Utils.Stopwatch()
@@ -166,11 +186,22 @@ def main():
 
     results = []
     ok = True
+    log_files = ["/tmp/reprepro.log", "/tmp/createrepo_c.log", os.path.expanduser("~/fuse_mount.log")]
+    for log_file in log_files:
+        Path(log_file).touch()
+    log_files.append(RELEASE_INFO_FILE)
+
+    def existing_files():
+        return [p for p in log_files if os.path.isfile(p)]
 
     def step(**kwargs):
         nonlocal ok
         if not ok:
             return
+        # A timeout kill skips complete_job, so the runner uploads the files of the last checkpoint
+        Result.create_from(
+            results=results, stopwatch=stopwatch, status=Result.Status.RUNNING, files=existing_files()
+        ).dump_atomically()
         results.append(Result.from_commands_run(**kwargs))
         if results[-1].status != Result.Status.OK:
             ok = False
@@ -207,7 +238,7 @@ def main():
         command=[
             # The checkout step authenticates `origin` with the default
             # GITHUB_TOKEN through an http extraheader. Release pushes (the tag,
-            # the changelog/version-bump commit) must use the robot token instead
+            # the changelog branch, the version-bump commit) must use the robot token instead
             # so they carry the right permissions and trigger downstream workflows
             # such as ReleaseBranchCI. Drop the extraheader and let gh's
             # credential helper supply $GH_TOKEN.
@@ -225,13 +256,8 @@ def main():
     if not args.dry_run and not args.skip_docker:
 
         def docker_login():
-            Shell.check(
-                f"docker login --username {shlex.quote(_DOCKERHUB_USERNAME)}"
-                f" --password-stdin",
-                strict=True,
-                stdin_str=_DOCKERHUB_SECRET.get_value(),
-                encoding="utf-8",
-            )
+            creds = json.loads(_DOCKERHUB_SECRET.get_value())
+            Docker.login(creds["username"], user_password=creds["password"])
 
         step(
             name="Docker Hub Login",
@@ -307,15 +333,21 @@ def main():
             workdir=REPO_PATH,
         )
 
+    def _prepare_release_info():
+        with ReleaseContextManager(
+            release_progress=ReleaseProgress.STARTED, commit_sha=args.ref
+        ) as release_info:
+            release_info.prepare(
+                commit_ref=args.ref,
+                release_type="patch",
+                dry_run=args.dry_run,
+                skip_repo=args.skip_repo,
+                skip_docker=args.skip_docker,
+            )
+
     step(
         name="Prepare Release Info",
-        command=[
-            f"python3 ./ci/jobs/scripts/create_release.py --prepare-release-info"
-            f" --ref {shlex.quote(args.ref)} --release-type patch"
-            f"{' --skip-repo' if args.skip_repo else ''}"
-            f"{' --skip-docker' if args.skip_docker else ''}"
-            f" {dry_run_flag}".strip()
-        ],
+        command=_prepare_release_info,
         workdir=REPO_PATH,
     )
 
@@ -336,15 +368,35 @@ def main():
         ) as release_info:
             release_info.update_version_and_contributors_list(dry_run=args.dry_run)
 
+    def _download_packages():
+        with ReleaseContextManager(
+            release_progress=ReleaseProgress.DOWNLOAD_PACKAGES
+        ) as release_info:
+            PackageDownloader(
+                release=release_info.release_branch,
+                commit_sha=release_info.commit_sha,
+                version=release_info.version,
+            ).run()
+
+    def _create_gh_release():
+        with ReleaseContextManager(
+            release_progress=ReleaseProgress.CREATE_GH_RELEASE
+        ) as release_info:
+            p = PackageDownloader(
+                release=release_info.release_branch,
+                commit_sha=release_info.commit_sha,
+                version=release_info.version,
+            )
+            release_info.create_gh_release(
+                packages_files=p.get_all_packages_files(), dry_run=args.dry_run
+            )
+
     # Fail-fast: verify the release packages exist (this downloads them) before
     # pushing the tag, so a missing-artifacts run aborts without leaving a tag behind.
     if not args.skip_repo:
         step(
             name="Download All Release Artifacts",
-            command=[
-                f"python3 ./ci/jobs/scripts/create_release.py --download-packages"
-                f" {dry_run_flag}".strip()
-            ],
+            command=_download_packages,
             workdir=REPO_PATH,
         )
 
@@ -354,130 +406,16 @@ def main():
         workdir=REPO_PATH,
     )
 
-    # Generate the changelog and push it (with the version bump) to master, but
-    # only when it is not already there so a rerun is idempotent. Detection and
-    # both uses of the result live in this one step, so the state stays a local.
-    def _push_changelog_to_master():
-        if args.dry_run:
-            changelog_absent = not release_info.is_tag_pushed
-        else:
-            changelog_path = f"docs/changelogs/{release_info.release_tag}.md"
-            on_master = bool(
-                Shell.get_output(
-                    f"git ls-tree --name-only origin/master -- {shlex.quote(changelog_path)}"
-                ).strip()
-            )
-            changelog_absent = not on_master
-            print(
-                f"ChangeLog [{changelog_path}] on master: "
-                + ("yes — skipping" if on_master else "no — will push")
-            )
-        if not changelog_absent:
-            return
-
-        uid = os.getuid()
-        gid = os.getgid()
-        for cmd in [
-            "echo 'List versions'",
-            "./utils/list-versions/list-versions.sh"
-            " > ./utils/list-versions/version_date.tsv",
-            "echo 'Update docker version'",
-            "./utils/list-versions/update-docker-version.sh",
-            "echo 'Generate ChangeLog'",
-            "docker pull clickhouse/style-test:latest",
-            # changelog.py runs in the container (no host gh session): the robot token goes in via -e GH_TOKEN / --gh-user-or-token, and the string carries $GH_TOKEN, not its value.
-            f"CI=1 docker run -u {uid}:{gid} -e PYTHONUNBUFFERED=1 -e CI=1"
-            f" -e GH_TOKEN --network=host --volume='{REPO_PATH}:/wd' --workdir=/wd"
-            f" clickhouse/style-test:latest"
-            f" ./ci/tools/changelog.py -v --debug-helpers"
-            f' --gh-user-or-token "$GH_TOKEN"'
-            f" --jobs=5"
-            f" --output=./docs/changelogs/{release_info.release_tag}.md {release_info.release_tag}",
-            f"git add ./docs/changelogs/{release_info.release_tag}.md",
-            "echo 'Generate Security'",
-            "python3 ./utils/security-generator/generate_security.py"
-            " > SECURITY.md",
-            "git diff HEAD",
-        ]:
-            Shell.check(cmd, strict=True, verbose=True)
-
-        # A dry run generates the changelog but publishes nothing.
-        if args.dry_run:
-            return
-
-        commit_msg = f"Update version_date.tsv and changelogs after {release_info.release_tag}"
-        Shell.check(
-            "git config user.email robot-clickhouse@users.noreply.github.com"
-            " && git config user.name robot-clickhouse",
-            strict=True,
-        )
-        # The exact files the generation above touches; scanned vs HEAD + untracked.
-        pathspec = " ".join(
-            [
-                "utils/list-versions/version_date.tsv",
-                "docs/changelogs/" + shlex.quote(release_info.release_tag) + ".md",
-                "SECURITY.md",
-                "docker/keeper/Dockerfile",
-                "docker/keeper/Dockerfile.distroless",
-                "docker/server/Dockerfile.alpine",
-                "docker/server/Dockerfile.distroless",
-                "docker/server/Dockerfile.ubuntu",
-            ]
-        )
-        changed = Shell.get_output(
-            f"git diff --name-only HEAD -- {pathspec}", strict=True
-        )
-        untracked = Shell.get_output(
-            f"git ls-files --others --exclude-standard -- {pathspec}", strict=True
-        )
-        artifact_files = sorted(
-            {f for f in changed.splitlines() + untracked.splitlines() if f.strip()}
-        )
-        assert artifact_files, "no changelog artifacts were generated"
-        # Back up the generated files; the checkout below discards the worktree.
-        backup_dir = tempfile.mkdtemp(prefix="changelog-artifacts-")
-        for f in artifact_files:
-            dst = os.path.join(backup_dir, f)
-            os.makedirs(os.path.dirname(dst) or ".", exist_ok=True)
-            shutil.copy2(f, dst)
-        try:
-            Shell.check(
-                "git fetch --quiet origin master && git checkout -f FETCH_HEAD",
-                strict=True,
-            )
-            for f in artifact_files:
-                os.makedirs(os.path.dirname(f) or ".", exist_ok=True)
-                shutil.copy2(os.path.join(backup_dir, f), f)
-            Shell.check(
-                "git add -- " + " ".join(shlex.quote(f) for f in artifact_files),
-                strict=True,
-            )
-            # Already on master (rerun) — nothing to push.
-            if Shell.check("git diff --cached --quiet"):
-                print("ChangeLog already on master — nothing to push")
-                return
-            Shell.check(f"git commit -m {shlex.quote(commit_msg)}", strict=True)
-            Git.push(
-                "ClickHouse/ClickHouse",
-                "HEAD:refs/heads/master",
-                strict=True,
-                retries=3,
-                rebase_retries=5,
-            )
-        finally:
-            shutil.rmtree(backup_dir, ignore_errors=True)
-
-    step(
-        name="Bump Changelog and Push to master",
-        command=_push_changelog_to_master,
-        workdir=REPO_PATH,
-    )
+    # The changelog of the release, with the list of versions and the files derived
+    # from it, is not pushed to master here: a push to master makes the merge queue
+    # throw away every merge group it is building, and the releases of a day come one
+    # after another in the afternoon. It goes to master through the merge queue, as
+    # a pull request, see the last release step below.
 
     if not args.skip_repo:
-        # Restore the working tree after the changelog/version-bump steps, which
-        # dirty it. A no-op on recovery / out-of-order runs (they skip the
-        # changelog steps); the always-run "Checkout Back" below is the safety net
-        # if anything between here and there leaves the tree dirty.
+        # Restore the working tree after the steps above, in case they dirty it.
+        # The always-run "Checkout Back" below is the safety net if anything
+        # between here and there leaves the tree dirty.
         step(
             name="Restore Git State",
             command=[
@@ -489,10 +427,7 @@ def main():
 
         step(
             name="Create GH Release",
-            command=[
-                f"python3 ./ci/jobs/scripts/create_release.py --create-gh-release"
-                f" {dry_run_flag}".strip()
-            ],
+            command=_create_gh_release,
             workdir=REPO_PATH,
         )
 
@@ -530,14 +465,26 @@ def main():
                 version_minor = ".".join(parts[:3])
                 version_major = ".".join(parts[:2])
 
+                # Older release tags may not ship every Dockerfile (e.g.
+                # the scratch ones were added later); skip variants whose
+                # Dockerfile is absent at this tag, matching the legacy workflow.
+                # The `-distroless` images, which the older tags still have a
+                # Dockerfile for, are not published anymore.
+                present_configs = []
                 for variant, dockerfile, context in build_configs:
-                    # Older release tags may not ship every Dockerfile (e.g.
-                    # distroless was added later); skip variants whose Dockerfile
-                    # is absent at this tag, matching the legacy workflow.
-                    if not os.path.isfile(dockerfile):
+                    if os.path.isfile(dockerfile):
+                        present_configs.append((variant, dockerfile, context))
+                    else:
                         print(f"Skipping {variant}: {dockerfile} not found at this tag")
-                        continue
-                    version_suffix = "" if variant == "ubuntu" else f"-{variant}"
+                assert present_configs, f"No Dockerfiles for {image} at this tag"
+                # The first present variant is published without a tag suffix:
+                # `scratch` for the server since it exists, `ubuntu` before that.
+                default_variant = present_configs[0][0]
+
+                for variant, dockerfile, context in present_configs:
+                    version_suffix = (
+                        "" if variant == default_variant else f"-{variant}"
+                    )
                     label_version = f"{version_string}{version_suffix}"
                     # Always publish the exact version tag.
                     tags = [f"--tag={image}:{version_string}{version_suffix}"]
@@ -558,33 +505,44 @@ def main():
                     # on failure, print just its tail so the real error survives.
                     image_slug = image.replace("/", "_")
                     build_log = f"/tmp/docker_build_{image_slug}_{variant}.log"
-                    # The distroless image is a multi-stage Dockerfile; build the
-                    # production target explicitly so the published image is the
-                    # minimal runtime stage, not an earlier build stage.
-                    target_arg = (
-                        " --target=production" if variant == "distroless" else ""
-                    )
-                    Shell.check(
-                        f"docker buildx build"
-                        f" --platform=linux/amd64,linux/arm64"
-                        f" --provenance=true"
-                        # Pinned scanner: the floating stable-1 tag can move to a
-                        # version whose scan exceeds the runner's memory.
-                        f" --attest=type=sbom,generator=docker/buildkit-syft-scanner:1.11"
-                        f" --output=type=registry"
-                        f"{target_arg}"
-                        f" --label=com.clickhouse.build.version={label_version}"
-                        f" {' '.join(tags)}"
-                        f" --build-arg=VERSION={version_string}"
-                        f" --progress=plain"
-                        f" --file={dockerfile}"
-                        f" {context}"
-                        f" > {build_log} 2>&1"
+                    log_files.append(build_log)
+                    result = build_rotating_apt_mirrors(
+                        f"{image}:{label_version}",
+                        APT_MIRROR_REGION,
+                        # A mirror that keeps trickling bytes is not bounded by apt's
+                        # inactivity timeout, so bound each build to half of what is left,
+                        # which keeps room for the build against the next mirror. The
+                        # subshell lets `with_timeout`'s `exit` fall through to the tail.
+                        lambda apt_mirror_args: "( "
+                        + with_timeout(
+                            f"docker buildx build"
+                            f" --platform=linux/amd64,linux/arm64"
+                            f" --provenance=true"
+                            # Pinned scanner: the floating stable-1 tag can move to a
+                            # version whose scan exceeds the runner's memory.
+                            f" --attest=type=sbom,generator=docker/buildkit-syft-scanner:1.11"
+                            f" --output=type=registry"
+                            f" --label=com.clickhouse.build.version={label_version}"
+                            f" {' '.join(tags)}"
+                            f" --build-arg=VERSION={version_string}"
+                            f" {' '.join(apt_mirror_args)}"
+                            f" --progress=plain"
+                            f" --file={dockerfile}"
+                            f" {context}"
+                            f" > {build_log} 2>&1",
+                            buildx_timeout(
+                                stopwatch.duration,
+                                RELEASE_JOB_TIMEOUT,
+                                reserve=RELEASE_DOCKER_RESERVE,
+                                attempts=2,
+                            ),
+                        )
+                        + " )"
                         f" || (echo '=== docker buildx build failed for"
                         f" {image}:{label_version}; tail of {build_log}: ==='"
                         f" >&2; tail -n 200 {build_log} >&2; exit 1)",
-                        strict=True,
                     )
+                    assert result.is_ok(), f"got [{result.info[-2000:]}]"
 
                 Shell.check("git checkout -", strict=True)
 
@@ -624,7 +582,13 @@ def main():
             name="Docker clickhouse/clickhouse-server Building",
             command=_make_docker_build(
                 image="clickhouse/clickhouse-server",
+                # The first one is the default variant, see `_make_docker_build`.
                 build_configs=[
+                    (
+                        "scratch",
+                        "docker/server/Dockerfile.scratch",
+                        "docker/server",
+                    ),
                     (
                         "ubuntu",
                         "docker/server/Dockerfile.ubuntu",
@@ -633,11 +597,6 @@ def main():
                     (
                         "alpine",
                         "docker/server/Dockerfile.alpine",
-                        "docker/server",
-                    ),
-                    (
-                        "distroless",
-                        "docker/server/Dockerfile.distroless",
                         "docker/server",
                     ),
                 ],
@@ -649,6 +608,7 @@ def main():
             name="Docker clickhouse/clickhouse-keeper Building",
             command=_make_docker_build(
                 image="clickhouse/clickhouse-keeper",
+                # The first one is the default variant, see `_make_docker_build`.
                 build_configs=[
                     (
                         "ubuntu",
@@ -661,8 +621,8 @@ def main():
                         "docker/keeper",
                     ),
                     (
-                        "distroless",
-                        "docker/keeper/Dockerfile.distroless",
+                        "scratch",
+                        "docker/keeper/Dockerfile.scratch",
                         "docker/keeper",
                     ),
                 ],
@@ -687,6 +647,27 @@ def main():
         command=_bump_version,
         workdir=REPO_PATH,
     )
+
+    # The last release action, when everything is published: nothing of the release
+    # waits for the changelog, and a failure here must not stop a release halfway. It
+    # opens the pull request with the changelog and adds it to the merge queue, and
+    # does the same for an earlier release of the last days whose changelog is neither
+    # on master nor in the queue, see `ci/jobs/scripts/release_changelog.py`.
+    def _add_changelogs_to_merge_queue():
+        add_changelogs_to_merge_queue(
+            repo=GITHUB_REPOSITORY,
+            repo_path=REPO_PATH,
+            dry_run=args.dry_run,
+            release_tag=release_info.release_tag,
+        )
+
+    # A private repository releases during an embargo; the changelog goes to public master after it.
+    if GITHUB_REPOSITORY == "ClickHouse/ClickHouse":
+        step(
+            name="Add Changelog to the Merge Queue",
+            command=_add_changelogs_to_merge_queue,
+            workdir=REPO_PATH,
+        )
 
     # Always remove the publishing credentials and the signing-key home so they
     # do not persist for a later job on a reused self-hosted runner.
@@ -753,17 +734,9 @@ def main():
             )
         )
 
-    log_files = [
-        p
-        for p in [
-            "/tmp/reprepro.log",
-            "/tmp/createrepo_c.log",
-            os.path.expanduser("~/fuse_mount.log"),
-            RELEASE_INFO_FILE,
-        ]
-        if os.path.isfile(p)
-    ]
-    Result.create_from(results=results, stopwatch=stopwatch, files=log_files).complete_job()
+    Result.create_from(
+        results=results, stopwatch=stopwatch, files=existing_files()
+    ).complete_job()
 
 
 if __name__ == "__main__":

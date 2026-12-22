@@ -1,0 +1,7 @@
+2001-02-16 20:38:40	Variant(DateTime, DateTime(\'UTC\'))
+1	2001-02-16 20:38:40	Variant(DateTime, DateTime(\'UTC\'))
+2	\N	Variant(DateTime, DateTime(\'UTC\'))
+1	2001-02-16 20:38:40	DateTime(\'Etc/GMT-5\')
+2	2001-02-16 20:38:40	DateTime(\'UTC\')
+1	2001-02-16 20:38:40	DateTime(\'Etc/GMT-5\')
+2	2001-02-16 20:38:40	DateTime(\'UTC\')

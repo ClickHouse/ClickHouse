@@ -34,25 +34,26 @@ ClickHouse Keeper 既可作为 ZooKeeper 的独立替代方案使用，也可作
 
 主要的 ClickHouse Keeper 配置标签为 `<keeper_server>`，包含以下参数：
 
-| Parameter                           | Description                                                                                                                            | Default                                                                                                                                                                                              |
-| ----------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `tcp_port`                          | 客户端连接使用的端口。                                                                                                                            | `2181`                                                                                                                                                                                               |
-| `tcp_port_secure`                   | 用于客户端与 keeper-server 之间建立 SSL 连接的安全端口。                                                                                                 | -                                                                                                                                                                                                    |
-| `server_id`                         | 唯一的服务器 ID，ClickHouse Keeper 集群中的每个参与者都必须具有唯一编号 (1、2、3……) 。                                                                             | -                                                                                                                                                                                                    |
-| `log_storage_path`                  | 协调日志的存储路径。与 ZooKeeper 类似，最佳做法是将日志存储在负载较低的节点上。                                                                                          | -                                                                                                                                                                                                    |
-| `snapshot_storage_path`             | 协调快照的存储路径。                                                                                                                             | -                                                                                                                                                                                                    |
-| `enable_reconfiguration`            | 通过 [`reconfig`](#reconfiguration) 启用集群动态重配置。                                                                                           | `False`                                                                                                                                                                                              |
-| `max_memory_usage_soft_limit`       | keeper 最大内存使用量的软限制，单位为字节。                                                                                                              | `max_memory_usage_soft_limit_ratio` * `physical_memory_amount`                                                                                                                                       |
-| `max_memory_usage_soft_limit_ratio` | 如果未设置 `max_memory_usage_soft_limit` 或将其设置为零，则使用该值来定义默认软限制。                                                                             | `0.9`                                                                                                                                                                                                |
-| `cgroups_memory_observer_wait_time` | 如果未设置 `max_memory_usage_soft_limit` 或其值为 `0`，则使用该时间间隔来监测物理内存总量。一旦内存总量发生变化，就会根据 `max_memory_usage_soft_limit_ratio` 重新计算 Keeper 的内存软限制。 | `15`                                                                                                                                                                                                 |
-| `http_control`                      | [HTTP 控制](#http-control) 接口的配置。                                                                                                        | -                                                                                                                                                                                                    |
-| `digest_enabled`                    | 启用实时数据一致性检查。                                                                                                                           | `True`                                                                                                                                                                                               |
-| `create_snapshot_on_exit`           | 在关闭时创建快照。                                                                                                                              | -                                                                                                                                                                                                    |
-| `hostname_checks_enabled`           | 为集群配置启用主机名合理性检查 (例如，在远程端点中使用 localhost 时) 。                                                                                            | `True`                                                                                                                                                                                               |
-| `four_letter_word_white_list`       | 4lw 命令白名单。                                                                                                                             | `conf, cons, crst, envi, ruok, srst, srvr, stat, wchs, dirs, mntr, isro, rcvr, apiv, csnp, lgif, rqld, rclc, clrs, ftfl, ydld, bpon, bpof, pfev, lgrq`，在使用 jemalloc 的构建中还包括 `jmst, jmfp, jmep, jmdp` |
-| `enable_ipv6`                       | 启用 IPv6。                                                                                                                               | `True`                                                                                                                                                                                               |
+| Parameter                           | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                           | Default                                                                                                                                                                                              |
+| ----------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `tcp_port`                          | 客户端连接使用的端口。                                                                                                                                                                                                                                                                                                                                                                                                                                                           | `2181`                                                                                                                                                                                               |
+| `tcp_port_secure`                   | 用于客户端与 keeper-server 之间建立 SSL 连接的安全端口。                                                                                                                                                                                                                                                                                                                                                                                                                                | -                                                                                                                                                                                                    |
+| `server_id`                         | 唯一的服务器 ID，ClickHouse Keeper 集群中的每个参与者都必须具有唯一编号 (1、2、3……) 。                                                                                                                                                                                                                                                                                                                                                                                                            | -                                                                                                                                                                                                    |
+| `log_storage_path`                  | 协调日志的存储路径。与 ZooKeeper 类似，最佳做法是将日志存储在负载较低的节点上。                                                                                                                                                                                                                                                                                                                                                                                                                         | -                                                                                                                                                                                                    |
+| `snapshot_storage_path`             | 协调快照的存储路径。                                                                                                                                                                                                                                                                                                                                                                                                                                                            | -                                                                                                                                                                                                    |
+| `enable_reconfiguration`            | 通过 [`reconfig`](#reconfiguration) 启用集群动态重配置。                                                                                                                                                                                                                                                                                                                                                                                                                          | `False`                                                                                                                                                                                              |
+| `max_memory_usage_soft_limit`       | keeper 最大内存使用量的软限制，单位为字节。                                                                                                                                                                                                                                                                                                                                                                                                                                             | `max_memory_usage_soft_limit_ratio` * `physical_memory_amount`                                                                                                                                       |
+| `max_memory_usage_soft_limit_ratio` | 如果未设置 `max_memory_usage_soft_limit` 或将其设置为零，则使用该值来定义默认软限制。                                                                                                                                                                                                                                                                                                                                                                                                            | `0.9`                                                                                                                                                                                                |
+| `cgroups_memory_observer_wait_time` | 如果未设置 `max_memory_usage_soft_limit` 或其值为 `0`，则使用该时间间隔来监测物理内存总量。一旦内存总量发生变化，就会根据 `max_memory_usage_soft_limit_ratio` 重新计算 Keeper 的内存软限制。                                                                                                                                                                                                                                                                                                                                | `15`                                                                                                                                                                                                 |
+| `http_control`                      | [HTTP 控制](#http-control) 接口的配置。                                                                                                                                                                                                                                                                                                                                                                                                                                       | -                                                                                                                                                                                                    |
+| `digest_enabled`                    | 启用实时数据一致性检查。                                                                                                                                                                                                                                                                                                                                                                                                                                                          | `True`                                                                                                                                                                                               |
+| `create_snapshot_on_exit`           | 在关闭时创建快照。                                                                                                                                                                                                                                                                                                                                                                                                                                                             | -                                                                                                                                                                                                    |
+| `remove_orphaned_nodes_on_startup`  | 针对损坏快照的启动时恢复：移除快照中父节点缺失的节点，而不是拒绝启动。要求 `digest_enabled` 为 `False`。仅作用于启动时读取的本地快照，绝不会作用于从其他节点接收的快照。该选项只修复本地状态，因此经此修复的节点会与仍保留这些被移除节点的对等节点出现不一致——应将其视为单节点恢复手段，或者对所有节点都进行修复。不支持与 `use_lsmt_storage` 同时使用：如果两者均启用，Keeper 将拒绝启动。如果快照之后的某条本地日志条目涉及受损区域 (被移除的节点、其下的任意节点，或被移除子树的直接父节点) ，Keeper 同样会拒绝启动；对于更高层级的祖先节点，只有遍历其整个子树的条目 (例如递归删除或列出子节点) 才会产生冲突。请参阅[从损坏的 Keeper 快照中恢复](/zh/resources/support-center/knowledge-base/troubleshooting/recovering-from-corrupt-keeper-snapshot)。 | `False`                                                                                                                                                                                              |
+| `hostname_checks_enabled`           | 为集群配置启用主机名合理性检查 (例如，在远程端点中使用 localhost 时) 。                                                                                                                                                                                                                                                                                                                                                                                                                           | `True`                                                                                                                                                                                               |
+| `four_letter_word_white_list`       | 4lw 命令白名单。                                                                                                                                                                                                                                                                                                                                                                                                                                                            | `conf, cons, crst, envi, ruok, srst, srvr, stat, wchs, dirs, mntr, isro, rcvr, apiv, csnp, lgif, rqld, rclc, clrs, ftfl, ydld, bpon, bpof, pfev, lgrq`，在使用 jemalloc 的构建中还包括 `jmst, jmfp, jmep, jmdp` |
+| `enable_ipv6`                       | 启用 IPv6。                                                                                                                                                                                                                                                                                                                                                                                                                                                              | `True`                                                                                                                                                                                               |
 
-其他常用参数继承自 ClickHouse server 配置 (`listen_host`、`logger` 等) 。
+其他常用参数继承自 ClickHouse 服务器 配置 (`listen_host`、`logger` 等) 。
 
 #### 内部协调设置 {#internal-coordination-settings}
 
@@ -73,6 +74,8 @@ ClickHouse Keeper 既可作为 ZooKeeper 的独立替代方案使用，也可作
 | `snapshots_to_keep`                                    | 保留的快照数量。                                                                                                                                                                                                                                                                      | `3`              |
 | `compress_snapshots_with_zstd_format`                  | 以 ZSTD 格式写入快照，而不是使用 ClickHouse 自定义的 LZ4 块格式。                                                                                                                                                                                                                                  | `true`           |
 | `snapshot_zstd_compression_level`                      | 快照的 ZSTD 压缩级别。级别越低占用的 CPU 越少，但生成的快照更大。负值会选择 ZSTD 的 fast 级别。仅在启用 `compress_snapshots_with_zstd_format` 时生效。                                                                                                                                                                    | `3`              |
+| `snapshot_transfer_chunk_size`                         | 发送快照时每个对象的字节数。在所有 Keeper 服务器都支持分块传输之前，请保持为 `0` (一次性发送整个快照) 。                                                                                                                                                                                                                  | `0`              |
+| `snapshot_transfer_remote_disk_streaming`              | 向跟随者发送位于远程磁盘上的快照时，不将整个文件缓存到内存中。leader 会为每个跟随者分别读取一次远程存储。需要将 `snapshot_transfer_chunk_size` 设为非零值。                                                                                                                                                                             | `false`          |
 | `stale_log_gap`                                        | 当 leader 认为跟随者已过时，并向其发送快照而不是日志时使用的阈值。                                                                                                                                                                                                                                         | `10000`          |
 | `fresh_log_gap`                                        | 节点变为最新状态时的阈值。                                                                                                                                                                                                                                                                 | `200`            |
 | `max_requests_batch_size`                              | 请求发送到 RAFT 前，按请求数计算的批次最大大小。                                                                                                                                                                                                                                                   | `100`            |
@@ -83,8 +86,8 @@ ClickHouse Keeper 既可作为 ZooKeeper 的独立替代方案使用，也可作
 | `shutdown_timeout`                                     | 等待内部连接完成并关闭的时间 (毫秒) 。                                                                                                                                                                                                                                                         | `5000`           |
 | `startup_timeout`                                      | 如果服务器未在指定超时时间内连接到其他 quorum 参与者，则会终止 (毫秒) 。                                                                                                                                                                                                                                    | `30000`          |
 | `async_replication`                                    | 启用异步复制。在提升性能的同时保留所有读写保证。此设置默认禁用，以避免破坏向后兼容性。                                                                                                                                                                                                                                   | `false`          |
-| `latest_logs_cache_entry_count_threshold`              | 最新日志条目的内存缓存中条目的最大数量                                                                                                                                                                                                                                                           | `200000`         |
-| `latest_logs_cache_size_threshold`                     | 最新日志条目的内存缓存所占用的最大内存，包含每个条目的分配开销                                                                                                                                                                                                                                               | `1GiB`           |
+| `latest_logs_cache_entry_count_threshold`              | 最新日志条目的内存缓存中条目的最大数量；对已压缩日志 (`compress_logs`) 不生效                                                                                                                                                                                                                              | `200000`         |
+| `latest_logs_cache_size_threshold`                     | 最新日志条目的内存缓存所占用的最大内存，包含每个条目的分配开销；对已压缩日志 (`compress_logs`) 不生效                                                                                                                                                                                                                  | `1GiB`           |
 | `commit_logs_cache_size_threshold`                     | 已弃用。如果未设置 `log_readahead_commit_window_bytes`，则使用此设置。                                                                                                                                                                                                                         | -                |
 | `commit_logs_cache_entry_count_threshold`              | 已弃用，无任何作用。请改用 `log_readahead_commit_window_bytes`。                                                                                                                                                                                                                            | -                |
 | `log_readahead_enabled`                                | 为更新日志追赶读取 (跟随者复制) 启用按 peer 解码的预读。                                                                                                                                                                                                                                             | `false`          |
@@ -103,28 +106,29 @@ ClickHouse Keeper 既可作为 ZooKeeper 的独立替代方案使用，也可作
 | `slow_member_backpressure_no_progress_timeout_ms`      | 当通过 [`bpon`](#four-letter-word-commands) 开启背压后，leader 在放弃某个完全没有任何进展的副本之前，会等待多长时间。进展指的是收到已接受的响应——即取走了日志条目，或保存了快照对象——因此仅仅是速度较慢的副本会不断重置该计时，只有真正卡住的副本才会不再被等待。默认值为五分钟，而且它有意设置得这么大：正在应用大快照的副本可能会沉默数分钟，而这恰恰是值得等待的副本。对于 leader 完全无法访问的副本，会立即被丢弃，而不会等待该超时。`0` 表示 leader 对可访问的副本永不停止等待。 | `300000`         |
 | `slow_member_backpressure_max_uncommitted_log_entries` | 通过 [`bpon`](#four-letter-word-commands) 开启慢成员背压时，`nuraft_max_uncommitted_log_entries` 所采用的值。压住提交索引并不会阻止 leader 继续追加，因此若没有更严格的限制，日志会越跑越前，副本也会越落越远，而不是追赶上来。收紧该限制会让 leader 以可重试的错误拒绝新请求，直到副本缩小差距。`0` 表示保持限制不变。                                                                   | `0`              |
 
-quorum 的配置位于 `<keeper_server>.<raft_configuration>` 部分，其中包含服务器描述。
+quorum 的配置位于 `<keeper_server>.<raft_configuration>` 部分，其中包含服务端描述。
 
 整个 quorum 唯一的参数是 `secure`，用于启用 quorum 参与者之间通信的加密连接。如果节点之间的内部通信需要 SSL 连接，可将该参数设为 `true`；否则可不指定。
 
 每个 `<server>` 的主要参数为：
 
-* `id` — quorum 中的服务器标识符。
-* `hostname` — 该服务器所在主机的主机名。
-* `port` — 该服务器监听连接的端口。
-* `can_become_leader` — 设为 `false` 可将服务器配置为 `learner`。如果省略，则默认为 `true`。
+* `id` — quorum 中的服务端标识符。
+* `hostname` — 该服务端所在主机的主机名。
+* `port` — 该服务端监听连接的端口。
+* `can_become_leader` — 设为 `false` 可将服务端配置为 `learner`。如果省略，则默认为 `true`。
+  必须至少有一台服务端将其保持为 `true`，否则 Keeper 将拒绝启动。
 
 <Note>
-  如果你的 ClickHouse Keeper 集群拓扑发生变化 (例如替换某台服务器) ，请务必保持 `server_id` 与 `hostname` 的映射一致，并避免打乱现有 `server_id` 的对应关系，或将已有 `server_id` 复用于其他服务器 (例如，在依赖自动化脚本部署 ClickHouse Keeper 时就可能发生这种情况) 。
+  如果你的 ClickHouse Keeper 集群拓扑发生变化 (例如替换某台服务端) ，请务必保持 `server_id` 与 `hostname` 的映射一致，并避免打乱现有 `server_id` 的对应关系，或将已有 `server_id` 复用于其他服务端 (例如，在依赖自动化脚本部署 ClickHouse Keeper 时就可能发生这种情况) 。
 
-  如果某个 Keeper 实例所在的主机可能发生变化，我们建议定义并使用主机名，而不是直接使用 IP 地址。更改主机名等同于移除并重新添加该服务器，而在某些情况下这可能无法做到 (例如，没有足够的 Keeper 实例来形成 quorum) 。
+  如果某个 Keeper 实例所在的主机可能发生变化，我们建议定义并使用主机名，而不是直接使用 IP 地址。更改主机名等同于移除并重新添加该服务端，而在某些情况下这可能无法做到 (例如，没有足够的 Keeper 实例来形成 quorum) 。
 </Note>
 
 <Note>
   默认禁用 `async_replication`，以避免破坏向后兼容性。如果你的集群中所有 Keeper 实例运行的版本都支持 `async_replication` (v23.9+) ，我们建议启用它，因为它可以提升性能且没有任何缺点。
 </Note>
 
-带有 `test_keeper_` 前缀的[集成测试](https://github.com/ClickHouse/ClickHouse/tree/master/tests/integration)中提供了三节点 quorum 的配置示例。下面是服务器 #1 的示例配置：
+带有 `test_keeper_` 前缀的[集成测试](https://github.com/ClickHouse/ClickHouse/tree/master/tests/integration)中提供了三节点 quorum 的配置示例。下面是服务端 #1 的示例配置：
 
 ```xml
 <keeper_server>
@@ -480,7 +484,7 @@ ClickHouse Keeper 提供了 HTTP 接口，用于检查副本是否已准备好�
 
 ### 功能开关 {#feature-flags}
 
-Keeper 与 ZooKeeper 及其客户端完全兼容，但也引入了一些 ClickHouse 客户端可用的特有功能和请求类型。
+除[不支持的功能](#unsupported-features)外，Keeper 与 ZooKeeper 及其客户端兼容，但也引入了一些 ClickHouse 客户端可用的特有功能和请求类型。
 由于这些功能可能带来不兼容的变更，因此其中大多数默认处于禁用状态，可通过 `keeper_server.feature_flags` 配置启用。
 也可以显式禁用所有功能。
 如果您想为 Keeper 集群启用某个新功能，建议先将集群中的所有 Keeper 实例升级到支持该功能的版本，再启用该功能本身。
@@ -500,13 +504,16 @@ Keeper 与 ZooKeeper 及其客户端完全兼容，但也引入了一些 ClickHo
 
 以下功能可用：
 
-| 功能                     | 描述                                                                     | 默认值 |
-| ---------------------- | ---------------------------------------------------------------------- | --- |
-| `multi_read`           | 支持 read multi 请求                                                       | `1` |
-| `filtered_list`        | 支持 list 请求，可按节点类型 (ephemeral 或 persistent) 过滤结果                        | `1` |
-| `check_not_exists`     | 支持 `CheckNotExists` 请求，用于断言节点不存在                                       | `1` |
-| `create_if_not_exists` | 支持 `CreateIfNotExists` 请求；如果节点不存在，则尝试创建该节点。如果节点已存在，则不会进行任何更改，并返回 `ZOK` | `1` |
-| `remove_recursive`     | 支持 `RemoveRecursive` 请求，用于删除节点及其整个子树                                   | `1` |
+| 功能                     | 描述                                                                                  | 默认值 |
+| ---------------------- | ----------------------------------------------------------------------------------- | --- |
+| `multi_read`           | 支持 read multi 请求                                                                    | `1` |
+| `filtered_list`        | 支持 list 请求，可按节点类型 (临时 或 persistent) 过滤结果                                     | `1` |
+| `check_not_exists`     | 支持 `CheckNotExists` 请求，用于断言节点不存在                                                    | `1` |
+| `create_if_not_exists` | 支持 `CreateIfNotExists` 请求；如果节点不存在，则尝试创建该节点。如果节点已存在，则不会进行任何更改，并返回 `ZOK`              | `1` |
+| `remove_recursive`     | 支持 `RemoveRecursive` 请求，用于删除节点及其整个子树                                                | `1` |
+| `persistent_watches`   | 支持 ZooKeeper 中带 `PERSISTENT` 监听注册的 `addWatch`，以及 `removeWatches` 和 `removeAllWatches` | `1` |
+| `create_with_stats`    | 支持返回所创建节点 `Stat` 的 ZooKeeper `create` (即 `Create2` 请求)                              | `0` |
+| `create_ttl`           | 支持创建 `PERSISTENT_WITH_TTL` 节点的 ZooKeeper `create`。生存时间 (TTL) 节点不能有子节点。              | `0` |
 
 <Note>
   从 25.7 版本开始，部分功能开关默认启用。
@@ -750,11 +757,15 @@ Keeper 实例的一种可能存储配置如下所示：
 
 如果默认值过大，可以通过调低这些配置来减少内存使用量。
 
+当 `compress_logs = true` 时，这两个限制都会被忽略，缓存大小不受限制。
+关闭该设置后，只要 Keeper 在启动时仍需读取已压缩的更新日志文件，情况依然如此。
+已压缩更新日志文件中的条目无法从磁盘重新读取，因此永远不会被淘汰。
+
 后续提交所需的日志条目由已解码的预读读取器提供，其大小由
 `log_readahead_commit_window_bytes` 控制 (`0` 会禁用提交预读) 。此设置取代了
 已弃用的 `commit_logs_cache_size_threshold` 和 `commit_logs_cache_entry_count_threshold` 设置，
 后两者仅为保持配置兼容性而保留 (如果未设置前者，它仍会映射到 `log_readahead_commit_window_bytes`；
-后者则不起作用) 。当 `log_readahead_enabled` 为 `true` 时，同一预读机制还会为 follower
+后者则不起作用) 。当 `log_readahead_enabled` 为 `true` 时，同一预读机制还会为 跟随者
 副本追赶读取提供服务；有关 peer 端的调优参数，请参阅[内部协调设置](#internal-coordination-settings)中的
 `log_readahead_window_bytes`、`log_readahead_max_peer_readers`、`log_readahead_eviction_timeout_ms`、
 `log_readahead_pool_threads`、`log_readahead_serve_wait_timeout_ms` 和 `log_readahead_chunk_size`。
@@ -1409,10 +1420,10 @@ server.id2 = ...
 ...
 ```
 
-* 每个 server 条目以换行符分隔。
+* 每个服务端条目以换行符分隔。
 * `server_type` 的值可以是 `participant` 或 `learner` ([learner](https://github.com/eBay/NuRaft/blob/master/docs/readonly_member.md) 不参与 leader 选举) 。
 * `server_priority` 是一个非负整数，用于指定[在 leader 选举中应优先选择哪些节点](https://github.com/eBay/NuRaft/blob/master/docs/leader_election_priority.md)。
-  优先级为 0 表示该 server 永远不会成为 leader。
+  优先级为 0 表示该服务端永远不会成为 leader。
 
 示例：
 
@@ -1423,48 +1434,60 @@ server.2=zoo2:9234;participant;1
 server.3=zoo3:9234;participant;1
 ```
 
-你可以使用 `reconfig` 命令来添加新服务器、移除现有服务器，以及调整现有服务器的优先级。以下是一些示例 (使用 `clickhouse-keeper-client`) ：
+你可以使用 `reconfig` 命令来添加新服务端、移除现有服务端，以及调整现有服务端的优先级。以下是一些示例 (使用 `clickhouse-keeper-client`) ：
 
 ```bash
-# 添加两个新服务器
+# Add two new servers
 reconfig add "server.5=localhost:123,server.6=localhost:234;learner"
-# 移除另外两个服务器
+# Remove two other servers
 reconfig remove "3,4"
-# 将现有服务器的优先级更改为 8
+# Change existing server priority to 8
 reconfig add "server.5=localhost:5123;participant;8"
 ```
 
 以下是 `kazoo` 的示例：
 
 ```python
-# 添加两台新服务器，移除另外两台服务器
+# Add two new servers, remove two other servers
 reconfig(joining="server.5=localhost:123,server.6=localhost:234;learner", leaving="3,4")
 
-# 将现有服务器的优先级更改为 8
+# Change existing server priority to 8
 reconfig(joining="server.5=localhost:5123;participant;8", leaving=None)
 ```
 
-`joining` 中的服务器应采用上文所述的 server 格式。各服务器条目之间应以逗号分隔。
-添加新服务器时，可以省略 `server_priority` (默认值为 1) 和 `server_type` (默认值
+`joining` 中的服务端应采用上文所述的服务端格式。各服务端条目之间应以逗号分隔。
+添加新服务端时，可以省略 `server_priority` (默认值为 1) 和 `server_type` (默认值
 为 `participant`) 。
 
-如果要更改现有服务器的优先级，请将该服务器及目标优先级一起添加到 `joining` 中。
-服务器主机、端口和类型必须与现有服务器配置相同。
+如果要更改现有服务端的优先级，请将该服务端及目标优先级一起添加到 `joining` 中。
+服务端主机、端口和类型必须与现有服务端配置相同。
 
-服务器会按照它们在 `joining` 和 `leaving` 中出现的顺序添加和移除。
+服务端会按照它们在 `joining` 和 `leaving` 中出现的顺序添加和移除。
 `joining` 中的所有更新都会先于 `leaving` 中的更新处理。
+
+如果请求在 `joining` 和 `leaving` 中同时列出了同一台服务端，或者执行后会移除以下任一项，该请求将被拒绝：
+
+* 所有当前服务端
+* 所有当前 participant
+* 最后一个优先级非零的当前 participant
+
+`joining` 中的服务端不算作当前服务端，因为它们未必能成功加入。
+若要替换最后一个优先级非零的 participant，请先在一个请求中添加新服务端，再在下一个请求中移除旧服务端。
+
+将当前 leader 的优先级设为 0 的请求同样会被拒绝，因为 NuRaft 不允许 leader 将自身优先级降为 0。
+请先让另一台服务端成为 leader，例如使用 [`ydld`](#four-letter-word-commands)。
 
 Keeper 重新配置的实现有一些注意事项：
 
 * 仅支持增量重新配置。带有非空 `new_members` 的请求会被拒绝。
 
   ClickHouse Keeper 的实现依赖 NuRaft API 动态更改成员关系。NuRaft 只能一次
-  添加一台服务器或移除一台服务器，每次只能处理一个。这意味着对配置的每次更改
+  添加一台服务端或移除一台服务端，每次只能处理一个。这意味着对配置的每次更改
   (`joining` 中的每一项、`leaving` 中的每一项) 都必须单独决定。因此不提供批量
   重新配置，因为这会对最终用户造成误导。
 
-  同样也无法更改服务器类型 (participant/learner) ，因为 NuRaft 不支持这一点，而
-  唯一的办法是先移除再添加服务器，这同样会造成误导。
+  同样也无法更改服务端类型 (participant/learner) ，因为 NuRaft 不支持这一点，而
+  唯一的办法是先移除再添加服务端，这同样会造成误导。
 
 * 不能使用返回的 `znodestat` 值。
 
@@ -1474,7 +1497,7 @@ Keeper 重新配置的实现有一些注意事项：
   作出这一决定是为了避免数据重复，因为 NuRaft 已经存储了该配置。
 
 * 与 ZooKeeper 不同，无法通过提交 `sync` 命令来等待集群重新配置完成。
-  新配置最终会生效，但不保证具体时间。
+  新配置*最终*会生效，但不保证具体时间。
 
 * `reconfig` 命令可能会因各种原因失败。你可以检查集群的状态，查看更新
   是否已应用。
@@ -1497,10 +1520,6 @@ Keeper 重新配置的实现有一些注意事项：
 
 虽然 ClickHouse Keeper 的目标是与 ZooKeeper 完全兼容，但仍有一些功能尚未实现 (不过相关开发仍在持续进行) ：
 
-* [`create`](https://zookeeper.apache.org/doc/r3.9.1/apidocs/zookeeper-server/org/apache/zookeeper/ZooKeeper.html#create\(java.lang.String,byte%5B%5D,java.util.List,org.apache.zookeeper.CreateMode,org.apache.zookeeper.data.Stat\)) 不支持返回 `Stat` 对象
-* [`create`](https://zookeeper.apache.org/doc/r3.9.1/apidocs/zookeeper-server/org/apache/zookeeper/ZooKeeper.html#create\(java.lang.String,byte%5B%5D,java.util.List,org.apache.zookeeper.CreateMode,org.apache.zookeeper.data.Stat\)) 不支持 [生存时间 (TTL)](https://zookeeper.apache.org/doc/r3.9.1/apidocs/zookeeper-server/org/apache/zookeeper/CreateMode.html#PERSISTENT_WITH_TTL)
-* [`addWatch`](https://zookeeper.apache.org/doc/r3.9.1/apidocs/zookeeper-server/org/apache/zookeeper/ZooKeeper.html#addWatch\(java.lang.String,org.apache.zookeeper.Watcher,org.apache.zookeeper.AddWatchMode\)) 不支持 [`PERSISTENT`](https://zookeeper.apache.org/doc/r3.9.1/apidocs/zookeeper-server/org/apache/zookeeper/AddWatchMode.html#PERSISTENT) 监听
-* 不支持 [`removeWatch`](https://zookeeper.apache.org/doc/r3.9.1/apidocs/zookeeper-server/org/apache/zookeeper/ZooKeeper.html#removeWatches\(java.lang.String,org.apache.zookeeper.Watcher,org.apache.zookeeper.Watcher.WatcherType,boolean\)) 和 [`removeAllWatches`](https://zookeeper.apache.org/doc/r3.9.1/apidocs/zookeeper-server/org/apache/zookeeper/ZooKeeper.html#removeAllWatches\(java.lang.String,org.apache.zookeeper.Watcher.WatcherType,boolean\))
-* 不支持 `setWatches`
+* 不支持在 TTL 节点下创建子节点，即使已启用 `create_ttl` 也不行。与 ZooKeeper 不同，Keeper 会对此类请求返回 `ZBADARGUMENTS`。
 * 不支持创建 [`CONTAINER`](https://zookeeper.apache.org/doc/r3.5.1-alpha/api/org/apache/zookeeper/CreateMode.html) 类型的 znode
 * 不支持 [`SASL 身份验证`](https://cwiki.apache.org/confluence/display/ZOOKEEPER/Zookeeper+and+SASL)

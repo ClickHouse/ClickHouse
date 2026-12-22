@@ -10,6 +10,7 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/TypeTree.h>
 
 #include <Columns/getLeastSuperColumn.h>
 #include <Columns/ColumnConst.h>
@@ -28,10 +29,10 @@
 #include <Storages/StorageDummy.h>
 
 #include <Interpreters/Context.h>
+#include <Interpreters/ExpressionContainsColumnMatcher.h>
+#include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTLiteral.h>
-
-#include <WindowFunctions/IWindowFunction.h>
 
 #include <Analyzer/Utils.h>
 #include <Analyzer/traverseQueryTree.h>
@@ -47,7 +48,6 @@
 #include <Analyzer/QueryTreeBuilder.h>
 #include <Analyzer/Passes/QueryAnalysisPass.h>
 #include <Analyzer/Passes/LogicalExpressionOptimizerPass.h>
-#include <Analyzer/WindowNode.h>
 
 #include <Core/Settings.h>
 
@@ -58,6 +58,10 @@
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
 #include <Processors/QueryPlan/LimitStep.h>
+#include <Common/VectorWithMemoryTracking.h>
+
+#include <deque>
+#include <unordered_map>
 
 namespace DB
 {
@@ -150,8 +154,47 @@ Block buildCommonHeaderForUnion(const SharedHeaders & queries_headers, SelectUni
     return common_header;
 }
 
+namespace
+{
+
+/// Collect a type together with all its nested types, in pre-order.
+DataTypes flattenTypeTree(const DataTypePtr & type)
+{
+    DataTypes result;
+    forEachInTypeTree(*type, [&](const IDataType & node) { result.push_back(node.getPtr()); });
+    return result;
+}
+
+/// IDataType::equals() ignores the canUnsignedBeSigned flag of DataTypeUInt64. A CAST converts a whole
+/// column, so it cannot drop the flag on one nested type and add it on another.
+bool convertingToCommonHeaderOnlyStripsSupertypeFlags(const DataTypePtr & branch_type, const DataTypePtr & target_type)
+{
+    /// Anything equals() can see is already converted by makeConvertingActions.
+    if (!branch_type->equals(*target_type))
+        return false;
+
+    DataTypes branch_types = flattenTypeTree(branch_type);
+    DataTypes target_types = flattenTypeTree(target_type);
+    if (branch_types.size() != target_types.size())
+        return false;
+
+    bool strips = false;
+    bool adds = false;
+    for (size_t i = 0; i < branch_types.size(); ++i)
+    {
+        const bool branch_flagged = isUInt64ThatCanBeInt64(branch_types[i]);
+        const bool target_flagged = isUInt64ThatCanBeInt64(target_types[i]);
+        strips |= branch_flagged && !target_flagged;
+        adds |= target_flagged && !branch_flagged;
+    }
+
+    return strips && !adds;
+}
+
+}
+
 void addConvertingToCommonHeaderActionsIfNeeded(
-    std::vector<std::unique_ptr<QueryPlan>> & query_plans,
+    VectorWithMemoryTracking<std::unique_ptr<QueryPlan>> & query_plans,
     const Block & union_common_header,
     SharedHeaders & query_plans_headers,
     ContextPtr context)
@@ -160,7 +203,25 @@ void addConvertingToCommonHeaderActionsIfNeeded(
     for (size_t i = 0; i < queries_size; ++i)
     {
         auto & query_node_plan = query_plans[i];
-        if (blocksHaveEqualStructure(*query_node_plan->getCurrentHeader(), union_common_header))
+        const auto & plan_header = *query_node_plan->getCurrentHeader();
+
+        /// blocksHaveEqualStructure() and makeConvertingActions() do not see the canUnsignedBeSigned flag.
+        bool needs_conversion = !blocksHaveEqualStructure(plan_header, union_common_header);
+        std::vector<size_t> positions_to_force_cast;
+        if (plan_header.columns() == union_common_header.columns())
+        {
+            for (size_t column = 0; column < union_common_header.columns(); ++column)
+            {
+                if (convertingToCommonHeaderOnlyStripsSupertypeFlags(
+                        plan_header.getByPosition(column).type, union_common_header.getByPosition(column).type))
+                {
+                    positions_to_force_cast.push_back(column);
+                    needs_conversion = true;
+                }
+            }
+        }
+
+        if (!needs_conversion)
             continue;
 
         auto actions_dag = ActionsDAG::makeConvertingActions(
@@ -171,6 +232,15 @@ void addConvertingToCommonHeaderActionsIfNeeded(
             false /*ignore_constant_values*/,
             false /*add_cast_columns*/,
             nullptr /*new_names*/);
+
+        auto & outputs = actions_dag.getOutputs();
+        for (size_t position : positions_to_force_cast)
+        {
+            const auto & target = union_common_header.getByPosition(position);
+            const auto & cast_node = actions_dag.addCast(*outputs[position], target.type, {}, context);
+            outputs[position] = &actions_dag.addAlias(cast_node, target.name);
+        }
+
         auto converting_step = std::make_unique<ExpressionStep>(query_node_plan->getCurrentHeader(), std::move(actions_dag));
         converting_step->setStepDescription("Conversion before UNION");
         query_node_plan->addStep(std::move(converting_step));
@@ -336,7 +406,8 @@ StorageLimits buildStorageLimits(const Context & context, const SelectQueryOptio
     if (!options.ignore_limits)
     {
         limits = getLimitsForStorage(settings, options);
-        leaf_limits = SizeLimits(settings[Setting::max_rows_to_read_leaf], settings[Setting::max_bytes_to_read_leaf], settings[Setting::read_overflow_mode_leaf]);
+        if (context.getClientInfo().distributed_depth > 0)
+            leaf_limits = SizeLimits(settings[Setting::max_rows_to_read_leaf], settings[Setting::max_bytes_to_read_leaf], settings[Setting::read_overflow_mode_leaf]);
     }
 
     return {limits, leaf_limits};
@@ -346,7 +417,7 @@ std::pair<ActionsDAG, CorrelatedSubtrees> buildActionsDAGFromExpressionNode(
     const QueryTreeNodePtr & expression_node,
     const ColumnsWithTypeAndName & input_columns,
     const PlannerContextPtr & planner_context,
-    const ColumnNodePtrWithHashSet & correlated_columns_set,
+    const ColumnNodePtrWithLocalHashSet & correlated_columns_set,
     bool use_column_identifier_as_action_node_name)
 {
     ActionsDAG action_dag(input_columns);
@@ -574,6 +645,59 @@ SelectQueryInfo buildSelectQueryInfo(const QueryTreeNodePtr & query_tree, const 
     return select_query_info;
 }
 
+NameSet getColumnsSelectableByTrivialQuery(
+    const StoragePtr & storage,
+    const StorageID & storage_id,
+    const ColumnsDescription & columns,
+    const ContextPtr & query_context)
+{
+    auto access = query_context->getAccess();
+    /// A grant on the exact name of a subcolumn (e.g. ``GRANT SELECT(`json.a`)``) takes precedence over its column
+    /// in the `SELECT` check (see `ColumnsDescription::getColumnNamesForSelectAccessCheck`), so such a subcolumn is
+    /// readable even without a grant on its column, and it is enough for a trivial query too.
+    /// Probe the raw rights so that probing does not pollute `used_privileges` of the query log.
+    const auto access_rights = access->getAccessRightsWithImplicit();
+    const auto * alias = storage ? storage->as<StorageAlias>() : nullptr;
+
+    /// Through an `Alias` the exact subcolumn grant can also be on a table of its chain, while the alias grants
+    /// its column or the whole table, so candidates are collected from every table of the chain.
+    std::vector<std::pair<String, String>> tables_to_probe{{storage_id.database_name, storage_id.table_name}};
+    if (alias)
+    {
+        auto chain = alias->getTargetChain();
+        tables_to_probe.insert(tables_to_probe.end(), chain.begin(), chain.end());
+    }
+
+    Names candidates;
+    NameSet seen;
+    for (const auto & column : columns)
+    {
+        if (seen.insert(column.name).second)
+            candidates.push_back(column.name);
+        for (const auto & [database, table] : tables_to_probe)
+            for (auto & subcolumn : columns.getSubcolumnsWithExplicitGrant(
+                     *access_rights, AccessType::SELECT, database, table, column.name))
+                if (seen.insert(subcolumn).second)
+                    candidates.push_back(std::move(subcolumn));
+    }
+
+    /// A candidate must be readable on the table itself, checked like a query that reads it, and an `Alias` also requires
+    /// it to be readable on every table of its chain, decided separately on each hop like `StorageAlias::read` does.
+    NameSet selectable;
+    for (const auto & name : candidates)
+        if (access->isGranted(
+                AccessType::SELECT,
+                storage_id.database_name,
+                storage_id.table_name,
+                columns.getColumnNamesForSelectAccessCheck({name}, query_context, storage_id).front()))
+            selectable.insert(name);
+
+    if (alias && !selectable.empty())
+        selectable = alias->filterColumnsSelectableThroughChain(query_context, columns, Names(selectable.begin(), selectable.end()));
+
+    return selectable;
+}
+
 NameSet checkAccessRights(
     const StoragePtr & storage,
     const StorageID & storage_id,
@@ -585,30 +709,16 @@ NameSet checkAccessRights(
     if (typeid_cast<const StorageDummy *>(storage.get()))
         return {};
 
+    if (isInsertedDataOfTableFunction(storage, storage_id, query_context))
+        return {};
+
     if (column_names.empty())
     {
-        NameSet accessible_columns;
         /** For a trivial queries like "SELECT count() FROM table", "SELECT 1 FROM table" access is granted if at least
           * one table column is accessible.
           */
-        auto access = query_context->getAccess();
-        const auto * alias = storage->as<StorageAlias>();
-        NameSet chain_granted;
-        if (alias)
-        {
-            Names all_columns;
-            all_columns.reserve(storage_snapshot->metadata->getColumns().size());
-            for (const auto & column : storage_snapshot->metadata->getColumns())
-                all_columns.push_back(column.name);
-            chain_granted = alias->filterColumnsGrantedThroughChain(query_context, AccessType::SELECT, all_columns);
-        }
-        for (const auto & column : storage_snapshot->metadata->getColumns())
-        {
-            /// An `Alias` also requires access to the selected column of its target table.
-            if (access->isGranted(AccessType::SELECT, storage_id.database_name, storage_id.table_name, column.name)
-                && (!alias || chain_granted.contains(column.name)))
-                accessible_columns.insert(column.name);
-        }
+        auto accessible_columns = getColumnsSelectableByTrivialQuery(
+            storage, storage_id, storage_snapshot->metadata->getColumns(), query_context);
 
         if (accessible_columns.empty())
         {
@@ -624,7 +734,16 @@ NameSet checkAccessRights(
     // `storage_id.hasDatabase()` can return false only on the initiator node.
     // Each shard will use the default database (in the case of cross-replication shards may have different defaults).
     if (storage_id.hasDatabase())
-        query_context->checkAccess(AccessType::SELECT, storage_id, column_names);
+    {
+        /// A query referencing a subcolumn (e.g. `t.a` for a `Tuple` column `t`) resolves to
+        /// the subcolumn name at the analyzer stage. Column-level grants, however, are stored
+        /// and checked against top-level storage column names only. Map each subcolumn name to
+        /// its parent storage column so that `GRANT SELECT(t)` implicitly covers `t.a`, `t.b`, etc.
+        query_context->checkAccess(
+            AccessType::SELECT,
+            storage_id,
+            storage_snapshot->getColumnNamesForSelectAccessCheck(column_names, query_context, storage_id));
+    }
 
     return {};
 }
@@ -692,7 +811,9 @@ static void checkAccessRightsForFilter(const QueryTreeNodePtr & filter_query_tre
 QueryTreeNodePtr buildFilterQueryTree(ASTPtr filter_expression,
         const TableExpressionNodePtr & table_expression,
         const ContextPtr & query_context,
-        bool check_access_rights)
+        bool view_source_in_subqueries,
+        bool check_access_rights,
+        bool allow_compound_table_identifier_qualification)
 {
     /// If the filter expression is a standalone subquery (e.g. ROW POLICY
     /// USING (SELECT 1)), wrap it with notEquals(<subquery>, 0) so that
@@ -712,13 +833,33 @@ QueryTreeNodePtr buildFilterQueryTree(ASTPtr filter_expression,
             make_intrusive<ASTLiteral>(Field(UInt8(0))));
     }
 
+    /// The expression is a predicate (or, for `parallel_replicas_custom_key`, a key) over the rows of a single table
+    /// expression, not a projection, so a column matcher (`*`, `t.*`, `COLUMNS(...)`) has no meaning in it: it would
+    /// only ever expand into the argument list of a function such as `ignore(*)`. Reject it deliberately, with a
+    /// clear diagnostic, instead of letting the analyzer fail on the missing table sources of such a scope. The
+    /// check descends into SQL UDF bodies, and skips subqueries, e.g. `x IN (SELECT * FROM allowed)`, which resolve
+    /// against their own tables.
+    if (const auto * matcher = findColumnMatcherInExpression(*filter_expression))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "Column matcher {} is not allowed in an expression over a single table (a row policy, `additional_table_filters`, "
+            "`additional_result_filter` or `parallel_replicas_custom_key`); list the columns explicitly. In expression {}",
+            matcher->formatForErrorMessage(),
+            filter_expression->formatForErrorMessage());
+
     auto filter_query_tree = buildQueryTree(filter_expression, query_context);
 
-    QueryAnalysisPass query_analysis_pass(table_expression);
+    /// The filter reads the source table only in its subqueries, which read the view source iff `view_source_in_subqueries`.
+    auto view_source = getViewSourceIfRead(query_context, view_source_in_subqueries);
+    QueryAnalysisPass query_analysis_pass(
+        table_expression, /*only_analyze_=*/ false, view_source, view_source_in_subqueries, allow_compound_table_identifier_qualification);
     query_analysis_pass.run(filter_query_tree, query_context);
 
     if (check_access_rights)
         checkAccessRightsForFilter(filter_query_tree, table_expression, query_context);
+
+    /// The inner query of an ordinary view reads the table itself, not the inserted block.
+    if (view_source)
+        replaceStorageInQueryTree(filter_query_tree, query_context, view_source);
 
     return filter_query_tree;
 }
@@ -730,7 +871,8 @@ FilterDAGInfo buildFilterInfo(ASTPtr filter_expression,
         bool check_access_rights)
 {
     const auto & query_context = planner_context->getQueryContext();
-    auto filter_query_tree = buildFilterQueryTree(std::move(filter_expression), table_expression, query_context, check_access_rights);
+    auto filter_query_tree = buildFilterQueryTree(
+        std::move(filter_expression), table_expression, query_context, planner_context->isViewSourceInSubqueries(), check_access_rights);
 
     return buildFilterInfo(
         std::move(filter_query_tree),
@@ -759,12 +901,12 @@ FilterDAGInfo buildFilterInfo(QueryTreeNodePtr filter_query_tree,
         table_expression_required_names_without_filter.insert(table_expression_names.begin(), table_expression_names.end());
     }
 
-    collectSourceColumns(filter_query_tree, planner_context, false /*keep_alias_columns*/);
+    collectSourceColumns(filter_query_tree, planner_context, /*keep_alias_columns=*/ false, /*select_added_columns=*/ false);
     collectSets(filter_query_tree, *planner_context);
 
     ActionsDAG filter_actions_dag;
 
-    ColumnNodePtrWithHashSet empty_correlated_columns_set;
+    ColumnNodePtrWithLocalHashSet empty_correlated_columns_set;
     PlannerActionsVisitor actions_visitor(planner_context, empty_correlated_columns_set, false /*use_column_identifier_as_action_node_name*/);
     auto [expression_nodes, correlated_subtrees] = actions_visitor.visit(filter_actions_dag, filter_query_tree);
     correlated_subtrees.assertEmpty("in row-policy and additional table filters");
@@ -804,6 +946,55 @@ ASTPtr parseAdditionalResultFilter(const Settings & settings)
     return additional_result_filter_ast;
 }
 
+bool makeFilterKeepHeader(ActionsDAG & dag, const Block & header, const ActionsDAG::Node * filter_node, String & filter_column_name)
+{
+    /// Inputs are matched to the header columns by name and position, as `ActionsDAG::updateHeader` does,
+    /// so a header with duplicate names gets one input per column.
+    std::unordered_map<std::string_view, std::deque<const ActionsDAG::Node *>> inputs_by_name;
+    for (const auto * input : dag.getInputs())
+        inputs_by_name[input->result_name].push_back(input);
+
+    ActionsDAG::NodeRawConstPtrs outputs;
+    outputs.reserve(header.columns() + 1);
+    bool filter_node_is_header_column = false;
+    for (const auto & column : header)
+    {
+        auto & inputs = inputs_by_name[column.name];
+        const ActionsDAG::Node * input = nullptr;
+        if (inputs.empty())
+        {
+            input = &dag.addInput(column.name, column.type);
+        }
+        else
+        {
+            input = inputs.front();
+            inputs.pop_front();
+        }
+
+        filter_node_is_header_column |= input == filter_node;
+        outputs.push_back(input);
+    }
+
+    if (!filter_node_is_header_column)
+    {
+        /// `FilterStep` finds the filter column by name, so a computed filter must not share its name
+        /// with a header column, e.g. a column aliased `greater(a, b)` next to the filter `a > b`.
+        if (header.has(filter_node->result_name))
+        {
+            size_t suffix = 0;
+            String unique_name = "__filter_0";
+            while (header.has(unique_name))
+                unique_name = "__filter_" + std::to_string(++suffix);
+            filter_node = &dag.addAlias(*filter_node, std::move(unique_name));
+        }
+        outputs.push_back(filter_node);
+    }
+
+    filter_column_name = filter_node->result_name;
+    dag.getOutputs() = std::move(outputs);
+    return !filter_node_is_header_column;
+}
+
 void appendSetsFromActionsDAG(const ActionsDAG & dag, UsefulSets & useful_sets)
 {
     for (const auto & node : dag.getNodes())
@@ -827,22 +1018,6 @@ void appendSetsFromActionsDAG(const ActionsDAG & dag, UsefulSets & useful_sets)
             }
         }
     }
-}
-
-std::optional<WindowFrame> extractWindowFrame(const FunctionNode & node)
-{
-    if (!node.isWindowFunction())
-        return {};
-    auto & window_node = node.getWindowNode()->as<WindowNode &>();
-    const auto & window_frame = window_node.getWindowFrame();
-    if (!window_frame.is_default)
-        return window_frame;
-    auto aggregate_function = node.getAggregateFunction();
-    if (const auto * win_func = dynamic_cast<const IWindowFunction *>(aggregate_function.get()))
-    {
-        return win_func->getDefaultFrame();
-    }
-    return {};
 }
 
 ActionsDAG::NodeRawConstPtrs getConjunctsList(ActionsDAG::Node * predicate)
@@ -879,23 +1054,45 @@ ActionsDAG::NodeRawConstPtrs getConjunctsList(ActionsDAG::Node * predicate)
     return conjuncts;
 }
 
-bool optimizePlanForExists(QueryPlan & query_plan)
+bool optimizePlanForExists(QueryPlan & query_plan, bool is_correlated)
 {
     auto * node = query_plan.getRootNode();
+    /// `arrayJoin` can make the result empty, so the plan is kept from the topmost such step.
+    QueryPlan::Node * changes_number_of_rows = nullptr;
+    bool ignored_changes_number_of_rows = false;
     while (true)
     {
-        if (typeid_cast<ExpressionStep *>(node->step.get()))
+        if (auto * expression = typeid_cast<ExpressionStep *>(node->step.get()))
         {
+            if (!changes_number_of_rows && !expression->getTransformTraits().preserves_number_of_rows)
+                changes_number_of_rows = node;
             node = node->children[0];
             continue;
         }
         if (auto * aggregation = typeid_cast<AggregatingStep *>(node->step.get()))
         {
             const auto & params = aggregation->getParams();
-            if (params.keys_size == 0 && !params.empty_result_for_aggregation_by_empty_set)
+            bool keyless_one_row = params.keys_size == 0 && !params.empty_result_for_aggregation_by_empty_set;
+            /// Decorrelation loses the row of an empty input of a keyless aggregate and applies `max_rows_to_group_by`
+            /// to all outer rows at once, so for a correlated subquery the steps above such an aggregate are ignored.
+            if (is_correlated && (keyless_one_row || params.max_rows_to_group_by != 0))
             {
-                /// Subquery will always produce at least one row
-                return true;
+                ignored_changes_number_of_rows |= changes_number_of_rows != nullptr;
+                changes_number_of_rows = nullptr;
+            }
+            /// A grouping set without keys returns a row for an empty input, like an aggregation without keys,
+            /// but an ignored step above could have removed that row.
+            bool always_one_row = keyless_one_row
+                || (!params.empty_result_for_aggregation_by_empty_set && !ignored_changes_number_of_rows
+                    && std::ranges::any_of(
+                        aggregation->getGroupingSetsParamsList(),
+                        [](const GroupingSetsParams & grouping_set) { return grouping_set.used_keys.empty(); }));
+            if (always_one_row)
+            {
+                /// Subquery will always produce at least one row.
+                if (!changes_number_of_rows)
+                    return true;
+                break;
             }
             node = node->children[0];
             continue;
@@ -914,6 +1111,9 @@ bool optimizePlanForExists(QueryPlan & query_plan)
         }
         break;
     }
+
+    if (changes_number_of_rows)
+        node = changes_number_of_rows;
 
     if (node != query_plan.getRootNode())
     {

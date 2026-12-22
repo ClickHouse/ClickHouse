@@ -60,33 +60,33 @@ public:
     static constexpr auto name = "UTMToGeo";
     static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionUTMToGeo>(); }
 
-    String getName() const override { return name; }
+    [[nodiscard]] String getName() const override { return name; }
 
-    size_t getNumberOfArguments() const override { return 4; }
-    bool useDefaultImplementationForConstants() const override { return true; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 4; }
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
 
     /// The default Nullable wrapper would execute the function on the values that Nullable columns hold at NULL
     /// rows (typically defaults such as the empty string), and the band validation would reject them before the
     /// null map is re-applied. Handle Nullable arguments explicitly instead: NULL rows are skipped, not validated.
-    bool useDefaultImplementationForNulls() const override { return false; }
+    [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
 
     /// The Dynamic and Variant adaptors default to useDefaultImplementationForNulls, but disabling them here is
     /// unnecessary: the adaptors dispatch on the concrete types held inside the column and handle NULL rows
     /// themselves, and this function accepts Nullable arguments anyway. Keep them enabled so that Dynamic and
     /// Variant arguments still dispatch to the matching alternative.
-    bool useDefaultImplementationForDynamic() const override { return true; }
-    bool useDefaultImplementationForVariant() const override { return true; }
+    [[nodiscard]] bool useDefaultImplementationForDynamic() const override { return true; }
+    [[nodiscard]] bool useDefaultImplementationForVariant() const override { return true; }
 
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
-    DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
         bool has_nullable = false;
         ColumnsWithTypeAndName nested_arguments = arguments;
         for (auto & argument : nested_arguments)
         {
             if (argument.type && argument.type->onlyNull())
-                return std::make_shared<DataTypeNullable>(std::make_shared<DataTypeNothing>());
+                return make_intrusive<DataTypeNullable>(make_intrusive<DataTypeNothing>());
             if (argument.type && argument.type->isNullable())
             {
                 has_nullable = true;
@@ -103,13 +103,13 @@ public:
                 "(U)Int* (0 or 1) or String/FixedString (MGRS band letter)"}};
         validateFunctionArguments(*this, nested_arguments, mandatory_args);
 
-        DataTypePtr result = std::make_shared<DataTypeTuple>(
-            DataTypes{std::make_shared<DataTypeFloat64>(), std::make_shared<DataTypeFloat64>()},
+        DataTypePtr result = make_intrusive<DataTypeTuple>(
+            DataTypes{make_intrusive<DataTypeFloat64>(), make_intrusive<DataTypeFloat64>()},
             Strings{"longitude", "latitude"});
         return has_nullable ? makeNullable(result) : result;
     }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
     {
         /// A NULL literal among the arguments makes the whole result NULL.
         if (result_type->onlyNull())
@@ -128,17 +128,19 @@ public:
                 columns[arg] = &nullable->getNestedColumn();
                 if (!result_null_map)
                     result_null_map = ColumnUInt8::create(input_rows_count, UInt8(0));
-                auto & result_null_map_data = result_null_map->getData();
-                const auto & null_map = nullable->getNullMapData();
-                for (size_t i = 0; i < input_rows_count; ++i)
-                    result_null_map_data[i] |= null_map[i];
+                if (auto null_map = nullable->tryGetNullMapData())
+                {
+                    auto & result_null_map_data = result_null_map->getData();
+                    for (size_t i = 0; i < input_rows_count; ++i)
+                        result_null_map_data[i] |= (*null_map)[i];
+                }
             }
         }
 
         const IColumn * easting_column = columns[0];
         const IColumn * northing_column = columns[1];
-        const IColumn * zone_column = columns[2];
-        const IColumn * hemisphere_column = columns[3];
+        const ColumnPtr zone_column = clampIntegerColumnToInt64(columns[2]->getPtr());
+        const ColumnPtr hemisphere_column = clampIntegerColumnToInt64(columns[3]->getPtr());
 
         /// The hemisphere is given either as an integer flag or as the MGRS latitude band letter returned by `geoToUTM`.
         const bool hemisphere_is_band = isStringOrFixedString(*removeNullable(arguments[3].type));

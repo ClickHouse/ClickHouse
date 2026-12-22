@@ -1,18 +1,20 @@
 #pragma once
 
+#include <Core/Types_fwd.h>
 #include <Parsers/ASTQueryWithOnCluster.h>
 #include <Parsers/IAST.h>
 
 namespace Poco::JSON { class Object; }
 #include <Parsers/SyncReplicaMode.h>
-#include <Server/ServerType.h>
+#include <Common/ServerType.h>
 #include <base/EnumReflection.h>
 
 #include "config.h"
 
 #if USE_XRAY
-#include <Interpreters/InstrumentationManager.h>
+#include <Parsers/InstrumentationTypes.h>
 #include <variant>
+#include <Common/VectorWithMemoryTracking.h>
 #endif
 
 namespace DB
@@ -33,6 +35,7 @@ public:
         PREWARM_PRIMARY_INDEX_CACHE,
         CLEAR_MARK_CACHE,
         CLEAR_PRIMARY_INDEX_CACHE,
+        CLEAR_STATISTICS_CACHE,
         CLEAR_UNCOMPRESSED_CACHE,
         CLEAR_INDEX_MARK_CACHE,
         CLEAR_INDEX_UNCOMPRESSED_CACHE,
@@ -41,14 +44,17 @@ public:
         CLEAR_TEXT_INDEX_HEADER_CACHE,
         CLEAR_TEXT_INDEX_POSTINGS_CACHE,
         CLEAR_TEXT_INDEX_CACHES,
+        CLEAR_COLUMNS_CACHE,
         CLEAR_MMAP_CACHE,
         CLEAR_QUERY_CONDITION_CACHE,
+        CLEAR_AI_CALL_RESULT_CACHE,
         CLEAR_ENCRYPTION_HEADERS_CACHE,
         CLEAR_QUERY_CACHE,
         CLEAR_COMPILED_EXPRESSION_CACHE,
         CLEAR_ICEBERG_METADATA_CACHE,
         CLEAR_PAIMON_METADATA_CACHE,
         CLEAR_PARQUET_METADATA_CACHE,
+        CLEAR_VORTEX_METADATA_CACHE,
         CLEAR_POINT_IN_POLYGON_CACHE,
         CLEAR_FILESYSTEM_CACHE,
         CLEAR_DISTRIBUTED_CACHE,
@@ -70,6 +76,10 @@ public:
         DROP_REPLICA,
         DROP_DATABASE_REPLICA,
         DROP_CATALOG_REPLICA,
+        DROP_AMBER_NODE,
+        ALLOCATE_AMBER_VOLUME,
+        CREATE_AMBER_VOLUME,
+        DROP_AMBER_VOLUME,
         JEMALLOC_PURGE,
         JEMALLOC_ENABLE_PROFILE,
         JEMALLOC_DISABLE_PROFILE,
@@ -155,6 +165,7 @@ public:
         INSTRUMENT_ADD,
         INSTRUMENT_REMOVE,
         RESET_DDL_WORKER,
+        RESET_FILELOG,
         STOP_ALL_BACKGROUND,
         START_ALL_BACKGROUND,
         PAUSE_ALL_BACKGROUND,
@@ -174,7 +185,6 @@ public:
 
     ASTPtr database;
     ASTPtr table;
-    bool if_exists = false;
     ASTPtr query_settings;
 
     String getDatabase() const;
@@ -190,18 +200,34 @@ public:
     String full_replica_zk_path;
     String replica_zk_path;
     bool is_drop_whole_replica{};
+    bool if_exists = false;
+    bool distributed_cache_drop_connections = false;
     bool with_tables{false};
+
+    /// SYSTEM RESET FILELOG ... FILE 'name' [OFFSET n | TO END]
+    bool filelog_to_end = false;
+    std::optional<String> filelog_file;
+    std::optional<UInt64> filelog_offset;
+
     String storage_policy;
     String volume;
     String disk;
     UInt64 seconds{};
     UInt64 untracked_memory_size{};
+    struct AmberParams
+    {
+        String node_name;
+        UInt64 cluster_id{};
+        UInt64 volume_id{};
+        UInt64 shard_count{};
+        UInt64 segment_count{};
+    };
+    std::shared_ptr<const AmberParams> amber_params;
 
     std::optional<String> query_result_cache_tag;
 
     String filesystem_cache_name;
     String distributed_cache_server_id;
-    bool distributed_cache_drop_connections = false;
 
     std::string key_to_drop;
     std::optional<size_t> offset_to_drop;
@@ -231,9 +257,9 @@ public:
 
     SyncReplicaMode sync_replica_mode = SyncReplicaMode::DEFAULT;
 
-    std::vector<String> src_replicas;
+    Strings src_replicas;
 
-    std::vector<std::pair<String, String>> tables;
+    VectorWithMemoryTracking<std::pair<String, String>> tables;
 
     ServerType server_type;
 
@@ -244,7 +270,7 @@ public:
     String instrumentation_handler_name;
     Instrumentation::EntryType instrumentation_entry_type{};
     std::optional<std::variant<UInt64, Instrumentation::All, String>> instrumentation_point;
-    std::vector<InstrumentArgument> instrumentation_arguments;
+    VectorWithMemoryTracking<InstrumentArgument> instrumentation_arguments;
     String instrumentation_subquery;
 #endif
 
@@ -274,10 +300,7 @@ public:
         return res;
     }
 
-    ASTPtr getRewrittenASTWithoutOnCluster(const WithoutOnClusterASTRewriteParams & params) const override
-    {
-        return removeOnCluster<ASTSystemQuery>(clone(), params.default_database);
-    }
+    ASTPtr getRewrittenASTWithoutOnCluster(const WithoutOnClusterASTRewriteParams & params) const override;
 
     QueryKind getQueryKind() const override { return QueryKind::System; }
 
