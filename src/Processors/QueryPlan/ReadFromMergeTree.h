@@ -367,6 +367,41 @@ public:
         return join_runtime_filters_for_index_analysis;
     }
 
+    /// What the JOIN runtime filters of a read prune at read time, in the form `MergeTreeSkipIndexReader` takes: the
+    /// granules by the primary key, by the `minmax`, `set` and `bloom_filter` skip indexes on the join keys, and by the
+    /// global row index.
+    struct RuntimeFilterPruning
+    {
+        /// The predicate on the join keys, for the primary key and the skip indexes.
+        std::function<const ActionsDAG::Node *(ActionsDAG &)> key_predicate_builder;
+        bool prune_primary_key = false;
+        MergeTreeIndices skip_indexes;
+        std::function<bool(const IMergeTreeIndex &)> skip_index_filter;
+        /// The predicate on the global row index, for `MergeTreeSkipIndexReader::setGlobalRowIndexPruning`. Unset if
+        /// not pruned this way.
+        std::function<const ActionsDAG::Node *(ActionsDAG &)> global_row_index_predicate_builder;
+        /// For `MergeTreeSkipIndexReader::setRuntimeFiltersReadyCheck`: whether all the filters that prune are ready.
+        /// Unset if nothing is pruned.
+        std::function<bool()> filters_ready;
+
+        [[nodiscard]] bool prunesAnything() const
+        {
+            return prune_primary_key || !skip_indexes.empty() || global_row_index_predicate_builder;
+        }
+    };
+
+    /// The pruning by the JOIN runtime filters `descriptors` of `lookup`. Prunes by the skip indexes only with
+    /// `use_skip_indexes`, and by the global row index only with `part_starting_offsets_known`. The caller checks that
+    /// the indexes describe the values the query reads (no pending mutations, patch parts or masking policies).
+    static RuntimeFilterPruning makeRuntimeFilterPruning(
+        const RuntimeFilterLookupPtr & lookup,
+        const VectorWithMemoryTracking<RuntimeFilterIndexAnalysisDescriptor> & descriptors,
+        const StorageMetadataPtr & metadata,
+        const MergeTreeSettings & storage_settings,
+        bool use_skip_indexes,
+        bool part_starting_offsets_known,
+        const ContextPtr & local_context);
+
     static AnalysisResultPtr selectRangesToRead(
         const RangesInDataParts & parts,
         MergeTreeData::MutationsSnapshotPtr mutations_snapshot,
