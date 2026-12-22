@@ -34,9 +34,10 @@ namespace
     const String DEFAULT_OUTPUT_FORMAT = "CSV";
 }
 
-InputFormatErrorsLogger::InputFormatErrorsLogger(const ContextPtr & context) : max_block_size(context->getSettingsRef()[Setting::max_block_size])
+InputFormatErrorsLogger::InputFormatErrorsLogger(const ContextPtr & context_)
+    : context(context_), max_block_size(context->getSettingsRef()[Setting::max_block_size])
 {
-    String output_format = context->getSettingsRef()[Setting::errors_output_format];
+    output_format = context->getSettingsRef()[Setting::errors_output_format];
     if (!FormatFactory::instance().isOutputFormat(output_format))
         output_format = DEFAULT_OUTPUT_FORMAT;
     if (context->hasInsertionTable())
@@ -70,15 +71,6 @@ InputFormatErrorsLogger::InputFormatErrorsLogger(const ContextPtr & context) : m
         errors_file_path = path_in_setting;
     }
 
-    /// Through `pathFromString`: the narrow `fs::path` constructor decodes through the active code
-    /// page on Windows, so it would probe another name than the one `WriteBufferFromFile` opens - and
-    /// truncate an existing log instead of writing next to it.
-    while (fs::exists(pathFromString(errors_file_path)))
-    {
-        errors_file_path += "_new";
-    }
-    write_buf = std::make_shared<WriteBufferFromFile>(errors_file_path);
-
     header = Block{
         {make_intrusive<DataTypeDateTime>(), "time"},
         {make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()), "database"},
@@ -87,13 +79,27 @@ InputFormatErrorsLogger::InputFormatErrorsLogger(const ContextPtr & context) : m
         {make_intrusive<DataTypeString>(), "reason"},
         {make_intrusive<DataTypeString>(), "raw_data"}};
     errors_columns = header.cloneEmptyColumns();
+}
 
+void InputFormatErrorsLogger::openErrorsFile()
+{
+    /// Through `pathFromString`: the narrow `fs::path` constructor decodes through the active code
+    /// page on Windows, so it would probe another name than the one `WriteBufferFromFile` opens - and
+    /// truncate an existing log instead of writing next to it.
+    const String base_path = errors_file_path;
+    for (size_t suffix = 1; fs::exists(pathFromString(errors_file_path)); ++suffix)
+        errors_file_path = fmt::format("{}_{}", base_path, suffix);
+
+    write_buf = std::make_shared<WriteBufferFromFile>(errors_file_path);
     writer = context->getOutputFormat(output_format, *write_buf, header);
 }
 
 
 InputFormatErrorsLogger::~InputFormatErrorsLogger()
 {
+    if (!writer)
+        return;
+
     try
     {
         if (!errors_columns[0]->empty())
@@ -110,6 +116,10 @@ InputFormatErrorsLogger::~InputFormatErrorsLogger()
 
 void InputFormatErrorsLogger::logErrorImpl(ErrorEntry entry)
 {
+    /// Not in `writeErrors`: the destructor calls it too and would swallow a failure to open the file.
+    if (!writer)
+        openErrorsFile();
+
     errors_columns[0]->insert(entry.time);
     database.empty() ? errors_columns[1]->insertDefault() : errors_columns[1]->insert(database);
     table.empty() ? errors_columns[2]->insertDefault() : errors_columns[2]->insert(table);

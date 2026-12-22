@@ -1555,6 +1555,8 @@ Path of the file used to record errors while reading text formats (CSV, TSV).
 
 On the server, the file must be inside the `user_files` directory, and a relative path is resolved against it.
 
+The file is created when the first error is recorded. If it already exists, a numeric suffix is added to the name: `errors.csv_1`, `errors.csv_2`, and so on.
+
 Since version 26.12, a query that writes the file requires the `WRITE ON FILE` grant and is refused in readonly mode
 (`readonly` above 0, which every HTTP GET request implies), as for `rename_files_after_processing`.
 
