@@ -464,7 +464,6 @@ void collectUsedNames(const QueryTreeNodePtr & node, NameSet & used_names)
         collectUsedNames(child, used_names);
 }
 
-/// The size of the replacement of `substituteIdentifier`, charged for each copy of it.
 struct ReplacementCharge
 {
     size_t replacement_size;
