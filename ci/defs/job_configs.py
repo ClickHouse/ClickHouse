@@ -797,8 +797,6 @@ class JobConfigs:
             # and SanitizerCoverage, and that image's allocated sections already exceed
             # 2 GiB - out of reach of x86-64's 32-bit displacements, which lld cannot
             # repair with thunks, while aarch64 addresses +-4 GiB and does thunk calls.
-            # The ~94 GiB of build output also does not fit the ~135 GiB free on
-            # `amd-large` (`m7i.8xlarge`).
             runs_on=RunnerLabels.ARM_MEDIUM_CPU,
         ),
         Job.ParamSet(
