@@ -153,7 +153,7 @@ private:
     }
 
     /// The one node that has `node_index` as an input.
-    size_t consumerOf(size_t node_index, const Place & place) const
+    [[nodiscard]] size_t consumerOf(size_t node_index, const Place & place) const
     {
         const auto & consumers_of_node = consumers[node_index];
         if (consumers_of_node.empty())
@@ -217,7 +217,7 @@ private:
         throw Exception(ErrorCodes::LOGICAL_ERROR, "The read node '{}' of a plan document has an input", node.id);
     }
 
-    ColumnNames namesAboveProject(const Node & node, const ColumnNames & names, const Place & place) const
+    [[nodiscard]] ColumnNames namesAboveProject(const Node & node, const ColumnNames & names, const Place & place) const
     {
         ColumnNames result;
         for (const auto & text : node.columns)
@@ -257,7 +257,7 @@ private:
 
     /// The pairs of columns that the `on` expression of the join compares with an equality, which `AND` joins to the
     /// other conditions.
-    VectorWithMemoryTracking<std::pair<String, String>> equalColumnsOf(const Node & join) const
+    [[nodiscard]] VectorWithMemoryTracking<std::pair<String, String>> equalColumnsOf(const Node & join) const
     {
         ParserExpression parser;
         ASTs conjuncts;

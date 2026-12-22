@@ -363,7 +363,7 @@ private:
                 && std::ranges::none_of(lambda_scopes, [&](const auto & scope) { return has_argument(scope, name); });
         };
 
-        const String base = isValidIdentifier(plan_name) ? plan_name : "x";
+        String base = isValidIdentifier(plan_name) ? plan_name : "x";
         if (is_free(base))
             return base;
         for (size_t number = 2;; ++number)
@@ -1496,7 +1496,7 @@ private:
     }
 
     /// The node of `relation`, or the node below the exchanges when it is an exchange.
-    const Node & operatorBelowExchanges(const Relation & relation) const
+    [[nodiscard]] const Node & operatorBelowExchanges(const Relation & relation) const
     {
         size_t index = relation.node;
         while (document.nodes[index].kind == NodeKind::Exchange)
@@ -1505,7 +1505,7 @@ private:
     }
 
     /// The `partial` aggregate node below `input`, with only exchanges between them.
-    const Node & findPartialAggregate(const Relation & input) const
+    [[nodiscard]] const Node & findPartialAggregate(const Relation & input) const
     {
         const auto & node = operatorBelowExchanges(input);
         if (!isPartial(node, NodeKind::Aggregate))

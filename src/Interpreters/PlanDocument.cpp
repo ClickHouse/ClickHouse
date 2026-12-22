@@ -33,13 +33,13 @@ using JSONObjectPtr = Poco::JSON::Object::Ptr;
 class FieldReader
 {
 public:
-    FieldReader(JSONObjectPtr object_, String what_)
-        : object(std::move(object_))
+    FieldReader(const JSONObjectPtr & object_, String what_)
+        : object(object_)
         , what(std::move(what_))
     {
     }
 
-    bool has(const String & name) const { return object->has(name); }
+    [[nodiscard]] bool has(const String & name) const { return object->has(name); }
 
     String getString(const String & name)
     {

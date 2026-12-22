@@ -1056,7 +1056,7 @@ private:
         return plan_name_of_key;
     }
 
-    Names checkedSortElements(const Node & node) const
+    [[nodiscard]] Names checkedSortElements(const Node & node) const
     {
         Names sort_elements;
         for (const auto & text : node.sort_by)
@@ -1069,7 +1069,7 @@ private:
 
     /// The partial node of the final sort node at `index`. Checks that the two nodes describe one sort and that the
     /// exchanges between them keep the order of the rows.
-    size_t findPartialSort(size_t index) const
+    [[nodiscard]] size_t findPartialSort(size_t index) const
     {
         const auto & node = document.nodes[index];
         const size_t partial_index = findPartialNode(index, "sort");
@@ -1143,7 +1143,7 @@ private:
 
     /// The text of the `OVER` clause of a window node. The frame is checked on its own: a text that also has
     /// `PARTITION BY` or `ORDER BY` is not a frame.
-    String checkedWindowDefinition(const Node & node) const
+    [[nodiscard]] String checkedWindowDefinition(const Node & node) const
     {
         Names parts;
         if (!node.keys.empty())
@@ -1173,7 +1173,7 @@ private:
     }
 
     /// The calls of the window functions of the node, each with the `OVER` clause and its alias.
-    Names checkedWindowFunctions(const Node & node, const String & window_definition, const Block & input_header) const
+    [[nodiscard]] Names checkedWindowFunctions(const Node & node, const String & window_definition, const Block & input_header) const
     {
         const auto & settings = context->getSettingsRef();
         Names functions;
@@ -1205,7 +1205,7 @@ private:
     }
 
     /// The sort that a window node needs from its input: the partition keys, then the order elements.
-    Names sortOfWindow(const Node & node) const
+    [[nodiscard]] Names sortOfWindow(const Node & node) const
     {
         Names elements;
         for (const auto & key : checkedExpressions(node.keys, node, "a partition key"))
@@ -1220,7 +1220,7 @@ private:
     /// its rows: the rows then go from one window to the next, as in the plan of a query. Each thread gets whole
     /// partitions of the lower window. They are whole partitions of this node too only when the lower window has no
     /// more partition keys than this node: its keys are then the first keys of this node.
-    bool takesOrderOfInput(const Node & node) const
+    [[nodiscard]] bool takesOrderOfInput(const Node & node) const
     {
         if (!node.sorted_input)
             return false;
@@ -1240,7 +1240,7 @@ private:
         return true;
     }
 
-    bool givesOrderToWindowAbove(size_t index) const
+    [[nodiscard]] bool givesOrderToWindowAbove(size_t index) const
     {
         return std::ranges::any_of(document.nodes, [&](const Node & upper)
         {

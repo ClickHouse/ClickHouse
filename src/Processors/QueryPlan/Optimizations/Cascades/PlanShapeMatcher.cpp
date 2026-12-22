@@ -583,7 +583,8 @@ private:
     }
 
     /// For a group that the split of an operator in two phases added.
-    std::optional<Places> placesOfPartialOperatorInput(GroupId group_id, const GroupExpression & alternative, size_t node) const
+    [[nodiscard]] std::optional<Places> placesOfPartialOperatorInput(
+        GroupId group_id, const GroupExpression & alternative, size_t node) const
     {
         const auto operator_input = input_of_partial_operator.find(group_id);
         if (operator_input == input_of_partial_operator.end())
