@@ -1112,8 +1112,26 @@ void InterpreterDropQuery::executeDropQuery(ASTDropQuery::Kind kind, ContextPtr 
                                             const StorageID & target_table_id, bool sync, bool ignore_sync_setting, bool need_ddl_guard,
                                             bool propagate_metadata_transaction)
 {
-    auto ddl_guard = (need_ddl_guard ? DatabaseCatalog::instance().getDDLGuard(target_table_id.database_name, target_table_id.table_name, nullptr) : nullptr);
-    if (DatabaseCatalog::instance().tryGetTable(target_table_id, current_context))
+    auto & catalog = DatabaseCatalog::instance();
+    DDLGuardPtr ddl_guard;
+    if (need_ddl_guard)
+    {
+        /// The caller holds the guard of its own table, which can sort after this one, and `RENAME` takes guards in the
+        /// order of names: so the wait is bounded, unless lock timeouts are disabled. The table is dropped only if it
+        /// still has the name it is dropped by.
+        auto table = catalog.tryGetTable(target_table_id, current_context);
+        if (!table)
+            return;
+        const auto & lock_acquire_timeout = current_context->getSettingsRef()[Setting::lock_acquire_timeout];
+        if (lock_acquire_timeout.totalMilliseconds() == 0)
+            ddl_guard = catalog.getDDLGuard(target_table_id.database_name, target_table_id.table_name, nullptr);
+        else
+            ddl_guard = catalog.getDDLGuardForStorage(table, lock_acquire_timeout);
+        auto guarded_id = table->getStorageID();
+        if (guarded_id.database_name != target_table_id.database_name || guarded_id.table_name != target_table_id.table_name)
+            return;
+    }
+    if (catalog.tryGetTable(target_table_id, current_context))
     {
         /// We create and execute `drop` query for internal table.
         auto drop_query = make_intrusive<ASTDropQuery>();
