@@ -68,24 +68,19 @@ wait_stale()
     exit 1
 }
 
+inner_table=""
+
+# Resume only the replicas paused by this test: other tests running on the same server can keep theirs paused.
+# The tables are dropped together with the database of the test.
 cleanup()
 {
-    ${CLICKHOUSE_CLIENT} --query="SYSTEM START REPLICATION QUEUES" >/dev/null 2>&1 || true
-    ${CLICKHOUSE_CLIENT} --query="
-        SELECT name FROM system.tables WHERE database = currentDatabase() AND engine IN ('Distributed', 'View', 'MaterializedView')
-        ORDER BY engine, name DESC" 2>/dev/null | while read -r table; do
-        ${CLICKHOUSE_CLIENT} --query="DROP TABLE IF EXISTS \`${table}\` SYNC" >/dev/null 2>&1 || true
-    done
-    ${CLICKHOUSE_CLIENT} -n --query="
-        DROP TABLE IF EXISTS mv_target SYNC;
-        DROP TABLE IF EXISTS mv_source SYNC;
-        DROP TABLE IF EXISTS replicated2 SYNC;
-        DROP TABLE IF EXISTS replicated1 SYNC;" >/dev/null 2>&1 || true
+    ${CLICKHOUSE_CLIENT} --query="SYSTEM START REPLICATION QUEUES replicated2" >/dev/null 2>&1 || true
+    if [[ -n "${inner_table}" ]]; then
+        ${CLICKHOUSE_CLIENT} --query="SYSTEM START REPLICATION QUEUES \`${inner_table}\`" >/dev/null 2>&1 || true
+    fi
 }
 
 trap cleanup EXIT
-
-cleanup
 
 ${CLICKHOUSE_CLIENT} -n --query="
     CREATE TABLE replicated1 (n UInt64)
@@ -138,6 +133,22 @@ expect_success "[lazy] distributed_two_replicas_view_replicated2" \
     --fallback_to_stale_replicas_for_distributed_queries=1 \
     --max_replica_delay_for_distributed_queries=1 \
     --query="SELECT count() FROM distributed_two_replicas_view_replicated2"
+
+# ── View calling a parameterized view ────────────────────────────────────────
+# A call of a parameterized view is written as a table function, so it is not among the
+# referential dependencies of the view that calls it. The call is qualified: an unqualified one
+# is resolved in the current database, which is not the database of the test on the remote path.
+
+${CLICKHOUSE_CLIENT} -n --query="
+    CREATE VIEW parameterized_view_replicated2 AS SELECT n FROM replicated2 WHERE n >= {x:UInt64};
+
+    CREATE VIEW view_parameterized_view_replicated2 AS SELECT n FROM ${CLICKHOUSE_DATABASE}.parameterized_view_replicated2(x = 0);
+
+    CREATE TABLE distributed_view_parameterized_view_replicated2 AS replicated2
+        ENGINE = Distributed('test_shard_localhost', currentDatabase(), 'view_parameterized_view_replicated2');"
+
+expect_stale_error "[local] distributed_view_parameterized_view_replicated2" "${local_settings[@]}" --query="SELECT count() FROM distributed_view_parameterized_view_replicated2"
+expect_stale_error "[remote] distributed_view_parameterized_view_replicated2" "${remote_settings[@]}" --query="SELECT count() FROM distributed_view_parameterized_view_replicated2"
 
 # ── Materialized view with a stale inner table and a non-replicated source ───
 # Reading a materialized view reads its target, so the stale inner table must be detected
