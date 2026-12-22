@@ -216,6 +216,7 @@ add_contrib (aws-cmake
 )
 
 add_contrib (simdjson-cmake simdjson)
+add_contrib (z3-cmake z3)
 add_contrib (rapidjson-cmake rapidjson)
 add_contrib (fastops-cmake fastops)
 add_contrib (liburing-cmake liburing)

@@ -1022,6 +1022,10 @@ if (TARGET ch_contrib::usearch)
     target_link_libraries(dbms PUBLIC ch_contrib::usearch)
 endif()
 
+if (TARGET ch_contrib::z3)
+    target_link_libraries(dbms PRIVATE ch_contrib::z3)
+endif()
+
 if (TARGET ch_contrib::prometheus_protobufs)
     target_link_libraries(dbms PUBLIC ch_contrib::prometheus_protobufs)
 endif()
