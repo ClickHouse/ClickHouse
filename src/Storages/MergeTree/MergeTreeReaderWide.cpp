@@ -1126,7 +1126,7 @@ void MergeTreeReaderWide::addStreams(
         kind.absent_from_part = true;
 }
 
-NameSet MergeTreeReaderWide::getStreamsOfDroppedColumns() const
+NameSet MergeTreeReaderWide::getStreamsOfDroppedColumns()
 {
     if (!alter_conversions || data_part_info_for_read->isProjectionPart())
         return {};
@@ -1145,6 +1145,16 @@ NameSet MergeTreeReaderWide::getStreamsOfDroppedColumns() const
     if (!data_part)
         return {};
 
+    /// Without recorded substreams the streams of a dynamic structure (`JSON` paths, `Dynamic` variants) depend on
+    /// the data and are not enumerated, so all streams named after such a column are hidden, see `getStreamName`.
+    const auto & columns_substreams = data_part->getColumnsSubstreams();
+    for (const auto & column_name : dropped_columns)
+    {
+        auto column = data_part_info_for_read->getColumns().tryGetByName(column_name);
+        if (column && column->type->hasDynamicStructure() && !columns_substreams.tryGetColumnSubstreams(column_name))
+            stream_prefixes_of_dropped_columns.push_back(escapeForFileName(column_name));
+    }
+
     const auto & checksums = data_part_info_for_read->getChecksums();
     auto stream_counts = data_part->getStreamCounts(checksums, data_part->getColumns().getNames());
 
@@ -1162,6 +1172,14 @@ std::optional<String> MergeTreeReaderWide::getStreamName(
         name_and_type, substream_path, DATA_FILE_EXTENSION, data_part_info_for_read->getChecksums(), storage_settings);
     if (stream_name && streams_of_dropped_columns.contains(*stream_name))
         return {};
+
+    if (stream_name && !stream_prefixes_of_dropped_columns.empty())
+    {
+        auto file_name = ISerialization::getFileNameForStream(name_and_type, substream_path, ISerialization::StreamFileNameSettings(*storage_settings));
+        for (const auto & prefix : stream_prefixes_of_dropped_columns)
+            if (file_name == prefix || (file_name.starts_with(prefix) && file_name[prefix.size()] == '.'))
+                return {};
+    }
     return stream_name;
 }
 
