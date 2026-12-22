@@ -161,7 +161,12 @@ public:
     void flushAndPrepareForShutdown() override;
     void shutdown(bool is_drop) override;
 
-    std::string getName() const override { return "SimpleReplicated" + merging_params.getModeName() + "MergeTree"; }
+    std::string getName() const override { return getEngineName(); }
+    /// The name of the table engine. It is not virtual, so it can be used in the constructor.
+    [[nodiscard]] std::string getEngineName() const
+    {
+        return (part_replicas_layout == PartReplicasLayout::InChildNodes ? "Distributed" : "SimpleReplicated") + merging_params.getModeName() + "MergeTree";
+    }
 
     bool supportsParallelInsert() const override { return true; }
     bool supportsReplication() const override { return true; }
@@ -673,6 +678,8 @@ protected:
     /// Removes the ephemeral nodes of the replica if the session is still alive.
     virtual void deactivateReplica();
     void partialShutdown();
+    /// The part of `partialShutdown` that does not depend on the engine: the replica stops following the state in Keeper.
+    void stopSynchronization();
 
     void syncTask();
     void cleanupTask();
@@ -727,6 +734,8 @@ protected:
     virtual void syncReplicasWithKeeper(const zkutil::ZooKeeperPtr & /*zookeeper*/) {}
     /// It is called at the end of `syncWithKeeper`.
     virtual void onSyncedWithKeeper(const zkutil::ZooKeeperPtr & /*zookeeper*/) {}
+    /// Fills what the entry of a part that this replica has written tells besides the value, see `PartEntry::shared_disks`.
+    virtual void fillSharedDisksOfNewPart(PartEntry & /*entry*/, const DataPartPtr & /*part*/) const {}
     /// Whether the result of a merge or of a mutation is produced by one replica, and the other replicas fetch it.
     /// Otherwise every replica that has the source parts produces the part by itself.
     [[nodiscard]] virtual bool isPartProducedByOneReplica() const { return false; }
@@ -771,6 +780,8 @@ protected:
     static String getReplicaNodeName(const String & replica);
     /// The replica of a child node of the node of a part, if it is a node of a replica.
     static std::optional<String> tryGetReplicaOfNodeName(const String & node_name);
+    /// The name of the child node of the node of a part that tells that the part is on a disk that is shared between the replicas.
+    static String getSharedDiskNodeName(const String & disk);
 
     /// Reads the entry of a part. Returns false if there is no such node.
     [[nodiscard]] bool tryReadPartEntry(const zkutil::ZooKeeperPtr & zookeeper, const String & path, PartEntryInKeeper & res) const;
@@ -781,8 +792,8 @@ protected:
     [[nodiscard]] String getPartEntryValue(const PartEntry & entry) const;
     /// Adds the requests that create the node of a part with the replicas of `entry` registered for it.
     void addCreatePartRequests(Coordination::Requests & ops, const String & path, const PartEntry & entry) const;
-    /// How many requests `addCreatePartRequests` adds for an entry with this number of replicas.
-    [[nodiscard]] size_t getNumberOfCreatePartRequests(size_t num_replicas) const;
+    /// How many requests `addCreatePartRequests` adds for the entry.
+    [[nodiscard]] size_t getNumberOfCreatePartRequests(const PartEntry & entry) const;
     /// Adds the requests that replace the entry `current` (as it was read from Keeper) with `new_entry`. The transaction fails
     /// if the value of the node was changed in the meantime, or if a registration that it changes was changed.
     /// Returns false if there is nothing to change.

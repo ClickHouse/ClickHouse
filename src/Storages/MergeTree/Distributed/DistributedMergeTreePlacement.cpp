@@ -76,7 +76,7 @@ UInt64 DistributedMergeTreePlacement::getPlacementHash(const MergeTreePartInfo &
         case DistributedMergeTreePlacementKey::Part:
         {
             SipHash sip;
-            const String partition_id = info.getPartitionId();
+            const String & partition_id = info.getPartitionId();
             sip.update(partition_id.size());
             sip.update(partition_id.data(), partition_id.size());
             sip.update(info.min_block);
@@ -85,7 +85,7 @@ UInt64 DistributedMergeTreePlacement::getPlacementHash(const MergeTreePartInfo &
         }
         case DistributedMergeTreePlacementKey::Partition:
         {
-            const String partition_id = info.getPartitionId();
+            const String & partition_id = info.getPartitionId();
             hash = sipHash64(partition_id);
             break;
         }

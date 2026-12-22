@@ -198,7 +198,17 @@ MergeTreeData::DataPartPtr StorageDistributedMergeTree::tryGetSourcePartOfAnothe
 
 bool StorageDistributedMergeTree::canReplaceSourcePart(const MergeTreePartInfo & info, const PartEntryInKeeper & entry) const
 {
-    return isStoredReliably(*getReplicas(), info, entry.entry, /*with_this_replica=*/ true);
+    const auto replicas_snapshot = getReplicas();
+
+    /// The entry of the result tells which replicas have the source parts, and the replica that produces the result
+    /// reads them from these replicas. A part that is only on a shared disk is not merged: the nodes of the disks
+    /// are removed along with the node of the part.
+    const bool is_on_working_replica = std::ranges::any_of(entry.entry.replicas, [&](const String & replica)
+    {
+        return replicas_snapshot->tryGetActive(replica) != nullptr;
+    });
+
+    return is_on_working_replica && isStoredReliably(*replicas_snapshot, info, entry.entry, /*with_this_replica=*/ true);
 }
 
 bool StorageDistributedMergeTree::isMutationAppliedToPartsOfOtherReplicas(Int64 version)

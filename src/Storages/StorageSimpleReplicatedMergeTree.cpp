@@ -276,7 +276,8 @@ StorageSimpleReplicatedMergeTree::~StorageSimpleReplicatedMergeTree()
     auto component_guard = Coordination::setCurrentComponent("StorageSimpleReplicatedMergeTree::~StorageSimpleReplicatedMergeTree");
     try
     {
-        shutdown(false);
+        /// A derived class shuts down in its own destructor.
+        StorageSimpleReplicatedMergeTree::shutdown(false);
     }
     catch (...)
     {
@@ -432,7 +433,7 @@ String StorageSimpleReplicatedMergeTree::getEndpointName() const
 
 String StorageSimpleReplicatedMergeTree::getEndpointNameOfReplica(const String & replica) const
 {
-    const String path_of_replica = zkutil::joinZooKeeperPath(zookeeper_path, "replicas", replica);
+    String path_of_replica = zkutil::joinZooKeeperPath(zookeeper_path, "replicas", replica);
     if ((*getSettings())[MergeTreeSetting::enable_the_endpoint_id_with_zookeeper_name_prefix])
         return zookeeper_name + ":" + path_of_replica;
     return path_of_replica;
@@ -1013,12 +1014,14 @@ void StorageSimpleReplicatedMergeTree::shutdown(bool)
         refresh_parts_task->deactivate();
     stopOutdatedAndUnexpectedDataPartsLoadingTask();
 
-    flushAndPrepareForShutdown();
+    StorageSimpleReplicatedMergeTree::flushAndPrepareForShutdown();
 
     session_expired_callback_handler.reset();
 
     restarting_task->deactivate();
-    partialShutdown();
+    stopSynchronization();
+    /// The method is called from the destructor as well: a derived class removes its ephemeral nodes in its own `shutdown`.
+    StorageSimpleReplicatedMergeTree::deactivateReplica();
 
     {
         /// Wake up the queries that are waiting for something.
@@ -1042,7 +1045,7 @@ void StorageSimpleReplicatedMergeTree::shutdown(bool)
     }
 }
 
-void StorageSimpleReplicatedMergeTree::partialShutdown()
+void StorageSimpleReplicatedMergeTree::stopSynchronization()
 {
     /// A replica on read-only disks is read-only since the table was started, see `getStatus`.
     if (!is_readonly.exchange(true) && !isStaticStorage())
@@ -1050,6 +1053,11 @@ void StorageSimpleReplicatedMergeTree::partialShutdown()
 
     sync_task->deactivate();
     cleanup_task->deactivate();
+}
+
+void StorageSimpleReplicatedMergeTree::partialShutdown()
+{
+    stopSynchronization();
 
     /// The node is removed if the session is still alive.
     deactivateReplica();
@@ -2171,6 +2179,11 @@ std::optional<String> StorageSimpleReplicatedMergeTree::tryGetReplicaOfNodeName(
     return node_name.substr(REPLICA_NODE_PREFIX.size());
 }
 
+String StorageSimpleReplicatedMergeTree::getSharedDiskNodeName(const String & disk)
+{
+    return SHARED_DISK_NODE_PREFIX + disk;
+}
+
 bool StorageSimpleReplicatedMergeTree::tryReadPartEntry(const zkutil::ZooKeeperPtr & zookeeper, const String & path, PartEntryInKeeper & res) const
 {
     auto entries = tryReadPartEntries(zookeeper, {path});
@@ -2270,12 +2283,17 @@ void StorageSimpleReplicatedMergeTree::addCreatePartRequests(Coordination::Reque
         for (const auto & replica : entry.replicas)
             ops.emplace_back(zkutil::makeCreateRequest(
                 zkutil::joinZooKeeperPath(path, getReplicaNodeName(replica)), "", zkutil::CreateMode::Persistent));
+
+        chassert(entry.shared_disk_values.empty() || entry.shared_disk_values.size() == entry.shared_disks.size());
+        for (size_t i = 0; i < entry.shared_disk_values.size(); ++i)
+            ops.emplace_back(zkutil::makeCreateRequest(
+                zkutil::joinZooKeeperPath(path, getSharedDiskNodeName(entry.shared_disks[i])), entry.shared_disk_values[i], zkutil::CreateMode::Persistent));
     }
 }
 
-size_t StorageSimpleReplicatedMergeTree::getNumberOfCreatePartRequests(size_t num_replicas) const
+size_t StorageSimpleReplicatedMergeTree::getNumberOfCreatePartRequests(const PartEntry & entry) const
 {
-    return part_replicas_layout == PartReplicasLayout::InChildNodes ? 1 + num_replicas : 1;
+    return part_replicas_layout == PartReplicasLayout::InChildNodes ? 1 + entry.replicas.size() + entry.shared_disk_values.size() : 1;
 }
 
 bool StorageSimpleReplicatedMergeTree::addUpdatePartRequests(
@@ -3337,7 +3355,7 @@ std::optional<StorageSimpleReplicatedMergeTree::PartTask> StorageSimpleReplicate
             if (getPartIfExists(info, {DataPartState::PreActive, DataPartState::Active}))
                 continue;
 
-            if (entry.type == PartEntry::Type::Insert && entry.creator == replica_name && entry.replicas.size() == 1)
+            if (entry.type == PartEntry::Type::Insert && entry.creator == replica_name && entry.replicas.size() == 1 && entry.shared_disks.empty())
             {
                 /// The part was inserted by this replica, and the replica has lost it: the data of an INSERT is not synced to the disk
                 /// by default, so the part does not survive a failure of the whole server right after the INSERT.
@@ -3441,7 +3459,7 @@ std::optional<StorageSimpleReplicatedMergeTree::PartTask> StorageSimpleReplicate
             });
         }
 
-        if (entry.type == PartEntry::Type::Insert && other_replicas.empty())
+        if (entry.type == PartEntry::Type::Insert && other_replicas.empty() && entry.shared_disks.empty())
         {
             /// The part can be only fetched from a replica that has it. If there are no such replicas
             /// (the replicas that had the part have lost it or they were removed), the part is lost.
@@ -4134,14 +4152,14 @@ bool StorageSimpleReplicatedMergeTree::tryUseExistingLocalPart(
 void StorageSimpleReplicatedMergeTree::checkSettingsAreSupported(const MergeTreeSettings & settings) const
 {
     if (settings[MergeTreeSetting::allow_remote_fs_zero_copy_replication])
-        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Zero-copy replication is not supported for {}", getName());
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Zero-copy replication is not supported for {}", getEngineName());
 
     if (settings[MergeTreeSetting::table_readonly])
-        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The `table_readonly` setting is not supported for {}", getName());
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The `table_readonly` setting is not supported for {}", getEngineName());
 
     /// The set of parts of a replica follows the common set of parts in Keeper instead of the list of directories on disk.
     if (settings[MergeTreeSetting::refresh_parts_interval].totalSeconds() != 0)
-        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The `refresh_parts_interval` setting is not supported for {}", getName());
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The `refresh_parts_interval` setting is not supported for {}", getEngineName());
 }
 
 void StorageSimpleReplicatedMergeTree::prewarmCachesForObtainedPart(const DataPartPtr & part) const

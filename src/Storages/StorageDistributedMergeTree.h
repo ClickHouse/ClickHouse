@@ -54,10 +54,9 @@ public:
 
     ~StorageDistributedMergeTree() override;
 
-    std::string getName() const override { return "Distributed" + merging_params.getModeName() + "MergeTree"; }
-
     void startup() override;
     void shutdown(bool is_drop) override;
+    void drop() override;
 
     /// A query is processed in one of two ways:
     /// - the replicas that have the parts process their parts, and this replica merges the results, as a `Distributed` table does.
@@ -163,13 +162,25 @@ private:
         Strings replicas;
     };
 
+    /// A part to read from a disk that is shared between the replicas.
+    struct SharedDiskPartToRead
+    {
+        String name;
+        MergeTreePartInfo info;
+        Strings disks;
+        /// The replicas that have it, if the part cannot be read from the disks.
+        Strings replicas;
+    };
+
     /// The parts that a query has to read: the parts of the common set, or the parts they are made of if a merge or a mutation
     /// is not finished yet. `local_parts` are the parts of the snapshot of the query.
     /// Returns nothing if the common set of parts in memory is obsolete, then `partitions_to_sync` has to be synchronized.
     struct PartsToRead
     {
+        /// The parts that this replica reads by itself: its own parts and the parts on the shared disks.
         DataPartsVector local;
         VectorWithMemoryTracking<RemotePartToRead> remote;
+        VectorWithMemoryTracking<SharedDiskPartToRead> shared;
     };
     std::optional<PartsToRead> tryChoosePartsToRead(
         const zkutil::ZooKeeperPtr & zookeeper, const DataPartsVector & local_parts, NameSet & partitions_to_sync);
@@ -204,6 +215,20 @@ private:
         ContextPtr local_context,
         QueryProcessingStage::Enum processed_stage,
         PartsToRead && parts_to_read);
+
+    /// --- The disks that are shared between the replicas ---
+
+    /// The disks of the `distributed_shared_disks` setting.
+    [[nodiscard]] NameSet getSharedDisks() const;
+    /// The value of the node `disk:{disk}` of a part of this replica.
+    [[nodiscard]] String getSharedDiskNodeValue(const DataPartPtr & part) const;
+    /// A part that the replica writes to a shared disk is recorded there by the transaction that adds the part to the common set.
+    void fillSharedDisksOfNewPart(PartEntry & entry, const DataPartPtr & part) const override;
+    /// Tells in Keeper about the parts of this replica that are on the shared disks: creates the nodes `disk:{disk}` of the parts.
+    /// The value of the node is the replica that has written the part and the path of the part on the disk.
+    void registerPartsOnSharedDisks(const zkutil::ZooKeeperPtr & zookeeper);
+    /// Opens a part that another replica has written to a shared disk. Returns nullptr if the part is not there.
+    DataPartPtr tryGetSharedDiskPart(const zkutil::ZooKeeperPtr & zookeeper, const SharedDiskPartToRead & part);
 
     /// Opens a part of another replica: the result is a data part on a disk that reads the files from that replica.
     DataPartPtr getRemotePart(const RemotePartToRead & part);
@@ -299,6 +324,9 @@ private:
     mutable std::mutex local_parts_to_process_mutex;
     mutable UInt64 last_local_parts_to_process_id TSA_GUARDED_BY(local_parts_to_process_mutex) = 0;
     mutable MapWithMemoryTracking<UInt64, DataPartsVector> local_parts_to_process TSA_GUARDED_BY(local_parts_to_process_mutex);
+
+    /// The parts of this replica that are known to be registered on the shared disks. It is used only by `placementTask`.
+    NameSet parts_registered_on_shared_disks;
 
     std::mutex remote_parts_mutex;
     MapWithMemoryTracking<String, RemotePart> remote_parts TSA_GUARDED_BY(remote_parts_mutex);

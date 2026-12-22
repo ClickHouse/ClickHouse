@@ -361,7 +361,7 @@ std::expected<String, SelectMergeFailure> StorageSimpleReplicatedMergeTree::sele
 std::expected<String, SelectMergeFailure> StorageSimpleReplicatedMergeTree::assignMerge(
     const zkutil::ZooKeeperPtr & zookeeper, PartEntry entry, const MergeTreePartInfo & new_part_info, const String & new_part_name, Int32 mutations_version)
 {
-    const String new_partition_id = new_part_info.getPartitionId();
+    const String & new_partition_id = new_part_info.getPartitionId();
 
     /// Replace the source parts with the result part in the common set of parts.
     /// It fails if some of the source parts was changed, replaced or removed by another replica.

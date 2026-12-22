@@ -99,6 +99,9 @@ struct SimpleReplicatedPartEntry
     /// The shared disks that have the part (only in `DistributedMergeTree`): every replica can read the part from such a disk.
     /// They are not a part of the value either: every disk has a child node of the node of the part.
     Strings shared_disks;
+    /// The values of the nodes of `shared_disks`, in the same order: the replica that has written the part and the path
+    /// of the part on the disk. They are filled only in an entry that is going to be created.
+    Strings shared_disk_values;
 
     /// The replicas that had the data of all source parts at the moment when the entry was created (for `Merge` and `Mutate`):
     /// every source part was either on the replica or was itself made of the parts that were on the replica.

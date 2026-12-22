@@ -305,9 +305,10 @@ std::vector<Strings> StorageSimpleReplicatedMergeTree::commitNewParts(
                 entry.bytes_on_disk = parts[i].part->getBytesOnDisk();
                 entry.bytes_uncompressed = parts[i].part->getBytesUncompressedOnDisk();
                 entry.replicas.push_back(replica_name);
+                fillSharedDisksOfNewPart(entry, parts[i].part);
 
                 addCreatePartRequests(ops, getPartPath(new_infos[i], new_names[i]), entry);
-                for (size_t request = 0; request < getNumberOfCreatePartRequests(entry.replicas.size()); ++request)
+                for (size_t request = 0; request < getNumberOfCreatePartRequests(entry); ++request)
                     request_origins.emplace_back(i, -1);
 
                 for (size_t j = 0; j < parts[i].block_ids.size(); ++j)

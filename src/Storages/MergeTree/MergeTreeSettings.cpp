@@ -2358,10 +2358,11 @@ The value must be the same on all replicas of a table.
 )", EXPERIMENTAL, \
         {"27.1", 1, 1, "New setting for the experimental `DistributedMergeTree` table engine"}) \
     DECLARE(String, distributed_shared_disks, "", R"(
-Only for `DistributedMergeTree`. The names of the disks of the storage policy of the table, separated by commas,
-that are shared between the replicas: a disk with the same name on another replica is the same storage (the same bucket and path),
-so a part that one replica has written to such a disk can be read by every replica directly.
-The configuration of these disks must be the same on all replicas.
+Only for `DistributedMergeTree`. The names of the disks, separated by commas, that are shared between the replicas:
+a disk with the same name on another replica is the same storage (the same bucket and path), so a part that one replica
+has written to such a disk can be read by every replica directly. The configuration of these disks must be the same on all replicas.
+A replica that writes its parts to such a disk has the disk in its storage policy, and the other replicas only need the disk
+to be configured on their servers.
 )", EXPERIMENTAL, \
         {"27.1", "", "", "New setting for the experimental `DistributedMergeTree` table engine"}) \
     DECLARE(Bool, distributed_store_parts, true, R"(
