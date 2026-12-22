@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-replicated-database
+# Tags: zookeeper, no-replicated-database, no-shared-merge-tree
 # no-replicated-database: `ATTACH TABLE` with a full definition is a local metadata entry point, not replicated DDL.
+# no-shared-merge-tree: in Cloud `ReplicatedMergeTree` is replaced by `SharedMergeTree`, which does not reject `leader_election`.
 
 # `leader_election` is implemented only for `MergeTree`, and setting it on `ReplicatedMergeTree` is rejected
 # both at `CREATE TABLE` and at `ATTACH TABLE`, which is a separate metadata-driven entry point.
