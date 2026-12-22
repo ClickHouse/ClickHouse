@@ -3,7 +3,7 @@
 # A user for whom a row policy restricts the rows of a table is not allowed to rename the table. Row policies are
 # for the rows of tables, so `RENAME DICTIONARY` and `EXCHANGE DICTIONARIES` do not look at the row policies
 # that are defined for the name of a dictionary. These statements rename only dictionaries: for a table they are refused,
-# so they are not a way to rename a table.
+# so they are not a way to rename a table. `RENAME TABLE` and `EXCHANGE TABLES` move a dictionary too, and do the same for it.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -61,4 +61,10 @@ run_as_user "RENAME DICTIONARY restricted TO restricted_renamed"
 run_as_user "EXCHANGE DICTIONARIES restricted AND dict_swap"
 run_as_user "EXCHANGE DICTIONARIES dict_swap AND restricted"
 run_as_user "RENAME TABLE restricted TO restricted_renamed"
+show_tables
+
+echo "--- a dictionary is renamed and exchanged by the statement for tables too"
+run_as_user "RENAME TABLE dict_swap TO dict"
+run_as_user "EXCHANGE TABLES dict AND dict_renamed"
+run_as_user "EXCHANGE TABLES dict AND restricted"
 show_tables

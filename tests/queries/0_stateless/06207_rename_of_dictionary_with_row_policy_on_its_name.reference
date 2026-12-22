@@ -10,3 +10,8 @@ restricted	MergeTree
 dict_renamed	Dictionary
 dict_swap	Dictionary
 restricted	MergeTree
+--- a dictionary is renamed and exchanged by the statement for tables too
+(ACCESS_DENIED)
+dict	Dictionary
+dict_renamed	Dictionary
+restricted	MergeTree

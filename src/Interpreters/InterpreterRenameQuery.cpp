@@ -198,8 +198,6 @@ void checkNoRowPolicyForRenamedTables(
 
     const auto check_with_inner_tables = [&](const String & database_name, const String & table_name, bool stays_in_database)
     {
-        check(database_name, table_name);
-
         StoragePtr table;
         if (!tables_are_of_other_hosts)
         {
@@ -207,11 +205,20 @@ void checkNoRowPolicyForRenamedTables(
 
             /// A database of another system has no inner tables, and looking for a table there is a request to that system.
             if (database && database->isExternal())
+            {
+                check(database_name, table_name);
                 return;
+            }
 
             if (database)
                 table = database->tryGetTable(table_name, context);
         }
+
+        /// `RENAME TABLE` moves a dictionary too, which has no rows for a row policy, the same as `RENAME DICTIONARY`.
+        if (table && table->isDictionary())
+            return;
+
+        check(database_name, table_name);
 
         if (!table)
         {
