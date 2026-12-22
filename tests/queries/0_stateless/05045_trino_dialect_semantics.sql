@@ -39,6 +39,7 @@ SELECT toTypeName(sign(2e0)), toTypeName(sign(REAL '2')), toTypeName(sign(TINYIN
 SELECT sign(nan()), sign(CAST('-0' AS DOUBLE)), sign(DOUBLE '-Infinity'), sign(CAST(NULL AS DOUBLE)), sign(strpos('abc', 'c')), sign(DECIMAL '-0.5');
 SELECT i, sign(x) / 2, toTypeName(sign(x)) FROM (VALUES (1, -2.5e0), (2, 2.5e0), (3, 0e0), (4, nan())) AS t(i, x) ORDER BY i;
 SELECT sign(TIMESTAMP '2024-01-01 00:00:00'); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
+SELECT sign(sign(sign(sign(sign(sign(sign(sign(sign(sign(-2.5e0)))))))))) / 2;
 
 SELECT '-- ... a NULL operand gives NULL, a zero divisor fails';
 SELECT CAST(NULL AS INTEGER) / 2;

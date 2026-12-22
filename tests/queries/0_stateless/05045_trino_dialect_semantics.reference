@@ -23,6 +23,7 @@ nan	-0	-1	\N	1	-1
 2	0.5	Float64
 3	0	Float64
 4	nan	Float64
+-0.5
 -- ... a NULL operand gives NULL, a zero divisor fails
 \N
 -- ... a view keeps the integer division of its definition
