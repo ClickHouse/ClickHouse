@@ -1,10 +1,18 @@
-dup_sorted_rejected
-0
-0
-distinct_sorted_ok
-2
-dup_unsorted_rejected
-0
-0
-distinct_unsorted_ok
-3
+sorted_overwrite	1	a
+sorted_overwrite	2	x
+sorted_ignore	1	a
+sorted_ignore	2	x
+sorted_ignore	3	b
+part_rows	3
+later_insert	1	z
+later_insert	2	x
+later_insert	3	b
+shadowed_rows_event	overwrite	1
+shadowed_rows_event	ignore	1
+shadowed_rows_event	later	0
+unsorted_overwrite	2	3
+unsorted_overwrite	1	5
+abort	0
+live	1	y
+live	2	old
+live	3	x
