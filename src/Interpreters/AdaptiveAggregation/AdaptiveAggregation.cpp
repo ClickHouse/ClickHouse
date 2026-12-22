@@ -20,6 +20,7 @@ namespace ProfileEvents
     extern const Event AdaptiveAggregationThaws;
     extern const Event AdaptiveAggregationStagedRecords;
     extern const Event AdaptiveAggregationStagedBytes;
+    extern const Event AdaptiveAggregationStagedRecordBytes;
     extern const Event AdaptiveAggregationSpills;
     extern const Event AdaptiveAggregationSpilledRecords;
     extern const Event AdaptiveAggregationSpilledBytes;
@@ -93,9 +94,13 @@ void Aggregator::addExtremumRanksToBins(const Columns & columns, AdaptiveAggrega
     const size_t total = misses.size();
     const UInt64 * hashes = misses.getHashes().data();
     const IColumn & column = *columns[aggregates_positions[params.bucket_top_k_rank_index][0]];
+    /// A record that keeps a row per ordering group holds the best row of the rank aggregate in its slot.
+    size_t slot = 0;
+    if (adaptive_row_selection)
+        slot = adaptive_row_selection->aggregate_slots[params.bucket_top_k_rank_index].value_or(0);
     auto & images = adaptive.extremum_images;
     images.resize(total);
-    fillOrderedImages(bucket_top_k_extremum_type, column, misses.getSourceRows().data(), total, images.data());
+    fillOrderedImages(bucket_top_k_extremum_type, column, misses.slotRows(slot), total, images.data());
     for (size_t i = 0; i < total; ++i)
         adaptive.count_bins.addExtreme(hashes[i], extremumRankKey(images[i]));
 }
@@ -217,6 +222,8 @@ void Aggregator::accountStagedBatch(
 
     ProfileEvents::increment(ProfileEvents::AdaptiveAggregationStagedRecords, records);
     ProfileEvents::increment(ProfileEvents::AdaptiveAggregationStagedBytes, staged.key_bytes - replaced_bytes.key_bytes);
+    /// A record that replaces an earlier one may be shorter than it, so the bytes are counted as written.
+    ProfileEvents::increment(ProfileEvents::AdaptiveAggregationStagedRecordBytes, staged.record_bytes);
 }
 
 AdaptiveAggregationSessionPtr Aggregator::createAdaptiveSession(size_t producers) const
@@ -430,6 +437,9 @@ void Aggregator::finishAdaptiveProducer(AggregatedDataVariants & local_variants,
     if (count_bins)
         bins = AdaptiveTopKPruning::finalizeProducerCounts(std::move(*count_bins));
 
+    /// The tails point into the records that the producer hands over, and no tail may roll a record back
+    /// once the appending finishes.
+    adaptive.tails.reset();
     if (froze)
         adaptive.partitions->finishAppending();
 
@@ -635,8 +645,9 @@ void AdaptiveAggregationSession::endHandedOverSpills()
 
 void Aggregator::spillAdaptiveStagedRecords(AdaptiveAggregationProducer & adaptive) const
 {
-    spillAdaptivePartitions(*adaptive.session, *adaptive.partitions);
+    /// The tails point into the records that the spill writes out and releases.
     adaptive.tails.reset();
+    spillAdaptivePartitions(*adaptive.session, *adaptive.partitions);
 }
 
 void Aggregator::spillAdaptivePartitions(AdaptiveAggregationSession & shared, PartitionedRecordBuffer & partitions) const
