@@ -17,14 +17,14 @@ namespace
 {
 
 template <typename Data>
-class AggregateFunctionAny final : public IAggregateFunctionDataHelper<Data, AggregateFunctionAny<Data>>
+class AggregateFunctionAny final : public IAggregateFunctionDataHelperWithLookupTable8<Data, AggregateFunctionAny<Data>>
 {
 private:
     SerializationPtr serialization;
 
 public:
     explicit AggregateFunctionAny(const DataTypes & argument_types_)
-        : IAggregateFunctionDataHelper<Data, AggregateFunctionAny<Data>>(argument_types_, {}, argument_types_[0])
+        : IAggregateFunctionDataHelperWithLookupTable8<Data, AggregateFunctionAny<Data>>(argument_types_, {}, argument_types_[0])
     {
         if constexpr (!std::is_same_v<Data, SingleValueReference>)
             serialization = this->result_type->getDefaultSerialization();
@@ -48,6 +48,11 @@ public:
     }
 
     [[nodiscard]] String getName() const override { return "any"; }
+
+    [[nodiscard]] AggregateFunctionRowSelection getRowSelection() const override
+    {
+        return {.kind = AggregateFunctionRowSelection::Kind::AnyRow};
+    }
 
     void add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena * arena) const override
     {
@@ -219,14 +224,14 @@ createAggregateFunctionAny(const std::string & name, const DataTypes & argument_
 
 
 template <typename Data>
-class AggregateFunctionAnyLast final : public IAggregateFunctionDataHelper<Data, AggregateFunctionAnyLast<Data>>
+class AggregateFunctionAnyLast final : public IAggregateFunctionDataHelperWithLookupTable8<Data, AggregateFunctionAnyLast<Data>>
 {
 private:
     SerializationPtr serialization;
 
 public:
     explicit AggregateFunctionAnyLast(const DataTypes & argument_types_)
-        : IAggregateFunctionDataHelper<Data, AggregateFunctionAnyLast<Data>>(argument_types_, {}, argument_types_[0])
+        : IAggregateFunctionDataHelperWithLookupTable8<Data, AggregateFunctionAnyLast<Data>>(argument_types_, {}, argument_types_[0])
     {
         if constexpr (!std::is_same_v<Data, SingleValueReference>)
             serialization = this->result_type->getDefaultSerialization();

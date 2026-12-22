@@ -1,6 +1,7 @@
 #include <Backups/BackupFactory.h>
 #include <Interpreters/FunctionSecretArgumentsFinder.h>
 #include <Interpreters/Context.h>
+#include <Storages/NamedCollectionsHelpers.h>
 #include <TableFunctions/ITableFunction.h>
 #include <Common/Exception.h>
 
@@ -34,8 +35,7 @@ BackupFactory::CreateParams BackupFactory::CreateParams::getCreateParamsForBaseB
     read_params.backup_info = std::move(base_backup_info_);
     read_params.context = context;
     read_params.is_internal_backup = is_internal_backup;
-    read_params.data_file_name_generator = data_file_name_generator;
-    read_params.data_file_name_prefix_length = data_file_name_prefix_length;
+    read_params.download_packs = download_packs;
     read_params.allow_s3_native_copy = allow_s3_native_copy;
     read_params.allow_azure_native_copy = allow_azure_native_copy;
     read_params.use_same_s3_credentials_for_base_backup = use_same_s3_credentials_for_base_backup;
@@ -63,6 +63,26 @@ void BackupFactory::checkSourceAccess(const BackupInfo & backup_info, ContextPtr
 
     if (auto target = it->second.source_access(backup_info, context, open_mode))
         ITableFunction::checkSourceAccessForURI(context, target->flags, target->source, target->uri);
+}
+
+void BackupFactory::checkSourceAccessForMetadataLocation(
+    const ContextPtr & context,
+    AccessTypeObjects::Source source,
+    const NamedCollectionPtr & collection,
+    const Strings & location_keys,
+    const SecretArgumentsSpec & spec)
+{
+    if (collection)
+    {
+        for (const auto & key : location_keys)
+        {
+            if (context->getUserID())
+                checkNamedCollectionOverride(*collection, key, context, spec);
+            else
+                checkNamedCollectionOverrideLock(*collection, key);
+        }
+    }
+    ITableFunction::checkSourceAccessForURI(context, AccessType::READ, source, "");
 }
 
 BackupMutablePtr BackupFactory::createBackup(const CreateParams & params) const

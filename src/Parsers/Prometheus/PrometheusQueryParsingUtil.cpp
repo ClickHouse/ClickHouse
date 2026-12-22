@@ -478,16 +478,28 @@ namespace
 
             ReadBufferFromString buf(str);
 
+            /// Read into `Decimal128`, so a value whose scaled form fits `T` is never rejected because the text has
+            /// more digits than `T` holds (for example "4000000000" at scale 9). Excess fractional digits are cut.
+            static_assert(sizeof(typename T::NativeType) <= sizeof(Int64));
+            Decimal128 wide_result;
             UInt32 target_scale = scale;
-            if (!tryReadDecimalText(buf, result, DecimalUtils::max_precision<T>, target_scale))
+            if (!tryReadDecimalText(buf, wide_result, DecimalUtils::max_precision<Decimal128>, target_scale))
             {
                 setErrorMessage(error_message, "Cannot parse {} {}", getTypeName<T>(), quoteString(str));
                 setErrorPos(error_pos, 0);
                 return false;
             }
 
-            /// tryReadDecimalText() has already checked for overflow.
-            result *= DecimalUtils::scaleMultiplier<Decimal64>(target_scale);
+            /// The reader keeps `digits + scale` within 38, so this product fits `Int128`.
+            Int128 scaled_value = wide_result.value * DecimalUtils::scaleMultiplier<Decimal128>(target_scale);
+            if (scaled_value > std::numeric_limits<typename T::NativeType>::max()
+                || scaled_value < std::numeric_limits<typename T::NativeType>::min())
+            {
+                setErrorMessage(error_message, "Cannot parse {} {}: Overflow, the number is too big", getTypeName<T>(), quoteString(str));
+                setErrorPos(error_pos, 0);
+                return false;
+            }
+            result.value = static_cast<typename T::NativeType>(scaled_value);
         }
         else
         {
@@ -868,7 +880,7 @@ bool PrometheusQueryParsingUtil::tryParseTimestamp(
     return tryParseNumber(input, timestamp_scale, res_timestamp, error_message, error_pos, allow_octal_literals);
 }
 
-bool PrometheusQueryParsingUtil::tryParseDuration(
+bool PrometheusQueryParsingUtil::tryParseOffset(
     std::string_view input,
     UInt32 duration_scale,
     DurationType & res_duration,
@@ -877,6 +889,27 @@ bool PrometheusQueryParsingUtil::tryParseDuration(
     bool allow_octal_literals)
 {
     return tryParseNumber(input, duration_scale, res_duration, error_message, error_pos, allow_octal_literals);
+}
+
+bool PrometheusQueryParsingUtil::tryParseDuration(
+    std::string_view input,
+    UInt32 duration_scale,
+    DurationType & res_duration,
+    String * error_message,
+    size_t * error_pos,
+    bool allow_octal_literals)
+{
+    if (!tryParseOffset(input, duration_scale, res_duration, error_message, error_pos, allow_octal_literals))
+        return false;
+
+    if (res_duration.value <= 0)
+    {
+        setErrorMessage(error_message, "duration must be greater than 0");
+        setErrorPos(error_pos, 0);
+        return false;
+    }
+
+    return true;
 }
 
 
