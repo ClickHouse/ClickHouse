@@ -1,7 +1,6 @@
 #!/usr/bin/env bash
-# Tags: no-replicated-database, no-fasttest
+# Tags: no-replicated-database
 # no-replicated-database: ON CLUSTER is not allowed in a Replicated database.
-# no-fasttest: the clickhouse_json dialect is experimental.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -42,9 +41,11 @@ ${CLICKHOUSE_CLIENT} --query "SELECT count() FROM system.tables WHERE database =
 
 ${CLICKHOUSE_CLIENT} --query "GRANT CREATE TABLE ON $db.* TO $user"
 ${CLICKHOUSE_CLIENT} --query "GRANT CLUSTER ON *.* TO $user"
+${CLICKHOUSE_CLIENT} --query "REVOKE SELECT ON $db.* FROM $user"
+${CLICKHOUSE_CLIENT} --query "REVOKE ALLOW SQL SECURITY NONE ON *.* FROM $user"
 ${CLICKHOUSE_CLIENT} --user "$user" --distributed_ddl_output_mode none --query "ATTACH VIEW $db.v ON CLUSTER test_shard_localhost"
 ${CLICKHOUSE_CLIENT} --user "$user" --query "ATTACH MATERIALIZED VIEW $db.mv"
-${CLICKHOUSE_CLIENT} --user "$user" --query "SELECT * FROM $db.v"
+${CLICKHOUSE_CLIENT} --query "SELECT * FROM $db.v"
 ${CLICKHOUSE_CLIENT} --user "$user" --query "ATTACH VIEW $db.tbl" 2>&1 | grep -q "INCORRECT_QUERY" && echo "INCORRECT_QUERY" || echo "NO ERROR"
 
 ${CLICKHOUSE_CLIENT} <<EOF

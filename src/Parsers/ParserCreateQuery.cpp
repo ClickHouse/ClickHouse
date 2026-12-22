@@ -1544,6 +1544,9 @@ bool ParserCreateViewQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expec
     /// excluded: the stored metadata owns the definition, so such a clause would be dropped here.
     if (attach && !replace_view && !sql_security && (!pos.isValid() || pos.get().type == TokenType::Semicolon))
     {
+        auto * short_attach_table_id = table->as<ASTTableIdentifier>();
+        rejectNilUUIDClause(attach, short_attach_table_id->has_uuid, short_attach_table_id->uuid);
+
         auto query = make_intrusive<ASTCreateQuery>();
         node = query;
 
@@ -1554,7 +1557,6 @@ bool ParserCreateViewQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expec
         query->cluster = cluster_str;
         query->setIsTemporary(is_temporary);
 
-        auto * short_attach_table_id = table->as<ASTTableIdentifier>();
         query->database = short_attach_table_id->getDatabase();
         query->table = short_attach_table_id->getTable();
         query->uuid = short_attach_table_id->uuid;
