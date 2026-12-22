@@ -2,7 +2,6 @@
 
 #include <Access/Common/AccessFlags.h>
 #include <Access/Common/AccessRightsElement.h>
-#include <Access/DefinerDependencies.h>
 #include <Client/ConnectionPool.h>
 #include <Client/ConnectionPoolWithFailover.h>
 #include <Columns/ColumnString.h>
@@ -61,6 +60,7 @@ namespace DB
 
 namespace Setting
 {
+    extern const SettingsBool allow_ddl;
     extern const SettingsUInt64 distributed_connections_pool_size;
     extern const SettingsURI format_avro_schema_registry_url;
     extern const SettingsLoadBalancing load_balancing;
@@ -84,7 +84,6 @@ namespace ErrorCodes
 {
     extern const int ACCESS_DENIED;
     extern const int BAD_ARGUMENTS;
-    extern const int INCORRECT_QUERY;
     extern const int NOT_IMPLEMENTED;
     extern const int USER_EXPIRED;
 }
@@ -371,6 +370,10 @@ public:
                         local_context->getAuthenticationValidUntil());
 
                     job_context->setCurrentRoles(local_context->getCurrentRoles(), /*check_grants=*/ false);
+
+                    /// Like the identity above, a restriction the submitting session cannot lift is kept.
+                    if (!local_context->getSettingsRef()[Setting::allow_ddl])
+                        job_context->setSetting("allow_ddl", false);
                     break;
                 }
 
@@ -477,10 +480,14 @@ private:
 
         if (!job.settings_changes.empty())
         {
+            const bool allow_ddl = job_context->getSettingsRef()[Setting::allow_ddl];
             /// In the cluster mode, the settings constraints are checked by the destination cluster.
             if (cluster_name.empty())
                 job_context->checkSettingsConstraints(job.settings_changes, SettingSource::QUERY);
             job_context->applySettingsChanges(job.settings_changes);
+            /// The destination checks the constraints of the job's user, not `allow_ddl = 0` of the INSERT.
+            if (!allow_ddl)
+                job_context->setSetting("allow_ddl", false);
         }
 
         /// After the job's settings, so the database explicitly recorded for the job wins over a
@@ -807,16 +814,7 @@ StorageQueryRunner::StorageQueryRunner(
     if (sql_security_)
     {
         storage_metadata.setSQLSecurity(sql_security_->as<ASTSQLSecurity &>());
-
-        if (storage_metadata.sql_security_type == SQLSecurityType::DEFINER)
-        {
-            if (!storage_metadata.definer)
-                throw Exception(ErrorCodes::INCORRECT_QUERY,
-                    "Cannot resolve DEFINER = CURRENT_USER of {} {} without a current user. "
-                    "If the definer is a user named `CURRENT_USER`, quote it in the stored definition",
-                    getName(), table_id_.getNameForLogs());
-            DefinerDependencies::instance().addDependency(*storage_metadata.definer, table_id_);
-        }
+        storage_metadata.addDefinerDependency(table_id_);
     }
 
     setInMemoryMetadata(storage_metadata);
@@ -859,9 +857,8 @@ SinkToStoragePtr StorageQueryRunner::write(const ASTPtr & /*query*/, const Stora
 
 void StorageQueryRunner::drop()
 {
-    auto metadata_snapshot = getInMemoryMetadataPtr(CurrentThread::tryGetQueryContext(), false);
-    if (metadata_snapshot->sql_security_type == SQLSecurityType::DEFINER)
-        DefinerDependencies::instance().removeDependencies(getStorageID());
+    const auto metadata_handle = getInMemoryMetadataPtr(CurrentThread::tryGetQueryContext(), false);
+    metadata_handle->removeDefinerDependency(getStorageID());
 }
 
 

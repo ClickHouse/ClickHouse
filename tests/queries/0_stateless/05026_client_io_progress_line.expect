@@ -21,6 +21,9 @@ set history_file $CLICKHOUSE_TMP/$basename.history
 
 log_user 0
 set timeout 60
+# Not `match_max -d`: without `-d` the client spawned below keeps the default buffer of `expect` (2000), and that is what
+# this test needs. The first query redraws a progress line of 300 columns every 10 ms, and nothing matches until it ends:
+# with a buffer of 100000 `expect` matches hundreds of kilobytes on every read and does not finish within the timeout.
 match_max 100000
 # The profiling suffix `(... CPU, ... IO)` is dropped when it does not fit next to the progress bar,
 # and the width is re-read from the pty on every render - so make the pty wide.

@@ -249,7 +249,7 @@ ColumnPtr XGBoostModel::predict(const Block & batch, const PredictParameters & p
         if (const auto * nullable = typeid_cast<const ColumnNullable *>(column))
         {
             feature_cols.push_back(&nullable->getNestedColumn());
-            null_maps.push_back(nullable->getNullMapData());
+            null_maps.push_back(nullable->tryGetNullMapData());
         }
         else
         {
@@ -453,10 +453,7 @@ String XGBoostModel::sanitizePredictParams(const PredictParameters & params)
         config.set(key, value);
     }
 
-    /// `Poco::JSON::Object::stringify` requires a `std::ostream`
-    std::ostringstream oss; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    config.stringify(oss);
-    return oss.str();
+    return config.stringify();
 }
 }
 

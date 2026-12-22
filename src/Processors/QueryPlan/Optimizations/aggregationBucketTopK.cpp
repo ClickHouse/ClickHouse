@@ -1,4 +1,5 @@
 #include <AggregateFunctions/IAggregateFunction.h>
+#include <Interpreters/AdaptiveAggregation/Combining/AdaptiveRowSelection.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/LimitStep.h>
@@ -6,6 +7,7 @@
 #include <Processors/QueryPlan/SortingStep.h>
 #include <Common/typeid_cast.h>
 #include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeNullable.h>
 
 #include <algorithm>
 
@@ -58,7 +60,7 @@ size_t tryPushBucketTopKIntoAggregation(QueryPlan::Node * parent_node, QueryPlan
     /// the selection by a count in the descending order serves by keeping the ties (see below); the other
     /// optimizations need the first column to be the only one. Serves two optimizations: the top-K threshold merge, for any
     /// aggregate with a declared merged-value bound, and the bucket-local Top-K conversion, for
-    /// the output of the aggregation's lone `count`, `uniqExact` or `uniqExactIf`. `HAVING`,
+    /// the output of the aggregation's lone `count`, `uniqExact` or `uniqExactIf`, or of a `max` descending or `min` ascending. `HAVING`,
     /// `WITH TOTALS`, `LIMIT BY` and windows sit between the aggregation and the sorting as their
     /// own steps and break the adjacency.
     const auto * limit = typeid_cast<LimitStep *>(parent_node->step.get());
@@ -197,6 +199,24 @@ size_t tryPushBucketTopKIntoAggregation(QueryPlan::Node * parent_node, QueryPlan
 
         if (!lone_count && !distinct_count)
         {
+            /// Ranked by the order-preserving key of its value (see `Aggregator::Params::bucket_top_k_extremum`). Floating
+            /// point is excluded: the order of NaN depends on the direction.
+            if ((name == "max" && !ascending) || (name == "min" && ascending))
+            {
+                const auto & arguments = function.getArgumentTypes();
+                if (aggregate.parameters.empty() && arguments.size() == 1 && !canContainNull(*arguments.front())
+                    && !function.getNestedFunction() && isRowSelectionOrderingType(function.getResultType()->getTypeId())
+                    && !description.front().collator && !settings.make_distributed_plan)
+                {
+                    aggregating->enableBucketTopK(
+                        n,
+                        /*ascending=*/false,
+                        i,
+                        name == "max" ? Aggregator::Params::BucketTopKExtremum::Max : Aggregator::Params::BucketTopKExtremum::Min);
+                    return 0;
+                }
+            }
+
             /// Any other rank with an ordered result is selected by that result, compared like the sort without its
             /// collation. Not in a distributed plan, for the reason given below.
             const auto & sort_column = description.front();
@@ -223,7 +243,7 @@ size_t tryPushBucketTopKIntoAggregation(QueryPlan::Node * parent_node, QueryPlan
         if (settings.make_distributed_plan)
             return 0;
 
-        aggregating->enableBucketTopK(n, ascending, i, keeps_ties);
+        aggregating->enableBucketTopK(n, ascending, i, Aggregator::Params::BucketTopKExtremum::None, keeps_ties);
         return 0;
     }
 

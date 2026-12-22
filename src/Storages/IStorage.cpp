@@ -231,7 +231,7 @@ public:
     }
 
     SinkToStoragePtr createSink() override { return storage->write(query, metadata_snapshot, context, async_insert); }
-    void commit() override {}
+    void commit(const QuerySnapshotPtr & /*snapshot*/) override {}
 
 private:
     const StoragePtr storage;

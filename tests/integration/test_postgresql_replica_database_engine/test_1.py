@@ -248,8 +248,113 @@ def test_concurrent_transactions(started_cluster):
         count2 = instance.query(
             f"SELECT count() FROM (SELECT * FROM test_database.postgresql_replica_{i})"
         )
-        print(int(count1), int(count2), sep=" ")
+        # Reads no column: it must not count the deleted rows, which remain in the nested table.
+        count3 = instance.query(
+            f"SELECT count() FROM test_database.postgresql_replica_{i}"
+        )
+        print(int(count1), int(count2), int(count3), sep=" ")
         assert int(count1) == int(count2)
+        assert int(count1) == int(count3)
+
+
+def test_reinsert_after_concurrent_delete(started_cluster):
+    # The INSERT writes its row to WAL, then waits in `wait_for_gate` (index entries are inserted after the heap
+    # row, in index OID order, so before the primary key) while the DELETE of the same key commits. So the INSERT
+    # commits after the DELETE although its change has the lower LSN.
+    table_name = "test_reinsert_after_concurrent_delete"
+    pg_manager.execute(
+        f"CREATE TABLE {table_name} (key integer NOT NULL, value integer)"
+    )
+    pg_manager.execute(
+        "CREATE FUNCTION wait_for_gate(v integer) RETURNS integer LANGUAGE plpgsql IMMUTABLE AS "
+        "$$ BEGIN PERFORM pg_advisory_xact_lock_shared(4242); RETURN v; END $$"
+    )
+    pg_manager.execute(
+        f"CREATE INDEX {table_name}_gate ON {table_name} (wait_for_gate(value))"
+    )
+    pg_manager.execute(f"ALTER TABLE {table_name} ADD PRIMARY KEY (key)")
+    pg_manager.execute(f"INSERT INTO {table_name} VALUES (1, 1)")
+
+    pg_manager.create_materialized_db(
+        ip=started_cluster.postgres_ip, port=started_cluster.postgres_port
+    )
+    check_tables_are_synchronized(instance, table_name)
+
+    gate = get_postgres_conn(
+        ip=started_cluster.postgres_ip,
+        port=started_cluster.postgres_port,
+        database=True,
+    )
+    gate_cursor = gate.cursor()
+    gate_cursor.execute("SELECT pg_advisory_lock(4242)")
+
+    errors = []
+
+    def insert():
+        try:
+            conn = get_postgres_conn(
+                ip=started_cluster.postgres_ip,
+                port=started_cluster.postgres_port,
+                database=True,
+            )
+            conn.cursor().execute(f"INSERT INTO {table_name} VALUES (1, 2)")
+            conn.close()
+        except Exception as e:
+            errors.append(e)
+
+    inserter = threading.Thread(target=insert)
+    inserter.start()
+    try:
+        # The INSERT waits on the gate: its heap row is written, its primary key is not checked yet.
+        for _ in range(100):
+            gate_cursor.execute(
+                "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND wait_event = 'advisory'"
+            )
+            if gate_cursor.fetchone()[0] == 1:
+                break
+            time.sleep(0.1)
+        else:
+            assert False, "the INSERT did not wait on the gate"
+
+        pg_manager.execute(f"DELETE FROM {table_name} WHERE key = 1")
+    finally:
+        gate_cursor.execute("SELECT pg_advisory_unlock(4242)")
+        inserter.join()
+        gate.close()
+    assert not errors, errors
+
+    check_tables_are_synchronized(instance, table_name)
+
+    # Every change of a transaction gets the LSN of its commit record as `_version`.
+    conn = get_postgres_conn(
+        ip=started_cluster.postgres_ip,
+        port=started_cluster.postgres_port,
+        database=True,
+        auto_commit=False,
+    )
+    cursor = conn.cursor()
+    cursor.execute(f"INSERT INTO {table_name} VALUES (2, 2), (3, 3)")
+    cursor.execute("SELECT pg_wal_lsn_diff(pg_current_wal_insert_lsn(), '0/0')::bigint")
+    before_commit = cursor.fetchone()[0]
+    conn.commit()
+    cursor.execute("SELECT pg_wal_lsn_diff(pg_current_wal_insert_lsn(), '0/0')::bigint")
+    after_commit = cursor.fetchone()[0]
+    conn.close()
+
+    check_tables_are_synchronized(instance, table_name)
+    versions = dict(
+        tuple(map(int, line.split("\t")))
+        for line in instance.query(
+            f"SELECT key, _version FROM test_database.{table_name}"
+        ).splitlines()
+    )
+    assert versions[2] == versions[3], versions
+    assert before_commit <= versions[2] < after_commit, (
+        before_commit,
+        after_commit,
+        versions,
+    )
+    assert versions[1] < versions[2], versions
 
 
 def test_abrupt_connection_loss_while_heavy_replication(started_cluster):
@@ -355,6 +460,52 @@ def test_drop_database_cancels_startup_retries(started_cluster):
         finally:
             instance.query(f"SYSTEM DISABLE FAILPOINT {failpoint}")
             drop_thread.join()
+
+
+def test_drop_table_after_killed_sync_drop(started_cluster):
+    # A killed `DROP TABLE ... SYNC` stops in the wait for the nested table, after the replication handler is gone; the table stays.
+    table = "drop_after_killed_drop"
+    failpoint = "database_catalog_drop_finally_before_id_erase"
+    query_id = f"{table}_{random.randint(0, 10**9)}"
+
+    pg_manager.create_and_fill_postgres_table(table)
+    instance.query(
+        f"CREATE TABLE {table} (key Int32, value Int32) ENGINE = MaterializedPostgreSQL("
+        f"'{started_cluster.postgres_ip}:{started_cluster.postgres_port}', 'postgres_database', '{table}', 'postgres', '{pg_pass}') "
+        "ORDER BY key"
+    )
+    wait_for_replicated_rows(table, 50)
+
+    deadline = time.monotonic() + 60
+    while int(instance.query("SELECT count() FROM system.dropped_tables")) != 0:
+        assert time.monotonic() < deadline, "an earlier drop is still pending"
+        time.sleep(0.5)
+
+    errors = []
+
+    def drop_sync():
+        try:
+            instance.query(f"DROP TABLE {table} SYNC", query_id=query_id)
+            errors.append("the first DROP was not cancelled")
+        except Exception as e:
+            errors.append(str(e))
+
+    instance.query(f"SYSTEM ENABLE FAILPOINT {failpoint}")
+    drop_thread = threading.Thread(target=drop_sync)
+    drop_thread.start()
+    try:
+        instance.query(f"SYSTEM WAIT FAILPOINT {failpoint} PAUSE")
+        instance.query(f"KILL QUERY WHERE query_id = '{query_id}' SYNC")
+        drop_thread.join()
+    finally:
+        instance.query(f"SYSTEM DISABLE FAILPOINT {failpoint}")
+        drop_thread.join()
+
+    assert "QUERY_WAS_CANCELLED" in errors[0], errors
+    assert instance.query(f"EXISTS TABLE {table}").strip() == "1"
+
+    instance.query(f"DROP TABLE {table}")
+    assert instance.query(f"EXISTS TABLE {table}").strip() == "0"
 
 
 def test_restart_server_while_replication_startup_not_finished(started_cluster):
