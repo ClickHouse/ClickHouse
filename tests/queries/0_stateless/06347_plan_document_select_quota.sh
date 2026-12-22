@@ -21,16 +21,18 @@ ${CLICKHOUSE_CLIENT} -q "GRANT SELECT ON ${CLICKHOUSE_DATABASE}.t_doc_quota TO $
 ${CLICKHOUSE_CLIENT} -q "CREATE QUOTA ${quota} FOR INTERVAL 100 YEAR MAX query_selects = 2 TO ${user}"
 
 document="{\"version\": 1, \"result\": \"r\", \"nodes\": [{\"id\": \"r\", \"op\": \"read\", \"table\": \"${CLICKHOUSE_DATABASE}.t_doc_quota\", \"columns\": [\"x\"]}]}"
-run_plan="RUN PLAN '${document}' SETTINGS allow_experimental_query_plan_document = 1"
+# No parallel replicas for the queries of the quota user: each replica that reads uses the quota for its own query.
+select="SELECT x FROM t_doc_quota SETTINGS enable_parallel_replicas = 0"
+run_plan="RUN PLAN '${document}' SETTINGS allow_experimental_query_plan_document = 1, enable_parallel_replicas = 0"
 
 echo "-- a SELECT and a RUN PLAN use the quota"
-${CLICKHOUSE_CLIENT} --user "${user}" -q "SELECT x FROM t_doc_quota"
+${CLICKHOUSE_CLIENT} --user "${user}" -q "${select}"
 ${CLICKHOUSE_CLIENT} --user "${user}" -q "${run_plan}"
 
 # Only the line of the client with the error code: the server log lines that come to the client can have other codes.
 echo "-- the quota is used up"
 ${CLICKHOUSE_CLIENT} --user "${user}" --send_logs_level=none -q "${run_plan}" 2>&1 | grep -m1 -o '^Code: 201\.'
-${CLICKHOUSE_CLIENT} --user "${user}" --send_logs_level=none -q "SELECT x FROM t_doc_quota" 2>&1 | grep -m1 -o '^Code: 201\.'
+${CLICKHOUSE_CLIENT} --user "${user}" --send_logs_level=none -q "${select}" 2>&1 | grep -m1 -o '^Code: 201\.'
 
 ${CLICKHOUSE_CLIENT} -q "DROP QUOTA ${quota}"
 ${CLICKHOUSE_CLIENT} -q "DROP USER ${user}"
