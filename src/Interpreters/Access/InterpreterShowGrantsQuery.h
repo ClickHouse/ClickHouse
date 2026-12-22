@@ -25,7 +25,7 @@ public:
     static ASTs getAttachGrantQueries(const IAccessEntity & user_or_role);
 
     [[nodiscard]] bool ignoreQuota() const override;
-    [[nodiscard]] bool ignoreLimits() const override;
+    [[nodiscard]] bool ignoreLimits() const override { return true; }
 
 private:
     QueryPipeline executeImpl();

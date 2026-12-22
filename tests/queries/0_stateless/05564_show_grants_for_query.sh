@@ -155,6 +155,10 @@ client --user "$u2" -q "SHOW GRANTS FOR QUERY SELECT a FROM t2"
 client --user "$u2" -q "SHOW GRANTS FOR QUERY SELECT b FROM t2" | grep -o -m1 ACCESS_DENIED
 client --user "$u2" -q "SHOW GRANTS FOR $u1 FOR QUERY SELECT a FROM t2" | grep -o -m1 ACCESS_DENIED
 
+echo "--- 12b: result limits do not apply to the grant list"
+client -n -q "SET max_result_rows = 1; SHOW GRANTS FOR $u2 FOR QUERY SELECT t2.a FROM t2 JOIN t3 ON t2.a = t3.x"
+client -q "SHOW GRANTS FOR $u2 FOR QUERY SELECT t2.a FROM t2 JOIN t3 ON t2.a = t3.x SETTINGS max_result_rows = 1"
+
 echo "--- 13: formatting"
 for query in \
     "SHOW GRANTS FOR QUERY SELECT 1" \

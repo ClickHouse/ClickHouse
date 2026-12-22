@@ -321,12 +321,6 @@ bool InterpreterShowGrantsQuery::ignoreQuota() const
 }
 
 
-bool InterpreterShowGrantsQuery::ignoreLimits() const
-{
-    return !query_ptr->as<const ASTShowGrantsQuery &>().for_query;
-}
-
-
 ASTs InterpreterShowGrantsQuery::getGrantQueries(const IAccessEntity & user_or_role, const AccessControl & access_control, bool with_implicit, bool final)
 {
     return getGrantQueriesImpl(user_or_role, &access_control, false, with_implicit, final);
