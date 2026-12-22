@@ -256,10 +256,18 @@ static bool setCanBeShippedAsValues(const FutureSetFromSubquery & future_set, co
         && (!transfer_limits.max_bytes || num_bytes <= transfer_limits.max_bytes);
 }
 
-static String formatSetForLogging(const FutureSetFromSubquery & future_set, const ActionsDAG::Node & node)
+static String formatSetForLogging(const FutureSet & future_set, const ActionsDAG::Node & node)
 {
     const auto ast = future_set.getSourceAST();
     return ast ? ast->formatForLogging(/*max_length=*/ 1000) : node.result_name;
+}
+
+/// The fragment carries a set as its values or its plan, but not its settings: a replica builds it with those of the context
+/// it deserializes the fragment in, the context of the coordinated read, see `QueryPlan::makeSets`. So a set planned with other
+/// settings, in a subquery with its own `SETTINGS`, is built differently there, e.g. without its `NULL` for `transform_null_in`.
+static bool setSettingsDifferOnReplica(bool transform_null_in, const SizeLimits & size_limits, const FutureSetSettings & replica_set_settings)
+{
+    return transform_null_in != replica_set_settings.transform_null_in || !(size_limits == replica_set_settings.size_limits);
 }
 
 /// True if the DAG references an `IN`/`NOT IN` subquery set which cannot be shipped. A set that is already built with
@@ -276,10 +284,15 @@ static String formatSetForLogging(const FutureSetFromSubquery & future_set, cons
 ///   different set, and an `IN` is supposed to compare against a single set - wrong rows, no exception.
 ///   `rand()` is the example: unlike `now()`, it is not constant-folded (folding needs a `ColumnConst`
 ///   result), so it reaches the replicas as a live function and each evaluates it itself.
+/// A set from a subquery or a tuple is also unshippable if it was planned with other settings than a replica builds it with,
+/// see `setSettingsDifferOnReplica`.
 /// `visited` holds the sets already checked: a set can be referenced from several places, and the sets nested in
 /// a set's plan are checked recursively.
 static bool dagReferencesUnshippableSubquerySet(
-    const ActionsDAG & dag, const SizeLimits & transfer_limits, UnorderedSetWithMemoryTracking<const FutureSetFromSubquery *> & visited)
+    const ActionsDAG & dag,
+    const SizeLimits & transfer_limits,
+    const FutureSetSettings & replica_set_settings,
+    UnorderedSetWithMemoryTracking<const FutureSetFromSubquery *> & visited)
 {
     for (const auto & node : dag.getNodes())
     {
@@ -289,9 +302,34 @@ static bool dagReferencesUnshippableSubquerySet(
         if (!column_set)
             continue;
         const auto future_set = column_set->getData();
+
+        if (const auto * from_tuple = typeid_cast<const FutureSetFromTuple *>(future_set.get()))
+        {
+            const auto set = from_tuple->get();
+            if (setSettingsDifferOnReplica(set->transformNullIn(), set->getLimits(), replica_set_settings))
+            {
+                LOG_DEBUG(
+                    getLogger("ApplyParallelReplicas"),
+                    "Not distributing the read: IN set {} has other settings than a replica would build it with",
+                    formatSetForLogging(*from_tuple, node));
+                return true;
+            }
+            continue;
+        }
+
         auto * from_subquery = typeid_cast<FutureSetFromSubquery *>(future_set.get());
         if (!from_subquery || !visited.insert(from_subquery).second)
             continue;
+
+        const auto & set_settings = from_subquery->getSetSettings();
+        if (setSettingsDifferOnReplica(set_settings.transform_null_in, set_settings.size_limits, replica_set_settings))
+        {
+            LOG_DEBUG(
+                getLogger("ApplyParallelReplicas"),
+                "Not distributing the read: IN-subquery set {} has other settings than a replica would build it with",
+                formatSetForLogging(*from_subquery, node));
+            return true;
+        }
 
         if (setCanBeShippedAsValues(*from_subquery, transfer_limits))
         {
@@ -344,7 +382,8 @@ static bool dagReferencesUnshippableSubquerySet(
         /// The sets the plan of this set uses are shipped with it, so they have to pass the same checks.
         if (checkQueryPlanActionDAGs(
                 subquery_plan->getRootNode(),
-                [&](const ActionsDAG & nested_dag) { return dagReferencesUnshippableSubquerySet(nested_dag, transfer_limits, visited); }))
+                [&](const ActionsDAG & nested_dag)
+                { return dagReferencesUnshippableSubquerySet(nested_dag, transfer_limits, replica_set_settings, visited); }))
             return true;
 
         /// The fragment is serialized when its read starts, and by then the plan was consumed to build the set here.
@@ -438,14 +477,16 @@ static bool checkQueryPlanActionDAGs(const QueryPlan::Node * node, const std::fu
     return false;
 }
 
-/// True if any step in the fragment references a subquery set which cannot be shipped: the fragment is not shipped then,
+/// True if any step in the fragment references a set which cannot be shipped: the fragment is not shipped then,
 /// and the read is not distributed. Marks the sets that the fragment ships as their values, and keeps a copy of the plans
-/// of those it ships as their plans.
-static bool fragmentHasUnshippableSubquerySet(const QueryPlan::Node * node, const SizeLimits & transfer_limits)
+/// of those it ships as their plans. `replica_set_settings`: the settings a replica builds the sets with.
+static bool fragmentHasUnshippableSubquerySet(
+    const QueryPlan::Node * node, const SizeLimits & transfer_limits, const FutureSetSettings & replica_set_settings)
 {
     UnorderedSetWithMemoryTracking<const FutureSetFromSubquery *> visited;
     return checkQueryPlanActionDAGs(
-        node, [&](const ActionsDAG & dag) { return dagReferencesUnshippableSubquerySet(dag, transfer_limits, visited); });
+        node,
+        [&](const ActionsDAG & dag) { return dagReferencesUnshippableSubquerySet(dag, transfer_limits, replica_set_settings, visited); });
 }
 
 class ApplyParallelReplicasVisitor : public QueryPlanVisitor<ApplyParallelReplicasVisitor>
@@ -840,7 +881,7 @@ public:
         const auto & settings = context->getSettingsRef();
         const SizeLimits transfer_limits(
             settings[Setting::max_rows_to_transfer], settings[Setting::max_bytes_to_transfer], OverflowMode::BREAK);
-        if (fragmentHasUnshippableSubquerySet(plan_fragment->getRootNode(), transfer_limits))
+        if (fragmentHasUnshippableSubquerySet(plan_fragment->getRootNode(), transfer_limits, FutureSetSettings(settings)))
             return;
 
         auto parallel_replicas_plan = ClusterProxy::createParallelReplicasPlan(std::move(plan_fragment), context);

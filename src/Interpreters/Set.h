@@ -109,6 +109,7 @@ public:
     const TemporaryDataOnDiskScope * getSpillScope() const { return spill_settings.tmp_data.get(); }
 
     bool transformNullIn() const { return transform_null_in; }
+    const SizeLimits & getLimits() const { return limits; }
 
     /** Set can be created either from AST or from a stream of data (subquery result).
       */

@@ -210,6 +210,8 @@ public:
 
     ~FutureSetFromSubquery() override;
 
+    [[nodiscard]] const FutureSetSettings & getSetSettings() const { return set_settings; }
+
     /// The following two methods are used to transfer ownership of `SetAndKey` from one
     /// `DelayedCreatingSetStep` to another in automatic parallel replicas optimization.
     /// The `hash`, `ast` and other fields should be the identical for both `FutureSetFromSubquery` objects.

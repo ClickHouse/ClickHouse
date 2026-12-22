@@ -1,0 +1,13 @@
+transform_null_in of a tuple set on the broadcast side
+313
+313
+313
+max_rows_in_set of a tuple set on the broadcast side
+1000
+1000
+transform_null_in of an outer set over a derived table with other settings
+1000
+1000
+1000
+a set with the same settings is shipped
+1	1
