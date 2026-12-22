@@ -1,0 +1,71 @@
+lower	\\D+	oracle	6
+lower	\\D+	skip 1 direct 1	6
+lower	\\D+	skip 1 direct 0	6
+lower	\\D+	skip 0 direct 1	6
+lower	\\D+	skip 0 direct 0	6
+lower	\\d+	oracle	4
+lower	\\d+	skip 1 direct 1	4
+lower	\\d+	skip 1 direct 0	4
+lower	\\d+	skip 0 direct 1	4
+lower	\\d+	skip 0 direct 0	4
+lower	[A-Z]+	oracle	0
+lower	[A-Z]+	skip 1 direct 1	0
+lower	[A-Z]+	skip 1 direct 0	0
+lower	[A-Z]+	skip 0 direct 1	0
+lower	[A-Z]+	skip 0 direct 0	0
+lower	[a-z]+	oracle	6
+lower	[a-z]+	skip 1 direct 1	6
+lower	[a-z]+	skip 1 direct 0	6
+lower	[a-z]+	skip 0 direct 1	6
+lower	[a-z]+	skip 0 direct 0	6
+lower	^charg	oracle	3
+lower	^charg	skip 1 direct 1	3
+lower	^charg	skip 1 direct 0	3
+lower	^charg	skip 0 direct 1	3
+lower	^charg	skip 0 direct 0	3
+lower	[\\d+, [A-Z]+]	oracle	4
+lower	[\\d+, [A-Z]+]	skip 1 direct 1	4
+lower	[\\d+, [A-Z]+]	skip 1 direct 0	4
+lower	[\\d+, [A-Z]+]	skip 0 direct 1	4
+lower	[\\d+, [A-Z]+]	skip 0 direct 0	4
+upper	\\D+	oracle	6
+upper	\\D+	skip 1 direct 1	6
+upper	\\D+	skip 1 direct 0	6
+upper	\\D+	skip 0 direct 1	6
+upper	\\D+	skip 0 direct 0	6
+upper	\\d+	oracle	4
+upper	\\d+	skip 1 direct 1	4
+upper	\\d+	skip 1 direct 0	4
+upper	\\d+	skip 0 direct 1	4
+upper	\\d+	skip 0 direct 0	4
+upper	[A-Z]+	oracle	6
+upper	[A-Z]+	skip 1 direct 1	6
+upper	[A-Z]+	skip 1 direct 0	6
+upper	[A-Z]+	skip 0 direct 1	6
+upper	[A-Z]+	skip 0 direct 0	6
+upper	[a-z]+	oracle	0
+upper	[a-z]+	skip 1 direct 1	0
+upper	[a-z]+	skip 1 direct 0	0
+upper	[a-z]+	skip 0 direct 1	0
+upper	[a-z]+	skip 0 direct 0	0
+upper	^charg	oracle	0
+upper	^charg	skip 1 direct 1	0
+upper	^charg	skip 1 direct 0	0
+upper	^charg	skip 0 direct 1	0
+upper	^charg	skip 0 direct 0	0
+upper	[\\d+, [A-Z]+]	oracle	8
+upper	[\\d+, [A-Z]+]	skip 1 direct 1	8
+upper	[\\d+, [A-Z]+]	skip 1 direct 0	8
+upper	[\\d+, [A-Z]+]	skip 0 direct 1	8
+upper	[\\d+, [A-Z]+]	skip 0 direct 0	8
+-- the index is used, with the regular expression as written
+Parts: 1 | Granules: 2
+Granules: 4/4
+Granules: 2/4
+Parts: 0 | Granules: 0
+Granules: 4/4
+Granules: 0/4
+Parts: 0 | Granules: 0
+Granules: 4/4
+Granules: 0/4
+1	0
