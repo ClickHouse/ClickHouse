@@ -79,6 +79,7 @@ namespace DB
     \
     DECLARE(QueryPlanJoinAlgorithm, join_algorithm, "direct,parallel_hash,hash", "Specifies which JOIN algorithm is used.", 0) \
     DECLARE(Bool, allow_block_nested_loop_join, true, "Allow the block nested loop join to execute a JOIN whose ON section determines no join key, instead of rejecting it.", 0) \
+    DECLARE(Bool, use_spatial_index_in_join, true, "Allow a JOIN on a spatial predicate over native geometry columns to evaluate it only on the pairs of rows that a spatial index over the right side finds.", 0) \
     \
     DECLARE(UInt64, max_rows_in_join, 0, "Maximum size of the hash table for JOIN (in number of rows).", 0) \
     DECLARE(UInt64, max_bytes_in_join, 0, "Maximum size of the hash table for JOIN (in number of bytes in memory).", 0) \

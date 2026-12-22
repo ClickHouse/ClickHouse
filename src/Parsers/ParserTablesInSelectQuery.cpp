@@ -776,6 +776,21 @@ The `ON` section may be an arbitrary boolean expression over the columns of both
 
 The block nested loop join supports every JOIN type and strictness except `ASOF JOIN`, `PASTE JOIN` and `ANY FULL JOIN`. It is not one of the `join_algorithm` values: it is the last resort, used only when no other algorithm can execute the condition. In `EXPLAIN` output it appears as a `BlockNestedLoopJoin` step. When [`allow_block_nested_loop_join`](/reference/settings/session-settings/allow#allow_block_nested_loop_join) is disabled, a query that would need it is rejected with `INVALID_JOIN_ON_EXPRESSION`.
 
+### Spatial JOIN {#spatial-join}
+
+A JOIN on a spatial predicate does not have to examine every pair of rows. When the `ON` section contains a call to [`pointInPolygon`](/reference/functions/regular-functions/geo/coordinates#pointInPolygon), `polygonsIntersectCartesian` or `polygonsWithinCartesian` that takes one geometry from each table, the block nested loop join builds an R-tree over the bounding boxes of the geometries of the right table, and evaluates the condition only on the pairs of rows whose bounding boxes intersect:
+
+```sql
+SELECT p.id, z.name
+FROM points AS p
+JOIN zones AS z ON pointInPolygon(p.location, z.shape);
+```
+
+The geometries must have native types: `Point`, `Ring`, `Polygon`, `MultiPolygon`, or tuples and arrays of the same structure. A geometry stored as WKB can be converted in the `ON` section, as in `pointInPolygon(p.location, readWKBPolygon(z.wkb))`, if there are no other conditions in it. All JOIN types and strictnesses of the block nested loop join are supported, and an `ALL INNER JOIN` as well as a `CROSS JOIN` with the predicate in `WHERE` use the index too. In `EXPLAIN actions = 1` output the `BlockNestedLoopJoin` step has a `Spatial index` line.
+
+The predicate is not evaluated on the pairs of rows that the index skips, so an exception that it would throw there, for example for an invalid polygon, may not be thrown. The setting [`use_spatial_index_in_join`](/reference/settings/session-settings/use#use_spatial_index_in_join) turns the index off.
+
+
 **Example**
 
 ```sql title="Query"

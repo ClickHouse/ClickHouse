@@ -188,6 +188,8 @@ static constexpr auto DBMS_MERGE_TREE_PART_INFO_VERSION = 1;
 /// Version 24 is the version of release 27.1. It renames the `adaptive_aggregator_combine_arg_min_max` plan setting to
 /// `adaptive_aggregator_combine_rows`, written only towards a peer at this version or above. The old name is an alias
 /// of the new one, so a worker at this version takes the value that an initiator of release 26.12 sends.
+/// Version 24 also adds the `use_spatial_index_in_join` plan setting, written only towards a peer at this version or
+/// above. A peer below it has no such index and evaluates the condition on every pair of rows.
 ///
 /// Rules for this version:
 /// - Bump it once in every release, on master right after the previous release is cut: 27.1 is 24, the next release 25.
@@ -291,6 +293,7 @@ static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_SET_OPERATI
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_JOIN_INPUT_SIDES = 22;
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_HASH_JOIN_AMAC = 23;
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_MIN_BYTES_BEFORE_EXTERNAL_SORT = 24;
+static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_SPATIAL_INDEX_IN_JOIN = 24;
 /// Version 1 added the initiator's settings changes to the task.
 /// Version 2 added per-stream streaming-exchange ports to exchange_stream_sources.
 /// Version 3 added the error code of a failed task to its status reply.

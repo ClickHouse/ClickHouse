@@ -1,0 +1,76 @@
+-- points with non-finite coordinates on the left
+1	0
+2	0
+3	0
+4	1
+5	0
+6	1
+1	0
+2	0
+3	0
+4	1
+5	0
+6	1
+-- points with non-finite coordinates on the right
+1	4
+1	6
+1	4
+1	6
+-- empty geometries
+1	0
+2	0
+3	3
+1	0
+2	0
+3	3
+-- a hole outside of the outer ring
+1	1
+1	1
+-- a gap that is smaller than the tolerance of the predicate
+1	1
+1	1
+-- touching boxes
+0	0
+0	1
+1	0
+1	1
+1	2
+2	1
+2	2
+2	3
+3	2
+3	3
+0	0
+0	1
+1	0
+1	1
+1	2
+2	1
+2	2
+2	3
+3	2
+3	3
+-- equal boxes
+0	1
+0	14
+0	27
+1	1
+1	14
+1	27
+0	1
+0	14
+0	27
+1	1
+1	14
+1	27
+-- huge coordinates
+1	1
+2	0
+1	1
+2	0
+-- an empty right side
+0	0
+1	0
+0	0
+1	0
+-- a type that the predicate rejects is still rejected

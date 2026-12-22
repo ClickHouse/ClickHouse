@@ -69,6 +69,16 @@ struct BlockNestedLoopPredicate
     VectorWithMemoryTracking<Source> inputs;
 };
 
+/// The columns of the inputs that the operator outputs: positions in the probe header, then in the build header. A column
+/// that only the condition reads, such as a geometry of a spatial join, is not worth copying for every pair.
+struct BlockNestedLoopOutputColumns
+{
+    VectorWithMemoryTracking<size_t> probe;
+    VectorWithMemoryTracking<size_t> build;
+
+    static BlockNestedLoopOutputColumns all(const Block & probe_header, const Block & build_header);
+};
+
 /// Matches every probe (left) row against the materialized build side by evaluating the join
 /// condition on tiles of candidate pairs. Runs only after the build phase is over, which the
 /// pipeline guarantees by holding the probe streams back until the build streams finish.
@@ -85,7 +95,11 @@ public:
         JoinAnalyzeMode analyze_mode_ = JoinAnalyzeMode::None,
         /// How many probe streams the step runs, which decides how much of the build side this one
         /// may keep alive for pairs it has not emitted yet.
-        size_t num_probe_streams_ = 1);
+        size_t num_probe_streams_ = 1,
+        /// All columns of both inputs by default.
+        std::optional<BlockNestedLoopOutputColumns> output_columns_ = {},
+        /// The position of the probe side's geometry column, if the build side has a spatial index.
+        std::optional<size_t> spatial_key_position_ = {});
 
     String getName() const override { return "BlockNestedLoopProbe"; }
     std::span<ISpillable * const> getSpillables() override { return set_spillables.get(); }
@@ -137,6 +151,21 @@ private:
         /// The block at `build_block_cursor`, held for as long as the walk stays inside it.
         BuildBlockPtr current_build_block;
 
+        /// The walk with a spatial index goes over batches of candidate pairs instead: the pairs of rows with intersecting
+        /// bounding boxes, found for one probe row after another.
+        bool use_spatial_index = false;
+        SpatialBoxes probe_boxes;
+        size_t probe_box_cursor = 0;
+        SpatialJoinIndex::Search search;
+        /// A pair is two row numbers packed into one, the major one in the high half: the global number of the build row
+        /// and the probe row, or the other way round if `probe_is_major`. The batch is grouped by build blocks in the order
+        /// of the store, and sorted within a block, so equal major rows are adjacent.
+        PaddedPODArray<UInt64> candidates;
+        bool probe_is_major = false;
+        size_t candidate_cursor = 0;
+        /// Where the candidates of the current build block end.
+        size_t candidate_block_end = 0;
+
         /// The pairs that satisfied the condition and are not emitted yet: a row index within the
         /// probe chunk, and a row index within the stored block named by the matching entry of
         /// `build_runs`.
@@ -165,6 +194,14 @@ private:
     /// Evaluates the condition on the next tile of candidate pairs, accumulates the surviving ones
     /// and advances the build cursor. Returns the number of pairs evaluated.
     size_t matchNextTile();
+    /// The same for a walk over the candidate pairs of the spatial index.
+    size_t matchNextCandidates();
+    /// Finds the next batch of candidate pairs. Turns the index off for the chunk if it does not exclude enough pairs.
+    void findCandidates();
+    /// Whether there are pairs left to evaluate for the current probe chunk.
+    bool hasPairsToMatch() const;
+    /// Evaluates the condition on `num_pairs` pairs.
+    ColumnPtr evaluateCondition(Columns condition_inputs, size_t num_pairs) const;
     /// Keeps the pairs of the current tile that the strictness selects, and records the match on
     /// the probe row and on the build row where the kind needs it.
     void appendMatchedPairs(const IColumn & matched_probe, const IColumn & matched_build, size_t num_matched);
@@ -210,6 +247,10 @@ private:
     const BlockNestedLoopJoinRules rules;
     /// Whether the walk records which probe rows have matched.
     const bool track_probe_row_match;
+    const BlockNestedLoopOutputColumns output_columns;
+    const std::optional<size_t> spatial_key_position;
+    /// Set with the first probe chunk, when the build side is complete. Null if the walk goes over all pairs.
+    const SpatialJoinIndex * spatial_index = nullptr;
 
     /// The probe side's participation, summed over the chunks this stream has walked.
     UInt64 total_probe_rows = 0;
@@ -238,7 +279,8 @@ public:
         size_t max_block_size_,
         size_t max_block_bytes_,
         size_t stream_index_,
-        size_t num_streams_);
+        size_t num_streams_,
+        VectorWithMemoryTracking<size_t> output_build_columns_);
 
     String getName() const override { return "BlockNestedLoopUnmatchedBuildRows"; }
 
@@ -250,6 +292,8 @@ protected:
 private:
     BlockNestedLoopJoinDataPtr data;
     BuildSideBlockReader build_reader;
+    /// The positions of the output columns in the build header.
+    const VectorWithMemoryTracking<size_t> output_build_columns;
     /// The columns of the output header that belong to the probe side and are padded here.
     const size_t num_probe_columns;
     const size_t max_block_size;
@@ -273,7 +317,8 @@ public:
         SharedHeader probe_header_,
         SharedHeader output_header_,
         BlockNestedLoopJoinDataPtr data_,
-        bool probe_totals_are_default_);
+        bool probe_totals_are_default_,
+        BlockNestedLoopOutputColumns output_columns_);
 
     String getName() const override { return "BlockNestedLoopTotals"; }
 
@@ -284,6 +329,7 @@ private:
     /// The probe side had no totals of its own; the row was synthesized only to carry the build
     /// side's totals. With no build totals either there is nothing to report, so the row is dropped.
     bool probe_totals_are_default;
+    BlockNestedLoopOutputColumns output_columns;
 };
 
 }

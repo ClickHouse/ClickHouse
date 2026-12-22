@@ -6,6 +6,7 @@
 #include <Core/Block.h>
 #include <Core/Joins.h>
 #include <Processors/SpillableAdapter.h>
+#include <Processors/Transforms/SpatialJoinIndex.h>
 #include <QueryPipeline/SizeLimits.h>
 
 #include <atomic>
@@ -131,7 +132,9 @@ public:
         JoinStrictness strictness_,
         const SizeLimits & size_limits_,
         BlockNestedLoopStoreSettings store_settings_ = {},
-        size_t num_build_streams_ = 1);
+        size_t num_build_streams_ = 1,
+        /// The position of the geometry column to index, if the join condition has a spatial predicate over it.
+        std::optional<size_t> spatial_key_position_ = {});
     ~BlockNestedLoopJoinData();
 
     /// Appends one build block; `num_rows` is authoritative, because a block with no columns still
@@ -162,6 +165,10 @@ public:
     /// `getTotalRows()`. A global row number identifies a build row for the whole probe phase and
     /// stays stable when a block is moved out of memory. Valid only after `finish`.
     const VectorWithMemoryTracking<size_t> & getRowOffsets() const;
+
+    /// The index over the bounding boxes of the geometry column, whose row numbers are the global ones. Null when there is
+    /// no such column, or the build side has more rows than the index can name. Valid only after `finish`.
+    const SpatialJoinIndex * getSpatialIndex() const;
 
     /// Whether `BuildSideBlockReader::read` hands out the stored block itself rather than a copy of
     /// it. A compressed or spilled block is materialized anew on every read, so a consumer that
@@ -239,6 +246,9 @@ private:
         /// `finish`. Both are meaningful only when `block` is null.
         size_t sink_index = 0;
         size_t spill_ordinal = 0;
+        /// The bounding boxes of the geometry column, until `finish` builds the index over them. They stay in memory when
+        /// the block does not, and so does the index.
+        SpatialBoxes spatial_boxes;
     };
 
     /// What the store hands out once the build phase is over: the build phase's own members, moved
@@ -250,6 +260,7 @@ private:
         VectorWithMemoryTracking<size_t> row_offsets;
         Block build_side_totals;
         VectorWithMemoryTracking<TemporaryBlockStreamHolderPtr> spill_sinks;
+        std::optional<SpatialJoinIndex> spatial_index;
     };
 
     /// The published state; throws while the build phase is still going. The only way to read it,
@@ -299,6 +310,7 @@ private:
     const SizeLimits size_limits;
     const BlockNestedLoopStoreSettings store_settings;
     const BlockNestedLoopJoinRules rules;
+    const std::optional<size_t> spatial_key_position;
 
     /// The build phase's state, which every build stream appends to concurrently. `finish` moves all
     /// of it into `finished_state` and nothing reads it here afterwards, so the annotation covers

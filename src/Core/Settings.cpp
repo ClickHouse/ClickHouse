@@ -5028,6 +5028,21 @@ Possible values:
 - 1 — Execute it as a block nested loop join (default).
 )", 0, \
         {"26.10", false, true, "New setting that gates the block nested loop join, which executes a `JOIN` whose `ON` section determines no join key instead of rejecting it with `INVALID_JOIN_ON_EXPRESSION`. The compatibility value 0 restores the previous behavior."}) \
+    DECLARE(Bool, use_spatial_index_in_join, true, R"(
+Execute a `JOIN` on a spatial predicate, such as [`pointInPolygon`](/reference/functions/regular-functions/geo/coordinates#pointInPolygon), with a spatial index instead of examining every pair of rows.
+
+The join builds an R-tree over the bounding boxes of the geometries of the right table, and evaluates the condition only on the pairs of rows whose bounding boxes intersect. It applies to the functions `pointInPolygon` with one polygon argument, `polygonsIntersectCartesian` and `polygonsWithinCartesian`, when their arguments come from different tables and have native geometry types: `Point`, `Ring`, `Polygon`, `MultiPolygon`, or the tuples and arrays of the same structure. The `ON` section can have other conditions besides the predicate, but no equality between the two tables, which makes the join a hash join. A `CROSS JOIN` with the predicate in `WHERE` is executed the same way.
+
+The index is a part of the [block nested loop join](/reference/statements/select/join#join-with-an-arbitrary-on-condition), so it also requires [`allow_block_nested_loop_join`](/reference/settings/session-settings/allow#allow_block_nested_loop_join).
+
+The predicate is not evaluated on a pair of rows with disjoint bounding boxes, so an exception that it would throw there, for example for an invalid polygon, may not be thrown.
+
+Possible values:
+
+- 0 — Examine every pair of rows.
+- 1 — Use the spatial index (default).
+)", 0, \
+        {"27.1", false, true, "New setting to execute a `JOIN` on a spatial predicate over native geometry columns with an R-tree over the right table instead of examining every pair of rows."}) \
     DECLARE(UInt64, cross_to_inner_join_rewrite, 1, R"(
 Use inner join instead of comma/cross join if there are joining expressions in the WHERE section. Values: 0 - no rewrite, 1 - apply if possible for comma/cross, 2 - force rewrite all comma joins, cross - if possible
 )", 0) \

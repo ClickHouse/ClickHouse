@@ -63,10 +63,46 @@ static VectorWithMemoryTracking<BlockNestedLoopPredicate::Source> resolvePredica
     return inputs;
 }
 
+/// The positions of the columns to output. At least one, because an empty block has no place for the number of rows.
+static BlockNestedLoopOutputColumns resolveOutputColumns(const NameSet & names, const Block & left_header, const Block & right_header)
+{
+    auto resolve = [](const Block & header, auto && is_output)
+    {
+        VectorWithMemoryTracking<size_t> positions;
+        for (size_t i = 0; i < header.columns(); ++i)
+            if (is_output(header.getByPosition(i)))
+                positions.push_back(i);
+        return positions;
+    };
+
+    auto is_required = [&](const ColumnWithTypeAndName & column) { return names.contains(column.name); };
+    BlockNestedLoopOutputColumns result{resolve(left_header, is_required), resolve(right_header, is_required)};
+    if (!result.probe.empty() || !result.build.empty())
+        return result;
+
+    /// Nothing is required, as in `SELECT count()`. Any column will do, so take one that is cheap to copy if there is one.
+    for (const bool only_fixed_size : {true, false})
+    {
+        auto is_suitable = [&](const ColumnWithTypeAndName & column) { return !only_fixed_size || column.type->haveMaximumSizeOfValue(); };
+        for (const bool from_left : {true, false})
+        {
+            auto positions = resolve(from_left ? left_header : right_header, is_suitable);
+            if (positions.empty())
+                continue;
+            positions.resize(1);
+            (from_left ? result.probe : result.build) = std::move(positions);
+            return result;
+        }
+    }
+    return result;
+}
+
 BlockNestedLoopJoinStep::BlockNestedLoopJoinStep(
     const SharedHeader & left_header_,
     const SharedHeader & right_header_,
     ExpressionActionsPtr predicate_,
+    std::optional<BlockNestedLoopSpatialKeys> spatial_keys_,
+    NameSet output_columns_,
     JoinKind kind_,
     JoinStrictness strictness_,
     const SizeLimits & size_limits_,
@@ -76,7 +112,9 @@ BlockNestedLoopJoinStep::BlockNestedLoopJoinStep(
     size_t min_input_block_size_,
     size_t min_input_block_bytes_,
     JoinAnalyzeMode analyze_mode_)
-    : kind(kind_)
+    : spatial_keys(std::move(spatial_keys_))
+    , output_columns(std::move(output_columns_))
+    , kind(kind_)
     , strictness(strictness_)
     , size_limits(size_limits_)
     , store_settings(std::move(store_settings_))
@@ -112,13 +150,20 @@ BlockNestedLoopJoinStep::BlockNestedLoopJoinStep(
     updateInputHeaders({left_header_, right_header_});
 }
 
-/// The concatenation of the input columns: what the join operator itself outputs.
-static SharedHeader concatHeaders(const SharedHeaders & headers)
+/// The output columns of the left input, then those of the right one.
+static SharedHeader makeOutputHeader(const BlockNestedLoopOutputColumns & columns, const Block & left_header, const Block & right_header)
 {
     Block result;
-    for (const auto & header : headers)
-        for (const auto & column : *header)
+    auto add = [&](const Block & header, const VectorWithMemoryTracking<size_t> & positions)
+    {
+        for (const size_t position : positions)
+        {
+            const auto & column = header.getByPosition(position);
             result.insert(ColumnWithTypeAndName(column.type->createColumn(), column.type, column.name));
+        }
+    };
+    add(left_header, columns.probe);
+    add(right_header, columns.build);
     return std::make_shared<const Block>(std::move(result));
 }
 
@@ -126,7 +171,10 @@ static SharedHeader concatHeaders(const SharedHeaders & headers)
 /// is what `DelayedPorts` enforces here: the probe streams are its main ports and the scans over the
 /// stored blocks its delayed ones.
 void BlockNestedLoopJoinStep::addUnmatchedBuildRowsStage(
-    QueryPipelineBuilder & pipeline, const BlockNestedLoopJoinDataPtr & data, size_t max_streams) const
+    QueryPipelineBuilder & pipeline,
+    const BlockNestedLoopJoinDataPtr & data,
+    const VectorWithMemoryTracking<size_t> & output_build_columns,
+    size_t max_streams) const
 {
     pipeline.transform([&](const OutputPortRawPtrs & probe_ports)
     {
@@ -146,7 +194,7 @@ void BlockNestedLoopJoinStep::addUnmatchedBuildRowsStage(
             connect(*probe_ports[i], *next_input++);
 
             auto unmatched = std::make_shared<BlockNestedLoopUnmatchedBuildRowsTransform>(
-                output_header, data, max_block_size, max_block_bytes, i, num_streams);
+                output_header, data, max_block_size, max_block_bytes, i, num_streams, output_build_columns);
             connect(unmatched->getPort(), *next_input++);
             new_processors.push_back(std::move(unmatched));
         }
@@ -194,8 +242,16 @@ QueryPipelineBuilderPtr BlockNestedLoopJoinStep::updatePipeline(QueryPipelineBui
     /// One store, one totals row: a single build stream owns the totals port.
     const size_t num_build_streams = build_has_totals ? 1 : max_streams;
 
+    std::optional<size_t> probe_spatial_key;
+    std::optional<size_t> build_spatial_key;
+    if (spatial_keys)
+    {
+        probe_spatial_key = probe_pipeline->getHeader().getPositionByName(spatial_keys->left);
+        build_spatial_key = build_pipeline->getHeader().getPositionByName(spatial_keys->right);
+    }
+
     auto data = std::make_shared<BlockNestedLoopJoinData>(
-        build_pipeline->getSharedHeader(), kind, strictness, size_limits, store_settings, num_build_streams);
+        build_pipeline->getSharedHeader(), kind, strictness, size_limits, store_settings, num_build_streams, build_spatial_key);
 
     /// The condition is evaluated on the columns of these two headers, so this is what its input
     /// positions have to name - not the plan's input headers, which an equivalent header may have
@@ -203,6 +259,7 @@ QueryPipelineBuilderPtr BlockNestedLoopJoinStep::updatePipeline(QueryPipelineBui
     BlockNestedLoopPredicate probe_predicate = predicate;
     probe_predicate.inputs = resolvePredicateInputs(
         *predicate.actions, *probe_pipeline->getSharedHeader(), *data->getHeader());
+    const auto output_positions = resolveOutputColumns(output_columns, probe_pipeline->getHeader(), *data->getHeader());
 
     {
         QueryPipelineProcessorsCollector collector(*build_pipeline, this);
@@ -274,14 +331,14 @@ QueryPipelineBuilderPtr BlockNestedLoopJoinStep::updatePipeline(QueryPipelineBui
         probe_pipeline->addSimpleTransform([&](const SharedHeader & header, QueryPipelineBuilder::StreamType stream_type) -> ProcessorPtr
         {
             if (stream_type == QueryPipelineBuilder::StreamType::Totals)
-                return std::make_shared<BlockNestedLoopTotalsTransform>(header, output_header, data, probe_totals_are_default);
+                return std::make_shared<BlockNestedLoopTotalsTransform>(header, output_header, data, probe_totals_are_default, output_positions);
             return std::make_shared<BlockNestedLoopProbeTransform>(
                 header, output_header, data, probe_predicate, max_block_size, max_block_bytes, analyze_mode,
-                max_streams);
+                max_streams, output_positions, probe_spatial_key);
         });
 
         if (data->getRules().keep_unmatched_build_rows)
-            addUnmatchedBuildRowsStage(*probe_pipeline, data, max_streams);
+            addUnmatchedBuildRowsStage(*probe_pipeline, data, output_positions.build, max_streams);
 
         auto probe_processors = collector.detachProcessors(static_cast<size_t>(Stage::Probe));
         processors.insert(processors.end(), probe_processors.begin(), probe_processors.end());
@@ -292,7 +349,9 @@ QueryPipelineBuilderPtr BlockNestedLoopJoinStep::updatePipeline(QueryPipelineBui
 
 void BlockNestedLoopJoinStep::updateOutputHeader()
 {
-    output_header = concatHeaders(input_headers);
+    const Block & left_header = *input_headers.at(0);
+    const Block & right_header = *input_headers.at(1);
+    output_header = makeOutputHeader(resolveOutputColumns(output_columns, left_header, right_header), left_header, right_header);
 }
 
 /// The name of the condition column, which for an analyzer plan is the expression that computes it
@@ -333,6 +392,13 @@ void BlockNestedLoopJoinStep::describeActions(FormatSettings & settings) const
     }
     settings.out << '\n';
 
+    if (spatial_keys)
+    {
+        auto format_name = [&](const String & name) { return settings.pretty ? QueryPlanFormat::trimColumnIdentifier(name) : name; };
+        settings.out << prefix << "Spatial index: " << format_name(spatial_keys->right)
+            << ", searched by: " << format_name(spatial_keys->left) << '\n';
+    }
+
     if (!settings.pretty && !settings.compact)
         predicate.actions->describeActions(settings.out, prefix);
 }
@@ -342,6 +408,11 @@ void BlockNestedLoopJoinStep::describeActions(JSONBuilder::JSONMap & map) const
     map.add("Type", toString(kind));
     map.add("Strictness", toString(strictness));
     map.add("Condition", getConditionName());
+    if (spatial_keys)
+    {
+        map.add("Spatial Index", spatial_keys->right);
+        map.add("Spatial Index Searched By", spatial_keys->left);
+    }
     map.add("Expression", predicate.actions->toTree());
 }
 

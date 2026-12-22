@@ -78,6 +78,24 @@ TEST(JoinBlockNestedLoopPlanSetting, RoundTrip)
     EXPECT_TRUE(JoinSettings(serializeAt(makeJoinSettings({}), current_version), current_version).allow_block_nested_loop_join);
 }
 
+/// `use_spatial_index_in_join` is written towards a peer that knows it, and read back as it was sent.
+TEST(JoinSpatialIndexPlanSetting, RoundTrip)
+{
+    const auto disabled = makeJoinSettings({{"use_spatial_index_in_join", false}});
+
+    auto carries_setting = [](const QueryPlanSerializationSettings & settings)
+    {
+        WriteBufferFromOwnString out;
+        settings.write(out);
+        return out.str().contains("use_spatial_index_in_join");
+    };
+
+    EXPECT_TRUE(carries_setting(serializeAt(disabled, current_version)));
+    EXPECT_FALSE(carries_setting(serializeAt(disabled, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_SPATIAL_INDEX_IN_JOIN - 1)));
+    EXPECT_FALSE(JoinSettings(serializeAt(disabled, current_version), current_version).use_spatial_index_in_join);
+    EXPECT_TRUE(JoinSettings(serializeAt(makeJoinSettings({}), current_version), current_version).use_spatial_index_in_join);
+}
+
 /// `min_string_column_bytes_for_hash_join_row_store` is written even with default join settings, and read back as it
 /// was sent.
 TEST(JoinRowStoreStringPlanSetting, RoundTrip)

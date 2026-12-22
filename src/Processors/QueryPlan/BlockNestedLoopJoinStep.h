@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Core/Joins.h>
+#include <Core/Names.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Processors/QueryPlan/IQueryPlanStep.h>
 #include <Processors/Transforms/BlockNestedLoopJoinTransform.h>
@@ -9,6 +10,14 @@
 
 namespace DB
 {
+
+/// The two arguments of a spatial predicate of the condition, as columns of the inputs. They let the operator evaluate the
+/// condition only on the pairs of rows whose bounding boxes intersect.
+struct BlockNestedLoopSpatialKeys
+{
+    String left;
+    String right;
+};
 
 /// Joins two data streams by an arbitrary boolean `JOIN ON` condition with a block nested loop:
 /// the right input is materialized, then every left row is matched against it by evaluating the
@@ -22,6 +31,8 @@ public:
         const SharedHeader & left_header_,
         const SharedHeader & right_header_,
         ExpressionActionsPtr predicate_,
+        std::optional<BlockNestedLoopSpatialKeys> spatial_keys_,
+        NameSet output_columns_,
         JoinKind kind_,
         JoinStrictness strictness_,
         const SizeLimits & size_limits_,
@@ -70,10 +81,16 @@ private:
     /// Appends the stage that emits the build rows no probe row matched, held back until every probe
     /// stream has finished.
     void addUnmatchedBuildRowsStage(
-        QueryPipelineBuilder & pipeline, const BlockNestedLoopJoinDataPtr & data, size_t max_streams) const;
+        QueryPipelineBuilder & pipeline,
+        const BlockNestedLoopJoinDataPtr & data,
+        const VectorWithMemoryTracking<size_t> & output_build_columns,
+        size_t max_streams) const;
 
     /// The whole ON condition, with its inputs resolved against the input headers.
     BlockNestedLoopPredicate predicate;
+    std::optional<BlockNestedLoopSpatialKeys> spatial_keys;
+    /// The input columns that something after the join reads. The rest are not output.
+    NameSet output_columns;
 
     JoinKind kind;
     JoinStrictness strictness;
