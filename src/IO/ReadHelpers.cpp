@@ -1108,6 +1108,17 @@ void readCSVStringInto(Vector & s, ReadBuffer & buf, const FormatSettings::CSV &
         /// custom_delimiter in buffer.
         if (!custom_delimiter.empty())
         {
+            /// All data of a memory buffer is in its working buffer, so the delimiter is looked for in place
+            /// and the end of the data ends the value.
+            if (buf.isMemoryBuffer())
+            {
+                std::string_view rest(buf.position(), buf.buffer().end() - buf.position());
+                char * next_pos = buf.position() + std::min(rest.find(custom_delimiter), rest.size());
+                appendToStringOrVector(s, buf, next_pos);
+                buf.position() = next_pos;
+                return;
+            }
+
             PeekableReadBuffer * peekable_buf = dynamic_cast<PeekableReadBuffer *>(&buf);
             if (!peekable_buf)
             {

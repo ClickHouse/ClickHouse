@@ -1,0 +1,13 @@
+a	String	1
+b	String	2
+a,b	String	a,b	1
+c\nd	String	c\nd	2
+1	abc	String
+2	42	Int64
+1	abc	String
+2	\N	None
+a	String	1
+5	UInt64	2
+2020-01-01 00:00:00	DateTime	1
+a	String	1
+b	String	2
