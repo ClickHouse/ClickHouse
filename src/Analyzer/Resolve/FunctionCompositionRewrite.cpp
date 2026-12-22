@@ -81,6 +81,9 @@ void chargeTreeNodes(size_t tree_size, size_t times, size_t max_tree_size, size_
     charged_nodes += tree_size * times;
 }
 
+/// The nodes of one level of a tupleElement chain: the function, its two argument lists and the constant.
+constexpr size_t tuple_element_tree_size = 4;
+
 /// Returns 0 for the anonymous placeholder `_`, N for a numbered placeholder `_N`
 /// (a positive integer without leading zeros), and nothing for any other name.
 std::optional<size_t> parsePlaceholderName(const String & name)
@@ -472,7 +475,7 @@ struct ReplacementCharge
 /// Replace free occurrences of the identifier `name` in the expression with (a clone of) the
 /// `replacement` node. A member access on the identifier, e.g. `t.a.b` for `name` = `t`,
 /// becomes the corresponding `tupleElement` chain over the replacement.
-void substituteIdentifier(QueryTreeNodePtr & node, const String & name, const QueryTreeNodePtr & replacement, ReplacementCharge * charge)
+void substituteIdentifier(QueryTreeNodePtr & node, const String & name, const QueryTreeNodePtr & replacement, ReplacementCharge & charge)
 {
     if (!node)
         return;
@@ -485,8 +488,8 @@ void substituteIdentifier(QueryTreeNodePtr & node, const String & name, const Qu
             if (parts.at(0) != name)
                 return;
 
-            if (charge)
-                chargeTreeNodes(charge->replacement_size, 1, charge->max_tree_size, charge->charged_nodes);
+            chargeTreeNodes(charge.replacement_size, 1, charge.max_tree_size, charge.charged_nodes);
+            chargeTreeNodes(tuple_element_tree_size, parts.size() - 1, charge.max_tree_size, charge.charged_nodes);
 
             auto result = replacement->clone();
             for (size_t i = 1; i < parts.size(); ++i)
@@ -777,15 +780,16 @@ QueryTreeNodePtr fuseCompositionToLambda(
 
         fused_argument_names.push_back(fresh_name);
         auto fresh_argument = std::make_shared<IdentifierNode>(Identifier(std::move(fresh_name)));
+        ReplacementCharge rename_charge{countTreeNodes(fresh_argument, max_tree_size), max_tree_size, charged_nodes};
         chargeCompositionWork(left_body, 1, max_tree_size, charged_nodes);
-        substituteIdentifier(left_body, left_argument_names[i], fresh_argument, nullptr /*charge*/);
+        substituteIdentifier(left_body, left_argument_names[i], fresh_argument, rename_charge);
     }
 
     /// The composition itself: the body of the left lambda becomes the argument of the right one.
     auto fused_body = right_lambda.getExpression();
     chargeCompositionWork(fused_body, 1, max_tree_size, charged_nodes);
     ReplacementCharge left_body_charge{countTreeNodes(left_body, max_tree_size), max_tree_size, charged_nodes};
-    substituteIdentifier(fused_body, right_argument_names[0], left_body, &left_body_charge);
+    substituteIdentifier(fused_body, right_argument_names[0], left_body, left_body_charge);
 
     auto fused_arguments = std::make_shared<LambdaArgumentsNode>(std::move(fused_argument_names));
     auto fused = std::make_shared<LambdaNode>(std::move(fused_arguments), std::move(fused_body), false /*is_operator*/);
