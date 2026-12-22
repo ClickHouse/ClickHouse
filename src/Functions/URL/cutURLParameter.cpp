@@ -1,4 +1,3 @@
-#include <base/memmem.h>
 #include <Columns/ColumnString.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeString.h>
@@ -33,7 +32,7 @@ public:
 
     [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
-        return make_intrusive<DataTypeString>();
+        return std::make_shared<DataTypeString>();
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
@@ -70,7 +69,7 @@ public:
             ErrorCodes::ILLEGAL_COLUMN, "Illegal column {} of argument of function {}", arguments[0].column->getName(), getName());
     }
 
-    static void findCutURL(ColumnString::CharsView data, String pattern, size_t prev_offset, size_t cur_offset, size_t & cut_begin, size_t & cut_end)
+    static void findCutURL(const ColumnString::Chars & data, String pattern, size_t prev_offset, size_t cur_offset, size_t & cut_begin, size_t & cut_end)
     {
         pattern += '=';
         const char * param_str = pattern.data();
@@ -115,8 +114,8 @@ public:
         cut_begin = begin_pos - url_begin;
     }
 
-    static void vector(ColumnString::CharsView data,
-        ColumnString::OffsetsView offsets,
+    static void vector(const ColumnString::Chars & data,
+        const ColumnString::Offsets & offsets,
         const ColumnConst * col_needle,
         const ColumnArray * col_needle_const_array,
         ColumnString::Chars & res_data, ColumnString::Offsets & res_offsets,
@@ -165,31 +164,9 @@ public:
 
             cur_res_offset = res_offset;
             size_t prev_cut_end = 0;
-            for (size_t j = 0; j < cuts.size();)
+            for (const auto & [begin, end] : cuts)
             {
-                auto [begin, end] = cuts[j];
-                ++j;
-
-                bool last_cut_overlaps = false;
-                while (j < cuts.size() && cuts[j].first <= end)
-                {
-                    const auto & [next_begin, next_end] = cuts[j];
-                    ++j;
-
-                    if (next_end > end)
-                    {
-                        last_cut_overlaps = next_begin < end;
-                        end = next_end;
-                    }
-                }
-
-                /// Only an overlapping final cut shares its preceding '&' with the previous cut.
-                /// Cuts that merely touch can consume distinct separators around an empty parameter.
-                if (last_cut_overlaps && begin > prev_cut_end && data[prev_offset + begin - 1] == '&' && data[prev_offset + end - 1] != '&'
-                    && (end == cur_len || data[prev_offset + end] == '#'))
-                    --begin;
-
-                size_t copy_size = begin - prev_cut_end;
+                size_t copy_size = std::max(begin, prev_cut_end) - prev_cut_end;
 
                 if (copy_size > 0)
                 {
@@ -198,7 +175,7 @@ public:
                     cur_res_offset += copy_size;
                 }
 
-                prev_cut_end = end;
+                prev_cut_end = std::max(end, prev_cut_end);
             }
 
             res_offsets[i] = cur_res_offset;
@@ -213,7 +190,7 @@ REGISTER_FUNCTION(CutURLParameter)
     /// cutURLParameter documentation
     FunctionDocumentation::Description description_cutURLParameter = R"(
 Removes the first `name=value` occurrence of each requested parameter from a URL.
-Only parameters spelled as `name=` are matched, so a value-less flag parameter is left intact, e.g. `cutURLParameter('https://example.com/?a&c=d', 'a')` returns the URL unchanged.
+Only parameters spelled as `name=` are matched, so a value-less flag parameter is left intact, e.g. `cutURLParameter('http://bigmir.net/?a&c=d', 'a')` returns the URL unchanged.
 This function does not encode or decode characters in parameter names, e.g. `Client ID` and `Client%20ID` are treated as different parameter names.
     )";
     FunctionDocumentation::Syntax syntax_cutURLParameter = "cutURLParameter(url, name)";
@@ -227,13 +204,13 @@ This function does not encode or decode characters in parameter names, e.g. `Cli
         "Usage example",
         R"(
 SELECT
-    cutURLParameter('https://example.com/?a=b&c=d&e=f#g', 'a') AS url_without_a,
-    cutURLParameter('https://example.com/?a=b&c=d&e=f#g', ['c', 'e']) AS url_without_c_and_e;
+    cutURLParameter('http://bigmir.net/?a=b&c=d&e=f#g', 'a') AS url_without_a,
+    cutURLParameter('http://bigmir.net/?a=b&c=d&e=f#g', ['c', 'e']) AS url_without_c_and_e;
         )",
         R"(
-┌─url_without_a──────────────────┬─url_without_c_and_e────────┐
-│ https://example.com/?c=d&e=f#g │ https://example.com/?a=b#g │
-└────────────────────────────────┴────────────────────────────┘
+┌─url_without_a────────────────┬─url_without_c_and_e───────┐
+│ http://bigmir.net/?c=d&e=f#g │ http://bigmir.net/?a=b&#g │
+└──────────────────────────────┴───────────────────────────┘
         )"
     }
     };

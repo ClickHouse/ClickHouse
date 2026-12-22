@@ -17,9 +17,6 @@ namespace DB
 /// The surrounding segment / Index Section layout is identical across codecs; only the per-block payload differs:
 ///   - Bitpacking: [1 byte bits][bitpacked payload]
 ///   - PFor:  [PFor block]
-///
-/// When scoring is on, a segment also carries the per-row weights, encoded by an `IPostingListWeightsCodec`
-/// block by block after all blocks of the row-id deltas and the Index Section.
 class IPostingListBlockCodec
 {
 public:

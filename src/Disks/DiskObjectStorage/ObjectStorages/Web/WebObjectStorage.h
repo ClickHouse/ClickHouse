@@ -66,7 +66,6 @@ public:
     ObjectStoragePtr cloneImpl() const override;
     std::vector<String> buildURLs(const std::string & path) const;
     std::vector<String> buildURLs(const std::string & path, size_t shard_index) const;
-    static std::string buildURL(const URL & url_option, const std::string & path);
 
     bool exists(const StoredObject & object) const override;
     void listObjects(const std::string & path, RelativePathsWithMetadata & children, size_t max_keys) const override;
@@ -120,6 +119,7 @@ protected:
     [[noreturn]] static void throwNotAllowed();
     bool exists(const std::string & path) const;
     std::string buildURL(const std::string & path) const;
+    static std::string buildURL(const URL & url_option, const std::string & path);
 
 private:
     enum class HeadSupport

@@ -6,7 +6,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$CUR_DIR"/../shell_config.sh
 
 # Create many tables in the database
-NUM_TABLES=300
+NUM_TABLES=1000
 NUM_COLUMNS=1000
 THREADS=$(nproc)
 

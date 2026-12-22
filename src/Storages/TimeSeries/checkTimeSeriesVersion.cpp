@@ -1,7 +1,7 @@
 #include <Storages/TimeSeries/checkTimeSeriesVersion.h>
 
 #include <Common/Exception.h>
-#include <Parsers/StorageID.h>
+#include <Interpreters/StorageID.h>
 #include <Storages/StorageTimeSeries.h>
 
 

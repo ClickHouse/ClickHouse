@@ -73,9 +73,9 @@ static inline DataTypePtr toNativeDataType()
         std::is_same_v<ToType, Int128> || std::is_same_v<ToType, UInt128> ||
         std::is_same_v<ToType, Int256> || std::is_same_v<ToType, UInt256> ||
         std::is_same_v<ToType, Float32> || std::is_same_v<ToType, Float64>)
-        return make_intrusive<DataTypeNumber<ToType>>();
+        return std::make_shared<DataTypeNumber<ToType>>();
     else if constexpr (std::is_same_v<ToType, DateTime64>)
-        return make_intrusive<DataTypeDateTime64>(0);
+        return std::make_shared<DataTypeDateTime64>(0);
     else if constexpr (std::is_same_v<ToType, Decimal32>)
         return createDecimalMaxPrecision<Decimal32>(0);
     else if constexpr (std::is_same_v<ToType, Decimal64>)

@@ -14,8 +14,8 @@ ColumnsDescription StorageSystemWarnings::getColumnsDescription()
 {
     return ColumnsDescription
     {
-        {"message", make_intrusive<DataTypeString>(), "A warning message issued by ClickHouse server."},
-        {"message_format_string", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "A format string that was used to format the message."},
+        {"message", std::make_shared<DataTypeString>(), "A warning message issued by ClickHouse server."},
+        {"message_format_string", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "A format string that was used to format the message."},
     };
 }
 

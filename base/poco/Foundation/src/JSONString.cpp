@@ -13,26 +13,37 @@
 
 #include "Poco/JSONString.h"
 #include "Poco/UTF8String.h"
+#include <ostream>
 
 
 namespace {
 
 
-void appendString(const std::string &value, std::string &out, int options)
+template<typename T, typename S>
+struct WriteFunc
+{
+	typedef T& (T::*Type)(const char* s, S n);
+};
+
+
+
+template<typename T, typename S>
+void writeString(const std::string &value, T& obj, typename WriteFunc<T, S>::Type write, int options)
 {
 	bool wrap = ((options & Poco::JSON_WRAP_STRINGS) != 0);
 	bool escapeAllUnicode = ((options & Poco::JSON_ESCAPE_UNICODE) != 0);
 
 	if (value.size() == 0)
 	{
-		if(wrap) out.append("\"\"", 2);
+		if(wrap) (obj.*write)("\"\"", 2);
 		return;
 	}
 
-	if(wrap) out.push_back('"');
+	if(wrap) (obj.*write)("\"", 1);
 	if(escapeAllUnicode)
 	{
-		out.append(Poco::UTF8::escape(value.begin(), value.end(), true));
+		std::string str = Poco::UTF8::escape(value.begin(), value.end(), true);
+		(obj.*write)(str.c_str(), str.size());
 	}
 	else
 	{
@@ -41,12 +52,13 @@ void appendString(const std::string &value, std::string &out, int options)
 			// Forward slash isn't strictly required by JSON spec, but some parsers expect it
 			if((*it >= 0 && *it <= 31) || (*it == '"') || (*it == '\\') || (*it == '/'))
 			{
-				out.append(Poco::UTF8::escape(it, it + 1, true));
-			}else out.push_back(*it);
+				std::string str = Poco::UTF8::escape(it, it + 1, true);
+				(obj.*write)(str.c_str(), str.size());
+			}else (obj.*write)(&(*it), 1);
 		}
 	}
-	if(wrap) out.push_back('"');
-}
+	if(wrap) (obj.*write)("\"", 1);
+};
 
 
 }
@@ -55,32 +67,33 @@ void appendString(const std::string &value, std::string &out, int options)
 namespace Poco {
 
 
+void toJSON(const std::string& value, std::ostream& out, bool wrap)
+{
+	int options = (wrap ? Poco::JSON_WRAP_STRINGS : 0);
+	writeString<std::ostream, std::streamsize>(value, out, &std::ostream::write, options);
+}
+
+
 std::string toJSON(const std::string& value, bool wrap)
 {
 	int options = (wrap ? Poco::JSON_WRAP_STRINGS : 0);
 	std::string ret;
-	appendString(value, ret, options);
+	writeString<std::string,
+				std::string::size_type>(value, ret, &std::string::append, options);
 	return ret;
 }
 
 
-void toJSON(const std::string& value, std::string& out, int options)
+void toJSON(const std::string& value, std::ostream& out, int options)
 {
-	if (&value == &out)
-	{
-		/// `appendString` grows `out` while iterating over `value`, so they must not alias.
-		const std::string copy = value;
-		appendString(copy, out, options);
-		return;
-	}
-	appendString(value, out, options);
+	writeString<std::ostream, std::streamsize>(value, out, &std::ostream::write, options);
 }
 
 
 std::string toJSON(const std::string& value, int options)
 {
 	std::string ret;
-	appendString(value, ret, options);
+	writeString<std::string, std::string::size_type>(value, ret, &std::string::append, options);
 	return ret;
 }
 

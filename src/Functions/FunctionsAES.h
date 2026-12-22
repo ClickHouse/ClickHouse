@@ -3,7 +3,6 @@
 #include "config.h"
 
 #include <base/MemorySanitizer.h>
-#include <base/sanitizer_defs.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnsNumber.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -60,13 +59,11 @@ std::string_view ecbEquivalentCipherName(std::string_view mode);
 
 /// Constant-time byte comparisons for PKCS#7 padding validation: 0xFF when the condition
 /// holds, 0 otherwise, with no data-dependent branches.
-NO_SANITIZE_UNSIGNED_OVERFLOW
 inline UInt8 constantTimeGE(UInt8 a, UInt8 b)
 {
     return static_cast<UInt8>(~((static_cast<unsigned int>(a) - b) >> 8));
 }
 
-NO_SANITIZE_UNSIGNED_OVERFLOW
 inline UInt8 constantTimeEQ(UInt8 a, UInt8 b)
 {
     return static_cast<UInt8>((static_cast<unsigned int>(a ^ b) - 1) >> 8);
@@ -269,7 +266,7 @@ private:
 
     [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
-        return make_intrusive<DataTypeString>();
+        return std::make_shared<DataTypeString>();
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
@@ -794,7 +791,7 @@ private:
 
     [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
-        return make_intrusive<DataTypeString>();
+        return std::make_shared<DataTypeString>();
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override

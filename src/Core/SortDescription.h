@@ -4,7 +4,6 @@
 
 
 #include <Core/Field.h>
-#include <Core/SerializationVersions.h>
 #include <Common/IntervalKind.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <DataTypes/IDataType.h>
@@ -205,15 +204,16 @@ String checkFillDescription(const FillColumnDescription & fill, int direction);
 class WriteBuffer;
 class ReadBuffer;
 
-/// `version` is the query-plan serialization version of the stream. `for_cache_key` and `input_header` make the sort
-/// columns build-independent; see `writeCacheKeyColumnName`.
+/// `version` is the query-plan serialization version of the stream: a `WITH FILL` column carries its
+/// bounds only since DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_FILLING_STEP. `for_cache_key` and
+/// `input_header` make the sort columns build-independent; see `writeCacheKeyColumnName`.
 void serializeSortDescription(
     const SortDescription & sort_description,
     WriteBuffer & out,
-    QueryPlanSerializationVersion version,
+    UInt64 version,
     bool for_cache_key = false,
     const Block * input_header = nullptr);
 void deserializeSortDescription(
-    SortDescription & sort_description, ReadBuffer & in, size_t max_type_complexity = 0);
+    SortDescription & sort_description, ReadBuffer & in, UInt64 version, size_t max_type_complexity = 0);
 
 }

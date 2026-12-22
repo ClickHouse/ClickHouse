@@ -42,11 +42,5 @@ std::shared_ptr<IStorageCredentials> tryGetStaticStorageCredentials(
         settings[DB::DatabaseDataLakeSetting::storage_aws_secret_access_key].value);
 }
 
-bool isOldStaticCredentialsSetting(std::string_view name)
-{
-    return name == DB::DatabaseDataLakeSettings::getSettingName(DB::DatabaseDataLakeSetting::storage_aws_access_key_id)
-        || name == DB::DatabaseDataLakeSettings::getSettingName(DB::DatabaseDataLakeSetting::storage_aws_secret_access_key);
-}
-
 }
 

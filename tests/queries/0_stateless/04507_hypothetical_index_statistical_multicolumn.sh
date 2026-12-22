@@ -27,7 +27,7 @@ $CLICKHOUSE_CLIENT -n -q "
     SET allow_statistics_optimize = 1;
     CREATE HYPOTHETICAL INDEX idx_b ON t_hypo_stat_mc (b) TYPE minmax GRANULARITY 1;
     EXPLAIN WHATIF empirical = 0 SELECT * FROM t_hypo_stat_mc WHERE b < 50;
-" | sed -n '/^With /,$p'
+" | grep -E '^\s+status:|^\s+source:|^\s+empirical_status:'
 
 # Filter references a non-index column (c), so statistical estimation bails to applicability_only.
 echo "--- statistical: filter touches non-index column, bails to applicability_only ---"

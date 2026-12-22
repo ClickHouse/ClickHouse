@@ -95,8 +95,7 @@ String backQuoteMySQL(std::string_view x)
     String res(2 + x.size(), '\0');
     {
         WriteBufferFromString wb(res);
-        /// MySQL reads a backquoted identifier like SQLite: only a doubled backtick is an escape.
-        writeBackQuotedStringSQLite(x, wb);
+        writeBackQuotedStringMySQL(x, wb);
     }
     return res;
 }

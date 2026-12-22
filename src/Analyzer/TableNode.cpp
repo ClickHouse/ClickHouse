@@ -62,7 +62,7 @@ std::optional<IASTHash> getParameterizedViewQueryHash(const StoragePtr & storage
 }
 
 TableNode::TableNode(StoragePtr storage_, StorageID storage_id_, TableLockHolder storage_lock_, StorageSnapshotPtr storage_snapshot_)
-    : ITableExpressionNode(QueryTreeNodeType::TABLE, children_size)
+    : ITableExpressionNode(children_size)
     , storage(std::move(storage_))
     , storage_id(std::move(storage_id_))
     , storage_lock(std::move(storage_lock_))
@@ -79,7 +79,7 @@ TableNode::TableNode(
     TableLockHolder storage_lock_,
     StorageSnapshotPtr storage_snapshot_,
     std::optional<IASTHash> parameterized_view_query_hash_)
-    : ITableExpressionNode(QueryTreeNodeType::TABLE, children_size)
+    : ITableExpressionNode(children_size)
     , storage(std::move(storage_))
     , storage_id(std::move(storage_id_))
     , storage_lock(std::move(storage_lock_))
@@ -89,7 +89,7 @@ TableNode::TableNode(
 {}
 
 TableNode::TableNode(StoragePtr storage_, TableLockHolder storage_lock_, StorageSnapshotPtr storage_snapshot_)
-    : ITableExpressionNode(QueryTreeNodeType::TABLE, children_size)
+    : ITableExpressionNode(children_size)
     , storage(std::move(storage_))
     , storage_id(storage->getStorageID())
     , storage_lock(std::move(storage_lock_))
@@ -101,7 +101,7 @@ TableNode::TableNode(StoragePtr storage_, TableLockHolder storage_lock_, Storage
 }
 
 TableNode::TableNode(StoragePtr storage_, const ContextPtr & context)
-    : ITableExpressionNode(QueryTreeNodeType::TABLE, children_size)
+    : ITableExpressionNode(children_size)
     , storage(std::move(storage_))
     , storage_id(storage->getStorageID())
     , storage_lock(storage->lockForShare(context->getInitialQueryId(), context->getSettingsRef()[Setting::lock_acquire_timeout]))
@@ -119,7 +119,7 @@ TableNode::TableNode(
     : TableNode(
         std::make_shared<StorageDummy>(
             StorageID{"_dummy", "_materialized_cte_" + cte_name_},
-            ColumnsDescription{NamesAndTypesList{{"_dummy", make_intrusive<DataTypeUInt8>()}}}),
+            ColumnsDescription{NamesAndTypesList{{"_dummy", std::make_shared<DataTypeUInt8>()}}}),
         context_)
 {
     materialized_cte = std::make_shared<MaterializedCTE>(cte_name_);
@@ -154,6 +154,9 @@ void TableNode::updateStorage(StoragePtr storage_value, const ContextPtr & conte
     const auto metadata_snapshot = storage->getInMemoryMetadataPtr(context, false);
     storage_snapshot = storage->getStorageSnapshot(metadata_snapshot, context);
 
+    if (table_expression_modifiers)
+        storage_snapshot = storage_snapshot->clone(extendMetadataWithModifiers(storage_snapshot->metadata, *table_expression_modifiers), storage_snapshot->data);
+
     parameterized_view_query_hash = getParameterizedViewQueryHash(storage, storage_snapshot);
 }
 
@@ -167,6 +170,9 @@ void TableNode::replaceStorage(StoragePtr storage_value, StorageSnapshotPtr stor
 void TableNode::setTableExpressionModifiers(TableExpressionModifiers table_expression_modifiers_value)
 {
     table_expression_modifiers = std::move(table_expression_modifiers_value);
+
+    if (storage_snapshot)
+        storage_snapshot = storage_snapshot->clone(extendMetadataWithModifiers(storage_snapshot->metadata, *table_expression_modifiers), storage_snapshot->data);
 }
 
 void TableNode::dumpTreeImpl(WriteBuffer & buffer, FormatState & format_state, size_t indent) const
@@ -220,15 +226,9 @@ void TableNode::updateTreeHashImpl(HashState & state, CompareOptions) const
         // In case of cross-replication we don't know what database is used for the table.
         // `storage_id.hasDatabase()` can return false only on the initiator node.
         // Each shard will use the default database (in the case of cross-replication shards may have different defaults).
-        if (storage_id.hasDatabase())
-        {
-            /// 0 is never the length of an alias or a table name, so an aliased table cannot hash like a qualified one.
-            state.update(size_t{0});
-            state.update(storage_id.database_name.size());
-            state.update(storage_id.database_name);
-        }
-        state.update(storage_id.table_name.size());
-        state.update(storage_id.table_name);
+        auto full_name = storage_id.hasDatabase() ? storage_id.getFullNameNotQuoted() : storage_id.getTableName();
+        state.update(full_name.size());
+        state.update(full_name);
     }
 
     if (table_expression_modifiers)
