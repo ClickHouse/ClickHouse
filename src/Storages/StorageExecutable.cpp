@@ -204,11 +204,15 @@ void StorageExecutable::readImpl(
     SelectQueryOptions input_query_options;
     input_query_options.allowCompoundTableIdentifierQualification(query_is_table_function_argument);
 
+    /// The caller's result filter applies to the result of the outer query, not to the input queries.
+    auto input_query_context = Context::createCopy(context);
+    input_query_context->setSetting("additional_result_filter", Field{""});
+
     /// The analyzer substitutes the inserted block of a materialized view for its source table only when given it.
     for (auto & input_query : input_queries)
     {
         QueryPipelineBuilder builder = InterpreterSelectQueryAnalyzer(
-            input_query, context, input_query_options, context->isViewInnerQuery() ? nullptr : context->getViewSource()).buildQueryPipeline();
+            input_query, input_query_context, input_query_options, context->isViewInnerQuery() ? nullptr : context->getViewSource()).buildQueryPipeline();
         inputs.emplace_back(QueryPipelineBuilder::getPipe(std::move(builder), resources));
     }
 
