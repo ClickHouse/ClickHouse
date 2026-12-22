@@ -1721,6 +1721,37 @@ TEST(RestCatalog, OneLakeApplySettingsChangesRefreshMode)
     EXPECT_EQ(std::string_view(catalog.getStateSnapshot()->refresh_token), "another-good-refresh");
 }
 
+TEST(RestCatalog, OneLakeClientCredentialsTenantChangeRequestsToken)
+{
+    RestCatalogTestServer server(CatalogShape::Empty);
+    auto context = DB::Context::createCopy(getContext().context);
+    context->makeQueryContext();
+
+    OneLakeCatalog catalog(
+        "warehouse",
+        server.getUrl(),
+        /* onelake_tenant_id */"tenant-1",
+        /* onelake_client_id */"client-1",
+        /* onelake_client_secret */"secret-1",
+        /* bearer_token */"",
+        /* refresh_token */"",
+        /* auth_scope */"https://storage.azure.com/.default",
+        /* oauth_server_uri */server.getUrl() + "/token",
+        /* oauth_server_use_request_body */true,
+        /* flat_namespaces */false,
+        context,
+        DB::DatabaseDataLakeSnapshotLoadingMode::AUTO);
+
+    const auto requests_before_alter = server.tokenRequests();
+
+    DB::SettingsChanges changes;
+    changes.emplace_back("onelake_tenant_id", "tenant-2");
+    catalog.applySettingsChanges(changes);
+
+    EXPECT_EQ(catalog.getStateSnapshot()->tenant_id, "tenant-2");
+    EXPECT_GT(server.tokenRequests(), requests_before_alter);
+}
+
 TEST(RestCatalog, HorizonParseCredentialKeepsColonsInSecret)
 {
     {

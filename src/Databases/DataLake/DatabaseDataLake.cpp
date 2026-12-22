@@ -2497,6 +2497,7 @@ void registerDatabaseDataLake(DatabaseFactory & factory)
                     const bool has_refresh = !database_settings[DatabaseDataLakeSetting::onelake_refresh_token].value.empty();
                     const bool has_client_id = !database_settings[DatabaseDataLakeSetting::onelake_client_id].value.empty();
                     const bool has_client_secret = !database_settings[DatabaseDataLakeSetting::onelake_client_secret].value.empty();
+                    const bool has_tenant_id = !database_settings[DatabaseDataLakeSetting::onelake_tenant_id].value.empty();
 
                     const auto throw_invalid_auth = []
                     {
@@ -2515,6 +2516,11 @@ void registerDatabaseDataLake(DatabaseFactory & factory)
                     {
                         if (!has_client_id)
                             throw_invalid_auth();
+
+                        if (!has_tenant_id && database_settings[DatabaseDataLakeSetting::oauth_server_uri].value.empty())
+                            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                                "`onelake_refresh_token` requires `onelake_tenant_id` or `oauth_server_uri`: "
+                                "without `oauth_server_uri`, the access token is requested from the Entra ID tenant");
 
                         /// The refresh token grant always sends parameters in the request body,
                         /// no matter whether it goes to the default Entra ID token endpoint or to
@@ -2540,6 +2546,10 @@ void registerDatabaseDataLake(DatabaseFactory & factory)
                     }
                     else if (!has_client_id || !has_client_secret)
                         throw_invalid_auth();
+                    else if (!has_tenant_id)
+                        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                            "`onelake_client_id` and `onelake_client_secret` require `onelake_tenant_id`, "
+                            "the Entra ID tenant that issues the access tokens for Azure storage");
                 }
 
                 break;
@@ -2842,13 +2852,14 @@ SETTINGS
     catalog_type = 'onelake',
     warehouse = warehouse,
     onelake_tenant_id = tenant_id,
-    oauth_server_uri = server_uri,
     auth_scope = auth_scope,
     onelake_client_id = client_id,
     onelake_client_secret = client_secret;
 SHOW TABLES IN database_name;
 SELECT count() from database_name.table_name;
 ```
+    ClickHouse requests the access token of the catalog from the Entra ID token endpoint of
+    `onelake_tenant_id`. `oauth_server_uri` sets another token endpoint for the catalog.
     To authenticate without sharing a client secret, set `onelake_bearer_token` to a pre-obtained
     bearer token (scoped to https://storage.azure.com) instead of
     `onelake_client_id`/`onelake_client_secret`. ClickHouse does not refresh the token, so the
