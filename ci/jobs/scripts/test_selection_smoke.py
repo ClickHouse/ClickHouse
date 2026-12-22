@@ -171,7 +171,7 @@ class SelectionSmoke(unittest.TestCase):
                     repo_name="ClickHouse/ClickHouse",
                     is_local_run=False,
                     run_id=7,
-                    **kwargs,
+                    **{"is_merge_queue_event": False, **kwargs},
                 )
             )
 
@@ -189,6 +189,15 @@ class SelectionSmoke(unittest.TestCase):
         with patch("requests.get", return_value=response) as get:
             self.assertEqual(rerun.selection_cutoff(), "2026-09-06 10:20:30")
         self.assertTrue(get.call_args.args[0].endswith("/actions/runs/7/attempts/2"))
+
+        # The merge queue keeps the workflow start on reruns: a rerun of only the failed
+        # batch of the targeted integration check must get the same partition.
+        queue_rerun = target(
+            run_attempt=2, workflow_start_time=1788566400.0, is_merge_queue_event=True
+        )
+        with patch("requests.get") as get:
+            self.assertEqual(queue_rerun.selection_cutoff(), "2026-09-05 00:00:00")
+        get.assert_not_called()
 
         # Both the failures and the coverage snapshots are read up to the cutoff.
         first._cidb = FixtureCIDB("src/Interpreters/Fixture.cpp")
@@ -304,12 +313,14 @@ class SelectionSmoke(unittest.TestCase):
             return "\n".join(map(json.dumps, rows))
 
         snapshots = load_snapshots(query, "2026-09-11 00:00:00")
-        self.assertEqual(len(snapshots), 3 * 8)
+        # Only the newest healthy export of each shard (`coverage_run_count`).
+        self.assertEqual(len(snapshots), 8)
         by_shard = {}
         for row in snapshots:
             by_shard.setdefault(row["check_name"], []).append(row["check_start_time"])
-        self.assertEqual(by_shard[shards[0]], days[-4:-1][::-1])
-        self.assertEqual(by_shard[shards[1]], days[-3:][::-1])
+        # Shard 1 falls back to the previous day: its newest export is unhealthy.
+        self.assertEqual(by_shard[shards[0]], [days[-2]])
+        self.assertEqual(by_shard[shards[1]], [days[-1]])
         # The oldest days are never read.
         self.assertTrue(all(f"'{days[0]}'" not in sql for sql in queries[1:]))
         self.assertTrue(all("use_query_cache = 1" in sql for sql in queries))
