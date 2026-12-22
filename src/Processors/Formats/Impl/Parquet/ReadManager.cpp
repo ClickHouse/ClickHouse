@@ -112,8 +112,8 @@ void ReadManager::init(
     if (row_group_ids && other_row_groups_are_read_by_other_readers)
     {
         row_groups_to_consider = 0;
-        for (size_t i = 0; i < reader.file_metadata().row_groups.size(); ++i)
-            row_groups_to_consider += row_group_ids->contains(i);
+        for (UInt64 row_group_idx : *row_group_ids)
+            row_groups_to_consider += row_group_idx < reader.file_metadata().row_groups.size();
     }
     ProfileEvents::increment(ProfileEvents::ParquetReadRowGroups, reader.row_groups.size());
     ProfileEvents::increment(ProfileEvents::ParquetPrunedRowGroups, row_groups_to_consider - reader.row_groups.size());
@@ -140,6 +140,10 @@ void ReadManager::init(
                         return true;
                 return false;
             });
+    /// A reader of a split file that decodes in its own thread still reads its next row group ahead.
+    if (other_row_groups_are_read_by_other_readers && parser_shared_resources->parsing_runner.isManual()
+        && parser_shared_resources->max_io_threads > 1)
+        min_read_ahead_depth = 2;
     column_data_read_ahead_row_groups.resize(num_row_groups);
     column_data_read_ahead_run_slots.assign(num_row_groups, 0);
 
@@ -1023,7 +1027,7 @@ void ReadManager::scheduleTasksIfNeeded(ReadStage stage_idx)
 
 void ReadManager::readAheadColumnData()
 {
-    size_t depth = parser_shared_resources->getIOThreadsPerReader();
+    size_t depth = std::max(parser_shared_resources->getIOThreadsPerReader(), min_read_ahead_depth);
     Stage & stage = stages[size_t(ReadStage::ColumnData)];
     auto limits = SharedResourcesExt::getLimitsPerReader(*parser_shared_resources, stage.memory_target_fraction);
     /// When decoding uses up the share, keep one more row group ahead if its read is small and admission would not merge it with others.
