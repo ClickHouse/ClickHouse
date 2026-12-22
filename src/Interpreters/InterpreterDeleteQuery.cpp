@@ -152,6 +152,27 @@ BlockIO InterpreterDeleteQuery::execute()
         return {};
     }
 
+    auto execute_on_cluster = [&]
+    {
+        /// Substitute the database into table functions that use the current database implicitly, e.g.
+        /// `merge('tables_regexp')`, before `executeDDLQueryOnCluster` replaces `currentDatabase()` with
+        /// the database of the session. The table identifiers are qualified on each host instead.
+        AddDefaultDatabaseVisitor visitor(getContext(), table_id.getDatabaseName());
+        auto & mutable_delete_query = query_ptr->as<ASTDeleteQuery &>();
+        if (mutable_delete_query.predicate)
+            visitor.substituteDatabaseInTableFunctions(*mutable_delete_query.predicate);
+        if (mutable_delete_query.partition)
+            visitor.substituteDatabaseInTableFunctions(*mutable_delete_query.partition);
+
+        DDLQueryOnClusterParams params;
+        params.access_to_check.emplace_back(AccessType::ALTER_DELETE, table_id.database_name, table_id.table_name);
+        params.additional_access_check = [captured_query_ptr = query_ptr, table_id, context = getContext()](const String &, bool throw_if_unresolved)
+        {
+            checkNoRowPolicyForSetOperands(captured_query_ptr, table_id.database_name, context, throw_if_unresolved);
+        };
+        return executeDDLQueryOnCluster(query_ptr, getContext(), params);
+    };
+
     if (table->supportsDelete())
     {
         /// This pipeline serializes only the predicate into the mutation command, and the storages
@@ -161,6 +182,9 @@ BlockIO InterpreterDeleteQuery::execute()
         if (delete_query.partition || delete_query.partitions)
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                 "DELETE ... IN PARTITION is not supported for table {}", table->getStorageID().getFullTableName());
+
+        if (!delete_query.cluster.empty())
+            return execute_on_cluster();
 
         /// Convert to MutationCommand
         MutationCommands mutation_commands;
@@ -214,25 +238,7 @@ BlockIO InterpreterDeleteQuery::execute()
         /// The cluster case ships the DELETE itself rather than a rewritten ALTER, so that every host
         /// derives its delete mode and its own storage-check relaxation from its own settings.
         if (!delete_query.cluster.empty())
-        {
-            /// Substitute the database into table functions that use the current database implicitly, e.g.
-            /// `merge('tables_regexp')`, before `executeDDLQueryOnCluster` replaces `currentDatabase()` with
-            /// the database of the session. The table identifiers are qualified on each host instead.
-            AddDefaultDatabaseVisitor visitor(getContext(), table_id.getDatabaseName());
-            auto & mutable_delete_query = query_ptr->as<ASTDeleteQuery &>();
-            if (mutable_delete_query.predicate)
-                visitor.substituteDatabaseInTableFunctions(*mutable_delete_query.predicate);
-            if (mutable_delete_query.partition)
-                visitor.substituteDatabaseInTableFunctions(*mutable_delete_query.partition);
-
-            DDLQueryOnClusterParams params;
-            params.access_to_check.emplace_back(AccessType::ALTER_DELETE, table_id.database_name, table_id.table_name);
-            params.additional_access_check = [captured_query_ptr = query_ptr, table_id, context = getContext()](const String &, bool throw_if_unresolved)
-            {
-                checkNoRowPolicyForSetOperands(captured_query_ptr, table_id.database_name, context, throw_if_unresolved);
-            };
-            return executeDDLQueryOnCluster(query_ptr, getContext(), params);
-        }
+            return execute_on_cluster();
 
         using enum LightweightDeleteMode;
         auto lightweight_delete_mode = settings[Setting::lightweight_delete_mode];
