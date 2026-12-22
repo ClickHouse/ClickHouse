@@ -6,6 +6,7 @@
 #include <Common/Exception.h>
 #include <Common/memcpySmall.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeString.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
@@ -73,7 +74,11 @@ std::unique_ptr<ITokenizer> createTokenizer(const ColumnsWithTypeAndName & argum
         if (!col)
             throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Invalid argument of function {}", function_name);
 
-        WhichDataType which_type(arguments[i].type);
+        /// The type validation accepts `Nullable` and `LowCardinality` constants, so look through them.
+        if (col->isNullAt(0))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Argument {} of function {} cannot be NULL", i + 1 /*1-based*/, function_name);
+
+        WhichDataType which_type(removeLowCardinalityAndNullable(arguments[i].type));
         if (which_type.isUInt())
         {
             /// Also matches `Bool` (physically `UInt8`), so `true`/`false` work too.
