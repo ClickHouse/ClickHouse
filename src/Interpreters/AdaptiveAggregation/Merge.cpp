@@ -1241,9 +1241,13 @@ size_t Aggregator::collectAdaptiveTableStatistics(
         /// A `uniqExact` or `uniqExactIf` rank adds the distinct count of the cell: the distinct count of a merged group
         /// is at most the sum of those of the cells and records merged into it, so the bins bound it as they bound a row
         /// count.
+        /// A positive-sum rank adds the magnitude of the cell's sum, and its bins that the producer gave up take nothing.
+        const bool positive_sum = bucket_top_k_rank == BucketTopKRank::PositiveSum;
+        if (bins && positive_sum && bins->positiveSumsGivenUp())
+            bins = nullptr;
+        const bool ranks_needed = bins || max_count_per_bucket || table_threshold;
         MutableColumnPtr scratch;
-        if ((bins || max_count_per_bucket || table_threshold)
-            && (bucket_top_k_rank == BucketTopKRank::FinalizedResult || bucket_top_k_rank == BucketTopKRank::Extremum))
+        if (ranks_needed && (bucket_top_k_rank == BucketTopKRank::FinalizedResult || keyedBucketTopKRank()))
             scratch = createBucketTopKRankScratch();
         const bool extremum_bins = bins && bins->isExtremum();
 
@@ -1262,20 +1266,23 @@ size_t Aggregator::collectAdaptiveTableStatistics(
                 table,
                 [&](AggregateDataPtr & mapped, const auto & hash_of)
                 {
-                    if (bins || max_count_per_bucket || table_threshold)
+                    if (ranks_needed)
                     {
                         const UInt64 count = bucketTopKRank(mapped, scratch.get(), arena);
+                        const UInt64 bound = positive_sum ? adaptiveSumMagnitudeOfKey(count, bucket_top_k_positive_sum_signed) : count;
                         if (bins)
                         {
                             if (extremum_bins)
                                 bins->addExtreme(hash_of(), count);
+                            else if (positive_sum)
+                                bins->addSum(hash_of(), bound);
                             else
                                 bins->add(hash_of(), count);
                         }
                         if (max_count_per_bucket)
                         {
                             UInt64 & maximum = (*max_count_per_bucket)[adaptiveCountBin(hash_of()) / adaptive_count_bins_per_bucket];
-                            maximum = std::max(maximum, count);
+                            maximum = std::max(maximum, bound);
                         }
                         if (table_threshold)
                         {
@@ -1322,7 +1329,7 @@ std::optional<UInt64> Aggregator::adaptiveNullKeyRank(AggregatedDataVariants & v
             if (!method.data.hasNullKeyData())
                 return;
             MutableColumnPtr scratch;
-            if (bucket_top_k_rank == BucketTopKRank::FinalizedResult || bucket_top_k_rank == BucketTopKRank::Extremum)
+            if (bucket_top_k_rank == BucketTopKRank::FinalizedResult || keyedBucketTopKRank())
                 scratch = createBucketTopKRankScratch();
             rank = bucketTopKRank(method.data.getNullKeyData(), scratch.get(), variants.aggregates_pool);
         }
@@ -1360,7 +1367,7 @@ void NO_INLINE Aggregator::addMergeCountedTablesToBounds(
         {
             if (!pruning.isMergeCounted(*data[i]))
                 continue;
-            if (!scratch && (bucket_top_k_rank == BucketTopKRank::FinalizedResult || bucket_top_k_rank == BucketTopKRank::Extremum))
+            if (!scratch && (bucket_top_k_rank == BucketTopKRank::FinalizedResult || keyedBucketTopKRank()))
                 scratch = createBucketTopKRankScratch();
             forEachCellOfSourceBucket<Method>(
                 *data[i],
@@ -1371,6 +1378,8 @@ void NO_INLINE Aggregator::addMergeCountedTablesToBounds(
                     const UInt64 rank = bucketTopKRank(mapped, scratch.get(), arena);
                     if (extremum)
                         AdaptiveTopKPruning::raiseBound(bounds, hash, rank);
+                    else if (pruning.isPositiveSum())
+                        AdaptiveTopKPruning::addToBounds(bounds, hash, pruning.magnitudeOfKey(rank));
                     else
                         AdaptiveTopKPruning::addToBounds(bounds, hash, rank);
                 });
@@ -1510,6 +1519,7 @@ Aggregator::AggregatedChunks Aggregator::mergeAndConvertAdaptiveBucketImpl(
     {
         bin_bounds = pruning->boundsForBucket(bucket);
         addMergeCountedTablesToBounds<Method>(data, layout, bucket, *pruning, bin_bounds, arena);
+        pruning->boundsToKeys(bin_bounds);
     }
     AdaptiveTopKPruning::AliveBins alive{};
     size_t pruned_records = 0;

@@ -1,3 +1,5 @@
+#include <algorithm>
+
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <Interpreters/AdaptiveAggregation/Combining/AdaptiveRowSelection.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
@@ -48,6 +50,38 @@ bool isThresholdTopKValueType(MergedValueBound bound, const DataTypePtr & type)
         || which.isDecimal() || which.isEnum();
 }
 
+bool isNarrowIntegerType(const DataTypePtr & type)
+{
+    const WhichDataType which(type);
+    return (which.isNativeInt() || which.isNativeUInt()) && type->getSizeOfValueInMemory() <= 4;
+}
+
+/// The positive-sum rank of `function` (see `Aggregator::Params::bucket_top_k_positive_sum`): a `sum` of an integer of up
+/// to 32 bits, a `countIf` of a `UInt8` condition, or a `sumIf` of both, with no argument that can hold NULL. A row of
+/// such an integer adds at most 2^32 to the sum, which keeps the bins of the rows below their counters' limit.
+Aggregator::Params::BucketTopKPositiveSum positiveSumRankOf(const IAggregateFunction & function)
+{
+    using PositiveSum = Aggregator::Params::BucketTopKPositiveSum;
+    const auto & arguments = function.getArgumentTypes();
+    if (std::ranges::any_of(arguments, [](const DataTypePtr & type) { return canContainNull(*type); }))
+        return PositiveSum::None;
+
+    const String name = function.getName();
+    if (name == "sum")
+        return arguments.size() == 1 && !function.getNestedFunction() && isNarrowIntegerType(arguments.front()) ? PositiveSum::Sum
+                                                                                                                  : PositiveSum::None;
+    const bool count_if = name == "countIf";
+    if (!count_if && name != "sumIf")
+        return PositiveSum::None;
+    const auto nested = function.getNestedFunction();
+    if (!nested || nested->getNestedFunction() || nested->getName() != (count_if ? "count" : "sum")
+        || arguments.size() != (count_if ? 1 : 2) || !WhichDataType(arguments.back()).isUInt8())
+        return PositiveSum::None;
+    if (count_if)
+        return PositiveSum::CountIf;
+    return isNarrowIntegerType(arguments.front()) ? PositiveSum::SumIf : PositiveSum::None;
+}
+
 }
 
 size_t tryPushBucketTopKIntoAggregation(QueryPlan::Node * parent_node, QueryPlan::Nodes &, const Optimization::ExtraSettings & settings)
@@ -56,7 +90,8 @@ size_t tryPushBucketTopKIntoAggregation(QueryPlan::Node * parent_node, QueryPlan
     /// or more pass-through expressions over a final aggregation, and the sort column is one of
     /// the aggregation's outputs. Serves two optimizations: the top-K threshold merge, for any
     /// aggregate with a declared merged-value bound, and the bucket-local Top-K conversion, for
-    /// the output of the aggregation's lone `count`, `uniqExact` or `uniqExactIf`, or of a `max` descending or `min` ascending. `HAVING`,
+    /// the output of the aggregation's lone `count`, `uniqExact` or `uniqExactIf`, of a `max` descending or `min` ascending,
+    /// or of a `sum`, `countIf` or `sumIf` descending. `HAVING`,
     /// `WITH TOTALS`, `LIMIT BY` and windows sit between the aggregation and the sorting as their
     /// own steps and break the adjacency.
     const auto * limit = typeid_cast<LimitStep *>(parent_node->step.get());
@@ -194,6 +229,17 @@ size_t tryPushBucketTopKIntoAggregation(QueryPlan::Node * parent_node, QueryPlan
                         /*ascending=*/false,
                         i,
                         name == "max" ? Aggregator::Params::BucketTopKExtremum::Max : Aggregator::Params::BucketTopKExtremum::Min);
+                    return 0;
+                }
+            }
+
+            /// A `sum`, `countIf` or `sumIf` descending is ranked by the order-preserving key of its value too (see
+            /// `Aggregator::Params::bucket_top_k_positive_sum`).
+            if (!ascending && aggregate.parameters.empty() && !description.front().collator && !settings.make_distributed_plan)
+            {
+                if (const auto positive_sum = positiveSumRankOf(function); positive_sum != Aggregator::Params::BucketTopKPositiveSum::None)
+                {
+                    aggregating->enableBucketTopK(n, /*ascending=*/false, i, Aggregator::Params::BucketTopKExtremum::None, positive_sum);
                     return 0;
                 }
             }

@@ -105,6 +105,61 @@ void Aggregator::addExtremumRanksToBins(const Columns & columns, AdaptiveAggrega
         adaptive.count_bins.addExtreme(hashes[i], extremumRankKey(images[i]));
 }
 
+void Aggregator::addPositiveSumsToBins(const Columns & columns, AdaptiveAggregationProducer & adaptive) const
+{
+    auto & bins = adaptive.count_bins;
+    if (bins.positiveSumsGivenUp())
+        return;
+    const auto & misses = adaptive.misses;
+    const size_t total = misses.size();
+    const UInt64 * hashes = misses.getHashes().data();
+    /// The aggregation has no row selection (see the constructor), so a record is one row, whose amount is below 2^32.
+    chassert(!misses.hasMultiplicities());
+    const UInt32 * rows = misses.slotRows(0);
+    const auto & positions = aggregates_positions[params.bucket_top_k_rank_index];
+    const auto kind = bucket_top_k_positive_sum;
+
+    auto & values = adaptive.extremum_images;
+    if (kind != Params::BucketTopKPositiveSum::CountIf)
+    {
+        values.resize(total);
+        fillOrderedImages(bucket_top_k_positive_sum_value_type, *columns[positions.front()], rows, total, values.data());
+    }
+    auto & conditions = adaptive.condition_images;
+    if (kind != Params::BucketTopKPositiveSum::Sum)
+    {
+        conditions.resize(total);
+        fillOrderedImages(bucket_top_k_positive_sum_condition_type, *columns[positions.back()], rows, total, conditions.data());
+    }
+
+    /// A row that adds nothing leaves its bin alone: the bins take a megabyte that the rows reach in random order, and
+    /// values that are mostly 0, like a flag or the condition of a rare event, then cost little.
+    const auto add = [&](size_t i, Int64 value)
+    {
+        if (value)
+            bins.addSum(hashes[i], value < 0 ? static_cast<UInt64>(-(value + 1)) + 1 : static_cast<UInt64>(value));
+    };
+    switch (kind)
+    {
+        case Params::BucketTopKPositiveSum::None:
+            chassert(false);
+            break;
+        case Params::BucketTopKPositiveSum::Sum:
+            for (size_t i = 0; i < total; ++i)
+                add(i, values[i]);
+            break;
+        case Params::BucketTopKPositiveSum::CountIf:
+            for (size_t i = 0; i < total; ++i)
+                add(i, conditions[i] != 0);
+            break;
+        case Params::BucketTopKPositiveSum::SumIf:
+            for (size_t i = 0; i < total; ++i)
+                add(i, conditions[i] != 0 ? values[i] : 0);
+            break;
+    }
+    bins.countPositiveSumRecords(total);
+}
+
 void Aggregator::accountStagedBatch(
     const Columns & columns, AdaptiveAggregationProducer & adaptive, const AdaptiveStagedBytes & staged) const
 {
@@ -125,6 +180,8 @@ void Aggregator::accountStagedBatch(
     /// that record, which left the bins with it (see `AdaptiveMissCombiner`).
     if (adaptive.count_bins.isExtremum())
         addExtremumRanksToBins(columns, adaptive);
+    else if (adaptive.count_bins.isPositiveSum())
+        addPositiveSumsToBins(columns, adaptive);
     else if (adaptive.count_bins.holdsRowCounts())
     {
         const bool has_multiplicities = misses.hasMultiplicities();
@@ -239,13 +296,19 @@ AdaptiveAggregationSessionPtr Aggregator::createAdaptiveSession(size_t producers
         spill_scope = tmp_data->childScope(tmp_data->getSettings().metrics, buffer_bytes);
     }
     const bool extremum_rank = params.bucket_top_k && bucket_top_k_rank == BucketTopKRank::Extremum;
+    const bool positive_sum_rank = params.bucket_top_k && bucket_top_k_rank == BucketTopKRank::PositiveSum;
     auto session = std::make_shared<AdaptiveAggregationSession>(
         producers,
         layout,
         std::move(spill_scope),
-        params.adaptiveTopKPrunes() ? std::make_unique<AdaptiveTopKPruning>(extremum_rank) : nullptr);
+        params.adaptiveTopKPrunes()
+            ? std::make_unique<AdaptiveTopKPruning>(extremum_rank, positive_sum_rank, bucket_top_k_positive_sum_signed)
+            : nullptr);
     if (extremum_rank)
         session->top_k_null_key.setRanksCombineByMax();
+    /// The NULL key of a `countIf` is a count, which its ranks sum to.
+    if (positive_sum_rank && bucket_top_k_positive_sum != Params::BucketTopKPositiveSum::CountIf)
+        session->top_k_null_key.setRanksBoundOnly(bucket_top_k_positive_sum_signed);
     return session;
 }
 
@@ -360,7 +423,12 @@ void Aggregator::freezeAdaptive(AggregatedDataVariants & result, AdaptiveAggrega
             layout.maxChunkBytes());
     }
     if (params.adaptiveTopKPrunes() && !adaptive.count_bins.isAllocated())
-        adaptive.count_bins.allocate(/*extremum=*/bucket_top_k_rank == BucketTopKRank::Extremum);
+    {
+        if (bucket_top_k_rank == BucketTopKRank::PositiveSum)
+            adaptive.count_bins.allocatePositiveSums();
+        else
+            adaptive.count_bins.allocate(/*extremum=*/bucket_top_k_rank == BucketTopKRank::Extremum);
+    }
     const size_t keys = result.sizeWithoutOverflowRow();
     adaptive.freeze(result.usedArenaBytes(), result.memoryUsage());
     ProfileEvents::increment(ProfileEvents::AdaptiveAggregationLocalFreezes);
@@ -410,9 +478,12 @@ void Aggregator::finishAdaptiveProducer(AggregatedDataVariants & local_variants,
     /// For example, with a top 10 by `count`, a table whose tenth largest count is 500 proves that ten groups have
     /// 500 rows or more. The merge's threshold starts from the largest floor of the producers instead of zero, so the
     /// units that every merge task merges first, before any unit is converted, already skip the count bins bounded
-    /// below it. A table with fewer than `bucket_top_k` groups leaves its threshold at zero, which is no floor.
+    /// below it. A table with fewer than `bucket_top_k` groups leaves its threshold at zero, which is no floor. A partial
+    /// sum of a `sum` or a `sumIf` is no floor: the sum wraps, and a signed one can lose what it gained.
+    const bool table_ranks_bound_below = bucket_top_k_rank != BucketTopKRank::PositiveSum
+        || bucket_top_k_positive_sum == Params::BucketTopKPositiveSum::CountIf;
     std::optional<AdaptiveTopKThreshold> table_threshold;
-    if (params.adaptiveTopKPrunes())
+    if (params.adaptiveTopKPrunes() && table_ranks_bound_below)
         table_threshold.emplace(params.bucket_top_k, /*ascending_=*/false, /*best_possible_rank_=*/std::nullopt);
 
     size_t estimated_merge_work = adaptive.total_staged_records * adaptive_parallel_merge_indices.size();
@@ -457,6 +528,7 @@ void Aggregator::finishAdaptiveProducer(AggregatedDataVariants & local_variants,
     /// that owns the producer lives until the pipeline is destroyed, which one thread does for every transform.
     adaptive.misses = {};
     adaptive.extremum_images = {};
+    adaptive.condition_images = {};
 
     std::lock_guard lock(shared.producer_buffers_mutex);
     shared.estimated_merge_work += estimated_merge_work;

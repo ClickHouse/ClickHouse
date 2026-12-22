@@ -1,9 +1,11 @@
 #pragma once
 
 #include <algorithm>
+#include <limits>
 #include <optional>
 
 #include <base/types.h>
+#include <Interpreters/AdaptiveAggregation/TopK/AdaptiveTopKPruning.h>
 
 namespace DB
 {
@@ -29,7 +31,12 @@ public:
     void addProducerRank(UInt64 rank)
     {
         held = true;
-        if (!ranks_combine_by_max)
+        if (ranks_bound_only)
+        {
+            const UInt64 magnitude = adaptiveSumMagnitudeOfKey(rank, signed_keys);
+            rank_sum = magnitude > std::numeric_limits<UInt64>::max() - rank_sum ? std::numeric_limits<UInt64>::max() : rank_sum + magnitude;
+        }
+        else if (!ranks_combine_by_max)
             rank_sum += rank;
         rank_max = std::max(rank_max, rank);
     }
@@ -37,9 +44,23 @@ public:
     /// Makes the ranks combine by their largest value, as those of a `max` or `min` do. Called before any producer finishes.
     void setRanksCombineByMax() { ranks_combine_by_max = true; }
 
+    /// Makes the ranks keys of a `sum` or a `sumIf`, whose partial sums bound the final one only from above: by the sum
+    /// of their magnitudes (see `adaptiveSumBoundToKey`). Called before any producer finishes.
+    void setRanksBoundOnly(bool signed_keys_)
+    {
+        ranks_bound_only = true;
+        signed_keys = signed_keys_;
+    }
+
     /// A rank that the NULL key does not exceed once every producer finished: the sum of its ranks in the
-    /// producers' tables, or their largest one when the ranks combine by it, 0 when no producer held it.
-    [[nodiscard]] UInt64 upperBound() const { return ranks_combine_by_max ? rank_max : rank_sum; }
+    /// producers' tables, or their largest one when the ranks combine by it, 0 when no producer held it. When the ranks
+    /// bound only, the largest key of a sum whose magnitude is at most the sum of their magnitudes.
+    [[nodiscard]] UInt64 upperBound() const
+    {
+        if (ranks_bound_only)
+            return adaptiveSumBoundToKey(rank_sum, signed_keys);
+        return ranks_combine_by_max ? rank_max : rank_sum;
+    }
 
     /// Offers `threshold` a rank of the NULL key before the merge, so the threshold rises before any unit is
     /// converted, and a large NULL key drops more of the units that the merge tasks merge first. A descending
@@ -68,6 +89,9 @@ private:
     bool held = false;
     bool ascending = false;
     bool ranks_combine_by_max = false;
+    bool ranks_bound_only = false;
+    bool signed_keys = false;
+    /// The sum of the ranks, or of their magnitudes when the ranks bound only, saturating then.
     UInt64 rank_sum = 0;
     UInt64 rank_max = 0;
     /// The rank that `offerBeforeMerge` offered.

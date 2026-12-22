@@ -19,12 +19,17 @@ INSERT INTO t_05979 SELECT number, number FROM numbers(600000);
 
 SELECT count() FROM (EXPLAIN actions = 1 SELECT k, max(v) AS m FROM t_05979 GROUP BY k ORDER BY m DESC LIMIT 10)
 WHERE explain LIKE '%Bucket top-K: 10 descending%';
+SELECT count() FROM (EXPLAIN actions = 1 SELECT k, sum(toUInt32(v)) AS s FROM t_05979 GROUP BY k ORDER BY s DESC LIMIT 10)
+WHERE explain LIKE '%Bucket top-K: 10 descending%';
 
 SELECT k, max(v) AS m FROM t_05979 GROUP BY k ORDER BY m DESC LIMIT 10 FORMAT Null SETTINGS log_comment = 'q05979_1a_max_limit_10_cold';
 SELECT k, max(v) AS m FROM t_05979 GROUP BY k ORDER BY m DESC LIMIT 100 FORMAT Null SETTINGS log_comment = 'q05979_1b_max_limit_100';
 SELECT k, max(v) AS m FROM t_05979 GROUP BY k FORMAT Null SETTINGS log_comment = 'q05979_1c_max_no_limit';
 SELECT k, min(v) AS m FROM t_05979 GROUP BY k ORDER BY m ASC LIMIT 10 FORMAT Null SETTINGS log_comment = 'q05979_2a_min_limit_10_cold';
 SELECT k, min(v) AS m FROM t_05979 GROUP BY k ORDER BY m ASC LIMIT 1000 FORMAT Null SETTINGS log_comment = 'q05979_2b_min_limit_1000';
+SELECT k, sum(toUInt32(v)) AS s FROM t_05979 GROUP BY k ORDER BY s DESC LIMIT 10 FORMAT Null SETTINGS log_comment = 'q05979_3a_sum_limit_10_cold';
+SELECT k, sum(toUInt32(v)) AS s FROM t_05979 GROUP BY k ORDER BY s DESC LIMIT 100 FORMAT Null SETTINGS log_comment = 'q05979_3b_sum_limit_100';
+SELECT k, sum(toUInt32(v)) AS s FROM t_05979 GROUP BY k FORMAT Null SETTINGS log_comment = 'q05979_3c_sum_no_limit';
 
 SYSTEM FLUSH LOGS query_log;
 

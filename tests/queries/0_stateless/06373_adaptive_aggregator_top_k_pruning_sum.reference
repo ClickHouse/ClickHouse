@@ -1,0 +1,63 @@
+sum Int32, mixed sign, staged	1	1
+sum Int32, negative rows after the top	1	1
+sum UInt32 near 2^32, staged on four threads	1	1
+countIf, staged on four threads	1	1
+sum UInt8 flag, mostly 0	1	1
+sum UInt16, near-uniform bins given up	1	1
+countIf, rare condition	1	1
+countIf, never true	1	1
+sumIf Int32	1	1
+sumIf UInt16	1	1
+sumIf, the top staged behind groups of the table	1	1
+countIf, the top staged behind groups of the table	1	1
+Nullable key, sum Int32, NULL first	1	1
+Nullable key, sum Int32, NULL cancels	1	1
+Nullable key, sum UInt32, NULL first	1	1
+Nullable key, sum UInt32, NULL below the top	1	1
+Nullable key, countIf, NULL first	1	1
+two keys, one Nullable	1	1
+LowCardinality(Nullable) key, countIf	1	1
+streams that never froze	1	1
+JIT	1	1
+thaw	1	1
+classic, sum Int32	1	1
+classic, sum Int32, limit above the bucket groups	1	1
+classic, sum UInt32	1	1
+EXPLAIN sum UInt32 DESC	Bucket top-K: 10 descending
+EXPLAIN sum Int8 DESC	Bucket top-K: 10 descending
+EXPLAIN sum Bool DESC	Bucket top-K: 10 descending
+EXPLAIN countIf DESC	Bucket top-K: 10 descending
+EXPLAIN sumIf Int16 DESC	Bucket top-K: 10 descending
+EXPLAIN sum Int64 DESC	Bucket top-K by result: 10 descending
+EXPLAIN sum UInt32 ASC	Bucket top-K by result: 10 ascending
+EXPLAIN countIf ASC	Bucket top-K by result: 10 ascending
+EXPLAIN sumIf Nullable DESC	Bucket top-K by result: 10 descending
+EXPLAIN countIf Nullable condition DESC	Bucket top-K by result: 10 descending
+EXPLAIN sumIf UInt64 DESC	Bucket top-K by result: 10 descending
+EXPLAIN sum Float64 DESC	Bucket top-K by result: 10 descending
+EXPLAIN sum Decimal32 DESC	Bucket top-K by result: 10 descending
+sum Int32, mixed sign, staged	1	1	1	0	0
+sum Int32, negative rows after the top	0	0	1	0	0
+sum UInt32 near 2^32, staged on four threads	1	1	1	0	0
+countIf, staged on four threads	1	1	1	0	0
+sum UInt8 flag, mostly 0	1	1	1	0	0
+sum UInt16, near-uniform bins given up	0	0	1	0	0
+countIf, rare condition	1	1	1	0	0
+countIf, never true	0	0	1	0	0
+sumIf Int32	1	1	1	0	0
+sumIf UInt16	1	1	1	0	0
+sumIf, the top staged behind groups of the table	1	0	1	0	0
+countIf, the top staged behind groups of the table	1	0	1	0	0
+Nullable key, sum Int32, NULL first	1	1	1	0	0
+Nullable key, sum Int32, NULL cancels	1	1	1	0	0
+Nullable key, sum UInt32, NULL first	1	1	1	0	0
+Nullable key, sum UInt32, NULL below the top	1	1	1	0	0
+Nullable key, countIf, NULL first	1	1	1	0	0
+two keys, one Nullable	1	1	1	0	0
+LowCardinality(Nullable) key, countIf	0	0	1	0	0
+streams that never froze	1	0	1	0	0
+JIT	1	1	1	0	0
+thaw	1	1	1	0	1
+classic, sum Int32	0	0	1	0	0
+classic, sum Int32, limit above the bucket groups	0	0	0	0	0
+streams that never froze	0

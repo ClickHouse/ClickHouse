@@ -9,7 +9,8 @@ void AdaptiveTopKNullKey::offerBeforeMerge(
     AdaptiveTopKThreshold & threshold, bool ascending_, bool exact_ranks, bool every_producer_finished)
 {
     ascending = ascending_;
-    if (!held)
+    /// A partial sum of a wrapping `sum` is no bound from below.
+    if (!held || ranks_bound_only)
         return;
     if (!ascending)
         offered = exact_ranks && !ranks_combine_by_max ? rank_sum : rank_max;

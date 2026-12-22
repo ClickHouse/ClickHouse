@@ -10,6 +10,15 @@ namespace DB
 AdaptiveTopKPruning::ProducerBins AdaptiveTopKPruning::finalizeProducerCounts(AdaptiveTopKCountBins && counts)
 {
     ProducerBins producer{.counts = std::move(counts)};
+    if (producer.counts.isPositiveSum())
+    {
+        for (size_t bucket = 0; bucket < ADAPTIVE_AGGREGATION_NUM_BUCKETS; ++bucket)
+        {
+            const UInt32 * bucket_bins = producer.counts.sums.get() + bucket * adaptive_count_bins_per_bucket;
+            producer.max_extreme_per_bucket[bucket] = *std::max_element(bucket_bins, bucket_bins + adaptive_count_bins_per_bucket);
+        }
+        return producer;
+    }
     if (producer.counts.isExtremum())
     {
         for (size_t bucket = 0; bucket < ADAPTIVE_AGGREGATION_NUM_BUCKETS; ++bucket)
@@ -36,6 +45,21 @@ void AdaptiveTopKPruning::orderBuckets()
 AdaptiveTopKPruning::BucketBounds AdaptiveTopKPruning::boundsForBucket(size_t bucket) const
 {
     BucketBounds bounds{};
+    if (positive_sum)
+    {
+        for (const auto & producer : producer_bins)
+        {
+            const UInt32 * sums = producer.sums.get() + bucket * adaptive_count_bins_per_bucket;
+            for (size_t bin = 0; bin < adaptive_count_bins_per_bucket; ++bin)
+            {
+                if (sums[bin] == std::numeric_limits<UInt32>::max())
+                    bounds[bin] = std::numeric_limits<UInt64>::max();
+                else if (bounds[bin] != std::numeric_limits<UInt64>::max())
+                    addSaturating(bounds[bin], sums[bin]);
+            }
+        }
+        return bounds;
+    }
     if (extremum)
     {
         for (const auto & producer : producer_bins)

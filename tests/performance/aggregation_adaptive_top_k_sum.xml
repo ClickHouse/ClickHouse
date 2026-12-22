@@ -1,0 +1,15 @@
+<test>
+    <!-- `ORDER BY sum(x) DESC LIMIT n`, also by `countIf` and `sumIf`: the adaptive aggregator bounds each bin of the
+         key's hash by the sum of the magnitudes of the values of its rows and skips merging the bins that cannot reach
+         the top n. The `numbers_mt` query has a million groups of similar sums, where the bins give up. The last query
+         runs without the adaptive aggregator, with a limit above the groups of each bucket, which convert without a
+         selection. -->
+    <query>SELECT UserID, sum(SendTiming) AS s FROM hits_100m_single GROUP BY UserID ORDER BY s DESC LIMIT 10 FORMAT Null</query>
+    <query>SELECT UserID, sum(ResolutionWidth) AS s FROM hits_100m_single GROUP BY UserID ORDER BY s DESC LIMIT 10 FORMAT Null</query>
+    <query>SELECT WatchID, sum(SendTiming) AS s FROM hits_100m_single GROUP BY WatchID ORDER BY s DESC LIMIT 10 FORMAT Null</query>
+    <query>SELECT UserID, sum(SendTiming) AS s, count() AS c FROM hits_100m_single GROUP BY UserID ORDER BY s DESC LIMIT 10 FORMAT Null</query>
+    <query>SELECT UserID, countIf(AdvEngineID != 0) AS s FROM hits_100m_single GROUP BY UserID ORDER BY s DESC LIMIT 10 FORMAT Null</query>
+    <query>SELECT UserID, sumIf(SendTiming, Refresh = 0) AS s FROM hits_100m_single GROUP BY UserID ORDER BY s DESC LIMIT 10 FORMAT Null</query>
+    <query>SELECT number % 1000000 AS k, sum(toInt32(intHash32(number) % 1000)) AS s FROM numbers_mt(20000000) GROUP BY k ORDER BY s DESC LIMIT 10 FORMAT Null</query>
+    <query>SELECT UserID, sum(SendTiming) AS s FROM hits_100m_single GROUP BY UserID ORDER BY s DESC LIMIT 2000 SETTINGS enable_adaptive_aggregator = 0 FORMAT Null</query>
+</test>

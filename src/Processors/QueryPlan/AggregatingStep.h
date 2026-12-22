@@ -107,12 +107,14 @@ public:
         size_t n,
         bool ascending,
         size_t rank_index,
-        Aggregator::Params::BucketTopKExtremum extremum = Aggregator::Params::BucketTopKExtremum::None)
+        Aggregator::Params::BucketTopKExtremum extremum = Aggregator::Params::BucketTopKExtremum::None,
+        Aggregator::Params::BucketTopKPositiveSum positive_sum = Aggregator::Params::BucketTopKPositiveSum::None)
     {
         params.bucket_top_k = n;
         params.bucket_top_k_ascending = ascending;
         params.bucket_top_k_rank_index = rank_index;
         params.bucket_top_k_extremum = extremum;
+        params.bucket_top_k_positive_sum = positive_sum;
     }
 
     void enableResultBucketTopK(size_t n, int direction, int nulls_direction, size_t rank_index)
