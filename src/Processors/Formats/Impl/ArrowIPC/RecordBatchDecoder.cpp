@@ -40,7 +40,6 @@
 #include <base/scope_guard.h>
 #include <base/unaligned.h>
 #include <boost/algorithm/string/case_conv.hpp>
-#include <boost/algorithm/string/predicate.hpp>
 
 #include <algorithm>
 #include <limits>
@@ -3565,12 +3564,13 @@ RequestedTypes RecordBatchDecoder::bindRequestedTypes(const Block & header) cons
     }
 
     /// The top-level fields the reader decodes: those a header column, or the part of its name before the first
-    /// dot, names case-insensitively (see `ArrowIPCBlockInputFormat::prepareReader`).
+    /// dot or another dot, names case-insensitively (see `ArrowIPCBlockInputFormat::prepareReader`).
     UnorderedSetWithMemoryTracking<String> kept_top_level_fields;
     for (const auto & column : header)
     {
         kept_top_level_fields.insert(normalizedName(column.name));
-        kept_top_level_fields.insert(normalizedName(Nested::extractTableName(column.name)));
+        for (const auto & [table_name, _] : Nested::getAllColumnAndSubcolumnPairs(column.name))
+            kept_top_level_fields.insert(normalizedName(String(table_name)));
     }
 
     /// The paths `resolveTargetHint` looks up, as `collectDictionaryUses` builds them, with the decoded fields
@@ -3580,8 +3580,43 @@ RequestedTypes RecordBatchDecoder::bindRequestedTypes(const Block & header) cons
         const ArrowField * field = nullptr;
         size_t list_depth = 0;
     };
-    UnorderedSetWithMemoryTracking<String> top_level_fields;
-    UnorderedSetWithMemoryTracking<String> nested_fields;
+    struct FieldSet
+    {
+        UnorderedSetWithMemoryTracking<String> fields;
+        UnorderedMapWithMemoryTracking<String, VectorWithMemoryTracking<String>> fields_by_lowercase_name;
+        bool indexed = false;
+
+        /// The field `prefix` + `name` if there is one, else the only one below `prefix` that differs from it only by case.
+        std::optional<String> find(const String & prefix, std::string_view name)
+        {
+            String exact = prefix + String(name);
+            if (fields.contains(exact))
+                return exact;
+            if (!indexed)
+            {
+                fields_by_lowercase_name.reserve(fields.size());
+                for (const String & field : fields)
+                    fields_by_lowercase_name[boost::to_lower_copy(field)].push_back(field);
+                indexed = true;
+            }
+            auto it = fields_by_lowercase_name.find(boost::to_lower_copy(exact));
+            if (it == fields_by_lowercase_name.end())
+                return {};
+            std::optional<String> match;
+            for (const String & field : it->second)
+            {
+                if (!field.starts_with(prefix))
+                    continue;
+                if (match)
+                    return {};
+                match = field;
+            }
+            return match;
+        }
+    };
+
+    FieldSet top_level_fields;
+    FieldSet nested_fields;
     UnorderedMapWithMemoryTracking<String, VectorWithMemoryTracking<FieldAtPath>> decoded_fields;
     auto collect = [&](this auto && self, const ArrowType & type, const String & path, size_t list_depth, bool decoded) -> void
     {
@@ -3602,7 +3637,7 @@ RequestedTypes RecordBatchDecoder::bindRequestedTypes(const Block & header) cons
                     if (decoded)
                         decoded_fields[child_path].push_back({&type.children[i], list_depth});
                     self(type.children[i].type, child_path, list_depth, decoded);
-                    nested_fields.insert(std::move(child_path));
+                    nested_fields.fields.insert(std::move(child_path));
                 }
                 break;
             case TypeKind::RunEndEncoded:
@@ -3615,7 +3650,7 @@ RequestedTypes RecordBatchDecoder::bindRequestedTypes(const Block & header) cons
     for (const ArrowField & field : schema.fields)
     {
         const bool decoded = kept_top_level_fields.contains(normalizedName(field.name));
-        top_level_fields.insert(field.name);
+        top_level_fields.fields.insert(field.name);
         if (decoded)
         {
             /// The top-level field is the one a column of this name is taken from, so it goes first.
@@ -3625,24 +3660,6 @@ RequestedTypes RecordBatchDecoder::bindRequestedTypes(const Block & header) cons
         collect(field.type, field.name, 0, decoded);
     }
 
-    /// The field `prefix` + `name` if there is one, else the only one below `prefix` that differs from it only by case.
-    auto find = [](const UnorderedSetWithMemoryTracking<String> & fields, const String & prefix, std::string_view name) -> std::optional<String>
-    {
-        String exact = prefix + String(name);
-        if (fields.contains(exact))
-            return exact;
-        std::optional<String> match;
-        for (const String & field : fields)
-        {
-            if (field.size() != exact.size() || !field.starts_with(prefix) || !boost::iequals(std::string_view(field).substr(prefix.size()), name))
-                continue;
-            if (match)
-                return {};
-            match = field;
-        }
-        return match;
-    };
-
     /// The path of the field a column is read from, as `ArrowIPC::buildChunk` finds the column: the whole name as a
     /// top-level field, else its first component as a top-level field and the rest as a field below it. The rest
     /// can also name a subcolumn that is not a field (a key lookup `key_1` of a map, `size0` of an array): the path
@@ -3650,18 +3667,18 @@ RequestedTypes RecordBatchDecoder::bindRequestedTypes(const Block & header) cons
     /// So the names requested below a field all start with its path, whatever their case.
     auto bind = [&](const String & name) -> String
     {
-        if (auto path = find(top_level_fields, "", name))
+        if (auto path = top_level_fields.find("", name))
             return *path;
         const auto [table, rest] = Nested::splitName(std::string_view(name));
         if (rest.empty())
             return name;
-        const auto root = find(top_level_fields, "", table);
+        const auto root = top_level_fields.find("", table);
         if (!root)
             return name;
         const String prefix = *root + ".";
         for (size_t end = rest.size(); end != std::string_view::npos && end > 0; end = rest.rfind('.', end - 1))
         {
-            if (auto path = find(nested_fields, prefix, rest.substr(0, end)))
+            if (auto path = nested_fields.find(prefix, rest.substr(0, end)))
                 return *path + String(rest.substr(end));
         }
         return prefix + String(rest);

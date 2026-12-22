@@ -1981,10 +1981,7 @@ bool RestCatalog::getTableMetadataImpl(
 
 String RestCatalog::sendRequest(const CatalogState & catalog_state, const String & endpoint, Poco::JSON::Object::Ptr request_body, const String & method, bool ignore_result, bool allow_retries) const
 {
-    std::ostringstream oss;  // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    if (request_body)
-        request_body->stringify(oss);
-    const std::string body_str = DB::removeEscapedSlashes(oss.str());
+    const std::string body_str = request_body ? DB::removeEscapedSlashes(request_body->stringify()) : std::string{};
 
     LOG_TEST(log, "REST catalog {} {} body ({} bytes): {}", method, endpoint, body_str.size(), body_str);
 
@@ -2486,7 +2483,7 @@ Poco::JSON::Object::Ptr RestCatalog::removeSnapshots(
             for (const auto & ref_name : refs->getNames())
                 add_ref_requirement(ref_name, refs->getObject(ref_name)->getValue<Int64>("snapshot-id"));
         }
-        else if (base_metadata->has("current-snapshot-id"))
+        else if (base_metadata->has("current-snapshot-id") && !base_metadata->isNull("current-snapshot-id"))
         {
             Int64 current_snapshot_id = base_metadata->getValue<Int64>("current-snapshot-id");
             if (current_snapshot_id >= 0)

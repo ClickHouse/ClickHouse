@@ -102,6 +102,7 @@
 #include <Storages/VirtualColumnUtils.h>
 #include <Common/CurrentThread.h>
 #include <Common/DateLUT.h>
+#include <Common/FailPoint.h>
 #include <Common/JSONBuilder.h>
 #include <Common/Logger.h>
 #include <Common/SipHash.h>
@@ -543,6 +544,13 @@ namespace ErrorCodes
     extern const int UNKNOWN_TABLE;
 }
 
+namespace FailPoints
+{
+    /// Simulates a replica whose local parts snapshot became empty (parts merged away or dropped)
+    /// between the coordinator planning a distributed read and this replica deserializing it.
+    extern const char distributed_plan_read_empty_snapshot_on_deserialize[];
+}
+
 static bool checkAllPartsOnRemoteFS(const RangesInDataParts & parts)
 {
     for (const auto & part : parts)
@@ -667,7 +675,11 @@ std::shared_ptr<QueryIdHolder> ReadFromMergeTree::AnalysisResult::checkLimits(
         && data_settings_[MergeTreeSetting::min_marks_to_honor_max_concurrent_queries] > 0
         && selected_marks >= data_settings_[MergeTreeSetting::min_marks_to_honor_max_concurrent_queries])
     {
-        auto query_id = context_.getCurrentQueryId();
+        /// The limit counts whole queries: `initial_query_id` is shared by every fragment and secondary
+        /// query of one client query, and is empty only when the client itself sent a secondary query.
+        auto query_id = context_.getInitialQueryId();
+        if (query_id.empty())
+            query_id = context_.getCurrentQueryId();
         if (!query_id.empty())
             return data_.getQueryIdHolder(query_id, data_settings_[MergeTreeSetting::max_concurrent_queries]);
     }
@@ -3899,6 +3911,24 @@ void ReadFromMergeTree::buildOffsetAndSkipIndexConditions(
 
     UsefulSkipIndexes skip_indexes;
 
+    /// Unset when there is no filter or it has `indexHint`, whose arguments live in a DAG of their own.
+    std::optional<NameSet> filter_leaf_names;
+    if (filter.dag->dag)
+    {
+        filter_leaf_names.emplace();
+        for (const auto & node : filter.dag->dag->getNodes())
+        {
+            if (node.type == ActionsDAG::ActionType::FUNCTION && node.function_base->getName() == "indexHint")
+            {
+                filter_leaf_names.reset();
+                break;
+            }
+            if (node.type == ActionsDAG::ActionType::INPUT || node.type == ActionsDAG::ActionType::COLUMN
+                || node.type == ActionsDAG::ActionType::PLACEHOLDER)
+                filter_leaf_names->insert(node.result_name);
+        }
+    }
+
     for (const auto & index : all_indexes)
     {
         if (ignored_index_names.contains(index.name))
@@ -3932,11 +3962,14 @@ void ReadFromMergeTree::buildOffsetAndSkipIndexConditions(
             };
         }
 
-        auto condition_template = std::make_shared<ConditionTemplate<MergeTreeIndexConditionPtr>>(filter.dag, std::move(factory), metadata_snapshot, query_context, filter.skip_constant_folding);
+        if (!filter_leaf_names || index_helper->mayBeUsefulForFilter(*filter_leaf_names))
+        {
+            auto condition_template = std::make_shared<ConditionTemplate<MergeTreeIndexConditionPtr>>(filter.dag, std::move(factory), metadata_snapshot, query_context, filter.skip_constant_folding);
 
-        const auto & unsubstituted = condition_template->generateUnsubstituted();
-        if (unsubstituted && !unsubstituted->alwaysUnknownOrTrue())
-            skip_indexes.useful_indices.emplace_back(index_helper, std::move(condition_template));
+            const auto & unsubstituted = condition_template->generateUnsubstituted();
+            if (unsubstituted && !unsubstituted->alwaysUnknownOrTrue())
+                skip_indexes.useful_indices.emplace_back(index_helper, std::move(condition_template));
+        }
 
         if (settings[Setting::use_skip_indexes_for_top_k] && top_k_filter_info
             && canSkipIndexBeUsedForTopKFiltering(index_helper->index, *top_k_filter_info))
@@ -8936,8 +8969,15 @@ std::unique_ptr<IQueryPlanStep> ReadFromMergeTree::deserialize(Deserialization &
     if (query_info.prewhere_info)
         checkFilterInputsMatchTable(query_info.prewhere_info->prewhere_actions, *storage_snapshot, table_id);
 
+    RangesInDataPartsPtr parts_for_read = snapshot_data.parts;
+    /// Test hook: pretend this replica's snapshot lost its parts after the coordinator planned the read.
+    fiu_do_on(FailPoints::distributed_plan_read_empty_snapshot_on_deserialize,
+    {
+        parts_for_read = std::make_shared<const RangesInDataParts>();
+    });
+
     auto step = executor.readFromParts(
-        snapshot_data.parts,
+        parts_for_read,
         snapshot_data.mutations_snapshot,
         column_names,
         storage_snapshot,
@@ -8952,12 +8992,13 @@ std::unique_ptr<IQueryPlanStep> ReadFromMergeTree::deserialize(Deserialization &
         /// replica number from client_info. This path is only reached for a plan that will actually be
         /// executed (see the ctx.skipping short-circuit above), so the callbacks are always present.
         enable_parallel_reading,
-        /*extension*/ nullptr);
+        /*extension*/ nullptr,
+        /*build_empty_step_for_distributed_read*/ distributed_read_bucket_count > 0);
 
     /// `readFromParts` builds no step when the local snapshot has no parts. `MergeTreeDataSelectExecutor::read`
     /// turns that into an empty plan, so rebuild it as an empty read here too: the caller dereferences the step,
-    /// and the `allow_query_condition_cache` bit only matters for a read that exists. A bucketed read keeps
-    /// failing below, because its exchange contract has not been checked against an empty replica.
+    /// and the `allow_query_condition_cache` bit only matters for a read that exists. A bucketed read always
+    /// gets a step, so `initializePipeline` checks its buckets against this replica's empty snapshot.
     if (!step && !distributed_read_bucket_count)
         return std::make_unique<ReadNothingStep>(ctx.output_header);
 

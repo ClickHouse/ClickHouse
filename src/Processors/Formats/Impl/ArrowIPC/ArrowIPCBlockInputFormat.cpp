@@ -163,7 +163,8 @@ void ArrowIPCBlockInputFormat::prepareReader()
     for (const auto & header_column : getPort().getHeader())
     {
         requested_top_level_fields.insert(normalize(header_column.name));
-        requested_top_level_fields.insert(normalize(Nested::extractTableName(header_column.name)));
+        for (const auto & [table_name, _] : Nested::getAllColumnAndSubcolumnPairs(header_column.name))
+            requested_top_level_fields.insert(normalize(String(table_name)));
     }
 
     if (stream)
@@ -1849,316 +1850,323 @@ Chunk ArrowIPC::buildChunk(
         {
             bool read_from_nested = false;
 
-            /// A subcolumn of a `Nested`/struct field: `table.a` is extracted from the Arrow field `table`.
-            const String nested_table_name = Nested::extractTableName(header_column.name);
-            const auto nested_index = find_decoded(nested_table_name);
-            DataTypePtr key_lookup_hint;
-            if (nested_index && header_column.name.size() > nested_table_name.size() + 1)
+            /// A subcolumn of a `Nested`/struct field: `table.a` is extracted from the Arrow field `table`, the shortest
+            /// prefix of the name that is a field with this subcolumn.
+            for (const auto & [table_name, _] : Nested::getAllColumnAndSubcolumnPairs(header_column.name))
             {
-                /// The types requested for the column and its subcolumns (see `keyLookupSourceHint`). A field that
-                /// several header columns read (see `ArrowIPC::RequestedType::shared`) has several of them, and
-                /// `shared_choices` tells which one is taken: the lookup is resolved with each combination.
-                struct SharedChoice
+                const String nested_table_name(table_name);
+                const auto nested_index = find_decoded(nested_table_name);
+                if (!nested_index)
+                    continue;
+                DataTypePtr key_lookup_hint;
                 {
-                    String name;
-                    size_t index = 0;
-                    size_t count = 0;
-                };
-                VectorWithMemoryTracking<SharedChoice> shared_choices;
-                auto find_requested = [&](const String & name) -> DataTypePtr
-                {
-                    auto requested_it = requested_field_target_types.find(name);
-                    if (requested_it == requested_field_target_types.end())
-                        return nullptr;
-                    const auto & shared_types = requested_it->second.shared_types;
-                    if (shared_types.size() < 2)
-                        return requested_it->second.type;
-                    auto choice = std::ranges::find(shared_choices, name, &SharedChoice::name);
-                    if (choice == shared_choices.end())
+                    /// The types requested for the column and its subcolumns (see `keyLookupSourceHint`). A field that
+                    /// several header columns read (see `ArrowIPC::RequestedType::shared`) has several of them, and
+                    /// `shared_choices` tells which one is taken: the lookup is resolved with each combination.
+                    struct SharedChoice
                     {
-                        shared_choices.push_back({.name = name, .index = 0, .count = shared_types.size()});
-                        choice = std::prev(shared_choices.end());
-                    }
-                    return shared_types[choice->index];
-                };
-                /// The next combination, as an odometer: the names found with the current one are the last digits.
-                /// Each shared name multiplies the number of combinations (every element of a tuple key of a map
-                /// can be requested through its own shared subcolumn), so it is bounded: resolving a lookup must
-                /// not take time exponential in the number of the requested columns.
-                static constexpr size_t max_shared_combinations = 256;
-                size_t shared_combinations = 1;
-                auto next_shared_choices = [&]
-                {
-                    for (auto & choice : shared_choices | std::views::reverse)
+                        String name;
+                        size_t index = 0;
+                        size_t count = 0;
+                    };
+                    VectorWithMemoryTracking<SharedChoice> shared_choices;
+                    auto find_requested = [&](const String & name) -> DataTypePtr
                     {
-                        if (++choice.index < choice.count)
+                        auto requested_it = requested_field_target_types.find(name);
+                        if (requested_it == requested_field_target_types.end())
+                            return nullptr;
+                        const auto & shared_types = requested_it->second.shared_types;
+                        if (shared_types.size() < 2)
+                            return requested_it->second.type;
+                        auto choice = std::ranges::find(shared_choices, name, &SharedChoice::name);
+                        if (choice == shared_choices.end())
                         {
-                            if (++shared_combinations > max_shared_combinations)
-                                throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                                    "Cannot resolve the map key lookup {}: the columns requested with the same "
-                                    "case-insensitive names and different types make more than {} combinations of types "
-                                    "for the keys of the map. Request these columns with one type each, "
-                                    "or disable case-insensitive column matching",
-                                    backQuote(header_column.name), max_shared_combinations);
-                            return true;
+                            shared_choices.push_back({.name = name, .index = 0, .count = shared_types.size()});
+                            choice = std::prev(shared_choices.end());
                         }
-                        choice.index = 0;
-                    }
-                    return false;
-                };
-
-                const auto & decoded_type = decoded[*nested_index].type;
-                /// The requested types are keyed by the paths of the fields (see `RecordBatchDecoder::bindRequestedTypes`).
-                const String & decoded_path = decoded[*nested_index].name;
-                const std::string_view subcolumn = std::string_view(header_column.name).substr(nested_table_name.size() + 1);
-                if (!isDeclaredSubcolumn(decoded_type, subcolumn, case_insensitive))
-                {
-                    key_lookup_hint = keyLookupSourceHint(
-                        decoded_type, subcolumn, header_column.type, /*requested=*/nullptr, decoded_path,
-                        /*array_depth=*/0, find_requested, case_insensitive, format_settings);
-
-                    /// The columns that share a name can request different representations of the keys of a map
-                    /// (`T Map(String, UInt8)` and `t Map(IPv6, UInt8)`), and the lookup parses its key in the
-                    /// type of the keys: `t.key_6162:...:6f70` is a key of the `IPv6` keys only, and
-                    /// `t.key_abcdefghijklmnop` of the `String` ones. The lookup is taken from the representation
-                    /// that resolves it, whatever the order of the columns in the header. If several do, the
-                    /// one that converts the decoded column is preferred to the one that keeps it as decoded,
-                    /// and then the one whose type has the smaller name.
-                    if (!shared_choices.empty())
+                        return shared_types[choice->index];
+                    };
+                    /// The next combination, as an odometer: the names found with the current one are the last digits.
+                    /// Each shared name multiplies the number of combinations (every element of a tuple key of a map
+                    /// can be requested through its own shared subcolumn), so it is bounded: resolving a lookup must
+                    /// not take time exponential in the number of the requested columns.
+                    static constexpr size_t max_shared_combinations = 256;
+                    size_t shared_combinations = 1;
+                    auto next_shared_choices = [&]
                     {
-                        struct Candidate
+                        for (auto & choice : shared_choices | std::views::reverse)
                         {
-                            bool resolves = false;
-                            bool converts = false;
-                            String name;
-                        };
-                        auto candidate_of = [&](const DataTypePtr & hint)
-                        {
-                            const DataTypePtr source_type = hint
-                                ? typeConvertedByHint(decoded_type, hint, case_insensitive, format_settings) : decoded_type;
-                            return Candidate{
-                                .resolves = source_type->tryGetSubcolumnType(subcolumn) != nullptr,
-                                .converts = !source_type->equals(*decoded_type),
-                                .name = hint ? hint->getName() : String{}};
-                        };
-                        auto preferred = [](const Candidate & a, const Candidate & b)
-                        {
-                            if (a.resolves != b.resolves)
-                                return a.resolves;
-                            if (a.converts != b.converts)
-                                return a.converts;
-                            return a.name < b.name;
-                        };
-                        Candidate best = candidate_of(key_lookup_hint);
-                        while (next_shared_choices())
-                        {
-                            DataTypePtr hint = keyLookupSourceHint(
-                                decoded_type, subcolumn, header_column.type, /*requested=*/nullptr, decoded_path,
-                                /*array_depth=*/0, find_requested, case_insensitive, format_settings);
-                            Candidate candidate = candidate_of(hint);
-                            if (preferred(candidate, best))
+                            if (++choice.index < choice.count)
                             {
-                                best = std::move(candidate);
-                                key_lookup_hint = std::move(hint);
-                            }
-                        }
-                    }
-                }
-            }
-            if (key_lookup_hint)
-            {
-                /// Convert the map values for this column before the key lookup (see `keyLookupSourceHint`).
-                /// The conversion is specific to this column, so the extractor is not cached.
-                const auto & source = decoded[*nested_index];
-                ColumnWithTypeAndName source_column(source.column, source.type, source.name);
-                reinterpretRawByteColumnsImpl(source_column, key_lookup_hint, /*field=*/nullptr, format_settings, /*repair_variants=*/true);
-                /// The values are converted, so the null maps kept only for that are not needed anymore.
-                if (auto visibility_only_it = visibility_only_structs.find(source.field); visibility_only_it != visibility_only_structs.end())
-                    std::tie(source_column.column, source_column.type) = dropVisibilityOnlyNulls(
-                        source_column.column, source_column.type, /*position=*/{}, visibility_only_it->second);
-                const Block block({std::move(source_column)});
-                NestedColumnExtractHelper helper(block, case_insensitive);
-                if (auto nested_column = helper.extractColumn(header_column.name, &name_in_file))
-                {
-                    column = *nested_column;
-                    if (case_insensitive)
-                        column.name = header_column.name;
-                    read_from_nested = true;
-                }
-            }
-            else if (nested_index)
-            {
-                const auto & src = decoded[*nested_index];
-
-                /// A struct can keep its null map only for the conversion below, which must skip the rows it
-                /// hides (see `RecordBatchDecoder::collectVisibilityOnlyStructs`). No requested column asks for
-                /// these nulls, so they must not change what a subcolumn is: its name is resolved against the
-                /// decoded column without these null maps (a `Nullable` struct has a `null` subcolumn, which would
-                /// be taken instead of a field of the struct named so, and would exist for a struct that has no
-                /// such field), and it has the nulls it has there. Its values are converted in the column that
-                /// tells the hidden rows, which has the same subcolumns.
-                bool resolved_without_visibility_only_nulls = false;
-
-                /// Whether the name has a `null` part that the null map of a struct could take, when the struct is
-                /// `Nullable` only because a requested column asks for its null map (see below).
-                const std::string_view requested_subcolumn = std::string_view(header_column.name).substr(nested_table_name.size() + 1);
-                bool names_struct_null = false;
-                if (!format_settings.schema_inference_allow_nullable_tuple_type)
-                    for (const auto part : std::views::split(requested_subcolumn, '.'))
-                        names_struct_null |= boost::iequals(std::string_view(part.begin(), part.end()), "null");
-
-                /// Such a name is resolved below without the null maps of all the structs: the ones kept only for
-                /// the conversion are dropped here, but a struct above them can keep its null map for another
-                /// requested column (`T Tuple(u String)`), and its `null` subcolumn would be taken then.
-                const auto visibility_only_it = names_struct_null ? visibility_only_structs.end() : visibility_only_structs.find(src.field);
-                if (visibility_only_it != visibility_only_structs.end())
-                {
-                    auto extractors_it = own_nulls_extractors.find(*nested_index);
-                    if (extractors_it == own_nulls_extractors.end())
-                    {
-                        OwnNullsExtractors extractors;
-                        auto [own_column, own_type] = dropVisibilityOnlyNulls(
-                            src.column, src.type, /*position=*/{}, visibility_only_it->second);
-                        if (own_column.get() != src.column.get())
-                        {
-                            auto [hidden_column, hidden_type] = pushDownVisibilityOnlyNulls(
-                                src.column, src.type, /*position=*/{}, visibility_only_it->second, /*hidden=*/nullptr);
-                            auto make_extractor = [&](const ColumnPtr & source_column, const DataTypePtr & source_type)
-                            {
-                                auto block = std::make_shared<Block>(Block({ColumnWithTypeAndName(source_column, source_type, src.name)}));
-                                auto helper = std::make_shared<NestedColumnExtractHelper>(*block, case_insensitive);
-                                return NestedExtractor{std::move(block), std::move(helper)};
-                            };
-                            extractors.own_nulls = make_extractor(own_column, own_type);
-                            extractors.hidden_rows = make_extractor(hidden_column, hidden_type);
-                        }
-                        extractors_it = own_nulls_extractors.emplace(*nested_index, std::move(extractors)).first;
-                    }
-                    if (const auto & own_nulls_helper = extractors_it->second.own_nulls.second)
-                    {
-                        resolved_without_visibility_only_nulls = true;
-                        if (auto own = own_nulls_helper->extractColumn(header_column.name, &name_in_file))
-                        {
-                            column = *own;
-                            read_from_nested = true;
-                            /// Only a subcolumn whose raw bytes are converted needs the hidden rows. Any other one
-                            /// is taken as it is resolved: the column that tells the hidden rows has them among
-                            /// the nulls of its leaves, so there the null map of a leaf (`t.s.null`) is not the
-                            /// one the leaf has in the file, and exists for a leaf that is not `Nullable`.
-                            const bool converts = !typeConvertedByHint(own->type, header_column.type, case_insensitive, format_settings)->equals(*own->type);
-                            if (converts)
-                            {
-                                /// The same subcolumn of the column that tells the hidden rows, by the spelling
-                                /// resolved above: there a leaf that became `Nullable` has a `null` subcolumn, which
-                                /// would be taken instead of a field that differs from it only by case (a field
-                                /// `s.NULL` next to a field `s`). A field spelled exactly as that subcolumn
-                                /// (`s.null`) cannot be told from it, and cannot be converted.
-                                const std::string_view subcolumn = std::string_view(header_column.name).substr(nested_table_name.size() + 1);
-                                const auto & own_nulls_root = extractors_it->second.own_nulls.first->getByPosition(0);
-                                const String declared_name = own_nulls_root.name + "." + declaredSubcolumnName(
-                                    own_nulls_root.type, subcolumn, case_insensitive);
-                                auto with_hidden_rows = extractors_it->second.hidden_rows.second->extractColumn(declared_name);
-                                if (!with_hidden_rows || !typeWithoutNullability(with_hidden_rows->type)->equals(*typeWithoutNullability(own->type)))
+                                if (++shared_combinations > max_shared_combinations)
                                     throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                                        "The requested column {} is ambiguous: it names both a field of the type {} and the null map of another field",
-                                        backQuote(header_column.name), own->type->getName());
-                                reinterpretRawByteColumnsImpl(*with_hidden_rows, header_column.type, /*field=*/nullptr, format_settings, /*repair_variants=*/true);
-                                std::tie(column.column, column.type) = restoreOwnNulls(
-                                    with_hidden_rows->column, with_hidden_rows->type, own->column, own->type);
+                                        "Cannot resolve the map key lookup {}: the columns requested with the same "
+                                        "case-insensitive names and different types make more than {} combinations of types "
+                                        "for the keys of the map. Request these columns with one type each, "
+                                        "or disable case-insensitive column matching",
+                                        backQuote(header_column.name), max_shared_combinations);
+                                return true;
                             }
-                            if (case_insensitive)
-                                column.name = header_column.name;
+                            choice.index = 0;
+                        }
+                        return false;
+                    };
+
+                    const auto & decoded_type = decoded[*nested_index].type;
+                    /// The requested types are keyed by the paths of the fields (see `RecordBatchDecoder::bindRequestedTypes`).
+                    const String & decoded_path = decoded[*nested_index].name;
+                    const std::string_view subcolumn = std::string_view(header_column.name).substr(nested_table_name.size() + 1);
+                    if (!isDeclaredSubcolumn(decoded_type, subcolumn, case_insensitive))
+                    {
+                        key_lookup_hint = keyLookupSourceHint(
+                            decoded_type, subcolumn, header_column.type, /*requested=*/nullptr, decoded_path,
+                            /*array_depth=*/0, find_requested, case_insensitive, format_settings);
+
+                        /// The columns that share a name can request different representations of the keys of a map
+                        /// (`T Map(String, UInt8)` and `t Map(IPv6, UInt8)`), and the lookup parses its key in the
+                        /// type of the keys: `t.key_6162:...:6f70` is a key of the `IPv6` keys only, and
+                        /// `t.key_abcdefghijklmnop` of the `String` ones. The lookup is taken from the representation
+                        /// that resolves it, whatever the order of the columns in the header. If several do, the
+                        /// one that converts the decoded column is preferred to the one that keeps it as decoded,
+                        /// and then the one whose type has the smaller name.
+                        if (!shared_choices.empty())
+                        {
+                            struct Candidate
+                            {
+                                bool resolves = false;
+                                bool converts = false;
+                                String name;
+                            };
+                            auto candidate_of = [&](const DataTypePtr & hint)
+                            {
+                                const DataTypePtr source_type = hint
+                                    ? typeConvertedByHint(decoded_type, hint, case_insensitive, format_settings) : decoded_type;
+                                return Candidate{
+                                    .resolves = source_type->tryGetSubcolumnType(subcolumn) != nullptr,
+                                    .converts = !source_type->equals(*decoded_type),
+                                    .name = hint ? hint->getName() : String{}};
+                            };
+                            auto preferred = [](const Candidate & a, const Candidate & b)
+                            {
+                                if (a.resolves != b.resolves)
+                                    return a.resolves;
+                                if (a.converts != b.converts)
+                                    return a.converts;
+                                return a.name < b.name;
+                            };
+                            Candidate best = candidate_of(key_lookup_hint);
+                            while (next_shared_choices())
+                            {
+                                DataTypePtr hint = keyLookupSourceHint(
+                                    decoded_type, subcolumn, header_column.type, /*requested=*/nullptr, decoded_path,
+                                    /*array_depth=*/0, find_requested, case_insensitive, format_settings);
+                                Candidate candidate = candidate_of(hint);
+                                if (preferred(candidate, best))
+                                {
+                                    best = std::move(candidate);
+                                    key_lookup_hint = std::move(hint);
+                                }
+                            }
                         }
                     }
                 }
-
-                /// Without nullable tuples, a struct is decoded as `Nullable` only for a requested column that asks
-                /// for its null map (`T Tuple(s String)` next to `t String`), and a subcolumn request alone does not
-                /// (see `RecordBatchDecoder::wrapsInNullable`). Such a null map must not change what a subcolumn is
-                /// either: the `null` subcolumn of a `Nullable` struct would be taken instead of a field of the struct
-                /// named so (`NULL`, with case-insensitive matching), would exist for a struct that has no such field,
-                /// and the null map of a leaf below it (`t.s.null`) would have the rows the struct hides. So a name
-                /// with a `null` part is resolved against the decoded column without the null maps of its structs
-                /// (see `dropUnrequestedStructNulls`), as it is when no other column asks for them.
-                if (!resolved_without_visibility_only_nulls && names_struct_null)
+                if (key_lookup_hint)
                 {
-                    const std::string_view subcolumn = requested_subcolumn;
+                    /// Convert the map values for this column before the key lookup (see `keyLookupSourceHint`).
+                    /// The conversion is specific to this column, so the extractor is not cached.
+                    const auto & source = decoded[*nested_index];
+                    ColumnWithTypeAndName source_column(source.column, source.type, source.name);
+                    reinterpretRawByteColumnsImpl(source_column, key_lookup_hint, /*field=*/nullptr, format_settings, /*repair_variants=*/true);
+                    /// The values are converted, so the null maps kept only for that are not needed anymore.
+                    if (auto visibility_only_it = visibility_only_structs.find(source.field); visibility_only_it != visibility_only_structs.end())
+                        std::tie(source_column.column, source_column.type) = dropVisibilityOnlyNulls(
+                            source_column.column, source_column.type, /*position=*/{}, visibility_only_it->second);
+                    const Block block({std::move(source_column)});
+                    NestedColumnExtractHelper helper(block, case_insensitive);
+                    if (auto nested_column = helper.extractColumn(header_column.name, &name_in_file))
                     {
-                        auto extractor_it = struct_nulls_dropped_extractors.find(*nested_index);
-                        if (extractor_it == struct_nulls_dropped_extractors.end())
+                        column = *nested_column;
+                        if (case_insensitive)
+                            column.name = header_column.name;
+                        read_from_nested = true;
+                        break;
+                    }
+                }
+                else
+                {
+                    const auto & src = decoded[*nested_index];
+
+                    /// A struct can keep its null map only for the conversion below, which must skip the rows it
+                    /// hides (see `RecordBatchDecoder::collectVisibilityOnlyStructs`). No requested column asks for
+                    /// these nulls, so they must not change what a subcolumn is: its name is resolved against the
+                    /// decoded column without these null maps (a `Nullable` struct has a `null` subcolumn, which would
+                    /// be taken instead of a field of the struct named so, and would exist for a struct that has no
+                    /// such field), and it has the nulls it has there. Its values are converted in the column that
+                    /// tells the hidden rows, which has the same subcolumns.
+                    bool resolved_without_visibility_only_nulls = false;
+
+                    /// Whether the name has a `null` part that the null map of a struct could take, when the struct is
+                    /// `Nullable` only because a requested column asks for its null map (see below).
+                    const std::string_view requested_subcolumn = std::string_view(header_column.name).substr(nested_table_name.size() + 1);
+                    bool names_struct_null = false;
+                    if (!format_settings.schema_inference_allow_nullable_tuple_type)
+                        for (const auto part : std::views::split(requested_subcolumn, '.'))
+                            names_struct_null |= boost::iequals(std::string_view(part.begin(), part.end()), "null");
+
+                    /// Such a name is resolved below without the null maps of all the structs: the ones kept only for
+                    /// the conversion are dropped here, but a struct above them can keep its null map for another
+                    /// requested column (`T Tuple(u String)`), and its `null` subcolumn would be taken then.
+                    const auto visibility_only_it = names_struct_null ? visibility_only_structs.end() : visibility_only_structs.find(src.field);
+                    if (visibility_only_it != visibility_only_structs.end())
+                    {
+                        auto extractors_it = own_nulls_extractors.find(*nested_index);
+                        if (extractors_it == own_nulls_extractors.end())
                         {
-                            NestedExtractor extractor;
-                            auto [own_column, own_type] = dropUnrequestedStructNulls(src.column, src.type, /*to_type=*/nullptr, case_insensitive);
+                            OwnNullsExtractors extractors;
+                            auto [own_column, own_type] = dropVisibilityOnlyNulls(
+                                src.column, src.type, /*position=*/{}, visibility_only_it->second);
                             if (own_column.get() != src.column.get())
                             {
-                                auto block = std::make_shared<Block>(Block({ColumnWithTypeAndName(own_column, own_type, src.name)}));
-                                auto helper = std::make_shared<NestedColumnExtractHelper>(*block, case_insensitive);
-                                extractor = NestedExtractor{std::move(block), std::move(helper)};
+                                auto [hidden_column, hidden_type] = pushDownVisibilityOnlyNulls(
+                                    src.column, src.type, /*position=*/{}, visibility_only_it->second, /*hidden=*/nullptr);
+                                auto make_extractor = [&](const ColumnPtr & source_column, const DataTypePtr & source_type)
+                                {
+                                    auto block = std::make_shared<Block>(Block({ColumnWithTypeAndName(source_column, source_type, src.name)}));
+                                    auto helper = std::make_shared<NestedColumnExtractHelper>(*block, case_insensitive);
+                                    return NestedExtractor{std::move(block), std::move(helper)};
+                                };
+                                extractors.own_nulls = make_extractor(own_column, own_type);
+                                extractors.hidden_rows = make_extractor(hidden_column, hidden_type);
                             }
-                            extractor_it = struct_nulls_dropped_extractors.emplace(*nested_index, std::move(extractor)).first;
+                            extractors_it = own_nulls_extractors.emplace(*nested_index, std::move(extractors)).first;
                         }
-                        if (const auto & own_helper = extractor_it->second.second)
+                        if (const auto & own_nulls_helper = extractors_it->second.own_nulls.second)
                         {
                             resolved_without_visibility_only_nulls = true;
-                            if (auto own = own_helper->extractColumn(header_column.name, &name_in_file))
+                            if (auto own = own_nulls_helper->extractColumn(header_column.name, &name_in_file))
                             {
                                 column = *own;
                                 read_from_nested = true;
-                                /// A subcolumn whose raw bytes are converted needs the rows the structs hide, so it is
-                                /// converted as taken from the decoded column, by the spelling resolved above, and then
-                                /// gets only the nulls it has without the null maps of the structs.
+                                /// Only a subcolumn whose raw bytes are converted needs the hidden rows. Any other one
+                                /// is taken as it is resolved: the column that tells the hidden rows has them among
+                                /// the nulls of its leaves, so there the null map of a leaf (`t.s.null`) is not the
+                                /// one the leaf has in the file, and exists for a leaf that is not `Nullable`.
                                 const bool converts = !typeConvertedByHint(own->type, header_column.type, case_insensitive, format_settings)->equals(*own->type);
                                 if (converts)
                                 {
-                                    const auto & own_root = extractor_it->second.first->getByPosition(0);
-                                    const String declared_name = own_root.name + "." + declaredSubcolumnName(
-                                        own_root.type, subcolumn, case_insensitive);
-                                    auto extractor_with_nulls_it = nested_extractors.find(*nested_index);
-                                    if (extractor_with_nulls_it == nested_extractors.end())
-                                    {
-                                        auto block = std::make_shared<Block>(Block({ColumnWithTypeAndName(src.column, src.type, src.name)}));
-                                        auto helper = std::make_shared<NestedColumnExtractHelper>(*block, case_insensitive);
-                                        extractor_with_nulls_it = nested_extractors.emplace(*nested_index, std::make_pair(block, helper)).first;
-                                    }
-                                    auto with_nulls = extractor_with_nulls_it->second.second->extractColumn(declared_name);
-                                    if (!with_nulls || !typeWithoutNullability(with_nulls->type)->equals(*typeWithoutNullability(own->type)))
+                                    /// The same subcolumn of the column that tells the hidden rows, by the spelling
+                                    /// resolved above: there a leaf that became `Nullable` has a `null` subcolumn, which
+                                    /// would be taken instead of a field that differs from it only by case (a field
+                                    /// `s.NULL` next to a field `s`). A field spelled exactly as that subcolumn
+                                    /// (`s.null`) cannot be told from it, and cannot be converted.
+                                    const std::string_view subcolumn = std::string_view(header_column.name).substr(nested_table_name.size() + 1);
+                                    const auto & own_nulls_root = extractors_it->second.own_nulls.first->getByPosition(0);
+                                    const String declared_name = own_nulls_root.name + "." + declaredSubcolumnName(
+                                        own_nulls_root.type, subcolumn, case_insensitive);
+                                    auto with_hidden_rows = extractors_it->second.hidden_rows.second->extractColumn(declared_name);
+                                    if (!with_hidden_rows || !typeWithoutNullability(with_hidden_rows->type)->equals(*typeWithoutNullability(own->type)))
                                         throw Exception(ErrorCodes::BAD_ARGUMENTS,
                                             "The requested column {} is ambiguous: it names both a field of the type {} and the null map of another field",
                                             backQuote(header_column.name), own->type->getName());
-                                    reinterpretRawByteColumnsImpl(*with_nulls, header_column.type, /*field=*/nullptr, format_settings, /*repair_variants=*/true);
+                                    reinterpretRawByteColumnsImpl(*with_hidden_rows, header_column.type, /*field=*/nullptr, format_settings, /*repair_variants=*/true);
                                     std::tie(column.column, column.type) = restoreOwnNulls(
-                                        with_nulls->column, with_nulls->type, own->column, own->type);
+                                        with_hidden_rows->column, with_hidden_rows->type, own->column, own->type);
                                 }
                                 if (case_insensitive)
                                     column.name = header_column.name;
                             }
                         }
                     }
-                }
 
-                if (!resolved_without_visibility_only_nulls)
-                {
-                    auto extractor_it = nested_extractors.find(*nested_index);
-                    if (extractor_it == nested_extractors.end())
+                    /// Without nullable tuples, a struct is decoded as `Nullable` only for a requested column that asks
+                    /// for its null map (`T Tuple(s String)` next to `t String`), and a subcolumn request alone does not
+                    /// (see `RecordBatchDecoder::wrapsInNullable`). Such a null map must not change what a subcolumn is
+                    /// either: the `null` subcolumn of a `Nullable` struct would be taken instead of a field of the struct
+                    /// named so (`NULL`, with case-insensitive matching), would exist for a struct that has no such field,
+                    /// and the null map of a leaf below it (`t.s.null`) would have the rows the struct hides. So a name
+                    /// with a `null` part is resolved against the decoded column without the null maps of its structs
+                    /// (see `dropUnrequestedStructNulls`), as it is when no other column asks for them.
+                    if (!resolved_without_visibility_only_nulls && names_struct_null)
                     {
-                        ColumnWithTypeAndName nested_column(src.column, src.type, src.name);
-
-                        auto block = std::make_shared<Block>(Block({std::move(nested_column)}));
-                        auto helper = std::make_shared<NestedColumnExtractHelper>(*block, case_insensitive);
-                        extractor_it = nested_extractors.emplace(*nested_index, std::make_pair(block, helper)).first;
+                        const std::string_view subcolumn = requested_subcolumn;
+                        {
+                            auto extractor_it = struct_nulls_dropped_extractors.find(*nested_index);
+                            if (extractor_it == struct_nulls_dropped_extractors.end())
+                            {
+                                NestedExtractor extractor;
+                                auto [own_column, own_type] = dropUnrequestedStructNulls(src.column, src.type, /*to_type=*/nullptr, case_insensitive);
+                                if (own_column.get() != src.column.get())
+                                {
+                                    auto block = std::make_shared<Block>(Block({ColumnWithTypeAndName(own_column, own_type, src.name)}));
+                                    auto helper = std::make_shared<NestedColumnExtractHelper>(*block, case_insensitive);
+                                    extractor = NestedExtractor{std::move(block), std::move(helper)};
+                                }
+                                extractor_it = struct_nulls_dropped_extractors.emplace(*nested_index, std::move(extractor)).first;
+                            }
+                            if (const auto & own_helper = extractor_it->second.second)
+                            {
+                                resolved_without_visibility_only_nulls = true;
+                                if (auto own = own_helper->extractColumn(header_column.name, &name_in_file))
+                                {
+                                    column = *own;
+                                    read_from_nested = true;
+                                    /// A subcolumn whose raw bytes are converted needs the rows the structs hide, so it is
+                                    /// converted as taken from the decoded column, by the spelling resolved above, and then
+                                    /// gets only the nulls it has without the null maps of the structs.
+                                    const bool converts = !typeConvertedByHint(own->type, header_column.type, case_insensitive, format_settings)->equals(*own->type);
+                                    if (converts)
+                                    {
+                                        const auto & own_root = extractor_it->second.first->getByPosition(0);
+                                        const String declared_name = own_root.name + "." + declaredSubcolumnName(
+                                            own_root.type, subcolumn, case_insensitive);
+                                        auto extractor_with_nulls_it = nested_extractors.find(*nested_index);
+                                        if (extractor_with_nulls_it == nested_extractors.end())
+                                        {
+                                            auto block = std::make_shared<Block>(Block({ColumnWithTypeAndName(src.column, src.type, src.name)}));
+                                            auto helper = std::make_shared<NestedColumnExtractHelper>(*block, case_insensitive);
+                                            extractor_with_nulls_it = nested_extractors.emplace(*nested_index, std::make_pair(block, helper)).first;
+                                        }
+                                        auto with_nulls = extractor_with_nulls_it->second.second->extractColumn(declared_name);
+                                        if (!with_nulls || !typeWithoutNullability(with_nulls->type)->equals(*typeWithoutNullability(own->type)))
+                                            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                                                "The requested column {} is ambiguous: it names both a field of the type {} and the null map of another field",
+                                                backQuote(header_column.name), own->type->getName());
+                                        reinterpretRawByteColumnsImpl(*with_nulls, header_column.type, /*field=*/nullptr, format_settings, /*repair_variants=*/true);
+                                        std::tie(column.column, column.type) = restoreOwnNulls(
+                                            with_nulls->column, with_nulls->type, own->column, own->type);
+                                    }
+                                    if (case_insensitive)
+                                        column.name = header_column.name;
+                                }
+                            }
+                        }
                     }
-                    /// The requested spelling, not the lower-cased one: the helper matches names
-                    /// case-insensitively itself, and an exact element name outranks a folded match.
-                    if (auto nested_column = extractor_it->second.second->extractColumn(header_column.name, &name_in_file))
+
+                    if (!resolved_without_visibility_only_nulls)
                     {
-                        column = *nested_column;
-                        if (case_insensitive)
-                            column.name = header_column.name;
-                        read_from_nested = true;
+                        auto extractor_it = nested_extractors.find(*nested_index);
+                        if (extractor_it == nested_extractors.end())
+                        {
+                            ColumnWithTypeAndName nested_column(src.column, src.type, src.name);
+
+                            auto block = std::make_shared<Block>(Block({std::move(nested_column)}));
+                            auto helper = std::make_shared<NestedColumnExtractHelper>(*block, case_insensitive);
+                            extractor_it = nested_extractors.emplace(*nested_index, std::make_pair(block, helper)).first;
+                        }
+                        /// The requested spelling, not the lower-cased one: the helper matches names
+                        /// case-insensitively itself, and an exact element name outranks a folded match.
+                        if (auto nested_column = extractor_it->second.second->extractColumn(header_column.name, &name_in_file))
+                        {
+                            column = *nested_column;
+                            if (case_insensitive)
+                                column.name = header_column.name;
+                            read_from_nested = true;
+                        }
                     }
                 }
+                if (read_from_nested)
+                    break;
             }
-
             if (!read_from_nested)
             {
                 columns.push_back(createMissingColumn(header_column, num_rows, allow_missing_columns, i, block_missing_values_ptr));
