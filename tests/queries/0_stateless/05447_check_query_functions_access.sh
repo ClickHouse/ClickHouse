@@ -110,7 +110,7 @@ run "Unprivileged ALTER ON CLUSTER" "ALTER TABLE $db.dst ON CLUSTER test_shard_l
 # A `Replicated` database executes the query from its queue without the user.
 $CLICKHOUSE_CLIENT -q "CREATE DATABASE ${db}_repl ENGINE = Replicated('/test/${CLICKHOUSE_DATABASE}/repl', 's1', 'r1')"
 $CLICKHOUSE_CLIENT --distributed_ddl_output_mode=none -q "CREATE TABLE ${db}_repl.dst (s String) ENGINE = ReplicatedMergeTree ORDER BY s"
-$CLICKHOUSE_CLIENT -q "GRANT CREATE TABLE, ALTER ON ${db}_repl.* TO $user"
+$CLICKHOUSE_CLIENT -q "GRANT CREATE TABLE, ALTER, SELECT ON ${db}_repl.* TO $user"
 run "Replicated database CREATE" "CREATE TABLE ${db}_repl.t (s String) ENGINE = ReplicatedMergeTree ORDER BY demangle(s)"
 run "Replicated database ALTER ADD COLUMN" "ALTER TABLE ${db}_repl.dst ADD COLUMN x String DEFAULT demangle(s)"
 run "Replicated database unprivileged functions" "ALTER TABLE ${db}_repl.dst ADD COLUMN y String DEFAULT lower(s)"
