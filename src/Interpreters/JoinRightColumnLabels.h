@@ -14,7 +14,7 @@ public:
     /// A later label replaces an earlier label of the same name.
     void set(const String & name, const String & label) { labels[name] = label; }
 
-    String get(const String & name) const
+    [[nodiscard]] String get(const String & name) const
     {
         auto it = labels.find(name);
         return it == labels.end() ? name : it->second;

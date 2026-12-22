@@ -194,82 +194,82 @@ public:
 
     TableJoin(const TableJoin & rhs) = default;
 
-    JoinKind kind() const;
+    [[nodiscard]] JoinKind kind() const;
     void setKind(JoinKind kind);
-    JoinStrictness strictness() const;
-    bool sameStrictnessAndKind(JoinStrictness, JoinKind) const;
-    const SizeLimits & sizeLimits() const { return size_limits; }
+    [[nodiscard]] JoinStrictness strictness() const;
+    [[nodiscard]] bool sameStrictnessAndKind(JoinStrictness, JoinKind) const;
+    [[nodiscard]] const SizeLimits & sizeLimits() const { return size_limits; }
 
     VolumePtr getGlobalTemporaryVolume() { return tmp_volume; }
 
 
-    JoinAnalyzeMode analyzeMode() const { return analyze_mode; }
+    [[nodiscard]] JoinAnalyzeMode analyzeMode() const { return analyze_mode; }
 
-    bool collectAnalyzeStats() const { return analyze_mode != JoinAnalyzeMode::None; }
-    bool collectExactMatches() const { return analyze_mode == JoinAnalyzeMode::Exact; }
+    [[nodiscard]] bool collectAnalyzeStats() const { return analyze_mode != JoinAnalyzeMode::None; }
+    [[nodiscard]] bool collectExactMatches() const { return analyze_mode == JoinAnalyzeMode::Exact; }
 
     TemporaryDataOnDiskScopePtr getTempDataOnDisk();
 
-    const std::vector<JoinAlgorithm> & getEnabledJoinAlgorithms() const { return join_algorithms; }
+    [[nodiscard]] const std::vector<JoinAlgorithm> & getEnabledJoinAlgorithms() const { return join_algorithms; }
 
     static bool isEnabledAlgorithm(const std::vector<JoinAlgorithm> & join_algorithms, JoinAlgorithm val);
 
-    bool isEnabledAlgorithm(JoinAlgorithm val) const
+    [[nodiscard]] bool isEnabledAlgorithm(JoinAlgorithm val) const
     {
         return isEnabledAlgorithm(join_algorithms, val);
     }
 
-    bool joinUseNulls() const { return join_use_nulls; }
+    [[nodiscard]] bool joinUseNulls() const { return join_use_nulls; }
 
-    UInt64 crossJoinMinRowsToCompress() const { return cross_join_min_rows_to_compress; }
+    [[nodiscard]] UInt64 crossJoinMinRowsToCompress() const { return cross_join_min_rows_to_compress; }
 
-    UInt64 crossJoinMinBytesToCompress() const { return cross_join_min_bytes_to_compress; }
+    [[nodiscard]] UInt64 crossJoinMinBytesToCompress() const { return cross_join_min_bytes_to_compress; }
 
-    bool forceNullableRight() const
+    [[nodiscard]] bool forceNullableRight() const
     {
         return join_use_nulls && isLeftOrFull(kind());
     }
 
-    bool forceNullableLeft() const
+    [[nodiscard]] bool forceNullableLeft() const
     {
         return join_use_nulls && isRightOrFull(kind());
     }
 
-    size_t outputByRowListPerkeyRowsThreshold() const { return output_by_rowlist_perkey_rows_threshold; }
-    size_t sortRightMinimumPerkeyRows() const { return sort_right_minimum_perkey_rows; }
-    size_t sortRightMaximumTableRows() const { return sort_right_maximum_table_rows; }
-    bool allowJoinSorting() const { return allow_join_sorting; }
-    size_t defaultMaxBytes() const { return default_max_bytes; }
-    bool joinedBlockAllowSplitSingleRow() const { return joined_block_split_single_row; }
-    bool allowParallelNonJoinedRowsProcessing() const { return parallel_non_joined_rows_processing; }
-    bool preferParallelHashLayout(
+    [[nodiscard]] size_t outputByRowListPerkeyRowsThreshold() const { return output_by_rowlist_perkey_rows_threshold; }
+    [[nodiscard]] size_t sortRightMinimumPerkeyRows() const { return sort_right_minimum_perkey_rows; }
+    [[nodiscard]] size_t sortRightMaximumTableRows() const { return sort_right_maximum_table_rows; }
+    [[nodiscard]] bool allowJoinSorting() const { return allow_join_sorting; }
+    [[nodiscard]] size_t defaultMaxBytes() const { return default_max_bytes; }
+    [[nodiscard]] bool joinedBlockAllowSplitSingleRow() const { return joined_block_split_single_row; }
+    [[nodiscard]] bool allowParallelNonJoinedRowsProcessing() const { return parallel_non_joined_rows_processing; }
+    [[nodiscard]] bool preferParallelHashLayout(
         HashJoinLayout layout, std::optional<UInt64> rhs_size_estimation, UInt64 parallel_hash_join_threshold) const;
-    size_t maxJoinedBlockRows() const { return max_joined_block_rows; }
-    size_t maxJoinedBlockBytes() const { return max_joined_block_bytes; }
-    size_t maxRowsInRightBlock() const { return partial_merge_join_rows_in_right_blocks; }
-    size_t maxBytesInLeftBuffer() const { return partial_merge_join_left_table_buffer_bytes; }
-    size_t maxFilesToMerge() const { return max_files_to_merge; }
-    const String & temporaryFilesCodec() const { return temporary_files_codec; }
-    UInt64 temporaryFilesBufferSize() const { return temporary_files_buffer_size; }
-    bool enableColumnsLazyReplication() const { return enable_lazy_columns_replication; }
-    bool enableSoftwarePrefetchInJoin() const { return enable_software_prefetch_in_join; }
-    HashJoinAmacMode hashJoinAmacMode() const { return enable_amac_in_hash_join; }
-    bool legacyJoinSizeLimitsTriggerSpilling() const { return legacy_join_size_limits_trigger_spilling; }
-    size_t maxBytesBeforeExternalJoin() const { return max_bytes_before_external_join; }
-    HashJoinLayout hashJoinLayout() const { return hash_join_layout; }
-    bool enableJoinFixedHashTableConversion() const { return enable_join_fixed_hash_table_conversion; }
-    bool enableJoinKeyOnlyHashTables() const { return enable_join_key_only_hash_tables; }
-    bool enableRobinHoodHashForJoins() const { return enable_robin_hood_hash_for_joins; }
-    bool enableRobinHoodHashUnderMemoryPressure() const { return enable_robin_hood_hash_under_memory_pressure; }
-    bool joinRuntimeFilterFromFixedHashTable() const { return join_runtime_filter_from_fixed_hash_table; }
-    bool enablePackedStringKeysInHashJoin() const { return enable_packed_string_keys_in_hash_join; }
+    [[nodiscard]] size_t maxJoinedBlockRows() const { return max_joined_block_rows; }
+    [[nodiscard]] size_t maxJoinedBlockBytes() const { return max_joined_block_bytes; }
+    [[nodiscard]] size_t maxRowsInRightBlock() const { return partial_merge_join_rows_in_right_blocks; }
+    [[nodiscard]] size_t maxBytesInLeftBuffer() const { return partial_merge_join_left_table_buffer_bytes; }
+    [[nodiscard]] size_t maxFilesToMerge() const { return max_files_to_merge; }
+    [[nodiscard]] const String & temporaryFilesCodec() const { return temporary_files_codec; }
+    [[nodiscard]] UInt64 temporaryFilesBufferSize() const { return temporary_files_buffer_size; }
+    [[nodiscard]] bool enableColumnsLazyReplication() const { return enable_lazy_columns_replication; }
+    [[nodiscard]] bool enableSoftwarePrefetchInJoin() const { return enable_software_prefetch_in_join; }
+    [[nodiscard]] HashJoinAmacMode hashJoinAmacMode() const { return enable_amac_in_hash_join; }
+    [[nodiscard]] bool legacyJoinSizeLimitsTriggerSpilling() const { return legacy_join_size_limits_trigger_spilling; }
+    [[nodiscard]] size_t maxBytesBeforeExternalJoin() const { return max_bytes_before_external_join; }
+    [[nodiscard]] HashJoinLayout hashJoinLayout() const { return hash_join_layout; }
+    [[nodiscard]] bool enableJoinFixedHashTableConversion() const { return enable_join_fixed_hash_table_conversion; }
+    [[nodiscard]] bool enableJoinKeyOnlyHashTables() const { return enable_join_key_only_hash_tables; }
+    [[nodiscard]] bool enableRobinHoodHashForJoins() const { return enable_robin_hood_hash_for_joins; }
+    [[nodiscard]] bool enableRobinHoodHashUnderMemoryPressure() const { return enable_robin_hood_hash_under_memory_pressure; }
+    [[nodiscard]] bool joinRuntimeFilterFromFixedHashTable() const { return join_runtime_filter_from_fixed_hash_table; }
+    [[nodiscard]] bool enablePackedStringKeysInHashJoin() const { return enable_packed_string_keys_in_hash_join; }
     void setPackedStringKeysInHashJoinEnabled(bool value) { enable_packed_string_keys_in_hash_join = value; }
     void setRowStoreCandidateColumns(NameSet columns) { row_store_candidate_columns = std::move(columns); }
-    const NameSet & getRowStoreCandidateColumns() const { return row_store_candidate_columns; }
-    bool isRowStoreEnabled() const { return !row_store_candidate_columns.empty(); }
+    [[nodiscard]] const NameSet & getRowStoreCandidateColumns() const { return row_store_candidate_columns; }
+    [[nodiscard]] bool isRowStoreEnabled() const { return !row_store_candidate_columns.empty(); }
     void setRightColumnAvgBytes(const String & name, Float64 avg_bytes) { right_columns_avg_bytes[name] = avg_bytes; }
     void setRightColumnComputed(const String & name) { right_columns_computed.insert(name); }
-    Float64 getRightColumnAvgBytes(const String & name) const
+    [[nodiscard]] Float64 getRightColumnAvgBytes(const String & name) const
     {
         if (auto it = right_columns_avg_bytes.find(name); it != right_columns_avg_bytes.end())
             return it->second;
@@ -277,9 +277,9 @@ public:
     }
     /// The average size in bytes of the only key of the hash table, with the 8-byte offset of a `ColumnString`.
     /// 0 is unknown, also for a join with `OR`, with several keys, or on a key that an expression computes.
-    Float64 getRightHashKeyAvgBytes() const;
+    [[nodiscard]] Float64 getRightHashKeyAvgBytes() const;
 
-    const VectorWithMemoryTracking<SharedRuntimeFilterDescriptor> & getSharedRuntimeFilterDescriptors() const
+    [[nodiscard]] const VectorWithMemoryTracking<SharedRuntimeFilterDescriptor> & getSharedRuntimeFilterDescriptors() const
     {
         return shared_runtime_filter_descriptors;
     }
@@ -287,33 +287,33 @@ public:
     /// runtime filter of the whole right side.
     void clearSharedRuntimeFilterDescriptors() { shared_runtime_filter_descriptors.clear(); }
 
-    bool oneDisjunct() const;
+    [[nodiscard]] bool oneDisjunct() const;
 
     /// Takes the kind, the strictness, the set operation and the runtime filters of the operator.
     void setJoinOperator(const JoinOperator & join_operator);
-    JoinSetOperation setOperation() const { return set_operation; }
+    [[nodiscard]] JoinSetOperation setOperation() const { return set_operation; }
 
     JoinOnClause & getOnlyClause() { assertHasOneOnExpr(); return clauses[0]; }
-    const JoinOnClause & getOnlyClause() const { assertHasOneOnExpr(); return clauses[0]; }
+    [[nodiscard]] const JoinOnClause & getOnlyClause() const { assertHasOneOnExpr(); return clauses[0]; }
 
     std::vector<JoinOnClause> & getClauses() { return clauses; }
-    const std::vector<JoinOnClause> & getClauses() const { return clauses; }
+    [[nodiscard]] const std::vector<JoinOnClause> & getClauses() const { return clauses; }
 
-    const std::shared_ptr<ExpressionActions> & getMixedJoinExpression() const { return mixed_join_expression; }
+    [[nodiscard]] const std::shared_ptr<ExpressionActions> & getMixedJoinExpression() const { return mixed_join_expression; }
     std::shared_ptr<ExpressionActions> & getMixedJoinExpression() { return mixed_join_expression; }
 
     /// The right keys of all clauses, in order.
-    Names getAllRightKeyNames() const;
+    [[nodiscard]] Names getAllRightKeyNames() const;
 
     /// The right keys that the join returns. `right_column_labels` gives the names of the keys in the result.
-    NameSet requiredRightKeys(const JoinRightColumnLabels & right_column_labels = {}) const;
+    [[nodiscard]] NameSet requiredRightKeys(const JoinRightColumnLabels & right_column_labels = {}) const;
 
-    bool isJoinWithConstant() const
+    [[nodiscard]] bool isJoinWithConstant() const
     {
         return join_expression_value.has_value();
     }
 
-    std::optional<bool> getJoinExpressionValue() const
+    [[nodiscard]] std::optional<bool> getJoinExpressionValue() const
     {
         return join_expression_value;
     }
@@ -324,13 +324,13 @@ public:
     }
 
     void setAsofInequality(ASOFJoinInequality inequality) { asof_inequality = inequality; }
-    ASOFJoinInequality getAsofInequality() const { return asof_inequality; }
+    [[nodiscard]] ASOFJoinInequality getAsofInequality() const { return asof_inequality; }
 
     /// The columns of both inputs. Call it before `setUsedColumns`.
     void setInputColumns(NamesAndTypesList left_output_columns, NamesAndTypesList right_output_columns);
     /// The input columns that the join returns.
     void setUsedColumns(const Names & column_names);
-    const NamesAndTypesList & getOutputColumns(JoinTableSide side) const;
+    [[nodiscard]] const NamesAndTypesList & getOutputColumns(JoinTableSide side) const;
 
     /// `StorageJoin` sets the right keys to the names of its key columns, and the left keys to the order of its keys.
     void setRightKeys(const Names & keys) { getOnlyClause().key_names_right = keys; }
@@ -344,9 +344,9 @@ public:
     void setStorageJoin(std::shared_ptr<const IKeyValueEntity> storage);
     void setStorageJoin(std::shared_ptr<StorageJoin> storage);
 
-    std::shared_ptr<StorageJoin> getStorageJoin() const { return right_storage_join; }
+    [[nodiscard]] std::shared_ptr<StorageJoin> getStorageJoin() const { return right_storage_join; }
 
-    bool isSpecialStorage() const { return right_storage_join || right_kv_storage; }
+    [[nodiscard]] bool isSpecialStorage() const { return right_storage_join || right_kv_storage; }
 
     std::shared_ptr<const IKeyValueEntity> getStorageKeyValue() { return right_kv_storage; }
 };
