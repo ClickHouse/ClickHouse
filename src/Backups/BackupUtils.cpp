@@ -19,6 +19,7 @@
 #include <Parsers/Access/ASTUserNameWithHost.h>
 #include <Parsers/ASTSetQuery.h>
 #include <Parsers/Prometheus/CreateQueryTimeSeriesSettings.h>
+#include <Core/Names.h>
 #include <Core/SettingsEnums.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/MergeTree/MergeTreeData.h>
@@ -263,18 +264,41 @@ static bool normalizationRenamesSelectColumns(const IAST & ast)
     return std::ranges::any_of(ast.children, [](const auto & child) { return normalizationRenamesSelectColumns(*child); });
 }
 
+static void collectCallsAndAliases(const IAST & ast, std::unordered_map<String, size_t> & calls, NameSet & aliases)
+{
+    if (const auto * function = ast.as<ASTFunction>())
+        ++calls[function->name];
+
+    if (auto alias = ast.tryGetAlias(); !alias.empty())
+        aliases.insert(alias);
+
+    for (const auto & child : ast.children)
+        collectCallsAndAliases(*child, calls, aliases);
+}
+
+/// Whether normalizing the function names renames a call to or from an alias, such as `readWKBPoint(wkb)` in
+/// `WITH x -> x AS readWKBPoint`: a call is resolved to a lambda with an alias of its name before a function.
+/// A call is renamed only from a name that is not canonical to a canonical one, so the number of calls of the alias changes.
+static bool normalizationRenamesCallOfAlias(const IAST & ast)
+{
+    std::unordered_map<String, size_t> calls;
+    NameSet aliases;
+    collectCallsAndAliases(ast, calls, aliases);
+
+    auto normalized_ast = ast.clone();
+    FunctionNameNormalizer::visit(normalized_ast.get());
+    std::unordered_map<String, size_t> normalized_calls;
+    collectCallsAndAliases(*normalized_ast, normalized_calls, aliases);
+
+    return std::ranges::any_of(aliases, [&](const String & alias) { return calls[alias] != normalized_calls[alias]; });
+}
+
 bool compareRestoredTableDef(const IAST & restored_table_create_query, const IAST & create_query_from_backup, const ContextPtr & global_context, const String & restoring_user_name)
 {
-    /// A backup of an older version can keep a function name that `RESTORE` now normalizes when it creates the table.
-    /// It is not when that renames a column of a view or a projection, which then would not match the stored columns.
-    const bool normalize_function_names = !normalizationRenamesSelectColumns(create_query_from_backup);
-
     auto adjust_before_comparison = [&](const IAST & query) -> boost::intrusive_ptr<ASTCreateQuery>
     {
         auto new_query = boost::static_pointer_cast<ASTCreateQuery>(query.clone());
         adjustCreateQueryForBackup(new_query, global_context);
-        if (normalize_function_names)
-            FunctionNameNormalizer::visit(new_query.get());
         resetUUIDs(*new_query);
         new_query->if_not_exists = false;
         return new_query;
@@ -284,6 +308,17 @@ bool compareRestoredTableDef(const IAST & restored_table_create_query, const IAS
     auto query2 = adjust_before_comparison(create_query_from_backup);
     if (query1->formatWithSecretsOneLine() == query2->formatWithSecretsOneLine())
         return true;
+
+    /// A backup of an older version can keep a function name that `RESTORE` now normalizes when it creates the table.
+    /// It is not when that renames a column of a view or a projection, which then would not match the stored columns,
+    /// or a call to or from an alias, which then would call another function.
+    if (!normalizationRenamesSelectColumns(create_query_from_backup) && !normalizationRenamesCallOfAlias(create_query_from_backup))
+    {
+        FunctionNameNormalizer::visit(query1.get());
+        FunctionNameNormalizer::visit(query2.get());
+        if (query1->formatWithSecretsOneLine() == query2->formatWithSecretsOneLine())
+            return true;
+    }
 
     /// A dictionary that reads from this server without credentials gets the default SQL security when it is created,
     /// and so when it is restored, if `access_control_improvements.dictionaries_without_credentials_use_sql_security`
