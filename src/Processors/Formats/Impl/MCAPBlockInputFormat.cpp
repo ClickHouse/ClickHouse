@@ -1,0 +1,533 @@
+#include <Processors/Formats/Impl/MCAPBlockInputFormat.h>
+
+#include <Columns/ColumnArray.h>
+#include <Columns/ColumnMap.h>
+#include <Columns/ColumnString.h>
+#include <Columns/ColumnTuple.h>
+#include <Columns/ColumnsDateTime.h>
+#include <Columns/ColumnsNumber.h>
+#include <Common/assert_cast.h>
+#include <Common/typeid_cast.h>
+#include <DataTypes/DataTypeDateTime64.h>
+#include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeMap.h>
+#include <DataTypes/DataTypeString.h>
+#include <DataTypes/DataTypesNumber.h>
+#include <Formats/FormatFactory.h>
+#include <Formats/castColumnToRequestedType.h>
+#include <IO/WithFileSize.h>
+#include <Processors/Formats/IRowInputFormat.h>
+
+#include <algorithm>
+#include <array>
+#include <limits>
+
+namespace DB
+{
+
+namespace ErrorCodes
+{
+    extern const int THERE_IS_NO_COLUMN;
+}
+
+namespace
+{
+
+enum MCAPColumn : size_t
+{
+    COL_TOPIC,
+    COL_LOG_TIME,
+    COL_PUBLISH_TIME,
+    COL_SEQUENCE,
+    COL_DATA,
+    COL_MESSAGE_ENCODING,
+    COL_SCHEMA_NAME,
+    COL_SCHEMA_ENCODING,
+    COL_SCHEMA_DATA,
+    COL_CHANNEL_ID,
+    COL_SCHEMA_ID,
+    COL_CHANNEL_METADATA,
+
+    COL_COUNT,
+};
+
+const NamesAndTypes & getMCAPColumns()
+{
+    static const NamesAndTypes columns = []
+    {
+        const DataTypePtr string = make_intrusive<DataTypeString>();
+        const DataTypePtr low_cardinality_string = make_intrusive<DataTypeLowCardinality>(string);
+        const DataTypePtr time = make_intrusive<DataTypeDateTime64>(9);
+        const DataTypePtr id = make_intrusive<DataTypeUInt16>();
+
+        NamesAndTypes res(COL_COUNT);
+        res[COL_TOPIC] = {"topic", low_cardinality_string};
+        res[COL_LOG_TIME] = {"log_time", time};
+        res[COL_PUBLISH_TIME] = {"publish_time", time};
+        res[COL_SEQUENCE] = {"sequence", make_intrusive<DataTypeUInt32>()};
+        res[COL_DATA] = {"data", string};
+        res[COL_MESSAGE_ENCODING] = {"message_encoding", low_cardinality_string};
+        res[COL_SCHEMA_NAME] = {"schema_name", low_cardinality_string};
+        res[COL_SCHEMA_ENCODING] = {"schema_encoding", low_cardinality_string};
+        res[COL_SCHEMA_DATA] = {"schema_data", low_cardinality_string};
+        res[COL_CHANNEL_ID] = {"channel_id", id};
+        res[COL_SCHEMA_ID] = {"schema_id", id};
+        res[COL_CHANNEL_METADATA] = {"channel_metadata", make_intrusive<DataTypeMap>(low_cardinality_string, low_cardinality_string)};
+        return res;
+    }();
+    return columns;
+}
+
+size_t getMCAPColumnIndex(const String & name)
+{
+    const auto & columns = getMCAPColumns();
+    const auto it = std::ranges::find(columns, name, &NameAndTypePair::name);
+    if (it == columns.end())
+        throw Exception(ErrorCodes::THERE_IS_NO_COLUMN, "Column '{}' is not presented in input data.", name);
+    return it - columns.begin();
+}
+
+/// What a column is a property of.
+enum class Source : UInt8
+{
+    Message,
+    Channel,
+    Schema,
+};
+
+Source getSource(size_t column)
+{
+    switch (column)
+    {
+        case COL_LOG_TIME:
+        case COL_PUBLISH_TIME:
+        case COL_SEQUENCE:
+        case COL_DATA:
+            return Source::Message;
+        case COL_SCHEMA_NAME:
+        case COL_SCHEMA_ENCODING:
+        case COL_SCHEMA_DATA:
+        case COL_SCHEMA_ID:
+            return Source::Schema;
+        default:
+            return Source::Channel;
+    }
+}
+
+void insertValue(IColumn & to, size_t column, const MCAPChannel & channel)
+{
+    switch (column)
+    {
+        case COL_TOPIC:
+            to.insertData(channel.topic.data(), channel.topic.size());
+            break;
+        case COL_MESSAGE_ENCODING:
+            to.insertData(channel.message_encoding.data(), channel.message_encoding.size());
+            break;
+        case COL_CHANNEL_ID:
+            assert_cast<ColumnUInt16 &>(to).insertValue(channel.id);
+            break;
+        case COL_CHANNEL_METADATA:
+        {
+            auto & map = assert_cast<ColumnMap &>(to);
+            auto & keys = map.getNestedData().getColumn(0);
+            auto & values = map.getNestedData().getColumn(1);
+            for (const auto & [key, value] : channel.metadata)
+            {
+                keys.insertData(key.data(), key.size());
+                values.insertData(value.data(), value.size());
+            }
+            map.getNestedColumn().getOffsets().push_back(keys.size());
+            break;
+        }
+        default:
+            chassert(false);
+    }
+}
+
+void insertValue(IColumn & to, size_t column, const MCAPSchema & schema)
+{
+    switch (column)
+    {
+        case COL_SCHEMA_NAME:
+            to.insertData(schema.name.data(), schema.name.size());
+            break;
+        case COL_SCHEMA_ENCODING:
+            to.insertData(schema.encoding.data(), schema.encoding.size());
+            break;
+        case COL_SCHEMA_DATA:
+            to.insertData(schema.data.data(), schema.data.size());
+            break;
+        case COL_SCHEMA_ID:
+            assert_cast<ColumnUInt16 &>(to).insertValue(schema.id);
+            break;
+        default:
+            chassert(false);
+    }
+}
+
+/// A column of this type has the value of a channel in every row. A LowCardinality column has only its position.
+bool isCopiedToEveryRow(const DataTypePtr & type)
+{
+    if (type->lowCardinality())
+        return false;
+    if (const auto * map = typeid_cast<const DataTypeMap *>(type.get()))
+        return isCopiedToEveryRow(map->getKeyType()) || isCopiedToEveryRow(map->getValueType());
+    return true;
+}
+
+constexpr UInt32 not_in_block = std::numeric_limits<UInt32>::max();
+
+}
+
+MCAPBlockInputFormat::MCAPBlockInputFormat(
+    ReadBuffer & in_, SharedHeader header_, const FormatSettings & format_settings_, size_t max_block_size_rows_)
+    : IInputFormat(std::move(header_), &in_)
+    , format_settings(format_settings_)
+    , max_block_size_rows(max_block_size_rows_ ? max_block_size_rows_ : DEFAULT_BLOCK_SIZE)
+{
+    for (const auto & name : getPort().getHeader().getNames())
+        column_indexes.push_back(getMCAPColumnIndex(name));
+}
+
+Chunk MCAPBlockInputFormat::read()
+{
+    if (!reader)
+        reader.emplace(*in, format_settings.mcap.verify_checksums);
+
+    const auto & header = getPort().getHeader();
+    const auto & channels = reader->getChannels();
+    const auto & schemas = reader->getSchemas();
+
+    std::array<bool, COL_COUNT> need{};
+    bool need_channel = false;
+    if (!need_only_count)
+    {
+        for (size_t column : column_indexes)
+        {
+            need[column] = true;
+            need_channel |= getSource(column) != Source::Message;
+        }
+    }
+
+    auto log_time = ColumnDateTime64::create(0, 9);
+    auto publish_time = ColumnDateTime64::create(0, 9);
+    auto sequence = ColumnUInt32::create();
+    auto data = ColumnString::create();
+    /// Blocks of one file have about the same size, and to grow a column of large messages is to copy them again.
+    data->getChars().reserve(data_bytes_of_previous_block);
+
+    /// The values of the channels and schemas that the block uses are stored once, and a row has the position of its channel.
+    MutableColumns values(column_indexes.size());
+    if (need_channel)
+        for (size_t i = 0; i < column_indexes.size(); ++i)
+            if (getSource(column_indexes[i]) != Source::Message)
+                values[i] = getMCAPColumns()[column_indexes[i]].type->createColumn();
+
+    auto channel_of_row = ColumnUInt16::create();
+    auto schema_of_channel = ColumnUInt16::create();
+    VectorWithMemoryTracking<size_t> block_channels;
+    VectorWithMemoryTracking<size_t> block_schemas;
+    /// The bytes that a row copies from its channel and from the schema of the channel.
+    VectorWithMemoryTracking<size_t> channel_bytes;
+    VectorWithMemoryTracking<size_t> schema_bytes;
+
+    auto add_values = [&](Source source, const auto & record)
+    {
+        size_t bytes = 0;
+        for (size_t i = 0; i < column_indexes.size(); ++i)
+        {
+            if (getSource(column_indexes[i]) != source)
+                continue;
+            insertValue(*values[i], column_indexes[i], record);
+            if (isCopiedToEveryRow(header.getByPosition(i).type))
+                bytes += values[i]->byteSizeAt(values[i]->size() - 1);
+        }
+        return bytes;
+    };
+
+    /// A message can be large, for example an image, so a block is also limited by its bytes.
+    const size_t max_bytes = format_settings.mcap.prefer_block_bytes;
+    const size_t offset_before = getDataOffsetMaybeCompressed(*in);
+    size_t num_rows = 0;
+    size_t num_bytes = 0;
+
+    MCAPMessage message;
+    while (num_rows < max_block_size_rows && (max_bytes == 0 || num_bytes < max_bytes) && reader->next(message))
+    {
+        ++num_rows;
+
+        if (need_channel)
+        {
+            if (channel_positions.size() < channels.size())
+                channel_positions.resize(channels.size(), not_in_block);
+
+            UInt32 & position = channel_positions[message.channel_index];
+            if (position == not_in_block)
+            {
+                const auto & channel = channels[message.channel_index];
+                if (schema_positions.size() < schemas.size())
+                    schema_positions.resize(schemas.size(), not_in_block);
+
+                const size_t schema_index = reader->getSchemaIndex(channel);
+                UInt32 & schema_position = schema_positions[schema_index];
+                if (schema_position == not_in_block)
+                {
+                    schema_bytes.push_back(add_values(Source::Schema, schemas[schema_index]));
+                    schema_position = static_cast<UInt32>(block_schemas.size());
+                    block_schemas.push_back(schema_index);
+                }
+
+                channel_bytes.push_back(add_values(Source::Channel, channel) + schema_bytes[schema_position]);
+                schema_of_channel->insertValue(static_cast<UInt16>(schema_position));
+                position = static_cast<UInt32>(block_channels.size());
+                block_channels.push_back(message.channel_index);
+            }
+
+            channel_of_row->insertValue(static_cast<UInt16>(position));
+            num_bytes += channel_bytes[position];
+        }
+
+        if (need[COL_LOG_TIME])
+            log_time->insertValue(mcapTimeToDateTime64(message.log_time));
+        if (need[COL_PUBLISH_TIME])
+            publish_time->insertValue(mcapTimeToDateTime64(message.publish_time));
+        if (need[COL_SEQUENCE])
+            sequence->insertValue(message.sequence);
+        if (need[COL_DATA])
+        {
+            data->insertData(message.data.data(), message.data.size());
+            num_bytes += message.data.size();
+        }
+    }
+
+    approx_bytes_read_for_chunk = getDataOffsetMaybeCompressed(*in) - offset_before;
+    data_bytes_of_previous_block = data->getChars().size();
+
+    for (size_t index : block_channels)
+        channel_positions[index] = not_in_block;
+    for (size_t index : block_schemas)
+        schema_positions[index] = not_in_block;
+
+    if (num_rows == 0)
+        return {};
+
+    if (need_only_count)
+        return getChunkForCount(num_rows);
+
+    std::array<ColumnPtr, COL_COUNT> message_columns;
+    message_columns[COL_LOG_TIME] = std::move(log_time);
+    message_columns[COL_PUBLISH_TIME] = std::move(publish_time);
+    message_columns[COL_SEQUENCE] = std::move(sequence);
+    message_columns[COL_DATA] = std::move(data);
+
+    const RequestedTypeCastSettings cast_settings{
+        .check_conversion_from_numbers_to_enum = format_settings.check_conversion_from_numbers_to_enum};
+    ColumnPtr schema_of_row;
+
+    Columns columns;
+    columns.reserve(column_indexes.size());
+    for (size_t i = 0; i < column_indexes.size(); ++i)
+    {
+        const size_t column_index = column_indexes[i];
+        const Source source = getSource(column_index);
+        const auto & requested = header.getByPosition(i);
+
+        ColumnWithTypeAndName column(message_columns[column_index], getMCAPColumns()[column_index].type, requested.name);
+        if (source != Source::Message)
+            column.column = std::move(values[i]);
+        castColumnToRequestedType(column, requested.type, cast_settings, i);
+
+        if (source == Source::Channel)
+        {
+            column.column = column.column->index(*channel_of_row, 0);
+        }
+        else if (source == Source::Schema)
+        {
+            if (!schema_of_row)
+                schema_of_row = schema_of_channel->index(*channel_of_row, 0);
+            column.column = column.column->index(*schema_of_row, 0);
+        }
+        columns.push_back(std::move(column.column));
+    }
+
+    return Chunk(std::move(columns), num_rows);
+}
+
+MCAPSchemaReader::MCAPSchemaReader(ReadBuffer & in_)
+    : ISchemaReader(in_)
+{
+}
+
+NamesAndTypesList MCAPSchemaReader::readSchema()
+{
+    const auto & columns = getMCAPColumns();
+    return NamesAndTypesList(columns.begin(), columns.end());
+}
+
+void registerInputFormatMCAP(FormatFactory & factory);
+void registerInputFormatMCAP(FormatFactory & factory)
+{
+    factory.registerInputFormat(
+        "MCAP",
+        [](ReadBuffer & buf,
+           const Block & sample,
+           const RowInputFormatParams & params,
+           const FormatSettings & settings) -> InputFormatPtr
+        {
+            return std::make_shared<MCAPBlockInputFormat>(
+                buf, std::make_shared<const Block>(sample), settings, params.max_block_size_rows);
+        });
+    factory.markFormatSupportsSubsetOfColumns("MCAP");
+
+    factory.setDocumentation("MCAP", Documentation{
+        .description = R"DOCS_MD(
+| Input | Output  | Alias |
+|-------|---------|-------|
+| ✔     | ✗       |       |
+
+## Description {#description}
+
+The `MCAP` format reads [MCAP](https://mcap.dev) files. MCAP is a container
+file format for timestamped messages. It is used to record the data of robots,
+for example by ROS 2 and by Foxglove.
+
+A message of an MCAP file belongs to a *channel*: a stream of messages with a
+name (the *topic*) and an encoding. A channel can have a *schema*, which
+describes the structure of its messages. The format produces one row per
+message, and every row also has the properties of the channel and of the
+schema of its message.
+
+The bytes of a message are returned in the `data` column as they are in the
+file. They are not decoded. The `message_encoding` column names their encoding,
+and the `schema_name`, `schema_encoding` and `schema_data` columns hold the
+schema that describes them.
+
+The [MCAPMetadata](/reference/formats/MCAPMetadata) format reads the metadata
+of a file, such as its channels and the time range of its messages, without
+the messages.
+
+<Note>
+A file is read from its start to its end, so it can also be read from a stream.
+Messages inside chunks and outside of chunks are read. A chunk can be
+uncompressed or compressed with `zstd` or `lz4`. The summary section and the
+indexes of the file are not used. Attachments and metadata records are skipped.
+</Note>
+
+<Note>
+A file that ends before its Footer record, for example a recording that was
+interrupted, is an error.
+</Note>
+
+## Columns {#columns}
+
+The `MCAP` format produces the following columns:
+
+| Column | Type | Description |
+|--------|------|-------------|
+| `topic` | `LowCardinality(String)` | Topic of the channel of the message, for example `/camera/image` |
+| `log_time` | `DateTime64(9)` | Time when the message was recorded |
+| `publish_time` | `DateTime64(9)` | Time when the message was published. It is equal to `log_time` if the writer does not know it |
+| `sequence` | `UInt32` | Sequence number of the message in its channel. `0` if the writer does not set it |
+| `data` | `String` | Bytes of the message |
+| `message_encoding` | `LowCardinality(String)` | Encoding of `data`, for example `json`, `protobuf`, `cdr` (ROS 2) or `ros1` |
+| `schema_name` | `LowCardinality(String)` | Name of the schema of the channel, for example `sensor_msgs/msg/Image`. Empty if the channel has no schema |
+| `schema_encoding` | `LowCardinality(String)` | Encoding of `schema_data`, for example `jsonschema`, `protobuf`, `ros2msg` or `ros1msg` |
+| `schema_data` | `LowCardinality(String)` | The schema itself in `schema_encoding`, for example the text of a `.msg` file or a binary `FileDescriptorSet` of Protobuf |
+| `channel_id` | `UInt16` | Identifier of the channel in the file |
+| `schema_id` | `UInt16` | Identifier of the schema in the file. `0` if the channel has no schema |
+| `channel_metadata` | `Map(LowCardinality(String), LowCardinality(String))` | Metadata of the channel that the writer added, for example the quality of service profiles of a ROS 2 topic |
+
+An MCAP file stores a time as the number of nanoseconds since an epoch that the
+writer chooses. It is usually the Unix epoch, and the time columns show it as
+such. If the writer used another epoch, for example the start of the robot,
+`toUnixTimestamp64Nano(log_time)` gives the number of nanoseconds back.
+
+The [well-known encodings](https://mcap.dev/spec/registry) of messages and of
+schemas are listed in the MCAP specification.
+
+## Example usage {#example-usage}
+
+Count the messages of each topic:
+
+```sql title="Query"
+SELECT
+    topic,
+    message_encoding,
+    schema_name,
+    count() AS messages,
+    min(log_time) AS first,
+    max(log_time) AS last
+FROM file('recording.mcap', MCAP)
+GROUP BY ALL
+ORDER BY topic
+```
+
+```text title="Response"
+┌─topic─┬─message_encoding─┬─schema_name─────────────┬─messages─┬─────────────────────────first─┬──────────────────────────last─┐
+│ /imu  │ json             │ Imu                     │       10 │ 2026-01-01 00:00:00.000000000 │ 2026-01-01 00:00:00.027000000 │
+│ /log  │ json             │                         │       10 │ 2026-01-01 00:00:00.002000000 │ 2026-01-01 00:00:00.029000000 │
+│ /pose │ cdr              │ geometry_msgs/msg/Point │       10 │ 2026-01-01 00:00:00.001000000 │ 2026-01-01 00:00:00.028000000 │
+└───────┴──────────────────┴─────────────────────────┴──────────┴───────────────────────────────┴───────────────────────────────┘
+```
+
+Read the fields of JSON messages:
+
+```sql title="Query"
+SELECT
+    log_time,
+    JSONExtractFloat(data, 'x') AS x,
+    JSONExtractFloat(data, 'y') AS y
+FROM file('recording.mcap', MCAP)
+WHERE topic = '/imu'
+ORDER BY log_time
+LIMIT 3
+```
+
+```text title="Response"
+┌──────────────────────log_time─┬───x─┬──y─┐
+│ 2026-01-01 00:00:00.000000000 │   0 │  0 │
+│ 2026-01-01 00:00:00.003000000 │ 0.3 │ -3 │
+│ 2026-01-01 00:00:00.006000000 │ 0.6 │ -6 │
+└───────────────────────────────┴─────┴────┘
+```
+
+Store the messages of many files in a table:
+
+```sql title="Query"
+CREATE TABLE messages
+(
+    topic LowCardinality(String),
+    log_time DateTime64(9),
+    sequence UInt32,
+    data String
+)
+ENGINE = MergeTree
+ORDER BY (topic, log_time);
+
+INSERT INTO messages
+SELECT topic, log_time, sequence, data
+FROM file('recordings/*.mcap', MCAP);
+```
+
+## Format settings {#format-settings}
+
+| Setting | Description | Default |
+|---------|-------------|---------|
+| `input_format_mcap_prefer_block_bytes` | A block is finished once the bytes of its rows reach this amount, even if it has fewer than `max_block_size` rows. It limits the memory of a block for files with large messages, such as images. The count has the bytes of the `data` column and of the channel and schema columns whose type is not `LowCardinality`, because such a column stores the value of the channel in every row. `0` disables the limit. | `16744704` |
+| `input_format_mcap_verify_checksums` | Verify the checksums of the chunks. A chunk whose checksum does not match is an error. | `1` |
+)DOCS_MD"});
+}
+
+void registerMCAPSchemaReader(FormatFactory & factory);
+void registerMCAPSchemaReader(FormatFactory & factory)
+{
+    factory.registerSchemaReader(
+        "MCAP",
+        [](ReadBuffer & buf, const FormatSettings &)
+        {
+            return std::make_shared<MCAPSchemaReader>(buf);
+        });
+}
+
+}

@@ -445,6 +445,14 @@ The maximum number of packets (rows) in one block produced by the `PCAP` input f
 The `PCAP` input format stops filling a block once the packet bytes it stores reach this amount, even if the block has fewer than `input_format_pcap_max_block_size` rows. The count includes the captured bytes of every packet when the `raw` column is read and the payload bytes copied into the `payload` column when it is read, so it bounds the string data of one block for captures with large packets. Reads of other columns only are not limited by bytes. 0 means no byte limit.
 )", 0, \
         {"26.12", DEFAULT_BLOCK_SIZE * 256, DEFAULT_BLOCK_SIZE * 256, "New setting: the `PCAP` input format stops filling a block once the packet bytes it stores (`raw` and the copied `payload`) reach this amount."}) \
+    DECLARE(UInt64, input_format_mcap_prefer_block_bytes, DEFAULT_BLOCK_SIZE * 256, R"(
+The `MCAP` input format stops filling a block once the bytes of its rows reach this amount, even if the block has fewer than `max_block_size` rows. The count has the bytes of the `data` column and of the channel and schema columns whose type is not `LowCardinality`, because such a column stores the value of the channel in every row. 0 means no byte limit.
+)", 0, \
+        {"27.1", DEFAULT_BLOCK_SIZE * 256, DEFAULT_BLOCK_SIZE * 256, "New setting: the `MCAP` input format stops filling a block once the bytes of its rows reach this amount."}) \
+    DECLARE(Bool, input_format_mcap_verify_checksums, true, R"(
+Verify the checksums of chunks when reading `MCAP` files.
+)", 0, \
+        {"27.1", true, true, "New setting: verify the checksums of chunks when reading `MCAP` files."}) \
     DECLARE(Bool, input_format_capn_proto_skip_fields_with_unsupported_types_in_schema_inference, false, R"(
 Skip columns with unsupported types while schema inference for format CapnProto
 )", 0) \

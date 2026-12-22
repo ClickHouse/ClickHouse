@@ -489,7 +489,8 @@ file and produces one row per file. MCAP is a container file format for
 timestamped messages. It is used to record the data of robots, for example by
 ROS 2 and by Foxglove.
 
-The format does not read the messages. An MCAP file can end with a *summary
+The format does not read the messages, which the [MCAP](/reference/formats/MCAP)
+format does. An MCAP file can end with a *summary
 section*, where the writer puts a copy of the channels and of the schemas, the
 statistics of the messages, and an index of the chunks, of the attachments and
 of the metadata records. The format reads this section, so its cost does not

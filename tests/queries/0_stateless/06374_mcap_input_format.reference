@@ -1,0 +1,101 @@
+--- schema, the format is detected by the file extension ---
+topic	LowCardinality(String)
+log_time	DateTime64(9)
+publish_time	DateTime64(9)
+sequence	UInt32
+data	String
+message_encoding	LowCardinality(String)
+schema_name	LowCardinality(String)
+schema_encoding	LowCardinality(String)
+schema_data	LowCardinality(String)
+channel_id	UInt16
+schema_id	UInt16
+channel_metadata	Map(LowCardinality(String), LowCardinality(String))
+--- a message of each channel ---
+Row 1:
+──────
+topic:            /imu
+sequence:         0
+message_encoding: json
+schema_name:      Imu
+schema_encoding:  jsonschema
+schema_data:      {"type": "object", "properties": {"x": {"type": "number"}, "y": {"type": "number"}}}
+channel_id:       1
+schema_id:        1
+channel_metadata: {}
+log_time:         2026-01-01 00:00:00.000000000
+publish_time:     2025-12-31 23:59:59.999999000
+data:             {"x": 0.0, "y": 0}
+
+Row 2:
+──────
+topic:            /pose
+sequence:         0
+message_encoding: cdr
+schema_name:      geometry_msgs/msg/Point
+schema_encoding:  ros2msg
+schema_data:      float64 x
+float64 y
+float64 z
+
+channel_id:       2
+schema_id:        2
+channel_metadata: {'offered_qos_profiles':'- history: 1\n  depth: 10\n'}
+log_time:         2026-01-01 00:00:00.001000000
+publish_time:     2026-01-01 00:00:00.001000000
+data:             00010000000000000000F03F000000000000E03F000000000000F0BF
+
+Row 3:
+──────
+topic:            /log
+sequence:         0
+message_encoding: json
+schema_name:      
+schema_encoding:  
+schema_data:      
+channel_id:       3
+schema_id:        0
+channel_metadata: {'level':'info','source':'test'}
+log_time:         2026-01-01 00:00:00.002000000
+publish_time:     2026-01-01 00:00:00.002000000
+data:             {"msg": "step 2"}
+--- every kind of file has the same messages ---
+zstd: 30	15105121923533470699
+lz4: 30	15105121923533470699
+uncompressed: 30	15105121923533470699
+unchunked: 30	15105121923533470699
+no_summary: 30	15105121923533470699
+attachments: 30	15105121923533470699
+cli_zstd: 30	15105121923533470699
+cli_lz4: 30	15105121923533470699
+--- a subset of columns ---
+/imu	10	9	20
+/log	10	0	18
+/pose	10	9	28
+30
+--- other types of columns ---
+/log	2026-01-01 00:00:00.029	0	{'level':'info','source':'test'}	{"msg": "step 29"}
+/pose	2026-01-01 00:00:00.028	9	{'offered_qos_profiles':'- history: 1\n  depth: 10\n'}	000100000000000000003C400000000000002C40000000000000F0BF
+--- a file of another writer with padding in records, a file without messages ---
+example	0	0	010203	Example	{'foo':'bar'}
+example	2	1	010203	Example	{'foo':'bar'}
+10
+0
+--- blocks are limited by rows and by bytes ---
+6	6
+8	24
+4	20	1310720
+20	20
+2	6
+3	24
+30	30
+--- errors ---
+THERE_IS_NO_COLUMN
+CHECKSUM_DOESNT_MATCH
+30
+CANNOT_READ_ALL_DATA
+CANNOT_READ_ALL_DATA
+CANNOT_READ_ALL_DATA
+CANNOT_READ_ALL_DATA
+INCORRECT_DATA
+INCORRECT_DATA

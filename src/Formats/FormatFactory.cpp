@@ -410,6 +410,8 @@ FormatSettings getFormatSettings(const ContextPtr & context, const Settings & se
     format_settings.arrow.output_max_record_batch_bytes = settings[Setting::output_format_arrow_max_record_batch_size_bytes];
     format_settings.orc.allow_missing_columns = settings[Setting::input_format_orc_allow_missing_columns];
     format_settings.orc.row_batch_size = settings[Setting::input_format_orc_row_batch_size];
+    format_settings.mcap.prefer_block_bytes = settings[Setting::input_format_mcap_prefer_block_bytes];
+    format_settings.mcap.verify_checksums = settings[Setting::input_format_mcap_verify_checksums];
     format_settings.pcap.max_block_size = settings[Setting::input_format_pcap_max_block_size];
     format_settings.pcap.prefer_block_bytes = settings[Setting::input_format_pcap_prefer_block_bytes];
     format_settings.orc.skip_columns_with_unsupported_types_in_schema_inference = settings[Setting::input_format_orc_skip_columns_with_unsupported_types_in_schema_inference];

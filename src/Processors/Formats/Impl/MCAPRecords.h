@@ -101,6 +101,11 @@ public:
 
     MCAPMap readMap();
 
+    std::string_view takeRest()
+    {
+        return std::exchange(fields, {});
+    }
+
     [[nodiscard]] bool empty() const { return fields.empty(); }
 
 private:

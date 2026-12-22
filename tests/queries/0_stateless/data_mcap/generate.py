@@ -19,7 +19,7 @@ IMU_SCHEMA = json.dumps({"type": "object", "properties": {"x": {"type": "number"
 POINT_SCHEMA = b"float64 x\nfloat64 y\nfloat64 z\n"
 
 
-def write(name, messages=30, attachments=False, **options):
+def write(name, messages=30, large_messages=0, attachments=False, **options):
     with open(out / name, "wb") as f:
         writer = Writer(f, **options)
         writer.start(profile="", library="clickhouse-test")
@@ -41,12 +41,18 @@ def write(name, messages=30, attachments=False, **options):
                 writer.add_message(pose, t, b"\x00\x01\x00\x00" + struct.pack("<3d", i, i * 0.5, -1.0), t, i // 3)
             else:
                 writer.add_message(log, t, json.dumps({"msg": f"step {i}"}).encode(), t, 0)
+        for i in range(large_messages):
+            t = START + (messages + i) * 1_000_000
+            writer.add_message(log, t, bytes([65 + i % 26]) * 65536, t, i)
         if attachments:
             writer.add_attachment(START + 1, START + 1, "notes.txt", "text/plain", b"done\n")
         writer.finish()
 
 
 # The same messages in every kind of file.
+write("zstd.mcap", chunk_size=256, compression=CompressionType.ZSTD)
+write("lz4.mcap", chunk_size=256, compression=CompressionType.LZ4)
+write("uncompressed.mcap", chunk_size=256, compression=CompressionType.NONE)
 write("unchunked.mcap", use_chunking=False)
 write(
     "no_summary.mcap",
@@ -62,3 +68,9 @@ write(
 write("attachments.mcap", chunk_size=256, compression=CompressionType.ZSTD, attachments=True, enable_data_crcs=True)
 
 write("empty.mcap", messages=0)
+write("large_messages.mcap", messages=0, large_messages=20, chunk_size=1 << 20, compression=CompressionType.ZSTD)
+
+# One byte of a message is changed, so the checksum of its chunk does not match.
+data = (out / "uncompressed.mcap").read_bytes()
+assert data.count(b"step 2\"") == 1
+(out / "bad_crc.mcap").write_bytes(data.replace(b"step 2\"", b"step 7\""))
