@@ -258,7 +258,11 @@ private:
     /// The result of a merge or of a mutation is produced by one replica: the one that has created the ephemeral node `lock`
     /// in the node of the part. The other replicas that store the part fetch it.
     bool isPartProducedByOneReplica() const override { return true; }
-    bool tryStartProducingPart(const zkutil::ZooKeeperPtr & zookeeper, const MergeTreePartInfo & info, const String & part_name, String & reason) override;
+    bool tryStartProducingPart(
+        const zkutil::ZooKeeperPtr & zookeeper, const MergeTreePartInfo & info, const String & part_name,
+        const PartEntryInKeeper & entry_in_keeper, String & reason) override;
+    /// The replicas that are in the list of replicas in memory: working, or not working for a short time.
+    bool areReplicasKnownToExist(const Strings & replica_names) const override;
     void stopProducingPart(const String & part_name) override;
     DataPartPtr tryGetSourcePartOfAnotherReplica(const PartEntry & entry, const String & source_part_name) override;
     bool canReplaceSourcePart(const MergeTreePartInfo & info, const PartEntryInKeeper & entry) const override;
