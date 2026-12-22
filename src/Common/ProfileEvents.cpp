@@ -411,6 +411,15 @@
     M(ReplicatedCoveredPartsInZooKeeperOnStart, "For debugging purposes. Number of parts in ZooKeeper that have a covering part, but doesn't exist on disk. Checked on server start.", ValueType::Number) \
     M(ReplicatedQueueScheduleRejections, "Number of times a selected ReplicatedMergeTree replication queue entry was not handed to a background executor because the executor could not accept it (no free slots, or shutdown in progress). The entry stays in the queue and is retried.", ValueType::Number) \
     \
+    M(MergeTreeLeaderElectionAcquired, "Number of times this instance acquired the leader lease for a MergeTree table with `leader_election` enabled (transitioned from follower to leader).", ValueType::Number) \
+    M(MergeTreeLeaderElectionLost, "Number of times this instance lost the leader lease for a MergeTree table with `leader_election` enabled (transitioned from leader back to follower).", ValueType::Number) \
+    M(MergeTreeLeaderElectionLeaseRenewals, "Number of successful leader-lease renewals (heartbeats) on a MergeTree table with `leader_election` enabled.", ValueType::Number) \
+    M(MergeTreeLeaderElectionLeaseTakeovers, "Number of times this instance successfully claimed a missing or expired leader lease on a MergeTree table with `leader_election` enabled.", ValueType::Number) \
+    M(MergeTreeLeaderElectionLeaseConflicts, "Number of times a conditional write to the leader-lease file was rejected by object storage (PreconditionFailed) due to a concurrent writer winning the race for the lease.", ValueType::Number) \
+    M(MergeTreeLeaderElectionLeaseParseErrors, "Number of times the leader-lease file content failed to parse for a MergeTree table with `leader_election` enabled. The lease is then treated as expired and overwritten on a subsequent heartbeat.", ValueType::Number) \
+    M(MergeTreeLeaderElectionUnknownVersionRejections, "Number of times this instance refused to take over a leader lease that was written with an unknown payload version (rolling-upgrade safety: never silently downgrade a newer lease format).", ValueType::Number) \
+    M(MergeTreeLeaderElectionHeartbeatErrors, "Number of unexpected exceptions thrown in the leader-election heartbeat task (object-storage errors that are not lease conflicts).", ValueType::Number) \
+    \
     M(QuorumParts, "Number of data parts written with quorum. It counts as one part for sync insert and maybe up to async inserts count for insert which flushes async inserts.", ValueType::Number) \
     M(QuorumWaitMicroseconds, "Total time spent waiting for quorum during inserts.", ValueType::Microseconds) \
     M(QuorumFailedInserts, "Number of inserts failed due to quorum not reaching.", ValueType::Number) \
@@ -2031,6 +2040,8 @@ The server successfully detected this situation and will download merged part fr
     M(ParquetColumnsFilterExpression, "The total number of columns that were passed through filter", ValueType::Number) \
     M(VortexFilterPushdownConjunctsPushed, "Number of top-level WHERE conjuncts translated and pushed into a Vortex scan", ValueType::Number) \
     M(VortexFilterPushdownConjunctsDropped, "Number of top-level WHERE conjuncts that could not be translated for a Vortex scan and are only applied by ClickHouse afterwards", ValueType::Number) \
+    M(VortexPrewhereConjunctsPushed, "Number of conjuncts of PREWHERE and row policies that a Vortex scan applies exactly, so that ClickHouse does not evaluate them", ValueType::Number) \
+    M(VortexPrewhereStepRows, "Number of rows on which the Vortex reader evaluated the conditions of PREWHERE and row policies that the scan does not apply", ValueType::Number) \
     M(VortexTopKFilterPushdown, "Number of Vortex scans that compare the running threshold of `ORDER BY ... LIMIT`, skipping the zones and rows beyond it", ValueType::Number) \
     M(VortexScanSplits, "Number of splits delivered by Vortex scans", ValueType::Number) \
     M(VortexScanEmptySplits, "Number of Vortex scan splits whose rows were all dropped by the pushed-down filter. Such a split is delivered, and so counted, only when the scan preserves the file order (`input_format_vortex_preserve_order`) - that is the only reader that has anything to do with it", ValueType::Number) \
