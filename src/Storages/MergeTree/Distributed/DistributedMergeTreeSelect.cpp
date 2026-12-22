@@ -228,92 +228,114 @@ MergeTreeData::DataPartsVector StorageDistributedMergeTree::getPartsToProcessFor
     return res;
 }
 
-VectorWithMemoryTracking<StorageDistributedMergeTree::ReplicaToAsk> StorageDistributedMergeTree::chooseReplicasToAsk(
-    const Replicas & replicas_snapshot, const VectorWithMemoryTracking<RemotePartToRead> & parts, const NameSet & replicas_without_connection) const
+StorageDistributedMergeTree::DividedParts StorageDistributedMergeTree::chooseReplicasToAsk(
+    const Replicas & replicas_snapshot, const PartsToRead & parts_to_read, const NameSet & replicas_without_connection) const
 {
-    /// The working replicas that have the parts, and the parts of each.
-    MapWithMemoryTracking<String, VectorWithMemoryTracking<size_t>> parts_of_replicas;
-
     /// A replica to which a request has failed recently is asked only for the parts that no other replica has:
     /// most probably it has stopped, and it takes time to find it out for every query.
     const NameSet recently_unreachable = recently_unreachable_replicas->get();
+
+    /// The parts are taken from the largest to the smallest, and each is given to the replica that has it
+    /// and has the fewest rows to process so far: the replicas get about the same number of rows.
+    struct PartToDivide
+    {
+        UInt64 rows = 0;
+        /// The index in `parts_to_read.local_of_other_replicas` or in `parts_to_read.remote`.
+        bool is_local = false;
+        size_t index = 0;
+    };
+
+    VectorWithMemoryTracking<PartToDivide> parts;
+    parts.reserve(parts_to_read.remote.size() + parts_to_read.local_of_other_replicas.size());
+    for (size_t i = 0; i < parts_to_read.remote.size(); ++i)
+        parts.push_back(PartToDivide{.rows = std::max<UInt64>(parts_to_read.remote[i].rows, 1), .is_local = false, .index = i});
+    for (size_t i = 0; i < parts_to_read.local_of_other_replicas.size(); ++i)
+        parts.push_back(PartToDivide{
+            .rows = std::max<UInt64>(parts_to_read.local_of_other_replicas[i].part->rows_count, 1), .is_local = true, .index = i});
+
+    std::sort(parts.begin(), parts.end(), [](const PartToDivide & left, const PartToDivide & right)
+    {
+        return std::tie(right.rows, left.is_local, left.index) < std::tie(left.rows, right.is_local, right.index);
+    });
+
+    /// The rows that this replica processes in any case.
+    UInt64 rows_of_this_replica = 0;
+    for (const auto & part : parts_to_read.local)
+        rows_of_this_replica += part->rows_count;
+
+    struct PartsOfReplica
+    {
+        UInt64 rows = 0;
+        Strings parts;
+    };
+    MapWithMemoryTracking<String, PartsOfReplica> parts_of_replicas;
+
+    DividedParts res;
     Strings replicas_of_last_resort;
 
-    for (size_t i = 0; i < parts.size(); ++i)
+    for (const auto & part : parts)
     {
-        bool has_replica = false;
-        replicas_of_last_resort.clear();
+        const Strings & replicas_with_part = part.is_local
+            ? parts_to_read.local_of_other_replicas[part.index].replicas
+            : parts_to_read.remote[part.index].replicas;
 
-        for (const auto & name : parts[i].replicas)
+        const String * best_replica = nullptr;
+        UInt64 best_rows = 0;
+        auto consider = [&](const String & name)
+        {
+            auto it = parts_of_replicas.find(name);
+            const UInt64 rows = it == parts_of_replicas.end() ? 0 : it->second.rows;
+            if (!best_replica || rows < best_rows || (rows == best_rows && name < *best_replica))
+            {
+                best_replica = &name;
+                best_rows = rows;
+            }
+        };
+
+        replicas_of_last_resort.clear();
+        for (const auto & name : replicas_with_part)
         {
             if (!replicas_snapshot.tryGetActive(name) || replicas_without_connection.contains(name))
                 continue;
 
             if (recently_unreachable.contains(name))
-            {
                 replicas_of_last_resort.push_back(name);
-                continue;
-            }
-
-            parts_of_replicas[name].push_back(i);
-            has_replica = true;
+            else
+                consider(name);
         }
 
-        if (!has_replica)
+        /// This replica has the part: it processes the part if no other replica has less work (or can be asked at all).
+        if (part.is_local && (!best_replica || rows_of_this_replica <= best_rows))
         {
-            for (const auto & name : replicas_of_last_resort)
-            {
-                parts_of_replicas[name].push_back(i);
-                has_replica = true;
-            }
+            res.local.push_back(parts_to_read.local_of_other_replicas[part.index].part);
+            rows_of_this_replica += part.rows;
+            continue;
         }
 
-        if (!has_replica)
+        if (!best_replica)
+            for (const auto & name : replicas_of_last_resort)
+                consider(name);
+
+        if (!best_replica)
+        {
+            const auto & remote_part = parts_to_read.remote[part.index];
             throw Exception(ErrorCodes::NO_REPLICA_HAS_PART,
                 "No working replica has the part {} of the table {}: it is registered on the replicas [{}]{}",
-                parts[i].name, getStorageID().getNameForLogs(), fmt::join(parts[i].replicas, ", "),
+                remote_part.name, getStorageID().getNameForLogs(), fmt::join(remote_part.replicas, ", "),
                 replicas_without_connection.empty()
                     ? ""
                     : fmt::format(", and there is no connection to the replicas [{}]", fmt::join(replicas_without_connection, ", ")));
-    }
-
-    /// The replica that has the most of the remaining parts is taken, until every part has a replica.
-    /// It is the greedy solution of the set cover problem: the number of replicas is close to the minimum.
-    VectorWithMemoryTracking<ReplicaToAsk> res;
-    VectorWithMemoryTracking<bool> is_assigned(parts.size(), false);
-    size_t num_assigned = 0;
-
-    while (num_assigned < parts.size())
-    {
-        const String * best_replica = nullptr;
-        size_t best_count = 0;
-
-        for (const auto & [name, part_indexes] : parts_of_replicas)
-        {
-            const size_t count = static_cast<size_t>(std::ranges::count_if(part_indexes, [&](size_t i) { return !is_assigned[i]; }));
-            if (count > best_count)
-            {
-                best_replica = &name;
-                best_count = count;
-            }
         }
 
-        chassert(best_replica);
-
-        ReplicaToAsk replica_to_ask;
-        replica_to_ask.replica = replicas_snapshot.tryGetActive(*best_replica);
-        for (size_t i : parts_of_replicas.at(*best_replica))
-        {
-            if (is_assigned[i])
-                continue;
-
-            is_assigned[i] = true;
-            ++num_assigned;
-            replica_to_ask.parts.push_back(parts[i].name);
-        }
-
-        res.push_back(std::move(replica_to_ask));
+        auto & parts_of_replica = parts_of_replicas[*best_replica];
+        parts_of_replica.rows += part.rows;
+        parts_of_replica.parts.push_back(
+            part.is_local ? parts_to_read.local_of_other_replicas[part.index].part->name : parts_to_read.remote[part.index].name);
     }
+
+    res.replicas.reserve(parts_of_replicas.size());
+    for (auto & [name, parts_of_replica] : parts_of_replicas)
+        res.replicas.push_back(ReplicaToAsk{.replica = replicas_snapshot.tryGetActive(name), .parts = std::move(parts_of_replica.parts)});
 
     return res;
 }
@@ -347,28 +369,20 @@ void StorageDistributedMergeTree::readOnReplicas(
     const String setting_prefix = zookeeper_path + "\n";
     QueryPlanPtrs plans;
 
-    if (!parts_to_read.local.empty())
+    /// The parts that this replica processes: its parts that no other replica has, and its share of the parts
+    /// that other replicas have too, see `chooseReplicasToAsk`.
+    DataPartsVector parts_of_this_replica = parts_to_read.local;
+
+    /// The other replicas that process the query, and the connections to them.
+    struct ConnectionToReplica
     {
-        UInt64 id = 0;
-        {
-            std::lock_guard lock(local_parts_to_process_mutex);
-            id = ++last_local_parts_to_process_id;
-            local_parts_to_process.emplace(id, std::move(parts_to_read.local));
-        }
+        ConnectionPoolWithFailoverPtr pool;
+        IConnectionPool::Entry entry;
+    };
+    VectorWithMemoryTracking<ReplicaToAsk> replicas_to_ask;
+    VectorWithMemoryTracking<ConnectionToReplica> connections;
 
-        /// The plan is made right here, and it takes the parts when it is made.
-        SCOPE_EXIT({
-            std::lock_guard lock(local_parts_to_process_mutex);
-            local_parts_to_process.erase(id);
-        });
-
-        auto context_for_local_parts = Context::createCopy(local_context);
-        context_for_local_parts->setSetting("distributed_merge_tree_parts_to_read", setting_prefix + LOCAL_PARTS_MARK + toString(id));
-
-        plans.push_back(createLocalPlan(to_query_ast(query_tree->clone()), *header, context_for_local_parts, processed_stage, 0, 0));
-    }
-
-    if (!parts_to_read.remote.empty())
+    if (!parts_to_read.remote.empty() || !parts_to_read.local_of_other_replicas.empty())
     {
         /// The user and the password for the other replicas.
         String user = "default";
@@ -396,21 +410,16 @@ void StorageDistributedMergeTree::readOnReplicas(
         /// The connections are established before the query is sent. A replica that has stopped is in the list of working
         /// replicas until its session in Keeper expires: when there is no connection to a replica, the replicas are chosen
         /// again without it, so its parts are processed by the other replicas that have them.
-        struct ConnectionToReplica
-        {
-            ConnectionPoolWithFailoverPtr pool;
-            IConnectionPool::Entry entry;
-        };
-
         const auto timeouts = ConnectionTimeouts::getTCPTimeoutsWithFailover(settings);
 
-        VectorWithMemoryTracking<ReplicaToAsk> replicas_to_ask;
-        VectorWithMemoryTracking<ConnectionToReplica> connections;
+        DataPartsVector divided_parts_of_this_replica;
         NameSet replicas_without_connection;
 
         while (true)
         {
-            replicas_to_ask = chooseReplicasToAsk(*replicas_snapshot, parts_to_read.remote, replicas_without_connection);
+            auto divided_parts = chooseReplicasToAsk(*replicas_snapshot, parts_to_read, replicas_without_connection);
+            replicas_to_ask = std::move(divided_parts.replicas);
+            divided_parts_of_this_replica = std::move(divided_parts.local);
             connections.clear();
             connections.reserve(replicas_to_ask.size());
 
@@ -460,6 +469,32 @@ void StorageDistributedMergeTree::readOnReplicas(
                 break;
         }
 
+        parts_of_this_replica.insert(parts_of_this_replica.end(), divided_parts_of_this_replica.begin(), divided_parts_of_this_replica.end());
+    }
+
+    if (!parts_of_this_replica.empty())
+    {
+        UInt64 id = 0;
+        {
+            std::lock_guard lock(local_parts_to_process_mutex);
+            id = ++last_local_parts_to_process_id;
+            local_parts_to_process.emplace(id, std::move(parts_of_this_replica));
+        }
+
+        /// The plan is made right here, and it takes the parts when it is made.
+        SCOPE_EXIT({
+            std::lock_guard lock(local_parts_to_process_mutex);
+            local_parts_to_process.erase(id);
+        });
+
+        auto context_for_local_parts = Context::createCopy(local_context);
+        context_for_local_parts->setSetting("distributed_merge_tree_parts_to_read", setting_prefix + LOCAL_PARTS_MARK + toString(id));
+
+        plans.push_back(createLocalPlan(to_query_ast(query_tree->clone()), *header, context_for_local_parts, processed_stage, 0, 0));
+    }
+
+    if (!replicas_to_ask.empty())
+    {
         const Scalars scalars = local_context->hasQueryContext() ? local_context->getQueryContext()->getScalars() : Scalars{};
         const Tables external_tables = local_context->getExternalTables();
 
@@ -588,9 +623,11 @@ void StorageDistributedMergeTree::read(
         for (const auto & part_with_ranges : *snapshot_data.parts)
             local_parts.push_back(part_with_ranges.data_part);
 
-        auto parts_to_read = choosePartsToRead(local_parts);
+        /// The query is processed by the replicas that have the parts, or all parts are read by this replica.
+        const bool process_on_replicas = processed_stage != QueryProcessingStage::FetchColumns;
+        auto parts_to_read = choosePartsToRead(local_parts, /*divide_local_parts=*/ process_on_replicas);
 
-        if (processed_stage != QueryProcessingStage::FetchColumns)
+        if (process_on_replicas)
         {
             readOnReplicas(query_plan, storage_snapshot, query_info, local_context, processed_stage, std::move(parts_to_read));
             return;

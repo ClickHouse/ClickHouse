@@ -863,7 +863,7 @@ VectorWithMemoryTracking<std::optional<SimpleReplicatedPartEntry>> StorageDistri
 }
 
 std::optional<StorageDistributedMergeTree::PartsToRead> StorageDistributedMergeTree::tryChoosePartsToRead(
-    const zkutil::ZooKeeperPtr & zookeeper, const DataPartsVector & local_parts, NameSet & partitions_to_sync)
+    const zkutil::ZooKeeperPtr & zookeeper, const DataPartsVector & local_parts, bool divide_local_parts, NameSet & partitions_to_sync)
 {
     PartsToRead res;
 
@@ -898,10 +898,20 @@ std::optional<StorageDistributedMergeTree::PartsToRead> StorageDistributedMergeT
     };
 
     VectorWithMemoryTracking<std::pair<MergeTreePartInfo, String>> remote_common;
+    VectorWithMemoryTracking<std::pair<MergeTreePartInfo, String>> local_common;
+    DataPartsVector local_common_parts;
     for (const auto & [info, name] : common)
     {
         if (auto part = try_get_local_part(info, name))
-            res.local.push_back(std::move(part));
+        {
+            if (divide_local_parts)
+            {
+                local_common.emplace_back(info, name);
+                local_common_parts.push_back(std::move(part));
+            }
+            else
+                res.local.push_back(std::move(part));
+        }
         else
             remote_common.emplace_back(info, name);
     }
@@ -913,6 +923,25 @@ std::optional<StorageDistributedMergeTree::PartsToRead> StorageDistributedMergeT
         std::erase(replicas_with_part, replica_name);
         return replicas_with_part;
     };
+
+    if (divide_local_parts)
+    {
+        /// The other replicas that have the parts of this replica. If it is not known for a part
+        /// (the common set of parts in memory is obsolete), the part is processed by this replica, as it would be otherwise.
+        const auto local_entries = getEntriesOfRemoteParts(zookeeper, local_common);
+        for (size_t i = 0; i < local_common.size(); ++i)
+        {
+            Strings other_replicas;
+            if (local_entries[i] && local_entries[i]->isProduced() && local_entries[i]->type != PartEntry::Type::Drop)
+                other_replicas = get_other_replicas(local_entries[i]->replicas);
+
+            if (other_replicas.empty())
+                res.local.push_back(std::move(local_common_parts[i]));
+            else
+                res.local_of_other_replicas.push_back(
+                    LocalPartOfOtherReplicas{.part = std::move(local_common_parts[i]), .replicas = std::move(other_replicas)});
+        }
+    }
 
     for (size_t i = 0; i < remote_common.size(); ++i)
     {
@@ -957,7 +986,7 @@ std::optional<StorageDistributedMergeTree::PartsToRead> StorageDistributedMergeT
                 res.shared.push_back(SharedDiskPartToRead{
                     .name = name, .info = info, .disks = entry.shared_disks, .replicas = get_other_replicas(entry.replicas)});
             else
-                res.remote.push_back(RemotePartToRead{.name = name, .replicas = get_other_replicas(entry.replicas)});
+                res.remote.push_back(RemotePartToRead{.name = name, .replicas = get_other_replicas(entry.replicas), .rows = entry.rows});
             continue;
         }
 
@@ -977,7 +1006,9 @@ std::optional<StorageDistributedMergeTree::PartsToRead> StorageDistributedMergeT
                 res.local.push_back(std::move(source_part));
             else
                 res.remote.push_back(RemotePartToRead{
-                    .name = source_part_name, .replicas = get_other_replicas(entry.getReplicasOfSourcePart(source_part_name))});
+                    .name = source_part_name,
+                    .replicas = get_other_replicas(entry.getReplicasOfSourcePart(source_part_name)),
+                    .rows = entry.rows / entry.source_parts.size()});
         }
     }
 
@@ -987,7 +1018,7 @@ std::optional<StorageDistributedMergeTree::PartsToRead> StorageDistributedMergeT
     return res;
 }
 
-StorageDistributedMergeTree::PartsToRead StorageDistributedMergeTree::choosePartsToRead(const DataPartsVector & local_parts)
+StorageDistributedMergeTree::PartsToRead StorageDistributedMergeTree::choosePartsToRead(const DataPartsVector & local_parts, bool divide_local_parts)
 {
     const auto zookeeper = tryGetZooKeeper();
 
@@ -995,7 +1026,7 @@ StorageDistributedMergeTree::PartsToRead StorageDistributedMergeTree::choosePart
     for (size_t try_no = 0; try_no < max_tries; ++try_no)
     {
         NameSet partitions_to_sync;
-        if (auto res = tryChoosePartsToRead(zookeeper, local_parts, partitions_to_sync))
+        if (auto res = tryChoosePartsToRead(zookeeper, local_parts, divide_local_parts, partitions_to_sync))
         {
             /// The parts on the shared disks are read by this replica directly. If such a part cannot be opened
             /// (the disk is not configured on this server, for example), it is read from a replica that has it.
@@ -1004,7 +1035,7 @@ StorageDistributedMergeTree::PartsToRead StorageDistributedMergeTree::choosePart
                 if (auto part = tryGetSharedDiskPart(zookeeper, shared_part))
                     res->local.push_back(std::move(part));
                 else
-                    res->remote.push_back(RemotePartToRead{.name = shared_part.name, .replicas = shared_part.replicas});
+                    res->remote.push_back(RemotePartToRead{.name = shared_part.name, .replicas = shared_part.replicas, .rows = 0});
             }
             res->shared.clear();
 

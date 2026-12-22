@@ -167,6 +167,15 @@ private:
         String name;
         /// The replicas that have it.
         Strings replicas;
+        /// The number of rows, if it is known: the parts of a query are divided between the replicas by it.
+        UInt64 rows = 0;
+    };
+
+    /// A part of this replica that other replicas have too.
+    struct LocalPartOfOtherReplicas
+    {
+        DataPartPtr part;
+        Strings replicas;
     };
 
     /// A part to read from a disk that is shared between the replicas.
@@ -188,10 +197,15 @@ private:
         DataPartsVector local;
         VectorWithMemoryTracking<RemotePartToRead> remote;
         VectorWithMemoryTracking<SharedDiskPartToRead> shared;
+        /// Only with `divide_local_parts`: the parts of this replica that can be processed by other replicas as well.
+        /// They are not in `local`.
+        VectorWithMemoryTracking<LocalPartOfOtherReplicas> local_of_other_replicas;
     };
+    /// `divide_local_parts`: the query is processed by the replicas that have the parts, and this replica is one of them.
+    /// Then it does not have to process all of its parts: the other replicas of each part are found out too.
     std::optional<PartsToRead> tryChoosePartsToRead(
-        const zkutil::ZooKeeperPtr & zookeeper, const DataPartsVector & local_parts, NameSet & partitions_to_sync);
-    PartsToRead choosePartsToRead(const DataPartsVector & local_parts);
+        const zkutil::ZooKeeperPtr & zookeeper, const DataPartsVector & local_parts, bool divide_local_parts, NameSet & partitions_to_sync);
+    PartsToRead choosePartsToRead(const DataPartsVector & local_parts, bool divide_local_parts);
 
     /// The entries of the parts of the common set that the replica does not have. They are cached for a short time.
     VectorWithMemoryTracking<std::optional<PartEntry>> getEntriesOfRemoteParts(
@@ -206,16 +220,24 @@ private:
     /// the path of the table in the `distributed_merge_tree_parts_to_read` setting.
     [[nodiscard]] DataPartsVector getPartsToProcessForAnotherReplica(const String & parts) const;
 
-    /// The parts that the replicas have to process, so that every part is processed by one replica
-    /// and the query is sent to as few replicas as possible. The replicas that are working by the records
+    /// The parts that the replicas have to process, so that every part is processed by one replica that has it
+    /// and the replicas, this one included, process about the same number of rows: the time of a query is the time
+    /// of the replica that works the longest. (The number of replicas that a query is sent to is bounded
+    /// by the placement of the parts, see `distributed_placement_groups`.) The replicas that are working by the records
     /// in Keeper, but to which there is no connection, are not asked.
     struct ReplicaToAsk
     {
         const Replica * replica = nullptr;
         Strings parts;
     };
-    [[nodiscard]] VectorWithMemoryTracking<ReplicaToAsk> chooseReplicasToAsk(
-        const Replicas & replicas_snapshot, const VectorWithMemoryTracking<RemotePartToRead> & parts, const NameSet & replicas_without_connection) const;
+    struct DividedParts
+    {
+        VectorWithMemoryTracking<ReplicaToAsk> replicas;
+        /// The parts of `local_of_other_replicas` that this replica processes.
+        DataPartsVector local;
+    };
+    [[nodiscard]] DividedParts chooseReplicasToAsk(
+        const Replicas & replicas_snapshot, const PartsToRead & parts_to_read, const NameSet & replicas_without_connection) const;
 
     void readOnReplicas(
         QueryPlan & query_plan,
