@@ -22,8 +22,8 @@ struct LambdaCapture;
   * nodes of one class can have such different types, e.g. `intDiv(x, 10)` and `intDiv(x, toNullable(10))`.
   *
   * Two nodes are in one class if:
-  * - they are inputs with the same name, and types that are equal without `Nullable` and `LowCardinality`: the DAGs read the
-  *   same columns;
+  * - they are inputs with the same name, and types that are equal without `Nullable` and `LowCardinality` (or any types, see
+  *   `Options::match_inputs_by_name`): the DAGs read the same columns;
   * - they are constants (a `COLUMN` node, or a folded function) with the same value;
   * - they are aliases of nodes of one class: an alias is in the class of its argument;
   * - they are calls of functions with the same name and the same captured settings (`IFunctionBase::updateHash`, see
@@ -68,6 +68,13 @@ public:
         /// compare them: the key DAG captures the settings of the moment the table is loaded, not the settings that computed the
         /// stored values, and a conversion function captures all format settings, so an unrelated setting stops the match.
         bool compare_function_state = true;
+
+        /// Whether the inputs with one name are in one class whatever their types. Otherwise their types must be equal without
+        /// `Nullable` and `LowCardinality`. The index analysis matches the key columns by their names: e.g. a data lake makes the
+        /// partition key with the types of its schema (`Date32`), and the query can read the column with another type (`Date`),
+        /// and `KeyCondition` converts the constants to the type of the key column. A function of such inputs still needs the same
+        /// argument types, or `IFunctionBase::hasSameResultFor`.
+        bool match_inputs_by_name = false;
     };
 
     explicit ActionsDAGStructuralClasses(Options options_);

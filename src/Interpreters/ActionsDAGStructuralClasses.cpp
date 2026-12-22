@@ -224,10 +224,11 @@ ActionsDAGStructuralClasses::ClassId ActionsDAGStructuralClasses::getInputClass(
 
     /// The inputs with one name read one column, and its values do not depend on the wrappers, the time zone or the custom name of
     /// the type: e.g. a data lake makes the partition key without `Nullable`. A function of the inputs still needs the same types.
+    /// With `Options::match_inputs_by_name`, the other types are in the class too.
     const auto remove_wrappers = [](const DataTypePtr & type) { return removeNullable(removeLowCardinality(type)); };
     if (auto it = inputs_by_name.find(node.result_name); it != inputs_by_name.end())
         for (const auto & input : it->second)
-            if (remove_wrappers(input.type)->equals(*remove_wrappers(node.result_type)))
+            if (options.match_inputs_by_name || remove_wrappers(input.type)->equals(*remove_wrappers(node.result_type)))
                 return input.class_id;
 
     if (!scope.keep)
