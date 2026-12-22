@@ -15,6 +15,7 @@ namespace ErrorCodes
 {
 
 extern const int LOGICAL_ERROR;
+extern const int NOT_IMPLEMENTED;
 
 }
 
@@ -41,6 +42,13 @@ struct ChunkBuffer
                 "Trying to extract chunk from ChunkBuffer before all inputs are finished (unfinished inputs: {})",
                 unfinished_inputs);
 
+        /// A part of the rows would be a wrong result for the step that reads the buffer.
+        if (!has_all_rows)
+            throw Exception(
+                ErrorCodes::NOT_IMPLEMENTED,
+                "The saved rows of a subplan cannot be read, because the step that saves them was stopped before the end "
+                "of its input, for example by a `LIMIT` above it");
+
         if (chunks.empty())
             return {};
 
@@ -56,6 +64,13 @@ struct ChunkBuffer
         --unfinished_inputs;
     }
 
+    /// An input was stopped before the end of its rows, so the buffer has only a part of them.
+    void onInputStoppedBeforeEnd()
+    {
+        std::lock_guard lock(mutex);
+        has_all_rows = false;
+    }
+
     [[nodiscard]] bool isReady() const { return unfinished_inputs == 0; }
 
     void setInputsNumber(size_t num) { unfinished_inputs = num; }
@@ -64,6 +79,7 @@ private:
     std::mutex mutex;
     QueueWithMemoryTracking<Chunk> chunks;
     size_t unfinished_inputs = 1; /// Initialized to 1 to avoid being ready before setting the actual number of inputs
+    bool has_all_rows = true;
 };
 
 using ChunkBufferPtr = std::shared_ptr<ChunkBuffer>;

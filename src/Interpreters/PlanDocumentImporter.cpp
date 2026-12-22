@@ -489,7 +489,9 @@ private:
     {
         const auto plan_of_consumer = std::exchange(plan_of_walk, root);
         auto path_of_consumer = std::exchange(join_path, {});
+        auto nodes_of_consumer = std::exchange(nodes_of_walk, {});
         auto plan = import();
+        nodes_of_walk = std::move(nodes_of_consumer);
         join_path = std::move(path_of_consumer);
         plan_of_walk = plan_of_consumer;
         return plan;
@@ -528,7 +530,11 @@ private:
         if (shared.uses_left == 0)
         {
             for (const auto & path_of_reader : shared.paths_of_readers)
-                joins_that_wait_for_saved_rows.insert(firstJoinAboveBoth(path_of_reader, join_path, node));
+            {
+                const size_t join = firstJoinAboveBoth(path_of_reader, join_path, node);
+                checkAllRowsAreSavedBelow(join, node);
+                joins_that_wait_for_saved_rows.insert(join);
+            }
             return std::move(shared.plan);
         }
 
@@ -543,6 +549,22 @@ private:
         QueryPlan reader;
         reader.addStep(std::move(reference));
         return reader;
+    }
+
+    /// The walk is at the use of `shared_node` that saves its rows, below the right input of `join`. The join starts
+    /// its left input, which reads the saved rows, when its right input ends. A `limit` node between them would end
+    /// the right input with a part of the rows not saved.
+    void checkAllRowsAreSavedBelow(size_t join, const Node & shared_node) const
+    {
+        for (auto position = std::ranges::find(nodes_of_walk, join); position != nodes_of_walk.end(); ++position)
+        {
+            const auto & node_above = document.nodes[*position];
+            if (node_above.kind == NodeKind::Limit)
+                throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                    "Plan document: the node '{}' is an input of more than one node, and the limit node '{}' above it stops "
+                    "before it reads all rows. A node below the left input of the join node '{}' reads the saved rows of "
+                    "'{}', so all of them must be saved", shared_node.id, node_above.id, document.nodes[join].id, shared_node.id);
+        }
     }
 
     /// The first join, from two uses of a shared node up, that has both of them below it.
@@ -603,6 +625,14 @@ private:
     }
 
     QueryPlan importNodeOnce(size_t index)
+    {
+        nodes_of_walk.push_back(index);
+        auto plan = importNodeOfKind(index);
+        nodes_of_walk.pop_back();
+        return plan;
+    }
+
+    QueryPlan importNodeOfKind(size_t index)
     {
         const auto & node = document.nodes[index];
         switch (node.kind)
@@ -1673,6 +1703,8 @@ private:
     std::optional<size_t> plan_of_walk;
     /// The joins from the root of that plan down to the node that the walk is at.
     JoinPath join_path;
+    /// The nodes from the root of that plan down to the node that the walk is at.
+    VectorWithMemoryTracking<size_t> nodes_of_walk;
     SetWithMemoryTracking<size_t> joins_that_wait_for_saved_rows;
 
     PlanDocumentRuntimeFilterPlaces runtime_filter_places;

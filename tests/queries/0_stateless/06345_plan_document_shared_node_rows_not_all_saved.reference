@@ -1,0 +1,4 @@
+-- a limit above the use that reads the saved rows
+1000
+-- a limit above the use that saves the rows: the other use would read the rows that came before the limit
+-- a join with an empty right input does not read its left input, which saves the rows

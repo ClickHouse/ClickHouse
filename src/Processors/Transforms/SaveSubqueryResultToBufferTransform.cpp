@@ -32,6 +32,14 @@ void SaveSubqueryResultToBufferTransform::transform(Chunk & chunk)
     chunk_buffer->append(std::move(chunk_to_save));
 }
 
+ISimpleTransform::Status SaveSubqueryResultToBufferTransform::prepareOnOutputFinished()
+{
+    /// The step above needs no more rows, but a step that reads the buffer needs all of them.
+    if (has_input || !input.isFinished())
+        chunk_buffer->onInputStoppedBeforeEnd();
+    return ISimpleTransform::prepareOnOutputFinished();
+}
+
 void SaveSubqueryResultToBufferTransform::onFinish()
 {
     if (finished)
