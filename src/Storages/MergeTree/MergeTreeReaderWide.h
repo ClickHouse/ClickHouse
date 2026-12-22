@@ -212,6 +212,12 @@ private:
     /// Escaped names of dropped columns with a dynamic structure the part has no recorded substreams for.
     Names stream_prefixes_of_dropped_columns;
 
+    /// Escaped names of the other columns of the part whose streams are named after one in `stream_prefixes_of_dropped_columns`.
+    Names stream_prefixes_of_kept_columns;
+
+    /// `file_name` is `prefix` or a substream of it.
+    static bool isStreamNamedAfter(const String & file_name, const String & prefix);
+
     /// `resolved` is the substream of `substream_path`, see `resolveSubstream`.
     ReadBuffer * getStream(
         bool seek_to_start,

@@ -1155,6 +1155,18 @@ NameSet MergeTreeReaderWide::getStreamsOfDroppedColumns()
             stream_prefixes_of_dropped_columns.push_back(escapeForFileName(column_name));
     }
 
+    /// A kept column `n.d.e` has streams named after a dropped `n.d` too (`n%2Ed%2Ee`), they stay readable.
+    if (!stream_prefixes_of_dropped_columns.empty())
+    {
+        for (const auto & column : data_part_info_for_read->getColumns())
+        {
+            auto prefix = escapeForFileName(column.name);
+            if (!isColumnDroppedByPendingMutation(column.name)
+                && std::ranges::any_of(stream_prefixes_of_dropped_columns, [&](const auto & dropped) { return isStreamNamedAfter(prefix, dropped); }))
+                stream_prefixes_of_kept_columns.push_back(std::move(prefix));
+        }
+    }
+
     const auto & checksums = data_part_info_for_read->getChecksums();
     auto stream_counts = data_part->getStreamCounts(checksums, data_part->getColumns().getNames());
 
@@ -1176,11 +1188,21 @@ std::optional<String> MergeTreeReaderWide::getStreamName(
     if (stream_name && !stream_prefixes_of_dropped_columns.empty())
     {
         auto file_name = ISerialization::getFileNameForStream(name_and_type, substream_path, ISerialization::StreamFileNameSettings(*storage_settings));
-        for (const auto & prefix : stream_prefixes_of_dropped_columns)
-            if (file_name == prefix || (file_name.starts_with(prefix) && file_name[prefix.size()] == '.'))
-                return {};
+        auto is_named_after = [&](const String & prefix) { return isStreamNamedAfter(file_name, prefix); };
+        if (std::ranges::any_of(stream_prefixes_of_dropped_columns, is_named_after)
+            && !std::ranges::any_of(stream_prefixes_of_kept_columns, is_named_after))
+            return {};
     }
     return stream_name;
+}
+
+bool MergeTreeReaderWide::isStreamNamedAfter(const String & file_name, const String & prefix)
+{
+    /// Substreams follow the escaped column name after `.`, tuple elements after an escaped dot `%2E`.
+    if (!file_name.starts_with(prefix))
+        return false;
+    std::string_view rest = std::string_view(file_name).substr(prefix.size());
+    return rest.empty() || rest.starts_with('.') || rest.starts_with("%2E");
 }
 
 bool MergeTreeReaderWide::isReadWithTypeInPart(const NameAndTypePair & name_and_type) const
