@@ -108,7 +108,9 @@
 2	1	1
 0	0	1
 2	1	1
--- but the ON expression of a join inside it is still brought to the form with a null-safe key, which an ASOF join needs
+-- but the ON expressions of the joins inside it are rewritten: an ASOF join needs it to find its keys
+0	0	1
+2	1	1
 0	0	1
 2	1	1
 -- a subquery of the filter, and a subquery of a query without filled-in keys, are still rewritten

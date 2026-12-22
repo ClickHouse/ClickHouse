@@ -2094,13 +2094,15 @@ public:
 
     /// The number of the subqueries around the node that are in a clause that is kept as it is written, see
     /// `nodes_keeping_redundant_equals`. Such a subquery is kept whole: a rewrite inside it changes the expression
-    /// around it, which could then be equal to a filled-in key, or not equal to it anymore. Only the ON expressions
-    /// of its joins are still brought to the form that the joins need.
+    /// around it, which could then be equal to a filled-in key, or not equal to it anymore.
+    /// The ON expressions of its joins are the exception. A join finds its keys in what the rewrites make of the
+    /// expression (`a = b OR (isNull(a) AND isNull(b))`, `(a = b) = 1`, a key that is repeated in every disjunct), and
+    /// an ASOF join refuses the expression as it is written. So they are rewritten as everywhere else.
     size_t kept_subquery_depth = 0;
 
     [[nodiscard]] bool isKeptAsWritten(const QueryTreeNodePtr & node) const
     {
-        return kept_subquery_depth > 0
+        return (kept_subquery_depth > 0 && !is_join_expression)
             || (!nodes_keeping_redundant_equals.empty() && nodes_keeping_redundant_equals.back().contains(node.get()));
     }
 
@@ -2108,6 +2110,10 @@ public:
     TableExpressionNodes preserved_join_tables;
     /// the join evaluates an input-less conjunct of ON with its left side
     bool join_left_side_preserved = false;
+    /// The ON expression of a join is visited. A join takes its keys out of the operands of the expression, and some
+    /// joins need them: an ASOF join its inequality, a table of the `Join` engine its keys. So the expression has
+    /// to keep its operands: it is not a constant even if it cannot hold.
+    bool is_join_expression = false;
 
     /// Whether the join may evaluate `node` with a preserved side: it reads a column of `preserved_join_tables` (constant folding in the
     /// join can drop every other column), or no column outside lambda and `indexHint` arguments, as the join evaluates that on the left.
@@ -2147,13 +2153,15 @@ public:
         return !reads_other_table;
     }
 
-    void visitWithPreservedJoinSides(QueryTreeNodePtr & node, TableExpressionNodes tables, bool left_side_preserved)
+    void visitWithPreservedJoinSides(QueryTreeNodePtr & node, TableExpressionNodes tables, bool left_side_preserved, bool is_join)
     {
         std::swap(preserved_join_tables, tables);
         std::swap(join_left_side_preserved, left_side_preserved);
+        std::swap(is_join_expression, is_join);
         visit(node);
         std::swap(preserved_join_tables, tables);
         std::swap(join_left_side_preserved, left_side_preserved);
+        std::swap(is_join_expression, is_join);
     }
 
     bool needChildVisit(QueryTreeNodePtr & parent, QueryTreeNodePtr & child)
@@ -2167,7 +2175,7 @@ public:
         /// a subquery is a separate query, the sides of a join around it do not apply
         if (isQueryOrUnionNode(child))
         {
-            visitWithPreservedJoinSides(child, {}, false);
+            visitWithPreservedJoinSides(child, {}, false, false);
             return false;
         }
 
@@ -2189,7 +2197,7 @@ public:
                 || (join_node->getKind() == JoinKind::Right && isGlobalJoin(*join_node, getSettings()));
         }
 
-        visitWithPreservedJoinSides(child, std::move(tables), left_side_preserved);
+        visitWithPreservedJoinSides(child, std::move(tables), left_side_preserved, true);
         return false;
     }
 
@@ -2211,9 +2219,7 @@ public:
 
         if (auto * join_node = node->as<JoinNode>())
         {
-            /// Operator <=> is not supported outside of JOIN ON section.
-            /// It is done in a kept subquery as well: a join needs it to find its keys in
-            /// `a = b OR (isNull(a) AND isNull(b))`, and an ASOF join refuses the condition as it is written.
+            /// Operator <=> is not supported outside of JOIN ON section
             if (mode == Mode::JOIN_ON_AND_COMPARE_CHAIN && join_node->hasJoinExpression())
             {
                 JoinOnLogicalExpressionOptimizerVisitor join_on_visitor(*join_node, getContext());
