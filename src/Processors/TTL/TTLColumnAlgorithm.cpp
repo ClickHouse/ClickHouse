@@ -129,11 +129,7 @@ void TTLColumnAlgorithm::execute(Block & block)
         }
         else
         {
-            new_ttl_info.update(cur_ttl);
-            /// A zero TTL never expires but `update` skips it; keep `max` open so a later merge does
-            /// not read the column as fully expired and reset every value (whole-column shortcut above).
-            if (cur_ttl == 0)
-                new_ttl_info.max = std::max<time_t>(new_ttl_info.max, std::numeric_limits<UInt32>::max());
+            new_ttl_info.updateZeroAsNever(cur_ttl);
             is_fully_empty = false;
             if (result_column)
                 result_column->insertFrom(*values_column, i);
@@ -147,7 +143,7 @@ void TTLColumnAlgorithm::execute(Block & block)
 void TTLColumnAlgorithm::finalize(const MutableDataPartPtr & data_part) const
 {
     data_part->ttl_infos.columns_ttl[column_name] = new_ttl_info;
-    data_part->ttl_infos.updatePartMinMaxTTL(new_ttl_info);
+    data_part->ttl_infos.updatePartMinMaxColumnTTL(new_ttl_info);
     if (is_fully_empty && !shares_nested_offsets)
         data_part->expired_columns.insert(column_name);
 }

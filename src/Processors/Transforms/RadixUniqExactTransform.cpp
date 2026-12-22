@@ -4,12 +4,15 @@
 #include <Columns/ColumnFixedString.h>
 #include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnNullable.h>
+#include <Columns/ColumnReplicated.h>
 #include <Columns/ColumnSparse.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnTuple.h>
+#include <Columns/CompressTable.h>
 #include <Columns/ColumnsNumber.h>
 #include <base/arithmeticOverflow.h>
 #include <Common/Arena.h>
+#include <Common/ColumnsHashing/Hash128ManyRows.h>
 #include <Common/CurrentThread.h>
 #include <Common/MemoryTrackerSwitcher.h>
 #include <Common/formatReadable.h>
@@ -23,9 +26,9 @@
 #include <Common/assert_cast.h>
 #include <Common/typeid_cast.h>
 #include <base/getL2CacheSize.h>
+#include <base/simd.h>
 #include <base/unaligned.h>
 #include <Interpreters/AggregationCommon.h>
-#include <Interpreters/HashJoin/KeyGetter.h>
 #include <Interpreters/HashTablesStatistics.h>
 #include <Interpreters/TemporaryDataOnDisk.h>
 #include <Interpreters/TemporaryFileFrameReader.h>
@@ -55,6 +58,7 @@ namespace ProfileEvents
     extern const Event ExternalAggregationCompressedBytes;
     extern const Event ExternalAggregationUncompressedBytes;
     extern const Event ExternalAggregationWritePart;
+    extern const Event ReplicatedColumnsRepeatedRowsSkipped;
 }
 
 namespace CurrentMetrics
@@ -337,6 +341,73 @@ constexpr size_t DUPLICATES_BLOCK_BYTES = 16; /// SSE2, NEON
 /// The size of the cache of the recent keys (see `routeValues`): a few frequent keys fit, and it stays in L1.
 constexpr size_t RECENT_KEYS_BITS = 6;
 
+#if defined(__SSSE3__) || CH_SIMD_ARM
+/// Appends to `keys` the values (zero-extended to `Key`) of the rows from `row` (> 0) that differ from their previous rows,
+/// four vectors at a time, and advances `row` past them. Stores whole vectors, so `keys` needs room for all the rows.
+template <typename T, typename Key>
+ALWAYS_INLINE size_t appendDistinctFromPrevious(const char * bytes, size_t & row, size_t end, Key * keys, size_t num_keys)
+{
+    static_assert(sizeof(Key) == 4 || sizeof(Key) == 8);
+    static_assert(sizeof(T) <= sizeof(Key));
+    /// The rows of one permute: 32 bytes of dwords with AVX2, else 16 bytes.
+    constexpr size_t lanes = COMPRESS_ROWS<sizeof(Key)>;
+    constexpr size_t vector_bytes = lanes * sizeof(Key);
+    using Unit = std::conditional_t<COMPRESS_DWORDS<sizeof(Key)>, UInt32, UInt8>;
+    using Units = VectorType<Unit, vector_bytes / sizeof(Unit)>;
+    using Control = UInt8VectorType<vector_bytes / sizeof(Unit)>;
+    constexpr size_t vectors = 4;
+    constexpr size_t rows_per_step = vectors * lanes;
+    using Values = VectorType<T, lanes>;
+    using Keys = VectorType<Key, lanes>;
+
+    for (; row + rows_per_step <= end; row += rows_per_step)
+    {
+        const char * position = bytes + row * sizeof(T);
+        std::array<UInt32, vectors> masks; // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init) - set before its read
+        UInt32 any = 0;
+        if constexpr (sizeof(T) < 4)
+        {
+            using StepValues = VectorType<T, rows_per_step>;
+            StepValues current;
+            StepValues previous;
+            SIMD::load(current, position);
+            SIMD::load(previous, position - sizeof(T));
+            any = SIMD::bitMask<rows_per_step>(SIMD::notEqual(current, previous));
+            for (size_t i = 0; i < vectors; ++i)
+                masks[i] = (any >> (i * lanes)) & ((1U << lanes) - 1);
+        }
+        else
+        {
+            for (size_t i = 0; i < vectors; ++i)
+            {
+                Values current;
+                Values previous;
+                SIMD::load(current, position + i * sizeof(Values));
+                SIMD::load(previous, position + i * sizeof(Values) - sizeof(T));
+                masks[i] = SIMD::bitMaskOfNonZero(Values(current ^ previous));
+                any |= masks[i];
+            }
+        }
+
+        if (!any)
+            continue;
+
+        for (size_t i = 0; i < vectors; ++i)
+        {
+            Values values;
+            SIMD::load(values, position + i * sizeof(Values));
+            Control control;
+            SIMD::load(control, compress_table<sizeof(Key)>[masks[i]].data());
+            const Units compacted
+                = permute(__builtin_bit_cast(Units, __builtin_convertvector(values, Keys)), __builtin_convertvector(control, Units));
+            SIMD::store(keys + num_keys, compacted);
+            num_keys += std::popcount(masks[i]);
+        }
+    }
+    return num_keys;
+}
+#endif
+
 /// The columns that `packFixedBatch` packs for the elements of a tuple (see `packedTupleSize`). A `Nullable` element is its
 /// null flag, normalized to 0 or 1, and its values, with zero bytes for NULL, so that equal tuples have equal bytes whatever
 /// the nested column holds under a NULL.
@@ -353,7 +424,7 @@ Columns packedTupleColumns(const ColumnTuple & tuple)
         }
 
         const size_t num_rows = nullable->size();
-        const UInt8 * nulls = nullable->getNullMapData().data();
+        const UInt8 * nulls = nullable->getNullMapRawDataOrZeros();
         auto flags = ColumnUInt8::create(num_rows);
         auto & flags_data = flags->getData();
         for (size_t row = 0; row < num_rows; ++row)
@@ -591,28 +662,48 @@ public:
             }
             else if (skip_duplicates)
             {
-                /// The rows of a column are contiguous, so a row is compared with the previous one in memory, and
-                /// the only dependency between the iterations is the number of keys.
-                /// A block that repeats the previous row (long runs, e.g. a sorted `CounterID`) is skipped with
-                /// vector compares, as the per-row stores would cost 1.85x the ordinary `uniqExact` there.
-                /// At least one row, as a 32-byte value does not fit into the 16-byte registers of SSE2 and NEON.
-                constexpr size_t block_size = std::max<size_t>(DUPLICATES_BLOCK_BYTES / sizeof(T), 1);
-                for (size_t block = begin; block < end; block += block_size)
+#if defined(__SSSE3__) || CH_SIMD_ARM
+                if constexpr ((std::is_same_v<Key, UInt32> && sizeof(T) <= 4) || (std::is_same_v<Key, UInt64> && sizeof(T) == 8))
                 {
-                    const size_t block_end = std::min(block + block_size, end);
-                    if (block != 0 && block_end - block == block_size)
+                    size_t row = begin;
+                    if (row == 0)
                     {
-                        bool all_same = true;
-                        for (size_t i = 0; i < block_size; ++i)
-                            all_same &= data(block + i) == data(block + i - 1);
-                        if (all_same)
-                            continue;
+                        keys[num_keys++] = valueKey(data(row));
+                        ++row;
                     }
-
-                    for (size_t row = block; row < block_end; ++row)
+                    num_keys = appendDistinctFromPrevious<T, Key>(bytes, row, end, keys.data(), num_keys);
+                    for (; row < end; ++row)
                     {
                         keys[num_keys] = valueKey(data(row));
-                        num_keys += row == 0 || data(row) != data(row - 1);
+                        num_keys += data(row) != data(row - 1);
+                    }
+                }
+                else
+#endif
+                {
+                    /// The rows of a column are contiguous, so a row is compared with the previous one in memory, and
+                    /// the only dependency between the iterations is the number of keys.
+                    /// A block that repeats the previous row (long runs, e.g. a sorted `CounterID`) is skipped with
+                    /// vector compares, as the per-row stores would cost 1.85x the ordinary `uniqExact` there.
+                    /// At least one row, as a 32-byte value does not fit into the 16-byte registers of SSE2 and NEON.
+                    constexpr size_t block_size = std::max<size_t>(DUPLICATES_BLOCK_BYTES / sizeof(T), 1);
+                    for (size_t block = begin; block < end; block += block_size)
+                    {
+                        const size_t block_end = std::min(block + block_size, end);
+                        if (block != 0 && block_end - block == block_size)
+                        {
+                            bool all_same = true;
+                            for (size_t i = 0; i < block_size; ++i)
+                                all_same &= data(block + i) == data(block + i - 1);
+                            if (all_same)
+                                continue;
+                        }
+
+                        for (size_t row = block; row < block_end; ++row)
+                        {
+                            keys[num_keys] = valueKey(data(row));
+                            num_keys += row == 0 || data(row) != data(row - 1);
+                        }
                     }
                 }
             }
@@ -1722,9 +1813,9 @@ void RadixUniqExactState<UInt128>::routeColumn(size_t stream, const IColumn & co
             [chars, n](size_t begin, const UInt32 * positions, size_t count, UInt128 * row_keys) NO_INLINE
             { sipHash128PaddedFixedStringRows(chars + begin * n, n, positions, count, row_keys); });
     }
-    else if (HashedJoinKey key({&column}); key.hashesRowsInBatches())
+    else if (ColumnsHashing::Hash128ManyRows key({&column}); key.hashesRowsInBatches())
     {
-        /// The hashes of `uniqExact` (`ColumnsHashing::hash128`), which `HashedJoinKey` computes for many rows at once for
+        /// The hashes of `uniqExact` (`ColumnsHashing::hash128`), which `Hash128ManyRows` computes for many rows at once for
         /// tuples, `Nullable` values, strings and numbers. The rows that repeat the bytes of the previous routed row are
         /// skipped before they are hashed, as their hash is the same.
         /// Allocated exactly, as `resize` would round it up to a power of two.
@@ -1887,7 +1978,7 @@ RadixUniqExactStatePtr createRadixUniqExactState(
     const StatsCollectingParams & stats_collecting_params,
     const RadixUniqExactSpillParams & spill_params)
 {
-    const auto type = removeNullable(removeLowCardinality(argument_type.shared_from_this()));
+    const auto type = removeNullable(removeLowCardinality(argument_type.getPtr()));
     const bool pack_tuples = packedTupleSize(*type).has_value();
     switch (keySize(*type))
     {
@@ -1973,6 +2064,15 @@ void RadixUniqExactRouteTransform::work()
     /// A constant is routed once. An empty chunk of it routes nothing, so that the rows stay at zero.
     if (const auto * column_const = typeid_cast<const ColumnConst *>(column.get()))
         column = column_const->empty() ? column_const->getDataColumnPtr()->cloneEmpty() : column_const->getDataColumnPtr();
+    /// Only the values that the rows of a replicated column refer to are routed, each of them once,
+    /// if the rows repeat enough for it to pay off. Otherwise the column is converted to a full one below.
+    if (const auto * column_replicated = typeid_cast<const ColumnReplicated *>(column.get());
+        column_replicated && column_replicated->hasManyRepeatedRows(0, column_replicated->size()))
+    {
+        const size_t num_rows = column_replicated->size();
+        column = column_replicated->getUsedValues(0, num_rows);
+        ProfileEvents::increment(ProfileEvents::ReplicatedColumnsRepeatedRowsSkipped, num_rows - column->size());
+    }
     /// Only the values of a sparse column are routed: the default value is at position 0, followed by the other ones.
     if (const auto * column_sparse = typeid_cast<const ColumnSparse *>(column.get()))
     {
@@ -1987,7 +2087,10 @@ void RadixUniqExactRouteTransform::work()
     {
         RADIX_UNIQ_EXACT_TRACK_MEMORY(state);
         if (const auto * column_nullable = typeid_cast<const ColumnNullable *>(column.get()))
-            state->route(stream, column_nullable->getNestedColumn(), column_nullable->getNullMapData().data());
+        {
+            auto null_map = column_nullable->tryGetNullMapData();
+            state->route(stream, column_nullable->getNestedColumn(), null_map ? null_map->data() : nullptr);
+        }
         else
             state->route(stream, *column, nullptr);
     }

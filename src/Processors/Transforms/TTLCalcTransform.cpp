@@ -152,7 +152,7 @@ Chunk TTLCalcTransform::generate()
 
 void TTLCalcTransform::finalize()
 {
-    data_part->ttl_infos = {};
+    data_part->ttl_infos.resetBounds();
     for (const auto & algorithm : algorithms)
         algorithm->finalize(data_part);
     /// Rules skipped for absent inputs keep their pre-merge info, min/max included.

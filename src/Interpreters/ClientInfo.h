@@ -107,6 +107,16 @@ public:
     /// The connection was accepted on the introspection port.
     bool is_from_introspection_port = false;
     String certificate;
+    /// The server name that the client asked for in the Server Name Indication (SNI) extension of the TLS
+    /// handshake, on the connection that the initial query came through. Empty if that connection is not
+    /// secure or the client sent no SNI. It tells under which of its host names the server was addressed.
+    String tls_sni;
+    /// The TLS protocol version, cipher suite and key exchange group negotiated on the connection that this
+    /// server received the query through. Empty if that connection is not secure. Like `is_secure`, and unlike
+    /// `tls_sni`, they are not forwarded: for a secondary query they describe the connection from the initiator.
+    String tls_version;
+    String tls_cipher;
+    String tls_group;
 
     /// For tcp
     String os_user;
@@ -140,6 +150,9 @@ public:
 
     /// For http
     HTTPMethod http_method = HTTPMethod::UNKNOWN;
+    /// The `Host` header of the HTTP request, as the client sent it (it can include a port).
+    /// Like `tls_sni`, it tells under which of its host names the server was addressed.
+    String http_host;
     String http_user_agent;
     String http_referer;
     std::map<String, String, HTTPFieldLess> http_headers;
@@ -178,6 +191,9 @@ public:
     /// Server-internal query (not user-issued), propagated to remote queries.
     /// Independent of `query_kind == SECONDARY_QUERY`: either can hold without the other.
     bool is_internal = false;
+    /// Not sent. A replay (`Context::setReplayNamedCollectionRights`) forwards an empty `initial_user`, which runs with full
+    /// access on the next server over an interserver secret, so `Connection::sendQuery` refuses that.
+    bool is_restricted_replay = false;
 
     /// For parallel processing on replicas
     bool collaborate_with_initiator{false};
@@ -191,10 +207,11 @@ public:
       * Revisions are passed to use format that server will understand or client was used.
       */
     /// `with_trailing_fields` controls whether the fields added after the async `Distributed` insert header layout
-    /// was frozen — `client_agent`, `is_internal`, `current_roles`, `http_handler_name` and `http_request_url` —
-    /// are (de)serialized as part of `ClientInfo`. It must be `false` for the embedded `ClientInfo` of the
-    /// persisted async `Distributed` insert header, where these are stored as trailing header fields instead, so
-    /// that older binaries draining newer queue files can read the header without misinterpreting it.
+    /// was frozen — `client_agent`, `is_internal`, `current_roles`, `http_handler_name`, `http_request_url`,
+    /// `http_host` and `tls_sni` — are (de)serialized as part of `ClientInfo`. It must be `false` for the embedded
+    /// `ClientInfo` of the persisted async `Distributed` insert header, where these are stored as trailing header
+    /// fields instead, so that older binaries draining newer queue files can read the header without
+    /// misinterpreting it.
     void write(WriteBuffer & out, UInt64 server_protocol_revision, bool with_trailing_fields = true) const;
     void read(ReadBuffer & in, UInt64 client_protocol_revision, bool with_trailing_fields = true);
 
@@ -217,8 +234,6 @@ public:
 
     /// Initialize parameters related to HTTP request.
     void setFromHTTPRequest(const Poco::Net::HTTPRequest & request);
-
-    bool clientVersionEquals(const ClientInfo & other, bool compare_patch) const;
 
     String getVersionStr() const;
 

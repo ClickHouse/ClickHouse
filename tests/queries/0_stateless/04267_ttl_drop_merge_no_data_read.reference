@@ -31,3 +31,15 @@ RegularMerge	10	1
 -- Case 11: MODIFY TTL without materialization still reads the source parts
 RegularMerge	0	200
 0
+-- Case 12: Rows TTL + move TTL is short-circuited
+TTLDropMerge	0	0
+0
+['event_time + toIntervalHour(1)']	[0]	[0]
+-- Case 13: Rows TTL + recompression TTL is short-circuited
+TTLDropMerge	0	0
+0
+['event_time + toIntervalHour(1)']	[0]	[0]
+-- Case 14: Rows TTL + move TTL + projection is not short-circuited
+TTLDropMerge	0	1
+0
+['p']

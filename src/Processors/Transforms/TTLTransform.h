@@ -52,12 +52,12 @@ public:
     /// Sets each expired column of `block` to its default, sized like a stored sibling if it shares `Nested` offsets.
     static void fillExpiredColumns(Block & block, const ExpiredColumnsData & expired_columns_data);
 
+    /// Finalizes ttl infos and updates data part
+    void finalize();
+
 protected:
     void consume(Chunk chunk) override;
     Chunk generate() override;
-
-    /// Finalizes ttl infos and updates data part
-    void finalize();
 
 private:
     VectorWithMemoryTracking<TTLAlgorithmPtr> algorithms;

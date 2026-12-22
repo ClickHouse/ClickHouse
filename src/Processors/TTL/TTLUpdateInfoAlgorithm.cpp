@@ -43,9 +43,10 @@ void TTLUpdateInfoAlgorithm::execute(Block & block)
     {
         if (where_column && !where_column->getBool(i))
             continue;
-        new_ttl_info.update(timestamps[i]);
-        if (zero_keeps_max_open && timestamps[i] == 0)
-            new_ttl_info.max = std::max<time_t>(new_ttl_info.max, std::numeric_limits<UInt32>::max());
+        if (ttl_update_field == TTLUpdateField::TABLE_TTL || ttl_update_field == TTLUpdateField::COLUMNS_TTL)
+            new_ttl_info.updateZeroAsNever(timestamps[i]);
+        else
+            new_ttl_info.update(timestamps[i]);
     }
 }
 
@@ -79,7 +80,7 @@ void TTLUpdateInfoAlgorithm::finalize(const MutableDataPartPtr & data_part) cons
     else if (ttl_update_field == TTLUpdateField::COLUMNS_TTL)
     {
         data_part->ttl_infos.columns_ttl[ttl_update_key] = new_ttl_info;
-        data_part->ttl_infos.updatePartMinMaxTTL(new_ttl_info);
+        data_part->ttl_infos.updatePartMinMaxColumnTTL(new_ttl_info);
     }
 
 }

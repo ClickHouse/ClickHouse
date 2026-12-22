@@ -1,0 +1,157 @@
+---
+title: 'كيفية تحديث عمود بقيم من جدول آخر باستخدام قاموس'
+sidebarTitle: 'تحديث عمود من جدول آخر'
+slug: /resources/support-center/knowledge-base/data-management/update-column-from-another-table-using-dictionary
+description: 'املأ عمودًا أو صحّح قيمه بقيم مأخوذة من جدول آخر، وذلك بتحميل هذا الجدول في قاموس واستدعاء dictGet ضمن ALTER TABLE ... UPDATE.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Managing Data', 'Functions']
+keywords: ['update', 'dictionary', 'dictGet', 'dictHas', 'mutation', 'ALTER TABLE UPDATE', 'join']
+---
+
+لا تدعم العبارة [`ALTER TABLE ... UPDATE`](/ar/reference/statements/alter/update) عبارتَي `FROM` أو `JOIN`، ويُرفض أي استعلام فرعي يشير إلى الصف الجاري تحديثه مع ظهور الخطأ `Correlated subqueries in mutation update are not supported`. ولتعيين قيم عمود من قيم مخزَّنة في جدول آخر، حمّل ذلك الجدول في [قاموس](/ar/reference/statements/create/dictionary)، ثم ابحث عن القيمة باستخدام [`dictGet`](/ar/reference/functions/regular-functions/ext-dict-functions#dictGet) ضمن تعبير التحديث.
+
+## مثال {#example}
+
+يحتوي الجدول `orders` على عمود `region` فارغ، بينما تُخزَّن منطقة كل عميل في الجدول `customers`:
+
+```sql
+CREATE TABLE orders
+(
+    order_id UInt64,
+    customer_id String,
+    region String
+)
+ENGINE = MergeTree
+ORDER BY order_id;
+
+CREATE TABLE customers
+(
+    customer_id String,
+    region String
+)
+ENGINE = MergeTree
+ORDER BY customer_id;
+
+INSERT INTO orders (order_id, customer_id) VALUES
+    (1, 'c-100'),
+    (2, 'c-200'),
+    (3, 'c-100'),
+    (4, 'c-999');
+
+INSERT INTO customers VALUES
+    ('c-100', 'EMEA'),
+    ('c-200', 'APAC');
+```
+
+أنشئ قاموسًا استنادًا إلى الجدول `customers`، مفهرسًا بالعمود الذي يتم الربط عليه:
+
+```sql
+CREATE DICTIONARY customers_dict
+(
+    customer_id String,
+    region String
+)
+PRIMARY KEY customer_id
+SOURCE(CLICKHOUSE(TABLE 'customers'))
+LAYOUT(COMPLEX_KEY_HASHED())
+LIFETIME(0);
+```
+
+حدِّث العمود. تقتصر الدالة `dictHas` بالتحديث على الصفوف التي لها تطابق:
+
+```sql
+ALTER TABLE orders
+    UPDATE region = dictGet('customers_dict', 'region', customer_id)
+    WHERE dictHas('customers_dict', customer_id)
+SETTINGS mutations_sync = 1;
+
+SELECT * FROM orders ORDER BY order_id;
+```
+
+```text
+   ┌─order_id─┬─customer_id─┬─region─┐
+1. │        1 │ c-100       │ EMEA   │
+2. │        2 │ c-200       │ APAC   │
+3. │        3 │ c-100       │ EMEA   │
+4. │        4 │ c-999       │        │
+   └──────────┴─────────────┴────────┘
+```
+
+احذف القاموس بعد انتهاء التحديث:
+
+```sql
+DROP DICTIONARY customers_dict;
+```
+
+## القيم الناتجة عن ربط عدة جداول {#values-from-a-join}
+
+يمكن للقاموس تحميل نتيجة استعلام بدلاً من جدول. ضع عملية الربط في المعامل `QUERY` الخاص بالمصدر، وسمِّ كل عمود من أعمدة النتيجة باسم سمة القاموس التي يملؤها. في هذا المثال، يُستخرَج مدير الطلب عبر الجدولين `customers` و`regions`:
+
+```sql
+CREATE TABLE regions
+(
+    region String,
+    manager String
+)
+ENGINE = MergeTree
+ORDER BY region;
+
+INSERT INTO regions VALUES
+    ('EMEA', 'Dana'),
+    ('APAC', 'Kim');
+
+ALTER TABLE orders ADD COLUMN manager String;
+
+CREATE DICTIONARY customer_managers_dict
+(
+    customer_id String,
+    manager String
+)
+PRIMARY KEY customer_id
+SOURCE(CLICKHOUSE(QUERY '
+    SELECT c.customer_id AS customer_id, r.manager AS manager
+    FROM default.customers AS c
+    INNER JOIN default.regions AS r ON c.region = r.region
+'))
+LAYOUT(COMPLEX_KEY_HASHED())
+LIFETIME(0);
+
+ALTER TABLE orders
+    UPDATE manager = dictGet('customer_managers_dict', 'manager', customer_id)
+    WHERE dictHas('customer_managers_dict', customer_id)
+SETTINGS mutations_sync = 1;
+
+SELECT * FROM orders ORDER BY order_id;
+```
+
+```text
+   ┌─order_id─┬─customer_id─┬─region─┬─manager─┐
+1. │        1 │ c-100       │ EMEA   │ Dana    │
+2. │        2 │ c-200       │ APAC   │ Kim     │
+3. │        3 │ c-100       │ EMEA   │ Dana    │
+4. │        4 │ c-999       │        │         │
+   └──────────┴─────────────┴────────┴─────────┘
+```
+
+يمكن لعبارة `ALTER TABLE ... UPDATE` واحدة تعيين قيم عدة أعمدة مفصولة بفواصل، بحيث تُعاد كتابة أجزاء البيانات المتأثرة مرة واحدة فقط.
+
+## أمور ينبغي معرفتها {#things-to-know}
+
+* **الصفوف التي لا تطابق لها.** إذا لم يكن المفتاح موجودًا في القاموس، تُعيد `dictGet` القيمة الافتراضية للسمة (سلسلة فارغة أو `0`). ومن دون الشرط `WHERE dictHas(...)`، يستبدل التحديث قيمة العمود في تلك الصفوف بهذه القيمة الافتراضية. وللإبقاء على القيمة الحالية بدلًا من ذلك، استخدم [`dictGetOrDefault`](/ar/reference/functions/regular-functions/ext-dict-functions#dictGetOrDefault): `UPDATE region = dictGetOrDefault('customers_dict', 'region', customer_id, region) WHERE 1`.
+* **نوع المفتاح والتخطيط.** إذا كان المفتاح من نوع `String` أو مكوّنًا من عدة أعمدة، فاستخدم [`COMPLEX_KEY_HASHED`](/ar/reference/statements/create/dictionary/layouts/hashed#complex_key_hashed). يمكن تمرير المفتاح المكوّن من عمود واحد إلى `dictGet` كما هو، أما المفتاح المكوّن من عدة أعمدة فيُمرَّر في صورة tuple، مثل `dictGet('prices_dict', 'price', (sku, currency))`. وإذا كان المفتاح واحدًا من نوع `UInt64`، فاستخدم `HASHED`. راجع [تمرير المفاتيح إلى دوال القاموس](/ar/reference/functions/regular-functions/ext-dict-functions#passing-keys).
+* **التحديث عملية تعديل.** إذ يعيد كتابة أجزاء البيانات التي تحتوي على الصفوف المطابقة في الخلفية، وافتراضيًا تنتهي العبارة قبل اكتمال هذا العمل. ويجعل الإعداد [`mutations_sync = 1`](/ar/reference/settings/session-settings/mutations#mutations_sync) العبارة تنتظر اكتماله. وإلا فتابع التقدم في [`system.mutations`](/ar/reference/system-tables/mutations) وأبقِ على القاموس إلى أن تصبح قيمة `is_done` مساوية لـ `1`.
+* **القاموس نسخة في الذاكرة.** يُحمَّل بالكامل عند أول استخدام، لذا يجب أن تتسع الذاكرة لجدول البحث؛ ويعرض `bytes_allocated` في [`system.dictionaries`](/ar/reference/system-tables/dictionaries) حجمه. ومع [`LIFETIME(0)`](/ar/reference/statements/create/dictionary/lifetime) لا يُحدَّث القاموس أبدًا: فإذا غيّرت الجدول المصدر بعد تحميل القاموس، فنفّذ `SYSTEM RELOAD DICTIONARY customers_dict` قبل التحديث.
+* **الجداول المنسوخة.** تُعد `dictGet` و`dictHas` دوال غير حتمية، لأن محتوى القاموس قد يختلف من خادم إلى آخر. وعلى جدول `ReplicatedMergeTree` تفشل العبارة ما لم تسمح بها عبر [`allow_nondeterministic_mutations = 1`](/ar/reference/settings/session-settings/allow-nondeterministic#allow_nondeterministic_mutations):
+
+  ```text
+  Code: 36. DB::Exception: The source storage is replicated so ALTER UPDATE/ALTER DELETE statements must use only deterministic functions. Function 'dictGet' is non-deterministic. (BAD_ARGUMENTS)
+  ```
+
+  عند تفعيل هذا الإعداد، تقع على عاتقك مسؤولية التأكد من وجود القاموس على كل نسخة متماثلة واحتوائه على البيانات نفسها. أنشئه باستخدام `ON CLUSTER` أو داخل قاعدة بيانات `Replicated`، ولا تغيّر الجدول المصدر قبل اكتمال عملية التعديل.
+* **ClickHouse Cloud.** قد يحتاج القاموس الذي يقرأ من جدول ClickHouse إلى تحديد `USER` و`PASSWORD` في مصدره. راجع الملاحظة في [مصدر القاموس ClickHouse](/ar/reference/statements/create/dictionary/sources/clickhouse).
+
+## البدائل {#alternatives}
+
+* يؤدي الجدول ذو المحرك [`Join`](/ar/reference/engines/table-engines/special/join) مع الدالة [`joinGet`](/ar/reference/functions/regular-functions/other-functions#joinGet) الغرض نفسه: `UPDATE region = joinGet('default.customers_join', 'region', customer_id)`. اكتب اسم جدول `Join` مسبوقًا باسم قاعدة البيانات التي يتبع لها. والدالة `joinGet` غير حتمية أيضًا، لذا تنطبق عليها الملاحظة المتعلقة بالجداول المنسوخة نسخًا متماثلًا.
+* تقبل عبارة [`UPDATE`](/ar/reference/statements/update) الخفيفة التعبير نفسه: `UPDATE orders SET region = dictGet('customers_dict', 'region', customer_id) WHERE dictHas('customers_dict', customer_id)`. وهي ميزة تجريبية، وتتطلب ضبط إعدادات الجدول الموضحة في صفحتها.

@@ -21,6 +21,9 @@ public:
 
 protected:
     void updateDiagnosticInfo();
+    /// The same as if `updateDiagnosticInfo` was called at the start of every row of a batch of rows
+    /// that have been read from the buffer without refilling it. The offsets are from the start of the buffer.
+    void updateDiagnosticInfoAfterBatch(size_t rows, size_t offset_of_previous_row, size_t offset_of_last_row);
     bool deserializeFieldAndPrintDiagnosticInfo(const String & col_name, const DataTypePtr & type, IColumn & column,
                                                 WriteBuffer & out, size_t file_column);
 
