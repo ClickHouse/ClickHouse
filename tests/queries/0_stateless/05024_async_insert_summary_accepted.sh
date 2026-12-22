@@ -73,7 +73,16 @@ for wait in 0 1; do
 done
 
 ${CLICKHOUSE_CLIENT} --query "SYSTEM FLUSH ASYNC INSERT QUEUE t_async_summary"
-${CLICKHOUSE_CLIENT} --query "SYSTEM FLUSH LOGS asynchronous_insert_log"
+# The table-scoped flush waits only for the batches it takes itself; a batch already being flushed lands later.
+while clickhouse_test_time_left; do
+    ${CLICKHOUSE_CLIENT} --query "SYSTEM FLUSH LOGS asynchronous_insert_log"
+    [[ $(${CLICKHOUSE_CLIENT} --query "
+        SELECT (SELECT count() FROM system.asynchronous_insert_log
+                WHERE event_date >= yesterday() AND database = currentDatabase() AND table = 't_async_summary'
+                  AND data_kind = 'Preprocessed' AND status = 'Ok') >= 4
+           AND (SELECT count() FROM t_async_summary) >= 26") == 1 ]] && break
+    sleep 0.5
+done
 ${CLICKHOUSE_CLIENT} --query "SELECT 'queued as blocks', count() FROM system.asynchronous_insert_log WHERE event_date >= yesterday() AND database = currentDatabase() AND table = 't_async_summary' AND data_kind = 'Preprocessed' AND status = 'Ok'"
 ${CLICKHOUSE_CLIENT} --query "SELECT 'total_rows', count() FROM t_async_summary"
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE t_async_summary"
