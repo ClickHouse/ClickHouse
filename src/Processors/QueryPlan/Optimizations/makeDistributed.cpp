@@ -1213,7 +1213,12 @@ void tryReplaceScatterGatherWithShuffle(QueryPlan::Node * node)
     if (!scatter_step)
         return;
 
-    auto * gather_step = typeid_cast<GatherExchangeStep *>(node->children[0]->step.get());
+    /// the scatter destroys the order, so the steps below it go below the exchange whatever the gather is sorted by
+    auto * above_gather = node;
+    while (above_gather->children[0]->children.size() == 1 && canHoistGatherThroughStep(*above_gather->children[0]->step))
+        above_gather = above_gather->children[0];
+
+    auto * gather_step = typeid_cast<GatherExchangeStep *>(above_gather->children[0]->step.get());
     if (!gather_step)
         return;
 
@@ -1221,7 +1226,7 @@ void tryReplaceScatterGatherWithShuffle(QueryPlan::Node * node)
         gather_step->getSourceBucketCount(), scatter_step->getResultBucketCount(), scatter_step->getHashCastTypes());
     shuffle_step->setStepDescription(*scatter_step);
     node->step = std::move(shuffle_step);
-    node->children = std::move(node->children[0]->children);
+    above_gather->children = std::move(above_gather->children[0]->children);
 }
 
 /// True if `column_name` reaches the step's output with its value unchanged, so a merge by it stays
