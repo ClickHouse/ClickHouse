@@ -153,6 +153,26 @@ TEST(CoordinationSettingsValidation, SnapshotLoadThreads)
     EXPECT_THROW(load("257"), DB::Exception);
 }
 
+TEST(CoordinationSettingsValidation, NuraftThreadPoolSize)
+{
+    auto load = [](const std::string & value)
+    {
+        Poco::AutoPtr<Poco::Util::XMLConfiguration> config = DB::ConfigHelper::createFromXMLString(
+            "<clickhouse><keeper_server><coordination_settings><nuraft_thread_pool_size>" + value
+            + "</nuraft_thread_pool_size></coordination_settings></keeper_server></clickhouse>");
+        DB::CoordinationSettings settings;
+        settings.loadFromConfig("keeper_server.coordination_settings", *config);
+    };
+
+    /// 0 keeps the default size, max(16, number of CPU cores).
+    EXPECT_NO_THROW(load("0"));
+    EXPECT_NO_THROW(load("1"));
+    EXPECT_NO_THROW(load("256"));
+    /// Rejected instead of exhausting the thread limit, or wrapping to 0 in the `unsigned int` of NuRaft.
+    EXPECT_THROW(load("257"), DB::Exception);
+    EXPECT_THROW(load("4294967296"), DB::Exception);
+}
+
 TEST(CoordinationSettingsValidation, CommitProfilerRequiresSamplingProfiler)
 {
     auto load = [](const std::string & xml)
@@ -2494,6 +2514,13 @@ public:
     }
 
     static size_t responsesQueueSize(const KeeperRequestDispatcher & dispatcher) { return dispatcher.responses_queue.size(); }
+
+    static int64_t requestsQueueBytes(const KeeperRequestDispatcher & dispatcher) { return dispatcher.requests_queue_bytes.load(); }
+
+    static bool tryPopRequest(KeeperRequestDispatcher & dispatcher, KeeperRequestForSession & request)
+    {
+        return dispatcher.tryPopRequest(request);
+    }
 };
 
 class KeeperDispatcherTestAccessor
@@ -3294,6 +3321,35 @@ TEST(KeeperDispatcher, FullRequestQueueWaiterGivesUpOnShutdown)
     EXPECT_LT(elapsed_ms, operation_timeout_ms / 2);
 
     dispatcher.drainAndCheckQueues(/*closed_all_connections=*/ true);
+}
+
+/// A request's queue byte cost is computed once, when it is queued, and travels with it: popping it
+/// subtracts the stored number, so requests_queue_bytes returns to zero.
+TEST(KeeperDispatcher, RequestQueueBytesUseCostStoredAtPush)
+{
+    DispatcherFixture fixture;
+    auto & dispatcher = *fixture.dispatcher;
+
+    Coordination::Requests gets;
+    for (size_t i = 0; i < 100; ++i)
+        gets.push_back(zkutil::makeGetRequest("/node_" + std::to_string(i)));
+    const auto multi_read = makeMultiRequest(gets);
+    const auto create = makeCreateRequest("/a", "data");
+    const size_t multi_read_cost = multi_read->bytesSize() + sizeof(Coordination::ZooKeeperRequest);
+    const size_t create_cost = create->bytesSize() + sizeof(Coordination::ZooKeeperRequest);
+
+    ASSERT_TRUE(dispatcher.putRequest(multi_read, /*session_id=*/ 1, /*use_xid_64=*/ false));
+    ASSERT_TRUE(dispatcher.putRequest(create, /*session_id=*/ 1, /*use_xid_64=*/ false));
+    EXPECT_EQ(RequestDispatcherAccessor::requestsQueueBytes(dispatcher), static_cast<int64_t>(multi_read_cost + create_cost));
+
+    DB::KeeperRequestForSession popped;
+    ASSERT_TRUE(RequestDispatcherAccessor::tryPopRequest(dispatcher, popped));
+    EXPECT_EQ(popped.request.get(), multi_read.get());
+    EXPECT_EQ(popped.request_bytes_cost, multi_read_cost);
+    EXPECT_EQ(RequestDispatcherAccessor::requestsQueueBytes(dispatcher), static_cast<int64_t>(create_cost));
+
+    dispatcher.drainAndCheckQueues(/*closed_all_connections=*/ true);
+    EXPECT_EQ(RequestDispatcherAccessor::requestsQueueBytes(dispatcher), 0);
 }
 
 #endif

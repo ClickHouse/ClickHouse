@@ -36,6 +36,7 @@
 #include <Interpreters/QueryMetadataCache.h>
 #include <Interpreters/RequiredSourceColumnsVisitor.h>
 #include <Interpreters/executeDDLQueryOnCluster.h>
+#include <Interpreters/getColumnsReadByExpressionsOverTable.h>
 #include <Parsers/ASTAlterQuery.h>
 #include <Parsers/ASTAssignment.h>
 #include <Parsers/ASTIdentifier.h>
@@ -43,6 +44,7 @@
 #include <Parsers/ASTIdentifier_fwd.h>
 #include <Parsers/ASTColumnDeclaration.h>
 #include <Parsers/ASTSetQuery.h>
+#include <Parsers/ASTTTLElement.h>
 #include <Disks/DiskFromAST.h>
 #include <QueryPipeline/QueryPlanResourceHolder.h>
 #include <Storages/AlterCommands.h>
@@ -897,11 +899,11 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
         {
             const auto stand_in_metadata = storage->getInMemoryMetadataPtr(getContext(), false);
             const bool has_physical_row_exists = stand_in_metadata->getColumns().has(RowExistsColumn::name);
-            /// The stand-in columns bind the sampling key of `MODIFY SAMPLE BY` as the loaded storage does,
-            /// so that it requires `SELECT` only on the columns the key reads.
+            /// The stand-in columns bind the sampling key of `MODIFY SAMPLE BY` and the columns read by the expressions
+            /// of the commands as the loaded storage does, so that they require `SELECT` only on the columns they read.
             getContext()->checkAccess(getRequiredAccess(
                 nullptr, has_physical_row_exists ? RowExistsColumnKind::Regular : RowExistsColumnKind::LightweightDeleteMarker,
-                &stand_in_metadata->getColumns()));
+                &stand_in_metadata));
         }
         /// An `Alias` asks its target whether the commands are possible, which loads a lazily loaded target, and
         /// checks `ALTER` on the target only after that, when it alters or mutates it.
@@ -1284,9 +1286,76 @@ void InterpreterAlterQuery::addRequiredAccessForModifyQuerySQLSecurity(
         required_access.emplace_back(AccessType::SET_DEFINER, definer_name);
 }
 
+ASTs InterpreterAlterQuery::getExpressionsEvaluatedByUpdate(
+    const ASTs & assignments, const ASTPtr & predicate, RowExistsColumnKind row_exists_column_kind)
+{
+    /// `_row_exists = 0` (what `DELETE FROM` becomes) reads nothing, so skip it, but only if `_row_exists` is
+    /// really the hidden delete marker. The predicate is always checked.
+    ASTs expressions;
+    for (const ASTPtr & assignment_ast : assignments)
+    {
+        const auto & assignment = assignment_ast->as<const ASTAssignment &>();
+        if (isLightweightDeleteAssignment(assignment) && row_exists_column_kind == RowExistsColumnKind::LightweightDeleteMarker)
+            continue;
+        expressions.push_back(assignment.expression());
+    }
+    if (predicate)
+        expressions.push_back(predicate);
+    return expressions;
+}
+
+ASTs InterpreterAlterQuery::getExpressionsEvaluatedByCommand(const ASTAlterCommand & command, RowExistsColumnKind row_exists_column_kind)
+{
+    switch (command.type)
+    {
+        case ASTAlterCommand::ADD_COLUMN:
+        case ASTAlterCommand::MODIFY_COLUMN:
+        {
+            if (!command.col_decl)
+                return {};
+            const auto & declaration = command.col_decl->as<const ASTColumnDeclaration &>();
+            return {declaration.getDefaultExpression(), declaration.getTTL()};
+        }
+        case ASTAlterCommand::UPDATE:
+        {
+            return getExpressionsEvaluatedByUpdate(
+                command.update_assignments->children, command.predicate ? command.predicate->ptr() : nullptr, row_exists_column_kind);
+        }
+        case ASTAlterCommand::DELETE:
+        {
+            if (!command.predicate)
+                return {};
+            return {command.predicate->ptr()};
+        }
+        case ASTAlterCommand::MODIFY_TTL:
+        {
+            ASTs expressions;
+            if (!command.ttl)
+                return expressions;
+            for (const auto & child : command.ttl->children)
+            {
+                const auto * element = child->as<ASTTTLElement>();
+                if (!element)
+                {
+                    expressions.push_back(child);
+                    continue;
+                }
+                expressions.push_back(element->ttl());
+                expressions.push_back(element->where());
+                expressions.insert(expressions.end(), element->group_by_key.begin(), element->group_by_key.end());
+                for (const auto & assignment_ast : element->group_by_assignments)
+                    expressions.push_back(assignment_ast->as<const ASTAssignment &>().expression());
+            }
+            return expressions;
+        }
+        default:
+            return {};
+    }
+}
+
 AccessRightsElements InterpreterAlterQuery::getRequiredAccess(
     const StoragePtr & storage, std::optional<RowExistsColumnKind> row_exists_column_kind_override,
-    const ColumnsDescription * stand_in_columns) const
+    const StorageMetadataHandle * stand_in_metadata) const
 {
     AccessRightsElements required_access;
     const auto & alter = query_ptr->as<ASTAlterQuery &>();
@@ -1304,6 +1373,16 @@ AccessRightsElements InterpreterAlterQuery::getRequiredAccess(
         alter.command_list->children,
         [](const auto & child) { return child->template as<ASTAlterCommand &>().sql_security != nullptr; });
 
+    /// The expressions of the commands need `SELECT` on the columns they read, otherwise e.g. `ADD COLUMN c ALIAS secret`
+    /// exposes a column the user cannot read. A column added by an earlier command of this `ALTER` does not exist yet
+    /// and is not read; `ADD COLUMN IF NOT EXISTS` does not count, the column may exist. The hosts of `ON CLUSTER` may
+    /// have other columns than this host, so its table is not consulted then. Without the storage, the stand-in of a
+    /// lazily loaded table knows the columns of the table.
+    StorageMetadataHandle metadata;
+    if (alter.cluster.empty())
+        metadata = storage ? storage->getInMemoryMetadataPtr(getContext(), /*bypass_metadata_cache=*/ false)
+                           : (stand_in_metadata ? *stand_in_metadata : StorageMetadataHandle{});
+    NameSet columns_added_by_statement;
     for (const auto & child : alter.command_list->children)
     {
         const auto & command = child->as<ASTAlterCommand &>();
@@ -1325,10 +1404,22 @@ AccessRightsElements InterpreterAlterQuery::getRequiredAccess(
             /// The hosts of `ON CLUSTER` may apply the key without the user, depending on their own server settings.
             if (alter.cluster.empty())
                 addRequiredSelectForSamplingKey(
-                    required_access, command, alter.getDatabase(), alter.getTable(), storage, stand_in_columns, getContext());
+                    required_access, command, alter.getDatabase(), alter.getTable(), storage,
+                    stand_in_metadata ? &(*stand_in_metadata)->getColumns() : nullptr, getContext());
             else
                 required_access.emplace_back(AccessType::SELECT, alter.getDatabase(), alter.getTable());
         }
+
+        if (const ASTs expressions = getExpressionsEvaluatedByCommand(command, row_exists_column_kind); !expressions.empty())
+        {
+            const Names columns_read = getColumnsReadByExpressionsOverTable(
+                expressions, StorageID(alter.getDatabase(), alter.getTable()), metadata, getContext(), columns_added_by_statement);
+            if (!columns_read.empty())
+                required_access.emplace_back(AccessType::SELECT, alter.getDatabase(), alter.getTable(), columns_read);
+        }
+
+        if (command.type == ASTAlterCommand::ADD_COLUMN && !command.if_not_exists && command.col_decl)
+            columns_added_by_statement.insert(command.col_decl->as<const ASTColumnDeclaration &>().name);
     }
 
     if (!alter.cluster.empty() && DiskFromAST::usesCustomDisk(alter.command_list->ptr(), getContext()))

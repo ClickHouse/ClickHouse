@@ -13,7 +13,7 @@ namespace DB
 class AccessRightsElements;
 class ASTAlterCommand;
 class ASTAlterQuery;
-class ColumnsDescription;
+class StorageMetadataHandle;
 
 
 /** Allows you add or remove a column in the table.
@@ -50,6 +50,11 @@ public:
     /// Returns unknown when the target storage is not available on the submitting host.
     static RowExistsColumnKind getRowExistsColumnKind(const StoragePtr & storage, const ContextPtr & context_);
 
+    /// The parts of an `UPDATE` that are evaluated over the table: the assigned values, except the
+    /// `_row_exists = 0` delete marker, and the `WHERE` condition.
+    static ASTs getExpressionsEvaluatedByUpdate(
+        const ASTs & assignments, const ASTPtr & predicate, RowExistsColumnKind row_exists_column_kind);
+
     void extendQueryLogElemImpl(QueryLogElement & elem, const ASTPtr & ast, ContextPtr context) const override;
 
     [[nodiscard]] bool supportsTransactions() const override { return true; }
@@ -62,15 +67,20 @@ public:
     void setSkipAccessCheck(bool skip) { skip_access_check = skip; }
 
 private:
-    /// `row_exists_column_kind` overrides the kind derived from `storage`. Without `storage`, `stand_in_columns`
-    /// (the columns of an unloaded lazily loaded table) bind the column names the access depends on.
+    /// `row_exists_column_kind` overrides the kind derived from `storage`. Without `storage`, `stand_in_metadata`
+    /// (the metadata of an unloaded lazily loaded table) binds the column names the access depends on.
     [[nodiscard]] AccessRightsElements getRequiredAccess(
         const StoragePtr & storage, std::optional<RowExistsColumnKind> row_exists_column_kind = {},
-        const ColumnsDescription * stand_in_columns = nullptr) const;
+        const StorageMetadataHandle * stand_in_metadata = nullptr) const;
 
     /// Adds the grants `processSQLSecurityOption` demands for the view's stored SQL security, so replacing the
     /// body of a `DEFINER` or `NONE` view takes the same authority as declaring that security in the first place.
     void addRequiredAccessForModifyQuerySQLSecurity(AccessRightsElements & required_access, const StoragePtr & storage) const;
+
+    /// The expressions that `command` evaluates over the table: the `DEFAULT` / `ALIAS` / `MATERIALIZED` / `TTL`
+    /// expressions of a column, the assigned values and the condition of `UPDATE`, the condition of `DELETE`,
+    /// and the parts of `MODIFY TTL`. They need `SELECT` on the columns they read.
+    static ASTs getExpressionsEvaluatedByCommand(const ASTAlterCommand & command, RowExistsColumnKind row_exists_column_kind);
 
     BlockIO executeToTable(const ASTAlterQuery & alter);
 

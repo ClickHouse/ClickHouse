@@ -17,6 +17,7 @@
 #include <Interpreters/InterpreterUpdateQuery.h>
 #include <Interpreters/MutationsInterpreter.h>
 #include <Interpreters/executeDDLQueryOnCluster.h>
+#include <Interpreters/getColumnsReadByExpressionsOverTable.h>
 #include <Parsers/parseQuery.h>
 #include <Parsers/ParserAlterQuery.h>
 #include <Parsers/ParserUpdateQuery.h>
@@ -102,6 +103,17 @@ BlockIO InterpreterDeleteQuery::execute()
     /// The right on the table itself is checked above, but an `Alias` loads a lazily loaded target when it is asked
     /// the engine facts below, and checks the rights on the target only when it mutates it.
     checkAccessBeforeLoadingLazyTable(table, table_id, getContext(), {AccessType::ALTER_DELETE});
+
+    /// Deleting by a column reveals its values, so it needs `SELECT` on it. Checked here so that every path below is covered.
+    /// The hosts of `ON CLUSTER` may have other columns than this host, so its table is not consulted then.
+    const Names columns_read = getColumnsReadByExpressionsOverTable(
+        {delete_query.predicate},
+        table_id,
+        delete_query.cluster.empty() ? table->getInMemoryMetadataPtr(getContext(), /*bypass_metadata_cache=*/ false) : StorageMetadataHandle{},
+        getContext());
+    if (!columns_read.empty())
+        getContext()->checkAccess(AccessType::SELECT, table_id, columns_read);
+
     checkStorageSupportsTransactionsIfNeeded(table, getContext());
     if (table->isStaticStorage())
         throw Exception(ErrorCodes::TABLE_IS_PERMANENTLY_READ_ONLY, "Table is read-only");
@@ -172,7 +184,11 @@ BlockIO InterpreterDeleteQuery::execute()
         mut_command.type = MutationCommand::Type::DELETE;
         auto alter_command = make_intrusive<ASTAlterCommand>();
         alter_command->type = ASTAlterCommand::DELETE;
-        alter_command->predicate = alter_command->children.emplace_back(delete_query.predicate->clone()).get();
+        /// Qualify the right side of `IN` with the database, as the other mutation paths do.
+        ASTPtr predicate = delete_query.predicate->clone();
+        AddDefaultDatabaseVisitor visitor(getContext(), table_id.getDatabaseName());
+        visitor.visit(predicate);
+        alter_command->predicate = alter_command->children.emplace_back(std::move(predicate)).get();
         mut_command.ast_text = alter_command->formatWithSecretsOneLine();
         mut_command.max_parser_depth = settings[Setting::max_parser_depth];
         mut_command.max_parser_backtracks = settings[Setting::max_parser_backtracks];
