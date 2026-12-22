@@ -11,12 +11,15 @@
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/SortNode.h>
 #include <Analyzer/Utils.h>
+#include <Common/DateLUTImpl.h>
 #include <Common/FieldAccurateComparison.h>
 #include <Common/NaNUtils.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Common/assert_cast.h>
 #include <Core/AccurateComparison.h>
 #include <Core/Settings.h>
+#include <DataTypes/DataTypeDateTime.h>
 #include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeDynamic.h>
 #include <DataTypes/DataTypeLowCardinality.h>
@@ -624,6 +627,24 @@ static std::optional<Field> tryConvertToColumnType(const ConstantNode * constant
     auto converted = tryConvertFieldToTypeExact(constant_node->getValue(), *expr_type, from_type.get());
     if (converted.isNull() || isParsedDifferentlyByComparison(constant_node, expr_type, converted, context))
         return std::nullopt;
+
+    /// A round trip proves that the date maps to the timestamp, but another date can map to it too.
+    /// In Pacific/Apia, 2011-12-30 and 2011-12-31 start at the same instant. Keep the original
+    /// comparison if the converted bound cannot distinguish adjacent dates.
+    const auto date_type = removeLowCardinalityAndNullable(expr_type);
+    const auto timestamp_type = removeLowCardinalityAndNullable(from_type);
+    if (isDateOrDate32(date_type) && isDateTimeOrDateTime64(timestamp_type))
+    {
+        const auto & time_zone = isDateTime(timestamp_type)
+            ? assert_cast<const DataTypeDateTime &>(*timestamp_type).getTimeZone()
+            : assert_cast<const DataTypeDateTime64 &>(*timestamp_type).getTimeZone();
+        const auto day = isDate(date_type)
+            ? static_cast<Int32>(converted.safeGet<UInt64>())
+            : static_cast<Int32>(converted.safeGet<Int64>());
+        const auto start = time_zone.fromDayNum(ExtendedDayNum(day));
+        if (time_zone.fromDayNum(ExtendedDayNum(day - 1)) == start || time_zone.fromDayNum(ExtendedDayNum(day + 1)) == start)
+            return std::nullopt;
+    }
 
     return converted;
 }
