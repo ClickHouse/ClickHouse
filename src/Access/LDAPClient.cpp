@@ -558,6 +558,20 @@ LDAPClient::SearchResults LDAPClient::search(const SearchParams & search_params)
                 char * matched_msg = nullptr;
                 char * error_msg = nullptr;
 
+                SCOPE_EXIT({
+                    if (matched_msg)
+                    {
+                        ldap_memfree(matched_msg);
+                        matched_msg = nullptr;
+                    }
+
+                    if (error_msg)
+                    {
+                        ldap_memfree(error_msg);
+                        error_msg = nullptr;
+                    }
+                });
+
                 handleError(ldap_parse_result(handle, msg, &rc, &matched_msg, &error_msg, nullptr, nullptr, 0));
 
                 if (rc != LDAP_SUCCESS)
