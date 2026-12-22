@@ -894,9 +894,10 @@ def test_nats_overloaded_insert(nats_cluster):
             values.append("({i}, {i})".format(i=i))
         values = ",".join(values)
 
+        # Synchronous: a timed-out async insert wait would make the retry publish the rows a second time.
         instance.query_with_retry(
             "INSERT INTO test.nats_overload VALUES {}".format(values),
-            settings={"receive_timeout": 600},
+            settings={"receive_timeout": 600, "async_insert": 0},
         )
 
     threads = []
