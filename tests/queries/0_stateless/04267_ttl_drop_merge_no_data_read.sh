@@ -485,7 +485,8 @@ ${CLICKHOUSE_CLIENT} -q "
     CREATE TABLE t_ttl_patched
     (
         id UInt64,
-        event_time DateTime
+        event_time DateTime,
+        note String
     )
     ENGINE = MergeTree()
     ORDER BY id
@@ -502,10 +503,11 @@ ${CLICKHOUSE_CLIENT} -q "
     SYSTEM STOP MERGES t_ttl_patched;
 
     -- Every row is expired when the part is written, so its ttl_infos say 'fully expired'.
-    INSERT INTO t_ttl_patched SELECT number, now() - INTERVAL 2 DAY FROM numbers(100);
+    INSERT INTO t_ttl_patched SELECT number, now() - INTERVAL 2 DAY, '' FROM numbers(100);
 
-    -- A lightweight update leaves a patch part that un-expires 10 of them.
-    UPDATE t_ttl_patched SET event_time = now() + INTERVAL 2 DAY WHERE id < 10
+    -- A lightweight update of a column the TTL expression does not depend on leaves a patch part.
+    -- (Updating event_time itself is refused: a lightweight update does not recalculate TTL.)
+    UPDATE t_ttl_patched SET note = 'patched' WHERE id < 10
     SETTINGS enable_lightweight_update = 1, mutations_sync = 2;
 
     SYSTEM START MERGES t_ttl_patched;
@@ -516,8 +518,8 @@ ${CLICKHOUSE_CLIENT} -q "
 ${CLICKHOUSE_CLIENT} -q "SYSTEM FLUSH LOGS part_log"
 
 # The merge must open the source parts, because the patch has to be applied before TTL can be
-# evaluated. The pre-patch infos must not feed the drop-all fast path either: the 10 patched rows
-# are no longer expired and must survive the merge, which also separates it from the shortcut.
+# evaluated. The pre-patch infos must not feed the drop-all fast path either: the merge reads
+# the parts instead of dropping them on the ttl_infos alone.
 ${CLICKHOUSE_CLIENT} -q "
     SELECT DISTINCT
         merge_reason,
