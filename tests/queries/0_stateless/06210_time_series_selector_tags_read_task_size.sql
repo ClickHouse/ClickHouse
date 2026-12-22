@@ -60,16 +60,16 @@ INSERT INTO ts_g1024 (metric_name, tags, samples) VALUES ('foo', map('env', 'pro
 INSERT INTO ts_g3000 (metric_name, tags, samples) VALUES ('foo', map('env', 'prod'), [(toDateTime64(100, 3), 1)]);
 INSERT INTO ts_g16384 (metric_name, tags, samples) VALUES ('foo', map('env', 'prod'), [(toDateTime64(100, 3), 1)]);
 
-SELECT count() FROM timeSeriesSelector(ts_g8192, 'foo', 0, 1000, 'timestamp_and_value')
+SELECT count() FROM timeSeriesSelector(ts_g8192, 'foo', min_time = 0, max_time = 1000, return_columns = 'timestamp_and_value', store_tags_in_context = true)
 SETTINGS log_comment = '06210g_8192';
 
-SELECT count() FROM timeSeriesSelector(ts_g1024, 'foo', 0, 1000, 'timestamp_and_value')
+SELECT count() FROM timeSeriesSelector(ts_g1024, 'foo', min_time = 0, max_time = 1000, return_columns = 'timestamp_and_value', store_tags_in_context = true)
 SETTINGS log_comment = '06210g_1024';
 
-SELECT count() FROM timeSeriesSelector(ts_g3000, 'foo', 0, 1000, 'timestamp_and_value')
+SELECT count() FROM timeSeriesSelector(ts_g3000, 'foo', min_time = 0, max_time = 1000, return_columns = 'timestamp_and_value', store_tags_in_context = true)
 SETTINGS log_comment = '06210g_3000';
 
-SELECT count() FROM timeSeriesSelector(ts_g16384, 'foo', 0, 1000, 'timestamp_and_value')
+SELECT count() FROM timeSeriesSelector(ts_g16384, 'foo', min_time = 0, max_time = 1000, return_columns = 'timestamp_and_value', store_tags_in_context = true)
 SETTINGS log_comment = '06210g_16384';
 
 SYSTEM FLUSH LOGS query_log, text_log;
