@@ -262,6 +262,7 @@ ContextMutablePtr StorageInMemoryMetadata::getSQLSecurityOverriddenContext(Conte
     auto changed_settings = context->getSettingsRef().changes();
     /// Invoker filters must not be injected into a DEFINER/NONE body.
     changed_settings.removeSetting("additional_table_filters");
+    changed_settings.removeSetting("additional_result_filter");
     changed_settings.removeSetting("cluster_table_function_pushed_down_filter");
     /// Only the definer decides how much a view shows about the rows it hides.
     changed_settings.removeSetting("sql_security_view_isolation");
@@ -593,8 +594,22 @@ ColumnDependencies StorageInMemoryMetadata::getColumnDependencies(
 
     for (const auto & projection : getProjections())
     {
-        if (has_dependency(projection.name, ColumnDependency::PROJECTION))
-            add_dependent_columns(projection.getRequiredColumns(), projections_columns, true);
+        if (!has_dependency(projection.name, ColumnDependency::PROJECTION))
+            continue;
+
+        /// A projection can require a subcolumn (`j.a`) of an updated column (`j`). Its new value is taken from
+        /// the updated column, so that column is the dependency; reading the subcolumn would give the old value.
+        Names required_columns;
+        for (const auto & column : projection.getRequiredColumns())
+        {
+            auto column_in_storage = getColumns().tryGetColumnOrSubcolumn(GetColumnsOptions::All, column);
+            String name_in_storage = column_in_storage ? column_in_storage->getNameInStorage() : column;
+            if (updated_columns.contains(name_in_storage))
+                required_columns.push_back(std::move(name_in_storage));
+            else
+                required_columns.push_back(column);
+        }
+        add_dependent_columns(required_columns, projections_columns, true);
     }
 
     auto add_for_rows_ttl = [&](const auto & expression, auto & to_set)
