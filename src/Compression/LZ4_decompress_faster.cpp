@@ -304,7 +304,7 @@ bool decompress(const char * const source, char * const dest, size_t source_size
         /// 15 in the token is not predictable, so one more byte of the length is added without a branch.
         /// It is inside the block: see `ip_match_limit`. Only 15 and 255 give the sum of 270: one comparison.
         const size_t extra = *ip;
-        const size_t has_extra = length == 15;
+        const ssize_t has_extra = length == 15;
         if (unlikely(length + extra == 15 + 255))
         {
             if (unlikely(!readLongLength(ip, ip_end, length)))
@@ -312,7 +312,7 @@ bool decompress(const char * const source, char * const dest, size_t source_size
         }
         else
         {
-            length += extra & (0 - has_extra);
+            length += extra & static_cast<size_t>(-has_extra);
             ip += has_extra;
         }
         length += 4;
