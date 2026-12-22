@@ -19,7 +19,7 @@ ${CLICKHOUSE_CLIENT} -q "
     GRANT CREATE TABLE ON ${db}.* TO ${user};
     GRANT KAFKA ON *.* TO ${user};
 
-    CREATE TABLE ${db}.kafka_src (id UInt64) ENGINE = Kafka
+    CREATE TABLE ${db}.kafka_src (id UInt64) ENGINE = Kafka1
         SETTINGS kafka_broker_list = 'localhost:9092', kafka_topic_list = 'topic',
                  kafka_group_name = 'group', kafka_format = 'CSV', kafka_sasl_password = 'secret';
 

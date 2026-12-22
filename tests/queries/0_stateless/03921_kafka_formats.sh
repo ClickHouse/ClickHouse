@@ -46,7 +46,7 @@ done | timeout 30 rpk topic produce $KAFKA_TOPIC_JSON --brokers $KAFKA_BROKER > 
 
 $CLICKHOUSE_CLIENT -q "
     CREATE TABLE ${CLICKHOUSE_TEST_UNIQUE_NAME}_json_kafka (a UInt64, b String)
-    ENGINE = Kafka
+    ENGINE = Kafka1
     SETTINGS kafka_broker_list = '$KAFKA_BROKER',
              kafka_topic_list = '$KAFKA_TOPIC_JSON',
              kafka_group_name = '${CLICKHOUSE_TEST_UNIQUE_NAME}_json_group',
@@ -71,7 +71,7 @@ done | timeout 30 rpk topic produce $KAFKA_TOPIC_CSV --brokers $KAFKA_BROKER > /
 
 $CLICKHOUSE_CLIENT -q "
     CREATE TABLE ${CLICKHOUSE_TEST_UNIQUE_NAME}_csv_kafka (a UInt64, b String)
-    ENGINE = Kafka
+    ENGINE = Kafka1
     SETTINGS kafka_broker_list = '$KAFKA_BROKER',
              kafka_topic_list = '$KAFKA_TOPIC_CSV',
              kafka_group_name = '${CLICKHOUSE_TEST_UNIQUE_NAME}_csv_group',
@@ -96,7 +96,7 @@ done | timeout 30 rpk topic produce $KAFKA_TOPIC_TSV --brokers $KAFKA_BROKER > /
 
 $CLICKHOUSE_CLIENT -q "
     CREATE TABLE ${CLICKHOUSE_TEST_UNIQUE_NAME}_tsv_kafka (a UInt64, b String)
-    ENGINE = Kafka
+    ENGINE = Kafka1
     SETTINGS kafka_broker_list = '$KAFKA_BROKER',
              kafka_topic_list = '$KAFKA_TOPIC_TSV',
              kafka_group_name = '${CLICKHOUSE_TEST_UNIQUE_NAME}_tsv_group',

@@ -70,8 +70,7 @@ def create_kafka2_table(topic_name, suffix):
         ENGINE = Kafka('{instance.cluster.kafka_host}:19092', '{topic_name}', '{topic_name}_cg', 'JSONEachRow', '\\n')
         SETTINGS kafka_keeper_path = '/clickhouse/test/{suffix}',
                  kafka_replica_name = 'r1',
-                 kafka_flush_interval_ms = 500
-        SETTINGS allow_kafka_offsets_storage_in_keeper = 1;
+                 kafka_flush_interval_ms = 500;
 
         CREATE TABLE test.dst_{suffix} (key UInt64, value UInt64)
         ENGINE = MergeTree() ORDER BY key;
@@ -200,7 +199,6 @@ def test_kafka2_partition_of_recreated_topic(kafka_cluster):
                      kafka_replica_name = 'r1',
                      kafka_flush_interval_ms = 500,
                      kafka_consumers_pool_ttl_ms = 600000
-            SETTINGS allow_kafka_offsets_storage_in_keeper = 1
             """
         )
         produce(kafka_cluster, topic_a, 1, 1)

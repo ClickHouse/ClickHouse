@@ -9,7 +9,7 @@
 #include <Storages/Kafka/Clients/Partitioner.h>
 #include <Storages/Kafka/KafkaOAuthBearerOIDC.h>
 #include <Storages/Kafka/KafkaSettings.h>
-#include <Storages/Kafka/StorageKafka.h>
+#include <Storages/Kafka/StorageKafka1.h>
 #include <Storages/Kafka/StorageKafka2.h>
 #include <Storages/Kafka/StorageKafkaUtils.h>
 #include <Interpreters/Context.h>
@@ -1834,7 +1834,7 @@ KafkaConfigLoader::getConsumerConfiguration(TKafkaStorage & storage, const Consu
 }
 
 template KafkaConfigLoader::ConsumerConfiguration
-KafkaConfigLoader::getConsumerConfiguration<StorageKafka>(StorageKafka & storage, const ConsumerConfigParams & params);
+KafkaConfigLoader::getConsumerConfiguration<StorageKafka1>(StorageKafka1 & storage, const ConsumerConfigParams & params);
 template KafkaConfigLoader::ConsumerConfiguration
 KafkaConfigLoader::getConsumerConfiguration<StorageKafka2>(StorageKafka2 & storage, const ConsumerConfigParams & params);
 
@@ -1931,7 +1931,7 @@ KafkaConfigLoader::getProducerConfiguration(TKafkaStorage & storage, const Produ
 }
 
 template KafkaConfigLoader::ProducerConfiguration
-KafkaConfigLoader::getProducerConfiguration<StorageKafka>(StorageKafka & storage, const ProducerConfigParams & params);
+KafkaConfigLoader::getProducerConfiguration<StorageKafka1>(StorageKafka1 & storage, const ProducerConfigParams & params);
 template KafkaConfigLoader::ProducerConfiguration
 KafkaConfigLoader::getProducerConfiguration<StorageKafka2>(StorageKafka2 & storage, const ProducerConfigParams & params);
 

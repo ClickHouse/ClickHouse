@@ -35,13 +35,13 @@ using LoggerPtr = std::shared_ptr<Poco::Logger>;
 ///
 /// The object lives as long as the table. The group consumer inside is created on first use and
 /// closed when the consumer is not used for a while (see `kafka_consumers_pool_ttl_ms`).
-class KafkaConsumer : public IKafkaExceptionInfoSink
+class KafkaConsumer1 : public IKafkaExceptionInfoSink
 {
 public:
     using Stat = StorageKafkaUtils::ConsumerStatistics;
     using GroupConsumerPtr = std::shared_ptr<Kafka::GroupConsumer>;
 
-    KafkaConsumer(
+    KafkaConsumer1(
         LoggerPtr log_,
         size_t max_batch_size,
         size_t poll_timeout_,
@@ -51,7 +51,7 @@ public:
         size_t skip_bytes_ = 0
     );
 
-    ~KafkaConsumer() override;
+    ~KafkaConsumer1() override;
 
     /// `statistics_interval` is how often the statistics JSON for `system.kafka_consumers` is
     /// refreshed; zero disables it.
@@ -177,7 +177,7 @@ private:
     struct CallbackLink
     {
         std::mutex mutex;
-        KafkaConsumer * owner = nullptr;
+        KafkaConsumer1 * owner = nullptr;
     };
 
     mutable std::mutex statistics_mutex;

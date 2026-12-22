@@ -36,7 +36,7 @@ seq 1 10 | timeout 30 rpk topic produce "$topic" --brokers "$broker" > /dev/null
 
 $CLICKHOUSE_CLIENT -q "
     CREATE TABLE ${name}_dst (id UInt64) ENGINE = Null;
-    CREATE TABLE ${name}_kafka (id UInt64) ENGINE = Kafka
+    CREATE TABLE ${name}_kafka (id UInt64) ENGINE = Kafka1
         SETTINGS kafka_broker_list = '${broker}', kafka_topic_list = '${topic}', kafka_group_name = '${name}',
                  kafka_format = 'Protobuf', kafka_schema = '${name}_missing.proto:M';
     CREATE MATERIALIZED VIEW ${name}_mv TO ${name}_dst AS SELECT id FROM ${name}_kafka;"

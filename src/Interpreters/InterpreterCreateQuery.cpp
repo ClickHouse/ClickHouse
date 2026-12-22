@@ -172,6 +172,7 @@ namespace Setting
     extern const SettingsSQLSecurityType default_streaming_table_sql_security;
     extern const SettingsSQLSecurityType default_normal_view_sql_security;
     extern const SettingsDefaultTableEngine default_table_engine;
+    extern const SettingsUInt64 default_kafka_implementation;
     extern const SettingsDefaultTableEngine default_temporary_table_engine;
     extern const SettingsString default_view_definer;
     extern const SettingsBool flatten_nested;
@@ -1443,6 +1444,17 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
 
     /// Set the table engine if it was not specified explicitly.
     setEngine(create);
+
+    /// Persist the choice before sending the definition to other replicas. Old metadata must
+    /// retain its original meaning, including when supplied by a full ATTACH statement.
+    if (mode == LoadingStrictnessLevel::CREATE && create.storage && create.storage->engine
+        && create.storage->engine->name == "Kafka")
+    {
+        const auto implementation = getContext()->getSettingsRef()[Setting::default_kafka_implementation].value;
+        if (implementation != 1 && implementation != 2)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "default_kafka_implementation must be 1 or 2, got {}", implementation);
+        create.storage->engine->name = implementation == 1 ? "Kafka1" : "Kafka2";
+    }
 
     /// The inner tables of a view are bound by name, but `RESTORE` rebuilds them from the view's definition,
     /// so a user-supplied one would store inner definitions that nothing validated. After `setEngine`, which

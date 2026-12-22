@@ -28,7 +28,7 @@
 #include "config.h"
 
 #if USE_KAFKA
-#    include <Storages/Kafka/KafkaConsumer.h>
+#    include <Storages/Kafka/KafkaConsumer1.h>
 #    include <Common/logger_useful.h>
 #endif
 
@@ -3169,7 +3169,7 @@ TEST(KafkaEngineConsumer, APollThatBringsOnlyAnErrorOfABrokerKeepsWhatTheBlockHa
 
     const std::atomic<bool> stopped{false};
     const std::atomic<bool> cancelled{false};
-    DB::KafkaConsumer consumer(
+    DB::KafkaConsumer1 consumer(
         getLogger("KafkaEngineConsumerTest"),
         /* max_batch_size = */ 100,
         /* poll_timeout_ = */ 1,

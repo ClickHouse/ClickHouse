@@ -105,12 +105,15 @@ produce_messages
 # Reads the topic with a table of its own and shows what the table gives.
 read_topic()
 {
-    local name=$1 more_settings=$2
+    local name=$1 more_settings=$2 engine=Kafka1
+    if [[ "$name" == kafka2 ]]; then
+        engine=Kafka2
+    fi
     local table="${CLICKHOUSE_TEST_UNIQUE_NAME}_${name}"
 
-    $CLICKHOUSE_CLIENT --allow_kafka_offsets_storage_in_keeper 1 -q "
+    $CLICKHOUSE_CLIENT -q "
         CREATE TABLE ${table} (id UInt64, data String)
-        ENGINE = Kafka
+        ENGINE = $engine
         SETTINGS kafka_broker_list = '$KAFKA_BROKER',
                  kafka_topic_list = '$KAFKA_TOPIC',
                  kafka_group_name = '${KAFKA_GROUP}_${name}',

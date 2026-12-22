@@ -1,6 +1,7 @@
 #include <Storages/Kafka/StorageKafkaUtils.h>
 
 
+#include <Core/ServerUUID.h>
 #include <Core/Settings.h>
 #include <Core/UUID.h>
 #include <DataTypes/DataTypeArray.h>
@@ -27,7 +28,7 @@
 #include <Storages/IStorage.h>
 #include <Storages/Kafka/KafkaConfigLoader.h>
 #include <Storages/Kafka/KafkaSettings.h>
-#include <Storages/Kafka/StorageKafka.h>
+#include <Storages/Kafka/StorageKafka1.h>
 #include <Storages/Kafka/StorageKafka2.h>
 #include <Storages/NamedCollectionsHelpers.h>
 #include <Storages/StorageFactory.h>
@@ -61,7 +62,6 @@ namespace DB
 {
 namespace Setting
 {
-    extern const SettingsBool allow_kafka_offsets_storage_in_keeper;
     extern const SettingsBool kafka_disable_num_consumers_limit;
 }
 
@@ -98,7 +98,6 @@ namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
-    extern const int SUPPORT_IS_DISABLED;
 }
 
 
@@ -330,33 +329,37 @@ void registerStorageKafka(StorageFactory & factory)
         const auto has_keeper_path = (*kafka_settings)[KafkaSetting::kafka_keeper_path].changed && !(*kafka_settings)[KafkaSetting::kafka_keeper_path].value.empty();
         const auto has_replica_name = (*kafka_settings)[KafkaSetting::kafka_replica_name].changed && !(*kafka_settings)[KafkaSetting::kafka_replica_name].value.empty();
 
-        if (!has_keeper_path && !has_replica_name)
+        /// Before versioned engine names, the Keeper settings were the only indication that
+        /// a stored Kafka definition used Kafka2. Preserve its offsets on reload.
+        if (args.engine_name == "Kafka1" || (args.engine_name == "Kafka" && !has_keeper_path && !has_replica_name))
         {
+            if (has_keeper_path || has_replica_name)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Kafka1 does not support storing offsets in Keeper. Use Kafka2 instead");
             const auto & partition_num_str = (*kafka_settings)[KafkaSetting::kafka_partition_shard_num].value;
             const auto shard_count_val = (*kafka_settings)[KafkaSetting::kafka_shard_count].value;
             if (!partition_num_str.empty() || shard_count_val > 0)
                 throw Exception(
                     ErrorCodes::BAD_ARGUMENTS,
-                    "'kafka_partition_shard_num' and 'kafka_shard_count' are only supported with StorageKafka2 "
-                    "(requires 'kafka_keeper_path' and 'kafka_replica_name' to be set)");
+                    "'kafka_partition_shard_num' and 'kafka_shard_count' are only supported with Kafka2");
 
-            auto storage = std::make_shared<StorageKafka>(
+            auto storage = std::make_shared<StorageKafka1>(
                 args.table_id, args.getContext(), args.columns, args.comment, std::move(kafka_settings), collection_name);
             storage->setDefinerKeyFromNamedCollection(collection_name, definer_key_from_named_collection);
             return storage;
         }
 
-        if (isFreshDefinition(args.mode)
-            && !args.getLocalContext()->getSettingsRef()[Setting::allow_kafka_offsets_storage_in_keeper])
-            throw Exception(
-                ErrorCodes::SUPPORT_IS_DISABLED,
-                "Storing the Kafka offsets in Keeper is experimental. Set `allow_kafka_offsets_storage_in_keeper` setting "
-                "to enable it");
-
-        if (!has_keeper_path || !has_replica_name)
+        if (has_keeper_path != has_replica_name)
             throw Exception(
                 ErrorCodes::BAD_ARGUMENTS,
                 "To store committed offsets in Keeper both kafka_keeper_path and kafka_replica_name must be specified");
+
+        if (!has_keeper_path)
+        {
+            if (args.table_id.uuid == UUIDHelpers::Nil)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Kafka2 requires kafka_keeper_path and kafka_replica_name for tables without a UUID");
+            (*kafka_settings)[KafkaSetting::kafka_keeper_path] = "/clickhouse/kafka/" + toString(args.table_id.uuid);
+            (*kafka_settings)[KafkaSetting::kafka_replica_name] = toString(ServerUUID::get());
+        }
 
         const auto is_on_cluster = args.getLocalContext()->isDDLOrOnClusterInternal();
         const auto is_replicated_database = args.getLocalContext()->isDDLOrOnClusterInternal()
@@ -431,17 +434,22 @@ void registerStorageKafka(StorageFactory & factory)
         return storage;
     };
 
+    const StorageFactory::StorageFeatures features{
+        .supports_settings = true,
+        .parses_background_data_as_definer = true,
+        .source_access_type = AccessTypeObjects::Source::KAFKA,
+        .named_collection_argument = true,
+        .has_builtin_setting_fn = KafkaSettings::hasBuiltin,
+    };
+    factory.registerStorage("Kafka1", creator_fn, kafkaSecretArguments(), features,
+        Documentation{.description = "Kafka table engine that stores offsets in Kafka.", .related = {"Kafka", "Kafka2"}});
+    factory.registerStorage("Kafka2", creator_fn, kafkaSecretArguments(), features,
+        Documentation{.description = "Kafka table engine that stores offsets in ClickHouse Keeper.", .related = {"Kafka", "Kafka1"}});
     factory.registerStorage(
         "Kafka",
         creator_fn,
         kafkaSecretArguments(),
-        StorageFactory::StorageFeatures{
-            .supports_settings = true,
-            .parses_background_data_as_definer = true,
-            .source_access_type = AccessTypeObjects::Source::KAFKA,
-            .named_collection_argument = true,
-            .has_builtin_setting_fn = KafkaSettings::hasBuiltin,
-        },
+        features,
         Documentation{
             .description = R"DOCS_MD(
 # Kafka table engine
@@ -455,6 +463,13 @@ If you're on ClickHouse Cloud, we recommend using [ClickPipes](/integrations/cli
 - Process streams as they become available.
 
 ## Creating a table {#creating-a-table}
+
+`CREATE TABLE ... ENGINE = Kafka` saves the engine name as `Kafka2` by default. `Kafka2` requires ClickHouse Keeper.
+To store offsets in Kafka, specify `ENGINE = Kafka1` or set `default_kafka_implementation = 1` before creating the table.
+An explicit `Kafka1` or `Kafka2` overrides the setting. `SHOW CREATE TABLE` shows the saved engine name.
+
+Existing tables keep their original behavior on restart or `ATTACH`. A stored `Kafka` definition uses `Kafka1`
+unless it already specifies `kafka_keeper_path` and `kafka_replica_name`, in which case it continues to use `Kafka2`.
 
 ```sql
 CREATE TABLE [IF NOT EXISTS] [db.]table_name [ON CLUSTER cluster]
@@ -543,8 +558,8 @@ Note: Kafka brokers must be configured with `broker.rack` and `replica.selector.
 - `kafka_compression_codec` — Compression codec used for producing messages. Supported: empty string, `none`, `gzip`, `snappy`, `lz4`, `zstd`. In case of empty string the compression codec is not set by the table, thus the value from the config files is used, and without it the messages are not compressed. Default: empty string.
 - `kafka_compression_level` — Compression level parameter for algorithm selected by kafka_compression_codec. Higher values will result in better compression at the cost of more CPU usage. Usable range is algorithm-dependent: `[0-9]` for `gzip`; `[0-12]` for `lz4`; only `0` for `snappy`; `[0-12]` for `zstd`; `-1` = codec-dependent default compression level. Default: `-1`.
 - `kafka_map_virtual_columns_on_write` — If enabled, columns with special names `_key`, `_timestamp`, `_headers.name` and `_headers.value` in the table schema are mapped to the corresponding Kafka message metadata on `INSERT` and are excluded from the message payload. See [Mapping columns to Kafka message metadata](#mapping-columns-to-kafka-message-metadata). Default: `false`.
-- `kafka_partition_shard_num` — The current shard number for static partition-to-shard affinity. Must be between 1 and `kafka_shard_count` inclusive. Partitions are assigned by the formula `partition_id % kafka_shard_count == kafka_partition_shard_num - 1`. Supports macro expansion (e.g., `'{shard}'`). Must be used together with `kafka_shard_count`. Only supported with StorageKafka2 (requires `kafka_keeper_path` and `kafka_replica_name`). Default: `''` (disabled).
-- `kafka_shard_count` — Total number of shards participating in consumption. Used together with `kafka_partition_shard_num` to statically assign partitions. Must be used together with `kafka_partition_shard_num`. Only supported with StorageKafka2. Default: `0` (disabled).
+- `kafka_partition_shard_num` — The current shard number for static partition-to-shard affinity. Must be between 1 and `kafka_shard_count` inclusive. Partitions are assigned by the formula `partition_id % kafka_shard_count == kafka_partition_shard_num - 1`. Supports macro expansion (e.g., `'{shard}'`). Must be used together with `kafka_shard_count`. Only supported with `Kafka2`. Default: `''` (disabled).
+- `kafka_shard_count` — Total number of shards participating in consumption. Used together with `kafka_partition_shard_num` to statically assign partitions. Must be used together with `kafka_partition_shard_num`. Only supported with `Kafka2`. Default: `0` (disabled).
 
 )DOCS_MD" + StreamingSQLSecurity::documentation("Kafka(...)") + R"DOCS_MD(### Schema query {#sql-security-schema-query}
 
@@ -1036,17 +1051,18 @@ The number of rows in one Kafka message depends on whether the format is row-bas
 
 ## Engine to store committed offsets in ClickHouse Keeper {#engine-to-store-committed-offsets-in-clickhouse-keeper}
 
-<ExperimentalBadge/>
-
-If `allow_kafka_offsets_storage_in_keeper` is enabled, then two more settings can be specified to the Kafka table engine:
+`Kafka2` accepts two settings for coordinating consumers:
 - `kafka_keeper_path` specifies the path to the table in ClickHouse Keeper
 - `kafka_replica_name` specifies the replica name in ClickHouse Keeper
 
-Either both of the settings must be specified or neither of them. When both of them are specified, then a new, experimental Kafka engine will be used. The new engine doesn't depend on storing the committed offsets in Kafka, but stores them in ClickHouse Keeper. It still tries to commit the offsets to Kafka, but it only depends on those offsets when the table is created. In any other circumstances (table is restarted, or recovered after some error) the offsets stored in ClickHouse Keeper will be used as an offset to continue consuming messages from. Apart from the committed offset, it also stores how many messages were consumed in the last batch, so if the insert fails, the same amount of messages will be consumed, thus enabling deduplication if necessary.
+Specify both settings or omit both. By default, `Kafka2` uses `/clickhouse/kafka/<table UUID>` and the server UUID as the replica name.
+Tables created independently have different UUIDs. To share partition assignments and offsets across them, use the same explicit Keeper path and distinct replica names.
+
+`Kafka2` uses the offsets in Kafka to start consuming when no committed offset exists in Keeper. It continues to commit offsets to Kafka, but resumes from Keeper on restart or recovery. Keeper also records how many messages were consumed in the last batch so a failed insert can be retried with the same batch size for deduplication.
 
 ### Static partition-to-shard affinity {#static-partition-to-shard-affinity}
 
-When using `StorageKafka2`, you can optionally enable static partition-to-shard affinity by specifying `kafka_partition_shard_num` and `kafka_shard_count`. This allows multiple ClickHouse instances (shards) to consume from the same Kafka topic, with each shard only processing a deterministic subset of partitions based on the formula:
+When using `Kafka2`, you can optionally enable static partition-to-shard affinity by specifying `kafka_partition_shard_num` and `kafka_shard_count`. This allows multiple ClickHouse instances (shards) to consume from the same Kafka topic, with each shard only processing a deterministic subset of partitions based on the formula:
 
 ```text
 partition_id % kafka_shard_count == kafka_partition_shard_num - 1
@@ -1066,8 +1082,7 @@ SETTINGS
     kafka_keeper_path = '/clickhouse/kafka/{database}',
     kafka_replica_name = '{replica}',
     kafka_partition_shard_num = '1',
-    kafka_shard_count = 3
-SETTINGS allow_kafka_offsets_storage_in_keeper = 1;
+    kafka_shard_count = 3;
 
 -- Shard 2: consumes partitions 1, 4, 7, 10
 CREATE TABLE kafka_shard2 (key UInt64, value String)
@@ -1076,8 +1091,7 @@ SETTINGS
     kafka_keeper_path = '/clickhouse/kafka/{database}',
     kafka_replica_name = '{replica}',
     kafka_partition_shard_num = '2',
-    kafka_shard_count = 3
-SETTINGS allow_kafka_offsets_storage_in_keeper = 1;
+    kafka_shard_count = 3;
 ```
 
 When combined with replicas (multiple `kafka_replica_name` values sharing the same `kafka_keeper_path`), the affinity filter is applied first to determine eligible partitions, then ZooKeeper locks distribute those eligible partitions among replicas.
@@ -1085,26 +1099,24 @@ When combined with replicas (multiple `kafka_replica_name` values sharing the sa
 Example:
 
 ```sql
-CREATE TABLE experimental_kafka (key UInt64, value UInt64)
-ENGINE = Kafka('localhost:19092', 'my-topic', 'my-consumer', 'JSONEachRow')
+CREATE TABLE kafka_events (key UInt64, value UInt64)
+ENGINE = Kafka2('localhost:19092', 'my-topic', 'my-consumer', 'JSONEachRow')
 SETTINGS
-kafka_keeper_path = '/clickhouse/{database}/{uuid}',
-kafka_replica_name = '{replica}'
-SETTINGS allow_kafka_offsets_storage_in_keeper=1;
+kafka_keeper_path = '/clickhouse/{database}/{table}',
+kafka_replica_name = '{replica}';
 ```
 
 ### Known limitations {#known-limitations}
 
-As the new engine is experimental, it is not production ready yet. There are few known limitations of the implementation:
 - Rapidly dropping and recreating the table or specifying the same ClickHouse Keeper path to different engines might cause issues. As best practice you can use the `{uuid}` in `kafka_keeper_path` to avoid clashing paths.
 - To make repeatable reads, messages cannot be consumed from multiple partitions on a single thread. On the other hand, the Kafka consumers have to be polled regularly to keep them alive. As a result of these two objectives, we decided to only allow creating multiple consumers if `kafka_thread_per_consumer` is enabled, otherwise it is too complicated to avoid issues regarding polling consumers regularly.
 - When using partition affinity, all shards must use the same `kafka_shard_count`; otherwise some partitions may be consumed by multiple shards or remain unconsumed.
 
 ## Data durability {#data-durability}
 
-The `Kafka` engine can silently lose already-consumed rows if the OS page cache is discarded before the inserted data is written to disk. After a batch is pushed to the dependent materialized views, the consumed offset is committed (to the broker, or to ClickHouse Keeper when `kafka_keeper_path` is set), which lets the consumer resume past those messages. The inserted rows, however, are only durable once the target part is fsynced, which does not happen synchronously by default (`fsync_after_insert = 0`). If the page cache is lost after the offset is committed but before the target part is fsynced, the consumer resumes past those messages on restart, so the rows are lost with no error and `count()` is simply smaller. A plain process kill does not expose this, because the kernel keeps the page cache and eventually writes it back. A loss of the page cache does expose it; examples are a device-level power loss and an unclean host or kernel reset.
+The `Kafka` engine can silently lose already-consumed rows if the OS page cache is discarded before the inserted data is written to disk. After a batch is pushed to the dependent materialized views, the consumed offset is committed (to the broker for `Kafka1`, or to ClickHouse Keeper for `Kafka2`), which lets the consumer resume past those messages. The inserted rows, however, are only durable once the target part is fsynced, which does not happen synchronously by default (`fsync_after_insert = 0`). If the page cache is lost after the offset is committed but before the target part is fsynced, the consumer resumes past those messages on restart, so the rows are lost with no error and `count()` is simply smaller. A plain process kill does not expose this, because the kernel keeps the page cache and eventually writes it back. A loss of the page cache does expose it; examples are a device-level power loss and an unclean host or kernel reset.
 
-For the recommended materialized-view consumption path (the offset is committed only after the whole insert pipeline finishes), setting `fsync_after_insert = 1` (and `fsync_part_directory = 1`) on the target `MergeTree` tables makes the inserted parts durable before the offset is committed, which narrows this window substantially. The setting must be enabled on every `MergeTree` table the batch is inserted into, including cascaded materialized-view targets; any such table left at the default can still lose its part. Asynchronous intermediaries do not gain durability from this setting alone: for example a `Distributed` target inserts in the background when `distributed_foreground_insert = 0`, which is the default outside ClickHouse Cloud, so it needs its own durability settings or synchronous insertion. The mitigation also does not apply where the offset is committed before the insert has finished. That is the case with a direct `INSERT ... SELECT ... FROM <kafka_table>` and `kafka_commit_on_select = 1`, and on the broker-backed engine with `kafka_commit_every_batch = 1`; the latter setting is ignored when `kafka_keeper_path` is set, so it cannot cause an intermediate commit there.
+For the recommended materialized-view consumption path (the offset is committed only after the whole insert pipeline finishes), setting `fsync_after_insert = 1` (and `fsync_part_directory = 1`) on the target `MergeTree` tables makes the inserted parts durable before the offset is committed, which narrows this window substantially. The setting must be enabled on every `MergeTree` table the batch is inserted into, including cascaded materialized-view targets; any such table left at the default can still lose its part. Asynchronous intermediaries do not gain durability from this setting alone: for example a `Distributed` target inserts in the background when `distributed_foreground_insert = 0`, which is the default outside ClickHouse Cloud, so it needs its own durability settings or synchronous insertion. The mitigation also does not apply where the offset is committed before the insert has finished. That is the case with a direct `INSERT ... SELECT ... FROM <kafka_table>` and `kafka_commit_on_select = 1`, and on the broker-backed engine with `kafka_commit_every_batch = 1`; the latter setting is ignored by `Kafka2`, so it cannot cause an intermediate commit there.
 
 **See Also**
 

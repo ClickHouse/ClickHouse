@@ -543,7 +543,7 @@ def test_kafka_assigned_partitions(kafka_cluster):
     instance.query(
         f"""
         CREATE TABLE test.{kafka_table} (key UInt64, value UInt64)
-            ENGINE = Kafka
+            ENGINE = Kafka1
             SETTINGS kafka_broker_list = 'kafka1:19092',
                      kafka_topic_list = '{topic_name}',
                      kafka_group_name = '{topic_name}',
@@ -796,7 +796,7 @@ def test_disable_insertion_and_mutation_disables_message_queue_insertion(
         instance.query(
             f"""
             CREATE TABLE test.{kafka_table} (key UInt64, value UInt64)
-                ENGINE = Kafka
+                ENGINE = Kafka{2 if keeper else 1}
                 SETTINGS kafka_broker_list = 'kafka1:19092',
                          kafka_topic_list = '{topic_name}',
                          kafka_group_name = '{topic_name}',
@@ -808,11 +808,6 @@ def test_disable_insertion_and_mutation_disables_message_queue_insertion(
             CREATE MATERIALIZED VIEW test.{kafka_table}_mv TO test.{kafka_table}_dst AS
                 SELECT * FROM test.{kafka_table};
             """,
-            settings=(
-                {"allow_kafka_offsets_storage_in_keeper": 1}
-                if keeper
-                else {}
-            ),
         )
 
         if keeper:

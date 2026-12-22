@@ -99,7 +99,7 @@ $CLICKHOUSE_CLIENT -q "
 "
 
 # Offsets in Keeper, created with the definer.
-$CLICKHOUSE_CLIENT --allow_kafka_offsets_storage_in_keeper 1 -q "
+$CLICKHOUSE_CLIENT -q "
     CREATE TABLE k2 (id Int64, name String) ENGINE = Kafka
     SETTINGS kafka_broker_list = '$KAFKA_BROKER', kafka_topic_list = '$KAFKA_TOPIC', kafka_group_name = '${group}_k2',
              kafka_format = 'ProtobufSingle', ${consumer_settings},

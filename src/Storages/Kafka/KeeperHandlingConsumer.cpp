@@ -954,7 +954,7 @@ StorageKafkaUtils::ConsumerStatistics KeeperHandlingConsumer::getStat() const
             committed_offsets_and_intent_sizes[topic_partition]
                 = {info.committed_offset.value_or(KafkaConsumer2::INVALID_OFFSET), info.intent_size};
         // TODO(antaljanosbenjamin): make sure this is still safe even if the consumer is being closed, maybe it can be
-        // by protecting that in `StorageKafka2` similarly to how it is done in StorageKafka
+        // by protecting that in `StorageKafka2` similarly to how it is done in StorageKafka1
         consumer_stat = kafka_consumer->getStat();
     }
 

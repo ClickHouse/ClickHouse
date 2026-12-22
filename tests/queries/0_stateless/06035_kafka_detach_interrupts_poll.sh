@@ -115,16 +115,18 @@ for engine in $ENGINES; do
     create_topic "$topic"
     produce_one "$topic"
 
+    table_engine=Kafka1
     keeper_settings=""
     if [ "$engine" = "kafka2" ]; then
+        table_engine=Kafka2
         keeper_settings=", kafka_keeper_path = '/clickhouse/test/${name}', kafka_replica_name = '{replica}'"
     fi
 
     # Every message is a block, so the only message of the topic gets to the destination without
     # waiting for the end of the next poll, which does not come.
-    $CLICKHOUSE_CLIENT --allow_kafka_offsets_storage_in_keeper 1 -q "
+    $CLICKHOUSE_CLIENT -q "
         CREATE TABLE ${table} (id UInt64)
-        ENGINE = Kafka
+        ENGINE = $table_engine
         SETTINGS kafka_broker_list = '$KAFKA_BROKER',
                  kafka_topic_list = '$topic',
                  kafka_group_name = '${table}_group',

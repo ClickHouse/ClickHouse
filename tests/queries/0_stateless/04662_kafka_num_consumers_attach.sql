@@ -10,7 +10,7 @@ DROP TABLE IF EXISTS kafka_many_consumers;
 SET kafka_disable_num_consumers_limit = 1;
 
 CREATE TABLE kafka_many_consumers (a UInt64)
-  ENGINE = Kafka
+  ENGINE = Kafka1
   SETTINGS
   kafka_broker_list = 'localhost:10000',
   kafka_topic_list = 'foo',
@@ -27,7 +27,7 @@ SELECT count() FROM system.tables WHERE database = currentDatabase() AND name = 
 
 -- A freshly introduced definition is still validated.
 CREATE TABLE kafka_many_consumers_2 (a UInt64)
-  ENGINE = Kafka
+  ENGINE = Kafka1
   SETTINGS
   kafka_broker_list = 'localhost:10000',
   kafka_topic_list = 'foo',

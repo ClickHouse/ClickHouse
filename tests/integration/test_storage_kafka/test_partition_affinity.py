@@ -63,8 +63,7 @@ def create_affinity_shard(instance, topic_name, shard_num, shard_count, keeper_p
         SETTINGS kafka_keeper_path = '{keeper_path}',
                  kafka_replica_name = '{replica_name}',
                  kafka_partition_shard_num = '{shard_num}',
-                 kafka_shard_count = {shard_count}
-        SETTINGS allow_kafka_offsets_storage_in_keeper=1;
+                 kafka_shard_count = {shard_count};
 
         CREATE TABLE test.dst_{table_suffix} (partition_id UInt64, value UInt64)
         ENGINE = MergeTree() ORDER BY (partition_id, value);
@@ -161,8 +160,7 @@ def test_partition_affinity_backward_compatible(kafka_cluster):
             CREATE TABLE test.kafka_all (partition_id UInt64, value UInt64)
             ENGINE = Kafka('{instance.cluster.kafka_host}:19092', '{topic_name}', '{topic_name}_cg', 'JSONEachRow', '\\n')
             SETTINGS kafka_keeper_path = '/clickhouse/test/affinity_compat',
-                     kafka_replica_name = 'r1'
-            SETTINGS allow_kafka_offsets_storage_in_keeper=1;
+                     kafka_replica_name = 'r1';
 
             CREATE TABLE test.dst_all (partition_id UInt64, value UInt64)
             ENGINE = MergeTree() ORDER BY (partition_id, value);
@@ -199,8 +197,7 @@ def test_partition_affinity_settings_validation(kafka_cluster):
             ENGINE = Kafka('{host}', 'some_topic', 'some_group', 'JSONEachRow', '\\n')
             SETTINGS kafka_keeper_path = '/clickhouse/test/bad1',
                      kafka_replica_name = 'r1',
-                     kafka_partition_shard_num = '1'
-            SETTINGS allow_kafka_offsets_storage_in_keeper=1;
+                     kafka_partition_shard_num = '1';
             """
         )
     assert "must be specified together" in str(exc_info.value)
@@ -213,8 +210,7 @@ def test_partition_affinity_settings_validation(kafka_cluster):
             ENGINE = Kafka('{host}', 'some_topic', 'some_group', 'JSONEachRow', '\\n')
             SETTINGS kafka_keeper_path = '/clickhouse/test/bad2',
                      kafka_replica_name = 'r1',
-                     kafka_shard_count = 2
-            SETTINGS allow_kafka_offsets_storage_in_keeper=1;
+                     kafka_shard_count = 2;
             """
         )
     assert "must be specified together" in str(exc_info.value)
@@ -228,8 +224,7 @@ def test_partition_affinity_settings_validation(kafka_cluster):
             SETTINGS kafka_keeper_path = '/clickhouse/test/bad3',
                      kafka_replica_name = 'r1',
                      kafka_partition_shard_num = 'abc',
-                     kafka_shard_count = 2
-            SETTINGS allow_kafka_offsets_storage_in_keeper=1;
+                     kafka_shard_count = 2;
             """
         )
     assert "must be a valid non-negative integer" in str(exc_info.value)
@@ -243,8 +238,7 @@ def test_partition_affinity_settings_validation(kafka_cluster):
             SETTINGS kafka_keeper_path = '/clickhouse/test/bad4',
                      kafka_replica_name = 'r1',
                      kafka_partition_shard_num = '{{kafka_shard_num_bad}}',
-                     kafka_shard_count = 2
-            SETTINGS allow_kafka_offsets_storage_in_keeper=1;
+                     kafka_shard_count = 2;
             """
         )
     assert "must be between 1 and" in str(exc_info.value)
@@ -258,8 +252,7 @@ def test_partition_affinity_settings_validation(kafka_cluster):
             SETTINGS kafka_keeper_path = '/clickhouse/test/bad6',
                      kafka_replica_name = 'r1',
                      kafka_partition_shard_num = '0',
-                     kafka_shard_count = 2
-            SETTINGS allow_kafka_offsets_storage_in_keeper=1;
+                     kafka_shard_count = 2;
             """
         )
     assert "must be between 1 and" in str(exc_info.value)
@@ -273,8 +266,7 @@ def test_partition_affinity_settings_validation(kafka_cluster):
             SETTINGS kafka_keeper_path = '/clickhouse/test/bad5',
                      kafka_replica_name = 'r1',
                      kafka_partition_shard_num = '{{kafka_shard_num_empty}}',
-                     kafka_shard_count = 2
-            SETTINGS allow_kafka_offsets_storage_in_keeper=1;
+                     kafka_shard_count = 2;
             """
         )
     assert "expanded to an empty string" in str(exc_info.value)
@@ -466,8 +458,7 @@ def test_partition_affinity_multi_replica_failover(kafka_cluster):
             SETTINGS kafka_keeper_path = '{shared_keeper_path}',
                      kafka_replica_name = 'r1',
                      kafka_partition_shard_num = '1',
-                     kafka_shard_count = {shard_count}
-            SETTINGS allow_kafka_offsets_storage_in_keeper=1;
+                     kafka_shard_count = {shard_count};
 
             CREATE TABLE test.dst_mr_r1 (partition_id UInt64, value UInt64)
             ENGINE = MergeTree() ORDER BY (partition_id, value);
@@ -485,8 +476,7 @@ def test_partition_affinity_multi_replica_failover(kafka_cluster):
             SETTINGS kafka_keeper_path = '{shared_keeper_path}',
                      kafka_replica_name = 'r2',
                      kafka_partition_shard_num = '1',
-                     kafka_shard_count = {shard_count}
-            SETTINGS allow_kafka_offsets_storage_in_keeper=1;
+                     kafka_shard_count = {shard_count};
 
             CREATE TABLE test.dst_mr_r2 (partition_id UInt64, value UInt64)
             ENGINE = MergeTree() ORDER BY (partition_id, value);
@@ -507,8 +497,7 @@ def test_partition_affinity_multi_replica_failover(kafka_cluster):
             SETTINGS kafka_keeper_path = '{shared_keeper_path}',
                      kafka_replica_name = 'r3',
                      kafka_partition_shard_num = '2',
-                     kafka_shard_count = {shard_count}
-            SETTINGS allow_kafka_offsets_storage_in_keeper=1;
+                     kafka_shard_count = {shard_count};
 
             CREATE TABLE test.dst_mr_r3 (partition_id UInt64, value UInt64)
             ENGINE = MergeTree() ORDER BY (partition_id, value);
@@ -612,8 +601,7 @@ def test_partition_affinity_with_shard_macro(kafka_cluster):
             SETTINGS kafka_keeper_path = '{keeper_path}',
                      kafka_replica_name = 'r1',
                      kafka_partition_shard_num = '{{shard}}',
-                     kafka_shard_count = {shard_count}
-            SETTINGS allow_kafka_offsets_storage_in_keeper=1;
+                     kafka_shard_count = {shard_count};
 
             CREATE TABLE test.dst_macro (partition_id UInt64, value UInt64)
             ENGINE = MergeTree() ORDER BY (partition_id, value);
@@ -660,8 +648,7 @@ def test_partition_affinity_shard_macro_reattach(kafka_cluster):
             SETTINGS kafka_keeper_path = '{keeper_path}',
                      kafka_replica_name = 'r1',
                      kafka_partition_shard_num = '{{shard}}',
-                     kafka_shard_count = {shard_count}
-            SETTINGS allow_kafka_offsets_storage_in_keeper=1;
+                     kafka_shard_count = {shard_count};
 
             CREATE TABLE test.dst_reattach (partition_id UInt64, value UInt64)
             ENGINE = MergeTree() ORDER BY (partition_id, value);
@@ -735,8 +722,7 @@ def test_partition_affinity_layout_change_rejected(kafka_cluster):
                 SETTINGS kafka_keeper_path = '{shared_keeper_path}',
                          kafka_replica_name = 'r1',
                          kafka_partition_shard_num = '2',
-                         kafka_shard_count = 2
-                SETTINGS allow_kafka_offsets_storage_in_keeper=1;
+                         kafka_shard_count = 2;
                 """
             )
         assert "does not match" in str(exc_info.value)
