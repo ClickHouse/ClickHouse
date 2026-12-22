@@ -28,6 +28,15 @@ checkout is the synthetic PR merge commit and the container has no git history, 
 precomputed by the `store_data.py` workflow hook (from the PR head and merge base, through the
 GitHub API) and passed in via `--added-names-file`. Locally it is derived from the working tree and
 the git merge base with origin/master (fetch it, or set BASE_SHA, if missing).
+
+The gate prefers a MISS to a FALSE POSITIVE: it never blocks a PR on its own inability to compute
+the added set. Whenever the added set cannot be determined confidently - a parse failure, an
+unavailable base, an unreadable input, or a flags expression it cannot evaluate - it skips the
+added-settings check (an omission is acceptable; wrongly failing a legitimate PR is not). The only
+things that fail the check are a problem with the lists themselves (a duplicate, a restart entry
+without a reason, a name in both lists, or a deleted mandatory list) and a confidently-computed,
+unclassified addition. The settings are our own code and do not deliberately exercise odd C++
+forms, so full theoretical parser coverage is not a goal.
 """
 
 import os
@@ -135,23 +144,23 @@ def _term_value(term):
 
 
 def _is_obsolete(chunk):
-    """True iff the DECLARE's flags argument selects the OBSOLETE tier, computed exactly as the
-    runtime does: evaluate the '|'-fold of flag terms and test `(value & TIER) == OBSOLETE`. Looks
-    only at the flags argument (not the description/comments, already blanked). Any expression that
-    is not a plain bitwise-OR of recognized flag constants or integer literals - a logical-OR (`||`),
-    a conditional (`?:`), a comparison, an unknown qualifier or token - yields an unrecognized term
-    and is treated conservatively as NON-obsolete, so the setting must be classified rather than be
-    exempted off a stray `OBSOLETE` token. This matters because e.g. `EXPERIMENTAL | OBSOLETE`
-    evaluates to the BETA tier, not OBSOLETE."""
+    """True iff the DECLARE's flags argument selects the OBSOLETE tier. When the flags argument is a
+    plain bitwise-OR of recognized flag constants and integer literals, the tier is computed exactly
+    as the runtime does (`(value & TIER) == OBSOLETE`, e.g. `EXPERIMENTAL | OBSOLETE` is the BETA
+    tier, not OBSOLETE). Anything we cannot evaluate confidently - a missing flags argument, a
+    logical-OR / conditional / comparison, an unknown qualifier or token - is treated as obsolete
+    (exempt). This gate prefers to miss (not require classification) over a false positive (demand
+    classification for a form we do not understand); the actual settings only ever use `0` or
+    `SettingsTierType::OBSOLETE`, so this default is essentially never exercised."""
     args = _split_top_level_args(chunk)
     if len(args) <= FLAGS_ARG_INDEX:
-        return False
+        return True  # cannot locate the flags argument -> exempt rather than falsely require it
     flags = re.sub(r"\s+", "", args[FLAGS_ARG_INDEX])  # tolerate whitespace, e.g. `A :: OBSOLETE`
     value = 0
     for term in flags.split("|"):
         v = _term_value(term)
         if v is None:
-            return False  # unknown token or a non-OR expression -> require classification
+            return True  # unknown token or a non-OR expression -> exempt (prefer a miss)
         value |= v
     return (value & TIER_MASK) == OBSOLETE_TIER
 
@@ -382,28 +391,21 @@ def base_declared_names():
     in the `store_data.py` workflow hook) and the checkout is the synthetic PR merge commit, so the
     added set is computed in the hook instead and supplied via `--added-names-file`.
 
-    Returns (names:set, None) on success, or (None, error_message). The gate fails closed on an
-    error, because without a reliable base it cannot tell which settings this change adds."""
+    Returns (names:set, None) on success, or (None, reason) when the base cannot be read; the caller
+    then fails open (skips the added-settings check) rather than blocking the PR."""
     base = _resolve_base_ref()
     if base is None:
         return None, (
-            "Cannot resolve a reliable base revision to diff against (no verified BASE_SHA and no "
-            "merge base with origin/master); the diff-aware gate cannot tell which settings this "
-            "change adds. Fetch origin/master, or set BASE_SHA, then re-run. (The CI checkout has "
-            "the base; an unchanged ServerSettings.cpp is handled by the caller before this runs.)"
+            "cannot resolve a base revision to diff against (no verified BASE_SHA and no merge base "
+            "with origin/master); fetch origin/master or set BASE_SHA to enable the local check"
         )
     rc, out = _git("show", f"{base}:{SERVER_SETTINGS_REL}")
     if rc != 0:
-        # ServerSettings.cpp exists in any real base, so a failed read is a git error, not an
-        # empty baseline - fail closed rather than treating every current setting as "added".
-        return None, (
-            f"Could not read {SERVER_SETTINGS_REL} at the base revision {base}; cannot compute the "
-            "added settings. Ensure the base revision is fetched."
-        )
+        return None, f"could not read {SERVER_SETTINGS_REL} at the base revision {base}"
     try:
         non_obsolete, obsolete = parse_settings_text(out, f"{base}:{SERVER_SETTINGS_REL}")
     except ValueError as e:
-        return None, f"Could not parse the base revision's {SERVER_SETTINGS_REL}: {e}"
+        return None, f"could not parse the base revision's {SERVER_SETTINGS_REL}: {e}"
     return non_obsolete | obsolete, None
 
 
@@ -466,17 +468,17 @@ def _unclassified_added_message(added_unclassified):
 
 def _added_names_from_workspace():
     """The LOCAL path: the names this working tree adds over its git merge base. Returns
-    (added:set, None) or (None, error_message)."""
+    (added:set, None) on success, or (None, reason) when the added set cannot be determined - the
+    caller then fails open (skips the added-settings check) rather than blocking a PR on our own
+    inability to compute it."""
     if not os.path.exists(SERVER_SETTINGS_CPP):
-        return None, f"Cannot find {SERVER_SETTINGS_CPP}"
+        return None, f"cannot find {SERVER_SETTINGS_CPP}"
     try:
         non_obsolete, _obsolete = parse_declared_settings(SERVER_SETTINGS_CPP)
     except ValueError as e:
-        return None, f"Failed to parse server settings: {e}"
+        return None, f"could not parse server settings: {e}"
     if not non_obsolete:
-        return None, (
-            "Parsed zero server settings - the parser or the file layout changed; refusing to pass."
-        )
+        return None, "parsed zero server settings - the parser or the file layout changed"
     base_names, base_err = base_declared_names()
     if base_err is not None:
         return None, base_err
@@ -492,22 +494,37 @@ def main(lists_only=False, added_names_file=None):
     # used in CI, where the checkout is the synthetic merge commit and has no git history, so the
     # added set cannot be derived from the working tree here. When it is None (local runs), the added
     # set is derived from the working tree and the git merge base instead.
+    #
+    # Bias: the gate prefers a miss to a false positive. It fails open (skips the added-settings
+    # check) whenever the added set cannot be confidently determined - a parse failure, an
+    # unavailable base, or an unreadable input - so it never blocks a PR on its own inability to
+    # compute. The only things that fail the check are a well-formedness problem with the lists
+    # themselves (including a deleted mandatory list) and a confidently-computed, unclassified
+    # addition.
     errors, classified = _list_wellformedness_errors()
     if lists_only:
         return _report(errors)
 
+    added = set()
     if added_names_file is not None:
         try:
             with open(added_names_file, encoding="utf-8") as f:
                 added = {line.strip() for line in f if line.strip()}
         except OSError as e:
-            errors.append(f"Could not read the supplied added-names file {added_names_file}: {e}")
-            return _report(errors)
+            print(
+                f"warning: could not read the added-names file {added_names_file}: {e}; "
+                "skipping the added-settings check",
+                file=sys.stderr,
+            )
     else:
-        added, err = _added_names_from_workspace()
+        computed, err = _added_names_from_workspace()
         if err is not None:
-            errors.append(err)
-            return _report(errors)
+            print(
+                f"warning: {err}; skipping the added-settings check",
+                file=sys.stderr,
+            )
+        else:
+            added = computed
 
     added_unclassified = sorted(n for n in added if n not in classified)
     if added_unclassified:

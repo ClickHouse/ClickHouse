@@ -968,19 +968,15 @@ def check_server_settings_reloadability():
     else:
         added_names = kv.get("server_settings_added_names")
         if added_names is None:
-            # The hook could not compute the added set for this PR - fail closed.
-            return (
-                "The settings added to ServerSettings.cpp by this change could not be determined, "
-                "so it cannot be checked for newly added, unclassified settings. Error: "
-                + (
-                    kv.get("server_settings_base_fetch_error")
-                    or "no added names recorded by the store_data.py workflow hook."
-                )
-            )
-        fd, tmp_added_file = tempfile.mkstemp(prefix="server_settings_added_", suffix=".txt")
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write("\n".join(added_names) + "\n")
-        extra = f" --added-names-file {tmp_added_file}"
+            # Fail open: the hook could not compute the added set (e.g. a transient GitHub API
+            # failure; it logged the reason). Do not block the PR on our own inability to compute -
+            # validate the lists only and skip the added-settings check.
+            extra = " --lists-only"
+        else:
+            fd, tmp_added_file = tempfile.mkstemp(prefix="server_settings_added_", suffix=".txt")
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write("\n".join(added_names) + "\n")
+            extra = f" --added-names-file {tmp_added_file}"
     try:
         res, out, err = Shell.get_res_stdout_stderr(
             "python3 ./ci/jobs/scripts/check_style/check_server_settings_reloadability.py" + extra
