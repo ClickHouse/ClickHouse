@@ -115,6 +115,8 @@ struct RowRef
         {
             if (lhs.values_type == TypeIndex::UInt64 && rhs.values_type == TypeIndex::UInt64)
                 return static_cast<const UInt64 *>(lhs.values)[lhs_row] == static_cast<const UInt64 *>(rhs.values)[rhs_row];
+            if (lhs.values_type == TypeIndex::String && rhs.values_type == TypeIndex::String)
+                return SortCursorImpl::stringValuesEqual(lhs, lhs_row, rhs, rhs_row);
             if (!lhs.values)
                 return lhs.column->compareAt(lhs_row, rhs_row, *rhs.column, 1) == 0;
         }
