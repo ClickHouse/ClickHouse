@@ -1,4 +1,5 @@
 #include <Common/SensitiveDataMasker.h>
+#include <Common/maskURIPassword.h>
 
 #include <set>
 #include <string>
@@ -293,6 +294,20 @@ size_t SensitiveDataMasker::rulesCount() const
     return all_masking_rules.size();
 }
 
+
+void maskMessageText(std::string & text)
+{
+    if (auto masker = SensitiveDataMasker::getInstance())
+        masker->wipeSensitiveData(text);
+    maskSecretsInText(text);
+}
+
+void maskExplainText(std::string & text)
+{
+    if (auto masker = SensitiveDataMasker::getInstance())
+        masker->wipeSensitiveData(text);
+    maskCredentialsInText(text);
+}
 
 std::string wipeSensitiveDataAndCutToLength(std::string str, size_t max_length, bool wipe_sensitive)
 {
