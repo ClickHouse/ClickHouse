@@ -80,6 +80,7 @@ import time
 import traceback
 from typing import Dict, List, Optional
 
+from ci.jobs.scripts import log_export
 from ci.jobs.scripts.log_cluster import BUILD_PROFILE_USER, LogCluster, LogClusterUnavailable
 from ci.praktika.gh import GH
 from ci.praktika.info import Info
@@ -238,8 +239,12 @@ class Db:
                 read_budget_s=read_budget_s,
             )
         else:
+            _host, password = log_export.get_credentials()
             self._cluster = LogCluster(
-                readonly=True, user=user, read_budget_s=read_budget_s
+                readonly=True,
+                user=user,
+                password=password,
+                read_budget_s=read_budget_s,
             )
 
     def query(self, query: str) -> List[dict]:

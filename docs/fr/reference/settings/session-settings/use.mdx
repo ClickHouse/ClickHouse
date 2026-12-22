@@ -11,6 +11,7 @@ doc_type: 'reference'
 import SettingsInfoBlock from "/snippets/fr/components/SettingsInfoBlock/SettingsInfoBlock.jsx";
 import { VersionHistory } from "/snippets/fr/components/VersionHistory/VersionHistory.jsx";
 import { ExperimentalBadge } from "/snippets/fr/components/ExperimentalBadge/ExperimentalBadge.jsx";
+import { BetaBadge } from "/snippets/fr/components/BetaBadge/BetaBadge.jsx";
 
 Ces paramètres sont disponibles dans [system.settings](/fr/reference/system-tables/settings) et sont générés automatiquement à partir du [code source](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp).
 
@@ -21,6 +22,16 @@ Ces paramètres sont disponibles dans [system.settings](/fr/reference/system-tab
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.9"},{"label": "1"},{"label": "La conversion à deux niveaux de `GROUP BY` compare `group_by_two_level_threshold_bytes` uniquement à la mémoire occupée par l’état d’agrégation, mesurée par un composant de suivi de la mémoire dédié (https:\/\/github.com\/ClickHouse\/ClickHouse\/pull\/107490). Avant la version 26.7, elle se fondait sur l’augmentation de l’utilisation de la mémoire de l’ensemble de la requête."}]}, {"id": "row-2","items": [{"label": "26.10"},{"label": "1"},{"label": "Nouveau paramètre permettant de choisir la manière dont la conversion à deux niveaux de `GROUP BY` mesure la mémoire d’agrégation. La modification qu’il conditionne a été livrée dans la version 26.7, et la régression de mémoire associée a été corrigée dans la version 26.9."}]}]} />
 
 Mesure la taille de l’état d’agrégation, comparée à `group_by_two_level_threshold_bytes`, à l’aide du composant de suivi de la mémoire dédié à l’agrégation. Lorsque ce paramètre est désactivé, la taille correspond à l’augmentation de l’utilisation de la mémoire de l’ensemble de la requête depuis la création de l’agrégation : une agrégation dont l’état est de petite taille peut donc être convertie en agrégation à deux niveaux.
+
+## use_ai_call_result_cache {#use_ai_call_result_cache}
+
+<BetaBadge />
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "nouveau paramètre"}]}]} />
+
+Lorsque ce paramètre est activé, une fonction d’IA réutilise la réponse déjà reçue par le serveur pour une même requête du même utilisateur, que ce soit au cours de la requête SQL actuelle ou d’une requête SQL précédente, au lieu de renvoyer la requête au fournisseur. Les requêtes dont la `temperature` est non nulle sont toujours envoyées. La taille du cache est définie par le paramètre du serveur [`ai_call_result_cache_size`](/fr/reference/settings/server-settings/settings).
 
 ## use_async_executor_for_materialized_views {#use_async_executor_for_materialized_views}
 
@@ -46,11 +57,11 @@ Utilise le fuseau horaire du client pour interpréter les valeurs de chaîne Dat
 
 ## use_columns_cache {#use_columns_cache}
 
-<ExperimentalBadge />
+<BetaBadge />
 
 <SettingsInfoBlock type="Bool" default_value="0" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.10"},{"label": "0"},{"label": "Nouveau paramètre expérimental permettant d'activer le cache de colonnes pour les tables MergeTree, désactivé par défaut."}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "Le cache de colonnes est passé en bêta."}]}, {"id": "row-2","items": [{"label": "26.10"},{"label": "0"},{"label": "Nouveau paramètre expérimental permettant d'activer le cache de colonnes pour les tables MergeTree, désactivé par défaut."}]}]} />
 
 Détermine si le cache de colonnes est utilisé. Accepte 0 ou 1. Valeur par défaut : 0 (désactivé).
 Le cache de colonnes stocke les colonnes désérialisées issues des tables `MergeTree`, ce qui évite de décompresser et de désérialiser à plusieurs reprises les données fréquemment consultées. Il peut ainsi réduire considérablement la latence des requêtes répétées sur les mêmes données. Le cache est indexé par l&#39;UUID de la table, le nom de la part, le nom de la colonne et un stripe de granules consécutifs d&#39;environ 65536 lignes.
@@ -61,7 +72,7 @@ Le cache s&#39;applique aussi bien aux parts wide qu&#39;aux parts compact, y co
 
 Une entrée contient une plage contiguë de granules d&#39;un même stripe : un granule n&#39;entre dans le cache qu&#39;une fois lu intégralement, de sa première à sa dernière ligne ; une lecture est servie depuis le cache granule par granule, et les plages écrites par des lectures distinctes sont fusionnées, de sorte que des lectures découpant une part en plages de marques différentes partagent les mêmes entrées.
 
-Le cache s&#39;applique également aux fichiers `Parquet` lus depuis le système de fichiers local (la fonction de table `file` et le table engine `File`) ou depuis des stockages d&#39;objets (`s3`, `azureBlobStorage` et leurs table engines), ainsi qu&#39;à ceux lus par les tables de lac de données. Dans ce cas, une entrée contient un fragment de 65536 lignes d&#39;une colonne d&#39;un groupe de lignes (le dernier fragment d&#39;un groupe de lignes peut être plus court), indexé par le chemin du fichier, sa version (l&#39;ETag d&#39;un objet, ou la date de modification, l&#39;inode et la taille d&#39;un fichier local), la colonne du fichier et le type sous lequel elle est lue. Un groupe de lignes qui utilise le cache est lu par fragments de cette taille, quels que soient les paramètres de taille de bloc. Un fragment est écrit dans le cache au fil de son décodage, sans copie, si toutes ses lignes ont été lues avant l&#39;application de tout filtre : avec `PREWHERE`, c&#39;est le cas des colonnes du filtre, tandis que les autres colonnes ne sont lues que pour les lignes qui le satisfont. Une colonne d&#39;un groupe de lignes n&#39;est servie depuis le cache que lorsque tous ses fragments y sont présents ; les fragments d&#39;une colonne qui ne peuvent pas tous être écrits sont donc retirés du cache. Un fichier local n&#39;est mis en cache que s&#39;il n&#39;a pas été modifié depuis quelques secondes, afin que sa version identifie bien son contenu.
+Le cache s&#39;applique également aux fichiers `Parquet` lus depuis le système de fichiers local (la fonction de table `file` et le moteur de table `File`) ou depuis des stockages d&#39;objets (`s3`, `azureBlobStorage` et leurs moteurs de table), ainsi qu&#39;à ceux lus par les tables de lac de données. Dans ce cas, une entrée contient un fragment de 65536 lignes d&#39;une colonne d&#39;un groupe de lignes (le dernier fragment d&#39;un groupe de lignes peut être plus court), indexé par le chemin du fichier, sa version (l&#39;ETag d&#39;un objet, ou la date de modification, l&#39;inode et la taille d&#39;un fichier local), la colonne du fichier et le type sous lequel elle est lue. Un groupe de lignes qui utilise le cache est lu par fragments de cette taille, quels que soient les paramètres de taille de bloc. Un fragment est écrit dans le cache au fil de son décodage, sans copie, si toutes ses lignes ont été lues avant l&#39;application de tout filtre : avec `PREWHERE`, c&#39;est le cas des colonnes du filtre, tandis que les autres colonnes ne sont lues que pour les lignes qui le satisfont. Une colonne d&#39;un groupe de lignes n&#39;est servie depuis le cache que lorsque tous ses fragments y sont présents ; les fragments d&#39;une colonne qui ne peuvent pas tous être écrits sont donc retirés du cache. Un fichier local n&#39;est mis en cache que s&#39;il n&#39;a pas été modifié depuis quelques secondes, afin que sa version identifie bien son contenu.
 
 ## use_concurrency_control {#use_concurrency_control}
 
@@ -70,6 +81,16 @@ Le cache s&#39;applique également aux fichiers `Parquet` lus depuis le système
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "24.12"},{"label": "1"},{"label": "Activer le contrôle de la concurrence par défaut"}]}]} />
 
 Respecte le contrôle de la concurrence du serveur (voir les paramètres globaux du serveur `concurrent_threads_soft_limit_num` et `concurrent_threads_soft_limit_ratio_to_cores`). Si ce paramètre est désactivé, il permet d&#39;utiliser un plus grand nombre de threads même si le serveur est surchargé (non recommandé en usage normal, et surtout nécessaire pour les tests).
+
+## use_concurrency_control_for_indexes {#use_concurrency_control_for_indexes}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "Nouveau paramètre permettant de réserver des créneaux CPU pour les fils d’exécution qui analysent les index. Conservez la valeur par défaut, quelle que soit la valeur de `compatibility`."}]}]} />
+
+Réserve des créneaux CPU auprès du contrôle de concurrence du serveur, ou de l’ordonnanceur de charge de travail si une ressource CPU est définie, pour les fils d’exécution qui analysent les index des tables `MergeTree` (voir `max_threads_for_indexes`). Un fil d’exécution n’est démarré que pour un slot CPU accordé : l’analyse utilise donc moins de fils d’exécution lorsque le serveur est surchargé. Si ce paramètre est désactivé, l’analyse utilise toujours tous ses fils d’exécution.
+
+Ce paramètre ne s’applique que si `use_concurrency_control` est activé.
 
 ## use_concurrency_control_for_max_threads {#use_concurrency_control_for_max_threads}
 
@@ -172,9 +193,9 @@ prédicat déterministe pour le côté cible.
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "1"},{"label": "Nouveau paramètre permettant d’élaguer les fichiers de données Iceberg, ainsi que les groupes de lignes et les pages Parquet, à l’aide des filtres JOIN à l’exécution."}]}]} />
 
-Ignore les fichiers de données Iceberg, ainsi que les groupes de lignes et les pages Parquet des fichiers lus, qui ne peuvent contenir aucune clé d’un filtre d’exécution de JOIN (voir [enable&#95;join&#95;runtime&#95;filters](/fr/reference/settings/session-settings/enable-join#enable_join_runtime_filters)). Une fois le côté build de la jointure terminé, les clés du filtre (ou leur plage min/max, si le set est trop volumineux) sont comparées aux limites des colonnes figurant dans les manifestes, aux statistiques des groupes de lignes et à l’index des pages. Les fichiers de données demandés avant ce stade sont lus intégralement.
+Ignore les groupes de lignes et les pages Parquet de toute lecture depuis le stockage d’objet (`s3`, `azureBlobStorage`, `hdfs` et leurs moteurs de table, `Iceberg`, `DeltaLake`, `Hudi`), ainsi que les fichiers de données entiers d’une table Iceberg, qui ne peuvent contenir aucune clé d’un filtre d’exécution de JOIN (voir [enable&#95;join&#95;runtime&#95;filters](/fr/reference/settings/session-settings/enable-join#enable_join_runtime_filters)). Une fois le côté build de la jointure terminé, les clés du filtre (ou leur plage min/max, si le set est trop volumineux) sont comparées aux limites des colonnes figurant dans les manifestes Iceberg, aux statistiques des groupes de lignes et à l’index des pages. Les fichiers demandés avant ce stade sont lus intégralement. Les groupes de lignes et les pages ne sont élagués qu’au moyen d’une clé que le fichier stocke sous le nom propre de la colonne, et donc pas au moyen d’une colonne de partitionnement Hive, d’une colonne virtuelle, d’une colonne Delta Lake stockée sous un autre nom ou d’une colonne dotée d’une expression par défaut.
 
-Nécessite [enable&#95;join&#95;runtime&#95;filters&#95;index&#95;analysis](/fr/reference/settings/session-settings/enable-join#enable_join_runtime_filters_index_analysis) et [use&#95;iceberg&#95;partition&#95;pruning](/fr/reference/settings/session-settings/use-iceberg#use_iceberg_partition_pruning). Pour les groupes de lignes, [input&#95;format&#95;parquet&#95;filter&#95;push&#95;down](/fr/reference/settings/formats/input-format#input_format_parquet_filter_push_down) est également requis ; pour les pages, ce paramètre ainsi que [input&#95;format&#95;parquet&#95;page&#95;filter&#95;push&#95;down](/fr/reference/settings/formats/input-format#input_format_parquet_page_filter_push_down) sont requis.
+Nécessite [enable&#95;join&#95;runtime&#95;filters&#95;index&#95;analysis](/fr/reference/settings/session-settings/enable-join#enable_join_runtime_filters_index_analysis). Pour ignorer les fichiers de données Iceberg, [use&#95;iceberg&#95;partition&#95;pruning](/fr/reference/settings/session-settings/use-iceberg#use_iceberg_partition_pruning) est également requis. Pour les groupes de lignes, [input&#95;format&#95;parquet&#95;filter&#95;push&#95;down](/fr/reference/settings/formats/input-format#input_format_parquet_filter_push_down) est également requis ; pour les pages, ce paramètre ainsi que [input&#95;format&#95;parquet&#95;page&#95;filter&#95;push&#95;down](/fr/reference/settings/formats/input-format#input_format_parquet_page_filter_push_down) sont requis.
 
 ## use_legacy_to_time {#use_legacy_to_time}
 
@@ -214,6 +235,18 @@ Valeurs possibles :
 Utilise la bibliothèque amont `LZ4` pour décompresser les blocs natifs ClickHouse, y compris les données compressées avec `LZ4HC` ou avec une chaîne de codecs contenant `LZ4`.
 Désactivé par défaut : c’est alors le décodeur `LZ4` adaptatif de ClickHouse qui est utilisé. Les deux décodeurs lisent les mêmes données stockées ; modifier ce paramètre ne nécessite donc pas de réécrire les parts.
 Le paramètre s’applique à la décompression effectuée dans le contexte de la requête. En dehors d’une requête, c’est le paramètre du contexte global qui s’applique ou, en l’absence de contexte, le décodeur de ClickHouse.
+
+## use_native_gcs {#use_native_gcs}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "Nouveau paramètre permettant d’utiliser le SDK Google Cloud natif (google-cloud-cpp) pour la fonction de table `gcs` et les disques GCS dynamiques, au lieu du mode de compatibilité S3. La valeur par défaut `false` conserve le comportement compatible S3 existant."}]}]} />
+
+Expérimental. Utilise le client Google Cloud Storage natif (google-cloud-cpp, l’API JSON de GCS) pour la fonction de table `gcs` et les disques dynamiques définis avec `object_storage_type = gcs`, au lieu du mode de compatibilité S3 utilisé par défaut (l’API XML de GCS via le SDK AWS). Le table engine `GCS` utilise toujours le mode de compatibilité S3.
+
+Pour la fonction de table `gcs`, le client natif s’authentifie au moyen des Application Default Credentials, des identifiants de jeton de rafraîchissement `google_adc_*`, de `NOSIGN` ou de `use_environment_credentials = 0`, et non au moyen de paires clé d’accès/secret HMAC S3. Les clés de compte de service sont disponibles pour les disques GCS configurés côté serveur. Activez ce paramètre pour communiquer nativement avec GCS ; laissez-le désactivé (valeur par défaut) pour conserver le comportement compatible S3 existant, y compris les identifiants HMAC positionnels.
 
 ## use_parquet_metadata_cache {#use_parquet_metadata_cache}
 
@@ -259,7 +292,9 @@ Expérimental. Achemine les lectures via le nouveau pipeline `ReaderExecutor` au
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "25.8"},{"label": "0"},{"label": "Nouveau paramètre"}]}]} />
 
-Utiliser un bitmap roaring pour les suppressions positionnelles d’Iceberg.
+Détermine la manière dont les fichiers de suppression par position des tables Iceberg sont appliqués. S’il est activé, les positions des lignes supprimées d’un fichier de données sont chargées dans un bitmap roaring, qui sert ensuite à filtrer les lignes. S’il est désactivé, les fichiers de suppression sont lus en flux, parallèlement au fichier de données, sans charger au préalable toutes les positions supprimées en mémoire.
+
+Les vecteurs de suppression sont toujours appliqués sous forme de bitmaps, quelle que soit la valeur de ce paramètre.
 
 ## use_streaming_marks_compression {#use_streaming_marks_compression}
 

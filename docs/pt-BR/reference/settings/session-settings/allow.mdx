@@ -113,45 +113,33 @@ Habilita o uso de código de erro personalizado na função throwIf(). Se true, 
 
 ## allow_database_glue_catalog {#allow_database_glue_catalog}
 
-<BetaBadge />
-
 **Aliases**: `allow_experimental_database_glue_catalog`
 
-<SettingsInfoBlock type="Bool" default_value="0" />
+<SettingsInfoBlock type="Bool" default_value="1" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "25.8"},{"label": "0"},{"label": "Adicionado um alias para a configuração `allow_experimental_database_glue_catalog`"}]}, {"id": "row-2","items": [{"label": "25.3"},{"label": "0"},{"label": "Permite o motor de banco de dados experimental DataLakeCatalog com catalog_type = 'glue'. Na época, a configuração se chamava `allow_experimental_database_glue_catalog`, nome que agora é um alias desta configuração."}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "O DataLakeCatalog com o catálogo Glue agora está em GA. Isso também se aplica ao alias `allow_experimental_database_glue_catalog`."}]}, {"id": "row-2","items": [{"label": "25.8"},{"label": "0"},{"label": "Adicionado um nome alternativo para a configuração `allow_experimental_database_glue_catalog`"}]}, {"id": "row-3","items": [{"label": "25.3"},{"label": "0"},{"label": "Permite o motor de banco de dados experimental DataLakeCatalog com catalog_type = 'glue'. Na época, a configuração se chamava `allow_experimental_database_glue_catalog`, nome que agora é um alias desta configuração."}]}]} />
 
 Permite o motor de banco de dados `DataLakeCatalog` com `catalog_type = 'glue'`
 
-Valor padrão no Cloud: `1`.
-
 ## allow_database_iceberg {#allow_database_iceberg}
-
-<BetaBadge />
 
 **Aliases**: `allow_experimental_database_iceberg`
 
-<SettingsInfoBlock type="Bool" default_value="0" />
+<SettingsInfoBlock type="Bool" default_value="1" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "25.8"},{"label": "0"},{"label": "Adicionado um alias para a configuração `allow_experimental_database_iceberg`"}]}, {"id": "row-2","items": [{"label": "24.12"},{"label": "0"},{"label": "Nova configuração. Na época, ela se chamava `allow_experimental_database_iceberg`, nome que agora é um alias dela."}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "O DataLakeCatalog com catálogos Iceberg agora está em GA. Isso também se aplica ao alias `allow_experimental_database_iceberg`."}]}, {"id": "row-2","items": [{"label": "25.8"},{"label": "0"},{"label": "Adicionado um nome alternativo para a configuração `allow_experimental_database_iceberg`"}]}, {"id": "row-3","items": [{"label": "24.12"},{"label": "0"},{"label": "Nova configuração. Na época, ela se chamava `allow_experimental_database_iceberg`, nome que agora é um alias dela."}]}]} />
 
 Permite o motor de banco de dados `DataLakeCatalog` com `catalog_type = 'iceberg'`
 
-Valor padrão no Cloud: `1`.
-
 ## allow_database_unity_catalog {#allow_database_unity_catalog}
-
-<BetaBadge />
 
 **Aliases**: `allow_experimental_database_unity_catalog`
 
-<SettingsInfoBlock type="Bool" default_value="0" />
+<SettingsInfoBlock type="Bool" default_value="1" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "25.8"},{"label": "0"},{"label": "Adicionado um alias para a configuração `allow_experimental_database_unity_catalog`"}]}, {"id": "row-2","items": [{"label": "25.3"},{"label": "0"},{"label": "Permite o motor de banco de dados experimental DataLakeCatalog com catalog_type = 'unity'. Na época, a configuração se chamava `allow_experimental_database_unity_catalog`, que agora é um alias dela."}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "O DataLakeCatalog com o Unity catalog agora está em GA. Isso também se aplica ao alias `allow_experimental_database_unity_catalog`."}]}, {"id": "row-2","items": [{"label": "25.8"},{"label": "0"},{"label": "Adicionado um nome alternativo para a configuração `allow_experimental_database_unity_catalog`"}]}, {"id": "row-3","items": [{"label": "25.3"},{"label": "0"},{"label": "Permite o motor de banco de dados experimental DataLakeCatalog com catalog_type = 'unity'. Na época, a configuração se chamava `allow_experimental_database_unity_catalog`, que agora é um alias dela."}]}]} />
 
 Permite o motor de banco de dados `DataLakeCatalog` com `catalog_type = 'unity'`
-
-Cloud default value: `1`.
 
 ## allow_ddl {#allow_ddl}
 
@@ -225,7 +213,9 @@ Desativar essa configuração recusa apenas as leituras: criar, anexar, remover 
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 
-Permite executar a função multiIf de forma colunar
+Permite que a função `multiIf` calcule seu resultado para uma coluna inteira de uma só vez, em vez de linha por linha, o que é mais rápido.
+
+A execução colunar é usada somente se o tipo de resultado for um número, `Decimal`, um tipo de data ou data e hora, `Enum`, `IPv4` ou `IPv6`, e se a função tiver no máximo 255 ramificações. Nos demais casos, a execução row-by-row é usada independentemente desta configuração.
 
 ## allow_expire_snapshots {#allow_expire_snapshots}
 

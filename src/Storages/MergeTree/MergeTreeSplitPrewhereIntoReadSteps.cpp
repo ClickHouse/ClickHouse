@@ -106,8 +106,8 @@ void fillRequiredColumns(
     /// guarded (findLazyExecutedNodes in ExpressionActions.cpp). IExecutableFunction::canThrow
     /// delegates to it as well, through FunctionToExecutableFunctionAdaptor. It is imprecise in
     /// both directions: it reports true for merely expensive functions, and false for some
-    /// functions that do throw while parsing row values (for example addDays(String, ...) via
-    /// FunctionDateOrDateTimeAddInterval). Step 4 of `tryBuildPrewhereSteps` clears the flag with `prewhereConditionCannotThrow`.
+    /// functions that do throw while parsing row values (for example toModifiedJulianDay(String) via
+    /// FunctionBaseToModifiedJulianDay). Step 4 of `tryBuildPrewhereSteps` clears the flag with `prewhereConditionCannotThrow`.
     /// Splitting an alias also checks the stricter `IFunctionBase::canThrow` contract below.
     /// With `force_enable` every function is guarded.
     if (!node_info.may_throw && node->type == ActionsDAG::ActionType::FUNCTION && node->function_base
@@ -179,7 +179,8 @@ void appendGroups(
     std::vector<ConditionGroup> & groups,
     const ActionsDAG::NodeRawConstPtrs & nodes,
     const NodesInfo & info,
-    bool can_split_for_cost)
+    bool can_split_for_cost,
+    const UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> * step_starts = nullptr)
 {
     ActionsDAG::NodeRawConstPtrs previous;
     for (const auto & group : groups)
@@ -203,7 +204,8 @@ void appendGroups(
             && isDynamicRuntimePrewhereFilter(node) != isDynamicRuntimePrewhereFilter(groups.back().nodes.front());
 
         const bool may_throw = may_throw_nodes[i];
-        const bool can_share_step = same_columns && !crosses_dynamic_filter_boundary;
+        const bool starts_step = step_starts && step_starts->contains(node);
+        const bool can_share_step = same_columns && !crosses_dynamic_filter_boundary && !starts_step;
         const bool split_for_cost = can_share_step && !may_throw && can_split_for_cost && current.may_throw
             && hasOwnEagerFunction(node, computed, info) && !cheap_condition_follows[i];
 
@@ -590,7 +592,9 @@ bool tryBuildPrewhereSteps(
     PrewhereExprInfo & prewhere,
     bool force_short_circuit_execution,
     bool read_ahead_columns,
-    const IndexReadTasks * index_read_tasks)
+    const IndexReadTasks * index_read_tasks,
+    VectorWithMemoryTracking<ActionsDAG::NodeRawConstPtrs> * step_conditions,
+    const UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> * step_starts)
 {
     if (!prewhere_info)
         return true;
@@ -649,7 +653,7 @@ bool tryBuildPrewhereSteps(
     /// a throwing predicate over the same column adjacent, so the may_throw check below is what keeps
     /// the guard effective.
     std::vector<ConditionGroup> condition_groups;
-    appendGroups(condition_groups, condition_nodes, nodes_info, can_split_for_cost);
+    appendGroups(condition_groups, condition_nodes, nodes_info, can_split_for_cost, step_starts);
     splitter.splitAliases(condition_groups, nodes_info, can_split_for_cost);
 
     for (auto & group : condition_groups)
@@ -844,6 +848,8 @@ bool tryBuildPrewhereSteps(
             };
 
             prewhere.steps.push_back(std::make_shared<PrewhereExprStep>(std::move(new_step)));
+            if (step_conditions)
+                step_conditions->push_back(condition_groups[step_index].nodes);
         }
 
         prewhere.steps.back()->remove_filter_column = prewhere_info->remove_prewhere_column;

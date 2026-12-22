@@ -1,8 +1,11 @@
 #pragma once
 
+#include <Common/MapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/ListWithMemoryTracking.h>
+#include <Processors/IProcessor_fwd.h>
 #include <Core/Block_fwd.h>
+#include <Core/Names.h>
 #include <Core/SortDescription.h>
 #include <base/types.h>
 #include <Processors/QueryPlan/BuildQueryPipelineSettings.h>
@@ -13,7 +16,6 @@
 #include <span>
 #include <string_view>
 #include <variant>
-#include <list>
 
 namespace DB
 {
@@ -23,10 +25,6 @@ class ActionsDAG;
 class QueryPipelineBuilder;
 using QueryPipelineBuilderPtr = std::unique_ptr<QueryPipelineBuilder>;
 using QueryPipelineBuilders = VectorWithMemoryTracking<QueryPipelineBuilderPtr>;
-
-class IProcessor;
-using ProcessorPtr = std::shared_ptr<IProcessor>;
-using Processors = std::list<ProcessorPtr>; // STYLE_CHECK_ALLOW_STD_CONTAINERS -- must match `Processors` in `IProcessor_fwd.h`
 
 class RuntimeDataflowStatisticsCacheUpdater;
 using RuntimeDataflowStatisticsCacheUpdaterPtr = std::shared_ptr<RuntimeDataflowStatisticsCacheUpdater>;
@@ -225,6 +223,19 @@ public:
     /// Can be used only if canRemoveUnusedColumns returns true, for a step with children.
     [[nodiscard]] virtual UnneededInputPositions getUnneededColumns(const VectorWithMemoryTracking<size_t> & /*unneeded_output_positions*/) const;
 
+    /// header position of a column -> subcolumns that may replace it, a column not listed stays whole
+    using ColumnsToSubcolumns = MapWithMemoryTracking<size_t, NameOrderedSet>;
+    /// old header position -> subcolumn -> name of the new column, unique in the new header
+    using ReplacedColumns = MapWithMemoryTracking<size_t, MapWithMemoryTracking<String, String>>;
+
+    /// per child: what this step can take as subcolumns, if the step above takes needed from it; empty if nothing
+    [[nodiscard]] virtual VectorWithMemoryTracking<ColumnsToSubcolumns> getNeededSubcolumns(const ColumnsToSubcolumns & /*needed*/) const { return {}; }
+
+    /// replaced is what each child really replaced, returns what this step replaced in its own output
+    /// by default passes on the only child's answer, for steps that keep the header as is
+    virtual ReplacedColumns
+    replaceColumnsWithSubcolumns(const ColumnsToSubcolumns & needed, const VectorWithMemoryTracking<ReplacedColumns> & replaced);
+
     /// Different Steps have different stages of execution.
     /// For example JoinStep has build and probe stages.
     /// The group tag is used in EXPLAIN ANALYZE in order to track
@@ -251,6 +262,12 @@ protected:
     /// changed.
     static bool alignInputsWithPrunedChild(
         ActionsDAG & dag, const VectorWithMemoryTracking<InputColumnUsage> & usages, const Block & old_header, const PrunedInput & pruned);
+
+    /// the two methods above for a step with one dag, an input goes as subcolumns if only getSubcolumn reads it
+    static ColumnsToSubcolumns
+    getSubcolumnsNeededOfInputs(const ActionsDAG & dag, const Block & input_header, const ColumnsToSubcolumns & needed);
+    static ReplacedColumns
+    readSubcolumnsOfInputs(ActionsDAG & dag, const Block & input_header, const ColumnsToSubcolumns & needed, const ReplacedColumns & replaced);
 
     virtual void updateOutputHeader() = 0;
 

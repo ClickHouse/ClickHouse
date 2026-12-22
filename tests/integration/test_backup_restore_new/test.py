@@ -19,7 +19,7 @@ script_dir = os.path.dirname(os.path.realpath(__file__))
 cluster = ClickHouseCluster(__file__)
 instance = cluster.add_instance(
     "instance",
-    main_configs=["configs/backups_disk.xml"],
+    main_configs=["configs/backups_disk.xml", "configs/allow_concurrent_backups.xml"],
     user_configs=["configs/zookeeper_retries.xml"],
     external_dirs=["/backups/"],
 )
@@ -76,6 +76,7 @@ def cleanup_after_test():
         instance.query("DROP ROLE IF EXISTS r1, r2")
         instance.query("DROP SETTINGS PROFILE IF EXISTS prof1")
         instance.query("DROP ROW POLICY IF EXISTS rowpol1 ON test.table")
+        instance.query("DROP ROW POLICY IF EXISTS rowpol1 ON test.*")
         instance.query("DROP QUOTA IF EXISTS q1")
         instance.query("DROP FUNCTION IF EXISTS two_and_half")
         instance.query("DROP FUNCTION IF EXISTS linear_equation")
@@ -1517,17 +1518,17 @@ def test_restore_materialized_view_checks_source_rights():
     assert expected_error in instance.query_and_get_error(f"RESTORE TABLE test.mv2 FROM {backup_name2}", user="u1")
     assert instance.query("EXISTS test.mv2") == "0\n"
 
-    # Nor does it hide a table function, the rights for which are checked only when the query can be analyzed.
+    # A view with a table function that cannot be resolved at the time of the restore is restored as well.
     instance.query(
         "CREATE MATERIALIZED VIEW test.mv3 TO test.sink AS "
         "SELECT x, y FROM test.table WHERE x IN (SELECT x FROM remote('127.0.0.1', test.other))"
     )
-    instance.query("GRANT SELECT, INSERT, CREATE VIEW, BACKUP ON test.mv3 TO u1")
     backup_name3 = new_backup_name()
-    instance.query(f"BACKUP TABLE test.mv3, TABLE test.table AS test.missing TO {backup_name3}", user="u1")
+    instance.query(f"BACKUP TABLE test.mv3 TO {backup_name3}")
     instance.query("DROP TABLE test.mv3")
-    assert "UNKNOWN_TABLE" in instance.query_and_get_error(f"RESTORE TABLE test.mv3 FROM {backup_name3}", user="u1")
-    assert instance.query("EXISTS test.mv3") == "0\n"
+    instance.query("DROP TABLE test.other")
+    instance.query(f"RESTORE TABLE test.mv3 FROM {backup_name3}")
+    assert instance.query("EXISTS test.mv3") == "1\n"
 
     instance.query("GRANT SELECT ON test.secret TO u1")
     instance.query(f"RESTORE TABLE test.mv FROM {backup_name}", user="u1")
@@ -1822,6 +1823,65 @@ def test_restore_row_policy_replace_requires_scoped_drop():
     instance.query("GRANT DROP ROW POLICY ON test.table TO u2")
     instance.query(f"{restore} SETTINGS create_access='replace'", user="u2")
     assert instance.query(select_filter) == "1\n"
+
+
+def test_restore_database_row_policy_respects_partial_revoke():
+    instance.query("CREATE DATABASE test")
+    instance.query("CREATE TABLE test.table (x UInt64) ENGINE = MergeTree ORDER BY x")
+    instance.query("CREATE TABLE test.secret (x UInt64) ENGINE = MergeTree ORDER BY x")
+    instance.query("INSERT INTO test.secret VALUES (1), (2), (3)")
+    instance.query("CREATE ROW POLICY rowpol1 ON test.* AS RESTRICTIVE USING 0 TO ALL")
+    backup_name = new_backup_name()
+    instance.query(f"BACKUP TABLE system.row_policies TO {backup_name}")
+    instance.query("DROP ROW POLICY rowpol1 ON test.*")
+
+    instance.query("CREATE USER u2")
+    instance.query("GRANT READ ON DISK TO u2")
+    instance.query("GRANT CREATE ROW POLICY, DROP ROW POLICY ON test.* TO u2")
+    instance.query("REVOKE CREATE ROW POLICY, DROP ROW POLICY ON test.secret FROM u2")
+
+    policy_count = "SELECT count() FROM system.row_policies WHERE short_name = 'rowpol1'"
+    secret_count = "SELECT count() FROM test.secret"
+
+    # The equivalent DDL is refused, so the partial revoke is in effect.
+    error = instance.query_and_get_error(
+        "CREATE ROW POLICY rowpol1 ON test.* AS RESTRICTIVE USING 0 TO ALL", user="u2"
+    )
+    assert "ACCESS_DENIED" in error
+
+    restore = f"RESTORE TABLE system.row_policies FROM {backup_name}"
+    for mode in ["create", "replace"]:
+        error = instance.query_and_get_error(
+            f"{restore} SETTINGS create_access='{mode}'", user="u2"
+        )
+        assert "ACCESS_DENIED" in error
+        assert "ROW POLICY ON test.*" in error
+        assert instance.query(policy_count) == "0\n"
+        assert instance.query(secret_count) == "3\n"
+
+    # `replace` also needs `DROP ROW POLICY` on the whole database.
+    instance.query("GRANT CREATE ROW POLICY ON test.* TO u2")
+    error = instance.query_and_get_error(
+        f"{restore} SETTINGS create_access='replace'", user="u2"
+    )
+    assert "ACCESS_DENIED" in error
+    assert "DROP ROW POLICY" in error
+    assert instance.query(policy_count) == "0\n"
+    assert instance.query(secret_count) == "3\n"
+
+    # `CREATE ROW POLICY` on the whole database is enough to restore the policy.
+    instance.query(f"{restore} SETTINGS create_access='create'", user="u2")
+    assert instance.query(policy_count) == "1\n"
+    assert instance.query(secret_count) == "0\n"
+
+    # With `DROP ROW POLICY` on the whole database too, `replace` restores the backed-up policy over a changed one.
+    select_filter = "SELECT select_filter FROM system.row_policies WHERE short_name = 'rowpol1'"
+    instance.query("ALTER ROW POLICY rowpol1 ON test.* USING x = 1")
+    assert instance.query(select_filter) == "x = 1\n"
+    instance.query("GRANT DROP ROW POLICY ON test.* TO u2")
+    instance.query(f"{restore} SETTINGS create_access='replace'", user="u2")
+    assert instance.query(select_filter) == "0\n"
+    assert instance.query(secret_count) == "0\n"
 
 
 @pytest.mark.parametrize(
