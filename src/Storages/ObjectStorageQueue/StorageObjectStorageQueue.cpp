@@ -1306,6 +1306,14 @@ bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt
 
         const auto transaction_start_time = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
 
+        /// In ordered mode a file which was not committed as processed must be retried before
+        /// any newer file is committed, so do not continue with the files listed after it.
+        bool all_files_processed = false;
+        SCOPE_EXIT({
+            if (!all_files_processed && metadata->getTableMetadata().getMode() == ObjectStorageQueueMode::ORDERED)
+                file_iterator->invalidate();
+        });
+
         try
         {
             std::atomic_bool cancelled_mid_insert = false;
@@ -1380,6 +1388,7 @@ bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt
         });
 
         commit(/*insert_succeeded=*/ true, rows, sources, *metadata, transaction_start_time);
+        all_files_processed = std::ranges::none_of(sources, [](const auto & source) { return source->hasUnprocessedFiles(); });
         file_iterator->releaseFinishedBuckets(processor_ids);
         file_iterator->refreshExpiringBucketLocks();
 

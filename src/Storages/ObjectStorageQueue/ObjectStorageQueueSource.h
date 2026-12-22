@@ -85,6 +85,9 @@ public:
         /// meant to remove locks of dead servers).
         void refreshExpiringBucketLocks();
 
+        /// Stop the iterator, so that the next streaming cycle lists the files again.
+        void invalidate() { iterator_invalidated = true; }
+
         bool useBucketsForProcessing() const { return use_buckets_for_processing; }
 
     private:
@@ -136,7 +139,7 @@ public:
         /// Is glob_iterator finished?
         std::atomic_bool iterator_finished = false;
 
-        /// Set when a bucket lock refresh or release fails (e.g. lost ownership):
+        /// Set when a bucket lock refresh or release fails (e.g. lost ownership), or by `invalidate`:
         /// next() stops returning keys, isFinished returns true.
         std::atomic_bool iterator_invalidated = false;
 
@@ -236,6 +239,9 @@ public:
     /// Called when a commit may have succeeded in ZK but the connection was lost before
     /// we received the response ("failed after operation").
     void setUncertainCommit();
+
+    /// Whether some file was taken from the iterator, but not read to the end.
+    bool hasUnprocessedFiles() const;
 
     /// Do some work after Processed/Failed files were successfully committed to keeper.
     void finalizeCommit(

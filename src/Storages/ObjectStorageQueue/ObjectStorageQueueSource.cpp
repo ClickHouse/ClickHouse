@@ -558,7 +558,7 @@ ObjectInfoPtr ObjectStorageQueueSource::FileIterator::next(size_t processor)
 
             if (iterator_invalidated)
             {
-                LOG_WARNING(log, "Bucket lock refresh failed, stopping the file iterator");
+                LOG_WARNING(log, "The file iterator is invalidated, stopping it");
                 return {};
             }
             auto result = getNextKeyFromAcquiredBucket(processor);
@@ -1718,6 +1718,11 @@ void ObjectStorageQueueSource::preparePartitionProcessedRequests(
                 partition_processed_path, last_processed_file_info.file_path, zkutil::CreateMode::Persistent));
         }
     }
+}
+
+bool ObjectStorageQueueSource::hasUnprocessedFiles() const
+{
+    return std::ranges::any_of(processed_files, [](const auto & file) { return file.state != FileState::Processed; });
 }
 
 void ObjectStorageQueueSource::setUncertainCommit()
