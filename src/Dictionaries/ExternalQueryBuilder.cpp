@@ -543,8 +543,8 @@ void ExternalQueryBuilder::writeKeyValue(size_t key_index, const IColumn & colum
     }
     else if (non_null_clickhouse_key && anyInTypeTree(type, [](const IDataType & nested) { return isMap(nested); }))
     {
-        /// A map is quoted in the syntax of the text formats, which is not an SQL expression, and a string can't be cast to it.
-        /// It is written as an array of key-value tuples, which `CAST` converts to the declared type.
+        /// A quoted map like {'a':1} is not an SQL expression, and a string can't be cast to `Map`.
+        /// Write it as an array of key-value tuples and cast that to the declared type.
         writeString("CAST(", out);
         writeString(applyVisitor(FieldVisitorToString(), column[row]), out);
         writeString(", ", out);
