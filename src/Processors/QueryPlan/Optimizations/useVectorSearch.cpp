@@ -169,8 +169,7 @@ size_t tryUseVectorSearchWithVectorIndexFirstPass(QueryPlan::Node * parent_node,
 
     /// The ActionDAG of the ExpressionStep underneath SortingStep may have arbitrary output nodes (e.g. stuff
     /// in the SELECT clause). Find the output node which corresponds to the first ORDER BY clause.
-    ActionsDAG & expression = expression_step->getExpression();
-    const ActionsDAG::Node * sort_column_node = expression.tryFindInOutputs(sort_column);
+    const ActionsDAG::Node * sort_column_node = expression_step->getExpression().tryFindInOutputs(sort_column);
     if (sort_column_node == nullptr || sort_column_node->type != ActionsDAG::ActionType::FUNCTION)
         return no_layers_updated;
 
@@ -433,7 +432,7 @@ bool optimizeVectorSearchWithVectorIndexSecondPass(QueryPlan::Node & /*root*/, S
     /// row IDs/part offsets returned by vector search and the routine populates a virtual column named _distance for distance corresponding
     /// to the exact Row ID. The filter is then applied on the columns in the read list.
 
-    ActionsDAG & expression = expression_step->getExpression();
+    const ActionsDAG & expression = expression_step->getExpression();
 
     bool optimize_plan = !settings.vector_search_with_rescoring;
     /// FINAL may add PK-overlapping ranges after vector index analysis. In that case,
@@ -579,6 +578,9 @@ bool optimizeVectorSearchWithVectorIndexSecondPass(QueryPlan::Node & /*root*/, S
             }
         }
 
+        /// Nothing below declines, so the step gives its expression to the step that replaces it.
+        ActionsDAG rewritten_expression = expression_step->takeExpression();
+
         if (optimize_plan)
         {
             /// Remove the physical vector column from ReadFromMergeTreeStep, add virtual "_distance" column
@@ -588,7 +590,7 @@ bool optimizeVectorSearchWithVectorIndexSecondPass(QueryPlan::Node & /*root*/, S
             /// input types but the "_distance" column is always of type Float32. Add a CAST if needed.
             ///
             /// The sort column node will be removed first from the DAG, hence remember the datatype of final result
-            const ActionsDAG::Node * sort_column_node = expression.tryFindInOutputs(sort_column); /// "cosine/L2Distance(..., ...)"
+            const ActionsDAG::Node * sort_column_node = rewritten_expression.tryFindInOutputs(sort_column); /// "cosine/L2Distance(..., ...)"
             const auto result_type = sort_column_node->result_type;
 
             /// Remember the position of the sort column among the outputs: the rewritten node must be
@@ -596,33 +598,33 @@ bool optimizeVectorSearchWithVectorIndexSecondPass(QueryPlan::Node & /*root*/, S
             /// exchange steps in a distributed plan) were created with this output order and their headers
             /// are not updated by this optimization. Appending it at the end would swap the header column
             /// order and `makeDistributedPlan` would fail to rebuild the plan fragments with a logical error.
-            const auto & outputs = expression.getOutputs();
+            const auto & outputs = rewritten_expression.getOutputs();
             const size_t sort_column_pos = std::find(outputs.begin(), outputs.end(), sort_column_node) - outputs.begin();
 
             /// Now replace the "cosineDistance(vec, [1.0, 2.0...])" node in the DAG by the "_distance" node
-            expression.removeFromOutputs(sort_column); /// Removes the OUTPUT cosineDistance(...) FUNCTION Node
-            expression.removeUnusedActions(); /// Removes the vector column INPUT node (it is no longer needed)
-            const auto * distance_node = &expression.addInput("_distance",make_intrusive<DataTypeFloat32>());
+            rewritten_expression.removeFromOutputs(sort_column); /// Removes the OUTPUT cosineDistance(...) FUNCTION Node
+            rewritten_expression.removeUnusedActions(); /// Removes the vector column INPUT node (it is no longer needed)
+            const auto * distance_node = &rewritten_expression.addInput("_distance",make_intrusive<DataTypeFloat32>());
 
             const String & distance_function = vector_search_parameters->distance_function;
             if (distance_function == "L2Distance") /// usearch returns L2 squared distance to save repeated sqrt computations.
             {
                 auto sqrt_function = FunctionFactory::instance().get("sqrt", read_from_mergetree_step->getContext());
-                distance_node = &expression.addFunction(sqrt_function, {distance_node}, {});
+                distance_node = &rewritten_expression.addFunction(sqrt_function, {distance_node}, {});
             }
             else if (distance_function == "dotProduct") /// usearch returns `1 - dotProduct`.
             {
                 auto float64_type = make_intrusive<DataTypeFloat64>();
-                const auto & one_node = expression.addColumn(float64_type->createColumnConst(1, Field(1.0)), float64_type, "1.");
+                const auto & one_node = rewritten_expression.addColumn(float64_type->createColumnConst(1, Field(1.0)), float64_type, "1.");
                 auto minus_function = FunctionFactory::instance().get("minus", read_from_mergetree_step->getContext());
-                distance_node = &expression.addFunction(minus_function, {&one_node, distance_node}, {});
+                distance_node = &rewritten_expression.addFunction(minus_function, {&one_node, distance_node}, {});
             }
 
             if (!distance_node->result_type->equals(*result_type))
-                distance_node = &expression.addCast(*distance_node, result_type, "_CAST_distance", nullptr);
+                distance_node = &rewritten_expression.addCast(*distance_node, result_type, "_CAST_distance", nullptr);
 
-            const auto * new_output = &expression.addAlias(*distance_node, sort_column);
-            expression.getOutputs().insert(expression.getOutputs().begin() + sort_column_pos, new_output);
+            const auto * new_output = &rewritten_expression.addAlias(*distance_node, sort_column);
+            rewritten_expression.getOutputs().insert(rewritten_expression.getOutputs().begin() + sort_column_pos, new_output);
 
             /// Need to do same removal of the vector column from the Filter step. The removal has already been
             /// done on `pruned_filter_expression` above (where it also served as the bailout check).
@@ -645,7 +647,7 @@ bool optimizeVectorSearchWithVectorIndexSecondPass(QueryPlan::Node & /*root*/, S
 
         /// Update the node with new Step
         auto new_step = std::make_unique<ExpressionStep>(
-            filter_or_prewhere_node ? filter_or_prewhere_node->step.get()->getOutputHeader() : read_from_mergetree_step->getOutputHeader(), std::move(expression));
+            filter_or_prewhere_node ? filter_or_prewhere_node->step.get()->getOutputHeader() : read_from_mergetree_step->getOutputHeader(), std::move(rewritten_expression));
         new_step->setStepDescription(*expression_node->step);
         expression_node->step = std::move(new_step);
 

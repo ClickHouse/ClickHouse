@@ -184,7 +184,7 @@ bool optimizeVectorSearchWithQuantizedCodes(
         return false;
     const String & sort_column = sort_description.front().column_name;
 
-    ActionsDAG & expression = expression_step->getExpression();
+    const ActionsDAG & expression = expression_step->getExpression();
     /// A row-changing action (e.g. arrayJoin) in this expression expands rows before the sort/limit. Splicing the inner
     /// shortlist limit below it would cut rows before the expansion and change the result cardinality, so bail out.
     if (expression.hasArrayJoin())
@@ -366,24 +366,29 @@ bool optimizeVectorSearchWithQuantizedCodes(
     SharedHeader child_output = read_step->getOutputHeader();
     for (auto * chain_node : chain_nodes | std::views::reverse)
     {
-        ActionsDAG * chain_dag = nullptr;
-        if (auto * chain_expression = typeid_cast<ExpressionStep *>(chain_node->step.get()))
-            chain_dag = &chain_expression->getExpression();
-        else if (auto * chain_filter = typeid_cast<FilterStep *>(chain_node->step.get()))
-            chain_dag = &chain_filter->getExpression();
+        auto * chain_expression = typeid_cast<ExpressionStep *>(chain_node->step.get());
+        auto * chain_filter = typeid_cast<FilterStep *>(chain_node->step.get());
 
-        if (chain_dag)
+        if (chain_expression || chain_filter)
         {
+            /// Nothing declines between the take and the replacement.
+            auto chain_dag = chain_expression ? chain_expression->takeExpression() : chain_filter->takeExpression();
             for (const auto & extra_column : extra_columns)
             {
-                if (chain_dag->tryFindInOutputs(extra_column))
+                if (chain_dag.tryFindInOutputs(extra_column))
                     continue;
                 const auto & extra_type = child_output->getByName(extra_column).type;
-                const auto & extra_input = chain_dag->addInput(extra_column, extra_type);
-                chain_dag->getOutputs().push_back(&extra_input);
+                const auto & extra_input = chain_dag.addInput(extra_column, extra_type);
+                chain_dag.getOutputs().push_back(&extra_input);
             }
+
+            if (chain_expression)
+                chain_expression->replaceExpression(child_output, std::move(chain_dag));
+            else
+                chain_filter->replaceExpression(child_output, std::move(chain_dag));
         }
-        chain_node->step->updateInputHeader(child_output);
+        else
+            chain_node->step->updateInputHeader(child_output);
         child_output = chain_node->step->getOutputHeader();
     }
 
@@ -471,23 +476,25 @@ bool optimizeVectorSearchWithQuantizedCodes(
     {
         /// Replace the distance node in place: all its consumers get the approximate distance, and the header is unchanged.
         const auto & approx_header = inner_expression_node.step->getOutputHeader();
-        const ActionsDAG::Node * converted = &expression.addInput(approx_column_name, approx_header->getByName(approx_column_name).type);
+        /// Nothing declines between the take and the replacement. The nodes keep their addresses.
+        ActionsDAG rescore_expression = expression_step->takeExpression();
+        const ActionsDAG::Node * converted = &rescore_expression.addInput(approx_column_name, approx_header->getByName(approx_column_name).type);
         if (is_l2)
         {
             /// The estimators return the squared L2 distance, slightly negative for a near match due to rounding.
             auto float32_type = make_intrusive<DataTypeFloat32>();
-            const auto & zero_node = expression.addColumn(float32_type->createColumnConst(1, Field(0.0)), float32_type, "__quantize_zero");
-            converted = &expression.addFunction(FunctionFactory::instance().get("greatest", context), {converted, &zero_node}, {});
-            converted = &expression.addFunction(FunctionFactory::instance().get("sqrt", context), {converted}, {});
+            const auto & zero_node = rescore_expression.addColumn(float32_type->createColumnConst(1, Field(0.0)), float32_type, "__quantize_zero");
+            converted = &rescore_expression.addFunction(FunctionFactory::instance().get("greatest", context), {converted, &zero_node}, {});
+            converted = &rescore_expression.addFunction(FunctionFactory::instance().get("sqrt", context), {converted}, {});
         }
         if (!converted->result_type->equals(*sort_column_node->result_type))
-            converted = &expression.addCast(*converted, sort_column_node->result_type, {}, context);
+            converted = &rescore_expression.addCast(*converted, sort_column_node->result_type, {}, context);
         const_cast<ActionsDAG::Node &>(*sort_column_node) = ActionsDAG::createAlias(*converted, sort_column_node->result_name);
 
         /// Keep the inputs, so that an unused one is not passed through.
-        expression.removeUnusedActions(/*allow_remove_inputs=*/false);
+        rescore_expression.removeUnusedActions(/*allow_remove_inputs=*/false);
         expression_node->children = {&inner_expression_node};
-        expression_node->step->updateInputHeader(approx_header);
+        expression_step->replaceExpression(approx_header, std::move(rescore_expression));
         if (settings.remove_unused_columns)
             removeUnusedColumns(*expression_node, RemoveUnusedColumnsMode::Local);
         return true;

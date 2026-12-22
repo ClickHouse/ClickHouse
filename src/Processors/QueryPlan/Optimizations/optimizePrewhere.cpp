@@ -633,8 +633,7 @@ bool optimizePrewhere(
 
         const auto & filter_column_name = filter_step->getFilterColumnName();
         const bool removes_filter = filter_step->removesFilterColumn();
-        auto pushed = filter_step->getExpression().splitActionsForFilterPushDown(
-            filter_column_name, removes_filter, conditions, condition_inputs);
+        auto pushed = filter_step->splitActionsForFilterPushDown(conditions, condition_inputs);
         if (!pushed)
             return false;
 
@@ -643,7 +642,7 @@ bool optimizePrewhere(
         prewhere_info->remove_prewhere_column = pushed->remove_filter;
         prewhere_info->prewhere_actions = std::move(pushed->dag);
 
-        remaining_expr = std::move(filter_step->getExpression());
+        remaining_expr = filter_step->takeExpression();
         fully_moved_to_prewhere = pushed->is_filter_const_after_push_down || !remaining_expr.tryFindInOutputs(filter_column_name);
 
         /// a kept filter column stays a full column for the steps above
@@ -657,7 +656,7 @@ bool optimizePrewhere(
         remaining_expr = splitAndFillPrewhereInfo(
             prewhere_info,
             fully_moved_to_prewhere && filter_step->removesFilterColumn(),
-            std::move(filter_step->getExpression()),
+            filter_step->takeExpression(),
             filter_step->getFilterColumnName(),
             optimize_result.prewhere_nodes,
             optimize_result.prewhere_nodes_list);
@@ -774,7 +773,7 @@ bool tryMoveFilterToPrewhere(QueryPlan::Node & node, QueryPlan::Nodes & nodes)
 
     /// A function that depends on other rows, like `rowNumberInAllBlocks`, would see only the rows that pass the filter.
     auto & filter_step = typeid_cast<FilterStep &>(*node.step);
-    auto & dag = filter_step.getExpression();
+    const auto & dag = filter_step.getExpression();
     if (dag.hasArrayJoin() || isSensitiveToEvaluationCount(dag))
         return false;
 
@@ -787,7 +786,7 @@ bool tryMoveFilterToPrewhere(QueryPlan::Node & node, QueryPlan::Nodes & nodes)
 
     auto prewhere_info = std::make_shared<PrewhereInfo>();
     auto remaining_expression = splitAndFillPrewhereInfo(
-        prewhere_info, filter_step.removesFilterColumn(), std::move(dag), filter_step.getFilterColumnName(), {&condition}, {&condition});
+        prewhere_info, filter_step.removesFilterColumn(), filter_step.takeExpression(), filter_step.getFilterColumnName(), {&condition}, {&condition});
     source->updatePrewhereInfo(prewhere_info);
 
     auto expression_step = std::make_unique<ExpressionStep>(source->getOutputHeader(), std::move(remaining_expression));

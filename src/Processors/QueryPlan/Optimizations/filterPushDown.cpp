@@ -153,30 +153,7 @@ void materializeFilterColumnIfNeededAfterPushDown(FilterStep & filter, const boo
     if (was_filter_const_before || !is_filter_const_after || filter.removesFilterColumn())
         return;
 
-    auto & expression = filter.getExpression();
-    const auto & filter_node = expression.findInOutputs(filter.getFilterColumnName());
-    const auto & non_const_filter_node = expression.materializeNode(filter_node, false);
-    expression.addOrReplaceInOutputs(non_const_filter_node);
-}
-
-/// When the filter column was const before push-down (e.g., `and(const_false, ..., aggregate)` short-circuits to 0)
-/// but the remaining expression after extracting the constant parts is non-const, we must constify it back.
-/// Otherwise, parent steps that cached the original (const) output header will see a non-const column, causing
-/// a "Block structure mismatch" exception or "non constant in source stream but must be constant in result" error.
-bool constifyFilterColumnAfterPushDown(ActionsDAG & expression, const String & filter_column_name, const ColumnPtr & original_const_column)
-{
-    auto * filter_node = const_cast<ActionsDAG::Node *>(expression.tryFindInOutputs(filter_column_name));
-    if (!filter_node || filter_node->type == ActionsDAG::ActionType::INPUT)
-        return false;
-
-    ActionsDAG::Node const_node;
-    const_node.type = ActionsDAG::ActionType::COLUMN;
-    const_node.result_name = filter_node->result_name;
-    const_node.result_type = filter_node->result_type;
-    const_node.column = filter_node->result_type->createColumnConst(0, (*original_const_column)[0]);
-
-    *filter_node = std::move(const_node);
-    return true;
+    filter.materializeFilterColumn();
 }
 }
 
@@ -194,7 +171,6 @@ static std::optional<ActionsDAG::ActionsForFilterPushDown> splitFilter(
     auto & child = child_node->step;
 
     auto * filter = assert_cast<FilterStep *>(parent.get());
-    auto & expression = filter->getExpression();
     const auto & filter_column_name = filter->getFilterColumnName();
     const bool removes_filter = filter->removesFilterColumn();
 
@@ -207,16 +183,14 @@ static std::optional<ActionsDAG::ActionsForFilterPushDown> splitFilter(
     if (is_filter_column_const_before)
         original_filter_const_column = filter->getOutputHeader()->getByName(filter_column_name).column;
 
-    auto result = expression.splitActionsForFilterPushDown(
-        filter_column_name, removes_filter, available_inputs, all_inputs, allow_deterministic_functions, index_hints);
+    auto result = filter->splitActionsForFilterPushDown(available_inputs, all_inputs, allow_deterministic_functions, index_hints);
     if (result)
     {
         if (is_filter_column_const_before && !result->is_filter_const_after_push_down)
         {
             /// The filter column was const before push-down (e.g., AND short-circuits to constant false)
             /// but became non-const after extracting the constant parts. Restore constness.
-            result->is_filter_const_after_push_down
-                = constifyFilterColumnAfterPushDown(expression, filter_column_name, original_filter_const_column);
+            result->is_filter_const_after_push_down = filter->constifyFilterColumn(original_filter_const_column);
         }
         else
         {
@@ -231,7 +205,7 @@ static std::optional<ActionsDAG::ActionsForFilterPushDown> splitFilter(
             /// causing a "Block structure mismatch" exception.
             if (!is_filter_column_const_before && !is_filter_const_after && !removes_filter)
             {
-                auto test_header = expression.updateHeader(*filter->getInputHeaders().front());
+                auto test_header = filter->getExpression().updateHeader(*filter->getInputHeaders().front());
                 const auto * filter_col = test_header.findByName(filter_column_name);
                 if (filter_col && filter_col->column && isColumnConst(*filter_col->column))
                     is_filter_const_after = true;
@@ -256,14 +230,13 @@ static size_t addNewFilterStepOrThrow(
     auto & child = child_node->step;
 
     auto * filter = assert_cast<FilterStep *>(parent.get());
-    auto & expression = filter->getExpression();
     const auto & filter_column_name = filter->getFilterColumnName();
 
-    const auto * filter_node = expression.tryFindInOutputs(filter_column_name);
+    const auto * filter_node = filter->getExpression().tryFindInOutputs(filter_column_name);
     if (update_parent_filter && !filter_node && !filter->removesFilterColumn())
         throw Exception(ErrorCodes::LOGICAL_ERROR,
                         "Filter column {} was removed from ActionsDAG but it is needed in result. DAG:\n{}",
-                        filter_column_name, expression.dumpDAG());
+                        filter_column_name, filter->getExpression().dumpDAG());
 
     /// Add new Filter step before Child.
     /// Expression/Filter -> Child -> Something
@@ -310,7 +283,7 @@ static size_t addNewFilterStepOrThrow(
         {
             /// This means that all predicates of filter were pushed down.
             /// Replace current actions to expression, as we don't need to filter anything.
-            auto new_step = std::make_unique<ExpressionStep>(child->getOutputHeader(), std::move(expression));
+            auto new_step = std::make_unique<ExpressionStep>(child->getOutputHeader(), filter->takeExpression());
             new_step->setStepDescription(*filter);
             parent = std::move(new_step);
         }
@@ -1253,9 +1226,7 @@ static size_t tryPushDownOverJoinStep(QueryPlan::Node * parent_node, QueryPlan::
     const bool left_stream_only_matched = join_kind == JoinKind::Right && join_strictness != JoinStrictness::Semi;
     const bool right_stream_only_matched = join_kind == JoinKind::Left && join_strictness != JoinStrictness::Semi;
 
-    auto join_filter_push_down_actions = filter->getExpression().splitActionsForJOINFilterPushDown(
-        filter->getFilterColumnName(),
-        filter->removesFilterColumn(),
+    auto join_filter_push_down_actions = filter->splitActionsForJOINFilterPushDown(
         left_stream_available_columns_to_push_down,
         *left_stream_input_header,
         right_stream_available_columns_to_push_down,
@@ -1272,8 +1243,7 @@ static size_t tryPushDownOverJoinStep(QueryPlan::Node * parent_node, QueryPlan::
 
     if (is_filter_column_const_before && !join_filter_push_down_actions.is_filter_const_after_all_push_downs)
     {
-        join_filter_push_down_actions.is_filter_const_after_all_push_downs
-            = constifyFilterColumnAfterPushDown(filter->getExpression(), filter->getFilterColumnName(), original_filter_const_column);
+        join_filter_push_down_actions.is_filter_const_after_all_push_downs = filter->constifyFilterColumn(original_filter_const_column);
     }
     else
     {
@@ -1485,7 +1455,7 @@ static size_t tryPushDownOverJoinStep(QueryPlan::Node * parent_node, QueryPlan::
     if (updated_steps > 0)
     {
         const auto & filter_column_name = filter->getFilterColumnName();
-        auto & filter_expression = filter->getExpression();
+        const auto & filter_expression = filter->getExpression();
 
         const auto * filter_node = filter_expression.tryFindInOutputs(filter_column_name);
         if (!filter_node && !filter->removesFilterColumn())
@@ -1499,7 +1469,7 @@ static size_t tryPushDownOverJoinStep(QueryPlan::Node * parent_node, QueryPlan::
         {
             /// This means that all predicates of filter were pushed down.
             /// Replace current actions to expression, as we don't need to filter anything.
-            auto expression_step = std::make_unique<ExpressionStep>(child->getOutputHeader(), std::move(filter_expression));
+            auto expression_step = std::make_unique<ExpressionStep>(child->getOutputHeader(), filter->takeExpression());
             expression_step->setStepDescription(*filter);
             parent = std::move(expression_step);
             filter = nullptr;
@@ -2163,9 +2133,7 @@ size_t tryPushDownFilter(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes
 
         if (some_stay_above)
         {
-            auto pushed = filter->getExpression().splitActionsForFilterPushDown(
-                filter->getFilterColumnName(),
-                filter->removesFilterColumn(),
+            auto pushed = filter->splitActionsForFilterPushDown(
                 to_push,
                 parallel_replicas_local_plan->getOutputHeader()->getColumnsWithTypeAndName());
             if (!pushed)

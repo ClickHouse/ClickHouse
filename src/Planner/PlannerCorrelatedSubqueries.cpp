@@ -1036,19 +1036,14 @@ QueryPlan decorrelateQueryPlan(
 
         auto input_header = decorrelated_query_plan.getCurrentHeader();
 
-        expression_step->decorrelateActions();
-        expression_step->getExpression().appendInputsForUnusedColumns(*input_header);
-        for (const auto & column : input_header->getColumnsWithTypeAndName())
-            expression_step->getExpression().tryRestoreColumn(column.name);
-
-        expression_step->updateInputHeader(input_header);
+        expression_step->decorrelate(input_header);
 
         decorrelated_query_plan.addStep(std::move(node->step));
         return decorrelated_query_plan;
     }
     if (auto * filter_step = typeid_cast<FilterStep *>(node->step.get()))
     {
-        auto & dag = filter_step->getExpression();
+        const auto & dag = filter_step->getExpression();
         auto * predicate = const_cast<ActionsDAG::Node *>(dag.tryFindInOutputs(filter_step->getFilterColumnName()));
         auto conjuncts_list = getConjunctsList(predicate);
         std::unordered_set<const ActionsDAG::Node *> recorded_equality_nodes;
@@ -1096,12 +1091,7 @@ QueryPlan decorrelateQueryPlan(
         auto decorrelated_query_plan = decorrelateQueryPlan(context, node->children.front());
         auto input_header = decorrelated_query_plan.getCurrentHeader();
 
-        filter_step->decorrelateActions();
-        filter_step->getExpression().appendInputsForUnusedColumns(*input_header);
-        for (const auto & column : input_header->getColumnsWithTypeAndName())
-            filter_step->getExpression().tryRestoreColumn(column.name);
-
-        node->step->updateInputHeader(input_header);
+        filter_step->decorrelate(input_header);
 
         decorrelated_query_plan.addStep(std::move(node->step));
         return decorrelated_query_plan;

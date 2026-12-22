@@ -47,7 +47,37 @@ public:
     void describeActions(FormatSettings & settings) const override;
 
     [[nodiscard]] const ActionsDAG & getExpression() const { return actions_dag; }
-    ActionsDAG & getExpression() { return actions_dag; }
+
+    /// Gives the expression away. The step has no expression after that, so the caller replaces or unlinks it.
+    [[nodiscard]] ActionsDAG takeExpression() { return std::move(actions_dag); }
+
+    /// Installs another expression over another child. The name of the filter column stays.
+    void replaceExpression(SharedHeader input_header_, ActionsDAG actions_dag_);
+
+    /// Installs an expression that the caller made from a copy of the current one.
+    /// The edit kept the inputs, their order and the name of the filter column.
+    void replaceExpressionKeepingInputs(ActionsDAG actions_dag_);
+
+    /// The splits of `ActionsDAG` that move conjuncts of the predicate out, for a filter below the child.
+    /// The remainder stays in the step and keeps every input. The step is unchanged when nothing is split.
+    template <typename... Args>
+    auto splitActionsForFilterPushDown(Args &&... args)
+    {
+        return actions_dag.splitActionsForFilterPushDown(filter_column_name, remove_filter_column, std::forward<Args>(args)...);
+    }
+
+    template <typename... Args>
+    auto splitActionsForJOINFilterPushDown(Args &&... args)
+    {
+        return actions_dag.splitActionsForJOINFilterPushDown(filter_column_name, remove_filter_column, std::forward<Args>(args)...);
+    }
+
+    /// Makes the filter column a constant again after a pushdown took the constant part of the predicate away:
+    /// the steps above still expect a constant. Returns false when the column cannot be replaced.
+    bool constifyFilterColumn(const ColumnPtr & original_const_column);
+
+    /// Makes the filter column a full column after a pushdown left a constant, when the steps above expect a full one.
+    void materializeFilterColumn();
     [[nodiscard]] const String & getFilterColumnName() const { return filter_column_name; }
     [[nodiscard]] bool removesFilterColumn() const { return remove_filter_column; }
 
@@ -77,7 +107,12 @@ public:
     [[nodiscard]] QueryPlanStepPtr clone() const override;
 
     [[nodiscard]] bool hasCorrelatedExpressions() const override { return actions_dag.hasCorrelatedColumns(); }
-    void decorrelateActions() { actions_dag.decorrelate(); }
+    /// Reads the correlated columns from the decorrelated child and returns every column of this child.
+    void decorrelate(SharedHeader decorrelated_input_header);
+
+    /// Returns `node` of the expression under `name` as the last column. The other columns keep their positions:
+    /// the expression reads the columns that passed through and returns them in their order.
+    void appendOutputAfterPassThroughColumns(const ActionsDAG::Node & node, const String & name);
 
     [[nodiscard]] bool canRemoveUnusedColumns() const override;
     RemoveUnusedColumnsResult removeUnusedColumns(const VectorWithMemoryTracking<size_t> & unneeded_output_positions, const VectorWithMemoryTracking<PrunedInput> & inputs) override;

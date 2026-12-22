@@ -543,7 +543,8 @@ size_t tryMergeFilterIntoJoinCondition(QueryPlan::Node * parent_node, QueryPlan:
     for (const auto & condition : join_operator.expression)
         join_condition_names.insert(condition.getColumnName());
 
-    auto & filter_dag = filter_step->getExpression();
+    /// The extraction edits the predicate, so it works on a copy until it is known that a condition moves.
+    auto filter_dag = filter_step->getExpression().clone();
     auto [equality_predicates, trivial_filter] = extractActionsForJoinCondition(
         filter_dag,
         filter_step->getFilterColumnName(),
@@ -570,6 +571,8 @@ size_t tryMergeFilterIntoJoinCondition(QueryPlan::Node * parent_node, QueryPlan:
             filter_dag.removeFromOutputs(filter_step->getFilterColumnName());
         parent_node->step = std::make_unique<ExpressionStep>(filter_step->getInputHeaders().front(), std::move(filter_dag));
     }
+    else
+        filter_step->replaceExpressionKeepingInputs(std::move(filter_dag));
 
     return 2;
 }

@@ -193,6 +193,10 @@ HeaderColumnsToInputs mapHeaderColumnsToInputs(const ActionsDAG::NodeRawConstPtr
 /// Returns nothing when the header has no column for one of the inputs.
 std::optional<HeaderColumnsToInputs> tryMapHeaderColumnsToInputs(const ActionsDAG::NodeRawConstPtrs & inputs, const Block & header);
 
+/// Makes `dag` read the columns of `input_header` that pass through, returns them in their order after its
+/// outputs, and returns `node` under `name` after them.
+void appendOutputAfterPassThroughColumns(ActionsDAG & dag, const Block & input_header, const ActionsDAG::Node & node, const String & name);
+
 bool isInjectiveFunction(const ActionsDAG::Node * node);
 
 /// Our objective is to replace injective function nodes in `actions` results with its children

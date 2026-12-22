@@ -31,8 +31,13 @@ public:
 
     void describeActions(FormatSettings & settings) const override;
 
-    ActionsDAG & getExpression() { return actions_dag; }
     [[nodiscard]] const ActionsDAG & getExpression() const { return actions_dag; }
+
+    /// Gives the expression away. The step has no expression after that, so the caller replaces or unlinks it.
+    [[nodiscard]] ActionsDAG takeExpression() { return std::move(actions_dag); }
+
+    /// Installs another expression over another child.
+    void replaceExpression(SharedHeader input_header_, ActionsDAG actions_dag_);
 
     void disableCompilation() { can_compile_expressions = false; }
 
@@ -46,7 +51,12 @@ public:
     [[nodiscard]] QueryPlanStepPtr clone() const override;
 
     [[nodiscard]] bool hasCorrelatedExpressions() const override { return actions_dag.hasCorrelatedColumns(); }
-    void decorrelateActions() { actions_dag.decorrelate(); }
+    /// Reads the correlated columns from the decorrelated child and returns every column of this child.
+    void decorrelate(SharedHeader decorrelated_input_header);
+
+    /// Returns `node` of the expression under `name` as the last column. The other columns keep their positions:
+    /// the expression reads the columns that passed through and returns them in their order.
+    void appendOutputAfterPassThroughColumns(const ActionsDAG::Node & node, const String & name);
 
     [[nodiscard]] bool supportsDataflowStatisticsCollection() const override { return true; }
 

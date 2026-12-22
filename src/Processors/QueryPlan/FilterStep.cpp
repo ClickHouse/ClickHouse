@@ -1149,6 +1149,65 @@ std::optional<bool> FilterStep::combineOptimizeConstantColumnsAfterFilter(std::o
     return *lhs && *rhs;
 }
 
+void FilterStep::replaceExpression(SharedHeader input_header_, ActionsDAG actions_dag_)
+{
+    actions_dag = std::move(actions_dag_);
+    updateInputHeader(std::move(input_header_));
+}
+
+void FilterStep::replaceExpressionKeepingInputs(ActionsDAG actions_dag_)
+{
+    const auto & old_inputs = actions_dag.getInputs();
+    const auto & new_inputs = actions_dag_.getInputs();
+    const bool same_inputs = std::ranges::equal(old_inputs, new_inputs, [](const auto * lhs, const auto * rhs)
+    {
+        return lhs->result_name == rhs->result_name && lhs->result_type->equals(*rhs->result_type);
+    });
+    if (!same_inputs)
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "The replacement of a filter expression has other inputs: [{}] instead of [{}]",
+            fmt::join(new_inputs | std::views::transform(&ActionsDAG::Node::result_name), ", "),
+            fmt::join(old_inputs | std::views::transform(&ActionsDAG::Node::result_name), ", "));
+
+    actions_dag = std::move(actions_dag_);
+    updateOutputHeader();
+}
+
+bool FilterStep::constifyFilterColumn(const ColumnPtr & original_const_column)
+{
+    auto * filter_node = const_cast<ActionsDAG::Node *>(actions_dag.tryFindInOutputs(filter_column_name));
+    if (!filter_node || filter_node->type == ActionsDAG::ActionType::INPUT)
+        return false;
+
+    ActionsDAG::Node const_node;
+    const_node.type = ActionsDAG::ActionType::COLUMN;
+    const_node.result_name = filter_node->result_name;
+    const_node.result_type = filter_node->result_type;
+    const_node.column = filter_node->result_type->createColumnConst(0, (*original_const_column)[0]);
+
+    *filter_node = std::move(const_node);
+    return true;
+}
+
+void FilterStep::materializeFilterColumn()
+{
+    const auto & filter_node = actions_dag.findInOutputs(filter_column_name);
+    const auto & non_const_filter_node = actions_dag.materializeNode(filter_node, false);
+    actions_dag.addOrReplaceInOutputs(non_const_filter_node);
+}
+
+void FilterStep::decorrelate(SharedHeader decorrelated_input_header)
+{
+    readDecorrelatedChild(actions_dag, *decorrelated_input_header);
+    updateInputHeader(std::move(decorrelated_input_header));
+}
+
+void FilterStep::appendOutputAfterPassThroughColumns(const ActionsDAG::Node & node, const String & name)
+{
+    DB::appendOutputAfterPassThroughColumns(actions_dag, *input_headers.front(), node, name);
+    updateOutputHeader();
+}
+
 QueryPlanStepPtr FilterStep::clone() const
 {
     return std::make_unique<FilterStep>(*this);

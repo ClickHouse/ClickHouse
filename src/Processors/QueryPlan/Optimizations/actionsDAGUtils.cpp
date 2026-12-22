@@ -950,6 +950,16 @@ HeaderColumnsToInputs mapHeaderColumnsToInputs(const ActionsDAG::NodeRawConstPtr
     return std::move(*result);
 }
 
+void appendOutputAfterPassThroughColumns(ActionsDAG & dag, const Block & input_header, const ActionsDAG::Node & node, const String & name)
+{
+    const auto header_columns = mapHeaderColumnsToInputs(dag.getInputs(), input_header);
+    auto & outputs = dag.getOutputs();
+    for (size_t position = 0; position < header_columns.size(); ++position)
+        if (header_columns.passesThrough(position))
+            outputs.push_back(&dag.addInput(input_header.getByPosition(position)));
+    outputs.push_back(&dag.addAlias(node, name));
+}
+
 bool isInjectiveFunction(const ActionsDAG::Node * node)
 {
     if (node->function_base->isInjective(getFunctionArgumentColumns(*node)))

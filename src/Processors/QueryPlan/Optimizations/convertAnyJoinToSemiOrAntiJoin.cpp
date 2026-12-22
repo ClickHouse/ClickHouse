@@ -106,7 +106,7 @@ bool isSimpleFilter(const ActionsDAG::Node * filter_node, bool must_negate)
 
 QueryPlanStepPtr convertToExpressionStep(FilterStep * filter_node)
 {
-    auto dag = std::move(filter_node->getExpression());
+    auto dag = filter_node->takeExpression();
     if (filter_node->removesFilterColumn())
         dag.removeFromOutputs(filter_node->getFilterColumnName());
     auto new_expression_step = std::make_unique<ExpressionStep>(filter_node->getInputHeaders().front(), std::move(dag));

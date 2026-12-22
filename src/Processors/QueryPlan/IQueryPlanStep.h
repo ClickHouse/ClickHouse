@@ -263,6 +263,10 @@ protected:
     static bool alignInputsWithPrunedChild(
         ActionsDAG & dag, const VectorWithMemoryTracking<InputColumnUsage> & usages, const Block & old_header, const PrunedInput & pruned);
 
+    /// For a step with one child and one expression: turns the placeholders of the correlated columns in `dag`
+    /// into inputs, and makes the step read and return every column of the decorrelated child.
+    static void readDecorrelatedChild(ActionsDAG & dag, const Block & decorrelated_header);
+
     /// the two methods above for a step with one dag, an input goes as subcolumns if only getSubcolumn reads it
     static ColumnsToSubcolumns
     getSubcolumnsNeededOfInputs(const ActionsDAG & dag, const Block & input_header, const ColumnsToSubcolumns & needed);

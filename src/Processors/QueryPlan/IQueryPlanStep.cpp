@@ -122,6 +122,14 @@ bool IQueryPlanStep::alignInputsWithPrunedChild(
     return changed || !to_consume.empty();
 }
 
+void IQueryPlanStep::readDecorrelatedChild(ActionsDAG & dag, const Block & decorrelated_header)
+{
+    dag.decorrelate();
+    dag.appendInputsForUnusedColumns(decorrelated_header);
+    for (const auto & column : decorrelated_header)
+        dag.tryRestoreColumn(column.name);
+}
+
 namespace
 {
 

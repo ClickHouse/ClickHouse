@@ -70,25 +70,34 @@ const ActionsDAG::Node * resolveAliases(const ActionsDAG::Node * node)
 }
 
 /// The `ActionsDAG` owned by the step, or `nullptr` for steps that own none (`Sorting`, `Limit`).
-ActionsDAG * tryGetStepActions(IQueryPlanStep * step)
+const ActionsDAG * tryGetStepActions(const IQueryPlanStep * step)
 {
-    if (auto * expression = typeid_cast<ExpressionStep *>(step))
+    if (const auto * expression = typeid_cast<const ExpressionStep *>(step))
         return &expression->getExpression();
 
-    if (auto * filter = typeid_cast<FilterStep *>(step))
+    if (const auto * filter = typeid_cast<const FilterStep *>(step))
         return &filter->getExpression();
 
     return nullptr;
 }
 
+/// Gives a step that owns an `ActionsDAG` other actions over another child.
+void replaceStepActions(IQueryPlanStep & step, SharedHeader input_header, ActionsDAG actions)
+{
+    if (auto * expression = typeid_cast<ExpressionStep *>(&step))
+        expression->replaceExpression(std::move(input_header), std::move(actions));
+    else
+        typeid_cast<FilterStep &>(step).replaceExpression(std::move(input_header), std::move(actions));
+}
+
 /// Find actions below a chain of one-input, header-preserving steps. `SortingStep` itself owns no
 /// actions, and steps such as `LimitStep` can sit between it and the `ExpressionStep` that created
 /// aliases of the same wide input.
-ActionsDAG * findActionsBelowHeaderPreservingSteps(QueryPlan::Node * node)
+const ActionsDAG * findActionsBelowHeaderPreservingSteps(const QueryPlan::Node * node)
 {
     while (node && node->children.size() == 1)
     {
-        if (auto * actions = tryGetStepActions(node->step.get()))
+        if (const auto * actions = tryGetStepActions(node->step.get()))
             return actions;
 
         const auto & input_headers = node->step->getInputHeaders();
@@ -453,7 +462,7 @@ size_t tryPushDownVolumeReducingFunction(QueryPlan::Node * parent_node, QueryPla
     if (parent_node->children.size() != 1)
         return 0;
 
-    auto * parent_actions = tryGetStepActions(parent_node->step.get());
+    const auto * parent_actions = tryGetStepActions(parent_node->step.get());
     if (!parent_actions)
         return 0;
 
@@ -484,7 +493,7 @@ size_t tryPushDownVolumeReducingFunction(QueryPlan::Node * parent_node, QueryPla
     if (hasDuplicatedNames(child_input_header) || hasDuplicatedNames(child_output_header))
         return 0;
 
-    ActionsDAG * child_actions = tryGetStepActions(child_node->step.get());
+    const ActionsDAG * child_actions = tryGetStepActions(child_node->step.get());
     const NameSet child_inputs_in_use = child_actions ? collectInputsNeededByOutputs(*child_actions) : NameSet{};
     const auto * child_filter = typeid_cast<const FilterStep *>(child_node->step.get());
     NameSet child_filter_inputs;
@@ -716,10 +725,6 @@ size_t tryPushDownVolumeReducingFunction(QueryPlan::Node * parent_node, QueryPla
     auto split_result = parent_actions->split(functions_to_split);
 
     /// All the bail-outs are behind us, the plan may be modified now.
-    *parent_actions = std::move(split_result.second);
-    if (pruned_child_actions)
-        *child_actions = std::move(*pruned_child_actions);
-
     auto & pushed_node = nodes.emplace_back();
     pushed_node.children.swap(child_node->children);
     child_node->children = {&pushed_node};
@@ -735,8 +740,11 @@ size_t tryPushDownVolumeReducingFunction(QueryPlan::Node * parent_node, QueryPla
         : fmt::format("{}{}", base_description, marker);
     pushed_node.step->setStepDescription(std::move(description), settings.max_step_description_length);
 
-    child_node->step->updateInputHeader(pushed_node.step->getOutputHeader());
-    parent_node->step->updateInputHeader(child_node->step->getOutputHeader());
+    if (pruned_child_actions)
+        replaceStepActions(*child_node->step, pushed_node.step->getOutputHeader(), std::move(*pruned_child_actions));
+    else
+        child_node->step->updateInputHeader(pushed_node.step->getOutputHeader());
+    replaceStepActions(*parent_node->step, child_node->step->getOutputHeader(), std::move(split_result.second));
 
     return 3;
 }

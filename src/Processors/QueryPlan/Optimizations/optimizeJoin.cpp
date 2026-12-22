@@ -543,7 +543,7 @@ static void appendExpressionToGraph(QueryGraphBuilder & graph, ExpressionStep & 
     const auto & input_header = *expression_step.getInputHeaders().front();
     checkGraphOutputsMatchHeader(join_outputs, input_header);
 
-    auto & expression = expression_step.getExpression();
+    const auto & expression = expression_step.getExpression();
     const auto & inputs = expression.getInputs();
     const auto header_columns = mapHeaderColumnsToInputs(inputs, input_header);
 
@@ -557,7 +557,7 @@ static void appendExpressionToGraph(QueryGraphBuilder & graph, ExpressionStep & 
             substitutions.emplace(inputs[header_columns.read_by[position]], join_outputs[position]);
     }
 
-    dag.splice(std::move(expression), substitutions, std::move(outputs));
+    dag.splice(expression_step.takeExpression(), substitutions, std::move(outputs));
 }
 
 static size_t addChildQueryGraph(

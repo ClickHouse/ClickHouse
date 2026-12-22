@@ -329,6 +329,24 @@ IQueryPlanStep::ReplacedColumns ExpressionStep::replaceColumnsWithSubcolumns(
     return readSubcolumnsOfInputs(actions_dag, *input_headers.front(), needed, replaced.front());
 }
 
+void ExpressionStep::replaceExpression(SharedHeader input_header_, ActionsDAG actions_dag_)
+{
+    actions_dag = std::move(actions_dag_);
+    updateInputHeader(std::move(input_header_));
+}
+
+void ExpressionStep::decorrelate(SharedHeader decorrelated_input_header)
+{
+    readDecorrelatedChild(actions_dag, *decorrelated_input_header);
+    updateInputHeader(std::move(decorrelated_input_header));
+}
+
+void ExpressionStep::appendOutputAfterPassThroughColumns(const ActionsDAG::Node & node, const String & name)
+{
+    DB::appendOutputAfterPassThroughColumns(actions_dag, *input_headers.front(), node, name);
+    updateOutputHeader();
+}
+
 QueryPlanStepPtr ExpressionStep::clone() const
 {
     return std::make_unique<ExpressionStep>(*this);
