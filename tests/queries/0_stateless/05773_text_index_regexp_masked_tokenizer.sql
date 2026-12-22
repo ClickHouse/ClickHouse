@@ -72,18 +72,18 @@ SETTINGS index_granularity = 1, index_granularity_bytes = '10Mi';
 
 INSERT INTO tab SELECT * FROM tab_ref;
 
-SELECT groupArray(id) FROM tab WHERE hasAllTokens(message, '10.0.0.1') SETTINGS force_data_skipping_indices = 'idx';
-SELECT groupArray(id) FROM tab WHERE hasAllTokens(message, ['10.0.0.1', '9000']) SETTINGS force_data_skipping_indices = 'idx';
-SELECT groupArray(id) FROM tab WHERE hasAnyTokens(message, ['10.0.0.2', '1.5GB']) SETTINGS force_data_skipping_indices = 'idx';
-SELECT groupArray(id) FROM tab WHERE hasAllTokens(message, 'From 10.0.0.1') SETTINGS force_data_skipping_indices = 'idx';
+SELECT arraySort(groupArray(id)) FROM tab WHERE hasAllTokens(message, '10.0.0.1') SETTINGS force_data_skipping_indices = 'idx';
+SELECT arraySort(groupArray(id)) FROM tab WHERE hasAllTokens(message, ['10.0.0.1', '9000']) SETTINGS force_data_skipping_indices = 'idx';
+SELECT arraySort(groupArray(id)) FROM tab WHERE hasAnyTokens(message, ['10.0.0.2', '1.5GB']) SETTINGS force_data_skipping_indices = 'idx';
+SELECT arraySort(groupArray(id)) FROM tab WHERE hasAllTokens(message, 'From 10.0.0.1') SETTINGS force_data_skipping_indices = 'idx';
 -- A path is one token, so `users` matches only the row where it is a word.
-SELECT groupArray(id) FROM tab WHERE hasAllTokens(message, 'users') SETTINGS force_data_skipping_indices = 'idx';
-SELECT groupArray(id) FROM tab WHERE hasAllTokens(message, 'api/v1/users') SETTINGS force_data_skipping_indices = 'idx';
-SELECT groupArray(id) FROM tab WHERE hasAllTokens(message, '2026-11-05 10:15:30') SETTINGS force_data_skipping_indices = 'idx';
-SELECT groupArray(id) FROM tab WHERE hasAllTokens(message, '10.0.0.1', 'regexpMasked(splitByNonAlpha)') SETTINGS force_data_skipping_indices = 'idx';
-SELECT groupArray(id) FROM tab WHERE hasAllTokens(message, '10.0.0.1', 'regexpMasked(splitByNonAlpha, masks = [''url'', ''path'', ''number'', ''hex'', ''uuid'', ''ip'', ''timestamp''])') SETTINGS force_data_skipping_indices = 'idx';
+SELECT arraySort(groupArray(id)) FROM tab WHERE hasAllTokens(message, 'users') SETTINGS force_data_skipping_indices = 'idx';
+SELECT arraySort(groupArray(id)) FROM tab WHERE hasAllTokens(message, 'api/v1/users') SETTINGS force_data_skipping_indices = 'idx';
+SELECT arraySort(groupArray(id)) FROM tab WHERE hasAllTokens(message, '2026-11-05 10:15:30') SETTINGS force_data_skipping_indices = 'idx';
+SELECT arraySort(groupArray(id)) FROM tab WHERE hasAllTokens(message, '10.0.0.1', 'regexpMasked(splitByNonAlpha)') SETTINGS force_data_skipping_indices = 'idx';
+SELECT arraySort(groupArray(id)) FROM tab WHERE hasAllTokens(message, '10.0.0.1', 'regexpMasked(splitByNonAlpha, masks = [''url'', ''path'', ''number'', ''hex'', ''uuid'', ''ip'', ''timestamp''])') SETTINGS force_data_skipping_indices = 'idx';
 -- A different tokenizer: the index is not used, the result is still correct.
-SELECT groupArray(id) FROM tab WHERE hasAllTokens(message, '10.0.0.1', 'regexpMasked(splitByNonAlpha, masks = [])');
+SELECT arraySort(groupArray(id)) FROM tab WHERE hasAllTokens(message, '10.0.0.1', 'regexpMasked(splitByNonAlpha, masks = [])');
 
 SELECT 'The index prunes granules';
 SELECT trimLeft(explain) FROM (
@@ -133,7 +133,7 @@ SELECT (SELECT groupArray(id) FROM (SELECT id FROM tab WHERE hasAllTokens(messag
 DETACH TABLE tab;
 ATTACH TABLE tab;
 SELECT 'After ATTACH';
-SELECT groupArray(id) FROM tab WHERE hasAllTokens(message, '10.0.0.1') SETTINGS force_data_skipping_indices = 'idx';
+SELECT arraySort(groupArray(id)) FROM tab WHERE hasAllTokens(message, '10.0.0.1') SETTINGS force_data_skipping_indices = 'idx';
 
 DROP TABLE tab;
 
@@ -150,15 +150,15 @@ ORDER BY id;
 
 INSERT INTO tab SELECT * FROM tab_ref;
 
-SELECT groupArray(id) FROM tab WHERE hasAllTokens(message, 'sess_9f2c1a7b3d4e5f60') SETTINGS force_data_skipping_indices = 'idx';
-SELECT groupArray(id) FROM tab WHERE hasAllTokens(message, ['sess']) SETTINGS force_data_skipping_indices = 'idx';
+SELECT arraySort(groupArray(id)) FROM tab WHERE hasAllTokens(message, 'sess_9f2c1a7b3d4e5f60') SETTINGS force_data_skipping_indices = 'idx';
+SELECT arraySort(groupArray(id)) FROM tab WHERE hasAllTokens(message, ['sess']) SETTINGS force_data_skipping_indices = 'idx';
 -- `took 20` is followed by `m`, so it is not a token in `took 20ms`, while `took 1` is followed by a separator in `took 1.5GB`.
-SELECT groupArray(id) FROM tab WHERE hasAnyTokens(message, ['took 1', 'took 20ms']) SETTINGS force_data_skipping_indices = 'idx';
-SELECT groupArray(id) FROM tab WHERE hasAllTokens(message, ['took', '20ms']) SETTINGS force_data_skipping_indices = 'idx';
+SELECT arraySort(groupArray(id)) FROM tab WHERE hasAnyTokens(message, ['took 1', 'took 20ms']) SETTINGS force_data_skipping_indices = 'idx';
+SELECT arraySort(groupArray(id)) FROM tab WHERE hasAllTokens(message, ['took', '20ms']) SETTINGS force_data_skipping_indices = 'idx';
 -- Without the `number` mask, the digits are base tokens.
-SELECT groupArray(id) FROM tab WHERE hasAllTokens(message, ['30000']) SETTINGS force_data_skipping_indices = 'idx';
+SELECT arraySort(groupArray(id)) FROM tab WHERE hasAllTokens(message, ['30000']) SETTINGS force_data_skipping_indices = 'idx';
 -- The same custom masks in a different order are the same tokenizer.
-SELECT groupArray(id) FROM tab WHERE hasAllTokens(message, '10.0.0.1', 'regexpMasked(splitByNonAlpha, masks = [''ip''], custom_masks = [''took \\\\d+'', ''sess_[0-9a-f]{16}'', ''took \\\\d+''])') SETTINGS force_data_skipping_indices = 'idx';
+SELECT arraySort(groupArray(id)) FROM tab WHERE hasAllTokens(message, '10.0.0.1', 'regexpMasked(splitByNonAlpha, masks = [''ip''], custom_masks = [''took \\\\d+'', ''sess_[0-9a-f]{16}'', ''took \\\\d+''])') SETTINGS force_data_skipping_indices = 'idx';
 
 DROP TABLE tab;
 
@@ -175,9 +175,9 @@ ORDER BY id;
 
 INSERT INTO tab SELECT * FROM tab_ref;
 
-SELECT groupArray(id) FROM tab WHERE hasAllTokens(message, ['user=alice']) SETTINGS force_data_skipping_indices = 'idx';
-SELECT groupArray(id) FROM tab WHERE hasAllTokens(message, ['10.0.0.1:9000']) SETTINGS force_data_skipping_indices = 'idx';
-SELECT groupArray(id) FROM tab WHERE hasAllTokens(message, ['/var/lib/clickhouse/store/abc.bin']) SETTINGS force_data_skipping_indices = 'idx';
+SELECT arraySort(groupArray(id)) FROM tab WHERE hasAllTokens(message, ['user=alice']) SETTINGS force_data_skipping_indices = 'idx';
+SELECT arraySort(groupArray(id)) FROM tab WHERE hasAllTokens(message, ['10.0.0.1:9000']) SETTINGS force_data_skipping_indices = 'idx';
+SELECT arraySort(groupArray(id)) FROM tab WHERE hasAllTokens(message, ['/var/lib/clickhouse/store/abc.bin']) SETTINGS force_data_skipping_indices = 'idx';
 
 DROP TABLE tab;
 
@@ -194,7 +194,7 @@ ORDER BY id;
 
 INSERT INTO tab SELECT * FROM tab_ref;
 
-SELECT groupArray(id) FROM tab WHERE hasAllTokens(message, ['took', '1.5gb', 'from', '10.0.0.1']) SETTINGS force_data_skipping_indices = 'idx';
+SELECT arraySort(groupArray(id)) FROM tab WHERE hasAllTokens(message, ['took', '1.5gb', 'from', '10.0.0.1']) SETTINGS force_data_skipping_indices = 'idx';
 
 DROP TABLE tab;
 
