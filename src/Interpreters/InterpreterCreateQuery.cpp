@@ -95,6 +95,7 @@
 #include <Interpreters/InterpreterInsertQuery.h>
 #include <Interpreters/InterpreterRenameQuery.h>
 #include <Interpreters/AddDefaultDatabaseVisitor.h>
+#include <Interpreters/addTypeConversionToAST.h>
 #include <Interpreters/parseColumnsListForTableFunction.h>
 #include <Interpreters/TemporaryReplaceTableName.h>
 
@@ -887,6 +888,29 @@ ColumnsDescription InterpreterCreateQuery::getColumnsDescription(
         if (check_defaults_over_virtual_columns)
             insert_time_default_columns = default_expr_info.insert_time_default_columns;
         defaults_sample_block = validateColumnsDefaultsAndGetSampleBlock(default_expr_info.expr_list, column_names_and_types, context_, insert_time_default_columns);
+
+        /// Set nullability for columns declared w/o type but with default expression. The defaults that read
+        /// such a column must see the final type too, so infer them again with the column cast to it.
+        NameSet columns_without_type_to_make_nullable;
+        for (const auto & ast : columns_ast.children)
+        {
+            const auto & col_decl = ast->as<ASTColumnDeclaration &>();
+            if (!col_decl.getType() && col_decl.getDefaultExpression() && col_decl.null_modifier.value_or(make_columns_nullable))
+                columns_without_type_to_make_nullable.insert(col_decl.name);
+        }
+
+        if (!columns_without_type_to_make_nullable.empty())
+        {
+            for (auto & expr : default_expr_info.expr_list->children)
+            {
+                const String column_name = expr->tryGetAlias();
+                if (columns_without_type_to_make_nullable.contains(column_name))
+                    expr = addTypeConversionToAST(
+                        std::move(expr), makeNullable(defaults_sample_block.getByName(column_name).type)->getName());
+            }
+
+            defaults_sample_block = validateColumnsDefaultsAndGetSampleBlock(default_expr_info.expr_list, column_names_and_types, context_, insert_time_default_columns);
+        }
     }
 
     bool skip_checks = !isFreshDefinition(mode);
@@ -927,12 +951,7 @@ ColumnsDescription InterpreterCreateQuery::getColumnsDescription(
             if (col_decl.getType())
                 column.type = name_type_it->type;
             else
-            {
                 column.type = defaults_sample_block.getByName(column.name).type;
-                /// set nullability for case of column declaration w/o type but with default expression
-                if (col_decl.null_modifier.value_or(make_columns_nullable))
-                    column.type = makeNullable(column.type);
-            }
 
             column.default_desc.kind = toColumnDefaultKind(col_decl.default_specifier);
             column.default_desc.expression = default_expr;

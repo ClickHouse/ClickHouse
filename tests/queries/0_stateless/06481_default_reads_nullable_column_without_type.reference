@@ -1,0 +1,10 @@
+x	Nullable(UInt64)
+y	Nullable(UInt64)
+z	Nullable(UInt64)
+w	Nullable(UInt64)
+\N	\N	\N	\N
+2	2	2	2
+x	Nullable(UInt64)
+y	Array(Nullable(UInt64))
+\N	[NULL]
+2	[2]
