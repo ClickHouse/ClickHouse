@@ -25,6 +25,7 @@
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
 #include <Processors/Sources/NullSource.h>
+#include <Processors/Transforms/ExpressionTransform.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Storages/AlterCommands.h>
 #include <Storages/ObjectStorage/Utils.h>
@@ -326,11 +327,17 @@ namespace
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected object storage type: {}", storage->getType());
         }
     }
+
+    /// All files share one processed position, so they must be committed by one INSERT at a time.
+    bool isOrderedWithoutBuckets(const ObjectStorageQueueMetadata & metadata)
+    {
+        return metadata.getTableMetadata().getMode() == ObjectStorageQueueMode::ORDERED && !metadata.useBucketsForProcessing();
+    }
 }
 
 StorageObjectStorageQueue::StorageObjectStorageQueue(
     std::unique_ptr<ObjectStorageQueueSettings> queue_settings_,
-    const StorageObjectStorageConfigurationPtr configuration_,
+    const StorageObjectStorageConfigurationPtr & configuration_,
     const StorageID & table_id_,
     const ColumnsDescription & columns_,
     const ConstraintsDescription & constraints_,
@@ -378,7 +385,7 @@ StorageObjectStorageQueue::StorageObjectStorageQueue(
     , min_insert_block_size_rows_for_materialized_views((*queue_settings_)[ObjectStorageQueueSetting::min_insert_block_size_rows_for_materialized_views])
     , min_insert_block_size_bytes_for_materialized_views((*queue_settings_)[ObjectStorageQueueSetting::min_insert_block_size_bytes_for_materialized_views])
     , configuration{configuration_}
-    , format_settings(format_settings_)
+    , format_settings(std::move(format_settings_))
     , format_settings_changes(std::move(format_settings_changes_))
     , log(getLogger(fmt::format("Storage{}Queue ({})", configuration->getEngineName(), table_id_.getFullTableName())))
     , can_be_moved_between_databases((*queue_settings_)[ObjectStorageQueueSetting::keeper_path].changed)
@@ -532,6 +539,9 @@ StorageObjectStorageQueue::StorageObjectStorageQueue(
         getContext()->getServerSettings()[ServerSetting::keeper_multiread_batch_size],
         (*queue_settings_)[ObjectStorageQueueSetting::metadata_cache_size_bytes],
         (*queue_settings_)[ObjectStorageQueueSetting::metadata_cache_size_elements]);
+
+    if (task_count > 1 && isOrderedWithoutBuckets(*temp_metadata))
+        LOG_WARNING(log, "Setting `parallel_inserts` has no effect in ordered mode without buckets: files are inserted by one INSERT");
 
     setStreamingTasks(createStreamingTasks(task_count));
     max_files_override.reset();
@@ -1050,6 +1060,12 @@ void StorageObjectStorageQueue::threadFunc(StreamingTask & task, size_t streamin
 
         reschedule_processing_interval_ms = disabled_streaming_reschedule_period;
     }
+    else if (streaming_tasks_index > 0 && isOrderedWithoutBuckets(*metadata))
+    {
+        /// Not rescheduled: tasks are scheduled again when buckets are added (ALTER) or on startup.
+        LOG_TEST(log, "Streaming task {} is idle: ordered mode without buckets", streaming_tasks_index);
+        return;
+    }
     else
     {
         try
@@ -1178,7 +1194,7 @@ bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt
 
     const auto & table_metadata = metadata->getTableMetadata();
     const size_t processing_threads_num = table_metadata.processing_threads_num;
-    const bool use_parallel_inserts = parallel_inserts;
+    const bool use_parallel_inserts = parallel_inserts && !isOrderedWithoutBuckets(*metadata);
     const size_t threads = use_parallel_inserts ? 1 : processing_threads_num;
 
     LOG_TRACE(log, "Using {} processing threads (processing_threads_num: {}, parallel_inserts: {}, async deduplicate: {})",
@@ -1265,6 +1281,19 @@ bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt
             sources.emplace_back(source);
         }
         auto pipe = Pipe::unitePipes(std::move(pipes));
+
+        /// The source returns the Hive partition columns after the columns read from the file, the insert expects table order.
+        const auto & insert_header = block_io.pipeline.getHeader();
+        if (!blocksHaveEqualStructure(pipe.getHeader(), insert_header))
+        {
+            auto converting_actions = std::make_shared<ExpressionActions>(ActionsDAG::makeConvertingActions(
+                pipe.getHeader().getColumnsWithTypeAndName(),
+                insert_header.getColumnsWithTypeAndName(),
+                ActionsDAG::MatchColumnsMode::Name,
+                queue_context));
+            pipe.addSimpleTransform([&](const SharedHeader & header)
+                { return std::make_shared<ExpressionTransform>(header, converting_actions); });
+        }
 
         block_io.pipeline.complete(std::move(pipe));
         block_io.pipeline.setNumThreads(threads);
