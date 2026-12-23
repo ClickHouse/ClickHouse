@@ -124,25 +124,39 @@ run "$IN_SUBQUERY FORMAT Null SETTINGS send_logs_level = 'debug'" 2>&1 | grep -o
 same_result "$IN_SUBQUERY"
 PINS=""
 
-# Two subqueries that differ only in a table with the same columns are two plans with different fingerprints.
-TWO_SUBQUERIES="SELECT count() FROM pins_dim WHERE k IN (SELECT k FROM pins_fact GROUP BY k HAVING count() > 0)
-    AND k IN (SELECT k FROM pins_fact_copy GROUP BY k HAVING count() > 0)"
-LOG=$(PINS="SET param__internal_cascades_choose = '{\"version\": 2, \"pins\": {}}';" run "$TWO_SUBQUERIES FORMAT Null SETTINGS send_logs_level = 'debug'" 2>&1)
-FINGERPRINTS=$(grep -o -E "Cascades plan with the fingerprint [0-9a-f]+ has no pins" <<< "$LOG" | awk '{ print $6 }')
-echo "plans: $(wc -l <<< "$FINGERPRINTS"), distinct fingerprints: $(sort -u <<< "$FINGERPRINTS" | wc -l)"
-# The same for two subqueries over one table that differ only in a predicate.
-TWO_PREDICATES="SELECT count() FROM pins_dim WHERE k IN (SELECT k FROM pins_fact WHERE v = 1 GROUP BY k HAVING count() > 0)
-    OR k IN (SELECT k FROM pins_fact WHERE v = 2 GROUP BY k HAVING count() > 0)"
-LOG=$(PINS="SET param__internal_cascades_choose = '{\"version\": 2, \"pins\": {}}';" run "$TWO_PREDICATES FORMAT Null SETTINGS send_logs_level = 'debug'" 2>&1)
-FINGERPRINTS=$(grep -o -E "Cascades plan with the fingerprint [0-9a-f]+ has no pins" <<< "$LOG" | awk '{ print $6 }')
-echo "plans: $(wc -l <<< "$FINGERPRINTS"), distinct fingerprints: $(sort -u <<< "$FINGERPRINTS" | wc -l)"
+# Counts the plans of each of the given queries and their distinct fingerprints, and prints the counts of the query
+# that has the most distinct fingerprints. A fingerprint has 16 bits and takes in the name of the test database and the
+# settings, so different plans of one query have one fingerprint in a few runs of 100000. The given queries have the
+# same difference between their subqueries: plans that differ get one fingerprint in all the queries only when the
+# fingerprint does not take in that difference.
+function plans_and_fingerprints()
+{
+    for QUERY in "$@"
+    do
+        LOG=$(PINS="SET param__internal_cascades_choose = '{\"version\": 2, \"pins\": {}}';" run "$QUERY FORMAT Null SETTINGS send_logs_level = 'debug'" 2>&1)
+        FINGERPRINTS=$(grep -o -E "Cascades plan with the fingerprint [0-9a-f]+ has no pins" <<< "$LOG" | awk '{ print $6 }')
+        echo "plans: $(wc -l <<< "$FINGERPRINTS"), distinct fingerprints: $(sort -u <<< "$FINGERPRINTS" | wc -l)"
+    done | sort | tail -n1
+}
 
+# Two subqueries that differ only in a table with the same columns are two plans with different fingerprints.
+plans_and_fingerprints \
+    "SELECT count() FROM pins_dim WHERE k IN (SELECT k FROM pins_fact GROUP BY k HAVING count() > 0)
+        AND k IN (SELECT k FROM pins_fact_copy GROUP BY k HAVING count() > 0)" \
+    "SELECT count() FROM pins_dim WHERE k IN (SELECT k FROM pins_fact GROUP BY k HAVING count() > 1)
+        AND k IN (SELECT k FROM pins_fact_copy GROUP BY k HAVING count() > 1)"
+# The same for two subqueries over one table that differ only in a predicate.
+plans_and_fingerprints \
+    "SELECT count() FROM pins_dim WHERE k IN (SELECT k FROM pins_fact WHERE v = 1 GROUP BY k HAVING count() > 0)
+        OR k IN (SELECT k FROM pins_fact WHERE v = 2 GROUP BY k HAVING count() > 0)" \
+    "SELECT count() FROM pins_dim WHERE k IN (SELECT k FROM pins_fact WHERE v = 3 GROUP BY k HAVING count() > 0)
+        OR k IN (SELECT k FROM pins_fact WHERE v = 4 GROUP BY k HAVING count() > 0)"
 # The same for two subqueries that differ only in a constant larger than 1 KiB.
-TWO_LARGE_CONSTANTS="SELECT count() FROM pins_dim WHERE k IN (SELECT k FROM pins_dim WHERE name != repeat('a', 2048) GROUP BY k HAVING count() > 0)
-    OR k IN (SELECT k FROM pins_dim WHERE name != repeat('b', 2048) GROUP BY k HAVING count() > 0)"
-LOG=$(PINS="SET param__internal_cascades_choose = '{\"version\": 2, \"pins\": {}}';" run "$TWO_LARGE_CONSTANTS FORMAT Null SETTINGS send_logs_level = 'debug'" 2>&1)
-FINGERPRINTS=$(grep -o -E "Cascades plan with the fingerprint [0-9a-f]+ has no pins" <<< "$LOG" | awk '{ print $6 }')
-echo "plans: $(wc -l <<< "$FINGERPRINTS"), distinct fingerprints: $(sort -u <<< "$FINGERPRINTS" | wc -l)"
+plans_and_fingerprints \
+    "SELECT count() FROM pins_dim WHERE k IN (SELECT k FROM pins_dim WHERE name != repeat('a', 2048) GROUP BY k HAVING count() > 0)
+        OR k IN (SELECT k FROM pins_dim WHERE name != repeat('b', 2048) GROUP BY k HAVING count() > 0)" \
+    "SELECT count() FROM pins_dim WHERE k IN (SELECT k FROM pins_dim WHERE name != repeat('c', 2048) GROUP BY k HAVING count() > 0)
+        OR k IN (SELECT k FROM pins_dim WHERE name != repeat('d', 2048) GROUP BY k HAVING count() > 0)"
 # A query that filters on `now64` has the same labels in every execution, so the labels of a report pin the next run.
 NOW_QUERY="SELECT k, sum(v) FROM pins_fact WHERE v < toUnixTimestamp64Nano(now64(9)) GROUP BY k"
 FIRST=$(report "$NOW_QUERY" | grep -o -E '\b[DP][0-9]+\.[0-9a-f]{4}\b' | sort -u)
