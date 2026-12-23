@@ -1142,6 +1142,8 @@ As in Hadoop, the Kerberos principals of the servers must be configured: `dfs_na
 for the calls to the datanodes that are authenticated with Kerberos rather than a block access token, for example, `hdfs/_HOST@EXAMPLE.COM`,
 where `_HOST` is replaced with the canonical name of the server. They are also read from `libhdfs3_conf`, so a copy of `hdfs-site.xml` of the cluster has them.
 A server without security is refused, unless `ipc_client_fallback-to-simple-auth-allowed` is `true`.
+
+Only the AES encryption types are supported. The KDC is reached over TCP at the `kdc` entries of `[realms]` in `krb5.conf` (there is no DNS SRV lookup). Only `FILE:` credential caches are files on disk. The host name of the namenode is not canonicalized.
 ## HDFS Namenode HA support {#namenode-ha}
 
 ClickHouse supports HDFS namenode HA: a request is sent to the next namenode of a nameservice if a namenode is in the standby state or cannot be reached,
