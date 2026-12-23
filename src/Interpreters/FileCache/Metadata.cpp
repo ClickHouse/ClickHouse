@@ -265,19 +265,9 @@ std::string KeyMetadata::getFileSegmentPath(size_t offset, FileSegmentKind segme
     return cache_metadata->getFileSegmentPath(key, offset, segment_kind, *origin, size);
 }
 
-FileSegmentFile KeyMetadata::getFileSegmentFile(const FileSegment & file_segment, const std::string & key_path) const
+FileSegmentFile KeyMetadata::getFileSegmentFile(const FileSegment & file_segment) const
 {
-    std::optional<size_t> size;
-    if (file_segment.hasSizeInFileName())
-        size = file_segment.range().size();
-    const auto file_name = CacheMetadata::getFileNameForFileSegment(file_segment.offset(), file_segment.getKind(), size);
-
-    std::string path;
-    path.reserve(key_path.size() + 1 + file_name.size());
-    path.append(key_path).append(1, '/').append(file_name);
-    chassert(path == getFileSegmentPath(file_segment));
-
-    return FileSegmentFile(std::move(path), file_segment);
+    return FileSegmentFile(getFileSegmentPath(file_segment), file_segment);
 }
 
 LoggerPtr KeyMetadata::logger() const
@@ -1583,7 +1573,7 @@ KeyMetadata::iterator LockedKey::removeFileSegmentImpl(
         file_segment->queue_iterator->invalidate();
 
     detachFileSegment(*file_segment, segment_lock);
-    key_metadata->getFileSegmentFile(*file_segment, key_metadata->getPath()).remove(can_be_broken, key_metadata->logger());
+    key_metadata->getFileSegmentFile(*file_segment).remove(can_be_broken, key_metadata->logger());
 
     return key_metadata->erase(it);
 }

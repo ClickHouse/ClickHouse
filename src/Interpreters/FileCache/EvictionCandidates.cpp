@@ -378,9 +378,9 @@ void EvictionCandidates::restoreFailedQueueEntries(
 /// for the steps which run after the check.
 struct EvictionCandidates::CheckedCandidate
 {
-    CheckedCandidate(const FileSegmentMetadataPtr & candidate_, const KeyMetadata & key_metadata, const std::string & key_path)
+    CheckedCandidate(const FileSegmentMetadataPtr & candidate_, const KeyMetadata & key_metadata)
         : candidate(candidate_)
-        , file(key_metadata.getFileSegmentFile(*candidate->file_segment, key_path))
+        , file(key_metadata.getFileSegmentFile(*candidate->file_segment))
         , disk_accounted_size(candidate->file_segment->getDiskAccountedSize())
     {
     }
@@ -394,12 +394,126 @@ struct EvictionCandidates::CheckedCandidate
     size_t disk_accounted_size;
 };
 
+void EvictionCandidates::evict()
+{
+    if (candidates.empty())
+        return;
+
+    auto timer = DB::CurrentThread::getProfileEvents().timer(ProfileEvents::FilesystemCacheEvictMicroseconds);
+
+    /// If queue entries are already removed, then nothing to invalidate.
+    if (!removed_queue_entries)
+        queue_entries_to_invalidate.reserve(candidates_size);
+
+    /// A memory limit exception in the middle of a key would leave file segments evicting forever:
+    /// with their files deleted, or as failed candidates which nothing restores.
+    LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
+
+    for (auto & [_, key_candidates] : candidates)
+    {
+        const auto & key_metadata = key_candidates.key_metadata;
+        KeyCandidates failed_key_candidates(key_metadata, key_candidates.guard);
+
+        while (!key_candidates.candidates.empty())
+        {
+            /// Check the next candidates: those which fail go to `failed_key_candidates`.
+            CandidatesChunk chunk;
+            takeCandidatesChunk(key_candidates, chunk, failed_key_candidates);
+            if (chunk.empty())
+                continue;
+
+            /// Delete the files without the key lock:
+            /// an evicting or removed file segment is hidden from everyone else.
+            for (const auto & checked_candidate : chunk)
+                checked_candidate.file.remove(/* can_be_broken */false, log);
+
+            fiu_do_on(FailPoints::file_cache_pause_eviction_after_removing_files, {
+                FailPointInjection::pauseFailPoint(FailPoints::file_cache_pause_eviction_after_removing_files);
+            });
+
+            /// Erase the file segments from the key metadata under the key lock.
+            {
+                /// Locked without `tryLock`, which allocates the `LockedKey`.
+                LockedKey locked_key(key_metadata);
+                if (locked_key.getKeyState() != KeyMetadata::KeyState::ACTIVE)
+                {
+                    /// A key cannot be removed while eviction candidates are still there.
+                    /// Their queue entries stay evicting, which keeps the file segments hidden.
+                    LOG_ERROR(log, "Key {} is not active (state: {}), cannot finish the eviction of {} file segments",
+                              key_metadata->key, magic_enum::enum_name(locked_key.getKeyState()), chunk.size());
+                    chassert(false);
+                    continue;
+                }
+
+                FailPointInjection::pauseFailPoint(FailPoints::file_cache_pause_eviction_with_locked_key);
+
+                for (const auto & checked_candidate : chunk)
+                    eraseCandidateFromKeyMetadata(checked_candidate.fileSegment(), locked_key);
+            }
+
+            /// Call the callbacks, again without the key lock.
+            callOnEvictCallbacks(chunk, key_metadata->origin->user_id);
+        }
+
+        if (!failed_key_candidates.candidates.empty())
+            failed_candidates.failed_candidates_per_key.push_back(std::move(failed_key_candidates));
+    }
+}
+
+void EvictionCandidates::takeCandidatesChunk(
+    KeyCandidates & key_candidates,
+    CandidatesChunk & chunk,
+    KeyCandidates & failed_key_candidates)
+{
+    chassert(chunk.empty());
+
+    auto & candidates_of_key = key_candidates.candidates;
+    const size_t chunk_size = std::min(candidates_of_key.size(), max_candidates_chunk_size);
+    chunk.reserve(chunk_size);
+
+    for (const auto & candidate : candidates_of_key | std::views::reverse | std::views::take(chunk_size))
+    {
+        try
+        {
+            checkCandidateCanBeEvicted(*candidate);
+            chunk.emplace_back(candidate, *key_candidates.key_metadata);
+        }
+        catch (...)
+        {
+            const auto error_message = getCurrentExceptionMessage(true);
+
+            /// Sum up reserved size, which is the queue entry size.
+            failed_candidates.total_cache_size += candidate->size();
+            failed_candidates.total_cache_elements += 1;
+            failed_key_candidates.candidates.push_back(candidate);
+            failed_key_candidates.error_messages.push_back(error_message);
+
+            ProfileEvents::increment(ProfileEvents::FilesystemCacheFailedEvictionCandidates);
+
+            LOG_ERROR(log, "Failed to evict file segment ({}): {}",
+                      candidate->file_segment->getInfoForLog(), error_message);
+        }
+    }
+
+    /// Shrink the list only now: the destructor resets the evicting flag of whatever is still in it.
+    candidates_of_key.resize(candidates_of_key.size() - chunk_size);
+}
+
 void EvictionCandidates::checkCandidateCanBeEvicted(const FileSegmentMetadata & candidate) const
 {
     if (!candidate.releasable())
     {
         throw Exception(ErrorCodes::LOGICAL_ERROR,
                         "Eviction candidate is not releasable: {}",
+                        candidate.file_segment->getInfoForLog());
+    }
+
+    /// `removeQueueEntries` resets the queue iterator, which hides the file segment as well.
+    const auto queue_iterator = candidate.getQueueIterator();
+    if (queue_iterator && queue_iterator->getEntry()->getState() != IFileCachePriority::Entry::State::Evicting)
+    {
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+                        "Eviction candidate is not in evicting state: {}",
                         candidate.file_segment->getInfoForLog());
     }
 
@@ -413,56 +527,6 @@ void EvictionCandidates::checkCandidateCanBeEvicted(const FileSegmentMetadata & 
 
     /// The check needs the file, which is still there.
     chassert(candidate.file_segment->assertCorrectness());
-}
-
-void EvictionCandidates::addFailedCandidate(
-    KeyCandidates & failed_key_candidates, const FileSegmentMetadataPtr & candidate, const std::string & error_message)
-{
-    /// Sum up reserved size, which is the queue entry size.
-    failed_candidates.total_cache_size += candidate->size();
-    failed_candidates.total_cache_elements += 1;
-    failed_key_candidates.candidates.push_back(candidate);
-
-    failed_key_candidates.error_messages.push_back(error_message);
-
-    ProfileEvents::increment(ProfileEvents::FilesystemCacheFailedEvictionCandidates);
-
-    LOG_ERROR(log, "Failed to evict file segment ({}): {}",
-              candidate->file_segment->getInfoForLog(), error_message);
-}
-
-void EvictionCandidates::takeCandidatesChunk(
-    KeyCandidates & key_candidates,
-    const std::string & key_path,
-    CandidatesChunk & chunk,
-    KeyCandidates & failed_key_candidates)
-{
-    chunk.clear();
-
-    auto & candidates_of_key = key_candidates.candidates;
-    const size_t chunk_size = std::min(candidates_of_key.size(), max_candidates_chunk_size);
-
-    for (const auto & candidate : candidates_of_key | std::views::reverse | std::views::take(chunk_size))
-    {
-        try
-        {
-            checkCandidateCanBeEvicted(*candidate);
-            chunk.emplace_back(candidate, *key_candidates.key_metadata, key_path);
-        }
-        catch (...)
-        {
-            addFailedCandidate(failed_key_candidates, candidate, getCurrentExceptionMessage(true));
-        }
-    }
-
-    /// Shrink the list only now: the destructor resets the evicting flag of whatever is still in it.
-    candidates_of_key.resize(candidates_of_key.size() - chunk_size);
-}
-
-void EvictionCandidates::removeFilesOfCandidates(const CandidatesChunk & chunk) const
-{
-    for (const auto & checked_candidate : chunk)
-        checked_candidate.file.remove(/* can_be_broken */false, log);
 }
 
 void EvictionCandidates::eraseCandidateFromKeyMetadata(const FileSegment & file_segment, LockedKey & locked_key)
@@ -508,28 +572,6 @@ void EvictionCandidates::eraseCandidateFromKeyMetadata(const FileSegment & file_
         queue_entries_to_invalidate.push_back(iterator);
 }
 
-bool EvictionCandidates::eraseCandidatesFromKeyMetadata(const KeyMetadataPtr & key_metadata, const CandidatesChunk & chunk)
-{
-    /// Locked without `tryLock`, which allocates the `LockedKey`.
-    LockedKey locked_key(key_metadata);
-    if (locked_key.getKeyState() != KeyMetadata::KeyState::ACTIVE)
-    {
-        /// A key cannot be removed while eviction candidates are still there.
-        /// Their queue entries stay evicting, which keeps the file segments hidden.
-        LOG_ERROR(log, "Key {} is not active (state: {}), cannot finish the eviction of {} file segments",
-                  key_metadata->key, magic_enum::enum_name(locked_key.getKeyState()), chunk.size());
-        chassert(false);
-        return false;
-    }
-
-    FailPointInjection::pauseFailPoint(FailPoints::file_cache_pause_eviction_with_locked_key);
-
-    for (const auto & checked_candidate : chunk)
-        eraseCandidateFromKeyMetadata(checked_candidate.fileSegment(), locked_key);
-
-    return true;
-}
-
 void EvictionCandidates::callOnEvictCallbacks(const CandidatesChunk & chunk, const FileCacheOriginInfo::UserID & user_id) const
 {
     if (!on_evict_callback)
@@ -546,57 +588,6 @@ void EvictionCandidates::callOnEvictCallbacks(const CandidatesChunk & chunk, con
             tryLogCurrentException(log, "On-evict callback failed; ignored");
         }
     }
-}
-
-void EvictionCandidates::evictKeyCandidates(KeyCandidates & key_candidates, CandidatesChunk & chunk)
-{
-    const auto & key_metadata = key_candidates.key_metadata;
-    const auto key_path = key_metadata->getPath();
-    KeyCandidates failed_key_candidates(key_metadata, key_candidates.guard);
-
-    while (!key_candidates.candidates.empty())
-    {
-        takeCandidatesChunk(key_candidates, key_path, chunk, failed_key_candidates);
-        if (chunk.empty())
-            continue;
-
-        /// An evicting or removed file segment is hidden from everyone else,
-        /// so its file is deleted and the callbacks are called without the key lock.
-        removeFilesOfCandidates(chunk);
-
-        fiu_do_on(FailPoints::file_cache_pause_eviction_after_removing_files, {
-            FailPointInjection::pauseFailPoint(FailPoints::file_cache_pause_eviction_after_removing_files);
-        });
-
-        if (eraseCandidatesFromKeyMetadata(key_metadata, chunk))
-            callOnEvictCallbacks(chunk, key_metadata->origin->user_id);
-    }
-
-    if (!failed_key_candidates.candidates.empty())
-        failed_candidates.failed_candidates_per_key.push_back(std::move(failed_key_candidates));
-}
-
-void EvictionCandidates::evict()
-{
-    if (candidates.empty())
-        return;
-
-    auto timer = DB::CurrentThread::getProfileEvents().timer(ProfileEvents::FilesystemCacheEvictMicroseconds);
-
-    /// If queue entries are already removed, then nothing to invalidate.
-    if (!removed_queue_entries)
-        queue_entries_to_invalidate.reserve(candidates_size);
-
-    /// A memory limit exception in the middle of a key would leave file segments evicting forever:
-    /// with their files deleted, or as failed candidates which nothing restores.
-    LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
-
-    /// One chunk is reused for all keys.
-    CandidatesChunk chunk;
-    chunk.reserve(std::min(candidates_size, max_candidates_chunk_size));
-
-    for (auto & [_, key_candidates] : candidates)
-        evictKeyCandidates(key_candidates, chunk);
 }
 
 void EvictionCandidates::afterEvictWrite()

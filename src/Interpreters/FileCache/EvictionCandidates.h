@@ -218,23 +218,14 @@ private:
     using CandidatesChunk = VectorWithMemoryTracking<CheckedCandidate>;
     static constexpr size_t max_candidates_chunk_size = 1000;
 
-    void evictKeyCandidates(KeyCandidates & key_candidates, CandidatesChunk & chunk);
-
     /// Moves up to `max_candidates_chunk_size` candidates out of `key_candidates`:
     /// to `chunk`, or to `failed_key_candidates` if the check fails.
     void takeCandidatesChunk(
         KeyCandidates & key_candidates,
-        const std::string & key_path,
         CandidatesChunk & chunk,
         KeyCandidates & failed_key_candidates);
     void checkCandidateCanBeEvicted(const FileSegmentMetadata & candidate) const;
-    void addFailedCandidate(
-        KeyCandidates & failed_key_candidates, const FileSegmentMetadataPtr & candidate, const std::string & error_message);
 
-    void removeFilesOfCandidates(const CandidatesChunk & chunk) const;
-
-    /// Returns false, having erased nothing, if the key is not active (a logical error).
-    [[nodiscard]] bool eraseCandidatesFromKeyMetadata(const KeyMetadataPtr & key_metadata, const CandidatesChunk & chunk);
     void eraseCandidateFromKeyMetadata(const FileSegment & file_segment, LockedKey & locked_key);
 
     void callOnEvictCallbacks(const CandidatesChunk & chunk, const FileCacheOriginInfo::UserID & user_id) const;

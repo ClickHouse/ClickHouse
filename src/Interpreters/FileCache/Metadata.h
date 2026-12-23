@@ -164,8 +164,7 @@ struct KeyMetadata : private std::map<size_t, FileSegmentMetadataPtr>,
     /// which lets startup metadata loading avoid a `stat` per file.
     std::string getFileSegmentPath(size_t offset, FileSegmentKind segment_kind, std::optional<size_t> size) const;
 
-    /// `key_path` is the result of `getPath`, passed in to build it once for many file segments.
-    FileSegmentFile getFileSegmentFile(const FileSegment & file_segment, const std::string & key_path) const;
+    FileSegmentFile getFileSegmentFile(const FileSegment & file_segment) const;
 
     bool checkAccess(const UserID & user_id_) const;
 
