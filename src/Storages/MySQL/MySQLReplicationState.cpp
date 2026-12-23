@@ -7,7 +7,6 @@
 #include <Poco/JSON/Parser.h>
 #include <Poco/JSON/Stringifier.h>
 
-#include <sstream>
 
 
 namespace DB
@@ -163,10 +162,7 @@ String ReplicationState::toJSON() const
     }
     object.set("tables", tables_object);
 
-    std::ostringstream out; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    out.exceptions(std::ios::failbit);
-    Poco::JSON::Stringifier::stringify(object, out, 1);
-    return out.str();
+    return Poco::JSON::Stringifier::stringify(object, 1);
 }
 
 ReplicationState ReplicationState::fromJSON(const String & json)
@@ -211,10 +207,7 @@ ReplicationState ReplicationState::fromJSON(const String & json)
             table.status = statusFromString(table_object->getValue<String>("status"));
             table.message = table_object->optValue<String>("message", "");
 
-            std::ostringstream schema; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-            schema.exceptions(std::ios::failbit);
-            Poco::JSON::Stringifier::stringify(table_object->getObject("schema"), schema);
-            table.schema = TableSchema::fromJSON(schema.str());
+            table.schema = TableSchema::fromJSON(Poco::JSON::Stringifier::stringify(table_object->getObject("schema")));
 
             if (table_object->has("snapshot_begin"))
                 table.snapshot_begin = positionFromJSON(table_object->getObject("snapshot_begin"));

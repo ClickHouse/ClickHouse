@@ -23,7 +23,6 @@
 #include <Poco/JSON/Parser.h>
 #include <Poco/JSON/Stringifier.h>
 
-#include <sstream>
 
 
 namespace DB
@@ -215,10 +214,7 @@ String TableSchema::toJSON() const
     object.set("key_name", key_name);
     object.set("default_charset", default_charset);
 
-    std::ostringstream out; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    out.exceptions(std::ios::failbit);
-    Poco::JSON::Stringifier::stringify(object, out);
-    return out.str();
+    return Poco::JSON::Stringifier::stringify(object);
 }
 
 TableSchema TableSchema::fromJSON(const String & json)
