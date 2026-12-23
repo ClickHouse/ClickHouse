@@ -1073,7 +1073,16 @@ bool canHaveSameNumberOfDimensions(const IDataType & from, const IDataType & to)
 {
     const DimensionsRange from_dimensions = getNumberOfDimensionsForCast(from);
     const DimensionsRange to_dimensions = getNumberOfDimensionsForCast(to);
-    return from_dimensions.min <= to_dimensions.max && to_dimensions.min <= from_dimensions.max;
+    if (from_dimensions.max < to_dimensions.min)
+    {
+        /// The innermost array of e.g. [[]] has no elements, so it can acquire
+        /// extra dimensions without changing any of the existing offsets.
+        const IDataType * element = &from;
+        while (const auto * array = typeid_cast<const DataTypeArray *>(element))
+            element = array->getNestedType().get();
+        return isNothing(*element);
+    }
+    return from_dimensions.min <= to_dimensions.max;
 }
 
 bool isGeometryToMultiGeometry(const IDataType & from, const IDataType & to)
@@ -1180,10 +1189,7 @@ FunctionCast::WrapperType FunctionCast::createArrayWrapper(const DataTypePtr & f
 
     DataTypePtr from_nested_type = from_type->getNestedType();
 
-    /// In query SELECT CAST([] AS Array(Array(String))) from type is Array(Nothing)
-    bool from_empty_array = isNothing(from_nested_type);
-
-    if (!canHaveSameNumberOfDimensions(*from_type, to_type) && !from_empty_array && !isGeometryToMultiGeometryUnderArrays(*from_type, to_type))
+    if (!canHaveSameNumberOfDimensions(*from_type, to_type) && !isGeometryToMultiGeometryUnderArrays(*from_type, to_type))
         throw Exception(ErrorCodes::TYPE_MISMATCH,
             "CAST AS Array can only be performed between same-dimensional array types");
 
