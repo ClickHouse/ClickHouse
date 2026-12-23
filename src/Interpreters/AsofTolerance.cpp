@@ -3,9 +3,9 @@
 #include <Columns/ColumnDecimal.h>
 #include <Columns/ColumnVector.h>
 #include <Common/FieldBinaryEncoding.h>
-#include <Common/FieldVisitorConvertToNumber.h>
 #include <Common/assert_cast.h>
 #include <Common/intExp10.h>
+#include <Core/callOnTypeIndex.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypesDecimal.h>
 #include <DataTypes/DataTypesNumber.h>
@@ -14,6 +14,8 @@
 #include <Interpreters/convertFieldToType.h>
 
 #include <cmath>
+
+#include <fmt/format.h>
 
 namespace DB
 {
@@ -24,41 +26,20 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
 }
 
-bool AsofToleranceLimit::contains(const IColumn & hi, size_t hi_row, const IColumn & lo, size_t lo_row) const
+template <typename T>
+static bool columnsContain(const AsofToleranceLimit & limit, const IColumn & hi, size_t hi_row, const IColumn & lo, size_t lo_row)
 {
-    switch (hi.getDataType())
-    {
-#define M(TYPE) \
-        case TypeIndex::TYPE: \
-        { \
-            using Column = ColumnVectorOrDecimal<TYPE>; \
-            return contains(assert_cast<const Column &>(hi).getElement(hi_row), assert_cast<const Column &>(lo).getElement(lo_row)); \
-        }
-        FOR_NUMERIC_TYPES(M)
-        M(Decimal32)
-        M(Decimal64)
-        M(Decimal128)
-        M(Decimal256)
-        M(Decimal512)
-        M(DateTime64)
-        M(Time64)
-#undef M
-        default:
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected column {} for ASOF JOIN TOLERANCE", hi.getName());
-    }
+    using Column = ColumnVectorOrDecimal<T>;
+    return limit.contains(assert_cast<const Column &>(hi).getElement(hi_row), assert_cast<const Column &>(lo).getElement(lo_row));
 }
 
-/// the scaled integer of a decimal
-static Int512 decimalTicks(const Field & field, bool & exact_in_float)
+/// the scaled integer and the text of a decimal
+static std::pair<Int512, String> decimalParts(const Field & field)
 {
-    return Field::dispatch([&](const auto & decimal) -> Int512
+    return Field::dispatch([](const auto & decimal) -> std::pair<Int512, String>
     {
         if constexpr (requires { decimal.getValue().value; })
-        {
-            /// then the integer and the power of ten are exact in Float64, and the division rounds once
-            exact_in_float = decimal.getValue().value < Int512(intExp10(15)) && decimal.getScale() <= 22;
-            return decimal.getValue().value;
-        }
+            return {decimal.getValue().value, toString(decimal)};
         else
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Expected a Decimal for ASOF JOIN TOLERANCE");
     }, field);
@@ -81,8 +62,8 @@ AsofToleranceLimit AsofTolerance::prepare(const DataTypePtr & key_type) const
     const auto invalid = [&]
     {
         return Exception(ErrorCodes::BAD_ARGUMENTS,
-            "ASOF JOIN TOLERANCE {}{} is not valid for the key of type {}: expected a non-negative number in the units of the key "
-            "(at most 15 digits and a scale of 22 between Float64 and Decimal), or an interval of fixed length that is a whole number of units of a date or time key",
+            "ASOF JOIN TOLERANCE {}{} is not valid for the key of type {}: expected a non-negative number in the units of the key, "
+            "or an interval of fixed length that is a whole number of units of a date or time key",
             value.dump(), interval_kind ? fmt::format(" {}", interval_kind->toKeyword()) : "", type->getName());
     };
 
@@ -90,22 +71,16 @@ AsofToleranceLimit AsofTolerance::prepare(const DataTypePtr & key_type) const
     if (!(is_integer || which.isFloat() || which.isDecimal()) || (interval_kind && !(unit && interval_kind->isFixedLength())))
         throw invalid();
 
-    const bool float_value = value.getType() == Field::Types::Float64;
     const bool decimal_value = Field::isDecimal(value.getType());
-    bool exact_in_float = false;
 
+    /// between a float and a decimal go through decimal text, it rounds correctly
     Field source = value;
     DataTypePtr target = type;
     if (which.isFloat())
     {
         /// a decimal becomes the nearest float, like a float literal
         if (decimal_value)
-        {
-            decimalTicks(value, exact_in_float);
-            if (!exact_in_float)
-                throw invalid();
-            source = applyVisitor(FieldVisitorConvertToNumber<Float64>(), value);
-        }
+            source = decimalParts(value).second;
         target = make_intrusive<DataTypeFloat64>();
     }
     else if (is_integer)
@@ -113,10 +88,14 @@ AsofToleranceLimit AsofTolerance::prepare(const DataTypePtr & key_type) const
         /// a decimal has to be a whole number
         target = decimal_value ? createDecimalMaxPrecision<Decimal512>(0) : DataTypePtr(make_intrusive<DataTypeUInt512>());
     }
-    else if (float_value)
+    else if (value.getType() == Field::Types::Float64)
     {
-        /// through the text of the float: 0.29 * 100 is not 29
-        source = toString(value.safeGet<Float64>());
+        /// the nearest value of the key scale, it must read back as the same float
+        const Float64 number = value.safeGet<Float64>();
+        String text = fmt::format("{:.{}f}", number, getDecimalScale(*type));
+        if (parseFromString<Float64>(text) != number)
+            throw invalid();
+        source = std::move(text);
     }
 
     /// strict: a value that the target cannot hold exactly gives null
@@ -125,6 +104,12 @@ AsofToleranceLimit AsofTolerance::prepare(const DataTypePtr & key_type) const
         throw invalid();
 
     AsofToleranceLimit limit;
+    callOnBasicType<void, true, true, true, true>(type->getTypeId(), [&](const auto & types)
+    {
+        limit.columns_contain = columnsContain<typename std::decay_t<decltype(types)>::RightType>;
+        return true;
+    });
+
     if (which.isFloat())
     {
         limit.fraction = converted.safeGet<Float64>();
@@ -135,14 +120,9 @@ AsofToleranceLimit AsofTolerance::prepare(const DataTypePtr & key_type) const
 
     if (Field::isDecimal(converted.getType()))
     {
-        const Int512 ticks = decimalTicks(converted, exact_in_float);
+        const Int512 ticks = decimalParts(converted).first;
         if (ticks < 0)
             throw invalid();
-
-        /// the text of a float can have more digits than the scale of the key
-        if (float_value && (!exact_in_float || applyVisitor(FieldVisitorConvertToNumber<Float64>(), converted) != value.safeGet<Float64>()))
-            throw invalid();
-
         limit.ticks = static_cast<UInt512>(ticks);
     }
     else

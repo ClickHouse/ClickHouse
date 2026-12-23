@@ -41,7 +41,16 @@ USING (k, t) TOLERANCE 0.29;
 
 SELECT count()
 FROM values('k UInt8, t Decimal128(2)', (1, '10000000000000002.50')) AS l ASOF JOIN values('k UInt8, t Decimal128(2)', (1, 0)) AS r
-USING (k, t) TOLERANCE 10000000000000002.0; -- { serverError BAD_ARGUMENTS }
+USING (k, t) TOLERANCE 10000000000000002.0;
+
+SELECT count()
+FROM values('k UInt8, t Decimal64(15)', (1, 1)) AS l ASOF JOIN values('k UInt8, t Decimal64(15)', (1, 0)) AS r
+USING (k, t) TOLERANCE 1.0;
+
+-- the float gap rounds to the tolerance but is larger
+SELECT count()
+FROM values('k UInt8, t Float64', (1, 9007199254740992)) AS l ASOF JOIN values('k UInt8, t Float64', (1, -1)) AS r
+USING (k, t) TOLERANCE 9007199254740992;
 
 SELECT * FROM values('k UInt8, t DateTime', (1, 105)) AS l ASOF JOIN values('k UInt8, t DateTime', (1, 100)) AS r
 USING (k, t) TOLERANCE 4294967296; -- { serverError BAD_ARGUMENTS }

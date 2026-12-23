@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Common/Geometry/Predicates.h>
 #include <Common/IntervalKind.h>
 #include <Core/Field.h>
 #include <DataTypes/IDataType.h>
@@ -23,13 +24,23 @@ struct AsofToleranceLimit
     /// for float keys
     Float64 fraction = 0;
 
+    /// the check for two rows of key columns, chosen once for the key type
+    bool (*columns_contain)(const AsofToleranceLimit &, const IColumn &, size_t, const IColumn &, size_t) = nullptr;
+
     /// expects hi >= lo
     template <typename T>
     bool contains(const T & hi, const T & lo) const
     {
         if constexpr (is_floating_point<T>)
         {
-            return static_cast<Float64>(hi) - static_cast<Float64>(lo) <= fraction;
+            const auto high = static_cast<Float64>(hi);
+            const auto low = static_cast<Float64>(lo);
+            const Float64 gap = high - low;
+            if (gap != fraction)
+                return gap < fraction;
+
+            /// the gap is rounded, so its rounding error decides
+            return Geo::Expansion::twoDiffTail(high, low, gap) <= 0;
         }
         else if constexpr (is_decimal<T>)
         {
@@ -43,7 +54,10 @@ struct AsofToleranceLimit
         }
     }
 
-    bool contains(const IColumn & hi, size_t hi_row, const IColumn & lo, size_t lo_row) const;
+    bool contains(const IColumn & hi, size_t hi_row, const IColumn & lo, size_t lo_row) const
+    {
+        return columns_contain(*this, hi, hi_row, lo, lo_row);
+    }
 };
 
 /// TOLERANCE of an ASOF JOIN as written in the query
