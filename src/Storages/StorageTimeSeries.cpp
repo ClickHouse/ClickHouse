@@ -996,6 +996,7 @@ void registerStorageTimeSeries(StorageFactory & factory)
     const String last_start_inclusive_buckets_version = std::to_string(TimeSeriesVersion::MIN_WITH_END_INCLUSIVE_BUCKETS - 1);
     const String plain_default_id_version = std::to_string(TimeSeriesVersion::MIN_WITH_PLAIN_DEFAULT_ID);
     const String last_low_cardinality_default_id_version = std::to_string(TimeSeriesVersion::MIN_WITH_PLAIN_DEFAULT_ID - 1);
+    const String downsampling_version = std::to_string(TimeSeriesVersion::MIN_WITH_SAMPLES_DOWNSAMPLING);
 
     /// The documentation of the histogram columns is rendered from their registry, so that the names, the types, the codecs and
     /// the descriptions are written once; the fragments are spliced into the markdown below at the places where they are shown.
@@ -1246,6 +1247,29 @@ See also [Adjusting types of columns](#adjusting-column-types).
 Queries reading a time range use the `bucket` column to select granules by the primary key `(id, bucket)`, and the `min_time` and `max_time`
 columns to skip the rows whose samples are all outside of the range. The function `timeSeriesSliceSortedArray` then cuts out the requested interval
 of the sorted array of samples.
+
+The [samples_downsampling_periods](#settings) setting reduces old samples in place. Each level has the form `offset:interval`,
+for example `30d:5m,180d:1h`: a row whose samples are all older than the offset keeps the last float sample and the last histogram
+sample of each interval (see the function `timeSeriesDownsampleSortedArray`). The levels become rules of the `TTL` of the inner
+samples table, added to the rules declared for it:
+
+```sql
+TTL toDateTime64(bucket, 0, 'UTC') + toIntervalSecond(offset)
+    GROUP BY id, bucket
+    SET samples = timeSeriesDownsampleSortedArray(timeSeriesGroupArray(samples), interval),
+        histograms = timeSeriesDownsampleSortedArray(timeSeriesGroupArray(histograms), interval),
+        min_time = min(min_time),
+        max_time = max(max_time)
+```
+
+A row is reduced when a merge rewrites it; until then queries read the raw samples. After the reduction `min_time` can be earlier
+than the first remaining sample.
+The intervals are `(k * interval, (k + 1) * interval]`, and a row holds the samples of `(bucket - samples_bucket_step_seconds, bucket]`,
+so each interval lies in one row.
+The inner table gets the `MergeTree` setting `ttl_group_by_only_fully_expired_parts = 1`, so a `TTL` merge takes a part for a level
+when all its rows have expired for it, not every `merge_with_ttl_timeout` while only some of them have. Every other merge of the part
+applies the rules to its expired rows too. The recent samples table is not reduced. PromQL queries are not changed:
+a window shorter than the interval of a reduced range can find no sample.
 
 ### Recent samples table {#recent-samples-table}
 
@@ -1704,6 +1728,7 @@ Here is a list of settings which can be specified while defining a `TimeSeries` 
 | `samples_index_granularity` | UInt64 | 256 | Sets `index_granularity` of the inner [samples](#samples-table) table. When set explicitly, it overrides `index_granularity` from the engine declaration. Ignored for a non-MergeTree engine. The default is 32768 for tables of [version](#schema-versioning) 10 or earlier, which store one sample per row |
 | `samples_index_granularity_bytes` | UInt64 | 262144 | Sets `index_granularity_bytes` of the inner [samples](#samples-table) table. When set explicitly, it overrides `index_granularity_bytes` from the engine declaration. Ignored for a non-MergeTree engine |
 | `recent_samples_ttl_seconds` | UInt64 | 345600 | Retention of the additional [recent samples](#recent-samples-table) target table, which every inserted sample is written to as well. An inner recent samples table always gets `TTL toDateTime(bucket) + toIntervalSecond(recent_samples_ttl_seconds)` derived from this setting (overriding any TTL from the engine declaration): a row expires when all its samples are older than the TTL. Queries whose time range fits in the TTL window prefer the recent samples table to the main samples table (see the query-level setting `time_series_prefer_recent_samples_table`). The default is 4 days; the effective value is pinned into the table definition at CREATE time. Set to 0 to disable the recent samples table |
+| `samples_downsampling_periods` | String | empty | Downsampling levels of the inner [samples](#samples-table) table, a comma-separated list of `offset:interval` with the durations in whole seconds in the PromQL syntax, for example `30d:5m,180d:1h`. Every interval must divide `samples_bucket_step_seconds` and be a multiple of the previous one, the offsets must increase, and the first offset must be at least `recent_samples_ttl_seconds` + `recent_samples_bucket_step_seconds`. The primary key of the inner table must be `(id, bucket)` or `(bucket, id)`, and the inner table can't declare `TTL ... GROUP BY` rules itself. An empty value keeps every sample. Requires [version](#schema-versioning) )DOCS_MD" + downsampling_version + R"DOCS_MD( or later |
 | `recent_samples_bucket_step_seconds` | UInt64 | 900 | The length in seconds of the time buckets of the [recent samples](#recent-samples-table) table, see `samples_bucket_step_seconds`. The default is 15 minutes; the effective value is pinned into the table definition at CREATE time. Requires `recent_samples_ttl_seconds` to be non-zero |
 | `recent_samples_partition_by` | Expression | `toStartOfInterval(toDateTime(bucket, 'UTC') - 1, toIntervalHour(5))` | Partition key of the inner [recent samples](#recent-samples-table) table, for example `toStartOfHour(toDateTime(bucket, 'UTC'))`. When set explicitly, it overrides the partition key from the engine declaration; if neither is set, one partition per 5 hours is used. Requires `recent_samples_ttl_seconds` to be non-zero |
 | `recent_samples_index_granularity` | UInt64 | 256 | Sets `index_granularity` of the inner [recent samples](#recent-samples-table) table. When set explicitly, it overrides `index_granularity` from the engine declaration. Ignored for a non-MergeTree engine. The default is 8192 for tables of [version](#schema-versioning) 10 or earlier, which store one sample per row. Requires `recent_samples_ttl_seconds` to be non-zero |
@@ -1766,6 +1791,7 @@ the `promql` dialect, and the Prometheus HTTP query API):
 | )DOCS_MD" + bucketed_tags_version + R"DOCS_MD( | The [tags](#tags-table) table stores a row of a time series for each time bucket with samples of the series (the column `bucket`, the setting [`tags_bucket_step_seconds`](#settings)). The column `bucket` is the start of the bucket, i.e. the timestamp rounded down to a multiple of that setting. An inner table is partitioned by the month of `bucket` (the setting [`tags_partition_by`](#settings)) and ordered by `(bucket, metric_name, id)`. The time series are filtered by time with the `bucket` column, so there is no [time ranges](#time-ranges-table) table and no `store_time_ranges` setting |
 | )DOCS_MD" + end_inclusive_buckets_version + R"DOCS_MD( | The time buckets of the [samples](#samples-table), [recent samples](#recent-samples-table) and [tags](#tags-table) tables are left-open and right-closed: a bucket contains the timestamps in `(bucket - step, bucket]`, and the column `bucket` is the end of the bucket, i.e. the timestamp rounded up to a multiple of the length of the buckets. PromQL reads samples in ranges `(t - window, t]`, so such a range with `t` and `window` aligned to the buckets covers whole buckets. The TTL of an inner recent samples table counts from the end of the bucket, and the default partition keys of the inner tables take the time one second before it: `toYYYYMM(toDateTime64(bucket, 0, 'UTC') - 1)` for the samples and tags tables, `toStartOfInterval(toDateTime(bucket, 'UTC') - 1, toIntervalHour(5))` for the recent samples table |
 | )DOCS_MD" + plain_default_id_version + R"DOCS_MD( | The default type of the `id` column is `Tuple(UInt64, UUID)`, generated by `tuple(sipHash64(metric_name), reinterpretAsUUID(sipHash128(tags)))`. Tables of earlier versions use `Tuple(UInt64, LowCardinality(UUID))` by default. A table of any version can declare another type (see [The `id` column](#id-column)) |
+| )DOCS_MD" + downsampling_version + R"DOCS_MD( | The [`samples_downsampling_periods`](#settings) setting was introduced: levels of the form `offset:interval` become `TTL ... GROUP BY` rules of the inner [samples](#samples-table) table that keep the last float sample and the last histogram sample of each interval. Tables of earlier versions must not have the setting |
 
 # Functions {#functions}
 

@@ -47,6 +47,13 @@ private:
 
     std::map<EnabledRoles::Params, std::weak_ptr<EnabledRoles>> TSA_GUARDED_BY(mutex) enabled_roles_by_params;
 
+    /// Keeps the recently used `EnabledRoles` alive until they aren't used for `expiration_time_seconds`.
+    /// `enabled_roles_by_params` holds only weak pointers, and some callers take only the `EnabledRolesInfo` and drop
+    /// the `EnabledRoles` at once (e.g. `AccessControl::getAuthenticationQuota`, which runs on every login attempt,
+    /// and `Context::setUser`). Without this, each of those calls would compute the enabled roles again under `mutex`,
+    /// unless a `ContextAccess` holds the same set.
+    Poco::AccessExpireCache<EnabledRoles::Params, std::shared_ptr<EnabledRoles>> TSA_GUARDED_BY(mutex) recently_used_enabled_roles;
+
     /// Roles that take part in some enabled set: a change to a role outside this set needs no recalculation.
     std::unordered_set<UUID> TSA_GUARDED_BY(mutex) referenced_roles;
 

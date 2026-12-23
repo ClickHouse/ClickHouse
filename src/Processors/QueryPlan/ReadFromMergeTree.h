@@ -77,6 +77,21 @@ struct SkipIndexOrderCache
 };
 using SkipIndexOrderCachePtr = std::shared_ptr<SkipIndexOrderCache>;
 
+/// Mark counts per part found by `hasFewerMarksToReadThan` with the key condition of one `ReadFromMergeTree::Indexes`.
+struct PrimaryKeyProbeCache
+{
+    struct Entry
+    {
+        MarkRanges ranges;
+        size_t key_condition_transformations = 0;
+        size_t marks = 0;
+    };
+
+    std::mutex mutex;
+    UnorderedMapWithMemoryTracking<String, Entry> marks TSA_GUARDED_BY(mutex);
+};
+using PrimaryKeyProbeCachePtr = std::shared_ptr<PrimaryKeyProbeCache>;
+
 /// Contains parts each from different projection index
 using ProjectionIndexReadRangesByIndex = UnorderedMapWithMemoryTracking<size_t, RangesInDataParts>;
 
@@ -338,6 +353,7 @@ public:
         UsefulSkipIndexes skip_indexes;
         /// Shared by every index analysis of this step, see `SkipIndexOrderCache`.
         SkipIndexOrderCachePtr skip_index_orders = std::make_shared<SkipIndexOrderCache>();
+        PrimaryKeyProbeCachePtr primary_key_probe_cache = std::make_shared<PrimaryKeyProbeCache>();
         bool use_skip_indexes;
         bool use_skip_indexes_for_disjunctions;
         bool use_skip_indexes_if_final_exact_mode;
@@ -350,6 +366,41 @@ public:
     {
         return join_runtime_filters_for_index_analysis;
     }
+
+    /// What the JOIN runtime filters of a read prune at read time, in the form `MergeTreeSkipIndexReader` takes: the
+    /// granules by the primary key, by the `minmax`, `set` and `bloom_filter` skip indexes on the join keys, and by the
+    /// global row index.
+    struct RuntimeFilterPruning
+    {
+        /// The predicate on the join keys, for the primary key and the skip indexes.
+        std::function<const ActionsDAG::Node *(ActionsDAG &)> key_predicate_builder;
+        bool prune_primary_key = false;
+        MergeTreeIndices skip_indexes;
+        std::function<bool(const IMergeTreeIndex &)> skip_index_filter;
+        /// The predicate on the global row index, for `MergeTreeSkipIndexReader::setGlobalRowIndexPruning`. Unset if
+        /// not pruned this way.
+        std::function<const ActionsDAG::Node *(ActionsDAG &)> global_row_index_predicate_builder;
+        /// For `MergeTreeSkipIndexReader::setRuntimeFiltersReadyCheck`: whether all the filters that prune are ready.
+        /// Unset if nothing is pruned.
+        std::function<bool()> filters_ready;
+
+        [[nodiscard]] bool prunesAnything() const
+        {
+            return prune_primary_key || !skip_indexes.empty() || global_row_index_predicate_builder;
+        }
+    };
+
+    /// The pruning by the JOIN runtime filters `descriptors` of `lookup`. Prunes by the skip indexes only with
+    /// `use_skip_indexes`, and by the global row index only with `part_starting_offsets_known`. The caller checks that
+    /// the indexes describe the values the query reads (no pending mutations, patch parts or masking policies).
+    static RuntimeFilterPruning makeRuntimeFilterPruning(
+        const RuntimeFilterLookupPtr & lookup,
+        const VectorWithMemoryTracking<RuntimeFilterIndexAnalysisDescriptor> & descriptors,
+        const StorageMetadataPtr & metadata,
+        const MergeTreeSettings & storage_settings,
+        bool use_skip_indexes,
+        bool part_starting_offsets_known,
+        const ContextPtr & local_context);
 
     static AnalysisResultPtr selectRangesToRead(
         const RangesInDataParts & parts,
@@ -424,6 +475,8 @@ public:
         virtual_row_conversion = other.virtual_row_conversion;
     }
     void resetVirtualRowConversions() { virtual_row_conversion = nullptr; }
+    /// Whether the read in order emits a virtual row after every block.
+    bool emitsVirtualRowPerBlock() const;
 
     /// Whether every part surviving pruning has the value of its virtual row in the index.
     /// Loads only those parts' primary indexes; returns false if part filters are unavailable.
@@ -453,18 +506,6 @@ public:
     bool requestOutputEachPartitionThroughSeparatePortForCreatingSet();
 
     bool willOutputEachPartitionThroughSeparatePort() const { return output_each_partition_through_separate_port; }
-
-    /// Signal that downstream needs multiple output streams (e.g. aggregation-in-order).
-    /// When set, PrefetchingConcatProcessor will not be used to avoid collapsing parallel streams.
-    void setPreferMultipleStreams() { prefer_multiple_streams = true; }
-    bool getPreferMultipleStreams() const { return prefer_multiple_streams; }
-
-    /// For optimizations that rebuild the reading step (e.g. lazy `FINAL`): carry over the fact that
-    /// reading in order was requested through `requestReadingInOrder`, together with the opt-outs
-    /// already stamped into `prefer_multiple_streams`, so the rebuilt read keeps the same
-    /// `PrefetchingConcatProcessor` eligibility as the original.
-    void setReadInOrderRequestedByPlanOptimizer() { read_in_order_requested_by_plan_optimizer = true; }
-    bool isReadInOrderRequestedByPlanOptimizer() const { return read_in_order_requested_by_plan_optimizer; }
 
     void setQueryTaskSizeLimit(UInt64 query_task_size_limit_) { query_task_size_limit = query_task_size_limit_; }
     UInt64 getQueryTaskSizeLimit() const { return query_task_size_limit; }
@@ -641,7 +682,7 @@ public:
         const MergeTreeData & data,
         const RangesInDataParts & parts,
         [[maybe_unused]] const std::optional<VectorSearchParameters> & vector_search_parameters,
-        [[maybe_unused]] std::optional<TopKFilterInfo> top_k_filter_info,
+        [[maybe_unused]] const std::optional<TopKFilterInfo> & top_k_filter_info,
         const ContextPtr & query_context,
         const SelectQueryInfo & query_info_,
         const StorageMetadataPtr & metadata_snapshot,
@@ -732,6 +773,10 @@ public:
     bool isTopKPrewhereQueryConditionCacheAllowed() const { return allow_top_k_prewhere_query_condition_cache; }
     bool isQueryConditionCacheAllowed() const { return allow_query_condition_cache; }
 
+    /// Whether a read of `parts` may record granules without matches in the query condition cache: the gates
+    /// `initializePipeline` applies. A read shipped to stateless workers takes the same decision on the coordinator.
+    bool canRecordInQueryConditionCache(const RangesInDataParts & parts, bool use_sampling) const;
+
     bool hasPendingTopKDynamicFilter() const
     {
         return top_k_filter_info.has_value() && top_k_filter_info->dynamic_filter_pending;
@@ -799,6 +844,9 @@ public:
     /// expressions of the changes are deterministic - `AlterConversions` does not apply others on the fly - but they, their
     /// predicates and the `MATERIALIZED` columns can read a column the read fills from a non-deterministic default.
     bool recomputesColumnsNonDeterministically() const;
+
+    /// Whether the read fills the column of storage from its default in some of its parts.
+    bool fillsColumnFromDefaultInSomePart(const String & column_name) const;
 
     /// Whether some columns of this read were moved to a lazy read, which addresses the rows of this one by their part
     /// offsets. The read puts the parts it reads where the lazy read reads them from, when it builds its pipeline.
@@ -920,17 +968,6 @@ private:
     /// Used for aggregation optimization (see DB::QueryPlanOptimizations::tryAggregateEachPartitionIndependently).
     bool output_each_partition_through_separate_port = false;
 
-    /// Set by aggregation-in-order optimizer to prevent PrefetchingConcat from collapsing streams.
-    bool prefer_multiple_streams = false;
-
-    /// True when reading in order was requested through `requestReadingInOrder` (the query-plan
-    /// optimizer entry points: `optimizeReadInOrder`, `applyOrder`, and `ReadFromMerge` forwarding).
-    /// The legacy path (`InterpreterSelectQuery` with `query_plan_read_in_order = 0`, including the
-    /// `query_info.order_optimizer` branch of `ReadFromMerge::createChildrenPlans`) sets
-    /// `query_info.input_order_info` directly instead, bypassing the opt-outs that stamp
-    /// `prefer_multiple_streams`; PrefetchingConcat must stay disabled there.
-    bool read_in_order_requested_by_plan_optimizer = false;
-
     PartitionIdToMaxBlockPtr max_block_numbers_to_read;
 
     /// Pre-computed value, needed to trigger sets creating for PK
@@ -990,6 +1027,10 @@ private:
         const MergeTreeIndexBuildContextPtr & index_build_context,
         Names required_columns,
         PoolSettings pool_settings);
+
+    /// Sets `MergeTreeIndexBuildContext::evaluate_skip_indexes_per_task` for a pool of parallel replicas, if
+    /// `parallel_replicas_evaluate_skip_indexes_per_task` allows it for this read, and returns whether it does.
+    bool setEvaluateSkipIndexesPerTask(const MergeTreeIndexBuildContextPtr & index_build_context) const;
 
     Pipe readInOrder(
         RangesInDataParts parts_with_ranges,
