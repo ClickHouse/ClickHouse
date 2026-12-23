@@ -15,6 +15,11 @@ namespace ProfileEvents
 namespace DB
 {
 
+namespace ErrorCodes
+{
+    extern const int LOGICAL_ERROR;
+}
+
 namespace detail
 {
 
@@ -64,7 +69,7 @@ WriteBufferFromHTTP::WriteBufferFromHTTP(
     const HTTPHeaderEntries & additional_headers,
     const ConnectionTimeouts & timeouts,
     size_t buffer_size_,
-    ProxyConfiguration proxy_configuration
+    const ProxyConfiguration & proxy_configuration
 )
     : detail::WriteBufferFromHTTPRequestSender(
           connection_group, uri, method, content_type, content_encoding, additional_headers, timeouts, proxy_configuration)
@@ -76,6 +81,14 @@ void WriteBufferFromHTTP::nextImpl()
 {
     ProfileEvents::increment(ProfileEvents::WriteBufferFromHTTPBytes, offset());
     HTTPRequestBodyWriteBuffer::nextImpl();
+
+    /// The server has answered with an error before the whole body: report it now, so that the
+    /// producer of the body stops instead of writing the rest for nothing.
+    if (stoppedByResponse())
+    {
+        receiveResponse(*http_session, request, response, false);
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "The HTTP response that stopped the request body is not an error");
+    }
 }
 
 void WriteBufferFromHTTP::finalizeImpl()

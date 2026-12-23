@@ -1,5 +1,5 @@
 #include <Processors/QueryPlan/DistinctStep.h>
-#include <Core/ProtocolDefines.h>
+#include <Core/QueryPlanProtocolDefines.h>
 #include <Core/Settings.h>
 #include <Core/SettingsQuirks.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>
@@ -127,11 +127,8 @@ void DistinctStep::Settings::updatePlanSettings(QueryPlanSerializationSettings &
     plan_settings[QueryPlanSerializationSetting::max_block_size] = max_block_size;
     plan_settings[QueryPlanSerializationSetting::prefer_external_sort_block_bytes] = prefer_external_sort_block_bytes;
 
-    if (version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_EXTERNAL_DISTINCT)
-    {
-        plan_settings[QueryPlanSerializationSetting::max_bytes_before_external_distinct] = max_bytes_before_external_distinct;
-        plan_settings[QueryPlanSerializationSetting::max_bytes_ratio_before_external_distinct] = max_bytes_ratio_before_external_distinct;
-    }
+    plan_settings[QueryPlanSerializationSetting::max_bytes_before_external_distinct] = max_bytes_before_external_distinct;
+    plan_settings[QueryPlanSerializationSetting::max_bytes_ratio_before_external_distinct] = max_bytes_ratio_before_external_distinct;
 
     /// Unlimited merging uses the reader's default without introducing a new setting name.
     if (version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_EXTERNAL_MERGE_FAN_IN && max_external_merge_fan_in != 0)
@@ -243,7 +240,7 @@ void DistinctStep::transformPipeline(QueryPipelineBuilder & pipeline, const Buil
     /// returns its remaining rows only at the end of its input, so it stays in memory over an input that may
     /// never end (see `QueryPipelineBuilder::isUnbounded`), where an outer `LIMIT` or a streaming consumer
     /// needs the rows as they come.
-    const bool external = !pre_distinct && !input_order_unknown && !pipeline.isUnbounded()
+    const bool external = !pre_distinct && !pipeline.isUnbounded()
         && (external_threshold || build_settings.isSchedulerSpillingEnabled())
         && !calculateDistinctKeyColumnsPositions(*pipeline.getSharedHeader(), columns).empty();
 
@@ -447,12 +444,12 @@ void DistinctStep::serialize(Serialization & ctx) const
     for (const auto & column : columns)
         ctx.writeColumnName(column);
 
-    if (ctx.step_version >= 1 && !ctx.for_cache_key)
+    if (!ctx.for_cache_key)
+    {
         writeBinary(preserve_input_order, ctx.out);
-
-    /// A shipped plan fragment may not contain the LIMIT the hint comes from, so it cannot be derived there again.
-    if (ctx.step_version >= 2 && !ctx.for_cache_key)
+        /// A shipped plan fragment may not contain the LIMIT the hint comes from, so it cannot be derived there again.
         writeVarUInt(limit_hint, ctx.out);
+    }
 
     if (ctx.step_version >= 3 && !ctx.for_cache_key)
     {
@@ -473,12 +470,10 @@ QueryPlanStepPtr DistinctStep::deserialize(Deserialization & ctx, bool pre_disti
         readStringBinary(column_names[i], ctx.in);
 
     bool preserve_input_order = false;
-    if (ctx.step_version >= 1)
-        readBinary(preserve_input_order, ctx.in);
+    readBinary(preserve_input_order, ctx.in);
 
     UInt64 limit_hint = 0;
-    if (ctx.step_version >= 2)
-        readVarUInt(limit_hint, ctx.in);
+    readVarUInt(limit_hint, ctx.in);
 
     const UInt64 set_limit_for_enabling_bloom_filter = ctx.settings[QueryPlanSerializationSetting::distinct_set_limit_for_enabling_bloom_filter];
     const UInt64 bloom_filter_bytes = ctx.settings[QueryPlanSerializationSetting::distinct_bloom_filter_bytes];
@@ -503,7 +498,6 @@ QueryPlanStepPtr DistinctStep::deserialize(Deserialization & ctx, bool pre_disti
         bloom_filter_bytes,
         pass_ratio_threshold_for_disabling,
         max_ratio_of_set_bits_in_bloom_filter);
-    step->input_order_unknown = ctx.step_version < 1;
     if (preserve_input_order)
         step->preserveInputOrder();
     if (skip_deduplication)
@@ -532,9 +526,8 @@ void registerDistinctStep(QueryPlanStepRegistry & registry)
 {
     /// Preliminary distinct probably can be a query plan optimization.
     /// It's easier to serialize it using different names, so that pre-distinct can be potentially removed later.
+    /// Every supported plan version writes version 2 or above.
     const QueryPlanStepRegistry::StepVersions versions{
-        {0, 0},
-        {1, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_EXTERNAL_DISTINCT},
         {2, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_DISTINCT_LIMIT_HINT},
         {3, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_SET_OPERATION_AS_JOIN}};
     registry.registerStep("Distinct", DistinctStep::deserializeNormal, versions);

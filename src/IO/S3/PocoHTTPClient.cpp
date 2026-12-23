@@ -17,6 +17,7 @@
 #include <Common/FailPoint.h>
 #include <Common/HTTPConnectionInfo.h>
 #include <Common/Stopwatch.h>
+#include <Common/StringUtils.h>
 #include <Common/Throttler.h>
 #include <Common/re2.h>
 #include <Common/Silk/FiberScheduler.h>
@@ -29,7 +30,6 @@
 #include <IO/WriteBufferFromString.h>
 #include <IO/Operators.h>
 #include <IO/S3/ProviderType.h>
-#include <IO/SocketPeerClosed.h>
 #include <Interpreters/Context.h>
 
 #include <aws/core/http/HttpRequest.h>
@@ -182,7 +182,7 @@ PocoHTTPClientConfiguration::PocoHTTPClientConfiguration(
     , s3_slow_all_threads_after_retryable_error(s3_slow_all_threads_after_retryable_error_)
     , enable_s3_requests_logging(enable_s3_requests_logging_)
     , group(group_)
-    , opt_disk_name(opt_disk_name_)
+    , opt_disk_name(std::move(opt_disk_name_))
     , request_throttler(request_throttler_)
     , s3_use_adaptive_timeouts(s3_use_adaptive_timeouts_)
     , error_report(error_report_)
@@ -749,11 +749,7 @@ void PocoHTTPClient::makeRequestInternalImpl(
                 .name_length = static_cast<int>(http_max_field_name_size),
                 .value_length = static_cast<int>(http_max_field_value_size)};
 
-            /// The limits of the response are used only by `receiveEarlyHTTPResponse`.
             Poco::Net::HTTPResponse poco_response;
-            poco_response.setFieldLimit(response_header_limits.fields);
-            poco_response.setNameLengthLimit(response_header_limits.name_length);
-            poco_response.setValueLengthLimit(response_header_limits.value_length);
 
             Stopwatch watch;
 
@@ -764,9 +760,6 @@ void PocoHTTPClient::makeRequestInternalImpl(
             observeLatency(request, S3LatencyType::Connect, static_cast<HistogramMetrics::Value>(connect_time));
             observeLatency(request, first_byte_latency_type, static_cast<HistogramMetrics::Value>(first_byte_time));
             latency_recorded = true;
-
-            /// Set when the server has already answered while the request body was being sent.
-            std::unique_ptr<HTTPResponseReadBuffer> response_body;
 
             if (request.GetContentBody())
             {
@@ -780,40 +773,27 @@ void PocoHTTPClient::makeRequestInternalImpl(
                 request.GetContentBody()->seekg(0);
 
                 setTimeouts(*session, getTimeouts(method, first_attempt, /*first_byte*/ false, server_side_copy));
-                try
-                {
-                    auto size = copyFromIStreamToWriteBuffer(*request.GetContentBody(), *request_body);
-                    request_body->finalize();
-                    if (enable_s3_requests_logging)
-                        LOG_TEST(log, "Written {} bytes to request body", size);
-                }
-                catch (const Poco::IOException &)
-                {
-                    /// A server may answer with an error and close the connection before reading the whole body.
-                    /// TLS allows no I/O after a failed write.
-                    if (session->secure()
-                        || DB::getSocketState(session->socket()) != DB::SocketState::DataPending
-                        || !(response_body = receiveEarlyHTTPResponse(session, poco_response, DBMS_DEFAULT_BUFFER_SIZE))
-                        || poco_response.getStatus() < Poco::Net::HTTPResponse::HTTP_MULTIPLE_CHOICES)
-                        throw;
-                    LOG_DEBUG(log, "Failed to send the request body to {}, using the response the server has already sent: {}",
-                        uri, getCurrentExceptionMessage(/* with_stacktrace */ false));
-                }
-            }
-
-            if (!response_body)
-            {
-                request_body->finalize();
-
-                setTimeouts(*session, getTimeouts(method, first_attempt, /*first_byte*/ false, server_side_copy));
-
-                /// Test-only slow-S3 simulation: delay each request after sending and before receiving its response.
-                fiu_do_on(FailPoints::s3_slow_response, { sleepForMilliseconds(simulated_network_latency_ms); });
-
+                /// The body can be read from a disk, see `createS3UploadBody`: an early error stops that.
+                auto size = copyFromIStreamToWriteBuffer(
+                    *request.GetContentBody(), *request_body, [&] { return request_body->stoppedByResponse(); });
                 if (enable_s3_requests_logging)
-                    LOG_TEST(log, "Receiving response...");
-                response_body = receiveHTTPResponse(session, poco_response, DBMS_DEFAULT_BUFFER_SIZE);
+                    LOG_TEST(log, "Written {} bytes to request body", size);
             }
+
+            /// An error that arrived while the body was sent is received here.
+            request_body->finalize();
+
+            setTimeouts(*session, getTimeouts(method, first_attempt, /*first_byte*/ false, server_side_copy));
+
+            /// Test-only slow-S3 simulation: delay each request after sending and before receiving its response.
+            fiu_do_on(FailPoints::s3_slow_response, { sleepForMilliseconds(simulated_network_latency_ms); });
+
+            if (enable_s3_requests_logging)
+                LOG_TEST(log, "Receiving response...");
+            auto response_body = receiveHTTPResponse(session, poco_response, DBMS_DEFAULT_BUFFER_SIZE);
+            if (request_body->stoppedByResponse())
+                LOG_DEBUG(log, "The server answered {} before the whole request body was sent to {}",
+                    static_cast<int>(poco_response.getStatus()), uri);
 
             watch.stop();
             addMetric(request, S3MetricType::Microseconds, watch.elapsedMicroseconds());
@@ -863,10 +843,17 @@ void PocoHTTPClient::makeRequestInternalImpl(
 
             /// GCS answers in its own spelling and the SDK parses only the `x-amz-` one, so add
             /// that alongside for the headers the request side renames. The original is kept too.
+            /// The marker of decompressive transcoding (see below) is set only by this client. The same name in
+            /// the user-defined metadata of an object must not reach the SDK, or it would be taken for the marker.
+            const String transcoding_marker_header = "x-amz-meta-" + String(DECOMPRESSIVE_TRANSCODING_METADATA_KEY);
             const auto add_response_header = [&](const std::string & name, const std::string & value)
             {
+                auto amz_name = translateHeaderNameFromGCS(name);
+                if (equalsCaseInsensitive(name, transcoding_marker_header)
+                    || (amz_name && equalsCaseInsensitive(*amz_name, transcoding_marker_header)))
+                    return;
                 response->AddHeader(Aws::String(name), Aws::String(value));
-                if (auto amz_name = translateHeaderNameFromGCS(name))
+                if (amz_name)
                     response->AddHeader(Aws::String(*amz_name), Aws::String(value));
             };
 
@@ -884,6 +871,19 @@ void PocoHTTPClient::makeRequestInternalImpl(
             {
                 for (const auto & [header_name, header_value] : poco_response)
                     add_response_header(header_name, header_value);
+            }
+
+            /// The SDK does not parse the headers of GCS decompressive transcoding, so pass the fact to
+            /// `getObjectInfo` in the user-defined metadata of the `HEAD` response.
+            if (request.GetMethod() == Aws::Http::HttpMethod::HTTP_HEAD
+                && isDecompressiveTranscodingResponse(
+                    poco_response.has("x-goog-stored-content-encoding")
+                        ? std::make_optional(poco_response.get("x-goog-stored-content-encoding"))
+                        : std::nullopt,
+                    poco_response.has("Content-Encoding"),
+                    poco_response.has("Content-Length")))
+            {
+                response->AddHeader(Aws::String(transcoding_marker_header), Aws::String("true"));
             }
 
             /// Request is successful but for some special requests we can have actual error message in body

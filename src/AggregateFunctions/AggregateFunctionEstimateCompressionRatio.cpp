@@ -123,7 +123,7 @@ public:
         const DataTypes & arguments, const Array & params, std::optional<String> codec_, std::optional<UInt64> block_size_bytes_)
         : IAggregateFunctionDataHelper(arguments, params, createResultType())
         , serialization(this->result_type->getDefaultSerialization())
-        , codec(codec_)
+        , codec(std::move(codec_))
         , block_size_bytes(block_size_bytes_)
     {
     }
@@ -131,7 +131,7 @@ public:
 
     String getName() const override { return "estimateCompressionRatio"; }
 
-    static DataTypePtr createResultType() { return std::make_shared<DataTypeFloat64>(); }
+    static DataTypePtr createResultType() { return make_intrusive<DataTypeFloat64>(); }
 
     bool allocatesMemoryInArena() const override { return false; }
 
@@ -179,7 +179,7 @@ public:
 
         ISerialization::SerializeBinaryBulkSettings settings;
 
-        settings.getter = [place](ISerialization::SubstreamPath) -> WriteBuffer * { return data(place).calculator.get(); };
+        settings.getter = [place](const ISerialization::SubstreamPath &) -> WriteBuffer * { return data(place).calculator.get(); };
 
         ISerialization::SerializeBinaryBulkStatePtr state;
         type_serialization_ptr->serializeBinaryBulkStatePrefix(*column, settings, state);
