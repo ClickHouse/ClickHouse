@@ -24,9 +24,7 @@
 
 #include <Storages/IStorage.h>
 
-#include <Parsers/ASTFunction.h>
-#include <Parsers/ASTIdentifier.h>
-#include <Parsers/ASTLiteral.h>
+#include <Columns/ColumnConst.h>
 
 #include <Functions/FunctionFactory.h>
 
@@ -1744,32 +1742,27 @@ private:
     /// tupleElement(tupleElement(arrayElement(col, N), 'b'), 'c').
     std::unordered_set<const IQueryTreeNode *> chained_pattern_inner_nodes;
 
-    static void collectKeySubscriptKeys(
-        const IAST * ast,
-        ColumnInSourceMap<std::unordered_set<String>> & subscript_keys,
-        const QueryTreeNodePtr & column_source)
+    void collectKeySubscriptKeys(const ExpressionActionsPtr & expression, const QueryTreeNodePtr & column_source)
     {
-        if (!ast)
+        if (!expression)
             return;
 
-        if (const auto * func = ast->as<ASTFunction>())
+        /// The stored syntax need not contain a literal: the key passed to `arrayElement` may already have been folded.
+        for (const auto & node : expression->getActionsDAG().getNodes())
         {
-            if (func->name == "arrayElement" && func->arguments && func->arguments->children.size() == 2)
-            {
-                const auto & args = func->arguments->children;
-                if (const auto * ident = args[0]->as<ASTIdentifier>())
-                {
-                    if (const auto * lit = args[1]->as<ASTLiteral>())
-                    {
-                        if (lit->value.getType() == Field::Types::String)
-                            subscript_keys[makeColumnInSource(column_source, ident->name())].insert(lit->value.safeGet<String>());
-                    }
-                }
-            }
-        }
+            if (node.type != ActionsDAG::ActionType::FUNCTION || node.function_base->getName() != "arrayElement" || node.children.size() != 2)
+                continue;
 
-        for (const auto & child : ast->children)
-            collectKeySubscriptKeys(child.get(), subscript_keys, column_source);
+            const auto * column = node.children[0]->getWithoutAlias();
+            const auto * key = node.children[1]->getWithoutAlias();
+            if (column->type != ActionsDAG::ActionType::INPUT || !key->column || !key->is_deterministic_constant
+                || !isString(removeLowCardinalityAndNullable(key->result_type)))
+                continue;
+
+            auto value = key->column->getField();
+            if (value.getType() == Field::Types::String)
+                key_subscript_keys[makeColumnInSource(column_source, column->result_name)].insert(value.safeGet<String>());
+        }
     }
 
     void enterColumnSource(const QueryTreeNodePtr & column_source)
@@ -1796,18 +1789,11 @@ private:
         for (const auto & index : metadata_snapshot->getSecondaryIndices())
             add_key_columns(index.expression->getRequiredColumns());
 
-        collectKeySubscriptKeys(metadata_snapshot->getPrimaryKeyAST().get(), key_subscript_keys, column_source);
-        collectKeySubscriptKeys(metadata_snapshot->getSortingKeyAST().get(), key_subscript_keys, column_source);
-        collectKeySubscriptKeys(metadata_snapshot->getPartitionKeyAST().get(), key_subscript_keys, column_source);
-        collectKeySubscriptKeys(metadata_snapshot->getPrimaryKey().expression_list_ast.get(), key_subscript_keys, column_source);
-        collectKeySubscriptKeys(metadata_snapshot->getSortingKey().expression_list_ast.get(), key_subscript_keys, column_source);
-        collectKeySubscriptKeys(metadata_snapshot->getPartitionKey().expression_list_ast.get(), key_subscript_keys, column_source);
-
+        collectKeySubscriptKeys(metadata_snapshot->getPrimaryKey().expression, column_source);
+        collectKeySubscriptKeys(metadata_snapshot->getSortingKey().expression, column_source);
+        collectKeySubscriptKeys(metadata_snapshot->getPartitionKey().expression, column_source);
         for (const auto & index : metadata_snapshot->getSecondaryIndices())
-        {
-            collectKeySubscriptKeys(index.definition_ast.get(), key_subscript_keys, column_source);
-            collectKeySubscriptKeys(index.expression_list_ast.get(), key_subscript_keys, column_source);
-        }
+            collectKeySubscriptKeys(index.expression, column_source);
     }
 
     void enterImpl(const ColumnNode & column_node)
