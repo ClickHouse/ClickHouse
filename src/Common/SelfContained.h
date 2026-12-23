@@ -78,7 +78,7 @@ template <typename C, typename D> struct OwningValue<std::chrono::time_point<C, 
 template <typename R, typename P> struct OwningValue<std::chrono::duration<R, P>> : std::true_type { using Payload = std::tuple<>; };
 
 /// Opt-in for heap-owning value types that are self-contained but cannot be reflected (e.g. ClickHouse's
-/// Field, Settings, ProfileEvents::Counters::Snapshot). Specialise to std::true_type near their use. These
+/// Field, Settings, ProfileEvents::NonZeroCounters). Specialise to std::true_type near their use. These
 /// are trusted wholesale (not recursed into), so only specialise types with no shared/borrowed ownership.
 template <typename> struct SelfContainedLeaf : std::false_type {};
 

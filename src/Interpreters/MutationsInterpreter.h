@@ -189,6 +189,9 @@ public:
 
     [[nodiscard]] const ColumnDependencies & getColumnDependencies() const;
 
+    /// Columns whose values the commands change, including the `MATERIALIZED` columns recomputed from them.
+    [[nodiscard]] const NameSet & getColumnsChangedByCommands() const { return columns_changed_by_commands; }
+
     /// Latest mutation stage affects all columns in storage
     [[nodiscard]] bool isAffectingAllColumns() const;
 
@@ -292,7 +295,9 @@ private:
     /// sizes the stored ones (converting an array to another array type keeps them).
     [[nodiscard]] bool isStoredAsArrayInSourcePart(const String & name) const;
     [[nodiscard]] bool checksNestedSizesOnWrite() const;
-    /// The members of `group` stored as arrays in the source part, in metadata order, minus `excluded`.
+    /// The members of `Nested` table `group` that the source part stores as arrays, in metadata order, minus `excluded`:
+    /// with `share_nested_offsets`, a member the part does not store reads with their sizes.
+    /// TODO: the P5 helper of https://github.com/ClickHouse/ClickHouse/issues/142052 replaces it.
     [[nodiscard]] Names getStoredNestedMembers(const String & group, const NameSet & excluded) const;
     /// The `Nested` groups of the members among `written` that have no size check of their own.
     [[nodiscard]] std::set<String> getNestedGroupsToCheck(const NameSet & written) const;
@@ -432,6 +437,8 @@ private:
 
     /// Columns, that we need to read for calculation of skip indices, projections or TTL expressions.
     ColumnDependencies dependencies;
+
+    NameSet columns_changed_by_commands;
 };
 
 }
