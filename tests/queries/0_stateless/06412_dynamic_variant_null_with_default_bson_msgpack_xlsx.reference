@@ -16,3 +16,7 @@ XLSX	3	5	Int64	ab	String	3
 XLSX null_as_default = 0	1	\N	None	\N	None
 XLSX null_as_default = 0	2	\N	None	\N	None
 XLSX null_as_default = 0	3	5	Int64	ab	String
+Avro	1	\N	None	\N	None	7
+Avro	2	\N	None	\N	None	7
+Avro null_as_default = 0	1	\N	None	\N	None	[NULL]	{'k':NULL}
+Avro null_as_default = 0	2	\N	None	\N	None	[NULL]	{'k':NULL}

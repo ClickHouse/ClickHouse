@@ -1,7 +1,7 @@
 -- Tags: no-fasttest
--- Tag no-fasttest: MsgPack is not built in the fast test.
+-- Tag no-fasttest: MsgPack and Avro are not built in the fast test.
 
--- An explicit NULL read from BSONEachRow, MsgPack or XLSX into a Dynamic or Variant column with a DEFAULT is stored as NULL with
+-- An explicit NULL read from BSONEachRow, MsgPack, XLSX or Avro into a Dynamic or Variant column with a DEFAULT is stored as NULL with
 -- both values of input_format_null_as_default. A NULL into a column that cannot store NULL still gets its DEFAULT.
 
 SET engine_file_truncate_on_insert = 1;
@@ -43,6 +43,16 @@ FROM file(currentDatabase() || '_06412.xlsx', XLSX, 'id Int32, x Dynamic DEFAULT
 ORDER BY id;
 SELECT 'XLSX null_as_default = 0', id, x, dynamicType(x), v, variantType(v)
 FROM file(currentDatabase() || '_06412.xlsx', XLSX, 'id Int32, x Dynamic DEFAULT 42, v Variant(String, Int64) DEFAULT \'d\'')
+ORDER BY id SETTINGS input_format_null_as_default = 0;
+
+-- A NULL literal is written with the Avro type `null`. An Avro union of `null` and one more type cannot be read into Dynamic or Variant.
+INSERT INTO FUNCTION file(currentDatabase() || '_06412.avro', Avro) SELECT id, NULL AS x, NULL AS v, NULL AS n, [NULL] AS a, map('k', NULL) AS m FROM src_06412;
+
+SELECT 'Avro', id, x, dynamicType(x), v, variantType(v), n
+FROM file(currentDatabase() || '_06412.avro', Avro, 'id Int32, x Dynamic DEFAULT 42, v Variant(String, Int64) DEFAULT \'d\', n Int32 DEFAULT 7')
+ORDER BY id;
+SELECT 'Avro null_as_default = 0', id, x, dynamicType(x), v, variantType(v), a, m
+FROM file(currentDatabase() || '_06412.avro', Avro, 'id Int32, x Dynamic DEFAULT 42, v Variant(String, Int64) DEFAULT \'d\', a Array(Variant(String, Int64)), m Map(String, Dynamic)')
 ORDER BY id SETTINGS input_format_null_as_default = 0;
 
 DROP TABLE src_06412;

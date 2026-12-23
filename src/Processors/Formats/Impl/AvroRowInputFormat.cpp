@@ -780,13 +780,12 @@ AvroDeserializer::DeserializeFn AvroDeserializer::createDeserializeFn(const avro
             break;
         }
         case avro::AVRO_NULL:
-            if (target.isNullable())
+            if (canContainNull(*target_type))
             {
                 return [](IColumn & column, avro::Decoder & decoder)
                 {
-                    ColumnNullable & col = assert_cast<ColumnNullable &>(column);
                     decoder.decodeNull();
-                    col.insertDefault();
+                    column.insertDefault();
                     return true;
                 };
             }
