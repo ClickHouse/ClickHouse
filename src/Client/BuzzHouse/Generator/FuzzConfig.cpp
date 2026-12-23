@@ -1536,8 +1536,9 @@ void FuzzConfig::validateClickHouseHealth()
     /// `ATTEMPT_TO_READ_AFTER_EOF` (`MODIFY COLUMN` from `String` to a number over ''), `ARGUMENT_OUT_OF_BOUND` (`range`, a seek),
     /// `INCORRECT_DATA` (to `JSON`, `base64Decode`), `TOO_LARGE_ARRAY_SIZE` (`arrayResize`, array offsets),
     /// `TOO_LARGE_STRING_SIZE` (`repeat`, `MODIFY COLUMN` to a shorter `FixedString`, string sizes)
-    /// and `SIZES_OF_ARRAYS_DONT_MATCH` (`arrayMap`, `arrayZip`, `Nested` offsets)
-    static const String data_function_errors = "(32, 69, 117, 128, 131, 190)";
+    /// and `SIZES_OF_ARRAYS_DONT_MATCH` (`arrayMap`, `arrayZip`, `Nested` offsets).
+    /// Also `ILLEGAL_TYPE_OF_ARGUMENT`: a value in a `Variant` or `Dynamic` column has a type that the function does not take
+    static const String data_function_errors = "(32, 43, 69, 117, 128, 131, 190)";
     /// The same errors in a replicated mutation or merge, which records them in its queue entry too. The code is only in the text.
     /// `FAULT_INJECTED` comes from the fail points BuzzHouse enables, and `MEMORY_LIMIT_EXCEEDED` with `fault injected`
     /// from `memory_tracker_fault_probability`, which the task retries
@@ -1548,6 +1549,9 @@ void FuzzConfig::validateClickHouseHealth()
         + data_conversion_errors + ") "
         + R"(AND NOT ("type" IN ('MUTATE_PART', 'MERGE_PARTS') AND toUInt32OrZero(extract("last_exception", '^Code: ([0-9]+)[.]')) IN )"
         + data_function_errors + " AND \"last_exception\" LIKE '%while executing%FUNCTION%') "
+        /// A mutation accepted with `variant_throw_on_type_mismatch = 0` runs without the settings of its query, so it fails on every retry
+        + R"(AND NOT ("type" IN ('MUTATE_PART', 'MERGE_PARTS') AND startsWith("last_exception", 'Code: 43.') AND )"
+          R"("last_exception" LIKE '%None of the Variant alternatives % are compatible with function %') )"
         /// A replicated CLEANUP merge assigned while `allow_experimental_replacing_merge_with_cleanup` was on
         /// fails on every retry once the setting is turned off, which BuzzHouse does with `ALTER ... MODIFY SETTING`
         + R"(AND NOT (startsWith("last_exception", 'Code: 344.') AND "last_exception" LIKE '%merges with CLEANUP are not allowed%'))"
@@ -1566,6 +1570,7 @@ void FuzzConfig::validateClickHouseHealth()
     /// A merge or mutation cancelled by `SYSTEM STOP MERGES`, `KILL MUTATION`, `TRUNCATE` or a partition operation is retried, not failed
     static const String unexpected_part_error = "exception != '' AND error NOT IN (236, 710) AND error NOT IN " + data_conversion_errors
         + " AND NOT (error IN " + data_function_errors + " AND exception LIKE '%while executing%FUNCTION%')"
+        + " AND NOT (error = 43 AND exception LIKE '%None of the Variant alternatives % are compatible with function %')"
         + " AND NOT (error = 241 AND exception LIKE '%fault injected%')"
         /// A merge or mutation that fetches its result logs the Keeper faults injected into its part commit
         + " AND NOT (error = 999 AND match(exception, 'Fault injected [(](before|after) part commit[)]'))"
@@ -1577,13 +1582,17 @@ void FuzzConfig::validateClickHouseHealth()
     /// So does the refresh of a view without APPEND into a replicated table whose Keeper path has no `{uuid}`: it creates a copy
     /// of the target at the same path. `SYSTEM WAIT VIEW` repeats that error as `REFRESH_FAILED`.
     /// So does a `RESTORE` that creates a replicated database or table at the Keeper path stored in its backup while the
-    /// original still holds it, e.g. after a `RENAME`
+    /// original still holds it, e.g. after a `RENAME`. In a `Replicated` database, the internal `CREATE` logs the error first, without
+    /// the `RESTORE` context, so it is matched by the query id, which it shares with the `RESTORE`
     static const String expected_replica_already_exists
         = "msg NOT ILIKE '%/digest%already exists and contains unexpected value%'"
           " AND NOT (msg ILIKE '%Replica /%/replicas/% already exists.%' AND ("
           "(msg ILIKE '%(comment: refresh of %' AND message ILIKE '%(in query: (create target table))%')"
           " OR (msg ILIKE '%Refresh failed%' AND position(msg, '(REFRESH_FAILED)') > 0)))"
-          " AND NOT (msg ILIKE '%already exists%: While creating database %' OR msg ILIKE '%already exists: While creating table %')";
+          " AND NOT (msg ILIKE '%already exists%: While creating database %' OR msg ILIKE '%already exists: While creating table %')"
+          " AND NOT (message ILIKE '%(in query: /* ddl_entry=%' AND \"query_id\" IN (SELECT \"query_id\" FROM \"system\".\"text_log\""
+          " WHERE event_time >= now() - toIntervalSecond(60) AND level <= 'Information'"
+          " AND splitByString('(in query: ', message)[1] ILIKE '%already exists: While creating table %'))";
 
     if (processServerQuery(
             false,
@@ -1615,7 +1624,7 @@ void FuzzConfig::validateClickHouseHealth()
                 " concat('Data after mutation',' is not byte-identical')]))],"
                 "[toUInt64(3),toUInt64(8),toUInt64(10),toUInt64(11),toUInt64(12),toUInt64(13)])) AS t"
                 /// Match the server's own words: it echoes the statement at Debug/Trace and quotes it after `(in query:`.
-                " FROM (SELECT splitByString(' in scope ', splitByString('(query: ', splitByString('(in query: ', message)[1])[1])[1] AS msg, message"
+                " FROM (SELECT splitByString(' in scope ', splitByString('(query: ', splitByString('(in query: ', message)[1])[1])[1] AS msg, message, \"query_id\""
                 " FROM \"system\".\"text_log\""
                 " WHERE event_time >= now() - toIntervalSecond(60) AND level <= 'Information')) tlog)"
                 " UNION ALL "
@@ -1672,7 +1681,7 @@ void FuzzConfig::validateClickHouseHealth()
             /// A table stuck shutting down is readonly without any error recorded
             R"(SELECT "database", "table", "readonly_duration", multiIf("is_session_expired", 'Keeper session expired', "zookeeper_exception" != '', "zookeeper_exception", "last_queue_update_exception" != '', "last_queue_update_exception", 'no error recorded, the table may be stuck shutting down') FROM "system"."replicas" WHERE readonly_start_time < now() - toIntervalSecond(180) LIMIT 3)",
             R"(SELECT "database", "table", "part_name", "exception" FROM "system"."part_log" WHERE )" + unexpected_part_error + " AND event_time > (now() - toIntervalSecond(60)) ORDER BY event_time DESC LIMIT 3",
-            R"(SELECT "message" FROM (SELECT splitByString(' in scope ', splitByString('(query: ', splitByString('(in query: ', message)[1])[1])[1] AS msg, message, event_time FROM "system"."text_log" WHERE event_time >= now() - toIntervalSecond(60) AND level <= 'Information') WHERE position(msg, concat('REPLICA', '_ALREADY', '_EXISTS')) > 0 AND )"
+            R"(SELECT "message" FROM (SELECT splitByString(' in scope ', splitByString('(query: ', splitByString('(in query: ', message)[1])[1])[1] AS msg, message, event_time, "query_id" FROM "system"."text_log" WHERE event_time >= now() - toIntervalSecond(60) AND level <= 'Information') WHERE position(msg, concat('REPLICA', '_ALREADY', '_EXISTS')) > 0 AND )"
                 + expected_replica_already_exists + " ORDER BY event_time DESC LIMIT 3",
             R"(SELECT "database", "table", "last_exception" FROM "system"."replication_queue" WHERE )" + unexpected_queue_error + " LIMIT 3",
             R"(SELECT "message" FROM "system"."text_log" WHERE event_time >= now() - toIntervalSecond(60) AND level <= 'Information' AND multiSearchAny(splitByString(' in scope ', splitByString('(query: ', splitByString('(in query: ', message)[1])[1])[1], [concat('LOGICAL', '_ERROR'), concat('Logical', ' error'), concat('malicious replica', ' or logical error'), concat('Unexpected logical error', ' while adding block')]) ORDER BY event_time DESC LIMIT 3)",
