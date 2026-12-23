@@ -51,6 +51,10 @@ SECRET_DOCKER_REGISTRY = "clickhouse-dockerhub-registry"
 
 CI_DB_DB_NAME = "default"
 CI_DB_TABLE_NAME = "checks"
+
+# Keeper stress test metrics storage (project-specific, see tests/stress/keeper)
+KEEPER_STRESS_METRICS_DB_NAME = "keeper_stress_tests"
+KEEPER_STRESS_METRICS_TABLE_NAME = "keeper_metrics_ts"
 # Single JSON connection secret used by praktika CIDB:
 # {"url": ..., "user": ..., "password": ...}
 SECRET_CI_DB_CONNECTION = "clickhouse-test-stat-connection"
@@ -66,6 +70,7 @@ DISABLED_WORKFLOWS = [
 
 DEFAULT_LOCAL_TEST_WORKFLOW = "pull_request.py"
 READY_FOR_MERGE_CUSTOM_STATUS_NAME = "Mergeable Check"
+GH_STATUS_BADGE_URL = "https://raw.githubusercontent.com/ClickHouse/ClickHouse/{ref}/ci/assets/badges"
 
 CI_DB_READ_USER = "play"
 CI_DB_READ_URL = "https://xy8c38q4lw.us-east-2.aws.clickhouse-staging.com"
