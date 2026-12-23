@@ -1,0 +1,6 @@
+Row 1:
+──────
+hex_seconds:             [1]
+exponent_seconds:        [42]
+signed_exponent_seconds: [42]
+rfc1123_date:            [42]

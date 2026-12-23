@@ -1,0 +1,7 @@
+text: The qui
+first_byte: CANNOT_UNPACK_ARCHIVE
+cut_after_marker: CANNOT_UNPACK_ARCHIVE
+one_byte: T
+cut_after_data: CANNOT_UNPACK_ARCHIVE
+repeated: abcabcabcabcabcabcabcabcabcabc
+match_past_size: CANNOT_UNPACK_ARCHIVE

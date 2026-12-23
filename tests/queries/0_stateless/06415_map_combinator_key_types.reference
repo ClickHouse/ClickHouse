@@ -1,0 +1,8 @@
+-- Tuple of two arrays as the only argument: the mapped-arrays redirection
+([1,2,3,4,5],[0,10,20,11,21])	Tuple(Array(UInt8), Array(UInt8))
+-- the same Tuple of arrays next to a key argument: the Tuple is a value of the nested max
+{'x':([3,5],[20,21]),'y':([2,4],[10,11])}	Map(String, Tuple(Array(UInt8), Array(UInt8)))
+-- lone Map argument: a String key is supported, a Tuple key is not
+{'a':1,'b':2}	Map(String, UInt64)
+-- explicit key argument of type FixedString: the String specialization
+{'abc':4,'def':2}	Map(FixedString(3), UInt64)

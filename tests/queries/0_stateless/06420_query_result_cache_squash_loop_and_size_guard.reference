@@ -1,0 +1,26 @@
+-- a result chunk larger than max_block_size is cached as several chunks of max_block_size
+1	1
+┌─x─┐
+│ 0 │
+│ 1 │
+│ 2 │
+└───┘
+┌─x─┐
+│ 3 │
+│ 4 │
+│ 5 │
+└───┘
+┌─x─┐
+│ 6 │
+└───┘
+-- a non-stale entry is kept, a stale entry of the same query is replaced
+first
+second
+first
+first
+second
+second
+-- a result above the maximum entry size is not cached at all
+0
+20000
+1	0
