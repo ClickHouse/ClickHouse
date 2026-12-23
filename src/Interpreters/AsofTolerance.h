@@ -25,7 +25,7 @@ struct AsofToleranceLimit
 
     /// expects hi >= lo
     template <typename T>
-    bool contains(const T & hi, const T & lo) const
+    [[nodiscard]] bool contains(const T & hi, const T & lo) const
     {
         if constexpr (is_decimal<T>)
         {
@@ -44,7 +44,7 @@ struct AsofToleranceLimit
         }
     }
 
-    bool contains(const IColumn & hi, size_t hi_row, const IColumn & lo, size_t lo_row) const
+    [[nodiscard]] bool contains(const IColumn & hi, size_t hi_row, const IColumn & lo, size_t lo_row) const
     {
         return columns_contain(*this, hi, hi_row, lo, lo_row);
     }
@@ -57,7 +57,7 @@ struct AsofTolerance
     Field value;
     std::optional<IntervalKind> interval_kind;
 
-    AsofToleranceLimit prepare(const DataTypePtr & key_type) const;
+    [[nodiscard]] AsofToleranceLimit prepare(const DataTypePtr & key_type) const;
 
     void serialize(WriteBuffer & out) const;
     static AsofTolerance deserialize(ReadBuffer & in);
