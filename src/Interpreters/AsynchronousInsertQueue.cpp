@@ -39,7 +39,7 @@
 #include <Interpreters/ProcessList.h>
 #include <Interpreters/executeQuery.h>
 #include <Interpreters/InsertDeduplication.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Interpreters/misc.h>
 #include <Parsers/ASTInsertQuery.h>
 #include <Parsers/ASTFunction.h>
@@ -400,7 +400,7 @@ void AsynchronousInsertQueue::InsertData::Entry::finish(std::exception_ptr excep
         return;
 
     resetChunk();
-    promise.set_exception(exception_);
+    promise.set_exception(std::move(exception_));
     countFailure();
 }
 
@@ -1160,6 +1160,7 @@ AsynchronousInsertQueue::PushResult AsynchronousInsertQueue::pushDataChunk(
         keeps_client_identity ? std::optional<QuotaClientIdentity>(entry->client_identity) : std::nullopt};
     InsertDataPtr data_to_process;
     std::future<ResultProgress> progress_future;
+    size_t entry_data_size = entry->chunk.byteSize();
 
     size_t shard_num = static_cast<size_t>(key.hash % pool_size);
     auto & shard = queue_shards[shard_num];
@@ -1200,7 +1201,6 @@ AsynchronousInsertQueue::PushResult AsynchronousInsertQueue::pushDataChunk(
 
         auto queue_it = it->second;
         auto & data = queue_it->second.data;
-        size_t entry_data_size = entry->chunk.byteSize();
 
         chassert(data);
         /// We rely on the fact that entries are being added to the list in order of creation time in `scheduleDataProcessingJob()`
@@ -1295,6 +1295,7 @@ AsynchronousInsertQueue::PushResult AsynchronousInsertQueue::pushDataChunk(
     {
         .status = PushResult::OK,
         .future = std::move(progress_future),
+        .async_accepted_bytes = entry_data_size,
         .insert_data_buffer = nullptr,
     };
 }

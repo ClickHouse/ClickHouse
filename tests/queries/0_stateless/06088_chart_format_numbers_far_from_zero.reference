@@ -14,17 +14,17 @@ y
                                     x
 -- the same on both axes of an image
 <svg xmlns="http://www.w3.org/2000/svg" width="400" height="150" viewBox="0 0 400 150" role="img">
-<style>text{font:12px system-ui,-apple-system,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums}.title{font-size:14px;font-weight:600}.grid,.axis{fill:none;shape-rendering:crispEdges}.line{fill:none;stroke-width:2;stroke-linejoin:round;stroke-linecap:round}.dot{stroke-width:2}.hit{fill:transparent}.bar:hover,.dot:hover{opacity:.75}.bg{fill:#ffffff}text{fill:#666666}.title,.value{fill:#191919}.grid{stroke:#e7e7e7}.axis{stroke:#c2c2c2}.dot{stroke:#ffffff}.s0{fill:#257de0}.l0{stroke:#257de0}@media (prefers-color-scheme:dark){.bg{fill:#191919}text{fill:#9c9c9c}.title,.value{fill:#efefef}.grid{stroke:#303030}.axis{stroke:#474747}.dot{stroke:#191919}.s0{fill:#338ced}.l0{stroke:#338ced}}</style>
+<style>text{font:12px system-ui,-apple-system,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums}.title{font-size:14px;font-weight:600}.grid,.axis{fill:none;shape-rendering:crispEdges}.line{fill:none;stroke-width:2}.dot{stroke-width:2}.hit{fill:transparent}.bar:hover,.dot:hover{opacity:.75}.bg{fill:#ffffff}text{fill:#666666}.title,.value{fill:#191919}.grid{stroke:#e7e7e7}.axis{stroke:#c2c2c2}.dot{stroke:#ffffff}.s0{fill:#ff00c8}.l0{stroke:#ff00c8}@media (prefers-color-scheme:dark){.bg{fill:#191919}text{fill:#9c9c9c}.title,.value{fill:#efefef}.grid{stroke:#303030}.axis{stroke:#474747}.dot{stroke:#191919}.s0{fill:#faff69}.l0{stroke:#faff69}}</style>
 <rect class="bg" width="100%" height="100%"/>
 <path class="grid" d="M109 100H388M109 40H388"/>
 <path class="axis" d="M109 100H388M109 100v4M295 100v4"/>
-<circle class="dot s0" cx="109" cy="100" r="5"><title>1700000000000: 1700000000000</title></circle>
-<circle class="dot s0" cx="155.5" cy="94" r="5"><title>1700000000010: 1700000000001</title></circle>
-<circle class="dot s0" cx="202" cy="88" r="5"><title>1700000000020: 1700000000002</title></circle>
-<circle class="dot s0" cx="248.5" cy="82" r="5"><title>1700000000030: 1700000000003</title></circle>
-<circle class="dot s0" cx="295" cy="76" r="5"><title>1700000000040: 1700000000004</title></circle>
-<circle class="dot s0" cx="341.5" cy="70" r="5"><title>1700000000050: 1700000000005</title></circle>
-<circle class="dot s0" cx="388" cy="64" r="5"><title>1700000000060: 1700000000006</title></circle>
+<circle class="dot s0 m0" cx="109" cy="100" r="5"><title>1700000000000: 1700000000000</title></circle>
+<circle class="dot s0 m0" cx="155.5" cy="94" r="5"><title>1700000000010: 1700000000001</title></circle>
+<circle class="dot s0 m0" cx="202" cy="88" r="5"><title>1700000000020: 1700000000002</title></circle>
+<circle class="dot s0 m0" cx="248.5" cy="82" r="5"><title>1700000000030: 1700000000003</title></circle>
+<circle class="dot s0 m0" cx="295" cy="76" r="5"><title>1700000000040: 1700000000004</title></circle>
+<circle class="dot s0 m0" cx="341.5" cy="70" r="5"><title>1700000000050: 1700000000005</title></circle>
+<circle class="dot s0 m0" cx="388" cy="64" r="5"><title>1700000000060: 1700000000006</title></circle>
 <text x="12" y="23.6">y</text>
 <text x="103" y="103.6" text-anchor="end">1700000000000</text>
 <text x="103" y="43.6" text-anchor="end">1700000000010</text>
@@ -82,7 +82,7 @@ count 0 ░▒▓█ 2
 2024-03-30
 -- a heatmap of 24 milliseconds as an image: the descriptions of the tiles
 <svg xmlns="http://www.w3.org/2000/svg" width="200" height="122" viewBox="0 0 200 122" role="img">
-<style>text{font:12px system-ui,-apple-system,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums}.title{font-size:14px;font-weight:600}.grid,.axis{fill:none;shape-rendering:crispEdges}.line{fill:none;stroke-width:2;stroke-linejoin:round;stroke-linecap:round}.dot{stroke-width:2}.hit{fill:transparent}.bar:hover,.dot:hover{opacity:.75}.tiles,.ramp{shape-rendering:crispEdges}.bg{fill:#ffffff}text{fill:#666666}.title,.value{fill:#191919}.grid{stroke:#e7e7e7}.axis{stroke:#c2c2c2}.dot{stroke:#ffffff}.tiles :hover{stroke:#191919}.s0{fill:#257de0}.l0{stroke:#257de0}@media (prefers-color-scheme:dark){.bg{fill:#191919}text{fill:#9c9c9c}.title,.value{fill:#efefef}.grid{stroke:#303030}.axis{stroke:#474747}.dot{stroke:#191919}.tiles :hover{stroke:#efefef}.s0{fill:#338ced}.l0{stroke:#338ced}}</style>
+<style>text{font:12px system-ui,-apple-system,"Segoe UI",sans-serif;font-variant-numeric:tabular-nums}.title{font-size:14px;font-weight:600}.grid,.axis{fill:none;shape-rendering:crispEdges}.line{fill:none;stroke-width:2}.dot{stroke-width:2}.hit{fill:transparent}.bar:hover,.dot:hover{opacity:.75}.tiles,.ramp{shape-rendering:crispEdges}.bg{fill:#ffffff}text{fill:#666666}.title,.value{fill:#191919}.grid{stroke:#e7e7e7}.axis{stroke:#c2c2c2}.dot{stroke:#ffffff}.tiles :hover{stroke:#191919}.s0{fill:#ff00c8}.l0{stroke:#ff00c8}@media (prefers-color-scheme:dark){.bg{fill:#191919}text{fill:#9c9c9c}.title,.value{fill:#efefef}.grid{stroke:#303030}.axis{stroke:#474747}.dot{stroke:#191919}.tiles :hover{stroke:#efefef}.s0{fill:#faff69}.l0{stroke:#faff69}}</style>
 <rect class="bg" width="100%" height="100%"/>
 <g class="tiles">
 <path class="s0" d="M12 40h27v32h-27z"><title>t: 2024-03-30 00:00:00.000 – 2024-03-30 00:00:00.003
