@@ -45,6 +45,7 @@ public:
     NameSet getVirtualsToCheckBeforeUsingStructureHint() const override;
     bool hasStaticStructure() const override;
     bool hasUnreplicatedTableDataOnDisk() const override;
+    ASTPtr getTableEngineDefinition(bool columns_inferred_from_this_call) const override;
 
     static void updateStructureAndFormatArgumentsIfNeeded(
         ASTs & args,
@@ -106,11 +107,15 @@ protected:
     static void checkCallerGrantAppliesOnWorkers(const ContextPtr & context, const String & cluster_name);
 
     void parseArguments(const ASTPtr & ast, ContextPtr context) override;
+    void evaluateArgumentsOfTableDefinition(ASTFunction & ast_function, const ContextPtr & context) const override;
     void parseArgumentsImpl(ASTs & args, const ContextPtr & context) override;
 
     StoragePtr executeImpl(const ASTPtr & ast_function, ContextPtr context, const std::string & table_name, ColumnsDescription cached_columns, bool is_insert_query) const override;
 
     StorageURL::Configuration configuration;
+
+    /// The arguments of the call as written; `parseArguments` evaluates a clone, also the name of a named collection.
+    ASTs definition_arguments;
 
     /// When the URL scheme maps to another backend (file://, s3://, az://, hdfs://, ...), the `url`
     /// table function acts as a thin wrapper that delegates to the corresponding table function.

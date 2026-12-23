@@ -1,0 +1,18 @@
+--- the definitions
+t_azure	Azure	CREATE TABLE db.t_azure (`x` UInt32, `s` String) ENGINE = AzureBlobStorage(\'DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=[HIDDEN];BlobEndpoint=http://localhost:10000/devstoreaccount1;\', \'CONTAINER\', \'a.csv\', \'CSV\', \'auto\')
+t_azure_key	Azure	CREATE TABLE db.t_azure_key (`x` UInt32, `s` String) ENGINE = AzureBlobStorage(\'http://localhost:10000/devstoreaccount1\', \'CONTAINER\', \'a.csv\', \'devstoreaccount1\', \'[HIDDEN]\', \'CSV\', \'auto\')
+t_azure_list	Azure	CREATE TABLE db.t_azure_list (`x` UInt32, `s` String) AS azureBlobStorage(\'DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=[HIDDEN];BlobEndpoint=http://localhost:10000/devstoreaccount1;\', \'CONTAINER\', \'a.csv\', \'CSV\', \'auto\', \'x UInt32, s String\')
+--- the table and the function read the same
+1	a
+2	b
+1	a
+2	b
+1	a
+2	b
+--- the definitions after the tables are attached again
+t_azure	Azure	CREATE TABLE db.t_azure (`x` UInt32, `s` String) ENGINE = AzureBlobStorage(\'DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=[HIDDEN];BlobEndpoint=http://localhost:10000/devstoreaccount1;\', \'CONTAINER\', \'a.csv\', \'CSV\', \'auto\')
+t_azure_key	Azure	CREATE TABLE db.t_azure_key (`x` UInt32, `s` String) ENGINE = AzureBlobStorage(\'http://localhost:10000/devstoreaccount1\', \'CONTAINER\', \'a.csv\', \'devstoreaccount1\', \'[HIDDEN]\', \'CSV\', \'auto\')
+t_azure_list	Azure	CREATE TABLE db.t_azure_list (`x` UInt32, `s` String) AS azureBlobStorage(\'DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;AccountKey=[HIDDEN];BlobEndpoint=http://localhost:10000/devstoreaccount1;\', \'CONTAINER\', \'a.csv\', \'CSV\', \'auto\', \'x UInt32, s String\')
+--- an account named like a format: the storage answers, not the parser
+Code: 1001
+Code: 1001

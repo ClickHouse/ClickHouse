@@ -4,7 +4,9 @@
 
 #include <Interpreters/Context.h>
 
+#include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTFunction.h>
+#include <Parsers/ASTIdentifier.h>
 #include <IO/WriteHelpers.h>
 
 #include <Interpreters/parseColumnsListForTableFunction.h>
@@ -38,6 +40,8 @@ public:
     static constexpr auto name = "redis";
     String getName() const override { return name; }
 
+    ASTPtr getTableEngineDefinition(bool columns_inferred_from_this_call) const override;
+
 private:
     StoragePtr executeImpl(
         const ASTPtr & ast_function, ContextPtr context,
@@ -51,6 +55,7 @@ private:
     RedisConfiguration configuration;
     String structure;
     String primary_key;
+    ASTs definition_arguments; /// The arguments of the call with their values.
 };
 
 StoragePtr TableFunctionRedis::executeImpl(
@@ -86,6 +91,7 @@ void TableFunctionRedis::parseArguments(const ASTPtr & ast_function, ContextPtr 
 
     for (auto & arg : args)
         arg = evaluateConstantExpressionOrIdentifierAsLiteral(arg, context);
+    definition_arguments = args;
 
     auto parsed_host_port = parseAddress(checkAndGetLiteralArgument<String>(args[0], "host:port"), 6379);
     configuration.host = parsed_host_port.first;
@@ -112,6 +118,21 @@ void TableFunctionRedis::parseArguments(const ASTPtr & ast_function, ContextPtr 
     auto columns = parseColumnsListFromString(structure, context);
     if (!columns.has(primary_key))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Bad arguments redis table function structure should contains key.");
+}
+
+ASTPtr TableFunctionRedis::getTableEngineDefinition(bool columns_inferred_from_this_call) const
+{
+    if (!columns_inferred_from_this_call)
+        return nullptr;
+
+    /// redis(host:port, key, structure[, db_index[, password[, pool_size]]]) is Redis(host:port[, db_index[, password[, pool_size]]]) PRIMARY KEY key.
+    ASTs arguments{definition_arguments[0]->clone()};
+    for (size_t i = 3; i < definition_arguments.size(); ++i)
+        arguments.push_back(definition_arguments[i]->clone());
+
+    auto storage = makeTableEngineDefinition("Redis", std::move(arguments));
+    storage->set(storage->primary_key, make_intrusive<ASTIdentifier>(primary_key));
+    return storage;
 }
 
 }

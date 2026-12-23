@@ -12,6 +12,7 @@
 #include <TableFunctions/TableFunctionFactory.h>
 #include <TableFunctions/registerTableFunctions.h>
 #include <Interpreters/parseColumnsListForTableFunction.h>
+#include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTSetQuery.h>
 
@@ -42,6 +43,8 @@ public:
 
     bool hasStaticStructure() const override { return true; }
 
+    ASTPtr getTableEngineDefinition(bool columns_inferred_from_this_call) const override;
+
 private:
     StoragePtr executeImpl(
         const ASTPtr & ast_function,
@@ -65,6 +68,8 @@ private:
     std::shared_ptr<ElasticsearchConfiguration> configuration;
     ElasticsearchSettings settings_provided_in_call;
     ColumnsDescription structure_columns;
+    ASTs definition_arguments;
+    ASTPtr settings_query; /// The SETTINGS argument of the call, if any.
 };
 
 StoragePtr TableFunctionElasticsearch::executeImpl(
@@ -123,6 +128,7 @@ void TableFunctionElasticsearch::parseArguments(const ASTPtr & ast_function, Con
         {
             settings_provided_in_call.loadFromQuery(*settings_ast);
             settings_provided_in_call.sanityCheck();
+            settings_query = *it;
             args.erase(it);
             break;
         }
@@ -146,10 +152,31 @@ void TableFunctionElasticsearch::parseArguments(const ASTPtr & ast_function, Con
 
     const ASTs unevaluated_args = args;
     configuration = std::make_shared<ElasticsearchConfiguration>(ElasticsearchConfiguration::fromArguments(args, context));
+    definition_arguments = args;
 
     auto & persisted_args = func_args.arguments->children;
     for (size_t i = 0; i < args.size(); ++i)
         std::ranges::replace(persisted_args, unevaluated_args[i], args[i]);
+}
+
+ASTPtr TableFunctionElasticsearch::getTableEngineDefinition(bool columns_inferred_from_this_call) const
+{
+    if (!columns_inferred_from_this_call || overridesNamedCollectionWithExpression(definition_arguments))
+        return nullptr;
+
+    /// The engine takes the same arguments without `structure`, and the `SETTINGS` of the call as its own.
+    ASTs arguments;
+    for (const auto & argument : definition_arguments)
+        arguments.push_back(argument->clone());
+
+    auto storage = makeTableEngineDefinition("Elasticsearch", std::move(arguments));
+    if (settings_query)
+    {
+        auto settings = boost::static_pointer_cast<ASTSetQuery>(settings_query->clone());
+        settings->is_standalone = false;
+        storage->set(storage->settings, settings);
+    }
+    return storage;
 }
 
 }

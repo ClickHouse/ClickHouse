@@ -1,0 +1,33 @@
+--- the definitions
+t_es	Elasticsearch	CREATE TABLE db.t_es (`document` JSON) ENGINE = Elasticsearch(\'http://localhost:1\', \'logs\')
+t_es_all	Elasticsearch	CREATE TABLE db.t_es_all (`doc` JSON) ENGINE = Elasticsearch(\'http://localhost:1\', \'idx\', \'u\', \'[HIDDEN]\', query(\'{"term": {"id": 2}}\')) SETTINGS page_size = 2, keep_alive = 30
+t_es_collection	Elasticsearch	CREATE TABLE db.t_es_collection (`document` JSON) ENGINE = Elasticsearch(nc_06316_db, query(\'{}\'), user = \'u\')
+t_es_collection_expression	Elasticsearch	CREATE TABLE db.t_es_collection_expression (`document` JSON) AS elasticsearch(nc_06316_db, user = concat(\'u\', \'ser\'))
+t_es_key	Elasticsearch	CREATE TABLE db.t_es_key (`document` JSON) ENGINE = Elasticsearch(\'http://localhost:1\', \'idx\', api_key = \'[HIDDEN]\')
+t_es_list	Elasticsearch	CREATE TABLE db.t_es_list (`document` JSON) AS elasticsearch(\'http://localhost:1\', \'idx\')
+t_redis	Redis	CREATE TABLE db.t_redis (`k` String, `v` UInt32) ENGINE = Redis(\'127.0.0.1:1\') PRIMARY KEY k
+t_redis_all	Redis	CREATE TABLE db.t_redis_all (`k` String, `v` UInt32) ENGINE = Redis(\'127.0.0.1\', 2, \'[HIDDEN]\', 8) PRIMARY KEY k
+t_redis_copy	Proxy	CREATE TABLE db.t_redis_copy (`k` String, `v` UInt32) AS redis(\'127.0.0.1:1\', \'k\', \'k String, v UInt32\')
+t_redis_list	Proxy	CREATE TABLE db.t_redis_list (`k` String, `v` UInt32) AS redis(\'127.0.0.1:1\', \'k\', \'k String, v UInt32\')
+CREATE TABLE default.t_redis_all
+(
+    `k` String,
+    `v` UInt32
+)
+ENGINE = Redis('127.0.0.1', 2, '[HIDDEN]', 8)
+PRIMARY KEY k
+CREATE TABLE default.t_es_all
+(
+    `doc` JSON
+)
+ENGINE = Elasticsearch('http://localhost:1', 'idx', 'u', '[HIDDEN]', query('{"term": {"id": 2}}'))
+SETTINGS page_size = 2, keep_alive = 30
+--- the definitions that show a secret
+0
+--- the definitions after the tables are attached again
+t_es	Elasticsearch	CREATE TABLE db.t_es (`document` JSON) ENGINE = Elasticsearch(\'http://localhost:1\', \'logs\')
+t_es_all	Elasticsearch	CREATE TABLE db.t_es_all (`doc` JSON) ENGINE = Elasticsearch(\'http://localhost:1\', \'idx\', \'u\', \'[HIDDEN]\', query(\'{"term": {"id": 2}}\')) SETTINGS page_size = 2, keep_alive = 30
+t_es_collection	Elasticsearch	CREATE TABLE db.t_es_collection (`document` JSON) ENGINE = Elasticsearch(nc_06316_db, query(\'{}\'), user = \'u\')
+t_es_key	Elasticsearch	CREATE TABLE db.t_es_key (`document` JSON) ENGINE = Elasticsearch(\'http://localhost:1\', \'idx\', api_key = \'[HIDDEN]\')
+t_redis	Redis	CREATE TABLE db.t_redis (`k` String, `v` UInt32) ENGINE = Redis(\'127.0.0.1:1\') PRIMARY KEY k
+t_redis_all	Redis	CREATE TABLE db.t_redis_all (`k` String, `v` UInt32) ENGINE = Redis(\'127.0.0.1\', 2, \'[HIDDEN]\', 8) PRIMARY KEY k

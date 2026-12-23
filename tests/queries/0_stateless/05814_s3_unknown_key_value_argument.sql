@@ -28,8 +28,8 @@ CREATE TABLE t_05814_engine (a UInt8, b UInt8, c UInt8) ENGINE = S3('http://loca
 SELECT count() FROM t_05814_engine;
 DROP TABLE t_05814_engine;
 -- A table stored with such a key is attached again with the check on, also an `AS gcs(...)` one (issue #139176).
-CREATE TABLE t_05814_as_s3 AS s3('http://localhost:11111/test/a.tsv', 'TSV', 'a UInt8, b UInt8, c UInt8', foo_bar = 'x');
-CREATE TABLE t_05814_as_gcs AS gcs('http://localhost:11111/test/a.tsv', 'TSV', 'a UInt8, b UInt8, c UInt8', foo_bar = 'x');
+CREATE TABLE t_05814_as_s3 (a UInt8, b UInt8, c UInt8) AS s3('http://localhost:11111/test/a.tsv', 'TSV', 'a UInt8, b UInt8, c UInt8', foo_bar = 'x');
+CREATE TABLE t_05814_as_gcs (a UInt8, b UInt8, c UInt8) AS gcs('http://localhost:11111/test/a.tsv', 'TSV', 'a UInt8, b UInt8, c UInt8', foo_bar = 'x');
 SET throw_on_unknown_storage_setting = 1;
 DETACH TABLE t_05814_as_s3;
 ATTACH TABLE t_05814_as_s3;
