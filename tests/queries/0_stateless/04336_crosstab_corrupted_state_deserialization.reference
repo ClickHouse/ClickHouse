@@ -4,6 +4,9 @@ OK foreign state
 OK total count mismatch
 OK marginal count mismatch
 OK zero pair count
+OK joint count overflow
+OK distinct value count mismatch
+OK value without marginal count
 OK cramersV
 OK cramersVBiasCorrected
 OK theilsU
