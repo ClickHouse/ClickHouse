@@ -30,7 +30,8 @@ function finished_in_query_log()
     echo "count() = 1 FROM system.query_log WHERE current_database = currentDatabase() AND query_id = '$1' AND type = 'QueryFinish'"
 }
 
-# Prints whether the client of the background query $1 got its answer in less than half the time the query ran.
+# Prints whether the client of the background query $1 got its answer at least 2.5 s before the query finished.
+# The SELECT sleeps 5 s after the answer, so this does not depend on how long the query took to start.
 # The client wrote how long it waited, in seconds, to $CLICKHOUSE_TMP/$1.time.
 function answered_before_finished()
 {
@@ -38,7 +39,7 @@ function answered_before_finished()
     waited=$(<"$CLICKHOUSE_TMP/$query_id.time")
     wait_for_query_log "$(finished_in_query_log "$query_id")"
     $CLICKHOUSE_CLIENT --param_waited "$waited" -q "
-        SELECT if(2000 * toFloat64OrNull({waited:String}) < query_duration_ms, 'answered before it finished',
+        SELECT if(1000 * toFloat64OrNull({waited:String}) + 2500 < query_duration_ms, 'answered before it finished',
             'answered after ' || {waited:String} || ' s, finished in ' || toString(query_duration_ms) || ' ms')
         FROM system.query_log WHERE current_database = currentDatabase() AND query_id = '$query_id' AND type = 'QueryFinish'"
 }

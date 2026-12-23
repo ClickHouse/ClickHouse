@@ -12,7 +12,7 @@
 #include <Databases/IDatabase.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/ProcessList.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <QueryPipeline/QueryPipeline.h>
 #include <base/defines.h>
 #include <Common/CurrentMetrics.h>
@@ -188,7 +188,7 @@ public:
         return {this_request_id, future};
     }
 
-    void scheduleRequests(const UInt64 max_request_id, const QueryStatusPtr query_status)
+    void scheduleRequests(const UInt64 max_request_id, const QueryStatusPtr & query_status)
     {
         while (true)
         {
@@ -213,10 +213,8 @@ public:
                 requests_to_schedule.pop_front();
             }
 
-            auto get_status_task = [this, req, thread_group = getCurrentThreadGroup()]() mutable
+            auto get_status_task = [this, req]() mutable
             {
-                ThreadGroupSwitcher switcher(thread_group, get_thread_name());
-
                 try
                 {
                     TStatus status;
@@ -265,7 +263,7 @@ public:
 
             try
             {
-                thread_pool.scheduleOrThrowOnError(std::move(get_status_task));
+                thread_pool.scheduleOrThrowOnError(attachedJob(get_thread_name(), std::move(get_status_task)));
             }
             catch (...)
             {

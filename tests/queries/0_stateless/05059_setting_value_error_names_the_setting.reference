@@ -16,7 +16,7 @@ Code: 36. Cannot parse URI: Bad URI syntax: unterminated IPv6 address: while set
 --- SET format_avro_schema_registry_url = 'http://['
 Code: 36. Cannot parse URI: Bad URI syntax: unterminated IPv6 address: while setting 'format_avro_schema_registry_url' to value 'http://['. (BAD_ARGUMENTS)
 --- SELECT 1 SETTINGS format_avro_schema_registry_url = 'http://user:s3cret@['
-Code: 36. Cannot parse URI: Bad URI syntax: unterminated IPv6 address: while setting 'format_avro_schema_registry_url' to value 'http://user:[HIDDEN]@['. (BAD_ARGUMENTS)
+Code: 36. Cannot parse URI: Bad URI syntax: unterminated IPv6 address: while setting 'format_avro_schema_registry_url' to value 'http://[HIDDEN]@['. (BAD_ARGUMENTS)
 password echoed: 0
 
 === an unknown setting keeps the message it had, with no context appended

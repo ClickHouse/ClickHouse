@@ -61,6 +61,9 @@ public:
     /// Raw Delta `StructType.fields` JSON of this snapshot, preserving exact Delta types (`binary`,
     /// `timestamp_ntz`, ...) that `getTableSchema` collapses. Used for catalog registration.
     Poco::JSON::Array::Ptr getRawDeltaSchemaFields() const;
+    /// Which of `columns` are Delta `timestamp` (adjusted to UTC) rather than `timestamp_ntz` (no time
+    /// zone), a distinction `getTableSchema` collapses.
+    DB::NameSet getUtcAdjustedTimestampColumns(const DB::Names & columns) const;
     /// Get read schema derived from data files.
     /// (In most cases it would be the same as table schema).
     const DB::NamesAndTypesList & getReadSchema() const;
@@ -79,7 +82,6 @@ private:
     using KernelExternEngine = KernelPointerWrapper<::SharedExternEngine, ::free_engine>;
     using KernelSnapshot = KernelPointerWrapper<::SharedSnapshot, ::free_snapshot>;
     using KernelScan = KernelPointerWrapper<::SharedScan, ::free_scan>;
-    using KernelScanMetadataIterator = KernelPointerWrapper<::SharedScanMetadataIterator, ::free_scan_metadata_iter>;
     using KernelDvInfo = KernelPointerWrapper<::SharedDvInfo, ::free_kernel_dv_info>;
     using KernelExpression = KernelPointerWrapper<::SharedExpression, ::free_kernel_expression>;
 
@@ -96,6 +98,9 @@ private:
     {
         KernelSnapshotState(const IKernelHelper & helper_, std::optional<size_t> snapshot_version_);
 
+        [[nodiscard]] KernelExternEngine createQueryEngine(const IKernelHelper & helper_) const;
+
+        ObjectMetadataCachePtr object_metadata_cache;
         KernelExternEngine engine;
         KernelSnapshot snapshot;
         KernelScan scan;
