@@ -938,7 +938,7 @@ def _config_workflow(workflow: Workflow.Config, job_name) -> Result:
         info = Info()
         report_url_latest_sha = info.get_report_url(latest=True)
         report_url_current_sha = info.get_report_url(latest=False)
-        body = f"Workflow [[{workflow.name}]({report_url_latest_sha})], commit [{env.SHA[:8]}]"
+        body = f"<sub>Workflow [{workflow.name}]({report_url_latest_sha}) · commit `{env.SHA[:8]}`</sub>"
         if os.environ.get("PRAKTIKA_LOCAL_RUN") != "1":
             res2 = not bool(env.PR_NUMBER) or GH.post_updateable_comment(
                 comment_tags_and_bodies={

@@ -181,8 +181,9 @@ public:
     public:
         virtual ~Batch();
         [[nodiscard]] virtual size_t size() const = 0;
-        /// Appends every element as a row to the columns of the table.
-        virtual void appendToBlock(MutableColumns & columns) const = 0;
+        /// Appends every element as a row to the columns of the table and frees it, so that the elements,
+        /// the block and the buffers of the insert are not in memory all at once.
+        virtual void moveToBlock(MutableColumns & columns) = 0;
     };
 
     struct PopResult

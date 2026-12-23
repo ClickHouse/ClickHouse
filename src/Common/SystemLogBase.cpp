@@ -38,7 +38,7 @@
 
 #include <Common/DimensionalMetrics.h>
 #include <Common/MemoryTrackerBlockerInThread.h>
-#include <Common/ProfileEvents.h>
+#include <Common/ProfileEventsNonZeroCounters.h>
 #include <Common/SelfContained.h>
 #include <Common/SystemLogBase.h>
 #include <Common/ThreadPool.h>
@@ -74,7 +74,7 @@ template <> struct SelfContainedLeaf<Field> : std::true_type {};
 template <> struct SelfContainedLeaf<Array> : std::true_type {};
 template <> struct SelfContainedLeaf<Map> : std::true_type {};
 template <> struct SelfContainedLeaf<Tuple> : std::true_type {};
-template <> struct SelfContainedLeaf<ProfileEvents::Counters::Snapshot> : std::true_type {};
+template <> struct SelfContainedLeaf<ProfileEvents::NonZeroCounters> : std::true_type {};
 template <> struct SelfContainedLeaf<StorageID> : std::true_type {};
 template <> struct SelfContainedLeaf<Poco::Net::SocketAddress> : std::true_type {};
 template <> struct SelfContainedLeaf<OpenTelemetry::SpanAttribute> : std::true_type {};
@@ -382,10 +382,19 @@ public:
 
     [[nodiscard]] size_t size() const override { return logs.size(); }
 
-    void appendToBlock(MutableColumns & columns) const override
+    void moveToBlock(MutableColumns & columns) override
     {
-        for (const auto & elem : logs)
+        for (auto & elem : logs)
+        {
             elem.appendToBlock(columns);
+
+            /// Freed under the same scope as it was allocated in `SystemLogQueue::add`.
+            ServerOwnedMemoryScope scope;
+            [[maybe_unused]] LogElement consumed = std::move(elem);
+        }
+
+        ServerOwnedMemoryScope scope;
+        SystemLogElements<LogElement>().swap(logs);
     }
 };
 
