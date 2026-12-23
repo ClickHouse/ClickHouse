@@ -1254,6 +1254,23 @@ MergeJoinAlgorithm::Status MergeJoinAlgorithm::asofJoin()
     MutableColumns result_cols = getEmptyResultColumns();
     const auto output_types = getOutputTypes();
 
+    /// one left row with its right row, or with defaults in a left join when there is none
+    const auto emit = [&](size_t left_row, const Columns * right, size_t right_row)
+    {
+        if (!right && !isLeft(kind))
+            return;
+
+        size_t i = 0;
+        for (const auto & col : left_columns)
+            result_cols[i++]->insertFrom(*col, left_row);
+        if (right)
+            for (const auto & col : *right)
+                result_cols[i++]->insertFrom(*col, right_row);
+        for (; i < result_cols.size(); ++i)
+            output_types[i]->insertDefaultInto(*result_cols[i]);
+        stat.matched_rows.left += right != nullptr;
+    };
+
     while (left_cursor.isValid() && right_cursor.isValid())
     {
         auto lpos = left_cursor.getRow();
@@ -1280,22 +1297,7 @@ MergeJoinAlgorithm::Status MergeJoinAlgorithm::asofJoin()
                 /// matches asof join condition the best
                 const auto & tolerance = asof_join_state.tolerance;
                 const bool matched = !tolerance || tolerance->contains(*right_cursor.asof_column, rpos, *left_cursor.asof_column, lpos);
-                if (matched || isLeft(kind))
-                {
-                    size_t i = 0;
-                    for (const auto & col : left_columns)
-                        result_cols[i++]->insertFrom(*col, lpos);
-                    for (const auto & col : right_columns)
-                    {
-                        if (matched)
-                            result_cols[i]->insertFrom(*col, rpos);
-                        else
-                            output_types[i]->insertDefaultInto(*result_cols[i]);
-                        ++i;
-                    }
-                    chassert(i == result_cols.size());
-                    stat.matched_rows.left += matched;
-                }
+                emit(lpos, matched ? &right_columns : nullptr, rpos);
 
                 /// a right row that is too far can still match the next left row
                 left_cursor.next();
@@ -1323,27 +1325,12 @@ MergeJoinAlgorithm::Status MergeJoinAlgorithm::asofJoin()
                 /// Asof condition is not satisfied anymore, use last matched row from right table
                 if (asof_join_state.hasMatch(left_cursor, asof_inequality))
                 {
-                    size_t i = 0;
-                    for (const auto & col : left_columns)
-                        result_cols[i++]->insertFrom(*col, lpos);
-                    for (const auto & col : asof_join_state.value.getColumns())
-                        result_cols[i++]->insertFrom(*col, asof_join_state.value_row);
-                    chassert(i == result_cols.size());
-                    ++stat.matched_rows.left;
+                    emit(lpos, &asof_join_state.value.getColumns(), asof_join_state.value_row);
                 }
                 else
                 {
                     asof_join_state.reset();
-                    if (isLeft(kind))
-                    {
-                        /// return row with default values at right side
-                        size_t i = 0;
-                        for (const auto & col : left_columns)
-                            result_cols[i++]->insertFrom(*col, lpos);
-                        for (; i < result_cols.size(); ++i)
-                            output_types[i]->insertDefaultInto(*result_cols[i]);
-                        chassert(i == result_cols.size());
-                    }
+                    emit(lpos, nullptr, 0);
                 }
                 left_cursor.next();
                 continue;
@@ -1355,13 +1342,7 @@ MergeJoinAlgorithm::Status MergeJoinAlgorithm::asofJoin()
         {
             if (asof_join_state.hasMatch(left_cursor, asof_inequality))
             {
-                size_t i = 0;
-                for (const auto & col : left_columns)
-                    result_cols[i++]->insertFrom(*col, lpos);
-                for (const auto & col : asof_join_state.value.getColumns())
-                    result_cols[i++]->insertFrom(*col, asof_join_state.value_row);
-                chassert(i == result_cols.size());
-                ++stat.matched_rows.left;
+                emit(lpos, &asof_join_state.value.getColumns(), asof_join_state.value_row);
                 left_cursor.next();
                 continue;
             }
