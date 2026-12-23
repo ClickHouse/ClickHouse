@@ -1568,7 +1568,7 @@ KeyMetadata::iterator LockedKey::removeFileSegmentIfExists(size_t offset, bool c
     if (!can_be_broken && !it->second->releasable())
         return {};
 
-    /// The evictor of an evicting or removed file segment may be deleting its file right now.
+    /// An evicting or removed file segment is left to its evictor.
     if (it->second->isEvictingOrRemoved(*this))
         return {};
 
