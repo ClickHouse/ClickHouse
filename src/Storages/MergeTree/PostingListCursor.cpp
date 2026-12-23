@@ -400,8 +400,9 @@ void PostingListCursor::decodeBlock(size_t block_idx)
             "Index Section span is {} bytes",
             block_idx, consumed_bytes, expected_bytes);
 
-    /// Restore absolute row ids from deltas directly in decoded_values.
+    /// Restore absolute row ids from deltas directly in decoded_values, and check that they strictly increase.
     std::inclusive_scan(decoded_values, decoded_values + count, decoded_values, std::plus<uint32_t>{}, last_decoded_doc_id);
+    checkPostingListRowIdsOrder(std::span<const uint32_t>(decoded_values, count), last_decoded_doc_id, /*is_first_block=*/ block_idx == 0);
     last_decoded_doc_id = count > 0 ? decoded_values[count - 1] : last_decoded_doc_id;
 
     /// The decoded block must end at the row id the Index Section claims for it: `advance` and the skip

@@ -180,8 +180,9 @@ private:
     ///
     /// - Delegates the block payload to `block_codec` (bitpacking reads a bits-width byte), which fills `out` with delta values
     /// - inclusive_scan converts deltas to row ids using `prev_row_id` as initial prefix
+    /// - Throws CORRUPTED_DATA if the row ids do not strictly increase (see `checkPostingListRowIdsOrder`)
     /// - Updates prev_row_id to the last decoded row id
-    void decodeBlock(std::span<const std::byte> & in, std::span<uint32_t> out);
+    void decodeBlock(std::span<const std::byte> & in, std::span<uint32_t> out, bool is_first_block);
 
     /// Reads a segment header and returns it together with the segment payload.
     /// Throws CORRUPTED_DATA if the header claims more than `max_cardinality` row ids or more payload bytes than they can take.
