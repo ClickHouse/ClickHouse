@@ -137,29 +137,30 @@ bool isRegionalIndicator(UInt32 code_point)
     return u_hasBinaryProperty(code_point, UCHAR_REGIONAL_INDICATOR);
 }
 
-/// The ends of the characters (extended grapheme clusters of UAX #29) of a text.
+size_t widthOfCharacter(const UInt8 * begin, const UInt8 * end);
+
+/// The characters (extended grapheme clusters of UAX #29) of a text.
 class CharacterBreaks
 {
 public:
     CharacterBreaks(const UInt8 * data_, size_t size_) : data(data_), size(size_) {}
 
-    /// The end of the character that starts at `pos`.
-    size_t following(size_t pos)
+    /// The end of the character that starts at `pos`, and its columns.
+    size_t next(size_t pos, size_t & width)
     {
-        /// Most text is of code points that join no other, so a character ends without ICU.
-        int32_t next = static_cast<int32_t>(std::min<size_t>(pos, std::numeric_limits<int32_t>::max() - 4));
-        UChar32 code_point = 0;
-        U8_NEXT(data, next, static_cast<int32_t>(std::min<size_t>(size, std::numeric_limits<int32_t>::max())), code_point);
-        if (breakProperty(code_point) == U_GCB_OTHER)
+        /// Most text is of code points that join no other, so a character ends without ICU. The code point after it is
+        /// kept for the next call.
+        const CodePoint current = pos == lookahead.begin ? lookahead : decode(pos);
+        if (current.break_property == U_GCB_OTHER)
         {
-            if (static_cast<size_t>(next) == size)
-                return size;
-            int32_t after = next;
-            UChar32 next_code_point = 0;
-            U8_NEXT(data, after, static_cast<int32_t>(std::min<size_t>(size, std::numeric_limits<int32_t>::max())), next_code_point);
-            const auto next_property = breakProperty(next_code_point);
-            if (next_property == U_GCB_OTHER || next_property == U_GCB_CONTROL || next_property == U_GCB_CR || next_property == U_GCB_LF)
-                return next;
+            lookahead = current.end < size ? decode(current.end) : CodePoint{};
+            const auto next_property = lookahead.break_property;
+            if (current.end == size || next_property == U_GCB_OTHER || next_property == U_GCB_CONTROL
+                || next_property == U_GCB_CR || next_property == U_GCB_LF)
+            {
+                width = widthOfCodePoint(current.code_point);
+                return current.end;
+            }
         }
 
         if (!iterator)
@@ -167,17 +168,34 @@ public:
             iterator = &ICUBreakIterator::get(UBRK_CHARACTER, "");
             iterator->setText(reinterpret_cast<const char *>(data), size);
         }
-        return iterator->following(pos);
+        const size_t end = iterator->following(pos);
+        width = widthOfCharacter(data + pos, data + end);
+        return end;
     }
 
 private:
-    static int32_t breakProperty(UChar32 code_point)
+    struct CodePoint
     {
-        return code_point < 0 ? -1 : u_getIntPropertyValue(code_point, UCHAR_GRAPHEME_CLUSTER_BREAK);
+        size_t begin = std::numeric_limits<size_t>::max();
+        size_t end = 0;
+        UChar32 code_point = -1;
+        int32_t break_property = -1;
+    };
+
+    CodePoint decode(size_t pos) const
+    {
+        CodePoint result{.begin = pos};
+        int32_t length = 0;
+        U8_NEXT(data + pos, length, static_cast<int32_t>(std::min<size_t>(size - pos, 4)), result.code_point);
+        result.end = pos + length;
+        if (result.code_point >= 0)
+            result.break_property = u_getIntPropertyValue(result.code_point, UCHAR_GRAPHEME_CLUSTER_BREAK);
+        return result;
     }
 
     const UInt8 * data;
     size_t size;
+    CodePoint lookahead;
     ICUBreakIterator * iterator = nullptr;
 };
 
@@ -193,17 +211,20 @@ bool isPrivateUse(UInt32) { return false; }
 bool isPictographic(UInt32) { return false; }
 bool isRegionalIndicator(UInt32) { return false; }
 
+size_t widthOfCharacter(const UInt8 * begin, const UInt8 * end);
+
 class CharacterBreaks
 {
 public:
     CharacterBreaks(const UInt8 * data_, size_t size_) : data(data_), size(size_) {}
 
-    size_t following(size_t pos) const
+    size_t next(size_t pos, size_t & width) const
     {
-        ++pos;
-        while (pos < size && isContinuationOctet(data[pos]))
-            ++pos;
-        return pos;
+        size_t end = pos + 1;
+        while (end < size && isContinuationOctet(data[end]))
+            ++end;
+        width = widthOfCharacter(data + pos, data + end);
+        return end;
     }
 
 private:
@@ -326,10 +347,7 @@ size_t computeWidthImpl(const UInt8 * data, size_t size, size_t prefix, size_t l
         else if (data[i] == '\t')
             character_width = 8 - (prefix + width) % 8;
         else
-        {
-            character_end = breaks.following(i);
-            character_width = widthOfCharacter(data + i, data + character_end);
-        }
+            character_end = breaks.next(i, character_width);
 
         if constexpr (mode == BytesBeforeLimit)
             if (width + character_width > limit)
