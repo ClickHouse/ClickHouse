@@ -701,6 +701,12 @@ std::shared_ptr<gc::Credentials> makeGCSCredentials(
             /// `HOME` of the user that started it and may not search that directory (`/root` in the
             /// official image): that is no file rather than an error, see `MaybeLoadCredsFromAdcPaths`
             /// in the SDK.
+            /// A file of the type `impersonated_service_account` (`gcloud` writes one with
+            /// `--impersonate-service-account`) is service account impersonation: the SDK exchanges a
+            /// token of the `source_credentials` of the file in the IAM Credentials API for a short-lived
+            /// token of the service account that the file names, through the `delegates` of the file if
+            /// there are any, and asks for the next token before that one expires
+            /// (see `LoadCredsFromString` in the SDK).
             return gc::MakeGoogleDefaultCredentials(std::move(token_request_options));
     }
     UNREACHABLE();
@@ -858,13 +864,15 @@ std::unique_ptr<gcs::Client> getGCSClient(const GCSObjectStorageSettings & setti
     else if (credential_source == GCSCredentialSource::ApplicationDefault)
     {
         /// The SDK builds the token REST client of an ADC file (`authorized_user`, `service_account`,
-        /// `external_account`, ...) from these options, so without a proxy here a deployment whose
-        /// external connections must go through the proxy could not obtain a token at all. Such a file
-        /// can send requests of either scheme (an AWS `external_account` file asks the EC2 instance
-        /// metadata service over plain HTTP before the Google token exchange over HTTPS), so the proxy
-        /// is chosen per request by its scheme, from the disk-local `<proxy>` of that scheme when the
-        /// disk has one. Metadata services (the GCE/GKE metadata server, or a link-local one such as
-        /// the EC2 instance metadata service) are reached directly.
+        /// `external_account`, `impersonated_service_account`) from these options, so without a proxy
+        /// here a deployment whose external connections must go through the proxy could not obtain a
+        /// token at all. Such a file can send requests of either scheme (an AWS `external_account` file
+        /// asks the EC2 instance metadata service over plain HTTP before the Google token exchange over
+        /// HTTPS), and to more than one service (an `impersonated_service_account` file asks the token
+        /// endpoint of its source credentials and then the IAM Credentials API), so the proxy is chosen
+        /// per request by its scheme, from the disk-local `<proxy>` of that scheme when the disk has
+        /// one. Metadata services (the GCE/GKE metadata server, or a link-local one such as the EC2
+        /// instance metadata service) are reached directly.
         const bool token_scheme_is_https = gcsProxyProtocol(settings.google_adc_token_uri) == ProxyConfiguration::Protocol::HTTPS;
         auto https_resolver = token_scheme_is_https ? settings.token_proxy_resolver : settings.other_scheme_token_proxy_resolver;
         auto http_resolver = token_scheme_is_https ? settings.other_scheme_token_proxy_resolver : settings.token_proxy_resolver;

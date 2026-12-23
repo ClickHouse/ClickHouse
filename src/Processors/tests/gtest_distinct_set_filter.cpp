@@ -1109,7 +1109,7 @@ TEST(DistinctSetFilterWorkspace, PreparedKeysMatchActualAllocation)
 
     for (const auto & types : key_types)
     {
-        for (const size_t rows : {0, 1, 256})
+        for (const size_t rows : {0, 1, 256, 1 << 20})
         {
             Columns columns;
             ColumnRawPtrs key_columns;
@@ -1131,6 +1131,10 @@ TEST(DistinctSetFilterWorkspace, PreparedKeysMatchActualAllocation)
                 size_t actual_bytes = 0;
                 if constexpr (requires { state.prepared_keys; })
                 {
+                    /// A state may pack its keys when the first row is asked for.
+                    Arena arena;
+                    if (rows)
+                        state.getKeyHolder(0, arena);
                     /// An empty array uses shared static padding without allocating a batch buffer.
                     if (!state.prepared_keys.empty())
                         actual_bytes = state.prepared_keys.allocated_bytes();

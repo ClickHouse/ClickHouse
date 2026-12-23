@@ -232,6 +232,7 @@ add_headers_and_sources(dbms Storages/ObjectStorage)
 add_headers_and_sources(dbms Storages/ObjectStorage/Azure)
 add_headers_and_sources(dbms Storages/ObjectStorage/S3)
 add_headers_and_sources(dbms Storages/ObjectStorage/HDFS)
+add_headers_and_sources(dbms Storages/ObjectStorage/SFTP)
 add_headers_and_sources(dbms Storages/ObjectStorage/Local)
 add_headers_and_sources(dbms Storages/ObjectStorage/Web)
 add_headers_and_sources(dbms Storages/ObjectStorage/DataLakes)
@@ -301,6 +302,10 @@ endif()
 if (USE_HDFS)
     add_headers_and_sources(dbms Disks/DiskObjectStorage/ObjectStorages/HDFS)
     add_headers_and_sources(dbms Storages/ObjectStorage/HDFS/Client)
+endif()
+
+if (TARGET ch_contrib::ssh)
+    add_headers_and_sources(dbms Disks/DiskObjectStorage/ObjectStorages/SFTP)
 endif()
 
 add_headers_and_sources(dbms Databases/DataLake)
@@ -577,6 +582,10 @@ add_object_library(clickhouse_processors_ttl Processors/TTL)
 add_object_library(clickhouse_processors_merges_algorithms Processors/Merges/Algorithms)
 add_object_library(clickhouse_processors_streaming Processors/Streaming)
 add_object_library(clickhouse_processors_streaming_watermarks Processors/Streaming/Watermarks)
+add_object_library(clickhouse_processors_streaming_aggregation Processors/Streaming/Aggregation)
+add_object_library(clickhouse_processors_streaming_aggregation_states Processors/Streaming/Aggregation/States)
+add_object_library(clickhouse_processors_streaming_aggregation_window Processors/Streaming/Aggregation/Window)
+add_object_library(clickhouse_processors_streaming_aggregation_window_panes Processors/Streaming/Aggregation/Window/Panes)
 add_object_library(clickhouse_processors_queryplan Processors/QueryPlan)
 add_object_library(clickhouse_processors_queryplan_fragments Processors/QueryPlan/Fragments)
 add_object_library(clickhouse_processors_queryplan_optimizations Processors/QueryPlan/Optimizations)
@@ -587,6 +596,7 @@ add_object_library(clickhouse_processors_queryplan_profiling_analysis Processors
 add_object_library(clickhouse_processors_queryplan_profiling_render Processors/QueryPlan/Profiling/Render)
 add_object_library(clickhouse_processors_queryplan_profiling_capture Processors/QueryPlan/Profiling/Capture)
 add_object_library(clickhouse_processors_queryplan_streaming Processors/QueryPlan/Streaming)
+add_object_library(clickhouse_processors_queryplan_streaming_aggregation Processors/QueryPlan/Streaming/Aggregation)
 add_object_library(clickhouse_processors_queryplan_optimizations_cascades Processors/QueryPlan/Optimizations/Cascades)
 add_object_library(clickhouse_processors_queryplan_optimizations_cascades_rules Processors/QueryPlan/Optimizations/Cascades/Rules)
 if (TARGET ch_contrib::substrait)
@@ -803,6 +813,7 @@ target_link_libraries(
         clickhouse_common_zookeeper
         clickhouse_dictionaries_embedded
         clickhouse_parsers
+        clickhouse_parsers_dialects
         ch_contrib::lz4
         Poco::JSON
     PUBLIC
@@ -974,6 +985,10 @@ target_link_libraries (clickhouse_common_io PUBLIC ch_contrib::fast_float)
 
 if (TARGET ch_contrib::rocksdb)
     target_link_libraries(dbms PUBLIC ch_contrib::rocksdb)
+    # The UNIQUE KEY SST writer uses RocksDB's internal filter headers; `-I` finds them before vectorscan's `util/hash.h`.
+    set_source_files_properties(Storages/MergeTree/UniqueKey/SSTIndexWriter.cpp PROPERTIES
+        COMPILE_OPTIONS "-I${ClickHouse_SOURCE_DIR}/contrib/rocksdb"
+        COMPILE_DEFINITIONS "ROCKSDB_PLATFORM_POSIX;$<$<BOOL:${OS_DARWIN}>:OS_MACOSX>")
 endif()
 
 if (TARGET ch_contrib::libpqxx)
@@ -1104,6 +1119,10 @@ if (ENABLE_TESTS)
         ch_contrib::lz4)
 
     target_link_libraries(unit_tests_dbms PRIVATE ch_contrib::heks)
+
+    if (ENABLE_BUZZHOUSE)
+        target_link_libraries(unit_tests_dbms PRIVATE clickhouse_buzzhouse_proto)
+    endif()
 
     if (USE_PULSAR)
         target_link_libraries(unit_tests_dbms PRIVATE clickhouse_pulsar_proto)
