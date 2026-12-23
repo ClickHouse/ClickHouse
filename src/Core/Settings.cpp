@@ -1650,6 +1650,10 @@ Allow suspicious `PRIMARY KEY`/`ORDER BY` for MergeTree (i.e. SimpleAggregateFun
 Allow a column of a `MergeTree`-family table to have the name of one of the table's virtual columns (for example `_part`, `_part_offset` or `_table`) in `CREATE TABLE`, `ATTACH TABLE` with a full definition, and `ALTER TABLE ... ADD COLUMN` and `RENAME COLUMN`. Such a column hides the virtual column. Tables that already have such a column are loaded regardless of this setting. Names of persistent virtual columns are always rejected. A column of a `MergeTree` table cannot be renamed to `_part`, `_part_offset` or `_part_data_version`.
 )", FEATURE_GATE, \
         {"26.11", true, false, "Reject columns named like a virtual column of a MergeTree table"}) \
+    DECLARE(Bool, allow_default_expressions_that_always_fail, false, R"(
+Allow a `DEFAULT`, `MATERIALIZED`, `ALIAS` or `EPHEMERAL` expression of a column that fails every time it is computed, for example an expression of type `Array(Float32)` for a column of type `Float32`, or a lambda function whose body fails for every array element. Otherwise `CREATE TABLE`, `ATTACH TABLE` with a full definition and `ALTER TABLE` reject such an expression, which would fail later at `INSERT` or `SELECT`. An expression that fails only for some values, such as converting a `String` to `UInt32`, is allowed. Tables that already have such an expression are loaded regardless of this setting.
+)", FEATURE_GATE, \
+        {"27.1", true, false, "Reject column default expressions that fail every time they are computed"}) \
     DECLARE(Bool, allow_suspicious_types_in_group_by, false, R"(
 Allows or restricts using [Variant](/reference/data-types/variant) and [Dynamic](/reference/data-types/dynamic) types in GROUP BY keys.
 )", FEATURE_GATE, \

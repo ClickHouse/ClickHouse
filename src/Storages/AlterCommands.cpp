@@ -70,6 +70,7 @@ namespace Setting
 {
     extern const SettingsBool enable_json_lazy_type_hints;
     extern const SettingsBool allow_metadata_only_named_tuple_alter;
+    extern const SettingsBool allow_default_expressions_that_always_fail;
     extern const SettingsBool allow_reserved_column_names;
     extern const SettingsBool allow_statistics;
     extern const SettingsBool allow_suspicious_ttl_expressions;
@@ -2434,8 +2435,12 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
 
     /// Load the table before taking its metadata: a table that is not loaded yet has no virtual columns.
     const auto table_merge_tree = castStorage<MergeTreeData>(table, DeferredTable::Load);
+    const bool is_secondary_replay = isSecondaryDDLReplay(context);
     const bool reject_reserved_names = (table_merge_tree || table->isMergeTree())
-        && !context->getSettingsRef()[Setting::allow_reserved_column_names] && !isSecondaryDDLReplay(context);
+        && !context->getSettingsRef()[Setting::allow_reserved_column_names] && !is_secondary_replay;
+    /// Only on the initiator, like the constraint check: a replay applies what the initiator committed.
+    const bool reject_always_failing_defaults
+        = !context->getSettingsRef()[Setting::allow_default_expressions_that_always_fail] && !is_secondary_replay;
 
     const auto metadata = table->getInMemoryMetadataPtr(context, false);
     const auto virtuals = metadata->virtuals;
@@ -2445,10 +2450,22 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
         share_nested = (*table_merge_tree->getSettings())[MergeTreeSetting::share_nested_offsets];
 
     auto all_columns = metadata->columns;
-    /// Default expressions that the query defines for added/modified columns
-    ASTPtr default_expr_list = make_intrusive<ASTExpressionList>();
-    /// Existing default expressions of the columns whose type the query modifies
-    ASTPtr stored_default_expr_list = make_intrusive<ASTExpressionList>();
+    struct DefaultToCheck
+    {
+        String column_name;
+        ASTPtr expression;
+        DataTypePtr type;
+        ColumnDefaultKind kind;
+        /// The expression comes from this `ALTER`, so it is checked with the settings of the query, not the stored ones.
+        bool from_query;
+    };
+    VectorWithMemoryTracking<DefaultToCheck> defaults_to_check;
+    const auto erase_default_to_check = [&](const String & column_name)
+    {
+        std::erase_if(
+            defaults_to_check, [&](const DefaultToCheck & default_to_check) { return default_to_check.column_name == column_name; });
+    };
+
     /// Columns whose default is evaluated at insert time (DEFAULT, MATERIALIZED); their expressions
     /// must not reference virtual columns. An external-target (`TO`) materialized view forwards inserts
     /// to its target using the target metadata and never evaluates its own column defaults, so a default
@@ -2462,6 +2479,8 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
     NameSet modified_columns;
     NameSet cleared_columns;
     NameSet renamed_columns;
+    NameSet new_default_columns;
+    NameSet columns_with_new_ttl;
     const CodecValidationSettings codec_validation_settings(context->getSettingsRef());
     for (size_t i = 0; i < size(); ++i)
     {
@@ -2498,8 +2517,7 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
         /// Only on the initiating execution: a secondary replay of a committed `Replicated` database entry
         /// (e.g. one accepted by an older server during a rolling upgrade) must not fail on it, like the
         /// fresh-definition check of `CREATE TABLE`.
-        if ((command.type == AlterCommand::ADD_CONSTRAINT || command.type == AlterCommand::MODIFY_CONSTRAINT)
-            && !isSecondaryDDLReplay(context))
+        if ((command.type == AlterCommand::ADD_CONSTRAINT || command.type == AlterCommand::MODIFY_CONSTRAINT) && !is_secondary_replay)
             ConstraintsDescription::validateNoSubqueries({command.constraint_decl}, context);
 
         const auto & column_name = command.column_name;
@@ -2547,12 +2565,24 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
                 checkQuantizedCodecIsSupported(command, table, context);
             }
 
+            ColumnDescription column(column_name, command.data_type);
+
+            if (command.default_expression)
+            {
+                column.default_desc.expression = command.default_expression->clone();
+                column.default_desc.ephemeral_default = command.ephemeral_default;
+                column.default_desc.kind = command.default_kind;
+            }
+
             /// Advance the working snapshot with the exact columns apply() would materialize
             /// (flatten_nested expansion), not a synthetic top-level `n`, so a later command in the
             /// same ALTER that targets a real flattened child (e.g. RENAME COLUMN `n.b`) sees it.
-            for (auto & col : columnsAddedByAlter(all_columns, ColumnDescription(column_name, command.data_type),
-                                                  context, command.if_not_exists, share_nested))
+            for (auto & col : columnsAddedByAlter(all_columns, column, context, command.if_not_exists, share_nested))
+            {
+                if (col.default_desc.expression)
+                    new_default_columns.insert(col.name);
                 all_columns.add(std::move(col));
+            }
         }
         else if (command.type == AlterCommand::MODIFY_COLUMN)
         {
@@ -2682,6 +2712,27 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
                         backQuote(column_name));
             }
 
+            /// Keep `all_columns` as `apply` leaves it, so that a later type change in this `ALTER` checks the current default.
+            if (command.to_remove == AlterCommand::RemoveProperty::DEFAULT
+                || command.to_remove == AlterCommand::RemoveProperty::MATERIALIZED
+                || command.to_remove == AlterCommand::RemoveProperty::ALIAS)
+            {
+                all_columns.modify(column_name, [](ColumnDescription & column) { column.default_desc = ColumnDefault{}; });
+                erase_default_to_check(column_name);
+            }
+            else if (command.default_expression)
+            {
+                all_columns.modify(
+                    column_name,
+                    [&command](ColumnDescription & column)
+                    {
+                        column.default_desc.kind = command.default_kind;
+                        column.default_desc.expression = command.default_expression->clone();
+                        column.default_desc.ephemeral_default = command.ephemeral_default;
+                    });
+                new_default_columns.insert(column_name);
+            }
+
             modified_columns.emplace(column_name);
         }
         else if (command.type == AlterCommand::DROP_COLUMN)
@@ -2702,10 +2753,16 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
                         /// They were checked against the settings of the query that defined them, the aggregates in them are not
                         /// checked against the settings of this query (`IAggregateFunction::checkAllowedBySettings`).
                         markContextForStoredDefinition(execution_context);
-                        auto dummy_storage = std::make_shared<StorageDummy>(StorageID{"dummy", "dummy"}, all_columns);
+                        /// Types only: aliases are not expanded, as each one is checked on its own.
+                        auto dummy_storage
+                            = std::make_shared<StorageDummy>(StorageID{"dummy", "dummy"}, ColumnsDescription(all_columns.getAll()));
                         auto fake_table_expression = std::make_shared<TableNode>(dummy_storage, execution_context);
                         for (const ColumnDescription & column : all_columns)
                         {
+                            /// The final check resolves new defaults against the columns that this `ALTER` leaves.
+                            if (new_default_columns.contains(column.name))
+                                continue;
+
                             if (const auto & default_expression = column.default_desc.expression)
                             {
                                 auto expression = buildQueryTree(default_expression->clone(), execution_context);
@@ -2742,7 +2799,14 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
                     }
                 }
                 if (!command.clear && !command.partition)
+                {
                     all_columns.remove(command.column_name);
+                    const auto column_is_gone = [&](const String & name) { return !all_columns.has(name) && !all_columns.hasNested(name); };
+                    std::erase_if(new_default_columns, column_is_gone);
+                    std::erase_if(
+                        defaults_to_check,
+                        [&](const DefaultToCheck & default_to_check) { return column_is_gone(default_to_check.column_name); });
+                }
             }
             else if (!command.if_exists)
             {
@@ -2853,6 +2917,13 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
                 }
             }
 
+            if (new_default_columns.erase(command.column_name))
+                new_default_columns.insert(command.rename_to);
+
+            if (auto it = std::ranges::find(defaults_to_check, command.column_name, &DefaultToCheck::column_name);
+                it != defaults_to_check.end())
+                it->column_name = command.rename_to;
+
             if (from_nested && to_nested)
             {
                 if (from_nested_table_name != to_nested_table_name)
@@ -2884,15 +2955,8 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
         /// Collect default expressions for MODIFY and ADD commands
         if (command.type == AlterCommand::MODIFY_COLUMN || command.type == AlterCommand::ADD_COLUMN)
         {
-            /// A column TTL resets the column to its existing default in merges.
-            if (command.ttl && !command.default_expression && all_columns.has(column_name))
-            {
-                const auto & default_desc = all_columns.get(column_name).default_desc;
-                if (default_desc.expression
-                    && (default_desc.kind == ColumnDefaultKind::Default || default_desc.kind == ColumnDefaultKind::Materialized))
-                    background_default_expr_list->children.emplace_back(
-                        setAlias(default_desc.expression->clone(), column_name + "_tmp_ttl_default"));
-            }
+            if (command.ttl)
+                columns_with_new_ttl.insert(column_name);
 
             if (command.default_expression)
             {
@@ -2903,25 +2967,9 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
                 else
                     data_type_ptr = command.data_type;
 
-                const auto & final_column_name = column_name;
-                const auto tmp_column_name = final_column_name + "_tmp_alter" + toString(randomSeed());
-
-                /// The conversion holds its own copy of the default expression rather than referring to the
-                /// alias of the expression below, for the reason explained in `getDefaultExpressionInfoInto`:
-                /// referring to it made every error inside the default expression surface as a failure to
-                /// resolve a synthetic name the user has never seen.
-                default_expr_list->children.emplace_back(setAlias(
-                    addTypeConversionToAST(command.default_expression->clone(), data_type_ptr->getName()),
-                    final_column_name));
-
-                default_expr_list->children.emplace_back(setAlias(command.default_expression->clone(), tmp_column_name));
-
-                if (defaults_evaluated_at_insert_time
-                    && (command.default_kind == ColumnDefaultKind::Default || command.default_kind == ColumnDefaultKind::Materialized))
-                    insert_time_default_columns.insert(final_column_name);
-
-                if (command.default_kind == ColumnDefaultKind::Default || command.default_kind == ColumnDefaultKind::Materialized)
-                    background_default_expr_list->children.emplace_back(setAlias(command.default_expression->clone(), tmp_column_name));
+                erase_default_to_check(column_name);
+                defaults_to_check.emplace_back(
+                    column_name, command.default_expression, data_type_ptr, command.default_kind, /*from_query=*/true);
             } /// if we change data type for column with default
             else if (all_columns.has(column_name) && command.data_type)
             {
@@ -2930,21 +2978,55 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
                 if (!column_in_table.default_desc.expression)
                     continue;
 
-                const auto & final_column_name = column_name;
-                const auto tmp_column_name = final_column_name + "_tmp_alter" + toString(randomSeed());
-                const auto data_type_ptr = command.data_type;
-
-                stored_default_expr_list->children.emplace_back(setAlias(
-                    addTypeConversionToAST(column_in_table.default_desc.expression->clone(), data_type_ptr->getName()),
-                    final_column_name));
-
-                stored_default_expr_list->children.emplace_back(setAlias(column_in_table.default_desc.expression->clone(), tmp_column_name));
-
-                if (defaults_evaluated_at_insert_time
-                    && (column_in_table.default_desc.kind == ColumnDefaultKind::Default || column_in_table.default_desc.kind == ColumnDefaultKind::Materialized))
-                    insert_time_default_columns.insert(final_column_name);
+                erase_default_to_check(column_name);
+                defaults_to_check.emplace_back(
+                    column_name,
+                    column_in_table.default_desc.expression,
+                    command.data_type,
+                    column_in_table.default_desc.kind,
+                    /*from_query=*/new_default_columns.contains(column_name));
             }
         }
+    }
+
+    /// Default expressions that the query defines for added/modified columns
+    ASTPtr default_expr_list = make_intrusive<ASTExpressionList>();
+    /// Existing default expressions of the columns whose type the query modifies
+    ASTPtr stored_default_expr_list = make_intrusive<ASTExpressionList>();
+
+    for (const auto & default_to_check : defaults_to_check)
+    {
+        auto & list = default_to_check.from_query ? default_expr_list : stored_default_expr_list;
+        const auto tmp_column_name = default_to_check.column_name + "_tmp_alter" + toString(randomSeed());
+
+        /// The conversion holds its own copy of the default expression rather than referring to the
+        /// alias of the expression below, for the reason explained in `getDefaultExpressionInfoInto`:
+        /// referring to it made every error inside the default expression surface as a failure to
+        /// resolve a synthetic name the user has never seen.
+        list->children.emplace_back(setAlias(
+            addTypeConversionToAST(default_to_check.expression->clone(), default_to_check.type->getName()), default_to_check.column_name));
+
+        list->children.emplace_back(setAlias(default_to_check.expression->clone(), tmp_column_name));
+
+        const bool computed_at_insert
+            = default_to_check.kind == ColumnDefaultKind::Default || default_to_check.kind == ColumnDefaultKind::Materialized;
+        if (default_to_check.from_query && computed_at_insert)
+            background_default_expr_list->children.emplace_back(setAlias(default_to_check.expression->clone(), tmp_column_name));
+        if (defaults_evaluated_at_insert_time && computed_at_insert)
+            insert_time_default_columns.insert(default_to_check.column_name);
+    }
+
+    /// A column TTL resets the column to its final default in merges.
+    for (const auto & column_name : columns_with_new_ttl)
+    {
+        if (!all_columns.has(column_name))
+            continue;
+
+        const auto & default_desc = all_columns.get(column_name).default_desc;
+        if (default_desc.expression
+            && (default_desc.kind == ColumnDefaultKind::Default || default_desc.kind == ColumnDefaultKind::Materialized))
+            background_default_expr_list->children.emplace_back(
+                setAlias(default_desc.expression->clone(), column_name + "_tmp_ttl_default"));
     }
 
     /// Parameterized views do not have 'columns' in their metadata
@@ -2953,14 +3035,24 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
     if (!is_parameterized_view && all_columns.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot DROP or CLEAR all columns");
 
-    validateColumnsDefaultsAndGetSampleBlock(default_expr_list, all_columns.getAll(), context, insert_time_default_columns);
+    validateColumnsDefaultsAndGetSampleBlock(
+        default_expr_list,
+        all_columns.getAll(),
+        context,
+        insert_time_default_columns,
+        reject_always_failing_defaults);
 
     /// The existing defaults were checked against the settings of the query that defined them, so the aggregates in them are
     /// not checked against the codec settings of this query (`IAggregateFunction::checkAllowedBySettings`).
     if (!stored_default_expr_list->children.empty())
     {
         auto stored_defaults_context = createContextForStoredDefinition(context);
-        validateColumnsDefaultsAndGetSampleBlock(stored_default_expr_list, all_columns.getAll(), stored_defaults_context, insert_time_default_columns);
+        validateColumnsDefaultsAndGetSampleBlock(
+            stored_default_expr_list,
+            all_columns.getAll(),
+            stored_defaults_context,
+            insert_time_default_columns,
+            reject_always_failing_defaults);
     }
 
     /// A replica replaying the `ALTER` of a Replicated database does not repeat the check.

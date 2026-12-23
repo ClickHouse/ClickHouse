@@ -1,0 +1,19 @@
+1
+1
+1
+src	[1.5]	1.5
+after attach and alter	2
+restored	2
+refreshed	1	2.5
+copies	0
+copy with the setting	1
+repaired	1.5
+repaired	2
+repaired	4.5
+default removed	0
+the default expression of column `b`
+the default expression of column `b`
+the default expression of column `b`
+the default expression of column `a`
+the default expression of column `c`
+in the lambda function `x Array(Float32) -> toFloat32(x)`, which fails whenever it runs: in the default expression of column `b`
