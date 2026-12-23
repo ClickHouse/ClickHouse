@@ -247,6 +247,11 @@ void NaiveBayesDictionary::loadData()
             Block block;
             while (executor.pull(block))
             {
+                /// Consecutive blocks can have different constant n-grams. Materialize before cloning
+                /// the first column so the accumulator can hold every value.
+                if (configuration.store_source)
+                    materializeBlockInplace(block);
+
                 const size_t rows = block.rows();
                 const auto & ngram_col = block.safeGetByPosition(0).column;
                 const auto & class_id_col = block.safeGetByPosition(key_size + configuration.class_index).column;
@@ -311,23 +316,18 @@ void NaiveBayesDictionary::loadData()
 
                 if (configuration.store_source)
                 {
-                    /// A source column may arrive in sparse serialization; inserting it into a dense accumulator
-                    /// would fail, so materialize each column to full before retaining it. The class and count
-                    /// columns arrive widened to UInt64; cast each block back to the declared attribute types
-                    /// (every row of the block was validated above to fit) so the retained rows keep the
-                    /// declared schema for `read` without accumulating the widened columns.
-                    const auto ngram_full = ngram_col->convertToFullColumnIfSparse();
+                    /// The class and count columns arrive as `UInt64`. After validating that the values
+                    /// fit, store them in their declared types for `read`.
                     const auto wide_type = make_intrusive<DataTypeUInt64>();
-                    const auto class_id_declared
-                        = castColumn({class_id_col->convertToFullColumnIfSparse(), wide_type, ""}, class_attribute.type);
-                    const auto count_declared = castColumn({count_col->convertToFullColumnIfSparse(), wide_type, ""}, count_attribute.type);
+                    const auto class_id_declared = castColumn({class_id_col, wide_type, ""}, class_attribute.type);
+                    const auto count_declared = castColumn({count_col, wide_type, ""}, count_attribute.type);
                     if (!ngram_accumulator)
                     {
-                        ngram_accumulator = ngram_full->cloneEmpty();
+                        ngram_accumulator = ngram_col->cloneEmpty();
                         class_id_accumulator = class_id_declared->cloneEmpty();
                         count_accumulator = count_declared->cloneEmpty();
                     }
-                    ngram_accumulator->insertRangeFrom(*ngram_full, 0, rows);
+                    ngram_accumulator->insertRangeFrom(*ngram_col, 0, rows);
                     class_id_accumulator->insertRangeFrom(*class_id_declared, 0, rows);
                     count_accumulator->insertRangeFrom(*count_declared, 0, rows);
                 }
