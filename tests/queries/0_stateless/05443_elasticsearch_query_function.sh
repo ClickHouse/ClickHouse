@@ -11,6 +11,7 @@ CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 NC="nc_05443_${CLICKHOUSE_DATABASE}"
 
 # The tables are dropped before the collection they use.
+# es_query_persisted_collection is detached PERMANENTLY, so that a table an interrupted run leaves detached is not loaded without its collection.
 trap '${CLICKHOUSE_CLIENT} -q "SET ast_fuzzer_any_query = 0; DROP TABLE IF EXISTS es_query_persisted_collection; DROP TABLE IF EXISTS es_query_collection_function; DROP TABLE IF EXISTS es_query_collection_key" && ${CLICKHOUSE_CLIENT} -q "DROP NAMED COLLECTION IF EXISTS ${NC}"' EXIT
 
 # ast_fuzzer_any_query = 0: the AST fuzzer must not replay these DDLs as clones that outlive the collection.
@@ -49,7 +50,7 @@ DETACH TABLE es_query_persisted_function;
 ATTACH TABLE es_query_persisted_function;
 DETACH TABLE es_query_persisted_engine;
 ATTACH TABLE es_query_persisted_engine;
-DETACH TABLE es_query_persisted_collection;
+DETACH TABLE es_query_persisted_collection PERMANENTLY;
 ATTACH TABLE es_query_persisted_collection;
 
 SHOW CREATE TABLE es_query_persisted_function FORMAT TSVRaw;
