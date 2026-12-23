@@ -28,6 +28,20 @@ public:
 
 };
 
+/** Remove the -If combinator of an aggregate function with a constant true condition, so that the optimizations of
+  * the function without it apply. Not done when the result type changes.
+  *
+  * Example: SELECT uniqExactIf(s, 1);
+  * Result: SELECT uniqExact(s);
+  */
+class AggregateFunctionIfConstantConditionPass final : public IQueryTreePass
+{
+public:
+    String getName() override { return "AggregateFunctionIfConstantCondition"; }
+    String getDescription() override { return "Remove the -If combinator with constant true condition."; }
+    void run(QueryTreeNodePtr & query_tree_node, ContextPtr context) override;
+};
+
 /// Whether `IfConstantConditionPass` leaves the expressions of `query_node` unfolded, because folding them would merge
 /// ROLLUP, CUBE or GROUPING SETS keys of different grouping sets.
 bool ifConstantConditionFoldingMergesGroupingKeys(const QueryNode & query_node, const ContextPtr & context);

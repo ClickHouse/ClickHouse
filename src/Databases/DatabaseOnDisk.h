@@ -2,6 +2,7 @@
 
 #include <atomic>
 
+#include <base/pathToString.h>
 #include <Databases/DatabasesCommon.h>
 #include <Disks/IDisk.h>
 #include <Parsers/ASTCreateQuery.h>
@@ -68,7 +69,7 @@ public:
     time_t getObjectMetadataModificationTime(const String & object_name) const override;
 
     String getDataPath() const override { return data_path; }
-    String getTableDataPath(const String & table_name) const override { return std::filesystem::path(data_path) / escapeForFileName(table_name) / ""; }
+    String getTableDataPath(const String & table_name) const override { return pathToGenericString(pathFromString(data_path) / escapeForFileName(table_name) / ""); }
     String getTableDataPath(const ASTCreateQuery & query) const override { return getTableDataPath(query.getTable()); }
     String getMetadataPath() const override { return metadata_path; }
 
@@ -128,6 +129,9 @@ protected:
                                    const String & statement, ContextPtr query_context);
 
     virtual void removeDetachedPermanentlyFlag(ContextPtr context, const String & table_name, const String & table_metadata_path, bool attach);
+
+    /// Whether the database keeps a stand-in for a table instead of loading it at startup (the `lazy_load_tables` setting).
+    [[nodiscard]] virtual bool loadsTablesLazily() const { return false; }
     virtual void setDetachedTableNotInUseForce(const UUID & /*uuid*/) {}
 
     void createDirectories();

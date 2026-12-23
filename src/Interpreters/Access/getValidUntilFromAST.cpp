@@ -1,5 +1,7 @@
 #include <Interpreters/Access/getValidUntilFromAST.h>
+#include <Columns/ColumnTuple.h>
 #include <Core/ConstantValue.h>
+#include <Functions/DateTimeTransforms.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <IO/parseDateTimeBestEffort.h>
 #include <IO/ReadHelpers.h>
@@ -15,6 +17,7 @@
 #include <Common/DateLUT.h>
 #include <Common/ErrnoException.h>
 #include <Common/StringUtils.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/assert_cast.h>
 
 #include <algorithm>
@@ -70,18 +73,26 @@ namespace DB
             /// has no single type for a sum of intervals of different kinds, so `FunctionBinaryArithmetic`
             /// folds e.g. `INTERVAL 1 DAY + INTERVAL 2 HOUR` into `Tuple(IntervalDay, IntervalHour)`
             /// (a sum of intervals of the same kind stays a plain `Interval`).
-            const auto interval_type = evaluateConstantExpressionAsColumn(ast, context).getType();
+            const auto interval = evaluateConstantExpressionAsColumn(ast, context);
+            const auto & interval_type = interval.getType();
             DataTypes interval_types;
+            VectorWithMemoryTracking<Int64> interval_counts;
             if (WhichDataType(*interval_type).isInterval())
             {
                 interval_types.push_back(interval_type);
+                interval_counts.push_back(interval.getInt());
             }
             else if (WhichDataType(*interval_type).isTuple())
             {
                 const auto & elements = assert_cast<const DataTypeTuple &>(*interval_type).getElements();
                 if (!elements.empty()
                     && std::all_of(elements.begin(), elements.end(), [](const auto & element) { return WhichDataType(*element).isInterval(); }))
+                {
                     interval_types = elements;
+                    const auto & tuple_column = assert_cast<const ColumnTuple &>(interval.getColumn()->getDataColumn());
+                    for (size_t i = 0; i < elements.size(); ++i)
+                        interval_counts.push_back(tuple_column.getColumn(i).getInt(0));
+                }
             }
             if (interval_types.empty())
                 throw Exception(
@@ -111,6 +122,30 @@ namespace DB
             /// clauses of one statement resolve against a single `now`; otherwise sample it here.
             const time_t now_seconds = now.has_value() ? *now : getCurrentTime();
 
+            /// `plus` adds the terms one by one, and an intermediate outside the `DateTime64` range throws, wraps or saturates.
+            /// A calendar term lands up to a few days away from its average length, hence a margin of a month per term.
+            const Int128 margin = static_cast<Int128>(interval_types.size()) * 31 * 86400;
+            Int128 exact_deadline = static_cast<Int128>(now_seconds);
+            bool leaves_range = false;
+            for (size_t i = 0; i < interval_types.size(); ++i)
+            {
+                exact_deadline += static_cast<Int128>(interval_counts[i])
+                    * assert_cast<const DataTypeInterval &>(*interval_types[i]).getKind().toAvgSeconds();
+                if (i + 1 < interval_types.size())
+                    leaves_range |= exact_deadline < MIN_DATETIME64_TIMESTAMP + margin
+                        || exact_deadline > MAX_DATETIME64_TIMESTAMP - margin;
+            }
+            if (exact_deadline > static_cast<Int128>(MAX_VALID_UNTIL_TIME))
+                return MAX_VALID_UNTIL_TIME;
+            if (exact_deadline < 1)
+                return 1;
+            if (leaves_range)
+                throw Exception(
+                    ErrorCodes::BAD_ARGUMENTS,
+                    "VALID FOR interval {} has terms that cancel each other out after reaching the limits of the supported "
+                    "dates (years 0000 to 9999)",
+                    interval_type->getName());
+
             /// The literal must stay signed: a pre-epoch clock (`now_seconds < 0`) cast to `UInt64`
             /// would become a huge value that `toDateTime64` clamps to its upper bound, turning an
             /// already-expired deadline into one saturated at year 9999 (fail-open). A signed literal
@@ -118,8 +153,23 @@ namespace DB
             /// to the smallest expired instant below (fail-closed).
             auto now_literal = make_intrusive<ASTLiteral>(Field(static_cast<Int64>(now_seconds)));
             auto scale_literal = make_intrusive<ASTLiteral>(Field(static_cast<UInt64>(0)));
+            /// Built from the counts checked above, so that the interval expression is not evaluated a second time.
+            ASTs terms;
+            for (size_t i = 0; i < interval_types.size(); ++i)
+                terms.push_back(makeASTFunction(
+                    assert_cast<const DataTypeInterval &>(*interval_types[i]).getKind().toNameOfFunctionToIntervalDataType(),
+                    make_intrusive<ASTLiteral>(Field(interval_counts[i]))));
+            ASTPtr checked_interval;
+            if (WhichDataType(*interval_type).isTuple())
+            {
+                auto tuple = makeASTFunction("tuple");
+                tuple->arguments->children = std::move(terms);
+                checked_interval = std::move(tuple);
+            }
+            else
+                checked_interval = terms.front();
             ast = makeASTFunction("toUnixTimestamp64Second",
-                makeASTFunction("plus", makeASTFunction("toDateTime64", now_literal, scale_literal), ast));
+                makeASTFunction("plus", makeASTFunction("toDateTime64", now_literal, scale_literal), checked_interval));
 
             /// The deadline is extracted numerically (`toUnixTimestamp64Second` scales any `DateTime64`
             /// to whole seconds) rather than by round-tripping through a datetime string, because the

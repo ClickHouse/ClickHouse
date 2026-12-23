@@ -3,6 +3,7 @@
 #include <string_view>
 
 #include <Parsers/ASTFunction.h>
+#include <Parsers/HiddenSecretsCollector.h>
 #include <Parsers/ASTFormatting.h>
 #include <Parsers/ASTJSONHelpers.h>
 #include <Parsers/ASTJSONReadHelpers.h>
@@ -28,6 +29,7 @@
 #include <Parsers/CommonParsers.h>
 #include <Parsers/FunctionSecretArgumentsFinderAST.h>
 #include <Poco/String.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 
 using namespace std::literals;
@@ -78,7 +80,7 @@ void ASTFunction::appendColumnNameImpl(WriteBuffer & ostr) const
     checkStackSize();
 
     /// These functions contain some unexpected ASTs in arguments (e.g. SETTINGS or even a SELECT query)
-    if (name == "view" || name == "viewIfPermitted" || name == "mysql" || name == "postgresql" || name == "mongodb" || name == "s3"
+    if (name == "view" || name == "viewIfPermitted" || name == "mysql" || name == "postgresql" || name == "oracle" || name == "mongodb" || name == "s3"
         || name == "obfuscate")
         throw Exception(ErrorCodes::UNKNOWN_FUNCTION, "Table function '{}' cannot be used as an expression", name);
 
@@ -157,8 +159,6 @@ void ASTFunction::writeJSON(WriteBuffer & out) const
         w.writeBool("is_operator", true);
     if (isWindowFunction())
         w.writeBool("is_window_function", true);
-    if (computeAfterWindowFunctions())
-        w.writeBool("compute_after_window_functions", true);
     if (isLambdaFunction())
         w.writeBool("is_lambda_function", true);
     if (preferSubqueryToFunctionFormatting())
@@ -221,7 +221,6 @@ void ASTFunction::readJSON(const Poco::JSON::Object & json)
 
     setIsOperator(r.getBool("is_operator"));
     setIsWindowFunction(r.getBool("is_window_function"));
-    setComputeAfterWindowFunctions(r.getBool("compute_after_window_functions"));
     setIsLambdaFunction(r.getBool("is_lambda_function"));
     setPreferSubqueryToFunctionFormatting(r.getBool("prefer_subquery_to_function_formatting"));
     setNoEmptyArgs(r.getBool("no_empty_args"));
@@ -464,7 +463,7 @@ ASTSelectWithUnionQuery * ASTFunction::tryGetQueryArgument() const
 
 /// Whether a nested secret map child is a `key = value` argument whose value stays visible when the
 /// map is masked: its key is one of `visible_keys`.
-static bool isNonSecretMapChild(const std::vector<std::string> & visible_keys, const IAST * arg)
+static bool isNonSecretMapChild(const VectorWithMemoryTracking<std::string> & visible_keys, const IAST * arg)
 {
     const auto * equals_func = arg->as<ASTFunction>();
     if (!equals_func || equals_func->name != "equals" || !equals_func->arguments || equals_func->arguments->children.size() != 2)
@@ -499,6 +498,8 @@ static bool formatNamedArgWithHiddenValue(IAST * arg, WriteBuffer & ostr, const 
     equal_args[0]->format(ostr, settings, state, frame);
     ostr << " = ";
     ostr << HIDDEN_SECRET_LITERAL;
+    if (settings.hidden_secrets)
+        settings.hidden_secrets->add(*equal_args[1]);
 
     return true;
 }
@@ -989,7 +990,7 @@ void ASTFunction::formatImplWithoutAlias(WriteBuffer & ostr, const FormatSetting
                         /// would cause inconsistent formatting when re-parsed, because the parser's fast path
                         /// creates ASTLiteral (size=1, no parens) while ASTFunction has size>1.
                         const auto * left_func = arguments->children[0]->as<ASTFunction>();
-                        bool left_needs_parens = arguments->children[0]->size() > 1
+                        bool left_needs_parens = !arguments->children[0]->children.empty()
                             && !(left_func && (left_func->name == "array" || left_func->name == "tuple"));
 
                         if (left_needs_parens)
@@ -1145,6 +1146,16 @@ void ASTFunction::formatImplWithoutAlias(WriteBuffer & ostr, const FormatSetting
     SecretArgumentsResult secret_arguments;
     if (arguments && !settings.show_secrets)
         secret_arguments = findSecretArguments(*this);
+    const auto record_hidden = [&](const IAST & hidden)
+    {
+        if (settings.hidden_secrets)
+            settings.hidden_secrets->add(hidden);
+    };
+    const auto record_masked = [&](const IAST & original, std::string_view masked)
+    {
+        if (settings.hidden_secrets)
+            settings.hidden_secrets->add(original, masked);
+    };
 
     const auto write_name_and_parameters = [&](WriteBuffer & out, FormatState & out_state)
     {
@@ -1160,7 +1171,10 @@ void ASTFunction::formatImplWithoutAlias(WriteBuffer & ostr, const FormatSetting
         {
             out << '(';
             for (size_t i = 0; i < parameters->children.size(); ++i)
+            {
                 out << (i == 0 ? "" : ", ") << HIDDEN_SECRET_LITERAL;
+                record_hidden(*parameters->children[i]);
+            }
             out << ')';
         }
         else
@@ -1229,7 +1243,10 @@ void ASTFunction::formatImplWithoutAlias(WriteBuffer & ostr, const FormatSetting
                         if (isNonSecretMapChild(nested_map->second, inner_arg.get()))
                             inner_arg->format(ostr, settings, state, nested_dont_need_parens);
                         else if (!formatNamedArgWithHiddenValue(inner_arg.get(), ostr, settings, state, nested_dont_need_parens))
+                        {
                             ostr << HIDDEN_SECRET_LITERAL;
+                            record_hidden(*inner_arg);
+                        }
                     }
                     ostr << ")";
                     continue;
@@ -1245,7 +1262,10 @@ void ASTFunction::formatImplWithoutAlias(WriteBuffer & ostr, const FormatSetting
                     {
                         func_ast->arguments->children[0]->format(ostr, settings, state, nested_dont_need_parens);
                         ostr << " = ";
+                        record_hidden(*func_ast->arguments->children[1]);
                     }
+                    else
+                        record_hidden(*argument);
                     ostr << HIDDEN_SECRET_LITERAL;
                     continue;
                 }
@@ -1256,11 +1276,13 @@ void ASTFunction::formatImplWithoutAlias(WriteBuffer & ostr, const FormatSetting
                 if (auto replaced = secret_arguments.replaced_arguments.find(i); replaced != secret_arguments.replaced_arguments.end())
                 {
                     ostr << replaced->second;
+                    record_masked(*argument, replaced->second);
                     continue;
                 }
 
                 if (secret_arguments.start <= i && i < secret_arguments.start + secret_arguments.count)
                 {
+                    const IAST * hidden = argument.get();
                     if (secret_arguments.are_named)
                     {
                         /// Print `key = ` only for a well-formed `key = value` argument. Anything else
@@ -1272,25 +1294,37 @@ void ASTFunction::formatImplWithoutAlias(WriteBuffer & ostr, const FormatSetting
                         {
                             func_ast->arguments->children[0]->format(ostr, settings, state, nested_dont_need_parens);
                             ostr << " = ";
+                            hidden = func_ast->arguments->children[1].get();
                         }
                     }
                     if (!secret_arguments.replacement.empty())
                     {
-                        if (secret_arguments.quote_replacement)
-                        {
-                            ostr << quoteString(secret_arguments.replacement);
-                        }
-                        else
-                        {
-                            ostr << secret_arguments.replacement;
-                        }
+                        const String replacement = secret_arguments.quote_replacement
+                            ? quoteString(secret_arguments.replacement)
+                            : secret_arguments.replacement;
+                        ostr << replacement;
+                        record_masked(*hidden, replacement);
                     }
                     else
                     {
                         ostr << HIDDEN_SECRET_LITERAL;
+                        record_hidden(*hidden);
                     }
                     if (size <= secret_arguments.start + secret_arguments.count && !secret_arguments.are_named)
-                        break; /// All other arguments should also be hidden.
+                    {
+                        /// All other arguments should also be hidden.
+                        for (size_t j = i + 1; j < size; ++j)
+                            record_hidden(*arguments->children[j]);
+                        /// A message can show the hidden arguments together, like `'a', 'b'`.
+                        if (settings.hidden_secrets && i + 1 < size)
+                        {
+                            String hidden_arguments = argument->formatWithSecretsOneLine();
+                            for (size_t j = i + 1; j < size; ++j)
+                                hidden_arguments += ", " + arguments->children[j]->formatWithSecretsOneLine();
+                            settings.hidden_secrets->addText(hidden_arguments);
+                        }
+                        break;
+                    }
                     continue;
                 }
             }

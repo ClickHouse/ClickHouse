@@ -15,9 +15,11 @@ import { VersionHistory } from "/snippets/ar/components/VersionHistory/VersionHi
 
 ## cluster_for_parallel_replicas {#cluster_for_parallel_replicas}
 
-العنقود الخاص بـ shard الذي يقع فيه الخادم الحالي
+العنقود الخاص بالمقطع الذي يوجد فيه الخادم الحالي
 
-القيمة الافتراضية في Cloud: `default`.
+عند استخدام [parallel&#95;replicas&#95;plan&#95;based](/ar/reference/settings/session-settings/parallel-replicas#parallel_replicas_plan_based)، يحتاج العنقود إلى `secret` موحّد على جميع خوادمه، إذ لا تقبل النسخ المتماثلة أجزاء الخطة الواردة من المُبادِر إلا عبر اتصال مُصادَق عليه بهذا الـ `secret`، ما لم يكن إعداد الخادم `process_query_plan_packet` مُمكَّنًا لديها. أما في حالة جدول `Distributed` أو دوال الجداول `cluster` و`remote` على عنقود مُسمّى، فتستخدم النسخ المتماثلة المتوازية النسخَ المتماثلة لذلك العنقود عوضًا عن ذلك، ويكون ذلك العنقود هو الذي يحتاج إلى `secret`.
+
+القيمة الافتراضية في السحابة: `default`.
 
 ## cluster_function_process_archive_on_multiple_nodes {#cluster_function_process_archive_on_multiple_nodes}
 
@@ -25,7 +27,7 @@ import { VersionHistory } from "/snippets/ar/components/VersionHistory/VersionHi
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "25.7"},{"label": "1"},{"label": "إعداد جديد"}]}]} />
 
-إذا ضُبط هذا الإعداد على `true`، فسيحسّن أداء معالجة الأرشيفات في دوال عنقود. ويجب ضبطه على `false` للحفاظ على التوافق وتجنّب الأخطاء أثناء الترقية إلى 25.7+ إذا كنت تستخدم دوال عنقود مع الأرشيفات على الإصدارات الأقدم.
+إذا ضُبط هذا الإعداد على `true`، فسيحسّن أداء معالجة الأرشيفات في دوال عنقود. ويجب ضبطه على `false` للحفاظ على التوافق وتجنّب الأخطاء أثناء الترقية إلى 25.7+ إذا كنت تستخدم دوال عنقود مع الأرشيفات على الإصدارات الأقدم. ولا يؤثر هذا الإعداد في `fileCluster`، إذ تقرأ هذه الدالة جميع ملفات الأرشيف على العقدة نفسها.
 
 ## cluster_function_wait_for_replica_ms {#cluster_function_wait_for_replica_ms}
 
