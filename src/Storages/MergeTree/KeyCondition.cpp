@@ -4954,8 +4954,6 @@ public:
 
     Kind getKind() const { return kind; }
     const ColumnWithTypeAndName & getConstArg() const { return const_arg; }
-    /// Every other accessor forwards to this function, so the wrapper's own dynamic type says
-    /// nothing about what will run; `getMonotonicityForRange` above dispatches on this one.
     const FunctionBasePtr & getWrappedFunction() const { return func; }
 
 private:
@@ -8946,10 +8944,9 @@ static void tupleRangeToBoundingBox(const Range & tuple_range, Float64 & x_min, 
 namespace
 {
 
-/// Ranges transformed by a monotonic function chain, reused within one hyperrectangle check.
-/// `single_point` and the data type are the same for every atom of one check, and `first_function_number`
-/// only names cached results, so the memo key and the chain identity determine the range;
-/// `MemoKeyOfElement` must yield the key `apply` is passed.
+/// Ranges transformed by a monotonic function chain, reused within one hyperrectangle check. There the memo key
+/// fixes the range and the type, and `first_function_number` only names cached results, so the key and the chain
+/// identity determine the result; `MemoKeyOfElement` must yield the key `apply` is passed.
 template <typename MemoKeyOfElement>
 class TransformedRangeMemo
 {
@@ -9002,9 +8999,7 @@ private:
         return element.monotonic_functions_chain_identity && element.key_columns.size() == 1;
     }
 
-    /// A key that occurs once can never be reused, so it must not pay for an entry. Fewer than two
-    /// memoizable atoms cannot repeat at all, which is worth settling before the keys are collected:
-    /// the collection costs a mapper call per RPN element and a sort, per hyperrectangle check.
+    /// Only a key that occurs at least twice in the condition is worth an entry.
     bool isRepeated(const Key & key)
     {
         if (!can_repeat.has_value())
@@ -9018,8 +9013,6 @@ private:
         if (!*can_repeat)
             return false;
 
-        /// Sorting once per check keeps this off the per-atom path, where a condition with many chains
-        /// would make it quadratic.
         if (!sorted_keys.has_value())
         {
             sorted_keys.emplace();
@@ -9752,8 +9745,7 @@ BoolMask KeyCondition::checkInHyperrectangle(
         return {is_key_col_present, sparse_pos};
     };
 
-    /// Entries are keyed on the sparse position rather than the key column, because that is what
-    /// selects the range and the type here, and several key columns may share one position.
+    /// Keyed on the sparse position, which is what selects the range and the type here.
     TransformedRangeMemo transformed_range_memo(
         rpn,
         [&](const RPNElement & element) -> size_t
