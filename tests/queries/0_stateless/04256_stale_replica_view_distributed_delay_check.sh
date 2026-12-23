@@ -135,9 +135,8 @@ expect_success "[lazy] distributed_two_replicas_view_replicated2" \
     --query="SELECT count() FROM distributed_two_replicas_view_replicated2"
 
 # ── View calling a parameterized view ────────────────────────────────────────
-# A call of a parameterized view is written as a table function, so it is not among the
-# referential dependencies of the view that calls it. The call is qualified: an unqualified one
-# is resolved in the current database, which is not the database of the test on the remote path.
+# The call is qualified: an unqualified one is resolved in the current database, which is not
+# the database of the test on the remote path.
 
 ${CLICKHOUSE_CLIENT} -n --query="
     CREATE VIEW parameterized_view_replicated2 AS SELECT n FROM replicated2 WHERE n >= {x:UInt64};
@@ -149,6 +148,45 @@ ${CLICKHOUSE_CLIENT} -n --query="
 
 expect_stale_error "[local] distributed_view_parameterized_view_replicated2" "${local_settings[@]}" --query="SELECT count() FROM distributed_view_parameterized_view_replicated2"
 expect_stale_error "[remote] distributed_view_parameterized_view_replicated2" "${remote_settings[@]}" --query="SELECT count() FROM distributed_view_parameterized_view_replicated2"
+
+# ── Parameterized view whose argument chooses the source database ────────────
+# The table that the parameterized view reads is known only with the arguments of its call.
+
+${CLICKHOUSE_CLIENT} -n --query="
+    CREATE VIEW parameterized_database_view AS SELECT n FROM {db:Identifier}.replicated2;
+
+    CREATE VIEW view_parameterized_database_view AS SELECT n FROM ${CLICKHOUSE_DATABASE}.parameterized_database_view(db = '${CLICKHOUSE_DATABASE}');
+
+    CREATE TABLE distributed_view_parameterized_database_view AS replicated2
+        ENGINE = Distributed('test_shard_localhost', currentDatabase(), 'view_parameterized_database_view');"
+
+expect_stale_error "[local] distributed_view_parameterized_database_view" "${local_settings[@]}" --query="SELECT count() FROM distributed_view_parameterized_database_view"
+expect_stale_error "[remote] distributed_view_parameterized_database_view" "${remote_settings[@]}" --query="SELECT count() FROM distributed_view_parameterized_database_view"
+
+# The same with the database given by an alias of the calling view.
+
+${CLICKHOUSE_CLIENT} -n --query="
+    CREATE VIEW view_parameterized_database_view_alias AS WITH '${CLICKHOUSE_DATABASE}' AS d SELECT n FROM ${CLICKHOUSE_DATABASE}.parameterized_database_view(db = d);
+
+    CREATE TABLE distributed_view_parameterized_database_view_alias AS replicated2
+        ENGINE = Distributed('test_shard_localhost', currentDatabase(), 'view_parameterized_database_view_alias');"
+
+expect_stale_error "[local] distributed_view_parameterized_database_view_alias" "${local_settings[@]}" --query="SELECT count() FROM distributed_view_parameterized_database_view_alias"
+expect_stale_error "[remote] distributed_view_parameterized_database_view_alias" "${remote_settings[@]}" --query="SELECT count() FROM distributed_view_parameterized_database_view_alias"
+
+# ── Common table expression shadowing the stale table ────────────────────────
+# The view reads only its common table expression, not the table of the same name. Changing the
+# comment of the view reloads it from its stored definition.
+
+${CLICKHOUSE_CLIENT} -n --query="
+    CREATE VIEW view_cte_shadowing_replicated2 AS WITH replicated2 AS (SELECT toUInt64(42) AS n) SELECT n FROM replicated2;
+    ALTER TABLE view_cte_shadowing_replicated2 MODIFY COMMENT 'reload';
+
+    CREATE TABLE distributed_view_cte_shadowing_replicated2 AS replicated2
+        ENGINE = Distributed('test_shard_localhost', currentDatabase(), 'view_cte_shadowing_replicated2');"
+
+expect_success "[local] distributed_view_cte_shadowing_replicated2" "${local_settings[@]}" --query="SELECT n FROM distributed_view_cte_shadowing_replicated2"
+expect_success "[remote] distributed_view_cte_shadowing_replicated2" "${remote_settings[@]}" --query="SELECT n FROM distributed_view_cte_shadowing_replicated2"
 
 # ── Materialized view with a stale inner table and a non-replicated source ───
 # Reading a materialized view reads its target, so the stale inner table must be detected
@@ -197,6 +235,22 @@ ${CLICKHOUSE_CLIENT} -n --query="
 
 expect_success "[local] distributed_mv_to_target" "${local_settings[@]}" --query="SELECT count() FROM distributed_mv_to_target"
 expect_success "[remote] distributed_mv_to_target" "${remote_settings[@]}" --query="SELECT count() FROM distributed_mv_to_target"
+
+# ── View whose query needs a setting of the reading query ────────────────────
+# The status request of the remote path does not carry the settings of the query, so the query of
+# the view cannot be analyzed there. The view must still be readable.
+
+${CLICKHOUSE_CLIENT} --enable_funnel_functions=1 -n --query="
+    CREATE TABLE funnel_source (n UInt64) ENGINE = MergeTree ORDER BY n;
+    INSERT INTO funnel_source VALUES (1);
+
+    CREATE VIEW view_needs_setting AS SELECT sequenceNextNode('forward', 'head')(toDateTime(n), toString(n), n = 1) AS next FROM funnel_source;
+
+    CREATE TABLE distributed_view_needs_setting (next Nullable(String))
+        ENGINE = Distributed('test_shard_localhost', currentDatabase(), 'view_needs_setting');"
+
+expect_success "[local] distributed_view_needs_setting" "${local_settings[@]}" --enable_funnel_functions=1 --query="SELECT count() FROM distributed_view_needs_setting"
+expect_success "[remote] distributed_view_needs_setting" "${remote_settings[@]}" --enable_funnel_functions=1 --query="SELECT count() FROM distributed_view_needs_setting"
 
 # ── Views sharing ancestors ──────────────────────────────────────────────────
 # Each view reads the two previous ones, so the number of paths to replicated2 grows

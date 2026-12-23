@@ -1,18 +1,18 @@
 #include <algorithm>
-#include <queue>
-#include <unordered_set>
 
-#include <Analyzer/Utils.h>
+#include <Analyzer/ConstantNode.h>
+#include <Analyzer/QueryTreeBuilder.h>
+#include <Analyzer/Passes/QueryAnalysisPass.h>
+#include <Analyzer/TableFunctionNode.h>
+#include <Analyzer/TableNode.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Interpreters/Context.h>
-#include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/ReplicatedTableDelay.h>
-#include <Parsers/ASTFunction.h>
-#include <Parsers/ASTTablesInSelectQuery.h>
+#include <Parsers/QueryParameterVisitor.h>
 #include <Storages/StorageMaterializedView.h>
 #include <Storages/StorageProxy.h>
 #include <Storages/StorageReplicatedMergeTree.h>
 #include <Storages/StorageView.h>
-#include <TableFunctions/TableFunctionFactory.h>
 
 namespace DB
 {
@@ -20,96 +20,142 @@ namespace DB
 namespace
 {
 
-/// Calls of parameterized views in a query, such as `pv(x = 1)`.
-/// They are written as table functions, so they are not among the referential dependencies of a view in `DatabaseCatalog`.
-void collectParameterizedViewCalls(const ASTPtr & ast, const ContextPtr & context, std::vector<StoragePtr> & result)
+/// Finds the `ReplicatedMergeTree` tables that a storage reads and aggregates their delays.
+/// Only storages that forward a read to other local tables are followed: a `View`, a `MaterializedView` and
+/// wrappers like `Alias`. Anything else (`Distributed`, `Merge`, `Dictionary`, table functions, ...) is not.
+class ReplicatedDelayCollector
 {
-    if (!ast)
-        return;
-
-    if (const auto * table_expression = ast->as<ASTTableExpression>())
+public:
+    explicit ReplicatedDelayCollector(const ContextPtr & context_)
     {
-        const auto * function = table_expression->table_function ? table_expression->table_function->as<ASTFunction>() : nullptr;
-        if (function && !TableFunctionFactory::instance().isTableFunctionName(function->name))
+        /// The analyzer needs a query context, which the status request of a remote initiator does not have.
+        if (context_->hasQueryContext())
+            context = context_;
+        else
         {
-            auto [database_name, table_name] = extractDatabaseAndTableNameForParameterizedView(function->name, function->isCompoundName(), context);
-            auto storage = table_name.empty() ? nullptr : DatabaseCatalog::instance().tryGetTable({database_name, table_name}, context);
-            if (const auto view = castStorage<StorageView>(storage ? resolveStorageProxyLoading(storage) : nullptr, DeferredTable::Skip);
-                view && view->isParameterizedView())
-                result.push_back(storage);
+            auto query_context = Context::createCopy(context_);
+            query_context->makeQueryContext();
+            context = std::move(query_context);
         }
     }
 
-    for (const auto & child : ast->children)
-        collectParameterizedViewCalls(child, context, result);
-}
-
-/// The tables that `storage` reads as data sources. Only storages that forward a read to other
-/// local tables are expanded: a `View`, a `MaterializedView` and wrappers like `Alias`.
-/// Anything else (`Distributed`, `Merge`, `Dictionary`, table functions, ...) is not followed.
-std::vector<StoragePtr> getStoragesRead(const StoragePtr & storage, const ContextPtr & context)
-{
-    if (const auto materialized_view = castStorage<StorageMaterializedView>(storage, DeferredTable::Skip))
-        return {materialized_view->tryGetTargetTable()};
-
-    if (castStorage<StorageView>(storage, DeferredTable::Skip))
+    ReplicatedTableDelay collect(const StoragePtr & storage)
     {
-        const auto & catalog = DatabaseCatalog::instance();
-        std::vector<StoragePtr> result;
-        for (const auto & dependency : catalog.getReferentialDependencies(storage->getStorageID()))
-            result.push_back(catalog.tryGetTable(dependency, context));
-        const auto metadata = storage->getInMemoryMetadataPtr(context, /* bypass_metadata_cache */ false);
-        collectParameterizedViewCalls(metadata->getSelectQuery().inner_query, context, result);
-        return result;
+        visitTable(storage);
+        return info;
     }
 
-    /// A proxy that is still there is not a lazily loaded table (see `enqueue` below), but, for example,
-    /// a table function, which must not be executed to find what it reads.
-    if (dynamic_cast<const StorageProxy *>(storage.get()))
-        return {};
+private:
+    ContextPtr context;
+    ReplicatedTableDelay info;
+    UnorderedSetWithMemoryTracking<StorageID, StorageID::DatabaseAndTableNameHash, StorageID::DatabaseAndTableNameEqual> visited_tables;
+    /// Each call of a parameterized view is a separate storage with the name of the view and the query with the arguments filled in,
+    /// so the calls are told apart by their queries.
+    UnorderedSetWithMemoryTracking<String> visited_parameterized_view_calls;
 
-    return storage->getUnderlyingStorages();
-}
+    void visitTable(const StoragePtr & table)
+    {
+        if (!table)
+            return;
+
+        auto storage = resolveStorageProxyLoading(table);
+        if (!markVisited(storage))
+            return;
+
+        if (const auto replicated = castStorage<StorageReplicatedMergeTree>(storage, DeferredTable::Skip))
+        {
+            info.is_replicated = true;
+            info.max_absolute_delay = std::max(info.max_absolute_delay, replicated->getAbsoluteDelay());
+            info.is_readonly = info.is_readonly || replicated->isTableReadOnly();
+            return;
+        }
+
+        if (const auto materialized_view = castStorage<StorageMaterializedView>(storage, DeferredTable::Skip))
+        {
+            visitTable(materialized_view->tryGetTargetTable());
+            return;
+        }
+
+        if (const auto view = castStorage<StorageView>(storage, DeferredTable::Skip))
+        {
+            visitViewQuery(*view);
+            return;
+        }
+
+        /// A proxy that is still there is not a lazily loaded table, but a table function that is resolved lazily.
+        if (dynamic_cast<const StorageProxy *>(storage.get()))
+            return;
+
+        for (const auto & underlying : storage->getUnderlyingStorages())
+            visitTable(underlying);
+    }
+
+    bool markVisited(const StoragePtr & storage)
+    {
+        const auto view = castStorage<StorageView>(storage, DeferredTable::Skip);
+        if (!view || !view->isParameterizedView())
+            return visited_tables.insert(storage->getStorageID()).second;
+
+        const auto metadata = storage->getInMemoryMetadataPtr(context, /* bypass_metadata_cache */ false);
+        const auto query_hash = metadata->getSelectQuery().inner_query->getTreeHash(/* ignore_aliases */ false);
+        return visited_parameterized_view_calls.insert(storage->getStorageID().getFullTableName() + '\n' + toString(query_hash)).second;
+    }
+
+    void visitViewQuery(const StorageView & view)
+    {
+        const auto metadata = view.getInMemoryMetadataPtr(context, /* bypass_metadata_cache */ false);
+        const auto & query = metadata->getSelectQuery().inner_query;
+
+        /// A parameterized view can only be read through a call, which builds a separate storage with the arguments filled in.
+        /// The view itself, with its parameters not filled in, is not read.
+        if (!analyzeReceiveQueryParams(query).empty())
+            return;
+
+        /// The same context as for reading the view: as its definer if it has `SQL SECURITY DEFINER`.
+        const auto view_context = StorageView::getViewSubqueryContext(context, view.getStorageSnapshot(metadata, context));
+        auto query_tree = buildQueryTree(query->clone(), view_context);
+
+        QueryAnalysisPass(
+            /* only_analyze */ true,
+            /* positional_arguments_already_resolved */ false,
+            /* replaced_storage */ nullptr,
+            /* view_source_in_subqueries */ false,
+            /* allow_compound_table_identifier_qualification */ view.isQueryTableFunctionArgument())
+            .run(query_tree, view_context);
+
+        visitQueryTree(query_tree);
+    }
+
+    void visitQueryTree(const QueryTreeNodePtr & node)
+    {
+        if (const auto * table = node->as<TableNode>())
+        {
+            visitTable(table->getStorage());
+            return;
+        }
+
+        /// A call of a parameterized view is a table function whose storage is the view with the arguments filled in.
+        if (const auto * table_function = node->as<TableFunctionNode>())
+        {
+            visitTable(table_function->getStorage());
+            return;
+        }
+
+        /// With `only_analyze`, a scalar subquery is replaced with a placeholder constant that keeps the subquery as its source.
+        if (const auto * constant = node->as<ConstantNode>(); constant && constant->getSourceExpression())
+            visitQueryTree(constant->getSourceExpression());
+
+        for (const auto & child : node->getChildren())
+            if (child)
+                visitQueryTree(child);
+    }
+};
 
 }
 
 ReplicatedTableDelay getReplicatedDelay(const StoragePtr & storage, ContextPtr context)
 {
-    ReplicatedTableDelay info;
-    std::unordered_set<StorageID, StorageID::DatabaseAndTableNameHash, StorageID::DatabaseAndTableNameEqual> visited;
-    std::queue<StoragePtr> queue;
-
-    /// A lazily loaded table is loaded to report its delay, but a table function is not executed:
-    /// it can take as long as its remote source answers, and the initiator of a distributed query
-    /// asks for the delay while it connects, before every query to the table.
-    auto enqueue = [&](const StoragePtr & table)
-    {
-        if (!table)
-            return;
-        auto resolved = resolveStorageProxyLoading(table);
-        if (visited.insert(resolved->getStorageID()).second)
-            queue.push(std::move(resolved));
-    };
-
-    enqueue(storage);
-    while (!queue.empty())
-    {
-        auto current = queue.front();
-        queue.pop();
-
-        if (const auto replicated = castStorage<StorageReplicatedMergeTree>(current, DeferredTable::Skip))
-        {
-            info.is_replicated = true;
-            info.max_absolute_delay = std::max(info.max_absolute_delay, replicated->getAbsoluteDelay());
-            info.is_readonly = info.is_readonly || replicated->isTableReadOnly();
-            continue;
-        }
-
-        for (const auto & table : getStoragesRead(current, context))
-            enqueue(table);
-    }
-
-    return info;
+    return ReplicatedDelayCollector(context).collect(storage);
 }
 
 }

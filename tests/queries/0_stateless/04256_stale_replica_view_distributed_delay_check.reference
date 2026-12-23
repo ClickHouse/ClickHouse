@@ -1,3 +1,7 @@
 [lazy] distributed_two_replicas_view_replicated2: 0
+[local] distributed_view_cte_shadowing_replicated2: 42
+[remote] distributed_view_cte_shadowing_replicated2: 42
 [local] distributed_mv_to_target: 2
 [remote] distributed_mv_to_target: 2
+[local] distributed_view_needs_setting: 1
+[remote] distributed_view_needs_setting: 1

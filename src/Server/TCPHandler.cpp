@@ -1960,9 +1960,22 @@ void TCPHandler::processTablesStatusRequest()
         if (!table)
             continue;
 
-        /// The initiator asks about this table by name, so lazily loaded replicas are loaded to report their delay,
-        /// but table functions are not executed (see `getReplicatedDelay`).
-        auto delay_info = getReplicatedDelay(table, context_to_resolve_table_names);
+        /// The initiator asks about this table by name, so lazily loaded replicas are loaded to report their delay.
+        /// To find the tables that a view reads, its query is analyzed, but the request does not carry the settings
+        /// of the query. If the analysis needs one of them and fails, the table is reported as not replicated, as
+        /// before the views were followed: a query that works must not fail only because its delay is unknown.
+        ReplicatedTableDelay delay_info;
+        try
+        {
+            delay_info = getReplicatedDelay(table, context_to_resolve_table_names);
+        }
+        catch (const Exception &)
+        {
+            tryLogCurrentException(
+                log,
+                fmt::format("Cannot find the replicated tables that {} reads, reporting it as not replicated", table->getStorageID().getNameForLogs()),
+                LogsLevel::debug);
+        }
         TableStatus status {
             .is_replicated = delay_info.is_replicated,
             .absolute_delay = static_cast<UInt32>(delay_info.max_absolute_delay),
