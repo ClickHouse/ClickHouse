@@ -60,6 +60,7 @@
 namespace DB::CoordinationSetting
 {
     extern const CoordinationSettingsBool compress_snapshots_with_zstd_format;
+    extern const CoordinationSettingsUInt64 snapshot_load_threads;
     extern const CoordinationSettingsUInt64 snapshot_nodes_per_chunk;
     extern const CoordinationSettingsUInt64 snapshot_transfer_chunk_size;
     extern const CoordinationSettingsBool snapshot_transfer_remote_disk_streaming;
@@ -487,6 +488,39 @@ TEST(ACLMapTest, RemoveUnusedACLs)
     auto new_id = acl_map.convertACLs({{1, "digest", "unused:pwd"}});
     EXPECT_NE(new_id, 2);
     EXPECT_EQ(acl_map.convertNumber(new_id), (Coordination::ACLs{{1, "digest", "unused:pwd"}}));
+}
+
+/// The ACL map and the ACL ids of a snapshot come from disk or from the leader: an inconsistency is corrupted data.
+TEST(ACLMapTest, InconsistentSnapshotInputIsCorruptedData)
+{
+    const auto expect_corrupted_data = [](const char * what, const std::function<void(DB::ACLMap &)> & load)
+    {
+        SCOPED_TRACE(what);
+        DB::ACLMap acl_map;
+        acl_map.addMapping(1, {{1, "digest", "user1:pwd"}});
+        try
+        {
+            load(acl_map);
+            ADD_FAILURE() << "Expected CORRUPTED_DATA";
+        }
+        catch (const DB::Exception & e)
+        {
+            EXPECT_EQ(e.code(), DB::ErrorCodes::CORRUPTED_DATA) << e.message();
+        }
+    };
+
+    expect_corrupted_data("addUsage of an unknown id", [](DB::ACLMap & acl_map) { acl_map.addUsage(2); });
+    expect_corrupted_data("addUsage with a count of an unknown id", [](DB::ACLMap & acl_map) { acl_map.addUsage(2, 3); });
+    expect_corrupted_data("addMapping of a mapped id", [](DB::ACLMap & acl_map) { acl_map.addMapping(1, {{1, "digest", "user2:pwd"}}); });
+    expect_corrupted_data("addMapping of mapped ACLs", [](DB::ACLMap & acl_map) { acl_map.addMapping(2, {{1, "digest", "user1:pwd"}}); });
+
+    /// The usage of a mapped id is counted, so the mapping is kept.
+    DB::ACLMap acl_map;
+    acl_map.addMapping(1, {{1, "digest", "user1:pwd"}});
+    acl_map.addUsage(1);
+    acl_map.addUsage(1, 3);
+    acl_map.removeUnusedACLs();
+    EXPECT_EQ(acl_map.convertNumber(1), (Coordination::ACLs{{1, "digest", "user1:pwd"}}));
 }
 
 TEST_P(CoordinationTest, SnapshotableHashMapSimple)
@@ -1263,6 +1297,39 @@ TEST_P(CoordinationTestWithCompression, TestStorageSnapshotBlockACL)
         DB::KeeperNodeStats stats;
         ASSERT_TRUE(restored_storage->nodes_storage->getCommittedNodeSimple(path, &stats, /*out_data=*/nullptr));
         EXPECT_EQ(stats.acl_id, 0);
+    }
+}
+
+/// A snapshot node whose ACL id is not in the ACL map of the snapshot is corrupted data.
+TEST_P(CoordinationTest, SnapshotNodeWithUnknownACLIdIsCorruptedData)
+{
+    /// The memory storage reads a chunked snapshot with several streams (`snapshot_load_threads`), which count the ACL usage per stream.
+    for (const uint64_t nodes_per_chunk : {0, 1000})
+    {
+        SCOPED_TRACE(fmt::format("snapshot_nodes_per_chunk {}", nodes_per_chunk));
+        ChangelogDirTest snapshots("./snapshots_unknown_acl_id");
+        auto settings = std::make_shared<DB::CoordinationSettings>();
+        (*settings)[DB::CoordinationSetting::snapshot_nodes_per_chunk] = nodes_per_chunk;
+        (*settings)[DB::CoordinationSetting::snapshot_load_threads] = 2;
+        auto ctx = ::makeKeeperContext(GetParam(), settings);
+        ctx->setSnapshotDisk(std::make_shared<DB::DiskLocal>("SnapshotDisk", "./snapshots_unknown_acl_id"));
+        DB::KeeperSnapshotManager manager(3, ctx);
+
+        auto storage = DB::KeeperStorage::create(500, "", ctx);
+        addNode(*storage, "/node", "data", /*ephemeral_owner=*/0, /*acl_id=*/7);
+        DB::KeeperStorageSnapshot snapshot(storage.get(), 10, nullptr, ctx->getWriteSnapshotVersion());
+        auto buffer = manager.serializeSnapshotToBuffer(snapshot);
+
+        auto restored = DB::KeeperStorage::create(500, "", ctx, /*initialize_system_nodes=*/false);
+        try
+        {
+            manager.deserializeSnapshotFromBuffer(buffer, *restored);
+            ADD_FAILURE() << "The snapshot was loaded";
+        }
+        catch (const DB::Exception & e)
+        {
+            EXPECT_EQ(e.code(), DB::ErrorCodes::CORRUPTED_DATA) << e.message();
+        }
     }
 }
 
