@@ -190,6 +190,18 @@ function restore_keeper_feature_flags()
         sudo sed -i "/<feature_flags>/,/<\/feature_flags>/s|<${flag%=*}>[01]</${flag%=*}>|<${flag%=*}>${flag#*=}</${flag%=*}>|" \
             /etc/clickhouse-server/config.d/keeper_port.xml
     done
+
+    # A feature flag that the previous release does not know is not in its config (see `remove_keeper_config` in
+    # tests/config/install.sh), so the upgraded server does not get it either: a new feature flag is enabled when
+    # all servers of the Keeper cluster are upgraded, not by the upgrade itself.
+    local name
+    for flag in $(read_keeper_feature_flags); do
+        name=${flag%=*}
+        if [[ " $1 " != *" $name="* ]]; then
+            sudo sed -i "/<feature_flags>/,/<\/feature_flags>/{/<$name>[01]<\/$name>/d}" \
+                /etc/clickhouse-server/config.d/keeper_port.xml
+        fi
+    done
 }
 
 keeper_feature_flags=$(read_keeper_feature_flags)

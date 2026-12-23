@@ -569,9 +569,8 @@ struct SetResponse : virtual Response
 
 /// Increments the value of a node by `delta` (by one by default) and returns the new value.
 /// The value is a decimal number in the data of the node.
-/// If the node does not exist, it is created as a persistent node, as if its value was -1 before:
-/// with the value 0 for the default `delta`, and with `delta - 1` in general.
-/// So the request allocates `delta` consecutive numbers, the new value is the last of them, and the first number of a new node is 0.
+/// If the node does not exist, it is created as a persistent node, as if its value was 0 before: with the value `delta`.
+/// So the request allocates `delta` consecutive numbers, the new value is the last of them, and the first number of a new node is 1.
 ///
 /// The new value can be used by the requests that follow in the same multi request: if `placeholder` is not empty,
 /// every occurrence of it in the paths and in the data of the following requests is replaced with the new value,
@@ -580,11 +579,14 @@ struct SetResponse : virtual Response
 /// are ordered in the same way as the transactions.
 ///
 /// It is a request of ClickHouse Keeper, which closes the session of a request that it does not support:
-/// check `KeeperFeatureFlag::INCREMENT` before sending it.
+/// check `KeeperFeatureFlag::INCREMENT` before sending it. The feature flag is not enabled by default: the request is written
+/// to the log of Keeper, so it is enabled when all servers of the Keeper cluster have a version that can read it.
 struct IncrementRequest : virtual Request
 {
     /// The placeholder is not shorter than the longest value, so a replacement never makes a request longer.
     static constexpr size_t MIN_PLACEHOLDER_SIZE = 20;
+    /// And it is a short string, so looking for it is cheap.
+    static constexpr size_t MAX_PLACEHOLDER_SIZE = 256;
 
     String path;
     /// At least 1.

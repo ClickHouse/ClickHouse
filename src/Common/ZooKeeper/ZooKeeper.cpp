@@ -2199,11 +2199,13 @@ Coordination::RequestPtr makeSetRequest(const std::string & path, const std::str
 
 Coordination::RequestPtr makeIncrementRequest(const std::string & path, const std::string & placeholder, Int64 delta)
 {
-    if (!placeholder.empty() && placeholder.size() < Coordination::IncrementRequest::MIN_PLACEHOLDER_SIZE)
+    if (!placeholder.empty()
+        && (placeholder.size() < Coordination::IncrementRequest::MIN_PLACEHOLDER_SIZE
+            || placeholder.size() > Coordination::IncrementRequest::MAX_PLACEHOLDER_SIZE))
         throw Coordination::Exception(
             Coordination::Error::ZBADARGUMENTS,
-            "The placeholder of an Increment request must be at least {} bytes long, got '{}'",
-            Coordination::IncrementRequest::MIN_PLACEHOLDER_SIZE, placeholder);
+            "The placeholder of an Increment request must be from {} to {} bytes long, got {} bytes",
+            Coordination::IncrementRequest::MIN_PLACEHOLDER_SIZE, Coordination::IncrementRequest::MAX_PLACEHOLDER_SIZE, placeholder.size());
 
     if (delta < 1)
         throw Coordination::Exception(Coordination::Error::ZBADARGUMENTS, "The delta of an Increment request must be at least 1, got {}", delta);

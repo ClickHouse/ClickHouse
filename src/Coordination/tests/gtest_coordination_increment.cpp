@@ -180,29 +180,29 @@ TEST_P(CoordinationTest, TestIncrementRequest)
     IncrementTestStorage storage(this->keeper_context);
     const String placeholder = getPlaceholder();
 
-    /// The node is created with the value 0.
+    /// A node that does not exist is created as if its value was 0, so the first value is 1.
     ASSERT_EQ(storage.get("/counter"), std::nullopt);
-    ASSERT_EQ(storage.increment("/counter"), std::pair(Error::ZOK, int64_t{0}));
-    ASSERT_EQ(storage.get("/counter"), "0");
+    ASSERT_EQ(storage.increment("/counter"), std::pair(Error::ZOK, int64_t{1}));
+    ASSERT_EQ(storage.get("/counter"), "1");
     ASSERT_EQ(storage.getVersion("/counter"), 0);
 
     /// Then it is incremented, as by a `Set` request.
-    ASSERT_EQ(storage.increment("/counter"), std::pair(Error::ZOK, int64_t{1}));
     ASSERT_EQ(storage.increment("/counter"), std::pair(Error::ZOK, int64_t{2}));
-    ASSERT_EQ(storage.get("/counter"), "2");
+    ASSERT_EQ(storage.increment("/counter"), std::pair(Error::ZOK, int64_t{3}));
+    ASSERT_EQ(storage.get("/counter"), "3");
     ASSERT_EQ(storage.getVersion("/counter"), 2);
 
     /// A placeholder outside of a multi request changes nothing.
-    ASSERT_EQ(storage.increment("/counter", placeholder), std::pair(Error::ZOK, int64_t{3}));
-    ASSERT_EQ(storage.get("/counter"), "3");
+    ASSERT_EQ(storage.increment("/counter", placeholder), std::pair(Error::ZOK, int64_t{4}));
+    ASSERT_EQ(storage.get("/counter"), "4");
 
     /// The node can be created by something else.
     storage.create("/parent");
     storage.create("/parent/existing", "41");
     ASSERT_EQ(storage.increment("/parent/existing"), std::pair(Error::ZOK, int64_t{42}));
     ASSERT_EQ(storage.get("/parent/existing"), "42");
-    ASSERT_EQ(storage.increment("/parent/new"), std::pair(Error::ZOK, int64_t{0}));
-    ASSERT_EQ(storage.get("/parent/new"), "0");
+    ASSERT_EQ(storage.increment("/parent/new"), std::pair(Error::ZOK, int64_t{1}));
+    ASSERT_EQ(storage.get("/parent/new"), "1");
 
     storage.create("/negative", "-2");
     ASSERT_EQ(storage.increment("/negative"), std::pair(Error::ZOK, int64_t{-1}));
@@ -221,18 +221,18 @@ TEST_P(CoordinationTest, TestIncrementRequest)
     ASSERT_EQ(storage.get("/big"), "9223372036854775807");
 }
 
-/// The request allocates `delta` consecutive numbers: the new value is the last of them, and the first number of a new node is 0.
+/// The request allocates `delta` consecutive numbers: the new value is the last of them, and the first number of a new node is 1.
 TEST_P(CoordinationTest, TestIncrementRequestDelta)
 {
     IncrementTestStorage storage(this->keeper_context);
     const String placeholder = getPlaceholder();
     storage.create("/nodes");
 
-    ASSERT_EQ(storage.incrementBy("/counter", 5), std::pair(Error::ZOK, int64_t{4}));
-    ASSERT_EQ(storage.get("/counter"), "4");
-    ASSERT_EQ(storage.incrementBy("/counter", 10), std::pair(Error::ZOK, int64_t{14}));
-    ASSERT_EQ(storage.increment("/counter"), std::pair(Error::ZOK, int64_t{15}));
-    ASSERT_EQ(storage.get("/counter"), "15");
+    ASSERT_EQ(storage.incrementBy("/counter", 5), std::pair(Error::ZOK, int64_t{5}));
+    ASSERT_EQ(storage.get("/counter"), "5");
+    ASSERT_EQ(storage.incrementBy("/counter", 10), std::pair(Error::ZOK, int64_t{15}));
+    ASSERT_EQ(storage.increment("/counter"), std::pair(Error::ZOK, int64_t{16}));
+    ASSERT_EQ(storage.get("/counter"), "16");
     ASSERT_EQ(storage.getVersion("/counter"), 2);
 
     storage.create("/negative", "-10");
@@ -245,7 +245,7 @@ TEST_P(CoordinationTest, TestIncrementRequestDelta)
         ASSERT_EQ(storage.incrementBy("/new_counter", bad_delta).first, Error::ZBADARGUMENTS) << "Delta " << bad_delta;
         ASSERT_THROW(zkutil::makeIncrementRequest("/counter", {}, bad_delta), Coordination::Exception);
     }
-    ASSERT_EQ(storage.get("/counter"), "15");
+    ASSERT_EQ(storage.get("/counter"), "16");
     ASSERT_EQ(storage.get("/new_counter"), std::nullopt);
 
     /// The new value does not exceed the maximum, and the node is not changed if it would.
@@ -260,9 +260,9 @@ TEST_P(CoordinationTest, TestIncrementRequestDelta)
     /// A new node can take the whole range at once.
     ASSERT_EQ(
         storage.incrementBy("/whole_range", std::numeric_limits<int64_t>::max()),
-        std::pair(Error::ZOK, std::numeric_limits<int64_t>::max() - 1));
-    ASSERT_EQ(storage.incrementBy("/whole_range", 2).first, Error::ZBADARGUMENTS);
-    ASSERT_EQ(storage.incrementBy("/whole_range", 1), std::pair(Error::ZOK, std::numeric_limits<int64_t>::max()));
+        std::pair(Error::ZOK, std::numeric_limits<int64_t>::max()));
+    ASSERT_EQ(storage.incrementBy("/whole_range", 1).first, Error::ZBADARGUMENTS);
+    ASSERT_EQ(storage.get("/whole_range"), "9223372036854775807");
 
     /// The requests that follow in a multi request get the new value.
     {
@@ -275,8 +275,8 @@ TEST_P(CoordinationTest, TestIncrementRequestDelta)
             &responses);
 
         ASSERT_EQ(errors, (std::vector<Error>{Error::ZOK, Error::ZOK}));
-        ASSERT_EQ(getIncrementedValue(responses[0]), 115);
-        ASSERT_EQ(storage.get("/nodes/last-115"), "115");
+        ASSERT_EQ(getIncrementedValue(responses[0]), 116);
+        ASSERT_EQ(storage.get("/nodes/last-116"), "116");
     }
 }
 
@@ -300,12 +300,15 @@ TEST_P(CoordinationTest, TestIncrementRequestErrors)
         ASSERT_EQ(storage.getVersion(path), 0);
     }
 
-    /// A placeholder that is shorter than the longest value could make a request longer.
+    /// A placeholder that is shorter than the longest value could make a request longer, and a placeholder is a short string.
     ASSERT_EQ(String(IncrementRequest::MIN_PLACEHOLDER_SIZE, 'x').size(), std::to_string(std::numeric_limits<int64_t>::min()).size());
     ASSERT_EQ(storage.increment("/counter", String(IncrementRequest::MIN_PLACEHOLDER_SIZE - 1, 'x')).first, Error::ZBADARGUMENTS);
+    ASSERT_EQ(storage.increment("/counter", String(IncrementRequest::MAX_PLACEHOLDER_SIZE + 1, 'x')).first, Error::ZBADARGUMENTS);
     ASSERT_EQ(storage.get("/counter"), std::nullopt);
-    ASSERT_EQ(storage.increment("/counter", String(IncrementRequest::MIN_PLACEHOLDER_SIZE, 'x')), std::pair(Error::ZOK, int64_t{0}));
+    ASSERT_EQ(storage.increment("/counter", String(IncrementRequest::MIN_PLACEHOLDER_SIZE, 'x')), std::pair(Error::ZOK, int64_t{1}));
+    ASSERT_EQ(storage.increment("/counter", String(IncrementRequest::MAX_PLACEHOLDER_SIZE, 'x')), std::pair(Error::ZOK, int64_t{2}));
     ASSERT_THROW(zkutil::makeIncrementRequest("/counter", "{short}"), Coordination::Exception);
+    ASSERT_THROW(zkutil::makeIncrementRequest("/counter", String(IncrementRequest::MAX_PLACEHOLDER_SIZE + 1, 'x')), Coordination::Exception);
 
     /// The nodes of Keeper itself cannot be changed.
     ASSERT_EQ(storage.increment("/keeper/counter").first, Error::ZBADARGUMENTS);
@@ -350,7 +353,7 @@ TEST_P(CoordinationTest, TestIncrementRequestAcls)
     storage.create("/parent_without_create", "", acls(ACL::Read | ACL::Write));
     ASSERT_EQ(storage.increment("/parent_without_create/counter").first, Error::ZNOAUTH);
     storage.create("/parent_with_create", "", acls(ACL::Create | ACL::Read));
-    ASSERT_EQ(storage.increment("/parent_with_create/counter"), std::pair(Error::ZOK, int64_t{0}));
+    ASSERT_EQ(storage.increment("/parent_with_create/counter"), std::pair(Error::ZOK, int64_t{1}));
 
     /// The node is created with the ACLs of the request.
     {
@@ -358,7 +361,7 @@ TEST_P(CoordinationTest, TestIncrementRequestAcls)
         request->acls = acls(ACL::Read);
         ASSERT_EQ(storage.execute(request)->error, Error::ZOK);
     }
-    ASSERT_EQ(storage.get("/parent_with_create/read_only_counter"), "0");
+    ASSERT_EQ(storage.get("/parent_with_create/read_only_counter"), "1");
     ASSERT_EQ(storage.increment("/parent_with_create/read_only_counter").first, Error::ZNOAUTH);
 }
 
@@ -382,12 +385,12 @@ TEST_P(CoordinationTest, TestIncrementInMultiRequest)
             &responses);
 
         ASSERT_EQ(errors, (std::vector<Error>{Error::ZOK, Error::ZOK, Error::ZOK}));
-        ASSERT_EQ(getIncrementedValue(responses[0]), 0);
-        ASSERT_EQ(dynamic_cast<const CreateResponse &>(*responses[1]).path_created, "/nodes/node-0");
-        ASSERT_EQ(storage.get("/counter"), "0");
-        ASSERT_EQ(storage.get("/nodes/node-0"), "the value 0 and again 0");
+        ASSERT_EQ(getIncrementedValue(responses[0]), 1);
+        ASSERT_EQ(dynamic_cast<const CreateResponse &>(*responses[1]).path_created, "/nodes/node-1");
+        ASSERT_EQ(storage.get("/counter"), "1");
+        ASSERT_EQ(storage.get("/nodes/node-1"), "the value 1 and again 1");
         ASSERT_EQ(storage.get("/nodes/node-" + placeholder), std::nullopt);
-        ASSERT_EQ(storage.get("/last"), "0");
+        ASSERT_EQ(storage.get("/last"), "1");
     }
 
     /// The requests before the `Increment` request are not changed.
@@ -400,7 +403,7 @@ TEST_P(CoordinationTest, TestIncrementInMultiRequest)
 
         ASSERT_EQ(errors, (std::vector<Error>{Error::ZOK, Error::ZOK, Error::ZOK}));
         ASSERT_EQ(storage.get("/nodes/before-" + placeholder), placeholder);
-        ASSERT_EQ(storage.get("/nodes/after-1"), "1");
+        ASSERT_EQ(storage.get("/nodes/after-2"), "2");
     }
 
     /// Every `Increment` request has its own value, and the requests after it use it.
@@ -416,11 +419,11 @@ TEST_P(CoordinationTest, TestIncrementInMultiRequest)
             &responses);
 
         ASSERT_EQ(errors, (std::vector<Error>{Error::ZOK, Error::ZOK, Error::ZOK, Error::ZOK}));
-        ASSERT_EQ(getIncrementedValue(responses[0]), 2);
-        ASSERT_EQ(getIncrementedValue(responses[2]), 3);
-        ASSERT_EQ(storage.get("/nodes/first-2"), "");
-        ASSERT_EQ(storage.get("/nodes/second-3"), "");
-        ASSERT_EQ(storage.get("/counter"), "3");
+        ASSERT_EQ(getIncrementedValue(responses[0]), 3);
+        ASSERT_EQ(getIncrementedValue(responses[2]), 4);
+        ASSERT_EQ(storage.get("/nodes/first-3"), "");
+        ASSERT_EQ(storage.get("/nodes/second-4"), "");
+        ASSERT_EQ(storage.get("/counter"), "4");
     }
 
     /// Only the placeholder of the last `Increment` request with a placeholder is replaced.
@@ -435,16 +438,16 @@ TEST_P(CoordinationTest, TestIncrementInMultiRequest)
         });
 
         ASSERT_EQ(errors, (std::vector<Error>{Error::ZOK, Error::ZOK, Error::ZOK, Error::ZOK, Error::ZOK}));
-        ASSERT_EQ(storage.get("/nodes/two-" + placeholder + "-0"), "");
-        ASSERT_EQ(storage.get("/nodes/three-0"), "");
-        ASSERT_EQ(storage.get("/counter"), "5");
-        ASSERT_EQ(storage.get("/other_counter"), "0");
+        ASSERT_EQ(storage.get("/nodes/two-" + placeholder + "-1"), "");
+        ASSERT_EQ(storage.get("/nodes/three-1"), "");
+        ASSERT_EQ(storage.get("/counter"), "6");
+        ASSERT_EQ(storage.get("/other_counter"), "1");
     }
 
     /// The new value is in the paths of the other requests as well: a removal, a check, another `Increment`.
     {
-        storage.create("/nodes/to_remove-6", "");
-        storage.create("/nodes/to_check-6", "");
+        storage.create("/nodes/to_remove-7", "");
+        storage.create("/nodes/to_check-7", "");
 
         const auto errors = storage.multi({
             zkutil::makeIncrementRequest("/counter", placeholder),
@@ -455,9 +458,9 @@ TEST_P(CoordinationTest, TestIncrementInMultiRequest)
         });
 
         ASSERT_EQ(errors, (std::vector<Error>{Error::ZOK, Error::ZOK, Error::ZOK, Error::ZOK, Error::ZOK}));
-        ASSERT_EQ(storage.get("/counter"), "6");
-        ASSERT_EQ(storage.get("/nodes/to_remove-6"), std::nullopt);
-        ASSERT_EQ(storage.get("/nodes/counter-6"), "0");
+        ASSERT_EQ(storage.get("/counter"), "7");
+        ASSERT_EQ(storage.get("/nodes/to_remove-7"), std::nullopt);
+        ASSERT_EQ(storage.get("/nodes/counter-7"), "1");
     }
 
     /// The value is not looked at again: here the value and the text after the placeholder make the placeholder once more,
@@ -482,8 +485,8 @@ TEST_P(CoordinationTest, TestIncrementInFailedMultiRequest)
     IncrementTestStorage storage(this->keeper_context);
     const String placeholder = getPlaceholder();
     storage.create("/nodes");
-    ASSERT_EQ(storage.increment("/counter"), std::pair(Error::ZOK, int64_t{0}));
-    storage.create("/nodes/node-1", "");
+    ASSERT_EQ(storage.increment("/counter"), std::pair(Error::ZOK, int64_t{1}));
+    storage.create("/nodes/node-2", "");
 
     /// The value is not allocated if a request after the `Increment` request fails.
     {
@@ -493,7 +496,7 @@ TEST_P(CoordinationTest, TestIncrementInFailedMultiRequest)
         });
 
         ASSERT_EQ(errors, (std::vector<Error>{Error::ZOK, Error::ZNODEEXISTS}));
-        ASSERT_EQ(storage.get("/counter"), "0");
+        ASSERT_EQ(storage.get("/counter"), "1");
         ASSERT_EQ(storage.getVersion("/counter"), 0);
     }
 
@@ -533,8 +536,8 @@ TEST_P(CoordinationTest, TestIncrementInFailedMultiRequest)
             &responses);
 
         ASSERT_EQ(errors, (std::vector<Error>{Error::ZOK, Error::ZOK}));
-        ASSERT_EQ(getIncrementedValue(responses[0]), 1);
-        ASSERT_EQ(storage.get("/nodes/again-1"), "");
+        ASSERT_EQ(getIncrementedValue(responses[0]), 2);
+        ASSERT_EQ(storage.get("/nodes/again-2"), "");
     }
 }
 
@@ -569,17 +572,79 @@ TEST_P(CoordinationTest, TestIncrementUncommitted)
         ASSERT_EQ(multi_response.responses.size(), 2);
         ASSERT_EQ(multi_response.responses[0]->error, Error::ZOK);
         ASSERT_EQ(multi_response.responses[1]->error, Error::ZOK);
-        ASSERT_EQ(getIncrementedValue(multi_response.responses[0]), static_cast<int64_t>(i));
-        ASSERT_EQ(dynamic_cast<const CreateResponse &>(*multi_response.responses[1]).path_created, "/nodes/node-" + std::to_string(i));
+        ASSERT_EQ(getIncrementedValue(multi_response.responses[0]), static_cast<int64_t>(i + 1));
+        ASSERT_EQ(dynamic_cast<const CreateResponse &>(*multi_response.responses[1]).path_created, "/nodes/node-" + std::to_string(i + 1));
     }
 
     const auto response = storage.process(requests[5], zxids[5]);
     ASSERT_EQ(response->error, Error::ZOK);
-    ASSERT_EQ(dynamic_cast<const ZooKeeperIncrementResponse &>(*response).value, 5);
+    ASSERT_EQ(dynamic_cast<const ZooKeeperIncrementResponse &>(*response).value, 6);
 
-    for (size_t i = 0; i < 5; ++i)
+    for (size_t i = 1; i <= 5; ++i)
         ASSERT_EQ(storage.get("/nodes/node-" + std::to_string(i)), std::to_string(i));
-    ASSERT_EQ(storage.get("/counter"), "5");
+    ASSERT_EQ(storage.get("/counter"), "6");
+}
+
+/// A value with many occurrences of the placeholder is replaced in one pass, in all the three walks of a multi request:
+/// when it is preprocessed, when it is committed, and when its watches are processed.
+TEST_P(CoordinationTest, TestIncrementManyPlaceholders)
+{
+    IncrementTestStorage storage(this->keeper_context);
+    const String placeholder = getPlaceholder();
+    storage.create("/nodes");
+    storage.create("/nodes/to_set", "");
+    storage.watch("/nodes/to_set");
+
+    constexpr size_t occurrences = 200000;
+    String data;
+    data.reserve(occurrences * (placeholder.size() + 1));
+    for (size_t i = 0; i < occurrences; ++i)
+    {
+        data += placeholder;
+        data += ',';
+    }
+
+    WatchEvents events;
+    const auto errors = storage.multi(
+        {
+            zkutil::makeIncrementRequest("/counter", placeholder, 12345),
+            zkutil::makeCreateRequest("/nodes/created", data, zkutil::CreateMode::Persistent),
+            zkutil::makeSetRequest("/nodes/to_set", data, -1),
+        },
+        nullptr,
+        &events);
+    ASSERT_EQ(errors, (std::vector<Error>{Error::ZOK, Error::ZOK, Error::ZOK}));
+    ASSERT_EQ(events, (WatchEvents{{"/nodes/to_set", Event::CHANGED}}));
+
+    String expected;
+    for (size_t i = 0; i < occurrences; ++i)
+        expected += "12345,";
+    ASSERT_EQ(storage.get("/nodes/created"), expected);
+    ASSERT_EQ(storage.get("/nodes/to_set"), expected);
+
+    /// The occurrences are taken from left to right and do not overlap, also for a placeholder that overlaps with itself.
+    {
+        const String repeated_placeholder(IncrementRequest::MIN_PLACEHOLDER_SIZE, 'a');
+        const String text_of_placeholders(IncrementRequest::MIN_PLACEHOLDER_SIZE * 2 + 5, 'a');
+        const auto errors_of_repeated = storage.multi({
+            zkutil::makeIncrementRequest("/counter", repeated_placeholder),
+            zkutil::makeCreateRequest("/nodes/repeated", "b" + text_of_placeholders + "b" + repeated_placeholder, zkutil::CreateMode::Persistent),
+        });
+        ASSERT_EQ(errors_of_repeated, (std::vector<Error>{Error::ZOK, Error::ZOK}));
+        ASSERT_EQ(storage.get("/nodes/repeated"), "b1234612346aaaaab12346");
+    }
+
+    /// A placeholder that begins with its own end: the search continues from the right place after a mismatch.
+    {
+        const String periodic_placeholder = "abababababababababac";
+        ASSERT_EQ(periodic_placeholder.size(), IncrementRequest::MIN_PLACEHOLDER_SIZE);
+        const auto errors_of_periodic = storage.multi({
+            zkutil::makeIncrementRequest("/counter", periodic_placeholder),
+            zkutil::makeCreateRequest("/nodes/periodic", "abab" + periodic_placeholder + "ababababababababab" + periodic_placeholder, zkutil::CreateMode::Persistent),
+        });
+        ASSERT_EQ(errors_of_periodic, (std::vector<Error>{Error::ZOK, Error::ZOK}));
+        ASSERT_EQ(storage.get("/nodes/periodic"), "abab12347ababababababababab12347");
+    }
 }
 
 /// The request creates the node if the node does not exist, so it is refused as `Create` is when the memory soft limit is exceeded.
@@ -602,7 +667,7 @@ TEST_P(CoordinationTest, TestIncrementWatches)
     {
         storage.watch("/counter");
         WatchEvents events;
-        ASSERT_EQ(storage.increment("/counter", "", &events), std::pair(Error::ZOK, int64_t{0}));
+        ASSERT_EQ(storage.increment("/counter", "", &events), std::pair(Error::ZOK, int64_t{1}));
         ASSERT_EQ(events, (WatchEvents{{"/counter", Event::CREATED}}));
     }
 
@@ -610,18 +675,18 @@ TEST_P(CoordinationTest, TestIncrementWatches)
     {
         storage.watch("/counter");
         WatchEvents events;
-        ASSERT_EQ(storage.increment("/counter", "", &events), std::pair(Error::ZOK, int64_t{1}));
+        ASSERT_EQ(storage.increment("/counter", "", &events), std::pair(Error::ZOK, int64_t{2}));
         ASSERT_EQ(events, (WatchEvents{{"/counter", Event::CHANGED}}));
     }
 
     /// The nodes that the other requests of a multi request change, with the new value in their paths.
     {
-        storage.create("/nodes/to_set-2", "");
-        storage.create("/nodes/to_remove-2", "");
+        storage.create("/nodes/to_set-3", "");
+        storage.create("/nodes/to_remove-3", "");
         storage.watch("/counter");
-        storage.watch("/nodes/to_set-2");
-        storage.watch("/nodes/to_remove-2");
-        storage.watch("/nodes/to_create-2");
+        storage.watch("/nodes/to_set-3");
+        storage.watch("/nodes/to_remove-3");
+        storage.watch("/nodes/to_create-3");
 
         WatchEvents events;
         const auto errors = storage.multi(
@@ -639,11 +704,11 @@ TEST_P(CoordinationTest, TestIncrementWatches)
             events,
             (WatchEvents{
                 {"/counter", Event::CHANGED},
-                {"/nodes/to_set-2", Event::CHANGED},
-                {"/nodes/to_remove-2", Event::DELETED},
-                {"/nodes/to_create-2", Event::CREATED},
+                {"/nodes/to_set-3", Event::CHANGED},
+                {"/nodes/to_remove-3", Event::DELETED},
+                {"/nodes/to_create-3", Event::CREATED},
             }));
-        ASSERT_EQ(storage.get("/nodes/to_set-2"), "new value");
+        ASSERT_EQ(storage.get("/nodes/to_set-3"), "new value");
     }
 }
 

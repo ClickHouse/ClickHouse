@@ -88,7 +88,6 @@ KeeperContext::KeeperContext(bool standalone_keeper_, CoordinationSettingsPtr co
         KeeperFeatureFlag::LIST_WITH_OPTIONS,
         KeeperFeatureFlag::MAX_REQUEST_SIZE,
         KeeperFeatureFlag::PIPELINED_REQUESTS,
-        KeeperFeatureFlag::INCREMENT,
     };
 
     for (const auto feature_flag : enabled_by_default_feature_flags)

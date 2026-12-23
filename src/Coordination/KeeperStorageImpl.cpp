@@ -5,6 +5,7 @@
 #include <Coordination/KeeperStorage_fwd.h>
 
 #include <algorithm>
+#include <array>
 #include <charconv>
 #include <limits>
 #include <ranges>
@@ -290,6 +291,19 @@ public:
 
         placeholder = increment_request.placeholder;
         value = std::to_string(*incremented_value);
+
+        /// For every prefix of the placeholder, the length of its longest proper prefix that is also its suffix.
+        /// The length of the placeholder is checked when the request is preprocessed.
+        chassert(placeholder.size() <= placeholder_borders.size());
+        placeholder_borders[0] = 0;
+        for (size_t i = 1, border = 0; i < placeholder.size(); ++i)
+        {
+            while (border > 0 && placeholder[i] != placeholder[border])
+                border = placeholder_borders[border - 1];
+            if (placeholder[i] == placeholder[border])
+                ++border;
+            placeholder_borders[i] = static_cast<UInt16>(border);
+        }
     }
 
     /// Returns the request itself if there is nothing to replace in it.
@@ -352,21 +366,52 @@ private:
         return result;
     }
 
-    [[nodiscard]] bool hasPlaceholder(const String & text) const { return text.contains(placeholder); }
+    /// The position of the first occurrence of the placeholder in the text at or after `from`, or `npos`.
+    /// It is the search of Knuth, Morris and Pratt: the time is linear in the size of the text, whatever the text and the placeholder are.
+    /// `std::string::find` does not promise that, and the text and the placeholder are chosen by the client.
+    [[nodiscard]] size_t findPlaceholder(std::string_view text, size_t from) const
+    {
+        size_t matched = 0;
+        for (size_t i = from; i < text.size(); ++i)
+        {
+            while (matched > 0 && text[i] != placeholder[matched])
+                matched = placeholder_borders[matched - 1];
+            if (text[i] == placeholder[matched])
+                ++matched;
+            if (matched == placeholder.size())
+                return i + 1 - placeholder.size();
+        }
+        return String::npos;
+    }
 
-    /// The value is not looked at again, and it is not longer than the placeholder, so the text does not become longer.
+    [[nodiscard]] bool hasPlaceholder(const String & text) const { return findPlaceholder(text, 0) != String::npos; }
+
+    /// The occurrences are taken from left to right, and the value is not looked at again.
+    /// The value is not longer than the placeholder, so the text does not become longer.
+    /// The text is written once, so the time is linear in its size, however many occurrences it has.
     void replace(String & text) const
     {
-        size_t pos = 0;
-        while ((pos = text.find(placeholder, pos)) != String::npos)
+        size_t pos = findPlaceholder(text, 0);
+        if (pos == String::npos)
+            return;
+
+        String result;
+        result.reserve(text.size());
+        size_t copied = 0;
+        while (pos != String::npos)
         {
-            text.replace(pos, placeholder.size(), value);
-            pos += value.size();
+            result.append(text, copied, pos - copied);
+            result += value;
+            copied = pos + placeholder.size();
+            pos = findPlaceholder(text, copied);
         }
+        result.append(text, copied);
+        text = std::move(result);
     }
 
     String placeholder;
     String value;
+    std::array<UInt16, Coordination::IncrementRequest::MAX_PLACEHOLDER_SIZE> placeholder_borders{};
 };
 
 }
@@ -1143,7 +1188,9 @@ static Coordination::Error preprocess(
     const KeeperContext & keeper_context)
 {
     /// A replacement must not make a request longer, see `IncrementedValueSubstitution`.
-    if (!zk_request.placeholder.empty() && zk_request.placeholder.size() < Coordination::IncrementRequest::MIN_PLACEHOLDER_SIZE)
+    if (!zk_request.placeholder.empty()
+        && (zk_request.placeholder.size() < Coordination::IncrementRequest::MIN_PLACEHOLDER_SIZE
+            || zk_request.placeholder.size() > Coordination::IncrementRequest::MAX_PLACEHOLDER_SIZE))
         return Coordination::Error::ZBADARGUMENTS;
 
     if (zk_request.delta < 1)
@@ -1175,8 +1222,8 @@ static Coordination::Error preprocess(
     }
 
     /// The node is changed in the same way as by a `Set` request, or it is created in the same way as by a `Create` request,
-    /// with all the checks of these requests. A new node gets the value as if it was -1 before.
-    Int64 new_value = zk_request.delta - 1;
+    /// with all the checks of these requests. A new node gets the value as if it was 0 before.
+    Int64 new_value = zk_request.delta;
     Coordination::Error error = Coordination::Error::ZOK;
     if (node_exists)
     {

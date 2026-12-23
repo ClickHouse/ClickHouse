@@ -1,8 +1,8 @@
-The node is created with the value 0, and then it is incremented
-0
+A node that does not exist is created as if its value was 0, so the first value is 1
 1
 2
-2
+3
+3
 A node with a number that was created by something else
 -1
 0
@@ -13,36 +13,36 @@ abc
 The parent of the node must exist
 No node
 The new value is in the path and in the value of a node that is created by the same transaction
-3
-the value is 3
 4
+the value is 4
+5
 1
 The value is not allocated if the transaction fails
 Node exists
-4
+5
 created before
 A placeholder that is shorter than the longest value is refused
-must be at least 20 bytes long
-4
-The delta: several numbers are allocated, the new value is the last of them, and the first number of a new node is 0
-4
-9
+must be from 20 to 256 bytes long
+5
+The delta: several numbers are allocated, and the new value is the last of them
+5
 10
-20
+11
+21
 1
 must be at least 1
-20
+21
 The nodes
 by_five
 counter
-last-20
-node-3
+last-21
 node-4
 node-5
+node-6
 number
 text
 Concurrent transactions get different values, one after another
-The values are from 0 to 39
-The nodes are from 0 to 39
-the value is 39
-39
+The values are from 1 to 40
+The nodes are from 1 to 40
+the value is 40
+40
