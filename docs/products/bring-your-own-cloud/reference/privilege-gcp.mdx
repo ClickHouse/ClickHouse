@@ -34,6 +34,8 @@ If you use a [Shared VPC](/products/bring-your-own-cloud/onboarding/customizatio
 
 For the exact role definitions, see the [Terraform module](https://github.com/ClickHouse/terraform-google-byoc-onboarding/blob/main/roles.tf).
 
+With [customer-managed IAM](/products/bring-your-own-cloud/onboarding/customization-gcp#customer-managed-iam-gcp), the onboarding module removes the IAM write permissions. `clickhouseIamRole` keeps only its read permissions. The onboarding module also removes `iam.serviceAccounts.actAs` from `clickhouseCommonRole`, `storage.buckets.setIamPolicy` from `clickhouseStorageRole`, `compute.subnetworks.setIamPolicy` from `clickhouseVPCWriteRole`, and `cloudkms.cryptoKeys.setIamPolicy` from `clickhouseTdeRole`. For the service accounts and grants in this mode, see [Customer-managed IAM](#customer-managed-iam).
+
 ## Additional service accounts created by the controller {#additional-service-accounts-created-by-the-controller}
 
 In addition to the `clickhouse-management` service account created via Terraform, the controller creates several additional service accounts and roles for each BYOC infrastructure.
@@ -57,3 +59,30 @@ The controller also makes the following grants in your project for each BYOC inf
 | `roles/container.clusterViewer` on the project | The ClickHouse deployment service account | Deploys and upgrades the BYOC software in the cluster |
 | `roles/cloudkms.cryptoKeyEncrypter` and `roles/cloudkms.cryptoKeyDecrypter` on the key `snc-kek` in the key ring `<infra>-snc` (only if named collections are on) | Encrypt: `<infra>-dp-mgmt`. Decrypt: `<infra>-clickhouse`. | Encrypts the secrets of named collections. Only the ClickHouse server pods can decrypt them. |
 
+## Customer-managed IAM {#customer-managed-iam}
+
+With customer-managed IAM, the controller creates no service accounts and makes no IAM grants in your project. The controller adds only Workload Identity members through `clickhouseWorkloadIdentityBinderRole`. In these tables, `<spoken>` is the spoken name of the infrastructure.
+
+The onboarding module creates these roles and grants only when `include_iam_write_permissions = false`:
+
+| Custom role or grant | Permissions | Given to | Scope |
+|---|---|---|---|
+| `clickhouseDpMgmtRole` | Read forwarding rules, GKE clusters, and service accounts. Connect to the GKE control plane. Create and list buckets. | `<spoken>-dp-mgmt` | Project |
+| `clickhouseDpMgmtBucketRole` | Read, change, and delete buckets. List and delete objects. | `<spoken>-dp-mgmt` | Buckets whose names start with `ch_<spoken>_<region>_` |
+| `clickhouseBucketReaderRole` | Read bucket metadata | `<spoken>-clickhouse` | Buckets whose names start with `ch_<spoken>_<region>_` |
+| `clickhouseWorkloadIdentityBinderRole` | Read a service account and its IAM policy. Set its IAM policy. | `<spoken>-dp-mgmt` on `<spoken>-clickhouse`. `clickhouse-management` on `<spoken>-scraper`, `<spoken>-kmf`, and `<spoken>-monitoring`. | These service accounts only. An IAM Condition limits this role so it can grant or revoke only `roles/iam.workloadIdentityUser`. |
+| `roles/container.clusterViewer` | Predefined GKE role | ClickHouse management and deployment identities | Project |
+
+The `per-infra-iam` module creates these service accounts for each infrastructure:
+
+| Service account | Permissions |
+|---|---|
+| `<spoken>-dp-mgmt` | `clickhouseDpMgmtRole` and `clickhouseDpMgmtBucketRole`. `roles/cloudkms.cryptoKeyEncrypter` on the key `snc-kek`. The ClickHouse management service impersonates this service account. |
+| `<spoken>-gke-node` | `roles/container.defaultNodeServiceAccount` on the project. `clickhouse-management` has `roles/iam.serviceAccountUser` on this service account only. |
+| `<spoken>-clickhouse` | `roles/storage.objectUser` and `clickhouseBucketReaderRole` on the infrastructure buckets. Read access to the buckets of each infrastructure in `restore_source_spoken_names`. `roles/cloudkms.cryptoKeyDecrypter` on the key `snc-kek`. |
+| `<spoken>-monitoring` | `roles/storage.objectAdmin` on the infrastructure monitoring bucket only |
+| `<spoken>-scraper` | No permissions in your project |
+| `<spoken>-kmf` | No permissions in your project |
+| `<spoken>-tde-delegate` (always created) | `roles/cloudkms.cryptoKeyEncrypterDecrypter` and `roles/cloudkms.viewer` on the key `tde-default-kek` only |
+
+For the exact definitions, see [`byo_iam_roles.tf`](https://github.com/ClickHouse/terraform-google-byoc-onboarding/blob/main/byo_iam_roles.tf) and the [`per-infra-iam` module](https://github.com/ClickHouse/terraform-google-byoc-onboarding/tree/main/modules/per-infra-iam).

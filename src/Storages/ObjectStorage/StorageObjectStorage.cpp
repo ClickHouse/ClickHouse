@@ -45,7 +45,7 @@
 #include <Storages/VirtualColumnUtils.h>
 #include <Storages/ObjectStorage/DataLakes/DataLakeRefreshCursorStore.h>
 #include <Storages/ObjectStorage/DataLakes/IDataLakeMetadata.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTSetQuery.h>
 #include <Parsers/ASTIdentifier.h>
@@ -219,7 +219,7 @@ StorageObjectStorage::StorageObjectStorage(
     : IStorage(table_id_)
     , configuration(configuration_)
     , object_storage(object_storage_)
-    , format_settings(format_settings_)
+    , format_settings(std::move(format_settings_))
     , distributed_processing(distributed_processing_)
     , is_table_function(is_table_function_)
     , log(getLogger(fmt::format("Storage{}({})", configuration->getEngineName(), table_id_.getFullTableName())))
@@ -1007,7 +1007,7 @@ void StorageObjectStorage::read(
 
     query_plan.addStep(std::move(read_step));
 
-    if (distributed_processing)
+    if (read_tasks_from_initiator)
         addFilterPushedDownByInitiator(query_plan, local_context);
 }
 
@@ -1441,6 +1441,12 @@ SchemaCache & StorageObjectStorage::getSchemaCache(const ContextPtr & context, c
     {
         static SchemaCache schema_cache(
             context->getConfigRefSlow().getUInt("schema_inference_cache_max_elements_for_hdfs", DEFAULT_SCHEMA_CACHE_ELEMENTS));
+        return schema_cache;
+    }
+    if (storage_engine_name == "sftp")
+    {
+        static SchemaCache schema_cache(
+            context->getConfigRefSlow().getUInt("schema_inference_cache_max_elements_for_sftp", DEFAULT_SCHEMA_CACHE_ELEMENTS));
         return schema_cache;
     }
     if (storage_engine_name == "azure")
