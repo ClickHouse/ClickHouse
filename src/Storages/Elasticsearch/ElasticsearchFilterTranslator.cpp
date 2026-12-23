@@ -5,42 +5,39 @@
 #include <optional>
 #include <string_view>
 #include <variant>
-#include <Analyzer/IQueryTreeNode.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnSet.h>
 #include <Columns/IColumn.h>
-#include <Columns/IColumn_fwd.h>
 #include <Core/ColumnWithTypeAndName.h>
-#include <Core/ColumnsWithTypeAndName.h>
 #include <Core/Field.h>
 #include <Core/NamesAndTypes.h>
-#include <Core/Range.h>
-#include <Common/typeid_cast.h>
+#include <Core/Settings.h>
 #include <Core/TypeId.h>
 #include <DataTypes/DataTypeDateTime.h>
 #include <DataTypes/DataTypeDateTime64.h>
-#include <Common/DateLUTImpl.h>
-#include <Common/assert_cast.h>
-#include <Common/intExp10.h>
-#include <Common/VectorWithMemoryTracking.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/IDataType.h>
 #include <DataTypes/TimezoneMixin.h>
-#include <Functions/FunctionHelpers.h>
-#include <Core/Settings.h>
+#include <Functions/IFunction.h>
+#include <Interpreters/ActionsDAG.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/castColumn.h>
 #include <Storages/Elasticsearch/ElasticsearchFieldCatalog.h>
 #include <Storages/Elasticsearch/ElasticsearchFilterTranslator.h>
 #include <Storages/Elasticsearch/ElasticsearchSubcolumnPath.h>
 #include <Storages/MergeTree/KeyCondition.h>
-#include <Interpreters/ActionsDAG.h>
+#include <Common/DateLUTImpl.h>
+#include <Common/VectorWithMemoryTracking.h>
+#include <Common/assert_cast.h>
+#include <Common/intExp10.h>
+#include <Common/typeid_cast.h>
+#include <Poco/Dynamic/Var.h>
 #include <Poco/JSON/Array.h>
 #include <Poco/JSON/Object.h>
-#include <Functions/IFunction.h>
+#include <base/defines.h>
 #include <base/types.h>
 
 namespace DB
@@ -49,6 +46,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool json_type_escape_dots_in_keys;
+    extern const SettingsUInt64 elasticsearch_pushdown_max_terms;
 }
 
 namespace
@@ -74,18 +72,27 @@ Poco::JSON::Object::Ptr makeObject(const String & key, const Poco::Dynamic::Var 
     return object;
 }
 
-TranslatedConjunct translate(const ActionsDAG::Node * node, const ElasticsearchFieldCatalog & catalog);
+Poco::JSON::Object::Ptr makeShouldQuery(const Poco::JSON::Array::Ptr & conditions)
+{
+    Poco::JSON::Object::Ptr bool_query = new Poco::JSON::Object;
+    bool_query->set("should", conditions);
+    bool_query->set("minimum_should_match", 1);
+    return makeObject("bool", bool_query);
+}
 
-TranslatedConjunct translateAnd(const ActionsDAG::Node * node, const ElasticsearchFieldCatalog & catalog)
+TranslatedConjunct translate(
+    const ActionsDAG::Node * node, const ElasticsearchFieldCatalog & catalog, const NamesAndTypesList & requested_columns, const ContextPtr & context);
+
+TranslatedConjunct translateAnd(
+    const ActionsDAG::Node * node, const ElasticsearchFieldCatalog & catalog, const NamesAndTypesList & requested_columns, const ContextPtr & context)
 {
     auto status = TranslatedConjunct::Status::NotAvailable;
     bool has_skipped_child = false;
-    Poco::JSON::Object::Ptr first_translation;
-    Poco::JSON::Array::Ptr array_of_conditions;
+    Poco::JSON::Array::Ptr conditions = new Poco::JSON::Array;
 
     for (const auto * child : node->children)
     {
-        auto translated_child = translate(child, catalog);
+        auto translated_child = translate(child, catalog, requested_columns, context);
 
         if (translated_child.status == TranslatedConjunct::Status::NotAvailable)
         {
@@ -94,70 +101,42 @@ TranslatedConjunct translateAnd(const ActionsDAG::Node * node, const Elasticsear
         }
 
         status = std::max(status, translated_child.status);
-
-        if (!first_translation)
-        {
-            first_translation = translated_child.translation;
-            continue;
-        }
-
-        if (!array_of_conditions)
-        {
-            array_of_conditions = new Poco::JSON::Array;
-            array_of_conditions->add(first_translation);
-        }
-        array_of_conditions->add(translated_child.translation);
+        conditions->add(translated_child.translation);
     }
 
-    if (!first_translation)
+    if (conditions->size() == 0)
         return {.status = TranslatedConjunct::Status::NotAvailable};
 
     if (has_skipped_child)
         status = TranslatedConjunct::Status::Superset;
 
-    if (!array_of_conditions)
-        return {.translation = first_translation, .status = status};
+    if (conditions->size() == 1)
+        return {.translation = conditions->getObject(0), .status = status};
 
-    return {.translation = makeObject("bool", makeObject("filter", array_of_conditions)), .status = status};
+    return {.translation = makeObject("bool", makeObject("filter", conditions)), .status = status};
 }
 
-TranslatedConjunct translateOr(const ActionsDAG::Node * node, const ElasticsearchFieldCatalog & catalog)
+TranslatedConjunct translateOr(
+    const ActionsDAG::Node * node, const ElasticsearchFieldCatalog & catalog, const NamesAndTypesList & requested_columns, const ContextPtr & context)
 {
     auto status = TranslatedConjunct::Status::NotAvailable;
-    Poco::JSON::Object::Ptr first_translation;
-    Poco::JSON::Array::Ptr array_of_conditions;
+    Poco::JSON::Array::Ptr conditions = new Poco::JSON::Array;
 
     for (const auto * child : node->children)
     {
-        auto translated_child = translate(child, catalog);
+        auto translated_child = translate(child, catalog, requested_columns, context);
 
         if (translated_child.status == TranslatedConjunct::Status::NotAvailable)
             return {.status = TranslatedConjunct::Status::NotAvailable};
 
         status = std::max(status, translated_child.status);
-
-        if (!first_translation)
-        {
-            first_translation = translated_child.translation;
-            continue;
-        }
-
-        if (!array_of_conditions)
-        {
-            array_of_conditions = new Poco::JSON::Array;
-            array_of_conditions->add(first_translation);
-        }
-        array_of_conditions->add(translated_child.translation);
+        conditions->add(translated_child.translation);
     }
 
-    if (!array_of_conditions)
-        return {.translation = first_translation, .status = status};
+    if (conditions->size() == 1)
+        return {.translation = conditions->getObject(0), .status = status};
 
-    Poco::JSON::Object::Ptr bool_query = new Poco::JSON::Object;
-    bool_query->set("should", array_of_conditions);
-    bool_query->set("minimum_should_match", 1);
-
-    return {.translation = makeObject("bool", bool_query), .status = status};
+    return {.translation = makeShouldQuery(conditions), .status = status};
 }
 
 enum class CompareOp
@@ -207,7 +186,7 @@ struct InSetAtom
     ColumnWithTypeAndName values;
 };
 
-struct IsNotNullAtom {}; 
+struct IsNotNullAtom {};
 
 struct FieldRef
 {
@@ -233,7 +212,7 @@ std::optional<FieldRef> resolveField(const ActionsDAG::Node * node, const NamesA
         auto function_name = node->function_base->getName();
         if (function_name != "CAST" && function_name != "_CAST")
             return std::nullopt;
-        
+
         if (node->children.size() != 2)
             return std::nullopt;
 
@@ -299,12 +278,12 @@ std::optional<CanonicalAtom> parseAtom(const ActionsDAG::Node * node, const Name
         {
             op = mirrorComparisonOperator(*op);
             constant = left_node->column;
-            type = left_node->result_type;  
-            field_node = right_node; 
+            type = left_node->result_type;
+            field_node = right_node;
         }
         else
             return std::nullopt;
-        
+
         predicate = ComparisonAtom{.op = *op, .constant = ColumnWithTypeAndName(constant, type, "")};
     }
     else if (function_name == "empty")
@@ -358,7 +337,7 @@ std::optional<CanonicalAtom> parseAtom(const ActionsDAG::Node * node, const Name
             return std::nullopt;
 
         field_node = node->children[0]->getWithoutAlias();
-        
+
         if (!field_node)
             return std::nullopt;
 
@@ -444,7 +423,7 @@ std::optional<ValueKind> getCompatibleValueKind(const DataTypePtr & ch_type, con
         case TypeIndex::DateTime64:
         {
             const auto & date_time_type64 = assert_cast<const DataTypeDateTime64 &>(*ch_type);
-            if (date_time_type64.getTimeZone().getTimeZone() != "UTC")
+            if (date_time_type64.getTimeZone().getTimeZone() != "UTC" || date_time_type64.getScale() > 3)
                 return std::nullopt;
             ch_value_kind = ValueKind::Date;
             break;
@@ -454,7 +433,7 @@ std::optional<ValueKind> getCompatibleValueKind(const DataTypePtr & ch_type, con
     }
 
     auto it = std::ranges::find_if(es_type_lookup_table, [&](const auto & entry) { return entry.first == es_type; });
-    
+
     if (it == es_type_lookup_table.end() || it->second != ch_value_kind)
         return std::nullopt;
 
@@ -462,7 +441,7 @@ std::optional<ValueKind> getCompatibleValueKind(const DataTypePtr & ch_type, con
     if (comparison && comparison->op != CompareOp::Equal
         && (ch_value_kind == ValueKind::String || ch_value_kind == ValueKind::Bool))
             return std::nullopt;
- 
+
     return ch_value_kind;
 }
 
@@ -471,17 +450,22 @@ Poco::JSON::Object::Ptr wrapWithIgnored(const Poco::JSON::Object::Ptr & query, c
     Poco::JSON::Array::Ptr should = new Poco::JSON::Array;
     should->add(query);
     should->add(makeObject("term", makeObject("_ignored", query_path)));
+    return makeShouldQuery(should);
+}
 
-    Poco::JSON::Object::Ptr bool_query = new Poco::JSON::Object;
-    bool_query->set("should", should);
-    bool_query->set("minimum_should_match", 1);
-    return makeObject("bool", bool_query);
+const ColumnWithTypeAndName * tryGetPredicateValues(const Predicate & predicate, UInt64 max_terms)
+{
+    const auto * comparison = std::get_if<ComparisonAtom>(&predicate);
+    const ColumnWithTypeAndName & values = comparison ? comparison->constant : std::get<InSetAtom>(predicate).values;
+    if (values.column->size() > max_terms)
+        return nullptr;
+    return &values;
 }
 
 ColumnPtr castValuesAccurate(const ColumnWithTypeAndName & values, const DataTypePtr & type)
 {
-    auto conveted_to_full_column = ColumnWithTypeAndName(values.column->convertToFullColumnIfConst(), values.type, "");
-    auto converted = castColumnAccurateOrNull(conveted_to_full_column, type);
+    auto converted_to_full_column = ColumnWithTypeAndName(values.column->convertToFullColumnIfConst(), values.type, "");
+    auto converted = castColumnAccurateOrNull(converted_to_full_column, type);
 
     const auto & nullable = assert_cast<const ColumnNullable &>(*converted);
     for (size_t i = 0; i < nullable.size(); ++i)
@@ -496,7 +480,7 @@ bool wouldLoseDocumentsWithMissingField(const IColumn & converted, const DataTyp
     CompareOp op = comparison ? comparison->op : CompareOp::Equal;
     auto default_value = type->getDefault();
 
-    auto document_without_a_field_would_be_in_clickhouse_output = [&](const Field & value) -> bool 
+    auto document_without_a_field_would_be_in_clickhouse_output = [&](const Field & value) -> bool
     {
         switch (op)
         {
@@ -529,28 +513,19 @@ bool fitsElasticsearchIntegerType(Int64 value, std::string_view es_type)
     return es_type == "long";
 }
 
-std::optional<Int64> toEpochMillis(const IColumn & column, size_t row, const IDataType & type)
+Int64 dateUnitMillis(const IDataType & type)
 {
-    static constexpr Int64 millis_in_day = 86'400'000;
-    static constexpr Int64 millis_in_second = 1'000;
-
     switch (type.getTypeId())
     {
         case TypeIndex::Date:
-            return static_cast<Int64>(column.getUInt(row)) * millis_in_day;
         case TypeIndex::Date32:
-            return column.getInt(row) * millis_in_day;
+            return 86'400'000;
         case TypeIndex::DateTime:
-            return static_cast<Int64>(column.getUInt(row)) * millis_in_second;
+            return 1'000;
         case TypeIndex::DateTime64:
-        {
-            UInt32 scale = assert_cast<const DataTypeDateTime64 &>(type).getScale();
-            if (scale > 3)
-                return std::nullopt;
-            return column.getInt(row) * static_cast<Int64>(intExp10(3 - scale));
-        }
+            return static_cast<Int64>(intExp10(3 - assert_cast<const DataTypeDateTime64 &>(type).getScale()));
         default:
-            return std::nullopt;
+            UNREACHABLE();
     }
 }
 
@@ -587,10 +562,7 @@ std::optional<VectorWithMemoryTracking<Poco::Dynamic::Var>> encodeToElasticsearc
             }
             case ValueKind::Date:
             {
-                auto millis = toEpochMillis(converted, i, *type);
-                if (!millis)
-                    return std::nullopt;
-                encoded.emplace_back(*millis);
+                encoded.emplace_back(converted.getInt(i) * dateUnitMillis(*type));
                 break;
             }
         }
@@ -599,7 +571,142 @@ std::optional<VectorWithMemoryTracking<Poco::Dynamic::Var>> encodeToElasticsearc
     return encoded;
 }
 
-constexpr UInt64 max_terms_for_pushdown = 1024ul;
+const char * rangeKey(CompareOp op)
+{
+    switch (op)
+    {
+        case CompareOp::Less:
+            return "lt";
+        case CompareOp::LessOrEqual:
+            return "lte";
+        case CompareOp::Greater:
+            return "gt";
+        case CompareOp::GreaterOrEqual:
+            return "gte";
+        case CompareOp::Equal:
+            UNREACHABLE();
+    }
+}
+
+Poco::JSON::Object::Ptr makeTermQuery(const Poco::Dynamic::Var & value, const String & es_query_path)
+{
+    return makeObject("term", makeObject(es_query_path, value));
+}
+
+Poco::JSON::Object::Ptr makeTermsQuery(const VectorWithMemoryTracking<Poco::Dynamic::Var> & values, const String & es_query_path)
+{
+    Poco::JSON::Array::Ptr array = new Poco::JSON::Array;
+    for (const auto & value : values)
+        array->add(value);
+    return makeObject("terms", makeObject(es_query_path, array));
+}
+
+Poco::JSON::Object::Ptr makeRangeQuery(const Poco::JSON::Object::Ptr & bounds, const String & es_query_path)
+{
+    return makeObject("range", makeObject(es_query_path, bounds));
+}
+
+Poco::JSON::Object::Ptr makeDateRangeQuery(std::optional<Int64> gte, std::optional<Int64> lte, const String & es_query_path)
+{
+    Poco::JSON::Object::Ptr bounds = new Poco::JSON::Object;
+    if (gte)
+        bounds->set("gte", *gte);
+    if (lte)
+        bounds->set("lte", *lte);
+    bounds->set("format", String("epoch_millis"));
+    return makeRangeQuery(bounds, es_query_path);
+}
+
+Poco::JSON::Object::Ptr buildValueQuery(const Predicate & predicate, const VectorWithMemoryTracking<Poco::Dynamic::Var> & values, const String & es_query_path)
+{
+    const auto * comparison = std::get_if<ComparisonAtom>(&predicate);
+    Poco::JSON::Object::Ptr query;
+    if (comparison)
+    {
+        if (comparison->op == CompareOp::Equal)
+            query = makeTermQuery(values.front(), es_query_path);
+        else
+            query = makeRangeQuery(makeObject(rangeKey(comparison->op), values.front()), es_query_path);
+    }
+    else
+    {
+        if (values.size() == 1)
+            query = makeTermQuery(values.front(), es_query_path);
+        else
+            query = makeTermsQuery(values, es_query_path);
+    }
+
+    return query;
+}
+
+Poco::JSON::Object::Ptr buildDateQuery(
+    const Predicate & predicate, const VectorWithMemoryTracking<Poco::Dynamic::Var> & values, const IDataType & type, const String & es_query_path)
+{
+    const Int64 unit = dateUnitMillis(type);
+    const auto * comparison = std::get_if<ComparisonAtom>(&predicate);
+
+    if (!comparison || comparison->op == CompareOp::Equal)
+    {
+        if (values.size() == 1)
+        {
+            Int64 value = values.front().extract<Int64>();
+            return makeDateRangeQuery(value - unit, value + unit, es_query_path);
+        }
+
+        Poco::JSON::Array::Ptr conditions = new Poco::JSON::Array;
+        for (const auto & encoded : values)
+        {
+            Int64 value = encoded.extract<Int64>();
+            conditions->add(makeDateRangeQuery(value - unit, value + unit, es_query_path));
+        }
+        return makeShouldQuery(conditions);
+    }
+
+    Int64 value = values.front().extract<Int64>();
+    if (comparison->op == CompareOp::Less || comparison->op == CompareOp::LessOrEqual)
+        return makeDateRangeQuery({}, value + unit, es_query_path);
+    return makeDateRangeQuery(value - unit, {}, es_query_path);
+}
+
+Poco::JSON::Object::Ptr buildQuery(
+    const Predicate & predicate, ValueKind kind, const VectorWithMemoryTracking<Poco::Dynamic::Var> & values, const String & es_query_path, const DataTypePtr & type)
+{
+    if (kind == ValueKind::Date)
+        return buildDateQuery(predicate, values, *type, es_query_path);
+    return buildValueQuery(predicate, values, es_query_path);
+}
+
+TranslatedConjunct translateMetadataFieldAtom(const FieldRef & field_ref, const Predicate & predicate, UInt64 max_terms)
+{
+    const auto * comparison = std::get_if<ComparisonAtom>(&predicate);
+    if (std::holds_alternative<IsNotNullAtom>(predicate) || (comparison && comparison->op != CompareOp::Equal))
+        return {.status = TranslatedConjunct::Status::NotAvailable};
+
+    const auto * values = tryGetPredicateValues(predicate, max_terms);
+    if (!values)
+        return {.status = TranslatedConjunct::Status::NotAvailable};
+
+    auto converted_values = castValuesAccurate(*values, field_ref.type);
+    if (!converted_values)
+        return {.status = TranslatedConjunct::Status::NotAvailable};
+
+    VectorWithMemoryTracking<Poco::Dynamic::Var> encoded_values;
+    encoded_values.reserve(converted_values->size());
+    for (size_t i = 0; i < converted_values->size(); ++i)
+        encoded_values.emplace_back(String(converted_values->getDataAt(i)));
+
+    if (field_ref.source_path == "_id")
+    {
+        Poco::JSON::Array::Ptr ids = new Poco::JSON::Array;
+        for (const auto & value : encoded_values)
+            ids->add(value);
+        return {.translation = makeObject("ids", makeObject("values", ids)), .status = TranslatedConjunct::Status::Superset};
+    }
+
+    if (encoded_values.size() == 1)
+        return {.translation = makeTermQuery(encoded_values.front(), "_index"), .status = TranslatedConjunct::Status::Superset};
+    return {.translation = makeTermsQuery(encoded_values, "_index"), .status = TranslatedConjunct::Status::Superset};
+}
 
 TranslatedConjunct translateAtom(const ActionsDAG::Node * node, const ElasticsearchFieldCatalog & catalog, const NamesAndTypesList & requested_columns, const ContextPtr & context)
 {
@@ -607,8 +714,12 @@ TranslatedConjunct translateAtom(const ActionsDAG::Node * node, const Elasticsea
     if (!canonical_atom)
         return {.status = TranslatedConjunct::Status::NotAvailable};
 
+    const UInt64 max_terms = context->getSettingsRef()[Setting::elasticsearch_pushdown_max_terms];
     const FieldRef & field_ref = canonical_atom->ref_field;
-    auto it = catalog.find(field_ref.source_path) ;
+    if (field_ref.source_path == "_id" || field_ref.source_path == "_index")
+        return translateMetadataFieldAtom(field_ref, canonical_atom->predicate, max_terms);
+
+    auto it = catalog.find(field_ref.source_path);
     if (it == catalog.end())
         return {.status = TranslatedConjunct::Status::NotAvailable};
 
@@ -622,21 +733,20 @@ TranslatedConjunct translateAtom(const ActionsDAG::Node * node, const Elasticsea
 
         query = makeObject("exists", makeObject("field", es_field_info.query_path));
     }
-    else 
+    else
     {
         auto kind = getCompatibleValueKind(field_ref.type, es_field_info.es_type, canonical_atom->predicate);
 
         if (!kind)
             return {.status = TranslatedConjunct::Status::NotAvailable};
-
-        const auto * comparison = std::get_if<ComparisonAtom>(&predicate);
-
-        const ColumnWithTypeAndName & values = comparison ?  comparison->constant : std::get<InSetAtom>(predicate).values;
-
-        if (values.column->size() > max_terms_for_pushdown)
+        else if (*kind == ValueKind::Date && !es_field_info.standard_date_format)
             return {.status = TranslatedConjunct::Status::NotAvailable};
 
-        auto converted_values = castValuesAccurate(values, field_ref.type);
+        const auto * values = tryGetPredicateValues(predicate, max_terms);
+        if (!values)
+            return {.status = TranslatedConjunct::Status::NotAvailable};
+
+        auto converted_values = castValuesAccurate(*values, field_ref.type);
 
         if (!converted_values)
             return {.status = TranslatedConjunct::Status::NotAvailable};
@@ -648,16 +758,19 @@ TranslatedConjunct translateAtom(const ActionsDAG::Node * node, const Elasticsea
 
         if (!encoded_values)
             return {.status = TranslatedConjunct::Status::NotAvailable};
+
+        query = buildQuery(predicate, *kind, *encoded_values, es_field_info.query_path, field_ref.type);
     }
 
     if (es_field_info.may_have_unindexed_values)
         query = wrapWithIgnored(query, es_field_info.query_path);
-    
-    return {.translation = query, status = /*...*/};
+
+    return {.translation = query, .status = TranslatedConjunct::Status::Superset};
 }
 
 TranslatedConjunct translate(const ActionsDAG::Node * node, const ElasticsearchFieldCatalog & catalog, const NamesAndTypesList & requested_columns, const ContextPtr & context)
 {
+    node = node->getWithoutAlias();
     if (node->type != ActionsDAG::ActionType::FUNCTION)
         return {.status = TranslatedConjunct::Status::NotAvailable};
 
@@ -667,40 +780,23 @@ TranslatedConjunct translate(const ActionsDAG::Node * node, const ElasticsearchF
         return {.status = TranslatedConjunct::Status::NotAvailable};
 
     if (name == "and")
-        return translateAnd(node, catalog);
+        return translateAnd(node, catalog, requested_columns, context);
 
     if (name == "or")
-        return translateOr(node, catalog);
+        return translateOr(node, catalog, requested_columns, context);
 
     return translateAtom(node, catalog, requested_columns, context);
 }
 
 }
 
-Poco::JSON::Array::Ptr translateFilter(const ActionsDAG & filter_actions_dag, const ElasticsearchFieldCatalog & catalog, const NamesAndTypesList & requested_columns, const ContextPtr & context)
+Poco::JSON::Object::Ptr translateFilter(
+    const ActionsDAG & filter_actions_dag, const ElasticsearchFieldCatalog & catalog, const NamesAndTypesList & requested_columns, const ContextPtr & context)
 {
-    Poco::JSON::Array::Ptr array_of_conditions;
-    /// 1. Push down negation in ActionsDag
     ActionsDAGWithInversionPushDown filter_with_pushed_negations(filter_actions_dag.getOutputs().front(), context, /* boolean_context */ true);
-
     if (!filter_with_pushed_negations.predicate)
-        return array_of_conditions;
+        return nullptr;
 
-    /// 2. Separate ActionsDag into conjuncts
-    auto conjuncts = ActionsDAG::extractConjunctionAtoms(filter_with_pushed_negations.predicate);
-    /// 3. Walk every conjunct recursively
-    for (const auto & conjunct : conjuncts)
-    {
-        auto translated_conjunct = translate(conjunct, catalog, requested_columns, context);
-
-        if (translated_conjunct.status != TranslatedConjunct::Status::NotAvailable)
-        {
-            if (!array_of_conditions)
-                array_of_conditions = new Poco::JSON::Array;
-
-            array_of_conditions->add(translated_conjunct.translation);
-        }
-    }
-
+    return translate(filter_with_pushed_negations.predicate, catalog, requested_columns, context).translation;
 }
 }

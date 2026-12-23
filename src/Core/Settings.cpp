@@ -10110,6 +10110,14 @@ Allow usage of deprecated error prone window functions (neighbor, runningAccumul
 Default partition strategy for file like engines. Applied only to `CREATE` queries with a path that has no glob or `{_partition_id}` placeholder. A path with `{_partition_id}` always uses `wildcard`. A path with another glob uses no partition strategy and ignores `PARTITION BY`. If this setting is `wildcard` but the path has no `{_partition_id}`, no partition strategy is used; table engines that can not persist this decision in their engine arguments (e.g. `HDFS`) reject such a `CREATE` instead.
 )", 0, \
         {"26.6", "wildcard", "hive", "Change the default partition strategy for file-like table engines (S3, AzureBlobStorage, etc.) from `wildcard` to `hive` when no `partition_strategy` is provided."}) \
+    DECLARE(Bool, elasticsearch_filter_pushdown, true, R"(
+Translate the `WHERE` filter into an Elasticsearch query for the `Elasticsearch` table engine, so that Elasticsearch returns fewer documents. ClickHouse still applies the full filter to the result.
+)", 0, \
+        {"27.1", false, true, "New setting to translate the `WHERE` filter into an Elasticsearch query."}) \
+    DECLARE(UInt64, elasticsearch_pushdown_max_terms, 1024, R"(
+The maximum number of values in an `IN` condition that is translated into an Elasticsearch query by [elasticsearch_filter_pushdown](#elasticsearch_filter_pushdown). An `IN` condition with more values is not sent to Elasticsearch, and only ClickHouse applies it.
+)", 0, \
+        {"27.1", 1024, 1024, "New setting to limit the number of values in an `IN` condition translated into an Elasticsearch query."}) \
     DECLARE(Bool, use_iceberg_partition_pruning, true, R"(
 Use Iceberg partition pruning for Iceberg tables
 )", 0, \

@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <memory>
 #include <optional>
+#include <sstream>
 #include <Columns/ColumnObject.h>
 #include <Columns/IColumn.h>
 #include <Columns/IColumn_fwd.h>
@@ -27,6 +28,7 @@
 #include <Storages/Elasticsearch/ElasticsearchSubcolumnPath.h>
 #include <Storages/Elasticsearch/StorageElasticsearch.h>
 #include <Storages/Elasticsearch/ElasticsearchClient.h>
+#include <Storages/Elasticsearch/ElasticsearchFilterTranslator.h>
 
 #include <Processors/ISource.h>
 #include <Processors/QueryPlan/QueryPlan.h>
@@ -57,12 +59,14 @@
 #include <Storages/StorageFactory.h>
 
 #include <fmt/ranges.h>
+#include <Poco/JSON/Object.h>
 
 namespace DB
 {
 
 namespace Setting
 {
+    extern const SettingsBool elasticsearch_filter_pushdown;
     extern const SettingsBool enable_elasticsearch;
     extern const SettingsBool json_type_escape_dots_in_keys;
     extern const SettingsBool parallelize_output_from_storages;
@@ -197,6 +201,8 @@ private:
     ElasticsearchSourceFilter source_filter;
     ElasticsearchSettings es_settings;
     ElasticsearchConfiguration es_config;
+    ElasticsearchFieldCatalog catalog;
+    String pushed_filter;
     const size_t max_num_streams;
 };
 
@@ -206,9 +212,13 @@ void ReadFromElasticsearch::initializePipeline(QueryPipelineBuilder & pipeline, 
 
     String json_column_name = storage_snapshot->metadata->getColumns().getOrdinary().front().name;
 
+    String query = es_config.query;
+    if (!pushed_filter.empty())
+        query = fmt::format(R"({{"bool":{{"must":[{}],"filter":{}}}}})", es_config.query, pushed_filter);
+
     auto transport = std::make_shared<const ElasticsearchTransport>(es_config, context);
     auto client = std::make_shared<ElasticsearchClient>(
-        std::move(transport), es_config.index, es_config.query, source_filter, es_settings, getFormatSettings(context));
+        std::move(transport), es_config.index, std::move(query), source_filter, es_settings, getFormatSettings(context));
     auto source = std::make_shared<ElasticsearchSource>(std::move(client), source_header, json_column_name);
 
     source->setStorageLimits(query_info.storage_limits);
@@ -241,6 +251,9 @@ void ReadFromElasticsearch::describeActions(FormatSettings & format_settings) co
 
     format_settings.out << prefix << "Source: " << formatSourceFilter(source_filter) << '\n';
 
+    if (!pushed_filter.empty())
+        format_settings.out << prefix << "Pushed filter: " << pushed_filter << '\n';
+
     if (!es_config.named_collection_name.empty())
     {
         format_settings.out << prefix << "Named collection: " << es_config.named_collection_name << '\n';
@@ -256,6 +269,9 @@ void ReadFromElasticsearch::describeActions(JSONBuilder::JSONMap & map) const
 
     map.add("Source", formatSourceFilter(source_filter));
 
+    if (!pushed_filter.empty())
+        map.add("Pushed filter", pushed_filter);
+
     if (!es_config.named_collection_name.empty())
     {
         map.add("Named collection", es_config.named_collection_name);
@@ -265,19 +281,13 @@ void ReadFromElasticsearch::describeActions(JSONBuilder::JSONMap & map) const
     map.add("Query", es_config.query);
 }
 
-struct FieldInfo
-{
-    String path_to_field; /// path to field in ES?
-    String es_type; /// type in ES
-    std::optional<UInt64> ignore_above;
-};
-
 void ReadFromElasticsearch::applyFilters(ActionDAGNodes added_filter_nodes)
 {
     SourceStepWithFilter::applyFilters(std::move(added_filter_nodes));
+    pushed_filter.clear();
 
-    if (!filter_actions_dag)
-        return ;
+    if (!context->getSettingsRef()[Setting::elasticsearch_filter_pushdown] || !filter_actions_dag)
+        return;
 
     const auto & inputs = filter_actions_dag->getInputs();
 
@@ -285,14 +295,14 @@ void ReadFromElasticsearch::applyFilters(ActionDAGNodes added_filter_nodes)
     bool do_pushdown = false;
     for (const auto & input : inputs)
     {
-        auto column = requested_columns.tryGetByName(input->result_name); 
+        auto column = requested_columns.tryGetByName(input->result_name);
 
-        if (!column
+        if (!column)
             continue;
 
         if (column->name == "_index" || column->name == "_id")
             do_pushdown = true;
-    
+
         if (column->isSubcolumn() && isObject(column->getTypeInStorage()))
         {
             need_mapping = true;
@@ -300,21 +310,25 @@ void ReadFromElasticsearch::applyFilters(ActionDAGNodes added_filter_nodes)
         }
 
         if (need_mapping && do_pushdown)
-            break ;
+            break;
     }
 
     if (!do_pushdown)
         return;
 
-    auto transport = std::make_shared<const ElasticsearchTransport>(es_config, context);
-    
-    /// Get ES index catalog
-    ElasticsearchFieldCatalog catalog{}; 
+    if (need_mapping && catalog.empty())
+    {
+        ElasticsearchTransport transport(es_config, context);
+        catalog = fetchElasticsearchFieldCatalog(transport, es_config.index);
+    }
 
-    if (need_mapping)
-        catalog = fetchElasticsearchFieldCatalog(*transport, es_config.index);
+    auto filter = translateFilter(*filter_actions_dag, catalog, requested_columns, context);
+    if (!filter)
+        return;
 
-    auto filter_array = translateFilter(*filter_actions_dag, catalog, context);
+    std::ostringstream out; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
+    filter->stringify(out);
+    pushed_filter = std::move(out).str();
 }
 
 StorageElasticsearch::StorageElasticsearch(
