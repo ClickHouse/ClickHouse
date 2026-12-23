@@ -8,6 +8,7 @@
 #endif
 #include <Common/maskURIPassword.h>
 #include <Common/quoteString.h>
+#include <Common/SipHash.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <base/find_symbols.h>
 #include <Poco/String.h>
@@ -19,7 +20,9 @@
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
+#include <Parsers/ASTQueryParameter.h>
 #include <Parsers/ASTSetQuery.h>
+#include <Parsers/FieldFromAST.h>
 #include <Parsers/IAST.h>
 
 namespace DB
@@ -27,10 +30,22 @@ namespace DB
 
 static constexpr size_t MIN_VALUE_SIZE = 8;
 
+/// The hash of a value to compare with a `SETTINGS` binding: a `FixedString` is padded with zero bytes after substitution.
+static UInt64 bindingHash(std::string_view value)
+{
+    while (value.ends_with('\0'))
+        value.remove_suffix(1);
+    return sipHash64(value.data(), value.size());
+}
+
 void HiddenSecretsCollector::addValue(std::string_view value)
 {
-    if (value.size() >= MIN_VALUE_SIZE && value != HIDDEN_SECRET)
+    if (value == HIDDEN_SECRET)
+        return;
+    if (value.size() >= MIN_VALUE_SIZE)
         values.emplace_back(value);
+    else
+        value_hashes.insert(bindingHash(value));
 }
 
 void HiddenSecretsCollector::addEscaped(const String & value, String (*quote)(std::string_view))
@@ -44,7 +59,10 @@ void HiddenSecretsCollector::addEscaped(const String & value, String (*quote)(st
     const String quoted = quote(value);
     const std::string_view escaped = std::string_view(quoted).substr(1, quoted.size() - 2);
     if (escaped.size() < MIN_VALUE_SIZE)
+    {
+        value_hashes.insert(bindingHash(value));
         return;
+    }
     values.emplace_back(value);
     values.emplace_back(escaped);
 }
@@ -172,8 +190,40 @@ void HiddenSecretsCollector::addMembers(const Field & composite)
     }
 }
 
+/// The AST of a setting value that is not a literal, like `{name:String}` or `disk(...)`.
+static ASTPtr tryGetAST(const Field & field)
+{
+    CustomType custom;
+    if (field.tryGet<CustomType>(custom) && std::string_view(custom.getTypeName()) == FieldFromASTImpl::name)
+        return dynamic_cast<const FieldFromASTImpl &>(custom.getImpl()).ast;
+    return nullptr;
+}
+
+void HiddenSecretsCollector::addParameters(const Field & partly_hidden)
+{
+    const ASTPtr ast = tryGetAST(partly_hidden);
+    if (!ast)
+        return;
+
+    VectorWithMemoryTracking<const IAST *> nodes{ast.get()};
+    while (!nodes.empty())
+    {
+        const IAST * node = nodes.back();
+        nodes.pop_back();
+        if (const auto * parameter = node->as<ASTQueryParameter>())
+            hidden_parameters.insert(parameter->name);
+        for (const auto & child : node->children)
+            nodes.push_back(child.get());
+    }
+}
+
 void HiddenSecretsCollector::add(const Field & hidden)
 {
+    if (const ASTPtr ast = tryGetAST(hidden))
+    {
+        add(*ast);
+        return;
+    }
     addScalar(hidden);
     /// A message can show any member of a composite literal, like `['key']`, on its own.
     addMembers(hidden);
@@ -234,6 +284,12 @@ void HiddenSecretsCollector::add(const IAST & hidden)
     if (const auto * identifier = dynamic_cast<const ASTIdentifier *>(&hidden))
     {
         addIdentifier(*identifier);
+        /// The placeholders of the identifier, like `{name:Identifier}`, that are not substituted yet.
+        for (const auto & child : hidden.children)
+        {
+            if (const auto * parameter = child->as<ASTQueryParameter>())
+                hidden_parameters.insert(parameter->name);
+        }
         return;
     }
 
@@ -257,6 +313,8 @@ void HiddenSecretsCollector::add(const IAST & hidden)
             for (const auto & change : set_query->changes)
                 add(change.value);
         }
+        else if (const auto * parameter = node->as<ASTQueryParameter>())
+            hidden_parameters.insert(parameter->name);
         /// A `JSON` value, like a query parameter, is a string literal cast to `JSON`, and a message can show any of its
         /// members on its own.
         else if (const auto * function = node->as<ASTFunction>(); function && (function->name == "_CAST" || function->name == "CAST"))
@@ -264,6 +322,31 @@ void HiddenSecretsCollector::add(const IAST & hidden)
         for (const auto & child : node->children)
             nodes.push_back(child.get());
     }
+}
+
+bool HiddenSecretsCollector::hidesBinding(const String & name, std::string_view value)
+{
+    if (hidden_parameters.contains(name))
+        return true;
+    for (; hashed_values < values.size(); ++hashed_values)
+        value_hashes.insert(bindingHash(values[hashed_values]));
+    return value_hashes.contains(bindingHash(value));
+}
+
+String formatHidingSecrets(const IAST & ast, IAST::FormatSettings settings, HiddenSecretsCollector & hidden_secrets)
+{
+    settings.show_secrets = false;
+    settings.hidden_secrets = &hidden_secrets;
+    WriteBufferFromOwnString buf;
+    ast.format(buf, settings);
+    if (!hidden_secrets.has_visible_binding || (hidden_secrets.values.empty() && hidden_secrets.value_hashes.empty()
+        && hidden_secrets.hidden_parameters.empty()))
+        return buf.str();
+
+    hidden_secrets.has_visible_binding = false;
+    WriteBufferFromOwnString second_buf;
+    ast.format(second_buf, settings);
+    return second_buf.str();
 }
 
 Strings HiddenSecretsCollector::extractValues() &&
