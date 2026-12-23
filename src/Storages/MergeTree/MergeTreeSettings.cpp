@@ -487,6 +487,11 @@ The number of buckets for JSON shared data serialization in Wide parts. Works wi
 The maximum allowed value is 256.
 )", 0, \
         {"25.8", 32, 32, "Add a setting to control number of buckets for shared data in JSON serialization in wide parts"}) \
+    DECLARE(NonZeroUInt64, object_shared_data_max_paths_in_statistics, 10000, R"(
+The maximum number of paths from the shared data of a JSON column kept in the statistics of a data part: the most frequent ones with their number of values.
+Merges use these statistics to choose the paths that are stored as separate dynamic subcolumns.
+)", 0, \
+        {"27.1", 10000, 10000, "New setting to control the number of shared data paths in the statistics of JSON columns"}) \
     DECLARE(NonZeroUInt64, object_shared_data_target_chunk_rows, 8192, R"(
 Target number of rows per chunk during `advanced_chunked` JSON shared data serialization.
 This is not a hard limit: if the last chunk would be smaller than half the target, it is merged with the previous chunk,
@@ -1051,6 +1056,7 @@ Maximum estimated memory retained by a text index builder before flushing a temp
     DECLARE(TextIndexPostingListCodec, text_index_posting_list_codec, TextIndexPostingListCodec::PFor, R"(
 Default posting list codec for text indexes. One of `none`, `bitpacking`, `pfor`.
 Can be overridden by explicit `posting_list_codec` index argument.
+A text index with `support_phrase_search = 1` cannot use `none`, because phrase search needs a posting list codec.
 )", 0, \
         {"26.11", "none", "pfor", "Use the `pfor` posting list codec for text indexes by default"}, \
         {"26.6", "none", "none", "New setting"}) \
@@ -1605,10 +1611,16 @@ It is useful for multi-tenant, temporary, and demo services.
 If true, data from INSERT query is stored in queue and later flushed to
 table in background.
 )", 0) \
-    DECLARE(Bool, add_implicit_sign_column_constraint_for_collapsing_engine, false, R"(
-If true, adds an implicit constraint for the `sign` column of a CollapsingMergeTree
-or VersionedCollapsingMergeTree table to allow only valid values (`1` and `-1`).
-)", 0) \
+    DECLARE(Bool, add_implicit_sign_column_constraint_for_collapsing_engine, true, R"(
+If true, inserts into a CollapsingMergeTree or VersionedCollapsingMergeTree table
+reject rows whose `sign` column is not `1` or `-1`.
+)", 0, \
+        {"27.1", false, true, "Reject invalid values of the sign column on insert by default, also with `optimize_on_insert = 0` and for VersionedCollapsingMergeTree. The check fails with `INCORRECT_DATA`, like the insert-time merge, instead of `VIOLATED_CONSTRAINT`."}) \
+    DECLARE(Bool, add_implicit_is_deleted_column_constraint_for_replacing_engine, true, R"(
+If true, inserts into a ReplacingMergeTree table reject rows whose `is_deleted`
+column is not `0` or `1`. A part with another value cannot be merged.
+)", 0, \
+        {"27.1", false, true, "New setting to reject invalid values of the is_deleted column on insert, also with `optimize_on_insert = 0`."}) \
     DECLARE(Milliseconds, sleep_before_commit_local_part_in_replicated_table_ms, 0, R"(
 For testing. Do not change it.
 )", 0) \
