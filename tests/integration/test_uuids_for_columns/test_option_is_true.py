@@ -1,3 +1,5 @@
+import uuid
+
 import pytest
 
 from helpers.client import QueryRuntimeException
@@ -1927,7 +1929,7 @@ def test_create_as_table_after_disabling(started_cluster):
         )
         node_1.query(
             "CREATE TABLE uuid_tf_url_source (x UInt8) "
-            "AS url(uuid_tf_url_collection, structure = 'x UInt8 COLUMN_UUID ''44444444-4444-4444-8444-444444444444''')"
+            "AS url(uuid_tf_url_collection, 'structure' = 'x UInt8 COLUMN_UUID ''44444444-4444-4444-8444-444444444444''')"
         )
         url_source_uuid = column_uuid(node_1, "uuid_tf_url_source", "x")
         assert url_source_uuid != "00000000-0000-0000-0000-000000000000"
@@ -1999,6 +2001,47 @@ def test_create_as_table_after_disabling(started_cluster):
             ).strip()
             == "1"
         )
+
+        default_payload = (
+            "c1 String DEFAULT noSuchFunction(1) "
+            "COLUMN_UUID '11111111-1111-4111-8111-111111111111'"
+        )
+        default_payload_sql = default_payload.replace("'", "''")
+        node_1.query("DROP DATABASE IF EXISTS uuid_values_default_review")
+        node_1.query("CREATE DATABASE uuid_values_default_review ENGINE = Memory")
+        try:
+            node_1.query(
+                "CREATE TABLE uuid_values_default_review.t AS "
+                f"values('{default_payload_sql}', 'second')"
+            )
+            assert (
+                node_1.query(
+                    "SELECT count(), countIf(c1 = "
+                    f"'{default_payload_sql}'), countIf(c1 = 'second') "
+                    "FROM uuid_values_default_review.t"
+                ).strip()
+                == "2\t1\t1"
+            )
+            rendered_default = node_1.query(
+                "SHOW CREATE TABLE uuid_values_default_review.t FORMAT TSVRaw"
+            )
+            assert "noSuchFunction(1)" in rendered_default
+            node_1.query("DROP TABLE IF EXISTS uuid_values_default_review.copy")
+            node_1.query(
+                rendered_default.replace(
+                    "uuid_values_default_review.t", "uuid_values_default_review.copy"
+                )
+            )
+            assert (
+                node_1.query(
+                    "SELECT count(), countIf(c1 = "
+                    f"'{default_payload_sql}'), countIf(c1 = 'second') "
+                    "FROM uuid_values_default_review.copy"
+                ).strip()
+                == "2\t1\t1"
+            )
+        finally:
+            node_1.query("DROP DATABASE IF EXISTS uuid_values_default_review")
 
         node_1.query("DROP TABLE IF EXISTS uuid_tf_function_copy")
         node_1.query("CREATE TABLE uuid_tf_function_copy AS uuid_tf_function_source")
@@ -2412,3 +2455,67 @@ def test_table_function_structure_column_uuid_disabled(started_cluster):
     zero_uuids(node_1.query("SELECT uuid FROM system.columns WHERE table = 'uuid_tf_structure_remote_copy'"))
     node_1.query("DROP TABLE IF EXISTS uuid_tf_structure_remote_copy SYNC")
     node_1.query("DROP TABLE IF EXISTS uuid_tf_structure_stored SYNC")
+
+
+def test_alter_duplicate_column_uuid_does_not_leak_database(started_cluster):
+    """
+    An unprivileged user must get the same access error for Atomic, Memory and absent databases,
+    not a duplicate-UUID error that depends on the target database's UUID support.
+    """
+    user = "uuid_alter_unprivileged"
+    explicit_uuid = "77777777-7777-4777-8777-777777777777"
+    atomic_db = "uuid_alter_access_atomic"
+    memory_db = "uuid_alter_access_memory"
+    missing_db = "uuid_alter_access_missing"
+
+    node_1.query(f"DROP USER IF EXISTS {user}")
+    node_1.query(f"CREATE USER {user} IDENTIFIED WITH no_password")
+    try:
+        for db, engine in ((atomic_db, "Atomic"), (memory_db, "Memory")):
+            node_1.query(f"DROP DATABASE IF EXISTS {db}")
+            node_1.query(f"CREATE DATABASE {db} ENGINE = {engine}")
+            node_1.query(f"CREATE TABLE {db}.t (x UInt8) ENGINE = Memory")
+
+        for db in (atomic_db, memory_db, missing_db):
+            query = (
+                f"ALTER TABLE {db}.t "
+                f"ADD COLUMN a UInt8 COLUMN_UUID '{explicit_uuid}', "
+                f"ADD COLUMN b UInt8 COLUMN_UUID '{explicit_uuid}'"
+            )
+            error = node_1.query_and_get_error(query, user=user)
+            assert "ACCESS_DENIED" in error, (db, error)
+            assert "BAD_ARGUMENTS" not in error, (db, error)
+    finally:
+        node_1.query(f"DROP DATABASE IF EXISTS {atomic_db}")
+        node_1.query(f"DROP DATABASE IF EXISTS {memory_db}")
+        node_1.query(f"DROP USER IF EXISTS {user}")
+
+
+def test_iceberg_refresh_preserves_column_uuid(started_cluster):
+    """
+    An ordinary INSERT refreshes the data-lake schema metadata. The explicit identity of a
+    surviving column must remain unchanged after that refresh and after a later read.
+    """
+    explicit_uuid = "88888888-8888-4888-8888-888888888888"
+    table = f"uuid_iceberg_refresh_{uuid.uuid4().hex[:8]}"
+    path = f"/var/lib/clickhouse/user_files/{table}/"
+
+    node_1.query(f"DROP TABLE IF EXISTS {table} SYNC")
+    try:
+        node_1.query(
+            f"CREATE TABLE {table} (x Int32 COLUMN_UUID '{explicit_uuid}') "
+            f"ENGINE = IcebergLocal('{path}')"
+        )
+        assert column_uuid(node_1, table, "x") == explicit_uuid
+
+        node_1.query(
+            f"INSERT INTO {table} VALUES (1)",
+            settings={"allow_insert_into_iceberg": 1},
+        )
+        assert column_uuid(node_1, table, "x") == explicit_uuid
+
+        assert node_1.query(f"SELECT x FROM {table}").strip() == "1"
+        assert column_uuid(node_1, table, "x") == explicit_uuid
+    finally:
+        node_1.query(f"DROP TABLE IF EXISTS {table} SYNC")
+        node_1.exec_in_container(["bash", "-c", f"rm -rf '{path}'"])
