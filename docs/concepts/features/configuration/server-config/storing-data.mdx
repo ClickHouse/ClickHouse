@@ -900,7 +900,7 @@ Example of disk configuration:
 
 ### Using local cache {#using-local-cache}
 
-A `cache` disk wraps an object-storage disk, such as S3, Azure, or `web`, and stores cached data on the local filesystem. It cannot wrap an ordinary `local` disk or an `encrypted` wrapper. Define the underlying disk before the cache disk.
+A `cache` disk wraps an object-storage disk, such as S3, Azure, or `web`, and stores cached data on the local filesystem. Define the underlying disk before the cache disk. A `cache` disk cannot wrap an `encrypted` wrapper or a `local` disk. For a `local` disk, [configure `filesystem_cache` inside the disk definition](#filesystem-cache-for-a-local-disk).
 
 Recommended configuration for current versions:
 
@@ -960,19 +960,19 @@ Historical configuration for versions `22.3`–`22.7` only. Do not use these `da
 </clickhouse>
 ```
 
-File Cache **disk configuration settings** (common settings):
+**Filesystem cache configuration**
 
-These settings should be defined in the disk configuration section. This table lists commonly used cache-disk knobs, not every key accepted from config. Runtime values and the full setting list are in [`system.filesystem_cache_settings`](/reference/system-tables/filesystem_cache_settings).
+Set these options directly on a `cache` disk or inside `filesystem_cache` on a `local` disk. To see the effective configuration, query [`system.filesystem_cache_settings`](/reference/system-tables/filesystem_cache_settings).
 
 | Parameter                             | Type    | Default    | Description                                                                                                                                                                                  |
 |---------------------------------------|---------|------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `path`                                | String  | -          | **Required**. Cache directory. Relative paths resolve under `filesystem_caches_path`, or `<path>/caches/` when unset. If `filesystem_caches_path` is configured, absolute paths must also be inside it.                                                                                                                              |
+| `path`                                | String  | -          | **Required**. Cache directory. Relative paths resolve under `filesystem_caches_path`, or `<path>/caches/` when unset. For a `cache` disk, absolute paths must also be inside `filesystem_caches_path` when configured. |
 | `max_size`                            | Size    | -          | Maximum cache size in bytes or readable format (e.g., `10Gi`). **Required unless** `max_size_ratio_to_total_space` is set; the two cannot be set together. Files are evicted using the policy from `cache_policy` (SLRU by default) when the limit is reached. Supports `ki`, `Mi`, `Gi` formats (since v22.10). |
 | `max_size_ratio_to_total_space`       | Double  | -          | Alternative to `max_size`: fraction of total disk space used as the cache size, in `(0, 1]`. **Required unless** `max_size` is set. Cannot be specified together with `max_size`. |
 | `cache_policy`                        | Enum    | `SLRU`     | Cache eviction policy. Possible values: `LRU`, `SLRU` (default), `SLRU_OVERCOMMIT`, `LRU_OVERCOMMIT`. Overcommit policies require a build with distributed-cache support and cannot be combined with `use_split_cache` (startup rejects both cases).                               |
 | `slru_size_ratio`                     | Double  | `0.6`      | For `SLRU` / `SLRU_OVERCOMMIT`, ratio of protected cache to probationary cache.                                                                                                                                                    |
 | `reserve_granularity`                 | Size    | `4Mi`      | When reserving space for a file-segment download, reserve at least this many bytes ahead (capped at the file-segment size). `0` reserves exactly the requested size.                                                               |
-| `cache_on_write_operations`           | Boolean | `false`    | Enables write-through cache for `INSERT` queries and background merges. Also requires `enable_filesystem_cache_on_write_operations=true` in the settings used by the write operation.                                      |
+| `cache_on_write_operations`           | Boolean | `false` for `cache`; `true` for `local` with `filesystem_cache` | Populate the cache as files are written. The write operation must also have `enable_filesystem_cache_on_write_operations = 1`. |
 | `cache_hits_threshold`                | Integer | `0`        | Deprecated; has no effect.                                                                                                                          |
 | `enable_bypass_cache_with_threshold`  | Boolean | `false`    | Skips cache for large read ranges.                                                                                                                                                           |
 | `bypass_cache_threshold`              | Size    | `256Mi`    | Read range size that triggers cache bypass (requires `enable_bypass_cache_with_threshold`).                                                                                                  |
@@ -982,10 +982,10 @@ These settings should be defined in the disk configuration section. This table l
 | `load_metadata_threads`               | Integer | `16`       | Number of threads for loading cache metadata at startup.                                                                                                                                     |
 | `background_cleanup_threads`          | UInt64  | `8`        | Maximum number of background cleanup threads. The cleanup removes each key which has no file segments left: the key from the cache metadata, its directory on disk together with any files which the cache does not know, and then the key prefix directory and the user directory if they became empty. It also removes the empty key directories found at server startup. One thread always runs; the others are started when cleanup tasks pile up and stop when none is left. |
 | `background_cleanup_elements_per_thread` | UInt64  | `1000`     | One more cleanup thread is started when the number of keys waiting for cleanup reaches this value multiplied by the number of running cleanup threads.                                          |
-| `background_download_threads`         | UInt64  | `5`        | Number of threads for background download of file segments. `0` disables background download.                                                                                                |
-| `background_download_queue_size_limit` | UInt64 | `5000`    | Maximum number of segments waiting in the background download queue. `0` means no limit (the queue is not disabled). Background download itself is disabled only when `background_download_threads` is `0`. |
+| `background_download_threads`         | UInt64  | `5`        | Number of threads for background downloads. `0` disables them. Reads from a `local` disk never schedule background downloads. |
+| `background_download_queue_size_limit` | UInt64 | `5000`    | Maximum number of segments waiting in the background download queue. `0` means no limit. |
 | `background_download_max_file_segment_size` | Size | `4Mi` | Alignment-rounded threshold for how far a segment is prefetched in the background. The download size is rounded up to `boundary_alignment`, so this is not a hard cap (for example `1Mi` with `boundary_alignment` `4Mi` still downloads `4Mi`). |
-| `load_metadata_asynchronously`        | Boolean | `false`    | Load cache metadata asynchronously on server startup.                                                                                                                                        |
+| `load_metadata_asynchronously`        | Boolean | `false`    | Load cache metadata asynchronously at startup. A `local` disk with `filesystem_cache` requires `false`. |
 | `use_real_disk_size`                  | Boolean | `false`    | Accounts cache reservations in filesystem block-aligned units instead of reserved bytes. This approximates the reservation footprint on disk but is not the exact allocated size; it affects `current_size` of this cache in `system.filesystem_cache_settings`. The process-wide `FilesystemCacheSize` metric and the eviction-size profile events are summed over all caches, so they uniformly reflect the reservation footprint only when all caches use the same mode. The per-segment `size` in `system.filesystem_cache` remains the logical range size; use `downloaded_size` for bytes written to a partial segment. Restart is required to change this setting. |
 | `use_split_cache`                     | Boolean | `false`    | Use separation of files to system/data. Not supported with `SLRU_OVERCOMMIT` or `LRU_OVERCOMMIT`.                                                                                                         |
 | `split_cache_ratio`                   | Double | `0.1`    | Ratio of system segment to total size of cache for split_cache.                                                                                                                                     |
@@ -994,7 +994,7 @@ These settings should be defined in the disk configuration section. This table l
 
 ### Filesystem cache for a local disk {#filesystem-cache-for-a-local-disk}
 
-A disk of type `local` can carry its own filesystem cache, configured as a nested `filesystem_cache` section in the disk definition in server configuration. This is intended for a slower local disk (for example an EBS volume) whose hot data should be served from a faster local disk (for example ephemeral NVMe instance storage), without changing how the data itself is stored: part files keep their plain local layout, so an existing volume needs no data migration, unlike switching the disk to `local_blob_storage`.
+To serve frequently read data from a faster volume, add `filesystem_cache` to a `local` disk in the server configuration. For example, you can keep `MergeTree` parts on an EBS volume and cache frequently read ranges on local NVMe storage. Existing files stay in place and need no migration.
 
 ```xml
 <clickhouse>
@@ -1013,36 +1013,42 @@ A disk of type `local` can carry its own filesystem cache, configured as a neste
 </clickhouse>
 ```
 
-The section accepts the same settings as a cache disk (see the table above); `path` and `max_size` (or `max_size_ratio_to_total_space`) are required, and the cache path must not lie inside the disk path or vice versa. The cache is named after the disk, so it appears under that name in `system.filesystem_cache` and can be dropped with `SYSTEM DROP FILESYSTEM CACHE`.
+Specify a cache `path` and exactly one of `max_size` or `max_size_ratio_to_total_space`. The data and cache directories must be separate; neither can contain the other. Define the cache in server configuration only. SQL definitions such as `disk(type = local, ...)` cannot include `filesystem_cache`.
 
-The cache is write-through by default: `INSERT`, merges, mutations and replica fetches populate it as they write files. Set `<cache_on_write_operations>0</cache_on_write_operations>` in `filesystem_cache` for read-through only. To bypass the cache for a query, set `enable_filesystem_cache = 0` for reads or `enable_filesystem_cache_on_write_operations = 0` for writes. Background download is disabled. `CHECK TABLE` verifies the original local files.
+**Write-through is enabled by default in this example.** Reads populate the cache on misses. `INSERT`, merges, mutations and replica fetches can also populate it as they write new files. Appends and files with the `.tmp` extension skip write-through. `CHECK TABLE` reads the original local files.
 
-Restart the server after adding or removing `filesystem_cache`. Local disks require synchronous cache metadata loading (`load_metadata_asynchronously = 0`).
+If large merges evict frequently read data, set `<cache_on_write_operations>0</cache_on_write_operations>` inside `filesystem_cache` to populate the cache only on reads. Restart the server after adding or removing `filesystem_cache` or changing this disk option. To control an individual query, use the [query settings](#file-cache-query-profile-settings) below. A query's settings do not control subsequent background merges or replica fetches.
 
-Cache keys use the device and inode numbers. If you replace or modify files outside ClickHouse or while the cache is disabled, start with an empty cache directory before serving reads again. Losing the cache contents does not affect the original data.
+Cache keys use the device and inode numbers. If you replace or modify files outside ClickHouse or while the disk's `filesystem_cache` section is absent, start with an empty cache directory before serving reads again. Losing the cache contents does not affect the original data.
 
-The cache cannot be defined for a disk created from SQL with `disk(type = local, ...)`.
+The cache takes the disk's name. For the example above, inspect the disk option and the current session setting with:
+
+```sql
+SELECT cache_name, cache_on_write_operations, current_size, max_size
+FROM system.filesystem_cache_settings
+WHERE cache_name = 'ebs';
+
+SELECT getSetting('enable_filesystem_cache_on_write_operations');
+```
 
 ## File Cache Query/Profile Settings {#file-cache-query-profile-settings}
 
 | Setting                                                       | Type    | Default                 | Description                                                                                                                                                    |
 |---------------------------------------------------------------|---------|-------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| `enable_filesystem_cache`                                     | Boolean | `true`                  | Enables/disables cache usage per query, even when using a `cache` disk type.                                                                                   |
-| `read_from_filesystem_cache_if_exists_otherwise_bypass_cache` | Boolean | `false`                 | When enabled, uses cache only if data exists; new data won't be cached.                                                                                        |
-| `enable_filesystem_cache_on_write_operations`                 | Boolean | `true`                  | Enables write-through cache. Requires `cache_on_write_operations` in cache config.                                                                             |
+| `enable_filesystem_cache`                                     | Boolean | `true`                  | Set to `0` to bypass the filesystem cache for reads. This does not disable write-through. |
+| `read_from_filesystem_cache_if_exists_otherwise_bypass_cache` | Boolean | `false`                 | Read cached ranges when available and read misses from the source without adding them to the cache. |
+| `enable_filesystem_cache_on_write_operations`                 | Boolean | `true`                  | Set to `0` to skip write-through for this operation. Setting it to `1` only enables write-through if the disk also has `cache_on_write_operations = 1`. |
 | `enable_filesystem_cache_log`                                 | Boolean | `false`                 | Enables detailed cache usage logging to `system.filesystem_cache_log`.                                                                                         |
-| `filesystem_cache_allow_background_download`                  | Boolean | `true`                  | Allows partially downloaded segments to be finished in the background. Disable to keep downloads in the foreground for the current query/session.             |
+| `filesystem_cache_allow_background_download`                  | Boolean | `true`                  | Allow background downloads of partially read segments from remote storage. Has no effect on `local` disks. |
 
-<Warning>
-Cache configuration settings and cache query settings correspond to the latest ClickHouse version, 
-for earlier versions something might not be supported.
-</Warning>
+If you upgrade from a version where `enable_filesystem_cache_on_write_operations` defaulted to `0`, existing `cache` disks with `cache_on_write_operations = 1` can start caching writes. Set `enable_filesystem_cache_on_write_operations = 0` in the relevant settings profile to retain the previous behavior.
 
 #### Cache system tables {#cache-system-tables-file-cache}
 
 | Table Name                    | Description                                         | Requirements                                  |
 |-------------------------------|-----------------------------------------------------|-----------------------------------------------|
 | `system.filesystem_cache`     | Displays the current state of the filesystem cache. | None                                          |
+| `system.filesystem_cache_settings` | Shows the configuration and current size of each cache. | None |
 | `system.filesystem_cache_log` | Provides detailed cache usage statistics per query. | Requires `enable_filesystem_cache_log = true` |
 
 #### Cache commands {#cache-commands-file-cache}

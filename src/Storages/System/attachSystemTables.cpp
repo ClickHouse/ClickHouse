@@ -3462,7 +3462,7 @@ entries.bytes:    [133223]
 )DOCS_MD");
     attachNoDescription<StorageSystemFilesystemCache>(context, system_database, "filesystem_cache", R"DOCS_MD(
 .description
-Contains information about all entries inside filesystem cache for remote objects.
+Lists file segments in the filesystem cache, including those cached from local disks and remote storage.
 )DOCS_MD");
     attachNoDescription<StorageSystemFilesystemCacheSettings>(context, system_database, "filesystem_cache_settings", R"DOCS_MD(
 .description

@@ -655,7 +655,7 @@ last_error_trace:    [100506790044914,100506534488542,100506409937998,1005064099
 
 inline constexpr char SYSTEM_LOG_DOCUMENTATION_FILESYSTEM_CACHE_LOG[] = R"DOCS_MD(
 .description
-Contains a history of all events occurred with filesystem cache for objects on a remote filesystem.
+Records filesystem cache reads and write-through events for local disks and remote storage when `enable_filesystem_cache_log` is enabled.
 
 It is safe to truncate or drop this table at any time.
 )DOCS_MD";

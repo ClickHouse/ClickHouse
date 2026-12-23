@@ -9589,21 +9589,20 @@ How long the initiator of a `*Cluster` table function or of parallel replicas ov
 )", 0, \
         {"26.10", 0, 0, "New setting"}) \
     DECLARE(Bool, enable_filesystem_cache, true, R"(
-Use the filesystem cache for reads when configured, including on local disks. Set to `0` to bypass the cache for a query.
+Use the filesystem cache for reads when configured, including on local disks. Set to `0` to bypass the cache for reads. Write-through is controlled separately by `enable_filesystem_cache_on_write_operations`.
 )", 0) \
     DECLARE(String, filesystem_cache_name, "", R"(
 Filesystem cache name to use for stateless table engines or data lakes
 )", 0, \
         {"24.10", "", "", "Filesystem cache name to use for stateless table engines or data lakes"}) \
     DECLARE(Bool, enable_filesystem_cache_on_write_operations, true, R"(
-Populate the filesystem cache on writes when `cache_on_write_operations` is enabled for the disk. This disk option defaults to `true` for a `local` disk with a nested `filesystem_cache` and `false` for a `cache` disk.
-See ["Using local cache"](/concepts/features/configuration/server-config/storing-data#using-local-cache) for more details.
+Populate the filesystem cache on writes when the disk also enables `cache_on_write_operations`. That disk option defaults to `1` for a [local disk with a nested filesystem cache](/concepts/features/configuration/server-config/storing-data#filesystem-cache-for-a-local-disk) and `0` for a [cache disk](/concepts/features/configuration/server-config/storing-data#using-local-cache).
 
-Cloud default value: `1`.
+Set `enable_filesystem_cache_on_write_operations = 0` to skip write-through without disabling reads from the cache.
 )", 0, \
         {"26.12", false, true, "Enable the write-through filesystem cache by default. It still requires `cache_on_write_operations` on the cache disk."}) \
     DECLARE(Bool, enable_filesystem_cache_log, false, R"(
-Allows to record the filesystem caching log for each query
+Record filesystem cache reads and write-through events for the query in `system.filesystem_cache_log`.
 )", 0) \
     DECLARE(Bool, filesystem_cache_verbose_logging, false, R"(
 Emit `TEST`-level log messages for every filesystem cache buffer refill (state of the read, remaining size to read, bytes read). Only for debugging: the messages are formatted once per read, so enabling it on a query that does many small cached reads adds a large amount of logging overhead. The messages are only visible when the log level is `test` anyway (see `send_logs_level`).
@@ -9614,10 +9613,10 @@ Use the filesystem cache as a temporary buffer for data that is not in it: a mis
 )", EXPERIMENTAL, \
         {"26.11", false, false, "New experimental setting."}) \
     DECLARE(Bool, read_from_filesystem_cache_if_exists_otherwise_bypass_cache, false, R"(
-Allow to use the filesystem cache in passive mode - benefit from the existing cache entries, but don't put more entries into the cache. If you set this setting for heavy ad-hoc queries and leave it disabled for short real-time queries, this will allows to avoid cache threshing by too heavy queries and to improve the overall system efficiency.
+Read cached ranges when available and fetch missing ranges from the source without adding them to the cache. Enable this for large, infrequent scans to avoid evicting data used by recurring queries.
 )", 0) \
     DECLARE(Bool, throw_on_error_from_cache_on_write_operations, false, R"(
-Ignore error from cache when caching on write operations (INSERT, merges)
+Propagate exceptions from write-through caching to the write operation. By default, ClickHouse logs the exception and stops caching the file. If the local cache runs out of space, ClickHouse skips caching even when this setting is enabled.
 )", 0) \
     DECLARE(UInt64, filesystem_cache_segments_batch_size, 20, R"(
 Limit on size of a single batch of file segments that a read buffer can request from cache. Too low value will lead to excessive requests to cache, too large may slow down eviction from cache
