@@ -206,6 +206,14 @@ bool isNonS3StorageType(DatabaseDataLakeStorageType storage_type)
         || storage_type == DatabaseDataLakeStorageType::HDFS;
 }
 
+bool hasExplicitGoogleCredentials(const DatabaseDataLakeSettings & settings)
+{
+    return !settings[DatabaseDataLakeSetting::google_service_account_key].value.empty()
+        || !settings[DatabaseDataLakeSetting::google_adc_client_id].value.empty()
+        || !settings[DatabaseDataLakeSetting::google_adc_client_secret].value.empty()
+        || !settings[DatabaseDataLakeSetting::google_adc_refresh_token].value.empty();
+}
+
 /// The checks of the catalog definition that need no connection, so they also run where building the catalog is deferred.
 void throwIfCatalogDefinitionInvalid(const DatabaseDataLakeSettings & settings, bool has_storage_credentials_collection)
 {
@@ -220,6 +228,14 @@ void throwIfCatalogDefinitionInvalid(const DatabaseDataLakeSettings & settings, 
         case DatabaseDataLakeCatalogType::ICEBERG_BIGLAKE:
             if (settings[DatabaseDataLakeSetting::google_adc_credentials_file].changed)
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "reading google credentials from file is deprecated");
+            /// `StorageS3Configuration::fromAST` switches to Google OAuth for the data files too,
+            /// so requests would silently ignore the keys of the collection.
+            if (has_storage_credentials_collection && hasExplicitGoogleCredentials(settings))
+                throw Exception(
+                    ErrorCodes::BAD_ARGUMENTS,
+                    "An S3 named collection cannot be combined with `google_service_account_key` or Google ADC credentials "
+                    "(`google_adc_client_id`, `google_adc_client_secret`, `google_adc_refresh_token`) in a BigLake catalog "
+                    "because both supply credentials for the data files");
             return;
         case DatabaseDataLakeCatalogType::PAIMON_REST:
             if (!settings[DatabaseDataLakeSetting::catalog_credential].value.empty())
@@ -418,23 +434,19 @@ void DatabaseDataLake::validateSettings(bool is_fresh_definition)
     }
 
     if (settings[DatabaseDataLakeSetting::catalog_type].value == DB::DatabaseDataLakeCatalogType::ICEBERG_BIGLAKE
-        && settings[DatabaseDataLakeSetting::disk].changed)
+        && settings[DatabaseDataLakeSetting::disk].changed && hasExplicitGoogleCredentials(settings))
     {
         /// The Google credentials of a BigLake catalog are also the credentials of its tables' data files, and they
         /// reach the tables through `StorageS3Configuration::fromAST` only (see `applyCatalogSpecificConfiguration`).
         /// A table built on a disk takes the disk's own credentials instead (`fromDisk`), so the user-supplied
         /// credentials would silently apply to the catalog but not to the data. Refuse the combination.
-        const bool has_google_credentials = !settings[DatabaseDataLakeSetting::google_service_account_key].value.empty()
-            || !settings[DatabaseDataLakeSetting::google_adc_client_id].value.empty()
-            || !settings[DatabaseDataLakeSetting::google_adc_client_secret].value.empty()
-            || !settings[DatabaseDataLakeSetting::google_adc_refresh_token].value.empty();
         /// Only fresh definitions are refused: a stored one (replayed at server startup or re-attached with a short
         /// `ATTACH DATABASE` after `DETACH`) must still load, so it keeps the previous behavior (the data files are
         /// read with the credentials of the disk).
-        if (has_google_credentials && !is_fresh_definition)
+        if (!is_fresh_definition)
             LOG_WARNING(log, "The `disk` setting of a BigLake catalog is combined with Google credentials: the data files "
                 "are read with the credentials of the disk, not with the credentials of the catalog");
-        else if (has_google_credentials)
+        else
             throw Exception(
                 ErrorCodes::BAD_ARGUMENTS,
                 "The `disk` setting cannot be combined with `google_service_account_key` or the Google ADC credentials "
@@ -2998,6 +3010,7 @@ Without `storage_endpoint`, ClickHouse checks the endpoint supplied with the tab
 For `CREATE TABLE` without a path, ClickHouse checks `storage_endpoint`, the catalog's `s3.endpoint` or, if neither is set, the location derived from the namespace before asking the catalog to create the table.
 Set `storage_endpoint` explicitly if the collection locks `url` to an endpoint that the catalog returns only after creation.
 The `disk` setting is incompatible with an S3 named collection because a disk supplies its own credentials.
+BigLake uses explicit Google credentials for data files as well as the catalog. When using an S3 named collection, leave `google_service_account_key`, `google_adc_client_id`, `google_adc_client_secret` and `google_adc_refresh_token` empty.
 The keys of other kinds of authentication (`role_arn`, `no_sign_request`, `use_environment_credentials` and similar) are not supported and cause an exception.
 The credentials are used for the tables stored on S3, and replace the credentials vended by the catalog. A table on another storage cannot be read with them and causes an exception.
 

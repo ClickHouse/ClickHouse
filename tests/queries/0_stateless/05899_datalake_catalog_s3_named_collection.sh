@@ -64,6 +64,31 @@ echo "An S3 named collection with a disk"
 create_collection "access_key_id = 'key', secret_access_key = 'secret'"
 check_create_database_error "BAD_ARGUMENTS" 'disk` setting cannot be combined' "disk = 'default'"
 
+# Explicit BigLake credentials also authenticate data requests. Reject the conflict before parsing
+# the service account key (otherwise INCORRECT_DATA) and on full ATTACH, which defers catalog access.
+echo "An S3 named collection with BigLake"
+$CLICKHOUSE_CLIENT --ast_fuzzer_runs 0 --allow_database_iceberg 1 -m -q "
+    CREATE DATABASE ${DB_NAME} ENGINE = DataLakeCatalog('http://localhost:1/iceberg', ${NC_NAME})
+        SETTINGS catalog_type = 'biglake', warehouse = 'gs://bucket', google_service_account_key = 'not a json'; -- { serverError BAD_ARGUMENTS }
+    ATTACH DATABASE ${DB_NAME} ENGINE = DataLakeCatalog('http://localhost:1/iceberg', ${NC_NAME})
+        SETTINGS catalog_type = 'biglake', warehouse = 'gs://bucket',
+            google_adc_client_id = 'id', google_adc_client_secret = 'secret', google_adc_refresh_token = 'token'; -- { serverError BAD_ARGUMENTS }
+    ATTACH DATABASE ${DB_NAME} ENGINE = DataLakeCatalog('http://localhost:1/iceberg', ${NC_NAME})
+        SETTINGS catalog_type = 'biglake', warehouse = 'gs://bucket', google_adc_refresh_token = 'token'; -- { serverError BAD_ARGUMENTS }
+
+    -- A project ID alone does not set credentials for the data files.
+    ATTACH DATABASE ${DB_NAME} ENGINE = DataLakeCatalog('http://localhost:1/iceberg', ${NC_NAME})
+        SETTINGS catalog_type = 'biglake', warehouse = 'gs://bucket', google_project_id = 'project';
+    SELECT count() FROM system.databases WHERE name = '${DB_NAME}';
+    DROP DATABASE ${DB_NAME} SYNC;
+
+    ATTACH DATABASE ${DB_NAME} ENGINE = DataLakeCatalog('http://localhost:1/iceberg')
+        SETTINGS catalog_type = 'biglake', warehouse = 'gs://bucket',
+            google_adc_client_id = 'id', google_adc_client_secret = 'secret', google_adc_refresh_token = 'token';
+    SELECT count() FROM system.databases WHERE name = '${DB_NAME}';
+    DROP DATABASE ${DB_NAME} SYNC;
+" || exit 1
+
 echo "The database protects its collection before and after reattachment"
 $CLICKHOUSE_CLIENT --ast_fuzzer_runs 0 --allow_database_iceberg 1 --check_named_collection_dependencies 1 -m -q "
     ATTACH DATABASE ${DB_NAME} ENGINE = DataLakeCatalog('http://localhost:1/catalog', ${NC_NAME})

@@ -10,4 +10,7 @@ A collection with the environment credentials
 OK
 An S3 named collection with a disk
 OK
+An S3 named collection with BigLake
+1
+1
 The database protects its collection before and after reattachment
