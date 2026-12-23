@@ -64,20 +64,6 @@ XMLConfiguration::XMLConfiguration(Poco::XML::InputSource* pInputSource, char de
 }
 
 
-XMLConfiguration::XMLConfiguration(std::istream& istr):
-	_delim('.')
-{
-	load(istr);
-}
-
-
-XMLConfiguration::XMLConfiguration(std::istream& istr, char delim):
-	_delim(delim)
-{
-	load(istr);
-}
-
-
 XMLConfiguration::XMLConfiguration(const std::string& path):
 	_delim('.')
 {
@@ -143,13 +129,6 @@ void XMLConfiguration::load(Poco::XML::InputSource* pInputSource)
 }
 
 
-void XMLConfiguration::load(std::istream& istr)
-{
-	Poco::XML::InputSource src(istr);
-	load(&src);	
-}
-
-
 void XMLConfiguration::load(const std::string& path)
 {
 	Poco::XML::InputSource src(Poco::XML::toXMLString(path));
@@ -199,12 +178,12 @@ void XMLConfiguration::save(const std::string& path) const
 }
 
 
-void XMLConfiguration::save(std::ostream& ostr) const
+void XMLConfiguration::saveToString(std::string& str) const
 {
 	Poco::XML::DOMWriter writer;
 	writer.setNewLine("\n");
 	writer.setOptions(Poco::XML::XMLWriter::PRETTY_PRINT);
-	writer.writeNode(ostr, _pDocument);
+	writer.writeNodeToString(str, _pDocument);
 }
 
 
@@ -214,9 +193,9 @@ void XMLConfiguration::save(Poco::XML::DOMWriter& writer, const std::string& pat
 }
 
 
-void XMLConfiguration::save(Poco::XML::DOMWriter& writer, std::ostream& ostr) const
+void XMLConfiguration::saveToString(Poco::XML::DOMWriter& writer, std::string& str) const
 {
-	writer.writeNode(ostr, _pDocument);
+	writer.writeNodeToString(str, _pDocument);
 }
 
 

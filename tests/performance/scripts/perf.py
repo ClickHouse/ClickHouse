@@ -289,8 +289,8 @@ parser.add_argument(
     "--code-placement-runs",
     type=int,
     default=0,
-    help="After the measured runs of an SQL query, run it this many more times on each server with a few "
-    "hardware counters and nothing else, and as many times with the CPU profiler only. The reruns that "
+    help="After the measured runs of an SQL query, run it this many more times on each server with each of "
+    "six hardware counters alone, and as many times with the CPU profiler only. The reruns that "
     "confirm a change ask for it: ci/jobs/scripts/perf/code_placement.py reads these runs to tell "
     "whether the two servers do the same work with the same machine code.",
 )
@@ -349,7 +349,8 @@ parser.add_argument(
     default=None,
     help="Create the plain MergeTree tables of the test as Iceberg tables of this "
     "kind instead (see iceberg_engine.py). The rewrite formats each CREATE TABLE "
-    "with `clickhouse format` of the last --binary.",
+    "with `clickhouse format` of the last --binary. The setup statements run in "
+    "one thread, so that every server gets the same data files.",
 )
 parser.add_argument(
     "--result-digest",
@@ -409,20 +410,23 @@ reportStageEnd("start")
 
 test_name = os.path.splitext(os.path.basename(args.file[0].name))[0]
 
-# The runs of --code-placement-runs, as (name in the query id, settings). Each kind is separate: the
-# counters must not count the profiler, and the samples must be of a run that nothing else slows down.
-# The counters are few enough to be counted all the time: with the full list (`metrics_perf_events_enabled`
-# alone) each of them is counted a fraction of the time and scaled, which is too noisy to compare.
-# Keep the names in sync with ci/jobs/scripts/perf/code_placement.py.
+# The runs of --code-placement-runs, as (name in the query id, settings). Each kind is separate: a counter must
+# not count the profiler, and the samples must be of a run that nothing else slows down. Each counter has a run of
+# its own: a machine can have fewer free counters than six, and then each counter of a run is counted a part of the
+# time and scaled, which is too noisy to compare.
+# Keep the names in sync with `COUNTERS` in ci/jobs/scripts/perf/code_placement.py.
+CODE_PLACEMENT_COUNTERS = [
+    "PerfInstructions",
+    "PerfCPUCycles",
+    "PerfBranchInstructions",
+    "PerfBranchMisses",
+    "PerfStalledCyclesFrontend",
+    "PerfStalledCyclesBackend",
+]
 CODE_PLACEMENT_RUN_KINDS = [
-    (
-        "counters",
-        {
-            "metrics_perf_events_enabled": 1,
-            "metrics_perf_events_list": "PerfInstructions,PerfCPUCycles,PerfBranchInstructions,"
-            "PerfBranchMisses,PerfStalledCyclesFrontend,PerfStalledCyclesBackend",
-        },
-    ),
+    (counter, {"metrics_perf_events_enabled": 1, "metrics_perf_events_list": counter})
+    for counter in CODE_PLACEMENT_COUNTERS
+] + [
     ("cpu", {"query_profiler_cpu_time_period_ns": 500000, "query_profiler_real_time_period_ns": 0}),
 ]
 # A short query is repeated under the same query id until a run with the CPU profiler took this long on the
@@ -1042,15 +1046,27 @@ WRITE_KEYWORDS = {
     "CREATE", "DROP", "RENAME", "EXCHANGE", "ATTACH", "DETACH", "KILL",
     "BACKUP", "RESTORE",
 }
+
+
+def statement_writes(s):
+    keyword = first_keyword(s)
+    # `WITH ... INSERT` and `... PARALLEL WITH <statement>` hide a write behind the first keyword.
+    return (
+        keyword in WRITE_KEYWORDS
+        or (keyword == "WITH" and re.search(r"\bINSERT\b", s, re.IGNORECASE) is not None)
+        or re.search(r"\bPARALLEL\s+WITH\b", s, re.IGNORECASE) is not None
+    )
+
+
+def query_writes(q):
+    """Whether running a measured query can change what its next run reads."""
+    return q["kind"] != "sql" or any(statement_writes(s) for s in q["statements"])
+
+
 stop_merges = (
     args.stop_merges
     and root.attrib.get("keep_merges_running", "0") in ("0", "false", "")
-    and all(
-        q["kind"] == "sql"
-        and not any(first_keyword(s) in WRITE_KEYWORDS for s in q["statements"])
-        for q in test_queries
-        if not q["disabled"]
-    )
+    and not any(query_writes(q) for q in test_queries if not q["disabled"])
 )
 
 reportStageEnd("before-connect")
@@ -1446,13 +1462,18 @@ if not args.use_existing_tables:
             print(f"Temporary tables are not allowed in performance tests: '{q}'", file=sys.stderr)
             sys.exit(1)
 
+    # The settings of the setup statements, on top of the settings of the connection.
+    setup_settings = {}
+    if args.table_engine:
+        # Every server fills its own tables, and gets the same data files only from a fill in one thread.
+        setup_settings.update(iceberg_engine.SETUP_SETTINGS)
+    if coverage:
+        setup_settings["max_execution_time"] = 0
+
     def do_create(connection, index, queries):
         for q, tolerate_on_reference in queries:
             try:
-                if coverage:
-                    connection.execute(q, settings={"max_execution_time": 0})
-                else:
-                    connection.execute(q)
+                connection.execute(q, settings=setup_settings)
                 print(f"create\t{index}\t{connection.last_query.elapsed}\t{tsv_escape(q)}")
             except Exception:
                 # Failures on any server other than the reference (connection 0), or of setup queries without the opt-out, stay fatal.
@@ -1600,6 +1621,8 @@ for query_index in queries_to_run:
         query_display_name = f"{query_display_name[:1000]}...({query_index})"
 
     print(f"display-name\t{query_index}\t{tsv_escape(query_display_name)}")
+    if not query_writes(q_item):
+        print(f"read-only\t{query_index}")
 
     if coverage:
         def execute_coverage_query(run):

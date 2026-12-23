@@ -16,7 +16,7 @@
 #include <Storages/NamedCollectionsHelpers.h>
 #include <Common/escapeForFileName.h>
 
-#include <boost/range/adaptor/map.hpp>
+#include <ranges>
 
 namespace DB
 {
@@ -128,7 +128,7 @@ void TableFunctionMergeTreeIndex::parseArguments(const ASTPtr & ast_function, Co
         {
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "Unexpected arguments '{}' for table function '{}'",
-                fmt::join(params | boost::adaptors::map_keys, ","), getName());
+                fmt::join(params | std::views::keys, ","), getName());
         }
     }
 
@@ -279,6 +279,7 @@ mergeTreeIndex(database, table [, with_marks = true] [, with_minmax = true])
 | `with_minmax` | Whether include min-max index to the result.      |
 
 Resolving the structure of the result, for example with `DESCRIBE`, requires the `SHOW COLUMNS` privilege on the source table, and reading from it requires `SELECT` on the columns being read.
+A key expression column needs `SELECT` on the columns it is computed from, and the marks columns need `SELECT` on all physical columns of the table.
 
 ## Returned value {#returned-value}
 
