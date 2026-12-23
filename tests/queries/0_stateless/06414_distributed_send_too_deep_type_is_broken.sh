@@ -46,5 +46,5 @@ function run_case()
 }
 
 run_case dist dst "background_insert_batch = 0"
-# In batch mode the split setting sends the files of a failed batch one by one, so only the bad one is broken.
+# The same through the batch sender.
 run_case dist_batch dst_batch "background_insert_batch = 1, background_insert_split_batch_on_failure = 1"

@@ -151,6 +151,7 @@ bool DataTypeFactory::isTypeNameTooDeep(const String & type_name)
     /// The answer depends only on the name, and values of one type repeat it on every row.
     thread_local std::unordered_set<String> shallow_type_names;
     static constexpr size_t max_shallow_type_names = 256;
+    static constexpr size_t max_shallow_type_name_size = 1024;
     if (shallow_type_names.contains(type_name))
         return false;
 
@@ -169,8 +170,9 @@ bool DataTypeFactory::isTypeNameTooDeep(const String & type_name)
         throw;
     }
 
+    /// Kept by the thread across queries, so only short names are remembered.
+    if (type_name.size() <= max_shallow_type_name_size)
     {
-        /// Kept by the thread across queries.
         ServerOwnedMemoryScope not_charged_to_the_query;
         if (shallow_type_names.size() >= max_shallow_type_names)
             shallow_type_names.clear();
