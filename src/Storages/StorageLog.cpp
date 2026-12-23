@@ -57,7 +57,7 @@
 #include <algorithm>
 #include <chrono>
 
-#include <boost/range/adaptor/map.hpp>
+#include <ranges>
 
 
 #define DBMS_STORAGE_LOG_DATA_FILE_EXTENSION ".bin"
@@ -131,8 +131,6 @@ protected:
     Chunk generate() override;
 
 private:
-    NameAndTypePair getColumnOnDisk(const NameAndTypePair & column) const;
-
     /// Returns the cache key for the SubstreamsCache and DeserializeStatesCache.
     /// All columns from the same Nested group must share the same cache
     /// so that shared substreams (like Nested array offsets) are read only once
@@ -155,7 +153,7 @@ private:
 
     struct Stream
     {
-        Stream(const DiskPtr & disk, const String & data_path, size_t offset, size_t file_size, bool limited_by_file_size, ReadSettings read_settings_)
+        Stream(const DiskPtr & disk, const String & data_path, size_t offset, size_t file_size, bool limited_by_file_size, const ReadSettings & read_settings_)
         {
             plain = disk->readFile(data_path, read_settings_.adjustBufferSize(file_size));
 
@@ -197,23 +195,6 @@ private:
     void checkArrayOffsets(const IColumn & column, const String & column_name) const;
     bool isFinished();
 };
-
-NameAndTypePair LogSource::getColumnOnDisk(const NameAndTypePair & column) const
-{
-    const auto & storage_columns = storage->columns_with_collected_nested;
-
-    /// A special case when we read subcolumn of shared offsets of Nested.
-    /// E.g. instead of requested column "n.arr1.size0" we must read column "n.size0" from disk.
-    auto name_in_storage = column.getNameInStorage();
-    if (column.getSubcolumnName() == "size0" && Nested::isSubcolumnOfNested(name_in_storage, storage_columns))
-    {
-        auto nested_name_in_storage = Nested::splitName(name_in_storage).first;
-        auto new_name = Nested::concatenateName(nested_name_in_storage, column.getSubcolumnName());
-        return storage_columns.getColumnOrSubcolumn(GetColumnsOptions::All, new_name);
-    }
-
-    return column;
-}
 
 String LogSource::getCacheKey(const NameAndTypePair & name_and_type_on_disk) const
 {
@@ -272,28 +253,27 @@ void LogSource::fillPhysicalColumns(Columns & result_columns, size_t max_rows_to
     std::unordered_map<String, ISerialization::SubstreamsCache> caches;
     std::unordered_map<String, ISerialization::SubstreamsDeserializeStatesCache> deserialize_states_caches;
 
-    /// First, read prefixes for all physical columns/subcolumns.
+    /// First, read prefixes for all physical columns/subcolumns. The sizes of a Nested member are its group's shared
+    /// offsets already: every member writes them to the same stream.
     for (const auto & name_and_type : physical_columns)
     {
-        auto name_and_type_on_disk = getColumnOnDisk(name_and_type);
-        auto cache_key = getCacheKey(name_and_type_on_disk);
-        readPrefix(name_and_type_on_disk, caches[cache_key], deserialize_states_caches[cache_key]);
+        auto cache_key = getCacheKey(name_and_type);
+        readPrefix(name_and_type, caches[cache_key], deserialize_states_caches[cache_key]);
     }
 
     /// Second, read the data of all physical columns/subcolumns.
     for (const auto & name_type : physical_columns)
     {
         MutableColumnPtr column;
-        auto name_type_on_disk = getColumnOnDisk(name_type);
 
         try
         {
-            column = name_type_on_disk.type->createColumn(*IDataType::getSerialization(name_type_on_disk));
-            readData(name_type_on_disk, column, max_rows_to_read, caches[getCacheKey(name_type_on_disk)]);
+            column = name_type.type->createColumn(*IDataType::getSerialization(name_type));
+            readData(name_type, column, max_rows_to_read, caches[getCacheKey(name_type)]);
         }
         catch (Exception & e)
         {
-            e.addMessage("while reading column " + name_type_on_disk.name + " at " + fullPath(storage->disk, storage->table_path));
+            e.addMessage("while reading column " + name_type.name + " at " + fullPath(storage->disk, storage->table_path));
             throw;
         }
 
@@ -551,7 +531,7 @@ void LogSink::consume(Chunk & chunk)
     auto block = getHeader().cloneWithColumns(chunk.getColumns());
     metadata_snapshot->check(block, true);
 
-    for (auto & stream : streams | boost::adaptors::map_values)
+    for (auto & stream : streams | std::views::values)
         stream.written = false;
 
     for (size_t i = 0; i < block.columns(); ++i)
@@ -568,7 +548,7 @@ void LogSink::onFinish()
     if (done)
         return;
 
-    for (auto & stream : streams | boost::adaptors::map_values)
+    for (auto & stream : streams | std::views::values)
         stream.written = false;
 
     ISerialization::SerializeBinaryBulkSettings settings;
@@ -584,7 +564,7 @@ void LogSink::onFinish()
     }
 
     /// Finish write.
-    for (auto & stream : streams | boost::adaptors::map_values)
+    for (auto & stream : streams | std::views::values)
         stream.finalize();
     streams.clear();
 
@@ -835,8 +815,8 @@ StorageLog::StorageLog(
 VirtualColumnsDescription StorageLog::createVirtuals()
 {
     VirtualColumnsDescription desc;
-    desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    desc.addEphemeral("_database", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_database", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
     return desc;
 }
 

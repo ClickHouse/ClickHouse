@@ -1,6 +1,7 @@
 #include <Interpreters/HashJoin/HashJoinResult.h>
 #include <Interpreters/castColumn.h>
 #include <Columns/ColumnReplicated.h>
+#include <Columns/ColumnString.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <Common/memcpySmall.h>
 #include <base/sanitizer_defs.h>
@@ -23,8 +24,8 @@ static void correctNullabilityInplace(ColumnWithTypeAndName & column, bool nulla
     {
         /// We have to replace values masked by NULLs with defaults.
         if (column.column)
-            if (const auto * nullable_column = checkAndGetColumn<ColumnNullable>(&*column.column))
-                column.column = JoinCommon::filterWithBlanks(column.column, nullable_column->getNullMapColumn().getData(), true);
+            if (const auto * nullable_column = checkAndGetColumn<ColumnNullable>(&*column.column); nullable_column && nullable_column->hasNullMap())
+                column.column = JoinCommon::filterWithBlanks(column.column, *nullable_column->tryGetNullMapData(), true);
 
         JoinCommon::removeColumnNullability(column);
     }
@@ -401,9 +402,46 @@ HashJoinResult::HashJoinResult(
 
 HashJoinResult::~HashJoinResult() = default;
 
-static size_t getAvgBytesPerRow(const Block & block)
+/// The bytes of the column's rows if materialized, at most its nested column, which every chunk cut from the block shares.
+/// Only `String` and `LowCardinality` rows are summed: for other types `byteSizeAt` can walk the elements of the row.
+static size_t getReplicatedColumnBytes(const ColumnReplicated & column)
 {
-    return block.allocatedBytes() / std::max<size_t>(1, block.rows());
+    const auto & nested = column.getNestedColumn();
+    const size_t nested_bytes = nested->allocatedBytes();
+    const size_t rows = column.size();
+    if (rows >= nested->size())
+        return nested_bytes;
+    if (nested->valuesHaveFixedSize())
+        return std::min(nested_bytes, nested->sizeOfValueIfFixed() * rows);
+
+    const auto * nullable = checkAndGetColumn<ColumnNullable>(nested.get());
+    const IColumn & values = nullable ? nullable->getNestedColumn() : *nested;
+    if (!values.lowCardinality() && !checkAndGetColumn<ColumnString>(&values))
+        return nested_bytes;
+
+    size_t bytes = 0;
+    for (size_t row = 0; row < rows && bytes < nested_bytes; ++row)
+        bytes += column.byteSizeAt(row);
+    return std::min(nested_bytes, bytes);
+}
+
+size_t HashJoinResult::getAvgBytesPerRow(const Block & block)
+{
+    const size_t rows = block.rows();
+    if (rows == 0)
+        return 0;
+
+    size_t bytes = 0;
+    for (const auto & column : block)
+    {
+        if (!column.column)
+            continue;
+        if (const auto * replicated = typeid_cast<const ColumnReplicated *>(column.column.get()))
+            bytes += getReplicatedColumnBytes(*replicated);
+        else
+            bytes += column.column->allocatedBytes();
+    }
+    return bytes / rows;
 }
 
 /// Per-row bytes of the right keys appendRightColumns copies from the left.
@@ -475,8 +513,7 @@ IJoinResult::JoinResultBlock HashJoinResult::next()
     if (next_row == 0 && properties.max_joined_block_bytes && !offsets.empty() && offsets.back() > offsets.size())
         copied_right_keys_bytes_per_row = getCopiedRightKeysBytesPerRow(scattered_block->getSourceBlock(), properties);
 
-    size_t avg_bytes_per_row = properties.avg_joined_bytes_per_row + getAvgBytesPerRow(scattered_block->getSourceBlock())
-        + copied_right_keys_bytes_per_row;
+    size_t avg_bytes_per_row = properties.avg_joined_bytes_per_row + properties.avg_left_bytes_per_row + copied_right_keys_bytes_per_row;
     size_t max_joined_block_bytes = properties.max_joined_block_bytes;
     /// Charge the dictionary values once per chunk or one per row, whichever allows the bigger chunk.
     if (max_joined_block_bytes && properties.joined_dictionary_bytes_per_row)
@@ -496,12 +533,11 @@ IJoinResult::JoinResultBlock HashJoinResult::next()
     {
         /// Note: need_filter flag cannot be replaced with !added_columns.need_filter.empty()
         /// This is because e.g. for ALL LEFT JOIN filter is used to replace non-matched right keys to defaults.
-        if (properties.need_filter)
+        if (lazy_output.gather_selected_rows)
+            scattered_block->gather(std::move(matched_rows), properties.enable_lazy_columns_indexing);
+        else if (properties.need_filter)
             scattered_block->filter(std::span<UInt64>{matched_rows});
-        if (properties.enable_lazy_columns_indexing)
-            scattered_block->filterBySelectorLazily();
-        else
-            scattered_block->filterBySelector();
+        scattered_block->filterBySelector(properties.enable_lazy_columns_indexing);
 
         current_row_state.emplace(GenerateCurrentRowState{
             .block = std::move(*scattered_block).getSourceBlock(),
@@ -511,7 +547,6 @@ IJoinResult::JoinResultBlock HashJoinResult::next()
             .columns = std::move(columns),
             .offsets = std::move(offsets),
             .filter = std::move(filter),
-            .matched_rows = std::span<UInt64>{matched_rows},
             .is_last = true,
             .state_row_limit = limit_rows_per_key,
             .state_bytes_limit = limit_bytes_per_key,
@@ -522,6 +557,7 @@ IJoinResult::JoinResultBlock HashJoinResult::next()
         return {std::move(block), next_block_ptr, !current_row_state.has_value()};
     }
 
+    chassert(!properties.need_filter);
     const size_t prev_offset = next_row ? offsets[static_cast<ssize_t>(next_row) - 1] : 0;
     size_t num_rhs_rows = offsets[static_cast<ssize_t>(next_row + num_lhs_rows) - 1] - prev_offset;
 
@@ -565,15 +601,10 @@ IJoinResult::JoinResultBlock HashJoinResult::next()
     }
 
     IColumn::Filter partial_filter;
-    std::span<UInt64> partial_matched_rows;
     if (!filter.empty())
     {
         partial_filter.resize(num_lhs_rows);
         memcpySmallAllowReadWriteOverflow15(partial_filter.data(), filter.data() + next_row, num_lhs_rows);
-        const auto old_selector_it = next_matched_rows_it;
-        while (next_matched_rows_it < matched_rows.size() && matched_rows[next_matched_rows_it] < next_row + num_lhs_rows)
-            ++next_matched_rows_it;
-        partial_matched_rows = std::span<UInt64>{&matched_rows[old_selector_it], &matched_rows[next_matched_rows_it]};
     }
 
     const auto row_ref_start = next_row_ref;
@@ -622,15 +653,7 @@ IJoinResult::JoinResultBlock HashJoinResult::next()
         }
     }
 
-
-    /// Note: need_filter flag cannot be replaced with !added_columns.need_filter.empty()
-    /// This is because e.g. for ALL LEFT JOIN filter is used to replace non-matched right keys to defaults.
-    if (properties.need_filter)
-        current_scattered_block.filter(partial_matched_rows);
-    if (properties.enable_lazy_columns_indexing)
-        current_scattered_block.filterBySelectorLazily();
-    else
-        current_scattered_block.filterBySelector();
+    current_scattered_block.filterBySelector(properties.enable_lazy_columns_indexing);
 
     current_row_state.emplace(GenerateCurrentRowState{
         .block = std::move(current_scattered_block).getSourceBlock(),
@@ -640,7 +663,6 @@ IJoinResult::JoinResultBlock HashJoinResult::next()
         .columns = std::move(rhs_columns),
         .offsets = std::move(partial_offsets),
         .filter = std::move(partial_filter),
-        .matched_rows = partial_matched_rows,
         .is_last = is_last,
         .state_row_limit = limit_rows_per_key,
         .state_bytes_limit = limit_bytes_per_key,

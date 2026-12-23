@@ -35,7 +35,9 @@ import { ExperimentalBadge } from "/snippets/ar/components/ExperimentalBadge/Exp
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "25.10"},{"label": "0"},{"label": "إعداد تجريبي جديد"}]}]} />
 
-إعادة كتابة تعبيرات مثل &#39;x IN subquery&#39; على هيئة JOIN. قد يكون هذا مفيدًا لتحسين الاستعلام بالكامل باستخدام إعادة ترتيب JOIN.
+إعادة كتابة تعبيرات مثل &#39;x IN subquery&#39; على هيئة ربط. قد يكون هذا مفيدًا لتحسين الاستعلام بالكامل باستخدام إعادة ترتيب الربط.
+
+يصبح الاستعلام الفرعي عندئذٍ جزءًا من خطة تنفيذ الاستعلام كأنه جدول مربوط: فلا يشارك `IN` في تحليل المفتاح الأساسي ولا في القراءة بالترتيب، ولا يُحافَظ على ترتيب الصفوف.
 
 ## rewrite_intersect_except_distinct_to_join {#rewrite_intersect_except_distinct_to_join}
 

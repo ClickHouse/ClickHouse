@@ -52,11 +52,73 @@ Resource configuration can be targeted with a specific host or RDS cluster ARN.
 It's the preferred choice for Postgres CDC ingesting data from an RDS cluster.
 
 To set up PrivateLink with VPC resource:
-1. Create a resource gateway
-2. Create a resource configuration
-3. Create a resource share
+1. Configure security groups
+2. Create a resource gateway
+3. Create a resource configuration
+4. Create a resource share
 
 <Steps>
+<Step title="Configure security groups" id="configure-security-groups">
+
+Traffic from ClickPipes reaches your database in two hops: ClickPipes → resource gateway → database.
+The resource gateway opens a new connection to your database from its own network interfaces, so the database sees the resource gateway's IP address as the source, not ClickPipes'.
+Two security groups check that connection, and both must allow it:
+
+| Security group | Direction | Protocol and port | Destination or source |
+|---|---|---|---|
+| Resource gateway security group | Outbound | TCP `<DB_PORT>` | Database security group, or the database subnet CIDRs |
+| Database security group | Inbound | TCP `<DB_PORT>` | Resource gateway security group, or the resource gateway subnet CIDRs |
+
+`<DB_PORT>` is the port your database listens on, for example `5432` for Postgres, `3306` for MySQL, or `27017` for MongoDB.
+Security groups are stateful, so you don't need rules for the return traffic.
+
+<Note>
+A resource gateway's security group controls only outbound traffic from the resource gateway to your resources. You don't need inbound rules on it for ClickPipes.
+A new security group allows all outbound traffic by default. If you keep that rule, the resource gateway can already reach your database; to restrict it, replace it with the outbound rule above.
+For more information, see the [AWS documentation](https://docs.aws.amazon.com/vpc/latest/privatelink/resource-gateway.html#resource-gateway-security-groups).
+</Note>
+
+You can configure security groups from the [AWS console](https://docs.aws.amazon.com/vpc/latest/userguide/creating-security-groups.html) or with the following commands.
+
+Create a security group for the resource gateway:
+
+```bash
+aws ec2 create-security-group \
+    --vpc-id <VPC_ID> \
+    --group-name <RESOURCE_GATEWAY_SG_NAME> \
+    --description "ClickPipes resource gateway"
+```
+
+The output will contain a security group ID, which you will need for the next step.
+
+Allow outbound traffic from the resource gateway to your database:
+
+```bash
+aws ec2 authorize-security-group-egress \
+    --group-id <RESOURCE_GATEWAY_SG_ID> \
+    --ip-permissions 'IpProtocol=tcp,FromPort=<DB_PORT>,ToPort=<DB_PORT>,UserIdGroupPairs=[{GroupId=<DB_SG_ID>}]'
+```
+
+Allow inbound traffic to your database from the resource gateway:
+
+```bash
+aws ec2 authorize-security-group-ingress \
+    --group-id <DB_SG_ID> \
+    --protocol tcp \
+    --port <DB_PORT> \
+    --source-group <RESOURCE_GATEWAY_SG_ID>
+```
+
+<Note>
+If your resource gateway or database subnets use custom network ACLs, they must also allow this traffic.
+Network ACLs are stateless, so on the database subnets allow inbound TCP `<DB_PORT>` and outbound TCP `1024-65535` for the return traffic.
+</Note>
+
+<Tip>
+If a ClickPipe using a VPC resource fails with `dial error: timeout`, check both security groups.
+Allowing `<DB_PORT>` on the resource gateway security group alone isn't enough: the database security group must also allow inbound traffic from the resource gateway.
+</Tip>
+</Step>
 <Step title="Create a resource gateway" id="create-resource-gateway">
 
 Resource gateway is the point that receives traffic for specified resources in your VPC.
@@ -69,13 +131,13 @@ For each VPC endpoint (each Reverse Private Endpoint), AWS requires a consecutiv
 If this requirement isn't met, Reverse Private Endpoint will transition to a failed state.
 </Note>
 
-You can create a resource gateway from the [AWS console](https://docs.aws.amazon.com/vpc/latest/privatelink/create-resource-gateway.html) or with the following command:
+You can create a resource gateway from the [AWS console](https://docs.aws.amazon.com/vpc/latest/privatelink/create-resource-gateway.html) or with the following command, using the resource gateway security group from the [previous step](#configure-security-groups):
 
 ```bash
 aws vpc-lattice create-resource-gateway \
     --vpc-identifier <VPC_ID> \
     --subnet-ids <SUBNET_IDS> \
-    --security-group-ids <SG_IDs> \
+    --security-group-ids <RESOURCE_GATEWAY_SG_ID> \
     --name <RESOURCE_GATEWAY_NAME>
 ```
 
@@ -153,8 +215,8 @@ The output will contain a Resource-Share ARN, which you will need to set up a Cl
 
 You're ready to [create a ClickPipe with Reverse private endpoint](#creating-clickpipe) using VPC resource. You will need to:
 - Set `VPC endpoint type` to `VPC Resource`.
-- Set `Resource configuration ID` to the ID of the Resource-Configuration created in step 2.
-- Set `Resource share ARN` to the ARN of the Resource-Share created in step 3.
+- Set `Resource configuration ID` to the ID of the Resource-Configuration created in step 3.
+- Set `Resource share ARN` to the ARN of the Resource-Share created in step 4.
 
 For more details on PrivateLink with VPC resource, see [AWS documentation](https://docs.aws.amazon.com/vpc/latest/privatelink/privatelink-access-resources.html).
 </Step>
@@ -181,6 +243,10 @@ Follow our [MSK setup guide for ClickPipes](/resources/support-center/knowledge-
 [VPC endpoint service](https://docs.aws.amazon.com/vpc/latest/privatelink/privatelink-share-your-services.html) is another approach to share your data source with ClickPipes.
 It requires setting up a NLB (Network Load Balancer) in front of your data source
 and configuring the VPC endpoint service to use the NLB.
+
+<Note>
+Some managed services create the VPC endpoint service for you, so you don't have to set up an NLB or an endpoint service yourself. For MongoDB Atlas, follow the [AWS PrivateLink setup guide for MongoDB ClickPipes](/resources/support-center/knowledge-base/cloud-services/aws-privatelink-setup-for-mongodb-clickpipes#mongodb-atlas).
+</Note>
 
 VPC endpoint service can be [configured with a private DNS](https://docs.aws.amazon.com/vpc/latest/privatelink/manage-dns-names.html), that will be accessible in a ClickPipes VPC.
 AWS PrivateLink managed private DNS is not always a viable option:

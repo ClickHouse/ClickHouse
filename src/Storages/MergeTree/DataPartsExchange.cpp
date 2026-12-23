@@ -146,7 +146,7 @@ std::string Service::getId(const std::string & node_id) const
     return getEndpointId(node_id);
 }
 
-void Service::processQuery(const HTMLForm & params, ReadBufferPtr body, WriteBuffer & out, HTTPServerResponse & response)
+void Service::processQuery(const String &, const HTMLForm & params, ReadBufferPtr body, WriteBuffer & out, HTTPServerResponse & response)
 {
     // nothing to read from body
     body.reset();
@@ -165,7 +165,7 @@ void Service::processQuery(const HTMLForm & params, ReadBufferPtr body, WriteBuf
 
     LOG_TRACE(log, "Sending part {}", part_name);
 
-    static const auto test_delay = data.getContext()->getConfigRef().getUInt64("test.data_parts_exchange.delay_before_sending_part_ms", 0);
+    static const auto test_delay = data.getContext()->getConfigRefSlow().getUInt64("test.data_parts_exchange.delay_before_sending_part_ms", 0);
     if (test_delay)
         randomDelayForMaxMilliseconds(test_delay, log, "DataPartsExchange: Before sending part");
 
