@@ -18,6 +18,7 @@
 #include <Common/CurrentThread.h>
 #include <Common/ServerOwnedMemory.h>
 #include <Interpreters/Context.h>
+#include <unordered_set>
 
 
 namespace DB
@@ -147,6 +148,12 @@ bool DataTypeFactory::isTypeNameTooDeep(const String & type_name)
     if (type_name.find('(') == std::string::npos)
         return false;
 
+    /// The answer depends only on the name, and values of one type repeat it on every row.
+    thread_local std::unordered_set<String> shallow_type_names;
+    static constexpr size_t max_shallow_type_names = 256;
+    if (shallow_type_names.contains(type_name))
+        return false;
+
     ParserDataType parser;
     String error;
     const char * pos = type_name.data();
@@ -160,6 +167,14 @@ bool DataTypeFactory::isTypeNameTooDeep(const String & type_name)
         if (e.code() == ErrorCodes::TOO_DEEP_AST || e.code() == ErrorCodes::TOO_DEEP_RECURSION)
             return true;
         throw;
+    }
+
+    {
+        /// Kept by the thread across queries.
+        ServerOwnedMemoryScope not_charged_to_the_query;
+        if (shallow_type_names.size() >= max_shallow_type_names)
+            shallow_type_names.clear();
+        shallow_type_names.insert(type_name);
     }
     return false;
 }
