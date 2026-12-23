@@ -2732,7 +2732,11 @@ FormatSettings StorageURL::getFormatSettingsFromArgs(const StorageFactory::Argum
 }
 
 size_t StorageURL::evalArgsAndCollectHeaders(
-    ASTs & url_function_args, HTTPHeaderEntries & header_entries, const ContextPtr & context, bool evaluate_arguments)
+    ASTs & url_function_args,
+    HTTPHeaderEntries & header_entries,
+    const ContextPtr & context,
+    bool evaluate_arguments,
+    VectorWithMemoryTracking<size_t> * argument_origins)
 {
     ASTs::iterator headers_it = url_function_args.end();
     ASTs::iterator first_key_value_it = url_function_args.end();
@@ -2801,10 +2805,32 @@ size_t StorageURL::evalArgsAndCollectHeaders(
     /// Callers index the positional arguments and require the key-value arguments to stay the tail of the list, so the
     /// headers node belongs at the end of the positional block. It may sit on either side of the first key-value
     /// argument, so both rotation directions are needed.
+    const size_t headers_pos = headers_it - url_function_args.begin();
+    const size_t first_key_value_pos = first_key_value_it - url_function_args.begin();
     if (first_key_value_it < headers_it)
-        std::rotate(first_key_value_it, headers_it, std::next(headers_it));
+    {
+        std::rotate(
+            url_function_args.begin() + first_key_value_pos,
+            url_function_args.begin() + headers_pos,
+            url_function_args.begin() + headers_pos + 1);
+        if (argument_origins)
+            std::rotate(
+                argument_origins->begin() + first_key_value_pos,
+                argument_origins->begin() + headers_pos,
+                argument_origins->begin() + headers_pos + 1);
+    }
     else
-        std::rotate(headers_it, std::next(headers_it), first_key_value_it);
+    {
+        std::rotate(
+            url_function_args.begin() + headers_pos,
+            url_function_args.begin() + headers_pos + 1,
+            url_function_args.begin() + first_key_value_pos);
+        if (argument_origins)
+            std::rotate(
+                argument_origins->begin() + headers_pos,
+                argument_origins->begin() + headers_pos + 1,
+                argument_origins->begin() + first_key_value_pos);
+    }
 
     return url_function_args.size() - 1;
 }

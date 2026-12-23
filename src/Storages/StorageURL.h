@@ -16,6 +16,7 @@
 #include <Storages/StorageFactory.h>
 #include <Storages/prepareReadingFromFormat.h>
 #include <Common/parseRemoteDescription.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Poco/URI.h>
 
 #include <string_view>
@@ -493,8 +494,14 @@ public:
 
     /// Does evaluateConstantExpressionOrIdentifierAsLiteral() on all arguments.
     /// If `headers(...)` argument is present, parses it and moves it before the key-value arguments (to the array end if there are none).
+    /// When `argument_origins` is set, it is kept in sync with the arguments when `headers(...)` is moved.
     /// Returns number of arguments excluding `headers(...)`.
-    static size_t evalArgsAndCollectHeaders(ASTs & url_function_args, HTTPHeaderEntries & header_entries, const ContextPtr & context, bool evaluate_arguments = true);
+    static size_t evalArgsAndCollectHeaders(
+        ASTs & url_function_args,
+        HTTPHeaderEntries & header_entries,
+        const ContextPtr & context,
+        bool evaluate_arguments = true,
+        VectorWithMemoryTracking<size_t> * argument_origins = nullptr);
 
     static void processNamedCollectionResult(Configuration & configuration, const NamedCollection & collection);
 

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <memory>
+#include <optional>
 #include <Storages/IPartitionStrategy.h>
 
 namespace DB
@@ -10,6 +11,8 @@ struct StorageParsedArguments
     String format = "auto";
     String compression_method = "auto";
     String structure = "auto";
+    /// Position of the positional `structure` argument in the original parser arguments, if any.
+    std::optional<size_t> structure_argument_index;
     PartitionStrategyFactory::StrategyType partition_strategy_type = PartitionStrategyFactory::StrategyType::NONE;
     /// Whether `partition_strategy_type` came from an explicit argument or named-collection value.
     bool partition_strategy_was_set = false;

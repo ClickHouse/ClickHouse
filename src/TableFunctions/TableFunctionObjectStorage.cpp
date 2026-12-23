@@ -304,17 +304,47 @@ void TableFunctionObjectStorage<Definition, Configuration, is_data_lake>::parseA
     /// e.g. `s3(endpoint, ..., SETTINGS setting=value, ..., setting=value)`
     /// We do similarly for some other table functions
     /// whose storage implementation supports storage settings (for example, MySQL).
-    for (auto it = args.begin(); it != args.end(); ++it)
+    std::optional<size_t> removed_settings_index;
+    for (size_t i = 0; i < args.size(); ++i)
     {
-        ASTSetQuery * settings_ast = (*it)->as<ASTSetQuery>();
+        ASTSetQuery * settings_ast = args[i]->as<ASTSetQuery>();
         if (settings_ast)
         {
             settings->loadFromQuery(*settings_ast);
-            args.erase(it);
+            args.erase(args.begin() + i);
+            removed_settings_index = i;
             break;
         }
     }
+
+    parse_argument_origins.clear();
+    parse_argument_origins.reserve(args.size());
+    for (size_t i = 0; i < args.size(); ++i)
+    {
+        size_t original_index = i;
+        if (removed_settings_index && i >= *removed_settings_index)
+            ++original_index;
+        parse_argument_origins.push_back(original_index);
+    }
+
+    structure_argument_index.reset();
     parseArgumentsImpl(args, context);
+
+    if (configuration && configuration->structure_argument_index)
+    {
+        const size_t index = *configuration->structure_argument_index;
+        if (index < parse_argument_origins.size())
+            structure_argument_index = parse_argument_origins[index];
+    }
+    parse_argument_origins.clear();
+}
+
+template <typename Definition, typename Configuration, bool is_data_lake>
+void TableFunctionObjectStorage<Definition, Configuration, is_data_lake>::eraseParseArgument(ASTs & args, size_t index)
+{
+    args.erase(args.begin() + index);
+    if (index < parse_argument_origins.size())
+        parse_argument_origins.erase(parse_argument_origins.begin() + index);
 }
 
 template <typename Definition, typename Configuration, bool is_data_lake>

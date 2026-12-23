@@ -1836,11 +1836,22 @@ def test_create_as_table_after_disabling(started_cluster):
         concat_source_uuid = column_uuid(node_1, "uuid_tf_concat_source", "x")
         assert concat_source_uuid == "33333333-3333-4333-8333-333333333333"
 
+        node_1.query("DROP TABLE IF EXISTS uuid_tf_object_storage_source")
+        node_1.query(
+            "CREATE TABLE uuid_tf_object_storage_source (x UInt16) "
+            "AS azureBlobStorage("
+            "'http://127.0.0.1:1/account', 'container', 'example.csv', 'CSV', 'none', "
+            "if(1, 'x UInt8 COLUMN_UUID ''55555555-5555-4555-8555-555555555555''', 'x UInt8'))"
+        )
+        object_storage_source_uuid = column_uuid(node_1, "uuid_tf_object_storage_source", "x")
+        assert object_storage_source_uuid != "00000000-0000-0000-0000-000000000000"
+
         for table in (
             "uuid_tf_function_source",
             "uuid_tf_format_source",
             "uuid_tf_concat_source",
             "uuid_tf_url_source",
+            "uuid_tf_object_storage_source",
         ):
             assert "COLUMN_UUID" not in node_1.query(f"SHOW CREATE TABLE {table}")
             assert (
@@ -1882,6 +1893,7 @@ def test_create_as_table_after_disabling(started_cluster):
             ("uuid_tf_format_source", "uuid_tf_format_rendered_copy"),
             ("uuid_tf_concat_source", "uuid_tf_concat_rendered_copy"),
             ("uuid_tf_url_source", "uuid_tf_url_rendered_copy"),
+            ("uuid_tf_object_storage_source", "uuid_tf_object_storage_rendered_copy"),
         ):
             rendered = node_1.query(f"SHOW CREATE TABLE {table} FORMAT TSVRaw")
             assert "COLUMN_UUID" not in rendered
@@ -1934,9 +1946,13 @@ def test_create_as_table_after_disabling(started_cluster):
     zero_uuids(node_1.query("SELECT uuid FROM system.columns WHERE table = 'uuid_tf_concat_rendered_copy'"))
     assert column_uuid(node_1, "uuid_tf_url_source", "x") == url_source_uuid
     zero_uuids(node_1.query("SELECT uuid FROM system.columns WHERE table = 'uuid_tf_url_rendered_copy'"))
+    assert column_uuid(node_1, "uuid_tf_object_storage_source", "x") == object_storage_source_uuid
+    zero_uuids(node_1.query("SELECT uuid FROM system.columns WHERE table = 'uuid_tf_object_storage_rendered_copy'"))
     node_1.query("DROP TABLE IF EXISTS uuid_tf_url_rendered_copy")
     node_1.query("DROP TABLE IF EXISTS uuid_tf_url_source")
     node_1.query("DROP NAMED COLLECTION IF EXISTS uuid_tf_url_collection")
+    node_1.query("DROP TABLE IF EXISTS uuid_tf_object_storage_rendered_copy")
+    node_1.query("DROP TABLE IF EXISTS uuid_tf_object_storage_source")
     copy_table_uuid = node_1.query(
         "SELECT uuid FROM system.tables WHERE database = currentDatabase() AND table = 'uuid_timeseries_copy'"
     ).strip()
@@ -2082,6 +2098,23 @@ def test_object_storage_path_is_not_rewritten(started_cluster):
             node_1.query(
                 "SELECT position(create_table_query, 'x UInt8 COLUMN_UUID') > 0 FROM system.tables "
                 f"WHERE database = '{db}' AND name = 't'"
+            ).strip()
+            == "1"
+        )
+
+        node_1.query(
+            f"CREATE TABLE {db}.t_equal (x UInt16) AS azureBlobStorage("
+            f"'http://127.0.0.1:1/account', 'container', '{payload_sql}', 'CSV', 'none', "
+            f"if(1, '{payload_sql}', 'x UInt8'))"
+        )
+        rendered_equal = node_1.query(f"SHOW CREATE TABLE {db}.t_equal FORMAT TSVRaw")
+        assert "if(" not in rendered_equal
+        assert rendered_equal.index("x UInt8 COLUMN_UUID") < rendered_equal.index("CSV")
+        assert (
+            node_1.query(
+                "SELECT position(create_table_query, 'x UInt8 COLUMN_UUID') < position(create_table_query, 'CSV') "
+                "AND position(create_table_query, 'if(') = 0 FROM system.tables "
+                f"WHERE database = '{db}' AND name = 't_equal'"
             ).strip()
             == "1"
         )

@@ -476,15 +476,6 @@ ASTPtr * getStructureKeyValueArgument(IAST * argument)
     return &function->arguments->children[1];
 }
 
-bool isScalarStringExpression(const ASTFunction & function)
-{
-    const String name = toLowerCopyASCII(function.name);
-    return name == "concat" || name == "concat_ws" || name == "left" || name == "right"
-        || name == "substring" || name == "substr" || name == "tostring" || name == "toupper"
-        || name == "tolower" || name == "replace" || name == "replaceall" || name == "trim"
-        || name == "trimboth" || name == "trimleft" || name == "trimright" || name == "_cast";
-}
-
 bool isObjectStorageTableFunction(std::string_view name)
 {
     return name == "s3" || name == "gcs" || name == "cosn" || name == "oss"
@@ -663,8 +654,9 @@ void resetColumnUUIDsInTableFunctionStructure(IAST * ast_function, const Context
 
         /// Let the object-storage parser resolve which positional argument is the structure. Its
         /// grammar depends on the function, argument count and discriminator values, so scanning
-        /// every string argument can rewrite paths or other data.
-        String parsed_structure;
+        /// argument values can rewrite paths or other data. The parser records the original
+        /// argument position, including through header rotation and key-value stripping.
+        ITableFunction::StructureForColumnUUIDReset resolved_structure;
         try
         {
             ASTPtr ast_copy = ast_function->clone();
@@ -673,7 +665,7 @@ void resetColumnUUIDsInTableFunctionStructure(IAST * ast_function, const Context
             auto structure = table_function->getStructureForColumnUUIDReset();
             if (!structure)
                 return;
-            parsed_structure = std::move(*structure);
+            resolved_structure = std::move(*structure);
         }
         catch (...) // Ok: stored definitions that cannot be parsed in the current context are kept as is
         {
@@ -681,31 +673,12 @@ void resetColumnUUIDsInTableFunctionStructure(IAST * ast_function, const Context
             return;
         }
 
-        if (!containsCaseInsensitive(parsed_structure, "COLUMN_UUID"))
+        if (!resolved_structure.argument_index || *resolved_structure.argument_index >= args.size())
+            return;
+        if (!containsCaseInsensitive(resolved_structure.structure, "COLUMN_UUID"))
             return;
 
-        /// The parser's structure string came from one of these arguments. Only rewrite when it
-        /// matches exactly one argument, so a path or another value with the same text is never
-        /// modified.
-        VectorWithMemoryTracking<ASTPtr *> matching_args;
-        for (auto & arg : args)
-        {
-            if (arg->as<ASTSetQuery>() || getStructureKeyValueArgument(arg.get()))
-                continue;
-
-            const auto * arg_function = arg->as<ASTFunction>();
-            if (arg_function && (arg_function->name == "headers" || arg_function->name == "extra_credentials"))
-                continue;
-            if (!arg->as<ASTLiteral>() && !(arg_function && isScalarStringExpression(*arg_function)))
-                continue;
-
-            String value;
-            if (tryGetStringArgumentValue(arg, context, value) && value == parsed_structure)
-                matching_args.push_back(&arg);
-        }
-
-        if (matching_args.size() == 1)
-            tryResetColumnUUIDsInStructureArgument(*matching_args[0], context);
+        tryResetColumnUUIDsInStructureArgument(args[*resolved_structure.argument_index], context);
     }
 }
 

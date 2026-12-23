@@ -442,6 +442,9 @@ public:
     String format = "auto";
     String compression_method = "auto";
     String structure = "auto";
+    /// Position of the positional `structure` argument among the arguments passed to `fromAST`,
+    /// when the structure did not come from a named collection or a key-value argument.
+    std::optional<size_t> structure_argument_index;
     PartitionStrategyFactory::StrategyType partition_strategy_type = PartitionStrategyFactory::StrategyType::NONE;
     /// Tracks whether `partition_strategy` was explicitly provided in the engine arguments or a named collection.
     bool partition_strategy_was_set = false;

@@ -5,6 +5,7 @@
 #if USE_AWS_S3
 #include <Common/HTTPHeaderFilter.h>
 #include <Common/logger_useful.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Core/Settings.h>
 #include <Storages/checkAndGetLiteralArgument.h>
 #include <Storages/NamedCollectionsHelpers.h>
@@ -443,7 +444,7 @@ void S3StorageParsedArguments::fromNamedCollection(const NamedCollection & colle
     s3_capabilities = std::make_unique<S3Capabilities>(getCapabilitiesFromConfig(config, "s3"));
 }
 
-static ASTPtr extractExtraCredentials(ASTs & args)
+static ASTPtr extractExtraCredentials(ASTs & args, VectorWithMemoryTracking<size_t> * argument_origins = nullptr)
 {
     for (size_t i = 0; i != args.size(); ++i)
     {
@@ -452,6 +453,8 @@ static ASTPtr extractExtraCredentials(ASTs & args)
         {
             auto credentials = args[i];
             args.erase(args.begin() + i);
+            if (argument_origins)
+                argument_origins->erase(argument_origins->begin() + i);
             return credentials;
         }
     }
@@ -570,9 +573,14 @@ bool looksLikeBoolArgument(const ASTPtr & arg)
 
 void S3StorageParsedArguments::fromAST(ASTs & args, ContextPtr context, bool with_structure, bool is_replayed_definition)
 {
-    auto extra_credentials = extractExtraCredentials(args);
+    VectorWithMemoryTracking<size_t> argument_origins;
+    argument_origins.reserve(args.size());
+    for (size_t i = 0; i < args.size(); ++i)
+        argument_origins.push_back(i);
 
-    size_t count = StorageURL::evalArgsAndCollectHeaders(args, headers_from_ast, context);
+    auto extra_credentials = extractExtraCredentials(args, &argument_origins);
+
+    size_t count = StorageURL::evalArgsAndCollectHeaders(args, headers_from_ast, context, true, &argument_origins);
 
     ASTs key_value_asts;
     if (auto first_key_value_arg_it = getFirstKeyValueArgument(args);
@@ -920,6 +928,12 @@ void S3StorageParsedArguments::fromAST(ASTs & args, ContextPtr context, bool wit
         structure_value.has_value())
     {
         structure = structure_value.value();
+        if (!key_value_args.contains("structure"))
+        {
+            if (auto it = engine_args_to_idx.find("structure");
+                it != engine_args_to_idx.end() && it->second < argument_origins.size())
+                structure_argument_index = argument_origins[it->second];
+        }
     }
 
     if (auto compression_method_value = getFromPositionOrKeyValue<String>("compression_method", args, engine_args_to_idx, key_value_args);
