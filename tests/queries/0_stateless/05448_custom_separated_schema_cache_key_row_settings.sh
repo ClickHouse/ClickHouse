@@ -30,6 +30,6 @@ check()
 
 check input_format_custom_allow_variable_number_of_columns CustomSeparated '1\t2\n3\n4\t5\t6\n'
 check input_format_custom_skip_trailing_empty_lines CustomSeparated '1\t2\n\n\n'
-check input_format_custom_allow_variable_number_of_columns CustomSeparatedWithNames 'c1\tc2\n1\n2\t3\n'
+check input_format_custom_allow_variable_number_of_columns CustomSeparatedWithNames 'c1\tc2\n1\n2\t3\n' 'c1 String, c2 String'
 # The header and the types row decide the schema of WithNamesAndTypes, but the rows are still read according to the setting.
 check input_format_custom_allow_variable_number_of_columns CustomSeparatedWithNamesAndTypes 'c1\tc2\nString\tString\nfull\trow\nshort\n' 'c1 String, c2 String'
