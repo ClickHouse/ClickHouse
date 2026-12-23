@@ -110,21 +110,40 @@ public:
         ///
         /// So, we revisit this subquery to make aliases stable.
         /// This should be safe cause columns from IN subquery can't be used in main query anyway.
+        /// The INs inside the right argument are revisited by the new visitor, so this visitor does not
+        /// revisit them (otherwise each nesting level doubles the work).
         if (node->getNodeType() == QueryTreeNodeType::FUNCTION)
         {
             auto * function_node = node->as<FunctionNode>();
             if (isNameOfInFunction(function_node->getFunctionName()))
             {
-                auto arg = function_node->getArguments().getNodes().back();
+                auto & arguments = function_node->getArguments().getNodes();
+                for (size_t i = 0; i + 1 < arguments.size(); ++i)
+                    visit(arguments[i]);
+
                 /// Avoid aliasing IN `table`
-                if (arg->getNodeType() != QueryTreeNodeType::TABLE)
-                    CreateUniqueTableAliasesVisitor(getContext()).visit(function_node->getArguments().getNodes().back());
+                bool revisit = arguments.back()->getNodeType() != QueryTreeNodeType::TABLE;
+                in_subquery_depth += revisit;
+                visit(arguments.back());
+                in_subquery_depth -= revisit;
+
+                if (revisit && in_subquery_depth == 0)
+                    CreateUniqueTableAliasesVisitor(getContext()).visit(arguments.back());
             }
         }
     }
 
+    /// The arguments of IN are visited in leaveImpl, to know when the visitor is inside the right argument.
+    bool needChildVisit(const QueryTreeNodePtr & parent, const QueryTreeNodePtr & child)
+    {
+        if (auto * function_node = parent->as<FunctionNode>())
+            return !(isNameOfInFunction(function_node->getFunctionName()) && child == function_node->getArgumentsNode());
+        return true;
+    }
+
 private:
     size_t next_id = 0;
+    size_t in_subquery_depth = 0;
 
     // Stack of nodes which create scopes: QUERY, UNION and LAMBDA.
     QueryTreeNodes scope_nodes_stack;
