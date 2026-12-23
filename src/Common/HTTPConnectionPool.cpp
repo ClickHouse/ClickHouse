@@ -1701,12 +1701,10 @@ public:
 
     void dropCache()
     {
+        ServerOwnedMemoryScope server_owned;
+
         /// The pools and their stored connections are destroyed after `mutex` is released.
         decltype(endpoints_pool) dropped_pools;
-        SCOPE_EXIT({
-            ServerOwnedMemoryScope server_owned;
-            dropped_pools.clear();
-        });
 
         std::lock_guard lock(mutex);
         dropped_pools.swap(endpoints_pool);

@@ -2828,7 +2828,7 @@ Int64 queryMemoryAfter(const std::function<void()> & work)
     return charged;
 }
 
-constexpr Int64 query_memory_tolerance = 1 << 20;
+constexpr Int64 query_memory_tolerance = 64 << 10;
 
 }
 
