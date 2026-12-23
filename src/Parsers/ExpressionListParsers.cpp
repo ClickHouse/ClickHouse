@@ -1079,6 +1079,11 @@ public:
                 if (!ParserKeyword(Keyword::FROM).ignore(test_pos, test_expected))
                     return true;
 
+                /// If the query or subquery ends right after FROM then it was a name of a column
+                if (!test_pos.isValid() || test_pos->type == TokenType::Semicolon || test_pos->type == TokenType::PipeOperator
+                    || test_pos->type == TokenType::ClosingRoundBracket)
+                    return true;
+
                 // If there is a comma after 'from' then the first one was a name of a column
                 if (test_pos->type == TokenType::Comma)
                     return true;
