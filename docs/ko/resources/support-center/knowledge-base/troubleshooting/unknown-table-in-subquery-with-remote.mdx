@@ -1,0 +1,123 @@
+---
+title: 'remote 및 remoteSecure 사용 시 서브쿼리와 조인에서 발생하는 UNKNOWN_DATABASE 또는 UNKNOWN_TABLE 오류 해결'
+sidebarTitle: 'remote 사용 시 서브쿼리의 UNKNOWN_TABLE 오류'
+slug: /resources/support-center/knowledge-base/troubleshooting/unknown-table-in-subquery-with-remote
+description: 'remote 또는 remoteSecure에서 데이터를 읽는 쿼리의 서브쿼리나 JOIN은 원격 서버에서 실행되는데, 원격 서버에는 로컬 테이블이 존재하지 않습니다. GLOBAL IN과 GLOBAL JOIN을 사용하면 로컬 데이터가 함께 전송됩니다.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Errors and Exceptions', 'Troubleshooting']
+keywords: ['remote', 'remoteSecure', 'UNKNOWN_TABLE', 'UNKNOWN_DATABASE', 'GLOBAL IN', 'GLOBAL JOIN', 'distributed subqueries', 'prefer_global_in_and_join']
+---
+
+쿼리의 `FROM` 절이 [`remote` 또는 `remoteSecure`](/ko/reference/functions/table-functions/remote) 테이블 함수에서 데이터를 읽으면, ClickHouse는 쿼리를 `IN` 서브쿼리 및 조인 대상 테이블과 함께 원격 서버로 전송하고 원격 서버가 이를 실행합니다. 쿼리를 시작한 서버에만 있는 테이블은 원격 서버가 알지 못하므로, 쿼리는 `UNKNOWN_DATABASE` 또는 `UNKNOWN_TABLE` 오류와 함께 실패합니다. 이때는 `GLOBAL IN` 또는 `GLOBAL JOIN`을 대신 사용하십시오. 그러면 로컬 서버가 서브쿼리를 직접 실행한 뒤 그 결과(result)를 쿼리와 함께 원격 서버로 전송합니다.
+
+## 예시 {#example}
+
+원격 서버에 다음과 같은 주문 테이블이 있습니다.
+
+```sql
+CREATE DATABASE shop;
+
+CREATE TABLE shop.orders
+(
+    order_id UInt64,
+    customer_id UInt32,
+    amount Decimal(10, 2)
+)
+ENGINE = MergeTree
+ORDER BY order_id;
+
+INSERT INTO shop.orders VALUES (1, 10, 25.00), (2, 20, 13.50), (3, 10, 8.75), (4, 30, 99.99);
+```
+
+쿼리를 실행하는 로컬 서버에는 원격 서버에 없는 고객 목록이 있습니다.
+
+```sql
+CREATE DATABASE crm;
+
+CREATE TABLE crm.vip_customers
+(
+    customer_id UInt32,
+    name String
+)
+ENGINE = MergeTree
+ORDER BY customer_id;
+
+INSERT INTO crm.vip_customers VALUES (10, 'Alice'), (30, 'Bob');
+```
+
+로컬 테이블을 기준으로 원격 테이블을 필터링하면 실패합니다.
+
+```sql
+SELECT order_id, customer_id, amount
+FROM remoteSecure('remote.example.com:9440', shop.orders, 'default', 'password')
+WHERE customer_id IN (SELECT customer_id FROM crm.vip_customers)
+ORDER BY order_id;
+```
+
+```text
+Code: 81. DB::Exception: Received from remote.example.com:9440. DB::Exception: Database crm does not exist. (UNKNOWN_DATABASE)
+```
+
+`Received from`은 원격 서버에서 오류가 발생했음을 의미합니다. 원격 서버는 서브쿼리를 쿼리의 일부로 전달받았지만, 해당 서버에는 `crm` 데이터베이스가 없습니다. 원격 서버에 해당 이름의 데이터베이스는 있지만 테이블이 없으면 `UNKNOWN_TABLE` 오류(`Unknown table expression identifier 'crm.vip_customers'`)가 발생합니다. `crm.vip_customers`와 일반 `JOIN`을 수행하는 경우에도 같은 방식으로 실패합니다.
+
+## `GLOBAL IN` 사용 {#use-global-in}
+
+```sql
+SELECT order_id, customer_id, amount
+FROM remoteSecure('remote.example.com:9440', shop.orders, 'default', 'password')
+WHERE customer_id GLOBAL IN (SELECT customer_id FROM crm.vip_customers)
+ORDER BY order_id;
+```
+
+```text
+   ┌─order_id─┬─customer_id─┬─amount─┐
+1. │        1 │          10 │     25 │
+2. │        3 │          10 │   8.75 │
+3. │        4 │          30 │  99.99 │
+   └──────────┴─────────────┴────────┘
+```
+
+## `GLOBAL JOIN` 사용 {#use-global-join}
+
+```sql
+SELECT o.order_id, v.name, o.amount
+FROM remoteSecure('remote.example.com:9440', shop.orders, 'default', 'password') AS o
+GLOBAL INNER JOIN crm.vip_customers AS v ON o.customer_id = v.customer_id
+ORDER BY o.order_id;
+```
+
+```text
+   ┌─order_id─┬─name──┬─amount─┐
+1. │        1 │ Alice │     25 │
+2. │        3 │ Alice │   8.75 │
+3. │        4 │ Bob   │  99.99 │
+   └──────────┴───────┴────────┘
+```
+
+`INNER` 또는 `LEFT` 조인에서는 로컬 테이블을 오른쪽에 두십시오. 이러한 조인 유형에서는 로컬 서버가 계산하여 전송하는 쪽이 바로 오른쪽입니다.
+
+## `GLOBAL`의 동작 방식과 비용 {#how-global-works-and-what-it-costs}
+
+`GLOBAL IN` 또는 `GLOBAL JOIN`을 사용하면 쿼리를 받은 서버가 먼저 서브쿼리를 실행하거나 조인 대상 테이블을 읽은 뒤, 그 결과(result)를 메모리 내 임시 테이블에 저장하고 이 임시 테이블을 쿼리와 함께 원격 서버로 전송합니다. 원격 서버는 자신에게 없는 테이블 대신 전송받은 데이터를 사용합니다.
+
+이 데이터는 쿼리를 실행할 때마다 네트워크를 통해 전송되므로 크기를 작게 유지하십시오.
+
+* 서브쿼리에서는 필요한 컬럼만 조회하고 행(rows)을 필터링하십시오.
+* 결과(result)는 중복 제거되지 않습니다. 컬럼에 반복되는 값이 많다면 `GLOBAL IN`의 서브쿼리에 `DISTINCT`를 추가하십시오.
+* [`max_rows_in_set`](/ko/reference/settings/session-settings/max-rows#max_rows_in_set) 및 [`max_bytes_in_set`](/ko/reference/settings/session-settings/max-bytes#max_bytes_in_set)는 `GLOBAL IN` 서브쿼리가 생성할 수 있는 데이터의 양을 제한합니다.
+
+테이블이 크고 자주 사용한다면 원격 서버에 해당 테이블의 복사본을 생성하고 일반 `IN` 또는 `JOIN`을 사용하십시오.
+
+## 관련 설정 {#related-settings}
+
+* [`prefer_global_in_and_join`](/ko/reference/settings/session-settings/prefer#prefer_global_in_and_join)을 `1`로 설정하면 이러한 쿼리에서 `IN`과 `JOIN`이 `GLOBAL IN`과 `GLOBAL JOIN`으로 대체됩니다. 쿼리 텍스트(query text)를 변경할 수 없을 때 사용하십시오.
+* [`distributed_product_mode`](/ko/reference/settings/session-settings/distributed#distributed_product_mode)는 여기서는 도움이 되지 않습니다. 이 설정은 `Distributed` 테이블을 읽는 서브쿼리를 제어하며, `remote` 테이블 함수에는 적용되지 않습니다.
+
+[`Distributed`](/ko/reference/engines/table-engines/special/distributed) 테이블에서 읽는 쿼리에도 동일한 규칙이 적용됩니다. 일반 `IN` 서브쿼리나 `JOIN`에서 사용하는 테이블은 모든 세그먼트(shard)에 존재해야 합니다.
+
+## 관련 페이지 {#related-pages}
+
+* [분산 하위 쿼리(Distributed Subqueries)](/ko/reference/statements/in#distributed-subqueries)
+* [분산 `JOIN`](/ko/reference/statements/select/join#distributed-join)
+* [`remote`, `remoteSecure` 테이블 함수](/ko/reference/functions/table-functions/remote)

@@ -1,13 +1,23 @@
 import json
 import os
 import typing
+import uuid
 
 import pytest
 
 from helpers.cluster import ClickHouseCluster
 from helpers.test_tools import wait_condition
 
-from .http_auth_server import GOOD_PASSWORD, USER_RESPONSES
+from .http_auth_server import (
+    BAD_VALUE_USER_RESPONSES,
+    EARLY_HINTS_USER,
+    GOOD_PASSWORD,
+    PREFIX_USER,
+    PREFIX_USER_PASSWORD,
+    PROFILE_USER_RESPONSES,
+    RETRY_USER,
+    USER_RESPONSES,
+)
 
 cluster = ClickHouseCluster(__file__)
 instance = cluster.add_instance(
@@ -139,3 +149,204 @@ def test_session_settings_from_auth_response(started_cluster: ClickHouseCluster)
         if isinstance(response, dict):
             for key, value in response.get("settings", {}).items():
                 assert query_settings.get(key) == value
+
+
+def test_early_hints_before_the_final_response(started_cluster: ClickHouseCluster):
+    """The authentication server sends `103 Early Hints` before every final response to this user:
+    the client skips it and uses the final response, and the next request on the same connection
+    gets its own response."""
+    instance.query(
+        f"CREATE USER {EARLY_HINTS_USER} IDENTIFIED WITH HTTP SERVER 'basic_server' SCHEME 'BASIC'"
+    )
+    try:
+        assert (
+            instance.query(
+                "SELECT currentUser()", user=EARLY_HINTS_USER, password=GOOD_PASSWORD
+            )
+            == f"{EARLY_HINTS_USER}\n"
+        )
+        assert (
+            f"{EARLY_HINTS_USER}: Authentication failed"
+            in instance.query_and_get_error(
+                "SELECT currentUser()", user=EARLY_HINTS_USER, password="bad_password"
+            )
+        )
+        assert (
+            instance.query(
+                "SELECT currentUser()", user=EARLY_HINTS_USER, password=GOOD_PASSWORD
+            )
+            == f"{EARLY_HINTS_USER}\n"
+        )
+    finally:
+        instance.query(f"DROP USER {EARLY_HINTS_USER}")
+
+
+def test_retry_after_rejected_response(started_cluster: ClickHouseCluster):
+    """The client rejects the first response to this user, which has too many interim responses,
+    and the retry of the request gets the final response."""
+    # A new name for every run: the server rejects the first request per name.
+    user = f"{RETRY_USER}_{uuid.uuid4().hex}"
+    instance.query(
+        f"CREATE USER {user} IDENTIFIED WITH HTTP SERVER 'basic_server' SCHEME 'BASIC'"
+    )
+    try:
+        assert (
+            instance.query("SELECT currentUser()", user=user, password=GOOD_PASSWORD)
+            == f"{user}\n"
+        )
+    finally:
+        instance.query(f"DROP USER {user}")
+
+
+def test_profile_from_auth_response(started_cluster: ClickHouseCluster):
+    """A `profile` in the settings of the response switches the profile like `SET profile`:
+    it is applied first, and its constraints bind the other settings."""
+    instance.query(
+        "CREATE SETTINGS PROFILE OR REPLACE auth_profile SETTINGS max_threads = 3, max_block_size = 1234"
+    )
+    instance.query(
+        "CREATE SETTINGS PROFILE OR REPLACE auth_profile_bounded SETTINGS max_threads = 3 MAX 4"
+    )
+    for user in PROFILE_USER_RESPONSES:
+        instance.query(
+            f"CREATE USER OR REPLACE {user} IDENTIFIED WITH HTTP SERVER 'basic_server' SCHEME 'BASIC'"
+        )
+    query = "SELECT getSetting('max_threads'), getSetting('max_block_size')"
+    try:
+        for user, expected in [
+            ("profile_user", "3\t1234\n"),
+            ("profile_and_value_user", "7\t1234\n"),
+            ("quoted_profile_user", "3\t1234\n"),
+            ("spaced_quoted_profile_user", "3\t1234\n"),
+        ]:
+            assert instance.query(query, user=user, password=GOOD_PASSWORD) == expected
+            assert (
+                instance.http_query(query, user=user, password=GOOD_PASSWORD)
+                == expected
+            )
+
+        user = "bounded_profile_user"
+        error = "Setting max_threads shouldn't be greater than 4"
+        assert error in instance.query_and_get_error(
+            query, user=user, password=GOOD_PASSWORD
+        )
+        assert error in instance.http_query_and_get_error(
+            query, user=user, password=GOOD_PASSWORD
+        )
+
+        user = "profile_and_readonly_user"
+        query = "SELECT getSetting('max_threads'), getSetting('readonly')"
+        assert instance.query(query, user=user, password=GOOD_PASSWORD) == "3\t1\n"
+        assert instance.http_query(query, user=user, password=GOOD_PASSWORD) == "3\t1\n"
+
+        for user, profile in [
+            ("unknown_profile_user", "no_such_auth_profile"),
+            ("unclosed_quote_profile_user", "no_such_quoted_auth_profile"),
+        ]:
+            for error in [
+                instance.query_and_get_error(query, user=user, password=GOOD_PASSWORD),
+                instance.http_query_and_get_error(
+                    query, user=user, password=GOOD_PASSWORD
+                ),
+            ]:
+                assert "There is no settings profile" in error
+                assert profile in error
+    finally:
+        for user in PROFILE_USER_RESPONSES:
+            instance.query(f"DROP USER IF EXISTS {user}")
+        instance.query(
+            "DROP SETTINGS PROFILE IF EXISTS auth_profile, auth_profile_bounded"
+        )
+
+
+def test_bad_setting_value_from_auth_response(started_cluster: ClickHouseCluster):
+    """A value in the settings of the response that cannot be converted rejects the login, even when
+    another authentication method of the user accepts the password: skipping the value would drop the
+    other settings of the response, like `readonly`."""
+    for user in BAD_VALUE_USER_RESPONSES:
+        instance.query(
+            f"CREATE USER OR REPLACE {user} IDENTIFIED WITH HTTP SERVER 'basic_server' SCHEME 'BASIC', "
+            f"sha256_password BY '{GOOD_PASSWORD}'"
+        )
+    query = "SELECT getSetting('max_threads'), getSetting('readonly')"
+    try:
+        for user in BAD_VALUE_USER_RESPONSES:
+            for error in [
+                instance.query_and_get_error(query, user=user, password=GOOD_PASSWORD),
+                instance.http_query_and_get_error(
+                    query, user=user, password=GOOD_PASSWORD
+                ),
+            ]:
+                assert f"{user}: Authentication failed" in error
+        for user, value in [
+            ("bad_value_and_readonly_user", "'max_threads' to value 'abc'"),
+            ("bad_unknown_setting_user", "'zzz_unknown_bad' to value 'x'"),
+        ]:
+            assert instance.contains_in_log(
+                f"user: {user}: Authentication failed: .*while setting {value}"
+            )
+    finally:
+        for user in BAD_VALUE_USER_RESPONSES:
+            instance.query(f"DROP USER IF EXISTS {user}")
+
+
+def get_basic_auth_requests() -> int:
+    return int(
+        instance.exec_in_container(
+            ["curl", "-s", "http://localhost:8000/basic_auth_requests"]
+        )
+    )
+
+
+def test_user_name_with_colon(started_cluster: ClickHouseCluster):
+    """The server splits the credentials at the first colon, so `prefix_user:segment` with the password
+    `secret` would be checked as `prefix_user` with the password `segment:secret`."""
+    colon_user = f"{PREFIX_USER}:segment"
+    instance.query(
+        f"CREATE USER {PREFIX_USER} IDENTIFIED WITH HTTP SERVER 'basic_server' SCHEME 'BASIC'"
+    )
+    instance.query(
+        f"CREATE USER `{colon_user}` IDENTIFIED WITH HTTP SERVER 'basic_server' SCHEME 'BASIC', "
+        "sha256_password BY 'local_password'"
+    )
+    try:
+        # The credentials are valid for the prefix user, and a password with a colon is sent as is.
+        assert (
+            instance.query(
+                "SELECT currentUser()", user=PREFIX_USER, password=PREFIX_USER_PASSWORD
+            )
+            == f"{PREFIX_USER}\n"
+        )
+
+        requests_before = get_basic_auth_requests()
+        assert "Authentication failed" in instance.query_and_get_error(
+            "SELECT currentUser()", user=colon_user, password="secret"
+        )
+        http_response = instance.exec_in_container(
+            [
+                "curl",
+                "-s",
+                "-H",
+                f"X-ClickHouse-User: {colon_user}",
+                "-H",
+                "X-ClickHouse-Key: secret",
+                "--data",
+                "SELECT currentUser()",
+                "http://localhost:8123",
+            ],
+            nothrow=True,
+        )
+        assert "Authentication failed" in http_response
+
+        # The other authentication method of the user still works.
+        assert (
+            instance.query(
+                "SELECT currentUser()", user=colon_user, password="local_password"
+            )
+            == f"{colon_user}\n"
+        )
+
+        # The credentials of the colon user are never sent.
+        assert get_basic_auth_requests() == requests_before
+    finally:
+        instance.query(f"DROP USER IF EXISTS {PREFIX_USER}, `{colon_user}`")

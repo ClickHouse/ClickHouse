@@ -45,6 +45,9 @@ struct Settings;
 /// here; `Client::CompleteMultipartUpload` resolves it.
 bool isTransientCompleteMultipartUploadError(const Aws::S3::S3Error & error);
 
+/// The storage asks to reduce the request rate: `SlowDown`, `Throttling` or a `503` without an error code.
+bool isSlowDownError(Aws::S3::S3Errors code);
+
 class S3Exception : public Exception
 {
 public:
@@ -105,7 +108,7 @@ struct ProxyConfigurationResolver;
 namespace S3
 {
 
-HTTPHeaderEntries getHTTPHeaders(const std::string & config_elem, const Poco::Util::AbstractConfiguration & config, std::string header_key = "header");
+HTTPHeaderEntries getHTTPHeaders(const std::string & config_elem, const Poco::Util::AbstractConfiguration & config, const std::string & header_key = "header");
 ServerSideEncryptionKMSConfig getSSEKMSConfig(const std::string & config_elem, const Poco::Util::AbstractConfiguration & config);
 
 template <typename SettingFieldRef>
