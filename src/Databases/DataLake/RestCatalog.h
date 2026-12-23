@@ -11,6 +11,7 @@
 #include <Databases/DataLake/HTTPBasedCatalogUtils.h>
 #include <Interpreters/Context_fwd.h>
 #include <filesystem>
+#include <optional>
 #include <unordered_set>
 #include <Poco/JSON/Object.h>
 
@@ -24,6 +25,18 @@ namespace DataLake
 
 /// Parses "Name: value" into a header entry.
 DB::HTTPHeaderEntry parseAuthHeader(std::string_view auth_header);
+
+/// The path segment of a namespace: the levels percent-encoded and joined with `%1F`.
+String encodeNamespaceForURI(const String & namespace_name);
+
+/// The name of a table in the catalog, or nothing if the name is not spelled the way `getTables` lists it.
+std::optional<String> tryDecodeTableName(const String & table_name);
+
+/// Same, but throws.
+String decodeTableName(const String & table_name);
+
+/// The path segment of a table. Throws like `decodeTableName`.
+const String & encodeTableNameForURI(const String & table_name);
 
 class RestCatalog : public ICatalog, public DB::WithContext
 {

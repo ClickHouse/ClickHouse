@@ -2474,6 +2474,44 @@ def test_table_with_slash(started_cluster):
     assert node.query(f"SELECT * FROM {CATALOG_NAME}.`{root_namespace}.{table_encoded_name}`") == "\\N\tAAPL\t193.24\t193.31\t('bot')\n"
 
 
+def test_table_name_is_one_path_segment(started_cluster):
+    node = started_cluster.instances["node1"]
+
+    test_ref = f"test_path_segment_{uuid.uuid4().hex}"
+    allowed_namespace = f"{test_ref}_allowed"
+    private_namespace = f"{test_ref}_private"
+    user = f"{test_ref}_user"
+
+    catalog = load_catalog_impl(started_cluster)
+    for namespace, table in ((allowed_namespace, "safe"), (private_namespace, "secret")):
+        catalog.create_namespace(namespace)
+        create_table(catalog, namespace, table, DEFAULT_SCHEMA, PartitionSpec(), DEFAULT_SORT_ORDER)
+
+    create_clickhouse_iceberg_database(started_cluster, node, CATALOG_NAME)
+    node.query(f"CREATE USER {user}")
+    node.query(f"GRANT SELECT ON {CATALOG_NAME}.`{allowed_namespace}.`* TO {user}")
+    try:
+        assert node.query(f"SELECT count() FROM {CATALOG_NAME}.`{allowed_namespace}.safe`", user=user) == "0\n"
+
+        error = node.query_and_get_error(f"SELECT count() FROM {CATALOG_NAME}.`{private_namespace}.secret`", user=user)
+        assert "ACCESS_DENIED" in error, error
+
+        # Spellings that a catalog could resolve to another table than the one the grant names.
+        for alias in (
+            f"safe/%2e%2e/%2e%2e/%2e%2e/{private_namespace}/tables/secret",
+            f"safe/../../../{private_namespace}/tables/secret".replace(".", "%2E"),
+            "%73afe",
+            "safe%2f",
+            "safe?x",
+            "safe%",
+            "",
+        ):
+            error = node.query_and_get_error(f"SELECT count() FROM {CATALOG_NAME}.`{allowed_namespace}.{alias}`", user=user)
+            assert "UNKNOWN_TABLE" in error, error
+    finally:
+        node.query(f"DROP USER IF EXISTS {user}")
+
+
 def test_cluster_select(started_cluster):
     node1 = started_cluster.instances["node1"]
     node2 = started_cluster.instances["node2"]
