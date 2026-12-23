@@ -5057,7 +5057,7 @@ bool KeyCondition::tryMatchKeyColumnThroughMonotonicChain(
         node, info, out_key_column_num, out_argument_num_of_space_filling_curve, key_column_type, chain_not_tested_for_monotonicity))
         return false;
 
-    /// Build every chain function against a `LowCardinality`-stripped key type so the chain
+    /// Match every chain function against a `LowCardinality`-stripped key type so the chain
     /// is later applied to a stripped column/type in `applyMonotonicFunctionsChainToRange`.
     /// Otherwise an explicit wrapper such as `CAST(lc_col, 'Int32')` would capture the
     /// `LowCardinality` type here and its `FunctionCast` dictionary-unpack wrapper would hit a
@@ -5068,8 +5068,8 @@ bool KeyCondition::tryMatchKeyColumnThroughMonotonicChain(
     for (auto it = chain_not_tested_for_monotonicity.rbegin(); it != chain_not_tested_for_monotonicity.rend(); ++it)
     {
         const auto & function = *it;
-        auto func_builder = FunctionFactory::instance().tryGet(function.getFunctionName(), node.getContext());
-        if (!func_builder)
+        const auto & factory = FunctionFactory::instance();
+        if (!factory.has(function.getFunctionName()))
             return false;
         ColumnsWithTypeAndName arguments;
         ColumnWithTypeAndName const_arg;
@@ -5097,7 +5097,17 @@ bool KeyCondition::tryMatchKeyColumnThroughMonotonicChain(
         }
         else
             arguments.push_back({ nullptr, key_column_type, "" });
-        auto func = func_builder->build(arguments);
+
+        /// Keep the settings of the expression that produced the predicate. For example, an outer
+        /// query can allow `CAST(s, 'Time')` while the subquery reading `s` disables `Time`.
+        /// Only resolve the function again if the key changes its argument types.
+        auto func = function.getFunctionBase();
+        const bool same_argument_types = std::ranges::equal(arguments, func->getArgumentTypes(), [](const auto & argument, const auto & type)
+        {
+            return argument.type == type || isSameType(*argument.type, *type);
+        });
+        if (!same_argument_types)
+            func = factory.get(function.getFunctionName(), node.getContext())->build(arguments);
 
         if (!func || !func->isDeterministicInScopeOfQuery() || (!assume_function_monotonicity && !func->hasInformationAboutMonotonicity()))
             return false;
