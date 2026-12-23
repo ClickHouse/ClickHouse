@@ -248,8 +248,7 @@ void PersistentRemovalQueue::waitUntilApplied(std::unique_lock<std::mutex> & loc
         pending_head = &entry;
     pending_tail = &entry;
 
-    /// One caller at a time, the leader, syncs the log for every entry written before it started,
-    /// and applies them to `queue` in the order they were written.
+    /// One leader at a time syncs the log for all entries written so far and applies them in write order.
     while (!entry.applied)
     {
         if (sync_in_progress)

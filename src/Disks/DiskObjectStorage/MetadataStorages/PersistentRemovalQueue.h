@@ -64,7 +64,7 @@ private:
 
     bool log_needs_repair TSA_GUARDED_BY(mutex) = false;
 
-    /// Entries in the order they were written. One caller at a time syncs the log for all of them.
+    /// Entries in the order they were written.
     PendingEntry * pending_head TSA_GUARDED_BY(mutex) = nullptr;
     PendingEntry * pending_tail TSA_GUARDED_BY(mutex) = nullptr;
     bool sync_in_progress TSA_GUARDED_BY(mutex) = false;
