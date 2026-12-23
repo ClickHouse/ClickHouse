@@ -389,7 +389,7 @@ std::optional<RegisteredFunctionArity> tryGetRegisteredFunctionArity(
         }
     }
 
-    if (case_sensitiveness == FunctionFactory::Case::Insensitive)
+    if (case_sensitiveness == FunctionFactory::Case::Insensitive && !isUserDefinedFunctionName(function_name, context))
         if (auto function = FunctionFactory::instance().tryGet(function_name, context, case_sensitiveness))
             return RegisteredFunctionArity{function->getNumberOfArguments(), function->isVariadic()};
 
@@ -1761,7 +1761,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
     if (lambda_expression_untyped
         && !scope.expressions_in_resolve_process_stack.empty()
         && scope.expressions_in_resolve_process_stack.getTop() == node)
-        scope.expressions_in_resolve_process_stack.setTopIsNotAggregateOrGroupingFunction();
+        scope.expressions_in_resolve_process_stack.setTopIsAggregateOrGroupingFunction(false);
 
     /// `groupConcat(x, sep)` is `groupConcat(sep)(x)`. A scoped lambda, a SQL UDF or an executable UDF
     /// with this name keeps its arguments.

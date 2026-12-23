@@ -51,22 +51,13 @@ public:
         expression_is_aggregate_or_grouping_function.pop_back();
     }
 
-    /** The function on the top of the stack has the name of an aggregate function, but it is a lambda with this name:
+    /** `push` decides by the name as written. `resolveFunction` corrects it, including for a lambda with the name
+      * of an aggregate function, such as:
       *
       * WITH (x -> x + 1) AS sum SELECT sum(number) FROM numbers(3) GROUP BY number WITH ROLLUP SETTINGS group_by_use_nulls = 1;
       *
-      * Its arguments are not the arguments of an aggregate function.
+      * whose arguments are not the arguments of an aggregate function, and when it finds the function ignoring case.
       */
-    void setTopIsNotAggregateOrGroupingFunction()
-    {
-        if (expression_is_aggregate_or_grouping_function.back())
-        {
-            expression_is_aggregate_or_grouping_function.back() = false;
-            --aggregate_or_grouping_functions_counter;
-        }
-    }
-
-    /// `push` decides by the name as written. `resolveFunction` corrects it when it finds the function ignoring case.
     void setTopIsAggregateOrGroupingFunction(bool value)
     {
         if (value == expression_is_aggregate_or_grouping_function.back())
