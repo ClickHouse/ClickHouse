@@ -5939,7 +5939,7 @@ TemporaryDataOnDiskScopePtr MergeTreeData::createPartDiskTemporaryDataScope(cons
 {
     /// The `tmp_` prefix lets the cleanup of old temporary directories remove the directory left by a crash, and the
     /// postfix keeps the replicas sharing the table's directory apart.
-    String postfix = getPostfixForTempInsertName();
+    String postfix = getPostfixForTempPartName();
     String name = "tmp_data_" + (postfix.empty() ? "" : postfix + "_") + toString(UUIDHelpers::generateV4());
     auto claim = claimTemporaryPartDirectory(disk, name, /*may_have_leftover=*/ false);
 
