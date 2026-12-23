@@ -14,4 +14,6 @@ s_max	AggregateFunction(groupArrayInsertAt(\'9223372036.854775807\'::Decimal64(9
 s_max_128	AggregateFunction(groupArrayInsertAt(\'170141183460469231731687303715.884105727\'::Decimal128(9), 1), Decimal(38, 9), UInt64)
 s_min	AggregateFunction(groupArrayInsertAt(\'-9223372036.854775808\'::Decimal64(9), 1), Decimal(18, 9), UInt64)
 [9223372036.854775807]	[-9223372036.854775808]	[170141183460469231731687303715.884105727]
+fractional digits beyond the scale are cut
+[1]	[-1]	[1]	[2]	[1]	[0.999999999]	[-0.999999999]	[1]
 values that do not fit the native integer

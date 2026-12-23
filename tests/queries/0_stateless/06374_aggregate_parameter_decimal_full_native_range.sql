@@ -8,6 +8,7 @@ DROP TABLE IF EXISTS t_samples_06374;
 DROP TABLE IF EXISTS t_states_06374;
 DROP TABLE IF EXISTS t_limits_06374;
 DROP TABLE IF EXISTS t_native_06374;
+DROP TABLE IF EXISTS t_cut_06374;
 
 CREATE TABLE t_samples_06374 (t DateTime64(9, 'UTC'), v Float64) ENGINE = MergeTree ORDER BY t;
 INSERT INTO t_samples_06374 VALUES ('2024-01-01 00:00:00', 5);
@@ -57,6 +58,25 @@ ATTACH TABLE t_native_06374;
 SELECT name, type FROM system.columns WHERE database = currentDatabase() AND table = 't_native_06374' ORDER BY name;
 SELECT finalizeAggregation(s_max), finalizeAggregation(s_min), finalizeAggregation(s_max_128) FROM t_native_06374;
 
+SELECT 'fractional digits beyond the scale are cut';
+CREATE TABLE t_cut_06374
+(
+    id UInt8,
+    s_32 AggregateFunction(groupArrayInsertAt('1.000000001'::Decimal32(0), 1), Decimal32(0), UInt64),
+    s_32_neg AggregateFunction(groupArrayInsertAt('-1.000000001'::Decimal32(0), 1), Decimal32(0), UInt64),
+    s_32_num AggregateFunction(groupArrayInsertAt(1.234567891::Decimal32(0), 1), Decimal32(0), UInt64),
+    s_32_max AggregateFunction(groupArrayInsertAt('2.147483647'::Decimal32(0), 1), Decimal32(0), UInt64),
+    s_64 AggregateFunction(groupArrayInsertAt('1.000000000000000001'::Decimal64(0), 1), Decimal64(0), UInt64),
+    s_64_long AggregateFunction(groupArrayInsertAt('0.9999999999999999999'::Decimal64(9), 1), Decimal64(9), UInt64),
+    s_64_long_neg AggregateFunction(groupArrayInsertAt('-0.9999999999999999999'::Decimal64(9), 1), Decimal64(9), UInt64),
+    s_128 AggregateFunction(groupArrayInsertAt('1.00000000000000000000000000000000000001'::Decimal128(0), 1), Decimal128(0), UInt64)
+)
+ENGINE = Memory;
+INSERT INTO t_cut_06374 (id) VALUES (1);
+SELECT finalizeAggregation(s_32), finalizeAggregation(s_32_neg), finalizeAggregation(s_32_num), finalizeAggregation(s_32_max),
+    finalizeAggregation(s_64), finalizeAggregation(s_64_long), finalizeAggregation(s_64_long_neg), finalizeAggregation(s_128)
+FROM t_cut_06374;
+
 SELECT 'values that do not fit the native integer';
 CREATE TABLE t_bad_06374 (s AggregateFunction(groupArrayInsertAt('9223372036.854775808'::Decimal64(9), 1), Decimal64(9), UInt64)) ENGINE = Memory; -- { serverError ARGUMENT_OUT_OF_BOUND }
 CREATE TABLE t_bad_06374 (s AggregateFunction(groupArrayInsertAt('-9223372036.854775809'::Decimal64(9), 1), Decimal64(9), UInt64)) ENGINE = Memory; -- { serverError ARGUMENT_OUT_OF_BOUND }
@@ -64,6 +84,7 @@ CREATE TABLE t_bad_06374 (s AggregateFunction(groupArrayInsertAt('9223372037'::D
 CREATE TABLE t_bad_06374 (s AggregateFunction(groupArrayInsertAt('10000000000'::Decimal64(9), 1), Decimal64(9), UInt64)) ENGINE = Memory; -- { serverError ARGUMENT_OUT_OF_BOUND }
 CREATE TABLE t_bad_06374 (s AggregateFunction(groupArrayInsertAt('200000000000000000000000000000'::Decimal128(9), 1), Decimal128(9), UInt64)) ENGINE = Memory; -- { serverError DECIMAL_OVERFLOW }
 
+DROP TABLE t_cut_06374;
 DROP TABLE t_native_06374;
 DROP TABLE t_limits_06374;
 DROP TABLE t_states_06374;

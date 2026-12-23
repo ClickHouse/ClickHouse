@@ -66,8 +66,13 @@ Field convertFieldTo(const Field & src, UInt32 scale)
     ReadBufferFromString buf(text);
     DecimalT decimal{};
     UInt32 unread_scale = scale;
-    /// The native integer also holds part of the next order of magnitude, e.g. a `DateTime64(9)` after 2001-09-09.
-    readDecimalText(buf, decimal, static_cast<UInt32>(DecimalUtils::max_precision<DecimalT> + 1), unread_scale);
+    if (!readDecimalText<DecimalT, bool>(buf, decimal, DecimalUtils::max_precision<DecimalT>, unread_scale))
+    {
+        /// The native integer also holds part of the next order of magnitude, e.g. a `DateTime64(9)` after 2001-09-09.
+        ReadBufferFromString wide_buf(text);
+        unread_scale = scale;
+        readDecimalText(wide_buf, decimal, static_cast<UInt32>(DecimalUtils::max_precision<DecimalT> + 1), unread_scale);
+    }
     if (!mulPow10AddChecked(decimal.value, unread_scale, typename DecimalT::NativeType(0)))
         throw Exception(ErrorCodes::DECIMAL_OVERFLOW, "Decimal math overflow");
     return DecimalField<DecimalT>(decimal, scale);
