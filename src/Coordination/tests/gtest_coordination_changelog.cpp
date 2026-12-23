@@ -29,6 +29,7 @@
 #include <optional>
 #include <random>
 #include <set>
+#include <span>
 #include <thread>
 
 #include <fcntl.h>
@@ -54,6 +55,7 @@ namespace ErrorCodes
     extern const int NOT_IMPLEMENTED;
     extern const int BAD_ARGUMENTS;
     extern const int CORRUPTED_DATA;
+    extern const int RAFT_ERROR;
 }
 
 namespace CoordinationSetting
@@ -1431,6 +1433,334 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestBatchOperationsInvalidSize)
     changelog.end_of_append_batch(0, 0);
     EXPECT_EQ(changelog.next_slot(), 3);
     EXPECT_EQ(changelog.entry_at(2)->get_term(), 10);
+}
+
+namespace
+{
+
+/// Counts the files opened for reading.
+class ReadCountingDisk : public DB::DiskLocal
+{
+public:
+    ReadCountingDisk(const String & name_, const String & path_)
+        : DB::DiskLocal(name_, path_)
+    {
+    }
+
+    void prepareRead(
+        const String & path,
+        const DB::ReadSettings & settings,
+        std::optional<size_t> read_hint,
+        DB::ReadPipeline & pipeline) const override
+    {
+        ++opened_files;
+        DB::DiskLocal::prepareRead(path, settings, read_hint, pipeline);
+    }
+
+    mutable std::atomic<size_t> opened_files = 0;
+};
+
+/// Files of 5 entries. After a restart only the last entry is in memory, unless the changelogs are compressed.
+DB::LogFileSettings getPackLogSettings(bool compress_logs)
+{
+    return DB::LogFileSettings{
+        .force_sync = false,
+        .compress_logs = compress_logs,
+        .rotate_interval = 5,
+        .latest_logs_cache_size_threshold = 1,
+    };
+}
+
+/// Writes entries 1..count of different sizes, each with its index as the term, and closes the log.
+std::vector<LogEntryPtr> writeEntriesToPack(const DB::LogFileSettings & settings, const DB::KeeperContextPtr & keeper_context, size_t count)
+{
+    DB::KeeperLogStore changelog(settings, DB::FlushSettings(), DB::ReadAheadSettings{}, keeper_context);
+    changelog.init(0, 0);
+
+    std::vector<LogEntryPtr> entries;
+    for (size_t i = 1; i <= count; ++i)
+    {
+        auto entry = getLogEntry(std::string(i, 'x') + std::to_string(i), i);
+        /// One entry of another type, because the type is a part of the format.
+        if (i == 3)
+            entry = nuraft::cs_new<nuraft::log_entry>(i, entry->get_buf_ptr(), nuraft::log_val_type::conf);
+        changelog.append(entry);
+        entries.push_back(entry);
+    }
+    EXPECT_TRUE(changelog.flush());
+    return entries;
+}
+
+/// The format that servers of all versions read: the number of entries, then the size and the bytes of each entry.
+nuraft::ptr<nuraft::buffer> getExpectedPack(std::span<const LogEntryPtr> entries)
+{
+    std::vector<nuraft::ptr<nuraft::buffer>> serialized_entries;
+    size_t size = sizeof(int32_t);
+    for (const auto & entry : entries)
+    {
+        serialized_entries.push_back(entry->serialize());
+        size += sizeof(int32_t) + serialized_entries.back()->size();
+    }
+
+    auto pack = nuraft::buffer::alloc(size);
+    pack->put(static_cast<int32_t>(entries.size()));
+    for (const auto & serialized_entry : serialized_entries)
+    {
+        pack->put(static_cast<int32_t>(serialized_entry->size()));
+        pack->put(*serialized_entry);
+    }
+    return pack;
+}
+
+std::string_view getPackBytes(const nuraft::buffer & pack)
+{
+    return {reinterpret_cast<const char *>(pack.data_begin()), pack.size()};
+}
+
+/// Calls `change` while `pack` is between its read plan and its read. Throws what `pack` throws.
+template <typename Change>
+nuraft::ptr<nuraft::buffer> packWithChangeBeforeRead(DB::KeeperLogStore & changelog, uint64_t index, int32_t cnt, Change && change)
+{
+    const auto disable_fail_point = [] { DB::FailPointInjection::disableFailPoint(DB::FailPoints::keeper_changelog_read_plan_resolved); };
+
+    DB::FailPointInjection::enableFailPoint(DB::FailPoints::keeper_changelog_read_plan_resolved);
+    std::atomic<bool> finished = false;
+    auto pack = std::async(
+        std::launch::async,
+        [&]
+        {
+            /// Wakes `waitForPause` if `pack` ends without the fail point.
+            SCOPE_EXIT({
+                finished = true;
+                disable_fail_point();
+            });
+            return changelog.pack(index, cnt);
+        });
+    /// Lets `pack` finish if `change` throws: the destructor of the future waits for it.
+    SCOPE_EXIT(disable_fail_point());
+
+    DB::FailPointInjection::waitForPause(DB::FailPoints::keeper_changelog_read_plan_resolved);
+    EXPECT_FALSE(finished.load()) << "`pack` did not stop between its read plan and its read";
+    change();
+    disable_fail_point();
+    return pack.get();
+}
+
+/// `LOGICAL_ERROR` would abort a debug build.
+template <typename Pack>
+void expectRaftError(Pack && pack)
+{
+    try
+    {
+        pack();
+        ADD_FAILURE() << "`pack` did not throw";
+    }
+    catch (const DB::Exception & e)
+    {
+        EXPECT_EQ(e.code(), DB::ErrorCodes::RAFT_ERROR) << e.message();
+    }
+}
+
+}
+
+/// Packs of entries from several files and from memory keep the format and can be applied.
+TYPED_TEST(CoordinationChangelogTest, PackRoundTripOverSeveralFiles)
+{
+    const auto settings = getPackLogSettings(this->enable_compression);
+
+    ChangelogDirTest test("./logs");
+    this->setLogDirectory("./logs");
+    auto entries = writeEntriesToPack(settings, this->keeper_context, 23);
+
+    nuraft::ptr<nuraft::buffer> full_pack;
+    {
+        DB::KeeperLogStore changelog(settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
+        changelog.init(0, 0);
+
+        /// No flush is requested for these two.
+        for (size_t i = 24; i <= 25; ++i)
+        {
+            auto entry = getLogEntry("not_flushed", i);
+            changelog.append(entry);
+            entries.push_back(entry);
+        }
+
+        const std::vector<std::pair<uint64_t, int32_t>> ranges{{1, 1}, {2, 3}, {6, 5}, {4, 13}, {24, 2}, {25, 1}, {1, 25}};
+        for (const auto & [index, cnt] : ranges)
+        {
+            full_pack = changelog.pack(index, cnt);
+            const auto expected = getExpectedPack(std::span(entries).subspan(index - 1, cnt));
+            EXPECT_EQ(getPackBytes(*full_pack), getPackBytes(*expected)) << "index " << index << ", cnt " << cnt;
+        }
+    }
+
+    ChangelogDirTest test_applied("./logs1");
+    this->setLogDirectory("./logs1");
+    DB::KeeperLogStore applied(settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
+    applied.init(0, 0);
+    applied.apply_pack(1, *full_pack);
+    ASSERT_TRUE(applied.flush());
+
+    EXPECT_EQ(applied.start_index(), 1);
+    EXPECT_EQ(applied.next_slot(), 26);
+    EXPECT_EQ(getPackBytes(*applied.pack(1, 25)), getPackBytes(*full_pack));
+}
+
+/// `pack` opened the file again for each entry that is not in memory.
+TYPED_TEST(CoordinationChangelogTest, PackOpensEachFileOnce)
+{
+    if (this->enable_compression)
+        GTEST_SKIP() << "All entries of compressed changelogs are in memory.";
+
+    const auto settings = getPackLogSettings(/*compress_logs=*/false);
+
+    ChangelogDirTest test("./logs");
+    auto disk = std::make_shared<ReadCountingDisk>("LogDisk", "./logs");
+    this->keeper_context->setLogDisk(disk);
+    const auto entries = writeEntriesToPack(settings, this->keeper_context, 20);
+
+    DB::KeeperLogStore changelog(settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
+    changelog.init(0, 0);
+
+    const size_t opened_before = disk->opened_files;
+    const auto pack = changelog.pack(1, 20);
+    EXPECT_EQ(disk->opened_files - opened_before, 4) << "20 entries are in 4 files";
+
+    const auto expected = getExpectedPack(entries);
+    EXPECT_EQ(getPackBytes(*pack), getPackBytes(*expected));
+}
+
+/// An append must not wait until `pack` has read the files.
+TYPED_TEST(CoordinationChangelogTest, PackReadsWithoutChangelogLock)
+{
+    if (this->enable_compression)
+        GTEST_SKIP() << "All entries of compressed changelogs are in memory.";
+
+    const auto settings = getPackLogSettings(/*compress_logs=*/false);
+
+    ChangelogDirTest test("./logs");
+    this->setLogDirectory("./logs");
+    const auto entries = writeEntriesToPack(settings, this->keeper_context, 10);
+
+    DB::KeeperLogStore changelog(settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
+    changelog.init(0, 0);
+
+    const auto pack = packWithChangeBeforeRead(
+        changelog,
+        1,
+        10,
+        [&]
+        {
+            auto append = std::async(
+                std::launch::async,
+                [&]
+                {
+                    auto entry = getLogEntry("new", 11);
+                    changelog.append(entry);
+                });
+            EXPECT_EQ(append.wait_for(std::chrono::seconds(10)), std::future_status::ready) << "`pack` holds `changelog_lock` while it reads";
+            /// If the check failed, `append` needs this to finish.
+            DB::FailPointInjection::disableFailPoint(DB::FailPoints::keeper_changelog_read_plan_resolved);
+        });
+
+    EXPECT_EQ(changelog.next_slot(), 12);
+    const auto expected = getExpectedPack(entries);
+    EXPECT_EQ(getPackBytes(*pack), getPackBytes(*expected));
+}
+
+/// `write_at` makes a read plan stale: `pack` must not return the old entries, and must not return nullptr.
+TYPED_TEST(CoordinationChangelogTest, PackAfterConcurrentTruncation)
+{
+    if (this->enable_compression)
+        GTEST_SKIP() << "All entries of compressed changelogs are in memory.";
+
+    const auto settings = getPackLogSettings(/*compress_logs=*/false);
+
+    ChangelogDirTest test("./logs");
+    this->setLogDirectory("./logs");
+    auto entries = writeEntriesToPack(settings, this->keeper_context, 10);
+
+    DB::KeeperLogStore changelog(settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
+    changelog.init(0, 0);
+
+    /// The range is still in the log, with a new entry 5.
+    entries.resize(4);
+    entries.push_back(getLogEntry("rewritten", 999));
+    const auto pack = packWithChangeBeforeRead(changelog, 1, 5, [&] { changelog.write_at(5, entries.back()); });
+    const auto expected = getExpectedPack(entries);
+    EXPECT_EQ(getPackBytes(*pack), getPackBytes(*expected));
+
+    /// Only entries 1..3 are left.
+    auto last_entry = getLogEntry("rewritten", 1000);
+    expectRaftError([&] { packWithChangeBeforeRead(changelog, 1, 5, [&] { changelog.write_at(3, last_entry); }); });
+    EXPECT_EQ(changelog.next_slot(), 4);
+}
+
+/// Other threads use the payload buffer of an entry in memory, so `pack` must not move its position.
+TYPED_TEST(CoordinationChangelogTest, PackKeepsPositionOfEntryInMemory)
+{
+    ChangelogDirTest test("./logs");
+    this->setLogDirectory("./logs");
+    DB::KeeperLogStore changelog(
+        getPackLogSettings(this->enable_compression), DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
+    changelog.init(0, 0);
+
+    std::vector<LogEntryPtr> entries{getLogEntry("hello_world", 1)};
+    const auto expected = getExpectedPack(entries);
+    changelog.append(entries.front());
+    ASSERT_TRUE(changelog.flush());
+    ASSERT_EQ(changelog.entry_at(1), entries.front());
+
+    auto & payload = entries.front()->get_buf();
+    payload.pos(4);
+    EXPECT_EQ(getPackBytes(*changelog.pack(1, 1)), getPackBytes(*expected));
+    EXPECT_EQ(payload.pos(), 4);
+}
+
+/// Entries that are not in the log give an error that Raft handles, not nullptr and not `LOGICAL_ERROR`.
+TYPED_TEST(CoordinationChangelogTest, PackOfMissingEntries)
+{
+    if (this->enable_compression)
+        GTEST_SKIP() << "All entries of compressed changelogs are in memory.";
+
+    const auto settings = getPackLogSettings(/*compress_logs=*/false);
+
+    ChangelogDirTest test("./logs");
+    this->setLogDirectory("./logs");
+    const auto entries = writeEntriesToPack(settings, this->keeper_context, 10);
+
+    DB::KeeperLogStore changelog(settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
+    changelog.init(0, 0);
+
+    /// The file is removed after `pack` made its read plan.
+    this->keeper_context->setLastCommitIndex(5);
+    expectRaftError(
+        [&]
+        {
+            packWithChangeBeforeRead(
+                changelog,
+                1,
+                5,
+                [&]
+                {
+                    changelog.compact(5);
+                    assertFileDeleted("./logs/changelog_1_5.bin");
+                });
+        });
+    ASSERT_EQ(changelog.start_index(), 6);
+
+    /// Below the start, across the start, across the end.
+    expectRaftError([&] { changelog.pack(1, 2); });
+    expectRaftError([&] { changelog.pack(5, 3); });
+    expectRaftError([&] { changelog.pack(8, 5); });
+
+    const auto expected = getExpectedPack(std::span(entries).subspan(5, 5));
+    EXPECT_EQ(getPackBytes(*changelog.pack(6, 5)), getPackBytes(*expected));
+
+    /// An empty range has no missing entry.
+    const auto expected_empty = getExpectedPack({});
+    EXPECT_EQ(getPackBytes(*changelog.pack(7, 0)), getPackBytes(*expected_empty));
+    EXPECT_EQ(getPackBytes(*changelog.pack(1, 0)), getPackBytes(*expected_empty));
 }
 
 
