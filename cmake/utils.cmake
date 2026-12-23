@@ -1,21 +1,5 @@
 # Useful stuff
 
-# clickhouse_allow_getenv source1[ ... sourceN]
-#
-# With our musl, `getenv` and `secure_getenv` answer that no variable is set, so that third-party code does not read
-# the environment behind our back (see base/base/clickhouseGetEnv.h). The source files given to this function are the
-# exceptions: the places of third-party code that are meant to read it, such as the one function through which an SDK
-# reads all its variables. Inside them the name `getenv` stands for the function that does the lookup.
-#
-# Call it from the directory that defines the target of the sources (the properties of source files are per directory),
-# and say in a comment which variables are read and why they are needed.
-function(clickhouse_allow_getenv)
-    if (USE_MUSL)
-        set_property(SOURCE ${ARGN} APPEND PROPERTY COMPILE_DEFINITIONS "getenv=__clickhouse_getenv")
-    endif()
-endfunction()
-
-
 # Function get_all_targets collects all targets recursively
 function(get_all_targets outvar)
     macro(get_all_targets_recursive targets dir)
@@ -188,18 +172,11 @@ endmacro()
 
 macro(enable_heavy_build_check_if_needed)
     if(ENABLE_CHECK_HEAVY_BUILDS AND NOT USING_HEAVY_BUILD_CHECK_LAUNCHER)
-        set(HEAVY_BUILD_CHECK_LAUNCHER_NAME "prlimit_generic")
+        set(HEAVY_BUILD_CHECK_LAUNCHER "${CMAKE_SOURCE_DIR}/cmake/heavy_build_check_scripts/prlimit_generic.sh")
 
         # Sanitizers are too heavy. Some architectures too.
-        if (SANITIZE OR WITH_COVERAGE OR ARCH_RISCV64 OR ARCH_LOONGARCH64)
-            set(HEAVY_BUILD_CHECK_LAUNCHER_NAME "prlimit_sanitizers")
-        endif()
-
-        # The program for the launchers (cmake/compiler_launcher.cmake) or the script.
-        if (COMPILER_LAUNCHER_DIR)
-            set(HEAVY_BUILD_CHECK_LAUNCHER "${COMPILER_LAUNCHER_DIR}/${HEAVY_BUILD_CHECK_LAUNCHER_NAME}")
-        else()
-            set(HEAVY_BUILD_CHECK_LAUNCHER "${CMAKE_SOURCE_DIR}/cmake/heavy_build_check_scripts/${HEAVY_BUILD_CHECK_LAUNCHER_NAME}.sh")
+        if (SANITIZE OR SANITIZE_COVERAGE OR WITH_COVERAGE OR ARCH_RISCV64 OR ARCH_LOONGARCH64)
+            set(HEAVY_BUILD_CHECK_LAUNCHER "${CMAKE_SOURCE_DIR}/cmake/heavy_build_check_scripts/prlimit_sanitizers.sh")
         endif()
 
         set(HEAVY_BUILD_CHECK_ORIGINAL_CMAKE_CXX_COMPILER_LAUNCHER ${CMAKE_CXX_COMPILER_LAUNCHER})
@@ -208,10 +185,3 @@ macro(enable_heavy_build_check_if_needed)
         set(USING_HEAVY_BUILD_CHECK_LAUNCHER 1)
     endif()
 endmacro()
-
-# Like file(WRITE), but leaves the file untouched when it already has this content, so its dependents are not rebuilt.
-function(write_file_if_changed path content)
-    file(WRITE "${path}.tmp" "${content}")
-    file(COPY_FILE "${path}.tmp" "${path}" ONLY_IF_DIFFERENT)
-    file(REMOVE "${path}.tmp")
-endfunction()

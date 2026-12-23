@@ -2,10 +2,10 @@
 
 #if USE_MYSQL || USE_LIBPQXX
 
-#include <Common/CurrentThread.h>
 #include <Common/quoteString.h>
 #include <Core/Settings.h>
-#include <Planner/AnalyzeExpression.h>
+#include <Interpreters/ExpressionAnalyzer.h>
+#include <Interpreters/TreeRewriter.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTTablesInSelectQuery.h>
@@ -45,7 +45,7 @@ void checkNestedStorageHasColumn(const StorageMetadataPtr & metadata, const Stor
 
 bool needRewriteQueryWithFinalForStorage(const Names & column_names, const StoragePtr & storage)
 {
-    const auto metadata = storage->getInMemoryMetadataPtr(CurrentThread::tryGetQueryContext(), false);
+    const StorageMetadataPtr & metadata = storage->getInMemoryMetadataPtr();
     checkNestedStorageHasColumn(metadata, storage, "_version");
     return std::find(column_names.begin(), column_names.end(), "_version") == column_names.end();
 }
@@ -62,7 +62,7 @@ void readFinalFromNestedStorage(
 {
     NameSet column_names_set = NameSet(column_names.begin(), column_names.end());
     auto lock = nested_storage->lockForShare(context->getCurrentQueryId(), context->getSettingsRef()[Setting::lock_acquire_timeout]);
-    const auto nested_metadata = nested_storage->getInMemoryMetadataPtr(context, false);
+    const auto & nested_metadata = nested_storage->getInMemoryMetadataPtr();
 
     checkNestedStorageHasColumn(nested_metadata, nested_storage, "_sign");
     checkNestedStorageHasColumn(nested_metadata, nested_storage, "_version");
@@ -88,8 +88,7 @@ void readFinalFromNestedStorage(
 
     if (!query_plan.isInitialized())
     {
-        InterpreterSelectQuery::addEmptySourceToQueryPlan(
-            query_plan, nested_snapshot->getSampleBlockForColumns(require_columns_name), query_info);
+        InterpreterSelectQuery::addEmptySourceToQueryPlan(query_plan, nested_metadata->getSampleBlock(), query_info);
         return;
     }
 
@@ -99,7 +98,8 @@ void readFinalFromNestedStorage(
     if (!expressions->children.empty())
     {
         const auto & header = query_plan.getCurrentHeader();
-        auto actions = analyzeExpressionToActionsDAG(expressions, header->getNamesAndTypesList(), context, true, false);
+        auto syntax = TreeRewriter(context).analyze(expressions, header->getNamesAndTypesList());
+        auto actions = ExpressionAnalyzer(expressions, syntax, context).getActionsDAG(true /* add_aliases */, false /* project_result */);
 
         auto step = std::make_unique<FilterStep>(
             query_plan.getCurrentHeader(),

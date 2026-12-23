@@ -1,6 +1,5 @@
 from enum import Enum
 from typing import Dict, List, Tuple, Optional
-import logging
 import random
 import re
 import pyspark.sql.types as sp
@@ -20,7 +19,7 @@ from pyiceberg.transforms import (
 )
 
 try:
-    from pyspark.sql.types import VariantType  # noqa: F401  (import probe)
+    from pyspark.sql.types import VariantType
 
     HAS_VARIANT_TYPE = True
 except ImportError:
@@ -44,9 +43,6 @@ class ClickHouseTypeMapper:
     """Maps between ClickHouse and Spark and Iceberg data types with string representations."""
 
     def __init__(self):
-        self.logger = logging.getLogger(__name__)
-        # Whether wide integers may map to a DECIMAL holding values outside `Int64`
-        self.wide_ints_as_decimal = True
         # Basic type mappings from ClickHouse to Spark SQL strings
         self.field_id = 1
         self.clickhouse_to_spark_map: Dict[
@@ -71,11 +67,6 @@ class ClickHouseTypeMapper:
                 sp.LongType(),
                 it.LongType(),
             ),  # May overflow - consider DECIMAL(20,0)
-            "UInt512": (
-                "BIGINT",
-                sp.LongType(),
-                it.LongType(),
-            ),  # May overflow
             "Int8": ("TINYINT", sp.ByteType(), it.IntegerType()),  # or 'BYTE'
             "Int16": ("SMALLINT", sp.ShortType(), it.IntegerType()),  # or 'SHORT'
             "Int32": ("INT", sp.IntegerType(), it.IntegerType()),  # or 'INTEGER'
@@ -90,11 +81,6 @@ class ClickHouseTypeMapper:
                 sp.LongType(),
                 it.LongType(),
             ),  # May overflow - consider DECIMAL(20,0)
-            "Int512": (
-                "BIGINT",
-                sp.LongType(),
-                it.LongType(),
-            ),  # May overflow
             "Float32": ("FLOAT", sp.FloatType(), it.FloatType()),  # or 'REAL'
             "Float64": (
                 "DOUBLE",
@@ -108,15 +94,15 @@ class ClickHouseTypeMapper:
             # Date and Time types
             "Date": ("STRING", sp.StringType(), it.StringType()),  # it doesn't fit
             "Date32": ("DATE", sp.DateType(), it.DateType()),
-            "Time": ("STRING", sp.StringType(), it.StringType()),  # it doesn't fit
-            "Time64": ("STRING", sp.StringType(), it.StringType()),  # it doesn't fit
+            "Time": ("STRING", sp.StringType(), it.TimeType()),
+            "Time64": ("STRING", sp.StringType(), it.TimeType()),
             "DateTime": ("STRING", sp.StringType(), it.StringType()),  # it doesn't fit
             "DateTime64": ("TIMESTAMP", sp.TimestampType(), it.TimestampType()),
             # Boolean
             "Bool": ("BOOLEAN", sp.BooleanType(), it.BooleanType()),
             "Boolean": ("BOOLEAN", sp.BooleanType(), it.BooleanType()),
-            # UUID (Iceberg has a `uuid` type, but Spark cannot write Iceberg `uuid` columns)
-            "UUID": ("STRING", sp.StringType(), it.StringType()),
+            # UUID
+            "UUID": ("STRING", sp.StringType(), it.UUIDType()),
             # IP addresses
             "IPv4": ("STRING", sp.StringType(), it.StringType()),
             "IPv6": ("STRING", sp.StringType(), it.StringType()),
@@ -182,30 +168,24 @@ class ClickHouseTypeMapper:
             current_id = self.field_id
 
             if fields:
-                # The list element consumes `current_id`; every struct field needs its own ID
-                self.increment()
                 parsed_fields = {}
                 for name, ch_field_type in fields.items():
-                    fid = self.field_id
                     self.increment()
-                    parsed_fields[name] = (
-                        fid,
-                        self.clickhouse_to_spark(ch_field_type, False, mapping),
+                    parsed_fields[name] = self.clickhouse_to_spark(
+                        ch_field_type, False, mapping
                     )
                 str_fields = ", ".join(
-                    [f"{cname}: {val[1][0]}" for cname, val in parsed_fields.items()]
+                    [f"{cname}: {val[0]}" for cname, val in parsed_fields.items()]
                 )
                 struct_fields = [
                     (
-                        sp.StructField(
-                            name=cname, dataType=val[1][2], nullable=val[1][1]
-                        )
+                        sp.StructField(name=cname, dataType=val[2], nullable=val[1])
                         if mapping == ClickHouseMapping.Spark
                         else it.NestedField(
-                            field_id=val[0],
+                            field_id=current_id,
                             name=cname,
-                            field_type=val[1][2],
-                            required=not val[1][1],
+                            field_type=val[2],
+                            required=not val[1],
                         )
                     )
                     for cname, val in parsed_fields.items()
@@ -237,6 +217,7 @@ class ClickHouseTypeMapper:
             elements = self._parse_tuple_elements(content)
             spark_elements = []
             struct_fields = []
+            current_id = self.field_id
 
             for i, elem in enumerate(elements):
                 # Check if it's a named tuple element
@@ -244,7 +225,6 @@ class ClickHouseTypeMapper:
                 # We need to find the last space that's not inside parentheses
                 cname, elem_type = self._split_named_element(elem)
 
-                fid = self.field_id
                 self.increment()
                 if cname:
                     # Sanitize non-identifier names (e.g. "1" from "`1`") so that
@@ -268,7 +248,7 @@ class ClickHouseTypeMapper:
                     sp.StructField(name=cname, dataType=next_spark, nullable=next_null)
                     if mapping == ClickHouseMapping.Spark
                     else it.NestedField(
-                        field_id=fid,
+                        field_id=current_id,
                         name=cname,
                         field_type=next_spark,
                         required=not next_null,
@@ -293,14 +273,13 @@ class ClickHouseTypeMapper:
             # Parse map key and value types
             key_value = self._parse_map_types(content)
             if key_value:
+                current_id = self.field_id
                 key_type, value_type = key_value
 
-                key_id = self.field_id
                 self.increment()
                 spark_key_str, _, spark_key = self.clickhouse_to_spark(
                     key_type, False, mapping
                 )
-                value_id = self.field_id
                 self.increment()
                 spark_value_str, value_nullable, spark_val = self.clickhouse_to_spark(
                     value_type, False, mapping
@@ -314,31 +293,24 @@ class ClickHouseTypeMapper:
                         )
                         if mapping == ClickHouseMapping.Spark
                         else it.MapType(
-                            key_id=key_id,
+                            key_id=current_id,
                             key_type=spark_key,
-                            value_id=value_id,
+                            value_id=current_id,
                             value_type=spark_val,
-                            value_required=not value_nullable,
+                            value_required=True,
                         )
                     ),
                 )
             return ("STRING", False, module.StringType())
 
-        # Bare `Decimal` (no arguments) is a valid ClickHouse type that resolves to Decimal(10, 0);
-        # BuzzHouse emits it when a DecimalType has neither a sized notation nor an explicit
-        # precision. Map it to the same default so it is not silently downgraded to STRING.
-        if ch_type == "Decimal":
-            return (
-                "DECIMAL(10, 0)",
-                inside_nullable,
-                module.DecimalType(precision=10, scale=0),
+        # Handle Decimal types
+        decimal_match = re.match(r"Decimal(?:\d+)?\((\d+)(?:,\s*(\d+))?\)", ch_type)
+        if decimal_match:
+            nprecision = min(38, int(decimal_match.group(1)))
+            nscale = min(
+                nprecision,
+                int(decimal_match.group(2) if decimal_match.group(2) else "0"),
             )
-
-        # Handle Decimal types; Spark decimals hold at most 38 digits
-        decimal = self._clickhouse_decimal(ch_type)
-        if decimal is not None:
-            nprecision = min(38, decimal[0])
-            nscale = min(nprecision, decimal[1])
             return (
                 f"DECIMAL({nprecision}, {nscale})",
                 inside_nullable,
@@ -365,25 +337,17 @@ class ClickHouseTypeMapper:
                 )
             )
 
-        # Handle Time: ClickHouse's Time range (-999:59:59..999:59:59) doesn't fit any
-        # Spark type nor Iceberg `time` (0-24h only), so use STRING for exact roundtrips.
-        # TIMESTAMP would silently reinterpret the value (write as epoch seconds, read
-        # back as time-of-day), changing results across DETACH/ATTACH
-        if ch_type.startswith("Time"):
-            return ("STRING", inside_nullable, module.StringType())
-
-        # Handle DateTime
-        if ch_type.startswith("DateTime"):
-            if (
-                HAS_TIMESTAMP_NTZ
-                and mapping == ClickHouseMapping.Spark
-                and random.randint(1, 2) == 1
-            ):
-                return ("TIMESTAMP_NTZ", inside_nullable, TimestampNTZType())
-            if mapping == ClickHouseMapping.Iceberg and random.randint(1, 2) == 1:
-                # Spark's TIMESTAMP is timezone-aware and maps to Iceberg `timestamptz`
-                return ("TIMESTAMP", inside_nullable, it.TimestamptzType())
-            return ("TIMESTAMP", inside_nullable, module.TimestampType())
+        # Handle DateTime and Time
+        for val in ["DateTime", "Time"]:
+            if ch_type.startswith(val):
+                if (
+                    HAS_TIMESTAMP_NTZ
+                    and val == "DateTime"
+                    and mapping == ClickHouseMapping.Spark
+                    and random.randint(1, 2) == 1
+                ):
+                    return ("TIMESTAMP_NTZ", inside_nullable, TimestampNTZType())
+                return ("TIMESTAMP", inside_nullable, module.TimestampType())
 
         # Handle LowCardinality wrapper
         if ch_type.startswith("LowCardinality("):
@@ -398,12 +362,12 @@ class ClickHouseTypeMapper:
             # Iceberg has no Variant type; expand into a Struct with nullable fields
             content = self._extract_nested_content(ch_type, "Variant")
             elements = self._parse_tuple_elements(content)
+            current_id = self.field_id
 
             if elements:
                 spark_elements = []
                 struct_fields = []
                 for i, elem in enumerate(elements):
-                    fid = self.field_id
                     self.increment()
                     elem = elem.strip()
                     inner_str, _, inner_tp = self.clickhouse_to_spark(
@@ -413,7 +377,7 @@ class ClickHouseTypeMapper:
                     spark_elements.append(f"{field_name}: {inner_str}")
                     struct_fields.append(
                         it.NestedField(
-                            field_id=fid,
+                            field_id=current_id + i,
                             name=field_name,
                             field_type=inner_tp,
                             required=False,
@@ -449,29 +413,7 @@ class ClickHouseTypeMapper:
             if ch_type.startswith(val):
                 return ("BINARY", inside_nullable, module.BinaryType())
 
-        # Sometimes map wide integers to DECIMAL instead of always clamping to BIGINT,
-        # so the unsigned/128/256/512-bit boundary is exercised
-        if (
-            ch_type
-            in ("UInt64", "UInt128", "UInt256", "UInt512", "Int128", "Int256", "Int512")
-            and self.wide_ints_as_decimal
-            and random.randint(1, 3) == 1
-        ):
-            # 20 digits so every UInt64 value stays representable; the generator bounds
-            # its values to the source range, since e.g. DECIMAL(20, 0) exceeds it
-            nprecision = 20 if ch_type == "UInt64" else 38
-            return (
-                f"DECIMAL({nprecision}, 0)",
-                inside_nullable,
-                module.DecimalType(precision=nprecision, scale=0),
-            )
-
         # Basic type lookup
-        if ch_type not in self.clickhouse_to_spark_map:
-            # Surface missing branches (e.g. geo types) instead of silently degrading
-            self.logger.warning(
-                f"No mapping for ClickHouse type {ch_type}, using STRING"
-            )
         str_type, spark_type, iceberg_type = self.clickhouse_to_spark_map.get(
             ch_type, ("STRING", sp.StringType(), it.StringType())
         )
@@ -631,78 +573,6 @@ class ClickHouseTypeMapper:
                 fields[name] = ch_type
         return fields
 
-    def _clickhouse_decimal(self, ch_type: str) -> Optional[Tuple[int, int]]:
-        """The precision and scale of the ClickHouse decimal type `ch_type`, None for another type."""
-        decimal_match = re.match(r"Decimal(\d+)?\((\d+)(?:,\s*(\d+))?\)", ch_type)
-        if not decimal_match:
-            return None
-        if decimal_match.group(1) and decimal_match.group(3) is None:
-            # Sized variant `Decimal32/64/128/256/512(S)`: the single argument is the
-            # scale, the precision is implied by the size
-            return (
-                {"32": 9, "64": 18, "128": 38, "256": 76, "512": 153}[
-                    decimal_match.group(1)
-                ],
-                int(decimal_match.group(2)),
-            )
-        return int(decimal_match.group(2)), int(decimal_match.group(3) or 0)
-
-    def with_clickhouse_decimals(
-        self, spark_type: sp.DataType, ch_type: str
-    ) -> sp.DataType:
-        """`spark_type`, mapped from `ch_type`, with each decimal at the ClickHouse precision and
-        scale instead of Spark's maximum of 38. Not for Spark: only for writers of data files.
-        """
-        ch_type = ch_type.strip()
-        for wrapper in ("Nullable", "LowCardinality"):
-            if ch_type.startswith(f"{wrapper}("):
-                return self.with_clickhouse_decimals(
-                    spark_type, self._extract_nested_content(ch_type, wrapper)
-                )
-        if isinstance(spark_type, sp.DecimalType):
-            decimal = self._clickhouse_decimal(ch_type)
-            return spark_type if decimal is None else sp.DecimalType(*decimal)
-        if isinstance(spark_type, sp.ArrayType):
-            # `Nested` maps to an array of structs with the fields of a named tuple
-            element = (
-                f"Tuple({self._extract_nested_content(ch_type, 'Nested')})"
-                if ch_type.startswith("Nested(")
-                else self._extract_nested_content(ch_type, "Array")
-            )
-            return sp.ArrayType(
-                self.with_clickhouse_decimals(spark_type.elementType, element),
-                spark_type.containsNull,
-            )
-        if isinstance(spark_type, sp.MapType):
-            key_value = self._parse_map_types(
-                self._extract_nested_content(ch_type, "Map")
-            )
-            return sp.MapType(
-                spark_type.keyType,
-                self.with_clickhouse_decimals(
-                    spark_type.valueType, key_value[1] if key_value else ""
-                ),
-                spark_type.valueContainsNull,
-            )
-        if isinstance(spark_type, sp.StructType):
-            elements = self._parse_tuple_elements(
-                self._extract_nested_content(ch_type, "Tuple")
-            )
-            if len(elements) == len(spark_type.fields):
-                return sp.StructType(
-                    [
-                        sp.StructField(
-                            f.name,
-                            self.with_clickhouse_decimals(
-                                f.dataType, self._split_named_element(e)[1]
-                            ),
-                            f.nullable,
-                        )
-                        for f, e in zip(spark_type.fields, elements)
-                    ]
-                )
-        return spark_type
-
     def generate_random_spark_sql_type(
         self, max_depth=3, current_depth=0, allow_complex=True
     ):
@@ -728,8 +598,6 @@ class ClickHouseTypeMapper:
             "DOUBLE",
             f"DECIMAL({random.randint(1, 38)},{random.randint(0, 10)})",
             "STRING",
-            f"CHAR({random.randint(1, 100)})",
-            f"VARCHAR({random.randint(1, 100)})",
             "BINARY",
             "BOOLEAN",
             "DATE",
@@ -743,10 +611,7 @@ class ClickHouseTypeMapper:
             return random.choice(primitive_types)
 
         # Choose between primitive and complex types
-        type_choices = ["primitive", "array", "map", "struct"]
-        if HAS_VARIANT_TYPE:
-            type_choices.append("variant")
-        type_choice = random.choice(type_choices)
+        type_choice = random.choice(["primitive", "array", "map", "struct", "variant"])
 
         if type_choice == "primitive":
             return random.choice(primitive_types)
@@ -839,25 +704,10 @@ class ClickHouseTypeMapper:
             return sp.StructType(fields)
 
     def generate_random_clickhouse_type(
-        self,
-        allow_complex=True,
-        allow_variant=True,
-        max_depth=3,
-        current_depth=0,
-        allow_nullable=True,
+        self, allow_complex=True, allow_variant=True, max_depth=3, current_depth=0
     ) -> str:
         """Generate a random ClickHouse SQL type string."""
 
-        tz = random.choice(
-            [
-                "UTC",
-                "Asia/Tokyo",
-                "America/New_York",
-                "Europe/Amsterdam",
-                "Pacific/Fiji",
-            ]
-        )
-        enum_vals = ", ".join(f"'v{i}' = {i}" for i in range(1, random.randint(3, 7)))
         primitive_types = [
             "Bool",
             "Boolean",
@@ -877,30 +727,22 @@ class ClickHouseTypeMapper:
             "Float32",
             "Float64",
             f"Decimal({random.randint(1, 38)}, {random.randint(0, 10)})",
-            f"Decimal32({random.randint(0, 9)})",
-            f"Decimal64({random.randint(0, 18)})",
-            f"Decimal128({random.randint(0, 38)})",
-            f"Decimal256({random.randint(0, 76)})",
             "String",
             f"FixedString({random.randint(1, 100)})",
             "Date",
             "Date32",
             "DateTime",
-            f"DateTime('{tz}')",
             "DateTime64",
-            f"DateTime64({random.randint(0, 9)})",
-            f"DateTime64({random.randint(0, 9)}, '{tz}')",
             "Time",
             "Time64",
-            f"Time64({random.randint(0, 9)})",
             "UUID",
             "IPv4",
             "IPv6",
             "JSON",
             "Dynamic",
-            f"Enum({enum_vals})",
-            f"Enum8({enum_vals})",
-            f"Enum16({enum_vals})",
+            "Enum",
+            "Enum8",
+            "Enum16",
         ]
         roll = random.randint(1, 100)
 
@@ -912,18 +754,10 @@ class ClickHouseTypeMapper:
             )
             base = f"Array({inner})"
         elif roll <= 80:
-            # Map keys must be primitive in ClickHouse, and cannot be Nullable, JSON or Dynamic
+            # Map keys must be primitive in ClickHouse
             key = self.generate_random_clickhouse_type(
-                False, allow_variant, max_depth, current_depth + 1, allow_nullable=False
+                False, allow_variant, max_depth, current_depth + 1
             )
-            while key.startswith(("JSON", "Dynamic")):
-                key = self.generate_random_clickhouse_type(
-                    False,
-                    allow_variant,
-                    max_depth,
-                    current_depth + 1,
-                    allow_nullable=False,
-                )
             val = self.generate_random_clickhouse_type(
                 allow_complex, allow_variant, max_depth, current_depth + 1
             )
@@ -956,14 +790,9 @@ class ClickHouseTypeMapper:
             ]
             base = f"Nested({','.join(fields)})"
 
-        # Optionally wrap in Nullable or LowCardinality. ClickHouse also rejects
-        # `Nullable(Tuple(...))` and `Nullable(JSON)`
-        if (
-            allow_nullable
-            and random.randint(1, 5) == 1
-            and not base.startswith(
-                ("Dynamic", "Array", "Map", "Nested", "Tuple", "JSON", "Variant")
-            )
+        # Optionally wrap in Nullable or LowCardinality
+        if random.randint(1, 5) == 1 and not base.startswith(
+            ("Dynamic", "Array", "Map", "Nested", "Variant")
         ):
             base = f"Nullable({base})"
         if random.randint(1, 8) == 1 and not base.startswith(
@@ -1038,30 +867,9 @@ class ClickHouseTypeMapper:
             transforms.extend([VoidTransform()])
         return random.choice(transforms)
 
-    def _iceberg_transform_to_spark_clause(self, transform, col: str) -> str:
-        """Spark SQL partition-transform clause equivalent to an Iceberg transform on `col`
-        (e.g. `bucket(16, c0)`), so DROP/REPLACE PARTITION FIELD can reference the exact field.
-        """
-        if isinstance(transform, BucketTransform):
-            return f"bucket({transform.num_buckets}, {col})"
-        if isinstance(transform, TruncateTransform):
-            return f"truncate({transform.width}, {col})"
-        if isinstance(transform, YearTransform):
-            return f"year({col})"
-        if isinstance(transform, MonthTransform):
-            return f"month({col})"
-        if isinstance(transform, DayTransform):
-            return f"day({col})"
-        if isinstance(transform, HourTransform):
-            return f"hour({col})"
-        if isinstance(transform, VoidTransform):
-            return f"void({col})"
-        # IdentityTransform (and any unrecognised transform) partitions by the bare column.
-        return col
-
     def generate_random_iceberg_partition_spec(
         self, schema: Schema, max_partitions: int = 3
-    ) -> tuple[PartitionSpec, list[str]]:
+    ) -> PartitionSpec:
         """
         Generate a random PartitionSpec from a schema.
 
@@ -1070,22 +878,20 @@ class ClickHouseTypeMapper:
             max_partitions: Maximum number of partition fields to create
 
         Returns:
-            The PartitionSpec and the equivalent Spark SQL partition-transform clauses (one per
-            field, in spec order) for tracking the active partition fields on the table model.
+            A random PartitionSpec
         """
         # Get all fields from schema
         available_fields = list(schema.fields)
         if not available_fields or random.randint(1, 5) != 5:
-            return PartitionSpec(), []
+            return PartitionSpec()
         # Randomly decide how many partitions to create (0 to max_partitions)
         num_partitions = random.randint(0, min(max_partitions, len(available_fields)))
         if num_partitions == 0:
-            return PartitionSpec(), []  # Unpartitioned table
+            return PartitionSpec()  # Unpartitioned table
 
         # Randomly select fields to partition on
         partition_fields_list = random.sample(available_fields, num_partitions)
         partition_fields = []
-        clauses: list[str] = []
         partition_field_id = 1000  # Start partition field IDs at 1000
         for field in partition_fields_list:
             # Choose appropriate transform based on field type
@@ -1098,11 +904,8 @@ class ClickHouseTypeMapper:
                 name=f"{field.name}_{transform}",
             )
             partition_fields.append(partition_field)
-            clauses.append(
-                self._iceberg_transform_to_spark_clause(transform, field.name)
-            )
             partition_field_id += 1
-        return PartitionSpec(*partition_fields), clauses
+        return PartitionSpec(*partition_fields)
 
     def generate_random_iceberg_sort_order(
         self, schema: Schema, max_sort_fields: int = 3
