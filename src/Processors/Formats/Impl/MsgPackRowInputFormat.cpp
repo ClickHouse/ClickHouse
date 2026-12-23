@@ -52,12 +52,30 @@ namespace
 
 /// Makes the next value contiguous in memory, calls `callback(begin, end)` with it and moves past it.
 /// Returns false at the end of the data. A value that the data ends in gives an exception.
+/// If the header of the value is in the buffer, `check_header` is called with it before the rest is read, so that
+/// a value of the wrong type is refused before it is buffered.
 /// The checkpoint is set only when a value crosses the end of the buffer.
-template <typename Callback>
-bool readValue(PeekableReadBuffer & buf, MsgPack::ValueScanner & scanner, bool schema_inference, Callback && callback)
+template <typename CheckHeader, typename Callback>
+bool readValue(PeekableReadBuffer & buf, MsgPack::ValueScanner & scanner, bool schema_inference, CheckHeader && check_header, Callback && callback)
 {
     if (buf.eof())
         return false;
+
+    MsgPack::ValueHeader header;
+    if (MsgPack::parseHeader(buf.position(), buf.buffer().end(), header))
+    {
+        check_header(header);
+
+        /// A value without nested values that is complete in the buffer.
+        if (header.kind != MsgPack::ValueKind::Array && header.kind != MsgPack::ValueKind::Map
+            && (!MsgPack::hasPayload(header.kind) || header.length <= buf.available() - header.size))
+        {
+            const size_t size = header.size + (MsgPack::hasPayload(header.kind) ? header.length : 0);
+            callback(buf.position(), buf.position() + size);
+            buf.position() += size;
+            return true;
+        }
+    }
 
     scanner.reset();
     size_t size = 0;
@@ -81,6 +99,29 @@ bool readValue(PeekableReadBuffer & buf, MsgPack::ValueScanner & scanner, bool s
     callback(buf.position(), buf.position() + size);
     buf.position() += size;
     return true;
+}
+
+void noCheck(const MsgPack::ValueHeader &) {}
+
+/// Throws if an array or a map cannot be inserted into a column of the type.
+void checkContainerType(const MsgPack::ValueHeader & header, const DataTypePtr & type)
+{
+    if (header.kind == MsgPack::ValueKind::Array)
+    {
+        if (isArray(type))
+            return;
+        const auto & non_nullable_type = removeNullable(type);
+        if (!isTuple(non_nullable_type))
+            throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Cannot insert MessagePack array into column with type {}", type->getName());
+        const size_t tuple_size = assert_cast<const DataTypeTuple &>(*non_nullable_type).getElements().size();
+        if (header.length != tuple_size)
+            throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Cannot insert MessagePack array with size {} into Tuple column with {} elements", header.length, tuple_size);
+    }
+    else if (header.kind == MsgPack::ValueKind::Map)
+    {
+        if (!isMap(type))
+            throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Cannot insert MessagePack map into column with type {}.", type->getName());
+    }
 }
 
 /// Reads the header of a value that `MsgPack::ValueScanner` found complete, and moves `pos` past the header.
@@ -465,6 +506,7 @@ void MsgPackRowInputFormat::insertValue(const char *& pos, const char * end, ICo
         {
             /// A value is at most as deep as its type, so the recursion is bounded by the nesting of the type.
             checkStackSize();
+            checkContainerType(header, type);
             const size_t size = header.length;
             if (isArray(type))
             {
@@ -478,39 +520,32 @@ void MsgPackRowInputFormat::insertValue(const char *& pos, const char * end, ICo
                 return;
             }
 
-            if (isTuple(removeNullable(type)))
+            /// `checkContainerType` checked that it is a `Tuple` or a `Nullable(Tuple)` of the size of the array.
+            const auto & tuple_type = assert_cast<const DataTypeTuple &>(*removeNullable(type));
+            const auto & nested_types = tuple_type.getElements();
+
+            /// An array is not null, so a `Nullable(Tuple)` gets a non-null row.
+            IColumn * column_ptr = &column;
+            if (type->isNullable())
             {
-                const auto & tuple_type = assert_cast<const DataTypeTuple &>(*removeNullable(type));
-                const auto & nested_types = tuple_type.getElements();
-                if (size != nested_types.size())
-                    throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Cannot insert MessagePack array with size {} into Tuple column with {} elements", size, nested_types.size());
-
-                /// An array is not null, so a `Nullable(Tuple)` gets a non-null row.
-                IColumn * column_ptr = &column;
-                if (type->isNullable())
-                {
-                    auto & nullable_column = assert_cast<ColumnNullable &>(column);
-                    nullable_column.getNullMapColumn().insertValue(0);
-                    column_ptr = &nullable_column.getNestedColumn();
-                }
-
-                ColumnTuple & column_tuple = assert_cast<ColumnTuple &>(*column_ptr);
-                /// There are no nested columns to grow, so we must explicitly increment the column size.
-                /// Otherwise, `column.size()` will return 0 for empty tuples columns.
-                if (nested_types.empty())
-                    column_tuple.addSize(1);
-                for (size_t i = 0; i < nested_types.size(); ++i)
-                    insertValue(pos, end, column_tuple.getColumn(i), nested_types[i], nullptr);
-                return;
+                auto & nullable_column = assert_cast<ColumnNullable &>(column);
+                nullable_column.getNullMapColumn().insertValue(0);
+                column_ptr = &nullable_column.getNestedColumn();
             }
 
-            throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Cannot insert MessagePack array into column with type {}", type->getName());
+            ColumnTuple & column_tuple = assert_cast<ColumnTuple &>(*column_ptr);
+            /// There are no nested columns to grow, so we must explicitly increment the column size.
+            /// Otherwise, `column.size()` will return 0 for empty tuples columns.
+            if (nested_types.empty())
+                column_tuple.addSize(1);
+            for (size_t i = 0; i < nested_types.size(); ++i)
+                insertValue(pos, end, column_tuple.getColumn(i), nested_types[i], nullptr);
+            return;
         }
         case MsgPack::ValueKind::Map:
         {
             checkStackSize();
-            if (!isMap(type))
-                throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Cannot insert MessagePack map into column with type {}.", type->getName());
+            checkContainerType(header, type);
             const auto & map_type = assert_cast<const DataTypeMap &>(*type);
             ColumnMap & column_map = assert_cast<ColumnMap &>(column);
             ColumnArray::Offsets & offsets = column_map.getNestedColumn().getOffsets();
@@ -541,7 +576,7 @@ size_t MsgPackRowInputFormat::countRows(size_t max_block_size)
         for (size_t i = 0; i < columns; ++i)
         {
             /// A row that ends between columns is incomplete.
-            if (!readValue(*buf, scanner, /*schema_inference=*/ false, [](const char *, const char *) {}))
+            if (!readValue(*buf, scanner, /*schema_inference=*/ false, noCheck, [](const char *, const char *) {}))
             {
                 if (i != 0)
                     throw Exception(ErrorCodes::INCORRECT_DATA, "Not enough values to complete the row.");
@@ -564,7 +599,12 @@ bool MsgPackRowInputFormat::readRow(MutableColumns & columns, RowReadExtension &
             insertValue(begin, end, *columns[column_index], data_types[column_index], &ext.read_columns[column_index]);
         };
 
-        if (!readValue(*buf, scanner, /*schema_inference=*/ false, insert))
+        auto check_header = [&](const MsgPack::ValueHeader & header)
+        {
+            checkContainerType(header, data_types[column_index]);
+        };
+
+        if (!readValue(*buf, scanner, /*schema_inference=*/ false, check_header, insert))
         {
             if (column_index != 0)
                 throw Exception(ErrorCodes::INCORRECT_DATA, "Not enough values to complete the row.");
@@ -711,7 +751,7 @@ std::optional<DataTypes> MsgPackSchemaReader::readRowAndGetDataTypes()
             type = getDataType(begin, end, 1);
         };
 
-        if (!readValue(buf, scanner, /*schema_inference=*/ true, infer))
+        if (!readValue(buf, scanner, /*schema_inference=*/ true, noCheck, infer))
             throw Exception(ErrorCodes::UNEXPECTED_END_OF_FILE, "Unexpected eof while parsing msgpack object");
         data_types.push_back(std::move(type));
     }
