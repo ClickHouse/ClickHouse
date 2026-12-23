@@ -2459,18 +2459,23 @@ bool Reader::addSteps(FileSteps & file_steps)
     auto to_actions = [&] (const ActionsDAG & dag)
     {
         if (!actions_settings.has_value())
-            actions_settings.emplace();
-        return std::make_shared<ExpressionActions>(dag.clone(), actions_settings.value());
+        {
+            if (auto context = format_filter_info->context.lock())
+                actions_settings.emplace(context);
+            else
+                actions_settings.emplace();
+        }
+        return ExpressionActions::create(dag.clone(), actions_settings.value());
     };
 
     auto add_single_step = [&] (ExpressionActionsPtr actions, const String & filter_column_name, bool needs_filter, size_t step_idx)
     {
-        Step step { .actions = std::move(actions) };
+        Step step { .actions_pool = std::make_shared<ExpressionActionsPool>(std::move(actions)) };
         if (needs_filter)
             step.filter_column_name = filter_column_name;
 
         /// Find inputs in extended sample block.
-        for (const auto & col : step.actions->getRequiredColumnsWithTypes())
+        for (const auto & col : step.actions_pool->getPrototype()->getRequiredColumnsWithTypes())
         {
             if (auto it = intermediate_slots.find(col.name); it != intermediate_slots.end())
             {
@@ -2499,7 +2504,7 @@ bool Reader::addSteps(FileSteps & file_steps)
         }
 
         /// Find outputs in sample block.
-        for (const auto * node : step.actions->getActionsDAG().getOutputs())
+        for (const auto * node : step.actions_pool->getPrototype()->getActionsDAG().getOutputs())
         {
             if (auto it = intermediate_slots.find(node->result_name); it != intermediate_slots.end())
             {
@@ -2524,7 +2529,12 @@ bool Reader::addSteps(FileSteps & file_steps)
         = [&](const ActionsDAG & dag, const String & filter_column_name, bool needs_filter, const AdaptivePrewhereStepOrder::Plan * plan)
     {
         if (!actions_settings.has_value())
-            actions_settings.emplace();
+        {
+            if (auto context = format_filter_info->context.lock())
+                actions_settings.emplace(context);
+            else
+                actions_settings.emplace();
+        }
 
         PrewhereExprInfo prewhere_expr_info;
         bool success = false;
@@ -2742,7 +2752,7 @@ void Reader::chooseColumnDecodedAsReplicated(FileSteps & file_steps)
     /// `decode_dictionary_as_replicated`: the last step's single input, a plain column no other step reads.
     if (steps.empty() || steps.back().input_idxs.size() != 1
         || steps.back().input_idxs[0] >= extended_sample_block.columns()
-        || QueryPlanOptimizations::isSensitiveToEvaluationCount(steps.back().actions->getActionsDAG()))
+        || QueryPlanOptimizations::isSensitiveToEvaluationCount(steps.back().actions_pool->getPrototype()->getActionsDAG()))
         return;
     const auto & output_idx = sample_block_to_output_columns_idx.at(steps.back().input_idxs[0]);
     if (!output_idx.has_value())
@@ -2760,7 +2770,7 @@ void Reader::chooseColumnDecodedAsReplicated(FileSteps & file_steps)
         && pc.levels.back().rep == 0 && isLazyReplicationUseful(pc.decoded_type->createColumn()))
     {
         file_steps.decode_dictionary_as_replicated = &pc;
-        for (const auto & node : steps.back().actions->getActionsDAG().getNodes())
+        for (const auto & node : steps.back().actions_pool->getPrototype()->getActionsDAG().getNodes())
         {
             /// A function whose result is already known is not executed.
             if (node.type != ActionsDAG::ActionType::FUNCTION || node.column)
@@ -5858,7 +5868,12 @@ void Reader::applyPrewhere(RowSubgroup & row_subgroup, const RowGroup & row_grou
             row_subgroup.filter.rows_pass = 0;
             return;
         }
-        step.actions->execute(block);
+        /// Adaptive actions are stateful and `Reader` can process row subgroups concurrently, so the
+        /// instance is leased for the duration of this execution and returned to the pool afterwards.
+        /// It keeps its profile, which is the whole point of the adaptive mode: a fresh instance per row
+        /// subgroup would never live long enough to revisit a single decision.
+        auto actions = step.actions_pool->acquire();
+        actions->execute(block);
 
         for (const auto & [name, idx] : step.idxs_in_output_block)
         {

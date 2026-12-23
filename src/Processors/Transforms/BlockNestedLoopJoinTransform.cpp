@@ -238,6 +238,11 @@ BlockNestedLoopProbeTransform::BlockNestedLoopProbeTransform(
             "Block nested loop join output header [{}] is not the concatenation of its inputs [{}] and [{}]",
             output_header->dumpStructure(), probe_header->dumpStructure(), data->getHeader()->dumpStructure());
 
+    /// One predicate is copied into every probe transform of the step, and the transforms run concurrently.
+    /// An adaptive instance collects execution statistics and is not thread safe, so each transform needs its own.
+    if (predicate.actions->isAdaptive())
+        predicate.actions = predicate.actions->clone();
+
     for (const auto & required_column : predicate.actions->getRequiredColumnsWithTypes())
         predicate_input_header.insert(ColumnWithTypeAndName(nullptr, required_column.type, required_column.name));
     predicate_input_positions = predicate.actions->getInputPositions(predicate_input_header);

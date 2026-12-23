@@ -209,7 +209,15 @@ public:
         settings.arguments_are_commutative = true;
         return name == NameAnd::name || name == NameOr::name;
     }
-    ColumnPtr executeShortCircuit(ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, bool eager_arguments_reordered) const;
+
+    /// The logical functions accept only numbers, so the result is defined for any input values.
+    [[nodiscard]] std::optional<bool> canThrowIfKnown(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
+    template <bool with_profile>
+    [[nodiscard]] ColumnPtr executeShortCircuit(
+        ColumnsWithTypeAndName & arguments,
+        const DataTypePtr & result_type,
+        bool eager_arguments_reordered,
+        FunctionExecutionProfile * profile) const;
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
     [[nodiscard]] bool isBooleanValued() const override { return true; }
     [[nodiscard]] bool isNameInsensitive() const override { return true; }
@@ -251,6 +259,7 @@ public:
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & args, const DataTypePtr & result_type, size_t input_rows_count) const override;
+    [[nodiscard]] ColumnPtr executeImplWithProfile(const ColumnsWithTypeAndName & args, const DataTypePtr & result_type, size_t input_rows_count, FunctionExecutionProfile * profile) const override;
 
     [[nodiscard]] ColumnPtr getConstantResultForNonConstArguments(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type) const override;
 
@@ -332,6 +341,9 @@ public:
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
 
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
+
+    /// `not` accepts only numbers, so the result is defined for any input values.
+    [[nodiscard]] std::optional<bool> canThrowIfKnown(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
 
     [[nodiscard]] bool isBooleanValued() const override { return true; }
 

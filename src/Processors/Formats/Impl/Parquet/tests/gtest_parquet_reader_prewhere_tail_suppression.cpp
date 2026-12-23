@@ -202,7 +202,7 @@ TEST(ParquetReaderPrewhere, ReadersOfOneFormatFilterInfoShareTheStepOrder)
     const auto * reordered = choose();
     ASSERT_NE(reordered, &planned);
     ASSERT_EQ(reordered->steps.size(), 2u);
-    EXPECT_EQ(reordered->steps[0].actions->getRequiredColumns(), Names{"b"});
+    EXPECT_EQ(reordered->steps[0].actions_pool->getPrototype()->getRequiredColumns(), Names{"b"});
     EXPECT_EQ(reordered->first_step_to_calculate[0], 2u);
     EXPECT_EQ(reordered->first_step_to_calculate[1], 1u);
     /// The moved order is on trial: the next row subgroup runs it again, with the same steps.
