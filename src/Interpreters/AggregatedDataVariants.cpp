@@ -221,6 +221,30 @@ size_t AggregatedDataVariants::hashTableBufferBytes() const
     }
 }
 
+size_t AggregatedDataVariants::hashTableBufferCells() const
+{
+    auto cells = [](const auto & data) -> size_t
+    {
+        if constexpr (requires { data.getBufferSizeInCells(); })
+            return data.getBufferSizeInCells();
+        else
+            return 0;
+    };
+
+    switch (type)
+    {
+        case Type::EMPTY:
+        case Type::without_key:
+            return 0;
+
+    #define M(NAME, IS_TWO_LEVEL) \
+        case Type::NAME: \
+            return cells((NAME)->data);
+        APPLY_FOR_AGGREGATED_VARIANTS(M)
+    #undef M
+    }
+}
+
 size_t AggregatedDataVariants::usedArenaBytes() const
 {
     size_t res = 0;
