@@ -44,7 +44,8 @@ node_2 = cluster.add_instance(
     macros={"shard": 1, "replica": 2},
 )
 
-# node_3 does not belong to cluster
+# node_3 does not belong to cluster. Its macros must differ from node_2 so that
+# CLICKHOUSE_USE_DATABASE_DISK=1 gives it a separate remote metadata prefix.
 node_3 = cluster.add_instance(
     "node_3",
     main_configs=[
@@ -54,7 +55,7 @@ node_3 = cluster.add_instance(
     ],
     with_zookeeper=True,
     stay_alive=True,
-    macros={"shard": 1, "replica": 2},
+    macros={"shard": 2, "replica": 1},
 )
 
 
