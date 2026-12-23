@@ -59,12 +59,14 @@ public:
         return "(Any, Any) -> UInt8";
     }
 
-    /// The `ColumnsWithTypeAndName` overload lives in the base: it forwards to the check below.
+    /// The two overloads the base declares: the `ColumnsWithTypeAndName` one forwards to the check below,
+    /// and the `Dynamic` one runs it. Declaring the one-argument `Dynamic` hook here would hide the other.
     using FunctionGeometryDomainChecked::getReturnTypeImpl;
+    using FunctionGeometryDomainChecked::getReturnTypeForDefaultImplementationForDynamic;
 
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
     {
-        checkGeometryArgumentsAreNotPoints(getGeometryKind(arguments[0]), getGeometryKind(arguments[1]), getName());
+        checkGeometryArgumentsAreNotPoints(getGeometryKindAtAnalysis(arguments[0]), getGeometryKindAtAnalysis(arguments[1]), getName());
         return make_intrusive<DataTypeUInt8>();
     }
 

@@ -33,6 +33,10 @@ namespace
 /// guessing; the caller can cast to an explicit geometry type to disambiguate.
 void checkGeometryIntersectArgument(const DataTypePtr & type, const String & function_name)
 {
+    /// Which geometry a `Dynamic` argument holds is known only when its variant is executed.
+    if (type->getTypeId() == TypeIndex::Dynamic)
+        return;
+
     const auto & factory = DataTypeFactory::instance();
 
     /// Named geometry types are unambiguous: the dispatch uses the name.

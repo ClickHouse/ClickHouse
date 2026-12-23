@@ -53,7 +53,7 @@ public:
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
     {
         /// Only the first argument is a geometry; the second is the cell resolution.
-        checkGeometryArgumentIsAreal(getGeometryKind(arguments[0]), getName());
+        checkGeometryArgumentIsAreal(getGeometryKindAtAnalysis(arguments[0]), getName());
         return make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt64>());
     }
 

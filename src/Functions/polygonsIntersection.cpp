@@ -57,7 +57,7 @@ public:
 
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
     {
-        checkGeometryArgumentsAreAreal(getGeometryKind(arguments[0]), getGeometryKind(arguments[1]), getName());
+        checkGeometryArgumentsAreAreal(getGeometryKindAtAnalysis(arguments[0]), getGeometryKindAtAnalysis(arguments[1]), getName());
         return DataTypeFactory::instance().get("MultiPolygon");
     }
 

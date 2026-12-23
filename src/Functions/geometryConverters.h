@@ -31,6 +31,11 @@ inline bool isAreal(GeometryKind kind)
     return kind == GeometryKind::Ring || kind == GeometryKind::Polygon || kind == GeometryKind::MultiPolygon;
 }
 
+/// The kind of geometry of a data type, or nothing when the kind is not known during analysis: a
+/// `Dynamic` argument holds any geometry, and which one is known only when its variant reaches the
+/// function at execution. The checks below take it and skip an argument whose kind is not known.
+std::optional<GeometryKind> getGeometryKindAtAnalysis(const DataTypePtr & type);
+
 /// The kind of geometry of a data type.
 /// `MultiPoint`, `LineString` and `Ring` are all arrays of points, and `MultiLineString` and `Polygon` are arrays of them,
 /// so these are told apart by the name of the type; an array without a geometry type name is a `Ring` or a `Polygon`.
@@ -48,20 +53,20 @@ GeometryKind getGeometryKind(const DataTypePtr & type);
 /// `useDefaultImplementationForNulls` takes for a `Nullable` argument -- silently suppresses it
 /// and the function answers as if the argument had been valid.
 
-/// Throws unless the type is one of the geometry types `getGeometryKind` recognises.
+/// Throws unless the type is one of the geometry types `getGeometryKind` recognises, or is `Dynamic`.
 void checkGeometryArgumentIsGeometry(const DataTypePtr & type);
 
 /// The functions of polygons do not take points and lines: throws if a kind is not a ring, a polygon or a multi-polygon.
-void checkGeometryArgumentIsAreal(GeometryKind kind, const String & function_name);
+void checkGeometryArgumentIsAreal(std::optional<GeometryKind> kind, const String & function_name);
 
 /// Throws if one of the two arguments is not a ring, a polygon or a multi-polygon.
-void checkGeometryArgumentsAreAreal(GeometryKind left, GeometryKind right, const String & function_name);
+void checkGeometryArgumentsAreAreal(std::optional<GeometryKind> left, std::optional<GeometryKind> right, const String & function_name);
 
 /// Throws if the argument is `Point`.
-void checkGeometryArgumentIsNotPoint(GeometryKind kind, const String & function_name);
+void checkGeometryArgumentIsNotPoint(std::optional<GeometryKind> kind, const String & function_name);
 
 /// Throws if one of the two arguments is `Point`.
-void checkGeometryArgumentsAreNotPoints(GeometryKind left, GeometryKind right, const String & function_name);
+void checkGeometryArgumentsAreNotPoints(std::optional<GeometryKind> left, std::optional<GeometryKind> right, const String & function_name);
 
 /// How the rings of areal geometries are brought to the form the algorithms expect: closed, the exterior rings clockwise
 /// and the interior ones counterclockwise. The orientation of a ring is found from the sign of its area,
