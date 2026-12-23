@@ -4997,6 +4997,13 @@ BlockIO InterpreterCreateQuery::execute()
 
     getContext()->checkAccess(getRequiredAccess());
 
+    /// A `Replicated` database runs the query without the user, so an error there would show the value of a private macro.
+    if (!create.cluster.empty())
+    {
+        String cluster_name = create.cluster;
+        getClusterExpandingMacros(cluster_name, getContext());
+    }
+
     ASTQueryWithOutput::resetOutputASTIfExist(create);
 
     /// CREATE|ATTACH DATABASE
