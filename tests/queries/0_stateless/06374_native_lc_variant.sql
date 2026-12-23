@@ -11,3 +11,12 @@ SETTINGS input_format_null_as_default = 0;
 SELECT x, variantType(x)
 FROM file(concat(currentDatabase(), '_06374_native_lc_variant.native'), Native, 'x Variant(LowCardinality(String), Int64) DEFAULT toInt64(42)')
 SETTINGS input_format_null_as_default = 1;
+
+-- The type stored in `Dynamic` must not depend on the setting when the block has a NULL.
+SELECT x, dynamicType(x)
+FROM file(concat(currentDatabase(), '_06374_native_lc_variant.native'), Native, 'x Dynamic DEFAULT 42')
+SETTINGS input_format_null_as_default = 0;
+
+SELECT x, dynamicType(x)
+FROM file(concat(currentDatabase(), '_06374_native_lc_variant.native'), Native, 'x Dynamic DEFAULT 42')
+SETTINGS input_format_null_as_default = 1;
