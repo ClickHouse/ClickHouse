@@ -38,7 +38,8 @@ ActionsDAG splitAndFillPrewhereInfo(
 /// Whether the DAG has a stateful function, so it gives other values if a filter below it is moved to PREWHERE.
 bool hasRowDependentFunctions(const ActionsDAG & dag);
 
-/// Whether calculating the node calls a stateful function: its own, or one in a lambda it takes. Other arguments are not counted.
+/// Whether calculating the node calls a stateful function: its own, or one in a lambda it takes, also through the lambdas that
+/// lambda captures. Other arguments are not counted.
 bool hasRowDependentFunctions(const ActionsDAG::Node & node);
 
 /// Whether the reader fills a stateful default after PREWHERE for one of the columns, because it is missing in some part.

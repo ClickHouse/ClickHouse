@@ -12,6 +12,8 @@ SELECT number, r FROM (SELECT number, rowNumberInAllBlocks() AS r FROM numbers(3
 SELECT g, r, count() OVER (PARTITION BY g) AS c FROM (SELECT g, rowNumberInAllBlocks() AS r FROM (SELECT arrayJoin([2, 1, 2]) AS g)) ORDER BY r;
 -- In a lambda.
 SELECT number, a FROM (SELECT number, arrayMap(x -> runningDifference(x), range(number)) AS a FROM numbers(4)) ORDER BY number DESC;
+-- In a lambda that another lambda captures.
+SELECT number, arrayMap(a -> arrayMap(x -> runningDifference(x), a), [[number]]) AS v FROM numbers(4) ORDER BY number DESC;
 -- In a branch of `if`, calculated only on the rows of that branch.
 SELECT number, if(number % 2 = 0, runningDifference(number), 0) AS d FROM numbers(6) ORDER BY number DESC SETTINGS short_circuit_function_evaluation = 'force_enable';
 SELECT number, if(number = 1, runningDifference(intDiv(1, number)), 0) AS d FROM numbers(2) ORDER BY number DESC;
@@ -45,3 +47,23 @@ SELECT x, rowNumberInAllBlocks() FROM t_row_dependent_top_k ORDER BY x DESC LIMI
 SELECT count() FROM (EXPLAIN indexes = 1 SELECT x, rowNumberInAllBlocks() FROM t_row_dependent_top_k ORDER BY x DESC LIMIT 3 SETTINGS use_skip_indexes_for_top_k = 1, query_plan_max_limit_for_top_k_optimization = 1000) WHERE explain ILIKE '%Filter TopK Granules%';
 SELECT count() FROM (EXPLAIN indexes = 1 SELECT x, toString(x) FROM t_row_dependent_top_k ORDER BY x DESC LIMIT 3 SETTINGS use_skip_indexes_for_top_k = 1, query_plan_max_limit_for_top_k_optimization = 1000) WHERE explain ILIKE '%Filter TopK Granules%';
 DROP TABLE t_row_dependent_top_k;
+
+-- The same for `rowNumberInAllBlocks` in the PREWHERE or the row policy of the read: the index would skip granules while reading.
+SET max_block_size = 3, use_skip_indexes_for_top_k = 1, use_skip_indexes_on_data_read = 1, query_plan_max_limit_for_top_k_optimization = 1000;
+SET use_top_k_dynamic_filtering = 1, use_query_condition_cache = 0, query_plan_optimize_lazy_materialization = 0, force_primary_key_reverse_order = 0;
+DROP TABLE IF EXISTS t_row_dependent_top_k_filter;
+CREATE TABLE t_row_dependent_top_k_filter (i UInt64, x UInt64, INDEX ix x TYPE minmax GRANULARITY 1)
+ENGINE = MergeTree ORDER BY i SETTINGS index_granularity = 3, index_granularity_bytes = 10485760;
+INSERT INTO t_row_dependent_top_k_filter SELECT number, if(number % 6 < 3, 1000000 + number, number) FROM numbers(60);
+SELECT i FROM t_row_dependent_top_k_filter PREWHERE rowNumberInAllBlocks() % 5 = 0 ORDER BY x DESC LIMIT 3;
+CREATE ROW POLICY p_06412_top_k ON t_row_dependent_top_k_filter USING rowNumberInAllBlocks() % 5 = 0 TO ALL;
+SELECT i FROM t_row_dependent_top_k_filter ORDER BY x DESC LIMIT 3;
+SELECT i FROM t_row_dependent_top_k_filter ORDER BY x DESC LIMIT 3 SETTINGS use_top_k_dynamic_filtering = 0;
+DROP ROW POLICY p_06412_top_k ON t_row_dependent_top_k_filter;
+-- Another PREWHERE still lets the index skip them.
+SELECT i FROM t_row_dependent_top_k_filter PREWHERE i % 5 = 0 ORDER BY x DESC LIMIT 3 SETTINGS enable_parallel_replicas = 0, log_comment = '06412_top_k_prewhere' FORMAT Null;
+SYSTEM FLUSH LOGS query_log;
+SELECT read_rows < 60 FROM system.query_log
+WHERE current_database = currentDatabase() AND log_comment = '06412_top_k_prewhere' AND type = 'QueryFinish' AND event_date >= yesterday()
+SETTINGS max_block_size = 65536;
+DROP TABLE t_row_dependent_top_k_filter;

@@ -202,8 +202,12 @@ static std::optional<TopKForRead> prepareTopKForMergeTreeRead(
         && !sort_col_desc.collator
         && (!hasTypeThatCanContainFloat(sort_column.type) || (sort_col_desc.direction == 1 && sort_col_desc.nulls_direction == 1));
 
-    /// The skipped granules are rows that a stateful function of the steps above the read, such as `rowNumberInAllBlocks`, must see.
-    const bool use_index = settings.use_skip_indexes_for_top_k && skip_index_type_eligible && facts.has_minmax_index && !steps_depend_on_block;
+    /// The skipped granules are rows that a stateful function of the read's filters or of the steps above it, such as
+    /// `rowNumberInAllBlocks`, must see.
+    const bool depends_on_block = steps_depend_on_block
+        || (facts.prewhere_info && dependsOnItsBlock(facts.prewhere_info->prewhere_actions))
+        || (facts.row_level_filter && dependsOnItsBlock(facts.row_level_filter->actions));
+    const bool use_index = settings.use_skip_indexes_for_top_k && skip_index_type_eligible && facts.has_minmax_index && !depends_on_block;
 
     /// A Field threshold loses the runtime type of a Dynamic, Variant or JSON value anywhere in the
     /// type, which their columns compare first. Comparison functions also reject zero-sized tuples
@@ -224,9 +228,9 @@ static std::optional<TopKForRead> prepareTopKForMergeTreeRead(
         && (!sort_column_is_variable_length || settings.use_top_k_dynamic_filtering_for_variable_length_types || single_string_sort_column);
 
     /// The filter drops rows in PREWHERE, so a stateful or non-deterministic function of the PREWHERE, the filter or
-    /// the expression above the read would see other rows. Checked here: `installTopKDynamicFilter` sees only the PREWHERE.
-    if (use_dynamic_filter
-        && (steps_depend_on_block || (facts.prewhere_info && dependsOnItsBlock(facts.prewhere_info->prewhere_actions))))
+    /// the expression above the read would see other rows. A row policy runs before it, but the read stamped for the filter
+    /// also skips granules by the index. Checked here: `installTopKDynamicFilter` sees only the PREWHERE.
+    if (use_dynamic_filter && depends_on_block)
         use_dynamic_filter = false;
 
     /// When read-in-order optimization is enabled and the sort column is a prefix

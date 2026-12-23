@@ -280,10 +280,10 @@ static bool isRowDependentNode(const ActionsDAG::Node & node)
 
 bool hasRowDependentFunctions(const ActionsDAG::Node & node)
 {
-    /// The body of a lambda runs in the function that takes it as an argument.
+    /// The body of a lambda runs in the function that takes it as an argument, and so does a lambda it captures.
     return isRowDependentNode(node)
         || std::ranges::any_of(node.children, [](const ActionsDAG::Node * child)
-            { return WhichDataType(child->result_type).isFunction() && isRowDependentNode(*child); });
+            { return WhichDataType(child->result_type).isFunction() && hasRowDependentFunctions(*child); });
 }
 
 bool hasRowDependentFunctions(const ActionsDAG & dag)
