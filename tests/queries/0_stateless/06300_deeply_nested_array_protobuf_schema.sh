@@ -12,9 +12,9 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 python3 -c "
 query = 'SELECT 1 AS x'
-for _ in range(20):
+for _ in range(30):
     query = 'SELECT ' + '[' * 200 + 'x' + ']' * 200 + ' AS x FROM (' + query + ')'
-print('SELECT x AS \`' + 'a.' * 6999 + 'a\` FROM (' + query + ') FORMAT Protobuf')" \
+print(query + ' FORMAT Protobuf')" \
     | ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}" --data-binary @- \
     | grep -a -o -m1 'TOO_DEEP_RECURSION'
 
