@@ -260,8 +260,7 @@ void StorageMaterializedPostgreSQL::set(StoragePtr nested_storage)
 
 StorageMaterializedPostgreSQL::~StorageMaterializedPostgreSQL()
 {
-    /// The storage can be destroyed without `shutdown`, e.g. after a CREATE that failed once the constructor started
-    /// the replication, and the handler's tasks use the members declared after `replication_handler`.
+    /// `shutdown` may not have been called, and the handler's tasks use the members declared after `replication_handler`.
     replication_handler.reset();
 }
 
