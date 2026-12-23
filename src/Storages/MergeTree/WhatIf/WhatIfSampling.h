@@ -78,7 +78,7 @@ struct WhatIfScanBudget
     void admitScan(UInt64 marks, const ReadFromMergeTree & read_step);
 
     /// the pipeline of a scan, with the speed limits of the scopes of the read; the budget checks the sizes
-    QueryPipeline makeScanPipeline(Pipe pipe, const ReadFromMergeTree & read_step) const;
+    [[nodiscard]] QueryPipeline makeScanPipeline(Pipe pipe, const ReadFromMergeTree & read_step) const;
 };
 
 /// the standard error of the mean of a systematic sample of at least two values, from the differences of successive values
