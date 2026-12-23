@@ -100,7 +100,9 @@ namespace Setting
     extern const SettingsBool query_plan_optimize_lazy_materialization_for_file;
     extern const SettingsBool optimize_move_to_prewhere;
     extern const SettingsBool query_plan_lazy_materialization_for_join;
+    extern const SettingsBool query_plan_lazy_materialization_with_ties;
     extern const SettingsBool query_plan_push_down_volume_reducing_functions;
+    extern const SettingsBool query_plan_push_down_expressions_below_window;
     extern const SettingsBool optimize_prewhere_after_pushdown;
     extern const SettingsBool query_plan_push_down_limit;
     extern const SettingsBool query_plan_push_limit_by_into_sort;
@@ -256,7 +258,7 @@ UInt64 parallelReplicasBoundarySettingsHash(const Settings & settings)
 QueryPlanOptimizationSettings::QueryPlanOptimizationSettings(
     const Settings & from,
     UInt64 max_entries_for_hash_table_stats_,
-    String initial_query_id_,
+    const String & initial_query_id_,
     ExpressionActionsSettings actions_settings_,
     PreparedSetsCachePtr prepared_sets_cache_)
 {
@@ -287,6 +289,8 @@ QueryPlanOptimizationSettings::QueryPlanOptimizationSettings(
     short_circuit_function_evaluation_disabled = from[Setting::short_circuit_function_evaluation] == ShortCircuitFunctionEvaluation::DISABLE;
     push_down_volume_reducing_functions
         = from[Setting::query_plan_enable_optimizations] && from[Setting::query_plan_push_down_volume_reducing_functions];
+    push_down_expressions_below_window
+        = from[Setting::query_plan_enable_optimizations] && from[Setting::query_plan_push_down_expressions_below_window];
     convert_outer_join_to_inner_join = from[Setting::query_plan_enable_optimizations] && from[Setting::query_plan_convert_outer_join_to_inner_join];
     convert_outer_join_to_inner_join_transitively = convert_outer_join_to_inner_join && from[Setting::query_plan_convert_outer_join_to_inner_join_transitively];
     short_circuit_constant_false_join = from[Setting::query_plan_enable_optimizations] && from[Setting::query_plan_short_circuit_constant_false_join];
@@ -438,6 +442,7 @@ QueryPlanOptimizationSettings::QueryPlanOptimizationSettings(
     optimize_lazy_materialization_for_object_storage = from[Setting::query_plan_optimize_lazy_materialization_for_object_storage];
     optimize_lazy_materialization_for_file = from[Setting::query_plan_optimize_lazy_materialization_for_file];
     lazy_materialization_for_join = from[Setting::query_plan_lazy_materialization_for_join];
+    lazy_materialization_with_ties = from[Setting::query_plan_lazy_materialization_with_ties];
     max_limit_for_lazy_materialization = from[Setting::query_plan_max_limit_for_lazy_materialization];
 
     optimize_lazy_final = from[Setting::query_plan_optimize_lazy_final];
@@ -536,6 +541,8 @@ QueryPlanOptimizationSettings::QueryPlanOptimizationSettings(ContextPtr from)
     if (from->canUseParallelReplicasOnFollower())
         distributed_group_by_top_k = from->getSettingsRef()[Setting::distributed_group_by_top_k];
     distributed_plan_local_object = from->getDistributedPlanLocalObject();
+    if (from->hasQueryContext())
+        distributed_plan_query_context = from->getQueryContext();
     max_parallel_replicas = from->getSettingsRef()[Setting::max_parallel_replicas];
     query_folded_constants = from->getQueryFoldedConstantsCache();
     if (auto cluster_name = from->getSettingsRef()[Setting::cluster_for_parallel_replicas].value; !cluster_name.empty())
