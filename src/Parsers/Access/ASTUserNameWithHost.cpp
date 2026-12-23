@@ -1,7 +1,6 @@
 #include <IO/Operators.h>
 #include <Parsers/updateTreeHashField.h>
 #include <IO/WriteBufferFromString.h>
-#include <Interpreters/Context_fwd.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTJSONHelpers.h>
 #include <Parsers/ASTJSONReadHelpers.h>
@@ -77,7 +76,7 @@ bool ASTUserNameWithHost::usernameIsQueryParameter() const
     return identifier && identifier->isParam();
 }
 
-void ASTUserNameWithHost::replace(const String name)
+void ASTUserNameWithHost::replace(const String & name)
 {
     children.clear();
 

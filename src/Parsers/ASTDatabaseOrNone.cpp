@@ -1,7 +1,5 @@
 #include <Parsers/ASTDatabaseOrNone.h>
 #include <Parsers/updateTreeHashField.h>
-#include <Parsers/CommonParsers.h>
-#include <Common/StringUtils.h>
 #include <Common/quoteString.h>
 #include <Common/SipHash.h>
 #include <IO/Operators.h>
@@ -15,16 +13,10 @@ void ASTDatabaseOrNone::formatImpl(WriteBuffer & ostr, const FormatSettings &, F
         ostr << "NONE";
         return;
     }
-
-    /// A database literally named `NONE` (case-insensitive) must be quoted: emitted as a bare
-    /// identifier it would be reparsed by `ParserDatabaseOrNone` as the `NONE` keyword (meaning
-    /// "no default database"). That is wrong on replay (e.g. `SHOW CREATE USER`) and breaks the
-    /// format -> parse round-trip that the debug-build AST-consistency check requires now that
-    /// `updateTreeHashImpl` folds `database_name`.
-    if (equalsCaseInsensitive(database_name, toStringView(Keyword::NONE)))
-        ostr << backQuote(database_name);
-    else
-        ostr << backQuoteIfNeed(database_name);
+    // Always back-quote the database name to avoid collision with the NONE keyword.
+    // Using backQuoteIfNeed would emit an unquoted NONE, which the parser would then
+    // read back as the sentinel (no default database) instead of the database name.
+    ostr << backQuote(database_name);
 }
 
 void ASTDatabaseOrNone::updateTreeHashImpl(SipHash & hash_state, bool ignore_aliases) const

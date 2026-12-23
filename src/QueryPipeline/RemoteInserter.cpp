@@ -151,7 +151,7 @@ void RemoteInserter::initialize()
 }
 
 
-void RemoteInserter::write(Block block)
+void RemoteInserter::write(const Block & block)
 {
     sent_rows += block.rows();
     sent_bytes += block.bytes();
