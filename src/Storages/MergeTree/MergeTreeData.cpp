@@ -14294,7 +14294,8 @@ void MergeTreeData::optimizeDryRun(
     if (metadata_snapshot->hasUniqueKey())
         unique_key_txn_holder = beginUniqueKeyTransaction(local_context, "OPTIMIZE DRY RUN", future_part->parts);
 
-    UInt64 disk_space = CompactionStatistics::estimateNeededDiskSpace(future_part->parts);
+    UInt64 disk_space = CompactionStatistics::estimateNeededDiskSpace(
+        future_part->parts, false, /*current_time=*/0, !future_part->patch_parts.empty());
     ReservationSharedPtr reservation = getStoragePolicy()->reserveAndCheck(disk_space);
     future_part->updatePath(*this, reservation.get());
 

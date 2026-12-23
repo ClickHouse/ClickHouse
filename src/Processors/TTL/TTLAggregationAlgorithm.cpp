@@ -246,8 +246,9 @@ TTLAggregationAlgorithm::TTLAggregationAlgorithm(
 
     aggregator = std::make_unique<Aggregator>(aggregator_header, params);
 
-    if (isMaxTTLExpired())
-        new_ttl_info.ttl_finished = true;
+    /// Retired until a row says otherwise: taking this from the pre-merge `old_ttl_info.max`
+    /// instead would retire the rule on rows a patch applied by this merge moved past the TTL.
+    new_ttl_info.ttl_finished = true;
 }
 
 void TTLAggregationAlgorithm::execute(Block & block)
@@ -323,10 +324,10 @@ void TTLAggregationAlgorithm::execute(Block & block)
             if (need_to_flush_aggregation_state)
             {
                 if (rows_with_current_key)
-                {
-                    some_rows_were_aggregated = true;
                     calculateAggregates(aggregate_columns, current_key_start, rows_with_current_key);
-                }
+                /// The state may also hold a group carried over from the previous block.
+                if (!aggregation_result.empty())
+                    some_rows_were_aggregated = true;
                 finalizeAggregates(result_columns);
 
                 current_key_start = rows_aggregated;
@@ -342,6 +343,15 @@ void TTLAggregationAlgorithm::execute(Block & block)
             }
             else
             {
+                /// A row the rule leaves in place: it is not expired, so the rule is not retired
+                /// and the bounds must cover it even when this block aggregates nothing. A zero TTL
+                /// never expires and contributes no bound, so it does not keep the rule schedulable.
+                if (where_filter_passed && cur_ttl != 0)
+                {
+                    new_ttl_info.update(cur_ttl);
+                    new_ttl_info.ttl_finished = false;
+                }
+
                 for (const auto & [values_column, position] : columns_in_block_and_header)
                     result_columns[position]->insertFrom(*values_column, i);
             }
@@ -368,7 +378,13 @@ void TTLAggregationAlgorithm::execute(Block & block)
         {
             bool where_filter_passed = !where_column_after_aggregation || where_column_after_aggregation->getBool(i);
             if (where_filter_passed)
+            {
                 new_ttl_info.update(timestamps[i]);
+                /// SET can move an aggregated row's TTL into the future, and then the rule is not retired.
+                /// A zero TTL never expires and contributes no bound, so it does not keep the rule schedulable.
+                if (timestamps[i] != 0 && !isTTLExpired(timestamps[i]))
+                    new_ttl_info.ttl_finished = false;
+            }
         }
     }
 }
@@ -580,14 +596,37 @@ void TTLAggregationAlgorithm::restoreSortOrder(Block & block)
 
 void TTLAggregationAlgorithm::finalize(const MutableDataPartPtr & data_part) const
 {
-    if (new_ttl_info.finished())
-    {
-        data_part->ttl_infos.group_by_ttl[description.result_column] = new_ttl_info;
-        data_part->ttl_infos.updatePartMinMaxTTL(new_ttl_info);
+    /// The recomputed info covers exactly the rows this merge writes, zero bounds included; when the
+    /// rule saw none, the merge writes none. Keeping the pre-merge info instead would leave a part
+    /// emptied by an earlier rows TTL looking due for this rollup rule forever.
+    data_part->ttl_infos.group_by_ttl[description.result_column] = new_ttl_info;
+    data_part->ttl_infos.updatePartMinMaxTTL(new_ttl_info);
+}
+
+void TTLAggregationAlgorithm::updateTTLInfoFromBlock(const Block & block)
+{
+    /// A later rule's `SET`, or its implicit `any()` over the group, rewrites the column this rule
+    /// measures. Read the expression back from the block as it will be written, so the persisted
+    /// bounds cover the final rows and not only this rule's intermediate output.
+    auto ttl_column = executeExpressionAndGetColumn(ttl_expressions.expression, block, description.result_column);
+    if (!ttl_column)
         return;
+
+    auto where_column = executeExpressionAndGetColumn(ttl_expressions.where_expression, block, description.where_result_column);
+    PaddedPODArray<Int64> timestamps;
+    extractTimestamps(ttl_column.get(), timestamps);
+    for (size_t i = 0; i < block.rows(); ++i)
+    {
+        bool where_filter_passed = !where_column || where_column->getBool(i);
+        if (!where_filter_passed)
+            continue;
+
+        new_ttl_info.update(timestamps[i]);
+        /// A final row that is not expired keeps the rule schedulable even when this rule's own output
+        /// had already moved its TTL past the expiry. A zero TTL never expires and contributes no bound.
+        if (timestamps[i] != 0 && !isTTLExpired(timestamps[i]))
+            new_ttl_info.ttl_finished = false;
     }
-    data_part->ttl_infos.group_by_ttl[description.result_column] = old_ttl_info;
-    data_part->ttl_infos.updatePartMinMaxTTL(old_ttl_info);
 }
 
 }
