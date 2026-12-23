@@ -671,6 +671,55 @@ namespace
         return make_intrusive<DataTypeArray>(merged[0]);
     }
 
+    /// Checks the sizes of the tuples inside a `Nullable` value, which `replaceNullFieldsInComplexTypesWithDefaultValues`
+    /// does not recurse into. Like there, this is not left to `convertFieldToType`: an element that is not convertible
+    /// can make the whole value NULL before that.
+    void checkTupleSizes(const Field & value, const IDataType & data_type)
+    {
+        checkStackSize();
+
+        const IDataType & bare_type = *unwrapNullableAndLowCardinality(&data_type);
+        WhichDataType which(bare_type);
+
+        if (which.isTuple() && value.getType() == Field::Types::Tuple)
+        {
+            const DataTypeTuple & type_tuple = static_cast<const DataTypeTuple &>(bare_type);
+            const auto & element_types = type_tuple.getElements();
+
+            const Tuple & tuple_value = value.safeGet<Tuple>();
+
+            size_t src_tuple_size = tuple_value.size();
+            size_t dst_tuple_size = element_types.size();
+
+            if (src_tuple_size != dst_tuple_size)
+                throw Exception(ErrorCodes::TYPE_MISMATCH,
+                    "Bad size of tuple in IN or VALUES section. Expected size: {}, actual size: {}",
+                    dst_tuple_size, src_tuple_size);
+
+            for (size_t i = 0; i < src_tuple_size; ++i)
+                checkTupleSizes(tuple_value[i], *element_types[i]);
+        }
+        else if (which.isArray() && value.getType() == Field::Types::Array)
+        {
+            const DataTypeArray & type_array = static_cast<const DataTypeArray &>(bare_type);
+            const auto & element_type = *type_array.getNestedType();
+
+            for (const auto & element : value.safeGet<Array>())
+                checkTupleSizes(element, element_type);
+        }
+        else if (which.isMap() && value.getType() == Field::Types::Map)
+        {
+            const DataTypeMap & type_map = static_cast<const DataTypeMap &>(bare_type);
+
+            for (const auto & entry : value.safeGet<Map>())
+            {
+                const auto & map_entry = entry.safeGet<Tuple>();
+                checkTupleSizes(map_entry[0], *type_map.getKeyType());
+                checkTupleSizes(map_entry[1], *type_map.getValueType());
+            }
+        }
+    }
+
     /// Replaces the NULL elements of a composite value that cannot be stored in its target type with the default value,
     /// for `input_format_null_as_default`. Returns the type of the value afterwards, see
     /// `replaceNullElementsWithDefaultValues`.
@@ -715,7 +764,10 @@ namespace
             const auto & element_type = type_array.getNestedType();
 
             if (element_type->isNullable())
+            {
+                checkTupleSizes(value, *data_type);
                 return source_type;
+            }
 
             const auto * source_array = typeid_cast<const DataTypeArray *>(source);
             DataTypePtr element_source_type = source_array ? source_array->getNestedType() : nullptr;
@@ -752,6 +804,8 @@ namespace
             return replaceNullElementsWithDefaultValues(value, elements, source_map != nullptr, /*per_element_types=*/false, data_type, source_type, format_settings, merge_failed);
         }
 
+        if (data_type->isNullable())
+            checkTupleSizes(value, *data_type);
         return source_type;
     }
 
