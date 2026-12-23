@@ -284,7 +284,7 @@ def test_plan_optimization_records_function_grant():
     instance.query("INSERT INTO t VALUES (1, []), (2, [42]), (3, [99])")
     instance.query("CREATE USER A")
     instance.query("GRANT SELECT ON t TO A")
-    instance.query("GRANT FUNCTION ON notEmpty TO A")
+    instance.query("GRANT FUNCTION ON getSubcolumn TO A")
 
     for enabled in (0, 1):
         query_id = str(uuid4())
@@ -303,7 +303,7 @@ def test_plan_optimization_records_function_grant():
         instance.query("SYSTEM FLUSH LOGS query_log")
         assert (
             instance.query(
-                "SELECT has(used_privileges, 'FUNCTION ON notEmpty') FROM system.query_log "
+                "SELECT has(used_privileges, 'FUNCTION ON getSubcolumn') FROM system.query_log "
                 f"WHERE type = 'QueryFinish' AND query_id = '{query_id}'"
             )
             == f"{enabled}\n"
@@ -323,8 +323,8 @@ def test_plan_optimization_uses_view_definer():
     try:
         instance.query("GRANT SELECT ON v_top_k TO B")
         query = "SELECT arr FROM v_top_k"
-        assert "FUNCTION ON notEmpty" in instance.query_and_get_error(query, user="B")
-        instance.query("GRANT FUNCTION ON notEmpty TO A")
+        assert "FUNCTION ON getSubcolumn" in instance.query_and_get_error(query, user="B")
+        instance.query("GRANT FUNCTION ON getSubcolumn TO A")
         assert instance.query(query, user="B") == "42\n"
     finally:
         instance.query("DROP VIEW v_top_k")

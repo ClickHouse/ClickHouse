@@ -16,7 +16,8 @@
             <function>toTimeWithFixedDate</function>
             <!-- Built by the optimizer itself for `arrayExists` under `optimize_rewrite_array_exists_to_has`. -->
             <function>has</function>
-            <function>notEmpty</function>
+            <!-- The Top-K optimization reads `size0` to skip empty arrays before `ARRAY JOIN`. -->
+            <function>getSubcolumn</function>
         </functions_requiring_grant>
     </access_control_improvements>
 </clickhouse>
