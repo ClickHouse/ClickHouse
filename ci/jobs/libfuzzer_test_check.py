@@ -571,20 +571,34 @@ SERVER_HEADER = re.compile(r"^\(version .*\) \(from thread (\d+)\) Received sign
 SERVER_FAULT_INFO = "########## Short fault info ############"
 SERVER_REPORT_SEPARATOR = "########################################"
 REPORT_SUMMARY = re.compile(r"^SUMMARY: (\S+): (\S+)")
+# The message of a fatal `std::logic_error` (`getCurrentExceptionMessageAndPattern`), escaped: the stack of the throw.
+STD_EXCEPTION_MESSAGE = re.compile(
+    r"^std::exception\. Code: \d+, type: (.+?), e\.what\(\) = (.*?)"
+    r"(?:, Stack trace(?: \(when copying this message, always include the lines below\))?:\\n\\n(.*))?$"
+)
 # `#N 0x<address> [in <function>] [<location>]`, location = a path with `:line[:column]` or `(<binary>+0x...)`.
 SANITIZER_FRAME = re.compile(r"^\s*#\d+\s+0x[0-9a-fA-F]+\s(.*)$")
 FRAME_BINARY = re.compile(r"\s*\([^()\s]+\+0x[0-9a-fA-F]+\)(?:\s+\(BuildId: [0-9a-fA-F]+\))?$")
 FRAME_PATH = re.compile(r"(?:^|\s)([^\s()<>]*[/.][^\s()<>]*?\.\w+(?::\d+){0,2})$")
 # `N. [<path>:<line>[:<column>]: ]<function> @ 0x<address>`
 SERVER_FRAME = re.compile(r"^\d+\. (?:(\S+?):(\d+)(?::\d+)?: )?(.+?) @ 0x[0-9a-fA-F]+$")
+# `N.M. inlined from <path>:<line>[:<column>]: <function>`, printed before the frame `N.` it is inlined into.
+SERVER_INLINE_FRAME = re.compile(r"^\d+\.\d+\. (?:inlined from )?(?:(\S+?):(\d+)(?::\d+)?: )?(.+)$")
 REPOSITORY_PATH_PREFIX = re.compile(r"^(?:\.clickhouse-source/|/(?:[^/]+/)*?(?=(?:src|programs|base|contrib|utils)/))")
 CLICKHOUSE_PATH_PREFIXES = ("src/", "programs/", "base/base/")
-# Files of the exception and the allocator: the same for every report, never the place of the error.
+# Files of the exception, the allocator and `assert_cast`: the same for every report, never the place of the error.
 SKIPPED_CLICKHOUSE_FILES = tuple(
     f"src/Common/{name}.{ext}"
-    for name in ("Exception", "Allocator", "AllocatorWithMemoryTracking")
+    for name in ("Exception", "Allocator", "AllocatorWithMemoryTracking", "assert_cast")
     for ext in ("h", "cpp")
 )
+EXCEPTION_CPP_FUNCTIONS = (
+    "DB::Exception::",
+    "DB::getCurrentExceptionMessage",
+    "DB::tryLogCurrentException",
+    "DB::tryLogException",
+)
+TEMPLATE_ARGUMENTS = re.compile(r"(?<!operator)(?<!operator<)<[^<>]*>")
 ANONYMOUS_NAMESPACE = "(anonymous namespace)"
 ANONYMOUS_NAMESPACE_KEPT = "{anonymous namespace}"
 CLICKHOUSE_FUNCTION = re.compile(r"^DB::(?:\w+|\(anonymous namespace\))(?:::(?:\w+|\(anonymous namespace\)))*$")
@@ -604,12 +618,14 @@ def repository_path(path: str) -> str:
 
 
 def function_name(function: str) -> str:
-    """The name of `log_parser.get_stack_trace_id`: from `DB::` when present, cut at the first `(` or `<`."""
+    """The function without its template arguments, from `DB::` when present, cut at the first `(`."""
     function = re.sub(r"^\w+_LLVMFuzzerTestOneInput\b", "LLVMFuzzerTestOneInput", function.strip())
     function = function.replace(", DB::", "").replace(ANONYMOUS_NAMESPACE, ANONYMOUS_NAMESPACE_KEPT)
+    while (stripped := TEMPLATE_ARGUMENTS.sub("", function)) != function:
+        function = stripped
     if not function.startswith("DB::") and " DB::" in function:
         function = function[function.find(" DB::") + 1 :]
-    name = re.split(r"[(<]", function, maxsplit=1)[0].strip()
+    name = function.split("(", 1)[0].strip()
     if function[len(name) :].startswith("()") and name.endswith("operator"):
         name += "()"
     return name.replace(ANONYMOUS_NAMESPACE_KEPT, ANONYMOUS_NAMESPACE)
@@ -634,6 +650,10 @@ def parse_frame(line: str):
     if match:
         path = f"{repository_path(match.group(1))}:{match.group(2)}" if match.group(1) else ""
         return function_name(match.group(3)), path
+    match = SERVER_INLINE_FRAME.match(line)
+    if match:
+        path = f"{repository_path(match.group(1))}:{match.group(2)}" if match.group(1) else ""
+        return function_name(match.group(3)), path
     return None
 
 
@@ -644,14 +664,16 @@ def is_clickhouse_frame(function: str, path: str) -> bool:
     return (
         CLICKHOUSE_FUNCTION.match(function) is not None
         and function != "DB::abortOnFailedAssertion"
-        and not function.startswith("DB::Exception::")
+        and not function.startswith(EXCEPTION_CPP_FUNCTIONS)
     )
 
 
 def abort_kind(functions: list) -> str:
-    """LOGICAL_ERROR or `chassert` when the stack shows the abort of `abortOnFailedAssertion`, else empty."""
+    """LOGICAL_ERROR, `std::logic_error` or `chassert` when the stack shows the abort of `abortOnFailedAssertion`."""
     if "DB::Exception::handleErrorCode" in functions:
         return "LOGICAL_ERROR"
+    if "DB::getCurrentExceptionMessageAndPattern" in functions:
+        return "std::logic_error"
     if "DB::abortOnFailedAssertion" in functions:
         return "chassert"
     return ""
@@ -704,8 +726,15 @@ def describe_failure(target: str, report: str):
             kind = abort_kind(functions) or f"signal {signal}"
         else:
             kind = "crash"
-        # The message of the abort belongs to a LOGICAL_ERROR or `chassert` only.
-        if kind not in ("LOGICAL_ERROR", "chassert"):
+        from_std_exception = kind == "std::logic_error"
+        if from_std_exception and (match := STD_EXCEPTION_MESSAGE.match(message)):
+            kind, message = match.group(1), match.group(2)
+            if match.group(3) is not None:
+                exception_frames = [f for f in (parse_frame(piece) for piece in match.group(3).split("\\n")) if f]
+                if any(is_clickhouse_frame(function, path) for function, path in exception_frames):
+                    frames = exception_frames
+        # The message of the abort belongs to a LOGICAL_ERROR, `chassert` or `std::logic_error` only.
+        if kind not in ("LOGICAL_ERROR", "chassert") and not from_std_exception:
             message = ""
 
     clickhouse_frames = []
@@ -763,7 +792,7 @@ def server_crash_report(out_txt: str):
     while index < len(lines) and not lines[index].startswith("Stack trace: 0x"):
         index += 1
     index += 1
-    while index < len(lines) and SERVER_FRAME.match(lines[index]):
+    while index < len(lines) and (SERVER_FRAME.match(lines[index]) or SERVER_INLINE_FRAME.match(lines[index])):
         report.append(lines[index])
         index += 1
     return "\n".join(report)
@@ -796,7 +825,7 @@ def add_failure_fingerprints(test_results: list, result_path: Path) -> None:
                     reports.append(report)
                     info = info.replace(
                         NO_STACK_TRACES_MSG,
-                        "No libFuzzer report: the embedded server's crash report in out.txt is summarized above",
+                        "No libFuzzer report: the embedded server's report of the fatal signal in out.txt is summarized above",
                     )
             for report in reports:
                 summary, fingerprint = describe_failure(target, report)
