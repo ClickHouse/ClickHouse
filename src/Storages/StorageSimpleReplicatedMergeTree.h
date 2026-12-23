@@ -756,6 +756,10 @@ protected:
     virtual void addRequestsOfRegisteredPart(
         Coordination::Requests & /*ops*/, const String & /*path*/, const PartEntryInKeeper & /*current*/,
         const MergeTreePartInfo & /*info*/, const String & /*part_name*/) const {}
+    /// Whether a part can be fetched from one of these replicas, as far as this replica knows: `DistributedMergeTree` knows
+    /// which replicas work. If a part that is produced by one replica cannot be fetched from any replica that has it
+    /// (the replica that has produced it has stopped), the part is produced again from its source parts.
+    [[nodiscard]] virtual bool canFetchFromAnyOf(const Strings & /*replicas*/) const { return true; }
     /// Whether it is known without asking Keeper that all these replicas of the table exist (they were not removed).
     [[nodiscard]] virtual bool areReplicasKnownToExist(const Strings & /*replicas*/) const { return false; }
     /// Whether a part of the common set can be replaced with the result of a merge or of a mutation.

@@ -5466,6 +5466,8 @@ The parts to merge are selected by what is recorded in ClickHouse Keeper about t
 has only some of the parts: the merges of a partition are assigned by one of the replicas. The result of a merge or of a mutation is produced
 by one replica, which holds the ephemeral node `lock` of the part meanwhile, and the other replicas that store the result fetch it.
 A merge reads the source parts that the replica does not have from the replicas that have them, by the remote IO.
+The result of a merge is on one replica until the other replicas that store it have fetched it, and its source parts are kept
+meanwhile: if that replica stops, the queries read the source parts, and another replica produces the result again.
 A part is merged only when it is stored as the settings require. The replicas that do not store the result remove the source parts
 when the result is stored as the settings require.
 
