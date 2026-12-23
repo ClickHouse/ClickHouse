@@ -3,6 +3,7 @@
 #include <Backups/BackupUtils.h>
 #include <Backups/IBackup.h>
 #include <Backups/DDLAdjustingForBackupVisitor.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <Databases/DatabaseBackup.h>
 #include <Databases/DDLRenamingVisitor.h>
 #include <Databases/LoadingStrictnessLevel.h>
@@ -11,6 +12,7 @@
 #include <Interpreters/CreateQueryUUIDs.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/FunctionNameNormalizer.h>
+#include <Parsers/ASTColumnDeclaration.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTProjectionSelectQuery.h>
@@ -307,6 +309,11 @@ bool compareRestoredTableDef(const IAST & restored_table_create_query, const IAS
         adjustCreateQueryForBackup(new_query, global_context);
         resetUUIDs(*new_query);
         new_query->if_not_exists = false;
+        /// A backup made by an older version can have a type that is rewritten on restore, see `getStoredDataType`.
+        if (new_query->columns_list && new_query->columns_list->columns)
+            for (const auto & column : new_query->columns_list->columns->children)
+                if (auto * declaration = column->as<ASTColumnDeclaration>(); declaration && declaration->getType())
+                    declaration->setType(getStoredDataTypeAST(declaration->getType()));
         return new_query;
     };
 
