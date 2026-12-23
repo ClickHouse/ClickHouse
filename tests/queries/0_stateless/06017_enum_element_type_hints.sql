@@ -22,3 +22,11 @@ SELECT
 -- Preserve the `Enum` name, padding and `NULL` when the element type is wrapped.
 SELECT hex(x[1]), isNull(x[2])
 FROM values('x Array(Nullable(FixedString(2)))', [CAST('a' AS Enum8('a' = 1)), NULL]);
+
+-- An `Enum` name that is not exactly a `FixedString` value is not a set member.
+WITH [toFixedString('a', 2)] AS k, [CAST('a\0' AS Enum8('a\0' = 1))] AS v
+SELECT k = v, k IN (v), k NOT IN (v);
+
+SELECT [toFixedString('ok', 2)] IN ([CAST('active' AS Enum8('active' = 1))]);
+SELECT [(toFixedString('ok', 2), 1)] IN ([(CAST('active' AS Enum8('active' = 1)), 1)]);
+SELECT [toFixedString('ok', 2)] IN ([CAST('ok' AS Enum8('ok' = 1))]);
