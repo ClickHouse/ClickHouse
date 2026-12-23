@@ -1,0 +1,170 @@
+---
+description: 'Documentation for the Kafka protocol interface in ClickHouse, which lets Kafka clients produce to and consume from a table'
+sidebarTitle: 'Kafka interface'
+slug: /concepts/features/connect-to-clickhouse/protocols/compatibility/kafka
+title: 'Kafka interface'
+doc_type: 'guide'
+---
+
+ClickHouse can act as a Kafka broker for a `ReplicatedMergeTree` table. Producers append records to the table and consumers follow it, while the same records are available to SQL.
+This is not the [`Kafka` table engine](/reference/engines/table-engines/integrations/kafka), which reads from and writes to an external Kafka cluster.
+
+The interface is experimental. Read the [limitations](#limitations) before you use it.
+
+## Set up the interface {#set-up}
+
+Create the table on every replica. The columns and their types are fixed, and additional columns need a default expression:
+
+```sql
+CREATE TABLE kafka_log
+(
+    topic String,
+    partition_id Int32,
+    batch_id UUID,
+    ordinal UInt32,
+    timestamp_ms Int64,
+    key Nullable(String),
+    value Nullable(String),
+    headers Array(Tuple(String, Nullable(String))),
+    inserted_at DateTime64(3, 'UTC') ALIAS UUIDv7ToDateTime(batch_id, 'UTC')
+)
+ENGINE = ReplicatedMergeTree('/clickhouse/tables/kafka_log', '{replica}')
+ORDER BY (topic, partition_id, UUIDv7ToDateTime(batch_id), batch_id, ordinal)
+SETTINGS
+    enable_block_number_column = 1,
+    enable_block_offset_column = 1,
+    add_minmax_index_for_block_number_column = 1,
+    part_minmax_index_columns = 'with_block_number_offset';
+```
+
+Every record has two timestamps:
+
+- `timestamp_ms` is the timestamp of the message in milliseconds. The producer sets it, and consumers get it back.
+- `inserted_at` is the time when the server started to insert the record, by the clock of that server. It is a part of `batch_id`, so it needs no space. Consumers do not get it.
+
+A `PARTITION BY` expression can only use `topic` and `partition_id`, for example `cityHash64(topic, partition_id) % 8`.
+Records in different partitions of the table are written and followed independently of each other, but every insert creates a part in each partition that it writes to, and all replicas have to fetch it.
+Start without `PARTITION BY`, and add it only if one partition cannot keep up.
+
+Create a user for the clients. It must not have a password, because the interface cannot ask for one. Without a password, anyone who reaches the HTTP or native port of the server can also use this account, so restrict the addresses that it can connect from:
+
+```sql
+CREATE USER kafka IDENTIFIED WITH no_password HOST IP '10.0.0.0/8';
+GRANT SELECT, INSERT ON default.kafka_log TO kafka;
+```
+
+Then add an endpoint to the configuration of every server. Only `broker_id` differs between them:
+
+```xml
+<clickhouse>
+    <protocols>
+        <kafka>
+            <type>kafka</type>
+            <port>9092</port>
+            <default_session_user>kafka</default_session_user>
+            <database>default</database>
+            <table>kafka_log</table>
+            <topics>orders,payments</topics>
+            <partitions>16</partitions>
+            <broker_id>1</broker_id>
+            <brokers>1@ch1.example.com:9092,2@ch2.example.com:9092,3@ch3.example.com:9092</brokers>
+        </kafka>
+    </protocols>
+</clickhouse>
+```
+
+| Parameter | Description | Default |
+|---|---|---|
+| `default_session_user` | All clients act as this user. It needs `SELECT` and `INSERT` on the table, and no password | Required |
+| `database`, `table` | The table | Required |
+| `topics` | Comma-separated names of the topics | Required |
+| `partitions` | Number of partitions of every topic, from 1 to 1024 | Required |
+| `broker_id` | Identifies this server in `brokers` | `1` |
+| `brokers` | Addresses of all servers, as clients reach them. Without it, clients only know the server that they are connected to, and cannot move to another one | Empty |
+| `max_connections` | Further connections are refused | `1024` |
+| `producer_expiration_seconds` | How long the state of an idle producer is kept in ClickHouse Keeper | `604800` (7 days) |
+
+## Guarantees {#guarantees}
+
+- All replicas have the same records at the same offsets and in the same order. A consumer can continue on another replica. Offsets increase, but they are not consecutive.
+- A consumer does not get past a record that can still appear.
+- `acks=1` means that one replica has the records. `acks=all` means that the majority of replicas have them. With two replicas that is both of them, so use at least three if writes have to continue without one.
+- As for every table, a confirmed record can still be in the page cache of the operating system. A server that loses power can lose it, unless the table has `fsync_after_insert = 1`. With `acks=all` this takes a power loss of a majority of the replicas at the same time.
+- A batch of an idempotent producer (`enable.idempotence=true`) is stored once, also if the producer repeats it on another server. This covers the last five batches of a producer in each partition, until its state expires.
+
+## Operate the interface {#operate}
+
+### Session timeout of Keeper {#session-timeout}
+
+After a server dies, the others wait until its Keeper session expires before they decide about its unfinished inserts. Until then, consumers can wait.
+Lower the timeout to shorten that, for example to 10 seconds. Too low a value makes servers lose their sessions under load.
+
+```xml
+<zookeeper>
+    <session_timeout_ms>10000</session_timeout_ms>
+</zookeeper>
+```
+
+### A replica does not come back {#lost-replica}
+
+If a dead server has the only copy of a record that was confirmed with `acks=1`, consumers of that partition of the table wait for it on all replicas. Look for the missing part:
+
+```sql
+SELECT new_part_name, num_tries, last_exception
+FROM system.replication_queue
+WHERE table = 'kafka_log' AND last_exception != '';
+```
+
+The server log has the message `Block ... is missing on this replica, consumers wait for it`, or `No active replica has part ...`.
+
+Bring the server back if you can. If its disk is lost, drop the replica on another server. **This gives up the records that only the dead replica had**, and consumers continue after them:
+
+```sql
+SYSTEM DROP REPLICA 'r1' FROM TABLE kafka_log;
+```
+
+### A server refuses to load the table {#too-many-unexpected-parts}
+
+A server that was killed can have parts that it had not registered in Keeper yet. If they are more than half of a small table, it reports `TOO_MANY_UNEXPECTED_DATA_PARTS` and keeps the table read-only.
+Clients use the other replicas in the meantime. Parts with confirmed records are always registered, so these are results of merges or unconfirmed inserts. Follow [the recovery procedure](/reference/engines/table-engines/mergetree-family/replication#recovery-after-complete-data-loss), or set `replicated_max_ratio_of_wrong_parts = 1` for the table while it is small.
+
+### Remove old records {#retention}
+
+Use a table `TTL` that removes whole parts, or `ALTER TABLE ... DROP PART`:
+
+```sql
+ALTER TABLE kafka_log MODIFY SETTING ttl_only_drop_parts = 1;
+ALTER TABLE kafka_log MODIFY TTL toDateTime(UUIDv7ToDateTime(batch_id)) + INTERVAL 7 DAY;
+```
+
+This uses the time of the insert. Do not use `timestamp_ms` here: it comes from the producer, and a wrong clock would remove new records or keep old ones forever.
+
+A part is removed when all its records have expired. Merges put old and new records into one part, so records can stay for much longer than the `TTL` says. Limit the size of merged parts with `max_bytes_to_merge_at_max_space_in_pool`, so that a part covers a short time compared to the `TTL`.
+
+A consumer that asks for a removed record gets `OFFSET_OUT_OF_RANGE`. If newer records are removed while older ones still exist, consumers of the older ones skip them, and `KafkaBrokerRemovedRanges` counts that.
+
+Do not use `DROP PARTITION` or `TRUNCATE` for retention. They remove all records of the partition, also the newest ones.
+
+### Monitor the interface {#monitor}
+
+[`system.events`](/reference/system-tables/events) has these counters:
+
+| Event | Meaning |
+|---|---|
+| `KafkaBrokerDuplicateBatches` | Repeated batches that were not stored again |
+| `KafkaBrokerFollowerResets` | The server had to find its position in the table again. An increase while the server runs needs attention, see the server log |
+| `KafkaBrokerRemovedRanges` | Consumers skipped records, because they were removed while older ones still existed |
+| `KafkaBrokerExpiredProducers` | Removed states of idle producers |
+
+## Limitations {#limitations}
+
+- There is no authentication and no encryption. Every client that reaches the port acts as `default_session_user`. Only expose the port to a trusted network.
+- Consumer groups and committed offsets are not supported. Consumers have to assign partitions and keep their offsets themselves.
+- Compressed batches, transactions and topic administration are not supported. Set `compression.type=none` for producers.
+- A batch can have at most 1 MiB and a request 8 MiB.
+- Offsets cannot be looked up by timestamp.
+- Insert into the table only through the interface. Rows from an SQL `INSERT` are only consumed completely if `ordinal` counts from 0 without gaps for each topic and partition in each block.
+- After a `TRUNCATE` or `DROP PARTITION`, do not restart all servers before there are new records. Otherwise a consumer with an old position gets `OFFSET_OUT_OF_RANGE`, and with `auto.offset.reset=latest` it can miss the records that arrive before it has asked for the new position.
+- Row policies on the table are not supported.
+- Do not use mutations, lightweight deletes or a row-level `TTL` on the table. They change or remove records that consumers may already have.
+- A replica that cannot write because it has no connection to Keeper sends clients to the next one. One with a full disk or too many parts does not, its clients get retriable errors.
