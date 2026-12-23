@@ -556,6 +556,17 @@ Coordination::Error ZooKeeper::tryCreate(const std::string & path, const std::st
     return tryCreate(path, data, mode, path_created);
 }
 
+Int64 ZooKeeper::increment(const std::string & path)
+{
+    if (!isFeatureEnabled(DB::KeeperFeatureFlag::INCREMENT))
+        throw KeeperException::fromMessage(
+            Coordination::Error::ZUNIMPLEMENTED, "Keeper does not support the Increment request: the feature flag `increment` is not enabled");
+
+    const Coordination::Requests requests{makeIncrementRequest(path)};
+    const auto responses = multi(requests);
+    return dynamic_cast<const Coordination::IncrementResponse &>(*responses[0]).value;
+}
+
 void ZooKeeper::createIfNotExists(const std::string & path, const std::string & data)
 {
     std::string path_created;
@@ -2171,6 +2182,20 @@ Coordination::RequestPtr makeSetRequest(const std::string & path, const std::str
     request->path = path;
     request->data = data;
     request->version = version;
+    return request;
+}
+
+Coordination::RequestPtr makeIncrementRequest(const std::string & path, const std::string & placeholder)
+{
+    if (!placeholder.empty() && placeholder.size() < Coordination::IncrementRequest::MIN_PLACEHOLDER_SIZE)
+        throw Coordination::Exception(
+            Coordination::Error::ZBADARGUMENTS,
+            "The placeholder of an Increment request must be at least {} bytes long, got '{}'",
+            Coordination::IncrementRequest::MIN_PLACEHOLDER_SIZE, placeholder);
+
+    auto request = std::make_shared<Coordination::ZooKeeperIncrementRequest>();
+    request->path = path;
+    request->placeholder = placeholder;
     return request;
 }
 

@@ -1439,6 +1439,7 @@ The server successfully detected this situation and will download merged part fr
     M(KeeperCreateRequest, "Number of create requests", ValueType::Number) \
     M(KeeperRemoveRequest, "Number of remove requests", ValueType::Number) \
     M(KeeperSetRequest, "Number of set requests", ValueType::Number) \
+    M(KeeperIncrementRequest, "Number of increment requests", ValueType::Number) \
     M(KeeperReconfigRequest, "Number of reconfig requests", ValueType::Number) \
     M(KeeperCheckRequest, "Number of check requests", ValueType::Number) \
     M(KeeperMultiRequest, "Number of multi requests", ValueType::Number) \

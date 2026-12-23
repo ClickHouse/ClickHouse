@@ -1,0 +1,38 @@
+The node is created with the value 0, and then it is incremented
+0
+1
+2
+2
+A node with a number that was created by something else
+-1
+0
+1
+A node with something else is not changed
+Bad arguments
+abc
+The parent of the node must exist
+No node
+The new value is in the path and in the value of a node that is created by the same transaction
+3
+the value is 3
+4
+1
+The value is not allocated if the transaction fails
+Node exists
+4
+created before
+A placeholder that is shorter than the longest value is refused
+must be at least 20 bytes long
+4
+The nodes
+counter
+node-3
+node-4
+node-5
+number
+text
+Concurrent transactions get different values, one after another
+The values are from 0 to 39
+The nodes are from 0 to 39
+the value is 39
+39

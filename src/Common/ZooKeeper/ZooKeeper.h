@@ -304,6 +304,11 @@ public:
     /// Does nothing if the node already exists.
     void createIfNotExists(const std::string & path, const std::string & data);
 
+    /// Increments the number in the node by one and returns the new value. If the node does not exist, creates it with the value 0.
+    /// See `Coordination::IncrementRequest`: to use the new value in the same transaction, add `makeIncrementRequest` to a multi request.
+    /// Throws if Keeper does not support the `Increment` request.
+    Int64 increment(const std::string & path);
+
     /// Creates all non-existent ancestors of the given path with empty contents.
     /// Does not create the node itself.
     void createAncestors(const std::string & path);

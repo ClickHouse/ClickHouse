@@ -519,6 +519,35 @@ struct ZooKeeperSetResponse final : SetResponse, ZooKeeperResponse
     void fillLogElements(LogElements & elems, size_t idx) const override;
 };
 
+struct ZooKeeperIncrementRequest final : IncrementRequest, ZooKeeperRequest
+{
+    ZooKeeperIncrementRequest() = default;
+    explicit ZooKeeperIncrementRequest(const IncrementRequest & base) : IncrementRequest(base) {}
+
+    [[nodiscard]] OpNum getOpNum() const override { return OpNum::Increment; }
+    void writeImpl(WriteBuffer & out) const override;
+    [[nodiscard]] size_t sizeImpl() const override;
+    void readImpl(ReadBuffer & in) override;
+    [[nodiscard]] std::string toStringImpl(bool short_format) const override;
+    [[nodiscard]] ZooKeeperResponsePtr makeResponse() const override;
+    [[nodiscard]] bool isReadRequest() const override { return false; }
+    [[nodiscard]] ZooKeeperRequestPtr cloneForMulti(const ACLs & default_acls) const override;
+
+    [[nodiscard]] size_t bytesSize() const override { return IncrementRequest::bytesSize() + sizeof(xid); }
+};
+
+struct ZooKeeperIncrementResponse final : IncrementResponse, ZooKeeperResponse
+{
+    void readImpl(ReadBuffer & in) override;
+    void writeImpl(WriteBuffer & out) const override;
+    [[nodiscard]] size_t sizeImpl() const override;
+    [[nodiscard]] OpNum getOpNum() const override { return OpNum::Increment; }
+
+    [[nodiscard]] size_t bytesSize() const override { return IncrementResponse::bytesSize() + sizeof(xid) + sizeof(zxid); }
+
+    void fillLogElements(LogElements & elems, size_t idx) const override;
+};
+
 struct ZooKeeperListRequest : ListRequest, ZooKeeperRequest
 {
     ZooKeeperListRequest() = default;

@@ -567,6 +567,40 @@ struct SetResponse : virtual Response
     [[nodiscard]] size_t bytesSize() const override { return sizeof(stat); }
 };
 
+/// Increments the value of a node by one and returns the new value. The value is a decimal number in the data of the node.
+/// If the node does not exist, it is created as a persistent node with the value 0.
+///
+/// The new value can be used by the requests that follow in the same multi request: if `placeholder` is not empty,
+/// every occurrence of it in the paths and in the data of the following requests is replaced with the new value,
+/// up to the next `IncrementRequest` that has a placeholder. For example, a node whose name contains the new value
+/// can be created in the same transaction that allocates the value, so the values that are in use
+/// are ordered in the same way as the transactions.
+///
+/// It is a request of ClickHouse Keeper, which closes the session of a request that it does not support:
+/// check `KeeperFeatureFlag::INCREMENT` before sending it.
+struct IncrementRequest : virtual Request
+{
+    /// The placeholder is not shorter than the longest value, so a replacement never makes a request longer.
+    static constexpr size_t MIN_PLACEHOLDER_SIZE = 20;
+
+    String path;
+    String placeholder;
+    /// The ACLs of the node if it is created.
+    ACLs acls;
+
+    void addRootPath(const String & root_path) override;
+    [[nodiscard]] String getPath() const override { return path; }
+
+    [[nodiscard]] size_t bytesSize() const override { return path.size() + placeholder.size() + acls.size() * sizeof(ACL); }
+};
+
+struct IncrementResponse : virtual Response
+{
+    int64_t value = 0;
+
+    [[nodiscard]] size_t bytesSize() const override { return sizeof(value); }
+};
+
 enum class ListRequestType : uint8_t
 {
     ALL,
