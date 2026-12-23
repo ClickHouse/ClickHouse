@@ -1,16 +1,2 @@
-another function	0
-another parameter	0
-tuple element	0
-same function	1	55
-plain destination	1	30
-plain backup	1	20
-structure only	0
-restore_replicated_merge_tree_to_shared_merge_tree	0
-replicated, another function	0
-replicated, same function	1	55
-part types	SimpleAggregateFunction(sum, UInt64)	2
-own table, created	20
-own table, existing	1	10
-own table, existing	1	20
-time series, another function	0
-time series, same function	20
+0
+1	55

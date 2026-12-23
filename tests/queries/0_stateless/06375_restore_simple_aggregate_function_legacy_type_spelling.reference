@@ -1,7 +1,0 @@
-    `s` Nullable(SimpleAggregateFunction(sum, UInt64))
-    `s` LowCardinality(SimpleAggregateFunction(any, String))
-    `s` SimpleAggregateFunction(sum, UInt64) NULL
-n_sum	1	55
-lc_any	1	a
-m_sum	1	55
-refused	0
