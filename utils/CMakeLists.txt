@@ -24,7 +24,3 @@ endif ()
 if (ENABLE_UTILS)
     add_subdirectory (memcpy-bench)
 endif ()
-
-if (NOT OS_WINDOWS)
-    add_subdirectory (string-granule-replay)
-endif ()
