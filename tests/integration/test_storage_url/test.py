@@ -1522,9 +1522,9 @@ def test_stored_s3_tables_with_forbidden_header_on_restart():
     tables = {
         "s3_restart_format": f"(x UInt64) ENGINE = S3('http://resolver:8087/data/2025/part1.tsv', NOSIGN, 'TSV', {auth})",
         # Without a format: every load detects it from the data.
-        "s3_restart_auto": f"(x UInt64) ENGINE = S3('http://resolver:8087/data/noext/part1', NOSIGN, {auth})",
+        "s3_restart_auto": f"(x UInt64) ENGINE = S3('http://resolver:8087/data/no_extension/part1', NOSIGN, {auth})",
         # With a structure argument the table builds its storage at load.
-        "s3_restart_function": f"AS s3('http://resolver:8087/data/noext/part1', NOSIGN, 'auto', 'x UInt64', {auth})",
+        "s3_restart_function": f"AS s3('http://resolver:8087/data/no_extension/part1', NOSIGN, 'auto', 'x UInt64', {auth})",
         "s3_restart_glob": f"AS s3('{minio_url}/glob/*', {minio}, 'auto', 'x UInt64', {probe})",
         # The hive partitioning of a glob is discovered on first use.
         "s3_restart_hive": f"(x UInt64) ENGINE = S3('http://resolver:8087/data/hive_glob/*/part.tsv', NOSIGN, 'TSV', {auth})",
@@ -1566,6 +1566,12 @@ def test_stored_s3_tables_with_forbidden_header_on_restart():
             assert authorization_requests() == 0
             # A table loaded with `NOSIGN` sends no headers, so a listing would not carry the forbidden one.
             assert [key for key in get_index_page_server_stats() if "hive_glob" in key] == []
+
+        # Until it is attached again, a table whose format was not detected names itself in the error, also after a rename.
+        node1.query("RENAME TABLE s3_restart_function TO s3_restart_renamed")
+        tables["s3_restart_renamed"] = tables.pop("s3_restart_function")
+        error = node1.query_and_get_error("SELECT * FROM s3_restart_renamed")
+        assert "Run DETACH TABLE default.s3_restart_renamed and ATTACH TABLE default.s3_restart_renamed" in error, error
 
         # After the ban is lifted, the formats are detected at the next attach, and the first read lists the hive glob.
         for name in tables:

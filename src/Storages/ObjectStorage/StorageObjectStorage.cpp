@@ -716,8 +716,9 @@ void StorageObjectStorage::checkHeadersAndFormat(const ContextPtr & context) con
     if (format_unresolved)
         throw Exception(
             ErrorCodes::CANNOT_DETECT_FORMAT,
-            "The format of table {} was not detected when it was loaded, because a header was forbidden. Attach the table again",
-            storage_id.getNameForLogs());
+            "The format of table {0} was not detected when it was loaded, because a header was forbidden. "
+            "Run DETACH TABLE {0} and ATTACH TABLE {0}",
+            getStorageID().getFullTableName());
 }
 
 void StorageObjectStorage::updateExternalDynamicMetadataIfExists(ContextPtr query_context)
