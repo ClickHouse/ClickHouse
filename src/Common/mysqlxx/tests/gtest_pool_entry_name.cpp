@@ -4,8 +4,7 @@
 
 #if USE_MYSQL
 
-#include <sstream>
-
+#include <Common/Config/ConfigHelper.h>
 #include <mysqlxx/PoolFactory.h>
 #include <Poco/AutoPtr.h>
 #include <Poco/Util/XMLConfiguration.h>
@@ -15,8 +14,7 @@ namespace
 
 std::string entryName(const std::string & xml, bool created_from_ddl = false)
 {
-    std::stringstream stream(xml); // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    Poco::AutoPtr<Poco::Util::XMLConfiguration> config(new Poco::Util::XMLConfiguration(stream));
+    Poco::AutoPtr<Poco::Util::XMLConfiguration> config = DB::ConfigHelper::createFromXMLString(xml);
     return mysqlxx::getPoolEntryName(*config, "source", /* default_max_connections= */ 16, created_from_ddl);
 }
 

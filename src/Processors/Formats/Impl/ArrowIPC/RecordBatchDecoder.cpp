@@ -19,6 +19,7 @@
 #include <Columns/ColumnNothing.h>
 #include <Columns/ColumnsNumber.h>
 #include <DataTypes/DataTypeVariant.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeIPv4andIPv6.h>
 #include <DataTypes/DataTypesNumber.h>
@@ -40,7 +41,6 @@
 #include <base/scope_guard.h>
 #include <base/unaligned.h>
 #include <boost/algorithm/string/case_conv.hpp>
-#include <boost/algorithm/string/predicate.hpp>
 
 #include <algorithm>
 #include <limits>
@@ -68,14 +68,14 @@ static DataTypePtr rawByteLeafType(const IColumn & column)
 {
     switch (column.getDataType())
     {
-        case TypeIndex::UUID: return std::make_shared<DataTypeUUID>();
-        case TypeIndex::IPv6: return std::make_shared<DataTypeIPv6>();
-        case TypeIndex::Int128: return std::make_shared<DataTypeInt128>();
-        case TypeIndex::UInt128: return std::make_shared<DataTypeUInt128>();
-        case TypeIndex::Int256: return std::make_shared<DataTypeInt256>();
-        case TypeIndex::UInt256: return std::make_shared<DataTypeUInt256>();
-        case TypeIndex::Int512: return std::make_shared<DataTypeInt512>();
-        case TypeIndex::UInt512: return std::make_shared<DataTypeUInt512>();
+        case TypeIndex::UUID: return make_intrusive<DataTypeUUID>();
+        case TypeIndex::IPv6: return make_intrusive<DataTypeIPv6>();
+        case TypeIndex::Int128: return make_intrusive<DataTypeInt128>();
+        case TypeIndex::UInt128: return make_intrusive<DataTypeUInt128>();
+        case TypeIndex::Int256: return make_intrusive<DataTypeInt256>();
+        case TypeIndex::UInt256: return make_intrusive<DataTypeUInt256>();
+        case TypeIndex::Int512: return make_intrusive<DataTypeInt512>();
+        case TypeIndex::UInt512: return make_intrusive<DataTypeUInt512>();
         default: return nullptr;
     }
 }
@@ -97,7 +97,7 @@ DataTypePtr matchColumnNullability(const DataTypePtr & type, const ColumnPtr & c
     if (const auto * array_type = typeid_cast<const DataTypeArray *>(nested_type.get()))
     {
         const auto & array_column = assert_cast<const ColumnArray &>(nested_column);
-        nested_type = std::make_shared<DataTypeArray>(
+        nested_type = make_intrusive<DataTypeArray>(
             matchColumnNullability(array_type->getNestedType(), array_column.getDataPtr()));
     }
     else if (const auto * tuple_type = typeid_cast<const DataTypeTuple *>(nested_type.get()))
@@ -107,13 +107,13 @@ DataTypePtr matchColumnNullability(const DataTypePtr & type, const ColumnPtr & c
         for (size_t i = 0; i < elements.size(); ++i)
             elements[i] = matchColumnNullability(tuple_type->getElement(i), tuple_column.getColumnPtr(i));
         nested_type = tuple_type->hasExplicitNames()
-            ? std::make_shared<DataTypeTuple>(elements, tuple_type->getElementNames())
-            : std::make_shared<DataTypeTuple>(elements);
+            ? make_intrusive<DataTypeTuple>(elements, tuple_type->getElementNames())
+            : make_intrusive<DataTypeTuple>(elements);
     }
     else if (const auto * map_type = typeid_cast<const DataTypeMap *>(nested_type.get()))
     {
         const auto & entries = assert_cast<const ColumnMap &>(nested_column).getNestedData();
-        nested_type = std::make_shared<DataTypeMap>(
+        nested_type = make_intrusive<DataTypeMap>(
             matchColumnNullability(map_type->getKeyType(), entries.getColumnPtr(0)),
             matchColumnNullability(map_type->getValueType(), entries.getColumnPtr(1)));
     }
@@ -129,7 +129,7 @@ DataTypePtr matchColumnNullability(const DataTypePtr & type, const ColumnPtr & c
                 nested_type->getName(), nested_column.getName());
     }
 
-    return is_nullable ? std::make_shared<DataTypeNullable>(nested_type) : nested_type;
+    return is_nullable ? make_intrusive<DataTypeNullable>(nested_type) : nested_type;
 }
 
 namespace
@@ -189,12 +189,13 @@ DataTypePtr stripHint(const DataTypePtr & type)
 {
     if (!type)
         return nullptr;
-    return removeLowCardinalityAndNullable(type);
+    return removeSimpleAggregateFunction(removeLowCardinalityAndNullable(type));
 }
 
 DataTypePtr arrayElementHint(const DataTypePtr & hint)
 {
-    if (const auto * array = typeid_cast<const DataTypeArray *>(stripHint(hint).get()))
+    const DataTypePtr stripped = stripHint(hint);
+    if (const auto * array = typeid_cast<const DataTypeArray *>(stripped.get()))
         return array->getNestedType();
     return nullptr;
 }
@@ -202,7 +203,9 @@ DataTypePtr arrayElementHint(const DataTypePtr & hint)
 DataTypes tupleElementHints(const DataTypePtr & hint, const Strings & field_names, bool by_position, bool case_insensitive)
 {
     DataTypes hints(field_names.size());
-    const auto * tuple = typeid_cast<const DataTypeTuple *>(stripHint(hint).get());
+    /// Keep the stripped type alive: `stripHint` may return a new type that `hint` does not own.
+    const DataTypePtr stripped = stripHint(hint);
+    const auto * tuple = typeid_cast<const DataTypeTuple *>(stripped.get());
     if (!tuple)
         return hints;
     const auto & elements = tuple->getElements();
@@ -221,8 +224,9 @@ DataTypes tupleElementHints(const DataTypePtr & hint, const Strings & field_name
 
 DataTypePtr mapEntriesHint(const DataTypePtr & hint)
 {
-    if (const auto * map = typeid_cast<const DataTypeMap *>(stripHint(hint).get()))
-        return std::make_shared<DataTypeTuple>(DataTypes{map->getKeyType(), map->getValueType()});
+    const DataTypePtr stripped = stripHint(hint);
+    if (const auto * map = typeid_cast<const DataTypeMap *>(stripped.get()))
+        return make_intrusive<DataTypeTuple>(DataTypes{map->getKeyType(), map->getValueType()});
     return nullptr;
 }
 
@@ -435,6 +439,27 @@ MutableColumnPtr reinterpretFixedStringLeaf(const ColumnFixedString & fixed, con
     return out;
 }
 
+namespace
+{
+
+/// A tag of an older version can spell the type as `getStoredDataType` reads it, also outside the `Nullable` of
+/// the column: `SimpleAggregateFunction(f, T)` of a `Nullable(SimpleAggregateFunction(f, T))` column names `T`.
+bool opaqueTagNamesType(std::string_view tag, const IDataType & type)
+{
+    if (tag == type.getName())
+        return true;
+    if (!tag.contains("SimpleAggregateFunction"))
+        return false;
+    const auto names_type = [&](const String & spelling)
+    {
+        const DataTypePtr stored = tryGetStoredDataType(spelling);
+        return stored && removeLowCardinalityAndNullable(stored)->getName() == type.getName();
+    };
+    return names_type(String(tag)) || names_type(fmt::format("Nullable({})", tag));
+}
+
+}
+
 /// Only the binary encoding needs this. The text one lands in a `Utf8` field, and the `String` -> type cast
 /// the caller applies afterwards parses it, that cast being the text route.
 MutableColumnPtr deserializeOpaqueBinaryLeaf(
@@ -444,7 +469,7 @@ MutableColumnPtr deserializeOpaqueBinaryLeaf(
     const ArrowField & field,
     const FormatSettings & format_settings)
 {
-    if (!to_no_null || opaqueFieldTypeName(field) != to_no_null->getName())
+    if (!to_no_null || !opaqueTagNamesType(opaqueFieldTypeName(field), *to_no_null))
         return nullptr;
 
     const auto serialization = to_no_null->getDefaultSerialization();
@@ -1492,7 +1517,8 @@ ColumnPtr RecordBatchDecoder::decodeInner(
             /// `RunEndEncoded` key carry their own nullability. Its referenced keys must not be null.
             if (const auto * nullable_keys = typeid_cast<const ColumnNullable *>(keys.get()))
             {
-                if (std::ranges::find(nullable_keys->getNullMapData(), UInt8{1}) != nullable_keys->getNullMapData().end())
+                auto keys_null_map = nullable_keys->tryGetNullMapData();
+                if (keys_null_map && std::ranges::find(*keys_null_map, UInt8{1}) != keys_null_map->end())
                     throw Exception(ErrorCodes::INCORRECT_DATA, "Arrow IPC map field '{}' has null keys", field.name);
                 keys = nullable_keys->getNestedColumnPtr();
             }
@@ -1881,7 +1907,7 @@ ColumnPtr RecordBatchDecoder::decodeDictionary(
     /// and other value types gather the same compact keys into a plain column.
     if (allow_low_cardinality && value_type->canBeInsideLowCardinality())
     {
-        auto low_cardinality_type = std::make_shared<DataTypeLowCardinality>(value_type);
+        auto low_cardinality_type = make_intrusive<DataTypeLowCardinality>(value_type);
         auto column = low_cardinality_type->createColumn();
         assert_cast<ColumnLowCardinality &>(*column).insertRangeFromDictionaryEncodedColumn(*keys, *indexes);
         return column;
@@ -1998,7 +2024,10 @@ ColumnPtr RecordBatchDecoder::decodeUnion(const ArrowField & field, size_t rows,
         if (child_column->isNullable())
         {
             const auto & nullable = assert_cast<const ColumnNullable &>(*child_column);
-            child_null_map = nullable.getNullMapColumn().getPtr();
+            if (const auto * map = nullable.tryGetNullMapColumn())
+                child_null_map = map->getPtr();
+            else
+                child_null_map = nullptr;
             child_column = nullable.getNestedColumnPtr();
         }
         type_id_to_local[tid] = static_cast<int>(variant_columns.size());
@@ -2013,7 +2042,7 @@ ColumnPtr RecordBatchDecoder::decodeUnion(const ArrowField & field, size_t rows,
     const DataTypes element_types = unionElementTypes(type, settings, /*allow_null_type=*/true);
     chassert(element_types.size() == variant_types.size());
     const auto converted = [&](size_t l) { return element_types[l]->getName() != variant_types[l]->getName(); };
-    auto variant_data_type = std::make_shared<DataTypeVariant>(element_types);
+    auto variant_data_type = make_intrusive<DataTypeVariant>(element_types);
     /// `DataTypeVariant` deduplicates its element types by name, but the decoder keeps one local column
     /// per Arrow union child. If two children map to the same ClickHouse type, the locals would both point
     /// at a single global discriminator, producing a `ColumnVariant` whose physical layout does not match
@@ -2212,7 +2241,8 @@ ColumnPtr RecordBatchDecoder::decodeRunEndEncoded(
         list_depth, /*invisible_rows=*/std::nullopt);
     if (const auto * nullable = typeid_cast<const ColumnNullable *>(run_ends.get()))
     {
-        if (std::ranges::find(nullable->getNullMapData(), UInt8{1}) != nullable->getNullMapData().end())
+        auto run_ends_null_map = nullable->tryGetNullMapData();
+        if (run_ends_null_map && std::ranges::find(*run_ends_null_map, UInt8{1}) != run_ends_null_map->end())
             throw Exception(ErrorCodes::INCORRECT_DATA, "Arrow IPC RunEndEncoded field '{}' has null run ends", field.name);
         run_ends = nullable->getNestedColumnPtr();
     }
@@ -2622,7 +2652,7 @@ RecordBatchDecoder::DecodedColumn RecordBatchDecoder::decodeBatchColumn(
         const DataTypePtr & value_type = dictionary.segments.front().type;
         decoded.type = effective_field.nullable ? value_type : removeNullable(value_type);
         if (decoded.type->canBeInsideLowCardinality())
-            decoded.type = std::make_shared<DataTypeLowCardinality>(decoded.type);
+            decoded.type = make_intrusive<DataTypeLowCardinality>(decoded.type);
     }
     else
         decoded.type = fieldToCHType(effective_field, settings, isNullableField(effective_field), /*allow_null_type=*/true);
@@ -2630,7 +2660,12 @@ RecordBatchDecoder::DecodedColumn RecordBatchDecoder::decodeBatchColumn(
     {
         decoded.column = buildSizeDeterminedColumn(field, 1, target_hint, path, list_depth);
         if (decoded_null_map && field.type.kind == TypeKind::Null)
-            *decoded_null_map = assert_cast<const ColumnNullable &>(*decoded.column).getNullMapColumn().getPtr();
+        {
+            if (const auto * map = assert_cast<const ColumnNullable &>(*decoded.column).tryGetNullMapColumn())
+                *decoded_null_map = map->getPtr();
+            else
+                *decoded_null_map = nullptr;
+        }
     }
     else
     {
@@ -3082,8 +3117,43 @@ UnorderedMapWithMemoryTracking<String, DataTypePtr> RecordBatchDecoder::bindRequ
         return types;
 
     /// The paths `resolveTargetHint` looks up, as `collectDictionaryUses` builds them.
-    UnorderedSetWithMemoryTracking<String> top_level_fields;
-    UnorderedSetWithMemoryTracking<String> nested_fields;
+    struct FieldSet
+    {
+        UnorderedSetWithMemoryTracking<String> fields;
+        UnorderedMapWithMemoryTracking<String, VectorWithMemoryTracking<String>> fields_by_lowercase_name;
+        bool indexed = false;
+
+        /// The field `prefix` + `name` if there is one, else the only one below `prefix` that differs from it only by case.
+        std::optional<String> find(const String & prefix, std::string_view name)
+        {
+            String exact = prefix + String(name);
+            if (fields.contains(exact))
+                return exact;
+            if (!indexed)
+            {
+                fields_by_lowercase_name.reserve(fields.size());
+                for (const String & field : fields)
+                    fields_by_lowercase_name[boost::to_lower_copy(field)].push_back(field);
+                indexed = true;
+            }
+            auto it = fields_by_lowercase_name.find(boost::to_lower_copy(exact));
+            if (it == fields_by_lowercase_name.end())
+                return {};
+            std::optional<String> match;
+            for (const String & field : it->second)
+            {
+                if (!field.starts_with(prefix))
+                    continue;
+                if (match)
+                    return {};
+                match = field;
+            }
+            return match;
+        }
+    };
+
+    FieldSet top_level_fields;
+    FieldSet nested_fields;
     auto collect = [&](this auto && self, const ArrowType & type, const String & path) -> void
     {
         switch (type.kind)
@@ -3101,7 +3171,7 @@ UnorderedMapWithMemoryTracking<String, DataTypePtr> RecordBatchDecoder::bindRequ
                 {
                     String child_path = structFieldPath(path, type, i);
                     self(type.children[i].type, child_path);
-                    nested_fields.insert(std::move(child_path));
+                    nested_fields.fields.insert(std::move(child_path));
                 }
                 break;
             case TypeKind::RunEndEncoded:
@@ -3113,37 +3183,19 @@ UnorderedMapWithMemoryTracking<String, DataTypePtr> RecordBatchDecoder::bindRequ
     };
     for (const ArrowField & field : schema.fields)
     {
-        top_level_fields.insert(field.name);
+        top_level_fields.fields.insert(field.name);
         collect(field.type, field.name);
     }
-
-    /// The field `prefix` + `name` if there is one, else the only one below `prefix` that differs from it only by case.
-    auto find = [](const UnorderedSetWithMemoryTracking<String> & fields, const String & prefix, std::string_view name) -> std::optional<String>
-    {
-        String exact = prefix + String(name);
-        if (fields.contains(exact))
-            return exact;
-        std::optional<String> match;
-        for (const String & field : fields)
-        {
-            if (field.size() != exact.size() || !field.starts_with(prefix) || !boost::iequals(std::string_view(field).substr(prefix.size()), name))
-                continue;
-            if (match)
-                return {};
-            match = field;
-        }
-        return match;
-    };
 
     /// As `ArrowIPCBlockInputFormat::buildChunk` finds a column: the whole name as a top-level field, else its first component
     /// as a top-level field and the rest as a field below it.
     UnorderedMapWithMemoryTracking<String, DataTypePtr> folded;
     for (const auto & column : header)
     {
-        auto path = find(top_level_fields, "", column.name);
+        auto path = top_level_fields.find("", column.name);
         if (const auto [table, rest] = Nested::splitName(std::string_view(column.name)); !path && !rest.empty())
-            if (const auto root = find(top_level_fields, "", table))
-                path = find(nested_fields, *root + ".", rest);
+            if (const auto root = top_level_fields.find("", table))
+                path = nested_fields.find(*root + ".", rest);
         if (path && !types.contains(*path))
             if (auto [it, inserted] = folded.try_emplace(*path, column.type); !inserted)
                 it->second = nullptr;

@@ -6,11 +6,13 @@
 #include <Backups/BackupUtils.h>
 #include <Common/checkStackSize.h>
 #include <Databases/DatabaseFactory.h>
+#include <Dictionaries/DictionarySourceFactory.h>
 #include <Disks/getDiskConfigurationFromAST.h>
 #include <Interpreters/InterpreterCreateQuery.h>
 #include <Parsers/ASTBackupQuery.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTDictionary.h>
+#include <Parsers/ASTDictionaryAttributeDeclaration.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
@@ -22,6 +24,10 @@
 #include <Storages/NamedCollectionsHelpers.h>
 #include <Storages/StorageFactory.h>
 #include <TableFunctions/TableFunctionFactory.h>
+
+#include <Poco/String.h>
+
+#include <algorithm>
 
 
 namespace DB
@@ -47,6 +53,9 @@ ASTPtr getSettingValueAST(const Field & value)
 }
 
 /// `cache_name` of a `disk(...)`, see `getCacheNameOfDisk`.
+/// A `cache_name` that an `include` of the definition adds is not named by the query, so it is not collected here.
+/// The disk checks the access to it when it is created, on the resolved configuration (`getOrCreateCustomDisk`):
+/// the hosts of a replay have no right to such a collection and refuse the query.
 void collectDiskFunction(const ASTFunction & disk_function, NamedCollectionsOfQuery & result)
 {
     for (const auto & argument : disk_function.arguments->children)
@@ -157,6 +166,29 @@ void collectStorage(const ASTStorage & storage, bool is_database, bool external_
     }
 }
 
+bool addsSQLOutsideDictionarySource(const ASTCreateQuery & create)
+{
+    const auto & specs = DictionarySourceFactory::instance().getSecretArgumentsSpecs();
+    const auto spec = specs.find(Poco::toLower(create.dictionary->source->name));
+    if (spec == specs.end() || spec->second.data_keys.empty())
+        return false;
+
+    if (create.dictionary_attributes_list)
+    {
+        for (const auto & child : create.dictionary_attributes_list->children)
+        {
+            const auto * attribute = child->as<ASTDictionaryAttributeDeclaration>();
+            if (attribute && attribute->expression)
+                return true;
+        }
+    }
+
+    /// Only the loader reads `dictionary_lazy_load`.
+    return spec->second.applies_dictionary_settings && create.dictionary->dict_settings
+        && std::ranges::any_of(
+            create.dictionary->dict_settings->changes, [](const SettingChange & change) { return change.name != "dictionary_lazy_load"; });
+}
+
 /// The source of a dictionary: `NAME` names the collection, the other keys may replace its stored keys.
 void collectDictionarySource(const ASTCreateQuery & create, NamedCollectionsOfQuery & result)
 {
@@ -164,7 +196,7 @@ void collectDictionarySource(const ASTCreateQuery & create, NamedCollectionsOfQu
     if (!name || name->empty())
         return;
     result.used.insert(*name);
-    if (create.dictionary->source->elements->children.size() > 1)
+    if (create.dictionary->source->elements->children.size() > 1 || addsSQLOutsideDictionarySource(create))
         result.overridden.insert(*name);
 }
 

@@ -140,6 +140,8 @@ class FunctionUnaryArithmetic : public IFunction
     static constexpr bool is_bit_count = IsUnaryOperation<Op>::bit_count;
     static constexpr bool is_sign_function = IsUnaryOperation<Op>::sign;
 
+    static_assert(MAX_FIXEDSTRING_SIZE * 8 <= std::numeric_limits<UInt32>::max());
+
     ContextPtr context;
 
     template <typename F>
@@ -272,13 +274,10 @@ public:
                 /// the sum of `bitCount` apply to each chars.
                 else
                 {
-                    /// UInt16 can save bitCount of FixedString less than 8192,
-                    /// it's should enough for almost all cases, and the setting
-                    /// `allow_suspicious_fixed_string_types` is disabled by default.
                     if constexpr (is_bit_count)
-                        result = std::make_shared<DataTypeUInt16>();
+                        result = make_intrusive<DataTypeUInt32>();
                     else
-                        result = std::make_shared<DataType>(type.getN());
+                        result = make_intrusive<DataType>(type.getN());
                 }
             }
             else if constexpr (std::is_same_v<DataTypeString, DataType>)
@@ -288,16 +287,16 @@ public:
                 else
                 {
                     if constexpr (is_bit_count)
-                        result = std::make_shared<DataTypeUInt64>();
+                        result = make_intrusive<DataTypeUInt64>();
                     else
-                        result = std::make_shared<DataType>();
+                        result = make_intrusive<DataType>();
                 }
             }
             else if constexpr (std::is_same_v<DataTypeInterval, DataType>)
             {
                 if constexpr (!IsUnaryOperation<Op>::negate)
                     return false;
-                result = std::make_shared<DataTypeInterval>(type.getKind());
+                result = make_intrusive<DataTypeInterval>(type.getKind());
             }
             else
             {
@@ -307,10 +306,10 @@ public:
                 {
                     if constexpr (!allow_decimal)
                         return false;
-                    result = std::make_shared<DataType>(type.getPrecision(), type.getScale());
+                    result = make_intrusive<DataType>(type.getPrecision(), type.getScale());
                 }
                 else
-                    result = std::make_shared<DataTypeNumber<typename Op<T0>::ResultType>>();
+                    result = make_intrusive<DataTypeNumber<typename Op<T0>::ResultType>>();
             }
             return true;
         });
@@ -343,7 +342,7 @@ public:
                         {
                             auto size = col->size();
 
-                            auto col_res = ColumnUInt16::create(size);
+                            auto col_res = ColumnUInt32::create(size);
                             auto & vec_res = col_res->getData();
                             vec_res.resize(col->size());
 
@@ -351,7 +350,7 @@ public:
                             auto n = col->getN();
                             for (size_t i = 0; i < size; ++i)
                             {
-                                vec_res[i] = static_cast<UInt16>(
+                                vec_res[i] = static_cast<UInt32>(
                                     StringUnaryOperationReduceImpl<Op<UInt8>>::vector(chars.data() + n * i, chars.data() + n * (i + 1)));
                             }
                             result_column = std::move(col_res);

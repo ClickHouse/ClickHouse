@@ -1,8 +1,10 @@
 #include <unistd.h>
 #include <base/time.h>
 #include <base/pathToString.h>
+#include <base/unit.h>
 #include <Loggers/Loggers.h>
 
+#include <Common/IO.h>
 #include <Core/Types.h>
 #include <Loggers/OwnFormattingChannel.h>
 #include <Loggers/OwnJSONPatternFormatter.h>
@@ -10,7 +12,6 @@
 #include <Loggers/OwnSplitChannel.h>
 
 #include <algorithm>
-#include <iostream>
 #include <sstream>
 
 #include <Poco/ConsoleChannel.h>
@@ -127,6 +128,9 @@ void Loggers::buildLoggers(
     const std::string & cmd_name,
     const DB::Strings & keep_loggers)
 {
+    /// Applies on config reload as well, regardless of the other logger settings changing.
+    DB::setMaxLogMessageSize(config.getUInt64("logger.max_message_size", 1_MiB));
+
     auto current_logger = config.getString("logger", "");
     if (config_logger.has_value() && *config_logger == current_logger)
         return;
@@ -163,7 +167,9 @@ void Loggers::buildLoggers(
         if (config.getString("logger.stream_compress", "false") == "true")
             ext = ".lz4";
 
-        std::cerr << "Logging " << log_level_string << " to " << pathToGenericString(log_path) << ext << std::endl;
+        /// A failure to write is ignored: the server must start when its stderr is closed or full, too.
+        const auto message = fmt::format("Logging {} to {}{}\n", log_level_string, pathToGenericString(log_path), ext);
+        writeRetry(STDERR_FILENO, message.data(), message.size());
 
         auto log_level = Poco::Logger::parseLevel(log_level_string);
         max_log_level = std::max(log_level, max_log_level);
@@ -201,7 +207,8 @@ void Loggers::buildLoggers(
         if (config.getString("logger.stream_compress", "false") == "true")
             ext = ".lz4";
 
-        std::cerr << "Logging errors to " << pathToGenericString(errorlog_path) << ext << std::endl;
+        const auto message = fmt::format("Logging errors to {}{}\n", pathToGenericString(errorlog_path), ext);
+        writeRetry(STDERR_FILENO, message.data(), message.size());
 
         error_log_file = new Poco::FileChannel;
         error_log_file->setProperty(Poco::FileChannel::PROP_PATH, pathToGenericString(fs::weakly_canonical(errorlog_path)));
@@ -368,6 +375,8 @@ void Loggers::buildLoggers(
 
 void Loggers::updateLevels(Poco::Util::AbstractConfiguration & config, Poco::Logger & logger)
 {
+    DB::setMaxLogMessageSize(config.getUInt64("logger.max_message_size", 1_MiB));
+
     int max_log_level = 0;
 
     const auto log_level_string = config.getString("logger.level", "trace");
