@@ -458,6 +458,7 @@ void StorageSetOrJoinBase::backupData(BackupEntriesCollector & backup_entries_co
 {
     /// The data files are what a restart loads, so they are what the backup holds.
     /// A table with `persistent = 0` writes none, and its backup has only the metadata, as after a restart.
+    std::lock_guard mutate_lock(mutate_mutex);
     auto files = listDataFiles();
     if (files.empty())
         return;
@@ -513,6 +514,8 @@ void StorageSetOrJoinBase::restoreDataImpl(const BackupPtr & backup, const Strin
             files_in_backup.emplace_back(parse<UInt64>(name.substr(0, name.size() - file_suffix_size)), name);
     }
     std::sort(files_in_backup.begin(), files_in_backup.end());
+
+    std::lock_guard mutate_lock(mutate_mutex);
 
     /// Load the files in the order they were written. A persistent table also keeps them as its own data files,
     /// numbered after the ones it already has, the same way an INSERT writes them.

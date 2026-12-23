@@ -56,6 +56,11 @@ protected:
 
     std::atomic<UInt64> increment = 0;    /// For the backup file names.
 
+    /// Held by the changes of a `Join` (mutations, `TRUNCATE`, `OPTIMIZE`), and by `BACKUP` and `RESTORE`. A mutation
+    /// replaces the data files and the data in memory with what it read before it, so the rows a restore adds meanwhile
+    /// would be lost, and a backup listing the files meanwhile could miss them.
+    mutable std::mutex mutate_mutex;
+
     /// Restore from backup.
     void restore();
 
