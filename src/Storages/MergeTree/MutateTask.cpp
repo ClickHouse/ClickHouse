@@ -44,6 +44,7 @@
 #include <Processors/Sources/SourceFromSingleChunk.h>
 #include <Processors/Transforms/ColumnGathererTransform.h>
 #include <Processors/Transforms/ExpressionTransform.h>
+#include <Processors/Transforms/FilterTransform.h>
 #include <Processors/Transforms/MaterializingTransform.h>
 #include <Processors/Transforms/TTLCalcTransform.h>
 #include <Processors/Transforms/TTLTransform.h>
@@ -4178,6 +4179,14 @@ private:
 
         if (ctx->execute_ttl_type == ExecuteTTLType::NORMAL)
         {
+            /// A mutation reads the rows removed by a lightweight delete, which a merge never reads,
+            /// and `TTL ... GROUP BY` combines rows.
+            if (ctx->metadata_snapshot->hasAnyGroupByTTL() && builder->getHeader().has(RowExistsColumn::name))
+                builder->addSimpleTransform([](const SharedHeader & header)
+                {
+                    return std::make_shared<FilterTransform>(header, nullptr, RowExistsColumn::name, /*remove_filter_column=*/ false);
+                });
+
             auto transform = std::make_shared<TTLTransform>(
                 ctx->context,
                 builder->getSharedHeader(),
