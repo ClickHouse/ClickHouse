@@ -72,8 +72,9 @@ ColumnWithTypeAndName prepareForCast(
         return from;
 
     const bool to_can_be_null = isNullableOrLowCardinalityNullable(to);
+    /// `Dynamic` and `Variant` hold NULL themselves, and `CAST` needs the dictionary to give them the `LowCardinality(T)` type.
     if (const auto * from_lc = typeid_cast<const DataTypeLowCardinality *>(from.type.get());
-        from_lc && from_lc->getDictionaryType()->isNullable() && !to_can_be_null && settings.null_as_default)
+        from_lc && from_lc->getDictionaryType()->isNullable() && !canContainNull(*to) && settings.null_as_default)
     {
         const auto & lc_column = assert_cast<const ColumnLowCardinality &>(*from.column);
         DataTypePtr dictionary_type = removeNullable(from_lc->getDictionaryType());
