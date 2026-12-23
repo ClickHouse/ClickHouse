@@ -849,6 +849,8 @@ RPCClient::ConnectionPtr RPCClient::connect()
                     if (authentication_error && credentials.use_kerberos && authentication_attempt < MAX_AUTHENTICATION_RETRIES)
                     {
                         LOG_DEBUG(log, "Authentication to HDFS {} failed, retrying: {}", getAddress(), e.message());
+                        /// The first refused ticket is replaced at once, for example, one of an old key of the server.
+                        const bool is_first_refusal = !rejected_ticket.empty() && refused_tickets.empty();
                         /// A failure before a server saw a ticket presents the cached tickets again.
                         if (!rejected_ticket.empty())
                             refused_tickets.push_back(std::move(rejected_ticket));
@@ -859,7 +861,7 @@ RPCClient::ConnectionPtr RPCClient::connect()
                             refreshed_ticket = true;
                             credentials.refresh_kerberos_ticket();
                         }
-                        else
+                        else if (!is_first_refusal)
                         {
                             const UInt64 max_pause_ms = settings->kerberos_authentication_retry_max_pause_ms;
                             sleepForMilliseconds(std::uniform_int_distribution<UInt64>(1, max_pause_ms)(thread_local_rng));

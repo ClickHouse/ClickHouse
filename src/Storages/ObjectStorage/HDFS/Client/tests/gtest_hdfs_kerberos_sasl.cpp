@@ -878,9 +878,10 @@ public:
         return new Poco::Util::XMLConfiguration(path.string());
     }
 
-    String query(const Poco::Util::AbstractConfiguration & config, const String & user = "") const
+    /// `refused` gets the number of handshakes that the namenode refused.
+    String query(const Poco::Util::AbstractConfiguration & config, const String & user = "", size_t connections = 1, size_t * refused = nullptr) const
     {
-        FakeNamenode namenode(kdc, {.protocol = "nn", .server_id = "localhost", .layers = 0x01});
+        FakeNamenode namenode(kdc, {.protocol = "nn", .server_id = "localhost", .layers = 0x01, .connections = connections});
         HDFS::ClientPtr client;
         try
         {
@@ -901,7 +902,16 @@ public:
         {
         }
         namenode.join();
+        if (refused)
+            *refused = namenode.refused;
         return namenode.authenticated_client;
+    }
+
+    /// The namenode is re-created with a new key of the same version, and the KDC issues tickets for the new key.
+    void rotateNamenodeKey()
+    {
+        kdc.service_key = generateRandomKey(FakeKDC::AES256);
+        realm.addServiceKey(kdc.server, kdc.service_key);
     }
 
     bool sharedCacheExists() const { return std::filesystem::exists(cache); }
@@ -986,6 +996,53 @@ TEST(HDFSKerberosSASL, KeytabLoginDoesNotCreateTheSharedCache)
 
     EXPECT_EQ(test.query(*config, "alice"), test.alice.toString());
     EXPECT_FALSE(test.sharedCacheExists());
+}
+
+TEST(HDFSKerberosSASL, KeytabLoginReplacesTheTicketOfARotatedNamenodeKey)
+{
+    /// The login cache keeps a ticket for the old key of the namenode: one refusal and one request to the KDC, then the new ticket is kept.
+    HDFSIdentityTest test;
+    auto config = test.makeLoginConfig("hdfs_alice", test.alice, "alice");
+    const String login_cache = getKeytabLoginCacheName(test.alice.toString());
+    SCOPE_EXIT({
+        CredentialCacheContents empty;
+        empty.default_principal = test.alice;
+        storeCredentialCache(login_cache, empty);
+    });
+    EXPECT_EQ(test.query(*config, "alice"), test.alice.toString());
+
+    test.rotateNamenodeKey();
+    size_t requests = test.realm.requests.size();
+    size_t refused = 0;
+    EXPECT_EQ(test.query(*config, "alice", /* connections= */ 2, &refused), test.alice.toString());
+    EXPECT_EQ(refused, 1);
+    EXPECT_EQ(test.realm.requests.size(), requests + 1);
+
+    requests = test.realm.requests.size();
+    EXPECT_EQ(test.query(*config, "alice", /* connections= */ 1, &refused), test.alice.toString());
+    EXPECT_EQ(refused, 0);
+    EXPECT_EQ(test.realm.requests.size(), requests);
+}
+
+TEST(HDFSKerberosSASL, SharedCacheReplacesTheTicketOfARotatedNamenodeKey)
+{
+    /// The same with the configured cache, which is not refreshed: the retry with the new ticket has no pause.
+    HDFSIdentityTest test;
+    test.storeAliceInSharedCache();
+    Poco::AutoPtr<Poco::Util::MapConfiguration> config = new Poco::Util::MapConfiguration;
+    EXPECT_EQ(test.query(*config), test.alice.toString());
+
+    test.rotateNamenodeKey();
+    size_t requests = test.realm.requests.size();
+    size_t refused = 0;
+    EXPECT_EQ(test.query(*config, "", /* connections= */ 2, &refused), test.alice.toString());
+    EXPECT_EQ(refused, 1);
+    EXPECT_EQ(test.realm.requests.size(), requests + 1);
+
+    requests = test.realm.requests.size();
+    EXPECT_EQ(test.query(*config, "", /* connections= */ 1, &refused), test.alice.toString());
+    EXPECT_EQ(refused, 0);
+    EXPECT_EQ(test.realm.requests.size(), requests);
 }
 
 TEST(HDFSKerberosSASL, EmptyTicketCachePathIsAnError)
