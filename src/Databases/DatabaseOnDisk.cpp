@@ -404,7 +404,11 @@ void DatabaseOnDisk::detachTablePermanently(ContextPtr query_context, const Stri
     waitDatabaseStarted();
 
     auto table = detachTable(query_context, table_name);
+    markTableDetachedPermanently(query_context, table_name);
+}
 
+void DatabaseOnDisk::markTableDetachedPermanently(ContextPtr query_context, const String & table_name)
+{
     fs::path detached_permanently_flag(getObjectMetadataPath(table_name) + detached_suffix);
     try
     {
