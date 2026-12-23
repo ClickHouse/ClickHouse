@@ -2776,6 +2776,8 @@ private:
         size_t max_backoff_ms,
         size_t max_tries);
 
+    void loadOutdatedDataPartsImpl(bool is_async, std::exception_ptr & sync_retryable_exception);
+
     /// Create zero-copy exclusive lock for part and disk. Useful for coordination of
     /// distributed operations which can lead to data duplication. Implemented only in ReplicatedMergeTree.
     virtual std::optional<ZeroCopyLock> tryCreateZeroCopyExclusiveLock(const String &, const DiskPtr &) { return std::nullopt; }

@@ -5144,6 +5144,14 @@ catch (...)
 }
 
 void MergeTreeData::loadOutdatedDataParts(bool is_async)
+{
+    std::exception_ptr sync_retryable_exception;
+    loadOutdatedDataPartsImpl(is_async, sync_retryable_exception);
+    if (sync_retryable_exception)
+        std::rethrow_exception(sync_retryable_exception);
+}
+
+void MergeTreeData::loadOutdatedDataPartsImpl(bool is_async, std::exception_ptr & sync_retryable_exception)
 try
 {
     /// Started before the metadata commit of a `table_readonly` 1 -> 0 `ALTER`, see `StorageMergeTree::alter`.
@@ -5395,9 +5403,13 @@ try
 
     if (has_retryable_exception)
     {
-        /// Synchronous loading (on table drop) has no task to retry with, so it fails fast as before.
+        /// Synchronous loading (on table drop) has no task to retry with, so the caller gets the error.
+        /// It is not rethrown here: the handler below terminates the server.
         if (!is_async)
-            std::rethrow_exception(retryable_exception);
+        {
+            sync_retryable_exception = retryable_exception;
+            return;
+        }
 
         LOG_WARNING(log, "Loading of outdated data parts was interrupted by a retryable error, will retry later. "
             "Loaded {} parts, {} left unloaded. Error: {}",
