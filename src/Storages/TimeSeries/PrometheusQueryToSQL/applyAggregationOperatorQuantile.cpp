@@ -47,20 +47,19 @@ SQLQueryPiece applyAggregationOperatorQuantile(
         builder.select_list.push_back(std::move(new_group));
         builder.select_list.back()->setAlias(ColumnNames::NewGroup);
 
-        /// timeSeriesQuantileForEach(values, <levels>)
-        /// The aggregate function gets one level with every value, so the levels are an array with one level per point
-        /// of the time grid, like `values`. It keeps NaN values, which Prometheus counts as the smallest values, and
-        /// it returns NaN, -Inf or +Inf for a level that is NaN, below 0 or above 1, like Prometheus does.
-        auto level = getGridAggregateFunctionScalarArgument(std::move(phi_arg), context);
-        ASTPtr levels = level.is_constant
+        /// timeSeriesQuantileForEach(values, <phi_grid>)
+        /// The aggregate function gets one level with every value, so `phi` becomes an array with one level per point
+        /// of the time grid, like `values`.
+        auto phi = getGridAggregateFunctionScalarArgument(std::move(phi_arg), context);
+        ASTPtr phi_grid = phi.is_constant
             ? makeASTFunction(
                 "arrayWithConstant",
                 makeASTFunction("length", make_intrusive<ASTIdentifier>(ColumnNames::Values)),
-                std::move(level.ast))
-            : std::move(level.ast);
+                std::move(phi.ast))
+            : std::move(phi.ast);
 
         ASTPtr quantile_expr
-            = makeASTFunction("timeSeriesQuantileForEach", make_intrusive<ASTIdentifier>(ColumnNames::Values), std::move(levels));
+            = makeASTFunction("timeSeriesQuantileForEach", make_intrusive<ASTIdentifier>(ColumnNames::Values), std::move(phi_grid));
         builder.select_list.push_back(std::move(quantile_expr));
         builder.select_list.back()->setAlias(ColumnNames::Values);
 

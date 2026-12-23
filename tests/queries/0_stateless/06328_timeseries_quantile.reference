@@ -24,12 +24,19 @@ negative infinity	-inf
 positive infinity	inf
 -- grouping
 1	-674702.4000000001
+-- Float32 values
+0.15000000223517418	Float64
+-- integer level
+4	0	1
 -- ForEach
 [nan,1,0]
 -- ForEach with NULLs
 [-inf,inf,nan,4,NULL]	Array(Nullable(Float64))
 -- stored state
 0.6000000000000001
+-- stored state that is refused
+010001000000000000E03F020000000000000000000000000000000000000000000840
+1.5
 -- different levels
 -- wrong calls
 -- table setting only

@@ -65,6 +65,7 @@ SELECT '-- level changes per step';
 SELECT tags, arrayMap(x -> (toUnixTimestamp64Second(x.1), x.2), samples) AS samples
 FROM prometheusQueryRange(ts, 'quantile without(point)(scalar(foo), data)', 0, 60, 10) ORDER BY ALL;
 
+-- A NaN level gives NaN, whatever the values are.
 SELECT '-- NaN level';
 SELECT tags, value FROM prometheusQuery(ts, 'quantile without(point)(NaN, data)', 60) ORDER BY ALL;
 
@@ -85,6 +86,7 @@ SELECT tags, value FROM prometheusQuery(ts, 'quantile(scalar(lvl), g)', 30) ORDE
 SELECT tags, arrayMap(x -> (toUnixTimestamp64Second(x.1), x.2), samples) AS samples
 FROM prometheusQueryRange(ts, 'quantile(scalar(lvl), g)', 0, 30, 10) ORDER BY ALL;
 
+-- The same for a level written in the query: above 1 and below 0.
 SELECT '-- constant level out of range';
 SELECT tags, value FROM prometheusQuery(ts, 'quantile(2, g)', 30) ORDER BY ALL;
 SELECT tags, value FROM prometheusQuery(ts, 'quantile(-1, g)', 30) ORDER BY ALL;

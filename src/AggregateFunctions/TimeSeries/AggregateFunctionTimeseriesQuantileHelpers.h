@@ -23,8 +23,8 @@ namespace DB
 /// R-7 (quantileExactInclusive) quantile of the values sorted by `AggregateFunctionTimeseriesSortedValues::less`, with the
 /// Prometheus edge cases of the level: NaN gives NaN, a level below 0 gives -Inf and a level above 1 gives +Inf. There is
 /// no result if there are no values. Only the positions it reads must hold their sorted values.
-template <typename ValueType>
-std::optional<Float64> calculateTimeseriesQuantileOfSorted(const VectorWithMemoryTracking<ValueType> & values, Float64 phi)
+template <typename Values>
+std::optional<Float64> calculateTimeseriesQuantileOfSorted(const Values & values, Float64 phi)
 {
     if (values.empty())
         return std::nullopt;
@@ -58,8 +58,8 @@ std::optional<Float64> calculateTimeseriesQuantileOfSorted(const VectorWithMemor
 
 /// Puts the values `calculateTimeseriesQuantileOfSorted` reads for the level `phi` in [0, 1] of non-empty values in their
 /// positions in the order of `less`, in O(n) instead of sorting.
-template <typename ValueType, typename Less>
-void selectTimeseriesQuantilePositions(VectorWithMemoryTracking<ValueType> & values, Float64 phi, Less less)
+template <typename Values, typename Less>
+void selectTimeseriesQuantilePositions(Values & values, Float64 phi, Less less)
 {
     /// The same rank as in `calculateTimeseriesQuantileOfSorted`.
     const Float64 rank = phi * static_cast<Float64>(values.size() - 1);
@@ -71,11 +71,12 @@ void selectTimeseriesQuantilePositions(VectorWithMemoryTracking<ValueType> & val
 
 /// The quantile of unsorted values: only the values `calculateTimeseriesQuantileOfSorted` reads are put in their sorted
 /// positions, in O(n) instead of sorting. Reorders the values.
-template <typename ValueType>
-std::optional<Float64> calculateTimeseriesQuantile(VectorWithMemoryTracking<ValueType> & values, Float64 phi)
+template <typename Values>
+std::optional<Float64> calculateTimeseriesQuantile(Values & values, Float64 phi)
 {
     if (!values.empty() && phi >= 0.0 && phi <= 1.0)
     {
+        using ValueType = typename Values::value_type;
         auto less = [](ValueType lhs, ValueType rhs) { return AggregateFunctionTimeseriesSortedValues<ValueType>::less(lhs, rhs); };
         selectTimeseriesQuantilePositions(values, phi, less);
     }

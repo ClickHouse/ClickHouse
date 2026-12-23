@@ -19,10 +19,11 @@ FROM (SELECT arrayJoin([0, 0.2, 0.5, 0.8, 1]) AS level, arrayJoin([0., 1., nan])
 GROUP BY level
 ORDER BY level;
 
+-- Between two NaN values there is only NaN.
 SELECT '-- only NaN values';
 SELECT timeSeriesQuantile(value, 0.5) FROM (SELECT arrayJoin([nan, nan]) AS value);
 
--- A level below 0 gives `-inf`, a level above 1 gives `inf` and a NaN level gives NaN, whatever the values are.
+-- A level below 0 gives -Inf, a level above 1 gives +Inf and a NaN level gives NaN, whatever the values are.
 -- A NaN level in every row is the same level in every row.
 SELECT '-- level out of range';
 SELECT level, timeSeriesQuantile(value, level)
@@ -68,6 +69,15 @@ FROM
     GROUP BY groups
 );
 
+-- 0.1 and 0.2 are not exact in `Float32`, so the result shows that the values are widened and not rounded.
+SELECT '-- Float32 values';
+SELECT timeSeriesQuantile(value, 0.5) AS quantile, toTypeName(quantile) FROM (SELECT arrayJoin([0.1, 0.2]::Array(Float32)) AS value);
+
+-- The level can be any number, not only a floating-point one.
+SELECT '-- integer level';
+SELECT timeSeriesQuantile(value, 1), timeSeriesQuantile(value, 0::Int64), timeSeriesQuantile(value, 0.5::Float32)
+FROM (SELECT arrayJoin([0., 1., 4.]) AS value);
+
 -- The form used for the PromQL aggregation `quantile`: one quantile per position of the arrays, each with the level
 -- of its position. Every row has the values 0, 1 or NaN at all three positions.
 SELECT '-- ForEach';
@@ -91,6 +101,22 @@ SELECT '-- stored state';
 SELECT finalizeAggregation(CAST(unhex(hex(timeSeriesQuantileState(value, 0.8))), 'AggregateFunction(timeSeriesQuantile, Float64, Float64)'))
 FROM (SELECT arrayJoin([0., 1., nan]) AS value);
 
+-- A stored state is two bytes of the format version, one byte that tells whether there is a level, the level, the
+-- count of the values and the values, with eight bytes each. The first state is the one of 0 and 3 at the level 0.5.
+SELECT '-- stored state that is refused';
+SELECT hex(timeSeriesQuantileState(value, 0.5)) FROM (SELECT arrayJoin([0., 3.]) AS value);
+SELECT finalizeAggregation(CAST(unhex('010001000000000000E03F020000000000000000000000000000000000000000000840'), 'AggregateFunction(timeSeriesQuantile, Float64, Float64)'));
+-- Another format version.
+SELECT finalizeAggregation(CAST(unhex('020001000000000000E03F020000000000000000000000000000000000000000000840'), 'AggregateFunction(timeSeriesQuantile, Float64, Float64)')); -- { serverError INCORRECT_DATA }
+-- Neither with a level nor without one.
+SELECT finalizeAggregation(CAST(unhex('010007000000000000E03F020000000000000000000000000000000000000000000840'), 'AggregateFunction(timeSeriesQuantile, Float64, Float64)')); -- { serverError INCORRECT_DATA }
+-- Values without a level.
+SELECT finalizeAggregation(CAST(unhex('010000000000000000E03F020000000000000000000000000000000000000000000840'), 'AggregateFunction(timeSeriesQuantile, Float64, Float64)')); -- { serverError INCORRECT_DATA }
+-- More values than a state can have.
+SELECT finalizeAggregation(CAST(unhex('010001000000000000E03F01CA9A3B00000000'), 'AggregateFunction(timeSeriesQuantile, Float64, Float64)')); -- { serverError TOO_LARGE_ARRAY_SIZE }
+-- Fewer values than the count says.
+SELECT finalizeAggregation(CAST(unhex('010001000000000000E03F00CA9A3B000000000000000000000000'), 'AggregateFunction(timeSeriesQuantile, Float64, Float64)')); -- { serverError CANNOT_READ_ALL_DATA }
+
 -- One result has one level: there is no quantile of values that come with different levels.
 SELECT '-- different levels';
 SELECT timeSeriesQuantile(value, level)
@@ -108,7 +134,7 @@ SELECT '-- wrong calls';
 SELECT timeSeriesQuantile(1.); -- { serverError NUMBER_OF_ARGUMENTS_DOESNT_MATCH }
 -- The value is a floating-point number.
 SELECT timeSeriesQuantile('a', 0.5); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
--- The level is a number.
+-- The level is a number, not a string.
 SELECT timeSeriesQuantile(1., 'a'); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 -- The level is an argument, not a parameter.
 SELECT timeSeriesQuantile(0.5)(1., 0.5); -- { serverError AGGREGATE_FUNCTION_DOESNT_ALLOW_PARAMETERS }
