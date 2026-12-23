@@ -5,7 +5,7 @@
     "version": "1.0",
     "contact": {
       "name": "ClickHouse Support",
-      "url": "https://clickhouse.com/docs/en/cloud/manage/openapi?referrer=openapi-1652154",
+      "url": "https://clickhouse.com/docs/en/cloud/manage/openapi?referrer=openapi-1669298",
       "email": "support@clickhouse.com"
     }
   },
@@ -617,7 +617,7 @@
     "/v1/organizations/{organizationId}/prometheus/discovery": {
       "get": {
         "summary": "Get Prometheus service discovery targets",
-        "description": "Returns one Prometheus scrape target per service in the organization, in the [HTTP service discovery](https://prometheus.io/docs/prometheus/latest/http_sd/) (`http_sd`) format. Only services the API key is authorized to view are included; services that are being deleted or have been deleted are omitted.\n\nPoint an [`http_sd_configs`](https://prometheus.io/docs/prometheus/latest/configuration/configuration/#http_sd_config) job at this endpoint to discover and scrape all services in the organization automatically. Prometheus refreshes the target list on every discovery poll, so newly created and deleted services are picked up without configuration changes.\n\nFilter targets in `relabel_configs` by `__meta_clickhouse_region`, `__meta_clickhouse_provider` or `__meta_clickhouse_tag_<key>`. Invalid label name characters in tag keys become `_`. `__meta_clickhouse_tagpresent_<key>` is `true` for every tag, including tags without a value.\n\nDiscovered targets scrape with `filtered_metrics=true` by default; pass `?filtered_metrics=false` to this endpoint to discover unfiltered targets. See the [Prometheus integration guide](https://clickhouse.com/docs/integrations/prometheus) for more on the exported metrics.",
+        "description": "Returns one Prometheus scrape target per service in the organization, in the [HTTP service discovery](https://prometheus.io/docs/prometheus/latest/http_sd/) (`http_sd`) format. By default only ClickHouse services are returned; pass `?service_type=postgres` for Managed Postgres services, or `?service_type=all` for both. Only services the API key is authorized to view are included; services that are being deleted or have been deleted are omitted.\n\nPoint an [`http_sd_configs`](https://prometheus.io/docs/prometheus/latest/configuration/configuration/#http_sd_config) job at this endpoint to discover and scrape all services in the organization automatically. Prometheus refreshes the target list on every discovery poll, so newly created and deleted services are picked up without configuration changes.\n\nFilter targets in `relabel_configs` by `__meta_clickhouse_service_type` (`clickhouse` or `postgres`), `__meta_clickhouse_region`, `__meta_clickhouse_provider` or `__meta_clickhouse_tag_<key>`. Invalid label name characters in tag keys become `_`. `__meta_clickhouse_tagpresent_<key>` is `true` for every tag, including tags without a value.\n\nDiscovered targets scrape with `filtered_metrics=true` by default; pass `?filtered_metrics=false` to this endpoint to discover unfiltered targets. Managed Postgres targets ignore `filtered_metrics`. See the [Prometheus integration guide](https://clickhouse.com/docs/integrations/prometheus) for more on the exported metrics.",
         "operationId": "organizationPrometheusDiscoveryGet",
         "parameters": [
           {
@@ -640,6 +640,16 @@
               "example": "true"
             },
             "example": "true"
+          },
+          {
+            "in": "query",
+            "name": "service_type",
+            "description": "Which services to return targets for: `clickhouse`, `postgres` (Managed Postgres) or `all`. Defaults to `clickhouse`.",
+            "schema": {
+              "type": "string",
+              "default": "clickhouse"
+            },
+            "example": "postgres"
           }
         ],
         "responses": {
@@ -713,7 +723,7 @@
           "Prometheus"
         ],
         "x-mint": {
-          "content": "Returns one Prometheus scrape target per service in the organization, in the [HTTP service discovery](https://prometheus.io/docs/prometheus/latest/http_sd/) (`http_sd`) format. Only services the API key is authorized to view are included; services that are being deleted or have been deleted are omitted.\n\nPoint an [`http_sd_configs`](https://prometheus.io/docs/prometheus/latest/configuration/configuration/#http_sd_config) job at this endpoint to discover and scrape all services in the organization automatically. Prometheus refreshes the target list on every discovery poll, so newly created and deleted services are picked up without configuration changes.\n\nFilter targets in `relabel_configs` by `__meta_clickhouse_region`, `__meta_clickhouse_provider` or `__meta_clickhouse_tag_<key>`. Invalid label name characters in tag keys become `_`. `__meta_clickhouse_tagpresent_<key>` is `true` for every tag, including tags without a value.\n\nDiscovered targets scrape with `filtered_metrics=true` by default; pass `?filtered_metrics=false` to this endpoint to discover unfiltered targets. See the [Prometheus integration guide](https://clickhouse.com/docs/integrations/prometheus) for more on the exported metrics."
+          "content": "Returns one Prometheus scrape target per service in the organization, in the [HTTP service discovery](https://prometheus.io/docs/prometheus/latest/http_sd/) (`http_sd`) format. By default only ClickHouse services are returned; pass `?service_type=postgres` for Managed Postgres services, or `?service_type=all` for both. Only services the API key is authorized to view are included; services that are being deleted or have been deleted are omitted.\n\nPoint an [`http_sd_configs`](https://prometheus.io/docs/prometheus/latest/configuration/configuration/#http_sd_config) job at this endpoint to discover and scrape all services in the organization automatically. Prometheus refreshes the target list on every discovery poll, so newly created and deleted services are picked up without configuration changes.\n\nFilter targets in `relabel_configs` by `__meta_clickhouse_service_type` (`clickhouse` or `postgres`), `__meta_clickhouse_region`, `__meta_clickhouse_provider` or `__meta_clickhouse_tag_<key>`. Invalid label name characters in tag keys become `_`. `__meta_clickhouse_tagpresent_<key>` is `true` for every tag, including tags without a value.\n\nDiscovered targets scrape with `filtered_metrics=true` by default; pass `?filtered_metrics=false` to this endpoint to discover unfiltered targets. Managed Postgres targets ignore `filtered_metrics`. See the [Prometheus integration guide](https://clickhouse.com/docs/integrations/prometheus) for more on the exported metrics."
         }
       }
     },
@@ -2327,6 +2337,208 @@
             "position": "after"
           }
         ]
+      },
+      "patch": {
+        "summary": "Update warehouse details",
+        "description": "**This endpoint is in beta.** API contract is stable, and no breaking changes are expected in the future. <br /><br /> Updates a warehouse that belongs to the organization and returns the updated warehouse. Only the fields sent are changed, and sending a field's current value changes nothing. Requires the `control-plane:service:manage` permission on the warehouse's primary service.",
+        "operationId": "warehouseUpdate",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "organizationId",
+            "description": "ID of the organization that owns the warehouse.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "in": "path",
+            "name": "warehouseId",
+            "description": "ID of the requested warehouse.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WarehousePatchRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "number",
+                      "description": "HTTP status code.",
+                      "example": 200
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "description": "Unique id assigned to every request. UUIDv4",
+                      "format": "uuid"
+                    },
+                    "result": {
+                      "$ref": "#/components/schemas/Warehouse"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request cannot be processed due to a client error. Please verify your request parameters and try again.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "number",
+                      "description": "HTTP status code.",
+                      "example": 400
+                    },
+                    "error": {
+                      "type": "string",
+                      "description": "Detailed error description."
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "description": "Unique id assigned to every request. UUIDv4",
+                      "format": "uuid"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller lacks the `control-plane:service:manage` permission on the warehouse's primary service.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "integer",
+                      "description": "HTTP status code.",
+                      "example": 403
+                    },
+                    "error": {
+                      "type": "string",
+                      "description": "Detailed error description."
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "description": "Unique id assigned to every request. UUIDv4",
+                      "format": "uuid"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The warehouse does not exist, belongs to another organization, or has no service the caller can view.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "integer",
+                      "description": "HTTP status code.",
+                      "example": 404
+                    },
+                    "error": {
+                      "type": "string",
+                      "description": "Detailed error description."
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "description": "Unique id assigned to every request. UUIDv4",
+                      "format": "uuid"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Another warehouse in the organization already has this name, ignoring case.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "integer",
+                      "description": "HTTP status code.",
+                      "example": 409
+                    },
+                    "error": {
+                      "type": "string",
+                      "description": "Detailed error description."
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "description": "Unique id assigned to every request. UUIDv4",
+                      "format": "uuid"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "An internal server error has occurred. If this issue persists, please contact ClickHouse Cloud support for assistance.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "integer",
+                      "description": "HTTP status code.",
+                      "example": 500
+                    },
+                    "error": {
+                      "type": "string",
+                      "description": "Detailed error description."
+                    },
+                    "requestId": {
+                      "type": "string",
+                      "description": "Unique id assigned to every request. UUIDv4",
+                      "format": "uuid"
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        "tags": [
+          "Warehouse"
+        ],
+        "x-badges": [
+          {
+            "name": "Beta",
+            "position": "after"
+          }
+        ]
       }
     },
     "/v1/organizations/{organizationId}/services": {
@@ -3734,7 +3946,7 @@
     "/v1/organizations/{organizationId}/services/{serviceId}/replicaScaling": {
       "patch": {
         "summary": "Update service auto scaling settings",
-        "description": "Updates minimum and maximum memory limits per replica and idle mode scaling behavior for the service. Supports both vertical autoscaling (fixed replica count, variable memory) and horizontal autoscaling (variable replica count, fixed memory). The memory settings are available only for \"production\" services and must be a multiple of 4 starting from 8GB. For horizontal autoscaling (autoscalingMode \"horizontal\" with minReplicas/maxReplicas), contact support to enable the feature for your organization. An optional profile changes the custom instance profile in place. Omit it to keep the current profile. On a BYOC service, equal memory values without a profile must be one of the following sizes: 48, 116, 172, 232; send a BYOC profile to pin a size from the infrastructure's catalogue. When BYOC vertical autoscaling is enabled for the organization (contact support), a minReplicaMemoryGb lower than maxReplicaMemoryGb scales the service vertically between sizes listed by the serviceProfiles endpoint; this unpins any BYOC profile, and the service then reports 'v1-default'. Gen 2 (v2-default) services use a fixed size and cannot idle: minReplicaMemoryGb must equal maxReplicaMemoryGb, the replica count is fixed (numReplicas, or equal minReplicas and maxReplicas in either mode), and idleScaling cannot be true.",
+        "description": "Updates minimum and maximum memory limits per replica and idle mode scaling behavior for the service. Supports both vertical autoscaling (fixed replica count, variable memory) and horizontal autoscaling (variable replica count, fixed memory). The memory settings are available only for \"production\" services and must be a multiple of 4 starting from 8GB. For horizontal autoscaling (autoscalingMode \"horizontal\" with minReplicas/maxReplicas), contact support to enable the feature for your organization. An optional profile changes the custom instance profile in place. Omit it to keep the current profile. Sending 'v2-default' or 'v1-default' can move the service between Gen 1 and Gen 2 hardware; see the profile field for the conditions. On a BYOC service, equal memory values without a profile must be one of the following sizes: 48, 116, 172, 232; send a BYOC profile to pin a size from the infrastructure's catalogue. When BYOC vertical autoscaling is enabled for the organization (contact support), a minReplicaMemoryGb lower than maxReplicaMemoryGb scales the service vertically between sizes listed by the serviceProfiles endpoint; this unpins any BYOC profile, and the service then reports 'v1-default'. Gen 2 (v2-default) services use a fixed size and cannot idle: minReplicaMemoryGb must equal maxReplicaMemoryGb, the replica count is fixed (numReplicas, or equal minReplicas and maxReplicas in either mode), and idleScaling cannot be true.",
         "operationId": "instanceReplicaScalingUpdate",
         "parameters": [
           {
@@ -3850,7 +4062,7 @@
           "Service"
         ],
         "x-mint": {
-          "content": "Updates minimum and maximum memory limits per replica and idle mode scaling behavior for the service. Supports both vertical autoscaling (fixed replica count, variable memory) and horizontal autoscaling (variable replica count, fixed memory). The memory settings are available only for \"production\" services and must be a multiple of 4 starting from 8GB. For horizontal autoscaling (autoscalingMode \"horizontal\" with minReplicas/maxReplicas), contact support to enable the feature for your organization. An optional profile changes the custom instance profile in place. Omit it to keep the current profile. On a BYOC service, equal memory values without a profile must be one of the following sizes: 48, 116, 172, 232; send a BYOC profile to pin a size from the infrastructure's catalogue. When BYOC vertical autoscaling is enabled for the organization (contact support), a minReplicaMemoryGb lower than maxReplicaMemoryGb scales the service vertically between sizes listed by the serviceProfiles endpoint; this unpins any BYOC profile, and the service then reports 'v1-default'. Gen 2 (v2-default) services use a fixed size and cannot idle: minReplicaMemoryGb must equal maxReplicaMemoryGb, the replica count is fixed (numReplicas, or equal minReplicas and maxReplicas in either mode), and idleScaling cannot be true.\n\n<div data-permissions class=\"api-section\">\n<div class=\"api-section-heading flex flex-col gap-y-4 w-full\">\n<div class=\"flex items-baseline border-b pb-2.5 border-gray-100 dark:border-gray-800 w-full\">\n<h4 class=\"api-section-heading-title flex-1 mb-0\">Permission</h4>\n</div>\n</div>\n<div class=\"py-6\">\n\nThe API key must have the `control-plane:service:manage-scaling-config` permission.\n\n</div>\n</div>"
+          "content": "Updates minimum and maximum memory limits per replica and idle mode scaling behavior for the service. Supports both vertical autoscaling (fixed replica count, variable memory) and horizontal autoscaling (variable replica count, fixed memory). The memory settings are available only for \"production\" services and must be a multiple of 4 starting from 8GB. For horizontal autoscaling (autoscalingMode \"horizontal\" with minReplicas/maxReplicas), contact support to enable the feature for your organization. An optional profile changes the custom instance profile in place. Omit it to keep the current profile. Sending 'v2-default' or 'v1-default' can move the service between Gen 1 and Gen 2 hardware; see the profile field for the conditions. On a BYOC service, equal memory values without a profile must be one of the following sizes: 48, 116, 172, 232; send a BYOC profile to pin a size from the infrastructure's catalogue. When BYOC vertical autoscaling is enabled for the organization (contact support), a minReplicaMemoryGb lower than maxReplicaMemoryGb scales the service vertically between sizes listed by the serviceProfiles endpoint; this unpins any BYOC profile, and the service then reports 'v1-default'. Gen 2 (v2-default) services use a fixed size and cannot idle: minReplicaMemoryGb must equal maxReplicaMemoryGb, the replica count is fixed (numReplicas, or equal minReplicas and maxReplicas in either mode), and idleScaling cannot be true.\n\n<div data-permissions class=\"api-section\">\n<div class=\"api-section-heading flex flex-col gap-y-4 w-full\">\n<div class=\"flex items-baseline border-b pb-2.5 border-gray-100 dark:border-gray-800 w-full\">\n<h4 class=\"api-section-heading-title flex-1 mb-0\">Permission</h4>\n</div>\n</div>\n<div class=\"py-6\">\n\nThe API key must have the `control-plane:service:manage-scaling-config` permission.\n\n</div>\n</div>"
         }
       }
     },
@@ -16715,7 +16927,7 @@
     "/v1/organizations/{organizationId}/services/{serviceId}/clickstack/apps": {
       "get": {
         "summary": "ClickStack: List Apps",
-        "description": "**This endpoint is in beta.** API contract is stable, and no breaking changes are expected in the future. <br /><br /> ClickStack: **Beta.** Lists the apps the caller can see: their own and those shared with the team. Code, purpose, and manifest are omitted; get an app by id for them. Results are capped at `limit` (default and maximum 1000). When `totalCount` exceeds the number of returned items, page with `limit`/`offset` to retrieve them all.",
+        "description": "**This endpoint is in beta.** API contract is stable, and no breaking changes are expected in the future. <br /><br /> ClickStack: **Beta.** Lists the apps the caller can see: their own and those shared with the team. Code, purpose, and manifest are omitted; get an app by id for them. Pass `tags` to list only apps with every one of those tags. Results are capped at `limit` (default and maximum 1000). When `totalCount` exceeds the number of returned items, page with `limit`/`offset` to retrieve them all.",
         "operationId": "clickStackListApps",
         "parameters": [
           {
@@ -16757,6 +16969,19 @@
               "type": "integer",
               "minimum": 0,
               "default": 0
+            }
+          },
+          {
+            "in": "query",
+            "name": "tags",
+            "description": "Only return apps that have every one of the given tags. Repeat the parameter to pass several tags. `totalCount` counts only the matching apps.",
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "maxLength": 32
+              },
+              "maxItems": 50
             }
           }
         ],
@@ -17105,7 +17330,7 @@
       },
       "put": {
         "summary": "ClickStack: Update App",
-        "description": "**This endpoint is in beta.** API contract is stable, and no breaking changes are expected in the future. <br /><br /> ClickStack: **Beta.** Replaces an app's name, sharing, code, and purpose. `isShared` is required; an omitted purpose resets to empty. The manifest can't be set: its queries are read from the code. When the code or purpose changes, a new version is saved; the old one stays in the app's version history. The last write wins: a build running in the app builder can replace the version afterwards.",
+        "description": "**This endpoint is in beta.** API contract is stable, and no breaking changes are expected in the future. <br /><br /> ClickStack: **Beta.** Replaces an app's name, sharing, tags, code, and purpose. `isShared` is required; an omitted purpose or tags reset to empty. The manifest can't be set: its queries are read from the code. When the code or purpose changes, a new version is saved; the old one stays in the app's version history. The last write wins: a build running in the app builder can replace the version afterwards.",
         "operationId": "clickStackUpdateApp",
         "parameters": [
           {
@@ -17709,7 +17934,7 @@
     "/v1/organizations/{organizationId}/postgres/prometheus": {
       "get": {
         "summary": "Get organization PostgreSQL metrics",
-        "description": "Returns Prometheus metrics for all PostgreSQL services in an organization. Maximum 100 services supported.",
+        "description": "Returns Prometheus metrics for all PostgreSQL services in an organization. Maximum 100 services supported. For more, discover and scrape each service with `GET /v1/organizations/{organizationId}/prometheus/discovery?service_type=postgres`.",
         "operationId": "postgresOrgPrometheusGet",
         "parameters": [
           {
@@ -17791,7 +18016,7 @@
           "Prometheus"
         ],
         "x-mint": {
-          "content": "Returns Prometheus metrics for all PostgreSQL services in an organization. Maximum 100 services supported.\n\n<div data-permissions class=\"api-section\">\n<div class=\"api-section-heading flex flex-col gap-y-4 w-full\">\n<div class=\"flex items-baseline border-b pb-2.5 border-gray-100 dark:border-gray-800 w-full\">\n<h4 class=\"api-section-heading-title flex-1 mb-0\">Permission</h4>\n</div>\n</div>\n<div class=\"py-6\">\n\nThe API key must have the `control-plane:organization:view` permission.\n\n</div>\n</div>"
+          "content": "Returns Prometheus metrics for all PostgreSQL services in an organization. Maximum 100 services supported. For more, discover and scrape each service with `GET /v1/organizations/{organizationId}/prometheus/discovery?service_type=postgres`.\n\n<div data-permissions class=\"api-section\">\n<div class=\"api-section-heading flex flex-col gap-y-4 w-full\">\n<div class=\"flex items-baseline border-b pb-2.5 border-gray-100 dark:border-gray-800 w-full\">\n<h4 class=\"api-section-heading-title flex-1 mb-0\">Permission</h4>\n</div>\n</div>\n<div class=\"py-6\">\n\nThe API key must have the `control-plane:organization:view` permission.\n\n</div>\n</div>"
         }
       }
     },
@@ -24572,7 +24797,7 @@
       },
       "patch": {
         "summary": "Update reverse private endpoint",
-        "description": "Update mutable fields for an existing reverse private endpoint. customPrivateDnsMappings is a full replacement list. Use an empty array to clear mappings.",
+        "description": "Update mutable fields for an existing reverse private endpoint. customPrivateDnsMappings is a full replacement list. Use an empty array to clear mappings. Non-empty customPrivateDnsMappings are rejected for MSK multi-VPC endpoints.",
         "operationId": "clickPipeReversePrivateEndpointUpdate",
         "parameters": [
           {
@@ -24698,7 +24923,7 @@
           "ClickPipes"
         ],
         "x-mint": {
-          "content": "Update mutable fields for an existing reverse private endpoint. customPrivateDnsMappings is a full replacement list. Use an empty array to clear mappings.\n\n<div data-permissions class=\"api-section\">\n<div class=\"api-section-heading flex flex-col gap-y-4 w-full\">\n<div class=\"flex items-baseline border-b pb-2.5 border-gray-100 dark:border-gray-800 w-full\">\n<h4 class=\"api-section-heading-title flex-1 mb-0\">Permission</h4>\n</div>\n</div>\n<div class=\"py-6\">\n\nThe API key must have the `control-plane:service:manage-clickpipes` permission.\n\n</div>\n</div>"
+          "content": "Update mutable fields for an existing reverse private endpoint. customPrivateDnsMappings is a full replacement list. Use an empty array to clear mappings. Non-empty customPrivateDnsMappings are rejected for MSK multi-VPC endpoints.\n\n<div data-permissions class=\"api-section\">\n<div class=\"api-section-heading flex flex-col gap-y-4 w-full\">\n<div class=\"flex items-baseline border-b pb-2.5 border-gray-100 dark:border-gray-800 w-full\">\n<h4 class=\"api-section-heading-title flex-1 mb-0\">Permission</h4>\n</div>\n</div>\n<div class=\"py-6\">\n\nThe API key must have the `control-plane:service:manage-clickpipes` permission.\n\n</div>\n</div>"
         }
       }
     },
@@ -28436,6 +28661,38 @@
               }
             }
           },
+          "429": {
+            "description": "Plan generation rate limit exceeded. Wait for the `Retry-After` header before retrying.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "description": "Human-readable error message.",
+                      "type": "string"
+                    },
+                    "status": {
+                      "description": "HTTP status code.",
+                      "example": 429,
+                      "type": "integer"
+                    },
+                    "requestId": {
+                      "description": "Unique id assigned to every request. UUIDv4",
+                      "type": "string",
+                      "format": "uuid"
+                    }
+                  },
+                  "required": [
+                    "error",
+                    "status",
+                    "requestId"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
           "500": {
             "description": "An internal server error has occurred. If this issue persists, please contact ClickHouse Cloud support for assistance.",
             "content": {
@@ -28979,7 +29236,7 @@
       "post": {
         "operationId": "schemaAdvisorStartBenchmark",
         "summary": "Benchmark a Schema Advisor plan",
-        "description": "**Disclaimer:** This beta endpoint is evolving; the API contract may change. <br /><br /> Starts asynchronous impact analysis of an approved plan: compares how the most frequent queries perform on a sample of the source table with the original and the recommended schema. Poll `GET benchmark` until `status` is `completed`; the response then includes the measurements and summaries. A `failed` or `cancelled` run can be started again; a `completed` one cannot.",
+        "description": "**Disclaimer:** This beta endpoint is evolving; the API contract may change. <br /><br /> Starts asynchronous impact analysis of an approved plan: compares how the most frequent queries perform on a sample of the source table with the original and the recommended schema. Poll `GET benchmark` until `status` is `completed`; the response then includes a summary per query comparing the original (`baseline`) and recommended (`candidate`) schemas. A `failed` or `cancelled` run can be started again; a `completed` one cannot.",
         "tags": [
           "Schema advisor"
         ],
@@ -29277,7 +29534,7 @@
       "get": {
         "operationId": "schemaAdvisorGetBenchmark",
         "summary": "Get a Schema Advisor benchmark",
-        "description": "**Disclaimer:** This beta endpoint is evolving; the API contract may change. <br /><br /> Returns the benchmark run and, once the run is `completed`, its impact analysis: per-query latency, read rows and bytes, and result correctness for the source and candidate schemas.",
+        "description": "**Disclaimer:** This beta endpoint is evolving; the API contract may change. <br /><br /> Returns the benchmark run and, once the run is `completed`, its impact analysis. Each entry in `summaries` compares one query on the source (`baseline`) and candidate schemas: median latency (`p50Ms`), rows and bytes read (`readRows`, `readBytes`), and whether both returned the same results (`correctness`).",
         "tags": [
           "Schema advisor"
         ],
@@ -32036,6 +32293,38 @@
                     "status": {
                       "description": "HTTP status code.",
                       "example": 404,
+                      "type": "integer"
+                    },
+                    "requestId": {
+                      "description": "Unique id assigned to every request. UUIDv4",
+                      "type": "string",
+                      "format": "uuid"
+                    }
+                  },
+                  "required": [
+                    "error",
+                    "status",
+                    "requestId"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Plan generation rate limit exceeded. Wait for the `Retry-After` header before retrying.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "error": {
+                      "description": "Human-readable error message.",
+                      "type": "string"
+                    },
+                    "status": {
+                      "description": "HTTP status code.",
+                      "example": 429,
                       "type": "integer"
                     },
                     "requestId": {
@@ -35875,6 +36164,18 @@
             "description": "The ID of the IAM role used for encryption. This is only available if hasTransparentDataEncryption is true.",
             "type": "string"
           },
+          "passwordLastResetAt": {
+            "description": "Timestamp of the last password reset for the default user. This is not set until the password is first reset after the service is created. ISO-8601.",
+            "type": "string",
+            "format": "date-time",
+            "example": "2026-03-26T20:51:16Z"
+          },
+          "dataEncryptionKeyRotatedAt": {
+            "description": "Timestamp the service last switched to a different Transparent Data Encryption key. Automatic key rotation in the KMS does not update it. This is only available if hasTransparentDataEncryption is true. ISO-8601.",
+            "type": "string",
+            "format": "date-time",
+            "example": "2026-03-26T20:51:16Z"
+          },
           "mcpEnabled": {
             "description": "True if remote MCP clients can reach the service. MCP requests to a service with this off return 403.",
             "type": "boolean"
@@ -36009,7 +36310,7 @@
       "BackupEncryptionConfig": {
         "type": "object",
         "additionalProperties": true,
-        "description": "The `encryption_config.json` stored alongside this backup in your bucket, passed through unchanged. Supply the file contents verbatim rather than constructing this object — its shape is versioned and depends on your cloud provider. See [Export backups to your own cloud account](https://clickhouse.com/docs/cloud/manage/backups/export-backups-to-own-cloud-account) for what it contains.\n\nAccepted only for organizations enrolled in the private preview, and only when the backup is of a service that has transparent data encryption enabled. Such a restore always produces a service with transparent data encryption enabled, inherited from the source service.",
+        "description": "The `encryption_config.json` stored alongside a backup in your bucket, passed through unchanged. Supply the file contents verbatim rather than constructing this object — its shape is versioned and depends on your cloud provider. See [Export backups to your own cloud account](https://clickhouse.com/docs/cloud/manage/backups/export-backups-to-own-cloud-account) for what it contains.\n\nAccepted only for organizations enrolled in the private preview. With `backupId`, it is accepted only when the backup is of a service that has transparent data encryption enabled. Such a restore always produces a service with transparent data encryption enabled, inherited from the source service.\n\nWithout `backupId`, it creates an empty service that holds the encryption keys of that backup, so that you can run `RESTORE` on the new service yourself, for example in another region. This requires `hasTransparentDataEncryption` to be `true`, and is not available for BYOC services or for a service added to an existing data warehouse.",
         "example": {
           "schema_version": 1,
           "restore_key_pairs": [
@@ -36511,7 +36812,7 @@
             }
           },
           "enableCoreDumps": {
-            "description": "Whether crash reports (core dumps) collection is enabled for services in the organization. When disabled at the organization level, individual services cannot enable crash reports.",
+            "description": "Whether crash reports (core dumps) collection is enabled by default for new services in the organization. Each service can still turn crash reports on or off.",
             "type": "boolean"
           },
           "isPciEnabled": {
@@ -36589,6 +36890,11 @@
           "__meta_clickhouse_provider": {
             "description": "Cloud provider, for example `aws`.",
             "type": "string"
+          },
+          "__meta_clickhouse_service_type": {
+            "description": "Type of service the target scrapes: `clickhouse` or `postgres`.",
+            "type": "string",
+            "example": "clickhouse"
           }
         },
         "additionalProperties": {
@@ -37297,7 +37603,7 @@
             "example": "2026-03-26T20:51:16Z"
           },
           "type": {
-            "description": "Type of the activity. One of 'create_organization', 'delete_organization', 'organization_update_name', 'transfer_service_in', 'transfer_service_out', 'save_payment_method', 'marketplace_subscription', 'migrate_marketplace_billing_details_in', 'migrate_marketplace_billing_details_out', 'organization_update_tier', 'organization_invite_create', 'organization_invite_delete', 'organization_member_join', 'organization_member_add', 'organization_member_leave', 'organization_member_delete', 'organization_member_update_role', 'organization_member_update_roles', 'organization_member_update_mfa_method', 'organization_saml_connection_create', 'organization_saml_connection_update', 'user_login', 'user_login_failed', 'user_logout', 'key_create', 'key_delete', 'openapi_key_update', 'service_create', 'service_start', 'service_stop', 'service_awaken', 'service_idle', 'service_running', 'service_partially_running', 'service_delete', 'service_update_name', 'service_update_ip_access_list', 'service_update_autoscaling_memory', 'service_update_autoscaling_idling', 'service_update_password', 'service_update_autoscaling_replicas', 'service_update_max_allowable_replicas', 'service_update_backup_configuration', 'service_restore_backup', 'service_update_release_channel', 'service_update_gpt_usage_consent', 'service_update_private_endpoints', 'service_import_to_organization', 'service_export_from_organization', 'service_maintenance_start', 'service_maintenance_end', 'service_update_core_dump', 'service_update_deletion_protection', 'service_update_autoscaling_schedule', 'service_update_query_endpoints', 'service_update_direct_connection', 'service_update_sql_console_jwt_auth', 'service_update_snapshot_configuration', 'service_update_collector_ip_access_list', 'service_update_mysql_interface', 'service_update_clickhouse_settings', 'service_update_upgrade_window', 'service_delete_upgrade_window', 'service_trigger_failover', 'service_trigger_recovery', 'service_mcp_enabled', 'service_mcp_disabled', 'service_upgrade', 'service_scaled_down_for_tier_change', 'service_encryption_key_check_failed', 'service_encryption_key_rotation_failed', 'service_encryption_key_rotated', 'service_stop_encryption_key_inaccessible', 'service_restart_encryption_key_rotation', 'backup_delete', 'backup_bucket_create', 'backup_bucket_update', 'backup_bucket_delete', 'backup_bucket_archive', 'warehouse_update_name', 'warehouse_update_release_channel', 'role_create', 'role_update', 'role_delete', 'role_resources_delete', 'organization_member_remove_roles', 'scim_user_profile_update', 'scim_group_create', 'scim_group_update', 'scim_group_delete', 'organization_saml_connection_delete', 'organization_update_saml_query_ownership_migration', 'organization_approved_domain_verify', 'organization_approved_domain_update', 'organization_approved_domain_delete', 'organization_approved_domain_auto_join', 'organization_approved_domain_auto_invite', 'datadog_integration_create', 'datadog_integration_delete', 'organization_update_spend_alert', 'organization_update_core_dumps', 'organization_update_ai_support', 'organization_update_ai_data_sharing', 'organization_update_private_endpoints', 'organization_update_pci_compliance', 'organization_update_hipaa_status', 'organization_security_contact_add', 'organization_security_contact_remove', 'organization_security_contact_replace', 'organization_update_public_preview', 'byoc_infrastructure_update_customer_authorized_access', 'transfer_credits_in', 'transfer_credits_out', 'promo_code_claim', 'schema_advisor_seed', 'schema_advisor_generate_plan', 'schema_advisor_approve_plan', 'schema_advisor_start_deployment', 'schema_advisor_start_benchmark', 'schema_advisor_run_benchmark', 'schema_advisor_start_promotion', 'schema_advisor_exchange_tables', 'schema_advisor_materialize', 'schema_advisor_drop_sandbox', 'udf_create', 'udf_update', 'udf_delete', 'udf_version_create', 'udf_version_delete', 'udf_attach', 'udf_detach', 'udf_update_services', 'udf_redeploy', 'udf_rebuild', 'claude_billing_link', 'claude_billing_unlink', 'postgres_action'. New values may be added; treat unknown values as valid.",
+            "description": "Type of the activity. One of 'create_organization', 'delete_organization', 'organization_update_name', 'transfer_service_in', 'transfer_service_out', 'save_payment_method', 'marketplace_subscription', 'migrate_marketplace_billing_details_in', 'migrate_marketplace_billing_details_out', 'organization_update_tier', 'organization_invite_create', 'organization_invite_delete', 'organization_member_join', 'organization_member_add', 'organization_member_leave', 'organization_member_delete', 'organization_member_update_role', 'organization_member_update_roles', 'organization_member_update_mfa_method', 'organization_saml_connection_create', 'organization_saml_connection_update', 'user_login', 'user_login_failed', 'user_logout', 'key_create', 'key_delete', 'openapi_key_update', 'service_create', 'service_start', 'service_stop', 'service_awaken', 'service_idle', 'service_running', 'service_partially_running', 'service_delete', 'service_update_name', 'service_update_ip_access_list', 'service_update_autoscaling_memory', 'service_update_autoscaling_idling', 'service_update_password', 'service_update_autoscaling_replicas', 'service_update_max_allowable_replicas', 'service_update_backup_configuration', 'service_restore_backup', 'service_update_release_channel', 'service_update_gpt_usage_consent', 'service_update_private_endpoints', 'service_import_to_organization', 'service_export_from_organization', 'service_maintenance_start', 'service_maintenance_end', 'service_update_core_dump', 'service_update_deletion_protection', 'service_update_autoscaling_schedule', 'service_update_query_endpoints', 'service_update_direct_connection', 'service_update_sql_console_jwt_auth', 'service_update_snapshot_configuration', 'service_update_collector_ip_access_list', 'service_update_mysql_interface', 'service_update_clickhouse_settings', 'service_update_upgrade_window', 'service_delete_upgrade_window', 'service_trigger_failover', 'service_trigger_recovery', 'service_mcp_enabled', 'service_mcp_disabled', 'service_upgrade', 'service_scaled_down_for_tier_change', 'service_encryption_key_check_failed', 'service_encryption_key_rotation_failed', 'service_encryption_key_rotated', 'service_stop_encryption_key_inaccessible', 'service_restart_encryption_key_rotation', 'service_update_replica_aware_routing', 'service_update_profile', 'service_migrate_pricing_plan', 'service_sync_state', 'service_jwt_provider_create', 'service_jwt_provider_update', 'service_jwt_provider_delete', 'backup_delete', 'backup_bucket_create', 'backup_bucket_update', 'backup_bucket_delete', 'backup_bucket_archive', 'warehouse_update_name', 'warehouse_update_release_channel', 'role_create', 'role_update', 'role_delete', 'role_resources_delete', 'organization_member_remove_roles', 'scim_user_profile_update', 'scim_group_create', 'scim_group_update', 'scim_group_delete', 'organization_saml_connection_delete', 'organization_update_saml_query_ownership_migration', 'organization_approved_domain_verify', 'organization_approved_domain_update', 'organization_approved_domain_delete', 'organization_approved_domain_auto_join', 'organization_approved_domain_auto_invite', 'datadog_integration_create', 'datadog_integration_delete', 'organization_update_spend_alert', 'organization_update_core_dumps', 'organization_update_ai_support', 'organization_update_ai_data_sharing', 'organization_update_private_endpoints', 'organization_update_pci_compliance', 'organization_update_hipaa_status', 'organization_security_contact_add', 'organization_security_contact_remove', 'organization_security_contact_replace', 'organization_update_public_preview', 'byoc_infrastructure_update_customer_authorized_access', 'byoc_enrollment_token_create', 'transfer_credits_in', 'transfer_credits_out', 'promo_code_claim', 'organization_update_bill_date', 'organization_extend_payment_date', 'organization_lock_ai_data_protection', 'organization_update_property', 'schema_advisor_seed', 'schema_advisor_generate_plan', 'schema_advisor_approve_plan', 'schema_advisor_start_deployment', 'schema_advisor_start_benchmark', 'schema_advisor_run_benchmark', 'schema_advisor_start_promotion', 'schema_advisor_exchange_tables', 'schema_advisor_materialize', 'schema_advisor_drop_sandbox', 'udf_create', 'udf_update', 'udf_delete', 'udf_version_create', 'udf_version_delete', 'udf_attach', 'udf_detach', 'udf_update_services', 'udf_redeploy', 'udf_rebuild', 'claude_billing_link', 'claude_billing_unlink', 'postgres_action'. New values may be added; treat unknown values as valid.",
             "type": "string",
             "example": "service_create"
           },
@@ -40401,6 +40707,17 @@
             "description": "Whether the whole team can see and edit the app. When false, only the app's creator (the API key's user) can. Only the creator can change it.",
             "type": "boolean"
           },
+          "tags": {
+            "type": "array",
+            "description": "Tags for finding the app, as on dashboards. Exact duplicates are removed. On Update App, an omitted value clears them.",
+            "items": {
+              "type": "string"
+            },
+            "example": [
+              "checkout",
+              "production"
+            ]
+          },
           "code": {
             "description": "The app's TSX source. It must default-export a React component and import only modules the app runtime provides.",
             "type": "string",
@@ -40427,6 +40744,17 @@
           "isShared": {
             "description": "Whether the whole team can see and edit the app. When false, only the app's creator (the API key's user) can. Only the creator can change it.",
             "type": "boolean"
+          },
+          "tags": {
+            "type": "array",
+            "description": "Tags for finding the app, as on dashboards. Exact duplicates are removed. On Update App, an omitted value clears them.",
+            "items": {
+              "type": "string"
+            },
+            "example": [
+              "checkout",
+              "production"
+            ]
           },
           "code": {
             "description": "The app's TSX source. It must default-export a React component and import only modules the app runtime provides.",
@@ -40461,6 +40789,17 @@
             "description": "Whether the whole team can see and edit the app",
             "type": "boolean"
           },
+          "tags": {
+            "type": "array",
+            "description": "The app's tags",
+            "items": {
+              "type": "string"
+            },
+            "example": [
+              "checkout",
+              "production"
+            ]
+          },
           "versionId": {
             "description": "Id of the current version. Changes whenever code or purpose changes.",
             "type": [
@@ -40486,6 +40825,7 @@
           "id",
           "name",
           "isShared",
+          "tags",
           "versionId",
           "createdAt",
           "updatedAt"
@@ -40506,6 +40846,17 @@
           "isShared": {
             "description": "Whether the whole team can see and edit the app",
             "type": "boolean"
+          },
+          "tags": {
+            "type": "array",
+            "description": "The app's tags",
+            "items": {
+              "type": "string"
+            },
+            "example": [
+              "checkout",
+              "production"
+            ]
           },
           "versionId": {
             "description": "Id of the current version. Changes whenever code or purpose changes.",
@@ -40560,6 +40911,7 @@
           "id",
           "name",
           "isShared",
+          "tags",
           "versionId",
           "createdAt",
           "updatedAt",
@@ -42679,7 +43031,7 @@
             "example": "Cluster"
           },
           "sourceId": {
-            "description": "Id of the source whose filterSettings declares this column. Read filterSettings from GET /api/v2/sources to see which columns a source declares.",
+            "description": "Id of the source whose filterSettings declares this column, or `$name` of a DATA_SOURCE filter on the dashboard so the values follow the selected source. Read filterSettings from GET /api/v2/sources to see which columns a source declares. The column is not checked for `$name`; the dashboard shows an error while the selected source does not declare it.",
             "type": "string",
             "example": "65f5e4a3b9e77c001a111111"
           },
@@ -42690,7 +43042,7 @@
           },
           "appliesToSourceIds": {
             "type": "array",
-            "description": "Optional list of source IDs this filter broadcasts to. Omit or provide an empty array to apply the selection to ALL tiles regardless of source; a non-empty array restricts it to tiles whose source ID is in the list.",
+            "description": "Optional list of source IDs, or `$name` of DATA_SOURCE filters, this filter broadcasts to. Omit or provide an empty array to apply the selection to ALL tiles regardless of source; a non-empty array restricts it to tiles whose source ID is in the list.",
             "items": {
               "type": "string"
             },
@@ -44993,6 +45345,11 @@
             "description": "Expression to extract resource-level attributes.",
             "type": "string",
             "example": "ResourceAttributes"
+          },
+          "disableReplayVirtualDom": {
+            "description": "When true, the replay player applies skipped events directly to the page when seeking forward instead of through rrweb's virtual DOM. Long jumps may be slower. Defaults to false.",
+            "type": "boolean",
+            "example": false
           }
         },
         "required": [
@@ -47240,6 +47597,18 @@
           }
         }
       },
+      "ClickPipePostgresMutualTLSStatus": {
+        "properties": {
+          "configured": {
+            "description": "Whether a client certificate and private key are stored for mutual TLS. They are never returned.",
+            "type": "boolean",
+            "example": true
+          }
+        },
+        "required": [
+          "configured"
+        ]
+      },
       "ClickPipePostgresSource": {
         "properties": {
           "type": {
@@ -47314,6 +47683,9 @@
             "type": "boolean",
             "example": false
           },
+          "mutualTls": {
+            "$ref": "#/components/schemas/ClickPipePostgresMutualTLSStatus"
+          },
           "settings": {
             "$ref": "#/components/schemas/ClickPipePostgresPipeSettings"
           },
@@ -47325,6 +47697,25 @@
             }
           }
         }
+      },
+      "ClickPipePostgresMutualTLS": {
+        "properties": {
+          "certificate": {
+            "description": "PEM encoded client certificate for mTLS authentication.",
+            "type": "string",
+            "example": "-----BEGIN CERTIFICATE-----\n..."
+          },
+          "privateKey": {
+            "description": "PEM encoded client private key for mTLS authentication. Must not be passphrase protected.",
+            "type": "string",
+            "format": "password",
+            "example": "-----BEGIN PRIVATE KEY-----\n..."
+          }
+        },
+        "required": [
+          "certificate",
+          "privateKey"
+        ]
       },
       "ClickPipeMutatePostgresSource": {
         "properties": {
@@ -47396,6 +47787,9 @@
             "type": "string",
             "example": "-----BEGIN CERTIFICATE-----\n..."
           },
+          "mutualTls": {
+            "$ref": "#/components/schemas/ClickPipePostgresMutualTLS"
+          },
           "disableTls": {
             "description": "Disable TLS for the Postgres connection. Use with caution in production environments. Defaults to false when omitted.",
             "type": "boolean",
@@ -47448,7 +47842,7 @@
             "example": "production_db"
           },
           "authentication": {
-            "description": "Switch the authentication method. IAM_ROLE needs iamRole and a service on AWS; SERVICE_ACCOUNT_WORKLOAD_IDENTITY needs a cloudsqlpostgres pipe; switching to basic needs credentials with a password. Omit to leave it unchanged.",
+            "description": "Switch the authentication method. IAM_ROLE needs iamRole and a service on AWS; SERVICE_ACCOUNT_WORKLOAD_IDENTITY needs a cloudsqlpostgres pipe; switching to basic needs credentials with a password. Switching to SERVICE_ACCOUNT_WORKLOAD_IDENTITY is rejected while a mutual TLS client certificate is stored, unless mutualTls is null in the same request. Omit to leave it unchanged.",
             "type": [
               "string",
               "null"
@@ -47484,8 +47878,18 @@
             ],
             "example": "-----BEGIN CERTIFICATE-----\n..."
           },
+          "mutualTls": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/ClickPipePostgresMutualTLS"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "disableTls": {
-            "description": "Disable TLS for the Postgres connection. Use with caution in production environments.",
+            "description": "Disable TLS for the Postgres connection. Use with caution in production environments. Setting it to true is rejected while a mutual TLS client certificate is stored, unless mutualTls is null in the same request. Omit to leave it unchanged.",
             "type": [
               "boolean",
               "null"
@@ -50376,788 +50780,6 @@
           "mode"
         ]
       },
-      "WhoamiOrganization": {
-        "properties": {
-          "organizationId": {
-            "description": "ID of the organization the user belongs to.",
-            "type": "string",
-            "format": "uuid"
-          },
-          "organizationName": {
-            "description": "Name of the organization.",
-            "type": "string"
-          }
-        },
-        "required": [
-          "organizationId",
-          "organizationName"
-        ]
-      },
-      "WhoamiUser": {
-        "properties": {
-          "actorType": {
-            "description": "Discriminator identifying the caller as a user (JWT or clickhousectl token).",
-            "type": "string",
-            "const": "user"
-          },
-          "userId": {
-            "description": "Unique ID of the user.",
-            "type": "string",
-            "format": "uuid"
-          },
-          "email": {
-            "description": "Email address of the user.",
-            "type": "string",
-            "format": "email",
-            "example": "jane.doe@example.com"
-          },
-          "name": {
-            "description": "Full name of the user.",
-            "type": "string"
-          },
-          "organizations": {
-            "type": "array",
-            "description": "Organizations the user belongs to.",
-            "items": {
-              "$ref": "#/components/schemas/WhoamiOrganization"
-            }
-          }
-        },
-        "required": [
-          "actorType",
-          "userId",
-          "email",
-          "name",
-          "organizations"
-        ]
-      },
-      "WhoamiApiKey": {
-        "properties": {
-          "actorType": {
-            "description": "Discriminator identifying the caller as an organization API key.",
-            "type": "string",
-            "const": "apiKey"
-          },
-          "keyId": {
-            "description": "Unique ID of the API key.",
-            "type": "string"
-          },
-          "name": {
-            "description": "Name of the API key.",
-            "type": "string"
-          },
-          "organizationId": {
-            "description": "ID of the organization that owns the API key.",
-            "type": "string",
-            "format": "uuid"
-          }
-        },
-        "required": [
-          "actorType",
-          "keyId",
-          "name",
-          "organizationId"
-        ]
-      },
-      "Whoami": {
-        "oneOf": [
-          {
-            "$ref": "#/components/schemas/WhoamiUser"
-          },
-          {
-            "$ref": "#/components/schemas/WhoamiApiKey"
-          }
-        ]
-      },
-      "NotificationSetting": {
-        "properties": {
-          "type": {
-            "description": "Notification type the setting applies to, named as in [List notification types](#tag/Notifications/operation/notificationTypesGetList). New types are added over time, so treat this as an open set.",
-            "type": "string",
-            "example": "service_backup_failed"
-          },
-          "resourceType": {
-            "description": "Kind of resource `resourceId` identifies. Current values: service, organization, clickpipe, postgres. New values may be added over time. [List notification types](#tag/Notifications/operation/notificationTypesGetList) reports the same value for every notification of a given type.",
-            "type": "string",
-            "example": "service"
-          },
-          "resourceId": {
-            "description": "ID of the resource the setting applies to, of the kind `resourceType` gives. Settings that apply to the organization itself, such as billing notifications, carry the organization ID.",
-            "type": "string"
-          },
-          "channelType": {
-            "description": "Delivery channel the setting applies to. One of 'ui', 'email'.",
-            "type": "string",
-            "example": "email"
-          },
-          "effect": {
-            "description": "Whether the member receives this notification on this channel for this resource. One of 'enabled', 'disabled'.",
-            "type": "string",
-            "example": "disabled"
-          }
-        },
-        "required": [
-          "type",
-          "resourceType",
-          "resourceId",
-          "channelType",
-          "effect"
-        ]
-      },
-      "NotificationSettingRule": {
-        "properties": {
-          "effect": {
-            "description": "What the rule does to the settings it names. One of 'enabled', 'disabled', 'inherit'. 'inherit' removes the setting, so the notification follows the platform default for the member's role again, whoever set it.",
-            "type": "string",
-            "example": "enabled"
-          },
-          "notifications": {
-            "type": "array",
-            "description": "Notification types the rule applies to, named as in [List notification types](#tag/Notifications/operation/notificationTypesGetList).",
-            "items": {
-              "type": "string"
-            },
-            "example": [
-              "service_backup_failed"
-            ],
-            "minItems": 1
-          },
-          "resources": {
-            "type": "array",
-            "description": "IDs of the resources the rule applies to, of the kind each notification type reports as its `resourceType`. Name every ID: there are no wildcards, and a rule covers no resource created afterwards. Notification types that apply to the organization itself, such as billing, take the organization ID.",
-            "items": {
-              "type": "string"
-            },
-            "minItems": 1
-          },
-          "channels": {
-            "type": "array",
-            "description": "Delivery channels the rule applies to. One of 'ui', 'email'. Omit to apply the rule to every channel.",
-            "items": {
-              "type": "string"
-            },
-            "example": [
-              "ui",
-              "email"
-            ]
-          }
-        },
-        "required": [
-          "effect",
-          "notifications",
-          "resources"
-        ]
-      },
-      "MemberNotificationSettingsPatchResponse": {
-        "properties": {
-          "settings": {
-            "type": "array",
-            "description": "The member's settings for what the request addressed, after the change. A setting the request set to 'inherit' is absent, because it no longer exists.",
-            "items": {
-              "$ref": "#/components/schemas/NotificationSetting"
-            }
-          }
-        },
-        "required": [
-          "settings"
-        ]
-      },
-      "NotificationType": {
-        "properties": {
-          "name": {
-            "description": "Stable identifier of the notification type. Never renamed or reused.",
-            "type": "string",
-            "example": "service_backup_failed"
-          },
-          "title": {
-            "description": "Human-readable name of the notification type.",
-            "type": "string",
-            "example": "Backup failed"
-          },
-          "description": {
-            "description": "Longer explanation of what the notification reports. Omitted for types that have none.",
-            "type": "string"
-          },
-          "category": {
-            "description": "Broad grouping the notification type belongs to. Current values: billing, service, clickpipe, postgres. New values may be added over time.",
-            "type": "string",
-            "example": "service"
-          },
-          "severity": {
-            "description": "Relative importance of notifications of this type.",
-            "type": "string",
-            "enum": [
-              "info",
-              "warning",
-              "critical"
-            ],
-            "example": "warning"
-          },
-          "resourceType": {
-            "description": "Kind of resource a notification of this type is about. Current values: service, organization, clickpipe, postgres. New values may be added over time.",
-            "type": "string",
-            "example": "service"
-          },
-          "isConfigurable": {
-            "description": "Whether the per-role delivery default can be changed. When false the role default is frozen; this does not mean the notification is always delivered.",
-            "type": "boolean"
-          },
-          "isAvailable": {
-            "description": "False when the caller lacks the permission this type requires. The type is still returned, just flagged.",
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "name",
-          "title",
-          "category",
-          "severity",
-          "resourceType",
-          "isConfigurable",
-          "isAvailable"
-        ]
-      },
-      "PublicPreview": {
-        "properties": {
-          "id": {
-            "description": "Stable identifier of the preview feature.",
-            "type": "string",
-            "example": "preview-id"
-          },
-          "name": {
-            "description": "Name of the preview feature.",
-            "type": "string"
-          },
-          "description": {
-            "description": "What the preview feature does.",
-            "type": "string"
-          },
-          "docsUrl": {
-            "description": "Link to the documentation of the preview feature.",
-            "type": "string",
-            "example": "https://clickhouse.com/docs"
-          },
-          "enabled": {
-            "description": "Whether the preview feature is on for the organization.",
-            "type": "boolean"
-          },
-          "canToggle": {
-            "description": "Whether the caller may switch the preview feature on or off.",
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "id",
-          "name",
-          "description",
-          "docsUrl",
-          "enabled",
-          "canToggle"
-        ]
-      },
-      "Region": {
-        "properties": {
-          "id": {
-            "description": "Region ID to pass as `region` when creating a service. A private region ID may not appear in the `region` enum of `POST /services`. The API still accepts it.",
-            "type": "string",
-            "example": "us-east-1"
-          },
-          "provider": {
-            "description": "Cloud provider. One of 'aws', 'gcp', 'azure'.",
-            "type": "string",
-            "example": "aws"
-          },
-          "name": {
-            "description": "Display name of the region.",
-            "type": "string",
-            "example": "N. Virginia"
-          },
-          "canCreateService": {
-            "description": "Whether this region takes new services from the organization. It is false when the region has limited capacity and only takes new services from organizations that already run a service there or were given access. It is also false when the organization's marketplace subscription limits it to another cloud provider. It does not check limits that apply to the whole organization, such as its service count. Creating a service also needs the control-plane:organization:create-service permission.",
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "id",
-          "provider",
-          "name",
-          "canCreateService"
-        ]
-      },
-      "OrganizationQuota": {
-        "properties": {
-          "quotaCode": {
-            "description": "Stable identifier of the quota. Use it to request a single quota by code.",
-            "type": "string",
-            "enum": [
-              "services-per-organization",
-              "postgres-services-per-organization",
-              "replicas-per-warehouse",
-              "api-keys-per-organization"
-            ],
-            "example": "services-per-organization"
-          },
-          "name": {
-            "description": "Human-readable name of the quota.",
-            "type": "string",
-            "example": "Services per organization"
-          },
-          "description": {
-            "description": "Explanation of the resource the quota limits and how the limit is applied.",
-            "type": "string"
-          },
-          "scope": {
-            "description": "Granularity at which the limit is applied. For example, `replicas-per-warehouse` is an organization-wide setting that limits each warehouse individually.",
-            "type": "string",
-            "enum": [
-              "organization",
-              "warehouse"
-            ],
-            "example": "organization"
-          },
-          "value": {
-            "description": "Limit currently applied to the organization, including any adjustments made for the organization. The value can change when the billing status of the organization changes.",
-            "type": "integer",
-            "minimum": 0,
-            "example": 20
-          },
-          "usage": {
-            "description": "Current consumption of the quota. Omitted for quotas that do not report usage. Usage can exceed `value` when a limit was lowered after resources were created; existing resources are not affected.",
-            "type": "integer",
-            "minimum": 0,
-            "example": 3
-          },
-          "adjustable": {
-            "description": "Whether the limit can be raised for the organization by contacting ClickHouse support.",
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "quotaCode",
-          "name",
-          "description",
-          "scope",
-          "value",
-          "adjustable"
-        ]
-      },
-      "ServiceProfile": {
-        "properties": {
-          "profile": {
-            "description": "Profile name to pass as `profile` when creating a service (e.g. 'v1-standard-byoc-4').",
-            "type": "string"
-          },
-          "cpuCores": {
-            "description": "Number of vCPUs per replica. For v2-default, ignore this value: a Gen 2 service's size is set by the minReplicaMemoryGb and maxReplicaMemoryGb you send when creating or scaling it, not by the profile.",
-            "type": "number"
-          },
-          "memoryGi": {
-            "description": "Memory per replica in GiB. A BYOC service pinned to this profile must send minReplicaMemoryGb and maxReplicaMemoryGb equal to this value. A BYOC service that scales vertically (no profile, minReplicaMemoryGb lower than maxReplicaMemoryGb) takes both bounds from the memoryGi values in this list. For v2-default, ignore this value: a Gen 2 service's size is set by the minReplicaMemoryGb and maxReplicaMemoryGb you send when creating or scaling it, not by the profile.",
-            "type": "number"
-          }
-        }
-      },
-      "ActiveBalance": {
-        "properties": {
-          "id": {
-            "description": "Unique ID of the prepaid balance.",
-            "type": "string",
-            "format": "uuid"
-          },
-          "remainingPrepaidCredits": {
-            "description": "Remaining credits available on this balance, in ClickHouse Credits (CHCs).",
-            "type": "number"
-          },
-          "totalAmount": {
-            "description": "Total credits granted on this balance, in ClickHouse Credits (CHCs).",
-            "type": "number"
-          },
-          "amountSpent": {
-            "description": "Credits spent from this balance, in ClickHouse Credits (CHCs).",
-            "type": "number"
-          },
-          "startDate": {
-            "description": "Date the balance became active. ISO-8601, based on the UTC timezone.",
-            "type": "string",
-            "format": "date-time",
-            "example": "2026-03-01T00:00:00Z"
-          },
-          "expirationDate": {
-            "description": "Date the balance expires. ISO-8601, based on the UTC timezone.",
-            "type": "string",
-            "format": "date-time",
-            "example": "2027-03-01T00:00:00Z"
-          }
-        }
-      },
-      "ActiveBalances": {
-        "properties": {
-          "totalRemainingPrepaidCredits": {
-            "description": "Total remaining credits across all active prepaid balances, in ClickHouse Credits (CHCs).",
-            "type": "number"
-          },
-          "prepaidBalances": {
-            "type": "array",
-            "description": "List of active prepaid balances for the organization.",
-            "items": {
-              "$ref": "#/components/schemas/ActiveBalance"
-            }
-          }
-        }
-      },
-      "CreditBalance": {
-        "properties": {
-          "id": {
-            "description": "Unique ID of the balance.",
-            "type": "string",
-            "format": "uuid"
-          },
-          "type": {
-            "description": "Type of the balance.",
-            "type": "string",
-            "enum": [
-              "prepaid",
-              "trial"
-            ]
-          },
-          "remainingCredits": {
-            "description": "Remaining credits available on this balance, in ClickHouse Credits (CHCs).",
-            "type": "number"
-          },
-          "totalAmount": {
-            "description": "Total credits granted on this balance, in ClickHouse Credits (CHCs).",
-            "type": "number"
-          },
-          "amountSpent": {
-            "description": "Credits spent from this balance, in ClickHouse Credits (CHCs).",
-            "type": "number"
-          },
-          "startDate": {
-            "description": "Date the balance became active. ISO-8601, based on the UTC timezone.",
-            "type": "string",
-            "format": "date-time",
-            "example": "2026-03-01T00:00:00Z"
-          },
-          "expirationDate": {
-            "description": "Date the balance expires. ISO-8601, based on the UTC timezone.",
-            "type": "string",
-            "format": "date-time",
-            "example": "2027-03-01T00:00:00Z"
-          }
-        }
-      },
-      "CreditBalances": {
-        "properties": {
-          "totalRemainingCredits": {
-            "description": "Total remaining credits across all active balances, in ClickHouse Credits (CHCs).",
-            "type": "number"
-          },
-          "balances": {
-            "type": "array",
-            "description": "List of active balances for the organization. Empty when the organization has none.",
-            "items": {
-              "$ref": "#/components/schemas/CreditBalance"
-            }
-          }
-        }
-      },
-      "InferenceUsageCostMetric": {
-        "properties": {
-          "metric": {
-            "description": "Name of the metric: `input`, `output`, `cache_read`, `cache_write_5m`, `cache_write_30m` or `cache_write_1h`. New values can appear.",
-            "type": "string",
-            "example": "cache_write_5m"
-          },
-          "tokensMillions": {
-            "description": "Number of tokens used, in millions. For example, 1.5 means 1,500,000 tokens.",
-            "type": "number"
-          },
-          "pricePerMillionTokensCHC": {
-            "description": "Average price per million tokens in ClickHouse Credits (CHCs): `totalCHC` divided by `tokensMillions`. It is an average because one model can have more than one price. Zero when no tokens were used.",
-            "type": "number"
-          },
-          "totalCHC": {
-            "description": "Cost of the tokens used in ClickHouse Credits (CHCs).",
-            "type": "number"
-          }
-        }
-      },
-      "InferenceUsageCostRecord": {
-        "properties": {
-          "date": {
-            "description": "Date of the usage. ISO-8601 date, based on the UTC timezone.",
-            "type": "string",
-            "format": "date",
-            "example": "2026-10-01"
-          },
-          "provider": {
-            "description": "Provider of the model.",
-            "type": "string",
-            "example": "anthropic"
-          },
-          "model": {
-            "description": "ID of the model. This is the raw model ID; `modelName` has the display name.",
-            "type": "string",
-            "example": "claude-opus-4-8"
-          },
-          "modelName": {
-            "description": "Display name of the model, as the usage page and the usage statement CSV show it.",
-            "type": "string",
-            "example": "Claude Opus 4.8"
-          },
-          "metrics": {
-            "type": "array",
-            "description": "Usage and cost for each metric that has usage. The costs add up to `totalCHC`.",
-            "items": {
-              "$ref": "#/components/schemas/InferenceUsageCostMetric"
-            }
-          },
-          "totalCHC": {
-            "description": "Total cost of usage in ClickHouse Credits (CHCs) for this model on this date.",
-            "type": "number"
-          },
-          "locked": {
-            "description": "When true, the record is immutable. Unlocked records are subject to change until locked.",
-            "type": "boolean"
-          }
-        }
-      },
-      "InferenceUsageCost": {
-        "properties": {
-          "grandTotalCHC": {
-            "description": "Grand total cost of AI inference usage in ClickHouse Credits (CHCs).",
-            "type": "number"
-          },
-          "costs": {
-            "type": "array",
-            "description": "List of AI inference usage cost records, one per day, provider and model. Empty when the organization has no usage.",
-            "items": {
-              "$ref": "#/components/schemas/InferenceUsageCostRecord"
-            }
-          }
-        }
-      },
-      "ObservabilityUsageCostMetric": {
-        "properties": {
-          "metric": {
-            "description": "Signal the usage is for: `logs`, `traces`, `metrics` or `sessionReplays`. New values can appear.",
-            "type": "string",
-            "example": "logs"
-          },
-          "unit": {
-            "description": "Unit the `usage` is measured in: `GB` for logs, traces and session replays; `datapointMillions` for metrics. New values can appear.",
-            "type": "string",
-            "example": "GB"
-          },
-          "usage": {
-            "description": "Amount of usage, measured in `unit`. For example, 1.5 with unit `GB` means 1.5 GB ingested.",
-            "type": "number"
-          },
-          "unitPriceCHC": {
-            "description": "Average price per unit in ClickHouse Credits (CHCs): `totalCHC` divided by `usage`. It is an average because the price can change within a day. Zero when there was no usage.",
-            "type": "number"
-          },
-          "totalCHC": {
-            "description": "Cost of this signal in ClickHouse Credits (CHCs).",
-            "type": "number"
-          }
-        }
-      },
-      "ObservabilityUsageCostRecord": {
-        "properties": {
-          "date": {
-            "description": "Date of the usage. ISO-8601 date, based on the UTC timezone.",
-            "type": "string",
-            "format": "date",
-            "example": "2024-12-19"
-          },
-          "entityId": {
-            "description": "Unique ID of the ClickHouse Observability service.",
-            "type": "string"
-          },
-          "entityName": {
-            "description": "Name of the ClickHouse Observability service.",
-            "type": "string"
-          },
-          "cloudProvider": {
-            "description": "Cloud provider in which the ClickHouse Observability service is located. One of 'aws', 'gcp', 'azure'. New providers may be added, so clients must accept unknown values.",
-            "type": "string",
-            "example": "aws"
-          },
-          "metrics": {
-            "type": "array",
-            "description": "Usage and cost for each signal that has usage. The costs add up to `totalCHC`.",
-            "items": {
-              "$ref": "#/components/schemas/ObservabilityUsageCostMetric"
-            }
-          },
-          "totalCHC": {
-            "description": "Total cost of usage in ClickHouse Credits (CHCs) for this service.",
-            "type": "number"
-          },
-          "locked": {
-            "description": "When true, the record is immutable. Unlocked records are subject to change until locked.",
-            "type": "boolean"
-          }
-        }
-      },
-      "ObservabilityUsageCost": {
-        "properties": {
-          "grandTotalCHC": {
-            "description": "Grand total cost of usage in ClickHouse Credits (CHCs).",
-            "type": "number"
-          },
-          "costs": {
-            "type": "array",
-            "description": "List of daily, per-service ClickHouse Observability usage cost records.",
-            "items": {
-              "$ref": "#/components/schemas/ObservabilityUsageCostRecord"
-            }
-          }
-        }
-      },
-      "ServiceClickhouseSettingValue": {
-        "description": "Setting value in its native JSON type. Use the settings schema endpoint for per-setting constraints.",
-        "oneOf": [
-          {
-            "type": "string"
-          },
-          {
-            "type": "integer"
-          }
-        ],
-        "example": "26.2"
-      },
-      "ServiceClickhouseSettingsMap": {
-        "type": "object",
-        "description": "Nonempty object mapping configurable setting names to their values. To reset a setting, list it in `resetSettings` or use DELETE.",
-        "minProperties": 1,
-        "additionalProperties": {
-          "$ref": "#/components/schemas/ServiceClickhouseSettingValue"
-        },
-        "example": {
-          "compatibility": "26.2",
-          "max_query_size": 262144
-        }
-      },
-      "ServiceClickhouseSetting": {
-        "properties": {
-          "name": {
-            "description": "Name of the setting.",
-            "type": "string",
-            "example": "compatibility"
-          },
-          "value": {
-            "$ref": "#/components/schemas/ServiceClickhouseSettingValue"
-          }
-        }
-      },
-      "ServiceClickhouseSettingsList": {
-        "properties": {
-          "settings": {
-            "type": "array",
-            "description": "List of ClickHouse settings with their current values.",
-            "items": {
-              "$ref": "#/components/schemas/ServiceClickhouseSetting"
-            }
-          }
-        }
-      },
-      "ServiceClickhouseSettingWarning": {
-        "properties": {
-          "name": {
-            "description": "Name of the setting the warning applies to.",
-            "type": "string",
-            "example": "compatibility"
-          },
-          "message": {
-            "description": "Warning message.",
-            "type": "string",
-            "example": "Changing the compatibility version without comprehensive testing can cause query failures or instability."
-          }
-        }
-      },
-      "ServiceClickhouseSettingsPatchResponse": {
-        "properties": {
-          "settings": {
-            "$ref": "#/components/schemas/ServiceClickhouseSettingsMap"
-          },
-          "warnings": {
-            "type": "array",
-            "description": "Warnings about how each set setting, and each reset setting that was configured, takes effect.",
-            "items": {
-              "$ref": "#/components/schemas/ServiceClickhouseSettingWarning"
-            }
-          }
-        }
-      },
-      "ServiceClickhouseSettingDeleteResponse": {
-        "properties": {
-          "warnings": {
-            "type": "array",
-            "description": "Warnings about how the reset takes effect, such as a ClickHouse server rollout restart. Omitted when the setting was not configured.",
-            "items": {
-              "$ref": "#/components/schemas/ServiceClickhouseSettingWarning"
-            }
-          }
-        }
-      },
-      "ServiceClickhouseSettingSchemaEntry": {
-        "properties": {
-          "name": {
-            "description": "Name of the setting.",
-            "type": "string",
-            "example": "compatibility"
-          },
-          "type": {
-            "description": "Data type of the setting value.",
-            "type": "string",
-            "example": "string"
-          },
-          "description": {
-            "description": "Description of the setting.",
-            "type": "string",
-            "example": "ClickHouse version compatibility setting."
-          },
-          "enum": {
-            "type": "array",
-            "description": "List of allowed values, if the setting is an enum.",
-            "items": {
-              "type": "integer"
-            },
-            "example": [
-              0,
-              1
-            ]
-          },
-          "warning": {
-            "description": "Warning message about potential disruptive effects of changing or resetting this setting.",
-            "type": "string",
-            "example": "Changing this setting without comprehensive testing can cause instability."
-          },
-          "deprecationNotice": {
-            "description": "Deprecation notice, if applicable.",
-            "type": "string",
-            "example": "This setting may become obsolete with Cloud v2 stateless workers."
-          },
-          "example": {
-            "description": "Example value for the setting.",
-            "type": "string",
-            "example": "24.8"
-          }
-        }
-      },
-      "ServiceClickhouseSettingsSchema": {
-        "properties": {
-          "settings": {
-            "type": "array",
-            "description": "List of all configurable ClickHouse settings with their types, descriptions, and constraints.",
-            "items": {
-              "$ref": "#/components/schemas/ServiceClickhouseSettingSchemaEntry"
-            }
-          }
-        }
-      },
       "PostgresIpAccessListEntry": {
         "properties": {
           "id": {
@@ -52106,6 +51728,11 @@
         "title": "Postgres Service Deletion Protection",
         "description": "When true, the service cannot be deleted until deletion protection is turned off."
       },
+      "PostgresServiceMcpEnabled": {
+        "type": "boolean",
+        "title": "Postgres Service MCP Access",
+        "description": "True if remote MCP clients can reach the service. MCP requests to a service with this off return 403. A read replica reports its primary's value and cannot be changed itself."
+      },
       "pgNameProperty": {
         "type": "string",
         "title": "Postgres Service Name",
@@ -52214,6 +51841,9 @@
           "deletionProtection": {
             "$ref": "#/components/schemas/pgDeletionProtectionProperty"
           },
+          "mcpEnabled": {
+            "$ref": "#/components/schemas/PostgresServiceMcpEnabled"
+          },
           "earliestRestoreTime": {
             "description": "Earliest point in time the service can be restored to with the restore endpoint. ISO-8601. Only present for a primary service once its first backup has completed.",
             "type": "string",
@@ -52291,6 +51921,9 @@
           },
           "deletionProtection": {
             "$ref": "#/components/schemas/pgDeletionProtectionProperty"
+          },
+          "mcpEnabled": {
+            "$ref": "#/components/schemas/PostgresServiceMcpEnabled"
           }
         }
       },
@@ -52397,6 +52030,9 @@
           },
           "deletionProtection": {
             "$ref": "#/components/schemas/pgDeletionProtectionProperty"
+          },
+          "mcpEnabled": {
+            "$ref": "#/components/schemas/PostgresServiceMcpEnabled"
           }
         }
       },
@@ -52609,6 +52245,788 @@
               "us-west-2"
             ],
             "uniqueItems": true
+          }
+        }
+      },
+      "WhoamiOrganization": {
+        "properties": {
+          "organizationId": {
+            "description": "ID of the organization the user belongs to.",
+            "type": "string",
+            "format": "uuid"
+          },
+          "organizationName": {
+            "description": "Name of the organization.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "organizationId",
+          "organizationName"
+        ]
+      },
+      "WhoamiUser": {
+        "properties": {
+          "actorType": {
+            "description": "Discriminator identifying the caller as a user (JWT or clickhousectl token).",
+            "type": "string",
+            "const": "user"
+          },
+          "userId": {
+            "description": "Unique ID of the user.",
+            "type": "string",
+            "format": "uuid"
+          },
+          "email": {
+            "description": "Email address of the user.",
+            "type": "string",
+            "format": "email",
+            "example": "jane.doe@example.com"
+          },
+          "name": {
+            "description": "Full name of the user.",
+            "type": "string"
+          },
+          "organizations": {
+            "type": "array",
+            "description": "Organizations the user belongs to.",
+            "items": {
+              "$ref": "#/components/schemas/WhoamiOrganization"
+            }
+          }
+        },
+        "required": [
+          "actorType",
+          "userId",
+          "email",
+          "name",
+          "organizations"
+        ]
+      },
+      "WhoamiApiKey": {
+        "properties": {
+          "actorType": {
+            "description": "Discriminator identifying the caller as an organization API key.",
+            "type": "string",
+            "const": "apiKey"
+          },
+          "keyId": {
+            "description": "Unique ID of the API key.",
+            "type": "string"
+          },
+          "name": {
+            "description": "Name of the API key.",
+            "type": "string"
+          },
+          "organizationId": {
+            "description": "ID of the organization that owns the API key.",
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "required": [
+          "actorType",
+          "keyId",
+          "name",
+          "organizationId"
+        ]
+      },
+      "Whoami": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/WhoamiUser"
+          },
+          {
+            "$ref": "#/components/schemas/WhoamiApiKey"
+          }
+        ]
+      },
+      "NotificationSetting": {
+        "properties": {
+          "type": {
+            "description": "Notification type the setting applies to, named as in [List notification types](#tag/Notifications/operation/notificationTypesGetList). New types are added over time, so treat this as an open set.",
+            "type": "string",
+            "example": "service_backup_failed"
+          },
+          "resourceType": {
+            "description": "Kind of resource `resourceId` identifies. Current values: service, organization, clickpipe, postgres. New values may be added over time. [List notification types](#tag/Notifications/operation/notificationTypesGetList) reports the same value for every notification of a given type.",
+            "type": "string",
+            "example": "service"
+          },
+          "resourceId": {
+            "description": "ID of the resource the setting applies to, of the kind `resourceType` gives. Settings that apply to the organization itself, such as billing notifications, carry the organization ID.",
+            "type": "string"
+          },
+          "channelType": {
+            "description": "Delivery channel the setting applies to. One of 'ui', 'email'.",
+            "type": "string",
+            "example": "email"
+          },
+          "effect": {
+            "description": "Whether the member receives this notification on this channel for this resource. One of 'enabled', 'disabled'.",
+            "type": "string",
+            "example": "disabled"
+          }
+        },
+        "required": [
+          "type",
+          "resourceType",
+          "resourceId",
+          "channelType",
+          "effect"
+        ]
+      },
+      "NotificationSettingRule": {
+        "properties": {
+          "effect": {
+            "description": "What the rule does to the settings it names. One of 'enabled', 'disabled', 'inherit'. 'inherit' removes the setting, so the notification follows the platform default for the member's role again, whoever set it.",
+            "type": "string",
+            "example": "enabled"
+          },
+          "notifications": {
+            "type": "array",
+            "description": "Notification types the rule applies to, named as in [List notification types](#tag/Notifications/operation/notificationTypesGetList).",
+            "items": {
+              "type": "string"
+            },
+            "example": [
+              "service_backup_failed"
+            ],
+            "minItems": 1
+          },
+          "resources": {
+            "type": "array",
+            "description": "IDs of the resources the rule applies to, of the kind each notification type reports as its `resourceType`. Name every ID: there are no wildcards, and a rule covers no resource created afterwards. Notification types that apply to the organization itself, such as billing, take the organization ID.",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1
+          },
+          "channels": {
+            "type": "array",
+            "description": "Delivery channels the rule applies to. One of 'ui', 'email'. Omit to apply the rule to every channel.",
+            "items": {
+              "type": "string"
+            },
+            "example": [
+              "ui",
+              "email"
+            ]
+          }
+        },
+        "required": [
+          "effect",
+          "notifications",
+          "resources"
+        ]
+      },
+      "MemberNotificationSettingsPatchResponse": {
+        "properties": {
+          "settings": {
+            "type": "array",
+            "description": "The member's settings for what the request addressed, after the change. A setting the request set to 'inherit' is absent, because it no longer exists.",
+            "items": {
+              "$ref": "#/components/schemas/NotificationSetting"
+            }
+          }
+        },
+        "required": [
+          "settings"
+        ]
+      },
+      "NotificationType": {
+        "properties": {
+          "name": {
+            "description": "Stable identifier of the notification type. Never renamed or reused.",
+            "type": "string",
+            "example": "service_backup_failed"
+          },
+          "title": {
+            "description": "Human-readable name of the notification type.",
+            "type": "string",
+            "example": "Backup failed"
+          },
+          "description": {
+            "description": "Longer explanation of what the notification reports. Omitted for types that have none.",
+            "type": "string"
+          },
+          "category": {
+            "description": "Broad grouping the notification type belongs to. Current values: billing, service, clickpipe, postgres. New values may be added over time.",
+            "type": "string",
+            "example": "service"
+          },
+          "severity": {
+            "description": "Relative importance of notifications of this type.",
+            "type": "string",
+            "enum": [
+              "info",
+              "warning",
+              "critical"
+            ],
+            "example": "warning"
+          },
+          "resourceType": {
+            "description": "Kind of resource a notification of this type is about. Current values: service, organization, clickpipe, postgres. New values may be added over time.",
+            "type": "string",
+            "example": "service"
+          },
+          "isConfigurable": {
+            "description": "Whether the per-role delivery default can be changed. When false the role default is frozen; this does not mean the notification is always delivered.",
+            "type": "boolean"
+          },
+          "isAvailable": {
+            "description": "False when the caller lacks the permission this type requires. The type is still returned, just flagged.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "name",
+          "title",
+          "category",
+          "severity",
+          "resourceType",
+          "isConfigurable",
+          "isAvailable"
+        ]
+      },
+      "PublicPreview": {
+        "properties": {
+          "id": {
+            "description": "Stable identifier of the preview feature.",
+            "type": "string",
+            "example": "preview-id"
+          },
+          "name": {
+            "description": "Name of the preview feature.",
+            "type": "string"
+          },
+          "description": {
+            "description": "What the preview feature does.",
+            "type": "string"
+          },
+          "docsUrl": {
+            "description": "Link to the documentation of the preview feature.",
+            "type": "string",
+            "example": "https://clickhouse.com/docs"
+          },
+          "enabled": {
+            "description": "Whether the preview feature is on for the organization.",
+            "type": "boolean"
+          },
+          "canToggle": {
+            "description": "Whether the caller may switch the preview feature on or off.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "description",
+          "docsUrl",
+          "enabled",
+          "canToggle"
+        ]
+      },
+      "Region": {
+        "properties": {
+          "id": {
+            "description": "Region ID to pass as `region` when creating a service. A private region ID may not appear in the `region` enum of `POST /services`. The API still accepts it.",
+            "type": "string",
+            "example": "us-east-1"
+          },
+          "provider": {
+            "description": "Cloud provider. One of 'aws', 'gcp', 'azure'.",
+            "type": "string",
+            "example": "aws"
+          },
+          "name": {
+            "description": "Display name of the region.",
+            "type": "string",
+            "example": "N. Virginia"
+          },
+          "canCreateService": {
+            "description": "Whether this region takes new services from the organization. It is false when the region has limited capacity and only takes new services from organizations that already run a service there or were given access. It is also false when the organization's marketplace subscription limits it to another cloud provider. It does not check limits that apply to the whole organization, such as its service count. Creating a service also needs the control-plane:organization:create-service permission.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "provider",
+          "name",
+          "canCreateService"
+        ]
+      },
+      "OrganizationQuota": {
+        "properties": {
+          "quotaCode": {
+            "description": "Stable identifier of the quota. Use it to request a single quota by code.",
+            "type": "string",
+            "enum": [
+              "services-per-organization",
+              "postgres-services-per-organization",
+              "replicas-per-warehouse",
+              "api-keys-per-organization"
+            ],
+            "example": "services-per-organization"
+          },
+          "name": {
+            "description": "Human-readable name of the quota.",
+            "type": "string",
+            "example": "Services per organization"
+          },
+          "description": {
+            "description": "Explanation of the resource the quota limits and how the limit is applied.",
+            "type": "string"
+          },
+          "scope": {
+            "description": "Granularity at which the limit is applied. For example, `replicas-per-warehouse` is an organization-wide setting that limits each warehouse individually.",
+            "type": "string",
+            "enum": [
+              "organization",
+              "warehouse"
+            ],
+            "example": "organization"
+          },
+          "value": {
+            "description": "Limit currently applied to the organization, including any adjustments made for the organization. The value can change when the billing status of the organization changes.",
+            "type": "integer",
+            "minimum": 0,
+            "example": 20
+          },
+          "usage": {
+            "description": "Current consumption of the quota. Omitted for quotas that do not report usage. Usage can exceed `value` when a limit was lowered after resources were created; existing resources are not affected.",
+            "type": "integer",
+            "minimum": 0,
+            "example": 3
+          },
+          "adjustable": {
+            "description": "Whether the limit can be raised for the organization by contacting ClickHouse support.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "quotaCode",
+          "name",
+          "description",
+          "scope",
+          "value",
+          "adjustable"
+        ]
+      },
+      "ServiceProfile": {
+        "properties": {
+          "profile": {
+            "description": "Profile name to pass as `profile` when creating a service (e.g. 'v1-standard-byoc-4').",
+            "type": "string"
+          },
+          "cpuCores": {
+            "description": "Number of vCPUs per replica. For v2-default, ignore this value: a Gen 2 service's size is set by the minReplicaMemoryGb and maxReplicaMemoryGb you send when creating or scaling it, not by the profile.",
+            "type": "number"
+          },
+          "memoryGi": {
+            "description": "Memory per replica in GiB. A BYOC service pinned to this profile must send minReplicaMemoryGb and maxReplicaMemoryGb equal to this value. A BYOC service that scales vertically (no profile, minReplicaMemoryGb lower than maxReplicaMemoryGb) takes both bounds from the memoryGi values in this list. For v2-default, ignore this value: a Gen 2 service's size is set by the minReplicaMemoryGb and maxReplicaMemoryGb you send when creating or scaling it, not by the profile.",
+            "type": "number"
+          }
+        }
+      },
+      "ActiveBalance": {
+        "properties": {
+          "id": {
+            "description": "Unique ID of the prepaid balance.",
+            "type": "string",
+            "format": "uuid"
+          },
+          "remainingPrepaidCredits": {
+            "description": "Remaining credits available on this balance, in ClickHouse Credits (CHCs).",
+            "type": "number"
+          },
+          "totalAmount": {
+            "description": "Total credits granted on this balance, in ClickHouse Credits (CHCs).",
+            "type": "number"
+          },
+          "amountSpent": {
+            "description": "Credits spent from this balance, in ClickHouse Credits (CHCs).",
+            "type": "number"
+          },
+          "startDate": {
+            "description": "Date the balance became active. ISO-8601, based on the UTC timezone.",
+            "type": "string",
+            "format": "date-time",
+            "example": "2026-03-01T00:00:00Z"
+          },
+          "expirationDate": {
+            "description": "Date the balance expires. ISO-8601, based on the UTC timezone.",
+            "type": "string",
+            "format": "date-time",
+            "example": "2027-03-01T00:00:00Z"
+          }
+        }
+      },
+      "ActiveBalances": {
+        "properties": {
+          "totalRemainingPrepaidCredits": {
+            "description": "Total remaining credits across all active prepaid balances, in ClickHouse Credits (CHCs).",
+            "type": "number"
+          },
+          "prepaidBalances": {
+            "type": "array",
+            "description": "List of active prepaid balances for the organization.",
+            "items": {
+              "$ref": "#/components/schemas/ActiveBalance"
+            }
+          }
+        }
+      },
+      "CreditBalance": {
+        "properties": {
+          "id": {
+            "description": "Unique ID of the balance.",
+            "type": "string",
+            "format": "uuid"
+          },
+          "type": {
+            "description": "Type of the balance.",
+            "type": "string",
+            "enum": [
+              "prepaid",
+              "trial"
+            ]
+          },
+          "remainingCredits": {
+            "description": "Remaining credits available on this balance, in ClickHouse Credits (CHCs).",
+            "type": "number"
+          },
+          "totalAmount": {
+            "description": "Total credits granted on this balance, in ClickHouse Credits (CHCs).",
+            "type": "number"
+          },
+          "amountSpent": {
+            "description": "Credits spent from this balance, in ClickHouse Credits (CHCs).",
+            "type": "number"
+          },
+          "startDate": {
+            "description": "Date the balance became active. ISO-8601, based on the UTC timezone.",
+            "type": "string",
+            "format": "date-time",
+            "example": "2026-03-01T00:00:00Z"
+          },
+          "expirationDate": {
+            "description": "Date the balance expires. ISO-8601, based on the UTC timezone.",
+            "type": "string",
+            "format": "date-time",
+            "example": "2027-03-01T00:00:00Z"
+          }
+        }
+      },
+      "CreditBalances": {
+        "properties": {
+          "totalRemainingCredits": {
+            "description": "Total remaining credits across all active balances, in ClickHouse Credits (CHCs).",
+            "type": "number"
+          },
+          "balances": {
+            "type": "array",
+            "description": "List of active balances for the organization. Empty when the organization has none.",
+            "items": {
+              "$ref": "#/components/schemas/CreditBalance"
+            }
+          }
+        }
+      },
+      "InferenceUsageCostMetric": {
+        "properties": {
+          "metric": {
+            "description": "Name of the metric: `input`, `output`, `cache_read`, `cache_write_5m`, `cache_write_30m` or `cache_write_1h`. New values can appear.",
+            "type": "string",
+            "example": "cache_write_5m"
+          },
+          "tokensMillions": {
+            "description": "Number of tokens used, in millions. For example, 1.5 means 1,500,000 tokens.",
+            "type": "number"
+          },
+          "pricePerMillionTokensCHC": {
+            "description": "Average price per million tokens in ClickHouse Credits (CHCs): `totalCHC` divided by `tokensMillions`. It is an average because one model can have more than one price. Zero when no tokens were used.",
+            "type": "number"
+          },
+          "totalCHC": {
+            "description": "Cost of the tokens used in ClickHouse Credits (CHCs).",
+            "type": "number"
+          }
+        }
+      },
+      "InferenceUsageCostRecord": {
+        "properties": {
+          "date": {
+            "description": "Date of the usage. ISO-8601 date, based on the UTC timezone.",
+            "type": "string",
+            "format": "date",
+            "example": "2026-10-01"
+          },
+          "provider": {
+            "description": "Provider of the model.",
+            "type": "string",
+            "example": "anthropic"
+          },
+          "model": {
+            "description": "ID of the model. This is the raw model ID; `modelName` has the display name.",
+            "type": "string",
+            "example": "claude-opus-4-8"
+          },
+          "modelName": {
+            "description": "Display name of the model, as the usage page and the usage statement CSV show it.",
+            "type": "string",
+            "example": "Claude Opus 4.8"
+          },
+          "metrics": {
+            "type": "array",
+            "description": "Usage and cost for each metric that has usage. The costs add up to `totalCHC`.",
+            "items": {
+              "$ref": "#/components/schemas/InferenceUsageCostMetric"
+            }
+          },
+          "totalCHC": {
+            "description": "Total cost of usage in ClickHouse Credits (CHCs) for this model on this date.",
+            "type": "number"
+          },
+          "locked": {
+            "description": "When true, the record is immutable. Unlocked records are subject to change until locked.",
+            "type": "boolean"
+          }
+        }
+      },
+      "InferenceUsageCost": {
+        "properties": {
+          "grandTotalCHC": {
+            "description": "Grand total cost of AI inference usage in ClickHouse Credits (CHCs).",
+            "type": "number"
+          },
+          "costs": {
+            "type": "array",
+            "description": "List of AI inference usage cost records, one per day, provider and model. Empty when the organization has no usage.",
+            "items": {
+              "$ref": "#/components/schemas/InferenceUsageCostRecord"
+            }
+          }
+        }
+      },
+      "ObservabilityUsageCostMetric": {
+        "properties": {
+          "metric": {
+            "description": "Signal the usage is for: `logs`, `traces`, `metrics` or `sessionReplays`. New values can appear.",
+            "type": "string",
+            "example": "logs"
+          },
+          "unit": {
+            "description": "Unit the `usage` is measured in: `GB` for logs, traces and session replays; `datapointMillions` for metrics. New values can appear.",
+            "type": "string",
+            "example": "GB"
+          },
+          "usage": {
+            "description": "Amount of usage, measured in `unit`. For example, 1.5 with unit `GB` means 1.5 GB ingested.",
+            "type": "number"
+          },
+          "unitPriceCHC": {
+            "description": "Average price per unit in ClickHouse Credits (CHCs): `totalCHC` divided by `usage`. It is an average because the price can change within a day. Zero when there was no usage.",
+            "type": "number"
+          },
+          "totalCHC": {
+            "description": "Cost of this signal in ClickHouse Credits (CHCs).",
+            "type": "number"
+          }
+        }
+      },
+      "ObservabilityUsageCostRecord": {
+        "properties": {
+          "date": {
+            "description": "Date of the usage. ISO-8601 date, based on the UTC timezone.",
+            "type": "string",
+            "format": "date",
+            "example": "2024-12-19"
+          },
+          "entityId": {
+            "description": "Unique ID of the ClickHouse Observability service.",
+            "type": "string"
+          },
+          "entityName": {
+            "description": "Name of the ClickHouse Observability service.",
+            "type": "string"
+          },
+          "cloudProvider": {
+            "description": "Cloud provider in which the ClickHouse Observability service is located. One of 'aws', 'gcp', 'azure'. New providers may be added, so clients must accept unknown values.",
+            "type": "string",
+            "example": "aws"
+          },
+          "metrics": {
+            "type": "array",
+            "description": "Usage and cost for each signal that has usage. The costs add up to `totalCHC`.",
+            "items": {
+              "$ref": "#/components/schemas/ObservabilityUsageCostMetric"
+            }
+          },
+          "totalCHC": {
+            "description": "Total cost of usage in ClickHouse Credits (CHCs) for this service.",
+            "type": "number"
+          },
+          "locked": {
+            "description": "When true, the record is immutable. Unlocked records are subject to change until locked.",
+            "type": "boolean"
+          }
+        }
+      },
+      "ObservabilityUsageCost": {
+        "properties": {
+          "grandTotalCHC": {
+            "description": "Grand total cost of usage in ClickHouse Credits (CHCs).",
+            "type": "number"
+          },
+          "costs": {
+            "type": "array",
+            "description": "List of daily, per-service ClickHouse Observability usage cost records.",
+            "items": {
+              "$ref": "#/components/schemas/ObservabilityUsageCostRecord"
+            }
+          }
+        }
+      },
+      "ServiceClickhouseSettingValue": {
+        "description": "Setting value in its native JSON type. Use the settings schema endpoint for per-setting constraints.",
+        "oneOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "integer"
+          }
+        ],
+        "example": "26.2"
+      },
+      "ServiceClickhouseSettingsMap": {
+        "type": "object",
+        "description": "Nonempty object mapping configurable setting names to their values. To reset a setting, list it in `resetSettings` or use DELETE.",
+        "minProperties": 1,
+        "additionalProperties": {
+          "$ref": "#/components/schemas/ServiceClickhouseSettingValue"
+        },
+        "example": {
+          "compatibility": "26.2",
+          "max_query_size": 262144
+        }
+      },
+      "ServiceClickhouseSetting": {
+        "properties": {
+          "name": {
+            "description": "Name of the setting.",
+            "type": "string",
+            "example": "compatibility"
+          },
+          "value": {
+            "$ref": "#/components/schemas/ServiceClickhouseSettingValue"
+          }
+        }
+      },
+      "ServiceClickhouseSettingsList": {
+        "properties": {
+          "settings": {
+            "type": "array",
+            "description": "List of ClickHouse settings with their current values.",
+            "items": {
+              "$ref": "#/components/schemas/ServiceClickhouseSetting"
+            }
+          }
+        }
+      },
+      "ServiceClickhouseSettingWarning": {
+        "properties": {
+          "name": {
+            "description": "Name of the setting the warning applies to.",
+            "type": "string",
+            "example": "compatibility"
+          },
+          "message": {
+            "description": "Warning message.",
+            "type": "string",
+            "example": "Changing the compatibility version without comprehensive testing can cause query failures or instability."
+          }
+        }
+      },
+      "ServiceClickhouseSettingsPatchResponse": {
+        "properties": {
+          "settings": {
+            "$ref": "#/components/schemas/ServiceClickhouseSettingsMap"
+          },
+          "warnings": {
+            "type": "array",
+            "description": "Warnings about how each set setting, and each reset setting that was configured, takes effect.",
+            "items": {
+              "$ref": "#/components/schemas/ServiceClickhouseSettingWarning"
+            }
+          }
+        }
+      },
+      "ServiceClickhouseSettingDeleteResponse": {
+        "properties": {
+          "warnings": {
+            "type": "array",
+            "description": "Warnings about how the reset takes effect, such as a ClickHouse server rollout restart. Omitted when the setting was not configured.",
+            "items": {
+              "$ref": "#/components/schemas/ServiceClickhouseSettingWarning"
+            }
+          }
+        }
+      },
+      "ServiceClickhouseSettingSchemaEntry": {
+        "properties": {
+          "name": {
+            "description": "Name of the setting.",
+            "type": "string",
+            "example": "compatibility"
+          },
+          "type": {
+            "description": "Data type of the setting value.",
+            "type": "string",
+            "example": "string"
+          },
+          "description": {
+            "description": "Description of the setting.",
+            "type": "string",
+            "example": "ClickHouse version compatibility setting."
+          },
+          "enum": {
+            "type": "array",
+            "description": "List of allowed values, if the setting is an enum.",
+            "items": {
+              "type": "integer"
+            },
+            "example": [
+              0,
+              1
+            ]
+          },
+          "warning": {
+            "description": "Warning message about potential disruptive effects of changing or resetting this setting.",
+            "type": "string",
+            "example": "Changing this setting without comprehensive testing can cause instability."
+          },
+          "deprecationNotice": {
+            "description": "Deprecation notice, if applicable.",
+            "type": "string",
+            "example": "This setting may become obsolete with Cloud v2 stateless workers."
+          },
+          "example": {
+            "description": "Example value for the setting.",
+            "type": "string",
+            "example": "24.8"
+          }
+        }
+      },
+      "ServiceClickhouseSettingsSchema": {
+        "properties": {
+          "settings": {
+            "type": "array",
+            "description": "List of all configurable ClickHouse settings with their types, descriptions, and constraints.",
+            "items": {
+              "$ref": "#/components/schemas/ServiceClickhouseSettingSchemaEntry"
+            }
           }
         }
       },
@@ -53648,7 +54066,7 @@
             "$ref": "#/components/schemas/OrganizationPrivateEndpointsPatch"
           },
           "enableCoreDumps": {
-            "description": "Whether crash reports (core dumps) collection is enabled for services in the organization. When disabled at the organization level, individual services cannot enable crash reports.",
+            "description": "Sets whether services in the organization collect crash reports (core dumps). Every request applies the value to all existing services and sets the default for new services. Regulated (HIPAA/PCI) and BYOC services are never turned on.",
             "type": "boolean"
           },
           "isPciEnabled": {
@@ -53667,6 +54085,16 @@
         "required": [
           "enabled"
         ]
+      },
+      "WarehousePatchRequest": {
+        "properties": {
+          "name": {
+            "description": "New name of the warehouse. Alphanumerical string with whitespaces up to 50 characters. Names are unique within the organization, ignoring case.",
+            "type": "string",
+            "maxLength": 50,
+            "minLength": 1
+          }
+        }
       },
       "InstanceServiceQueryApiEndpointsPostRequest": {
         "properties": {
@@ -53859,7 +54287,7 @@
             "minLength": 1
           },
           "backupId": {
-            "description": "Optional backup ID used as an initial state for the new service. When used the region and the tier of the new instance must be the same as the values of the original instance. If the backup is stored in your organization's own bucket, `backupEncryptionConfig` is required; it must be omitted otherwise.",
+            "description": "Optional backup ID used as an initial state for the new service. When used the region and the tier of the new instance must be the same as the values of the original instance. If the backup is stored in your organization's own bucket, `backupEncryptionConfig` is required; it must be omitted for a backup stored in ClickHouse Cloud.",
             "type": "string",
             "format": "uuid"
           },
@@ -53923,7 +54351,7 @@
             "maxItems": 50
           },
           "enableCoreDumps": {
-            "description": "Enables the underlying infra for collecting core dumps. Default is enabled.",
+            "description": "Enables the underlying infra for collecting core dumps. Defaults to the organization's crash report setting.",
             "type": "boolean"
           },
           "deletionProtection": {
@@ -54317,6 +54745,18 @@
             "description": "The ID of the IAM role used for encryption. This is only available if hasTransparentDataEncryption is true.",
             "type": "string"
           },
+          "passwordLastResetAt": {
+            "description": "Timestamp of the last password reset for the default user. This is not set until the password is first reset after the service is created. ISO-8601.",
+            "type": "string",
+            "format": "date-time",
+            "example": "2026-03-26T20:51:16Z"
+          },
+          "dataEncryptionKeyRotatedAt": {
+            "description": "Timestamp the service last switched to a different Transparent Data Encryption key. Automatic key rotation in the KMS does not update it. This is only available if hasTransparentDataEncryption is true. ISO-8601.",
+            "type": "string",
+            "format": "date-time",
+            "example": "2026-03-26T20:51:16Z"
+          },
           "mcpEnabled": {
             "description": "True if remote MCP clients can reach the service. MCP requests to a service with this off return 403.",
             "type": "boolean"
@@ -54422,7 +54862,7 @@
             "type": "number"
           },
           "profile": {
-            "description": "Custom instance profile. Omit to leave the current profile unchanged. Profiles other than v1-default and v2-default are only available for ENTERPRISE and BYOC organization tiers. Standard values: 'v1-default', 'v2-default', 'v1-highmem-xs', 'v1-highmem-s', 'v1-highmem-m', 'v1-highmem-l', 'v1-highmem-xl'. A BYOC profile (e.g. 'v1-standard-byoc-16') is a pin: minReplicaMemoryGb and maxReplicaMemoryGb must both be sent and equal that profile's memory size, and a memory range cannot be combined with it. To move a pinned BYOC service to a memory range, send the range without a profile, or with 'v1-default'. A non-BYOC custom profile other than v2-default cannot be combined with a memory change; send the profile alone to change only the name. The profile cannot switch a service between Gen 1 and Gen 2 hardware (to or from 'v2-default'): the request is rejected with a 400 error; contact support to move it. While a schedule entry is active the new profile is stored on the schedule base config and the running service keeps the entry profile until the window ends. Use the serviceProfiles endpoint to list the profiles available to the organization.",
+            "description": "Custom instance profile. Omit to leave the current profile unchanged. Profiles other than v1-default and v2-default are only available for ENTERPRISE and BYOC organization tiers. Standard values: 'v1-default', 'v2-default', 'v1-highmem-xs', 'v1-highmem-s', 'v1-highmem-m', 'v1-highmem-l', 'v1-highmem-xl'. A BYOC profile (e.g. 'v1-standard-byoc-16') is a pin: minReplicaMemoryGb and maxReplicaMemoryGb must both be sent and equal that profile's memory size, and a memory range cannot be combined with it. To move a pinned BYOC service to a memory range, send the range without a profile, or with 'v1-default'. A non-BYOC custom profile other than v2-default cannot be combined with a memory change; send the profile alone to change only the name. An organization enabled for Gen 2 can switch a service between Gen 1 and Gen 2 hardware in either direction by sending 'v2-default' or 'v1-default'. In either direction, a Gen 1 / Gen 2 switch from or to a custom profile is not available this way (contact support to move the service), and the service's schedule entries must be deleted first. Moving onto Gen 2 also needs Gen 2 included in the organization plan (SCALE or ENTERPRISE) or settings, an AWS region where Gen 2 is available, and a service that is not on BYOC infrastructure. Gen 2 services use a fixed size and cannot idle, so after a move onto Gen 2 minReplicaMemoryGb must equal maxReplicaMemoryGb (and fit the Gen 2 maximum memory per replica where the region sets a separate one), the replica count must be fixed (equal minReplicas and maxReplicas, or numReplicas in vertical mode) and idleScaling cannot be true (send idleScaling as false if the service idles today); omitted fields keep the service's current values, so send any that need to change in the same request. A switch that does not meet these conditions is rejected with a 400 error. While a schedule entry is active, a profile change within the same generation is stored on the schedule base config and the running service keeps the entry profile until the window ends. Use the serviceProfiles endpoint to list the profiles available to the organization.",
             "type": "string"
           }
         }
@@ -55263,9 +55703,13 @@
         "type": "object",
         "properties": {
           "command": {
-            "description": "Command to run. `apply` runs `applySql`, and on a finalized cutover plan undoes the swap; `materialize` runs the `materializeStatements` of an applied in-place plan, and `expectedSql` is `materializeSql`; `cleanup` runs `cleanupSql` on a finalized plan, which then becomes `complete`. Materialize returns once ClickHouse has registered the mutations; poll the finalization for `materialization` progress. One of `apply`, `materialize`, `cleanup`.",
-            "example": "apply",
-            "type": "string"
+            "description": "Command to run. `apply` runs `applySql`, and on a finalized cutover plan undoes the swap; `materialize` runs the `materializeStatements` of an applied in-place plan, and `expectedSql` is `materializeSql`; `cleanup` runs `cleanupSql` on a finalized plan, which then becomes `complete`. Materialize returns once ClickHouse has registered the mutations; poll the finalization for `materialization` progress.",
+            "type": "string",
+            "enum": [
+              "apply",
+              "materialize",
+              "cleanup"
+            ]
           },
           "expectedSql": {
             "description": "Exact SQL from the latest `GET` finalization response.",
@@ -55312,9 +55756,12 @@
         "type": "object",
         "properties": {
           "command": {
-            "description": "Command to change the status. One of `approve`, `dismiss`.",
-            "example": "approve",
-            "type": "string"
+            "description": "Command to change the status.",
+            "type": "string",
+            "enum": [
+              "approve",
+              "dismiss"
+            ]
           }
         },
         "required": [
@@ -56731,7 +57178,7 @@
             "type": "string"
           },
           "baseline": {
-            "description": "Latency on the source schema.",
+            "description": "Metrics on the source schema.",
             "type": "object",
             "properties": {
               "p50Ms": {
@@ -56744,15 +57191,41 @@
                     "type": "null"
                   }
                 ]
+              },
+              "readRows": {
+                "description": "Rows read by this query during the benchmark, as a string because counts can exceed 2^53. Null when no run succeeded on both schemas.",
+                "example": "1250000",
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "readBytes": {
+                "description": "Bytes read by this query during the benchmark, as a string because counts can exceed 2^53. Null when no run succeeded on both schemas.",
+                "example": "52428800",
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               }
             },
             "required": [
-              "p50Ms"
+              "p50Ms",
+              "readRows",
+              "readBytes"
             ],
             "additionalProperties": false
           },
           "candidate": {
-            "description": "Latency on the candidate schema.",
+            "description": "Metrics on the candidate schema.",
             "type": "object",
             "properties": {
               "p50Ms": {
@@ -56765,10 +57238,36 @@
                     "type": "null"
                   }
                 ]
+              },
+              "readRows": {
+                "description": "Rows read by this query during the benchmark, as a string because counts can exceed 2^53. Null when no run succeeded on both schemas.",
+                "example": "1250000",
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "readBytes": {
+                "description": "Bytes read by this query during the benchmark, as a string because counts can exceed 2^53. Null when no run succeeded on both schemas.",
+                "example": "52428800",
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
               }
             },
             "required": [
-              "p50Ms"
+              "p50Ms",
+              "readRows",
+              "readBytes"
             ],
             "additionalProperties": false
           },

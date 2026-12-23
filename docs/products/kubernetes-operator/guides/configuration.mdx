@@ -1226,6 +1226,19 @@ Outside the reconciliation loop, the operator periodically observes the external
 
 The interval is controlled by the operator's `OBSERVE_INTERVAL` environment variable (default `15s`). Setting it to `0` disables observation: observed state transitions then surface only on the `RESYNC_PERIOD` cadence.
 
+## Object cache {#object-cache}
+
+The operator caches only the Kubernetes built-in objects labeled with `clickhouse.com/cluster`, which it sets on every resource it creates, and reads Secrets, PersistentVolumeClaims, and Jobs directly from the API server. Its memory usage doesn't grow with unrelated objects in the watched namespaces.
+
+Operator versions up to v0.0.8 don't set this label on all resources. When upgrading from them, set the `ENABLE_FILTERED_CACHE` environment variable to `false` to cache all objects, and resume paused clusters. Keeper replicas restart one at a time to pick up the label. Remove the variable once the new version has reconciled every cluster and each reports `ConfigurationInSync=True` and `ClusterSizeAligned=True`.
+
+```yaml
+# in the operator Deployment spec
+env:
+- name: ENABLE_FILTERED_CACHE
+  value: "false"
+```
+
 ## Pausing reconciliation {#pausing-reconciliation}
 
 Set the `clickhouse.com/pause-reconciliation: "true"` annotation on a `ClickHouseCluster` or `KeeperCluster` to stop the operator from reconciling it. The operator reports `ReconcileSucceeded=False` with reason `ReconciliationPaused` on the paused resource and otherwise leaves it untouched — useful for manual intervention when the operator would fight your changes. While paused, the operator reports all state conditions (including `Ready` and `Healthy`) as `Unknown` with reason `ReconciliationPaused` — it does not observe the cluster. Remove the annotation to resume; the pending spec changes are applied on the next reconciliation.

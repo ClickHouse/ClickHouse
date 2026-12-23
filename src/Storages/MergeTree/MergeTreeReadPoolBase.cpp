@@ -522,7 +522,9 @@ MergeTreeReadPoolBase::buildReadTaskInfo(const RangesInDataPart & part_with_rang
 
         addPatchPartsColumns(
             read_task_info.task_columns,
+            part_info,
             storage_snapshot,
+            index_read_tasks,
             options,
             read_task_info.patch_parts,
             all_read_columns,
@@ -738,7 +740,7 @@ void MergeTreeReadPoolBase::fillPerPartInfos(const Settings & settings)
     }
 
     ranges_in_patch_parts.optimize();
-    patch_join_cache->init(ranges_in_patch_parts);
+    patch_join_cache->init(ranges_in_patch_parts.getRanges());
 
     /// The ranges of `Join` patches are final only after `optimize`.
     for (size_t i = 0; i < infos.size(); ++i)

@@ -16,7 +16,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # record and takes over its rows. Last, 200 missed keys bring 4 rows each, which the pruning skips. Counting a
 # record as one row would rank the 4 heavy keys below the 11 grown table keys.
 #
-# The top-K runs with `adaptive_aggregator_combine_arg_min_max` off and then on, and prints its rows each
+# The top-K runs with `adaptive_aggregator_combine_rows` off and then on, and prints its rows each
 # time. A line after them gives the records staged without and with the setting, and whether the merge pruned
 # records with it.
 #
@@ -35,7 +35,7 @@ for value in 0 1; do
     queries+="
     SELECT 'top-K', ${value}, k, a, c FROM (
         SELECT k, argMax(x, o) AS a, count() AS c FROM (${ROWS}) GROUP BY k ORDER BY c DESC LIMIT 4
-        SETTINGS adaptive_aggregator_combine_arg_min_max = ${value}) ORDER BY k;
+        SETTINGS adaptive_aggregator_combine_rows = ${value}) ORDER BY k;
     SELECT 'counters', sumIf(value, event = 'AdaptiveAggregationStagedRecords'),
         sumIf(value, event = 'AdaptiveAggregationPrunedRecords') FROM system.events;"
 done

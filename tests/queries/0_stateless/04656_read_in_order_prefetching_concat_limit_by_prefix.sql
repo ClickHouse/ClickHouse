@@ -1,11 +1,10 @@
 -- Tags: no-random-settings, no-random-merge-tree-settings
--- An `ORDER BY ... LIMIT BY ...` opts out of `PrefetchingConcatProcessor` only when the read
--- actually provides the full sort order, because only then does `SortingStep` attach the
--- per-stream `LimitBySortedStreamTransform` pre-filter that the opt-out protects. When the read
+-- For an `ORDER BY ... LIMIT BY ...` over a read that provides the full sort order, `SortingStep`
+-- attaches the per-stream `LimitBySortedStreamTransform` pre-filter. `PrefetchingConcatProcessor`
+-- concatenates the streams above the pre-filter, so the pre-filter stays parallel. When the read
 -- provides just a prefix of the sort order, the sort still has to run `finishSorting` and
 -- deliberately skips the per-stream pre-filter (applying `LIMIT BY` before the final order is
--- known could drop the wrong rows), so there is nothing to keep parallel and
--- `PrefetchingConcatProcessor` must still be used.
+-- known could drop the wrong rows). `PrefetchingConcatProcessor` is used in both cases.
 --
 -- As in `04054_read_in_order_prefetching_concat`, the pipeline shape depends on many `MergeTree`
 -- and query-plan settings, so randomization is disabled and the relevant ones are pinned.
@@ -29,9 +28,9 @@ AS SELECT concat('path/', toString(number % 100000), '/file.log'), number FROM n
 
 OPTIMIZE TABLE t_prefetching_concat_limit_by_prefix FINAL;
 
--- The read provides the full sort order: the per-stream pre-filter is attached, so the streams
--- must stay parallel and `PrefetchingConcat` must not be used.
-SELECT 'full_order_no_prefetching';
+-- The read provides the full sort order: the per-stream pre-filter is attached, and
+-- `PrefetchingConcat` concatenates the streams above it.
+SELECT 'full_order_prefetching_above_prefilter';
 SELECT
     countIf(explain LIKE '%PrefetchingConcat%') AS has_prefetching_concat,
     countIf(explain LIKE '%LimitBySortedStreamTransform%') >= 2 AS has_per_stream_prefilter
