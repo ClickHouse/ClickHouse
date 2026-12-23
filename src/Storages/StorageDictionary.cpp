@@ -1,6 +1,7 @@
 #include <Access/Common/AccessFlags.h>
 #include <Access/ContextAccess.h>
 #include <Access/DefinerDependencies.h>
+#include <Access/EnabledRowPolicies.h>
 #include <Common/CurrentThread.h>
 #include <Parsers/ASTSQLSecurity.h>
 #include <Storages/StorageDictionary.h>
@@ -8,6 +9,7 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
+#include <Dictionaries/DictionarySourceFactory.h>
 #include <Dictionaries/DictionaryStructure.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/evaluateConstantExpression.h>
@@ -47,6 +49,7 @@ namespace ServerSetting
 
 namespace ErrorCodes
 {
+    extern const int ACCESS_DENIED;
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
     extern const int THERE_IS_NO_COLUMN;
     extern const int CANNOT_DETACH_DICTIONARY_AS_TABLE;
@@ -92,7 +95,7 @@ NamesAndTypesList StorageDictionary::getNamesAndTypes(const DictionaryStructure 
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Incorrect type of ID column: must be UInt64, but it is {}", id_type->getFamilyName());
         }
 
-        dictionary_names_and_types.emplace_back(dictionary_structure.id->name, std::make_shared<DataTypeUInt64>());
+        dictionary_names_and_types.emplace_back(dictionary_structure.id->name, make_intrusive<DataTypeUInt64>());
     }
     /// In old-style (XML) configuration we don't have this attributes in the
     /// main attribute list, so we have to add them to columns list explicitly.
@@ -140,8 +143,8 @@ StorageDictionary::StorageDictionary(
 VirtualColumnsDescription StorageDictionary::createVirtuals()
 {
     VirtualColumnsDescription desc;
-    desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    desc.addEphemeral("_database", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_database", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
     return desc;
 }
 
@@ -226,9 +229,8 @@ StorageDictionary::~StorageDictionary()
 
 void StorageDictionary::drop()
 {
-    auto metadata_snapshot = getInMemoryMetadataPtr(CurrentThread::tryGetQueryContext(), false);
-    if (metadata_snapshot->sql_security_type == SQLSecurityType::DEFINER)
-        DefinerDependencies::instance().removeDependencies(getStorageID());
+    const auto metadata_handle = getInMemoryMetadataPtr(CurrentThread::tryGetQueryContext(), false);
+    metadata_handle->removeDefinerDependency(getStorageID());
 }
 
 void StorageDictionary::checkTableCanBeDropped([[ maybe_unused ]] ContextPtr query_context) const
@@ -289,6 +291,19 @@ std::shared_ptr<const IDictionary> StorageDictionary::getDictionary(const Contex
     /// and load the dictionary that passed the check.
     auto dictionary = external_loader.resolveDictionary(registered_dictionary_name, query_context);
     checkDictionaryAccess(dictionary.id, query_context);
+
+    /// The planner applies the row policies of the dictionary only to its own table, so other reads cannot apply them.
+    if (location != Location::SameDatabaseAndNameAsDictionary)
+    {
+        auto row_policy_filter = query_context->getRowPolicyFilter(
+            IDictionary::getDatabaseOrNoDatabaseTag(dictionary.id), dictionary.id.getTableName(), RowPolicyFilterType::SELECT_FILTER);
+        if (row_policy_filter && !row_policy_filter->isAlwaysTrue())
+            throw Exception(ErrorCodes::ACCESS_DENIED,
+                "Cannot read dictionary {} through the `dictionary` table function or a `Dictionary` table "
+                "because a row policy is applied on it",
+                dictionary.id.getNameForLogs());
+    }
+
     return external_loader.getDictionary(dictionary, query_context);
 }
 
@@ -462,7 +477,10 @@ void registerStorageDictionary(StorageFactory & factory)
             /// The source type is chosen as in `DictionarySourceFactory::create`.
             const auto & source_type = source_keys.front() == "settings" ? source_keys.back() : source_keys.front();
             checkNamedCollectionOverridesInDictionarySource(
-                *abstract_dictionary_configuration, "dictionary.source." + source_type, local_context);
+                *abstract_dictionary_configuration,
+                "dictionary.source." + source_type,
+                local_context,
+                DictionarySourceFactory::instance().getSecretArgumentsSpec(source_type));
             auto result_storage = std::make_shared<StorageDictionary>(
                 dictionary_id, abstract_dictionary_configuration, local_context, args.query.sql_security);
 

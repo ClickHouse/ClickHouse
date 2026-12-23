@@ -50,7 +50,7 @@ std::optional<ActionsDAG> evaluateMissingDefaults(
 
 /// Tries to convert columns in block to required_columns
 void performRequiredConversions(Block & block, const NamesAndTypesList & required_columns, ContextPtr context,
-    const ColumnDefaults & column_defaults, bool forbid_default_defaults = false);
+    const ColumnsDescription & columns, bool forbid_default_defaults = false);
 
 /// Whether `ast` calls a function whose result its arguments do not determine. A function that is not known here, such
 /// as a user-defined one, is taken as one, and a subquery and an `IN` with a set read from a table as well.

@@ -28,12 +28,32 @@ inline size_t encodeBlocks(std::span<const T> in, Delta mode, uint8_t * out) noe
     return detail::bulkEncode<T>(in.data(), in.size(), mode, out);
 }
 
-/// Inverse of encodeBlocks; returns bytes consumed. Pass `end` to decode fail-closed (reads bounded, returns 0 on corrupt input); nullptr keeps the unchecked fast path.
+/// Inverse of encodeBlocks for a stream written in a `Delta` mode that `mode` reads (see `decodeModeOf`); returns bytes consumed.
+/// Pass `end` to decode fail-closed (reads bounded, returns 0 on corrupt input); nullptr keeps the unchecked fast path.
 /// With a delta mode, `prev` is the value before the stream: the first residual is a delta from it.
+/// The values must keep the order of `mode` from `prev` (see `DecodeMode`), or the decode returns 0, with or without `end`.
 template <typename T>
-inline size_t decodeBlocks(const uint8_t * in, size_t count, Delta mode, T * out, const uint8_t * end = nullptr, T prev = 0) noexcept
+inline ALWAYS_INLINE size_t decodeBlocks(const uint8_t * in, size_t count, DecodeMode mode, T * out, const uint8_t * end = nullptr, T prev = 0) noexcept
 {
-    return detail::bulkDecode<T>(in, count, mode, out, end, prev);
+    switch (mode)
+    {
+        case DecodeMode::none:
+            return detail::bulkDecode<T, DecodeMode::none>(in, count, out, end, prev);
+        case DecodeMode::d0:
+            return detail::bulkDecode<T, DecodeMode::d0>(in, count, out, end, prev);
+        case DecodeMode::d1:
+            return detail::bulkDecode<T, DecodeMode::d1>(in, count, out, end, prev);
+        case DecodeMode::d0_strict:
+            return detail::bulkDecode<T, DecodeMode::d0_strict>(in, count, out, end, prev);
+    }
+    return 0;
+}
+
+/// Skips without decoding bytes `decodeBlocks` would consume for `count` values. Has the same `end` contract.
+template <typename T>
+inline size_t skipBlocks(const uint8_t * in, size_t count, const uint8_t * end = nullptr) noexcept
+{
+    return detail::bulkSkip<T>(in, count, end);
 }
 
 /// Header of a block of zeros.
@@ -154,7 +174,7 @@ inline size_t decompressInto(std::span<const uint8_t> in, T * out) noexcept
     const std::optional<Header> h = parseHeader<T>(in);
     if (!h || h->count == 0)
         return 0;
-    if (decodeBlocks<T>(h->body, static_cast<size_t>(h->count), h->mode, out, h->end) == 0)
+    if (decodeBlocks<T>(h->body, static_cast<size_t>(h->count), decodeModeOf(h->mode), out, h->end) == 0)
         return 0;
     return static_cast<size_t>(h->count);
 }
@@ -183,7 +203,7 @@ inline std::vector<T> decompress(std::span<const uint8_t> in) // STYLE_CHECK_ALL
     if (!h)
         return {};
     std::vector<T> out(static_cast<size_t>(h->count)); // STYLE_CHECK_ALLOW_STD_CONTAINERS
-    if (h->count && decodeBlocks<T>(h->body, static_cast<size_t>(h->count), h->mode, out.data(), h->end) == 0)
+    if (h->count && decodeBlocks<T>(h->body, static_cast<size_t>(h->count), decodeModeOf(h->mode), out.data(), h->end) == 0)
         return {};
     return out;
 }
