@@ -1,6 +1,9 @@
 -- Functions such as `toJSONString` read the `output_format_*` settings.
 -- The query cache must not return a result computed under other values of these settings.
 
+DROP VIEW IF EXISTS tab_view;
+DROP TABLE IF EXISTS tab;
+
 CREATE TABLE tab (x UInt64, f Float64, d Decimal(18, 4), j JSON) ENGINE = MergeTree ORDER BY x;
 INSERT INTO tab VALUES (1, nan, 1.5, '{"a": 1}');
 CREATE VIEW tab_view AS SELECT toJSONString(x) AS json FROM tab;
@@ -44,3 +47,8 @@ SELECT * FROM (SELECT toJSONString(x) FROM tab SETTINGS output_format_json_quote
 -- Only the result of the subquery is cached
 SELECT * FROM (SELECT toJSONString(x) FROM tab SETTINGS use_query_cache = 1, output_format_json_quote_64bit_integers = 1) SETTINGS use_query_cache = 0;
 SELECT * FROM (SELECT toJSONString(x) FROM tab SETTINGS use_query_cache = 1, output_format_json_quote_64bit_integers = 0) SETTINGS use_query_cache = 0;
+
+-- { echoOff }
+
+DROP VIEW tab_view;
+DROP TABLE tab;
