@@ -1,4 +1,5 @@
 import socket
+import ssl
 import time
 import re
 import pytest
@@ -219,6 +220,16 @@ def test_slowloris_exceeds_timeout(started_cluster):
     # else: send failed with broken pipe — server closed the connection.
 
     sock.close()
+
+
+def test_idle_https_connection_closes_silently(started_cluster):
+    """A browser can complete the TLS handshake before it has a request to send."""
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.check_hostname = False
+    context.verify_mode = ssl.CERT_NONE
+    with socket.create_connection((node.ip_address, HTTPS_PORT), timeout=30) as sock:
+        with context.wrap_socket(sock) as tls:
+            assert tls.recv(1) == b""
 
 
 def test_idle_after_partial_headers_gets_bad_request(started_cluster):

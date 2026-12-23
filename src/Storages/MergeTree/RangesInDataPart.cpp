@@ -1,6 +1,6 @@
 #include <Storages/MergeTree/RangesInDataPart.h>
 
-#include <Core/ProtocolDefines.h>
+#include <Core/ParallelReplicasProtocolDefines.h>
 
 #include <fmt/format.h>
 #include <fmt/ranges.h>
