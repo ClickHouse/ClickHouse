@@ -47,20 +47,12 @@ public:
         internal = internal_;
     }
 
-    /// A database is dropped only if this instance is still under its name, checked under the DDL guard.
-    void setExpectedDatabase(DatabasePtr database) { expected_database = std::move(database); }
-
-    /// A table is dropped only if this instance is still under its name, checked under the DDL guard.
-    void setExpectedTable(StoragePtr table) { expected_table = std::move(table); }
-
 private:
     [[nodiscard]] AccessRightsElements getRequiredAccessForDDLOnCluster() const;
     ASTPtr query_ptr;
     ASTPtr current_query_ptr;
     /// Is this a step of another statement rather than a DROP the user issued.
     bool internal = false;
-    DatabasePtr expected_database;
-    StoragePtr expected_table;
 
     BlockIO executeSingleDropQuery(const ASTPtr & drop_query_ptr);
     BlockIO executeToDatabase(const ASTDropQuery & query);

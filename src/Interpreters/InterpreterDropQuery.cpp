@@ -208,10 +208,6 @@ BlockIO InterpreterDropQuery::executeToTableImpl(const ContextPtr & context_, AS
     auto [database, table] = query.if_exists ? DatabaseCatalog::instance().tryGetDatabaseAndTable(table_id, context_)
                                              : DatabaseCatalog::instance().getDatabaseAndTable(table_id, context_);
 
-    /// Not kept for the drop: a `SYNC` drop waits until nothing else uses the table.
-    if (expected_table && std::exchange(expected_table, nullptr) != table)
-        return {};
-
     if (database && table)
     {
         const auto & settings = getContext()->getSettingsRef();
@@ -608,7 +604,7 @@ BlockIO InterpreterDropQuery::executeToDatabaseImpl(const ASTDropQuery & query, 
         return {};
 
     const auto & database_name = query.getDatabase();
-    auto ddl_guard = DatabaseCatalog::instance().getDDLGuard(database_name, "", expected_database.get());
+    auto ddl_guard = DatabaseCatalog::instance().getDDLGuard(database_name, "", nullptr);
 
     database = tryGetDatabase(database_name, query.if_exists);
     /// Only the server sets the UUID, to drop exactly that database and not a later one with the same name.

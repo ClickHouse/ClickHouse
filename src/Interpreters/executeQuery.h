@@ -3,13 +3,11 @@
 #include <Common/OpenTelemetryTraceContext.h>
 #include <Core/QueryProcessingStage.h>
 #include <Core/ResultColumnOrigin.h>
-#include <Core/UUID.h>
 #include <Formats/FormatSettings.h>
 #include <Interpreters/Context_fwd.h>
 #include <Interpreters/QueryFlags.h>
 #include <Interpreters/QueryLogElement.h>
 #include <QueryPipeline/BlockIO.h>
-#include <Storages/IStorage_fwd.h>
 
 #include <future>
 #include <memory>
@@ -20,9 +18,6 @@ namespace DB
 {
 
 class QueryFuzzer;
-
-class IDisk;
-using DiskPtr = std::shared_ptr<IDisk>;
 
 class IInterpreter;
 class ReadBuffer;
@@ -213,12 +208,4 @@ void logExceptionBeforeStart(
 
 /// Returns the global AST fuzzer instance with a lock held.
 std::pair<std::shared_ptr<QueryFuzzer>, std::unique_lock<std::mutex>> getGlobalASTFuzzer();
-
-/// The AST fuzzer drops each database it creates with everything under its name. Throws if `uuid` is the one the fuzzer gave a
-/// database its running statement creates, and `disk` has the metadata or the data of a database of this name. Call under the DDL guard.
-void checkNameOfFuzzedDatabaseCopy(const String & database_name, const UUID & uuid, const DiskPtr & disk);
-
-/// The AST fuzzer drops a table it creates in a database without UUIDs only while its name still holds the table its statement
-/// created. Records `table` if `uuid` is the one the fuzzer gave the table. Call under the DDL guard of the table's name.
-void addFuzzedTableCopy(const UUID & uuid, const StoragePtr & table);
 }
