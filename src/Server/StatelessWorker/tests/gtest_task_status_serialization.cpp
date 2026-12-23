@@ -14,6 +14,7 @@
 #include <IO/ReadHelpers.h>
 #include <Core/ProtocolDefines.h>
 #include <Core/Field.h>
+#include <Core/Settings.h>
 #include <Core/Block.h>
 #include <Columns/IColumn.h>
 #include <Columns/ColumnsNumber.h>
@@ -372,8 +373,9 @@ QueryLogElement makeQueryLogElement(QueryLogElementType type, const String & que
     elem.client_info.current_query_id = query_id;
     elem.client_info.initial_query_id = initial_query_id;
     elem.client_info.query_kind = ClientInfo::QueryKind::SECONDARY_QUERY;
-    elem.query_settings.emplace();
-    elem.query_settings->add("max_threads", "4");
+    Settings settings;
+    settings.set("max_threads", Field(UInt64(4)));
+    elem.query_settings = settings.changedToPackedString();
     elem.profile_counters.emplace(ProfileEvents::global_counters.getPartiallyAtomicSnapshot());
     if (type == EXCEPTION_WHILE_PROCESSING)
     {
