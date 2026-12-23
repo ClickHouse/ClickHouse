@@ -40,8 +40,8 @@ struct InternalCastSettings
     TupleElementsMatching tuple_elements_matching = TupleElementsMatching::Default;
     /// Off by default: a cast without a context does not check that a number is an `Enum` element, as before.
     bool check_conversion_from_numbers_to_enum = false;
-    /// The format settings to parse and write values as text with, e.g. a `String` read into a `JSON` column. Without
-    /// them a cast without a context uses the default format settings. Read when the cast is created.
+    /// The format settings to parse a `String` with, e.g. into a `JSON` column; a cast without a context still writes
+    /// values as text with the default format settings. Read when the cast is created.
     const FormatSettings * format_settings = nullptr;
 };
 

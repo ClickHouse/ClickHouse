@@ -23,7 +23,7 @@ struct RequestedTypeCastSettings
     /// Otherwise no value is converted: the types may differ only by Nullable, removed with `null_as_default`, and LowCardinality.
     bool allow_types_conversion = true;
     bool check_conversion_from_numbers_to_enum = true;
-    /// The format settings of the reader, to parse values from text with, as for a `String` read into a `JSON` column.
+    /// The format settings of the reader, to parse a `String` with, e.g. into a `JSON` column.
     const FormatSettings * format_settings = nullptr;
 };
 

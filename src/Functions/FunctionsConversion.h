@@ -150,6 +150,11 @@ struct FunctionConvertSettings
     /// was derived from instead (see `getFormatSettingsHash`).
     const UInt64 format_settings_hash;
     const TupleElementsMatching tuple_elements_matching;
+    /// Without a context, the format settings of the input format reader the cast converts a read column for
+    /// (`InternalCastSettings::format_settings`). Only a `String` is parsed with them: a value the cast writes as
+    /// text, into a `String` or for the round trip of a `Tuple` or `Map` to `JSON`, keeps the defaults in
+    /// `format_settings`, because the output settings of the query are for its output, not for a read column.
+    std::optional<FormatSettings> reader_format_settings;
 
     /// Note: context may be nullptr (i.e. via castColumn())
     explicit FunctionConvertSettings(const ContextPtr & context, FormatSettings::DateTimeOverflowBehavior datetime_overflow_behavior_,
@@ -167,11 +172,18 @@ struct FunctionConvertSettings
         , cast_keep_nullable(context && context->getSettingsRef()[Setting::cast_keep_nullable])
         , json_use_optimized_type_conversion(!context || context->getSettingsRef()[Setting::json_use_optimized_type_conversion])
         , cast_string_to_date_time_mode(context ? context->getSettingsRef()[Setting::cast_string_to_date_time_mode] : FormatSettings::DateTimeInputFormat::Basic)
-        , format_settings(context ? getFormatSettings(context)
-              : internal_settings.format_settings ? *internal_settings.format_settings : FormatSettings{})
+        , format_settings(context ? getFormatSettings(context) : FormatSettings{})
         , format_settings_hash(format_settings.source_settings_hash.value_or(0))
         , tuple_elements_matching(internal_settings.tuple_elements_matching)
     {
+        if (!context && internal_settings.format_settings)
+            reader_format_settings = *internal_settings.format_settings;
+    }
+
+    /// The format settings to parse a `String` with.
+    const FormatSettings & getFormatSettingsForParsing() const
+    {
+        return reader_format_settings ? *reader_format_settings : format_settings;
     }
 
     /// A value a nested JSON CAST writes as text must not depend on the user's presentation settings
@@ -240,6 +252,9 @@ struct FunctionConvertSettings
         hash.update(cast_string_to_date_time_mode);
         hash.update(format_settings_hash);
         hash.update(static_cast<UInt8>(tuple_elements_matching));
+        hash.update(reader_format_settings.has_value());
+        if (reader_format_settings)
+            hash.update(reader_format_settings->source_settings_hash.value_or(0));
     }
 };
 
@@ -3949,7 +3964,7 @@ struct ConvertImplGenericFromString
             ReadBufferFromMemory read_buffer(val);
             try
             {
-                serialization_from.deserializeWholeText(column_to, read_buffer, settings.format_settings);
+                serialization_from.deserializeWholeText(column_to, read_buffer, settings.getFormatSettingsForParsing());
             }
             catch (const Exception &)
             {
