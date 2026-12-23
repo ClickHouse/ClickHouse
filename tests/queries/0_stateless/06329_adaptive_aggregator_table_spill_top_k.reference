@@ -1,0 +1,11 @@
+count first, NULL group in the top	1
+count first, String key	1
+lone count, NULL group below the top	1
+uniqExact, NULL group in the top	1
+ascending count, NULL group below the top	1
+cell	tables_written	units_pruned	units_counted_first
+ascending count, NULL group below the top	1	0	0
+count first, NULL group in the top	1	1	1
+count first, String key	1	1	1
+lone count, NULL group below the top	1	1	0
+uniqExact, NULL group in the top	1	1	0

@@ -1,0 +1,23 @@
+UInt64, states	1
+UInt64, count	1
+UInt64, no aggregates	1
+Nullable(UInt64), states	1
+Nullable(UInt64), count	1
+Nullable(UInt64), no aggregates	1
+UInt32 and Nullable(UInt16), states	1
+UInt32 and Nullable(UInt16), count	1
+UInt32 and Nullable(UInt16), no aggregates	1
+String, states	1
+String, count	1
+String, no aggregates	1
+String, legacy table, states	1
+String, legacy table, count	1
+String, legacy table, no aggregates	1
+UInt32 and String, states	1
+UInt32 and String, count	1
+UInt32 and String, no aggregates	1
+two String, states	1
+two String, count	1
+two String, no aggregates	1
+UInt64, any	1
+cells	22	every one wrote its tables	1	before they froze	1
