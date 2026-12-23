@@ -7,10 +7,12 @@
 #include <Core/Defines.h>
 
 #include <Common/Exception.h>
+#include <Common/UniqueLock.h>
 #include <Common/logger_useful.h>
 
 #include <expected>
 #include <filesystem>
+#include <vector>
 
 namespace fs = std::filesystem;
 
@@ -79,11 +81,11 @@ void appendEntries(IDisk & disk, const std::string & log_path, EntryType entry_t
     for (const auto & blob : blobs)
         writeEntry(*buf, entry_type, blob);
 
+    /// Not synced: the entries become durable by the sync of `waitUntilApplied`.
     buf->finalize();
-    buf->sync();
 }
 
-void rewriteLog(IDisk & disk, const std::string & log_path, const StoredObjects & pending)
+void rewriteLog(IDisk & disk, const std::string & log_path, const std::vector<Entry> & entries)
 {
     const auto tmp_path = log_path + ".tmp";
 
@@ -92,8 +94,8 @@ void rewriteLog(IDisk & disk, const std::string & log_path, const StoredObjects 
     UInt32 version = CURRENT_VERSION;
     writeBinaryLittleEndian(version, *buf);
 
-    for (const auto & blob : pending)
-        writeEntry(*buf, EntryType::ADD, blob);
+    for (const auto & entry : entries)
+        writeEntry(*buf, entry.type, entry.object);
 
     buf->finalize();
     buf->sync();
@@ -181,19 +183,33 @@ void PersistentRemovalQueue::submitForRemoval(const StoredObjects & blobs)
     if (blobs.empty())
         return;
 
-    std::lock_guard guard(mutex);
+    auto log_persist_error = [&](const std::string & message)
+    {
+        LOG_ERROR(log, "Failed to persist removal queue entry: {}. "
+            "Blobs are tracked in memory but may become orphaned on crash.",
+            message);
+    };
+
+    UniqueLock lock(mutex);
     try
     {
         appendToLog(/*removed=*/false, blobs);
     }
     catch (...)
     {
-        LOG_ERROR(log, "Failed to persist removal queue entry: {}. "
-            "Blobs are tracked in memory but may become orphaned on crash.",
-            getCurrentExceptionMessage(false));
+        log_persist_error(getCurrentExceptionMessage(false));
+        queue.submitForRemoval(blobs);
+        return;
     }
 
-    queue.submitForRemoval(blobs);
+    PendingEntry entry(/*removed_=*/false, blobs);
+    waitUntilApplied(lock.getUnderlyingLock(), entry);
+
+    if (entry.log_error)
+        log_persist_error(getExceptionMessage(entry.log_error, false));
+
+    if (entry.apply_error)
+        std::rethrow_exception(entry.apply_error);
 }
 
 int64_t PersistentRemovalQueue::markAsRemoved(const StoredObjects & blobs)
@@ -201,15 +217,133 @@ int64_t PersistentRemovalQueue::markAsRemoved(const StoredObjects & blobs)
     if (blobs.empty())
         return 0;
 
-    std::lock_guard guard(mutex);
+    UniqueLock lock(mutex);
     appendToLog(/*removed=*/true, blobs);
-    auto removed_count = queue.markAsRemoved(blobs);
 
-    stale_entries += blobs.size();
+    PendingEntry entry(/*removed_=*/true, blobs);
+    waitUntilApplied(lock.getUnderlyingLock(), entry);
+
+    if (entry.log_error)
+        std::rethrow_exception(entry.log_error);
+
+    if (entry.apply_error)
+        std::rethrow_exception(entry.apply_error);
+
     if (stale_entries >= compaction_threshold)
         compactLog();
 
-    return removed_count;
+    return entry.removed_count;
+}
+
+void PersistentRemovalQueue::waitUntilApplied(std::unique_lock<std::mutex> & lock, PendingEntry & entry)
+{
+    if (pending_tail)
+        pending_tail->next = &entry;
+    else
+        pending_head = &entry;
+    pending_tail = &entry;
+
+    /// One caller at a time, the leader, syncs the log for every entry written before it started,
+    /// and applies them to `queue` in the order they were written.
+    while (!entry.applied)
+    {
+        if (sync_in_progress)
+        {
+            synced_cv.wait(lock);
+            continue;
+        }
+
+        sync_in_progress = true;
+        PendingEntry * const last = pending_tail;
+        std::exception_ptr error;
+
+        if (log_needs_repair)
+        {
+            /// A failed append or sync may have damaged the log before the pending entries.
+            try
+            {
+                compactLog();
+                log_needs_repair = false;
+            }
+            catch (...)
+            {
+                error = std::current_exception();
+            }
+        }
+        else
+        {
+            std::unique_ptr<WriteBufferFromFileBase> buf;
+            try
+            {
+                buf = disk->writeFile(log_path, /* buf_size */ 1, WriteMode::Append, /* settings */ {});
+            }
+            catch (...)
+            {
+                error = std::current_exception();
+            }
+
+            if (buf)
+            {
+                lock.unlock();
+                try
+                {
+                    buf->sync();
+                    buf->finalize();
+                }
+                catch (...)
+                {
+                    error = std::current_exception();
+                    buf->cancel();
+                }
+                buf.reset();
+                lock.lock();
+            }
+
+            if (error)
+                log_needs_repair = true;
+        }
+
+        for (PendingEntry * current = pending_head;;)
+        {
+            PendingEntry * const next = current->next;
+            current->log_error = error;
+            applyEntry(*current);
+            current->applied = true;
+
+            if (current == last)
+            {
+                pending_head = next;
+                break;
+            }
+            current = next;
+        }
+
+        if (!pending_head)
+            pending_tail = nullptr;
+
+        sync_in_progress = false;
+        synced_cv.notify_all();
+    }
+}
+
+void PersistentRemovalQueue::applyEntry(PendingEntry & entry)
+{
+    try
+    {
+        if (!entry.removed)
+        {
+            queue.submitForRemoval(*entry.blobs);
+        }
+        else if (!entry.log_error)
+        {
+            entry.removed_count = queue.markAsRemoved(*entry.blobs);
+            stale_entries += entry.blobs->size();
+        }
+    }
+    catch (...)
+    {
+        entry.apply_error = std::current_exception();
+    }
 }
 
 void PersistentRemovalQueue::appendToLog(bool removed, const StoredObjects & blobs)
@@ -233,7 +367,16 @@ void PersistentRemovalQueue::appendToLog(bool removed, const StoredObjects & blo
 
 void PersistentRemovalQueue::compactLog()
 {
-    rewriteLog(*disk, log_path, queue.takeFirst(0));
+    std::vector<Entry> entries;
+    for (auto & blob : queue.takeFirst(0))
+        entries.push_back({EntryType::ADD, std::move(blob)});
+
+    /// Entries written but not applied yet must survive the rewrite.
+    for (const PendingEntry * pending = pending_head; pending; pending = pending->next)
+        for (const auto & blob : *pending->blobs)
+            entries.push_back({pending->removed ? EntryType::REMOVED : EntryType::ADD, blob});
+
+    rewriteLog(*disk, log_path, entries);
     stale_entries = 0;
 }
 
