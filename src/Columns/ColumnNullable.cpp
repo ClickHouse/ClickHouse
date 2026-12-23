@@ -289,6 +289,33 @@ void ColumnNullable::updateHashFast(SipHash & hash) const
     nested_column->updateHashFast(hash);
 }
 
+VectorWithMemoryTracking<MutableColumnPtr> ColumnNullable::scatter(size_t num_columns, SelectorView selector) const
+{
+    VectorWithMemoryTracking<MutableColumnPtr> parts = nested_column->scatter(num_columns, selector);
+    for (auto & part : parts)
+        part = ColumnNullable::create(std::move(part));
+
+    /// Only the parts that receive a NULL get a null map, as with `insertFrom`.
+    if (const auto map = tryGetNullMapData())
+    {
+        VectorWithMemoryTracking<size_t> positions(num_columns);
+        VectorWithMemoryTracking<UInt8 *> part_null_maps(num_columns);
+        for (size_t row = 0; row < selector.size(); ++row)
+        {
+            const size_t part = selector[row];
+            if (const UInt8 is_null = (*map)[row])
+            {
+                if (!part_null_maps[part])
+                    part_null_maps[part] = assert_cast<ColumnNullable &>(*parts[part]).getNullMapData().data();
+                part_null_maps[part][positions[part]] = is_null;
+            }
+            ++positions[part];
+        }
+    }
+
+    return parts;
+}
+
 MutableColumnPtr ColumnNullable::cloneResized(size_t new_size) const
 {
     MutableColumnPtr new_nested_col = nested_column->cloneResized(new_size);

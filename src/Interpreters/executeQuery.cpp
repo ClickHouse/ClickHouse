@@ -659,7 +659,8 @@ QueryLogElement logQueryStart(
     bool log_as_internal,
     const String & query_database,
     const String & query_table,
-    bool async_insert)
+    bool async_insert,
+    bool * added_to_query_log)
 {
     const Settings & settings = context->getSettingsRef();
 
@@ -729,6 +730,8 @@ QueryLogElement logQueryStart(
                     " (the setting was changed for the query).");
 
             query_log->add([&](QueryLogElement & e) { e = elem; });
+            if (added_to_query_log)
+                *added_to_query_log = true;
         }
         else if (elem.type < settings[Setting::log_queries_min_type])
         {
@@ -1130,7 +1133,8 @@ static void logQueryFinishImpl(
     QueryResultCacheUsage query_result_cache_usage,
     bool internal,
     bool log_as_internal,
-    std::chrono::system_clock::time_point time)
+    std::chrono::system_clock::time_point time,
+    bool * added_to_query_log)
 {
     const Settings & settings = context->getSettingsRef();
     auto log_queries = settings[Setting::log_queries];
@@ -1205,12 +1209,16 @@ static void logQueryFinishImpl(
             {
                 attachQueryPlan(context, elem);
                 query_log->add([&](QueryLogElement & e) { e = elem; });
+                if (added_to_query_log)
+                    *added_to_query_log = true;
                 logSQLSecurityOverriddenBodies(*query_log, elem, *context->getQueryAccessInfoPtr(), settings[Setting::log_queries_cut_to_length]);
             }
         }
 
-        /// Already logged; `elem` lives on in a `BlockIO` callback and this snapshot would outlive the query.
-        elem.profile_counters.reset();
+        /// Already logged; `elem` lives on in a `BlockIO` callback and this snapshot would outlive the query. A caller that
+        /// passes `added_to_query_log` takes the logged element afterwards, so it keeps the snapshot.
+        if (!added_to_query_log)
+            elem.profile_counters.reset();
     }
 
     if (query_span && query_span->isTraceEnabled())
@@ -1254,11 +1262,12 @@ void logQueryFinish(
     std::shared_ptr<OpenTelemetry::SpanHolder> query_span,
     QueryResultCacheUsage query_result_cache_usage,
     bool internal,
-    bool log_as_internal)
+    bool log_as_internal,
+    bool * added_to_query_log)
 {
     const auto time_now = std::chrono::system_clock::now();
     auto query_pipeline_finalized_info = finalizeQueryPipelineBeforeLogging(std::move(query_pipeline), query_result_cache_usage, pulling_pipeline, context);
-    logQueryFinishImpl(elem, context, query_ast, query_pipeline_finalized_info, pulling_pipeline, query_span, query_result_cache_usage, internal, log_as_internal, time_now);
+    logQueryFinishImpl(elem, context, query_ast, query_pipeline_finalized_info, pulling_pipeline, query_span, query_result_cache_usage, internal, log_as_internal, time_now, added_to_query_log);
 
     /// The queries finished here (the deferred flush of asynchronous inserts, the tasks of a distributed
     /// plan, refreshes of materialized views) are not run by `executeQuery`, whose finish callback charges
@@ -1316,7 +1325,8 @@ void logQueryException(
     bool internal,
     bool log_as_internal,
     bool log_error,
-    bool charge_quota_profile_events)
+    bool charge_quota_profile_events,
+    bool * added_to_query_log)
 {
     const Settings & settings = context->getSettingsRef();
     auto log_queries = settings[Setting::log_queries];
@@ -1383,6 +1393,8 @@ void logQueryException(
 
         attachQueryPlan(context, elem);
         query_log->add([&](QueryLogElement & e) { e = elem; });
+        if (added_to_query_log)
+            *added_to_query_log = true;
         logSQLSecurityOverriddenBodies(*query_log, elem, *context->getQueryAccessInfoPtr(), settings[Setting::log_queries_cut_to_length]);
     }
 
@@ -4154,7 +4166,7 @@ static BlockIO executeQueryImpl(
                                     pulling_pipeline = pipeline.pulling(),
                                     query_span](const QueryPipelineFinalizedInfo & query_pipeline_finalized_info, std::chrono::system_clock::time_point finish_time) mutable
             {
-                logQueryFinishImpl(elem, context, out_ast, query_pipeline_finalized_info, pulling_pipeline, query_span, query_result_cache_usage, internal, log_as_internal, finish_time);
+                logQueryFinishImpl(elem, context, out_ast, query_pipeline_finalized_info, pulling_pipeline, query_span, query_result_cache_usage, internal, log_as_internal, finish_time, /*added_to_query_log=*/ nullptr);
 
                 if (implicit_tcl_executor->transactionRunning())
                 {
@@ -4288,14 +4300,30 @@ static bool isReadOnlyQuery(const ASTPtr & ast)
         || kind == IAST::QueryKind::Exists;
 }
 
+struct FuzzedCopy
+{
+    UUID uuid;
+    /// The database to look for a table copy by its name. Empty for a database, and for an `ATTACH TABLE ... FROM`: when it fails,
+    /// its table can still point to the source files, which the drop would remove.
+    String table_database;
+};
+
+/// The name of a copy. A database engine without UUIDs ignores the UUID, so such a database, or a table in it, is found by its name.
+/// And since nothing else, attached or detached, ever had this name, the copy cannot take over the metadata and data of another one.
+/// `QueryFuzzer` cuts names at `__fuzz_`, so with this prefix it does not keep a counter for every copy it fuzzes further.
+static String getNameOfFuzzedCopy(const UUID & uuid)
+{
+    return "__fuzz_" + toString(uuid);
+}
+
 /// Nothing else drops the databases and tables the fuzzer creates, so each one gets a UUID chosen here, to be found and dropped
 /// right after its statement. The statements of `PARALLEL WITH` and `EXECUTE AS` run as internal queries, which are not fuzzed
 /// on their own. A temporary table goes with the fuzzed query's session, and an `ATTACH` without a definition brings back an
 /// existing object with its own UUID. Returns nothing for a statement with a table `ATTACH` that has a definition and no `FROM`,
 /// which is not run: with a new UUID the replicas of a `Replicated` database fail to replay it, and without one nothing drops it.
-static std::optional<VectorWithMemoryTracking<UUID>> assignUUIDsToFuzzedCreates(const ASTPtr & ast)
+static std::optional<VectorWithMemoryTracking<FuzzedCopy>> assignUUIDsToFuzzedCreates(const ASTPtr & ast, const ContextPtr & context)
 {
-    VectorWithMemoryTracking<UUID> uuids;
+    VectorWithMemoryTracking<FuzzedCopy> copies;
     VectorWithMemoryTracking<ASTPtr> statements{ast};
     while (!statements.empty())
     {
@@ -4320,15 +4348,24 @@ static std::optional<VectorWithMemoryTracking<UUID>> assignUUIDsToFuzzedCreates(
                 create->create_or_replace = false;
                 create->replace_view = false;
                 create->uuid = UUIDHelpers::generateV4();
-                uuids.push_back(create->uuid);
+                String table_database;
+                if (!create->table)
+                    create->setDatabase(getNameOfFuzzedCopy(create->uuid));
+                else
+                {
+                    create->setTable(getNameOfFuzzedCopy(create->uuid));
+                    if (!create->attach)
+                        table_database = create->database ? create->getDatabase() : context->getCurrentDatabase();
+                }
+                copies.push_back({.uuid = create->uuid, .table_database = std::move(table_database)});
             }
         }
     }
-    return uuids;
+    return copies;
 }
 
 /// Drops the database or table the fuzzer created with this UUID, if it still exists, under its current name.
-static void dropFuzzedCopy(const UUID & uuid, const ContextPtr & context)
+static void dropFuzzedCopy(const FuzzedCopy & copy, const ContextPtr & context)
 {
     /// A killed waiting drop can stop part way (e.g. after a view's inner table), so a copy still there is dropped without waiting.
     for (const bool wait : {true, false})
@@ -4340,12 +4377,22 @@ static void dropFuzzedCopy(const UUID & uuid, const ContextPtr & context)
             drop->if_exists = true;
             drop->sync = wait;
             /// Checked under the DDL guard of the drop, so a later object with the same name is not dropped.
-            drop->uuid = uuid;
+            drop->uuid = copy.uuid;
             {
                 /// Released before the drop, which waits until nothing uses the table.
-                auto [database, table] = DatabaseCatalog::instance().tryGetByUUID(uuid);
+                auto [database, table] = DatabaseCatalog::instance().tryGetByUUID(copy.uuid);
                 if (!database)
-                    return;
+                {
+                    const auto name = getNameOfFuzzedCopy(copy.uuid);
+                    if (copy.table_database.empty())
+                        database = DatabaseCatalog::instance().tryGetDatabase(name);
+                    else
+                        table = DatabaseCatalog::instance().tryGetTable({copy.table_database, name}, context->getGlobalContext());
+                    /// A copy that has a UUID is found by it above, so a database that has one here belongs to another session.
+                    if ((!database && !table) || (database && database->getUUID() != UUIDHelpers::Nil))
+                        return;
+                    drop->uuid = UUIDHelpers::Nil;
+                }
                 if (table)
                 {
                     const auto table_id = table->getStorageID();
@@ -4502,8 +4549,8 @@ static void executeASTFuzzerQueries(const ASTPtr & ast, const ContextMutablePtr 
         /// The DDL worker can run an ON CLUSTER query after the client's next query, so run it on this server only.
         removeOnClusterFromFuzzedQuery(fuzzed_ast);
 
-        const auto created_uuids = assignUUIDsToFuzzedCreates(fuzzed_ast);
-        if (!created_uuids)
+        const auto created_copies = assignUUIDsToFuzzedCreates(fuzzed_ast, context);
+        if (!created_copies)
             continue;
 
         /// The fuzzer can produce structurally invalid ASTs (e.g. mismatched children counts)
@@ -4545,8 +4592,8 @@ static void executeASTFuzzerQueries(const ASTPtr & ast, const ContextMutablePtr 
             if (fuzz_session_context)
                 fuzz_session_context->setCurrentTransaction(NO_TRANSACTION_PTR);
 
-            for (const auto & uuid : *created_uuids)
-                dropFuzzedCopy(uuid, context);
+            for (const auto & copy : *created_copies)
+                dropFuzzedCopy(copy, context);
         };
 
         try
