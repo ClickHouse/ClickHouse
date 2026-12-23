@@ -256,7 +256,7 @@ void LimitRangeTransform::transformAll(Chunk & chunk, const ColumnPtr & start_co
         return;
     }
 
-    materializeSlicesIntoChunk(chunk, chunk.detachColumns(), num_rows, output_slices);
+    materializeSlicesIntoChunk(chunk, chunk.detachColumns(), output_slices);
 }
 
 void LimitRangeTransform::setDone()
@@ -376,7 +376,7 @@ void LimitRangeTransform::transform(Chunk & chunk)
     }
 
     output_slices.assign(1, ChunkRowRange{output_start, output_end - output_start});
-    rows_output += materializeSlicesIntoChunk(chunk, chunk.detachColumns(), num_rows, output_slices);
+    rows_output += materializeSlicesIntoChunk(chunk, chunk.detachColumns(), output_slices);
 
     if (limit && rows_output >= *limit)
         setDone();

@@ -69,11 +69,7 @@ static Chunk prepareTotals(Chunk chunk)
     {
         /// This may happen if something like ARRAY JOIN was executed on totals.
         /// Skip rows except the first one.
-        auto columns = chunk.detachColumns();
-        for (auto & column : columns)
-            column = column->cut(0, 1);
-
-        chunk.setColumns(std::move(columns), 1);
+        chunk.cut(0, 1);
     }
 
     return chunk;

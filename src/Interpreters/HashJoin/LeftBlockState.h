@@ -5,6 +5,7 @@
 
 #include <memory>
 #include <optional>
+#include <utility>
 #include <Common/VectorWithMemoryTracking.h>
 
 namespace DB::JoinProbe
@@ -18,6 +19,8 @@ using MatchWord = UInt64;
 /// What the probe of one left block keeps for one ON disjunct: its key columns, and what the key searches build from them.
 struct DisjunctState
 {
+    explicit DisjunctState(JoinOnKeyColumns columns_) : columns(std::move(columns_)) {}
+
     /// The key columns of the disjunct, made from the whole source block.
     JoinOnKeyColumns columns;
     /// See `keptKeyGetter`. A kept getter may cache cells of the table that the disjunct probes, as the `LowCardinality`
@@ -29,6 +32,10 @@ struct DisjunctState
     IColumn::Filter skip_buffer;
     /// See `prepareKeys`.
     PODArray<UInt64> ready_keys_buffer;
+
+    /// One lookup result per stored key position. Keep these across calls so a
+    /// probe resumed after an output limit can reuse the first batch's lookups.
+    std::shared_ptr<void> value_results;
 };
 
 /// Everything the probe of one left block keeps or works in, except the block and the outputs that go to

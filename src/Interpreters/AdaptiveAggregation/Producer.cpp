@@ -10,7 +10,6 @@
 #include <variant>
 #include <vector>
 
-#include <Columns/ColumnReplicated.h>
 #include <Common/Arena.h>
 #include <Common/HashTable/HashTableKeyHolder.h>
 #include <Common/ProfileEvents.h>
@@ -37,44 +36,18 @@ namespace ErrorCodes
 #define M(NAME) extern INSTANTIATE_ADAPTIVE_FROZEN_KERNEL(NAME)
 APPLY_FOR_VARIANTS_WITH_KEY_ONLY_TWIN(M)
 #undef M
+#define M(NAME) extern INSTANTIATE_ADAPTIVE_FROZEN_INDEXED_KERNEL(NAME)
+APPLY_FOR_VARIANTS_WITH_KEY_ONLY_TWIN(M)
+#undef M
 extern INSTANTIATE_ADAPTIVE_FROZEN_CHUNKED_KERNEL(keys128)
 extern INSTANTIATE_ADAPTIVE_FROZEN_CHUNKED_KERNEL(nullable_keys128)
 #undef INSTANTIATE_ADAPTIVE_FROZEN_CHUNKED_KERNEL
 #undef INSTANTIATE_ADAPTIVE_FROZEN_KERNEL
+#undef INSTANTIATE_ADAPTIVE_FROZEN_INDEXED_KERNEL
 #undef INSTANTIATE_ADAPTIVE_FROZEN_KERNEL_STATE
 
 namespace
 {
-    /// What the probe loop of the kernel of a lone `count` does with its rows when they are the keys of the
-    /// groups of rows of replicated keys, one row per group (see `groupRowsOfReplicatedColumns`): row `i` of
-    /// the key columns stands for the `rows_in_group[i]` rows of the block that refer to it. A hit adds them
-    /// to the key's inline count, and the record of a miss counts them (see `FrozenTableProbe::stageMiss`).
-    /// The rows of the block behind the misses and behind the groups of the NULL key are summed up for the
-    /// caller, which reports the former and adds the latter to the key's slot.
-    struct GroupCountRecordRows
-    {
-        static constexpr bool checks_null_rows = true;
-        /// See `ArgumentRecordRows::only_bare_misses`: a row may hit or be of the NULL key.
-        static constexpr bool only_bare_misses = false;
-        /// The keys of the groups are the values of different rows of the nested columns, which repeat only by
-        /// chance (see `KeyRecordRows::compares_previous_row`).
-        static constexpr bool compares_previous_row = false;
-
-        template <typename LookupResult>
-        void ALWAYS_INLINE hit(size_t row, LookupResult it) const
-        {
-            getInlineCountState(it->getMapped()) += rows_in_group[row];
-        }
-        void ALWAYS_INLINE miss(size_t row) const { *missed_rows += rows_in_group[row]; }
-        template <typename Data>
-        void ALWAYS_INLINE nullRow(size_t row, Data &) const { *null_rows += rows_in_group[row]; }
-        [[nodiscard]] UInt32 ALWAYS_INLINE missedRows(size_t row) const { return rows_in_group[row]; }
-
-        const UInt32 * rows_in_group;
-        size_t * missed_rows;
-        size_t * null_rows;
-    };
-
     /// The staging of a bypassed block makes room for the records of up to this many rows at a time, so the
     /// room that the batch keeps follows the records it stages, not the rows of the block.
     constexpr size_t adaptive_bypassed_chunk_rows = 4096;
@@ -225,78 +198,39 @@ namespace
 
 }
 
+void AdaptiveAggregationProducer::FrozenState::recordLocalProbeResults(const AdaptiveLocalProbes & probes, size_t num_rows)
+{
+    /// The producer can still skip repeated rows after it stops probing the table.
+    skipped_rows += probes.skipped_rows;
+    if (bypass_local_probe)
+        return;
+
+    /// The hit rate counts every row represented by a lookup, including repeats of a hit or miss.
+    sampled_hits += probes.hits;
+    sampled_rows += num_rows - probes.null_rows;
+    if (sampled_rows >= adaptive_bypass_sample_rows && sampled_hits * adaptive_bypass_hit_rate_inverse < sampled_rows)
+    {
+        bypass_local_probe = true;
+        ProfileEvents::increment(ProfileEvents::AdaptiveAggregationProbeBypasses);
+    }
+}
+
 void Aggregator::executeFrozen(
-    const Columns & columns,
+    PreparedAggregateInputs & inputs,
     size_t row_begin,
     size_t row_end,
     AggregatedDataVariants & result,
-    ColumnRawPtrs & key_columns,
-    AggregateFunctionInstruction * aggregate_instructions,
     AdaptiveAggregationProducer & adaptive,
-    bool all_keys_are_const,
     MemoryTracker * local_memory_tracker) const
 {
     /// The rows of the block are the base of the thaw's staged share (see `adaptiveStagingRepeats`).
     std::get<AdaptiveAggregationProducer::FrozenState>(adaptive.phase).rows += row_end - row_begin;
 
-    if (tryStageFrozenBlockDirectly(columns, row_begin, row_end, result, key_columns, aggregate_instructions, adaptive, all_keys_are_const))
-        return;
-
-    const auto run = [&](auto & local_method, auto shared_method)
-    {
-        using FindState = typename std::decay_t<decltype(local_method)>::StateNoCache;
-        if constexpr (!std::is_same_v<ColumnsHashing::ChunkedState<FindState>, FindState>)
-        {
-            if (!all_keys_are_const && ColumnsHashing::keysOutgrowCache<FindState>(row_end))
-            {
-                executeFrozenImpl(local_method, shared_method, std::type_identity<ColumnsHashing::ChunkedState<FindState>>{},
-                    result.aggregates_pool, columns, row_begin, row_end, key_columns, aggregate_instructions, adaptive,
-                    all_keys_are_const, local_memory_tracker);
-                return;
-            }
-        }
-        executeFrozenImpl(local_method, shared_method, std::type_identity<FindState>{}, result.aggregates_pool, columns, row_begin,
-            row_end, key_columns, aggregate_instructions, adaptive, all_keys_are_const, local_memory_tracker);
-    };
-
 #define M(NAME) \
     else if (result.type == AggregatedDataVariants::Type::NAME) \
-        run(*result.NAME, std::type_identity<std::decay_t<decltype(*result.NAME##_two_level)>>{});
-
-    if (false) {} // NOLINT
-    APPLY_FOR_VARIANTS_CONVERTIBLE_TO_TWO_LEVEL(M)
-#undef M
-    else
-        throw Exception(ErrorCodes::UNKNOWN_AGGREGATED_DATA_VARIANT, "Unknown aggregated data variant in the adaptive frozen path.");
-}
-
-void Aggregator::executeFrozenCountOfGroups(
-    const Columns & columns,
-    const ReplicatedRowsGroups & groups,
-    AggregatedDataVariants & result,
-    ColumnRawPtrs & key_columns,
-    AggregateFunctionInstruction * aggregate_instructions,
-    AdaptiveAggregationProducer & adaptive) const
-{
-    chassert(is_simple_count);
-
-    /// The rows of the block, not its groups, are the base of the thaw's staged share, as in `executeFrozen`.
-    std::get<AdaptiveAggregationProducer::FrozenState>(adaptive.phase).rows += groups.group_of_row.size();
-
-    PaddedPODArray<UInt32> rows_in_group(groups.num_groups, 0);
-    for (const UInt32 group : groups.group_of_row)
-        ++rows_in_group[group];
-
-#define M(NAME) \
-    else if (result.type == AggregatedDataVariants::Type::NAME) \
-        executeFrozenCountOfGroupsImpl( \
-            *result.NAME, \
-            std::type_identity<std::decay_t<decltype(*result.NAME##_two_level)>>{}, \
-            columns, \
-            key_columns, \
-            aggregate_instructions, \
-            adaptive, \
-            rows_in_group);
+        executeFrozenImpl( \
+            *result.NAME, std::type_identity<std::decay_t<decltype(*result.NAME##_two_level)>>{}, result.aggregates_pool, \
+            inputs, row_begin, row_end, adaptive, local_memory_tracker);
 
     if (false) {} // NOLINT
     APPLY_FOR_VARIANTS_CONVERTIBLE_TO_TWO_LEVEL(M)
@@ -306,166 +240,12 @@ void Aggregator::executeFrozenCountOfGroups(
 }
 
 template <typename LocalMethod, typename SharedMethod>
-void NO_INLINE Aggregator::executeFrozenCountOfGroupsImpl(
+bool NO_INLINE Aggregator::tryStageFrozenBlockDirectly(
     LocalMethod & local_method,
     std::type_identity<SharedMethod>,
-    const Columns & columns,
-    ColumnRawPtrs & key_columns,
-    AggregateFunctionInstruction * aggregate_instructions,
-    AdaptiveAggregationProducer & adaptive,
-    const PaddedPODArray<UInt32> & rows_in_group) const
-{
-    /// The dispatch over the variants compiles this for every method, and only the methods that take the groups get
-    /// the kernel (see `looksKeysUpByGroups`).
-    if constexpr (!AggregationMethodOfKeyGroups<LocalMethod>)
-    {
-        throwMethodTakesNoKeyGroups();
-    }
-    else
-    {
-        using RecordKey = AdaptiveRecordKey<SharedMethod>;
-        using State = typename LocalMethod::StateNoCache;
-        static_assert(SharedMethod::Data::NUM_BUCKETS == ADAPTIVE_AGGREGATION_NUM_BUCKETS);
-
-        const size_t num_groups = rows_in_group.size();
-        Arena scratch_pool;
-
-        State local_find_state(key_columns, key_sizes, aggregation_state_cache);
-        const auto keep_key_bytes = adaptiveMissesKeepKeyBytes<RecordKey>(local_find_state);
-        using KeepKeyBytes = std::remove_cv_t<decltype(keep_key_bytes)>;
-
-        /// The kernel runs only while the producer is frozen, as `executeFrozenImpl` does.
-        auto & frozen = std::get<AdaptiveAggregationProducer::FrozenState>(adaptive.phase);
-        auto & misses = adaptive.misses;
-        /// The records of the batches that the block has staged.
-        size_t staged_records = 0;
-        const auto stage_misses = [&]
-        {
-            staged_records += misses.size();
-            accountStagedBatch(
-                columns, adaptive, appendDelayedRecords<SharedMethod>(aggregate_instructions, adaptive, local_find_state, scratch_pool));
-        };
-        using StageMisses = std::remove_cv_t<decltype(stage_misses)>;
-
-        /// The kernel of a lone `count` of `executeFrozenImpl`, where a row of the key columns is the key of a
-        /// group of rows of the block: a key in the local table gets the rows of its group, and any other key
-        /// stages a miss that stands for them, which combines into the tail of its partition or starts a
-        /// record as the miss of a row does.
-        size_t missed_rows = 0;
-        size_t null_rows = 0;
-        using Probe = adaptive_producer_detail::FrozenTableProbe<
-            RecordKey, LocalMethod, State, KeepKeyBytes, StageMisses, GroupCountRecordRows>;
-        const Probe probe(
-            local_method,
-            local_find_state,
-            scratch_pool,
-            misses,
-            frozen.bypass_local_probe,
-            keep_key_bytes,
-            stage_misses,
-            GroupCountRecordRows{.rows_in_group = rows_in_group.data(), .missed_rows = &missed_rows, .null_rows = &null_rows});
-
-        /// The pass of `combineRowMisses` over the groups. Its counters keep their units: the combiners count
-        /// the rows of the block that started records, so they are told the rows of the block that missed,
-        /// while a group looks the tail of its partition up once, however many rows it has, so the gate of
-        /// the tails gets the lookups that found their key and the records that the others started.
-        constexpr auto kind = AdaptiveMissCombine::counts();
-        auto & tails = adaptive.getOrCreateTails<RecordKey>(/*compares_arguments=*/false, /*ordering_groups=*/0);
-        AdaptiveLocalProbes probes;
-        size_t group = 0;
-        if (tails.startBlock())
-        {
-            AdaptiveTopKCountBins * const count_bins = adaptive.count_bins.holdsRowCounts() ? &adaptive.count_bins : nullptr;
-            AdaptiveMissCombiner<RecordKey, kind, KeepKeyBytes> combiner(
-                misses, tails, adaptive.ordering_ranks, &adaptive.row_arguments, count_bins, keep_key_bytes);
-            bool open = true;
-            while (open && group != num_groups)
-            {
-                const size_t chunk_end = group + std::min(num_groups - group, Probe::chunk_rows);
-                const size_t records_before = staged_records + misses.size();
-                const AdaptiveLocalProbes chunk = probe.probeRows(combiner, group, chunk_end);
-                probes.hits += chunk.hits;
-                probes.null_rows += chunk.null_rows;
-                group = chunk_end;
-                const size_t tail_hits = combiner.takeChunkLookups().hits;
-                const size_t started_records = staged_records + misses.size() - records_before;
-                open = tails.addLookups({.lookups = tail_hits + started_records, .hits = tail_hits});
-            }
-            combiner.finish(missed_rows);
-        }
-        if (group != num_groups)
-        {
-            AdaptiveRunCombiner<RecordKey, kind, KeepKeyBytes> combiner(misses, adaptive.ordering_ranks, keep_key_bytes);
-            const size_t missed_rows_before = missed_rows;
-            const AdaptiveLocalProbes rest = probe.probeRows(combiner, group, num_groups);
-            combiner.finish(missed_rows - missed_rows_before);
-            tails.addClosedMisses(num_groups - group - rest.hits - rest.null_rows);
-            probes.hits += rest.hits;
-            probes.null_rows += rest.null_rows;
-        }
-
-        /// The groups of the NULL key go to its slot without a lookup. The first of them fills the slot with a
-        /// zero inline count, as the ordinary aggregation fills a new cell of a lone `count`.
-        if constexpr (keeps_null_key_slot<LocalMethod>)
-        {
-            if (probes.null_rows)
-            {
-                auto & data = local_method.data;
-                if (!data.hasNullKeyData())
-                {
-                    data.hasNullKeyData() = true;
-                    data.getNullKeyData() = nullptr;
-                }
-                getInlineCountState(data.getNullKeyData()) += null_rows;
-            }
-        }
-        if (frozen.recordLocalProbeResults(probes.hits, num_groups - probes.null_rows))
-            ProfileEvents::increment(ProfileEvents::AdaptiveAggregationProbeBypasses);
-        stage_misses();
-    }
-}
-
-bool Aggregator::tryStageFrozenBlockDirectly(
-    const Columns & columns,
+    PreparedAggregateInputs & inputs,
     size_t row_begin,
     size_t row_end,
-    AggregatedDataVariants & result,
-    ColumnRawPtrs & key_columns,
-    AggregateFunctionInstruction * aggregate_instructions,
-    AdaptiveAggregationProducer & adaptive,
-    bool all_keys_are_const) const
-{
-    if (all_keys_are_const || !(is_simple_count || params.aggregates_size == 0)
-        || !std::get<AdaptiveAggregationProducer::FrozenState>(adaptive.phase).bypass_local_probe)
-        return false;
-
-#define M(NAME) \
-    else if (result.type == AggregatedDataVariants::Type::NAME) \
-        return tryStageFrozenBlockDirectlyImpl( \
-            *result.NAME, \
-            std::type_identity<std::decay_t<decltype(*result.NAME##_two_level)>>{}, \
-            columns, \
-            row_begin, \
-            row_end, \
-            key_columns, \
-            aggregate_instructions, \
-            adaptive);
-
-    if (false) {} // NOLINT
-    APPLY_FOR_VARIANTS_CONVERTIBLE_TO_TWO_LEVEL(M)
-#undef M
-    return false;
-}
-
-template <typename LocalMethod, typename SharedMethod>
-bool NO_INLINE Aggregator::tryStageFrozenBlockDirectlyImpl(
-    LocalMethod & local_method,
-    std::type_identity<SharedMethod>,
-    const Columns & columns,
-    size_t row_begin,
-    size_t row_end,
-    ColumnRawPtrs & key_columns,
-    AggregateFunctionInstruction * aggregate_instructions,
     AdaptiveAggregationProducer & adaptive) const
 {
     using RecordKey = AdaptiveRecordKey<SharedMethod>;
@@ -484,7 +264,7 @@ bool NO_INLINE Aggregator::tryStageFrozenBlockDirectlyImpl(
             return false;
 
         Arena scratch_pool;
-        State local_find_state(key_columns, key_sizes, aggregation_state_cache);
+        State local_find_state(inputs.keyColumns(), key_sizes, aggregation_state_cache);
         if constexpr (MapAggregationMethod<LocalMethod>)
         {
             if (is_simple_count)
@@ -500,9 +280,65 @@ bool NO_INLINE Aggregator::tryStageFrozenBlockDirectlyImpl(
         ProfileEvents::increment(ProfileEvents::AdaptiveAggregationDirectlyStagedBlocks);
         tails.addClosedMisses(row_end - row_begin);
         accountStagedBatch(
-            columns, adaptive, appendDelayedRecords<SharedMethod>(aggregate_instructions, adaptive, local_find_state, scratch_pool));
+            inputs.columns(), adaptive, appendDelayedRecords<SharedMethod>(inputs, adaptive, local_find_state, scratch_pool));
         return true;
     }
+}
+
+template <typename LocalMethod, typename SharedMethod>
+void Aggregator::executeFrozenImpl(
+    LocalMethod & local_method,
+    std::type_identity<SharedMethod> shared_method,
+    Arena * aggregates_pool,
+    PreparedAggregateInputs & inputs,
+    size_t row_begin,
+    size_t row_end,
+    AdaptiveAggregationProducer & adaptive,
+    MemoryTracker * local_memory_tracker) const
+{
+    const auto probe = [&](auto & state)
+    {
+        executeFrozenWithState(
+            local_method, shared_method, aggregates_pool, inputs, row_begin, row_end, state, adaptive, local_memory_tracker);
+    };
+
+    if constexpr (IndexedKeyAggregationMethod<LocalMethod>)
+    {
+        if (const auto * indexes = inputs.keyIndexes())
+        {
+            /// The probe updates the frozen table directly. A lone `count` groups rows by position,
+            /// and the other kernels reuse the last probe. Neither caches mapped values.
+            IndexedKeyStateOf<LocalMethod> state(
+                nullptr, /*memoizes=*/false, inputs.keyColumns(), *indexes, key_sizes, aggregation_state_cache);
+            probe(state);
+            return;
+        }
+    }
+
+    /// Direct staging reads the key columns by logical row.
+    if (!inputs.keysAreConstant() && (is_simple_count || !params.aggregates_size)
+        && std::get<AdaptiveAggregationProducer::FrozenState>(adaptive.phase).bypass_local_probe
+        && tryStageFrozenBlockDirectly(local_method, shared_method, inputs, row_begin, row_end, adaptive))
+        return;
+
+    using State = typename LocalMethod::StateNoCache;
+    if constexpr (!std::is_same_v<ColumnsHashing::ChunkedState<State>, State>)
+    {
+        if (!inputs.keysAreConstant() && ColumnsHashing::keysOutgrowCache<State>(row_end))
+        {
+            ColumnsHashing::ChunkedState<State> state(inputs.keyColumns(), key_sizes, aggregation_state_cache);
+            probe(state);
+            return;
+        }
+    }
+    State state(inputs.keyColumns(), key_sizes, aggregation_state_cache);
+    /// Rows before the freeze have already been aggregated. A constant key uses row zero.
+    if constexpr (requires { state.skipRowsBefore(row_begin); })
+    {
+        if (!inputs.keysAreConstant())
+            state.skipRowsBefore(row_begin);
+    }
+    probe(state);
 }
 
 std::optional<UInt64> Aggregator::adaptiveLocalTopKCount(AggregatedDataVariants & table, const AdaptiveTopKCountBins & bins) const
@@ -541,20 +377,17 @@ std::optional<UInt64> Aggregator::adaptiveLocalTopKCount(AggregatedDataVariants 
 /// The set counterpart of the frozen kernel. A `GROUP BY` without aggregate functions has no places to
 /// record and no states to advance, so a hit costs nothing beyond the probe and a miss stages the key
 /// alone - which is all a set has to carry.
-template <typename LocalMethod, typename SharedMethod, typename FindState>
+template <typename LocalMethod, typename SharedMethod, typename State>
 requires SetAggregationMethod<LocalMethod>
-void NO_INLINE Aggregator::executeFrozenImpl(
+void NO_INLINE Aggregator::executeFrozenWithState(
     LocalMethod & local_method,
     std::type_identity<SharedMethod>,
-    std::type_identity<FindState>,
     Arena *,
-    const Columns & columns,
+    PreparedAggregateInputs & inputs,
     size_t row_begin,
     size_t row_end,
-    ColumnRawPtrs & key_columns,
-    AggregateFunctionInstruction * aggregate_instructions,
+    State & local_find_state,
     AdaptiveAggregationProducer & adaptive,
-    bool all_keys_are_const,
     MemoryTracker *) const
 {
     using RecordKey = AdaptiveRecordKey<SharedMethod>;
@@ -562,29 +395,22 @@ void NO_INLINE Aggregator::executeFrozenImpl(
 
     Arena scratch_pool;
 
-    FindState local_find_state(key_columns, key_sizes, aggregation_state_cache);
     const auto keep_key_bytes = adaptiveMissesKeepKeyBytes<RecordKey>(local_find_state);
-    /// The keys of the rows before `row_begin` (the part of the block aggregated before freezing) are not needed.
-    /// If all keys are const, only row 0 is used.
-    if constexpr (requires { local_find_state.skipRowsBefore(row_begin); })
-    {
-        if (!all_keys_are_const)
-            local_find_state.skipRowsBefore(row_begin);
-    }
 
     /// The kernel runs only while the producer is frozen, and phase transitions happen between
     /// blocks, so the reference stays valid for the whole block.
     auto & frozen = std::get<AdaptiveAggregationProducer::FrozenState>(adaptive.phase);
     const bool bypass_local_probe = frozen.bypass_local_probe;
+    const size_t num_rows = row_end - row_begin;
 
     auto & misses = adaptive.misses;
     const auto stage_misses = [&]
     {
         accountStagedBatch(
-            columns, adaptive, appendDelayedRecords<SharedMethod>(aggregate_instructions, adaptive, local_find_state, scratch_pool));
+            inputs.columns(), adaptive, appendDelayedRecords<SharedMethod>(inputs, adaptive, local_find_state, scratch_pool));
     };
 
-    if (all_keys_are_const)
+    if (inputs.keysAreConstant())
     {
         /// A NULL key goes to its slot without a lookup (see `AdaptiveAggregationProducer::FrozenState`).
         if constexpr (keeps_null_key_slot<LocalMethod>)
@@ -611,8 +437,7 @@ void NO_INLINE Aggregator::executeFrozenImpl(
                 adaptive, keep_key_bytes, /*selection=*/nullptr, hash, key, row_begin, row_end);
             stage_misses();
         }
-        if (frozen.recordLocalProbeResults(found ? row_end - row_begin : 0, row_end - row_begin))
-            ProfileEvents::increment(ProfileEvents::AdaptiveAggregationProbeBypasses);
+        frozen.recordLocalProbeResults({.hits = found ? num_rows : 0}, num_rows);
         keyHolderDiscardKey(key_holder);
         return;
     }
@@ -627,8 +452,7 @@ void NO_INLINE Aggregator::executeFrozenImpl(
         if (probes.null_rows)
             local_method.data.hasNullKeyData() = true;
     }
-    if (frozen.recordLocalProbeResults(probes.hits, row_end - row_begin - probes.null_rows))
-        ProfileEvents::increment(ProfileEvents::AdaptiveAggregationProbeBypasses);
+    frozen.recordLocalProbeResults(probes, num_rows);
 
     stage_misses();
 }

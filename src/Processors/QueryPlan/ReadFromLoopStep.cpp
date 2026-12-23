@@ -1,3 +1,4 @@
+#include <Columns/ColumnBatch.h>
 #include <Columns/IColumn.h>
 #include <Core/Settings.h>
 #include <Interpreters/ActionsDAG.h>
@@ -206,8 +207,7 @@ public:
 
                 size_t remaining_rows = query_info.trivial_limit + chunk.getNumRows() - rows_read;
                 auto columns = chunk.detachColumns();
-                for (auto & col : columns)
-                    col = col->cut(0, remaining_rows);
+                ColumnBatch(columns).cut(0, remaining_rows);
 
                 return {std::move(columns), remaining_rows};
             }

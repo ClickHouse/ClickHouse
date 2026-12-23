@@ -1,7 +1,17 @@
+#include <Columns/ColumnBatch.h>
+#include <Columns/ColumnConst.h>
+#include <Columns/ColumnDynamic.h>
 #include <Columns/ColumnReplicated.h>
+#include <Columns/ColumnSparse.h>
 #include <Columns/ColumnString.h>
+#include <Columns/ColumnTuple.h>
 #include <Columns/ColumnsNumber.h>
+#include <Columns/IndexedBlockView.h>
 #include <Common/Exception.h>
+#include <Core/Block.h>
+#include <DataTypes/DataTypeString.h>
+#include <Interpreters/Squashing.h>
+#include <Processors/Chunk.h>
 #include <gtest/gtest.h>
 
 using namespace DB;
@@ -45,6 +55,253 @@ static void checkColumn(const ColumnReplicated & column, const VectorWithMemoryT
 static void checkColumn(const IColumn & column, const VectorWithMemoryTracking<String> & expected_values, const VectorWithMemoryTracking<size_t> & expected_indexes)
 {
     checkColumn(assert_cast<const ColumnReplicated &>(column), expected_values, expected_indexes);
+}
+
+TEST(ColumnReplicated, SharedValuesAndShuffledIndexes)
+{
+    auto strings = ColumnString::create();
+    strings->insert("first");
+    strings->insertManyDefaults(8190);
+    strings->insert("last");
+    ColumnPtr dictionary = std::move(strings);
+    const size_t positions[] = {0};
+
+    for (UInt16 first : {UInt16{0}, UInt16{8191}})
+    {
+        auto indexes = ColumnUInt16::create();
+        for (size_t i = 0; i < dictionary->size(); ++i)
+            indexes->insertValue(i % 2 ? 8191 - first : first);
+        const Columns columns{ColumnReplicated::create(dictionary, std::move(indexes))};
+        const auto & column = assert_cast<const ColumnReplicated &>(*columns.front());
+        EXPECT_TRUE(column.referencesAtMost(2));
+        EXPECT_FALSE(column.referencesAtMost(1));
+
+        IndexedBlockView view(columns);
+        const auto original = view.findValues(positions);
+        ASSERT_TRUE(original);
+        EXPECT_EQ(dictionary, original->values.front());
+        EXPECT_EQ(column.getIndexesColumn(), original->indexes.getIndexes());
+
+        const auto compact = view.findReferencedValues(0, 1);
+        ASSERT_TRUE(compact);
+        EXPECT_EQ(compact->values.front()->size(), 2);
+        for (size_t row = 0; row < 2; ++row)
+            EXPECT_EQ((*compact->values.front())[compact->indexes.getIndexAt(row)], column[row]);
+        EXPECT_EQ(view.findValues(positions)->values.front(), dictionary);
+
+        /// A short slice gathers just its referenced positions, still in dictionary order.
+        Columns slice{column.cut(0, 4)};
+        ColumnBatch(slice).compactReplicatedColumns();
+        const auto & compact_slice = assert_cast<const ColumnReplicated &>(*slice.front());
+        const size_t start = first != 0;
+        checkColumn(compact_slice, {"first", "last"}, {start, 1 - start, start, 1 - start});
+        EXPECT_EQ(column.getNestedColumn(), dictionary);
+        EXPECT_EQ(dictionary->size(), 8192);
+    }
+}
+
+TEST(ColumnReplicated, BatchPreservesSharedIndexesAndSharedValues)
+{
+    const ColumnPtr values = createNestedColumn({"a", "b", "c"});
+    const ColumnPtr other_values = createNestedColumn({"A", "B", "C"});
+    const auto shared = ColumnIndex::createFromOffsets(IColumn::Offsets{2, 3, 5});
+    const auto independent = ColumnIndex::createFromOffsets(IColumn::Offsets{1, 4, 5});
+    const auto type = DB::make_intrusive<DataTypeString>();
+    const Block block{
+        {ColumnReplicated::create(values, shared), type, "first"},
+        {ColumnReplicated::create(other_values, shared), type, "second"},
+        {ColumnReplicated::create(values, independent), type, "third"},
+        {ColumnConst::create(createNestedColumn({"constant"}), 5), type, "constant"}};
+
+    const auto check = [&](const Columns & columns)
+    {
+        const auto & first = assert_cast<const ColumnReplicated &>(*columns[0]);
+        const auto & second = assert_cast<const ColumnReplicated &>(*columns[1]);
+        const auto & third = assert_cast<const ColumnReplicated &>(*columns[2]);
+        EXPECT_EQ(first.getNestedColumn(), values);
+        EXPECT_EQ(second.getNestedColumn(), other_values);
+        EXPECT_EQ(third.getNestedColumn(), values);
+        EXPECT_EQ(first.getIndexesColumn(), second.getIndexesColumn());
+        EXPECT_NE(first.getIndexesColumn(), third.getIndexesColumn());
+        EXPECT_TRUE(columns[3]->isConst());
+        EXPECT_EQ(columns[3]->size(), first.size());
+    };
+
+    auto piece = block.cloneWithCutColumns(1, 4);
+    check(piece.getColumns());
+    piece.permute(IColumn::Permutation{2, 1, 0, 3}, 0);
+    check(piece.getColumns());
+    Chunk chunk(piece.getColumns(), 4);
+    chunk.cut(0, 3);
+    chunk.filter(IColumn::Filter{1, 0, 1}, 2);
+    check(chunk.getColumns());
+
+    auto columns = chunk.detachColumns();
+    const auto gather = ColumnIndex::createFromOffsets(IColumn::Offsets{1, 3});
+    ColumnBatch(columns).index(*gather);
+    check(columns);
+    chunk.setColumns(std::move(columns), 3);
+    const auto parts = chunk.scatter(2, IColumn::Selector{0, 1, 0});
+    ASSERT_EQ(parts.size(), 2);
+    for (const auto & part : parts)
+        check(part.getColumns());
+    checkColumn(*parts[0].getColumns()[0], {"a", "b", "c"}, {2, 0});
+    checkColumn(*parts[0].getColumns()[2], {"a", "b", "c"}, {1, 1});
+    EXPECT_EQ(block.getByPosition(0).column->size(), 5);
+}
+
+TEST(ColumnReplicated, ColumnlessSelectionsPreserveRowCounts)
+{
+    Block block;
+    block.setRowsWithoutColumns(6);
+    block.cut(2, 4);
+    block.permute(IColumn::Permutation{2, 1, 0}, 3);
+    ASSERT_EQ(block.rows(), 3);
+    Chunk chunk(Columns{}, block.rows());
+    chunk.cut(1, 2);
+    chunk.filter(IColumn::Filter{0, 1}, 1);
+    ASSERT_EQ(chunk.getNumRows(), 1);
+    const auto parts = chunk.scatter(2, IColumn::Selector{1});
+    ASSERT_EQ(parts.size(), 2);
+    EXPECT_EQ(parts[0].getNumRows(), 0);
+    EXPECT_EQ(parts[1].getNumRows(), 1);
+}
+
+TEST(ColumnReplicated, EqualValuesAtDifferentPositions)
+{
+    const auto column = createColumn({"Paris", "Paris", "London"}, {0, 1, 0});
+    EXPECT_TRUE(column->hasEqualValues());
+
+    auto constant = ColumnConst::create(createNestedColumn({"London"}), 3);
+    constant->setValue(column->cut(1, 1));
+    EXPECT_FALSE(constant->getDataColumn().isReplicated());
+    EXPECT_EQ((*constant)[2], Field("Paris"));
+}
+
+TEST(ColumnReplicated, RestoresOnlyCompatibleIndexes)
+{
+    const ColumnPtr small = createNestedColumn({"a", "b"});
+    const ColumnPtr large = createNestedColumn({"x", "y", "unused"});
+    const auto indexes = [] { return ColumnIndex::createFromOffsets(IColumn::Offsets{2, 4}); };
+
+    /// Even a single index buffer can select from dictionaries of different sizes.
+    const auto shared = indexes();
+    Columns same_buffer{ColumnReplicated::create(small, shared), ColumnReplicated::create(large, shared)};
+    EXPECT_FALSE(IndexedBlockView(same_buffer).readSameRows(0, 1));
+    ColumnBatch(same_buffer).compactReplicatedColumns();
+    checkColumn(*same_buffer[1], {"x", "y"}, {0, 0, 1, 1});
+
+    Columns columns{
+        ColumnReplicated::create(small, indexes()),
+        ColumnReplicated::create(small, indexes()),
+        ColumnReplicated::create(large, indexes())};
+
+    const auto index_of = [&](size_t i) { return assert_cast<const ColumnReplicated &>(*columns[i]).getIndexesColumn(); };
+    EXPECT_NE(index_of(0), index_of(1));
+    ColumnBatch(columns).shareEqualIndexes();
+    EXPECT_EQ(index_of(0), index_of(1));
+    EXPECT_NE(index_of(0), index_of(2));
+    ColumnBatch(columns).compactReplicatedColumns();
+    checkColumn(*columns[2], {"x", "y"}, {0, 0, 1, 1});
+}
+
+TEST(ColumnReplicated, ScatterOwnsMutableValues)
+{
+    auto source = createColumn({"a", "b"}, {1, 0, 1});
+    const IColumn::Selector selector{0, 1, 0};
+    const IColumn & input = *source;
+    auto parts = input.scatter(2, selector);
+    const auto checkpoint = parts[0]->getCheckpoint();
+    parts[0]->insertDefault();
+    parts[1]->insert("c");
+    parts[0]->rollback(*checkpoint);
+    EXPECT_EQ(parts[0]->size(), 2);
+    EXPECT_EQ((*parts[1])[1], Field("c"));
+    checkColumn(*source, {"a", "b"}, {1, 0, 1});
+}
+
+TEST(ColumnReplicated, SerializedSizesAfterFilteringDynamic)
+{
+    auto values = ColumnDynamic::create();
+    values->insert(Field("kept"));
+    values->insertDefault();
+    const auto column = ColumnReplicated::create(MutableColumnPtr(std::move(values)), ColumnUInt8::create(1, UInt8{0}));
+    PaddedPODArray<UInt64> sizes;
+    column->collectSerializedValueSizes(sizes, nullptr, nullptr);
+    ASSERT_EQ(sizes.size(), 1);
+    EXPECT_EQ(sizes[0], column->byteSizeAt(0));
+}
+
+TEST(ColumnReplicated, SquashingCountsExpandedValues)
+{
+    auto repeated = createColumn({"Paris", "Rome"}, {1, 1, 0, 0});
+    auto constant = ColumnConst::create(ColumnUInt64::create(1, 42), repeated->size());
+    const size_t expanded = repeated->byteSizeOfFull();
+    const size_t stored_constant = constant->byteSize();
+    Squashing::Input input(Chunk(Columns{std::move(repeated), std::move(constant)}, 4));
+    EXPECT_EQ(input.bytes, expanded + stored_constant);
+    EXPECT_EQ(input.output_bytes, expanded + 4 * sizeof(UInt64));
+}
+
+TEST(ColumnReplicated, ConcatenateSharedAndIndependentValues)
+{
+    const ColumnPtr cities = createNestedColumn({"Paris", "Rome", "London"});
+    VectorWithMemoryTracking<ColumnBatch::Slice> slices;
+    auto add_slice = [&](ColumnPtr indexes, const String & prefix, size_t offset)
+    {
+        Columns columns{ColumnReplicated::create(cities, indexes)};
+        for (const auto & suffix : {"x", "y"})
+        {
+            const ColumnPtr values = createNestedColumn({prefix + "0" + suffix, prefix + "1" + suffix, "unused"});
+            columns.push_back(ColumnReplicated::create(values, indexes));
+        }
+        slices.push_back({std::move(columns), offset, 3});
+    };
+
+    auto first = ColumnUInt8::create();
+    auto second = ColumnUInt16::create();
+    for (UInt8 i = 0; i < 4; ++i)
+    {
+        first->insertValue(i % 2);
+        second->insertValue(i % 2);
+    }
+    add_slice(std::move(first), "a", 1);
+    add_slice(std::move(second), "b", 0);
+
+    const auto result = ColumnBatch::concatenate(std::move(slices));
+    ASSERT_EQ(result.size(), 3);
+    const auto & city = assert_cast<const ColumnReplicated &>(*result[0]);
+    const auto & x = assert_cast<const ColumnReplicated &>(*result[1]);
+    const auto & y = assert_cast<const ColumnReplicated &>(*result[2]);
+    EXPECT_EQ(city.getNestedColumn(), cities);
+    EXPECT_EQ(x.getIndexesColumn(), y.getIndexesColumn());
+    checkColumn(city, {"Paris", "Rome", "London"}, {1, 0, 1, 0, 1, 0});
+    checkColumn(x, {"a0x", "a1x", "b0x", "b1x"}, {1, 0, 1, 2, 3, 2});
+    checkColumn(y, {"a0y", "a1y", "b0y", "b1y"}, {1, 0, 1, 2, 3, 2});
+}
+
+TEST(ColumnReplicated, MixedSparseTupleFieldsAcrossChunks)
+{
+    auto sparse = ColumnSparse::create(ColumnString::create());
+    sparse->insert("b");
+    const auto first = ColumnReplicated::create(ColumnTuple::create(Columns{createNestedColumn({"a"})}));
+    const auto second = ColumnReplicated::create(ColumnTuple::create(Columns{std::move(sparse)}));
+    EXPECT_LT(first->compareAtWithDifferentRepresentations(0, 0, *second, 1), 0);
+    EXPECT_GT(second->compareAtWithDifferentRepresentations(0, 0, *first, 1), 0);
+    EXPECT_FALSE(recursiveHasSparse(second->getFullRow(0)));
+
+    const auto check_squash = [](const ColumnPtr & lhs, const ColumnPtr & rhs)
+    {
+        Chunks chunks;
+        chunks.emplace_back(Columns{lhs}, 1);
+        chunks.emplace_back(Columns{rhs}, 1);
+        auto result = Squashing::squashWithoutChunkInfo(std::move(chunks));
+        ASSERT_EQ(result.getNumRows(), 2);
+        EXPECT_EQ((*result.getColumns().front())[0], (*lhs)[0]);
+        EXPECT_EQ((*result.getColumns().front())[1], (*rhs)[0]);
+    };
+    check_squash(first, second);
+    check_squash(second, first);
 }
 
 TEST(ColumnReplicated, CloneResized)

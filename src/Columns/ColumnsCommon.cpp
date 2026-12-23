@@ -23,6 +23,17 @@ namespace
     }
 }
 
+ColumnRawPtrs getRawColumnPointers(const Columns & columns)
+{
+    ColumnRawPtrs ptrs;
+    ptrs.reserve(columns.size());
+
+    for (const auto & column : columns)
+        ptrs.push_back(column.get());
+
+    return ptrs;
+}
+
 size_t countBytesInFilter(const UInt8 * filt, size_t start, size_t end)
 {
     if (start == end)

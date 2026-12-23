@@ -1,6 +1,7 @@
 #include <Processors/Transforms/BuildRuntimeFilterTransform.h>
 #include <Processors/Chunk.h>
 #include <Columns/IColumn.h>
+#include <Columns/IndexedBlockView.h>
 #include <Interpreters/Context.h>
 #include <Functions/CastOverloadResolver.h>
 #include <Functions/IFunction.h>
@@ -103,6 +104,17 @@ IProcessor::Status BuildRuntimeFilterTransform::prepare()
 void BuildRuntimeFilterTransform::transform(Chunk & chunk)
 {
     ColumnPtr filter_column = chunk.getColumns()[filter_column_position];
+
+    /// A membership filter only needs to see each referenced position once.
+    /// A shared dictionary can also contain keys absent from this block, so exclude
+    /// them before casting. If little repeats, expand the rows outside the filter lock.
+    if (filter_column->isReplicated())
+    {
+        if (auto values = IndexedBlockView(chunk.getColumns()).findReferencedValues(filter_column_position, 1))
+            filter_column = values->values.front();
+        else
+            filter_column = filter_column->convertToFullColumnIfReplicated();
+    }
     if (cast_to_target_type)
     {
         filter_column = cast_to_target_type->execute(

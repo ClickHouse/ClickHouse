@@ -1,5 +1,6 @@
 
 #include <AggregateFunctions/IAggregateFunction.h>
+#include <Columns/ColumnIndex.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
@@ -306,6 +307,46 @@ void IAggregateFunction::insertMergeResultIntoBatch(const AggregateDataPtr * pla
 {
     for (size_t i = 0; i < size; ++i)
         insertMergeResultInto(places[i], to, arena);
+}
+
+/// Resolve the add function once per batch so all aggregates share the loop for each index width.
+void IAggregateFunction::addBatchIndexed(
+    size_t row_begin,
+    size_t row_end,
+    AggregateDataPtr * places,
+    size_t place_offset,
+    const IColumn ** columns,
+    const ColumnIndex & value_indexes,
+    Arena * arena) const
+{
+    const auto add_one = getAddressOfAddFunction();
+    const bool skips_repeats = getRowSelection().ignoresRepeatedRows();
+    value_indexes.visitIndexes([&](const auto & indexes)
+    {
+        for (size_t i = row_begin; i < row_end; ++i)
+        {
+            /// Consecutive rows can reuse a value but belong to different groups.
+            if (!places[i] || (skips_repeats && i > row_begin && places[i] == places[i - 1] && indexes[i] == indexes[i - 1]))
+                continue;
+            add_one(this, places[i] + place_offset, columns, indexes[i], arena);
+        }
+    });
+}
+
+void IAggregateFunction::addBatchIndexedSinglePlace(
+    size_t row_begin,
+    size_t row_end,
+    AggregateDataPtr __restrict place,
+    const IColumn ** columns,
+    const ColumnIndex & value_indexes,
+    Arena * arena) const
+{
+    const auto add_one = getAddressOfAddFunction();
+    value_indexes.visitIndexes([&](const auto & indexes)
+    {
+        for (size_t i = row_begin; i < row_end; ++i)
+            add_one(this, place, columns, indexes[i], arena);
+    });
 }
 
 void IAggregateFunction::addBatchSparseSinglePlace(

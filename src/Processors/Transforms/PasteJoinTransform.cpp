@@ -7,6 +7,7 @@
 #include <base/types.h>
 
 #include <Common/logger_useful.h>
+#include <Columns/ColumnBatch.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnsNumber.h>
 #include <Columns/IColumn.h>
@@ -106,8 +107,12 @@ IMergingAlgorithm::Status PasteJoinAlgorithm::merge()
 
     Chunk result;
     for (size_t source_num = 0; source_num < 2; ++source_num)
-        for (const auto & col : chunks[source_num].getColumns())
-            result.addColumn(col->cut(last_used_row[source_num], result_num_rows));
+    {
+        Columns columns = chunks[source_num].getColumns();
+        ColumnBatch(columns).cut(last_used_row[source_num], result_num_rows);
+        for (auto & column : columns)
+            result.addColumn(std::move(column));
+    }
     last_used_row[0] += result_num_rows;
     last_used_row[1] += result_num_rows;
 

@@ -253,6 +253,9 @@ public:
     /// The default implementation for constants would execute only one row and wrap the result into a constant,
     /// so `function_range_max_elements_in_block` would be checked against one row instead of the whole block.
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return false; }
+
+    /// For the same reason, the default implementation for replicated columns must not run it once per value.
+    [[nodiscard]] bool mustRunOnEveryRow() const override { return true; }
     [[nodiscard]] bool isSuitableForConstantFolding() const override { return false; }
     [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo &) const override { return true; }
@@ -351,6 +354,9 @@ public:
     /// The default implementation for constants would execute only one row and wrap the result into a constant,
     /// so `function_range_max_elements_in_block` would be checked against one row instead of the whole block.
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return false; }
+
+    /// For the same reason, the default implementation for replicated columns must not run it once per value.
+    [[nodiscard]] bool mustRunOnEveryRow() const override { return true; }
     [[nodiscard]] bool isSuitableForConstantFolding() const override { return false; }
     [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo &) const override { return true; }

@@ -1,3 +1,4 @@
+#include <Columns/ColumnBatch.h>
 #include <Columns/ColumnConst.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Columns/ColumnSparse.h>
@@ -143,19 +144,6 @@ void BlockNestedLoopBuildTransform::finishBuild()
 
 namespace
 {
-
-/// The tile's view of `column`: `indexes` picks one source row per candidate pair.
-ColumnPtr tileColumn(const ColumnPtr & column, const ColumnPtr & indexes)
-{
-    return column->index(*indexes, 0);
-}
-
-/// A side whose window is one row, as a constant: what that buys is what a function makes of a
-/// constant argument - a `LIKE` pattern compiled once for the tile rather than once per pair.
-ColumnPtr tileColumnFromSingleRow(const ColumnPtr & column, size_t row, size_t tile_rows)
-{
-    return ColumnConst::create(column->cut(row, 1)->convertToFullIfWrapped(), tile_rows);
-}
 
 size_t estimateRowBytes(const Columns & columns, size_t num_rows)
 {
@@ -454,18 +442,26 @@ size_t BlockNestedLoopProbeTransform::matchNextTile()
 
     Columns condition_inputs;
     condition_inputs.reserve(predicate.inputs.size());
+    ColumnBatch::Transform tile_probe([&](const ColumnPtr & column)
+    {
+        if (probe_window_is_range)
+            return column->cut(walk.probe_window_cursor, tile_probe_rows);
+        return column->index(*probe_tile, 0);
+    });
+    ColumnBatch::Transform tile_build([&](const ColumnPtr & column) { return column->index(*build_tile, 0); });
     for (const auto & source : predicate.inputs)
     {
         const bool from_probe = source.side == 0;
         const auto & column = from_probe ? walk.probe_columns[source.position] : block.columns[source.position];
-        if (from_probe && probe_window_is_range)
-            condition_inputs.push_back(tile_probe_rows == walk.probe_num_rows
-                ? column
-                : column->cut(walk.probe_window_cursor, tile_probe_rows));
+        if (from_probe && probe_window_is_range && tile_probe_rows == walk.probe_num_rows)
+            condition_inputs.push_back(column);
         else if (!from_probe && tile_is_single_build_row)
-            condition_inputs.push_back(tileColumnFromSingleRow(column, walk.build_row_cursor, tile_rows));
+        {
+            /// A constant build-side argument lets `LIKE` compile the pattern once per tile.
+            condition_inputs.push_back(ColumnConst::create(column->getFullRow(walk.build_row_cursor), tile_rows));
+        }
         else
-            condition_inputs.push_back(tileColumn(column, from_probe ? probe_tile : build_tile));
+            condition_inputs.push_back(from_probe ? tile_probe.apply(column) : tile_build.apply(column));
     }
 
     size_t num_rows = tile_rows;
@@ -668,8 +664,10 @@ Chunk BlockNestedLoopProbeTransform::takeMatchedRows()
     {
         auto indexes = ColumnUInt64::create();
         indexes->getData().insert(pending_probe_begin, pending_probe_begin + num_rows);
-        for (const auto & column : walk.probe_columns)
-            result.push_back(column->index(*indexes, 0));
+        Columns probe_part = walk.probe_columns;
+        ColumnBatch(probe_part).index(*indexes);
+        for (auto & column : probe_part)
+            result.push_back(std::move(column));
     }
 
     /// The pairs of one output chunk can span several stored blocks; each group is gathered from
@@ -693,30 +691,35 @@ Chunk BlockNestedLoopProbeTransform::takeMatchedRows()
     }
 
     const size_t num_build_columns = data->getHeader()->columns();
-    for (size_t i = 0; i < num_build_columns; ++i)
+    if (emitted_runs.size() == 1)
     {
-        MutableColumnPtr target;
-        for (size_t run_index = 0; run_index < emitted_runs.size(); ++run_index)
+        /// One group: the columns of its block that share indexes keep sharing them.
+        Columns build_part = emitted_runs.front().block->columns;
+        ColumnBatch(build_part).index(*emitted_run_indexes.front());
+        for (auto & column : build_part)
+            result.push_back(std::move(column));
+    }
+    else
+    {
+        for (size_t i = 0; i < num_build_columns; ++i)
         {
-            const auto & run = emitted_runs[run_index];
-            auto part = run.block->columns[i]->index(*emitted_run_indexes[run_index], 0);
-            if (emitted_runs.size() == 1)
+            MutableColumnPtr target;
+            for (size_t run_index = 0; run_index < emitted_runs.size(); ++run_index)
             {
-                result.push_back(std::move(part));
-                break;
+                const auto & run = emitted_runs[run_index];
+                auto part = run.block->columns[i]->index(*emitted_run_indexes[run_index], 0);
+                part = part->convertToFullColumnIfReplicated();
+                if (!target)
+                {
+                    target = data->getHeader()->getByPosition(i).type->createColumn();
+                    target->reserve(num_rows);
+                }
+                target->insertRangeFrom(*part, 0, part->size());
             }
 
-            part = part->convertToFullColumnIfReplicated();
-            if (!target)
-            {
-                target = data->getHeader()->getByPosition(i).type->createColumn();
-                target->reserve(num_rows);
-            }
-            target->insertRangeFrom(*part, 0, part->size());
+            if (target)
+                result.push_back(std::move(target));
         }
-
-        if (target)
-            result.push_back(std::move(target));
     }
 
     walk.matched_rows_offset += num_rows;
@@ -789,10 +792,9 @@ Chunk BlockNestedLoopProbeTransform::takeUnmatchedProbeRows()
     if (unmatched.empty())
         return {};
 
-    Columns result;
+    Columns result = walk.probe_columns;
+    ColumnBatch(result).index(*indexes);
     result.reserve(output_header->columns());
-    for (const auto & column : walk.probe_columns)
-        result.push_back(column->index(*indexes, 0));
 
     /// The default of the column type, which is NULL where `addToNullableIfNeeded` made the padded
     /// side's columns `Nullable` in the pre-join actions.
@@ -926,8 +928,10 @@ Chunk BlockNestedLoopUnmatchedBuildRowsTransform::generate()
         /// padded side's columns `Nullable` in the pre-join actions.
         for (size_t i = 0; i < num_probe_columns; ++i)
             result.push_back(createDefaultsColumn(header.getByPosition(i).type, unmatched.size()));
-        for (const auto & column : block->columns)
-            result.push_back(column->index(*indexes, 0));
+        Columns build_part = block->columns;
+        ColumnBatch(build_part).index(*indexes);
+        for (auto & column : build_part)
+            result.push_back(std::move(column));
 
         ProfileEvents::increment(ProfileEvents::JoinResultRowCount, unmatched.size());
 

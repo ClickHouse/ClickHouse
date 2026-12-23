@@ -13,7 +13,7 @@ SET max_block_size = 1024;
 
 -- RIGHT JOIN produces ColumnReplicated for the left-side columns.
 -- ORDER BY triggers MergingSortedAlgorithm to merge multiple streams.
--- The String column ensures isLazyReplicationUseful returns true.
+-- The String column ensures `ColumnReplicated::isUsefulFor` returns true.
 SELECT a.generate_series, b.generate_series, length(a.x)
 FROM (
     SELECT generate_series, repeat('x', generate_series % 100) AS x

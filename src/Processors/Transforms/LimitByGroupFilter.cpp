@@ -1,9 +1,11 @@
 #include <Processors/Transforms/LimitByGroupFilter.h>
+#include <base/scope_guard.h>
 
 #include <Columns/ColumnConst.h>
-#include <Columns/ColumnReplicated.h>
 #include <Columns/ColumnSparse.h>
 #include <Columns/ColumnsNumber.h>
+#include <Columns/ColumnsCommon.h>
+#include <Columns/IndexedBlockView.h>
 #include <Columns/replaceNegativeZeros.h>
 #include <Core/Block.h>
 #include <DataTypes/TypeTree.h>
@@ -18,11 +20,17 @@
 #include <Common/FailPoint.h>
 #include <Common/HashTable/KeysAndPackedString.h>
 #include <Common/HashTable/Prefetching.h>
+#include <Common/ProfileEvents.h>
 
 #include <algorithm>
 #include <limits>
 #include <type_traits>
 #include <variant>
+
+namespace ProfileEvents
+{
+extern const Event ReplicatedColumnsRepeatedRowsSkipped;
+}
 
 namespace DB
 {
@@ -518,26 +526,15 @@ bool LimitByGroupFilter::isExhausted() const
     return data->type == AggregatedDataVariants::Type::without_key && !group_counts.empty() && group_counts[0] >= group_limit_end;
 }
 
-void LimitByGroupFilter::dropRowsPastWindow(Chunk & chunk) const
+const IndexedValues * LimitByGroupFilter::getIndexedKeys(const Columns & columns) const
 {
-    /// A group of this chunk alone cannot have that many rows.
-    const size_t num_rows = chunk.getNumRows();
-    if (group_limit_end >= num_rows)
-        return;
-
-    const auto groups = groupRowsOfReplicatedColumns(chunk.getColumns(), num_rows, grouping_key_positions);
-    if (!groups || groups->num_groups == num_rows)
-        return;
-
-    auto columns = chunk.detachColumns();
-    const size_t rows_left = filterRowsOfGroups(columns, *groups, group_limit_end);
-    chunk.setColumns(std::move(columns), rows_left);
+    return data->takesIndexedKeys() ? indexed_keys.find(columns, grouping_key_positions) : nullptr;
 }
 
 void LimitByGroupFilter::prepareForInsert(Chunk & chunk) const
 {
-    dropRowsPastWindow(chunk);
-    materializeChunk(chunk, grouping_key_positions);
+    if (!getIndexedKeys(chunk.getColumns()))
+        materializeChunk(chunk, grouping_key_positions);
 }
 
 ColumnRawPtrs LimitByGroupFilter::getKeyColumns(const Columns & columns) const
@@ -576,8 +573,13 @@ size_t LimitByGroupFilter::estimateGrowthMemoryImpl(
 
 size_t LimitByGroupFilter::estimateGrowthMemory(const Chunk & chunk) const
 {
-    const size_t num_rows = chunk.getNumRows();
-    const auto key_columns = getKeyColumns(chunk.getColumns());
+    /// Each stored key position can add at most one group, however many rows read it.
+    const auto * values = getIndexedKeys(chunk.getColumns());
+    const size_t num_rows = values ? values->values.front()->size() : chunk.getNumRows();
+    const auto key_columns = values ? getRawColumnPointers(values->values) : getKeyColumns(chunk.getColumns());
+
+    /// Only bulk insertion caches the group number. Checked insertions probe one key at a time.
+    const size_t memo_growth = values ? data->indexedKeyMemo<AggregateDataPtr>().estimateLookupGrowth(num_rows) : 0;
     switch (data->type)
     {
         case AggregatedDataVariants::Type::EMPTY:
@@ -587,7 +589,12 @@ size_t LimitByGroupFilter::estimateGrowthMemory(const Chunk & chunk) const
             return group_counts.empty() ? sizeof(UInt64) : 0;
 #define M(NAME, IS_TWO_LEVEL) \
         case AggregatedDataVariants::Type::NAME: \
-            return estimateGrowthMemoryImpl(*data->NAME, key_columns, 0, num_rows);
+        { \
+            size_t growth = estimateGrowthMemoryImpl(*data->NAME, key_columns, 0, num_rows); \
+            if (common::addOverflow(growth, memo_growth, growth)) \
+                return std::numeric_limits<size_t>::max(); \
+            return growth; \
+        }
         APPLY_FOR_AGGREGATED_VARIANTS(M)
 #undef M
     }
@@ -632,9 +639,9 @@ size_t LimitByGroupFilter::estimateFilteringMemory(const Chunk & chunk) const
 /// `isCancelled` is polled every this many rows of the row loop below.
 constexpr UInt64 cancellation_check_batch_rows = 1024;
 
-template <bool checked_insertion, bool prefetch, typename Method>
-bool LimitByGroupFilter::consumeImpl(
-    Method & hash_method, const ColumnRawPtrs & grouping_key_columns, UInt64 row_count,
+template <bool checked_insertion, typename Method>
+bool LimitByGroupFilter::consumeKeys(
+    Method & hash_method, const ColumnRawPtrs & grouping_key_columns, const ColumnIndex * value_indexes, UInt64 row_count,
     const InsertionCheck * can_insert, UInt64 & processed_rows)
 {
     if constexpr (SetAggregationMethod<Method>)
@@ -646,136 +653,173 @@ bool LimitByGroupFilter::consumeImpl(
     }
     else
     {
-        typename Method::State state(grouping_key_columns, data->key_sizes, hash_method_context);
-        /// The loop reads these through locals: its stores into the table may alias the members, so the
-        /// members would be reloaded for every row.
-        Arena & pool = *data->aggregates_pool;
-        const IProcessor & processor = owner;
-
-        UInt64 current_run_start_row = 0;
-        /// If row 0 is in another group, it ends an empty run of group 0, which `processRun` leaves unchanged.
-        size_t current_run_group_idx = 0;
-
-        auto insert_group = [&](auto & emplace_result, size_t row) ALWAYS_INLINE
+        if constexpr (!checked_insertion && IndexedKeyAggregationMethod<Method>)
         {
-            /// Assign a stable index into `group_counts` to the grouping key just inserted. The key gets it
-            /// before anything that can throw; see `num_assigned_groups`.
-            const size_t group_idx = num_assigned_groups++;
-            emplace_result.setMapped(mappedFromGroupIndex(group_idx));
-            if (retains_fingerprints)
-                addGroupFingerprint(row, grouping_key_columns);
-            group_counts.push_back(0);
-            return group_idx;
-        };
-
-        FailPointInjection::pauseFailPoint(FailPoints::limit_by_transform_pause);
-
-        /// Constructing `PrefetchingHelper` starts its latency measurement, so the loop without prefetch must not construct one.
-        [[maybe_unused]] std::conditional_t<prefetch, PrefetchingHelper, std::monostate> prefetching;
-        [[maybe_unused]] size_t prefetch_look_ahead = PrefetchingHelper::getInitialLookAheadValue();
-
-        /// Checking for cancellation on every row costs an atomic load per row and, with clang-23, the registers
-        /// the row loop needs for its hash lookup; a batch of rows is processed in microseconds, so checking once
-        /// per batch loses nothing noticeable. The check sits in an outer loop rather than behind a mask test on
-        /// the row index: on AArch64 clang-23 keeps even that test and its branch in the row loop, which costs 20%.
-        for (UInt64 batch_start_row = 0, batch_end_row = 0; batch_start_row < row_count; batch_start_row = batch_end_row)
-        {
-            if (processor.isCancelled())
-                return false;
-
-            /// The mid-loop failpoint pauses before row 5. Row 5 starts a batch, so the row loop needs no test for it.
-            constexpr UInt64 mid_loop_pause_row = 5;
-            if (batch_start_row == mid_loop_pause_row)
-                FailPointInjection::pauseFailPoint(FailPoints::limit_by_transform_mid_loop_pause);
-
-            batch_end_row = std::min(
-                batch_start_row < mid_loop_pause_row ? mid_loop_pause_row : batch_start_row + cancellation_check_batch_rows, row_count);
-            for (UInt64 row_idx = batch_start_row; row_idx < batch_end_row; ++row_idx)
-            {
-                if constexpr (prefetch)
-                {
-                    if (row_idx == PrefetchingHelper::iterationsToMeasure())
-                        prefetch_look_ahead = prefetching.calcPrefetchLookAhead();
-                }
-
-                size_t row_group_idx = 0;
-                if constexpr (checked_insertion)
-                {
-                    auto find_result = state.findKey(hash_method.data, row_idx, pool);
-                    if (find_result.isFound())
-                        row_group_idx = groupIndexFromMapped(find_result.getMapped());
-                    else if ((*can_insert)(estimateGrowthMemoryImpl(hash_method, grouping_key_columns, row_idx, 1)))
-                    {
-                        auto key_emplace_result = state.emplaceKey(hash_method.data, row_idx, pool);
-                        chassert(key_emplace_result.isInserted());
-                        row_group_idx = insert_group(key_emplace_result, row_idx);
-                    }
-                    else
-                    {
-                        /// The rejected row is not counted; the runs before it are complete.
-                        if (row_idx > 0)
-                            processRun(current_run_start_row, row_idx - current_run_start_row, current_run_group_idx);
-                        processed_rows = row_idx;
-                        return true;
-                    }
-                }
-                else
-                {
-                    auto key_emplace_result = state.emplaceKey(hash_method.data, row_idx, pool);
-                    if (key_emplace_result.isInserted()) /// New grouping key
-                        row_group_idx = insert_group(key_emplace_result, row_idx);
-                    else /// Existing grouping key
-                    {
-                        row_group_idx = groupIndexFromMapped(key_emplace_result.getMapped());
-                        chassert(row_group_idx < group_counts.size());
-                    }
-                }
-
-                if (row_group_idx != current_run_group_idx) /// Local run ended
-                {
-                    /// A row inside a run finds the cell its run already loaded, so only a key change prefetches the rows ahead.
-                    if constexpr (prefetch)
-                    {
-                        if (row_idx + prefetch_look_ahead < row_count)
-                            hash_method.data.prefetch(state.getKeyHolder(row_idx + prefetch_look_ahead, pool));
-                    }
-
-                    processRun(current_run_start_row, row_idx - current_run_start_row, current_run_group_idx);
-                    current_run_group_idx = row_group_idx;
-                    current_run_start_row = row_idx;
-                }
-            }
+            if (value_indexes)
+                return consumeImpl<checked_insertion, false, /*memoize_positions=*/true>(
+                    hash_method, grouping_key_columns, value_indexes, row_count, can_insert, processed_rows);
         }
 
-        /// Flush the final run, which extends to the end of the chunk.
-        processRun(current_run_start_row, row_count - current_run_start_row, current_run_group_idx);
-        processed_rows = row_count;
-        return true;
+        chassert(checked_insertion || !value_indexes);
+        using State = typename Method::State;
+        if constexpr (!checked_insertion)
+        {
+            using KeyHolder = decltype(std::declval<State &>().getKeyHolder(0, std::declval<Arena &>()));
+            /// The key of a prefetched row is calculated twice, so it must be cheap to calculate.
+            /// A `LowCardinality` key keeps the plain loop: a single column reaches the table once per dictionary position,
+            /// and a fixed-size key that contains one is rebuilt through the dictionary.
+            if constexpr (State::has_cheap_key_calculation && !Method::low_cardinality_optimization
+                          && !requires { requires Method::has_low_cardinality; }
+                          && requires(const typename Method::Data & table, KeyHolder key_holder) { table.prefetch(std::move(key_holder)); })
+            {
+                /// A table that fits in L2 gains nothing from the prefetch.
+                if (hash_method.data.getBufferSizeInBytes() > getL2CacheSize())
+                    return consumeImpl<checked_insertion, true>(hash_method, grouping_key_columns, value_indexes, row_count, can_insert, processed_rows);
+            }
+        }
+        return consumeImpl<checked_insertion, false>(hash_method, grouping_key_columns, value_indexes, row_count, can_insert, processed_rows);
     }
 }
 
-template <bool checked_insertion, typename Method>
-bool LimitByGroupFilter::consume(
-    Method & hash_method, const ColumnRawPtrs & grouping_key_columns, UInt64 row_count,
-    const InsertionCheck * can_insert, UInt64 & processed_rows)
+template <bool checked_insertion, bool prefetch, bool memoize_positions, typename Method>
+bool LimitByGroupFilter::consumeImpl(
+    Method & hash_method, const ColumnRawPtrs & grouping_key_columns, const ColumnIndex * value_indexes,
+    UInt64 row_count, const InsertionCheck * can_insert, UInt64 & processed_rows)
 {
-    if constexpr (!checked_insertion && !SetAggregationMethod<Method>)
+    /// A local hash method state lets the compiler keep the last key and its group
+    /// in registers across lookups.
+    auto state = [&]
     {
-        using State = typename Method::State;
-        using KeyHolder = decltype(std::declval<State &>().getKeyHolder(0, std::declval<Arena &>()));
-        /// The key of a prefetched row is calculated twice, so it must be cheap to calculate.
-        /// A `LowCardinality` key keeps the plain loop: a single column reaches the table once per dictionary position,
-        /// and a fixed-size key that contains one is rebuilt through the dictionary.
-        if constexpr (State::has_cheap_key_calculation && !Method::low_cardinality_optimization
-                      && !requires { requires Method::has_low_cardinality; }
-                      && requires(const typename Method::Data & table, KeyHolder key_holder) { table.prefetch(std::move(key_holder)); })
+        if constexpr (memoize_positions)
         {
-            /// A table that fits in L2 gains nothing from the prefetch.
-            if (hash_method.data.getBufferSizeInBytes() > getL2CacheSize())
-                return consumeImpl<checked_insertion, true>(hash_method, grouping_key_columns, row_count, can_insert, processed_rows);
+            /// Group indexes stay valid as the table grows, so repeated positions can reuse them.
+            return IndexedKeyStateOf<Method>(
+                &data->indexedKeyMemo<typename Method::Mapped>(), /*memoizes=*/true, grouping_key_columns,
+                *value_indexes, data->key_sizes, hash_method_context);
+        }
+        else
+        {
+            const bool skips_rows = checked_insertion && value_indexes;
+            return typename Method::State(
+                grouping_key_columns, data->key_sizes, hash_method_context,
+                {.skips_rows = skips_rows, .asks_few_rows = skips_rows});
+        }
+    }();
+    SCOPE_EXIT({
+        if constexpr (memoize_positions)
+            ProfileEvents::increment(ProfileEvents::ReplicatedColumnsRepeatedRowsSkipped, state.getRowsWithoutLookup());
+    });
+
+    /// The loop reads these through locals: its stores into the table may alias the members, so the
+    /// members would be reloaded for every row.
+    Arena & pool = *data->aggregates_pool;
+    const IProcessor & processor = owner;
+
+    UInt64 current_run_start_row = 0;
+    /// If row 0 is in another group, it ends an empty run of group 0, which `processRun` leaves unchanged.
+    size_t current_run_group_idx = 0;
+
+    auto insert_group = [&](auto & emplace_result, size_t key_row) ALWAYS_INLINE
+    {
+        /// Assign a stable index into `group_counts` to the grouping key just inserted. The key gets it
+        /// before anything that can throw; see `num_assigned_groups`.
+        const size_t group_idx = num_assigned_groups++;
+        emplace_result.setMapped(mappedFromGroupIndex(group_idx));
+        if (retains_fingerprints)
+        {
+            /// Only the memoizing state translates the row passed to `emplaceKey` internally.
+            if constexpr (memoize_positions)
+                key_row = state.getPositionAt(key_row);
+            addGroupFingerprint(key_row, grouping_key_columns);
+        }
+        group_counts.push_back(0);
+        return group_idx;
+    };
+
+    FailPointInjection::pauseFailPoint(FailPoints::limit_by_transform_pause);
+
+    /// Constructing `PrefetchingHelper` starts its latency measurement, so the loop without prefetch must not construct one.
+    [[maybe_unused]] std::conditional_t<prefetch, PrefetchingHelper, std::monostate> prefetching;
+    [[maybe_unused]] size_t prefetch_look_ahead = PrefetchingHelper::getInitialLookAheadValue();
+
+    /// Checking for cancellation on every row costs an atomic load per row and, with clang-23, the registers
+    /// the row loop needs for its hash lookup; a batch of rows is processed in microseconds, so checking once
+    /// per batch loses nothing noticeable. The check sits in an outer loop rather than behind a mask test on
+    /// the row index: on AArch64 clang-23 keeps even that test and its branch in the row loop, which costs 20%.
+    for (UInt64 batch_start_row = 0, batch_end_row = 0; batch_start_row < row_count; batch_start_row = batch_end_row)
+    {
+        if (processor.isCancelled())
+            return false;
+
+        /// The mid-loop failpoint pauses before row 5. Row 5 starts a batch, so the row loop needs no test for it.
+        constexpr UInt64 mid_loop_pause_row = 5;
+        if (batch_start_row == mid_loop_pause_row)
+            FailPointInjection::pauseFailPoint(FailPoints::limit_by_transform_mid_loop_pause);
+
+        batch_end_row = std::min(
+            batch_start_row < mid_loop_pause_row ? mid_loop_pause_row : batch_start_row + cancellation_check_batch_rows, row_count);
+        for (UInt64 row_idx = batch_start_row; row_idx < batch_end_row; ++row_idx)
+        {
+            if constexpr (prefetch)
+            {
+                if (row_idx == PrefetchingHelper::iterationsToMeasure())
+                    prefetch_look_ahead = prefetching.calcPrefetchLookAhead();
+            }
+
+            size_t row_group_idx = 0;
+            if constexpr (checked_insertion)
+            {
+                const size_t position = value_indexes ? value_indexes->getIndexAt(row_idx) : row_idx;
+                auto find_result = state.findKey(hash_method.data, position, pool);
+                if (find_result.isFound())
+                    row_group_idx = groupIndexFromMapped(find_result.getMapped());
+                else if ((*can_insert)(estimateGrowthMemoryImpl(hash_method, grouping_key_columns, position, 1)))
+                {
+                    auto key_emplace_result = state.emplaceKey(hash_method.data, position, pool);
+                    chassert(key_emplace_result.isInserted());
+                    row_group_idx = insert_group(key_emplace_result, position);
+                }
+                else
+                {
+                    /// The rejected row is not counted; the runs before it are complete.
+                    if (row_idx > 0)
+                        processRun(current_run_start_row, row_idx - current_run_start_row, current_run_group_idx);
+                    processed_rows = row_idx;
+                    return true;
+                }
+            }
+            else
+            {
+                auto key_emplace_result = state.emplaceKey(hash_method.data, row_idx, pool);
+                if (key_emplace_result.isInserted()) /// New grouping key
+                    row_group_idx = insert_group(key_emplace_result, row_idx);
+                else /// Existing grouping key
+                {
+                    row_group_idx = groupIndexFromMapped(key_emplace_result.getMapped());
+                    chassert(row_group_idx < group_counts.size());
+                }
+            }
+
+            if (row_group_idx != current_run_group_idx) /// Local run ended
+            {
+                /// A row inside a run finds the cell its run already loaded, so only a key change prefetches the rows ahead.
+                if constexpr (prefetch)
+                {
+                    if (row_idx + prefetch_look_ahead < row_count)
+                        hash_method.data.prefetch(state.getKeyHolder(row_idx + prefetch_look_ahead, pool));
+                }
+
+                processRun(current_run_start_row, row_idx - current_run_start_row, current_run_group_idx);
+                current_run_group_idx = row_group_idx;
+                current_run_start_row = row_idx;
+            }
         }
     }
-    return consumeImpl<checked_insertion, false>(hash_method, grouping_key_columns, row_count, can_insert, processed_rows);
+
+    /// Flush the final run, which extends to the end of the chunk.
+    processRun(current_run_start_row, row_count - current_run_start_row, current_run_group_idx);
+    processed_rows = row_count;
+    return true;
 }
 
 Chunk LimitByGroupFilter::filterImpl(Chunk chunk, const InsertionCheck * can_insert, UInt64 & processed_rows)
@@ -785,13 +829,8 @@ Chunk LimitByGroupFilter::filterImpl(Chunk chunk, const InsertionCheck * can_ins
     /// can call again with the next chunk, so always start from an empty buffer.
     output_slices.clear();
 
-    /// The number of processed rows is about the chunk of the caller, and the chunk of a checked insertion
-    /// is prepared: `prepareForInsert` has dropped the rows past the windows already.
-    processed_rows = chunk.getNumRows();
-    if (!can_insert)
-        dropRowsPastWindow(chunk);
-
     const UInt64 row_count = chunk.getNumRows();
+    processed_rows = row_count;
     if (row_count == 0)
         return chunk;
 
@@ -811,30 +850,37 @@ Chunk LimitByGroupFilter::filterImpl(Chunk chunk, const InsertionCheck * can_ins
     }
     else
     {
+        /// When the grouping keys share indexes, prepare their stored values once.
+        /// `consumeKeys` still visits rows in order to enforce the limit within each group.
+        const auto * indexed = getIndexedKeys(chunk_columns);
+        SCOPE_EXIT({ indexed_keys.clear(); });
+
         Columns normalized_grouping_key_columns;
         normalized_grouping_key_columns.reserve(grouping_key_positions.size());
         ColumnRawPtrs grouping_key_columns;
         grouping_key_columns.reserve(grouping_key_positions.size());
-        for (size_t position : grouping_key_positions)
+        for (size_t i = 0; i < grouping_key_positions.size(); ++i)
         {
-            normalized_grouping_key_columns.push_back(removeSpecialRepresentations(chunk_columns[position]->convertToFullColumnIfConst()));
+            const ColumnPtr & key = indexed ? indexed->values[i] : chunk_columns[grouping_key_positions[i]];
+            normalized_grouping_key_columns.push_back(removeSpecialRepresentations(key->convertToFullColumnIfConst()));
             grouping_key_columns.push_back(normalized_grouping_key_columns.back().get());
         }
 
         /// Hash tables compare floating point keys bitwise, but `-0.` is equal to `0.`.
         replaceNegativeZeros(grouping_key_columns, normalized_grouping_key_columns);
 
-        /// `consumeImpl` maps rows to groups and splits the chunk into runs. The table is of the method that
+        /// `consumeKeys` maps rows to groups and splits the chunk into runs. The table is of the method that
         /// `chooseMethod` returned and stays of it: single-level and not of `Aggregator::mergeBlocks`, so the row
         /// loops are not compiled for the other variants.
+        const ColumnIndex * value_indexes = indexed ? &indexed->indexes : nullptr;
         bool completed = true;
         switch (data->type)
         {
 #define M(NAME) \
             case AggregatedDataVariants::Type::NAME: \
                 completed = can_insert \
-                    ? consume<true>(*data->NAME, grouping_key_columns, row_count, can_insert, processed_rows) \
-                    : consume<false>(*data->NAME, grouping_key_columns, row_count, can_insert, processed_rows); \
+                    ? consumeKeys<true>(*data->NAME, grouping_key_columns, value_indexes, row_count, can_insert, processed_rows) \
+                    : consumeKeys<false>(*data->NAME, grouping_key_columns, value_indexes, row_count, can_insert, processed_rows); \
                 break;
             APPLY_FOR_VARIANTS_SINGLE_LEVEL_AGGREGATING_ROWS(M)
 #undef M
@@ -851,7 +897,7 @@ Chunk LimitByGroupFilter::filterImpl(Chunk chunk, const InsertionCheck * can_ins
     if (output_slices.empty())
         return chunk;
 
-    materializeSlicesIntoChunk(chunk, std::move(chunk_columns), row_count, output_slices);
+    materializeSlicesIntoChunk(chunk, std::move(chunk_columns), output_slices);
     return chunk;
 }
 

@@ -28,7 +28,7 @@ void SaveSubqueryResultToBufferTransform::transform(Chunk & chunk)
         columns_to_save.push_back(chunk.getColumns()[index]);
 
     Chunk chunk_to_save(std::move(columns_to_save), chunk.getNumRows());
-    compactReplicatedColumns(chunk_to_save);
+    chunk_to_save.compactReplicatedColumns();
     chunk_buffer->append(std::move(chunk_to_save));
 }
 

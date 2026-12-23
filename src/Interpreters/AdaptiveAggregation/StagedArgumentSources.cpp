@@ -6,43 +6,59 @@
 #include <Columns/ColumnSparse.h>
 #include <Common/typeid_cast.h>
 #include <Interpreters/AdaptiveAggregation/AdaptiveMissBatch.h>
+#include <Interpreters/PreparedAggregateInputs.h>
 
 namespace DB
 {
 
-VectorWithMemoryTracking<const IColumn *> argumentColumnsByPosition(
-    const ColumnNumbersList & aggregates_positions, const Aggregator::AggregateFunctionInstruction * aggregate_instructions)
-{
-    VectorWithMemoryTracking<const IColumn *> columns;
-    for (size_t i = 0; i < aggregates_positions.size(); ++i)
-    {
-        for (size_t j = 0; j < aggregates_positions[i].size(); ++j)
-        {
-            const size_t position = aggregates_positions[i][j];
-            if (columns.size() <= position)
-                columns.resize(position + 1);
-            const IColumn *& column = columns[position];
-            if (!column || column->isSparse())
-                column = aggregate_instructions[i].arguments[j];
-        }
-    }
-    return columns;
-}
-
 StagedArgumentSources::StagedArgumentSources(
-    const AdaptiveArgumentLayout & layout, const AdaptiveMissBatch & misses, std::span<const IColumn * const> columns)
+    const AdaptiveArgumentLayout & layout, const AdaptiveMissBatch & misses, std::span<const PreparedAggregateArgument> columns)
     : sources(layout.num_positions)
     , value_rows(layout.num_positions)
 {
     chassert(!misses.empty());
+    /// Two fields can share a row mapping only if they also read the same slot. For example, the
+    /// rows selected by `min` and `max` can differ even when both read the same dictionary.
+    struct Mapping
+    {
+        const IColumn * indexes;
+        const UInt32 * slot_rows;
+        const UInt32 * rows;
+    };
+    VectorWithMemoryTracking<Mapping> mappings;
+    const auto set_source = [&](size_t position, size_t staged_position, const UInt32 * slot_rows)
+    {
+        const auto & input = columns[position];
+        auto & source = sources[staged_position];
+        source = {input.column, slot_rows};
+        if (!input.indexes)
+            return;
+
+        const auto * indexes = input.indexes->getIndexes().get();
+        for (const auto & mapping : mappings)
+        {
+            if (mapping.indexes == indexes && mapping.slot_rows == slot_rows)
+            {
+                source.rows = mapping.rows;
+                return;
+            }
+        }
+        auto & rows = value_rows[staged_position];
+        rows.resize(misses.size());
+        const ColumnIndexView value_of(*input.indexes);
+        for (size_t i = 0; i < misses.size(); ++i)
+            rows[i] = static_cast<UInt32>(value_of[slot_rows[i]]);
+        source.rows = rows.data();
+        mappings.push_back({indexes, slot_rows, source.rows});
+    };
     for (const auto & field : layout.fixed_fields)
-        sources[field.position] = {columns[field.position], misses.slotRows(field.slot)};
+        set_source(field.position, field.position, misses.slotRows(field.slot));
     for (const auto & field : layout.variable_fields)
-        sources[field.position] = {columns[field.position], misses.slotRows(field.slot)};
+        set_source(field.position, field.position, misses.slotRows(field.slot));
     for (const auto & sharing : layout.sharing_slots)
         for (const auto * slot_fields : {&sharing.fixed_fields, &sharing.variable_fields})
             for (const auto & field : *slot_fields)
-                sources[field.staged_position] = {columns[field.position], misses.slotRows(sharing.slot)};
+                set_source(field.position, field.staged_position, misses.slotRows(sharing.slot));
 
     /// Only the records before `AdaptiveMissBatch::recordsWithSlotRows` may have moved a slot, so only they
     /// can diverge.

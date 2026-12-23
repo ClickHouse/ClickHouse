@@ -36,8 +36,24 @@ struct JoinOnKeyColumns
     /// Only rows where mask == true can be joined
     JoinCommon::JoinMask join_mask_column;
 
+    /// With `key_value_indexes`, `key_columns` and `null_map` have one entry per
+    /// stored position. Keys `[Rome, Paris, Rome, Paris]` can use values `[Paris, Rome]`
+    /// with indexes `[1, 0, 1, 0]`. `JoinProbe::ValuesLookup` probes `Rome` once and
+    /// reuses the match for rows 0 and 2. The `ON` mask still applies to each row.
+    /// Only enable this layout for probes that understand the mapping
+    /// (see `HashJoin::probeReadsReplicatedKeys`).
+    std::optional<ColumnIndex> key_value_indexes;
+
     JoinOnKeyColumns(
-        const ScatteredBlock & block, const Names & key_names_, const String & cond_column_name, bool keep_lowcardinality = false);
+        const ScatteredBlock & block,
+        const Names & key_names_,
+        const String & cond_column_name,
+        bool keep_lowcardinality = false,
+        bool reads_replicated_keys = false);
+
+    /// Treat the stored positions as the input rows for the hash table probe.
+    /// Keep the null map but apply the original `ON` mask later, in logical row order.
+    [[nodiscard]] JoinOnKeyColumns ofValues() const;
 
     /// A row with a NULL key and a row filtered out by the ON-section mask have the same
     /// effect - the row matches nothing - so the probe loop needs a single skip byte per
@@ -45,7 +61,8 @@ struct JoinOnKeyColumns
     /// 1 = skip). Without an ON-section condition it returns the null map itself, with no
     /// copy, or nullptr when the keys are not nullable either: then no row is skipped.
     /// With a condition it fills `buffer` with the merged null-and-mask bytes of every
-    /// row of the block.
+    /// row of the block. For indexed keys, the probe of `ofValues` handles the null map
+    /// and only the mask remains to check when replaying matches.
     const UInt8 * buildRowSkipData(IColumn::Filter & buffer) const;
 };
 

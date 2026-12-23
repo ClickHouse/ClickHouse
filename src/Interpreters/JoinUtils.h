@@ -139,7 +139,6 @@ Columns materializeColumns(const Block & block, const Names & names);
 /// for the probe side of single-LowCardinality-column joins, whose key getter consumes the dictionary.
 Columns materializeColumnsKeepLowCardinality(const Block & block, const Names & names);
 ColumnRawPtrs materializeColumnsInplace(Block & block, const Names & names);
-ColumnRawPtrs getRawPointers(const Columns & columns);
 void restoreLowCardinalityInplace(Block & block, const Names & lowcard_keys);
 
 ColumnRawPtrs extractKeysForJoin(const Block & block_keys, const Names & key_names_right);

@@ -428,7 +428,10 @@ bool GraceHashJoin::addBlockToJoin(const Block & block, size_t /*num_rows*/, Joi
     if (stop_after_current_bucket)
         return false;
 
-    Block materialized = materializeBlock(block);
+    /// Scatter the indexes and share the values across buckets. Each bucket drops
+    /// unused values when the join stores it in memory or writes it to disk.
+    Block materialized = block;
+    materializeBlockKeepingReplicatedInplace(materialized);
     if (join_bloom_filter)
         join_bloom_filter->insert(materialized);
     addBlockToJoinImpl(std::move(materialized), context);
@@ -574,7 +577,7 @@ JoinResultPtr GraceHashJoin::joinBlock(Block block)
     if (block.rows() == 0)
         return hash_join->joinBlock(block);
 
-    materializeBlockInplace(block);
+    materializeBlockKeepingReplicatedInplace(block);
 
     /// number of buckets doesn't change after right table is split to buckets, i.e. read-only access to buckets
     /// so, no need to copy buckets here
@@ -1090,7 +1093,9 @@ bool GraceHashJoin::hasRightRowsWithoutKeys(const Block & block) const
 
     for (const auto & name : right_key_names)
     {
-        const ColumnPtr column = block.getByName(name).column->convertToFullColumnIfConst();
+        /// The check needs one null flag per right row. Expand a replicated key first
+        /// because its stored null map has one flag per position.
+        const ColumnPtr column = block.getByName(name).column->convertToFullColumnIfConst()->convertToFullColumnIfReplicated();
         if (const auto * nullable = checkAndGetColumn<ColumnNullable>(column.get()))
         {
             /// A column without a null map has no NULLs.

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Columns/ColumnBatch.h>
 #include <Columns/ColumnsNumber.h>
 #include <Columns/ColumnReplicated.h>
 #include <Core/Block.h>
@@ -306,11 +307,7 @@ struct ScatteredBlock : private boost::noncopyable
         if (selector.isContinuousRange())
         {
             const auto range = selector.getRange();
-            auto columns = block.getColumns();
-            transformColumnsWithSharedIndex(
-                columns,
-                [&](const ColumnPtr & col) { return col->cut(range.first, range.second - range.first); });
-            block.setColumns(columns);
+            block.cut(range.first, range.second - range.first);
             selector = Selector(block.rows());
             return;
         }
@@ -342,14 +339,10 @@ private:
     void applyIndexes(ColumnPtr indexes, bool lazy)
     {
         auto columns = block.getColumns();
-        auto select = [&](const ColumnPtr & col) { return col->index(*indexes, /*limit*/ 0); };
-        transformColumnsWithSharedIndex(columns, select, [&](ColumnPtr & col)
-        {
-            if (lazy && !col->isConst())
-                col = ColumnReplicated::create(col, indexes);
-            else
-                col = select(col);
-        });
+        if (lazy)
+            ColumnBatch(columns).indexLazily(indexes);
+        else
+            ColumnBatch(columns).index(*indexes);
         block.setColumns(columns);
         selector = Selector(block.rows());
     }

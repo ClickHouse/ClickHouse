@@ -235,24 +235,8 @@ FractionalOffsetTransform::Status FractionalOffsetTransform::pushData()
 
 void FractionalOffsetTransform::splitChunk(Chunk & current_chunk) const
 {
-    /// return a piece of the block
-
-    UInt64 num_rows = current_chunk.getNumRows();
-    UInt64 num_columns = current_chunk.getNumColumns();
-
-    /// [....(.....]
-    /// <----------> num_rows
-    /// <---> offset
-
-    chassert(offset < num_rows);
-
-    UInt64 length = num_rows - offset;
-    auto columns = current_chunk.detachColumns();
-
-    for (UInt64 i = 0; i < num_columns; ++i)
-        columns[i] = columns[i]->cut(offset, length);
-
-    current_chunk.setColumns(std::move(columns), length);
+    chassert(offset < current_chunk.getNumRows());
+    current_chunk.cut(offset, current_chunk.getNumRows() - offset);
 }
 
 }

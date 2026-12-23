@@ -18,6 +18,7 @@
 namespace DB
 {
 
+class ColumnIndex;
 class IColumn;
 
 /// The most ordering groups whose best rows a record keeps (see `AdaptiveRowSelection`). The kernel compares
@@ -151,12 +152,14 @@ public:
     /// counted from row 0.
     static constexpr size_t chunk_rows = 1024;
 
-    /// Starts a block: the ranks are those of the rows from `row_begin_` to `row_end_` of `column_`, an
-    /// instance of `ordering_`. The caller guarantees that both outlive the block.
-    void startBlock(const AdaptiveRowSelection::OrderingColumn & ordering_, const IColumn & column_, size_t row_begin_, size_t row_end_)
+    /// The ordering column and any indexes into its values must outlive the block.
+    void startBlock(
+        const AdaptiveRowSelection::OrderingColumn & ordering_, const IColumn & column_, const ColumnIndex * value_indexes_,
+        size_t row_begin_, size_t row_end_)
     {
         ordering = &ordering_;
         column = &column_;
+        value_indexes = value_indexes_;
         row_end = row_end_;
         ranked_end = row_begin_;
         ranked_chunks.clear();
@@ -199,6 +202,7 @@ private:
 
     const AdaptiveRowSelection::OrderingColumn * ordering = nullptr;
     const IColumn * column = nullptr;
+    const ColumnIndex * value_indexes = nullptr;
     size_t row_end = 0;
     /// The rows of the block before `ranked_end` are ranked, and so are the rows of the chunks that
     /// `ranked_chunks` marks.

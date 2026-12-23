@@ -2757,7 +2757,7 @@ void Reader::chooseColumnDecodedAsReplicated(FileSteps & file_steps)
     if (columns_cache_writes_possible && columns_cache_identities.at(pc.idx_in_output_block) != 0)
         return;
     if (file_steps.first_step_to_calculate.at(output_info.primitive_start) == steps.size() && !pc.output_nullable && !pc.group_nullable
-        && pc.levels.back().rep == 0 && isLazyReplicationUseful(pc.decoded_type->createColumn()))
+        && pc.levels.back().rep == 0 && ColumnReplicated::isUsefulFor(*pc.decoded_type->createColumn()))
     {
         file_steps.decode_dictionary_as_replicated = &pc;
         for (const auto & node : steps.back().actions->getActionsDAG().getNodes())

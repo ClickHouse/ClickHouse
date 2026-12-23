@@ -14,6 +14,7 @@
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnNullable.h>
+#include <Columns/ColumnReplicated.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnsNumber.h>
 #include <Columns/replaceNegativeZeros.h>
@@ -1559,8 +1560,27 @@ ColumnPtr RuntimeFilter::find(const ColumnWithTypeAndName & values) const
     if (evaluation_state.shouldSkip(rows_in_block))
         return DataTypeUInt8().createColumnConst(rows_in_block, true);
 
+    std::optional<ColumnWithTypeAndName> stored_keys;
+    ColumnPtr indexes;
+    if (const auto * replicated = typeid_cast<const ColumnReplicated *>(values.column.get()))
+    {
+        /// An unused value could fail a cast. Only probe positions referenced by this block.
+        auto compact = replicated->buildCompaction();
+        stored_keys.emplace(compact.apply(replicated->getNestedColumn()), values.type, values.name);
+        indexes = std::move(compact.compact_indexes);
+    }
+
+    const auto & keys = stored_keys ? *stored_keys : values;
     std::optional<size_t> rows_passed;
-    auto result = std::visit([&](const auto & filter) -> ColumnPtr { return filter.find(values, rows_passed); }, data.filter);
+    auto result = std::visit([&](const auto & filter) -> ColumnPtr { return filter.find(keys, rows_passed); }, data.filter);
+    if (indexes)
+    {
+        /// Count the expanded mask. For indexes `[1, 0, 1, 1]` and mask `[0, 1]`,
+        /// one stored position passes but three of the four logical rows pass.
+        result = result->index(*indexes, 0);
+        rows_passed.reset();
+    }
+
     evaluation_state.updateStats(rows_in_block, rows_passed ? *rows_passed : countPassedStats(result));
     return result;
 }

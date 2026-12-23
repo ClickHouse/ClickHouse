@@ -2,6 +2,7 @@
 
 #include <algorithm>
 
+#include <Columns/ColumnIndex.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnSparse.h>
 #include <Columns/ColumnString.h>
@@ -31,30 +32,36 @@ bool AdaptiveRowArguments::comparesType(const IDataType & type)
     return isString(type) || type.isValueUnambiguouslyRepresentedInFixedSizeContiguousMemoryRegion();
 }
 
-void AdaptiveRowArguments::addColumn(const IColumn & column)
+void AdaptiveRowArguments::addColumn(const IColumn & column, const ColumnIndex * indexes)
 {
-    if (std::ranges::find(added_columns, &column) != added_columns.end())
+    /// Two arguments can share their stored values while reading different rows.
+    const auto input = std::pair{&column, indexes};
+    if (std::ranges::find(added_columns, input) != added_columns.end())
         return;
-    added_columns.push_back(&column);
-    addParts(column, /*value_rows=*/nullptr);
+    added_columns.push_back(input);
+
+    const auto * sparse = typeid_cast<const ColumnSparse *>(&column);
+    if (!sparse && !indexes)
+    {
+        addParts(column, nullptr);
+        return;
+    }
+
+    chassert(!sparse || !indexes);
+    if (used_indirect_rows == indirect_rows.size())
+        indirect_rows.emplace_back();
+    IndirectRows & rows = indirect_rows[used_indirect_rows++];
+    rows.column = sparse;
+    rows.indexes = indexes;
+    /// The indexes take their final place now, so that the parts may point to them through the block.
+    rows.value_rows.resize(row_end);
+    prepared_end = row_begin;
+    addParts(sparse ? sparse->getValuesColumn() : column, rows.value_rows.data());
 }
 
 void AdaptiveRowArguments::addParts(const IColumn & column, const UInt32 * value_rows)
 {
-    if (const auto * sparse = typeid_cast<const ColumnSparse *>(&column))
-    {
-        /// The instructions keep only a top-level column sparse, so the values of a sparse column are full.
-        chassert(!value_rows);
-        if (used_sparse_rows == sparse_rows.size())
-            sparse_rows.emplace_back();
-        SparseRows & rows = sparse_rows[used_sparse_rows++];
-        rows.column = sparse;
-        /// The indexes take their final place now, so that the parts may point to them through the block.
-        rows.value_rows.resize(row_end);
-        prepared_end = row_begin;
-        addParts(sparse->getValuesColumn(), rows.value_rows.data());
-    }
-    else if (const auto * nullable = typeid_cast<const ColumnNullable *>(&column))
+    if (const auto * nullable = typeid_cast<const ColumnNullable *>(&column))
     {
         /// A column without a null map has no NULLs, so its values alone tell its rows apart.
         if (const auto * null_map = nullable->tryGetNullMapColumn())
@@ -85,7 +92,7 @@ void AdaptiveRowArguments::addParts(const IColumn & column, const UInt32 * value
 void AdaptiveRowArguments::addPart(const Part & part, const UInt32 * value_rows)
 {
     if (value_rows)
-        sparse_parts.push_back({.values = part, .value_rows = value_rows});
+        indirect_parts.push_back({.values = part, .value_rows = value_rows});
     else
         parts.push_back(part);
 }
@@ -126,19 +133,28 @@ void AdaptiveRowArguments::markRepeatedRows(size_t begin, size_t end, UInt8 * ma
                 first_marks[i - first] &= part.equal(i, i - 1);
         }
     }
-    for (const SparsePart & part : sparse_parts)
+    for (const IndirectPart & part : indirect_parts)
     {
         for (size_t i = first; i < end; ++i)
             first_marks[i - first] &= part.values.equal(part.value_rows[i], part.value_rows[i - 1]);
     }
 }
 
-void AdaptiveRowArguments::prepareSparseRows(size_t end)
+void AdaptiveRowArguments::prepareIndirectRows(size_t end)
 {
-    for (size_t i = 0; i < used_sparse_rows; ++i)
+    for (size_t i = 0; i < used_indirect_rows; ++i)
     {
-        UInt32 * value_rows = sparse_rows[i].value_rows.data();
-        auto iterator = sparse_rows[i].column->getIterator(prepared_end);
+        UInt32 * value_rows = indirect_rows[i].value_rows.data();
+        if (const auto * indexes = indirect_rows[i].indexes)
+        {
+            indexes->visitIndexes([&](const auto & positions)
+            {
+                for (size_t row = prepared_end; row < end; ++row)
+                    value_rows[row] = static_cast<UInt32>(positions[row]);
+            });
+            continue;
+        }
+        auto iterator = indirect_rows[i].column->getIterator(prepared_end);
         for (size_t row = prepared_end; row < end; ++row, ++iterator)
             value_rows[row] = static_cast<UInt32>(iterator.getValueIndex());
     }

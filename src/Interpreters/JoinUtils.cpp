@@ -3,6 +3,7 @@
 #include <Interpreters/JoinOperator.h>
 #include <Interpreters/MergeJoin.h>
 
+#include <Columns/ColumnBatch.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnReplicated.h>
@@ -582,17 +583,6 @@ Columns materializeColumnsKeepLowCardinality(const Block & block, const Names & 
     return materialized;
 }
 
-ColumnRawPtrs getRawPointers(const Columns & columns)
-{
-    ColumnRawPtrs ptrs;
-    ptrs.reserve(columns.size());
-
-    for (const auto & column : columns)
-        ptrs.push_back(column.get());
-
-    return ptrs;
-}
-
 void restoreLowCardinalityInplace(Block & block, const Names & lowcard_keys)
 {
     for (const auto & column_name : lowcard_keys)
@@ -838,15 +828,11 @@ static Blocks scatterBlockByHashImpl(const Strings & key_columns_names, const Bl
         result.emplace_back(block.cloneEmpty());
     }
 
-    for (size_t i = 0; i < num_cols; ++i)
-    {
-        auto dispatched_columns = block.getByPosition(i).column->scatter(num_shards, selector);
-        chassert(result.size() == dispatched_columns.size());
-        for (size_t block_index = 0; block_index < num_shards; ++block_index)
-        {
-            result[block_index].getByPosition(i).column = std::move(dispatched_columns[block_index]);
-        }
-    }
+    /// Split shared indexes once per partition and keep the stored values shared across partitions.
+    auto parts = ColumnBatch::scatter(block.getColumns(), num_shards, selector);
+    for (size_t block_index = 0; block_index < num_shards; ++block_index)
+        for (size_t i = 0; i < num_cols; ++i)
+            result[block_index].getByPosition(i).column = std::move(parts[block_index][i]);
     return result;
 }
 

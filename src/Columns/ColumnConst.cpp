@@ -26,38 +26,40 @@ extern const int NOT_IMPLEMENTED;
 extern const int SIZES_OF_COLUMNS_DOESNT_MATCH;
 }
 
+namespace
+{
+
+/// A `ColumnConst` hides its nested representation from `isSparse` and `isReplicated`.
+/// Keep the same invariant when replacing the value as when constructing the column.
+ColumnPtr singleValue(ColumnPtr value)
+{
+    /// Squash Const of Const. An inner constant can represent any number of rows.
+    while (const auto * constant = typeid_cast<const ColumnConst *>(value.get()))
+        value = constant->getDataColumnPtr();
+
+    if (value->size() != 1)
+        throw Exception(ErrorCodes::SIZES_OF_COLUMNS_DOESNT_MATCH,
+                        "Incorrect size of nested column in ColumnConst: {}, must be 1.", value->size());
+
+    if (value->isSparse() || value->isReplicated())
+        return value->convertToFullIfWrapped();
+    return value;
+}
+
+}
+
 void ColumnConst::setValue(const ColumnPtr & value)
 {
-    ColumnPtr new_data = value;
-    /// Squash Const of Const.
-    while (const ColumnConst * const_data = typeid_cast<const ColumnConst *>(new_data.get()))
-        new_data = const_data->getDataColumnPtr();
-
-    if (new_data->size() != 1)
-        throw Exception(ErrorCodes::SIZES_OF_COLUMNS_DOESNT_MATCH,
-                        "Incorrect size of nested column in ColumnConst::setValue: {}, must be 1.", new_data->size());
-
-    data = new_data;
+    data = singleValue(value);
 }
 
 ColumnConst::ColumnConst(const ColumnPtr & data_, size_t s_)
-    : data(data_), s(s_)
+    : data(singleValue(data_)), s(s_)
 {
-    /// Squash Const of Const.
-    /// Use const access: the data column is shared with the caller (use_count > 1),
-    /// so the non-const `WrappedPtr::get` would trip the `use_count == 1` assertion.
-    while (const ColumnConst * const_data = typeid_cast<const ColumnConst *>(std::as_const(data).get()))
-        data = const_data->getDataColumnPtr();
-
-    /// `data` stays shared with the caller after the loop, so dereferences must
-    /// also use the const path to avoid the same assertion.
-    const auto & const_data = std::as_const(data);
-    if (const_data->size() != 1)
-        throw Exception(ErrorCodes::SIZES_OF_COLUMNS_DOESNT_MATCH,
-                        "Incorrect size of nested column in constructor of ColumnConst: {}, must be 1.", const_data->size());
-
     /// Check that the value is initialized. We do it earlier, before it will be used, to ease debugging.
 #if defined(MEMORY_SANITIZER)
+    /// The caller can share the data. The non-const access path would assert unique ownership.
+    const auto & const_data = std::as_const(data);
     if (const_data->isFixedAndContiguous())
     {
         auto value = const_data->getDataAt(0);

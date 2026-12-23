@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Processors/SpillableAdapter.h>
+#include <Processors/Transforms/MergeSorter.h>
 #include <Processors/Transforms/SortingTransform.h>
 #include <Common/Logger.h>
 #include <Core/SortDescription.h>

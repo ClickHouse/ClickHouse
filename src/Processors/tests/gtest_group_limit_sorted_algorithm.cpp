@@ -19,7 +19,7 @@
 #include <Processors/Merges/Algorithms/GroupLimitSortedAlgorithm.h>
 #include <Processors/Merges/GroupLimitSortedTransform.h>
 #include <Processors/Sources/SourceFromChunks.h>
-#include <Processors/Transforms/SortingTransform.h>
+#include <Processors/Transforms/MergeSorter.h>
 #include <QueryPipeline/QueryPipeline.h>
 
 using namespace DB;

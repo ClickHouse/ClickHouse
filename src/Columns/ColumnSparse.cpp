@@ -22,9 +22,24 @@ namespace ErrorCodes
     extern const int SIZES_OF_COLUMNS_DOESNT_MATCH;
 }
 
+namespace
+{
+
+/// Wrappers nest in one order, outer to inner: `Const`, `Replicated`, `Sparse`. `SerializationInfo::checkKindStack`
+/// checks the same order on the wire. So the values of a sparse column are never a constant, replicated or sparse
+/// column.
+void checkValuesColumnKind(const IColumn & values)
+{
+    if (values.isConst() || values.isReplicated() || values.isSparse())
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "ColumnSparse cannot hold {}", values.getName());
+}
+
+}
+
 ColumnSparse::ColumnSparse(MutableColumnPtr && values_)
     : values(std::move(values_)), _size(0)
 {
+    checkValuesColumnKind(*std::as_const(values));
     if (!values->empty())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Not empty values passed to ColumnSparse, but no offsets passed");
 
@@ -42,6 +57,8 @@ ColumnSparse::ColumnSparse(MutableColumnPtr && values_, MutableColumnPtr && offs
     /// is `> 1` and the assertion would fire.
     const auto & const_offsets = std::as_const(offsets);
     const auto & const_values = std::as_const(values);
+
+    checkValuesColumnKind(*const_values);
 
     const ColumnUInt64 * offsets_concrete = typeid_cast<const ColumnUInt64 *>(const_offsets.get());
 
@@ -158,6 +175,11 @@ std::string_view ColumnSparse::getDataAt(size_t n) const
 
 ColumnPtr ColumnSparse::convertToFullColumnIfSparse() const
 {
+    /// A sparse filter can select exactly the non-default rows. They are already
+    /// contiguous after the default at position zero.
+    if (getNumberOfDefaultRows() == 0)
+        return values->cut(1, _size);
+
     return values->createWithOffsets(getOffsetsData(), *createColumnConst(values, 0), _size, /*shift=*/ 1);
 }
 

@@ -9,7 +9,7 @@
 #include <Disks/SingleDiskVolume.h>
 #include <Disks/tests/gtest_disk.h>
 #include <Processors/Transforms/BufferingFileTransforms.h>
-#include <Processors/Transforms/SortingTransform.h>
+#include <Processors/Transforms/MergeSorter.h>
 
 using namespace DB;
 

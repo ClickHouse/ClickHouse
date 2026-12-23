@@ -155,6 +155,8 @@ public:
         const DataTypes & key_types,
         DefaultOrFilter default_or_filter) const override;
 
+    [[nodiscard]] bool hasKeyPresenceInDefaultMask() const override { return true; }
+
     ColumnUInt8::Ptr hasKeys(const Columns & key_columns, const DataTypes & key_types) const override;
 
     bool hasHierarchy() const override { return dictionary_key_type == DictionaryKeyType::Simple && dict_struct.hierarchical_attribute_index.has_value(); }

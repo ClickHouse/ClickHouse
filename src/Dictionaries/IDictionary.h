@@ -6,6 +6,7 @@
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnSparse.h>
+#include <Columns/ColumnsCommon.h>
 #include <Core/Block.h>
 #include <Core/Names.h>
 #include <Core/ColumnsWithTypeAndName.h>
@@ -286,6 +287,10 @@ public:
         const Columns & key_columns,
         const DataTypes & key_types) const = 0;
 
+    /// Returns whether the default mask from `getColumns` identifies missing keys for any
+    /// nonempty list of attributes. A stored `NULL` must count as a match.
+    [[nodiscard]] virtual bool hasKeyPresenceInDefaultMask() const { return false; }
+
     virtual bool hasHierarchy() const { return false; }
 
     virtual ColumnPtr getHierarchy(
@@ -371,7 +376,11 @@ public:
     /// IKeyValueEntity implementation
     Names getPrimaryKey() const  override { return getStructure().getKeysNames(); }
 
-    Chunk getByKeys(const ColumnsWithTypeAndName & keys, const Names & result_names, PaddedPODArray<UInt8> & out_null_map, IColumn::Offsets & /* out_offsets */) const override
+    Chunk getByKeys(
+        const ColumnsWithTypeAndName & keys,
+        const Names & result_names,
+        PaddedPODArray<UInt8> & out_matches,
+        IColumn::Offsets & /* out_offsets */) const override
     {
         if (keys.empty())
             return Chunk(getSampleBlock(result_names).cloneEmpty().getColumns(), 0);
@@ -418,23 +427,6 @@ public:
 
         convertKeyColumns(key_columns, key_types);
 
-        /// Fill null map
-        {
-            out_null_map.clear();
-
-            auto mask = hasKeys(key_columns, key_types);
-            const auto & mask_data = mask->getData();
-
-            out_null_map.resize(mask_data.size(), 0);
-            std::copy(mask_data.begin(), mask_data.end(), out_null_map.begin());
-
-            /// A NULL key never matches, even if its unwrapped value coincides with a stored key
-            /// (e.g. NULL unwrapped to the empty string could otherwise hit a stored empty key).
-            for (size_t row = 0; row < key_row_is_null.size(); ++row)
-                if (key_row_is_null[row])
-                    out_null_map[row] = 0;
-        }
-
         Names attribute_names;
         DataTypes result_types;
         if (!result_names.empty())
@@ -458,23 +450,44 @@ public:
             }
         }
 
-        Columns default_cols(result_types.size());
-        for (size_t i = 0; i < result_types.size(); ++i)
-            /// Dictinonary may have non-standard default values specified
-            default_cols[i] = result_types[i]->createColumnConstWithDefaultValue(out_null_map.size());
+        Columns result_columns;
+        const bool use_default_mask = !attribute_names.empty() && hasKeyPresenceInDefaultMask();
+        if (use_default_mask)
+        {
+            /// `getColumns` marks missing keys with 1. A direct join marks matches with 1.
+            result_columns = getColumns(attribute_names, result_types, key_columns, key_types, out_matches);
+            for (auto & missing : out_matches)
+                missing = !missing;
+        }
+        else
+        {
+            auto mask = hasKeys(key_columns, key_types);
+            out_matches.assign(mask->getData().begin(), mask->getData().end());
+            if (!attribute_names.empty())
+            {
+                /// A join uses type defaults even when the dictionary specifies its own defaults.
+                Columns default_cols(result_types.size());
+                for (size_t i = 0; i < result_types.size(); ++i)
+                    default_cols[i] = result_types[i]->createColumnConstWithDefaultValue(out_matches.size());
+                result_columns = getColumns(attribute_names, result_types, key_columns, key_types, default_cols);
+            }
+        }
 
-        Columns result_columns = getColumns(attribute_names, result_types, key_columns, key_types, default_cols);
+        /// A `NULL` key never matches, even if unwrapping it produced a stored key such as the empty string.
+        for (size_t row = 0; row < key_row_is_null.size(); ++row)
+            if (key_row_is_null[row])
+                out_matches[row] = 0;
 
-        /// Blank attributes for NULL-key rows so a coincidental match yields defaults like a miss.
-        if (!key_row_is_null.empty())
-            for (auto & result_column : result_columns)
-                result_column = JoinCommon::filterWithBlanks(result_column, out_null_map);
+        if ((use_default_mask || !key_row_is_null.empty()) && !memoryIsByte(out_matches.data(), 0, out_matches.size(), 1))
+            for (size_t i = 0; i < result_columns.size(); ++i)
+                result_columns[i] = JoinCommon::filterWithBlanks(
+                    result_columns[i], out_matches, /* inverse_filter */ false, result_types[i]);
 
         /// Result block should consist of key columns and then attributes
         for (const auto & key_col : key_columns)
         {
             /// Insert default values for keys that were not found
-            ColumnPtr filtered_key_col = JoinCommon::filterWithBlanks(key_col, out_null_map);
+            ColumnPtr filtered_key_col = JoinCommon::filterWithBlanks(key_col, out_matches);
             result_columns.insert(result_columns.begin(), filtered_key_col);
         }
 

@@ -76,6 +76,9 @@ public:
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
     [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
 
+    /// `RuntimeFilter::find` needs the logical row count, including repetitions, to track selectivity.
+    [[nodiscard]] bool useDefaultImplementationForReplicatedColumns() const override { return false; }
+
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
         /// The rendezvous id is the VALUE of the const first argument (set at plan build, the same id
@@ -112,9 +115,7 @@ public:
             return DataTypeUInt8().createColumnConst(input_rows_count, true);
         }
 
-        const auto & data_column = arguments[1];
-
-        return filter->find(data_column);
+        return filter->find(arguments[1]);
     }
 };
 

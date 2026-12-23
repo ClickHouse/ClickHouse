@@ -78,6 +78,8 @@ template <typename KeyGetter, bool is_asof_join>
 NO_INLINE std::shared_ptr<void> makeKeyGetter(const FindKeysArgs & args, [[maybe_unused]] bool prefetches)
 {
     const JoinOnKeyColumns & keys = args.keys();
+    /// A key getter reads the keys by row, so the key columns hold the rows, not values (see `ValuesLookup`).
+    chassert(!keys.key_value_indexes);
     ColumnsHashing::RowRange rows;
     if constexpr (detail::PacksKeysIntoBlob<KeyGetter>)
     {
@@ -137,7 +139,11 @@ ALWAYS_INLINE decltype(auto) keyGetterOf(const FindKeysArgs & args, bool prefetc
         return keptKeyGetter<KeyGetter, is_asof_join>(args, prefetches);
     /// By value: the stores in the search loop could make the loop reload a getter that it reads through a reference.
     else
+    {
+        /// A key getter reads the keys by row, so the key columns hold the rows, not values (see `ValuesLookup`).
+        chassert(!args.keys().key_value_indexes);
         return createJoinKeyGetter<KeyGetter, is_asof_join>(args.keys().key_columns, args.table.keySizes(), args.table.keyRange());
+    }
 }
 
 /// Returns the `findKeys` of `key_type` that searches with `Lookup`, or null if `Lookup` has none: for a key type that it

@@ -105,7 +105,7 @@ UInt8 flagsByte(const String & bytes)
 /// The ARRAY JOIN column `arr` plus a non-array `payload` column, which is the one lazy replication
 /// can apply to (`arr` itself goes through the array-unnesting branch and is never replicated).
 ///
-/// payload must be String. isLazyReplicationUseful declines any column that is fixed and contiguous
+/// payload must be String. `ColumnReplicated::isUsefulFor` declines any column that is fixed and contiguous
 /// with a value size <= 8, which is exactly what ColumnVector reports, so a numeric payload would
 /// take the eager branch in BOTH directions and the assertion below would be vacuous.
 SharedHeader makeExecutionHeader()

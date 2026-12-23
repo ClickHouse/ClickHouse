@@ -43,11 +43,9 @@ protected:
     [[nodiscard]] bool canBeExecutedOnDefaultArguments() const override { return function->canBeExecutedOnDefaultArguments(); }
     [[nodiscard]] bool canBeExecutedOnDefaultArguments(const ColumnsWithTypeAndName & arguments) const override { return function->canBeExecutedOnDefaultArguments(arguments); }
     [[nodiscard]] bool isResultIndependentOfArgumentValues(const ColumnsWithTypeAndName & arguments) const override { return function->isResultIndependentOfArgumentValues(arguments); }
-    /// TODO: most functions still answer this through `isSuitableForShortCircuitArgumentsExecution`
-    /// (see `IFunction::canThrow`). Once enough of them describe it on their own, the default
-    /// should become the conservative `true` instead of that approximation.
     [[nodiscard]] bool canThrow(const DataTypesWithConstInfo & arguments) const override { return function->canThrow(arguments); }
     [[nodiscard]] bool isDeterministicInScopeOfQuery() const override { return function->isDeterministicInScopeOfQuery(); }
+    [[nodiscard]] bool mustRunOnEveryRow() const override { return function->mustRunOnEveryRow(); }
 
 private:
     std::shared_ptr<IFunction> function;
@@ -125,6 +123,7 @@ public:
 
     bool isStateful() const override { return function->isStateful(); }
     bool hasObservableSideEffects() const override { return function->hasObservableSideEffects(); }
+    bool mustRunOnEveryRow() const override { return function->mustRunOnEveryRow(); }
     bool isSpatialPredicate() const override { return function->isSpatialPredicate(); }
     bool isBooleanValued() const override { return function->isBooleanValued(); }
 
@@ -153,10 +152,7 @@ public:
 
     bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & args) const override { return function->isSuitableForShortCircuitArgumentsExecution(args); }
 
-    /// Unlike `FunctionToExecutableFunctionAdaptor::canThrow`, it does not fall back to the approximation by
-    /// `isSuitableForShortCircuitArgumentsExecution`: it is used to reorder the arguments of `and`/`or`,
-    /// which must never introduce an exception.
-    bool canThrow(const DataTypesWithConstInfo & args) const override { return function->canThrowIfKnown(args).value_or(true); }
+    bool canThrow(const DataTypesWithConstInfo & args) const override { return function->canThrow(args); }
 
     bool isNameInsensitive() const override { return function->isNameInsensitive(); }
 
@@ -194,6 +190,7 @@ public:
 
     bool isDeterministic() const override { return function->isDeterministic(); }
     bool isDeterministicInScopeOfQuery() const override { return function->isDeterministicInScopeOfQuery(); }
+    bool mustRunOnEveryRow() const override { return function->mustRunOnEveryRow(); }
     bool isInjective(const ColumnsWithTypeAndName & columns) const override { return function->isInjective(columns); }
     bool isSpatialPredicate() const override { return function->isSpatialPredicate(); }
     bool isBooleanValued() const override { return function->isBooleanValued(); }

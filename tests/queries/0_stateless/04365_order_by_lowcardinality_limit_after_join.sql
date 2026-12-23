@@ -2,7 +2,7 @@
 -- LEFT JOIN with lazy column replication: the query must return its rows.
 -- This does not exercise the relaxed ColumnReplicated::permute contract, and
 -- it is not a regression test for it: on current master sortBlock routes a
--- replicated column through transformColumnsWithSharedIndex, so the query
+-- replicated column through `ColumnBatch`, so the query
 -- permutes the shared index and never reaches that method. The contract is
 -- covered directly by the ColumnReplicated gtest cases instead.
 

@@ -1137,8 +1137,7 @@ void Aggregator::executeStagedArguments(
         aggregate_columns[i].resize(aggregates_positions[i].size());
         for (size_t j = 0; j < aggregate_columns[i].size(); ++j)
             aggregate_columns[i][j] = arguments[aggregates_positions[i][j]].get();
-        buildAggregateFunctionInstruction(
-            i, /*has_sparse_arguments=*/false, aggregate_columns, instructions, nested_columns_holder);
+        bindAggregateFunction(i, aggregate_columns[i], instructions[i], nested_columns_holder);
     }
     instructions[params.aggregates_size].that = nullptr;
 
@@ -1198,8 +1197,7 @@ void Aggregator::executeStagedSlotArguments(
                 chassert(argument->size() == records.size());
                 aggregate_columns[aggregate][j] = argument.get();
             }
-            buildAggregateFunctionInstruction(
-                aggregate, /*has_sparse_arguments=*/false, aggregate_columns, instructions, nested_columns_holder);
+            bindAggregateFunction(aggregate, aggregate_columns[aggregate], instructions[aggregate], nested_columns_holder);
             addBatch(0, slot_places.size(), &instructions[aggregate], slot_places.data(), arena, /*all_places_are_non_null=*/true);
         }
     }

@@ -3,9 +3,9 @@
 #include <Core/Block.h>
 #include <Core/Block_fwd.h>
 #include <Processors/Chunk.h>
+#include <Common/DequeWithMemoryTracking.h>
 
 #include <vector>
-#include <deque>
 
 namespace DB
 {
@@ -60,7 +60,31 @@ public:
                         size_t max_block_size_rows_ = 0, size_t max_block_size_bytes_ = 0, bool squash_with_strict_limits_ = false);
     Squashing(Squashing && other) = default;
 
-    void add(Chunk && input_chunk);
+    /// Measures the chunk before adding it, sampling replicated columns at most once.
+    struct Input
+    {
+        struct Sizing
+        {
+            bool count_stored_bytes = false;
+            bool need_output_bytes = true;
+        };
+
+        explicit Input(Chunk && chunk_) : Input(std::move(chunk_), {}) {}
+        Input(Chunk && chunk_, Sizing sizing);
+
+        Chunk chunk;
+
+        /// The minimum counts replicated rows at their expanded size for `INSERT`.
+        /// A join can count the stored values and indexes instead.
+        size_t bytes = 0;
+
+        /// When requested, the output estimate expands both replicated and constant columns.
+        /// Otherwise it stays zero.
+        size_t output_bytes = 0;
+    };
+
+    void add(Input && input);
+    void add(Chunk && chunk) { add(Input(std::move(chunk), {.need_output_bytes = false})); }
     bool canGenerate();
     Chunk generate(bool flush_if_enough_size = false);
     static Chunk squash(Chunk && input_chunk, SharedHeader header);
@@ -86,7 +110,7 @@ private:
         [[nodiscard]] bool empty() const { return data.empty(); }
         [[nodiscard]] size_t getRows() const { return rows; }
         [[nodiscard]] size_t getBytes() const { return bytes; }
-        void append(Chunk && chunk);
+        void append(Chunk && chunk, size_t bytes_to_add);
         void append(Chunk && chunk, size_t rows_to_add, size_t bytes_to_add, size_t offset);
 
         ChunksWithOffsetsAndLengths extract();
@@ -119,19 +143,19 @@ private:
 
         [[nodiscard]] size_t getRows() const { return total_rows - offset_first; }
         [[nodiscard]] size_t getBytes() const;
-        [[nodiscard]] const Chunk & peekFront() const { return chunks.front(); }
-        Chunk pullFront();
+        [[nodiscard]] const Chunk & peekFront() const { return chunks.front().chunk; }
+        [[nodiscard]] Input pullFront();
         void dropFront();
-        void pushBack(Chunk && chunk);
+        void pushBack(Input && input);
         [[nodiscard]] size_t getOffset() const { return offset_first; }
         [[nodiscard]] bool empty() const { return chunks.empty(); }
-        static ConsumptionPlan calculateConsumable(const Chunk & chunk, size_t offset, size_t max_rows, size_t max_bytes);
+        static ConsumptionPlan calculateConsumable(const Input & chunk, size_t offset, size_t max_rows, size_t max_bytes);
         ConsumeResult consumeUpTo(size_t rows_budget);
         [[nodiscard]] ConsumptionPlan planConsumption(size_t max_rows, size_t max_bytes, size_t min_rows, size_t min_bytes) const;
 
     private:
 
-        std::deque<Chunk> chunks;
+        DequeWithMemoryTracking<Input> chunks;
         size_t total_rows = 0;
         size_t total_bytes = 0;
         size_t offset_first = 0;
@@ -160,7 +184,6 @@ private:
 
     [[nodiscard]] bool oneMinReached() const;
     [[nodiscard]] bool oneMinReached(size_t rows, size_t bytes) const;
-    [[nodiscard]] bool oneMinReached(const Chunk & chunk) const;
     [[nodiscard]] bool allMinReached() const;
     [[nodiscard]] bool allMinReached(size_t rows, size_t bytes) const;
     [[nodiscard]] bool oneMaxReached() const;

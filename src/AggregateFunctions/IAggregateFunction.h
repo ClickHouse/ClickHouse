@@ -39,6 +39,7 @@ class Arena;
 class ReadBuffer;
 class WriteBuffer;
 class IColumn;
+class ColumnIndex;
 class IDataType;
 
 using DataTypes = VectorWithMemoryTracking<DataTypePtr>;
@@ -449,6 +450,18 @@ public:
         const IColumn ** columns,
         Arena * arena) const = 0;
 
+    /// As in `addBatch`, `places[i]` selects the group for logical row `i`. The arguments
+    /// come from position `value_indexes[i]` in each of the stored `columns`. Two rows can
+    /// therefore add the same value to different groups without copying it.
+    virtual void addBatchIndexed(
+        size_t row_begin,
+        size_t row_end,
+        AggregateDataPtr * places,
+        size_t place_offset,
+        const IColumn ** columns,
+        const ColumnIndex & value_indexes,
+        Arena * arena) const;
+
     virtual void mergeBatch(
         size_t row_begin,
         size_t row_end,
@@ -475,6 +488,16 @@ public:
         size_t row_end,
         AggregateDataPtr __restrict place,
         const IColumn ** columns,
+        Arena * arena) const;
+
+    /// Like `addBatchIndexed` with one aggregate state for the entire range.
+    /// The caller handles functions that can share the first occurrence of each position.
+    void addBatchIndexedSinglePlace(
+        size_t row_begin,
+        size_t row_end,
+        AggregateDataPtr __restrict place,
+        const IColumn ** columns,
+        const ColumnIndex & value_indexes,
         Arena * arena) const;
 
     /** The same for single place when need to aggregate only filtered data.
@@ -661,7 +684,6 @@ protected:
     Array parameters;
     DataTypePtr result_type;
 };
-
 
 /// Implement method to obtain an address of 'add' function.
 template <typename Derived>

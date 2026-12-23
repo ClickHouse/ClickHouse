@@ -1,10 +1,10 @@
 #include <algorithm>
+#include <limits>
 #include <utility>
 #include <Processors/Transforms/SquashingTransform.h>
-#include <Columns/ColumnConst.h>
+#include <base/arithmeticOverflow.h>
 #include <Columns/ColumnSparse.h>
 #include <Columns/IColumn.h>
-#include <Common/typeid_cast.h>
 #include <Interpreters/Squashing.h>
 #include <Processors/Chunk.h>
 #include <Processors/Transforms/AggregatingTransform.h>
@@ -70,34 +70,14 @@ void SquashingTransform::work()
     }
 }
 
-namespace
-{
-
-/// `Chunk::bytes` with constant columns at their materialized size, as `Squashing::squash` materializes them.
-size_t squashedBytes(const Chunk & chunk)
-{
-    size_t bytes = 0;
-    for (const auto & column : chunk.getColumns())
-    {
-        /// `byteSize` of the stored row, not `byteSizeAt`, which walks every element of an array.
-        if (const auto * column_const = typeid_cast<const ColumnConst *>(column.get()))
-            bytes += column_const->getDataColumn().byteSize() * column_const->size();
-        else
-            bytes += column->byteSize();
-    }
-    return bytes;
-}
-
-}
-
 SimpleSquashingChunksTransform::SimpleSquashingChunksTransform(
     SharedHeader header, size_t min_block_size_rows, size_t min_block_size_bytes,
-    size_t max_block_size_rows_, size_t max_block_size_bytes_, bool pass_first_rows_, bool pass_replicated_and_sparse_)
+    size_t max_block_size_rows_, size_t max_block_size_bytes_, bool pass_first_rows_, CompactColumns compact_columns_)
     : IInflatingTransform(header, header)
     , squashing(header, min_block_size_rows, min_block_size_bytes)
     , max_block_size_rows(max_block_size_rows_)
     , max_block_size_bytes(max_block_size_bytes_)
-    , pass_replicated_and_sparse(pass_replicated_and_sparse_)
+    , compact_columns(compact_columns_)
     , pass_first_rows(pass_first_rows_)
 {
 }
@@ -111,7 +91,7 @@ void SimpleSquashingChunksTransform::consume(Chunk chunk)
         return;
     }
 
-    if (pass_replicated_and_sparse && chunk.getNumRows()
+    if (compact_columns == CompactColumns::PassThrough && chunk.hasRows()
         && std::ranges::any_of(chunk.getColumns(), [](const ColumnPtr & column) { return column->isReplicated() || recursiveHasSparse(column); }))
     {
         if (squashing.getRows())
@@ -120,20 +100,25 @@ void SimpleSquashingChunksTransform::consume(Chunk chunk)
         return;
     }
 
-    const size_t chunk_bytes = max_block_size_bytes && chunk.getNumRows() ? squashedBytes(chunk) : 0;
+    Squashing::Input input(std::move(chunk), {
+        .count_stored_bytes = compact_columns == CompactColumns::CountStoredBytes,
+        .need_output_bytes = max_block_size_bytes != 0,
+    });
     const size_t buffered_rows = squashing.getRows();
+
     /// A generation round always empties `squashing`, so the buffered bytes are those added since it was last empty.
     if (!buffered_rows)
         buffered_bytes = 0;
-    else if ((max_block_size_rows && buffered_rows + chunk.getNumRows() > max_block_size_rows)
-             || (max_block_size_bytes && buffered_bytes + chunk_bytes > max_block_size_bytes))
+    else if ((max_block_size_rows && buffered_rows + input.chunk.getNumRows() > max_block_size_rows)
+             || (max_block_size_bytes && (buffered_bytes > max_block_size_bytes || input.output_bytes > max_block_size_bytes - buffered_bytes)))
     {
         flushed_chunk = Squashing::squash(squashing.flush(), getOutputPort().getSharedHeader());
         buffered_bytes = 0;
     }
 
-    buffered_bytes += chunk_bytes;
-    squashing.add(std::move(chunk));
+    if (max_block_size_bytes)
+        buffered_bytes += input.output_bytes;
+    squashing.add(std::move(input));
 }
 
 Chunk SimpleSquashingChunksTransform::generate()
@@ -203,8 +188,10 @@ void ProgressiveSquashingChunksTransform::consume(Chunk chunk)
         return;
     }
 
-    held_bytes += squashedBytes(chunk);
-    squashing.add(std::move(chunk));
+    Squashing::Input input(std::move(chunk));
+    if (common::addOverflow(held_bytes, input.output_bytes, held_bytes))
+        held_bytes = std::numeric_limits<size_t>::max();
+    squashing.add(std::move(input));
     takeSquashedChunks(/*all_rows=*/ false);
 
     /// Keep at most as many rows as the stream already sent: the first chunk leaves at once and the

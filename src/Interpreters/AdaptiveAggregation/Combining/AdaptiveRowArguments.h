@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstring>
+#include <utility>
 
 #include <base/defines.h>
 #include <base/types.h>
@@ -15,17 +16,15 @@
 namespace DB
 {
 
+class ColumnIndex;
 class ColumnSparse;
 class IColumn;
 class IDataType;
 
 /// The compared arguments of a block's rows under a row selection that compares arguments (see
 /// `AdaptiveRowSelection`): a row repeats another when every compared argument has the same bytes in both.
-/// The kernel adds the argument columns of the block as its aggregate instructions hold them, which are full
-/// columns or, for an aggregate of one argument, a `Sparse` column (see
-/// `Aggregator::prepareAggregateInstructions`). Fixed-size values, strings, and `Nullable` and `Tuple`
-/// columns of them compare by their bytes. The values of a `Sparse` column compare through the index of each
-/// row's value, which `prepareUpTo` finds.
+/// The kernel compares fixed-size values, strings, and `Nullable` and `Tuple` columns of them. For sparse
+/// and indexed arguments, `prepareUpTo` maps logical rows to stored values before comparing their bytes.
 class AdaptiveRowArguments
 {
 public:
@@ -39,9 +38,9 @@ public:
     void startBlock(size_t row_begin_, size_t row_end_)
     {
         parts.clear();
-        sparse_parts.clear();
+        indirect_parts.clear();
         added_columns.clear();
-        used_sparse_rows = 0;
+        used_indirect_rows = 0;
         row_begin = row_begin_;
         row_end = row_end_;
         prepared_end = row_end;
@@ -49,16 +48,14 @@ public:
 
     /// Adds a compared argument column of the block. The caller guarantees that the column outlives the block
     /// and that its type compares (see `comparesType`).
-    void addColumn(const IColumn & column);
+    void addColumn(const IColumn & column, const ColumnIndex * indexes = nullptr);
 
-    /// Prepares the rows of the block before `end` for `equal`. Only a block with a `Sparse` column has
-    /// anything to prepare: the index of each row's value. A kernel prepares the rows chunk by chunk as it
-    /// compares them, and the watch of closed tails prepares them all (see `AdaptiveRecordRepeats`), so a
-    /// block whose misses compare no rows prepares none.
+    /// Prepare only the rows before `end`. A block whose misses need no comparisons can then skip
+    /// reading sparse offsets and replicated indexes entirely.
     void ALWAYS_INLINE prepareUpTo(size_t end)
     {
         if (end > prepared_end)
-            prepareSparseRows(end);
+            prepareIndirectRows(end);
     }
 
     void ALWAYS_INLINE prepareAll() { prepareUpTo(row_end); }
@@ -78,7 +75,7 @@ public:
             if (!part.equal(a, b))
                 return false;
         }
-        for (const SparsePart & part : sparse_parts)
+        for (const IndirectPart & part : indirect_parts)
         {
             if (!part.values.equal(part.value_rows[a], part.value_rows[b]))
                 return false;
@@ -123,37 +120,37 @@ private:
         }
     };
 
-    /// A part of the values of a `Sparse` column: row `r` of the block has the value `value_rows[r]` of the
-    /// part. The parts of the other columns stay apart, so that their loop in `equal` does not change.
-    struct SparsePart
+    /// Row `r` of a sparse or indexed argument uses position `value_rows[r]` in every part of its value.
+    struct IndirectPart
     {
         Part values;
         const UInt32 * value_rows = nullptr;
     };
 
-    /// The index of each row's value in a `Sparse` column, 0 for a row of the default (see
-    /// `ColumnSparse::getValueIndex`), for the rows of the block before `prepared_end`.
-    struct SparseRows
+    /// A sparse column supplies offsets and a replicated column supplies indexes. Each mapping
+    /// is shared by all parts of its value, including the null map of a nullable argument.
+    struct IndirectRows
     {
         const ColumnSparse * column = nullptr;
+        const ColumnIndex * indexes = nullptr;
         PaddedPODArray<UInt32> value_rows;
     };
 
     /// Adds the parts of `column`, whose rows are those of `value_rows` when it holds the values of a
-    /// `Sparse` column.
+    /// sparse or indexed column.
     void addParts(const IColumn & column, const UInt32 * value_rows);
     void addPart(const Part & part, const UInt32 * value_rows);
 
-    void prepareSparseRows(size_t end);
+    void prepareIndirectRows(size_t end);
 
     VectorWithMemoryTracking<Part> parts;
-    VectorWithMemoryTracking<SparsePart> sparse_parts;
-    /// The first `used_sparse_rows` belong to the block's `Sparse` columns. The others keep their memory for
+    VectorWithMemoryTracking<IndirectPart> indirect_parts;
+    /// The first `used_indirect_rows` belong to the current block. The others keep their memory for
     /// the next blocks.
-    VectorWithMemoryTracking<SparseRows> sparse_rows;
-    size_t used_sparse_rows = 0;
+    VectorWithMemoryTracking<IndirectRows> indirect_rows;
+    size_t used_indirect_rows = 0;
     /// The columns added for this block: two aggregates of one argument column compare it once.
-    VectorWithMemoryTracking<const IColumn *> added_columns;
+    VectorWithMemoryTracking<std::pair<const IColumn *, const ColumnIndex *>> added_columns;
     size_t row_begin = 0;
     size_t row_end = 0;
     size_t prepared_end = 0;

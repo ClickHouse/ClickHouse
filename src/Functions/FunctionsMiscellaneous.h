@@ -2,6 +2,7 @@
 
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnFunction.h>
+#include <Columns/ColumnReplicated.h>
 #include <Columns/ColumnSet.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <DataTypes/DataTypeFunction.h>
@@ -132,6 +133,8 @@ bool allColumnFunctions(const IColumn & column, const Predicate & predicate)
     const IColumn * data = &column;
     if (const auto * column_const = typeid_cast<const ColumnConst *>(data))
         data = &column_const->getDataColumn();
+    else if (const auto * replicated = typeid_cast<const ColumnReplicated *>(data))
+        data = replicated->getNestedColumn().get();
 
     const auto * column_function = typeid_cast<const ColumnFunction *>(data);
     if (!column_function)
@@ -203,6 +206,14 @@ inline bool isLambdaBodyExpensive(const ExpressionActions & expression_actions)
 inline bool isLambdaBodyWithObservableSideEffects(const ExpressionActions & expression_actions)
 {
     return !allLambdaBodyFunctions(expression_actions, [](const IFunctionBase & function) { return !function.hasObservableSideEffects(); });
+}
+
+/// A higher-order function inherits the row requirements of its lambda.
+/// For `arrayMap(x -> range(x), arr)`, repeated arrays must each contribute
+/// their elements to `function_range_max_elements_in_block`.
+inline bool lambdaBodyMustRunOnEveryRow(const ExpressionActions & expression_actions)
+{
+    return !allLambdaBodyFunctions(expression_actions, [](const IFunctionBase & function) { return !function.mustRunOnEveryRow(); });
 }
 
 /// Whether the body of a lambda can be evaluated once and its value reused for every row of the query.
@@ -305,6 +316,7 @@ public:
     bool isStateful() const override { return isLambdaBodyStateful(*expression_actions); }
     bool isExpensive() const override { return isLambdaBodyExpensive(*expression_actions); }
     bool hasObservableSideEffects() const override { return isLambdaBodyWithObservableSideEffects(*expression_actions); }
+    bool mustRunOnEveryRow() const override { return lambdaBodyMustRunOnEveryRow(*expression_actions); }
     bool isSuitableForConstantFolding() const override { return isLambdaBodySuitableForConstantFolding(*expression_actions); }
 
     const DataTypes & getArgumentTypes() const override { return argument_types; }
@@ -457,6 +469,7 @@ public:
     bool isDeterministicInScopeOfQuery() const override { return isLambdaBodyDeterministicInScopeOfQuery(*expression_actions); }
     bool isStateful() const override { return isLambdaBodyStateful(*expression_actions); }
     bool hasObservableSideEffects() const override { return isLambdaBodyWithObservableSideEffects(*expression_actions); }
+    bool mustRunOnEveryRow() const override { return lambdaBodyMustRunOnEveryRow(*expression_actions); }
 
     bool isExpensive() const override { return isLambdaBodyExpensive(*expression_actions); }
 

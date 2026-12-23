@@ -14,14 +14,7 @@ namespace DB
 class AdaptiveMissBatch;
 class IColumn;
 
-/// The argument columns of a block by their positions in the header, as `aggregate_instructions` hold them:
-/// whole rows, with constant, replicated and `LowCardinality` columns materialized (see
-/// `Aggregator::prepareAggregateInstructions`). `aggregates_positions` gives the header position of each
-/// argument. Of a column that several aggregates read, a full instance that one of them prepared is
-/// preferred to a `Sparse` one, which an aggregate of one argument keeps as it is, because reading a
-/// `Sparse` column takes a pass over its offsets.
-VectorWithMemoryTracking<const IColumn *> argumentColumnsByPosition(
-    const ColumnNumbersList & aggregates_positions, const Aggregator::AggregateFunctionInstruction * aggregate_instructions);
+struct PreparedAggregateArgument;
 
 /// The sources of the arguments that the writer stages for the records of a batch of misses (see
 /// `Aggregator::appendDelayedRecords`), by the layout of the records (see `AdaptiveArgumentLayout`): for each
@@ -37,7 +30,7 @@ public:
     /// guarantees that they outlive the sources, that `misses` is not empty, and that its slot rows are
     /// complete (see `AdaptiveMissBatch::fillSlotRows`).
     StagedArgumentSources(
-        const AdaptiveArgumentLayout & layout, const AdaptiveMissBatch & misses, std::span<const IColumn * const> columns);
+        const AdaptiveArgumentLayout & layout, const AdaptiveMissBatch & misses, std::span<const PreparedAggregateArgument> columns);
 
     /// The source of each staged position: the position of a field, or the staged position of a slot field.
     /// The other positions have none.
@@ -55,7 +48,7 @@ private:
         StagedArgumentSource & source, PaddedPODArray<UInt32> & rows, size_t records, const StagedSlotMask * record_masks, StagedSlotMask bit);
 
     VectorWithMemoryTracking<StagedArgumentSource> sources;
-    /// The indexes of the values of the records in each `Sparse` column, by staged position.
+    /// The value positions of the records in sparse and indexed columns, by staged position.
     VectorWithMemoryTracking<PaddedPODArray<UInt32>> value_rows;
     PaddedPODArray<StagedSlotMask> masks;
 };

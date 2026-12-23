@@ -5,6 +5,7 @@
 
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <Columns/ColumnDecimal.h>
+#include <Columns/ColumnIndex.h>
 #include <Columns/ColumnSparse.h>
 #include <Columns/ColumnsNumber.h>
 #include <Common/PODArray.h>
@@ -234,6 +235,7 @@ void AdaptiveRowSelectionRanks::fill(size_t begin, size_t end)
         using OrderingColumn = ColumnVectorOrDecimal<T>;
         if (const auto * sparse = typeid_cast<const ColumnSparse *>(column))
         {
+            chassert(!value_indexes);
             /// The values of a sparse column start with the default, which `getValueIndex` gives the rows
             /// without a value.
             const auto & values = assert_cast<const OrderingColumn &>(sparse->getValuesColumn()).getData();
@@ -243,6 +245,15 @@ void AdaptiveRowSelectionRanks::fill(size_t begin, size_t end)
             return;
         }
         const auto & data = assert_cast<const OrderingColumn &>(*column).getData();
+        if (value_indexes)
+        {
+            value_indexes->visitIndexes([&](const auto & indexes)
+            {
+                for (size_t i = begin; i < end; ++i)
+                    ranks[i] = orderedImage(data[indexes[i]]) ^ complement;
+            });
+            return;
+        }
         for (size_t i = begin; i < end; ++i)
             ranks[i] = orderedImage(data[i]) ^ complement;
     });

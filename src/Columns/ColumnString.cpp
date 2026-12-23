@@ -4,6 +4,7 @@
 #include <cstring>
 #include <functional>
 #include <Columns/Collator.h>
+#include <Columns/copyPaddedRange.h>
 #include <Columns/findEqualRangeEndAssumeSorted.h>
 #include <Columns/ColumnsCommon.h>
 #include <Columns/ColumnCompressed.h>
@@ -313,10 +314,7 @@ void ColumnString::insertRangesFrom(std::span<const SourceRange> ranges)
         const size_t num_bytes = src.offsetAt(range.start + range.length) - src_begin;
         const size_t old_chars_size = chars.size();
         chars.resize(old_chars_size + num_bytes);
-        if (range.length == 1)
-            memcpySmallAllowReadWriteOverflow15(chars.data() + old_chars_size, src.chars.data() + src_begin, num_bytes);
-        else
-            memcpy(chars.data() + old_chars_size, src.chars.data() + src_begin, num_bytes);
+        copyPaddedRange(chars.data() + old_chars_size, src.chars.data() + src_begin, num_bytes);
 
         for (size_t row = range.start; row < range.start + range.length; ++row)
             offsets.push_back(old_chars_size + (src.offsets[row] - src_begin));

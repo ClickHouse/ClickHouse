@@ -229,7 +229,7 @@ void LimitBySortedStreamTransform::transform(Chunk & chunk)
     if (output_slices.empty())
         return;
 
-    const UInt64 output_row_count = materializeSlicesIntoChunk(chunk, std::move(chunk_columns), row_count, output_slices);
+    const UInt64 output_row_count = materializeSlicesIntoChunk(chunk, std::move(chunk_columns), output_slices);
 
     if (rows_before_limit_at_least)
         rows_before_limit_at_least->add(output_row_count);
