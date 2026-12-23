@@ -3775,7 +3775,9 @@ MergeTreeData::LoadPartResult MergeTreeData::loadDataPart(
         {
             ErrnoException::throwWithErrno(ErrorCodes::CANNOT_READ_FROM_FILE_DESCRIPTOR, EIO, "Injected I/O error while loading part {}", part_name);
         });
-        res.part->loadColumnsChecksumsIndexes(require_part_metadata, !part_disk_ptr->isReadOnly());
+        /// A UNIQUE KEY part is checked on a read-only disk too: loaded without a delete bitmap that its `checksums.txt`
+        /// lists, it would return the rows that bitmap deleted.
+        res.part->loadColumnsChecksumsIndexes(require_part_metadata, !part_disk_ptr->isReadOnly() || hasUniqueKey());
 
         /// Every file was opened through the storage bound to the directory by `setSharedStorageIncarnation` above,
         /// and the storages of the projections were bound to the directories found under its name. Checking the
@@ -3924,7 +3926,7 @@ MergeTreeData::LoadPartResult MergeTreeData::loadDataPartWithRetries(
     size_t max_tries,
     const std::optional<String> * expected_shared_storage_incarnation)
 {
-    auto handle_exception = [&, this](std::exception_ptr exception_ptr, size_t try_no)
+    auto handle_exception = [&, this](const std::exception_ptr & exception_ptr, size_t try_no)
     {
         if (try_no + 1 == max_tries)
             throw;
@@ -4062,6 +4064,21 @@ bool MergeTreeData::isDiskEligibleForOrphanedPartsSearch(DiskPtr disk) const
 
     LOG_TRACE(log, "is disk {} eligible for search: {} (mode {})", disk->getName(), is_disk_eligible, mode);
     return is_disk_eligible;
+}
+
+/// Whether the transaction that created a part which failed to load is rolled back. False if that cannot be told.
+static bool isCreationRolledBack(IMergeTreeDataPart & part, LoggerPtr log)
+{
+    try
+    {
+        part.version->loadAndUpdateMetadata();
+        return part.version->getInfo().creation_csn == Tx::RolledBackCSN;
+    }
+    catch (...)
+    {
+        tryLogCurrentException(log, fmt::format("while reading the transaction of broken part {}", part.name));
+        return false;
+    }
 }
 
 void MergeTreeData::loadDataParts(bool skip_sanity_checks, std::optional<std::unordered_set<std::string>> expected_parts)
@@ -4243,6 +4260,18 @@ void MergeTreeData::loadDataParts(bool skip_sanity_checks, std::optional<std::un
         {
             if (res.is_broken)
             {
+                /// A UNIQUE KEY write is a transaction, and by default its part is not fsynced: a power loss leaves the part
+                /// of every write in flight broken. Such a part is an uncommitted write to remove, as one that loads is;
+                /// detached, each would count toward `max_suspicious_broken_parts`, and the table would not start.
+                const bool part_storage_is_writable = !is_static_storage && !is_table_readonly && !res.part->isStoredOnReadonlyDisk();
+                if (hasUniqueKey() && part_storage_is_writable && isCreationRolledBack(*res.part, log.load()))
+                {
+                    LOG_WARNING(log, "Removing broken part {}, which a transaction that did not commit created",
+                        res.part->getDataPartStorage().getFullPath());
+                    res.part->remove();
+                    continue;
+                }
+
                 broken_parts_to_detach.push_back(res.part);
                 bool unexpected = expected_parts != std::nullopt && !expected_parts->contains(res.part->name);
                 if (unexpected)
@@ -7672,7 +7701,7 @@ String backQuotedList(const std::vector<String> & identifiers)
 }
 
 /// Special check for alters of VersionedCollapsingMergeTree version column
-void checkVersionColumnTypesConversion(const IDataType * old_type, const IDataType * new_type, const String column_name)
+void checkVersionColumnTypesConversion(const IDataType * old_type, const IDataType * new_type, const String & column_name)
 {
     /// Check new type can be used as version
     if (!new_type->canBeUsedAsVersion())
@@ -10511,7 +10540,16 @@ void MergeTreeData::preparePartForCommit(MutableDataPartPtr & part, Transaction 
         if (out_transaction.publish_fence_epoch)
             out_transaction.published_parts_pending_commit.emplace_back(part, part->getDataPartStorage().getPartDirectory());
 
-        part->renameTo(part->name, true);
+        const UInt64 abandoned_storage_rollbacks_before = out_transaction.publish_fence_epoch ? getAbandonedStorageRollbacks() : 0;
+        try
+        {
+            part->renameTo(part->name, true);
+        }
+        catch (...)
+        {
+            out_transaction.onPublishingRenameFailed(abandoned_storage_rollbacks_before);
+            throw;
+        }
     }
 
     LOG_TEST(log, "preparePartForCommit: inserting {} into data_parts_indexes", part->getNameWithState());
@@ -11295,13 +11333,23 @@ MergeTreeData::getColumnDefaultnessStatsUnavailableReason(ContextPtr query_conte
 bool MergeTreeData::hasEnabledMaskingPolicies(const ContextPtr & query_context) const
 {
 #if CLICKHOUSE_CLOUD
-    auto storage_id = getStorageID();
+    return hasEnabledMaskingPolicies(getStorageID(), query_context);
+#else
+    /// Masking policies only exist in the Cloud build.
+    (void)query_context;
+    return false;
+#endif
+}
+
+bool MergeTreeData::hasEnabledMaskingPolicies(const StorageID & storage_id, const ContextPtr & query_context)
+{
+#if CLICKHOUSE_CLOUD
     if (!storage_id.hasDatabase())
         return false;
     auto masking_policies = query_context->getAccess()->getEnabledMaskingPolicies();
     return masking_policies && masking_policies->hasPolicies(storage_id.getDatabaseName(), storage_id.getTableName());
 #else
-    /// Masking policies only exist in the Cloud build.
+    (void)storage_id;
     (void)query_context;
     return false;
 #endif
@@ -13559,7 +13607,7 @@ MergeTreeData::MutableDataPartPtr MergeTreeData::loadPartRestoredFromBackup(cons
     };
 
     /// Broken parts can appear in a backup sometimes.
-    auto mark_broken = [&](const std::exception_ptr error)
+    auto mark_broken = [&](const std::exception_ptr & error)
     {
         tryLogException(error, log,
                         fmt::format("Part {} will be restored as detached because it's broken. You need to resolve this manually", part_name));
@@ -16120,6 +16168,7 @@ void MergeTreeData::Transaction::clear()
     precommitted_parts_need_rename.clear();
     published_parts_pending_commit.clear();
     published_renames_abandoned = false;
+    publish_outcome_unknown = false;
     publish_replaces_parts = false;
     retraction_outlived_lease = false;
     commit_prepared = false;
@@ -16181,7 +16230,16 @@ void MergeTreeData::Transaction::renameParts()
         }
 
         LOG_TEST(data.log, "Renaming part to {}", part_need_rename->name);
-        part_need_rename->renameTo(part_need_rename->name, true);
+        const UInt64 abandoned_storage_rollbacks_before = publish_fence_epoch ? data.getAbandonedStorageRollbacks() : 0;
+        try
+        {
+            part_need_rename->renameTo(part_need_rename->name, true);
+        }
+        catch (...)
+        {
+            onPublishingRenameFailed(abandoned_storage_rollbacks_before);
+            throw;
+        }
     }
     precommitted_parts_need_rename.clear();
 }
@@ -16197,9 +16255,18 @@ void MergeTreeData::Transaction::renameParts()
 /// write next to parts that it does not know: a merge of the parts that such a part replaces would then give a part
 /// that intersects it. So the leadership of the epoch of the publish ends here, and the takeover that follows, by
 /// this node or by another one, reads the parts from the storage as after any other change of the leader.
+void MergeTreeData::Transaction::onPublishingRenameFailed(UInt64 abandoned_storage_rollbacks_before) noexcept
+{
+    if (publish_fence_epoch && data.getAbandonedStorageRollbacks() != abandoned_storage_rollbacks_before)
+        publish_outcome_unknown = true;
+}
+
 void MergeTreeData::Transaction::endLeadershipAfterAbandonedPublish() noexcept
 {
-    if (published_renames_abandoned && publish_fence_epoch && !published_parts_pending_commit.empty())
+    if (!publish_fence_epoch)
+        return;
+
+    if (publish_outcome_unknown || (published_renames_abandoned && !published_parts_pending_commit.empty()))
         data.stepDownFromLeadershipEpoch(data.currentLeadershipEpoch());
 }
 
@@ -16300,7 +16367,9 @@ void MergeTreeData::Transaction::undoPublishedRenames()
     if (publish_fence_epoch && publish_replaces_parts)
     {
         /// Unless nothing was published: an entry is journaled before its publishing rename, which can fail
-        /// without moving the part.
+        /// without moving the part. It can also fail after the storage has moved the part, when the disk could
+        /// not take the rename back, and the part object does not tell these apart: then `publish_outcome_unknown`
+        /// is set, and the leadership ends when the parts of the transaction are out of the working set.
         if (std::ranges::all_of(published_parts_pending_commit, is_at_recorded_source))
             published_parts_pending_commit.clear();
         else
@@ -17944,7 +18013,7 @@ PartitionCommandsResultInfo MergeTreeData::unfreezePartitionsByMatcher(MatcherFn
 
     auto disks = getStoragePolicy()->getDisks();
 
-    return Unfreezer(local_context).unfreezePartitionsFromTableDirectory(matcher, backup_name, disks, backup_path);
+    return Unfreezer(local_context).unfreezePartitionsFromTableDirectory(std::move(matcher), backup_name, disks, backup_path);
 }
 
 bool MergeTreeData::canReplacePartition(const DataPartPtr & src_part) const
@@ -18072,9 +18141,7 @@ try
         }
 
         if (profile_counters)
-        {
-            element.profile_counters = *profile_counters;
-        }
+            element.profile_counters.emplace(*profile_counters);
 
         element.mutation_ids = mutation_ids;
 

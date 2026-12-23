@@ -304,6 +304,7 @@ private:
     String getLeadershipEpochName(UInt64 epoch) const override;
 
     void stepDownFromLeadershipEpoch(UInt64 epoch) const noexcept override;
+    UInt64 getAbandonedStorageRollbacks() const override;
 
     bool hasLeaderElection() const override;
 
@@ -529,6 +530,9 @@ private:
     /// Returns 0 if there is no such mutation in active status.
     UInt64 getCurrentMutationVersion(UInt64 data_version, std::unique_lock<std::mutex> & /* currently_processing_in_background_mutex_lock */) const;
     UInt64 getNextMutationVersion(UInt64 data_version, std::unique_lock<std::mutex> & /* currently_processing_in_background_mutex_lock */) const;
+
+    /// Whether none of `mutation_ids` was removed from `current_mutations_by_version`, e.g. by `KILL MUTATION`.
+    bool areMutationsRegistered(const Strings & mutation_ids) const;
 
     /// A merge writes its result with the column names of the current metadata, so it materializes
     /// every pending metadata mutation (`RENAME COLUMN`, `DROP COLUMN`) by itself. Returns the

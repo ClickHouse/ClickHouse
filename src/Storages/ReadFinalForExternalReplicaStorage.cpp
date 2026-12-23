@@ -5,6 +5,7 @@
 #include <Common/CurrentThread.h>
 #include <Common/quoteString.h>
 #include <Core/Settings.h>
+#include <DataTypes/DataTypesNumber.h>
 #include <Planner/AnalyzeExpression.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTSelectQuery.h>
@@ -28,17 +29,25 @@ namespace Setting
 namespace ErrorCodes
 {
     extern const int NO_SUCH_COLUMN_IN_TABLE;
+    extern const int TYPE_MISMATCH;
 }
 
 namespace
 {
 
-void checkNestedStorageHasColumn(const StorageMetadataPtr & metadata, const StoragePtr & storage, const String & column_name)
+void checkNestedStorageColumn(
+    const StorageMetadataPtr & metadata, const StoragePtr & storage, const String & column_name, const DataTypePtr & expected_type)
 {
-    if (!metadata->getColumns().hasPhysical(column_name))
+    const auto column = metadata->getColumns().tryGetPhysical(column_name);
+    if (!column)
         throw Exception(ErrorCodes::NO_SUCH_COLUMN_IN_TABLE,
             "There is no column {} in table {}, which is read as the nested table of a MaterializedPostgreSQL table",
             backQuote(column_name), storage->getStorageID().getNameForLogs());
+
+    if (!column->type->equals(*expected_type))
+        throw Exception(ErrorCodes::TYPE_MISMATCH,
+            "Column {} of table {}, which is read as the nested table of a MaterializedPostgreSQL table, has type {}, but it must be {}",
+            backQuote(column_name), storage->getStorageID().getNameForLogs(), column->type->getName(), expected_type->getName());
 }
 
 }
@@ -46,7 +55,7 @@ void checkNestedStorageHasColumn(const StorageMetadataPtr & metadata, const Stor
 bool needRewriteQueryWithFinalForStorage(const Names & column_names, const StoragePtr & storage)
 {
     const auto metadata = storage->getInMemoryMetadataPtr(CurrentThread::tryGetQueryContext(), false);
-    checkNestedStorageHasColumn(metadata, storage, "_version");
+    checkNestedStorageColumn(metadata, storage, "_version", make_intrusive<DataTypeUInt64>());
     return std::find(column_names.begin(), column_names.end(), "_version") == column_names.end();
 }
 
@@ -64,8 +73,8 @@ void readFinalFromNestedStorage(
     auto lock = nested_storage->lockForShare(context->getCurrentQueryId(), context->getSettingsRef()[Setting::lock_acquire_timeout]);
     const auto nested_metadata = nested_storage->getInMemoryMetadataPtr(context, false);
 
-    checkNestedStorageHasColumn(nested_metadata, nested_storage, "_sign");
-    checkNestedStorageHasColumn(nested_metadata, nested_storage, "_version");
+    checkNestedStorageColumn(nested_metadata, nested_storage, "_sign", make_intrusive<DataTypeInt8>());
+    checkNestedStorageColumn(nested_metadata, nested_storage, "_version", make_intrusive<DataTypeUInt64>());
     const String sign_column_name = "_sign";
 
     String filter_column_name;

@@ -497,7 +497,13 @@ std::optional<size_t> ReadBufferFromS3::tryGetFileSize()
     if (file_size)
         return file_size;
 
-    file_size = getObjectSizeFromS3();
+    /// Without `Content-Length` in the `HEAD` response (e.g. GCS decompressive transcoding) the size is unknown,
+    /// and the zero in `ObjectInfo::size` must not be taken for an empty object.
+    const auto object_info = S3::getObjectInfo(*client_ptr, bucket, key, version_id, /*with_metadata=*/ false, /*with_tags=*/ false);
+    if (!object_info.is_size_known)
+        return std::nullopt;
+
+    file_size = object_info.size;
     return file_size;
 }
 
