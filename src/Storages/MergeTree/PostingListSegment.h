@@ -32,6 +32,9 @@ struct PostingListSegment
     UInt8 min_dl_byte = 0xFF;
     /// Max saturating `(weight - 1)` across the segment (`255` is the "max weight >= 256" sentinel).
     UInt8 max_weight_minus_one = 0;
+    /// Number of bytes of the weights after the Index Section, 0 without weights. It is taken from the segment header
+    /// as is, so a reader of the weights must bound it before allocating memory.
+    UInt64 weights_bytes = 0;
     /// Block codec used to compress this segment's packed blocks.
     IPostingListCodec::Type codec_type = IPostingListCodec::Type::Bitpacking;
 

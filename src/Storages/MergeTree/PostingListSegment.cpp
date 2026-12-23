@@ -31,7 +31,7 @@ UInt32 requireUInt32(UInt64 value, std::string_view field_name)
 }
 
 /// Reads the number of blocks at the start of the Index Section and checks it against `cardinality`.
-UInt64 readBlockIndexSize(ReadBuffer & in, UInt64 cardinality)
+UInt64 readPostingsBlockIndexSize(ReadBuffer & in, UInt64 cardinality)
 {
     const UInt64 expected_num_blocks = (cardinality + IPostingListBlockCodec::BLOCK_SIZE - 1) / IPostingListBlockCodec::BLOCK_SIZE;
     UInt64 num_blocks = 0;
@@ -50,12 +50,12 @@ UInt64 readBlockIndexSize(ReadBuffer & in, UInt64 cardinality)
 /// Reads the Index Section after the payload of `segment`: the last row id and the payload offset of every packed block.
 /// Checks that there is one entry per block, that both arrays are strictly increasing, that the first block
 /// does not end before the segment starts and that the offsets are inside the payload.
-void readBlockIndex(ReadBuffer & in, PostingListSegment & segment)
+void readPostingsBlockIndex(ReadBuffer & in, PostingListSegment & segment)
 {
     auto & block_last_row_ids = segment.block_last_row_ids;
     auto & block_offsets = segment.block_offsets;
     const size_t payload_bytes = segment.payload_buffer.size();
-    const UInt64 num_blocks = readBlockIndexSize(in, segment.doc_count);
+    const UInt64 num_blocks = readPostingsBlockIndexSize(in, segment.doc_count);
 
     segment.block_count = num_blocks;
     block_last_row_ids.resize(num_blocks);
@@ -105,7 +105,7 @@ void readBlockIndex(ReadBuffer & in, PostingListSegment & segment)
 
 void skipPostingsBlockIndex(ReadBuffer & in, UInt64 cardinality)
 {
-    const UInt64 num_blocks = readBlockIndexSize(in, cardinality);
+    const UInt64 num_blocks = readPostingsBlockIndexSize(in, cardinality);
 
     for (UInt64 i = 0; i < 2 * num_blocks; ++i)
         ignoreVarUInt(in);
@@ -148,12 +148,12 @@ PostingListSegment readPostingListSegment(ReadBuffer & in, const TokenPostingsIn
 
     const bool has_weights = scoring != TextIndexScoringKind::None;
 
-    /// The weights follow the Index Section and are not read.
+    /// The weights follow the Index Section and are not read here.
     if (has_weights)
     {
         readBinaryLittleEndian(segment.min_dl_byte, in);
         readBinaryLittleEndian(segment.max_weight_minus_one, in);
-        ignoreVarUInt(in);
+        readVarUInt(segment.weights_bytes, in);
     }
 
     /// The block codec owns the codec-specific per-block worst-case size, so `payload_bytes`
@@ -187,9 +187,9 @@ PostingListSegment readPostingListSegment(ReadBuffer & in, const TokenPostingsIn
     /// No additional seek needed — just continue reading.
     ///
     /// `advance` and the skip heuristics look up blocks by `block_last_row_ids`, and `decodeBlock` uses them as
-    /// delta bases of the next blocks. The checks of `readBlockIndex` and `checkSegmentRowRange` keep every
+    /// delta bases of the next blocks. The checks of `readPostingsBlockIndex` and `checkSegmentRowRange` keep every
     /// block boundary inside the segment range.
-    readBlockIndex(in, segment);
+    readPostingsBlockIndex(in, segment);
     segment.tail_size = segment.doc_count % IPostingListBlockCodec::BLOCK_SIZE;
     return segment;
 }
