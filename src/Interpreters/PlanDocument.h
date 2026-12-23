@@ -76,7 +76,7 @@ namespace DB
 /// A `window` node sorts its input by the partition keys and then by the order elements, and adds one column for
 /// each function. With `"sorted_input": true` it does not sort: the document says that the rows come in this order
 /// already. The server checks that: the input must be a `window` node that sorts by the same columns first and has no
-/// more partition keys than this node.
+/// more partition keys than this node, and the keys and the order elements of this node must be columns.
 ///
 ///   {"id": "w", "op": "window", "input": "s", "partition_by": ["city"], "order_by": ["day ASC"],
 ///    "frame": "ROWS BETWEEN 6 PRECEDING AND CURRENT ROW", "functions": ["avg(total) AS week_avg"]}

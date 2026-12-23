@@ -844,7 +844,10 @@ private:
         if (const auto * window = typeid_cast<const WindowStep *>(&step))
         {
             const auto & input_node = *plan_node.children.front();
-            auto relation = exportWindow(*window, exportStep(input_node), hasSortOfWindowBelow(plan_node));
+            const bool has_sort_below = hasSortOfWindowBelow(plan_node);
+            if (has_sort_below)
+                checkStepsAboveSortOfWindow(plan_node);
+            auto relation = exportWindow(*window, exportStep(input_node), has_sort_below);
             return withColumnsOf(std::move(relation), *step.getOutputHeader());
         }
 
@@ -2013,6 +2016,23 @@ private:
         while (typeid_cast<const ExpressionStep *>(node->step.get()) || typeid_cast<const FilterStep *>(node->step.get()))
             node = node->children.front();
         return isSortOfWindow(*node->step);
+    }
+
+    /// In the document the expressions and the filters between a window step and its sort are below the `window`
+    /// node, which sorts, so they get the rows before the sort. A function with a state, e.g. `rowNumberInBlock`,
+    /// would return other values there.
+    static void checkStepsAboveSortOfWindow(const QueryPlan::Node & node_of_window)
+    {
+        for (const auto * node = node_of_window.children.front(); !isSortOfWindow(*node->step); node = node->children.front())
+        {
+            const auto * expression = typeid_cast<const ExpressionStep *>(node->step.get());
+            const auto & actions = expression ? expression->getExpression() : typeid_cast<const FilterStep &>(*node->step).getExpression();
+            if (actions.hasStatefulFunctions())
+                throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                    "Plan document: the plan runs a function with a state between the sort of the rows for a window and the "
+                    "window step, which has no form in a plan document: a `window` node sorts its input, so the function "
+                    "would get the rows before the sort");
+        }
     }
 
     Relation exportWindow(const WindowStep & window, Relation input, bool has_sort_below)

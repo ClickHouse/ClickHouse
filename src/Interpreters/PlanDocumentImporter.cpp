@@ -502,15 +502,19 @@ private:
         }
     }
 
+    [[nodiscard]] ASTPtr parsedText(IParser & parser, const String & text, const Node & node, const char * what) const
+    {
+        const auto & settings = context->getSettingsRef();
+        return parseQuery(
+            parser, text, fmt::format("{} of the plan node '{}'", what, node.id),
+            settings[Setting::max_query_size], settings[Setting::max_parser_depth], settings[Setting::max_parser_backtracks]);
+    }
+
     /// Parses a text of the document with `parser`, which must take the whole text, and returns it formatted
     /// again. The `SELECT` of a node is made of such texts, so a text cannot continue into the rest of the `SELECT`.
     String checkedText(IParser & parser, const String & text, const Node & node, const char * what) const
     {
-        const auto & settings = context->getSettingsRef();
-        const ASTPtr ast = parseQuery(
-            parser, text, fmt::format("{} of the plan node '{}'", what, node.id),
-            settings[Setting::max_query_size], settings[Setting::max_parser_depth], settings[Setting::max_parser_backtracks]);
-
+        const ASTPtr ast = parsedText(parser, text, node, what);
         if (hasSubquery(ast))
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                 "Plan document: {} of the node '{}' has a subquery. A plan document reads tables only in `read` nodes", what, node.id);
@@ -1390,6 +1394,26 @@ private:
         return elements;
     }
 
+    /// True when each partition key and each order element of the window node is a column. An expression can have
+    /// other values above the input of the node than below it, e.g. `rowNumberInBlock`, so an equal text of two
+    /// nodes does not show an equal order.
+    [[nodiscard]] bool sortsByColumns(const Node & node) const
+    {
+        for (const auto & text : node.keys)
+        {
+            ParserExpression parser;
+            if (!parsedText(parser, text, node, "a partition key")->as<ASTIdentifier>())
+                return false;
+        }
+        for (const auto & text : node.sort_by)
+        {
+            ParserOrderByElement parser;
+            if (!parsedText(parser, text, node, "a sort element")->children.front()->as<ASTIdentifier>())
+                return false;
+        }
+        return true;
+    }
+
     /// True when the document says that the input of the window node gives the rows in the order of the node. This is
     /// correct when the input is a window node whose sort starts with the sort of this node, and no other node reads
     /// its rows: the rows then go from one window to the next, as in the plan of a query. Each thread gets whole
@@ -1406,12 +1430,13 @@ private:
         const auto sort_of_input = input.kind == NodeKind::Window ? sortOfWindow(input) : Names{};
         const bool input_gives_order = input.kind == NodeKind::Window && uses_as_input[input_index] == 1
             && input.keys.size() <= node.keys.size() && !sort.empty() && sort.size() <= sort_of_input.size()
-            && std::equal(sort.begin(), sort.end(), sort_of_input.begin());
+            && std::equal(sort.begin(), sort.end(), sort_of_input.begin()) && sortsByColumns(node);
         if (!input_gives_order)
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "Plan document: the window node '{}' has 'sorted_input', but its input '{}' does not give the rows in the "
                 "order of the node. The input must be a window node that only this node reads, that sorts by the same "
-                "columns first and that has no more partition keys than this node", node.id, input.id);
+                "columns first and that has no more partition keys than this node. The partition keys and the order "
+                "elements of the node must be columns", node.id, input.id);
         return true;
     }
 
