@@ -5,8 +5,10 @@ services:
     # replaced the deleted minio/minio repository; we re-host it under clickhouse/ so pulls
     # go through the dockerhub-proxy cache and survive the upstream repo disappearing.
     image: clickhouse/minio-minio:RELEASE.2026-08-04T00-00-00Z
+    # Run as the host user, so that files MinIO creates in the bind-mounted /certs
+    # (e.g. certs/CAs with mode 0700) can be removed by the test runner without root.
+    user: ${MINIO_UID}:${MINIO_GID}
     volumes:
-      - data1-1:/data1
       - ${MINIO_CERTS_DIR:-}:/certs
     expose:
       - ${MINIO_PORT:-9001}
@@ -14,7 +16,7 @@ services:
       MINIO_ROOT_USER: minio
       MINIO_ROOT_PASSWORD: ClickHouse_Minio_P@ssw0rd
       MINIO_PROMETHEUS_AUTH_TYPE: public
-    command: server --console-address 127.0.0.1:19001 --address :9001 --certs-dir /certs /data1-1
+    command: server --console-address 127.0.0.1:19001 --address :9001 --certs-dir /certs /tmp/data1-1
     depends_on:
       - proxy1
       - proxy2
@@ -58,6 +60,3 @@ services:
         source: ${RESOLVER_LOGS:-}
         target: /var/log/resolver
     cpus: 3
-
-volumes:
-  data1-1:

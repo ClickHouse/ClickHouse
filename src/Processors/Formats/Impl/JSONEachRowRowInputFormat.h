@@ -93,6 +93,8 @@ protected:
     /// Non-zero value means the column was seen; a value read from a case-insensitively matched key is marked
     /// differently, because a later key that matches the column name exactly replaces it.
     VectorWithMemoryTracking<UInt8> seen_columns;
+    /// `IDataType::isDefaultInsertTrivial` of the type of each column.
+    VectorWithMemoryTracking<UInt8> default_insert_trivial;
     /// Number of columns which were seen with a key that matches the column name exactly.
     size_t seen_columns_count = 0;
     size_t total_columns = 0;
