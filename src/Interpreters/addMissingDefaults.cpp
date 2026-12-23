@@ -79,6 +79,10 @@ ActionsDAG addMissingDefaults(
             continue;
         }
 
+        /// Computed later from the sizes of a member of the same nested structure that has a default expression.
+        if (array_type && share_nested_offsets && !getNestedSizesSource(column.name, columns, header).empty())
+            continue;
+
         /** It is necessary to turn a constant column into a full column, since in part of blocks (from other parts),
         *  it can be full (or the interpreter may decide that it is constant everywhere).
         */
@@ -88,7 +92,7 @@ ActionsDAG addMissingDefaults(
     }
 
     /// Computes explicitly specified values by default and materialized columns.
-    if (auto dag = evaluateMissingDefaults(actions.getResultColumns(), required_columns, columns, context, true, null_as_default))
+    if (auto dag = evaluateMissingDefaults(actions.getResultColumns(), required_columns, columns, context, true, null_as_default, share_nested_offsets))
     {
         /// An expression may read a subcolumn of a column that has just been filled with the default value of its type
         /// (`d DEFAULT a.x.y` next to an omitted `a.x`). The subcolumn is taken from that column here: the caller has
