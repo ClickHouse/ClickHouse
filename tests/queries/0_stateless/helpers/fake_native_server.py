@@ -78,14 +78,27 @@ def serveOneQuery(listener, reply, proto_caps="notchunked"):
             pass
 
 
-def runClientAgainstFakeServer(reply, proto_caps="notchunked"):
-    """The output of clickhouse-client whose server answers the query with `reply`."""
+def serveHelloException(listener, packet):
+    """Answers the Hello of one client with `packet` instead of the server Hello."""
+    connection, _ = listener.accept()
+    with connection:
+        connection.settimeout(60)
+        connection.recv(65536)  # the Hello of the client
+        connection.sendall(packet)
+        connection.shutdown(socket.SHUT_WR)
+        try:
+            while connection.recv(65536):
+                pass
+        except OSError:
+            pass
+
+
+def runClientWithFakeServer(serve, query=QUERY, extra_args=(), proto_caps="notchunked"):
+    """The output and the exit status of clickhouse-client whose server is `serve(listener)`."""
     client = shlex.split(os.environ["CLICKHOUSE_CLIENT_BINARY"])
     listener = socket.create_server(("127.0.0.1", 0))
     listener.settimeout(60)
-    thread = threading.Thread(
-        target=serveOneQuery, args=(listener, reply, proto_caps), daemon=True
-    )
+    thread = threading.Thread(target=serve, args=(listener,), daemon=True)
     thread.start()
     try:
         port = listener.getsockname()[1]
@@ -93,11 +106,23 @@ def runClientAgainstFakeServer(reply, proto_caps="notchunked"):
             client
             + ["--host", "127.0.0.1", "--port", str(port), "--compression", "0"]
             + ["--proto_caps", proto_caps]
-            + ["--query", QUERY],
+            + list(extra_args)
+            + ["--query", query],
             capture_output=True,
             timeout=120,
         )
-        return (result.stdout + result.stderr).decode("utf-8", "replace")
+        return (result.stdout + result.stderr).decode(
+            "utf-8", "replace"
+        ), result.returncode
     finally:
         thread.join(timeout=60)
         listener.close()
+
+
+def runClientAgainstFakeServer(reply, proto_caps="notchunked"):
+    """The output of clickhouse-client whose server answers the query with `reply`."""
+    output, _ = runClientWithFakeServer(
+        lambda listener: serveOneQuery(listener, reply, proto_caps),
+        proto_caps=proto_caps,
+    )
+    return output

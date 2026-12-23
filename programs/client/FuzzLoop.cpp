@@ -435,7 +435,7 @@ bool Client::processWithASTFuzzer(std::string_view full_query)
             // Surprisingly, this is a client exception, because we get the
             // server exception w/o throwing (see onReceiveException()).
             client_exception
-                = std::make_unique<Exception>(getCurrentExceptionMessageAndPattern(print_stack_trace), getCurrentExceptionCode());
+                = getCurrentExceptionForClient();
             have_error = true;
 
             // The exception may mean that the connection to the server was lost (e.g. the server
@@ -534,7 +534,7 @@ bool Client::processWithASTFuzzer(std::string_view full_query)
             fmt::print(stderr, "Client-side exception on processing query '{}': {}\n", query_to_execute, getCurrentExceptionMessage(false));
 
             client_exception
-                = std::make_unique<Exception>(getCurrentExceptionMessageAndPattern(print_stack_trace), getCurrentExceptionCode());
+                = getCurrentExceptionForClient();
             have_error = true;
 
             // See the comment on the same check in the main fuzzing loop above.

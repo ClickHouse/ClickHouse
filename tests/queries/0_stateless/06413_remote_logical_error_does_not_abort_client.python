@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 
 # A fake server answers the query with an Exception packet whose code is LOGICAL_ERROR (49).
-# It is an error of the server, so clickhouse-client must report it, even in debug and sanitizer builds.
+# It is an error of the server, so clickhouse-client must report it, even in debug and sanitizer builds, both in the reply to a query and in the Hello of a reconnection.
 
 import os
 import struct
@@ -11,18 +11,53 @@ import sys
 CURDIR = os.path.dirname(os.path.realpath(__file__))
 sys.path.insert(0, os.path.join(CURDIR, "helpers"))
 
-from fake_native_server import runClientAgainstFakeServer, writeStringBinary, writeVarUInt
+from fake_native_server import (
+    QUERY,
+    runClientWithFakeServer,
+    serveHelloException,
+    serveOneQuery,
+    writeStringBinary,
+    writeVarUInt,
+)
 
-reply = bytearray()
-writeVarUInt(2, reply)  # Exception
-reply.extend(struct.pack("<i", 49))  # LOGICAL_ERROR
-writeStringBinary("DB::Exception", reply)
-writeStringBinary("A logical error of the fake server", reply)
-writeStringBinary("", reply)  # stack trace
-reply.append(0)  # has_nested
 
-output = runClientAgainstFakeServer(bytes(reply))
+def exceptionPacket(code, message):
+    packet = bytearray()
+    writeVarUInt(2, packet)  # Exception
+    packet.extend(struct.pack("<i", code))
+    writeStringBinary("DB::Exception", packet)
+    writeStringBinary(message, packet)
+    writeStringBinary("", packet)  # stack trace
+    packet.append(0)  # has_nested
+    return bytes(packet)
+
+
+# The reply to the query.
+output, status = runClientWithFakeServer(
+    lambda listener: serveOneQuery(
+        listener, exceptionPacket(49, "A logical error of the fake server")
+    )
+)
+assert status == 49, (status, output)
 assert "Code: 49." in output, output
 assert "(LOGICAL_ERROR)" in output, output
 assert "A logical error of the fake server" in output, output
-print("remote LOGICAL_ERROR: reported")
+print("remote LOGICAL_ERROR in the reply to a query: reported")
+
+
+# The first query fails, so the client reconnects for the second one, and the Hello of that connection is the error.
+def serveReconnection(listener):
+    serveOneQuery(listener, exceptionPacket(62, "The first query failed"))
+    serveHelloException(
+        listener,
+        exceptionPacket(49, "A logical error of the fake server on reconnection"),
+    )
+
+
+output, status = runClientWithFakeServer(
+    serveReconnection, query=f"{QUERY}; {QUERY}", extra_args=["--ignore-error"]
+)
+# --ignore-error reports every error and exits with success.
+assert status == 0, (status, output)
+assert "A logical error of the fake server on reconnection" in output, output
+print("remote LOGICAL_ERROR in the Hello of a reconnection: reported")
