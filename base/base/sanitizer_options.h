@@ -106,9 +106,15 @@ const char * __tsan_default_suppressions()
     /// after which the sender future reuses the signal's memory. Only the receiving side's
     /// `Signal` methods are named - `recv`, the `wake` it calls, and `send` for a
     /// payload-carrying channel - not the futures and the queue around them.
+    ///
+    /// The `signal` entry covers the trap handler of Wasmtime, which allocates the description of the trap
+    /// when a guest faults with `webassembly_udf_signals_based_traps` enabled. The handler gets that far
+    /// only for a fault raised by an instruction of the generated guest code, so it never interrupts the
+    /// allocator. The entry also hides any other signal-unsafe call made under this handler.
     return "race:^NonblockingBoundedQueue<DB::KeeperRequestForSession>::tryPush\n"
            "race:^NonblockingBoundedQueue<DB::KeeperResponseForSession>::tryPush\n"
            "race:^DB::getRequestBytesCost\n"
+           "signal:^wasmtime::runtime::vm::sys::unix::signals::trap_handler\n"
            "race:oneshot::channel::Channel*::write_message\n"
            "race:oneshot::channel::Channel*::take_message\n"
            "race:oneshot::channel::Channel*::drop_message\n"
