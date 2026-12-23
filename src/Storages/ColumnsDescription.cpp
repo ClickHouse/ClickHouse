@@ -12,6 +12,7 @@
 #include <Core/Names.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeCustom.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeNested.h>
 #include <DataTypes/DataTypeTuple.h>
@@ -95,12 +96,12 @@ ColumnDescription::ColumnDescription(String name_, DataTypePtr type_)
 }
 
 ColumnDescription::ColumnDescription(String name_, DataTypePtr type_, String comment_)
-    : name(std::move(name_)), type(std::move(type_)), comment(comment_)
+    : name(std::move(name_)), type(std::move(type_)), comment(std::move(comment_))
 {
 }
 
 ColumnDescription::ColumnDescription(String name_, DataTypePtr type_, ASTPtr codec_, String comment_)
-    : name(std::move(name_)), type(std::move(type_)), comment(comment_), codec(codec_)
+    : name(std::move(name_)), type(std::move(type_)), comment(std::move(comment_)), codec(codec_)
 {
 }
 
@@ -238,7 +239,7 @@ void ColumnDescription::readText(ReadBuffer & buf)
 
     String type_string;
     readEscapedString(type_string, buf);
-    type = DataTypeFactory::instance().get(type_string);
+    type = getStoredDataType(type_string);
 
     if (checkChar('\t', buf))
     {

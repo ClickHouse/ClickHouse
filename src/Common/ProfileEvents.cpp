@@ -136,6 +136,9 @@
     M(ParquetMetadataCacheOffsetIndexHits, "Number of Parquet column chunks whose offset index was taken from the parquet metadata cache instead of being read from the file.", ValueType::Number) \
     M(ParquetMetadataCacheColumnIndexHits, "Number of Parquet column chunks whose column index was taken from the parquet metadata cache instead of being read from the file.", ValueType::Number) \
     M(ParquetMetadataCacheWeightLost, "Approximate number of bytes evicted from the parquet metadata cache.", ValueType::Number) \
+    M(VortexMetadataCacheHits, "Number of times the footer of a Vortex file has been found in the cache.", ValueType::Number) \
+    M(VortexMetadataCacheMisses, "Number of times the footer of a Vortex file has not been found in the cache and had to be read from the file.", ValueType::Number) \
+    M(VortexMetadataCacheWeightLost, "Approximate number of bytes evicted from the cache of Vortex file footers.", ValueType::Number) \
     M(IcebergIteratorInitializationMicroseconds, "Total time spent on synchronous initialization of iceberg data iterators.", ValueType::Microseconds) \
     M(IcebergMetadataUpdateMicroseconds, "Total time spent updating iceberg storage metadata from state (buildStorageMetadataFromState).", ValueType::Microseconds) \
     M(IcebergMetadataReturnedObjectInfos, "Total number of returned object infos from iceberg iterator.", ValueType::Number) \
@@ -1736,6 +1739,8 @@ The server successfully detected this situation and will download merged part fr
     M(DistributedPlanQueryCleanupRequests, "Number of `cleanup_query` requests a distributed query sent to the stateless workers it was opened on.", ValueType::Number) \
     M(DistributedPlanTaskStatusRequests, "Number of `get_statuses` requests a distributed query sent to stateless workers, each polling the query's tasks on one worker.", ValueType::Number) \
     M(DistributedPlanLocalExecution, "Set to 1 when a make_distributed_plan query was executed in-process via the local executor (distributed_plan_execute_locally) instead of being dispatched to remote workers.", ValueType::Number) \
+    M(DistributedPlanForwardedQueryLogRows, "Number of rows of `system.query_log` that stateless workers forwarded for the tasks of distributed query plans and that this server, as the coordinator, added to its own `system.query_log`.", ValueType::Number) \
+    M(DistributedPlanForwardedQueryLogRejectedPayloads, "Number of payloads of `system.query_log` rows from stateless worker tasks that this server, as the coordinator, did not write, because it could not read them or they did not belong to the task.", ValueType::Number) \
     M(DistributedPlanHostsUsed, "Number of distinct hosts that were assigned at least one task when executing a query with make_distributed_plan.", ValueType::Number) \
     M(DistributedPlanWorkerPartsReceived, "Number of data parts the coordinator assigned to a worker of a distributed query plan, summed over the bucketed reads a query runs on that worker. A part assigned to several buckets counts once per read.", ValueType::Number) \
     M(DistributedPlanWorkerPartsScanned, "Number of the assigned data parts the worker keeps to read.", ValueType::Number) \
