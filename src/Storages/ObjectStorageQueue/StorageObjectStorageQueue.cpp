@@ -69,6 +69,7 @@ namespace ProfileEvents
     extern const Event ObjectStorageQueueSuccessfulCommits;
     extern const Event ObjectStorageQueueUnsuccessfulCommits;
     extern const Event ObjectStorageQueueInsertIterations;
+    extern const Event ObjectStorageQueueIteratorInvalidations;
     extern const Event ObjectStorageQueueProcessedRows;
     extern const Event ObjectStorageQueueRemoveObjectFailures;
     extern const Event ZooKeeperWatchTriggeredObjectStorageQueue;
@@ -1308,10 +1309,14 @@ bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt
 
         /// In ordered mode a file which was not committed as processed must be retried before
         /// any newer file is committed, so do not continue with the files listed after it.
-        bool has_files_for_retry = true;
+        const bool is_ordered = metadata->getTableMetadata().getMode() == ObjectStorageQueueMode::ORDERED;
+        bool has_files_for_retry = is_ordered;
         SCOPE_EXIT({
-            if (has_files_for_retry && metadata->getTableMetadata().getMode() == ObjectStorageQueueMode::ORDERED)
+            if (has_files_for_retry)
+            {
+                ProfileEvents::increment(ProfileEvents::ObjectStorageQueueIteratorInvalidations);
                 file_iterator->invalidate();
+            }
         });
 
         try
@@ -1353,7 +1358,7 @@ bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt
                     message,
                     error_code);
 
-                has_files_for_retry = std::ranges::any_of(sources, [](const auto & source) { return source->hasFilesForRetry(/*insert_succeeded=*/ false); });
+                has_files_for_retry = is_ordered && std::ranges::any_of(sources, [](const auto & source) { return source->hasFilesForRetry(/*insert_succeeded=*/ false); });
                 file_iterator->releaseFinishedBuckets(processor_ids);
                 file_iterator->refreshExpiringBucketLocks();
 
@@ -1389,7 +1394,7 @@ bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt
         });
 
         commit(/*insert_succeeded=*/ true, rows, sources, *metadata, transaction_start_time);
-        has_files_for_retry = std::ranges::any_of(sources, [](const auto & source) { return source->hasFilesForRetry(/*insert_succeeded=*/ true); });
+        has_files_for_retry = is_ordered && std::ranges::any_of(sources, [](const auto & source) { return source->hasFilesForRetry(/*insert_succeeded=*/ true); });
         file_iterator->releaseFinishedBuckets(processor_ids);
         file_iterator->refreshExpiringBucketLocks();
 
