@@ -2263,8 +2263,8 @@ Returns a tuple of the moduli (remainders) of division operations of a tuple and
     FunctionDocumentation::Category category_tupleModuloByNumber = FunctionDocumentation::Category::Tuple;
     FunctionDocumentation documentation_tupleModuloByNumber = {description_tupleModuloByNumber, syntax_tupleModuloByNumber, arguments_tupleModuloByNumber, {}, returned_value_tupleModuloByNumber, examples_tupleModuloByNumber, introduced_in_tupleModuloByNumber, category_tupleModuloByNumber};
     factory.registerFunction<FunctionTupleModuloByNumber>(documentation_tupleModuloByNumber);
-    factory.registerFunction<FunctionTupleModuloPre2609>({});
-    factory.registerFunction<FunctionTupleModuloPre2609ByNumber>({});
+    factory.registerFunction<FunctionTupleModuloPre2609>(FunctionDocumentation::INTERNAL_FUNCTION_DOCS);
+    factory.registerFunction<FunctionTupleModuloPre2609ByNumber>(FunctionDocumentation::INTERNAL_FUNCTION_DOCS);
 
     /// tuplePositiveModuloByNumber documentation
     FunctionDocumentation::Description description_tuplePositiveModuloByNumber = R"(

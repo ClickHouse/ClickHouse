@@ -449,7 +449,7 @@ using FunctionModuloPre2609 = BinaryArithmeticOverloadResolver<ModuloPre2609Impl
 
 REGISTER_FUNCTION(ModuloPre2609)
 {
-    factory.registerFunction<FunctionModuloPre2609>({});
+    factory.registerFunction<FunctionModuloPre2609>(FunctionDocumentation::INTERNAL_FUNCTION_DOCS);
 }
 
 struct NameModuloLegacy { static constexpr auto name = "moduloLegacy"; };
