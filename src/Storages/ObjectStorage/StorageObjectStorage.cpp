@@ -45,7 +45,7 @@
 #include <Storages/VirtualColumnUtils.h>
 #include <Storages/ObjectStorage/DataLakes/DataLakeRefreshCursorStore.h>
 #include <Storages/ObjectStorage/DataLakes/IDataLakeMetadata.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTSetQuery.h>
 #include <Parsers/ASTIdentifier.h>
@@ -162,6 +162,12 @@ String StorageObjectStorage::getPathSample(ContextPtr context)
             return *first + archive_suffix;
     }
 
+    if (!local_distributed_processing)
+    {
+        if (auto sample = tryGetHivePartitioningSamplePathOfFileNameGlobs(*configuration))
+            return *sample;
+    }
+
     auto query_settings = configuration->getQuerySettings(context);
     /// We don't want to throw an exception if there are no files with specified path.
     query_settings.throw_on_zero_files_match = false;
@@ -216,7 +222,7 @@ StorageObjectStorage::StorageObjectStorage(
     : IStorage(table_id_)
     , configuration(configuration_)
     , object_storage(object_storage_)
-    , format_settings(format_settings_)
+    , format_settings(std::move(format_settings_))
     , distributed_processing(distributed_processing_)
     , is_table_function(is_table_function_)
     , log(getLogger(fmt::format("Storage{}({})", configuration->getEngineName(), table_id_.getFullTableName())))
@@ -866,7 +872,7 @@ StoragePtr StorageObjectStorage::getStorageForParallelReplicasRead(const Storage
 
 bool StorageObjectStorage::isReadOnReplicaForInitiator(const ContextPtr & context, const SelectQueryInfo & query_info) const
 {
-    if (!has_cluster_variant || is_table_function)
+    if (!has_cluster_variant)
         return false;
 
     const auto & client_info = context->getClientInfo();
@@ -1061,7 +1067,7 @@ void StorageObjectStorage::read(
 
     query_plan.addStep(std::move(read_step));
 
-    if (distributed_processing)
+    if (read_tasks_from_initiator)
         addFilterPushedDownByInitiator(query_plan, local_context);
 }
 
@@ -1478,7 +1484,7 @@ SchemaCache & StorageObjectStorage::getSchemaCache(const ContextPtr & context, c
     if (storage_engine_name == "s3")
     {
         static SchemaCache schema_cache(
-            context->getConfigRef().getUInt(
+            context->getConfigRefSlow().getUInt(
                 "schema_inference_cache_max_elements_for_s3",
                 DEFAULT_SCHEMA_CACHE_ELEMENTS));
         return schema_cache;
@@ -1486,7 +1492,7 @@ SchemaCache & StorageObjectStorage::getSchemaCache(const ContextPtr & context, c
     if (storage_engine_name == "gcs")
     {
         static SchemaCache schema_cache(
-            context->getConfigRef().getUInt(
+            context->getConfigRefSlow().getUInt(
                 "schema_inference_cache_max_elements_for_gcs",
                 DEFAULT_SCHEMA_CACHE_ELEMENTS));
         return schema_cache;
@@ -1494,25 +1500,31 @@ SchemaCache & StorageObjectStorage::getSchemaCache(const ContextPtr & context, c
     if (storage_engine_name == "hdfs")
     {
         static SchemaCache schema_cache(
-            context->getConfigRef().getUInt("schema_inference_cache_max_elements_for_hdfs", DEFAULT_SCHEMA_CACHE_ELEMENTS));
+            context->getConfigRefSlow().getUInt("schema_inference_cache_max_elements_for_hdfs", DEFAULT_SCHEMA_CACHE_ELEMENTS));
+        return schema_cache;
+    }
+    if (storage_engine_name == "sftp")
+    {
+        static SchemaCache schema_cache(
+            context->getConfigRefSlow().getUInt("schema_inference_cache_max_elements_for_sftp", DEFAULT_SCHEMA_CACHE_ELEMENTS));
         return schema_cache;
     }
     if (storage_engine_name == "azure")
     {
         static SchemaCache schema_cache(
-            context->getConfigRef().getUInt("schema_inference_cache_max_elements_for_azure", DEFAULT_SCHEMA_CACHE_ELEMENTS));
+            context->getConfigRefSlow().getUInt("schema_inference_cache_max_elements_for_azure", DEFAULT_SCHEMA_CACHE_ELEMENTS));
         return schema_cache;
     }
     if (storage_engine_name == "local")
     {
         static SchemaCache schema_cache(
-            context->getConfigRef().getUInt("schema_inference_cache_max_elements_for_local", DEFAULT_SCHEMA_CACHE_ELEMENTS));
+            context->getConfigRefSlow().getUInt("schema_inference_cache_max_elements_for_local", DEFAULT_SCHEMA_CACHE_ELEMENTS));
         return schema_cache;
     }
     if (storage_engine_name == "web")
     {
         static SchemaCache schema_cache(
-            context->getConfigRef().getUInt("schema_inference_cache_max_elements_for_url", DEFAULT_SCHEMA_CACHE_ELEMENTS));
+            context->getConfigRefSlow().getUInt("schema_inference_cache_max_elements_for_url", DEFAULT_SCHEMA_CACHE_ELEMENTS));
         return schema_cache;
     }
     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Unsupported storage type: {}", storage_engine_name);

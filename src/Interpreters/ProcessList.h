@@ -335,7 +335,7 @@ public:
 
     /// Cancels the current query.
     /// Optional argument `exception` allows to set an exception, a copy of which checkTimeLimit() will throw instead of "QUERY_WAS_CANCELLED".
-    CancellationCode cancelQuery(CancelReason reason, std::exception_ptr exception = nullptr);
+    CancellationCode cancelQuery(CancelReason reason, const std::exception_ptr & exception = nullptr);
 
     bool isKilled() const { return is_killed; }
     /// Callbacks must be non-blocking and must not re-enter the `ProcessList`.

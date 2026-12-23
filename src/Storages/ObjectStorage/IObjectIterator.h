@@ -2,7 +2,7 @@
 #include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage.h>
 #include <Storages/ObjectStorage/StorageObjectStorageConfiguration.h>
 #include <Interpreters/Cache/QueryConditionCache.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Formats/FormatFilterInfo.h>
 #include <IO/Progress.h>
 #include <Common/Logger.h>
@@ -24,6 +24,7 @@ extern const int LOGICAL_ERROR;
 
 struct FileBucketInfo;
 using FileBucketInfoPtr = std::shared_ptr<FileBucketInfo>;
+struct SplitObjectReadState;
 class RuntimeFilterPruningPredicate;
 
 struct ObjectInfo
@@ -37,7 +38,7 @@ struct ObjectInfo
         : relative_path_with_metadata(RelativePathWithMetadata(relative_path_))
     {
     }
-    explicit ObjectInfo(RelativePathWithMetadata relative_path_with_metadata_)
+    explicit ObjectInfo(const RelativePathWithMetadata & relative_path_with_metadata_)
         : relative_path_with_metadata(relative_path_with_metadata_)
     {
     }
@@ -84,6 +85,8 @@ struct ObjectInfo
     /// match, rather than splitting the file between readers: only then does reading the buckets tell
     /// which row groups of the whole file match.
     bool file_bucket_info_from_query_condition_cache = false;
+    /// Shared by the buckets of an object split between the sources of one query (see `DeferredObjectSplit`).
+    std::shared_ptr<SplitObjectReadState> split_object_read_state;
 
     /// Lazy materialization: if set, read only these rows of the file.
     /// Sorted absolute row indexes within the file, see FormatFilterInfo::rows_to_read.
@@ -92,11 +95,20 @@ struct ObjectInfo
     /// Set for an archive entry whose name an earlier entry of the archive has, see `ArchiveEntryPositions`.
     std::optional<size_t> archive_entry_index;
 
+    /// The object is read only up to the size it had when it was listed (or stat-ed), as `sftp` and `sftpCluster` read
+    /// a file. If the file grows after that, the rows read are not the rows of the file as it is now, and the count
+    /// cache cannot tell: it is validated by the modification time against the time of the entry, and the growth may
+    /// come before the entry is written. So their number must not be cached, and a cached number must not be used.
+    bool read_bounded_by_listed_size = false;
+
     [[nodiscard]] String getIdentifier(bool include_file_bucket_info = true) const;
     [[nodiscard]] String getIdentifierForPath(const String & path, bool include_file_bucket_info = true) const;
 };
 
 using ObjectInfoPtr = std::shared_ptr<ObjectInfo>;
+
+/// The size of the object if it is known without a request: from the table metadata or the listing.
+[[nodiscard]] std::optional<size_t> getKnownObjectSize(const ObjectInfo & object_info);
 
 /// An object whose size the table metadata records.
 struct ObjectInfoWithFileSizeHint : public ObjectInfo
@@ -311,6 +323,7 @@ public:
         StorageObjectStorageConfigurationPtr configuration_,
         ObjectStoragePtr object_storage_,
         const ContextPtr & context_,
+        std::shared_ptr<const std::atomic<UInt64>> min_worker_protocol_version_,
         const StorageID & storage_id_ = StorageID::createEmpty(),
         FormatFilterInfoPtr format_filter_info_ = nullptr);
 
@@ -328,6 +341,7 @@ private:
     StorageID storage_id;
     FormatFilterInfoPtr format_filter_info;
     QueryConditionCachePtr query_condition_cache;
+    const std::shared_ptr<const std::atomic<UInt64>> min_worker_protocol_version;
 
     std::mutex mutex;
     std::condition_variable objects_split_cv;
