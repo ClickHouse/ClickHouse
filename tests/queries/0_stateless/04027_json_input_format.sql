@@ -94,11 +94,13 @@ SET input_format_column_name_matching_mode='auto';
 SET input_format_json_ignore_unnecessary_fields=false;
 
 INSERT INTO json_test FORMAT JSONEachRow {"ID": 444, "id": 123};
+
 INSERT INTO json_test FORMAT JSONEachRow {"id": 124, "ID": 444};
 
 SET input_format_json_ignore_unnecessary_fields=true;
 
 INSERT INTO json_test FORMAT JSONEachRow {"ID": 444, "id": 125};
+
 INSERT INTO json_test FORMAT JSONEachRow {"id": 126, "ID": 444};
 
 -- Two keys that match the same table column only case-insensitively are ambiguous
