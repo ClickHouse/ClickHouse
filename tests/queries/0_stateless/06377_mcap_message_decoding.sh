@@ -31,7 +31,7 @@ for limit in 5000 2; do
 done
 
 echo "=== JSON messages and a ROS 2 message of one type ==="
-$CLICKHOUSE_LOCAL -q "
+$CLICKHOUSE_LOCAL --session_timezone UTC -q "
     SELECT topic, message_encoding, message FROM file('$DATA_DIR/zstd.mcap', MCAP)
     WHERE log_time < '2026-01-01 00:00:00.003' ORDER BY log_time FORMAT TSV"
 
