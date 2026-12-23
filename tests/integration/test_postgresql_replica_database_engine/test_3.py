@@ -3820,7 +3820,18 @@ def test_table_engine_unsupported_structure_error(started_cluster):
 def test_failed_full_attach_table_engine(started_cluster):
     # A full ATTACH with another UUID builds the storage, then fails in the database. The storage is destroyed
     # without `startup`, so its replication must not have started (it used to run on the freed table).
+    # The server refuses a full ATTACH, so the table lives in clickhouse-local.
     table = "failed_full_attach"
+    path = f"/var/lib/clickhouse-local-{table}-{uuid.uuid4()}"
+    log = f"{path}.log"
+
+    def local(query):
+        return instance.exec_in_container(
+            ["clickhouse", "local", f"--path={path}", f"--logger.log={log}", "--multiquery", f"--query={query}"]
+        )
+
+    def count_in_log(text):
+        return int(instance.exec_in_container(["bash", "-c", f"grep -cF -- '{text}' {log} || true"]))
 
     pg_manager.create_postgres_table(table)
     instance.query(
@@ -3829,33 +3840,36 @@ def test_failed_full_attach_table_engine(started_cluster):
 
     engine = f"""(key Int32, value Int32)
         ENGINE=MaterializedPostgreSQL('{started_cluster.postgres_ip}:{started_cluster.postgres_port}', 'postgres_database', '{table}', 'postgres', '{pg_pass}') ORDER BY key"""
-    instance.query(
-        f"SET enable_materialized_postgresql_table=1; CREATE TABLE {table} {engine}"
+    new_uuids = [str(uuid.uuid4()) for _ in range(5)]
+    attaches = "".join(
+        f"ATTACH TABLE d.{table} UUID '{new_uuid}' {engine}; -- {{ serverError TABLE_ALREADY_EXISTS }}\n"
+        for new_uuid in new_uuids
     )
-    check_tables_are_synchronized(
-        instance,
-        table,
-        postgres_database=pg_manager.get_default_database(),
-        materialized_database="default",
+    output = local(
+        f"""SET enable_materialized_postgresql_table=1;
+        CREATE DATABASE d ENGINE = Atomic;
+        CREATE TABLE d.{table} {engine};
+        DETACH TABLE d.{table};
+        {attaches}SELECT sleep(2) FORMAT Null;
+        ATTACH TABLE d.{table};
+        SELECT count() FROM d.{table};"""
     )
+    assert output == "50\n", output
+    assert count_in_log("already exist (detached or detached permanently)") == 5
+    for new_uuid in new_uuids:
+        assert count_in_log(f"{new_uuid}_nested") == 0, new_uuid
 
-    instance.query(f"DETACH TABLE {table}")
-
-    for _ in range(5):
-        new_uuid = str(uuid.uuid4())
-        error = instance.query_and_get_error(
-            f"SET enable_materialized_postgresql_table=1; ATTACH TABLE {table} UUID '{new_uuid}' {engine}"
-        )
-        assert "already exist (detached or detached permanently)" in error, error
-        assert not instance.contains_in_log(f"{new_uuid}_nested")
-
-    instance.query(f"ATTACH TABLE {table}")
     instance.query(
         f"INSERT INTO postgres_database.{table} SELECT number, number FROM numbers(50, 50)"
     )
-    assert_eq_with_retry(instance, f"SELECT count() FROM {table}", "100")
+    # Every run loads the table and resumes its replication.
+    for _ in range(30):
+        output = local(f"SELECT sleep(1) FORMAT Null; SELECT count() FROM d.{table}")
+        if output == "100\n":
+            break
+    assert output == "100\n", output
 
-    instance.query(f"DROP TABLE {table} SYNC")
+    local("DROP DATABASE d SYNC")
 
 
 if __name__ == "__main__":

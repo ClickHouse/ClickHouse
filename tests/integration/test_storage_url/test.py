@@ -1235,8 +1235,8 @@ def test_stored_url_table_headers_with_forbidden_authorization(table_name, creat
                 fresh_attach = fresh_create.replace(
                     f"CREATE TABLE {fresh_table_name}", f"ATTACH TABLE {fresh_table_name} UUID '{uuid.uuid4()}'", 1
                 )
-                for statement in (fresh_create, fresh_attach):
-                    assert_authorization_forbidden(node1.query_and_get_error(statement), secret="Bearer probe")
+                assert_authorization_forbidden(node1.query_and_get_error(fresh_create), secret="Bearer probe")
+                assert "SUPPORT_IS_DISABLED" in node1.query_and_get_error(fresh_attach)
             assert authorization_requests() == 0
     finally:
         node1.query(f"DROP TABLE IF EXISTS {table_name}")
@@ -1341,11 +1341,12 @@ def test_stored_url_table_restart_with_forbidden_authorization(table_name, defin
             node1.query(f"ATTACH TABLE {table_name}", settings=no_retries)
             assert_refused(node1.query_and_get_error(f"SELECT * FROM {table_name}", settings=no_retries))
             # A fresh definition is still refused at once.
-            for statement in (
-                f"CREATE TABLE {fresh_table_name} {stored_definition}",
-                f"ATTACH TABLE {fresh_table_name} UUID '{uuid.uuid4()}' {stored_definition}",
-            ):
-                assert_refused(node1.query_and_get_error(statement, settings=no_retries))
+            assert_refused(
+                node1.query_and_get_error(f"CREATE TABLE {fresh_table_name} {stored_definition}", settings=no_retries)
+            )
+            assert "SUPPORT_IS_DISABLED" in node1.query_and_get_error(
+                f"ATTACH TABLE {fresh_table_name} UUID '{uuid.uuid4()}' {stored_definition}", settings=no_retries
+            )
             assert authorization_requests() == 0
 
         if remove_format and refusal is None:
