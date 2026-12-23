@@ -3,6 +3,7 @@
 #include <Backups/BackupUtils.h>
 #include <Backups/IBackup.h>
 #include <Backups/DDLAdjustingForBackupVisitor.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <Databases/DatabaseBackup.h>
 #include <Databases/DDLRenamingVisitor.h>
 #include <Databases/LoadingStrictnessLevel.h>
@@ -10,6 +11,7 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/CreateQueryUUIDs.h>
 #include <Interpreters/DatabaseCatalog.h>
+#include <Parsers/ASTColumnDeclaration.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTSQLSecurity.h>
@@ -228,6 +230,20 @@ bool compareRestoredTableDef(const IAST & restored_table_create_query, const IAS
         adjustCreateQueryForBackup(*new_query, global_context);
         resetUUIDs(*new_query);
         new_query->if_not_exists = false;
+        /// A backup made by an older version can have a type that is rewritten on restore, see `getStoredDataType`.
+        if (new_query->columns_list && new_query->columns_list->columns)
+        {
+            auto & columns_list = new_query->mutableChild(new_query->columns_list);
+            auto & columns = columns_list.mutableChild(columns_list.columns);
+            for (size_t i = 0; i < columns.children.size(); ++i)
+            {
+                const auto * declaration = columns.children[i]->as<ASTColumnDeclaration>();
+                if (!declaration || !declaration->getType())
+                    continue;
+                ASTPtr type = getStoredDataTypeAST(declaration->getType());
+                columns.mutableChild(i).as<ASTColumnDeclaration &>().setType(std::move(type));
+            }
+        }
         return new_query;
     };
 

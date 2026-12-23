@@ -27,7 +27,7 @@
 #include <Common/isLocalAddress.h>
 #include <Storages/NamedCollectionsHelpers.h>
 #include <Interpreters/Context.h>
-#include <DataTypes/DataTypeFactory.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 
 
 namespace DB
@@ -819,7 +819,7 @@ getDictionaryConfigurationFromAST(const ASTCreateQuery & query, ContextPtr conte
     checkPrimaryKey(all_attr_names_and_types, pk_attrs);
 
     /// If the pk size is 1 and pk's DataType is not number, we should convert to complex.
-    DataTypePtr first_key_type = DataTypeFactory::instance().get(all_attr_names_and_types.find(pk_attrs[0])->second.type);
+    DataTypePtr first_key_type = getStoredDataType(all_attr_names_and_types.find(pk_attrs[0])->second.type);
     if (keyRequiresComplexLayout(pk_attrs, first_key_type)
         && !complex
         && DictionaryFactory::instance().convertToComplex(layout_type))
@@ -901,7 +901,7 @@ void convertDictionaryLayoutToComplexIfNeeded(ASTCreateQuery & query)
     if (!first_key_attr->type)
         throw Exception(ErrorCodes::INCORRECT_DICTIONARY_DEFINITION, "Key attribute '{}' must have a type", pk_attrs[0]);
 
-    DataTypePtr first_key_type = DataTypeFactory::instance().get(first_key_attr->type->formatWithSecretsOneLine());
+    DataTypePtr first_key_type = getStoredDataType(first_key_attr->type->formatWithSecretsOneLine());
     if (!keyRequiresComplexLayout(pk_attrs, first_key_type) || !DictionaryFactory::instance().convertToComplex(layout_type))
         return;
 

@@ -20,6 +20,7 @@
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeUUID.h>
 #include <DataTypes/DataTypesNumber.h>
+#include <DataTypes/hasNullable.h>
 #include <Storages/ColumnsDescription.h>
 #include <Parsers/ASTAssignment.h>
 #include <Parsers/ASTCodecDeclaration.h>
@@ -2800,6 +2801,81 @@ namespace
         }
     }
 
+    /// Whether a trailing `NULL` or `DEFAULT NULL` makes the declared `type` `Nullable` when the column is created.
+    bool declaresNullableType(const ASTColumnDeclaration & column_declaration, const ASTPtr & type)
+    {
+        if (column_declaration.null_modifier)
+        {
+            if (!*column_declaration.null_modifier)
+                return false;
+            auto data_type = DataTypeFactory::instance().tryGet(type);
+            return data_type && !data_type->isNullable();
+        }
+        const auto * literal = column_declaration.getDefaultExpression() ? column_declaration.getDefaultExpression()->as<ASTLiteral>() : nullptr;
+        if (column_declaration.default_specifier != ColumnDefaultSpecifier::Default || !literal || !literal->value.isNull())
+            return false;
+        auto data_type = DataTypeFactory::instance().tryGet(type);
+        return data_type && !hasNullable(data_type);
+    }
+
+    /// `DEFAULT NULL` made the dictionary type of a declared `LowCardinality` `Nullable`, and any other declared type `Nullable`.
+    ASTPtr makeDeclaredNullableType(const ASTColumnDeclaration & column_declaration, const ASTPtr & type)
+    {
+        const auto * declared = column_declaration.getType()->as<ASTDataType>();
+        if (!column_declaration.null_modifier && declared && declared->name == "LowCardinality" && declared->getArguments()
+            && declared->getArguments()->children.size() == 1)
+            return makeASTDataType("LowCardinality", makeASTDataType("Nullable", declared->getArguments()->children[0]));
+        return makeASTDataType("Nullable", type);
+    }
+
+    /// Reads the types of a stored definition (its inner columns and the `id_type` setting) as `getStoredDataType` does,
+    /// and the type of an inner column made `Nullable` by a trailing `NULL` or `DEFAULT NULL` as a stored `Nullable(...)`.
+    void rewriteStoredTypes(ASTCreateQuery & create_query)
+    {
+        if (create_query.storage && create_query.storage->settings)
+        {
+            for (size_t i = 0; i < create_query.storage->settings->changes.size(); ++i)
+            {
+                const auto & change = create_query.storage->settings->changes[i];
+                if (change.name == "id_type" && change.value.getType() == Field::Types::String
+                    && isRewrittenStoredDataType(change.value.safeGet<String>()))
+                {
+                    Field new_value = getStoredDataType(change.value.safeGet<String>())->getName();
+                    auto & storage = create_query.mutableChild(create_query.storage);
+                    storage.mutableChild(storage.settings).changes[i].value = std::move(new_value);
+                }
+            }
+        }
+
+        for (auto kind : getTargetKinds())
+        {
+            const auto * old_inner_columns = create_query.getTargetInnerColumns(kind);
+            if (!old_inner_columns || !old_inner_columns->columns)
+                continue;
+            auto inner_columns = boost::static_pointer_cast<ASTColumns>(old_inner_columns->clone());
+            auto & columns_list = inner_columns->mutableChild(inner_columns->columns);
+            for (size_t i = 0; i < columns_list.children.size(); ++i)
+            {
+                auto & column_declaration = columns_list.mutableChild(i).as<ASTColumnDeclaration &>();
+                if (!column_declaration.getType())
+                    continue;
+                ASTPtr type = getStoredDataTypeAST(column_declaration.getType());
+                if (declaresNullableType(column_declaration, type))
+                {
+                    const ASTPtr nullable = makeDeclaredNullableType(column_declaration, type);
+                    const ASTPtr stored = getStoredDataTypeAST(nullable);
+                    if (stored != nullable && DataTypeFactory::instance().tryGet(stored))
+                    {
+                        type = stored;
+                        column_declaration.null_modifier.reset();
+                    }
+                }
+                column_declaration.setType(std::move(type));
+            }
+            create_query.setTargetInnerColumns(kind, inner_columns);
+        }
+    }
+
     /// Normalizes the definition of the table from the clause `AS <other_table>`:
     /// the stored metadata of the old table can be written by an older version.
     boost::intrusive_ptr<const ASTCreateQuery> normalizeASCreateQuery(const ASTCreateQuery & as_create_query)
@@ -3041,6 +3117,9 @@ void normalizeTimeSeriesDefinitionImpl(ASTCreateQuery & create_query, const Norm
     /// Whether the create query may come from an older version, so it can be converted to the current form.
     /// A fresh definition is excluded: it must be written in the current form already.
     bool can_convert = !isFreshDefinition(params.mode) || params.is_restore_from_backup;
+
+    if (can_convert)
+        rewriteStoredTypes(create_query);
 
     /// Convert the create_query if it was created before the `version` setting was introduced.
     if (can_convert && !hasExplicitTimeSeriesVersion(create_query))

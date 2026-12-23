@@ -5,6 +5,7 @@
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnTuple.h>
 #include <Core/Settings.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeTuple.h>
@@ -291,7 +292,7 @@ void ExecuteScalarSubqueriesMatcher::visit(const ASTSubquery & subquery, ASTPtr 
                                         "Scalar subquery returned empty result of type {} which cannot be Nullable",
                                         type->getName());
 
-                    type = makeNullableOrLowCardinalityNullable(type);
+                    type = makeNullableOrLowCardinalityNullable(removeSimpleAggregateFunction(type));
                 }
 
                 ASTPtr ast_new = addTypeConversionToAST(make_intrusive<ASTLiteral>(Null()), type->getName());
@@ -333,7 +334,7 @@ void ExecuteScalarSubqueriesMatcher::visit(const ASTSubquery & subquery, ASTPtr 
             /// In case of many columns, do not check it cause tuple can't be nullable.
             if (!canContainNull(*column.type) && removeLowCardinality(column.type)->canBeInsideNullable())
             {
-                column.type = makeNullableOrLowCardinalityNullable(column.type);
+                column.type = makeNullableOrLowCardinalityNullable(removeSimpleAggregateFunction(column.type));
                 column.column = makeNullableOrLowCardinalityNullable(column.column);
             }
             scalar = block;

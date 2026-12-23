@@ -1936,7 +1936,7 @@ public:
 
         /// Neither an expired verifier nor a configuration that the protocol cannot represent can lead to a successful
         /// login. Select SCRAM in these cases only if nothing else can succeed either, so that an expired verifier is
-        /// reported as invalid credentials and an unsupported configuration is reported as such, instead of shadowing
+        /// reported as invalid credentials and an unsupported configuration is logged as such, instead of shadowing
         /// a method that would have worked.
         return !scram_salt.has_live_alternative;
     }
@@ -2068,8 +2068,10 @@ public:
                     return;
                 }
             }
+
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "None of the authentication methods registered for the user are supported");
         }
-        catch (const Exception & e)
+        catch (const Exception &)
         {
             /// A failed write to the client (it went away in the middle of the authentication) cancels the
             /// output buffer, and nothing can be written into a canceled buffer any more. There is nobody
@@ -2078,20 +2080,10 @@ public:
             if (mt.isOutputCanceled())
                 throw;
 
-            const bool unsupported_authentication_configuration = e.code() == ErrorCodes::NOT_IMPLEMENTED;
-            mt.send(Messaging::ErrorOrNoticeResponse(
-                Messaging::ErrorOrNoticeResponse::ERROR,
-                unsupported_authentication_configuration ? "0A000" : "28P01",
-                unsupported_authentication_configuration ? "Authentication configuration is not supported by the PostgreSQL protocol" : "Invalid user or password"),
-                true);
-
+            /// The same reply for every failure, so that it reveals neither whether the user exists nor how it authenticates.
+            mt.send(Messaging::ErrorOrNoticeResponse(Messaging::ErrorOrNoticeResponse::ERROR, "28P01", "Invalid user or password"), true);
             throw;
         }
-
-        mt.send(Messaging::ErrorOrNoticeResponse(Messaging::ErrorOrNoticeResponse::ERROR, "0A000", "Authentication method is not supported"),
-                true);
-
-        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "None of the authentication methods registered for the user are supported");
     }
 };
 }
