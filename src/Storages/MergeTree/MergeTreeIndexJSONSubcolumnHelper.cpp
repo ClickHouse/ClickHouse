@@ -8,6 +8,7 @@
 #include <DataTypes/TypeTree.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/ExpressionActions.h>
+#include <Interpreters/castColumn.h>
 #include <Interpreters/convertFieldToType.h>
 
 namespace DB
@@ -200,18 +201,13 @@ std::optional<JSONSubcolumnIndexInfo> tryMatchNodeToJSONIndex(
     return json_info;
 }
 
-bool isJSONPathFilterSafe(
+/// Convert the constant of `key = value` to the type of the key, or nothing when the conversion loses
+/// what the comparison depends on.
+static std::optional<Field> convertJSONPathFilterValue(
     const DataTypePtr & key_expression_type,
     const Field & value_field,
     const DataTypePtr & value_type)
 {
-    /// Types that can contain NULL (Dynamic, Nullable, LowCardinality(Nullable), Variant)
-    /// store NULL for missing paths — always safe to skip.
-    if (canContainNull(*key_expression_type))
-        return true;
-
-    /// Non-nullable type: missing path produces the type's default value.
-    /// If comparing to the default, we cannot safely skip the granule.
     /// An `Enum` constant keeps its labels in its own type and the comparison uses the label rather
     /// than the underlying number, so it has to be converted with that type.
     DataTypePtr unwrapped_value_type;
@@ -223,7 +219,7 @@ bool isJSONPathFilterSafe(
         /// A `Variant` or `Dynamic` constant hides its active alternative, so an `Enum` cannot be ruled out.
         const WhichDataType which_value(unwrapped_value_type);
         if (which_value.isVariant() || which_value.isDynamic())
-            return false;
+            return {};
 
         enum_source = dynamic_cast<const IDataTypeEnum *>(unwrapped_value_type.get());
 
@@ -243,13 +239,77 @@ bool isJSONPathFilterSafe(
             });
         }
         if (nested_source_type_lost)
-            return false;
+            return {};
     }
-    auto converted = convertFieldToType(value_field, *key_expression_type, enum_source);
-    if (converted == key_expression_type->getDefault())
-        return false;
+    return convertFieldToType(value_field, *key_expression_type, enum_source);
+}
 
-    return true;
+bool isJSONPathFilterSafe(
+    const DataTypePtr & key_expression_type,
+    const Field & value_field,
+    const DataTypePtr & value_type)
+{
+    /// Types that can contain NULL (Dynamic, Nullable, LowCardinality(Nullable), Variant)
+    /// store NULL for missing paths — always safe to skip.
+    if (canContainNull(*key_expression_type))
+        return true;
+
+    /// Non-nullable type: missing path produces the type's default value.
+    /// If comparing to the default, we cannot safely skip the granule.
+    auto converted = convertJSONPathFilterValue(key_expression_type, value_field, value_type);
+    return converted && *converted != key_expression_type->getDefault();
+}
+
+ColumnPtr tryGetJSONPathMissingValue(const RPNBuilderTreeNode & node)
+{
+    const auto * dag_node = node.getDAGNode();
+    if (!dag_node)
+        return nullptr;
+    const DataTypePtr & key_type = dag_node->result_type;
+
+    /// `tryMatchNodeToJSONIndex` matches a `CAST` only by unwrapping it: its own name is not a subcolumn.
+    if (node.isFunction())
+    {
+        auto function = node.toFunctionNode();
+        const auto function_name = function.getFunctionName();
+        if ((function_name == "CAST" || function_name == "_CAST") && function.getArgumentsSize() == 2)
+        {
+            const auto * source_node = function.getArgumentAt(0).getDAGNode();
+            if (!source_node)
+                return nullptr;
+            const DataTypePtr & source_type = source_node->result_type;
+
+            auto source_column = source_type->createColumn();
+            source_column->insertDefault();
+
+            /// A `NULL` of `Dynamic` converts to the default of a non-nullable type, while a `NULL` of
+            /// another type (`Nullable`, `Variant`) cannot be converted to it at all.
+            if (source_column->isNullAt(0) && !canContainNull(*key_type) && !isDynamic(source_type))
+                return nullptr;
+
+            return castColumn(ColumnWithTypeAndName{std::move(source_column), source_type, ""}, key_type);
+        }
+    }
+
+    auto column = key_type->createColumn();
+    column->insertDefault();
+    return column;
+}
+
+bool isJSONPathFilterSafe(
+    const ColumnPtr & missing_value,
+    const DataTypePtr & key_expression_type,
+    const Field & value_field,
+    const DataTypePtr & value_type)
+{
+    const Field missing_field = (*missing_value)[0];
+
+    /// `NULL = value` is never true.
+    if (missing_field.isNull())
+        return true;
+
+    auto converted = convertJSONPathFilterValue(key_expression_type, value_field, value_type);
+    return converted && *converted != missing_field;
 }
 
 }
