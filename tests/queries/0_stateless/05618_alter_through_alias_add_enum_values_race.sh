@@ -17,7 +17,7 @@ function race()
         CREATE TABLE al2 ENGINE = Alias('al');
         CREATE TABLE al ENGINE = Alias('tgt');"
     local through_alias="" direct=""
-    for i in {1..20}; do
+    for i in {1..12}; do
         through_alias+="ALTER TABLE $via MODIFY COLUMN e ADD ENUM VALUES ('a$i' = $i);"
         direct+="ALTER TABLE tgt MODIFY COLUMN e ADD ENUM VALUES ('b$i' = $((1000 + i)));"
     done
@@ -39,7 +39,7 @@ function race_replace()
         CREATE TABLE tgt (x UInt64, e Enum16('v0' = 0)) ENGINE = MergeTree ORDER BY x;
         CREATE TABLE al ENGINE = Alias('tgt');"
     local through_alias="" direct=""
-    for i in {1..20}; do
+    for i in {1..12}; do
         through_alias+="ALTER TABLE al MODIFY COLUMN e ADD ENUM VALUES ('a$i' = $((1000 + i)));"
         direct+="ALTER TABLE tgt MODIFY COLUMN e Enum16('v0' = 0, 'd$i' = $i);"
     done

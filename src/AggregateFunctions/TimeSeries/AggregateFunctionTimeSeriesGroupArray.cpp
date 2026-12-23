@@ -79,7 +79,7 @@ namespace
                 "Illegal type {} of argument for aggregate function {}, expected Array(Tuple(timestamp, value)) or the type of the "
                 "`histograms` column of a TimeSeries table: {}",
                 argument_types[0]->getName(), name,
-                TimeSeriesHistogramsColumns::makeHistogramsArrayType(std::make_shared<DataTypeDateTime64>(3))->getName());
+                TimeSeriesHistogramsColumns::makeHistogramsArrayType(make_intrusive<DataTypeDateTime64>(3))->getName());
         }
 
         assertBinary(name, argument_types);

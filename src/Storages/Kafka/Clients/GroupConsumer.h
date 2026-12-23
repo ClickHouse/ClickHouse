@@ -18,7 +18,7 @@
 /// unanswered at the deadline stay in flight and are picked up by the next `poll`.
 
 #include <Storages/Kafka/Clients/Cluster.h>
-#include <Storages/Kafka/Clients/Config.h>
+#include <Storages/Kafka/Clients/ClientConfig.h>
 #include <Storages/Kafka/Clients/Types.h>
 
 #include <Common/MapWithMemoryTracking.h>

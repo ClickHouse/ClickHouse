@@ -71,8 +71,8 @@ public:
         /// `samples` or the `histograms` column) as the first argument, in this case it should return the array type without the
         /// wrapper, e.g. `Array(Tuple(timestamp_type, value_type))`.
         if (tuple_type->hasExplicitNames())
-            return std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(tuple_type->getElements(), tuple_type->getElementNames()));
-        return std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(tuple_type->getElements()));
+            return make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(tuple_type->getElements(), tuple_type->getElementNames()));
+        return make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(tuple_type->getElements()));
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override

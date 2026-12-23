@@ -373,7 +373,7 @@ static CoreAnalysisResult buildExpressionCoreDAG(
     /// StorageDummy requires at least one column.  When the expression is constant
     /// (e.g. a constant TTL like '2000-10-10'::DateTime), available_columns may be empty.
     if (columns_for_dummy.empty())
-        columns_for_dummy.emplace_back("_dummy", std::make_shared<DataTypeUInt8>());
+        columns_for_dummy.emplace_back("_dummy", make_intrusive<DataTypeUInt8>());
 
     /// `available_columns` may contain duplicate names: a flattened Tuple sub-column
     /// (e.g. `n.a` from `n Tuple(a)`) can coincide with a separate physical column
@@ -445,7 +445,7 @@ static CoreAnalysisResult buildExpressionCoreDAG(
     collectSourceColumns(expression_list, planner_context, false);
     collectSets(expression_list, *planner_context);
 
-    ColumnNodePtrWithHashSet empty_correlated_columns_set;
+    ColumnNodePtrWithLocalHashSet empty_correlated_columns_set;
     auto [actions, correlated_subtrees] = buildActionsDAGFromExpressionNode(
         expression_list,
         {},
