@@ -74,7 +74,6 @@ private:
     std::atomic<int64_t> max_threads_count{0};
     std::atomic<int64_t> min_blobs_in_task{0};
     std::atomic<bool> adaptive_slowdown{true};
-    /// Used by `run` only.
     std::unique_ptr<BlobKillerBackoff> backoff;
 
     /// Workers pool

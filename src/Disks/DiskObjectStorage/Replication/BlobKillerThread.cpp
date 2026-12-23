@@ -270,13 +270,12 @@ void recordRemoval(
 }
 
 /// Returns the locations that still hold each blob after the removal attempt.
-IMetadataStorage::BlobsToRemove removeFromObjectStorages(
+std::pair<IMetadataStorage::BlobsToRemove, bool> removeFromObjectStorages(
     IMetadataStorage::BlobsToRemove blobs_to_remove,
     size_t blobs_in_task,
     ThreadPoolCallbackRunnerLocal<BlobKillerRemovalResult> & remove_tasks_runner,
     const ObjectStorageRouterPtr & object_storages,
-    const LoggerPtr & log,
-    bool & slow_down) noexcept
+    const LoggerPtr & log) noexcept
 {
     auto tasks = sliceIntoRemoveTasks(blobs_to_remove, blobs_in_task);
     ProfileEvents::increment(ProfileEvents::BlobKillerThreadRemoveTasks, tasks.size());
@@ -285,6 +284,7 @@ IMetadataStorage::BlobsToRemove removeFromObjectStorages(
     auto removals = scheduleRemovalTasks(remove_tasks_runner, tasks, object_storages, log);
     ThreadPoolCallbackRunnerLocal<BlobKillerRemovalResult>::waitForAllToFinish(removals);
 
+    bool slow_down = false;
     for (auto [removal, task] : std::views::zip(removals, tasks))
     {
         const auto & location = task.first;
@@ -294,17 +294,16 @@ IMetadataStorage::BlobsToRemove removeFromObjectStorages(
         slow_down |= removal_result.slow_down;
     }
 
-    return blobs_to_remove;
+    return {blobs_to_remove, slow_down};
 }
 
-int64_t removeBlobs(
+std::pair<int64_t, bool> removeBlobs(
     RemovalWork work,
     size_t blobs_in_task,
     ThreadPoolCallbackRunnerLocal<BlobKillerRemovalResult> & remove_tasks_runner,
     const MetadataStoragePtr & metadata_storage,
     const ObjectStorageRouterPtr & object_storages,
-    const LoggerPtr & log,
-    bool & slow_down) noexcept
+    const LoggerPtr & log) noexcept
 {
     /// Tasks are sliced per location over all blobs, so batched blobs and single blobs are removed together.
     IMetadataStorage::BlobsToRemove all_blobs = work.blobs;
@@ -312,9 +311,9 @@ int64_t removeBlobs(
         all_blobs.insert_range(batch.blobs);
 
     if (all_blobs.empty())
-        return 0;
+        return {0, false};
 
-    const auto remaining_locations = removeFromObjectStorages(std::move(all_blobs), blobs_in_task, remove_tasks_runner, object_storages, log, slow_down);
+    const auto [remaining_locations, slow_down] = removeFromObjectStorages(std::move(all_blobs), blobs_in_task, remove_tasks_runner, object_storages, log);
     auto is_removed = [&](const StoredObject & blob) { return remaining_locations.at(blob).empty(); };
 
     /// Only blobs removed from all locations are recorded. A partially removed batch keeps its lease and is retried whole.
@@ -333,22 +332,21 @@ int64_t removeBlobs(
     int64_t removed_count = std::ssize(removed_blobs);
     for (const auto & batch : removed_batches)
         removed_count += std::ssize(batch.blobs);
-    return removed_count;
+    return {removed_count, slow_down};
 }
 
-int64_t executeBlobsCleanup(
+std::pair<int64_t, bool> executeBlobsCleanup(
     size_t max_to_remove,
     size_t blobs_in_task,
     ThreadPoolCallbackRunnerLocal<BlobKillerRemovalResult> & remove_tasks_runner,
     const ClusterConfigurationPtr & cluster,
     const MetadataStoragePtr & metadata,
     const ObjectStorageRouterPtr & object_storages,
-    const LoggerPtr & log,
-    bool & slow_down) noexcept
+    const LoggerPtr & log) noexcept
 {
     ProfileEvents::increment(ProfileEvents::BlobKillerThreadRuns);
     auto work = findBlobsToRemove(max_to_remove, cluster, metadata, log);
-    return removeBlobs(std::move(work), blobs_in_task, remove_tasks_runner, metadata, object_storages, log, slow_down);
+    return removeBlobs(std::move(work), blobs_in_task, remove_tasks_runner, metadata, object_storages, log);
 }
 
 }
@@ -410,7 +408,8 @@ BlobKillerEffectiveParams BlobKillerBackoff::getRoundEffectiveParams(
             if (limit.threads_count > 1)
                 limit.threads_count /= 2;
             else
-                limit.blobs_in_task = std::max(limit.blobs_in_task / 2, min.blobs_in_task);
+                limit.blobs_in_task /= 2;
+
             mode = Mode::Recovering;
             break;
         case Mode::Recovering:
@@ -428,7 +427,7 @@ BlobKillerEffectiveParams BlobKillerBackoff::getRoundEffectiveParams(
     if (mode != Mode::FullSpeed)
     {
         params.threads_count = std::min(params.threads_count, limit.threads_count);
-        params.blobs_in_task = std::min(params.blobs_in_task, limit.blobs_in_task);
+        params.blobs_in_task = std::clamp(limit.blobs_in_task, min.blobs_in_task, params.blobs_in_task);
         params.metadata_request_batch = std::min(params.metadata_request_batch, params.threads_count * params.blobs_in_task);
 
         ProfileEvents::increment(ProfileEvents::BlobKillerThreadReducedLoadRounds);
@@ -480,8 +479,7 @@ void BlobKillerThread::run()
         dead_queue_estimate, params.metadata_request_batch, params.blobs_in_task, params.threads_count);
 
     remove_tasks_pool.setMaxThreads(params.threads_count);
-    bool slow_down = false;
-    const int64_t removed_blobs = executeBlobsCleanup(params.metadata_request_batch, params.blobs_in_task, remove_tasks_runner, cluster, metadata_storage, object_storages, log, slow_down);
+    const auto [removed_blobs, slow_down] = executeBlobsCleanup(params.metadata_request_batch, params.blobs_in_task, remove_tasks_runner, cluster, metadata_storage, object_storages, log);
     finished_rounds.fetch_add(1);
     finished_rounds.notify_all();
 
@@ -554,8 +552,7 @@ void BlobKillerThread::shutdown()
         return;
 
     /// We need to execute it here explicitly because some blobs may be in the metadata storage queue.
-    bool slow_down = false;
-    executeBlobsCleanup(/*max_to_remove=*/0, blobs_in_task, remove_tasks_runner, cluster, metadata_storage, object_storages, log, slow_down);
+    executeBlobsCleanup(/*max_to_remove=*/0, blobs_in_task, remove_tasks_runner, cluster, metadata_storage, object_storages, log);
 }
 
 int64_t BlobKillerThread::trigger()
