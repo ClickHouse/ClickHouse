@@ -2509,6 +2509,9 @@ std::tuple<StoragePtr, TableLockHolder> RefreshTask::getAndLockTargetTable(const
                     LOG_DEBUG(getLogger(), "Retrying after exception when syncing replica: {}", e.message());
                     exception = std::current_exception();
                     prev_table_dropped_locally = false;
+                    /// Otherwise getTable() keeps returning X from this query's storage cache, and we never see Y.
+                    if (context->hasQueryContext())
+                        context->getQueryContext()->dropStorageCacheEntry(storage_id);
                     continue;
                 }
 
