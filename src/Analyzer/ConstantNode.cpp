@@ -370,7 +370,19 @@ bool ConstantNode::isEqualImpl(const IQueryTreeNode & rhs, CompareOptions /*comp
     if (field && rhs_field)
         return field == rhs_field || *field == *rhs_field;
 
-    return getColumn()->compareAt(0, 0, *rhs_typed.getColumn(), 1) == 0;
+    /// `compareAt` is zero also for other values: for `0.` and `-0.`, and for the values of other types in `Dynamic`, but
+    /// a function can give other results for them, e.g. `cityHash64`. The hash of `updateTreeHashImpl` differs for them, and
+    /// equal nodes must have equal hashes anyway.
+    const auto & column = *getColumn();
+    const auto & rhs_column = *rhs_typed.getColumn();
+    if (column.compareAt(0, 0, rhs_column, 1) != 0)
+        return false;
+
+    SipHash hash;
+    column.updateHashFast(hash);
+    SipHash rhs_hash;
+    rhs_column.updateHashFast(rhs_hash);
+    return getSipHash128AsPair(hash) == getSipHash128AsPair(rhs_hash);
 }
 
 void ConstantNode::updateTreeHashImpl(HashState & hash_state, CompareOptions /*compare_options*/) const
