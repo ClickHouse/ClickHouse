@@ -42,5 +42,24 @@ SELECT d, count() FROM file('data.vortex', 'Vortex') GROUP BY d ORDER BY d DESC 
 2022-09-26	1000
 2022-09-25	1000
 2022-09-24	1000
+6100	999998
+610001	999996
+610001	999994
+C3A900	999999
+C3A9	999997
+C3A9	999995
+6100	999998
+610001	999996
+610001	999994
+C3A900	999999
+C3A9	999997
+C3A9	999995
 Scans that compare the threshold, with the filter and without, and whether the second copy is skipped:
 2	0	1
+String thresholds skip splits for both encodings and directions:
+1	1	1
+1	1	1
+1	1	1
+1	1	1
+No String threshold for statistics only or a collated sort:
+2	0
