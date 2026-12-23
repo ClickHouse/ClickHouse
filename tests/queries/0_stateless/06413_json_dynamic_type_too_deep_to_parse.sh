@@ -158,3 +158,12 @@ $CLICKHOUSE_CLIENT -q "
     OPTIMIZE TABLE t_stored FINAL;
     SELECT count(), length(toString(any(d))) FROM t_stored;
 "
+
+$CLICKHOUSE_CLIENT -q "
+    DROP TABLE t_json;
+    DROP TABLE t_dyn;
+    DROP TABLE t_json_160;
+    DROP TABLE t_json_shared_160;
+    DROP TABLE t_dyn_160;
+    DROP TABLE t_stored;
+"

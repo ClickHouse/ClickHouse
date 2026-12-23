@@ -48,6 +48,8 @@ function run_case()
     $CLICKHOUSE_CLIENT -q "
         SELECT d FROM $dst;
         SELECT sum(data_files), sum(broken_data_files) FROM system.distribution_queue WHERE database = currentDatabase() AND table = '$dist';
+        DROP TABLE $dist;
+        DROP TABLE $dst;
     "
 }
 
