@@ -42,6 +42,8 @@ private:
 
     String uri;
     String format_name;
+    /// Whether the method is the inline `http_method` argument, not a named collection's.
+    bool inline_http_method = false;
     NamesAndTypesList hive_partition_columns_to_read_from_file_path;
 };
 
