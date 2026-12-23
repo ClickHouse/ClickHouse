@@ -5,6 +5,7 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <Columns/ColumnsNumber.h>
 
+#include <IO/ArraysLittleEndian.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 
@@ -14,9 +15,6 @@
 
 #include <AggregateFunctions/IAggregateFunction.h>
 
-constexpr size_t AGGREGATE_FUNCTION_MAX_INTERSECTIONS_MAX_ARRAY_SIZE = 0xFFFFFF;
-
-
 namespace DB
 {
 struct Settings;
@@ -24,7 +22,6 @@ struct Settings;
 namespace ErrorCodes
 {
     extern const int ILLEGAL_TYPE_OF_ARGUMENT;
-    extern const int TOO_LARGE_ARRAY_SIZE;
 }
 
 namespace
@@ -141,23 +138,8 @@ public:
         size_t size = 0;
         readVarUInt(size, buf);
 
-        if (unlikely(size > AGGREGATE_FUNCTION_MAX_INTERSECTIONS_MAX_ARRAY_SIZE))
-            throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE,
-                            "Too large array size (maximum: {})", AGGREGATE_FUNCTION_MAX_INTERSECTIONS_MAX_ARRAY_SIZE);
-
         auto & value = this->data(place).value;
-
-        value.resize(size, arena);
-        buf.readStrict(reinterpret_cast<char *>(value.data()), size * sizeof(value[0]));
-
-        if constexpr (std::endian::native != std::endian::little)
-        {
-            for (auto & point : value)
-            {
-                transformEndianness<std::endian::native, std::endian::little>(point.first);
-                transformEndianness<std::endian::native, std::endian::little>(point.second);
-            }
-        }
+        readArrayLittleEndianGrowing(value, size, buf, arena);
     }
 
     void insertResultInto(AggregateDataPtr __restrict place, IColumn & to, Arena *) const override

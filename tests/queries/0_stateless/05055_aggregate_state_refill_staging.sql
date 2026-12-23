@@ -63,3 +63,33 @@ SELECT mannWhitneyUTestState(number::Float64, (number % 2)::UInt8) FROM numbers(
 SELECT mannWhitneyUTestMerge(mw) FROM t_deserialize_allocation_bomb_stat;
 
 DROP TABLE t_deserialize_allocation_bomb_stat;
+
+-- The other states that grow as their payload arrives, read back from 4-byte blocks the same way;
+-- each `sequenceNextNode` event string is 300 bytes, so it spans blocks and is staged before it is stored.
+SET enable_funnel_functions = 1;
+DROP TABLE IF EXISTS t_deserialize_allocation_bomb_grow;
+CREATE TABLE t_deserialize_allocation_bomb_grow
+(
+    moving AggregateFunction(groupArrayMovingSum, UInt64),
+    intersections AggregateFunction(maxIntersectionsPosition, UInt64, UInt64),
+    intervals AggregateFunction(intervalLengthSum, UInt64, UInt64),
+    nodes AggregateFunction(sequenceNextNode('forward', 'head'), DateTime, String, UInt8, UInt8)
+)
+ENGINE = MergeTree ORDER BY tuple()
+SETTINGS min_bytes_for_wide_part = 0,
+    min_compress_block_size = 4, max_compress_block_size = 4;
+
+INSERT INTO t_deserialize_allocation_bomb_grow
+SELECT
+    groupArrayMovingSumState(number),
+    maxIntersectionsPositionState(number, number + 10),
+    intervalLengthSumState(number * 3, number * 3 + 2),
+    sequenceNextNodeState('forward', 'head')(toDateTime(number), repeat(toString(number % 10), 300), number = 0, number = 0)
+FROM numbers(1000);
+
+SELECT groupArrayMovingSumMerge(moving) = (SELECT groupArrayMovingSum(number) FROM numbers(1000)) FROM t_deserialize_allocation_bomb_grow;
+SELECT maxIntersectionsPositionMerge(intersections) = (SELECT maxIntersectionsPosition(number, number + 10) FROM numbers(1000)) FROM t_deserialize_allocation_bomb_grow;
+SELECT intervalLengthSumMerge(intervals) = (SELECT intervalLengthSum(number * 3, number * 3 + 2) FROM numbers(1000)) FROM t_deserialize_allocation_bomb_grow;
+SELECT sequenceNextNodeMerge('forward', 'head')(nodes) = (SELECT sequenceNextNode('forward', 'head')(toDateTime(number), repeat(toString(number % 10), 300), number = 0, number = 0) FROM numbers(1000)) FROM t_deserialize_allocation_bomb_grow;
+
+DROP TABLE t_deserialize_allocation_bomb_grow;

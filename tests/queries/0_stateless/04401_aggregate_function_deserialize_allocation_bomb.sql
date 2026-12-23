@@ -1,8 +1,8 @@
 -- Crafted aggregate-function states that declare a huge element count in their
--- serialized form must be rejected before the deserializer tries to allocate
--- gigabytes of memory. Each blob below is only a handful of bytes but encodes a
--- size of ~4.29e9 elements (0xffffffff). Without the size guards these requested
--- 32-96 GiB before reading any data.
+-- serialized form must be rejected, or read payload-first, before the deserializer
+-- allocates gigabytes of memory. Each blob below is only a handful of bytes but
+-- encodes a size of ~4.29e9 elements (0xffffffff). Allocating from that size
+-- requested 32-96 GiB before reading any data.
 
 -- `mannWhitneyUTest` / `rankCorr` / `largestTriangleThreeBuckets` share `StatCommon` `read`.
 -- The shared guard is bounded at 1<<30 to match the existing `largestTriangleThreeBuckets`
@@ -15,13 +15,13 @@ SELECT finalizeAggregation(CAST(unhex('ffffffff0f00'), 'AggregateFunction(larges
 SELECT finalizeAggregation(CAST(unhex('10270000000000007b14ae47e17a843f0000000000000000ffffffff00000000'), 'AggregateFunction(quantileGK(100), Float64)')); -- { serverError TOO_LARGE_ARRAY_SIZE }
 
 -- `sequenceMatch`
-SELECT finalizeAggregation(CAST(unhex('00ffffffff00000000'), 'AggregateFunction(sequenceMatch(\'(?1)\'), DateTime, UInt8, UInt8, UInt8)')); -- { serverError TOO_LARGE_ARRAY_SIZE }
+SELECT finalizeAggregation(CAST(unhex('00ffffffff00000000'), 'AggregateFunction(sequenceMatch(\'(?1)\'), DateTime, UInt8, UInt8, UInt8)')) SETTINGS max_memory_usage = 100000000; -- { serverError CANNOT_READ_ALL_DATA }
 
--- `groupArrayIntersect` has two independent deserialize paths and both are guarded.
+-- `groupArrayIntersect` has two independent deserialize paths and both read the payload before they allocate.
 -- Numeric path: `Array(UInt64)` -> `AggregateFunctionGroupArrayIntersect<T>`.
-SELECT finalizeAggregation(CAST(unhex('00ffffffff0f'), 'AggregateFunction(groupArrayIntersect, Array(UInt64))')); -- { serverError TOO_LARGE_ARRAY_SIZE }
+SELECT finalizeAggregation(CAST(unhex('00ffffffff0f'), 'AggregateFunction(groupArrayIntersect, Array(UInt64))')) SETTINGS max_memory_usage = 100000000; -- { serverError CANNOT_READ_ALL_DATA }
 -- Generic path: `Array(String)` -> `AggregateFunctionGroupArrayIntersectGeneric`.
-SELECT finalizeAggregation(CAST(unhex('00ffffffff0f'), 'AggregateFunction(groupArrayIntersect, Array(String))')); -- { serverError TOO_LARGE_ARRAY_SIZE }
+SELECT finalizeAggregation(CAST(unhex('00ffffffff0f'), 'AggregateFunction(groupArrayIntersect, Array(String))')) SETTINGS max_memory_usage = 100000000; -- { serverError ATTEMPT_TO_READ_AFTER_EOF }
 
 -- A legitimate state must still round-trip after the guards.
 SELECT mannWhitneyUTestMerge(s) FROM (SELECT mannWhitneyUTestState(x, y) AS s FROM (SELECT number::Float64 AS x, (number % 2)::UInt8 AS y FROM numbers(100)));
@@ -50,8 +50,8 @@ SELECT mannWhitneyUTestMerge(x) FROM (SELECT CAST(unhex('008080808004'), 'Aggreg
 -- One past the cap still belongs to the cap, not to the read.
 SELECT mannWhitneyUTestMerge(x) FROM (SELECT CAST(unhex('818080800400'), 'AggregateFunction(mannWhitneyUTest, Float64, UInt8)') AS x); -- { serverError TOO_LARGE_ARRAY_SIZE }
 
--- `windowFunnel` keeps two independent state layouts, each reserving behind the same count cap. The
--- header is `sorted` and an 8-byte count of 99999999, which the cap admits, with no events after it.
+-- `windowFunnel` keeps two independent state layouts, each with its own reserve. The header is
+-- `sorted` and an 8-byte count of 99999999 with no events after it.
 SELECT finalizeAggregation(CAST(unhex('00FFE0F50500000000'), 'AggregateFunction(windowFunnel(3600), DateTime, UInt8, UInt8)')) SETTINGS max_memory_usage = 100000000; -- { serverError CANNOT_READ_ALL_DATA }
 SELECT finalizeAggregation(CAST(unhex('00FFE0F50500000000'), 'AggregateFunction(windowFunnel(3600, \'strict_once\'), DateTime, UInt8, UInt8)')) SETTINGS max_memory_usage = 100000000; -- { serverError CANNOT_READ_ALL_DATA }
 
@@ -65,7 +65,7 @@ SELECT finalizeAggregation(CAST(unhex('01080000008000000000'), 'AggregateFunctio
 -- One byte short of the terminator: the payload is complete, so `in.ignore` is what fails.
 SELECT finalizeAggregation(CAST(unhex('010A03000000000000006162'), 'AggregateFunction(groupUniqArray, Tuple(String))')); -- { serverError ATTEMPT_TO_READ_AFTER_EOF }
 
--- The caps added earlier still admit their own value, so the four reserves behind them are here too.
+-- A count of 99999999 is only a declaration too, so the four reserves below are bounded by what arrived.
 SELECT finalizeAggregation(CAST(unhex('00FFC1D72F'), 'AggregateFunction(groupArrayIntersect, Array(UInt64))')) SETTINGS max_memory_usage = 100000000; -- { serverError CANNOT_READ_ALL_DATA }
 SELECT finalizeAggregation(CAST(unhex('00FFC1D72F'), 'AggregateFunction(groupArrayIntersect, Array(String))')) SETTINGS max_memory_usage = 100000000; -- { serverError ATTEMPT_TO_READ_AFTER_EOF }
 SELECT finalizeAggregation(CAST(unhex('00FFE0F50500000000'), 'AggregateFunction(sequenceMatch(\'(?1)\'), DateTime, UInt8, UInt8, UInt8)')) SETTINGS max_memory_usage = 100000000; -- { serverError CANNOT_READ_ALL_DATA }
@@ -79,6 +79,21 @@ SELECT finalizeAggregation(CAST(unhex('10270000000000007b14ae47e17a843f000000000
 -- report the same truncation: these two lines pin the path and the error, not the allocation size.
 SELECT finalizeAggregation(CAST(unhex('018080808004'), 'AggregateFunction(groupBitmap, UInt64)')) SETTINGS max_memory_usage = 100000000; -- { serverError CANNOT_READ_ALL_DATA }
 SELECT finalizeAggregation(CAST(unhex('018080808004'), 'AggregateFunction(sumMap, Map(String, UInt64))')) SETTINGS max_memory_usage = 100000000; -- { serverError CANNOT_READ_ALL_DATA }
+
+-- A count above a removed limit is only a declaration too: each blob declares 2^32 elements and has no payload.
+SELECT finalizeAggregation(CAST(unhex('000000000001000000'), 'AggregateFunction(windowFunnel(3600), DateTime, UInt8, UInt8)')) SETTINGS max_memory_usage = 100000000; -- { serverError CANNOT_READ_ALL_DATA }
+SELECT finalizeAggregation(CAST(unhex('000000000001000000'), 'AggregateFunction(windowFunnel(3600, \'strict_once\'), DateTime, UInt8, UInt8)')) SETTINGS max_memory_usage = 100000000; -- { serverError CANNOT_READ_ALL_DATA }
+SELECT finalizeAggregation(CAST(unhex('000000000001000000'), 'AggregateFunction(intervalLengthSum, UInt64, UInt64)')) SETTINGS max_memory_usage = 100000000; -- { serverError CANNOT_READ_ALL_DATA }
+SELECT finalizeAggregation(CAST(unhex('8080808010'), 'AggregateFunction(groupArrayMovingSum, UInt64)')) SETTINGS max_memory_usage = 100000000; -- { serverError CANNOT_READ_ALL_DATA }
+SELECT finalizeAggregation(CAST(unhex('8080808010'), 'AggregateFunction(groupArrayMovingAvg, UInt64)')) SETTINGS max_memory_usage = 100000000; -- { serverError CANNOT_READ_ALL_DATA }
+SELECT finalizeAggregation(CAST(unhex('8080808010'), 'AggregateFunction(maxIntersections, UInt64, UInt64)')) SETTINGS max_memory_usage = 100000000; -- { serverError CANNOT_READ_ALL_DATA }
+SELECT finalizeAggregation(CAST(unhex('8080808010'), 'AggregateFunction(maxIntersectionsPosition, UInt64, UInt64)')) SETTINGS max_memory_usage = 100000000; -- { serverError CANNOT_READ_ALL_DATA }
+-- `sequenceNextNode`: first the number of events, then the size of one event's string.
+SELECT finalizeAggregation(CAST(unhex('008080808010'), 'AggregateFunction(sequenceNextNode(\'forward\', \'head\'), DateTime, String, UInt8, UInt8)')) SETTINGS max_memory_usage = 100000000, enable_funnel_functions = 1; -- { serverError ATTEMPT_TO_READ_AFTER_EOF }
+SELECT finalizeAggregation(CAST(unhex('00018080808010'), 'AggregateFunction(sequenceNextNode(\'forward\', \'head\'), DateTime, String, UInt8, UInt8)')) SETTINGS max_memory_usage = 100000000, enable_funnel_functions = 1; -- { serverError CANNOT_READ_ALL_DATA }
+SELECT finalizeAggregation(CAST(unhex('8080808010'), 'AggregateFunction(distinctDynamicTypes, Dynamic)')) SETTINGS max_memory_usage = 100000000; -- { serverError ATTEMPT_TO_READ_AFTER_EOF }
+SELECT finalizeAggregation(CAST(unhex('8080808010'), 'AggregateFunction(distinctJSONPaths, JSON)')) SETTINGS max_memory_usage = 100000000; -- { serverError ATTEMPT_TO_READ_AFTER_EOF }
+SELECT finalizeAggregation(CAST(unhex('8080808010'), 'AggregateFunction(distinctJSONPathsAndTypes, JSON)')) SETTINGS max_memory_usage = 100000000; -- { serverError ATTEMPT_TO_READ_AFTER_EOF }
 
 -- Legitimate states for the newly touched functions.
 SELECT kolmogorovSmirnovTestMerge(s) FROM (SELECT kolmogorovSmirnovTestState(x, y) AS s FROM (SELECT number::Float64 AS x, (number % 2)::UInt8 AS y FROM numbers(100)));

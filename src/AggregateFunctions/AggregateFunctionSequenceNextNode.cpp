@@ -10,6 +10,7 @@
 #include <IO/WriteBufferFromString.h>
 #include <IO/WriteHelpers.h>
 #include <Interpreters/Context.h>
+#include <Common/StringWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 
@@ -42,7 +43,6 @@ namespace ErrorCodes
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
     extern const int BAD_ARGUMENTS;
     extern const int UNKNOWN_AGGREGATE_FUNCTION;
-    extern const int TOO_LARGE_ARRAY_SIZE;
 }
 
 namespace
@@ -61,9 +61,6 @@ enum SequenceBase : uint8_t
     FirstMatch,
     LastMatch,
 };
-
-/// This is for security
-const UInt64 max_node_size_deserialize = 0xFFFFFF;
 
 /// NodeBase used to implement a linked list for storage of SequenceNextNodeImpl
 template <typename Node, size_t MaxEventsSize>
@@ -100,12 +97,22 @@ struct NodeBase
     {
         UInt64 size = 0;
         readVarUInt(size, buf);
-        if (unlikely(size > max_node_size_deserialize))
-            throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, "Too large node state size");
 
-        Node * node = reinterpret_cast<Node *>(arena->alignedAlloc(sizeof(Node) + size, alignof(Node)));
+        Node * node = nullptr;
+        if (buf.available() >= size)
+        {
+            node = reinterpret_cast<Node *>(arena->alignedAlloc(sizeof(Node) + size, alignof(Node)));
+            buf.readStrict(node->data(), size);
+        }
+        else
+        {
+            /// An `Arena` cannot reuse a superseded block, so the value is staged until it is complete.
+            StringWithMemoryTracking staged;
+            readStringGrowing(staged, size, buf);
+            node = reinterpret_cast<Node *>(arena->alignedAlloc(sizeof(Node) + size, alignof(Node)));
+            memcpy(node->data(), staged.data(), size);
+        }
         node->size = size;
-        buf.readStrict(node->data(), size);
 
         readBinaryLittleEndian(node->event_time, buf);
         UInt64 ulong_bitset = 0;
@@ -344,15 +351,11 @@ public:
         if (unlikely(size == 0))
             return;
 
-        if (unlikely(size > max_node_size_deserialize))
-            throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE,
-                            "Too large array size (maximum: {})", max_node_size_deserialize);
-
         auto & value = data(place).value;
 
-        value.resize(size, arena);
+        value.clear();
         for (UInt64 i = 0; i < size; ++i)
-            value[i] = Node::read(buf, arena);
+            value.push_back(Node::read(buf, arena), arena);
     }
 
     std::optional<size_t> getBaseIndex(Data & data) const
