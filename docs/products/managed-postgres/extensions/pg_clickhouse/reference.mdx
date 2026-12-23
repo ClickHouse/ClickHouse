@@ -2104,6 +2104,8 @@ much faster, but approximate. Even when `EXPLAIN` names an index, ClickHouse
 may choose to filter rows first and compare them exactly, for example when a
 `WHERE` condition matches the primary key.
 
+To try nearest-neighbor search directly in ClickHouse, open the [Embeddings Explorer](https://embeddings.info/). The presentation [What to do with vectors?](https://presentations.clickhouse.com/2026-embeddings/) compares the accuracy and cost of different search methods.
+
 <Note>
 Query planning also issues a warning when a pgvector nearest neighbor search
 cannot use a ClickHouse vector similarity index because of its `ORDER BY` or

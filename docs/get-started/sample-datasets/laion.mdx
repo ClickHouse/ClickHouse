@@ -11,6 +11,8 @@ The [Laion-400M dataset](https://laion.ai/blog/laion-400-open-dataset/) contains
 
 The dataset contains the image URL, embeddings for both the image and the image caption, a similarity score between the image and the image caption, as well as metadata, e.g. the image width/height, the licence and a NSFW flag. We can use the dataset to demonstrate [approximate nearest neighbor search](/reference/engines/table-engines/mergetree-family/annindexes) in ClickHouse.
 
+To see how the choice of model affects image similarity, compare CLIP and SigLIP2 embeddings of the same photos in the [Embeddings Explorer](https://embeddings.info/). The presentation [What to do with vectors?](https://presentations.clickhouse.com/2026-embeddings/) explains how models embed images and captions in a shared space.
+
 ## Data preparation {#data-preparation}
 
 The embeddings and the metadata are stored in separate files in the raw data. A data preparation step downloads the data, merges the files,
