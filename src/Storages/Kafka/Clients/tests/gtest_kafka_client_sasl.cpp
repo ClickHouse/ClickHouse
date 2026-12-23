@@ -5,6 +5,7 @@
 
 #include <gtest/gtest.h>
 
+#include <base/clickhouseGetEnv.h>
 #include <base/types.h>
 
 #include <memory>
@@ -265,13 +266,17 @@ TEST(KafkaClientSASL, SCRAMSHA512Name)
 
 TEST(KafkaClientSASL, GSSAPISupportMatchesTheBuild)
 {
-#if USE_KRB5
+#if USE_SSL
     auto mechanism = createSASLMechanism(SASLConfig{DB::Kafka::SASLGSSAPIConfig{}}, "broker.test");
     EXPECT_STREQ(mechanism->name(), "GSSAPI");
     DB::Kafka::checkSASLMechanismSupported(SASLConfig{DB::Kafka::SASLGSSAPIConfig{}});
-    /// There is no KDC and no ticket in the test environment, so the first
-    /// handshake step must fail with a Kafka exception (and must not crash).
+    /// There is no KDC and no ticket in this credential cache, so the first
+    /// handshake step must fail with a Kafka exception.
+    const char * saved = clickhouseGetEnv("KRB5CCNAME");
+    const String saved_value = saved ? saved : "";
+    ::setenv("KRB5CCNAME", "MEMORY:gtest_kafka_client_sasl_nothing", 1); // NOLINT(concurrency-mt-unsafe)
     EXPECT_THROW(mechanism->firstMessage(), Exception);
+    ::setenv("KRB5CCNAME", saved_value.c_str(), 1); // NOLINT(concurrency-mt-unsafe)
 #else
     EXPECT_THROW(createSASLMechanism(SASLConfig{DB::Kafka::SASLGSSAPIConfig{}}, "broker.test"), Exception);
     EXPECT_THROW(DB::Kafka::checkSASLMechanismSupported(SASLConfig{DB::Kafka::SASLGSSAPIConfig{}}), Exception);
@@ -294,7 +299,7 @@ TEST(KafkaClientSASL, CheckSASLMechanismSupportedValidatesCredentials)
         EXPECT_EQ(e.getKind(), ErrorKind::Config);
     }
 
-    /// GSSAPI with an empty service name is invalid in krb5 builds and
+    /// GSSAPI with an empty service name is invalid in SSL builds and
     /// unsupported otherwise; either way it must throw.
     EXPECT_THROW(
         DB::Kafka::checkSASLMechanismSupported(SASLConfig{DB::Kafka::SASLGSSAPIConfig{.service_name = "", .principal = {}}}), Exception);

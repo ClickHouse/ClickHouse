@@ -58,6 +58,7 @@ namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
     extern const int LOGICAL_ERROR;
+    extern const int NETWORK_ERROR;
     extern const int NOT_IMPLEMENTED;
     extern const int SUPPORT_IS_DISABLED;
 }
@@ -1386,7 +1387,7 @@ Kafka::TLSConfig makeTLSConfig(const KafkaProperties & properties)
 
 void initKerberos(const KafkaProperties & properties, const LoggerPtr & log)
 {
-#if USE_KRB5
+#if USE_SSL
     if (properties.has("sasl.kerberos.kinit.cmd"))
         LOG_WARNING(log, "sasl.kerberos.kinit.cmd configuration parameter is ignored.");
 
@@ -1395,19 +1396,28 @@ void initKerberos(const KafkaProperties & properties, const LoggerPtr & log)
         const String keytab = properties.getString("sasl.kerberos.keytab");
         const String principal = properties.getString("sasl.kerberos.principal");
         LOG_DEBUG(log, "Running KerberosInit");
+        /// A KDC that cannot be reached must not stop the tables while the ticket granting ticket in the cache is
+        /// still valid: it is renewed early, at 80% of its lifetime. Nothing is weakened by going on: the GSSAPI
+        /// exchange of every connection still needs a valid ticket of this principal and fails without one.
+        /// Every other error (keytab, principal, an answer of the KDC, the cache) is one of the configuration.
         try
         {
             kerberosInit(keytab, principal);
         }
         catch (Exception & e)
         {
-            LOG_ERROR(log, "KerberosInit failure: {}", getExceptionMessageForLogging(e, false));
+            if (e.code() != ErrorCodes::NETWORK_ERROR)
+                throw;
+            LOG_ERROR(
+                log,
+                "KerberosInit failure: {}. The connections use the tickets that are already in the credential cache",
+                getExceptionMessageForLogging(e, false));
         }
         LOG_DEBUG(log, "Finished KerberosInit");
     }
 #else
     if (properties.has("sasl.kerberos.keytab") || properties.has("sasl.kerberos.principal"))
-        LOG_WARNING(log, "Ignoring Kerberos-related parameters because ClickHouse was built without krb5 library support.");
+        LOG_WARNING(log, "Ignoring Kerberos-related parameters because ClickHouse was built without SSL support.");
 #endif
 }
 

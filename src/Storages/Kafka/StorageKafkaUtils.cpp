@@ -53,10 +53,6 @@
 
 #include <Databases/IDatabase.h>
 
-#if USE_KRB5
-#    include <Access/KerberosInit.h>
-#endif // USE_KRB5
-
 namespace DB
 {
 namespace Setting
