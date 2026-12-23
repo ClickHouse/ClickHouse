@@ -13,6 +13,7 @@
 #include <Disks/DiskObjectStorage/ObjectStorages/StoredObject.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
+#include <Interpreters/CancellationBudget.h>
 #include <Interpreters/Context.h>
 #include <Processors/Sources/SourceFromSingleChunk.h>
 
@@ -420,7 +421,7 @@ ExpiredFiles collectExpiredFiles(
     ExpiredFiles result;
     for (const auto & manifest_list_path : expired_manifest_list_paths)
     {
-        throwIfQueryCancelled(context);
+        throwIfQueryCancelled(context, "expire_snapshots");
         String list_object;
         ManifestFileCacheKeys manifest_keys;
         try
@@ -432,14 +433,14 @@ ExpiredFiles collectExpiredFiles(
         }
         catch (...)
         {
-            throwIfQueryCancelled(context);
+            throwIfQueryCancelled(context, "expire_snapshots");
             LOG_WARNING(log, "Failed to read manifest list {}, skipping", manifest_list_path);
             continue;
         }
 
         for (const auto & manifest_entry : manifest_keys)
         {
-            throwIfQueryCancelled(context);
+            throwIfQueryCancelled(context, "expire_snapshots");
             String manifest_object;
             try
             {
@@ -472,7 +473,7 @@ ExpiredFiles collectExpiredFiles(
             }
             catch (...)
             {
-                throwIfQueryCancelled(context);
+                throwIfQueryCancelled(context, "expire_snapshots");
                 LOG_WARNING(log, "Failed to read manifest file {}, skipping", manifest_entry.manifest_file_path);
                 continue;
             }
@@ -688,7 +689,7 @@ ExpireSnapshotsResult deleteExpiredFiles(
     ExpireSnapshotsResult result;
     for (const auto & [path, category] : files)
     {
-        throwIfQueryCancelled(context);
+        throwIfQueryCancelled(context, "expire_snapshots");
         try
         {
             object_storage->removeObjectIfExists(StoredObject(path_resolver.resolve(path)));
@@ -698,14 +699,14 @@ ExpireSnapshotsResult deleteExpiredFiles(
         catch (...)
         {
             /// The request also fails when the query is stopped.
-            throwIfQueryCancelled(context);
+            throwIfQueryCancelled(context, "expire_snapshots");
             ++result.failed_deletions_count;
             LOG_WARNING(log, "Failed to delete file {}: {}", path, getCurrentExceptionMessage(false));
             continue;
         }
         countFile(result, category);
     }
-    throwIfQueryCancelled(context);
+    throwIfQueryCancelled(context, "expire_snapshots");
     return result;
 }
 
@@ -737,7 +738,7 @@ ExpireSnapshotsResult expireSnapshots(
     int max_retries = MAX_TRANSACTION_RETRIES;
     while (--max_retries > 0)
     {
-        throwIfQueryCancelled(context);
+        throwIfQueryCancelled(context, "expire_snapshots");
         FileNamesGenerator filename_generator(
             persistent_table_components.path_resolver.getTableLocation(),
             /* use_uuid_in_metadata */ catalog != nullptr,
@@ -820,7 +821,8 @@ ExpireSnapshotsResult expireSnapshots(
                                          Int32 table_format_version)
         {
             auto retained = collectSnapshotReferencedFiles(
-                retained_snapshots, object_storage, persistent_table_components, context, log, current_schema_id, table_format_version);
+                retained_snapshots, object_storage, persistent_table_components, context, log, current_schema_id, table_format_version,
+                "expire_snapshots");
             /// A Puffin file can hold both deletion vectors and statistics.
             retained.data_file_paths.insert(retained_statistics_paths.begin(), retained_statistics_paths.end());
             return collectExpiredFiles(
@@ -846,7 +848,7 @@ ExpireSnapshotsResult expireSnapshots(
             return result;
         }
 
-        throwIfQueryCancelled(context);
+        throwIfQueryCancelled(context, "expire_snapshots");
 
         Poco::JSON::Object::Ptr committed_metadata;
         if (catalog_commits_metadata)

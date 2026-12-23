@@ -18,6 +18,7 @@
 #include <Disks/DiskObjectStorage/ObjectStorages/StoredObject.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
+#include <Interpreters/CancellationBudget.h>
 #include <Interpreters/Context.h>
 #include <Processors/Sources/SourceFromSingleChunk.h>
 
@@ -158,7 +159,7 @@ OrphanScanResult findOrphanFiles(
         std::optional<ObjectMetadata> fetched_metadata;
         if (!file_ptr->metadata.has_value())
         {
-            throwIfQueryCancelled(context);
+            throwIfQueryCancelled(context, "remove_orphan_files");
             fetched_metadata = object_storage->tryGetObjectMetadata(path, /* with_tags = */ false);
             if (!fetched_metadata)
             {
@@ -206,7 +207,7 @@ DeleteOrphanResult deleteOrphanFiles(
     {
         for (const auto & path : orphan_paths)
         {
-            throwIfQueryCancelled(context);
+            throwIfQueryCancelled(context, "remove_orphan_files");
             try
             {
                 object_storage->removeObjectIfExists(StoredObject(path));
@@ -216,12 +217,12 @@ DeleteOrphanResult deleteOrphanFiles(
             catch (...)
             {
                 /// The request also fails when the query is stopped.
-                throwIfQueryCancelled(context);
+                throwIfQueryCancelled(context, "remove_orphan_files");
                 ++result.failed_count;
                 LOG_WARNING(log, "Failed to delete orphan file {}: {}", path, getCurrentExceptionMessage(false));
             }
         }
-        throwIfQueryCancelled(context);
+        throwIfQueryCancelled(context, "remove_orphan_files");
     }
     catch (Exception & e)
     {
@@ -308,17 +309,17 @@ RemoveOrphanFilesResult removeOrphanFiles(
     auto log = getLogger("IcebergRemoveOrphanFiles");
 
     auto [reachable, metadata_version, metadata_path] = collectReachableFiles(
-        object_storage, persistent_table_components, data_lake_settings, context, log, catalog, table_name);
+        object_storage, persistent_table_components, data_lake_settings, context, log, "remove_orphan_files", catalog, table_name);
 
     String scan_path = resolveScanPath(persistent_table_components.table_path, params);
     RelativePathsWithMetadata actual_files;
-    throwIfQueryCancelled(context);
+    throwIfQueryCancelled(context, "remove_orphan_files");
     auto files_iterator = object_storage->iterate(scan_path, /* max_keys = */ 0, /* with_tags = */ false, /* start_after = */ std::nullopt);
-    files_iterator->setStopCheck([context] { throwIfQueryCancelled(context); });
+    files_iterator->setStopCheck([context] { throwIfQueryCancelled(context, "remove_orphan_files"); });
     while (true)
     {
         auto batch = files_iterator->getCurrentBatchAndScheduleNext();
-        throwIfQueryCancelled(context);
+        throwIfQueryCancelled(context, "remove_orphan_files");
         if (!batch)
             break;
         actual_files.insert(actual_files.end(), std::make_move_iterator(batch->begin()), std::make_move_iterator(batch->end()));
@@ -336,7 +337,7 @@ RemoveOrphanFilesResult removeOrphanFiles(
         return tallyByCategory(scan.orphan_paths, scan.skipped_missing_metadata);
 
     auto [_recheck_files, recheck_version, recheck_path] = collectReachableFiles(
-        object_storage, persistent_table_components, data_lake_settings, context, log, catalog, table_name);
+        object_storage, persistent_table_components, data_lake_settings, context, log, "remove_orphan_files", catalog, table_name);
     if (recheck_path != metadata_path)
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
             "Current metadata file changed during orphan scan ('{}' v{} -> '{}' v{}); "

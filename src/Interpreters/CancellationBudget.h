@@ -1,8 +1,11 @@
 #pragma once
 
+#include <Interpreters/Context_fwd.h>
+
 #include <cstddef>
 #include <functional>
 #include <string>
+#include <string_view>
 
 
 namespace DB
@@ -52,5 +55,9 @@ private:
 /// Empty when there is no query to observe. Out of line so that including this header does not pull in
 /// `ProcessList`.
 std::function<void()> makeCancellationCheck(std::string function_name);
+
+/// The same check, made once for the query of `context`: throws also under `timeout_overflow_mode = 'break'`, for work
+/// that must not act on a partial result. `operation` names the work in the message.
+void throwIfQueryCancelled(const ContextPtr & context, std::string_view operation);
 
 }
