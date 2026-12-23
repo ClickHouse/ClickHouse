@@ -16,9 +16,9 @@
 #include <Storages/MergeTree/TextIndexPositionCodec.h>
 #include <Formats/MarkInCompressedFile.h>
 
-#include <absl/container/btree_map.h>
-#include <absl/container/flat_hash_map.h>
-#include <absl/container/flat_hash_set.h>
+#include <Common/AbslBTreeMap.h>
+#include <Common/AbslFlatHashMap.h>
+#include <Common/AbslFlatHashSet.h>
 #include <base/defines.h>
 #include <base/types.h>
 #include <base/PackedStringRef.h>
@@ -363,10 +363,18 @@ struct TokenPostingsInfo
     /// Returns indexes of posting list blocks to read for the given range of rows.
     [[nodiscard]] std::vector<size_t> getBlocksToRead(const RowsRange & range) const;
     [[nodiscard]] size_t bytesAllocated() const;
+
+    /// The most row ids a segment can hold: distinct row ids of its closed row range, and no more than the token has.
+    /// Readers bound the cardinality of a segment by it before they decode the segment or allocate for it.
+    [[nodiscard]] UInt64 getMaxSegmentCardinality(size_t segment_idx) const;
+
+    /// Throws `CORRUPTED_DATA` unless a decoded segment starts and ends at the row ids of its range and fits into it.
+    /// The postings cache shares a segment by its offset in the .pst file, so a cached one is checked by each token.
+    void checkSegmentRowRange(size_t segment_idx, UInt64 segment_cardinality, UInt64 first_row_id, UInt64 last_row_id) const;
 };
 
 using TokenPostingsInfoPtr = std::shared_ptr<TokenPostingsInfo>;
-using TokenToPostingsInfosMap = absl::flat_hash_map<String, TokenPostingsInfoPtr>;
+using TokenToPostingsInfosMap = AbslFlatHashMap<String, TokenPostingsInfoPtr>;
 
 struct DictionaryBlock
 {
@@ -494,14 +502,16 @@ struct TextIndexSerialization
 
     /// Deserializes tokens from a dictionary block.
     /// Returns the tokens column and the tokens format.
-    static std::pair<ColumnPtr, UInt64> deserializeTokens(ReadBuffer & istr);
+    /// Stops and returns a null column as soon as the decoded bytes of the tokens exceed `max_decoded_bytes`:
+    /// the rest of the block is not read, so `istr` is left in the middle of the block.
+    static std::pair<ColumnPtr, UInt64> deserializeTokens(ReadBuffer & istr, size_t max_decoded_bytes = std::numeric_limits<size_t>::max());
 
     /// Deserializes a dictionary block into a new DictionaryBlock.
     /// If `with_postings` is false, embedded postings (and their inline weights) are skipped.
     static DictionaryBlock deserializeDictionaryBlock(ReadBuffer & istr, bool with_postings);
 };
 
-using TokenToPostingsMap = absl::flat_hash_map<String, PostingListPtr>;
+using TokenToPostingsMap = AbslFlatHashMap<String, PostingListPtr>;
 
 class TextIndexAnalyzer;
 

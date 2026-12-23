@@ -1,4 +1,5 @@
 #include <Access/ContextAccess.h>
+#include <Common/AbslFlatHashMap.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -52,6 +53,7 @@
 #include <Storages/MergeTree/MergeTreeIndexTextPostprocessor.h>
 #include <Storages/MergeTree/MergeTreeIndexTextPreprocessor.h>
 #include <Storages/MergeTree/RangesInDataPart.h>
+#include <Storages/MergeTree/StreamFromMergeTree.h>
 #include <base/defines.h>
 
 namespace DB::ErrorCodes
@@ -66,7 +68,7 @@ namespace DB::QueryPlanOptimizations
 namespace
 {
 
-using NodesReplacementMap = absl::flat_hash_map<const ActionsDAG::Node *, const ActionsDAG::Node *>;
+using NodesReplacementMap = AbslFlatHashMap<const ActionsDAG::Node *, const ActionsDAG::Node *>;
 
 struct TextIndexReadInfo
 {
@@ -78,37 +80,35 @@ struct TextIndexReadInfo
     bool is_fully_materialized = false;
 };
 
-using TextIndexReadInfos = absl::flat_hash_map<String, TextIndexReadInfo>;
+using TextIndexReadInfos = AbslFlatHashMap<String, TextIndexReadInfo>;
 /// The same information is collected for the `bloom_sliced` indexes used for token hints.
 using BloomSlicedIndexReadInfos = TextIndexReadInfos;
 
-const ActionsDAG::Node * replaceNodes(ActionsDAG & dag, const ActionsDAG::Node * node, const NodesReplacementMap & replacements)
+/// A rebuilt node keeps its name, because the steps above look it up by name.
+const ActionsDAG::Node * replaceNodes(ActionsDAG & dag, const ActionsDAG::Node * node, NodesReplacementMap & replacements)
 {
     if (auto it = replacements.find(node); it != replacements.end())
-    {
         return it->second;
-    }
-    else if (node->type == ActionsDAG::ActionType::ALIAS)
-    {
-        const auto * old_child = node->children[0];
-        const auto * new_child = replaceNodes(dag, old_child, replacements);
 
-        if (old_child != new_child)
-            return &dag.addAlias(*new_child, node->result_name);
+    const ActionsDAG::Node * result = node;
+    if (node->type == ActionsDAG::ActionType::ALIAS)
+    {
+        const auto * new_child = replaceNodes(dag, node->children[0], replacements);
+        if (new_child != node->children[0])
+            result = &dag.addAlias(*new_child, node->result_name);
     }
     else if (node->type == ActionsDAG::ActionType::FUNCTION)
     {
-        auto old_children = node->children;
         ActionsDAG::NodeRawConstPtrs new_children;
-
-        for (const auto & child : old_children)
+        for (const auto * child : node->children)
             new_children.push_back(replaceNodes(dag, child, replacements));
 
-        if (new_children != old_children)
-            return &dag.addFunction(node->function_base, new_children, "");
+        if (new_children != node->children)
+            result = &dag.addFunction(node->function_base, std::move(new_children), node->result_name);
     }
 
-    return node;
+    replacements.emplace(node, result);
+    return result;
 }
 
 /// Returns the inputs that the outputs depend on. Expects the unused actions to be removed.
@@ -331,15 +331,14 @@ void collectBloomSlicedIndexReadInfos(
 
 /// Adds an inject-only condition (from the index definition, null predicate) for every text index not already
 /// collected as a direct-read entry, so the rewrite covers all text indexes even without skip-index analysis.
-void collectTextIndexInjectInfos(const ReadFromMergeTree * read_from_merge_tree_step, TextIndexReadInfos & text_index_infos)
+void collectTextIndexInjectInfos(const SourceStepWithFilter & read_step, const MergeTreeData & data, TextIndexReadInfos & text_index_infos)
 {
-    auto metadata_snapshot = read_from_merge_tree_step->getStorageMetadata();
+    auto metadata_snapshot = read_step.getStorageSnapshot()->metadata;
     const auto & all_indexes = metadata_snapshot->getSecondaryIndices();
     if (all_indexes.empty())
         return;
 
-    const auto & data = read_from_merge_tree_step->getMergeTreeData();
-    auto context = read_from_merge_tree_step->getContext();
+    auto context = read_step.getContext();
     const auto & merge_tree_settings = *data.getSettings();
 
     for (const auto & index_description : all_indexes)
@@ -1195,7 +1194,7 @@ static const ActionsDAG::Node * processAndOptimizeTextIndexDAG(
 /// Applies the tokenizer/preprocessor/postprocessor rewrite to text-search functions in an arbitrary DAG,
 /// without any direct read from the text index. Returns true if the DAG was modified.
 static bool applyTextIndexInject(
-    ReadFromMergeTree & read_from_merge_tree_step,
+    const ContextPtr & context,
     ActionsDAG & dag,
     const TextIndexReadInfos & text_index_infos,
     const NameToNameMap & source_columns)
@@ -1230,7 +1229,7 @@ static bool applyTextIndexInject(
     }
 
     TextIndexDAGReplacer replacer(dag, text_index_infos, /*direct_read_from_text_index=*/ false);
-    bool is_rewritten = replacer.replace(read_from_merge_tree_step.getContext(), /*filter_column_name=*/ String{}).has_value();
+    bool is_rewritten = replacer.replace(context, /*filter_column_name=*/ String{}).has_value();
 
     for (const auto * input : dag.getInputs())
         if (auto it = renamed_inputs.find(input); it != renamed_inputs.end())
@@ -1562,45 +1561,56 @@ void processAndOptimizeIndexFunctions(
     bool direct_read_from_bloom_sliced_index,
     bool rewrite_read_filters,
     const FindSingleNodeRead & find_single_node_read,
-    const Optimization::ExtraSettings & settings)
+    const Optimization::ExtraSettings & settings,
+    bool stream_reads)
 {
     const auto & frame = stack.back();
-    ReadFromMergeTree * read_from_merge_tree_step = typeid_cast<ReadFromMergeTree *>(frame.node->step.get());
-    if (!read_from_merge_tree_step)
+    /// The read rounds of a stream read analyze the text index on its PREWHERE and rewrite it over their own `ReadFromMergeTree`,
+    /// so the steps above a stream read are rewritten only after PREWHERE optimization, without direct read.
+    ReadFromMergeTree * read_from_merge_tree_step = stream_reads ? nullptr : typeid_cast<ReadFromMergeTree *>(frame.node->step.get());
+    const auto * stream_step = stream_reads ? typeid_cast<const StreamFromMergeTree *>(frame.node->step.get()) : nullptr;
+    if (!read_from_merge_tree_step && !stream_step)
         return;
 
     /// Text index conditions used to rewrite text-search functions. Direct-read-eligible entries come from the
     /// analyzed skip indexes; the rest are filled in from the index definitions, so the rewrite also covers the
     /// SELECT list, steps above the scan, and queries that did not run skip-index analysis.
     TextIndexReadInfos text_index_infos;
-    collectTextIndexReadInfos(read_from_merge_tree_step, find_single_node_read, text_index_infos);
-
     /// A text index usable for direct read wins over a `bloom_sliced` hint on the same column, but only
     /// when it is materialized in every part: otherwise (e.g. after `ALTER ADD INDEX`) the parts without
     /// it keep the `bloom_sliced` hint. The hint for the other columns is independent: both are
-    /// conjunctive pre-filters of the same read.
+    /// conjunctive pre-filters of the same read. The hint is only added to a `ReadFromMergeTree`.
     BloomSlicedIndexReadInfos bloom_sliced_index_read_infos;
-    if (direct_read_from_bloom_sliced_index)
+    if (read_from_merge_tree_step)
     {
-        collectBloomSlicedIndexReadInfos(read_from_merge_tree_step, find_single_node_read, bloom_sliced_index_read_infos);
+        collectTextIndexReadInfos(read_from_merge_tree_step, find_single_node_read, text_index_infos);
 
-        if (direct_read_from_text_index)
+        if (direct_read_from_bloom_sliced_index)
         {
-            NameSet text_index_columns;
-            for (const auto & [_, info] : text_index_infos)
-                if (info.is_fully_materialized)
-                    text_index_columns.insert(info.index->index->index.column_names.begin(), info.index->index->index.column_names.end());
+            collectBloomSlicedIndexReadInfos(read_from_merge_tree_step, find_single_node_read, bloom_sliced_index_read_infos);
 
-            absl::erase_if(bloom_sliced_index_read_infos, [&](const auto & entry)
+            if (direct_read_from_text_index)
             {
-                return std::ranges::any_of(entry.second.index->index->index.column_names, [&](const auto & column) { return text_index_columns.contains(column); });
-            });
-        }
-    }
+                NameSet text_index_columns;
+                for (const auto & [_, info] : text_index_infos)
+                    if (info.is_fully_materialized)
+                        text_index_columns.insert(info.index->index->index.column_names.begin(), info.index->index->index.column_names.end());
 
-    collectTextIndexInjectInfos(read_from_merge_tree_step, text_index_infos);
+                absl::erase_if(bloom_sliced_index_read_infos, [&](const auto & entry)
+                {
+                    return std::ranges::any_of(entry.second.index->index->index.column_names, [&](const auto & column) { return text_index_columns.contains(column); });
+                });
+            }
+        }
+
+        collectTextIndexInjectInfos(*read_from_merge_tree_step, read_from_merge_tree_step->getMergeTreeData(), text_index_infos);
+    }
+    else
+        collectTextIndexInjectInfos(*stream_step, stream_step->getMergeTreeData(), text_index_infos);
     if (text_index_infos.empty() && bloom_sliced_index_read_infos.empty())
         return;
+
+    const ContextPtr scan_context = read_from_merge_tree_step ? read_from_merge_tree_step->getContext() : stream_step->getContext();
 
     /// This step can be visited by the pass more than once, because a Merge child plan is optimized
     /// again after ReadFromMerge pushes a filter down into it (StorageMerge), and because the same
@@ -1613,14 +1623,15 @@ void processAndOptimizeIndexFunctions(
     /// The tokenizer/preprocessor rewrite below still runs regardless: it is needed for correctness
     /// (row-level evaluation when direct read is off or a part is not fully materialized) and does not
     /// register any read column.
-    bool already_has_direct_read = !read_from_merge_tree_step->getIndexReadTasks().empty();
+    bool already_has_direct_read = read_from_merge_tree_step && !read_from_merge_tree_step->getIndexReadTasks().empty();
 
     /// The filters of the read itself, its PREWHERE and the filter right above it, are where the direct read applies. They are
     /// left as written unless `rewrite_read_filters`.
 
     /// --- PREWHERE ---
     bool prewhere_optimized = false;
-    if (auto prewhere_info = read_from_merge_tree_step->getPrewhereInfo(); prewhere_info && rewrite_read_filters)
+    if (auto prewhere_info = read_from_merge_tree_step ? read_from_merge_tree_step->getPrewhereInfo() : nullptr;
+        prewhere_info && rewrite_read_filters)
     {
         /// virtual-column/direct-read rewrite is pointless for a deferred PREWHERE (the filter never runs during reading)
         bool is_deferred_after_final = read_from_merge_tree_step->isPrewhereDeferredAfterFinal();
@@ -1639,7 +1650,7 @@ void processAndOptimizeIndexFunctions(
     /// A first-pass optimization can leave an `ExpressionStep` on top of the read step and hide the
     /// filter. Merge it into the filter above so direct read stays possible.
     auto walk_begin = stack.rbegin() + 1;
-    if (stack.size() >= 3 && typeid_cast<ExpressionStep *>(walk_begin->node->step.get()))
+    if (read_from_merge_tree_step && stack.size() >= 3 && typeid_cast<ExpressionStep *>(walk_begin->node->step.get()))
     {
         QueryPlan::Node * node_above = (stack.rbegin() + 2)->node;
         if (typeid_cast<FilterStep *>(node_above->step.get()) && tryMergeExpressions(node_above, nodes, settings))
@@ -1693,7 +1704,7 @@ void processAndOptimizeIndexFunctions(
         auto * expression_step = typeid_cast<ExpressionStep *>(step);
 
         /// Only a filter directly above the scan can carry the virtual column; otherwise the whole text column is read.
-        if (it == walk_begin && !filter_step)
+        if (read_from_merge_tree_step && it == walk_begin && !filter_step)
             LOG_TRACE(
                 getLogger("optimizeDirectReadFromTextIndex"),
                 "Cannot use direct reading from text index. Reason: the parent of ReadFromMergeTree is a '{}' step, not a filter",
@@ -1713,7 +1724,7 @@ void processAndOptimizeIndexFunctions(
             continue;
         }
 
-        if (filter_step && it == walk_begin)
+        if (read_from_merge_tree_step && filter_step && it == walk_begin)
         {
             ActionsDAG & filter_dag = filter_step->getExpression();
             const ActionsDAG::Node * result_filter_node = nullptr;
@@ -1752,7 +1763,7 @@ void processAndOptimizeIndexFunctions(
             break;
 
         ActionsDAG & dag = filter_step ? filter_step->getExpression() : expression_step->getExpression();
-        bool is_rewritten = applyTextIndexInject(*read_from_merge_tree_step, dag, text_index_infos, source_columns);
+        bool is_rewritten = applyTextIndexInject(scan_context, dag, text_index_infos, source_columns);
         update_source_columns(dag);
         if (!is_rewritten)
             continue;

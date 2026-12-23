@@ -3,6 +3,7 @@
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeDate.h>
 #include <DataTypes/DataTypeDateTime.h>
 #include <DataTypes/DataTypeEnum.h>
@@ -38,6 +39,7 @@
 #include <Parsers/ASTAlterQuery.h>
 #include <Parsers/ASTColumnDeclaration.h>
 #include <Parsers/ASTConstraintDeclaration.h>
+#include <Parsers/ASTDataType.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
@@ -89,6 +91,7 @@ namespace ErrorCodes
     extern const int DUPLICATE_COLUMN;
     extern const int NOT_IMPLEMENTED;
     extern const int ALTER_OF_COLUMN_IS_FORBIDDEN;
+    extern const int CANNOT_CONVERT_TYPE;
     extern const int ILLEGAL_SYNTAX_FOR_DATA_TYPE;
     extern const int NO_SUCH_COLUMN_IN_TABLE;
     extern const int SUPPORT_IS_DISABLED;
@@ -231,13 +234,19 @@ DataTypePtr tryCreateAddToEnumType(const ASTPtr & type_ast, bool is_enum16)
 
 /// Apply the trailing `NULL` / `NOT NULL` column modifier, mirroring the logic in
 /// InterpreterCreateQuery so that ALTER ADD/MODIFY COLUMN behaves like CREATE TABLE.
-void applyNullModifier(DataTypePtr & data_type, const std::optional<bool> & null_modifier)
+void applyNullModifier(DataTypePtr & data_type, const ASTColumnDeclaration & ast_col_decl, bool stored_definition)
 {
+    const auto & null_modifier = ast_col_decl.null_modifier;
     if (!null_modifier)
         return;
     if (data_type->isNullable())
         throw Exception(ErrorCodes::ILLEGAL_SYNTAX_FOR_DATA_TYPE, "Can't use [NOT] NULL modifier with Nullable type");
-    if (*null_modifier)
+    if (!*null_modifier)
+        return;
+    /// A stored `T NULL` is read like a stored `Nullable(T)`.
+    if (stored_definition)
+        data_type = getStoredDataType(makeASTDataType("Nullable", ast_col_decl.getType()));
+    else
         data_type = makeNullable(data_type);
 }
 
@@ -255,9 +264,12 @@ void checkColumnDeclarationIsSupportedByAlter(const ASTColumnDeclaration & ast_c
 
 }
 
-std::optional<AlterCommand> AlterCommand::parse(const ASTAlterCommand * command_ast)
+std::optional<AlterCommand> AlterCommand::parse(const ASTAlterCommand * command_ast, bool stored_definition)
 {
-    const DataTypeFactory & data_type_factory = DataTypeFactory::instance();
+    const auto get_data_type = [&](const ASTPtr & type_ast)
+    {
+        return stored_definition ? getStoredDataType(type_ast) : DataTypeFactory::instance().get(type_ast);
+    };
 
     if (command_ast->type == ASTAlterCommand::ADD_COLUMN)
     {
@@ -271,8 +283,8 @@ std::optional<AlterCommand> AlterCommand::parse(const ASTAlterCommand * command_
         command.column_name = ast_col_decl.name;
         if (ast_col_decl.getType())
         {
-            command.data_type = data_type_factory.get(ast_col_decl.getType());
-            applyNullModifier(command.data_type, ast_col_decl.null_modifier);
+            command.data_type = get_data_type(ast_col_decl.getType());
+            applyNullModifier(command.data_type, ast_col_decl, stored_definition);
             /// A stored column has to spell its state version out in the metadata the same way
             /// `CREATE TABLE` does (see `InterpreterCreateQuery::getColumnType`): an unversioned
             /// name in stored metadata denotes the layout from before the function became versioned.
@@ -341,8 +353,8 @@ std::optional<AlterCommand> AlterCommand::parse(const ASTAlterCommand * command_
 
         if (ast_col_decl.getType())
         {
-            command.data_type = data_type_factory.get(ast_col_decl.getType());
-            applyNullModifier(command.data_type, ast_col_decl.null_modifier);
+            command.data_type = get_data_type(ast_col_decl.getType());
+            applyNullModifier(command.data_type, ast_col_decl, stored_definition);
             /// Deliberately NOT pinning the current state version here, unlike ADD COLUMN above.
             /// `DataTypeAggregateFunction::equals` ignores the state version, so a version change is
             /// a metadata-only conversion (`isMetadataOnlyConversion`) and the existing parts keep
@@ -958,6 +970,25 @@ void AlterCommand::apply(
 
                 if (data_type)
                 {
+                    if (!isSecondaryDDLReplay(context))
+                    {
+                        /// The custom name is on the outer type (also when it is `Nullable`) or on the type inside `Nullable`,
+                        /// and the new type is built without it.
+                        const auto is_simple_aggregate_function = [](const DataTypePtr & checked_type)
+                        { return dynamic_cast<const DataTypeCustomSimpleAggregateFunction *>(checked_type->getCustomName()) != nullptr; };
+                        if (add_enum_values
+                            && (is_simple_aggregate_function(column.type) || is_simple_aggregate_function(removeNullable(column.type))))
+                            throw Exception(ErrorCodes::CANNOT_CONVERT_TYPE,
+                                "Cannot add enum values to column {} of type {}: the new type would be a plain Enum without the "
+                                "SimpleAggregateFunction. Use MODIFY COLUMN with the full type instead",
+                                backQuote(target_column), column.type->getName());
+                        if (!haveSameSimpleAggregateFunctions(column.type, data_type))
+                            throw Exception(ErrorCodes::CANNOT_CONVERT_TYPE,
+                                "Cannot change column {} from {} to {}: the stored values are aggregated by the SimpleAggregateFunction "
+                                "functions of the current type, so these functions, their parameters and the aggregated tuple elements "
+                                "cannot change",
+                                backQuote(target_column), column.type->getName(), data_type->getName());
+                    }
                     column.type = data_type;
                     /// Update statistics data type to match the new column type
                     if (!column.statistics.empty())
@@ -1442,6 +1473,18 @@ void AlterCommand::apply(
                 /// which the column's own name never appears in, so a rename does not affect them.
                 if (!metadata.columns.hasAlias(rename_to))
                     index.column_names = {rename_to};
+            }
+            else if (index.type == "vector_similarity")
+            {
+                /// vector_similarity positional arguments (method, distance function,
+                /// dimensions, and the optional quantization / HNSW tuning) are constants
+                /// that the parser accepts as bare identifiers but which
+                /// getFieldFromIndexArgumentAST interprets as string literals. Visiting
+                /// them would rewrite e.g. `hnsw` to the new column name when a column
+                /// sharing that name is renamed. Only rename inside the indexed expression.
+                const auto & declaration = index.definition_ast->as<const ASTIndexDeclaration &>();
+                if (ASTPtr expression = declaration.getExpression())
+                    rename_in(expression, rename_data);
             }
             else
             {
@@ -2118,7 +2161,7 @@ void AlterCommands::apply(
                 throw Exception(ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN, "Cannot ALTER column");
             /// Check if new metadata is convertible from old metadata for projection.
             Block old_projection_block = projection.sample_block;
-            performRequiredConversions(old_projection_block, new_projection.sample_block.getNamesAndTypesList(), context, metadata_copy.getColumns().getDefaults());
+            performRequiredConversions(old_projection_block, new_projection.sample_block.getNamesAndTypesList(), context, metadata_copy.getColumns());
             new_projections.add(std::move(new_projection));
         }
         catch (const Exception & exception)
