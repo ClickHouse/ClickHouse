@@ -6,6 +6,7 @@ import threading
 import time
 import uuid
 import nats
+from nats.js import api
 
 import pytest
 from google.protobuf.internal.encoder import _VarintBytes
@@ -1686,6 +1687,8 @@ def test_nats_stream_cursor(nats_cluster):
         CREATE TABLE test.nats (key UInt64, value UInt64)
             ENGINE = NATS
             SETTINGS nats_url = 'nats1:4444',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
                      nats_stream = 'test_stream',
                      nats_consumer_name = 'test_consumer',
                      nats_subjects = 'test_subject',
@@ -1748,6 +1751,8 @@ def test_nats_stream_cursor(nats_cluster):
         CREATE TABLE test.nats_small (key UInt64, value UInt64)
             ENGINE = NATS
             SETTINGS nats_url = 'nats1:4444',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
                      nats_stream = 'test_stream',
                      nats_consumer_name = 'test_consumer_small',
                      nats_subjects = 'test_subject',
@@ -1789,6 +1794,8 @@ def test_nats_stream_cursor(nats_cluster):
         CREATE TABLE test.nats_zero (key UInt64, value UInt64)
             ENGINE = NATS
             SETTINGS nats_url = 'nats1:4444',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
                      nats_stream = 'test_stream',
                      nats_consumer_name = 'test_consumer_zero',
                      nats_subjects = 'test_subject',
@@ -1806,6 +1813,8 @@ def test_nats_stream_cursor(nats_cluster):
         CREATE TABLE test.nats_core (key UInt64, value UInt64)
             ENGINE = NATS
             SETTINGS nats_url = 'nats1:4444',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
                      nats_subjects = 'core_subject',
                      nats_format = 'JSONEachRow';
         """
@@ -1830,6 +1839,8 @@ def test_nats_stream_cursor(nats_cluster):
             CREATE TABLE test.nats_enum (e Enum8('a' = 1, 'b' = 2))
                 ENGINE = NATS
                 SETTINGS nats_url = 'nats1:4444',
+                         nats_username = 'clickhouse',
+                         nats_password = 'ClickHouse_NATS_P@ssw0rd',
                          nats_stream = 'enum_stream',
                          nats_consumer_name = 'enum_consumer',
                          nats_subjects = 'enum_subject',
@@ -1853,6 +1864,8 @@ def test_nats_stream_cursor(nats_cluster):
             CREATE TABLE test.nats_work (key UInt64, value UInt64)
                 ENGINE = NATS
                 SETTINGS nats_url = 'nats1:4444',
+                         nats_username = 'clickhouse',
+                         nats_password = 'ClickHouse_NATS_P@ssw0rd',
                          nats_stream = 'work_stream',
                          nats_consumer_name = 'work_consumer',
                          nats_subjects = 'work_subject',
@@ -1879,6 +1892,8 @@ def test_nats_stream_overlapping_subjects(nats_cluster):
             CREATE TABLE test.nats_overlap (key UInt64)
                 ENGINE = NATS
                 SETTINGS nats_url = 'nats1:4444',
+                         nats_username = 'clickhouse',
+                         nats_password = 'ClickHouse_NATS_P@ssw0rd',
                          nats_stream = 'overlap_stream',
                          nats_consumer_name = 'overlap_consumer',
                          nats_subjects = 'events.*.c,events.b.*',
@@ -1913,6 +1928,8 @@ def test_nats_stream_concurrent_publishing(nats_cluster):
         CREATE TABLE test.nats (key UInt64, value UInt64)
             ENGINE = NATS
             SETTINGS nats_url = 'nats1:4444',
+                     nats_username = 'clickhouse',
+                     nats_password = 'ClickHouse_NATS_P@ssw0rd',
                      nats_stream = 'test_stream',
                      nats_consumer_name = 'test_consumer',
                      nats_subjects = 'test_subject',
