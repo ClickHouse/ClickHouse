@@ -172,7 +172,7 @@ ColumnPtr ConvertImplFromDynamicToColumn::execute(
     const ColumnsWithTypeAndName & arguments,
     const DataTypePtr & result_type,
     size_t input_rows_count,
-    const std::function<ColumnPtr(ColumnsWithTypeAndName &, const DataTypePtr)> & nested_convert,
+    const std::function<ColumnPtr(ColumnsWithTypeAndName &, const DataTypePtr &)> & nested_convert,
     bool throw_on_null)
 {
     /// When casting Dynamic to regular column we should cast all variants from current Dynamic column
@@ -317,7 +317,7 @@ ColumnPtr ConvertImplFromVariantToColumn::execute(
     const ColumnsWithTypeAndName & arguments,
     const DataTypePtr & result_type,
     size_t input_rows_count,
-    const std::function<ColumnPtr(ColumnsWithTypeAndName &, const DataTypePtr)> & nested_convert,
+    const std::function<ColumnPtr(ColumnsWithTypeAndName &, const DataTypePtr &)> & nested_convert,
     bool throw_on_null)
 {
     const auto & variant_column = assert_cast<const ColumnVariant &>(*arguments.front().column.get());
@@ -722,7 +722,8 @@ FunctionCast::WrapperType FunctionCast::createStringParsingWrapper(bool requeste
         ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type,
         const ColumnNullable * column_nullable, size_t input_rows_count) -> ColumnPtr
     {
-        const auto parsing_type = requested_result_is_nullable ? makeNullable(result_type) : result_type;
+        /// `Nullable` cannot wrap a `SimpleAggregateFunction`, so its storage type parses the text.
+        const auto parsing_type = requested_result_is_nullable ? makeNullable(getSimpleAggregateFunctionStorageType(result_type)) : result_type;
         if (requested_result_is_nullable && cast_type == CastType::accurateOrNull)
             return ConvertImplGenericFromString<false>::execute(
                 arguments, parsing_type, column_nullable, input_rows_count, settings);
@@ -731,7 +732,7 @@ FunctionCast::WrapperType FunctionCast::createStringParsingWrapper(bool requeste
     };
 }
 
-FunctionCast::WrapperType FunctionCast::createUInt8ToBoolWrapper(const DataTypePtr from_type, const DataTypePtr to_type) const
+FunctionCast::WrapperType FunctionCast::createUInt8ToBoolWrapper(const DataTypePtr & from_type, const DataTypePtr & to_type) const
 {
     return [from_type, to_type] (ColumnsWithTypeAndName & arguments, const DataTypePtr &, const ColumnNullable *, size_t /*input_rows_count*/) -> ColumnPtr
     {
@@ -1279,7 +1280,7 @@ static ColumnPtr extractTupleElementConversionFailures(
             {
                 const auto & source_nulls = assert_cast<const ColumnUInt8 &>(*source_null_map).getData();
                 for (size_t row = 0; row < rows; ++row)
-                    failures[row] |= result_nulls[row] & ~source_nulls[row];
+                    failures[row] |= static_cast<UInt8>(result_nulls[row] != 0) & !source_nulls[row];
             }
             else
             {
@@ -1591,7 +1592,7 @@ FunctionCast::WrapperType FunctionCast::createArrayToQBitWrapper(
     /// nested target so the conversion assembles a consistent column; removeNullable() below strips it.
     const DataTypePtr nested_target_type
         = (reports_failures && (isDynamic(from_nested_type) || isVariant(from_nested_type)))
-        ? makeNullable(to_nested_type)
+        ? makeNullable(getSimpleAggregateFunctionStorageType(to_nested_type))
         : to_nested_type;
 
     return [nested_function = prepareUnpackDictionaries(from_nested_type, nested_target_type, reports_failures),
@@ -2665,7 +2666,7 @@ bool castMatchesParse(const ColumnPtr & column, const DataTypePtr & from, const 
 
     auto all_values_convert_exactly = [&]
     {
-        auto probe = castColumnAccurateOrNull({column, from, ""}, makeNullable(to_inner));
+        auto probe = castColumnAccurateOrNull({column, from, ""}, makeNullable(removeSimpleAggregateFunction(to_inner, from)));
         auto null_map = assert_cast<const ColumnNullable &>(*probe).tryGetNullMapData();
         return !null_map || memoryIsZero(null_map->data(), 0, null_map->size());
     };
@@ -3955,7 +3956,8 @@ ColumnPtr convertObjectViaFormatParse(
 
     ColumnsWithTypeAndName args_with_json_string = {ColumnWithTypeAndName(json_string->getPtr(), make_intrusive<DataTypeString>(), "")};
     if (requested_result_is_nullable && cast_type == CastType::accurateOrNull)
-        return ConvertImplGenericFromString<false>::execute(args_with_json_string, makeNullable(result_type), nullable_source, input_rows_count, parse_settings);
+        return ConvertImplGenericFromString<false>::execute(
+            args_with_json_string, makeNullable(getSimpleAggregateFunctionStorageType(result_type)), nullable_source, input_rows_count, parse_settings);
 
     return ConvertImplGenericFromString<true>::execute(args_with_json_string, result_type, nullable_source, input_rows_count, parse_settings);
 }
@@ -3981,7 +3983,8 @@ FunctionCast::WrapperType FunctionCast::createObjectWrapper(const DataTypePtr & 
         return [this, requested_result_is_nullable](ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, const ColumnNullable * nullable_source, size_t input_rows_count)
         {
             if (requested_result_is_nullable && cast_type == CastType::accurateOrNull)
-                return ConvertImplGenericFromString<false>::execute(arguments, makeNullable(result_type), nullable_source, input_rows_count, settings);
+                return ConvertImplGenericFromString<false>::execute(
+                    arguments, makeNullable(getSimpleAggregateFunctionStorageType(result_type)), nullable_source, input_rows_count, settings);
 
             return ConvertImplGenericFromString<true>::execute(arguments, result_type, nullable_source, input_rows_count, settings);
         };
@@ -5592,7 +5595,7 @@ FunctionBasePtr createFunctionBaseCast(
     const char * name,
     const ColumnsWithTypeAndName & arguments,
     const DataTypePtr & return_type,
-    std::optional<CastDiagnostic> diagnostic,
+    const std::optional<CastDiagnostic> & diagnostic,
     CastType cast_type,
     bool nulls_from_source_only)
 {
