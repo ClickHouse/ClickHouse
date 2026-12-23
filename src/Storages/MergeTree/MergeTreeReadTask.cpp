@@ -1,3 +1,4 @@
+#include <Columns/shrinkColumnToFit.h>
 #include <IO/Operators.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
 #include <Storages/MergeTree/LoadedMergeTreeDataPartInfoForReader.h>
@@ -507,19 +508,10 @@ MergeTreeReadTask::BlockAndProgress MergeTreeReadTask::read()
     {
         for (auto & column : read_result.columns)
         {
-            /// We may have columns that have other references, usually it is a constant column that has been created during analysis
-            /// (that will not be const here anymore, i.e. after materialize()). The contract is - not to shrink if column is shared.
-            /// But if some subcolumns are shared, we'll clone them via IColumn::mutate() and then safely shrink.
-            /// Shrinking reallocates the column, so don't do it if only a little memory would be freed (e.g. for small blocks).
-            /// A constant is skipped: `shrinkToFit` does nothing for it, and `mutate` would copy its value if it is shared.
+            /// Avoid copying a shared column or reallocating one to save less than 4 KiB.
             static constexpr size_t min_bytes_to_free_by_shrinking = 4096;
-            if (!isColumnConst(*column) && column->use_count() == 1
-                && column->allocatedBytes() >= column->byteSize() + min_bytes_to_free_by_shrinking)
-            {
-                auto mutable_column = IColumn::mutate(std::move(column));
-                mutable_column->shrinkToFit();
-                column = std::move(mutable_column);
-            }
+            if (column->use_count() == 1)
+                shrinkColumnToFit(column, min_bytes_to_free_by_shrinking);
         }
         block = sample_block.cloneWithColumns(read_result.columns);
     }

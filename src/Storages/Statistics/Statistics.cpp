@@ -1,6 +1,7 @@
 #include <Storages/Statistics/Statistics.h>
 
 #include <AggregateFunctions/IAggregateFunction.h>
+#include <Columns/ColumnReplicated.h>
 #include <Core/Field.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -330,8 +331,21 @@ ColumnStatistics::ColumnStatistics(const ColumnStatisticsDescription & stats_des
 void ColumnStatistics::build(const ColumnPtr & column)
 {
     rows += column->size();
-    for (const auto & stat : stats)
-        stat.second->build(column);
+    const auto * replicated = typeid_cast<const ColumnReplicated *>(column.get());
+    ColumnPtr used;
+    for (const auto & [type, stat] : stats)
+    {
+        /// Only distinct counts can ignore repeated rows. A shared dictionary can also contain
+        /// keys from other granules, so count just the keys referenced by this block.
+        if (replicated && replicated->getDataType() == TypeIndex::String && (type == StatisticsType::Uniq || type == StatisticsType::UniqV2))
+        {
+            if (!used)
+                used = replicated->getUsedValues(0, column->size());
+            stat->build(used);
+        }
+        else
+            stat->build(column);
+    }
 }
 
 void ColumnStatistics::merge(const ColumnStatisticsPtr & other)

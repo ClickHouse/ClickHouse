@@ -5,7 +5,6 @@
 #include <Common/HashTable/HashMap.h>
 #include <Common/ProfileEvents.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
-#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/iota.h>
 #include <Common/typeid_cast.h>
@@ -30,8 +29,8 @@ struct ColumnReplicated::InsertionCache
 {
     using Rows = HashMap<UInt128, UInt64>;
 
-    /// A lookup in `rows` costs about as much as copying a value of this size, and it saves memory only
-    /// when copies of a row meet in the same destination, so smaller values are copied instead.
+    /// A lookup in `rows` costs about as much as copying a value of this size. Smaller strings
+    /// also benefit when many rows reuse a key in the same destination.
     static constexpr size_t MIN_VALUE_SIZE_TO_DEDUPLICATE = 1024;
 
     /// Returns the destination row for row `src_row` of the nested column of `src`. A new row is mapped
@@ -45,6 +44,18 @@ struct ColumnReplicated::InsertionCache
             return last_row;
         }
 
+        /// Two parts can alternate at every row. In that case neither the last row nor
+        /// the last source stays hot. Probe a bounded cache before doing both hash lookups.
+        if (recent)
+        {
+            const auto & slot = recent->at(slotFor(src.id, src_row));
+            if (slot.source == src.id && slot.row == src_row && slot.destination_plus_one)
+            {
+                inserted = false;
+                return slot.destination_plus_one - 1;
+            }
+        }
+
         if (deduplicates(src))
         {
             if (!rows)
@@ -55,6 +66,8 @@ struct ColumnReplicated::InsertionCache
             if (inserted)
                 it->getMapped() = new_row;
             last_row = it->getMapped();
+            if (recent)
+                recent->at(slotFor(src.id, src_row)) = {src.id, src_row, last_row + 1};
         }
         else
         {
@@ -80,7 +93,13 @@ struct ColumnReplicated::InsertionCache
         if (inserted)
         {
             const size_t src_rows = src.nested_column->size();
-            it->getMapped() = src_rows && src.nested_column->byteSize() / src_rows >= MIN_VALUE_SIZE_TO_DEDUPLICATE;
+
+            /// An interleaved merge revisits the same dictionary IDs even for short strings.
+            /// Keep their mapping when there are at least four input rows per value.
+            const bool repeated_strings = src_rows <= src.size() / 4 && src.getDataType() == TypeIndex::String;
+            it->getMapped() = src_rows && (repeated_strings || src.nested_column->byteSize() / src_rows >= MIN_VALUE_SIZE_TO_DEDUPLICATE);
+            if (repeated_strings && src_rows <= recent_size && !recent)
+                recent = std::make_unique<RecentRows>();
         }
 
         has_last_source = true;
@@ -89,8 +108,19 @@ struct ColumnReplicated::InsertionCache
         return last_source_deduplicates;
     }
 
+    struct Slot
+    {
+        UInt64 source;
+        UInt64 row;
+        UInt64 destination_plus_one;
+    };
+    static constexpr size_t recent_size = 256;
+    using RecentRows = std::array<Slot, recent_size>;
+    std::unique_ptr<RecentRows> recent;
+    static size_t slotFor(UInt64 source, UInt64 row) { return (source * 97 + row) % recent_size; }
+
     /// (source column id, row of its nested column) -> row of the destination nested column holding its copy.
-    /// Created for the first source with large values; other sources only deduplicate consecutive inserts of a row.
+    /// Created for large values or frequently repeated strings. Other sources reuse consecutive rows.
     std::optional<Rows> rows;
     /// The last looked up key, so runs of the same source row skip the hash table.
     bool has_last_key = false;
@@ -925,6 +955,24 @@ size_t ColumnReplicated::byteSizeAt(size_t n) const
     return nested_column->byteSizeAt(indexes.getIndexAt(n));
 }
 
+size_t ColumnReplicated::byteSizeOfRows() const
+{
+    size_t bytes = 0;
+    if (size() < nested_column->size())
+    {
+        for (size_t i = 0; i < size(); ++i)
+            bytes += byteSizeAt(i);
+        return bytes;
+    }
+
+    ColumnUInt64::Container counts(nested_column->size(), 0);
+    indexes.countRowsInIndexedData(counts);
+    for (size_t i = 0; i < counts.size(); ++i)
+        if (counts[i])
+            bytes += counts[i] * nested_column->byteSizeAt(i);
+    return bytes;
+}
+
 size_t ColumnReplicated::allocatedBytes() const
 {
     return indexes.getIndexes()->allocatedBytes() + nested_column->allocatedBytes();
@@ -983,20 +1031,19 @@ void ColumnReplicated::getIndicesOfNonDefaultRows(Offsets & result_indexes, size
 
 UInt64 ColumnReplicated::getNumberOfDefaultRows() const
 {
-    UnorderedSetWithMemoryTracking<size_t> indexes_of_default_values;
-    for (size_t i = 0; i != nested_column->size(); ++i)
-    {
-        if (nested_column->isDefaultAt(i))
-            indexes_of_default_values.insert(i);
-    }
+    if (size() < nested_column->size())
+        return Base::getNumberOfDefaultRows();
 
-    size_t result = 0;
-    auto add = [&](size_t, size_t index)
-    {
-        result += indexes_of_default_values.contains(index);
-    };
+    /// Most dictionaries have no default value. Only count references if there is one.
+    if (!nested_column->getNumberOfDefaultRows())
+        return 0;
 
-    indexes.callForIndexes(std::move(add), 0, size());
+    ColumnUInt64::Container counts(nested_column->size(), 0);
+    indexes.countRowsInIndexedData(counts);
+    UInt64 result = 0;
+    for (size_t i = 0; i < counts.size(); ++i)
+        if (counts[i] && nested_column->isDefaultAt(i))
+            result += counts[i];
     return result;
 }
 

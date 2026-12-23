@@ -5,6 +5,7 @@
 #include <Columns/ColumnFixedString.h>
 #include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnNullable.h>
+#include <Columns/ColumnReplicated.h>
 #include <Columns/ColumnSparse.h>
 #include <Columns/ColumnString.h>
 #include <DataTypes/DataTypeFactory.h>
@@ -61,6 +62,9 @@ std::optional<NullMapView> tryGetNullMap(const IColumn & column)
 /// expanded: a block may repeat large values many times.
 UInt64 sumNonNullStringBytes(const ColumnPtr & column)
 {
+    if (const auto * replicated = typeid_cast<const ColumnReplicated *>(column.get()))
+        return replicated->byteSizeOfRows();
+
     if (const auto * column_const = typeid_cast<const ColumnConst *>(column.get()))
         return sumNonNullStringBytes(column_const->getDataColumnPtr()) * column_const->size();
 
