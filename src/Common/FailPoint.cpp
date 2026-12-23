@@ -544,7 +544,6 @@ namespace DB
     PAUSEABLE(transaction_pause_before_mutation_csn_store) \
     PAUSEABLE(transaction_rollback_pause_after_mark) \
     PAUSEABLE(version_metadata_store_pause_before_rename) \
-    PAUSEABLE_ONCE(version_metadata_pause_before_set_info) \
     REGULAR(transaction_slow_resolve_removal_csn) \
     PAUSEABLE_ONCE(smt_merge_commit_pause_after_state_swap) \
     PAUSEABLE_ONCE(smt_metadata_update_pause_before_apply) \

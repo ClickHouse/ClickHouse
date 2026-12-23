@@ -32,7 +32,6 @@ namespace DB
 namespace FailPoints
 {
     extern const char transaction_slow_resolve_removal_csn[];
-    extern const char version_metadata_pause_before_set_info[];
 }
 
 static constexpr size_t MAX_RETRIES = 20;
@@ -423,8 +422,6 @@ bool VersionMetadata::updateInfoWithRefreshDataThenStoreAndSetMetadata(std::func
         if (store_result)
         {
             new_info.storing_version = *store_result;
-            if (new_info.wasInvolvedInTransaction())
-                FailPointInjection::pauseFailPoint(FailPoints::version_metadata_pause_before_set_info);
             setInfo(new_info);
             return true;
         }
@@ -781,21 +778,9 @@ bool VersionMetadata::validateAgainstPersistedMetadata(const VersionInfo & curre
             memory_info.removal_tid,
             persisted_info.removal_tid);
 
-    /// Either side may lead. Memory can learn the commit CSN or RolledBack before disk records it;
-    /// `setAndStoreCreationCSN` stores before it sets, so disk can say RolledBack while memory is still Unknown,
-    /// but only once the creating transaction is itself rolled back. `MergeTreeTransaction::rollback` sets `csn`
-    /// to RolledBack before it stores, and the txn stays in `running_list` until rollback returns, so the lookup
-    /// covers that window whatever the session version (`getCSN` misses it after a session change).
-    /// `memory_info` may predate the read; a txn gone from `running_list` has set memory, so look up first, then re-read.
-    /// A live txn's `csn` is never RolledBack, so a stray RolledBack write is still rejected.
+    /// Memory can learn the commit CSN or RolledBack before disk records it.
     if (memory_info.creation_csn != persisted_info.creation_csn && memory_info.creation_csn != Tx::RolledBackCSN
-        && persisted_info.creation_csn != Tx::UnknownCSN
-        && !(persisted_info.creation_csn == Tx::RolledBackCSN && memory_info.creation_csn == Tx::UnknownCSN
-             && [&]
-             {
-                 auto txn = TransactionManager::instance().tryGetRunningTransaction(memory_info.creation_tid.getHash());
-                 return txn ? txn->getCSN() == Tx::RolledBackCSN : getInfo().creation_csn == Tx::RolledBackCSN;
-             }()))
+        && persisted_info.creation_csn != Tx::UnknownCSN)
         throw Exception(
             ErrorCodes::CORRUPTED_DATA,
             "Invalid version metadata, creation_csn mismatched {} and {}",
