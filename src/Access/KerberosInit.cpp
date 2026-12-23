@@ -13,7 +13,6 @@
 
 #include <algorithm>
 #include <filesystem>
-#include <mutex>
 
 namespace DB
 {
@@ -32,7 +31,7 @@ namespace
 
 /// Whether the cache holds a ticket-granting ticket of the principal with more than a fifth of its lifetime left.
 /// Then there is nothing to renew yet: Hadoop's Java client renews at 80% of the lifetime too. Contacting the KDC
-/// on every call instead costs a round trip under the global mutex of `kerberosInit` each time an HDFS client is created.
+/// on every call instead costs a round trip each time an HDFS client is created.
 bool hasFreshTicket(const Kerberos::Credential & ticket_granting_ticket, const Kerberos::Config & config, Int64 now)
 {
     /// Only a ticket whose session key has a usable encryption type (`default_tgs_enctypes` and `permitted_enctypes`)
@@ -81,7 +80,9 @@ void kerberosInitImpl(
 
     const auto config = Kerberos::Config::load();
 
-    const String cache = Kerberos::resolveCredentialCacheName(cache_name, *config);
+    /// The callers pass the name of the keytab login cache of the principal (`getKeytabLoginCacheName`), never a name
+    /// from the configuration.
+    const String cache = Kerberos::resolveCredentialCacheName(cache_name, *config, Kerberos::KeytabLoginCache::ALLOW);
     LOG_TRACE(log, "Using cache: {}", cache);
 
     Kerberos::PrincipalName principal = Kerberos::PrincipalName::parse(principal_name);
@@ -140,7 +141,8 @@ void kerberosInitImpl(
     }
 
     /// The cache is read again under its lock, so that tickets stored by others since it was read above are kept.
-    /// The other tickets of the same principal stay: service tickets remain valid after the renewal of the TGT.
+    /// Storing a new TGT initializes the cache, as MIT `fcc_initialize`: `updateCredentialCache` writes a new file without
+    /// the old service tickets.
     /// A cache of another principal is replaced, as `kinit` does, only if the caller owns it. A usable TGT issued later, stored meanwhile by another
     /// process, wins; otherwise ours replaces every TGT of the principal, also a postdated one (`kinit -s`).
     Kerberos::updateCredentialCache(
@@ -183,10 +185,8 @@ void kerberosInitImpl(
 void kerberosInit(
     const String & keytab_file, const String & principal, const String & cache_name, bool force, KerberosInitCacheOfOtherPrincipal other_principal)
 {
-    /// One call at a time, so that concurrent calls do not ask the KDC for the same ticket. Lost updates of the cache
-    /// are prevented by `updateCredentialCache`.
-    static std::mutex kinit_mutex;
-    std::lock_guard lock(kinit_mutex);
+    /// No lock is held across the KDC exchange, so that a slow KDC delays only the logins that need it. Concurrent logins
+    /// of one principal may both ask the KDC; `updateCredentialCache` keeps the ticket issued later and loses no update.
     kerberosInitImpl(keytab_file, principal, cache_name, force, other_principal);
 }
 
@@ -194,7 +194,7 @@ String getKeytabLoginCacheName(const String & principal)
 {
     /// The principal is written in hex: a cache name expands `%{...}` and may treat other characters specially, and
     /// two principals must never share a cache.
-    String name = "MEMORY:clickhouse-keytab-login:";
+    String name(Kerberos::KEYTAB_LOGIN_CACHE_PREFIX);
     const size_t prefix_size = name.size();
     name.resize(prefix_size + principal.size() * 2);
     for (size_t i = 0; i < principal.size(); ++i)

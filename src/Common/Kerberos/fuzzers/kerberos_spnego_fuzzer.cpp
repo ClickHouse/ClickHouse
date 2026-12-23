@@ -3,6 +3,7 @@
 #include <Common/Kerberos/GSSKerberosContext.h>
 #include <Common/Kerberos/Messages.h>
 #include <Common/Kerberos/GSSReplayCache.h>
+#include <Common/Kerberos/fuzzers/KerberosFuzzerReplayCache.h>
 #include <Common/Kerberos/GSSSPNEGOAdapter.h>
 #include <Common/Kerberos/Keytab.h>
 #include <Common/Kerberos/SPNEGO.h>
@@ -186,7 +187,7 @@ std::shared_ptr<const Keytab> getKeytab()
 
 void fuzzNegotiate(Fuzzing::Input & input)
 {
-    NegotiateAcceptor acceptor(getKeytab(), std::nullopt, 300, std::make_shared<GSSReplayCache>());
+    NegotiateAcceptor acceptor(getKeytab(), std::nullopt, 300, Fuzzing::makeEmptyReplayCache());
     for (std::string_view token : readTokens(input))
     {
         String reply;
@@ -332,7 +333,7 @@ void fuzzExchange(Fuzzing::Input & input)
         return;
     changeByte(input, token);
 
-    NegotiateAcceptor acceptor(getKeytab(), std::nullopt, 300, std::make_shared<GSSReplayCache>());
+    NegotiateAcceptor acceptor(getKeytab(), std::nullopt, 300, Fuzzing::makeEmptyReplayCache());
     for (size_t round = 0; round < 6; ++round)
     {
         String reply;

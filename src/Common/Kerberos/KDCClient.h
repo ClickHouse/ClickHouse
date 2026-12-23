@@ -30,6 +30,9 @@ struct ServiceTicket
 {
     Credential ticket;
     VectorWithMemoryTracking<Credential> cross_realm_tickets;
+    /// The ticket granting ticket of the cache that the request started from, set by the functions that read a cache.
+    /// `storeServiceTicket` stores only into a cache that still has it.
+    std::optional<Credential> ticket_granting_ticket;
 };
 
 /// Every reply is checked before it is used: it must decrypt with our key, its nonce, client and server must be the
@@ -75,6 +78,7 @@ PrincipalName makeHostBasedServicePrincipal(const Config & config, std::string_v
 /// A service ticket through a credential cache, as a GSS-API initiator gets it:
 /// a valid ticket for `service` in the cache is returned as is; otherwise the ticket granting ticket of the default
 /// principal of the cache is used for a TGS exchange, and the new tickets are stored in the cache (`storeServiceTicket`).
+/// Only the tickets in the cache are candidates: the process keeps none of its own.
 /// A service without a realm is asked from the realm of the client, and referrals are followed. A cached ticket matches
 /// by the full name: `service@REALM` for a service with a realm; for one without, `service@CLIENT_REALM`, or `service@`
 /// (the empty realm), under which a ticket that came through referrals from another realm is stored too, as MIT does.
@@ -107,13 +111,14 @@ ServiceTicketForRetry getServiceTicketForRetry(
     const PrincipalName * client,
     const VectorWithMemoryTracking<String> & refused_tickets);
 
-/// Stores the tickets of a TGS exchange for `service` (the requested name) in the cache, if it is still initialized
-/// for their client; a ticket of the same name issued later is kept. If the cache cannot be written (no permission,
-/// read-only file system), a warning is logged and the tickets are kept in this process until the cache can be
-/// written again, so that later calls find them; they win over tickets of the cache that are not newer, and match
-/// only while their client is the default principal of the cache. Other errors of writing the cache propagate;
-/// a successful write also stores the tickets the process kept for the principal.
-void storeServiceTicket(const String & cache_name, const PrincipalName & service, const ServiceTicket & tickets);
+/// Stores the tickets of a TGS exchange for `service` (the requested name) in the cache, if it still has the ticket
+/// granting ticket that the request started from (`ServiceTicket::ticket_granting_ticket`, byte for byte): a cache
+/// that was replaced meanwhile, also by a cache of the same principal, gets nothing. The tickets are appended; the
+/// selection prefers the one issued later. As MIT, a cache that cannot be written (no
+/// permission, read-only file system) is left as it is and the tickets are not kept anywhere, so the next request asks
+/// the KDC again. Other errors of writing the cache propagate.
+/// `config` gives the usability rules: only a usable ticket issued later stops the store. A missing cache is not created.
+void storeServiceTicket(const Config & config, const String & cache_name, const PrincipalName & service, const ServiceTicket & tickets);
 
 /// The session key types of usable cached tickets: `default_tgs_enctypes` that `permitted_enctypes` allows, in the
 /// order of `default_tgs_enctypes`, as MIT matches cached credentials (`KRB5_TC_SUPPORTED_KTYPES`).

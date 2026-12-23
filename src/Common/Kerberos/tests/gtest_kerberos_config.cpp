@@ -1161,3 +1161,17 @@ TEST(KerberosConfig, InitialCredentialPolicy)
 
     expectKerberosError([] { Config::parse("[libdefaults]\n noaddresses = perhaps\n")->checkInitialCredentialPolicy("R"); }, "boolean");
 }
+
+TEST(KerberosConfig, RequestTimeout)
+{
+    /// As MIT `init_ctx.c`: a duration of `[libdefaults]`, zero when absent, not read from a realm subsection.
+    EXPECT_EQ(Config::parse("")->getRequestTimeout(), 0);
+    EXPECT_EQ(Config::parse("[libdefaults]\n request_timeout = 1s\n")->getRequestTimeout(), 1);
+    EXPECT_EQ(Config::parse("[libdefaults]\n request_timeout = 7\n")->getRequestTimeout(), 7);
+    EXPECT_EQ(Config::parse("[libdefaults]\n request_timeout = 1m 30s\n")->getRequestTimeout(), 90);
+    EXPECT_EQ(Config::parse("[libdefaults]\n request_timeout = 0\n")->getRequestTimeout(), 0);
+    EXPECT_EQ(Config::parse("[libdefaults]\n A.COM = {\n  request_timeout = 5s\n }\n")->getRequestTimeout(), 0);
+
+    expectKerberosError([] { Config::parse("[libdefaults]\n request_timeout = soon\n")->getRequestTimeout(); }, "");
+    expectKerberosError([] { Config::parse("[libdefaults]\n request_timeout = -1\n")->getRequestTimeout(); }, "request_timeout");
+}

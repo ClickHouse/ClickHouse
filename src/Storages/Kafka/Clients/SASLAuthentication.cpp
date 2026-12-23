@@ -361,7 +361,8 @@ private:
 GSSAPITicket getServiceTicketFromCache(const SASLGSSAPIConfig & config, const String & broker_host)
 {
     const auto kerberos_config = Kerberos::Config::load();
-    const String cache = Kerberos::resolveCredentialCacheName(config.cache_name, *kerberos_config);
+    /// `cache_name` is set only to the keytab login cache of the configured principal, never from the configuration.
+    const String cache = Kerberos::resolveCredentialCacheName(config.cache_name, *kerberos_config, Kerberos::KeytabLoginCache::ALLOW);
     /// The realm of the host comes from `[domain_realm]`; without an entry the KDC of the client's realm is asked and
     /// its referrals are followed.
     const Kerberos::PrincipalName service = Kerberos::makeHostBasedServicePrincipal(*kerberos_config, config.service_name, broker_host);

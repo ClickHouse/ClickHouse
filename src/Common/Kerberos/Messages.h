@@ -50,6 +50,7 @@ namespace KDCOption
     constexpr UInt32 FORWARDED = 0x20000000;
     constexpr UInt32 PROXIABLE = 0x10000000;
     constexpr UInt32 PROXY = 0x08000000;
+    constexpr UInt32 ALLOW_POSTDATE = 0x04000000;
     constexpr UInt32 RENEWABLE = 0x00800000;
     constexpr UInt32 CANONICALIZE = 0x00010000;
     constexpr UInt32 RENEWABLE_OK = 0x00000010;

@@ -3,6 +3,7 @@
 #include <Common/Kerberos/GSSContext.h>
 #include <Common/Kerberos/GSSKerberosContext.h>
 #include <Common/Kerberos/GSSReplayCache.h>
+#include <Common/Kerberos/fuzzers/KerberosFuzzerReplayCache.h>
 #include <Common/Kerberos/GSSToken.h>
 #include <Common/Kerberos/Keytab.h>
 #include <Common/Kerberos/Messages.h>
@@ -164,7 +165,7 @@ void useEstablished(GSSKerberosContext & context, Fuzzing::Input & input)
 void runAcceptor(std::string_view token, std::optional<PrincipalName> acceptor_principal, Fuzzing::Input & rest)
 {
     GSSKerberosAcceptor acceptor(getKeytab(), std::move(acceptor_principal), GSSKerberosAcceptor::DEFAULT_CLOCK_SKEW,
-        std::make_shared<GSSReplayCache>());
+        Fuzzing::makeEmptyReplayCache());
     String reply;
     Fuzzing::runCatchingExpected([&] { reply = acceptor.step(token); });
     if (!acceptor.isComplete())

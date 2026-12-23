@@ -14,6 +14,7 @@
 #include <Common/Kerberos/GSSReplayCache.h>
 #include <Common/Kerberos/Keytab.h>
 #include <Common/Kerberos/Messages.h>
+#include <Common/Kerberos/tests/KerberosTemporaryReplayCache.h>
 #include <base/clickhouseGetEnv.h>
 #include <base/unaligned.h>
 
@@ -37,6 +38,13 @@ using DB::Kafka::SASLMechanism;
 
 namespace
 {
+
+/// The replay caches of the test acceptors, in a temporary directory removed at exit.
+TemporaryReplayCache & temporaryReplayCaches()
+{
+    static TemporaryReplayCache caches;
+    return caches;
+}
 
 constexpr Int64 NOW = 1800000000;
 constexpr Int32 TYPE = static_cast<Int32>(EncryptionType::AES256_CTS_HMAC_SHA1_96);
@@ -176,7 +184,7 @@ struct TestBroker
     std::unique_ptr<GSSKerberosAcceptor> makeAcceptor() const
     {
         return std::make_unique<GSSKerberosAcceptor>(
-            makeKeytab(server, service_key), server, GSSKerberosAcceptor::DEFAULT_CLOCK_SKEW, std::make_shared<GSSReplayCache>());
+            makeKeytab(server, service_key), server, GSSKerberosAcceptor::DEFAULT_CLOCK_SKEW, temporaryReplayCaches().fresh());
     }
 };
 

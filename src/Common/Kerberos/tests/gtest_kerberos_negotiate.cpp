@@ -4,6 +4,7 @@
 #include <Common/Kerberos/GSSContext.h>
 #include <Common/Kerberos/GSSKerberosContext.h>
 #include <Common/Kerberos/GSSReplayCache.h>
+#include <Common/Kerberos/tests/KerberosTemporaryReplayCache.h>
 #include <Common/Kerberos/GSSSPNEGOAdapter.h>
 #include <Common/Kerberos/Keytab.h>
 #include <Common/Kerberos/Messages.h>
@@ -293,7 +294,8 @@ protected:
     }
 
     TestKDC kdc;
-    std::shared_ptr<GSSReplayCache> replay_cache = std::make_shared<GSSReplayCache>();
+    TemporaryReplayCache temporary_replay_cache;
+    std::shared_ptr<GSSReplayCache> replay_cache = temporary_replay_cache.get();
 };
 
 #define EXPECT_KERBEROS_ERROR(statement, text) \

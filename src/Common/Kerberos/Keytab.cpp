@@ -27,6 +27,7 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
     extern const int CANNOT_FSTAT;
     extern const int INCORRECT_DATA;
+    extern const int KERBEROS_ERROR;
     extern const int TOO_LARGE_SIZE_COMPRESSED;
     extern const int UNKNOWN_FORMAT_VERSION;
 }
@@ -95,10 +96,12 @@ private:
     size_t position = 0;
 };
 
-/// Waits for a shared lock, as MIT does: its keytab writers change the file in place under an exclusive lock.
-void lockForReading(int fd, const String & path)
+/// Waits for a shared lock until the deadline, as MIT `krb5_ktfileint_openr` does (without a deadline): its keytab
+/// writers change the file in place under an exclusive lock. A writer that keeps the lock gives an exception instead of
+/// blocking every HTTP `Negotiate` thread.
+void lockForReading(int fd, const String & path, FileLockDeadline deadline)
 {
-    lockWholeFile(fd, F_RDLCK, path, "keytab file");
+    lockWholeFile(fd, F_RDLCK, path, "keytab file", deadline);
 }
 
 String readFileWithLimit(const String & path)
@@ -109,9 +112,10 @@ String readFileWithLimit(const String & path)
 
     /// Without open file description locks, another thread that closes the same file would release our POSIX lock.
     /// Two names of one file (links) are not serialised; then only an in-place writer could change the bytes we read.
+    const FileLockDeadline deadline = getFileLockDeadline();
     std::optional<InProcessFileLock> process_lock;
     if (!hasOpenFileDescriptionLocks())
-        process_lock.emplace(path);
+        process_lock.emplace(path, deadline);
 
     /// Without `O_NONBLOCK` the open of a FIFO would wait for a writer; the file type is checked right after.
     /// Symbolic links are followed, as in MIT: keytabs are often mounted as links, for example Kubernetes secrets.
@@ -123,7 +127,7 @@ String readFileWithLimit(const String & path)
         ErrnoException::throwFromPath(ErrorCodes::CANNOT_FSTAT, path, "Cannot stat keytab file {}", path);
     if (!S_ISREG(file_stat.st_mode))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Keytab {} is not a regular file", path);
-    lockForReading(in.getFD(), path);
+    lockForReading(in.getFD(), path, deadline);
 
     /// The size is taken after the lock, because a writer can change the file before it.
     if (::fstat(in.getFD(), &file_stat) != 0)
@@ -409,11 +413,21 @@ bool Keytab::hasAnySupportedKey() const
 
 String resolveDefaultKeytabName(const Config & config)
 {
-    if (const char * from_environment = clickhouseGetEnv("KRB5_KTNAME"); from_environment && *from_environment)
+    /// Set but empty is an error, as MIT, which uses the empty name and fails, instead of another keytab.
+    if (const char * from_environment = clickhouseGetEnv("KRB5_KTNAME"))
+    {
+        if (!*from_environment)
+            throw Exception(ErrorCodes::KERBEROS_ERROR, "The environment variable KRB5_KTNAME is set but empty");
         return from_environment;
+    }
     /// Expanded only when it is used: an unsupported token in it must not break `KRB5_KTNAME`.
-    if (String configured_default = config.getDefaultKeytabName(); !configured_default.empty())
+    if (config.getString({"libdefaults", "default_keytab_name"}))
+    {
+        String configured_default = config.getDefaultKeytabName();
+        if (configured_default.empty())
+            throw Exception(ErrorCodes::KERBEROS_ERROR, "default_keytab_name of krb5.conf is empty");
         return configured_default;
+    }
     return "FILE:/etc/krb5.keytab";
 }
 

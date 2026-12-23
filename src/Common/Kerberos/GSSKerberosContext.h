@@ -102,8 +102,7 @@ public:
 
     /// Without `acceptor_principal_`, a ticket for any principal that has a key in the keytab is accepted (as MIT does
     /// without acceptor credentials). An acceptor principal without realm matches tickets of every realm.
-    /// `replay_cache_` is usually `GSSReplayCache::getProcessWide`. `clock_skew_` is at most `GSSReplayCache::MAX_CLOCK_SKEW`,
-    /// so that the replay cache keeps every authenticator for as long as it can be accepted.
+    /// `replay_cache_` is usually `GSSReplayCache::resolveDefault`, shared with MIT processes of the same user.
     /// The ticket, its session key and the subkey of the initiator must have a type of `permitted_encryption_types_`
     /// (`permitted_enctypes` of `krb5.conf`), as MIT checks.
     GSSKerberosAcceptor(

@@ -2,6 +2,7 @@
 #include <Common/Kerberos/GSSKerberosContext.h>
 #include <Common/Kerberos/GSSMessageProtection.h>
 #include <Common/Kerberos/GSSReplayCache.h>
+#include <Common/Kerberos/fuzzers/KerberosFuzzerReplayCache.h>
 #include <Common/Kerberos/Keytab.h>
 #include <Common/Kerberos/Messages.h>
 #include <Common/Kerberos/fuzzers/KerberosFuzzerHelpers.h>
@@ -276,7 +277,7 @@ void fuzzEstablishedPair(Fuzzing::Input & input)
 
     GSSKerberosInitiator initiator_context(credential, requested);
     GSSKerberosAcceptor acceptor_context(makeKeytab(server, service_key), std::nullopt, GSSKerberosAcceptor::DEFAULT_CLOCK_SKEW,
-        std::make_shared<GSSReplayCache>());
+        Fuzzing::makeEmptyReplayCache());
     String reply = acceptor_context.step(initiator_context.step(""));
     if (!initiator_context.isComplete())
         initiator_context.step(reply);

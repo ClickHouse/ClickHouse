@@ -6,6 +6,7 @@
 #include <Common/Kerberos/GSSKerberosContext.h>
 #include <Common/Kerberos/GSSMessageProtection.h>
 #include <Common/Kerberos/GSSReplayCache.h>
+#include <Common/Kerberos/tests/KerberosTemporaryReplayCache.h>
 #include <Common/Kerberos/GSSToken.h>
 #include <Common/Kerberos/Keytab.h>
 #include <Common/Kerberos/Messages.h>
@@ -205,7 +206,8 @@ protected:
         return std::make_unique<GSSKerberosAcceptor>(kdc.keytab(), std::move(principal), GSSKerberosAcceptor::DEFAULT_CLOCK_SKEW, replay_cache);
     }
 
-    std::shared_ptr<GSSReplayCache> replay_cache = std::make_shared<GSSReplayCache>();
+    TemporaryReplayCache temporary_replay_cache;
+    std::shared_ptr<GSSReplayCache> replay_cache = temporary_replay_cache.get();
 };
 
 #define EXPECT_KERBEROS_ERROR(statement, text) \
@@ -472,7 +474,6 @@ TEST_F(KerberosGSS, AuthenticatorReplayRefused)
     GSSKerberosInitiator initiator(kdc.issue(), GSSFlag::MUTUAL);
     String request = initiator.step("");
     makeAcceptor(kdc)->step(request);
-    EXPECT_EQ(replay_cache->size(), 1);
     EXPECT_KERBEROS_ERROR(makeAcceptor(kdc)->step(request), "Request is a replay");
 
     /// A new authenticator for the same ticket at the same microsecond is not a replay.
@@ -480,25 +481,8 @@ TEST_F(KerberosGSS, AuthenticatorReplayRefused)
     makeAcceptor(kdc)->step(another.step(""));
 
     /// Without a shared cache the replay is not seen: the cache is what refuses it.
-    GSSKerberosAcceptor fresh(kdc.keytab(), {}, 300, std::make_shared<GSSReplayCache>());
+    GSSKerberosAcceptor fresh(kdc.keytab(), {}, 300, temporary_replay_cache.fresh());
     fresh.step(request);
-}
-
-TEST_F(KerberosGSS, ReplayCacheExpiryAndLimit)
-{
-    constexpr Int64 window = GSSReplayCache::MAX_CLOCK_SKEW;
-    GSSReplayCache cache(3);
-    cache.record("a", NOW, NOW);
-    cache.record("b", NOW, NOW);
-    cache.record("c", NOW + 10, NOW);
-    EXPECT_KERBEROS_ERROR(cache.record("a", NOW, NOW + 100), "Request is a replay");
-    EXPECT_KERBEROS_ERROR(cache.record("d", NOW, NOW + window), "replay cache is full");
-    /// After the window of `a` and `b` they are removed.
-    cache.record("d", NOW + window + 1, NOW + window + 1);
-    EXPECT_EQ(cache.size(), 2);
-    cache.record("a", NOW + window + 1, NOW + window + 1);
-    EXPECT_KERBEROS_ERROR(cache.record("c", NOW + 10, NOW + window + 1), "Request is a replay");
-    EXPECT_THROW(GSSReplayCache(0), DB::Exception);
 }
 
 TEST_F(KerberosGSS, ClockSkew)
@@ -574,9 +558,9 @@ TEST_F(KerberosGSS, WrongKeyAndPrincipals)
         makeAcceptor(kdc, PrincipalName::parse("HTTP/other.test@TEST.REALM"))->step(request), "The ticket isn't for us");
     EXPECT_KERBEROS_ERROR(
         makeAcceptor(kdc, PrincipalName::parse("HTTP/host.test@OTHER.REALM"))->step(request), "The ticket isn't for us");
-    GSSKerberosAcceptor named(kdc.keytab(), PrincipalName::parse("HTTP/host.test", ""), 300, std::make_shared<GSSReplayCache>());
+    GSSKerberosAcceptor named(kdc.keytab(), PrincipalName::parse("HTTP/host.test", ""), 300, temporary_replay_cache.fresh());
     named.step(request);
-    GSSKerberosAcceptor full(kdc.keytab(), PrincipalName::parse("HTTP/host.test@TEST.REALM"), 300, std::make_shared<GSSReplayCache>());
+    GSSKerberosAcceptor full(kdc.keytab(), PrincipalName::parse("HTTP/host.test@TEST.REALM"), 300, temporary_replay_cache.fresh());
     full.step(request);
 }
 
@@ -1240,19 +1224,19 @@ TEST_F(KerberosGSS, MITInitiatorRequest)
         EXPECT_EQ(parseKerberosToken(reply).token_id, GSSTokenId::AP_REP);
 
         /// With the acceptor principal, with a host based name without realm, and with a wrong one.
-        GSSKerberosAcceptor named(keytab, PrincipalName::parse(fmt::format("HTTP-{}/localhost@TEST.CLICKHOUSE.LOCAL", session.type)), 300, std::make_shared<GSSReplayCache>());
+        GSSKerberosAcceptor named(keytab, PrincipalName::parse(fmt::format("HTTP-{}/localhost@TEST.CLICKHOUSE.LOCAL", session.type)), 300, temporary_replay_cache.fresh());
         named.step(request);
-        GSSKerberosAcceptor without_realm(keytab, PrincipalName::parse(fmt::format("HTTP-{}/localhost", session.type), ""), 300, std::make_shared<GSSReplayCache>());
+        GSSKerberosAcceptor without_realm(keytab, PrincipalName::parse(fmt::format("HTTP-{}/localhost", session.type), ""), 300, temporary_replay_cache.fresh());
         without_realm.step(request);
         EXPECT_KERBEROS_ERROR(
-            GSSKerberosAcceptor(keytab, PrincipalName::parse("HTTP/localhost@TEST.CLICKHOUSE.LOCAL"), 300, std::make_shared<GSSReplayCache>()).step(request),
+            GSSKerberosAcceptor(keytab, PrincipalName::parse("HTTP/localhost@TEST.CLICKHOUSE.LOCAL"), 300, temporary_replay_cache.fresh()).step(request),
             "The ticket isn't for us");
 
         EXPECT_KERBEROS_ERROR(GSSKerberosAcceptor(keytab, {}, 300, replay_cache).step(request), "Request is a replay");
         setTime(keys.authenticator_time.seconds + 301);
-        EXPECT_KERBEROS_ERROR(GSSKerberosAcceptor(keytab, {}, 300, std::make_shared<GSSReplayCache>()).step(request), "Clock skew too great");
+        EXPECT_KERBEROS_ERROR(GSSKerberosAcceptor(keytab, {}, 300, temporary_replay_cache.fresh()).step(request), "Clock skew too great");
         setTime(keys.credential.end_time + 301);
-        EXPECT_KERBEROS_ERROR(GSSKerberosAcceptor(keytab, {}, 300, std::make_shared<GSSReplayCache>()).step(request), "Ticket expired");
+        EXPECT_KERBEROS_ERROR(GSSKerberosAcceptor(keytab, {}, 300, temporary_replay_cache.fresh()).step(request), "Ticket expired");
     }
 }
 
@@ -1419,56 +1403,3 @@ TEST_F(KerberosGSS, ReplyWithAnotherMechanismOID)
     EXPECT_KERBEROS_ERROR(initiator.step(reframed), "another mechanism OID");
 }
 
-TEST_F(KerberosGSS, ReplayCacheRemovesInExpiryOrder)
-{
-    constexpr Int64 window = GSSReplayCache::MAX_CLOCK_SKEW;
-    GSSReplayCache cache(4);
-    /// Recorded out of the order of their expiry.
-    cache.record("late", NOW + 100, NOW);
-    cache.record("early", NOW - 100, NOW);
-    cache.record("middle", NOW, NOW);
-    cache.record("last", NOW + 200, NOW);
-    EXPECT_KERBEROS_ERROR(cache.record("full", NOW, NOW), "replay cache is full");
-    /// Only `early` (ends at NOW + window - 100) has expired one second later.
-    const Int64 later = NOW + window - 99;
-    cache.record("new", later, later);
-    EXPECT_EQ(cache.size(), 4u);
-    EXPECT_KERBEROS_ERROR(cache.record("middle", NOW, later), "Request is a replay");
-    /// When `new` ends only it is left of the old entries.
-    cache.record("newer", later + window, later + window);
-    EXPECT_EQ(cache.size(), 2u);
-}
-
-TEST_F(KerberosGSS, ReplayCacheRefusesWhatItCannotCheck)
-{
-    constexpr Int64 window = GSSReplayCache::MAX_CLOCK_SKEW;
-    GSSReplayCache cache;
-    cache.record("a", NOW, NOW);
-    /// A later call removed `a`, which ended at NOW + window.
-    cache.record("b", NOW + window + 1, NOW + window + 1);
-    EXPECT_EQ(cache.size(), 1u);
-    /// A caller that checked the skew of `a` at NOW + window and stalled must not get it accepted again.
-    EXPECT_KERBEROS_ERROR(cache.record("a", NOW, NOW + window), "too old to check for a replay");
-    /// Also after the clock went back.
-    EXPECT_KERBEROS_ERROR(cache.record("c", NOW, NOW), "too old to check for a replay");
-}
-
-TEST_F(KerberosGSS, ReplayCacheBoundMovesOnlyOnEviction)
-{
-    GSSReplayCache cache;
-    /// A request accepted while the clock was ahead removes nothing.
-    cache.record("ahead", NOW + 1000, NOW + 1000);
-    /// After the clock is stepped back, fresh authenticators are still accepted.
-    cache.record("fresh", NOW, NOW);
-    EXPECT_EQ(cache.size(), 2u);
-}
-
-TEST_F(KerberosGSS, ReplayCacheFillsInLinearTime)
-{
-    /// With exact `reserve` on every insert this copies the heap each time and takes minutes.
-    GSSReplayCache cache(200000);
-    for (size_t i = 0; i < 200000; ++i)
-        cache.record(std::to_string(i), NOW, NOW);
-    EXPECT_EQ(cache.size(), 200000u);
-    EXPECT_KERBEROS_ERROR(cache.record("one more", NOW, NOW), "replay cache is full");
-}

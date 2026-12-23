@@ -70,7 +70,6 @@ void loadFromConfig(
             #if USE_SSL
             kerberos.need_kinit = true;
             kerberos.principal = config.getString(key_path);
-            kerberos.principal_section = prefix;
             #else // USE_SSL
             LOG_WARNING(
                 getLogger("HDFSClient"),
@@ -86,10 +85,7 @@ void loadFromConfig(
                 throw Exception(
                     ErrorCodes::EXCESSIVE_ELEMENT_IN_CONFIG, "hadoop.security.kerberos.ticket.cache.path cannot be set per user");
             }
-
-            kerberos.ticket_cache_path = config.getString(key_path);
-            kerberos.ticket_cache_path_section = prefix;
-            // standard param - pass further
+            /// Read only by the connections without `hadoop_kerberos_principal`; a login never writes it.
             #else // USE_SSL
             LOG_WARNING(
                 getLogger("HDFSClient"),
@@ -102,16 +98,15 @@ void loadFromConfig(
 }
 
 #if USE_SSL
-void runKinit(const KerberosParameters & kerberos, const String & ticket_cache_path)
+/// The login goes into the cache of the principal in memory, which only the connections configured with this principal
+/// use: it never creates or changes a cache that other connections or other processes read, also not the
+/// `hadoop_security_kerberos_ticket_cache_path` of the same section.
+void runKinit(const KerberosParameters & kerberos, const String & login_cache)
 {
     LOG_DEBUG(getLogger("HDFSClient"), "Running KerberosInit");
-    /// A cache that comes from `libhdfs3_conf`, from the environment or from `krb5.conf` is shared with the connections
-    /// that have no principal: a login of another principal must not change who they authenticate as.
-    const bool own_cache = !kerberos.ticket_cache_path.empty() && kerberos.ticket_cache_path_section == kerberos.principal_section;
     try
     {
-        kerberosInit(kerberos.keytab, kerberos.principal, ticket_cache_path, /* force= */ false,
-            own_cache ? KerberosInitCacheOfOtherPrincipal::Reinitialize : KerberosInitCacheOfOtherPrincipal::Refuse);
+        kerberosInit(kerberos.keytab, kerberos.principal, login_cache);
     }
     catch (const DB::Exception & e)
     {
@@ -231,11 +226,15 @@ HDFS::ClientPtr createHDFSClient(const HDFSClientParameters & parameters)
     #if USE_SSL
     if (kerberos.need_kinit)
     {
-        /// The cache that the connections read, also if only the file of `libhdfs3_conf` sets its path.
-        runKinit(kerberos, settings.kerberos_ticket_cache_path);
+        /// The connections with a principal and a keytab use only the cache of its login, connections without them use
+        /// only the cache that is configured or the default one, as they find it.
+        const String login_cache = getKeytabLoginCacheName(kerberos.principal);
+        runKinit(kerberos, login_cache);
+        credentials.kerberos_ticket_cache_path = login_cache;
+        credentials.kerberos_ticket_cache_is_login = true;
         /// A failed authentication renews the ticket granting ticket if it is due, so that a ticket that expired since
         /// the client was created is replaced. A fresh one is kept: the refusal may come from anybody on the network.
-        credentials.refresh_kerberos_ticket = [kerberos, path = settings.kerberos_ticket_cache_path] { runKinit(kerberos, path); };
+        credentials.refresh_kerberos_ticket = [kerberos, login_cache] { runKinit(kerberos, login_cache); };
     }
     #endif // USE_SSL
 
@@ -243,7 +242,8 @@ HDFS::ClientPtr createHDFSClient(const HDFSClientParameters & parameters)
     {
         credentials.kerberos_principal = kerberos.principal;
         /// The full name, as the namenode authenticates it: a configured name without the realm would be a different user.
-        credentials.user = HDFS::getKerberosPrincipalFromCache(kerberos.principal, settings.kerberos_ticket_cache_path);
+        credentials.user = HDFS::getKerberosPrincipalFromCache(
+            kerberos.principal, credentials.kerberos_ticket_cache_path, credentials.kerberos_ticket_cache_is_login);
     }
     else
     {

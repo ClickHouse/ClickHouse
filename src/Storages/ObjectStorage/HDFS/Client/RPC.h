@@ -82,6 +82,9 @@ struct Credentials
     /// The Kerberos principal of the client, or empty for the default one of the ticket cache.
     String kerberos_principal;
     String kerberos_ticket_cache_path;
+    /// Whether `kerberos_ticket_cache_path` is the keytab login cache of `kerberos_principal`, which `createHDFSClient`
+    /// set. A path from the configuration never names such a cache.
+    bool kerberos_ticket_cache_is_login = false;
     /// Obtains a new Kerberos ticket, after the server refused the current one. Can be empty.
     std::function<void()> refresh_kerberos_ticket;
 };
@@ -93,7 +96,7 @@ Int32 nextRPCCallId();
 
 /// Returns the full name of the principal of the credentials in the Kerberos ticket cache, for example `user@REALM`.
 /// `principal` can be empty for the default credentials of the cache.
-String getKerberosPrincipalFromCache(const String & principal, const String & ticket_cache_path);
+String getKerberosPrincipalFromCache(const String & principal, const String & ticket_cache_path, bool is_login_cache = false);
 
 /// A client of Hadoop IPC to one server for one protocol, for example `ClientNamenodeProtocol` of a namenode.
 /// https://cwiki.apache.org/confluence/display/HADOOP2/HadoopRpc

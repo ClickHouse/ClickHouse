@@ -446,6 +446,13 @@ public:
         referrals[name] = next_realm;
     }
 
+    /// Flags that the policy of the realm sets on every ticket issued for `principal`, for example `OK_AS_DELEGATE`.
+    void addIssuedFlags(const PrincipalName & principal, UInt32 flags)
+    {
+        std::lock_guard lock(mutex);
+        issued_flags[principal.toString()] |= flags;
+    }
+
     Response handle(std::string_view request_bytes)
     {
         std::lock_guard lock(mutex);
@@ -462,6 +469,8 @@ public:
     /// The order of the entries of ETYPE-INFO2; empty means no ETYPE-INFO2 at all.
     VectorWithMemoryTracking<Int32> etype_info_types{AES256};
     Int64 max_lifetime = 36000;
+    /// Added to the flags of every initial ticket, as a KDC that was asked for them by another client (`kinit -f`).
+    UInt32 initial_ticket_flags = 0;
     std::function<void(ReplyParts &)> tamper;
     std::function<Response(std::string_view)> raw_response;
     std::optional<Int32> force_error;
@@ -543,7 +552,7 @@ private:
         if (!reply_key)
             return encodeKRBError(ErrorCode::KDC_ERR_ETYPE_NOSUPP, server);
 
-        UInt32 flags = TicketFlag::INITIAL;
+        UInt32 flags = TicketFlag::INITIAL | initial_ticket_flags;
         const PreauthenticationData * timestamp = nullptr;
         for (const auto & data : request.preauthentication_data)
             if (data.type == PreauthenticationType::ENC_TIMESTAMP)
@@ -617,11 +626,14 @@ private:
         if (ticket.end_time <= currentTime().seconds)
             return encodeKRBError(ErrorCode::KRB_AP_ERR_TKT_EXPIRED, server);
 
+        /// As MIT KDCs: these flags of the ticket are inherited only if the request asks for them.
+        constexpr UInt32 on_request = TicketFlag::FORWARDABLE | TicketFlag::PROXIABLE | TicketFlag::MAY_POSTDATE;
+        const UInt32 inherited = (ticket.flags & ~on_request) | (ticket.flags & request.body.options & on_request);
         if (request.body.options & KDCOption::RENEW)
         {
             if (!(ticket.flags & TicketFlag::RENEWABLE) || !(ap_request.ticket.server == server))
                 return encodeKRBError(ErrorCode::KDC_ERR_BADOPTION, server);
-            return issue(MessageType::TGS_REP, ticket.client, server, ticket_key->second, request.body, ticket.flags, ticket.key,
+            return issue(MessageType::TGS_REP, ticket.client, server, ticket_key->second, request.body, inherited, ticket.key,
                 KeyUsage::TGS_REP_ENCRYPTED_PART_SESSION_KEY, {}, ticket.auth_time, ticket.renew_till);
         }
 
@@ -637,7 +649,10 @@ private:
             if (server_key == service_keys.end())
                 return encodeKRBError(ErrorCode::KDC_ERR_S_PRINCIPAL_UNKNOWN, server);
         }
-        UInt32 flags = ticket.flags & ~(TicketFlag::INITIAL | TicketFlag::PRE_AUTHENT);
+        /// `OK_AS_DELEGATE` comes only from the policy for the issued principal.
+        UInt32 flags = inherited & ~(TicketFlag::INITIAL | TicketFlag::PRE_AUTHENT | TicketFlag::OK_AS_DELEGATE);
+        if (auto it = issued_flags.find(issued.toString()); it != issued_flags.end())
+            flags |= it->second;
         return issue(MessageType::TGS_REP, ticket.client, issued, server_key->second, request.body, flags, ticket.key,
             KeyUsage::TGS_REP_ENCRYPTED_PART_SESSION_KEY, {}, ticket.auth_time, ticket.renew_till);
     }
@@ -646,6 +661,7 @@ private:
     std::map<String, VectorWithMemoryTracking<ClientKey>> client_keys;
     std::map<String, EncryptionKey> service_keys;
     std::map<String, String> referrals;
+    std::map<String, UInt32> issued_flags;
 };
 
 /// Keytab bytes in the format `0x0502`.

@@ -152,6 +152,11 @@ String KDCTCPTransport::exchange(std::string_view realm, std::string_view reques
 
 String KDCTCPTransport::exchangeBefore(std::string_view realm, std::string_view request, UInt64 deadline_ns)
 {
+    /// As MIT `k5_sendto`: `request_timeout` bounds this one request over every KDC and address that is tried. It only
+    /// shortens our limits, which are an upper bound also for a larger value.
+    if (const Int64 request_timeout = config->getRequestTimeout(); request_timeout > 0)
+        deadline_ns = std::min(deadline_ns, deadlineAfter(Poco::Timespan(std::min(request_timeout, KDC_OPERATION_TIMEOUT_SECONDS), 0)));
+
     auto kdcs = config->getKDCs(realm);
     if (kdcs.empty())
         throw Exception(ErrorCodes::KERBEROS_ERROR,

@@ -25,7 +25,8 @@ struct CredentialCacheContents
     /// Each configuration entry as it was in the file.
     VectorWithMemoryTracking<String> configuration_entries;
 
-    /// The credential with the latest end time for the server, and for the client if it is given.
+    /// The credential issued last (start time, else authentication time) for the server, and for the client if it is
+    /// given; on a tie the later entry, which was stored last. Usability is not checked.
     /// User-to-user credentials (`Credential::is_user_to_user`) are never returned.
     const Credential * findCredential(const PrincipalName & server, const PrincipalName * client = nullptr) const;
 
@@ -42,6 +43,9 @@ struct CredentialCacheContents
     /// use it, so that a newer ticket stored by another writer meanwhile is not replaced by an older one.
     bool addOrReplaceIfNotOlder(Credential credential);
 
+    /// Whether the cache has a credential with the same bytes in the `FILE:` format, all fields compared.
+    bool containsExactly(const Credential & credential) const;
+
     /// Removes the credentials whose end time is not after `now` (seconds since the epoch), but not user to user ones.
     void removeExpired(Int64 now);
 };
@@ -52,17 +56,39 @@ CredentialCacheContents parseCredentialCache(std::string_view bytes);
 /// Writes the version 4.
 String serializeCredentialCache(const CredentialCacheContents & contents);
 
+/// The prefix of the names of the private caches of keytab logins (`getKeytabLoginCacheName`), in memory.
+constexpr std::string_view KEYTAB_LOGIN_CACHE_PREFIX = "MEMORY:clickhouse-keytab-login:";
+
+/// Whether `name` is the cache of a keytab login.
+bool isKeytabLoginCacheName(std::string_view name);
+
+/// Whether the explicit name may be the cache of a keytab login.
+enum class KeytabLoginCache
+{
+    /// The name comes from the configuration or the user.
+    REFUSE,
+    /// The name was made by the code for a connection configured with the principal of the login.
+    ALLOW,
+};
+
 /// The name of the cache: `explicit_name` if not empty, else `KRB5CCNAME` from the environment, else
 /// `configured_default` (`default_ccache_name` of `krb5.conf`), else `FILE:/tmp/krb5cc_%{uid}`.
-/// Expands `%{uid}`, `%{euid}` and `%{username}`. A name without a type is a file path.
+/// As in MIT, only the value of `default_ccache_name` and the built-in default have their tokens (`%{uid}`, `%{euid}`,
+/// `%{username}`) expanded, once; `explicit_name` and `KRB5CCNAME` are used literally. A name without a type is a file
+/// path. A `KRB5CCNAME` that is set but empty is an error, as in MIT, which uses it as the name. A name of a keytab
+/// login cache is refused.
 String resolveCredentialCacheName(std::string_view explicit_name, std::string_view configured_default);
 
-/// The same with `default_ccache_name` of `config`, which is read (and its tokens expanded) only if nothing before it is set.
-String resolveCredentialCacheName(std::string_view explicit_name, const Config & config);
+/// The same with `default_ccache_name` of `config`, which is read (and its tokens expanded) only if nothing before it
+/// is set; set but empty, or empty after the expansion, it is an error. `keytab_login_cache` applies to
+/// `explicit_name` only: the environment and `krb5.conf` never name a keytab login cache.
+String resolveCredentialCacheName(
+    std::string_view explicit_name, const Config & config, KeytabLoginCache keytab_login_cache = KeytabLoginCache::REFUSE);
 
-/// Reads a cache. `FILE:` names are read from the file under a shared lock; `nullopt` if the file does not exist or is
-/// empty (the placeholder of a writer that died, or a rewrite that crashed). Symbolic links are resolved first. The file must be a regular file
-/// owned by the effective user or root and not writable by the group or by others.
+/// Reads a cache. `FILE:` names are read from the file under a shared lock, waited for until a deadline as by writers;
+/// `nullopt` if the file does not exist or is empty (the placeholder of a writer that died, or a rewrite that crashed).
+/// Symbolic links are resolved first. The file must be a regular file owned by the effective user or root and not
+/// writable by the group or by others.
 /// A file that was replaced or removed while waiting for the lock is opened again.
 /// All other types (`KCM:`, `KEYRING:`, `DIR:`, `MEMORY:`, `API:`) are not talked to: they live in a process-wide
 /// map keyed by the full name, and `nullopt` means nothing was stored under the name.
@@ -76,21 +102,41 @@ using CredentialCacheUpdate = std::function<bool(std::optional<CredentialCacheCo
 /// The read, modify and write of a cache as one step, so that concurrent writers do not lose each other's updates.
 /// Every writer uses it. A `FILE:` path is resolved through symbolic links, and the target is locked exclusively with
 /// `fcntl` (an OFD lock on Linux, a POSIX lock elsewhere, as MIT does, so that it excludes MIT processes too), plus a
-/// mutex of this process for the path. It is read again under the lock and written in place, as MIT does, so that the
-/// file keeps its inode, owner, mode and ACL: new tickets are appended, other changes truncate the file and write it
-/// from the start, then the file is synced. A crash in the middle of a rewrite leaves an empty file (a missing cache) or
-/// a prefix of the new cache, never a mix with the old one. If the write fails, the old bytes are put back.
-/// An update that changes the default principal (a re-initialization, as `kinit` does) or that writes into an existing
-/// empty file writes a new file with the mode `0600` and no ACL, syncs it and renames it over the path under the lock of
-/// the old file, then syncs the directory (opened first, so that a failure to open it changes nothing),
-/// as MIT `kinit` makes a new file: descriptors of the old file never see the new tickets. A missing file is created
-/// with the mode `0600` as a locked empty placeholder first. If the file was replaced or removed meanwhile (`kinit` of
-/// MIT removes and recreates it without waiting for our lock), the update is done again on the new file.
+/// mutex of this process for the path. Every wait for a lock ends at one deadline (`DEFAULT_FILE_LOCK_TIMEOUT`) with
+/// `KERBEROS_ERROR`. The file is read again under the lock, and what is written decides how, as in MIT:
+/// - An initialization (`krb5_cc_initialize` of MIT, done by `kinit`, a keytab login and a renewal): the update makes
+///   a new cache, changes the default principal, or stores a ticket granting ticket of the home realm of the default
+///   principal that the cache did not have. Nothing of the old cache survives it: only the entries the update added are
+///   written, into a new file with the mode `0600` and no ACL, synced and renamed over the path under the lock of the
+///   old file, then the directory is synced (opened first, so that a failure to open it changes nothing). Descriptors
+///   of the old file, opened when its mode allowed it, never see the new tickets. MIT removes the file and creates it
+///   again; the rename leaves no moment without a cache. A missing file is created with the mode `0600` as a locked
+///   empty placeholder first, which is written in place.
+/// - Anything else is a store (`krb5_cc_store_cred` of MIT, such as a new service ticket): the credentials of the
+///   update that the old cache does not have byte for byte are appended to the file in its own format version (3 or
+///   4), so that the file keeps its inode, owner, mode and ACL and every old byte stays. Removals and replacements made
+///   by the update are not written: old entries, also expired ones and older duplicates, go only at the next
+///   initialization, as in MIT. A crash in the middle of an append leaves a partial last entry, which the reader
+///   refuses; if the write fails, the tail is cut off again.
+/// If the file was replaced or removed meanwhile (`kinit` of MIT removes and recreates it without waiting for our
+/// lock), the update is done again on the new file.
 /// Throws if the cache would be larger than the reader accepts (16 MiB, 65536 entries). Other types are updated under
-/// the mutex of the process-wide map.
+/// the mutex of the process-wide map, with the same rule of what an initialization keeps.
 void updateCredentialCache(const String & name, const CredentialCacheUpdate & update);
 
-/// Replaces the whole cache with `contents`, through `updateCredentialCache`.
+/// Gets the current contents of an existing cache and returns the credentials to append to it. It runs under the lock,
+/// so the same rules as for `CredentialCacheUpdate` apply.
+using CredentialCacheAppend = std::function<VectorWithMemoryTracking<Credential>(const CredentialCacheContents & contents)>;
+
+/// Stores tickets into an existing cache, as `krb5_cc_store_cred` of MIT does, for service tickets. A missing or empty
+/// cache is left alone, nothing is created, and the path is not touched: returns false then, and also if there is
+/// nothing to append. A `FILE:` cache gets the credentials appended under its exclusive lock in its own format version,
+/// every old byte stays. A cache in memory, which only this process reads, drops expired tickets and the entries of the
+/// same names that were not issued after the new ones, so that it does not grow. Returns whether it appended.
+bool appendToCredentialCache(const String & name, const CredentialCacheAppend & select);
+
+/// Replaces the whole cache with `contents`: always an initialization (a new file), which writes all of `contents`,
+/// also the entries that the old cache had.
 void storeCredentialCache(const String & name, const CredentialCacheContents & contents);
 
 }

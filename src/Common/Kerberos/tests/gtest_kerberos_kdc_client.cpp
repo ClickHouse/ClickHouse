@@ -569,6 +569,85 @@ TEST_F(KerberosKDCReferralTest, HopLimit)
     EXPECT_EQ(result.cross_realm_tickets.size(), KDCClient::MAX_REALM_HOPS);
 }
 
+TEST_F(KerberosKDCReferralTest, OkAsDelegateOfAnotherRealmNeedsEveryCrossRealmTicketToHaveIt)
+{
+    createRealms(3);
+    trust(0, 1);
+    trust(1, 2);
+    PrincipalName local_service = addService(0);
+    PrincipalName service = addService(2);
+    realms[0]->addIssuedFlags(local_service, TicketFlag::OK_AS_DELEGATE);
+    realms[2]->addIssuedFlags(service, TicketFlag::OK_AS_DELEGATE);
+    realms[0]->addReferral("krbtgt/R2", "R1");
+    Credential tgt = getTGT();
+
+    /// The KDC of the realm of the client is trusted with the flag.
+    EXPECT_TRUE(KDCClient(config).getServiceTicket(tgt, local_service).ticket.ticket_flags & TicketFlag::OK_AS_DELEGATE);
+
+    /// The cross-realm tickets do not have it: the flag that the foreign KDC set does not count.
+    ServiceTicket result = KDCClient(config).getServiceTicket(tgt, service);
+    ASSERT_EQ(result.cross_realm_tickets.size(), 2);
+    EXPECT_FALSE(result.ticket.ticket_flags & TicketFlag::OK_AS_DELEGATE);
+}
+
+TEST_F(KerberosKDCReferralTest, OkAsDelegateIsDroppedWhenOneCrossRealmTicketOnThePathLacksIt)
+{
+    createRealms(3);
+    trust(0, 1);
+    trust(1, 2);
+    PrincipalName service = addService(2);
+    realms[2]->addIssuedFlags(service, TicketFlag::OK_AS_DELEGATE);
+    realms[0]->addIssuedFlags(PrincipalName::ticketGrantingService("R1", "R0"), TicketFlag::OK_AS_DELEGATE);
+    realms[0]->addReferral("krbtgt/R2", "R1");
+
+    /// Only `krbtgt/R1@R0` has the flag. `krbtgt/R2@R1` lacks it, so the flag of the service ticket from R2 does not count.
+    ServiceTicket result = KDCClient(config).getServiceTicket(getTGT(), service);
+    ASSERT_EQ(result.cross_realm_tickets.size(), 2);
+    EXPECT_TRUE(result.cross_realm_tickets[0].ticket_flags & TicketFlag::OK_AS_DELEGATE);
+    EXPECT_FALSE(result.cross_realm_tickets[1].ticket_flags & TicketFlag::OK_AS_DELEGATE);
+    EXPECT_FALSE(result.ticket.ticket_flags & TicketFlag::OK_AS_DELEGATE);
+
+    /// Every cross-realm ticket has it: the flag of the service ticket counts.
+    realms[1]->addIssuedFlags(PrincipalName::ticketGrantingService("R2", "R1"), TicketFlag::OK_AS_DELEGATE);
+    result = KDCClient(config).getServiceTicket(getTGT(), service);
+    EXPECT_TRUE(result.cross_realm_tickets[1].ticket_flags & TicketFlag::OK_AS_DELEGATE);
+    EXPECT_TRUE(result.ticket.ticket_flags & TicketFlag::OK_AS_DELEGATE);
+}
+
+TEST_F(KerberosKDCReferralTest, ForwardableTicketGrantingTicketGivesForwardableTickets)
+{
+    createRealms(2);
+    trust(0, 1);
+    PrincipalName service = addService(1);
+
+    /// Not forwardable: the requests do not ask for it.
+    ServiceTicket result = KDCClient(config).getServiceTicket(getTGT(), service);
+    EXPECT_FALSE(decodeKDCRequest(realms[1]->requests.back()).body.options & KDCOption::FORWARDABLE);
+    EXPECT_FALSE(result.ticket.ticket_flags & TicketFlag::FORWARDABLE);
+
+    /// As MIT: a forwardable ticket granting ticket (`kinit -f`) asks for forwardable tickets on every hop.
+    realms[0]->initial_ticket_flags = TicketFlag::FORWARDABLE | TicketFlag::PROXIABLE;
+    Credential tgt = getTGT();
+    ASSERT_TRUE(tgt.ticket_flags & TicketFlag::FORWARDABLE);
+    result = KDCClient(config).getServiceTicket(tgt, service);
+    for (const auto * requests : {&realms[0]->requests, &realms[1]->requests})
+    {
+        UInt32 options = decodeKDCRequest(requests->back()).body.options;
+        EXPECT_TRUE(options & KDCOption::FORWARDABLE);
+        EXPECT_TRUE(options & KDCOption::PROXIABLE);
+        EXPECT_TRUE(options & KDCOption::RENEWABLE);
+        EXPECT_FALSE(options & KDCOption::ALLOW_POSTDATE);
+    }
+    ASSERT_EQ(result.cross_realm_tickets.size(), 1);
+    EXPECT_TRUE(result.cross_realm_tickets[0].ticket_flags & TicketFlag::FORWARDABLE);
+    EXPECT_TRUE(result.ticket.ticket_flags & TicketFlag::FORWARDABLE);
+
+    /// A renewal keeps it too.
+    Credential renewed = KDCClient(config).renewCredential(tgt);
+    EXPECT_TRUE(decodeKDCRequest(realms[0]->requests.back()).body.options & KDCOption::FORWARDABLE);
+    EXPECT_TRUE(renewed.ticket_flags & TicketFlag::FORWARDABLE);
+}
+
 TEST_F(KerberosKDCReferralTest, HostBasedServicePrincipal)
 {
     auto mapping = Config::parse("[libdefaults]\n default_realm = R0\n[domain_realm]\n .other.example = R1\n");
@@ -640,7 +719,10 @@ TEST_F(KerberosKDCCacheTest, ExpiredServiceTicket)
     Credential second = getServiceTicketUsingCache(client, cache_name, service);
     EXPECT_EQ(realm.requests.size(), 2);
     EXPECT_NE(second.session_key.value, first.session_key.value);
-    EXPECT_EQ(loadCredentialCache(cache_name)->credentials.size(), 2);
+    /// Appended, as MIT does: the expired ticket stays until the next initialization.
+    EXPECT_EQ(loadCredentialCache(cache_name)->credentials.size(), 3);
+    EXPECT_EQ(getServiceTicketUsingCache(client, cache_name, service).session_key.value, second.session_key.value);
+    EXPECT_EQ(realm.requests.size(), 2);
 }
 
 TEST_F(KerberosKDCCacheTest, ExpiredTicketGrantingTicket)
@@ -670,72 +752,123 @@ TEST_F(KerberosKDCCacheTest, Errors)
     EXPECT_TRUE(realm.requests.empty());
 }
 
-TEST_F(KerberosKDCCacheTest, NotWritableCacheKeepsTicketsInMemory)
+namespace
+{
+
+/// Makes a directory and the cache file in it read only for the test, and writable again at the end.
+class ReadOnlyCacheDirectory
+{
+public:
+    explicit ReadOnlyCacheDirectory(std::filesystem::path directory_) : directory(std::move(directory_)) { makeReadOnly(); }
+    ~ReadOnlyCacheDirectory() { makeWritable(); }
+
+    void makeReadOnly()
+    {
+        /// The cache may be updated in place, so the file itself is made read only too.
+        std::filesystem::permissions(directory / "ccache", std::filesystem::perms::owner_read);
+        std::filesystem::permissions(directory, std::filesystem::perms::owner_read | std::filesystem::perms::owner_exec);
+    }
+
+    void makeWritable()
+    {
+        std::filesystem::permissions(directory, std::filesystem::perms::owner_all);
+        std::filesystem::permissions(directory / "ccache", std::filesystem::perms::owner_read | std::filesystem::perms::owner_write);
+    }
+
+private:
+    std::filesystem::path directory;
+};
+
+}
+
+TEST_F(KerberosKDCCacheTest, NotWritableCacheAsksTheKDCEveryTime)
 {
     if (::geteuid() == 0)
         GTEST_SKIP() << "root ignores directory permissions";
-    /// The directory of the cache becomes read only, so the temporary file of the store cannot be created.
     String file_cache = "FILE:" + (directory / "sub" / "ccache").string();
     std::filesystem::create_directories(directory / "sub");
     storeCredentialCache(file_cache, *loadCredentialCache(cache_name));
-    /// The cache is updated in place, so the file itself is made read only too.
-    std::filesystem::permissions(directory / "sub" / "ccache", std::filesystem::perms::owner_read);
-    std::filesystem::permissions(directory / "sub", std::filesystem::perms::owner_read | std::filesystem::perms::owner_exec);
-    /// The ticket is used, as MIT does, and kept in the process, so the KDC is asked only once.
+    ReadOnlyCacheDirectory read_only(directory / "sub");
+    /// As MIT: the ticket is used, nothing is kept, so the next request asks the KDC again.
     Credential first = getServiceTicketUsingCache(makeClient(), file_cache, service);
     EXPECT_EQ(realm.requests.size(), 1);
     Credential second = getServiceTicketUsingCache(makeClient(), file_cache, service);
-    EXPECT_EQ(realm.requests.size(), 1);
-    EXPECT_EQ(second.session_key.value, first.session_key.value);
+    EXPECT_EQ(realm.requests.size(), 2);
+    EXPECT_NE(second.session_key.value, first.session_key.value);
     EXPECT_EQ(loadCredentialCache(file_cache)->credentials.size(), 1);
-    std::filesystem::permissions(directory / "sub", std::filesystem::perms::owner_all);
-    std::filesystem::permissions(directory / "sub" / "ccache", std::filesystem::perms::owner_read | std::filesystem::perms::owner_write);
 }
 
-TEST_F(KerberosKDCCacheTest, NotWritableCacheKeepsTheAcceptedReplacementInMemory)
+TEST_F(KerberosKDCCacheTest, ReplacedNotWritableCacheGivesOnlyItsOwnTickets)
 {
     if (::geteuid() == 0)
         GTEST_SKIP() << "root ignores directory permissions";
-    const auto read_only = std::filesystem::perms::owner_read | std::filesystem::perms::owner_exec;
+    PrincipalName other_service = PrincipalName::parse("svc/other@TEST.LOCAL");
+    other_service.type = NameType::SRV_HST;
+    realm.addServiceKey(other_service, generateRandomKey(AES128_SHA2));
+    String file_cache = "FILE:" + (directory / "sub" / "ccache").string();
+    std::filesystem::create_directories(directory / "sub");
+    storeCredentialCache(file_cache, *loadCredentialCache(cache_name));
+    ReadOnlyCacheDirectory read_only(directory / "sub");
+    Credential first = getServiceTicketUsingCache(makeClient(), file_cache, service);
+    EXPECT_EQ(first.server, service);
+
+    /// The owner of the cache replaces it by one of the same principal that has only a ticket for another service.
+    CredentialCacheContents restricted;
+    restricted.default_principal = alice;
+    restricted.credentials.push_back(
+        makeClient().getServiceTicket(*loadCredentialCache(cache_name)->findTicketGrantingTicket(), other_service).ticket);
+    read_only.makeWritable();
+    storeCredentialCache(file_cache, restricted);
+    read_only.makeReadOnly();
+    realm.requests.clear();
+
+    /// The ticket obtained with the old cache is gone with it.
+    String message = expectKerberosError([&] { getServiceTicketUsingCache(makeClient(), file_cache, service); });
+    EXPECT_NE(message.find("Matching credential not found"), String::npos) << message;
+    message = expectKerberosError([&] { getServiceTicketForRetry(makeClient(), file_cache, service, nullptr, {}); });
+    EXPECT_NE(message.find("Matching credential not found"), String::npos) << message;
+    EXPECT_TRUE(realm.requests.empty());
+    EXPECT_EQ(getServiceTicketUsingCache(makeClient(), file_cache, other_service).server, other_service);
+}
+
+TEST_F(KerberosKDCCacheTest, NotWritableCacheDoesNotKeepTheAcceptedReplacement)
+{
+    if (::geteuid() == 0)
+        GTEST_SKIP() << "root ignores directory permissions";
     String file_cache = "FILE:" + (directory / "sub" / "ccache").string();
     std::filesystem::create_directories(directory / "sub");
     storeCredentialCache(file_cache, *loadCredentialCache(cache_name));
     Credential on_disk = getServiceTicketUsingCache(makeClient(), file_cache, service);
-    /// The cache is updated in place, so the file itself is made read only too.
-    std::filesystem::permissions(directory / "sub" / "ccache", std::filesystem::perms::owner_read);
-    std::filesystem::permissions(directory / "sub", read_only);
+    ReadOnlyCacheDirectory read_only(directory / "sub");
     realm.requests.clear();
 
-    /// The server refused the ticket of the cache: a new one, which is not kept until a server accepts it.
+    /// The server refused the ticket of the cache: a new one, which is not stored until a server accepts it.
     auto replaced = getServiceTicketForRetry(makeClient(), file_cache, service, nullptr, {on_disk.ticket});
     EXPECT_NE(replaced.ticket.session_key.value, on_disk.session_key.value);
     ASSERT_TRUE(replaced.new_tickets);
     EXPECT_EQ(realm.requests.size(), 1);
     EXPECT_EQ(getServiceTicketUsingCache(makeClient(), file_cache, service).session_key.value, on_disk.session_key.value);
 
-    /// Accepted: it stays in memory and wins from now on.
-    storeServiceTicket(file_cache, service, *replaced.new_tickets);
-    EXPECT_EQ(getServiceTicketUsingCache(makeClient(), file_cache, service).session_key.value, replaced.ticket.session_key.value);
+    /// Accepted, but the cache cannot be written: the ticket of the cache is used again, as MIT has only that one.
+    storeServiceTicket(makeClient().getConfig(), file_cache, service, *replaced.new_tickets);
+    EXPECT_EQ(getServiceTicketUsingCache(makeClient(), file_cache, service).session_key.value, on_disk.session_key.value);
     EXPECT_EQ(realm.requests.size(), 1);
 
-    /// When the cache can be written again, the next write stores it in place of the old ticket.
-    std::filesystem::permissions(directory / "sub", std::filesystem::perms::owner_all);
-    std::filesystem::permissions(directory / "sub" / "ccache", std::filesystem::perms::owner_read | std::filesystem::perms::owner_write);
-    auto again = getServiceTicketForRetry(makeClient(), file_cache, service, nullptr, {replaced.ticket.ticket});
-    EXPECT_EQ(again.ticket.session_key.value, on_disk.session_key.value);
-    EXPECT_FALSE(again.new_tickets);
-    auto fresh = getServiceTicketForRetry(makeClient(), file_cache, service, nullptr, {replaced.ticket.ticket, on_disk.ticket});
+    /// When the cache can be written again, an accepted replacement is appended and selected instead of the old ticket.
+    read_only.makeWritable();
+    auto fresh = getServiceTicketForRetry(makeClient(), file_cache, service, nullptr, {on_disk.ticket});
     ASSERT_TRUE(fresh.new_tickets);
-    storeServiceTicket(file_cache, service, *fresh.new_tickets);
+    storeServiceTicket(makeClient().getConfig(), file_cache, service, *fresh.new_tickets);
     EXPECT_EQ(realm.requests.size(), 2);
     auto contents = loadCredentialCache(file_cache);
     ASSERT_TRUE(contents);
     EXPECT_EQ(std::count_if(contents->credentials.begin(), contents->credentials.end(),
-        [&](const Credential & credential) { return credential.server == service; }), 1);
+        [&](const Credential & credential) { return credential.server == service; }), 2);
     EXPECT_EQ(contents->findCredential(service)->session_key.value, fresh.ticket.session_key.value);
     EXPECT_EQ(getServiceTicketUsingCache(makeClient(), file_cache, service).session_key.value, fresh.ticket.session_key.value);
     EXPECT_EQ(realm.requests.size(), 2);
 }
+
 TEST_F(KerberosKDCCacheTest, RetrySkipsOnlyTheRefusedTicketsAndChangesNothing)
 {
     KDCClient client = makeClient();
@@ -764,12 +897,13 @@ TEST_F(KerberosKDCCacheTest, RetrySkipsOnlyTheRefusedTicketsAndChangesNothing)
     EXPECT_EQ(getServiceTicketUsingCache(client, cache_name, service).session_key.value, duplicate.session_key.value);
     EXPECT_EQ(loadCredentialCache(cache_name)->credentials.size(), 3);
 
-    /// Stored after a server accepted it: it replaces both old tickets of the service.
-    storeServiceTicket(cache_name, service, *replaced.new_tickets);
+    /// Stored after a server accepted it: it is appended and selected instead of both old tickets of the service, also
+    /// of the one that lasts longer.
+    storeServiceTicket(makeClient().getConfig(), cache_name, service, *replaced.new_tickets);
     auto contents = loadCredentialCache(cache_name);
     ASSERT_TRUE(contents);
     EXPECT_EQ(std::count_if(contents->credentials.begin(), contents->credentials.end(),
-        [&](const Credential & credential) { return credential.server == service; }), 1);
+        [&](const Credential & credential) { return credential.server == service; }), 3);
     EXPECT_EQ(getServiceTicketUsingCache(client, cache_name, service).session_key.value, replaced.ticket.session_key.value);
     EXPECT_EQ(realm.requests.size(), 1);
 }
@@ -782,7 +916,7 @@ TEST_F(KerberosKDCCacheTest, ConcurrentRetryReusesTheAcceptedReplacement)
     /// second one finds it and uses it, because this connection never presented it.
     auto first_retry = getServiceTicketForRetry(client, cache_name, service, nullptr, {refused.ticket});
     ASSERT_TRUE(first_retry.new_tickets);
-    storeServiceTicket(cache_name, service, *first_retry.new_tickets);
+    storeServiceTicket(makeClient().getConfig(), cache_name, service, *first_retry.new_tickets);
     EXPECT_EQ(realm.requests.size(), 1);
     auto second_retry = getServiceTicketForRetry(client, cache_name, service, nullptr, {refused.ticket});
     EXPECT_FALSE(second_retry.new_tickets);
@@ -797,11 +931,10 @@ TEST_F(KerberosKDCCacheTest, RefusalWithoutReplacementKeepsTheTicket)
     /// A cache with only the service ticket: a peer that refused it before authenticating itself cannot make it unusable.
     KDCClient client = makeClient();
     Credential ticket = getServiceTicketUsingCache(client, cache_name, service);
-    updateCredentialCache(cache_name, [&](std::optional<CredentialCacheContents> & current)
-    {
-        std::erase_if(current->credentials, [](const Credential & credential) { return credential.server.isTicketGrantingService(); });
-        return true;
-    });
+    /// A store never removes entries: the cache without its TGT is written as a whole.
+    auto without_ticket_granting_ticket = *loadCredentialCache(cache_name);
+    std::erase_if(without_ticket_granting_ticket.credentials, [](const Credential & credential) { return credential.server.isTicketGrantingService(); });
+    storeCredentialCache(cache_name, without_ticket_granting_ticket);
     realm.requests.clear();
     expectKerberosError([&] { getServiceTicketForRetry(client, cache_name, service, nullptr, {ticket.ticket}); });
     EXPECT_TRUE(realm.requests.empty());
@@ -813,16 +946,16 @@ TEST_F(KerberosKDCCacheTest, UserToUserEntryIsKept)
     KDCClient client = makeClient();
     Credential first = getServiceTicketUsingCache(client, cache_name, service);
     /// Another reader of the cache has a user to user ticket for the same names, issued later than ours.
-    updateCredentialCache(cache_name, [&](std::optional<CredentialCacheContents> & current)
     {
+        auto replaced = *loadCredentialCache(cache_name);
         Credential user_to_user = first;
         user_to_user.is_user_to_user = true;
         user_to_user.start_time += 100;
         user_to_user.ticket += "u2u";
-        std::erase_if(current->credentials, [&](const Credential & credential) { return credential.server == service; });
-        current->credentials.push_back(user_to_user);
-        return true;
-    });
+        std::erase_if(replaced.credentials, [&](const Credential & credential) { return credential.server == service; });
+        replaced.credentials.push_back(user_to_user);
+        storeCredentialCache(cache_name, replaced);
+    }
     realm.requests.clear();
 
     /// It is not used, and neither the new ticket nor a stored replacement overwrites or removes it.
@@ -830,41 +963,16 @@ TEST_F(KerberosKDCCacheTest, UserToUserEntryIsKept)
     EXPECT_EQ(realm.requests.size(), 1);
     auto replacement = getServiceTicketForRetry(client, cache_name, service, nullptr, {ordinary.ticket});
     ASSERT_TRUE(replacement.new_tickets);
-    storeServiceTicket(cache_name, service, *replacement.new_tickets);
+    storeServiceTicket(makeClient().getConfig(), cache_name, service, *replacement.new_tickets);
     EXPECT_EQ(realm.requests.size(), 2);
     auto contents = loadCredentialCache(cache_name);
     ASSERT_TRUE(contents);
     EXPECT_EQ(std::count_if(contents->credentials.begin(), contents->credentials.end(),
         [&](const Credential & credential) { return credential.server == service && credential.is_user_to_user; }), 1);
+    /// Both ordinary tickets are appended; the replacement is the one selected.
     EXPECT_EQ(std::count_if(contents->credentials.begin(), contents->credentials.end(),
-        [&](const Credential & credential) { return credential.server == service && !credential.is_user_to_user; }), 1);
-}
-
-TEST_F(KerberosKDCCacheTest, TicketsKeptInMemoryAreStoredByTheNextWrite)
-{
-    if (::geteuid() == 0)
-        GTEST_SKIP() << "root ignores directory permissions";
-    PrincipalName other_service = PrincipalName::parse("svc/other@TEST.LOCAL");
-    other_service.type = NameType::SRV_HST;
-    realm.addServiceKey(other_service, generateRandomKey(AES128_SHA2));
-    String file_cache = "FILE:" + (directory / "sub" / "ccache").string();
-    std::filesystem::create_directories(directory / "sub");
-    storeCredentialCache(file_cache, *loadCredentialCache(cache_name));
-    /// The cache is updated in place, so the file itself is made read only too.
-    std::filesystem::permissions(directory / "sub" / "ccache", std::filesystem::perms::owner_read);
-    std::filesystem::permissions(directory / "sub", std::filesystem::perms::owner_read | std::filesystem::perms::owner_exec);
-    Credential in_memory = getServiceTicketUsingCache(makeClient(), file_cache, service);
-    std::filesystem::permissions(directory / "sub", std::filesystem::perms::owner_all);
-    std::filesystem::permissions(directory / "sub" / "ccache", std::filesystem::perms::owner_read | std::filesystem::perms::owner_write);
-
-    /// The write for another service stores the ticket kept in memory too, so it is not asked from the KDC again.
-    getServiceTicketUsingCache(makeClient(), file_cache, other_service);
-    EXPECT_EQ(realm.requests.size(), 2);
-    auto contents = loadCredentialCache(file_cache);
-    ASSERT_TRUE(contents);
-    ASSERT_TRUE(contents->findCredential(service));
-    EXPECT_EQ(contents->findCredential(service)->session_key.value, in_memory.session_key.value);
-    EXPECT_EQ(getServiceTicketUsingCache(makeClient(), file_cache, service).session_key.value, in_memory.session_key.value);
+        [&](const Credential & credential) { return credential.server == service && !credential.is_user_to_user; }), 2);
+    EXPECT_EQ(getServiceTicketUsingCache(client, cache_name, service).session_key.value, replacement.ticket.session_key.value);
     EXPECT_EQ(realm.requests.size(), 2);
 }
 
@@ -967,19 +1075,87 @@ TEST_F(KerberosKDCCacheTest, TicketOfAnotherRealmDoesNotMatchUnknownRealm)
     EXPECT_EQ(realm.requests.size(), 1);
 }
 
+/// A request that started from the cache with one ticket granting ticket stores its ticket only into a cache that
+/// still has that ticket granting ticket: a cache replaced meanwhile, also by a cache of the same principal (another
+/// `kinit`), gets nothing, so that a restricted replacement is not filled with tickets obtained through the old one.
+TEST_F(KerberosKDCCacheTest, StoreIntoAReplacedCacheOfTheSamePrincipalIsSkipped)
+{
+    KDCClient client = makeClient();
+    Credential first = getServiceTicketUsingCache(client, cache_name, service);
+    auto retry = getServiceTicketForRetry(client, cache_name, service, nullptr, {first.ticket});
+    ASSERT_TRUE(retry.new_tickets);
+    ASSERT_TRUE(retry.new_tickets->ticket_granting_ticket);
+
+    /// The cache is initialized again for alice with a new ticket granting ticket, before the server accepted ours.
+    CredentialCacheContents replacement;
+    replacement.default_principal = alice;
+    replacement.credentials.push_back(client.getInitialCredential(keytab, alice));
+    storeCredentialCache(cache_name, replacement);
+
+    storeServiceTicket(makeClient().getConfig(), cache_name, service, *retry.new_tickets);
+    auto contents = loadCredentialCache(cache_name);
+    ASSERT_TRUE(contents);
+    ASSERT_EQ(contents->credentials.size(), 1);
+    EXPECT_TRUE(contents->credentials.front().server.isTicketGrantingService());
+
+    /// The same in-flight store into the cache it came from is kept.
+    auto again = getServiceTicketForRetry(client, cache_name, service, nullptr, {});
+    ASSERT_TRUE(again.new_tickets);
+    storeServiceTicket(makeClient().getConfig(), cache_name, service, *again.new_tickets);
+    EXPECT_EQ(loadCredentialCache(cache_name)->credentials.size(), 2);
+}
+
+/// The tombstone that MIT `krb5_cc_remove_cred` leaves (no start time, end time 0, authentication time -1) is never
+/// selected, and it does not stop the store of the new ticket either, although its authentication time is the latest.
+TEST_F(KerberosKDCCacheTest, TombstoneDoesNotStopTheStoreOfANewTicket)
+{
+    KDCClient client = makeClient();
+    Credential tombstone = getServiceTicketUsingCache(client, cache_name, service);
+    tombstone.auth_time = 0xFFFFFFFF;
+    tombstone.start_time = 0;
+    tombstone.end_time = 0;
+    tombstone.renew_till = 0;
+    {
+        auto contents = *loadCredentialCache(cache_name);
+        std::erase_if(contents.credentials, [&](const Credential & credential) { return credential.server == service; });
+        contents.credentials.push_back(tombstone);
+        storeCredentialCache(cache_name, contents);
+    }
+    realm.requests.clear();
+
+    Credential fresh = getServiceTicketUsingCache(client, cache_name, service);
+    EXPECT_EQ(realm.requests.size(), 1);
+    EXPECT_EQ(getServiceTicketUsingCache(client, cache_name, service).session_key.value, fresh.session_key.value);
+    EXPECT_EQ(realm.requests.size(), 1);
+}
+
+/// A store into a cache that was removed meanwhile (`kdestroy`) creates nothing at the path.
+TEST_F(KerberosKDCCacheTest, StoreIntoARemovedCacheCreatesNothing)
+{
+    KDCClient client = makeClient();
+    auto retry = getServiceTicketForRetry(client, cache_name, service, nullptr, {});
+    ASSERT_TRUE(retry.new_tickets);
+    const std::filesystem::path path = directory / "ccache";
+    std::filesystem::remove(path);
+    storeServiceTicket(client.getConfig(), cache_name, service, *retry.new_tickets);
+    EXPECT_FALSE(std::filesystem::exists(path));
+    EXPECT_TRUE(std::filesystem::is_empty(directory));
+}
+
 TEST_F(KerberosKDCCacheTest, ReplaceCachedTicket)
 {
     KDCClient client = makeClient();
     Credential first = getServiceTicketUsingCache(client, cache_name, service);
     auto retry = getServiceTicketForRetry(client, cache_name, service, nullptr, {first.ticket});
     ASSERT_TRUE(retry.new_tickets);
-    storeServiceTicket(cache_name, service, *retry.new_tickets);
+    storeServiceTicket(makeClient().getConfig(), cache_name, service, *retry.new_tickets);
     const Credential & second = retry.ticket;
     EXPECT_EQ(realm.requests.size(), 2);
     EXPECT_NE(second.session_key.value, first.session_key.value);
     auto contents = loadCredentialCache(cache_name);
     ASSERT_TRUE(contents);
-    EXPECT_EQ(contents->credentials.size(), 2);
+    /// Appended: the old ticket stays, the new one is selected.
+    EXPECT_EQ(contents->credentials.size(), 3);
     EXPECT_EQ(contents->findCredential(service)->session_key.value, second.session_key.value);
     /// The next call uses the new ticket.
     EXPECT_EQ(getServiceTicketUsingCache(client, cache_name, service).session_key.value, second.session_key.value);
@@ -1197,40 +1373,6 @@ TEST_F(KerberosKDCClientTest, KeyOfAnUnrequestedTypeDoesNotHideTheNewestRequeste
     EXPECT_EQ(tgt.client, bob);
     /// The type of the newest requested key first, then the type of an older key, then the type without a key.
     EXPECT_EQ(decodeKDCRequest(realm.requests.at(0)).body.encryption_types, (VectorWithMemoryTracking<Int32>{AES128, AES256, AES128_SHA2}));
-}
-
-TEST_F(KerberosKDCCacheTest, TicketKeptInMemoryStaysWhenTheCacheHasOneIssuedLater)
-{
-    if (::geteuid() == 0)
-        GTEST_SKIP() << "root ignores directory permissions";
-    PrincipalName other_service = PrincipalName::parse("svc/other@TEST.LOCAL");
-    other_service.type = NameType::SRV_HST;
-    realm.addServiceKey(other_service, generateRandomKey(AES128_SHA2));
-    String file_cache = "FILE:" + (directory / "sub" / "ccache").string();
-    std::filesystem::create_directories(directory / "sub");
-    storeCredentialCache(file_cache, *loadCredentialCache(cache_name));
-    /// The cache is updated in place, so the file itself is made read only too.
-    std::filesystem::permissions(directory / "sub" / "ccache", std::filesystem::perms::owner_read);
-    std::filesystem::permissions(directory / "sub", std::filesystem::perms::owner_read | std::filesystem::perms::owner_exec);
-    Credential in_memory = getServiceTicketUsingCache(makeClient(), file_cache, service);
-    std::filesystem::permissions(directory / "sub", std::filesystem::perms::owner_all);
-    std::filesystem::permissions(directory / "sub" / "ccache", std::filesystem::perms::owner_read | std::filesystem::perms::owner_write);
-
-    /// Another writer stores a ticket for the service that was issued later, but ends earlier.
-    Credential issued_later = makeClient().getServiceTicket(*loadCredentialCache(file_cache)->findTicketGrantingTicket(), service).ticket;
-    issued_later.start_time = in_memory.start_time + 100;
-    issued_later.end_time = in_memory.end_time - 100;
-    updateCredentialCache(file_cache, [&](std::optional<CredentialCacheContents> & current)
-    {
-        current->credentials.push_back(issued_later);
-        return true;
-    });
-
-    /// The write for another service does not store the ticket kept in memory, so it stays there and wins by its end time.
-    getServiceTicketUsingCache(makeClient(), file_cache, other_service);
-    EXPECT_EQ(realm.requests.size(), 3);
-    EXPECT_EQ(getServiceTicketUsingCache(makeClient(), file_cache, service).session_key.value, in_memory.session_key.value);
-    EXPECT_EQ(realm.requests.size(), 3);
 }
 
 #if defined(OS_LINUX)

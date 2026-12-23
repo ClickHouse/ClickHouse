@@ -1,4 +1,5 @@
 #include <FilesystemIsolationPaths.h>
+#include "config.h"
 #include <base/clickhouseGetEnv.h>
 
 #include <Core/Defines.h>
@@ -7,6 +8,11 @@
 #include <Common/Jemalloc.h>
 #include <Common/filesystemHelpers.h>
 #include <Server/CloudPlacementInfo.h>
+
+#if USE_SSL
+#    include <Common/Kerberos/Config.h>
+#    include <Common/Kerberos/GSSReplayCache.h>
+#endif
 
 #include <Poco/Exception.h>
 #include <Poco/Glob.h>
@@ -38,6 +44,7 @@ namespace DB
 
 namespace ErrorCodes
 {
+    extern const int BAD_ARGUMENTS;
     extern const int CANNOT_CREATE_DIRECTORY;
 }
 
@@ -184,6 +191,7 @@ public:
         addLogs();
         addCertificates();
         addKerberosProfiles();
+        addKerberosReplayCache();
         addCloudCredentials();
         addBridge();
         addJemallocProfiles();
@@ -1062,6 +1070,28 @@ private:
                 }
             }
         }
+    }
+
+    /// The replay cache of the HTTP `Negotiate` authenticator (the section `kerberos`), resolved as the acceptors
+    /// resolve it at runtime (MIT `k5_rc_default`). It is shared with the MIT programs of the host and with other
+    /// servers, so its directory of the host is visible and writable: the file is created there, and the directory is
+    /// synced after every record. A cache directly in `/tmp` or `/` cannot be shared: the isolated `/tmp` is a private
+    /// tmpfs, and the root directory cannot be visible; the server refuses to start then.
+    void addKerberosReplayCache()
+    {
+#if USE_SSL
+        if (!config.has("kerberos"))
+            return;
+        const auto cache = Kerberos::GSSReplayCache::resolveDefault(*Kerberos::Config::load());
+        const fs::path file = absolute(cache->getPath(), runtime_directory);
+        if (isSharedDirectory(file.parent_path()))
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "The Kerberos replay cache {} is directly in `/tmp` or `/`, which cannot be shared with the host when the "
+                "filesystem is isolated: set `KRB5RCACHEDIR`, `KRB5RCACHENAME` or `default_rcache_name` to a directory of its own",
+                file.string());
+        addLocation(file, Access::ReadWrite, "the Kerberos replay cache of HTTP `Negotiate`");
+#endif
     }
 
     /// The server starts `clickhouse-odbc-bridge` from the directory of its own executable. Only the program is

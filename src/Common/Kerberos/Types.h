@@ -78,12 +78,15 @@ namespace TicketFlag
     constexpr UInt32 FORWARDED = 0x20000000;
     constexpr UInt32 PROXIABLE = 0x10000000;
     constexpr UInt32 PROXY = 0x08000000;
+    constexpr UInt32 MAY_POSTDATE = 0x04000000;
     constexpr UInt32 INVALID = 0x01000000;
     constexpr UInt32 RENEWABLE = 0x00800000;
     constexpr UInt32 INITIAL = 0x00400000;
     constexpr UInt32 PRE_AUTHENT = 0x00200000;
     /// The KDC checked the `transited` field of the ticket against its policy.
     constexpr UInt32 TRANSITED_POLICY_CHECKED = 0x00080000;
+    /// The realm of the service trusts it with delegated credentials (RFC 5896).
+    constexpr UInt32 OK_AS_DELEGATE = 0x00040000;
 }
 
 /// A ticket together with what its owner needs to use it.

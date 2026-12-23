@@ -1,20 +1,29 @@
 #include <base/clickhouseGetEnv.h>
 #include <Common/Kerberos/Keytab.h>
 #include <Common/Kerberos/Config.h>
+#include <Common/Kerberos/FileLock.h>
+#include <base/scope_guard.h>
 
 #include <Common/Exception.h>
 
 #include <gtest/gtest.h>
 #include <Common/tests/gtest_unset_environment_variable.h>
 
+#include <chrono>
 #include <climits>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <memory>
 
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
+
+namespace DB::ErrorCodes
+{
+    extern const int KERBEROS_ERROR;
+}
 
 using namespace DB;
 using namespace DB::Kerberos;
@@ -396,6 +405,56 @@ TEST(KerberosKeytab, LoadFromFile)
     fs::remove_all(directory);
 }
 
+/// A writer such as `ktutil` that keeps the exclusive lock makes the read fail at the deadline instead of blocking the
+/// thread; a reader with a shared lock does not stop us, as in MIT.
+TEST(KerberosKeytab, LockWaitEndsAtTheDeadline)
+{
+    if (!hasOpenFileDescriptionLocks())
+        GTEST_SKIP() << "a POSIX lock of this process does not conflict with our own lock";
+    namespace fs = std::filesystem;
+    fs::path directory = makeTemporaryDirectory();
+    String path = (directory / "test.keytab").string();
+    {
+        String data = fromHex(MIT_KEYTAB_HEX);
+        std::ofstream out(path, std::ios::binary);
+        out.write(data.data(), static_cast<std::streamsize>(data.size()));
+    }
+    setFileLockTimeoutForTesting(std::chrono::milliseconds(300));
+    SCOPE_EXIT({ setFileLockTimeoutForTesting(DEFAULT_FILE_LOCK_TIMEOUT); });
+
+    {
+        /// Another open file description, so its lock conflicts with ours as the lock of another process would.
+        const int holder = ::open(path.c_str(), O_RDWR | O_CLOEXEC);
+        ASSERT_GE(holder, 0);
+        SCOPE_EXIT({ ::close(holder); });
+        lockWholeFile(holder, F_WRLCK, path, "keytab file");
+        const auto start = std::chrono::steady_clock::now();
+        try
+        {
+            Keytab::loadFromFile(path);
+            FAIL() << "the keytab was read while it was locked";
+        }
+        catch (const Exception & e)
+        {
+            EXPECT_EQ(e.code(), ErrorCodes::KERBEROS_ERROR);
+            EXPECT_NE(e.message().find("Timeout waiting for the lock of the keytab file " + path), String::npos) << e.message();
+        }
+        const auto waited = std::chrono::steady_clock::now() - start;
+        EXPECT_GE(waited, std::chrono::milliseconds(250));
+        EXPECT_LT(waited, std::chrono::seconds(5));
+    }
+    {
+        const int reader = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+        ASSERT_GE(reader, 0);
+        SCOPE_EXIT({ ::close(reader); });
+        lockWholeFile(reader, F_RDLCK, path, "keytab file");
+        EXPECT_EQ(Keytab::loadFromFile(path).getEntries().size(), 5u);
+    }
+    /// The lock is released with its descriptor.
+    EXPECT_EQ(Keytab::loadFromFile(path).getEntries().size(), 5u);
+    fs::remove_all(directory);
+}
+
 TEST(KerberosKeytab, DefaultName)
 {
     auto configured = Config::parse("[libdefaults]\n default_keytab_name = FILE:/configured\n");
@@ -411,8 +470,12 @@ TEST(KerberosKeytab, DefaultName)
     EXPECT_EQ(resolveDefaultKeytabName(*configured), "FILE:/configured");
     EXPECT_EQ(resolveDefaultKeytabName(*unconfigured), "FILE:/etc/krb5.keytab");
     EXPECT_THROW(resolveDefaultKeytabName(*malformed), Exception);
+    /// Set but empty is an error, as in MIT, not the next source.
     ::setenv("KRB5_KTNAME", "", 1); // NOLINT(concurrency-mt-unsafe)
-    EXPECT_EQ(resolveDefaultKeytabName(*unconfigured), "FILE:/etc/krb5.keytab");
+    EXPECT_THROW(resolveDefaultKeytabName(*unconfigured), Exception);
+    EXPECT_THROW(resolveDefaultKeytabName(*configured), Exception);
+    unsetEnvironmentVariable("KRB5_KTNAME");
+    EXPECT_THROW(resolveDefaultKeytabName(*Config::parse("[libdefaults]\n default_keytab_name = \"\"\n")), Exception);
 }
 
 TEST(KerberosKeytab, ComponentCountLimit)

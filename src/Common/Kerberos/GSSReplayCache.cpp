@@ -1,20 +1,25 @@
 #include <Common/Kerberos/GSSReplayCache.h>
 
-#include <Common/ErrnoException.h>
 #include <Common/Exception.h>
+#include <Common/Kerberos/Config.h>
+#include <Common/Kerberos/Crypto.h>
+#include <Common/Kerberos/FileLock.h>
 #include <Common/Kerberos/Messages.h>
-#include <Common/OpenSSLHelpers.h>
-#include <Common/atomicRename.h>
-#include <Common/logger_useful.h>
+#include <Common/Kerberos/Types.h>
+#include <Common/SipHash.h>
+#include <IO/PlatformFileIO.h>
+#include <base/clickhouseGetEnv.h>
+#include <base/errnoToString.h>
+#include <base/scope_guard.h>
 #include <base/unaligned.h>
 
 #include <algorithm>
 #include <cerrno>
 #include <cstring>
-#include <filesystem>
+#include <limits>
+#include <optional>
 
 #include <fcntl.h>
-#include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -23,16 +28,7 @@ namespace DB
 
 namespace ErrorCodes
 {
-    extern const int BAD_ARGUMENTS;
-    extern const int CANNOT_FSTAT;
-    extern const int CANNOT_FSYNC;
-    extern const int CANNOT_OPEN_FILE;
-    extern const int CANNOT_READ_FROM_FILE_DESCRIPTOR;
-    extern const int CANNOT_TRUNCATE_FILE;
-    extern const int CANNOT_WRITE_TO_FILE_DESCRIPTOR;
-    extern const int CORRUPTED_DATA;
     extern const int KERBEROS_ERROR;
-    extern const int LOGICAL_ERROR;
 }
 
 namespace Kerberos
@@ -41,541 +37,353 @@ namespace Kerberos
 namespace
 {
 
-/// The file is a header and records, all integers little endian:
-/// header: magic (8 bytes), format version (UInt32), record size (UInt32), `removed_before` (Int64);
-/// record: SHA-256 of the authenticator ciphertext (32 bytes), authenticator time in seconds since the epoch (Int64).
-constexpr char MAGIC[8] = {'C', 'H', 'K', 'R', 'B', '5', 'R', 'C'};
-constexpr UInt32 FORMAT_VERSION = 1;
-constexpr size_t HEADER_SIZE = 24;
-constexpr size_t DIGEST_SIZE = 32;
-constexpr size_t RECORD_SIZE = DIGEST_SIZE + 8;
-/// The file is not rewritten while it has fewer records than this, so that a small cache is not rewritten often.
-constexpr size_t COMPACTION_MIN_RECORDS = 4096;
-/// Records are read and written in chunks of this many.
-constexpr size_t RECORDS_PER_CHUNK = 4096;
-/// 0000-01-01T00:00:00Z and 9999-12-31T23:59:59Z, the range of a decoded `KerberosTime`.
-constexpr Int64 MIN_TIME = -62167219200;
-constexpr Int64 MAX_TIME = 253402300799;
+/// The constants of MIT `rc_file2.c`.
+constexpr size_t SEED_SIZE = 16;
+constexpr size_t TAG_SIZE = 12;
+constexpr size_t RECORD_SIZE = TAG_SIZE + 4;
+constexpr Int64 FIRST_TABLE_RECORDS = 1023;
+constexpr Int64 MAX_FILE_SIZE = std::numeric_limits<Int32>::max();
 
-/// A failed `close` of a descriptor that was only read or already synced loses nothing.
+/// The directory of `dfl` when neither `KRB5RCACHEDIR` nor `TMPDIR` is set, `RCTMPDIR` of MIT.
+constexpr std::string_view DEFAULT_DIRECTORY = "/var/tmp";
+
+/// The next table after the one at `offset`, as MIT `next_table`. `offset` is -1 before the first table.
+void nextTable(Int64 & offset, Int64 & records, const String & path)
+{
+    if (-1 == offset)
+    {
+        offset = SEED_SIZE;
+        records = FIRST_TABLE_RECORDS;
+    }
+    else if (static_cast<Int64>(SEED_SIZE) == offset)
+    {
+        offset += records * RECORD_SIZE;
+        records = (FIRST_TABLE_RECORDS + 1) * 2;
+    }
+    else
+    {
+        offset += records * RECORD_SIZE;
+        records *= 2;
+    }
+
+    /// MIT returns `EOVERFLOW`: the file may not grow beyond 2 GiB.
+    if (records > MAX_FILE_SIZE / static_cast<Int64>(RECORD_SIZE) || offset > MAX_FILE_SIZE - records * static_cast<Int64>(RECORD_SIZE))
+        throw Exception(ErrorCodes::KERBEROS_ERROR, "The Kerberos replay cache file {} is full, the authenticator is refused", path);
+}
+
+/// Reads up to `size` bytes at `offset`, fewer only at the end of the file. Returns the number of bytes read.
+size_t readAt(int fd, char * data, size_t size, off_t offset, const String & path)
+{
+    size_t done = 0;
+    while (done < size)
+    {
+        ssize_t result = ::pread(fd, data + done, size - done, offset + static_cast<off_t>(done));
+        if (result < 0 && EINTR == errno)
+            continue;
+        if (result < 0)
+            throw Exception(ErrorCodes::KERBEROS_ERROR, "Cannot read the Kerberos replay cache file {}: {}", path, errnoToString());
+        if (0 == result)
+            break;
+        done += static_cast<size_t>(result);
+    }
+    return done;
+}
+
+void writeAt(int fd, const char * data, size_t size, off_t offset, const String & path)
+{
+    while (size > 0)
+    {
+        ssize_t result = ::pwrite(fd, data, size, offset);
+        if (result < 0 && EINTR == errno)
+            continue;
+        if (result <= 0)
+            throw Exception(ErrorCodes::KERBEROS_ERROR, "Cannot write the Kerberos replay cache file {}: {}", path, errnoToString());
+        data += result;
+        size -= static_cast<size_t>(result);
+        offset += result;
+    }
+}
+
+void writeRecord(int fd, Int64 offset, const char * tag, UInt32 now, const String & path)
+{
+    char record[RECORD_SIZE];
+    memcpy(record, tag, TAG_SIZE);
+    unalignedStoreBigEndian<UInt32>(record + TAG_SIZE, now);
+    writeAt(fd, record, RECORD_SIZE, static_cast<off_t>(offset), path);
+}
+
+void unlockWholeFile(int fd)
+{
+    struct flock lock{};
+    lock.l_type = F_UNLCK;
+    lock.l_whence = SEEK_SET;
+#if defined(F_OFD_SETLK)
+    [[maybe_unused]] const int result = ::fcntl(fd, F_OFD_SETLK, &lock);
+#else
+    [[maybe_unused]] const int result = ::fcntl(fd, F_SETLK, &lock);
+#endif
+}
+
+void syncDirectoryOf(const String & path)
+{
+    const size_t slash = path.rfind('/');
+    const String directory = String::npos == slash ? "." : (0 == slash ? "/" : path.substr(0, slash));
+    const int fd = platformOpenDirectory(directory);
+    if (fd < 0)
+        throw Exception(ErrorCodes::KERBEROS_ERROR, "Cannot open the directory {} of the Kerberos replay cache: {}", directory, errnoToString());
+    const int sync_result = platformFDataSync(fd);
+    const int sync_errno = errno;
+    const int close_result = ::close(fd);
+    if (0 != sync_result || 0 != close_result)
+        throw Exception(
+            ErrorCodes::KERBEROS_ERROR,
+            "Cannot sync the directory {} of the Kerberos replay cache: {}",
+            directory,
+            errnoToString(0 != sync_result ? sync_errno : errno));
+}
+
+/// Only on the path of an exception, which already refuses the authenticator.
 void closeDescriptor(int fd)
 {
     [[maybe_unused]] const int result = ::close(fd);
 }
 
-class Descriptor
+}
+
+GSSReplayCache::GSSReplayCache()
+    : type(Type::Default)
 {
-public:
-    explicit Descriptor(int fd_) : fd(fd_) {}
-    ~Descriptor()
+}
+
+GSSReplayCache::GSSReplayCache(String path_)
+    : type(Type::File)
+    , path(std::move(path_))
+{
+    if (path.empty())
+        throw Exception(ErrorCodes::KERBEROS_ERROR, "The file name of the Kerberos replay cache `file2:` is empty");
+}
+
+std::shared_ptr<GSSReplayCache> GSSReplayCache::resolve(std::string_view name, std::string_view setting)
+{
+    const size_t colon = name.find(':');
+    if (std::string_view::npos == colon)
+        throw Exception(
+            ErrorCodes::KERBEROS_ERROR, "Invalid Kerberos replay cache name '{}' in {}: expected `type:residual`", name, setting);
+    const std::string_view type_name = name.substr(0, colon);
+    const std::string_view residual = name.substr(colon + 1);
+    if ("dfl" == type_name)
+        return std::make_shared<GSSReplayCache>();
+    if ("file2" == type_name)
+        return std::make_shared<GSSReplayCache>(String(residual));
+    if ("none" == type_name)
+        throw Exception(
+            ErrorCodes::KERBEROS_ERROR,
+            "The Kerberos replay cache `none` of {} disables replay detection, so the authentication is refused",
+            setting);
+    throw Exception(
+        ErrorCodes::KERBEROS_ERROR,
+        "Unsupported Kerberos replay cache type `{}` in {}: `dfl` and `file2` are supported",
+        type_name,
+        setting);
+}
+
+std::shared_ptr<GSSReplayCache> GSSReplayCache::resolveDefault(const Config & config)
+{
+    if (const char * name = clickhouseGetEnv("KRB5RCACHENAME"))
+        return resolve(name, "the environment variable `KRB5RCACHENAME`");
+    if (const char * type_name = clickhouseGetEnv("KRB5RCACHETYPE"))
+        return resolve(String(type_name) + ":", "the environment variable `KRB5RCACHETYPE`");
+    if (auto name = config.getDefaultReplayCacheName())
+        return resolve(*name, "`default_rcache_name` of the Kerberos configuration");
+    return std::make_shared<GSSReplayCache>();
+}
+
+String GSSReplayCache::getPath() const
+{
+    if (Type::File == type)
+        return path;
+    const char * directory = clickhouseGetEnv("KRB5RCACHEDIR");
+    if (!directory)
+        directory = clickhouseGetEnv("TMPDIR");
+    const std::string_view directory_view = directory ? std::string_view(directory) : DEFAULT_DIRECTORY;
+    return fmt::format("{}/krb5_{}.rcache2", directory_view, ::geteuid());
+}
+
+UInt64 GSSReplayCache::sipHash(std::string_view data, const UInt8 * seed)
+{
+    SipHash hash(unalignedLoadLittleEndian<UInt64>(seed), unalignedLoadLittleEndian<UInt64>(seed + 8));
+    hash.update(data.data(), data.size());
+    return hash.get64();
+}
+
+void GSSReplayCache::record(Int32 encryption_type, std::string_view authenticator_ciphertext, Int64 authenticator_time, UInt32 clock_skew) const
+{
+    /// MIT `k5_rc_tag_from_ciphertext`: the integrity tag at the end of the ciphertext. It covers a fresh random
+    /// confounder, so two authenticators never share it, and the ciphertext was already decrypted and verified.
+    const size_t checksum_size = checksumSize(encryption_type);
+    if (authenticator_ciphertext.size() < checksum_size)
+        throw Exception(ErrorCodes::KERBEROS_ERROR, "The authenticator ciphertext is shorter than its checksum");
+    const std::string_view tag = authenticator_ciphertext.substr(authenticator_ciphertext.size() - checksum_size);
+
+    /// MIT lets a slot be reused when `now > stamp + clockskew`, where `stamp` is the time of the store. But the
+    /// authenticator accepted at `stamp` may have a time up to `stamp + clockskew`, so it passes the time check until
+    /// `stamp + 2 * clockskew`. We reuse slots only after that; the choice of a slot is local to one store, so the file
+    /// stays compatible, but an MIT process may still overwrite a record that we would keep.
+    const UInt64 reuse_after = 2 * static_cast<UInt64>(clock_skew);
+
+    /// The path the descriptor really refers to: the in-process lock and the directory sync use it. `dfl` does not
+    /// follow a link, so its path is the file.
+    const String file = Type::Default == type ? getPath() : resolveSymbolicLinks(getPath());
+
+    /// Without open file description locks the lock belongs to the process, and closing any descriptor of the file
+    /// releases it: the threads of this process are serialised from before the open to after the close.
+    std::optional<InProcessFileLock> in_process_lock;
+    if (!hasOpenFileDescriptionLocks())
+        in_process_lock.emplace(file);
+
+    int flags = O_CREAT | O_RDWR | O_CLOEXEC;
+    /// MIT `dfl` refuses a link: the directory is usually shared, like `/var/tmp`.
+    if (Type::Default == type)
+        flags |= O_NOFOLLOW;
+    int fd = ::open(file.c_str(), flags, 0600);
+    if (fd < 0)
+        throw Exception(ErrorCodes::KERBEROS_ERROR, "Cannot open the Kerberos replay cache file {}: {}", file, errnoToString());
+    SCOPE_EXIT(
     {
         if (fd >= 0)
             closeDescriptor(fd);
-    }
-    Descriptor(const Descriptor &) = delete;
-    Descriptor & operator=(const Descriptor &) = delete;
-    Descriptor(Descriptor && other) noexcept : fd(other.release()) {}
-    Descriptor & operator=(Descriptor && other) noexcept
-    {
-        if (this != &other)
-        {
-            if (fd >= 0)
-                closeDescriptor(fd);
-            fd = other.release();
-        }
-        return *this;
-    }
+    });
 
-    int get() const { return fd; }
-    int release()
-    {
-        int result = fd;
-        fd = -1;
-        return result;
-    }
-
-private:
-    int fd;
-};
-
-void writeAll(int fd, const char * data, size_t size, off_t offset, const String & path)
-{
-    while (size > 0)
-    {
-        ssize_t written = ::pwrite(fd, data, size, offset);
-        if (written < 0 && EINTR == errno)
-            continue;
-        if (written <= 0)
-            ErrnoException::throwFromPath(
-                ErrorCodes::CANNOT_WRITE_TO_FILE_DESCRIPTOR, path, "Cannot write the Kerberos replay cache file {}", path);
-        data += written;
-        size -= static_cast<size_t>(written);
-        offset += written;
-    }
-}
-
-void readAll(int fd, char * data, size_t size, off_t offset, const String & path)
-{
-    while (size > 0)
-    {
-        ssize_t read = ::pread(fd, data, size, offset);
-        if (read < 0 && EINTR == errno)
-            continue;
-        if (read < 0)
-            ErrnoException::throwFromPath(
-                ErrorCodes::CANNOT_READ_FROM_FILE_DESCRIPTOR, path, "Cannot read the Kerberos replay cache file {}", path);
-        if (read == 0)
-            throw Exception(ErrorCodes::CORRUPTED_DATA, "The Kerberos replay cache file {} became shorter while it was read", path);
-        data += read;
-        size -= static_cast<size_t>(read);
-        offset += read;
-    }
-}
-
-void syncData(int fd, const String & path)
-{
-#if defined(OS_LINUX)
-    const int result = ::fdatasync(fd);
-#else
-    const int result = ::fsync(fd);
-#endif
-    if (result != 0)
-        ErrnoException::throwFromPath(ErrorCodes::CANNOT_FSYNC, path, "Cannot sync the Kerberos replay cache file {}", path);
-}
-
-/// Makes a rename or a creation in the directory of `path` durable.
-void syncDirectory(const String & path)
-{
-    String directory = std::filesystem::path(path).parent_path().string();
-    if (directory.empty())
-        directory = ".";
-    Descriptor file(::open(directory.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
-    if (file.get() < 0)
-        ErrnoException::throwFromPath(
-            ErrorCodes::CANNOT_OPEN_FILE, directory, "Cannot open the directory {} of the Kerberos replay cache file", directory);
-    if (::fsync(file.get()) != 0)
-        ErrnoException::throwFromPath(
-            ErrorCodes::CANNOT_FSYNC, directory, "Cannot sync the directory {} of the Kerberos replay cache file", directory);
-}
-
-/// The lock belongs to the open file description, so it also excludes a second cache object of this process.
-void lockFile(int fd, const String & path)
-{
-    if (::flock(fd, LOCK_EX | LOCK_NB) == 0)
-        return;
-    if (EWOULDBLOCK == errno)
-        throw Exception(
-            ErrorCodes::KERBEROS_ERROR,
-            "The Kerberos replay cache file {} is used by another process or another replay cache of this process",
-            path);
-    ErrnoException::throwFromPath(ErrorCodes::CANNOT_OPEN_FILE, path, "Cannot lock the Kerberos replay cache file {}", path);
-}
-
-void serializeHeader(char * out, Int64 removed_before)
-{
-    std::memcpy(out, MAGIC, sizeof(MAGIC));
-    unalignedStoreLittleEndian<UInt32>(out + 8, FORMAT_VERSION);
-    unalignedStoreLittleEndian<UInt32>(out + 12, static_cast<UInt32>(RECORD_SIZE));
-    unalignedStoreLittleEndian<Int64>(out + 16, removed_before);
-}
-
-/// Opens the file `path.tmp`, locked first and then truncated, with mode 0600 (less if the umask says so), so that a
-/// second user of the file never truncates it under the one that holds the lock. The locked file must still be the
-/// one at `path.tmp`: a user that opened it before another user renamed it to `path` would otherwise truncate the
-/// published cache. The rename happens under the lock, so once the check passes the file stays ours.
-Descriptor createTemporaryFile(const String & temporary_path)
-{
-    Descriptor file(-1);
-    for (size_t attempt = 0;; ++attempt)
-    {
-        file = Descriptor(::open(temporary_path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600));
-        if (file.get() < 0)
-            ErrnoException::throwFromPath(
-                ErrorCodes::CANNOT_OPEN_FILE, temporary_path, "Cannot create the Kerberos replay cache file {}", temporary_path);
-        lockFile(file.get(), temporary_path);
-        struct stat status;
-        if (::fstat(file.get(), &status) != 0)
-            ErrnoException::throwFromPath(
-                ErrorCodes::CANNOT_FSTAT, temporary_path, "Cannot stat the Kerberos replay cache file {}", temporary_path);
-        struct stat at_path;
-        if (::lstat(temporary_path.c_str(), &at_path) == 0 && at_path.st_dev == status.st_dev && at_path.st_ino == status.st_ino)
-            break;
-        if (attempt >= 16)
-            throw Exception(ErrorCodes::KERBEROS_ERROR, "The Kerberos replay cache file {} keeps being replaced", temporary_path);
-    }
-    if (::ftruncate(file.get(), 0) != 0)
-        ErrnoException::throwFromPath(
-            ErrorCodes::CANNOT_TRUNCATE_FILE, temporary_path, "Cannot truncate the Kerberos replay cache file {}", temporary_path);
-    return file;
-}
-
-/// Creates an empty cache file: a header written under a temporary name, synced and renamed, so that a crash never
-/// leaves a short file at `path`. Never replaces an existing file.
-void createFile(const String & path)
-{
-    const String temporary_path = path + ".tmp";
-    Descriptor file = createTemporaryFile(temporary_path);
-    char header[HEADER_SIZE];
-    serializeHeader(header, std::numeric_limits<Int64>::min());
-    writeAll(file.get(), header, HEADER_SIZE, 0, temporary_path);
-    syncData(file.get(), temporary_path);
-    renameNoReplace(temporary_path, path);
-    syncDirectory(path);
-}
-
-}
-
-GSSReplayCache::GSSReplayCache(size_t max_entries_)
-    : max_entries(max_entries_)
-{
-    if (max_entries == 0)
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "The Kerberos replay cache must allow at least one entry");
-}
-
-GSSReplayCache::GSSReplayCache(String path_, size_t max_entries_)
-    : path(std::move(path_))
-    , max_entries(max_entries_)
-{
-    if (max_entries == 0)
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "The Kerberos replay cache must allow at least one entry");
-    if (path.empty())
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "The path of the Kerberos replay cache file is empty");
-}
-
-GSSReplayCache::~GSSReplayCache()
-{
-    if (fd >= 0)
-        closeDescriptor(fd);
-}
-
-namespace
-{
-
-struct ProcessWide
-{
-    std::mutex mutex;
-    std::shared_ptr<GSSReplayCache> instance;
-    String path;
-};
-
-ProcessWide & processWide()
-{
-    static ProcessWide process_wide;
-    return process_wide;
-}
-
-}
-
-void GSSReplayCache::initializeProcessWide(const String & path)
-{
-    ProcessWide & process_wide = processWide();
-    std::lock_guard lock(process_wide.mutex);
-    if (process_wide.instance)
-        throw Exception(
-            ErrorCodes::LOGICAL_ERROR,
-            "The Kerberos replay cache is already kept in {}, it cannot be moved to {}",
-            process_wide.path,
-            path);
-    process_wide.instance = std::make_shared<GSSReplayCache>(path, DEFAULT_MAX_ENTRIES);
-    process_wide.path = path;
-}
-
-std::shared_ptr<GSSReplayCache> GSSReplayCache::getProcessWide()
-{
-    ProcessWide & process_wide = processWide();
-    std::lock_guard lock(process_wide.mutex);
-    if (!process_wide.instance)
-        throw Exception(
-            ErrorCodes::KERBEROS_ERROR,
-            "The Kerberos replay cache has no file, so the authenticator is refused: Kerberos acceptors work only in the server");
-    return process_wide.instance;
-}
-
-void GSSReplayCache::record(std::string_view authenticator_ciphertext, Int64 authenticator_time, Int64 now)
-{
-    if (authenticator_time < MIN_TIME || authenticator_time > MAX_TIME)
-        throw Exception(ErrorCodes::KERBEROS_ERROR, "The authenticator time {} is outside the years 0 to 9999", authenticator_time);
-
-    unsigned char digest[DIGEST_SIZE];
-    encodeSHA256(authenticator_ciphertext.data(), authenticator_ciphertext.size(), digest);
-    Key key;
-    static_assert(sizeof(key.words) == sizeof(digest));
-    std::memcpy(key.words.data(), digest, sizeof(digest));
-
-    /// The time is checked above, so the sum cannot overflow.
-    const Int64 expires = authenticator_time + static_cast<Int64>(MAX_CLOCK_SKEW);
-
-    std::lock_guard lock(mutex);
-    if (!path.empty() && fd < 0)
-    {
-        try
-        {
-            openFile(now);
-        }
-        catch (...)
-        {
-            closeFile();
-            throw;
-        }
-    }
-
-    if (entries.contains(key))
-        throw Exception(ErrorCodes::KERBEROS_ERROR, "{}: the authenticator was already used", errorCodeText(ErrorCode::KRB_AP_ERR_REPEAT));
-
-    removeExpired(now);
-    /// A copy of this authenticator recorded before may have been removed already, so it cannot be checked any more.
-    /// An authenticator outside `MAX_CLOCK_SKEW` of `now` is never accepted by an acceptor, so this only refuses
-    /// authenticators of callers that stalled or of a clock that was stepped back.
-    if (expires < now || expires < removed_before)
-        throw Exception(
-            ErrorCodes::KERBEROS_ERROR,
-            "{}: the authenticator time is {} seconds since the epoch, which is too old to check for a replay",
-            errorCodeText(ErrorCode::KRB_AP_ERR_SKEW),
-            authenticator_time);
-    if (entries.size() >= max_entries)
-        throw Exception(
-            ErrorCodes::KERBEROS_ERROR,
-            "The Kerberos replay cache is full ({} authenticators within {} seconds), the authenticator is refused",
-            entries.size(),
-            MAX_CLOCK_SKEW);
-
-    if (fd < 0)
-    {
-        insert(key, expires);
-        return;
-    }
-
-    /// The entry is added to memory before the file, so that a failed allocation never leaves a record in the file
-    /// without its entry. If the file cannot be written, everything is read again from the file on the next call.
-    try
-    {
-        if (file_records >= COMPACTION_MIN_RECORDS && file_records >= 2 * entries.size())
-            compactFile();
-        insert(key, expires);
-        appendRecord(key, authenticator_time);
-    }
-    catch (...)
-    {
-        closeFile();
-        throw;
-    }
-}
-
-size_t GSSReplayCache::size() const
-{
-    std::lock_guard lock(mutex);
-    return entries.size();
-}
-
-size_t GSSReplayCache::fileRecords() const
-{
-    std::lock_guard lock(mutex);
-    return file_records;
-}
-
-void GSSReplayCache::insert(const Key & key, Int64 expires)
-{
-    /// The heap is grown first, so that a failed allocation leaves both containers consistent.
-    /// The growth is geometric (`reserve` allocates exactly what it is asked for) and bounded by `max_entries`.
-    if (expiry_heap.size() == expiry_heap.capacity())
-        expiry_heap.reserve(std::min(max_entries, std::max<size_t>(16, expiry_heap.capacity() * 2)));
-    entries.insert(key);
-    expiry_heap.push_back(Expiry{expires, key});
-    std::push_heap(expiry_heap.begin(), expiry_heap.end(), [](const Expiry & left, const Expiry & right) { return left.expires > right.expires; });
-}
-
-void GSSReplayCache::removeExpired(Int64 now)
-{
-    auto later = [](const Expiry & left, const Expiry & right) { return left.expires > right.expires; };
-    while (!expiry_heap.empty() && expiry_heap.front().expires < now)
-    {
-        std::pop_heap(expiry_heap.begin(), expiry_heap.end(), later);
-        /// Only an evicted entry moves the bound, so a clock stepped back does not refuse fresh authenticators.
-        removed_before = std::max(removed_before, expiry_heap.back().expires + 1);
-        entries.erase(expiry_heap.back().key);
-        expiry_heap.pop_back();
-    }
-}
-
-void GSSReplayCache::closeFile()
-{
-    if (fd >= 0)
-        closeDescriptor(fd);
-    fd = -1;
-    file_records = 0;
-    entries.clear();
-    expiry_heap.clear();
-    removed_before = std::numeric_limits<Int64>::min();
-}
-
-void GSSReplayCache::openFile(Int64 now)
-{
-    Descriptor file(-1);
-    struct stat status;
-    /// The locked file must still be the one at the path: another user may have replaced it by a compaction meanwhile.
-    for (size_t attempt = 0;; ++attempt)
-    {
-        file = Descriptor(::open(path.c_str(), O_RDWR | O_CLOEXEC | O_NOFOLLOW));
-        if (file.get() < 0 && ENOENT == errno)
-        {
-            createFile(path);
-            file = Descriptor(::open(path.c_str(), O_RDWR | O_CLOEXEC | O_NOFOLLOW));
-        }
-        if (file.get() < 0)
-            ErrnoException::throwFromPath(ErrorCodes::CANNOT_OPEN_FILE, path, "Cannot open the Kerberos replay cache file {}", path);
-        lockFile(file.get(), path);
-
-        if (::fstat(file.get(), &status) != 0)
-            ErrnoException::throwFromPath(ErrorCodes::CANNOT_FSTAT, path, "Cannot stat the Kerberos replay cache file {}", path);
-        struct stat at_path;
-        if (::lstat(path.c_str(), &at_path) == 0 && at_path.st_dev == status.st_dev && at_path.st_ino == status.st_ino)
-            break;
-        if (attempt >= 16)
-            throw Exception(ErrorCodes::KERBEROS_ERROR, "The Kerberos replay cache file {} keeps being replaced", path);
-    }
-    /// A creation or compaction whose directory sync failed may not be durable yet: no record is accepted before it is.
-    syncDirectory(path);
-
-    /// Every refusal below keeps the file as it is: an operator who removes it accepts that authenticators seen
-    /// within the last `MAX_CLOCK_SKEW` seconds can be replayed once.
-    const String remedy = "remove it to start with an empty replay cache";
+    struct stat status{};
+    if (0 != ::fstat(fd, &status))
+        throw Exception(ErrorCodes::KERBEROS_ERROR, "Cannot stat the Kerberos replay cache file {}: {}", file, errnoToString());
+    /// MIT does not check the kind of a `file2` file; a pipe or a device would block or lose the records.
     if (!S_ISREG(status.st_mode))
-        throw Exception(ErrorCodes::CORRUPTED_DATA, "The Kerberos replay cache file {} is not a regular file", path);
-    const auto file_size = static_cast<size_t>(status.st_size);
-    if (file_size < HEADER_SIZE)
-        throw Exception(
-            ErrorCodes::CORRUPTED_DATA,
-            "The Kerberos replay cache file {} is corrupted: it has {} bytes, less than its header; {}",
-            path, file_size, remedy);
+        throw Exception(ErrorCodes::KERBEROS_ERROR, "The Kerberos replay cache file {} is not a regular file", file);
+    /// MIT `dfl`: another user may have created the file in the shared directory.
+    if (Type::Default == type && status.st_uid != ::geteuid())
+        throw Exception(ErrorCodes::KERBEROS_ERROR, "The Kerberos replay cache file {} is not owned by uid {}", file, ::geteuid());
 
-    char header[HEADER_SIZE];
-    readAll(file.get(), header, HEADER_SIZE, 0, path);
-    if (0 != std::memcmp(header, MAGIC, sizeof(MAGIC)))
-        throw Exception(
-            ErrorCodes::CORRUPTED_DATA, "The Kerberos replay cache file {} is corrupted: it does not start with the magic bytes; {}", path, remedy);
-    const auto version = unalignedLoadLittleEndian<UInt32>(header + 8);
-    const auto record_size = unalignedLoadLittleEndian<UInt32>(header + 12);
-    const auto header_removed_before = unalignedLoadLittleEndian<Int64>(header + 16);
-    if (version != FORMAT_VERSION || record_size != RECORD_SIZE)
-        throw Exception(
-            ErrorCodes::CORRUPTED_DATA,
-            "The Kerberos replay cache file {} has the format version {} with records of {} bytes, expected version {} with {}; {}",
-            path, version, record_size, FORMAT_VERSION, RECORD_SIZE, remedy);
-    if (header_removed_before != std::numeric_limits<Int64>::min()
-        && (header_removed_before < MIN_TIME || header_removed_before > MAX_TIME + static_cast<Int64>(MAX_CLOCK_SKEW) + 1))
-        throw Exception(
-            ErrorCodes::CORRUPTED_DATA,
-            "The Kerberos replay cache file {} is corrupted: the time {} in its header is out of range; {}",
-            path, header_removed_before, remedy);
-
-    /// A crash in the middle of an append leaves a part of a record, whose authentication was never reported as
-    /// successful: it is cut off. Anything else that is wrong refuses the whole file.
-    size_t record_bytes = file_size - HEADER_SIZE;
-    if (const size_t tail = record_bytes % RECORD_SIZE)
+    lockWholeFile(fd, F_WRLCK, file, "replay cache file");
+    bool locked = true;
+    SCOPE_EXIT(
     {
-        LOG_WARNING(
-            getLogger("Kerberos"),
-            "The Kerberos replay cache file {} ends with {} bytes of an incomplete record, they are removed",
-            path, tail);
-        record_bytes -= tail;
-        if (::ftruncate(file.get(), static_cast<off_t>(HEADER_SIZE + record_bytes)) != 0)
-            ErrnoException::throwFromPath(ErrorCodes::CANNOT_TRUNCATE_FILE, path, "Cannot truncate the Kerberos replay cache file {}", path);
-        syncData(file.get(), path);
-    }
-    const size_t records = record_bytes / RECORD_SIZE;
-    /// The writer compacts before it reaches this, so a larger file is not ours, and it is not scanned.
-    if (records > 2 * max_entries + COMPACTION_MIN_RECORDS)
+        if (locked)
+            unlockWholeFile(fd);
+    });
+
+    /// The time of the acceptor was checked before the lock was taken, and the wait for it can be long: a duplicate
+    /// that waited while another writer reused the slot of the original must not pass. So the time is checked again
+    /// with the clock sample that decides which slots may be reused.
+    const Int64 now = currentTime().seconds;
+    if (authenticator_time - now > clock_skew || now - authenticator_time > clock_skew)
         throw Exception(
-            ErrorCodes::CORRUPTED_DATA,
-            "The Kerberos replay cache file {} has {} records, more than the {} that this server writes; {}",
-            path, records, 2 * max_entries + COMPACTION_MIN_RECORDS, remedy);
+            ErrorCodes::KERBEROS_ERROR,
+            "{}: the authenticator time is {} seconds since the epoch, the time here is {}, the allowed skew is {} seconds",
+            errorCodeText(ErrorCode::KRB_AP_ERR_SKEW),
+            authenticator_time,
+            now,
+            clock_skew);
+    /// The file stores 32 bit unsigned times, and zero means an empty slot.
+    if (now <= 0 || now > std::numeric_limits<UInt32>::max())
+        throw Exception(ErrorCodes::KERBEROS_ERROR, "The time {} cannot be stored in the Kerberos replay cache", now);
 
-    Int64 bound = header_removed_before;
-    VectorWithMemoryTracking<char> chunk(std::min(records, RECORDS_PER_CHUNK) * RECORD_SIZE);
-    for (size_t first = 0; first < records; first += RECORDS_PER_CHUNK)
-    {
-        const size_t count = std::min(RECORDS_PER_CHUNK, records - first);
-        readAll(file.get(), chunk.data(), count * RECORD_SIZE, static_cast<off_t>(HEADER_SIZE + first * RECORD_SIZE), path);
-        for (size_t i = 0; i < count; ++i)
-        {
-            const char * record = chunk.data() + i * RECORD_SIZE;
-            const auto time = unalignedLoadLittleEndian<Int64>(record + DIGEST_SIZE);
-            if (time < MIN_TIME || time > MAX_TIME)
-                throw Exception(
-                    ErrorCodes::CORRUPTED_DATA,
-                    "The Kerberos replay cache file {} is corrupted: record {} has the time {}, outside the years 0 to 9999; {}",
-                    path, first + i, time, remedy);
-            const Int64 expires = time + static_cast<Int64>(MAX_CLOCK_SKEW);
-            if (expires < now)
-            {
-                bound = std::max(bound, expires + 1);
-                continue;
-            }
-            Key key;
-            std::memcpy(key.words.data(), record, DIGEST_SIZE);
-            if (entries.contains(key))
-                continue;
-            /// Only an older server with a larger limit could have written more, and they expire within the window.
-            if (entries.size() >= max_entries)
-                throw Exception(
-                    ErrorCodes::KERBEROS_ERROR,
-                    "The Kerberos replay cache file {} has more than {} live entries, the authenticator is refused",
-                    path, max_entries);
-            insert(key, expires);
-        }
-    }
+    storeLocked(fd, file, tag, static_cast<UInt32>(now), static_cast<UInt32>(std::min<UInt64>(reuse_after, std::numeric_limits<UInt32>::max())));
 
-    removed_before = bound;
-    file_records = records;
-    fd = file.release();
+    /// The directory entry of a new file must survive a power loss too, or the synced record is lost with it. Every
+    /// store syncs it under the lock, which costs one more sync per authentication: the writer that created the file
+    /// may have been an MIT process, which does not sync.
+    syncDirectoryOf(file);
+
+    locked = false;
+    unlockWholeFile(fd);
+    const int result = ::close(fd);
+    fd = -1;
+    if (0 != result)
+        throw Exception(ErrorCodes::KERBEROS_ERROR, "Cannot close the Kerberos replay cache file {}: {}", file, errnoToString());
 }
 
-void GSSReplayCache::compactFile()
+void GSSReplayCache::store(int fd, const String & path, std::string_view tag, UInt32 now, UInt32 reuse_after)
 {
-    const String temporary_path = path + ".tmp";
-    Descriptor file = createTemporaryFile(temporary_path);
-
-    VectorWithMemoryTracking<char> chunk(HEADER_SIZE + std::min(expiry_heap.size(), RECORDS_PER_CHUNK) * RECORD_SIZE);
-    serializeHeader(chunk.data(), removed_before);
-    off_t offset = 0;
-    size_t used = HEADER_SIZE;
-    for (size_t i = 0; i <= expiry_heap.size(); ++i)
-    {
-        if (i == expiry_heap.size() || used + RECORD_SIZE > chunk.size())
-        {
-            writeAll(file.get(), chunk.data(), used, offset, temporary_path);
-            offset += static_cast<off_t>(used);
-            used = 0;
-        }
-        if (i == expiry_heap.size())
-            break;
-        char * record = chunk.data() + used;
-        std::memcpy(record, expiry_heap[i].key.words.data(), DIGEST_SIZE);
-        unalignedStoreLittleEndian<Int64>(record + DIGEST_SIZE, expiry_heap[i].expires - static_cast<Int64>(MAX_CLOCK_SKEW));
-        used += RECORD_SIZE;
-    }
-    syncData(file.get(), temporary_path);
-
-    if (::rename(temporary_path.c_str(), path.c_str()) != 0)
-        ErrnoException::throwFromPath(
-            ErrorCodes::CANNOT_WRITE_TO_FILE_DESCRIPTOR, path, "Cannot replace the Kerberos replay cache file {}", path);
-    /// Without this, a power loss could bring back the old file without the records appended to the new one.
-    syncDirectory(path);
-
-    closeDescriptor(fd);
-    fd = file.release();
-    file_records = expiry_heap.size();
+    lockWholeFile(fd, F_WRLCK, path, "replay cache file");
+    SCOPE_EXIT(unlockWholeFile(fd));
+    storeLocked(fd, path, tag, now, reuse_after);
 }
 
-void GSSReplayCache::appendRecord(const Key & key, Int64 authenticator_time)
+void GSSReplayCache::storeLocked(int fd, const String & path, std::string_view tag, UInt32 now, UInt32 reuse_after)
 {
-    char record[RECORD_SIZE];
-    std::memcpy(record, key.words.data(), DIGEST_SIZE);
-    unalignedStoreLittleEndian<Int64>(record + DIGEST_SIZE, authenticator_time);
-    /// At the end of the records that are known to be complete, so that the bytes of a failed write are overwritten.
-    writeAll(fd, record, RECORD_SIZE, static_cast<off_t>(HEADER_SIZE + file_records * RECORD_SIZE), path);
-    syncData(fd, path);
-    ++file_records;
+    /// MIT `k5_rcfile2_store`: a shorter tag is padded with zeros, a longer one is truncated.
+    char padded_tag[TAG_SIZE] = {};
+    memcpy(padded_tag, tag.data(), std::min(tag.size(), TAG_SIZE));
+
+    /// Every writer of the format writes the seed and whole records, so another length is a store that was cut off or
+    /// damage. MIT continues on such a file (it writes a new seed after a short one and ignores a partial record,
+    /// so records can be missed); we refuse instead. An empty file is new.
+    struct stat status{};
+    if (0 != ::fstat(fd, &status))
+        throw Exception(ErrorCodes::KERBEROS_ERROR, "Cannot stat the Kerberos replay cache file {}: {}", path, errnoToString());
+    const Int64 file_size = status.st_size;
+    if ((0 != file_size && file_size < static_cast<Int64>(SEED_SIZE)) || 0 != (file_size % static_cast<Int64>(RECORD_SIZE)))
+        throw Exception(
+            ErrorCodes::KERBEROS_ERROR,
+            "The Kerberos replay cache file {} is damaged: its size {} is not a seed and whole records, remove it",
+            path,
+            file_size);
+
+    UInt8 seed[SEED_SIZE];
+    if (0 == file_size)
+    {
+        const String new_seed = randomBytes(SEED_SIZE);
+        writeAt(fd, new_seed.data(), SEED_SIZE, 0, path);
+        memcpy(seed, new_seed.data(), SEED_SIZE);
+    }
+    else if (SEED_SIZE != readAt(fd, reinterpret_cast<char *>(seed), SEED_SIZE, 0, path))
+        throw Exception(ErrorCodes::KERBEROS_ERROR, "The Kerberos replay cache file {} became shorter while it was locked", path);
+
+    const std::string_view tag_view(padded_tag, TAG_SIZE);
+    Int64 table_offset = -1;
+    Int64 table_records = 0;
+    Int64 available_offset = -1;
+    while (true)
+    {
+        nextTable(table_offset, table_records, path);
+        const Int64 index = static_cast<Int64>(sipHash(tag_view, seed) % static_cast<UInt64>(table_records));
+        const Int64 record_offset = table_offset + index * static_cast<Int64>(RECORD_SIZE);
+
+        /// The two adjacent records at the slot. Bytes past the end of the file are records that do not exist yet.
+        char records[2 * RECORD_SIZE];
+        const size_t records_read = readAt(fd, records, sizeof(records), static_cast<off_t>(record_offset), path) / RECORD_SIZE;
+        const UInt32 first_stamp = records_read >= 1 ? unalignedLoadBigEndian<UInt32>(records + TAG_SIZE) : 0;
+        const UInt32 second_stamp = records_read >= 2 ? unalignedLoadBigEndian<UInt32>(records + RECORD_SIZE + TAG_SIZE) : 0;
+
+        if ((0 != first_stamp && 0 == memcmp(records, padded_tag, TAG_SIZE))
+            || (0 != second_stamp && 0 == memcmp(records + RECORD_SIZE, padded_tag, TAG_SIZE)))
+            throw Exception(ErrorCodes::KERBEROS_ERROR, "{}: the authenticator was already used", errorCodeText(ErrorCode::KRB_AP_ERR_REPEAT));
+
+        /// The first slot that may be written: empty, past the end of the file, or old enough. Unlike MIT, the sum does
+        /// not wrap around in 32 bits.
+        auto is_reusable = [&](UInt32 stamp) { return 0 == stamp || static_cast<UInt64>(now) > static_cast<UInt64>(stamp) + reuse_after; };
+        if (-1 == available_offset)
+        {
+            if (records_read < 1 || is_reusable(first_stamp))
+                available_offset = record_offset;
+            else if (records_read < 2 || is_reusable(second_stamp))
+                available_offset = record_offset + static_cast<Int64>(RECORD_SIZE);
+        }
+
+        /// An empty slot or the end of the file ends the search: the tag would have been stored there.
+        if (records_read < 2 || 0 == first_stamp || 0 == second_stamp)
+        {
+            writeRecord(fd, available_offset, padded_tag, now, path);
+            /// Stricter than MIT, which does not sync: the record survives a power loss once the authenticator is accepted.
+            if (0 != platformFDataSync(fd))
+                throw Exception(ErrorCodes::KERBEROS_ERROR, "Cannot sync the Kerberos replay cache file {}: {}", path, errnoToString());
+            return;
+        }
+
+        /// The next table is probed with another key.
+        ++seed[0];
+    }
 }
 
 }

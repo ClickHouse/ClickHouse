@@ -2,6 +2,7 @@
 
 #include <base/types.h>
 
+#include <chrono>
 #include <string_view>
 
 /// Locking of the files that MIT Kerberos tools share with us: credential caches and keytabs.
@@ -14,8 +15,25 @@ namespace DB::Kerberos
 /// in any thread releases it. Callers then hold `InProcessFileLock` from the open of the file to the close.
 bool hasOpenFileDescriptionLocks();
 
+/// The time by which a wait for a lock gives up. MIT waits without a limit; a stuck `kinit`, a reader that keeps a
+/// shared lock or a stalled NFS lock server would then block every login of the server.
+using FileLockDeadline = std::chrono::steady_clock::time_point;
+
+/// How long a wait for a lock lasts by default.
+constexpr std::chrono::milliseconds DEFAULT_FILE_LOCK_TIMEOUT{10000};
+
+/// The deadline of a wait that starts now.
+FileLockDeadline getFileLockDeadline();
+
+/// Changes the timeout of the waits that start later, for tests.
+void setFileLockTimeoutForTesting(std::chrono::milliseconds timeout);
+
 /// Waits for an `fcntl` lock of the whole file, `F_RDLCK` or `F_WRLCK`, the same kind of lock as MIT takes, so that
-/// MIT processes and we exclude each other. Throws `CANNOT_FCNTL`. `what` names the file in the message.
+/// MIT processes and we exclude each other. Throws `KERBEROS_ERROR` naming the file if the lock is still held by
+/// somebody else at the deadline, `CANNOT_FCNTL` for other errors. `what` names the file in the message.
+void lockWholeFile(int fd, short type, const String & path, std::string_view what, FileLockDeadline deadline);
+
+/// The same with the deadline of a wait that starts now.
 void lockWholeFile(int fd, short type, const String & path, std::string_view what);
 
 /// Serialises the users of one file inside this process, from construction to destruction. Two spellings of a path in
@@ -23,10 +41,11 @@ void lockWholeFile(int fd, short type, const String & path, std::string_view wha
 /// so callers resolve it first. The mutexes are created on demand and removed when their last user is gone.
 /// The last component is compared as spelled: on a case-insensitive file system (macOS) `cc` and `CC` get two mutexes.
 /// Only systems without open file description locks depend on the mutex, and a lost update there costs a KDC request.
+/// Throws `KERBEROS_ERROR` naming the file if another thread still holds the mutex at the deadline.
 class InProcessFileLock
 {
 public:
-    explicit InProcessFileLock(const String & path);
+    explicit InProcessFileLock(const String & path, FileLockDeadline deadline = getFileLockDeadline());
     ~InProcessFileLock();
 
     InProcessFileLock(const InProcessFileLock &) = delete;

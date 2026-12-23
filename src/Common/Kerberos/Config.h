@@ -114,6 +114,10 @@ public:
     /// `[libdefaults] clockskew`, in seconds, default 300.
     Int64 getClockSkew() const;
 
+    /// `[libdefaults] request_timeout`, in seconds: the longest time of one request to the KDCs of a realm over all of
+    /// them, as MIT `k5_sendto` (1.22). Zero (the default) is no limit beyond ours, see `KDCTCPTransport`.
+    Int64 getRequestTimeout() const;
+
     /// `ticket_lifetime` (default 24 hours) and `renew_lifetime` (default 0, not renewable), in seconds. As in MIT,
     /// `[libdefaults] REALM = { ticket_lifetime = ... }` has priority over `[libdefaults] ticket_lifetime`.
     Int64 getTicketLifetime(std::string_view realm = {}) const;
@@ -127,10 +131,14 @@ public:
     VectorWithMemoryTracking<Int32> getDefaultTicketEncryptionTypes() const;
     VectorWithMemoryTracking<Int32> getDefaultTGSEncryptionTypes() const;
 
-    /// `default_ccache_name` and `default_keytab_name` with the tokens `%{uid}`, `%{euid}`, `%{USERID}`, `%{TEMP}`
-    /// and `%{null}` expanded. Empty if absent. Throws `KERBEROS_ERROR` for an unknown token.
+    /// `default_ccache_name` and `default_keytab_name` with the Unix tokens of MIT expanded: `%{uid}` and `%{USERID}`
+    /// (real uid), `%{euid}`, `%{username}` (of the effective uid), `%{TEMP}` and `%{null}`. Empty if absent. Throws
+    /// `KERBEROS_ERROR` for an unknown token and for `%{LIBDIR}`, `%{BINDIR}`, `%{SBINDIR}` (no MIT installation here).
     String getDefaultCredentialCacheName() const;
     String getDefaultKeytabName() const;
+
+    /// `[libdefaults] default_rcache_name` with the same tokens expanded, or nothing if absent (MIT `k5_rc_default`).
+    std::optional<String> getDefaultReplayCacheName() const;
 
     /// `[libdefaults] ignore_acceptor_hostname`, default false.
     bool getIgnoreAcceptorHostname() const;

@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <filesystem>
 #include <limits>
+#include <memory>
 #include <mutex>
 
 #include <fcntl.h>
@@ -33,9 +34,9 @@ namespace ErrorCodes
     extern const int CANNOT_LINK;
     extern const int CANNOT_OPEN_FILE;
     extern const int CANNOT_READ_FROM_FILE_DESCRIPTOR;
-    extern const int CANNOT_TRUNCATE_FILE;
     extern const int CANNOT_WRITE_TO_FILE_DESCRIPTOR;
     extern const int INCORRECT_DATA;
+    extern const int KERBEROS_ERROR;
     extern const int LOGICAL_ERROR;
     extern const int TOO_LARGE_SIZE_COMPRESSED;
     extern const int UNKNOWN_FORMAT_VERSION;
@@ -236,6 +237,137 @@ void writeTime(String & out, Int64 seconds)
     writeUInt32(out, static_cast<UInt32>(seconds));
 }
 
+/// One credential in the layout of the format `version`, 3 or 4: the version 3 writes the key type twice, as MIT does.
+void writeCredential(String & out, const Credential & credential, UInt8 version = 4)
+{
+    writePrincipal(out, credential.client);
+    writePrincipal(out, credential.server);
+    writeUInt16(out, static_cast<UInt16>(static_cast<Int16>(credential.session_key.type)));
+    if (version == 3)
+        writeUInt16(out, static_cast<UInt16>(static_cast<Int16>(credential.session_key.type)));
+    writeData(out, credential.session_key.value);
+    writeTime(out, credential.auth_time);
+    writeTime(out, credential.start_time);
+    writeTime(out, credential.end_time);
+    writeTime(out, credential.renew_till);
+    if (!credential.is_user_to_user)
+        out.push_back(0);
+    else
+        out.push_back(static_cast<char>(credential.cache_is_skey ? credential.cache_is_skey : 1));
+    writeUInt32(out, credential.ticket_flags);
+    /// The addresses and the authorization data as they were read, else none.
+    if (credential.cache_addresses_and_authorization_data.empty())
+    {
+        writeUInt32(out, 0);
+        writeUInt32(out, 0);
+    }
+    else
+        out.append(credential.cache_addresses_and_authorization_data);
+    writeData(out, credential.ticket);
+    writeData(out, credential.cache_second_ticket);
+}
+
+/// What an update that is not an initialization means.
+enum class UpdateKind
+{
+    /// An initialization, or a store of the credentials that the update added, appended as MIT `krb5_cc_store_cred`
+    /// does. Removals and replacements made by the update take effect only at an initialization.
+    INITIALIZE_OR_STORE,
+    /// The contents as the update set them, always as an initialization: the caller gave the whole cache.
+    REPLACE,
+};
+
+/// The serialized credentials of a cache, to compare them byte for byte. They hold session keys and are wiped at the end.
+class SerializedCredentials
+{
+public:
+    explicit SerializedCredentials(const std::optional<CredentialCacheContents> & contents)
+    {
+        if (!contents)
+            return;
+        for (const auto & credential : contents->credentials)
+            writeCredential(credentials.emplace_back(), credential);
+    }
+
+    SerializedCredentials(const SerializedCredentials &) = delete;
+    SerializedCredentials & operator=(const SerializedCredentials &) = delete;
+
+    ~SerializedCredentials()
+    {
+        for (auto & credential : credentials)
+            OPENSSL_cleanse(credential.data(), credential.size());
+    }
+
+    bool contains(const Credential & credential) const
+    {
+        String bytes;
+        SCOPE_EXIT(OPENSSL_cleanse(bytes.data(), bytes.size()));
+        writeCredential(bytes, credential);
+        return std::ranges::find(credentials, bytes) != credentials.end();
+    }
+
+private:
+    VectorWithMemoryTracking<String> credentials;
+};
+
+/// Whether writing `contents` over `old_contents` initializes the cache, as `krb5_cc_initialize` of MIT does for `kinit`,
+/// a keytab login and a renewal: there was no cache, the default principal changes, or a ticket granting ticket of the
+/// home realm of the default principal is stored that the cache did not have. Anything else, such as a new service
+/// ticket, is a store into the existing cache, as `krb5_cc_store_cred` of MIT does.
+bool isInitialization(
+    const std::optional<CredentialCacheContents> & old_contents, const SerializedCredentials & old_credentials,
+    const CredentialCacheContents & contents)
+{
+    if (!old_contents || !(old_contents->default_principal == contents.default_principal))
+        return true;
+    const PrincipalName & principal = contents.default_principal;
+    const PrincipalName home_service = PrincipalName::ticketGrantingService(principal.realm, principal.realm);
+    return std::ranges::any_of(contents.credentials, [&](const Credential & credential)
+    {
+        return !credential.is_user_to_user && credential.client == principal && credential.server == home_service
+            && !old_credentials.contains(credential);
+    });
+}
+
+/// How the result of an update is written.
+struct PreparedUpdate
+{
+    bool initialization = false;
+    /// For a store: the credentials to append, those of the update that the old cache does not have byte for byte.
+    VectorWithMemoryTracking<Credential> appended;
+};
+
+/// Decides between an initialization and a store. Nothing of the old cache survives an initialization, as in MIT,
+/// where the new cache holds only the credentials and configuration entries stored after `krb5_cc_initialize`: the old
+/// credentials (also those of other services, which the next request gets from the KDC again), configuration entries
+/// and header fields are dropped from `contents`. A store keeps every old entry, and duplicates of a name too: the
+/// selection of a ticket prefers the one issued later.
+PreparedUpdate prepareUpdate(
+    const std::optional<CredentialCacheContents> & old_contents, CredentialCacheContents & contents, UpdateKind kind)
+{
+    const SerializedCredentials old_credentials(old_contents);
+    PreparedUpdate result;
+    result.initialization = kind == UpdateKind::REPLACE || isInitialization(old_contents, old_credentials, contents);
+    if (result.initialization)
+    {
+        if (kind == UpdateKind::REPLACE || !old_contents)
+            return result;
+        contents.header_fields.clear();
+        std::erase_if(contents.credentials, [&](const Credential & credential) { return old_credentials.contains(credential); });
+        std::erase_if(contents.configuration_entries, [&](const String & entry)
+        {
+            return std::ranges::find(old_contents->configuration_entries, entry) != old_contents->configuration_entries.end();
+        });
+        return result;
+    }
+    for (const auto & credential : contents.credentials)
+    {
+        if (!old_credentials.contains(credential))
+            result.appended.push_back(credential);
+    }
+    return result;
+}
+
 /// The part of the name after the type, or the whole name if there is no type.
 struct SplitName
 {
@@ -304,16 +436,32 @@ String expandTokens(std::string_view name)
     return result;
 }
 
-struct InMemoryStore
+/// One cache in memory, with its own mutex, so that an update of one cache does not wait for another.
+struct InMemoryCache
 {
     std::mutex mutex;
-    UnorderedMapWithMemoryTracking<String, CredentialCacheContents> caches;
+    std::optional<CredentialCacheContents> contents;
 };
 
-InMemoryStore & inMemoryStore()
+struct InMemoryStore
+{
+    /// Only for the lookup: a cache, once created, stays for the life of the process (the names come from the
+    /// configuration and the configured principals).
+    std::mutex mutex;
+    UnorderedMapWithMemoryTracking<String, std::shared_ptr<InMemoryCache>> caches;
+};
+
+/// The cache of the name, created if `create`, else nullptr if there is none.
+std::shared_ptr<InMemoryCache> findInMemory(const String & name, bool create)
 {
     static InMemoryStore store;
-    return store;
+    std::lock_guard lock(store.mutex);
+    auto it = store.caches.find(name);
+    if (it != store.caches.end())
+        return it->second;
+    if (!create)
+        return nullptr;
+    return store.caches.emplace(name, std::make_shared<InMemoryCache>()).first->second;
 }
 
 /// Paths go to the C library, which would stop at a NUL byte and use another file.
@@ -325,10 +473,10 @@ void checkFileName(const String & path)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Credential cache file name contains a NUL byte");
 }
 
-/// Waits for the lock; MIT takes the same locks: `kvno` appends to the file under an exclusive lock.
-void lockFile(int fd, short type, const String & path)
+/// Waits for the lock until the deadline; MIT takes the same locks: `kvno` appends to the file under an exclusive lock.
+void lockFile(int fd, short type, const String & path, FileLockDeadline deadline)
 {
-    lockWholeFile(fd, type, path, "credential cache file");
+    lockWholeFile(fd, type, path, "credential cache file", deadline);
 }
 
 /// Closes the descriptor, which releases its lock.
@@ -437,13 +585,21 @@ String readLockedFile(int fd, const String & path)
 
 /// An empty file is the placeholder of a writer that died before it wrote the cache, or of a writer that crashed after it
 /// truncated the file for a rewrite: it is a missing cache, which `kerberosInit` creates again.
-std::optional<CredentialCacheContents> parseFile(const String & content, const String & path)
+CredentialCacheContents parseWithEntryCount(std::string_view bytes, size_t & entry_count);
+
+/// `entry_count`: the entries of the file as the reader counts them, also the dropped configuration entries of the
+/// version 3, for the limit of an append.
+std::optional<CredentialCacheContents> parseFile(const String & content, const String & path, size_t * entry_count = nullptr)
 {
     if (content.empty())
         return std::nullopt;
     try
     {
-        return parseCredentialCache(content);
+        size_t count = 0;
+        auto contents = parseWithEntryCount(content, count);
+        if (entry_count)
+            *entry_count = count;
+        return contents;
     }
     catch (Exception & e)
     {
@@ -460,9 +616,11 @@ std::optional<CredentialCacheContents> loadFromFile(const String & name)
     const String path = resolveSymbolicLinks(name);
 
     /// Without open file description locks, a reader in another thread would replace or release the lock of a writer.
+    /// One deadline for all the waits of this read.
+    const FileLockDeadline deadline = getFileLockDeadline();
     std::optional<InProcessFileLock> process_lock;
     if (!hasOpenFileDescriptionLocks())
-        process_lock.emplace(path);
+        process_lock.emplace(path, deadline);
 
     /// Writers, ours and MIT's, change the file in place under an exclusive lock, so the shared lock gives a whole file.
     for (size_t attempt = 0; attempt < MAX_OPEN_ATTEMPTS; ++attempt)
@@ -477,7 +635,7 @@ std::optional<CredentialCacheContents> loadFromFile(const String & name)
             ErrnoException::throwFromPath(ErrorCodes::CANNOT_OPEN_FILE, path, "Cannot open the credential cache file {}", path);
         }
         checkOpenedFile(file.get(), path);
-        lockFile(file.get(), F_RDLCK, path);
+        lockFile(file.get(), F_RDLCK, path, deadline);
         if (!isStillAtPath(file.get(), path))
             continue;
         String content = readLockedFile(file.get(), path);
@@ -509,20 +667,14 @@ bool writeAt(int fd, std::string_view data, size_t offset)
     return true;
 }
 
-/// Writes `data` over the locked file that holds `old_data`, in place as MIT does, so that the file keeps its inode,
-/// owner, mode and ACL. If `data` only appends to `old_data` (a new ticket), only the tail is written, and the old bytes
-/// stay as they are. Otherwise the file is truncated first and then written, so that it never holds a mix of old and new
-/// entries: a crash in between leaves an empty file (a missing cache) or a prefix of the new cache, which the reader
-/// either takes as a cache with fewer of the new tickets or refuses as malformed. On failure the old bytes are put back.
-void writeInPlace(int fd, const String & path, std::string_view old_data, std::string_view data)
+/// Appends `tail` to the locked file of `old_size` bytes, as MIT `fcc_store` does, so that the file keeps its inode,
+/// owner, mode and ACL, and the old bytes are not touched. A crash in the middle leaves a partial last entry, which the
+/// reader refuses; if the write fails, the tail is cut off again.
+void appendTail(int fd, const String & path, size_t old_size, std::string_view tail)
 {
-    const bool append = data.starts_with(old_data);
     try
     {
-        if (!append && ::ftruncate(fd, 0) != 0)
-            ErrnoException::throwFromPath(ErrorCodes::CANNOT_TRUNCATE_FILE, path, "Cannot truncate the credential cache file {}", path);
-        const size_t offset = append ? old_data.size() : 0;
-        if (!writeAt(fd, data.substr(offset), offset))
+        if (!writeAt(fd, tail, old_size))
             ErrnoException::throwFromPath(
                 ErrorCodes::CANNOT_WRITE_TO_FILE_DESCRIPTOR, path, "Cannot write the credential cache file {}", path);
         if (::fsync(fd) != 0)
@@ -530,10 +682,8 @@ void writeInPlace(int fd, const String & path, std::string_view old_data, std::s
     }
     catch (...)
     {
-        /// An appended tail is cut off, a rewritten file gets the old bytes again. Errors are ignored: the exception
-        /// of the write propagates.
-        if ((append || (::ftruncate(fd, 0) == 0 && writeAt(fd, old_data, 0)))
-            && 0 == ::ftruncate(fd, static_cast<off_t>(old_data.size())))
+        /// Errors are ignored: the exception of the write propagates.
+        if (0 == ::ftruncate(fd, static_cast<off_t>(old_size)))
         {
             [[maybe_unused]] int synced = ::fsync(fd);
         }
@@ -618,7 +768,7 @@ void removePlaceholder(int fd, const String & path) noexcept
 
 /// Creates an empty file with the mode `0600` at the path that is locked before anybody can open it: it is locked under
 /// a temporary name and then linked to the path. Returns -1 if the path exists by then.
-int createLockedPlaceholder(const String & path)
+int createLockedPlaceholder(const String & path, FileLockDeadline deadline)
 {
     String temporary_path = path + ".lock." + getRandomASCIIString(16);
     int fd = ::open(temporary_path.c_str(), O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
@@ -632,7 +782,7 @@ int createLockedPlaceholder(const String & path)
     if (::fchmod(file.get(), S_IRUSR | S_IWUSR) != 0)
         ErrnoException::throwFromPath(
             ErrorCodes::CANNOT_WRITE_TO_FILE_DESCRIPTOR, temporary_path, "Cannot set the mode of the file {}", temporary_path);
-    lockFile(file.get(), F_WRLCK, temporary_path);
+    lockFile(file.get(), F_WRLCK, temporary_path, deadline);
     FileDescriptor directory(openDirectoryOf(path));
     if (::link(temporary_path.c_str(), path.c_str()) != 0)
     {
@@ -661,37 +811,76 @@ enum class UpdateResult
     FILE_REPLACED,
 };
 
+void checkCacheLimits(size_t bytes, size_t entries)
+{
+    if (bytes > MAX_CACHE_SIZE)
+        throw Exception(
+            ErrorCodes::TOO_LARGE_SIZE_COMPRESSED, "Credential cache of {} bytes would be larger than {} bytes", bytes, MAX_CACHE_SIZE);
+    if (entries > MAX_CACHE_ENTRIES)
+        throw Exception(
+            ErrorCodes::TOO_LARGE_SIZE_COMPRESSED, "Credential cache of {} entries would have more than {} entries", entries,
+            MAX_CACHE_ENTRIES);
+}
+
+/// Appends `credentials` to the locked file that holds `old_data` (`old_entry_count` entries), in the layout of its
+/// version, which `parseFile` accepted only for the versions 3 and 4 (the second byte). Returns false if there is
+/// nothing to append.
+bool appendCredentials(
+    int fd, const String & path, const String & old_data, size_t old_entry_count, const VectorWithMemoryTracking<Credential> & credentials)
+{
+    if (credentials.empty())
+        return false;
+    const UInt8 version = static_cast<UInt8>(old_data[1]);
+    if (version != 3 && version != 4)
+        throw Exception(
+            ErrorCodes::LOGICAL_ERROR, "Cannot append to the credential cache {} of the version {}", path, static_cast<UInt32>(version));
+    String tail;
+    SCOPE_EXIT(OPENSSL_cleanse(tail.data(), tail.size()));
+    for (const auto & credential : credentials)
+        writeCredential(tail, credential, version);
+    checkCacheLimits(old_data.size() + tail.size(), old_entry_count + credentials.size());
+    appendTail(fd, path, old_data.size(), tail);
+    return true;
+}
+
 /// Runs the update on the locked file and writes the result into it.
 /// `created`: the file is the placeholder this call made, new and readable only by its owner.
-UpdateResult updateLockedFile(int fd, const String & path, bool created, const CredentialCacheUpdate & update)
+UpdateResult updateLockedFile(int fd, const String & path, bool created, const CredentialCacheUpdate & update, UpdateKind kind)
 {
     String old_data = readLockedFile(fd, path);
     SCOPE_EXIT(OPENSSL_cleanse(old_data.data(), old_data.size()));
-    std::optional<CredentialCacheContents> contents = parseFile(old_data, path);
-    std::optional<PrincipalName> old_principal;
-    if (contents)
-        old_principal = contents->default_principal;
+    size_t old_entry_count = 0;
+    const std::optional<CredentialCacheContents> old_contents = parseFile(old_data, path, &old_entry_count);
+    std::optional<CredentialCacheContents> contents = old_contents;
 
     if (!update(contents))
         return UpdateResult::NOTHING_WRITTEN;
     if (!contents)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Update of the credential cache {} left no contents to write", path);
+    const PreparedUpdate prepared = prepareUpdate(old_contents, *contents, kind);
+
+    if (!prepared.initialization)
+    {
+        if (!appendCredentials(fd, path, old_data, old_entry_count, prepared.appended))
+            return UpdateResult::NOTHING_WRITTEN;
+        /// `kinit` of MIT may have removed the file while we wrote it, then the update was lost.
+        return isStillAtPath(fd, path) ? UpdateResult::WRITTEN : UpdateResult::FILE_REPLACED;
+    }
 
     String data = serializeCredentialCache(*contents);
     SCOPE_EXIT(OPENSSL_cleanse(data.data(), data.size()));
-    if (data.size() > MAX_CACHE_SIZE)
-        throw Exception(
-            ErrorCodes::TOO_LARGE_SIZE_COMPRESSED, "Credential cache of {} bytes would be larger than {} bytes", data.size(), MAX_CACHE_SIZE);
+    checkCacheLimits(data.size(), 0);
 
-    /// A re-initialization, or an existing file without a cache, which may be readable by others.
-    if (old_principal ? !(*old_principal == contents->default_principal) : !created)
+    /// An initialization is a new file, readable only by its owner, as after MIT `kinit`: descriptors of the old file,
+    /// opened when its mode allowed it, never see the new tickets. Only the placeholder this call created is written
+    /// directly: nobody could open it before.
+    if (!created)
         return replaceFile(fd, path, data) ? UpdateResult::WRITTEN : UpdateResult::FILE_REPLACED;
-    writeInPlace(fd, path, old_data, data);
-    /// `kinit` of MIT may have removed the file while we wrote it, then the update was lost.
+    appendTail(fd, path, 0, data);
     return isStillAtPath(fd, path) ? UpdateResult::WRITTEN : UpdateResult::FILE_REPLACED;
 }
 
-void updateFile(const String & name, const CredentialCacheUpdate & update)
+void updateFile(const String & name, const CredentialCacheUpdate & update, UpdateKind kind)
 {
     checkFileName(name);
     /// The lock, the read and the write refer to the target of a symbolic link, as in MIT.
@@ -699,7 +888,9 @@ void updateFile(const String & name, const CredentialCacheUpdate & update)
 
     /// The writers of this process wait here first, per cache. With open file description locks they would exclude
     /// each other anyway, but a POSIX lock (macOS, FreeBSD) is owned by the process and does not exclude its threads.
-    InProcessFileLock process_lock(path);
+    /// One deadline for all the waits of this update.
+    const FileLockDeadline deadline = getFileLockDeadline();
+    InProcessFileLock process_lock(path, deadline);
 
     for (size_t attempt = 0; attempt < MAX_OPEN_ATTEMPTS; ++attempt)
     {
@@ -711,7 +902,7 @@ void updateFile(const String & name, const CredentialCacheUpdate & update)
             if (errno != ENOENT)
                 ErrnoException::throwFromPath(
                     ErrorCodes::CANNOT_OPEN_FILE, path, "Cannot open the credential cache file {} for writing", path);
-            fd = createLockedPlaceholder(path);
+            fd = createLockedPlaceholder(path, deadline);
             if (fd < 0)
                 continue;
             created = true;
@@ -721,7 +912,7 @@ void updateFile(const String & name, const CredentialCacheUpdate & update)
         if (!created)
         {
             checkOpenedFile(file.get(), path);
-            lockFile(file.get(), F_WRLCK, path);
+            lockFile(file.get(), F_WRLCK, path, deadline);
             if (!isStillAtPath(file.get(), path))
                 continue;
         }
@@ -729,7 +920,7 @@ void updateFile(const String & name, const CredentialCacheUpdate & update)
         UpdateResult result;
         try
         {
-            result = updateLockedFile(file.get(), path, created, update);
+            result = updateLockedFile(file.get(), path, created, update, kind);
         }
         catch (...)
         {
@@ -748,6 +939,44 @@ void updateFile(const String & name, const CredentialCacheUpdate & update)
         ErrorCodes::CANNOT_OPEN_FILE, "Credential cache file {} was replaced {} times while waiting for its lock", path, MAX_OPEN_ATTEMPTS);
 }
 
+bool appendToExistingFile(const String & name, const CredentialCacheAppend & select)
+{
+    checkFileName(name);
+    const String path = resolveSymbolicLinks(name);
+    const FileLockDeadline deadline = getFileLockDeadline();
+    InProcessFileLock process_lock(path, deadline);
+
+    for (size_t attempt = 0; attempt < MAX_OPEN_ATTEMPTS; ++attempt)
+    {
+        /// A missing cache is not created and the path is not touched: `kinit` of MIT may publish a new cache there.
+        FileDescriptor file(::open(path.c_str(), O_RDWR | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC));
+        if (file.get() < 0)
+        {
+            if (errno == ENOENT)
+                return false;
+            ErrnoException::throwFromPath(ErrorCodes::CANNOT_OPEN_FILE, path, "Cannot open the credential cache file {} for writing", path);
+        }
+        checkOpenedFile(file.get(), path);
+        lockFile(file.get(), F_WRLCK, path, deadline);
+        if (!isStillAtPath(file.get(), path))
+            continue;
+
+        String old_data = readLockedFile(file.get(), path);
+        SCOPE_EXIT(OPENSSL_cleanse(old_data.data(), old_data.size()));
+        size_t old_entry_count = 0;
+        const std::optional<CredentialCacheContents> contents = parseFile(old_data, path, &old_entry_count);
+        /// An empty file is a missing cache.
+        if (!contents)
+            return false;
+        if (!appendCredentials(file.get(), path, old_data, old_entry_count, select(*contents)))
+            return false;
+        if (isStillAtPath(file.get(), path))
+            return true;
+    }
+    throw Exception(
+        ErrorCodes::CANNOT_OPEN_FILE, "Credential cache file {} was replaced {} times while waiting for its lock", path, MAX_OPEN_ATTEMPTS);
+}
+
 }
 
 const Credential * CredentialCacheContents::findCredential(const PrincipalName & server, const PrincipalName * client) const
@@ -757,7 +986,9 @@ const Credential * CredentialCacheContents::findCredential(const PrincipalName &
     {
         if (credential.is_user_to_user || !(credential.server == server) || (client && !(credential.client == *client)))
             continue;
-        if (!best || credential.end_time > best->end_time)
+        /// Stores append, so the later of two entries issued at the same time was stored last.
+        auto issued = [](const Credential & entry) { return entry.start_time ? entry.start_time : entry.auth_time; };
+        if (!best || issued(credential) >= issued(*best))
             best = &credential;
     }
     return best;
@@ -807,13 +1038,34 @@ bool CredentialCacheContents::addOrReplaceIfNotOlder(Credential credential)
     return true;
 }
 
+bool CredentialCacheContents::containsExactly(const Credential & credential) const
+{
+    String bytes;
+    SCOPE_EXIT(OPENSSL_cleanse(bytes.data(), bytes.size()));
+    writeCredential(bytes, credential);
+    String other;
+    SCOPE_EXIT(OPENSSL_cleanse(other.data(), other.size()));
+    for (const auto & existing : credentials)
+    {
+        OPENSSL_cleanse(other.data(), other.size());
+        other.clear();
+        writeCredential(other, existing);
+        if (other == bytes)
+            return true;
+    }
+    return false;
+}
+
 void CredentialCacheContents::removeExpired(Int64 now)
 {
     /// User to user tickets are not ours, other readers of the cache decide about them.
     std::erase_if(credentials, [now](const Credential & credential) { return !credential.is_user_to_user && credential.end_time <= now; });
 }
 
-CredentialCacheContents parseCredentialCache(std::string_view bytes)
+namespace
+{
+
+CredentialCacheContents parseWithEntryCount(std::string_view bytes, size_t & entry_count)
 {
     if (bytes.size() > MAX_CACHE_SIZE)
         throw Exception(ErrorCodes::TOO_LARGE_SIZE_COMPRESSED, "Credential cache is larger than {} bytes", MAX_CACHE_SIZE);
@@ -852,7 +1104,8 @@ CredentialCacheContents parseCredentialCache(std::string_view bytes)
     contents.default_principal = readPrincipal(reader);
 
     /// There is no count of credentials, they last until the end of the data.
-    for (size_t entries = 0; !reader.atEnd(); ++entries)
+    size_t entries = 0;
+    for (; !reader.atEnd(); ++entries)
     {
         if (entries >= MAX_CACHE_ENTRIES)
             throw Exception(ErrorCodes::INCORRECT_DATA, "Malformed credential cache: more than {} entries", MAX_CACHE_ENTRIES);
@@ -865,7 +1118,16 @@ CredentialCacheContents parseCredentialCache(std::string_view bytes)
             /// have another layout and are dropped, because the cache is written in the version 4.
             contents.configuration_entries.emplace_back(bytes.substr(begin, reader.getPosition() - begin));
     }
+    entry_count = entries;
     return contents;
+}
+
+}
+
+CredentialCacheContents parseCredentialCache(std::string_view bytes)
+{
+    size_t entry_count = 0;
+    return parseWithEntryCount(bytes, entry_count);
 }
 
 String serializeCredentialCache(const CredentialCacheContents & contents)
@@ -896,55 +1158,71 @@ String serializeCredentialCache(const CredentialCacheContents & contents)
         out.append(entry);
 
     for (const auto & credential : contents.credentials)
-    {
-        writePrincipal(out, credential.client);
-        writePrincipal(out, credential.server);
-        writeUInt16(out, static_cast<UInt16>(static_cast<Int16>(credential.session_key.type)));
-        writeData(out, credential.session_key.value);
-        writeTime(out, credential.auth_time);
-        writeTime(out, credential.start_time);
-        writeTime(out, credential.end_time);
-        writeTime(out, credential.renew_till);
-        if (!credential.is_user_to_user)
-            out.push_back(0);
-        else
-            out.push_back(static_cast<char>(credential.cache_is_skey ? credential.cache_is_skey : 1));
-        writeUInt32(out, credential.ticket_flags);
-        /// The addresses and the authorization data as they were read, else none.
-        if (credential.cache_addresses_and_authorization_data.empty())
-        {
-            writeUInt32(out, 0);
-            writeUInt32(out, 0);
-        }
-        else
-            out.append(credential.cache_addresses_and_authorization_data);
-        writeData(out, credential.ticket);
-        writeData(out, credential.cache_second_ticket);
-    }
+        writeCredential(out, credential);
     complete = true;
     return out;
+}
+
+bool isKeytabLoginCacheName(std::string_view name)
+{
+    return name.starts_with(KEYTAB_LOGIN_CACHE_PREFIX);
+}
+
+namespace
+{
+
+/// A name from a source that users or administrators set must not reach the private caches of keytab logins, so that
+/// a connection without a principal never uses the tickets of a login.
+String checkUserFacingName(String name, std::string_view source, KeytabLoginCache keytab_login_cache)
+{
+    if (isKeytabLoginCacheName(name) && keytab_login_cache == KeytabLoginCache::REFUSE)
+        throw Exception(ErrorCodes::KERBEROS_ERROR,
+            "The credential cache name {} of {} is reserved for the keytab logins of ClickHouse", name, source);
+    return name;
+}
+
+/// `KRB5CCNAME` if it is set, also if it is empty, as MIT `krb5_cc_default_name` uses it then.
+std::optional<String> getEnvironmentCacheName()
+{
+    const char * from_environment = clickhouseGetEnv("KRB5CCNAME");
+    if (!from_environment)
+        return std::nullopt;
+    if (!*from_environment)
+        throw Exception(ErrorCodes::KERBEROS_ERROR, "The environment variable KRB5CCNAME is set but empty");
+    /// Literal, as in MIT, which expands only the value of `default_ccache_name`.
+    return checkUserFacingName(from_environment, "the environment variable KRB5CCNAME", KeytabLoginCache::REFUSE);
+}
+
 }
 
 String resolveCredentialCacheName(std::string_view explicit_name, std::string_view configured_default)
 {
     if (!explicit_name.empty())
-        return expandTokens(explicit_name);
-    if (const char * from_environment = clickhouseGetEnv("KRB5CCNAME"); from_environment && *from_environment)
-        return expandTokens(from_environment);
+        return checkUserFacingName(String(explicit_name), "the configuration", KeytabLoginCache::REFUSE);
+    if (auto from_environment = getEnvironmentCacheName())
+        return std::move(*from_environment);
     if (!configured_default.empty())
-        return expandTokens(configured_default);
+        return checkUserFacingName(expandTokens(configured_default), "default_ccache_name", KeytabLoginCache::REFUSE);
     return expandTokens("FILE:/tmp/krb5cc_%{uid}");
 }
 
-String resolveCredentialCacheName(std::string_view explicit_name, const Config & config)
+String resolveCredentialCacheName(std::string_view explicit_name, const Config & config, KeytabLoginCache keytab_login_cache)
 {
     /// `default_ccache_name` is expanded only when it is used: an unsupported token in it must not break a name that
     /// has priority over it.
     if (!explicit_name.empty())
-        return expandTokens(explicit_name);
-    if (const char * from_environment = clickhouseGetEnv("KRB5CCNAME"); from_environment && *from_environment)
-        return expandTokens(from_environment);
-    return resolveCredentialCacheName({}, config.getDefaultCredentialCacheName());
+        return checkUserFacingName(String(explicit_name), "the configuration", keytab_login_cache);
+    if (auto from_environment = getEnvironmentCacheName())
+        return std::move(*from_environment);
+    if (config.getString({"libdefaults", "default_ccache_name"}))
+    {
+        /// Expanded once, by `Config`, as MIT `k5_expand_path_tokens` does.
+        String configured = config.getDefaultCredentialCacheName();
+        if (configured.empty())
+            throw Exception(ErrorCodes::KERBEROS_ERROR, "default_ccache_name of krb5.conf is empty");
+        return checkUserFacingName(std::move(configured), "default_ccache_name", KeytabLoginCache::REFUSE);
+    }
+    return expandTokens("FILE:/tmp/krb5cc_%{uid}");
 }
 
 std::optional<CredentialCacheContents> loadCredentialCache(const String & name)
@@ -953,44 +1231,98 @@ std::optional<CredentialCacheContents> loadCredentialCache(const String & name)
     if (split.is_file)
         return loadFromFile(String(split.residual));
 
-    auto & store = inMemoryStore();
-    std::lock_guard lock(store.mutex);
-    auto it = store.caches.find(name);
-    if (it == store.caches.end())
+    auto cache = findInMemory(name, false);
+    if (!cache)
         return std::nullopt;
-    return it->second;
+    std::lock_guard lock(cache->mutex);
+    return cache->contents;
 }
 
-void updateCredentialCache(const String & name, const CredentialCacheUpdate & update)
+namespace
+{
+
+void updateCache(const String & name, const CredentialCacheUpdate & update, UpdateKind kind)
 {
     SplitName split = splitName(name);
     if (split.is_file)
     {
-        updateFile(String(split.residual), update);
+        updateFile(String(split.residual), update, kind);
         return;
     }
 
-    auto & store = inMemoryStore();
-    std::lock_guard lock(store.mutex);
-    std::optional<CredentialCacheContents> contents;
-    if (auto it = store.caches.find(name); it != store.caches.end())
-        contents = it->second;
+    auto cache = findInMemory(name, true);
+    std::lock_guard lock(cache->mutex);
+    std::optional<CredentialCacheContents> & old_contents = cache->contents;
+    std::optional<CredentialCacheContents> contents = old_contents;
     if (!update(contents))
         return;
     if (!contents)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Update of the credential cache {} left no contents to write", name);
-    store.caches.insert_or_assign(name, std::move(*contents));
+    const PreparedUpdate prepared = prepareUpdate(old_contents, *contents, kind);
+    if (prepared.initialization)
+    {
+        old_contents = std::move(contents);
+        return;
+    }
+    for (const auto & credential : prepared.appended)
+        old_contents->credentials.push_back(credential);
+}
+
+}
+
+void updateCredentialCache(const String & name, const CredentialCacheUpdate & update)
+{
+    updateCache(name, update, UpdateKind::INITIALIZE_OR_STORE);
+}
+
+bool appendToCredentialCache(const String & name, const CredentialCacheAppend & select)
+{
+    SplitName split = splitName(name);
+    if (split.is_file)
+        return appendToExistingFile(String(split.residual), select);
+
+    auto cache = findInMemory(name, false);
+    if (!cache)
+        return false;
+    std::lock_guard lock(cache->mutex);
+    if (!cache->contents)
+        return false;
+    VectorWithMemoryTracking<Credential> appended = select(*cache->contents);
+    if (appended.empty())
+        return false;
+    /// Nobody else reads a cache in memory and no format has to be kept, so it does not grow: expired tickets go, and
+    /// so do the entries of the same names that were not issued after the new ones.
+    const Int64 now = currentTime().seconds;
+    auto issued = [](const Credential & credential) { return credential.start_time ? credential.start_time : credential.auth_time; };
+    auto & credentials = cache->contents->credentials;
+    std::erase_if(credentials, [&](const Credential & existing)
+    {
+        if (existing.is_user_to_user)
+            return false;
+        if (existing.end_time <= now)
+            return true;
+        return std::ranges::any_of(appended, [&](const Credential & credential)
+        {
+            return !credential.is_user_to_user && existing.client == credential.client && existing.server == credential.server
+                && issued(existing) <= issued(credential);
+        });
+    });
+    checkCacheLimits(0, credentials.size() + cache->contents->configuration_entries.size() + appended.size());
+    for (auto & credential : appended)
+        credentials.push_back(std::move(credential));
+    return true;
 }
 
 void storeCredentialCache(const String & name, const CredentialCacheContents & contents)
 {
-    updateCredentialCache(
+    updateCache(
         name,
         [&](std::optional<CredentialCacheContents> & current)
         {
             current = contents;
             return true;
-        });
+        },
+        UpdateKind::REPLACE);
 }
 
 }

@@ -24,6 +24,7 @@
 #include <Common/Kerberos/Keytab.h>
 #include <Common/Kerberos/Messages.h>
 #include <Common/Kerberos/tests/KerberosFakeKDC.h>
+#include <Common/Kerberos/tests/KerberosTemporaryReplayCache.h>
 #include <Common/tests/gtest_global_context.h>
 #include <Interpreters/Context.h>
 #include <IO/ProtobufWire.h>
@@ -34,6 +35,7 @@
 #include <Poco/Net/ServerSocket.h>
 #include <Poco/Net/StreamSocket.h>
 #include <Poco/Util/MapConfiguration.h>
+#include <Poco/Util/XMLConfiguration.h>
 
 #include <filesystem>
 #include <fstream>
@@ -53,6 +55,13 @@ extern const int SUPPORT_IS_DISABLED;
 
 namespace
 {
+
+/// The replay caches of the test acceptors, in a temporary directory removed at exit.
+TemporaryReplayCache & temporaryReplayCaches()
+{
+    static TemporaryReplayCache caches;
+    return caches;
+}
 
 void put16(String & out, UInt16 value)
 {
@@ -194,7 +203,7 @@ struct TestKDC
     std::unique_ptr<GSSKerberosAcceptor> makeAcceptor() const
     {
         return std::make_unique<GSSKerberosAcceptor>(
-            keytab(), std::nullopt, GSSKerberosAcceptor::DEFAULT_CLOCK_SKEW, std::make_shared<GSSReplayCache>());
+            keytab(), std::nullopt, GSSKerberosAcceptor::DEFAULT_CLOCK_SKEW, temporaryReplayCaches().fresh());
     }
 };
 
@@ -443,6 +452,17 @@ TEST(HDFSKerberosSASL, InitiatorFromCache)
     credentials.kerberos_ticket_cache_path = environment.getMissingCacheName();
     expectError([&] { HDFS::createGSSAPIInitiator("nn", "localhost", credentials, "nn/localhost@TEST.REALM"); },
         ErrorCodes::KERBEROS_ERROR, "No credentials cache found");
+
+    /// The server principal is in a concrete realm: an empty realm, or none without `default_realm`, would make the
+    /// client follow referrals to any realm.
+    credentials.kerberos_ticket_cache_path = environment.getCacheName();
+    expectError([&] { HDFS::createGSSAPIInitiator("nn", "localhost", credentials, "nn/localhost@"); },
+        ErrorCodes::KERBEROS_ERROR, "has an empty realm");
+    const char * krb5_config = clickhouseGetEnv("KRB5_CONFIG");
+    ASSERT_NE(krb5_config, nullptr);
+    std::ofstream(krb5_config) << "[libdefaults]\n    dns_lookup_kdc = false\n";
+    expectError([&] { HDFS::createGSSAPIInitiator("nn", "localhost", credentials, "nn/localhost"); },
+        ErrorCodes::KERBEROS_ERROR, "The default Kerberos realm is not configured");
 }
 
 TEST(HDFSKerberosSASL, PrincipalFromCache)
@@ -817,10 +837,11 @@ TEST(HDFSKerberosSASL, RPCHandshakeFailures)
 
 TEST(HDFSKerberosSASL, RPCRetriesDoNotReuseARefusedTicket)
 {
-    /// The namenode has a new key. The cache has two tickets of the old key, which last longer, and one of the new key.
+    /// The namenode has a new key. The cache has one ticket of the new key and, stored after it, two of the old key,
+    /// which are selected first (issued at the same time, the entry stored last wins).
     TestKDC old_kdc;
     TestKDC kdc;
-    KerberosEnvironment environment({old_kdc.issue(3 * 3600), old_kdc.issue(2 * 3600), kdc.issue(3600)});
+    KerberosEnvironment environment({kdc.issue(3600), old_kdc.issue(3 * 3600), old_kdc.issue(2 * 3600)});
     FakeNamenode namenode(kdc, {.protocol = "nn", .server_id = "localhost", .layers = 0x01, .connections = 6});
     auto rpc = makeRPCClient(namenode.getPort(), environment.getCacheName(), "nn/localhost@TEST.REALM");
     /// Every retry presents a ticket that was not refused yet, so the third connection succeeds.
@@ -870,41 +891,47 @@ TEST(HDFSKerberosSASL, RefusalOfAnUnauthenticatedPeerHasNoLastingEffect)
     EXPECT_EQ(namenode.authenticated_client, "alice@TEST.REALM");
 }
 
-TEST(HDFSKerberosSASL, LoginOfAnotherPrincipalDoesNotChangeTheIdentityOfOtherQueries)
+namespace
 {
-    /// The sequence of the review: the cache of `libhdfs3_conf` belongs to alice (an external `kinit`), and the tables
-    /// have no principal of their own. A query of the administrator with the principal and keytab of bob must not
-    /// replace the cache, or the next query of the reader would authenticate as bob.
-    FakeKDC::FakeRealm realm("TEST.REALM");
-    const PrincipalName alice = PrincipalName::parse("alice@TEST.REALM");
-    const PrincipalName bob = PrincipalName::parse("bob@TEST.REALM");
-    const EncryptionKey alice_key = generateRandomKey(FakeKDC::AES256);
-    const EncryptionKey bob_key = generateRandomKey(FakeKDC::AES256);
-    realm.addClientKey(alice, alice_key);
-    realm.addClientKey(bob, bob_key);
-    TestKDC kdc;
-    kdc.kvno = 1;
-    realm.addServiceKey(kdc.server, kdc.service_key);
-    FakeKDC::FakeKDCServer server([&](std::string_view request) { return realm.handle(request); });
 
-    String pattern = (std::filesystem::temp_directory_path() / "hdfs_kerberos_identity_XXXXXX").string();
-    ASSERT_NE(::mkdtemp(pattern.data()), nullptr);
-    const std::filesystem::path directory = pattern;
-    SCOPE_EXIT({
+/// A realm with `alice` and `bob`, a namenode with its key, and `libhdfs3_conf` naming the shared cache `cache`, which
+/// does not exist. The principals have names of their own, so that the caches of keytab logins in memory, which live
+/// as long as the process, are not shared with other tests.
+class HDFSIdentityTest
+{
+public:
+    HDFSIdentityTest()
+        : directory(makeDirectory())
+        , krb5_config("KRB5_CONFIG", (directory / "krb5.conf").string())
+    {
+        realm.addClientKey(alice, alice_key);
+        realm.addClientKey(bob, bob_key);
+        kdc.kvno = 1;
+        realm.addServiceKey(kdc.server, kdc.service_key);
+        std::ofstream(directory / "krb5.conf") << FakeKDC::makeConfig({{"TEST.REALM", {server.getPort()}}});
+        std::ofstream(directory / "alice.keytab", std::ios::binary) << FakeKDC::makeKeytab({{alice, {alice_key, 1}}});
+        std::ofstream(directory / "bob.keytab", std::ios::binary) << FakeKDC::makeKeytab({{bob, {bob_key, 1}}});
+        std::ofstream(directory / "libhdfs3.xml") << "<configuration>"
+            "<property><name>hadoop.security.authentication</name><value>kerberos</value></property>"
+            "<property><name>hadoop.security.kerberos.ticket.cache.path</name><value>" << cache << "</value></property>"
+            "<property><name>dfs.namenode.kerberos.principal</name><value>nn/localhost@TEST.REALM</value></property>"
+            "</configuration>";
+
+        /// `libhdfs3_conf` is read from the configuration of the server.
+        Poco::AutoPtr<Poco::Util::MapConfiguration> server_config = new Poco::Util::MapConfiguration;
+        server_config->setString("hdfs.libhdfs3_conf", (directory / "libhdfs3.xml").string());
+        getMutableContext().context->setConfig(server_config);
+    }
+
+    ~HDFSIdentityTest()
+    {
+        getMutableContext().context->setConfig(new Poco::Util::MapConfiguration);
         std::error_code error;
         std::filesystem::remove_all(directory, error);
-    });
-    std::ofstream(directory / "krb5.conf") << FakeKDC::makeConfig({{"TEST.REALM", {server.getPort()}}});
-    EnvironmentGuard krb5_config("KRB5_CONFIG", (directory / "krb5.conf").string());
-    std::ofstream(directory / "bob.keytab", std::ios::binary) << FakeKDC::makeKeytab({{bob, {bob_key, 1}}});
-    const String cache = (directory / "shared_ccache").string();
-    std::ofstream(directory / "libhdfs3.xml") << "<configuration>"
-        "<property><name>hadoop.security.authentication</name><value>kerberos</value></property>"
-        "<property><name>hadoop.security.kerberos.ticket.cache.path</name><value>" << cache << "</value></property>"
-        "<property><name>dfs.namenode.kerberos.principal</name><value>nn/localhost@TEST.REALM</value></property>"
-        "</configuration>";
+    }
 
-    /// The external `kinit` of alice.
+    /// The external `kinit` of alice into the shared cache.
+    void storeAliceInSharedCache() const
     {
         const auto config = Kerberos::Config::load();
         const Keytab alice_keytab = Keytab::parse(FakeKDC::makeKeytab({{alice, {alice_key, 1}}}));
@@ -914,20 +941,27 @@ TEST(HDFSKerberosSASL, LoginOfAnotherPrincipalDoesNotChangeTheIdentityOfOtherQue
         storeCredentialCache("FILE:" + cache, contents);
     }
 
-    /// `libhdfs3_conf` is read from the configuration of the server.
-    Poco::AutoPtr<Poco::Util::MapConfiguration> server_config = new Poco::Util::MapConfiguration;
-    server_config->setString("hdfs.libhdfs3_conf", (directory / "libhdfs3.xml").string());
-    getMutableContext().context->setConfig(server_config);
-    SCOPE_EXIT({ getMutableContext().context->setConfig(new Poco::Util::MapConfiguration); });
+    /// A configuration with the principal and the keytab of `name` in `section`. An XML one: a section of a user is
+    /// found with `has`, which `MapConfiguration` answers only for leaves.
+    Poco::AutoPtr<Poco::Util::XMLConfiguration> makeLoginConfig(const String & section, const PrincipalName & principal, const String & name) const
+    {
+        const auto path = directory / (section + ".xml");
+        std::ofstream(path) << fmt::format(
+            "<clickhouse><{0}><hadoop_kerberos_principal>{1}</hadoop_kerberos_principal>"
+            "<hadoop_kerberos_keytab>{2}</hadoop_kerberos_keytab></{0}></clickhouse>",
+            section, principal.toString(), (directory / (name + ".keytab")).string());
+        return new Poco::Util::XMLConfiguration(path.string());
+    }
 
-    /// Returns the principal that the namenode authenticated for a query with `config`.
-    auto query = [&](const Poco::Util::AbstractConfiguration & config) -> String
+    /// Returns the principal that the namenode authenticated for a query of `user` with `config`.
+    String query(const Poco::Util::AbstractConfiguration & config, const String & user = "") const
     {
         FakeNamenode namenode(kdc, {.protocol = "nn", .server_id = "localhost", .layers = 0x01});
         HDFS::ClientPtr client;
         try
         {
-            client = createHDFSClient(fmt::format("hdfs://127.0.0.1:{}/data", namenode.getPort()), config);
+            const String user_info = user.empty() ? "" : user + "@";
+            client = createHDFSClient(fmt::format("hdfs://{}127.0.0.1:{}/data", user_info, namenode.getPort()), config);
         }
         catch (...)
         {
@@ -946,23 +980,96 @@ TEST(HDFSKerberosSASL, LoginOfAnotherPrincipalDoesNotChangeTheIdentityOfOtherQue
         }
         namenode.join();
         return namenode.authenticated_client;
-    };
+    }
+
+    bool sharedCacheExists() const { return std::filesystem::exists(cache); }
+    const String & getSharedCachePath() const { return cache; }
+
+    const PrincipalName alice = PrincipalName::parse("hdfs-identity-alice@TEST.REALM");
+    const PrincipalName bob = PrincipalName::parse("hdfs-identity-bob@TEST.REALM");
+    FakeKDC::FakeRealm realm{"TEST.REALM"};
+
+private:
+    static std::filesystem::path makeDirectory()
+    {
+        String pattern = (std::filesystem::temp_directory_path() / "hdfs_kerberos_identity_XXXXXX").string();
+        if (::mkdtemp(pattern.data()) == nullptr)
+            throw std::runtime_error("mkdtemp failed");
+        return pattern;
+    }
+
+    const EncryptionKey alice_key = generateRandomKey(FakeKDC::AES256);
+    const EncryptionKey bob_key = generateRandomKey(FakeKDC::AES256);
+    TestKDC kdc;
+    FakeKDC::FakeKDCServer server{[this](std::string_view request) { return realm.handle(request); }};
+    std::filesystem::path directory;
+    EnvironmentGuard krb5_config;
+    String cache = (directory / "shared_ccache").string();
+};
+
+}
+
+TEST(HDFSKerberosSASL, LoginOfAnotherPrincipalDoesNotChangeTheIdentityOfOtherQueries)
+{
+    /// The cache of `libhdfs3_conf` belongs to alice (an external `kinit`), and the tables have no principal of their own.
+    /// A query of the administrator with the principal and keytab of bob authenticates as bob, from a cache of bob's
+    /// own, and never changes the shared cache, so the next query of the reader still authenticates as alice.
+    HDFSIdentityTest test;
+    test.storeAliceInSharedCache();
 
     Poco::AutoPtr<Poco::Util::MapConfiguration> reader_config = new Poco::Util::MapConfiguration;
-    Poco::AutoPtr<Poco::Util::MapConfiguration> administrator_config = new Poco::Util::MapConfiguration;
-    administrator_config->setString("hdfs.hadoop_kerberos_principal", "bob@TEST.REALM");
-    administrator_config->setString("hdfs.hadoop_kerberos_keytab", (directory / "bob.keytab").string());
+    auto administrator_config = test.makeLoginConfig("hdfs", test.bob, "bob");
 
-    EXPECT_EQ(query(*reader_config), "alice@TEST.REALM");
-    realm.requests.clear();
-    expectError([&] { query(*administrator_config); }, ErrorCodes::KERBEROS_ERROR, "is initialized for alice@TEST.REALM");
-    EXPECT_TRUE(realm.requests.empty());
-    EXPECT_EQ(query(*reader_config), "alice@TEST.REALM");
-    EXPECT_EQ(loadCredentialCache("FILE:" + cache)->default_principal, alice);
+    EXPECT_EQ(test.query(*reader_config), test.alice.toString());
+    EXPECT_EQ(test.query(*administrator_config), test.bob.toString());
+    EXPECT_EQ(test.query(*reader_config), test.alice.toString());
 
-    /// With the cache path in the same section as the principal, the cache is the own cache of bob and is initialized for him.
-    administrator_config->setString("hdfs.hadoop_security_kerberos_ticket_cache_path", cache);
-    EXPECT_EQ(query(*administrator_config), "bob@TEST.REALM");
+    /// Also with a cache path in the same section as the principal: the login does not write that file either.
+    administrator_config->setString("hdfs.hadoop_security_kerberos_ticket_cache_path", test.getSharedCachePath());
+    EXPECT_EQ(test.query(*administrator_config), test.bob.toString());
+    EXPECT_EQ(test.query(*reader_config), test.alice.toString());
+    EXPECT_EQ(loadCredentialCache("FILE:" + test.getSharedCachePath())->default_principal, test.alice);
+}
+
+TEST(HDFSKerberosSASL, CachePathCannotNameTheCacheOfAKeytabLogin)
+{
+    /// Alice logs in with her keytab; a connection without a principal that names the cache of her login in
+    /// `hadoop_security_kerberos_ticket_cache_path` is refused instead of authenticating as alice.
+    HDFSIdentityTest test;
+    auto config = test.makeLoginConfig("hdfs_alice", test.alice, "alice");
+    EXPECT_EQ(test.query(*config, "alice"), test.alice.toString());
+    const String login_cache = getKeytabLoginCacheName(test.alice.toString());
+    /// The login cache lives in the process: empty it for the next tests, which use other KDC keys.
+    SCOPE_EXIT({
+        CredentialCacheContents empty;
+        empty.default_principal = test.alice;
+        storeCredentialCache(login_cache, empty);
+    });
+    config->setString("hdfs.hadoop_security_kerberos_ticket_cache_path", login_cache);
+    expectError([&] { test.query(*config, "reader"); }, ErrorCodes::KERBEROS_ERROR, "is reserved for the keytab logins");
+    expectError([&] { HDFS::getKerberosPrincipalFromCache("", login_cache); }, ErrorCodes::KERBEROS_ERROR,
+        "is reserved for the keytab logins");
+    /// The connection of alice still uses her login.
+    EXPECT_EQ(test.query(*config, "alice"), test.alice.toString());
+    EXPECT_EQ(HDFS::getKerberosPrincipalFromCache(test.alice.toString(), login_cache, /* is_login_cache= */ true), test.alice.toString());
+}
+
+TEST(HDFSKerberosSASL, KeytabLoginDoesNotCreateTheSharedCache)
+{
+    /// The sequence of the second review: the cache of `libhdfs3_conf` does not exist, alice has a keytab in her user
+    /// section, the reader has no credentials. The login of alice must not create the shared cache, or the reader
+    /// would authenticate as alice. Under MIT the reader had no credentials either.
+    HDFSIdentityTest test;
+    auto config = test.makeLoginConfig("hdfs_alice", test.alice, "alice");
+
+    EXPECT_EQ(test.query(*config, "alice"), test.alice.toString());
+    EXPECT_FALSE(test.sharedCacheExists());
+    expectError([&] { test.query(*config, "reader"); }, ErrorCodes::KERBEROS_ERROR, "no credentials cache found");
+    EXPECT_FALSE(test.sharedCacheExists());
+
+    /// The next query of alice uses the ticket in her cache in memory.
+    EXPECT_EQ(test.query(*config, "alice"), test.alice.toString());
+    EXPECT_FALSE(test.sharedCacheExists());
 }
 
 #endif

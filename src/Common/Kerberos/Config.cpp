@@ -13,6 +13,7 @@
 #include <limits>
 
 #include <fcntl.h>
+#include <pwd.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -846,6 +847,26 @@ std::optional<HostAndPort> parseKDCEntry(std::string_view realm, std::string_vie
     return result;
 }
 
+/// The name of the effective user, as MIT `expand_username`. Throws if the user database has no entry.
+String getEffectiveUserName()
+{
+    const uid_t euid = ::geteuid();
+    long buffer_size = ::sysconf(_SC_GETPW_R_SIZE_MAX);
+    if (buffer_size <= 0)
+        buffer_size = 16384;
+    String buffer(static_cast<size_t>(buffer_size), '\0');
+    struct passwd entry{};
+    struct passwd * found = nullptr;
+    const int error = ::getpwuid_r(euid, &entry, buffer.data(), buffer.size(), &found);
+    if (0 != error || !found)
+        throw Exception(
+            ErrorCodes::KERBEROS_ERROR,
+            "Cannot find the user name of uid {} for `%{{username}}` in the Kerberos configuration{}",
+            euid,
+            error ? ": " + errnoToString(error) : String());
+    return found->pw_name;
+}
+
 String expandPathTokens(std::string_view text)
 {
     String result;
@@ -872,9 +893,17 @@ String expandPathTokens(std::string_view text)
             const char * temporary = clickhouseGetEnv("TMPDIR");
             result += temporary ? temporary : "/tmp";
         }
+        else if (token == "username")
+            result += getEffectiveUserName();
         else if (token == "null")
         {
         }
+        else if (token == "LIBDIR" || token == "BINDIR" || token == "SBINDIR")
+            /// The installation directories of MIT krb5, which ClickHouse does not have.
+            throw Exception(
+                ErrorCodes::KERBEROS_ERROR,
+                "The token `%{{{}}}` (a directory of an MIT krb5 installation) is not supported in the Kerberos configuration value",
+                token);
         else
             throw Exception(ErrorCodes::KERBEROS_ERROR, "Unknown token `%{{{}}}` in the Kerberos configuration value", token);
         text.remove_prefix(end + 1);
@@ -1218,6 +1247,15 @@ Int64 Config::getClockSkew() const
     return value;
 }
 
+Int64 Config::getRequestTimeout() const
+{
+    /// MIT reads it only from `[libdefaults]`, not from a realm subsection.
+    Int64 value = getDuration({"libdefaults", "request_timeout"}, 0);
+    if (value < 0)
+        throw Exception(ErrorCodes::KERBEROS_ERROR, "Negative `request_timeout` in the Kerberos configuration");
+    return value;
+}
+
 std::optional<String> Config::getLibdefaultsString(std::string_view realm, std::string_view option) const
 {
     if (!realm.empty())
@@ -1289,6 +1327,14 @@ String Config::getDefaultCredentialCacheName() const
 String Config::getDefaultKeytabName() const
 {
     return getExpandedName("default_keytab_name");
+}
+
+std::optional<String> Config::getDefaultReplayCacheName() const
+{
+    auto value = getString({"libdefaults", "default_rcache_name"});
+    if (!value)
+        return {};
+    return expandPathTokens(*value);
 }
 
 bool Config::getIgnoreAcceptorHostname() const

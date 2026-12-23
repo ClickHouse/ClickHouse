@@ -43,10 +43,26 @@ Kerberos::PrincipalName parseClientPrincipal(const Kerberos::Config & config, co
     return principal;
 }
 
-/// `hadoop.security.kerberos.ticket.cache.path`, else `KRB5CCNAME`, else `default_ccache_name` of `krb5.conf`, as MIT.
-String resolveCacheName(const Kerberos::Config & config, const String & ticket_cache_path)
+/// The configured principal of a namenode or datanode, in a concrete realm as MIT `krb5_parse_name` gives it: without
+/// `@` the default realm, which must be configured, and an empty realm after `@` is an error. An empty realm would make
+/// the KDC client follow referrals, so that any realm could answer for the server.
+Kerberos::PrincipalName parseServerPrincipal(const Kerberos::Config & config, const String & text)
 {
-    return Kerberos::resolveCredentialCacheName(ticket_cache_path, config);
+    /// Parsed with two different default realms: they differ only if the text has no `@`.
+    Kerberos::PrincipalName principal = Kerberos::PrincipalName::parse(text, "A");
+    if (Kerberos::PrincipalName::parse(text, "B").realm != principal.realm)
+        principal.realm = config.getDefaultRealm();
+    else if (principal.realm.empty())
+        throw Exception(ErrorCodes::KERBEROS_ERROR, "The HDFS server principal {} has an empty realm", text);
+    return principal;
+}
+
+/// `hadoop.security.kerberos.ticket.cache.path`, else `KRB5CCNAME`, else `default_ccache_name` of `krb5.conf`, as MIT.
+/// Only the login cache that `createHDFSClient` made may be a keytab login cache.
+String resolveCacheName(const Kerberos::Config & config, const String & ticket_cache_path, bool is_login_cache)
+{
+    return Kerberos::resolveCredentialCacheName(
+        ticket_cache_path, config, is_login_cache ? Kerberos::KeytabLoginCache::ALLOW : Kerberos::KeytabLoginCache::REFUSE);
 }
 
 }
@@ -115,9 +131,7 @@ GSSAPIInitiator createGSSAPIInitiator(
 {
     const auto config = Kerberos::Config::load();
 
-    Kerberos::PrincipalName target = Kerberos::PrincipalName::parse(expected_principal);
-    if (target.realm.empty())
-        target.realm = config->getString({"libdefaults", "default_realm"}).value_or("");
+    const Kerberos::PrincipalName target = parseServerPrincipal(*config, expected_principal);
 
     /// The same as `SaslRpcClient.getServerPrincipal` in Hadoop: the principal that the server advertises must be the configured one.
     if (target.components.size() != 2 || target.components[0] != protocol || target.components[1] != server_id)
@@ -133,7 +147,7 @@ GSSAPIInitiator createGSSAPIInitiator(
         client = parseClientPrincipal(*config, credentials.user);
 
     const Kerberos::KDCClient kdc_client(config);
-    const String cache = resolveCacheName(*config, credentials.kerberos_ticket_cache_path);
+    const String cache = resolveCacheName(*config, credentials.kerberos_ticket_cache_path, credentials.kerberos_ticket_cache_is_login);
     GSSAPIInitiator result;
     Kerberos::Credential ticket;
     if (refused_tickets.empty())
@@ -145,19 +159,19 @@ GSSAPIInitiator createGSSAPIInitiator(
         auto retry = Kerberos::getServiceTicketForRetry(kdc_client, cache, target, client ? &*client : nullptr, refused_tickets);
         ticket = std::move(retry.ticket);
         if (retry.new_tickets)
-            result.store_after_acceptance = [cache, target, new_tickets = std::move(*retry.new_tickets)]
+            result.store_after_acceptance = [config, cache, target, new_tickets = std::move(*retry.new_tickets)]
             {
-                Kerberos::storeServiceTicket(cache, target, new_tickets);
+                Kerberos::storeServiceTicket(*config, cache, target, new_tickets);
             };
     }
     result.context = std::make_unique<Kerberos::GSSKerberosInitiator>(std::move(ticket), getGSSAPIRequestFlags(), config->getPermittedEncryptionTypes());
     return result;
 }
 
-String getKerberosPrincipalFromCache(const String & principal, const String & ticket_cache_path)
+String getKerberosPrincipalFromCache(const String & principal, const String & ticket_cache_path, bool is_login_cache)
 {
     const auto config = Kerberos::Config::load();
-    const String cache = resolveCacheName(*config, ticket_cache_path);
+    const String cache = resolveCacheName(*config, ticket_cache_path, is_login_cache);
 
     const auto contents = Kerberos::loadCredentialCache(cache);
     if (!contents)
@@ -175,7 +189,7 @@ String getKerberosPrincipalFromCache(const String & principal, const String & ti
 
 #else
 
-String getKerberosPrincipalFromCache(const String &, const String &)
+String getKerberosPrincipalFromCache(const String &, const String &, bool)
 {
     throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Kerberos authentication to HDFS is disabled, because ClickHouse was built without SSL");
 }
