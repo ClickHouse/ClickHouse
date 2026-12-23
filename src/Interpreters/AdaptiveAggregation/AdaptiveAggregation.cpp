@@ -202,21 +202,32 @@ void Aggregator::accountStagedBatch(
 
 AdaptiveAggregationSessionPtr Aggregator::createAdaptiveSession(size_t producers) const
 {
-    const auto layout = AdaptivePartitionLayout::forProducers(producers, params.max_bytes_before_external_group_by);
-    TemporaryDataOnDiskScopePtr spill_scope;
-    if (tmp_data)
-    {
-        /// An eighth of the threshold over the three buffers of each of the streams, one per partition. The memory
-        /// scheduler can ask for a spill without a threshold, and then the streams take the floor.
-        const size_t buffers_share = params.max_bytes_before_external_group_by / (8 * 3 * layout.numPartitions());
-        const size_t buffer_bytes = std::min(tmp_data->getSettings().buffer_size, std::max(buffers_share, adaptive_spill_min_buffer_bytes));
-        spill_scope = tmp_data->childScope(tmp_data->getSettings().metrics, buffer_bytes);
-    }
+    const bool starts_thawed = adaptiveProducersStartThawed(producers);
+    if (starts_thawed)
+        LOG_TRACE(
+            log, "Adaptive aggregation: the tables start thawed, because a prior run measured the staged streams as repeat-dominated");
     return std::make_shared<AdaptiveAggregationSession>(
         producers,
-        layout,
-        std::move(spill_scope),
-        params.adaptiveTopKPrunes() ? std::make_unique<AdaptiveTopKPruning>() : nullptr);
+        AdaptivePartitionLayout::forProducers(producers, params.max_bytes_before_external_group_by),
+        tmp_data,
+        params.max_bytes_before_external_group_by,
+        params.adaptiveTopKPrunes() ? std::make_unique<AdaptiveTopKPruning>() : nullptr,
+        starts_thawed);
+}
+
+bool Aggregator::adaptiveProducersStartThawed(size_t producers) const
+{
+    /// Once a prior run found the staged streams repeat-dominated (see `adaptiveStagingVerdict`), freezing
+    /// cannot pay for this query. The verdict lives in the hash-table statistics. A run that may not thaw
+    /// does not ask: the verdict is the thaw's. A run with the top-K pruning asks for the verdict of its own
+    /// runs, because it keeps its statistics apart from those of the query without its `LIMIT` (see
+    /// `setAggregationHashTableCacheKeys`). A run with a lone producer and a run with several ask for the
+    /// verdict of their own kind, because the two thaw by different bounds (see `AggregationEntry`).
+    const auto & stats_params = params.stats_collecting_params;
+    if (!stats_params.isCollectionAndUseEnabled() || !params.adaptiveMayThaw())
+        return false;
+    const auto prior_run = getHashTablesStatistics<AggregationEntry>().getSizeHint(stats_params);
+    return prior_run && prior_run->adaptiveStagingRepeatDominated(/*lone_producer=*/producers == 1);
 }
 
 bool Aggregator::advanceAdaptiveProducer(
@@ -703,35 +714,14 @@ std::optional<Aggregator::AdaptiveStagingVerdict> Aggregator::adaptiveStagingVer
     /// A run measures the verdict only when some producer froze and the producers could thaw: a run that may
     /// not thaw gathers no evidence, and keeping its tables frozen whatever the repeats is what it asked for.
     /// The verdict needs at least half of the frozen producers to have thawed. A few threads that repeat on
-    /// an otherwise healthy stream do not keep the next runs off the adaptive path. But when half of the
-    /// threads thaw, every later run pays their switch in the middle of the stream, and the ordinary path
-    /// from the start wins: `SELECT UserID, any(SearchPhrase) FROM hits GROUP BY UserID` thaws 4 of its 8
-    /// threads in every run, and its later runs take 1.23 times as long when they stay adaptive.
+    /// an otherwise healthy stream do not keep the next runs from freezing. But when half of the threads thaw,
+    /// every later run pays their switch in the middle of the stream, and the baseline path from the start
+    /// wins. For example, `SELECT UserID, any(SearchPhrase) FROM hits GROUP BY UserID` thaws half of its threads
+    /// in every run, so its later runs take longer when they freeze.
     if (!shared.frozen_producers || !params.adaptiveMayThaw())
         return std::nullopt;
     return AdaptiveStagingVerdict{
         .lone_producer = shared.hasLoneProducer(), .repeat_dominated = 2 * shared.thawed_producers >= shared.frozen_producers};
-}
-
-/// The flushed variants' sizes are meaningless by the time the external path finishes, so a stored entry
-/// keeps its sizes and the verdict of the other kind of run: only the verdict of this run is written, and
-/// only when the run measured one.
-void Aggregator::recordAdaptiveStagingVerdict(const AdaptiveAggregationSession & shared) const
-{
-    const auto & stats_params = params.stats_collecting_params;
-    if (!stats_params.isCollectionAndUseEnabled())
-        return;
-
-    const auto verdict = adaptiveStagingVerdict(shared);
-    if (!verdict)
-        return;
-
-    auto & stats = getHashTablesStatistics<AggregationEntry>();
-    AggregationEntry entry;
-    if (const auto prev = stats.getSizeHint(stats_params))
-        entry = *prev;
-    entry.adaptiveStagingRepeatDominated(verdict->lone_producer) = verdict->repeat_dominated;
-    stats.update(entry, stats_params);
 }
 
 }

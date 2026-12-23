@@ -200,13 +200,15 @@ struct AdaptiveAggregationSession
     AdaptiveAggregationSession(
         size_t producers_,
         AdaptivePartitionLayout layout_,
-        TemporaryDataOnDiskScopePtr spill_scope_,
-        std::unique_ptr<AdaptiveTopKPruning> top_k_pruning_)
+        const TemporaryDataOnDiskScopePtr & tmp_data,
+        size_t max_bytes_before_external_group_by,
+        std::unique_ptr<AdaptiveTopKPruning> top_k_pruning_,
+        bool starts_thawed_)
         : producers(producers_)
         , layout(layout_)
-        , spill_scope(std::move(spill_scope_))
+        , starts_thawed(starts_thawed_)
         , top_k_pruning(std::move(top_k_pruning_))
-        , spilled_partitions(layout_.numPartitions())
+        , spill_streams(layout_.numPartitions(), tmp_data, max_bytes_before_external_group_by)
     {
     }
 
@@ -366,15 +368,19 @@ struct AdaptiveAggregationProducer
 {
     /// A `max_rows_to_group_by` gives the producer its distinct key counter. The gate admits the limit only
     /// in throw mode.
-    explicit AdaptiveAggregationProducer(AdaptiveAggregationSessionPtr shared_, UInt64 max_rows_to_group_by = 0)
+    AdaptiveAggregationProducer(AdaptiveAggregationSessionPtr shared_, size_t index_, UInt64 max_rows_to_group_by = 0)
         : session(std::move(shared_))
+        , index(index_)
         , distinct_key_counter(max_rows_to_group_by ? std::make_unique<AdaptiveDistinctKeyCounter>(max_rows_to_group_by) : nullptr)
     {
+        chassert(index < session->producers);
+        if (session->starts_thawed)
+            standDown();
     }
 
-    /// The thread starts learning: the local table inserts as usual while the freeze rule
-    /// watches its growth (see `executeOnBlock`). A frozen table that was written to disk
-    /// under memory pressure learns again from empty.
+    /// The thread starts learning, unless its session starts thawed: the local table inserts as usual while
+    /// the freeze rule watches its growth (see `executeOnBlock`). A thread whose learning or frozen table was
+    /// written to disk learns again in an empty one.
     struct LearningState
     {
         /// Rows that the table took while learning, which end the slicing of its blocks (see
@@ -470,9 +476,10 @@ struct AdaptiveAggregationProducer
         std::unique_ptr<HyperLogLogCounter<12, UInt64, TrivialHash, UInt64>> distinct_sampled_inputs;
     };
 
-    /// Terminal: the thread aggregates exactly as with the feature off. It stands down at its
-    /// thaw, once its own staged stream proves to repeat its misses (see
-    /// `Aggregator::adaptiveStagingRepeats`).
+    /// Terminal: the thread aggregates exactly as with the feature off, except that its table goes to disk
+    /// through the partitions of the session. It stands down at its thaw, once its own staged stream proves
+    /// to repeat its misses (see `Aggregator::adaptiveStagingRepeats`), or at its start, once a prior run
+    /// proved it for the query (see `AdaptiveAggregationSession::starts_thawed`).
     struct BaselineState
     {
     };

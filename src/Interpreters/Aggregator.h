@@ -700,16 +700,10 @@ public:
         bool repeat_dominated;
     };
 
-    /// Records the adaptive verdict of the run in the hash-table statistics when the run measured one (see
-    /// `adaptiveStagingVerdict`). The in-memory merge records it inside `prepareVariantsToMerge`; the external merge
-    /// never reaches that, so its finish path calls this instead.
-    void recordAdaptiveStagingVerdict(const AdaptiveAggregationSession & shared) const;
-
-    /// `adaptive_session` (or nullptr when the adaptive aggregation is off) puts the destination of the adaptive merge
-    /// in front of the tables when the session is engaged. It also gives the adaptive verdict of the run to the
-    /// hash-table statistics. The adaptive bucket merge takes the tables over and leaves `data_variants` empty,
-    /// because it frees them itself (see `releaseAdaptiveMergeSources`). Every other merge shares them with the
-    /// caller, which keeps `data_variants` as it was.
+    /// With an `adaptive_session`, the caller first calls `prepareAdaptiveMerge`. The session supplies
+    /// the run's verdict for the hash-table statistics. A bucket merge puts its destination first and
+    /// takes ownership of the sources, leaving `data_variants` empty (see `releaseAdaptiveMergeSources`).
+    /// Other merges share the tables with the caller and leave `data_variants` unchanged.
     ManyAggregatedDataVariants prepareVariantsToMerge(
         ManyAggregatedDataVariants && data_variants, AdaptiveAggregationSession * adaptive_session) const;
 
@@ -1240,9 +1234,13 @@ private:
         std::atomic<bool> & is_cancelled) const;
 
     /// The adaptive verdict of a finished run: whether at least half of the producers whose tables froze
-    /// thawed, so that later runs of the same kind should not engage the adaptive aggregation, or nothing
-    /// when the run measured nothing.
+    /// thawed, so that the producers of later runs of the same kind should start thawed (see
+    /// `adaptiveProducersStartThawed`), or nothing when the run measured nothing.
     std::optional<AdaptiveStagingVerdict> adaptiveStagingVerdict(const AdaptiveAggregationSession & shared) const;
+
+    /// Whether the `producers` of a new session start on the baseline path: a prior run of their kind found
+    /// its staged streams repeat-dominated.
+    bool adaptiveProducersStartThawed(size_t producers) const;
 
     /// Whether a frozen producer thaws, checked between blocks: its own staged stream repeats its misses so
     /// much that its table would do better absorbing them in place (see the tuning constants in

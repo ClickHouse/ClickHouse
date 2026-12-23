@@ -12,8 +12,8 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 #
 # The verdict of a run is remembered in the hash-table statistics, which the first cells switch off so that
 # every run measures. The last cell keeps them on and runs the same query four times in one process: the first
-# run thaws and records the verdict, the second is refused the adaptive aggregator, the third, with the thaw
-# disabled, freezes its tables anyway, and the fourth is refused again, because a run that may not thaw
+# run thaws and records the verdict, the tables of the second start thawed, the third, with the thaw disabled,
+# freezes its tables anyway, and those of the fourth start thawed again, because a run that may not thaw
 # records no verdict. Each cell runs in its own clickhouse-local process, so the counters in `system.events`
 # belong to it alone. The last cell runs on two threads: the verdict needs at least half of the threads whose
 # tables froze to thaw, and two UNION ALL lanes give each thread half of the input, so both thaw however the

@@ -167,8 +167,12 @@ size_t convertedBlockSize(size_t table_size, size_t max_block_size, size_t max_r
     return std::min(max_block_size, table_size) + 1;
 }
 
+/// `may_freeze` tells that the table belongs to an adaptive producer that has not thawed.
 void initDataVariantsWithSizeHint(
-    DB::AggregatedDataVariants & result, DB::AggregatedDataVariants::Type method_chosen, const DB::Aggregator::Params & params)
+    DB::AggregatedDataVariants & result,
+    DB::AggregatedDataVariants::Type method_chosen,
+    const DB::Aggregator::Params & params,
+    bool may_freeze)
 {
     if (params.top_k)
     {
@@ -181,16 +185,16 @@ void initDataVariantsWithSizeHint(
     const auto max_threads = params.group_by_two_level_threshold != 0 ? std::max(params.max_threads, 1uz) : 1;
     if (auto hint = getSizeHint(stats_collecting_params, /*tables_cnt=*/max_threads))
     {
-        /// An engaged run starts single-level at the default size, ignoring the hint. Two-level
+        /// A table that may freeze starts single-level at the default size, ignoring the hint. Two-level
         /// is ruled out because a two-level table cannot freeze: the generic initialization
         /// below goes two-level once the sizes reach `group_by_two_level_threshold`, and sizes
         /// recorded by a run that ended large would make the next run unfreezable. The hint's
-        /// size is ignored because the freeze bounds make it worthless or harmful: an engaged
+        /// size is ignored because the freeze bounds make it worthless or harmful: such a
         /// table stays small enough that the rehash chain from the default size is trivial,
         /// while a pre-allocation at or above the byte bound would count as the table's
         /// footprint and freeze it at its first between-blocks check, after one block of keys.
         /// Ignoring the size keeps a warm run's freeze point identical to a cold run's.
-        if (params.enable_adaptive_aggregator)
+        if (may_freeze)
         {
             result.init(method_chosen);
         }
@@ -215,40 +219,43 @@ void initDataVariantsWithSizeHint(
     ProfileEvents::increment(ProfileEvents::AggregationHashTablesInitializedAsTwoLevel, result.isTwoLevel());
 }
 
-/// Collection and use of the statistics should be enabled. `verdict` is the adaptive verdict of the run (see
-/// `Aggregator::adaptiveStagingVerdict`), if it measured one.
+/// Stores what a run measured: the sizes of its tables `data_variants`, unless they are null, and its adaptive
+/// `verdict` (see `Aggregator::adaptiveStagingVerdict`), if it has one.
 void updateStatistics(
-    const DB::ManyAggregatedDataVariants & data_variants,
+    const DB::ManyAggregatedDataVariants * data_variants,
     std::optional<DB::Aggregator::AdaptiveStagingVerdict> verdict,
     const DB::StatsCollectingParams & params)
 {
-    if (!params.isCollectionAndUseEnabled())
+    if (!params.isCollectionAndUseEnabled() || (!data_variants && !verdict))
         return;
 
-    for (const auto & variants : data_variants)
-        if (variants->topKHeapEverRejected())
-            return;
+    if (data_variants)
+        for (const auto & variants : *data_variants)
+            if (variants->topKHeapEverRejected())
+                return;
 
-    std::vector<size_t> sizes(data_variants.size());
-    for (size_t i = 0; i < data_variants.size(); ++i)
-        sizes[i] = data_variants[i]->size();
-    const auto median_size = sizes.begin() + sizes.size() / 2; // not precisely though...
-    ::nth_element(sizes.begin(), median_size, sizes.end());
-    const auto sum_of_sizes = std::accumulate(sizes.begin(), sizes.end(), 0ull);
-    size_t sum_of_sizes_with_empty_string = 0;
-    for (const auto & variants : data_variants)
-        sum_of_sizes_with_empty_string += variants->sizeWithEmptyString();
-
-    /// A run carries the stored verdicts over and replaces only the one it measured itself, which is the
-    /// verdict of its own kind of run. So the runs that a verdict keeps off the adaptive path do not erase
-    /// it: runs of a kind marked repeat-dominated are not measured again until the entry is evicted.
+    /// A run carries the stored sizes and verdicts over and replaces only what it measured itself, of the verdicts
+    /// only that of its own kind of run. So the runs that start thawed because of a verdict do not erase it:
+    /// runs of a kind marked repeat-dominated are not measured again until the entry is evicted.
     auto & stats = DB::getHashTablesStatistics<DB::AggregationEntry>();
     DB::AggregationEntry entry;
     if (const auto prev = stats.getSizeHint(params))
         entry = *prev;
-    entry.sum_of_sizes = sum_of_sizes;
-    entry.median_size = *median_size;
-    entry.sum_of_sizes_with_empty_string = sum_of_sizes_with_empty_string;
+
+    if (data_variants)
+    {
+        std::vector<size_t> sizes(data_variants->size());
+        for (size_t i = 0; i < data_variants->size(); ++i)
+            sizes[i] = (*data_variants)[i]->size();
+        const auto median_size = sizes.begin() + sizes.size() / 2; // not precisely though...
+        ::nth_element(sizes.begin(), median_size, sizes.end());
+        entry.sum_of_sizes = std::accumulate(sizes.begin(), sizes.end(), 0ull);
+        entry.median_size = *median_size;
+        entry.sum_of_sizes_with_empty_string = 0;
+        for (const auto & variants : *data_variants)
+            entry.sum_of_sizes_with_empty_string += variants->sizeWithEmptyString();
+    }
+
     if (verdict)
         entry.adaptiveStagingRepeatDominated(verdict->lone_producer) = verdict->repeat_dominated;
     stats.update(entry, params);
@@ -1259,7 +1266,7 @@ void Aggregator::executeOnBlockSmall(
     if (result.empty())
     {
         if (method_chosen_for_in_order != AggregatedDataVariants::Type::without_key)
-            initDataVariantsWithSizeHint(result, method_chosen_for_in_order, params);
+            initDataVariantsWithSizeHint(result, method_chosen_for_in_order, params, /*may_freeze=*/false);
         else
             result.init(method_chosen_for_in_order);
 
@@ -1284,7 +1291,7 @@ void Aggregator::mergeOnBlockSmall(
     /// How to perform the aggregation?
     if (result.empty())
     {
-        initDataVariantsWithSizeHint(result, method_chosen_for_in_order, params);
+        initDataVariantsWithSizeHint(result, method_chosen_for_in_order, params, /*may_freeze=*/false);
         result.keys_size = params.keys_size;
         result.key_sizes = key_sizes;
     }
@@ -3281,7 +3288,7 @@ bool Aggregator::executeOnBlock(Columns columns,
     /// How to perform the aggregation?
     if (result.empty())
     {
-        initDataVariantsWithSizeHint(result, method_chosen, params);
+        initDataVariantsWithSizeHint(result, method_chosen, params, /*may_freeze=*/adaptive && !adaptive->isBaseline());
         result.keys_size = params.keys_size;
         result.key_sizes = key_sizes;
         LOG_TRACE(log, "Aggregation method: {}", result.getMethodName());
@@ -6980,8 +6987,13 @@ ManyAggregatedDataVariants Aggregator::prepareVariantsToMerge(
 
     LOG_TRACE(log, "Merging aggregated data");
 
+    /// `data_variants` lacks the tables that producers wrote to disk, so its sizes are not those of the run once
+    /// there are any.
+    const bool has_all_tables = !adaptive_session || !adaptive_session->has_spilled_tables;
     updateStatistics(
-        data_variants, adaptive_session ? adaptiveStagingVerdict(*adaptive_session) : std::nullopt, params.stats_collecting_params);
+        has_all_tables ? &data_variants : nullptr,
+        adaptive_session ? adaptiveStagingVerdict(*adaptive_session) : std::nullopt,
+        params.stats_collecting_params);
 
     ManyAggregatedDataVariants non_empty_data;
     non_empty_data.reserve(data_variants.size());
