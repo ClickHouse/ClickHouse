@@ -129,6 +129,25 @@ void NativeReader::resetParser()
     use_index = false;
 }
 
+/// A `Variant` element is named by its type, so the stream name of a path in a nested type can be as long as the type.
+/// A stream whose column name and path names exceed 1 KiB in total is read without a size hint.
+static bool hasLongStreamName(const NameAndTypePair & column, const ISerialization::SubstreamPath & path)
+{
+    static constexpr size_t max_names_size = 1024;
+
+    size_t names_size = column.name.size();
+    if (names_size > max_names_size)
+        return true;
+
+    for (const auto & substream : path)
+    {
+        names_size += substream.name_of_substream.size() + substream.variant_element_name.size() + substream.object_path_name.size();
+        if (names_size > max_names_size)
+            return true;
+    }
+    return false;
+}
+
 void NativeReader::readData(
     const ISerialization & serialization,
     IColumn & column,
@@ -148,12 +167,16 @@ void NativeReader::readData(
     {
         settings.get_avg_value_size_hint_callback = [&](const ISerialization::SubstreamPath & substream_path) -> double
         {
+            if (hasLongStreamName(*name_and_type, substream_path))
+                return 0.0;
             auto stream_name = ISerialization::getFileNameForStream(*name_and_type, substream_path, {});
             return (*avg_value_size_hints_)[stream_name];
         };
 
         settings.update_avg_value_size_hint_callback = [&](const ISerialization::SubstreamPath & substream_path, const IColumn & column_)
         {
+            if (hasLongStreamName(*name_and_type, substream_path))
+                return;
             auto stream_name = ISerialization::getFileNameForStream(*name_and_type, substream_path, {});
             IDataType::updateAvgValueSizeHint(column_, (*avg_value_size_hints_)[stream_name]);
         };
@@ -444,7 +467,8 @@ Block NativeReader::read()
                         header_column.type,
                         {.null_as_default = format_settings && format_settings->null_as_default,
                          .tuple_elements_by_name = false,
-                         .allow_types_conversion = format_settings && format_settings->native.allow_types_conversion},
+                         .allow_types_conversion = format_settings && format_settings->native.allow_types_conversion,
+                         .check_conversion_from_numbers_to_enum = format_settings && format_settings->check_conversion_from_numbers_to_enum},
                         *header_position,
                         block_missing_values);
                 }

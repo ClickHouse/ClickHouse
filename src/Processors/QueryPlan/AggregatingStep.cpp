@@ -78,10 +78,11 @@ namespace QueryPlanSerializationSetting
     extern const QueryPlanSerializationSettingsUInt64 adaptive_aggregator_freeze_threshold;
     extern const QueryPlanSerializationSettingsUInt64 adaptive_aggregator_freeze_threshold_bytes;
     extern const QueryPlanSerializationSettingsBool adaptive_aggregator_disable_thaw;
-    extern const QueryPlanSerializationSettingsBool adaptive_aggregator_combine_arg_min_max;
+    extern const QueryPlanSerializationSettingsBool adaptive_aggregator_combine_rows;
     extern const QueryPlanSerializationSettingsBool serialize_string_in_memory_with_zero_byte;
     extern const QueryPlanSerializationSettingsBool enable_packed_string_keys_in_aggregation;
     extern const QueryPlanSerializationSettingsBool enable_fixed_and_packed_string_keys_in_aggregation;
+    extern const QueryPlanSerializationSettingsBool enable_nullable_fixed_and_packed_string_keys_in_aggregation;
     extern const QueryPlanSerializationSettingsBool use_aggregation_memory_tracker;
 }
 
@@ -125,18 +126,22 @@ static ITransformingStep::Traits getTraits(bool should_produce_results_in_order_
 }
 
 /// Whether `AggregatedDataVariants::chooseMethod` picks a method that `is_method` accepts for `keys`.
-/// A key that is not in `header` counts as a match: its type, and with it the method, is unknown.
+/// `is_method` gets the method and whether one of the keys is nullable. A key that is not in `header` counts
+/// as a match: its type, and with it the method, is unknown.
 template <typename IsMethod>
 static bool keysCanChooseMethod(const Block & header, const Names & keys, IsMethod && is_method)
 {
+    bool has_nullable_key = false;
     for (const auto & key : keys)
     {
-        if (!header.has(key))
+        const auto * column = header.findByName(key);
+        if (!column)
             return true;
+        has_nullable_key |= isNullableOrLowCardinalityNullable(column->type);
     }
 
     Sizes key_sizes;
-    return is_method(AggregatedDataVariants::chooseMethod(header, keys, key_sizes));
+    return is_method(AggregatedDataVariants::chooseMethod(header, keys, key_sizes), has_nullable_key);
 }
 
 template <typename IsMethod>
@@ -159,7 +164,22 @@ static bool aggregationCanChooseMethod(
 bool aggregationCanUseFixedAndPackedStringKeys(
     const Block & header, const Names & keys, const GroupingSetsParamsList & grouping_sets_params)
 {
-    return aggregationCanChooseMethod(header, keys, grouping_sets_params, AggregatedDataVariants::isKeysAndPackedString);
+    return aggregationCanChooseMethod(
+        header,
+        keys,
+        grouping_sets_params,
+        [](AggregatedDataVariants::Type type, bool) { return AggregatedDataVariants::isKeysAndPackedString(type); });
+}
+
+bool aggregationCanUseFixedAndPackedStringKeysWithNullableKey(
+    const Block & header, const Names & keys, const GroupingSetsParamsList & grouping_sets_params)
+{
+    return aggregationCanChooseMethod(
+        header,
+        keys,
+        grouping_sets_params,
+        [](AggregatedDataVariants::Type type, bool has_nullable_key)
+        { return has_nullable_key && AggregatedDataVariants::isKeysAndPackedString(type); });
 }
 
 bool aggregationCanUseSerializedKeys(const Block & header, const Names & keys, const GroupingSetsParamsList & grouping_sets_params)
@@ -168,7 +188,7 @@ bool aggregationCanUseSerializedKeys(const Block & header, const Names & keys, c
         header,
         keys,
         grouping_sets_params,
-        [](AggregatedDataVariants::Type type)
+        [](AggregatedDataVariants::Type type, bool)
         {
             return AggregatedDataVariants::isSerialized(type) || AggregatedDataVariants::isKeysAndPackedString(type);
         });
@@ -504,7 +524,7 @@ const char * AggregatingStep::adaptiveAggregatorRejectionReason(const QueryPipel
     /// `Aggregator::adaptiveStagingVerdict`): freezing cannot pay for this query, so do not engage it again.
     /// The verdict lives in the hash-table statistics; a run without it takes the ordinary path with the
     /// statistics-driven initialization, exactly as if the feature were off. A run that may not thaw does not
-    /// ask: the verdict is the thaw's. A run with the top-K pruning asks for the verdict of its own runs,
+    /// ask: the verdict is the thaw's. A run with the top-K pruning by a count asks for the verdict of its own runs,
     /// because it keeps its statistics apart from those of the query without its `LIMIT` (see
     /// `setAggregationHashTableCacheKeys`). A run with one stream, which has a lone producer, and a run with
     /// several ask for the verdict of their own kind, because the two thaw by different bounds (see
@@ -1136,8 +1156,11 @@ void AggregatingStep::describeActions(FormatSettings & settings) const
     }
     settings.out << prefix << "Skip merging: " << skip_merging << '\n';
 
+    /// The key of a `min` rank is inverted, so its top-K is descending by the key and ascending by the `min`.
+    const bool bucket_top_k_sort_ascending
+        = params.bucket_top_k_ascending || params.bucket_top_k_extremum == Aggregator::Params::BucketTopKExtremum::Min;
     if (params.bucket_top_k)
-        settings.out << prefix << "Bucket top-K: " << params.bucket_top_k << (params.bucket_top_k_ascending ? " ascending" : " descending")
+        settings.out << prefix << "Bucket top-K: " << params.bucket_top_k << (bucket_top_k_sort_ascending ? " ascending" : " descending")
                      << '\n';
 
     if (params.result_bucket_top_k)
@@ -1163,7 +1186,8 @@ void AggregatingStep::describeActions(JSONBuilder::JSONMap & map) const
     {
         auto bucket_top_k_map = std::make_unique<JSONBuilder::JSONMap>();
         bucket_top_k_map->add("Limit", params.bucket_top_k);
-        bucket_top_k_map->add("Ascending", params.bucket_top_k_ascending);
+        bucket_top_k_map->add(
+            "Ascending", params.bucket_top_k_ascending || params.bucket_top_k_extremum == Aggregator::Params::BucketTopKExtremum::Min);
         map.add("Bucket Top-K", std::move(bucket_top_k_map));
     }
     if (params.result_bucket_top_k)
@@ -1454,9 +1478,9 @@ void AggregatingStep::serializeSettings(QueryPlanSerializationSettings & setting
 
     /// The same for a name of a later version. A peer that predates it stages every missed row, which changes
     /// only the speed and the memory of the aggregation.
-    if (version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ADAPTIVE_AGGREGATOR_COMBINE_ARG_MIN_MAX)
-        settings[QueryPlanSerializationSetting::adaptive_aggregator_combine_arg_min_max]
-            = params.adaptive_aggregator_combine_arg_min_max;
+    if (version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ADAPTIVE_AGGREGATOR_COMBINE_ROWS)
+        settings[QueryPlanSerializationSetting::adaptive_aggregator_combine_rows]
+            = params.adaptive_aggregator_combine_rows;
 
     settings[QueryPlanSerializationSetting::use_aggregation_memory_tracker] = params.use_aggregation_memory_tracker;
 
@@ -1491,6 +1515,13 @@ void AggregatingStep::serializeSettings(QueryPlanSerializationSettings & setting
             || params.group_by_two_level_threshold != 0 || params.group_by_two_level_threshold_bytes != 0)
         && aggregationCanUseFixedAndPackedStringKeys(*input_headers.front(), params.keys, grouping_sets_params))
         settings[QueryPlanSerializationSetting::enable_fixed_and_packed_string_keys_in_aggregation] = true;
+
+    /// The same for nullable keys, which the plan default `false` keeps on `nullable_prealloc_serialized`.
+    if (params.enable_fixed_and_packed_string_keys && params.enable_nullable_fixed_and_packed_string_keys
+        && (version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_NULLABLE_FIXED_AND_PACKED_STRING_KEYS_SETTING
+            || params.group_by_two_level_threshold != 0 || params.group_by_two_level_threshold_bytes != 0)
+        && aggregationCanUseFixedAndPackedStringKeysWithNullableKey(*input_headers.front(), params.keys, grouping_sets_params))
+        settings[QueryPlanSerializationSetting::enable_nullable_fixed_and_packed_string_keys_in_aggregation] = true;
 }
 
 void AggregatingStep::serialize(Serialization & ctx) const
@@ -1773,10 +1804,12 @@ QueryPlanStepPtr AggregatingStep::deserialize(Deserialization & ctx)
         ctx.settings[QueryPlanSerializationSetting::adaptive_aggregator_freeze_threshold],
         ctx.settings[QueryPlanSerializationSetting::adaptive_aggregator_freeze_threshold_bytes],
         ctx.settings[QueryPlanSerializationSetting::adaptive_aggregator_disable_thaw],
-        ctx.settings[QueryPlanSerializationSetting::adaptive_aggregator_combine_arg_min_max],
+        ctx.settings[QueryPlanSerializationSetting::adaptive_aggregator_combine_rows],
         ctx.settings[QueryPlanSerializationSetting::use_aggregation_memory_tracker]};
 
     params.top_k = std::move(top_k);
+    params.enable_nullable_fixed_and_packed_string_keys
+        = ctx.settings[QueryPlanSerializationSetting::enable_nullable_fixed_and_packed_string_keys_in_aggregation];
 
     auto aggregating_step = std::make_unique<AggregatingStep>(
         ctx.input_headers.front(),
