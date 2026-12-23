@@ -158,10 +158,15 @@ std::optional<size_t> getParameterIndex(const ASTPtr & node, const std::unordere
     return it->second;
 }
 
-std::vector<ArgumentKind> getParameterKinds(const ASTCreateTypeQuery & create, size_t depth);
+/// The kinds of the parameters of the user-defined types already computed during one traversal, by type name.
+/// A definition can refer to the same type many times, and so can the definitions of the types it refers to:
+/// without the cache the work would grow exponentially with the depth of such references.
+using ParameterKindsCache = std::unordered_map<String, std::vector<ArgumentKind>>;
+
+std::vector<ArgumentKind> getParameterKinds(const ASTCreateTypeQuery & create, size_t depth, ParameterKindsCache & cache);
 
 /// The kinds of the `arguments` of the type `family_name`, built-in or user-defined.
-std::vector<ArgumentKind> getArgumentKinds(const String & family_name, const ASTPtr & arguments, size_t depth)
+std::vector<ArgumentKind> getArgumentKinds(const String & family_name, const ASTPtr & arguments, size_t depth, ParameterKindsCache & cache)
 {
     size_t num_arguments = arguments ? arguments->children.size() : 0;
     std::vector<ArgumentKind> kinds(num_arguments, ArgumentKind::Type);
@@ -180,37 +185,66 @@ std::vector<ArgumentKind> getArgumentKinds(const String & family_name, const AST
     /// parameters: `sum` in `GenericAgg(sum, UInt64)` for `GenericAgg(F, T) AS AggregateFunction(F, T)` is not a type.
     if (depth >= max_user_defined_type_nesting)
         return kinds;
-    auto create_query = UserDefinedTypeFactory::instance().tryGet(family_name);
-    if (!create_query)
-        return kinds;
-    const auto * create = create_query->as<ASTCreateTypeQuery>();
-    if (!create)
-        return kinds;
 
-    auto parameter_kinds = getParameterKinds(*create, depth + 1);
+    auto cached = cache.find(family_name);
+    if (cached == cache.end())
+    {
+        auto create_query = UserDefinedTypeFactory::instance().tryGet(family_name);
+        if (!create_query)
+            return kinds;
+        const auto * create = create_query->as<ASTCreateTypeQuery>();
+        if (!create)
+            return kinds;
+        auto computed = getParameterKinds(*create, depth + 1, cache);
+        cached = cache.emplace(family_name, std::move(computed)).first;
+    }
+
+    const auto & parameter_kinds = cached->second;
     for (size_t i = 0; i < num_arguments && i < parameter_kinds.size(); ++i)
         kinds[i] = parameter_kinds[i];
     return kinds;
 }
 
-/// Finds the parameters of a definition that are used in positions not holding types (see `ArgumentKind`).
+/// How the parameters of a definition are used, collected by `markParameterKinds`.
+struct ParameterUses
+{
+    explicit ParameterUses(size_t num_parameters)
+        : as_type(num_parameters), as_non_type(num_parameters), as_maybe_type(num_parameters)
+    {
+    }
+
+    std::vector<bool> as_type;
+    std::vector<bool> as_non_type;
+    std::vector<bool> as_maybe_type;
+};
+
+/// Finds how the parameters of a definition are used: in positions holding types or not (see `ArgumentKind`).
+/// `node` is in a position holding a type, or a part of such a type.
 void markParameterKinds(
     const ASTPtr & node,
     const std::unordered_map<String, size_t> & parameter_indexes,
-    std::vector<ArgumentKind> & kinds,
-    size_t depth)
+    ParameterUses & uses,
+    size_t depth,
+    ParameterKindsCache & cache)
 {
     if (!node)
         return;
+
+    if (auto index = getParameterIndex(node, parameter_indexes))
+    {
+        uses.as_type[*index] = true;
+        return;
+    }
 
     auto mark = [&](const ASTPtr & argument, ArgumentKind kind)
     {
         auto index = getParameterIndex(argument, parameter_indexes);
         if (!index)
             return;
-        /// A parameter used both as a type and not as a type can not be instantiated anyway; the strongest kind wins.
-        if (kind == ArgumentKind::NonType || (kind == ArgumentKind::MaybeType && kinds[*index] == ArgumentKind::Type))
-            kinds[*index] = kind;
+        if (kind == ArgumentKind::NonType)
+            uses.as_non_type[*index] = true;
+        else if (kind == ArgumentKind::MaybeType)
+            uses.as_maybe_type[*index] = true;
     };
 
     if (const auto * data_type = node->as<ASTDataType>())
@@ -222,7 +256,7 @@ void markParameterKinds(
         if (parameter_indexes.contains(data_type->name))
             return;
 
-        auto argument_kinds = getArgumentKinds(data_type->name, arguments, depth);
+        auto argument_kinds = getArgumentKinds(data_type->name, arguments, depth, cache);
 
         /// If the version of `AggregateFunction(V, F, T)` is a parameter, it may turn out to be a version and make the
         /// next argument the aggregate function.
@@ -233,10 +267,16 @@ void markParameterKinds(
         for (size_t i = 0; i < argument_kinds.size(); ++i)
         {
             const auto & argument = arguments->children[i];
-            if (argument_kinds[i] != ArgumentKind::Type)
-                mark(argument, argument_kinds[i]);
-            if (argument_kinds[i] != ArgumentKind::NonType)
-                markParameterKinds(argument, parameter_indexes, kinds, depth);
+            if (argument_kinds[i] == ArgumentKind::Type)
+                markParameterKinds(argument, parameter_indexes, uses, depth, cache);
+            else if (argument_kinds[i] == ArgumentKind::NonType)
+                mark(argument, ArgumentKind::NonType);
+            else
+            {
+                mark(argument, ArgumentKind::MaybeType);
+                if (!getParameterIndex(argument, parameter_indexes))
+                    markParameterKinds(argument, parameter_indexes, uses, depth, cache);
+            }
         }
         return;
     }
@@ -245,10 +285,10 @@ void markParameterKinds(
         return;
 
     for (const auto & child : node->children)
-        markParameterKinds(child, parameter_indexes, kinds, depth);
+        markParameterKinds(child, parameter_indexes, uses, depth, cache);
 }
 
-std::vector<ArgumentKind> getParameterKinds(const ASTCreateTypeQuery & create, size_t depth)
+std::vector<ArgumentKind> getParameterKinds(const ASTCreateTypeQuery & create, size_t depth, ParameterKindsCache & cache)
 {
     std::unordered_map<String, size_t> parameter_indexes;
     if (create.type_parameters)
@@ -264,7 +304,19 @@ std::vector<ArgumentKind> getParameterKinds(const ASTCreateTypeQuery & create, s
     if (parameter_indexes.size() != kinds.size())
         return kinds; /// Not distinct identifiers, rejected by `getParameterNames`.
 
-    markParameterKinds(create.base_type, parameter_indexes, kinds, depth);
+    ParameterUses uses(kinds.size());
+    markParameterKinds(create.base_type, parameter_indexes, uses, depth, cache);
+
+    /// Types and aggregate functions have separate namespaces, so a parameter can be used both as a type and as the
+    /// name of an aggregate function: `F` of `CREATE TYPE M(F) AS Tuple(AggregateFunction(F, UInt8), F)` instantiated
+    /// as `M(sum)` when there is a user-defined type `sum`. Such an argument is a type if it names one.
+    for (size_t i = 0; i < kinds.size(); ++i)
+    {
+        if (uses.as_maybe_type[i] || (uses.as_non_type[i] && uses.as_type[i]))
+            kinds[i] = ArgumentKind::MaybeType;
+        else if (uses.as_non_type[i])
+            kinds[i] = ArgumentKind::NonType;
+    }
     return kinds;
 }
 
@@ -291,7 +343,7 @@ bool isKnownType(const ASTPtr & node)
 /// a user-defined type through its parameters), settings like `Dynamic(max_types = 10)`, `Enum` elements and the
 /// skipped paths of `JSON` are not types.
 template <typename Callback>
-void forEachTypeReference(const ASTPtr & node, Callback && callback)
+void forEachTypeReferenceImpl(const ASTPtr & node, Callback & callback, ParameterKindsCache & cache)
 {
     if (!node)
         return;
@@ -309,13 +361,13 @@ void forEachTypeReference(const ASTPtr & node, Callback && callback)
         if (!callback(TypeReference{.name = data_type->name, .num_arguments = num_arguments, .node = node, .arguments = arguments}))
             return;
 
-        auto argument_kinds = getArgumentKinds(data_type->name, arguments, 0);
+        auto argument_kinds = getArgumentKinds(data_type->name, arguments, 0, cache);
         for (size_t i = 0; i < num_arguments; ++i)
         {
             const auto & argument = arguments->children[i];
             if (argument_kinds[i] == ArgumentKind::Type
                 || (argument_kinds[i] == ArgumentKind::MaybeType && isKnownType(argument)))
-                forEachTypeReference(argument, callback);
+                forEachTypeReferenceImpl(argument, callback, cache);
         }
         return;
     }
@@ -323,12 +375,12 @@ void forEachTypeReference(const ASTPtr & node, Callback && callback)
     /// A `JSON` argument: only the type of a typed path (`a.b UInt32`) is a type.
     if (const auto * object_argument = node->as<ASTObjectTypeArgument>())
     {
-        forEachTypeReference(object_argument->path_with_type, callback);
+        forEachTypeReferenceImpl(object_argument->path_with_type, callback, cache);
         return;
     }
     if (const auto * typed_path = node->as<ASTObjectTypedPathArgument>())
     {
-        forEachTypeReference(typed_path->type, callback);
+        forEachTypeReferenceImpl(typed_path->type, callback, cache);
         return;
     }
 
@@ -339,7 +391,14 @@ void forEachTypeReference(const ASTPtr & node, Callback && callback)
 
     /// Other nodes (e.g. the name-type pairs of `Nested`): only descend.
     for (const auto & child : node->children)
-        forEachTypeReference(child, callback);
+        forEachTypeReferenceImpl(child, callback, cache);
+}
+
+template <typename Callback>
+void forEachTypeReference(const ASTPtr & node, Callback && callback)
+{
+    ParameterKindsCache cache;
+    forEachTypeReferenceImpl(node, callback, cache);
 }
 
 /// Checks that every type the definition refers to exists and is used with a valid number of arguments,
