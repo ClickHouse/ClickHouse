@@ -34,8 +34,8 @@ ENGINE = MergeTree
 ORDER BY id
 SETTINGS allow_experimental_text_index_phrase_search = 1, index_granularity = 1000;
 
--- 40000 rows span three 16384-row chunks of phrase results, which 1000-row granules do not align with.
--- Rows 16383 and 32767 end a chunk with 'alpha beta', rows 16384 and 32768 start one with 'go go go'.
+-- 160000 rows span three 65536-row chunks of phrase results, which 1000-row granules do not align with.
+-- Rows 65535 and 131071 end a chunk with 'alpha beta', rows 65536 and 131072 start one with 'go go go'.
 INSERT INTO tab_ref SELECT number, multiIf(
     number % 8 = 0, 'go go go',
     number % 8 = 1, 'beta alpha',
@@ -45,12 +45,12 @@ INSERT INTO tab_ref SELECT number, multiIf(
     number % 8 = 5, 'delta',
     number % 8 = 6, 'delta epsilon',
     'alpha beta'), if(number % 5 = 0, 'alpha beta', 'beta alpha')
-FROM numbers(40000);
+FROM numbers(160000);
 -- Postings embedded in the dictionary (3 rows) and raw (7 and 10 rows).
-INSERT INTO tab_ref SELECT 40000 + number, if(number < 3, 'rare word', 'common word'), 'none' FROM numbers(10);
+INSERT INTO tab_ref SELECT 160000 + number, if(number < 3, 'rare word', 'common word'), 'none' FROM numbers(10);
 
-INSERT INTO tab SELECT * FROM tab_ref WHERE id < 40000;
-INSERT INTO tab SELECT * FROM tab_ref WHERE id >= 40000;
+INSERT INTO tab SELECT * FROM tab_ref WHERE id < 160000;
+INSERT INTO tab SELECT * FROM tab_ref WHERE id >= 160000;
 
 SELECT '-- the count step is used';
 SELECT count() FROM (EXPLAIN SELECT count() FROM tab WHERE hasPhrase(text, 'alpha beta'))
@@ -68,7 +68,7 @@ SELECT '-- two tokens, matches at the chunk borders';
 SELECT count() FROM tab WHERE hasPhrase(text, 'alpha beta');
 SELECT count() FROM tab WHERE hasPhrase(text, 'alpha beta') SETTINGS query_plan_optimize_count_from_text_index = 0;
 SELECT count() FROM tab_ref WHERE hasPhrase(text, 'alpha beta');
--- With four streams the 40000-row part is cut into three slices at the chunk borders.
+-- With four streams the 160000-row part is cut into three slices at the chunk borders.
 SELECT count() FROM tab WHERE hasPhrase(text, 'alpha beta') SETTINGS max_threads = 4;
 
 SELECT '-- reversed order';
@@ -137,8 +137,10 @@ SELECT count() FROM tab WHERE hasPhrase(text, 'alpha beta');
 SELECT count() FROM tab WHERE hasPhrase(text, 'alpha beta') SETTINGS query_plan_optimize_count_from_text_index = 0;
 SELECT count() FROM tab_ref WHERE hasPhrase(text, 'alpha beta');
 
-SELECT '-- one part of more rows than a slice of 1048576 rows, counted by several streams';
--- The slices hold whole chunks and their number is a multiple of max_threads; every row holds one of the phrases.
+SELECT '-- one part counted in slices by several streams';
+-- 400000 rows are 7 chunks, so 3, 4 and 7 streams cut the part into as many slices of whole chunks.
+-- A part gets one slice per stream up to twice as many 1048576-row slices as streams, so more rows test nothing more.
+-- Every row holds one of the phrases.
 CREATE TABLE tab_large
 (
     id UInt32,
@@ -148,7 +150,7 @@ CREATE TABLE tab_large
 ENGINE = MergeTree
 ORDER BY id
 SETTINGS allow_experimental_text_index_phrase_search = 1;
-INSERT INTO tab_large SELECT number, if(number % 3 = 0, 'alpha beta', 'beta alpha') FROM numbers(1200000)
+INSERT INTO tab_large SELECT number, if(number % 3 = 0, 'alpha beta', 'beta alpha') FROM numbers(400000)
 SETTINGS max_insert_block_size = 2000000, min_insert_block_size_rows = 2000000, min_insert_block_size_bytes = 0;
 SELECT count() FROM tab_large WHERE hasPhrase(text, 'alpha beta') SETTINGS max_threads = 4;
 SELECT count() FROM tab_large WHERE hasPhrase(text, 'alpha beta') SETTINGS query_plan_optimize_count_from_text_index = 0;

@@ -259,6 +259,12 @@ void StorageMaterializedPostgreSQL::set(StoragePtr nested_storage)
 void StorageMaterializedPostgreSQL::shutdown(bool)
 {
     stopBackgroundWrites();
+    {
+        std::lock_guard lock(replication_handler_mutex);
+        /// An earlier drop of this table has shut its nested table down, and another table can have that name now.
+        if (nested_table_id_to_drop)
+            return;
+    }
     auto nested = tryGetNested();
     if (nested)
         nested->shutdown();
@@ -279,15 +285,25 @@ void StorageMaterializedPostgreSQL::dropInnerTableIfAny(bool sync, ContextPtr lo
     if (is_materialized_postgresql_database)
         return;
 
+    StorageID nested_table_to_drop = StorageID::createEmpty();
     {
         std::lock_guard lock(replication_handler_mutex);
-        replication_handler->shutdownFinal();
-        replication_handler.reset();
+        /// Already reset if an earlier drop of this table failed while it dropped the nested table.
+        if (replication_handler)
+        {
+            replication_handler->shutdownFinal();
+            auto nested = tryGetNested();
+            nested_table_id_to_drop = nested ? nested->getStorageID() : StorageID::createEmpty();
+            replication_handler.reset();
+        }
+        if (nested_table_id_to_drop)
+            nested_table_to_drop = *nested_table_id_to_drop;
     }
 
-    auto nested_table = tryGetNested() != nullptr;
-    if (nested_table)
-        InterpreterDropQuery::executeDropQuery(ASTDropQuery::Kind::Drop, local_context, getNestedStorageID(), sync, /* ignore_sync_setting */ true);
+    /// Under the DDL guard of the nested table's name, the check of its UUID and the drop by name see the same table.
+    if (nested_table_to_drop)
+        InterpreterDropQuery::executeDropQuery(
+            ASTDropQuery::Kind::Drop, local_context, nested_table_to_drop, sync, /* ignore_sync_setting */ true, /* need_ddl_guard */ true);
 }
 
 
@@ -308,6 +324,12 @@ void StorageMaterializedPostgreSQL::checkTableSizeBelowDropLimit(ContextPtr quer
 bool StorageMaterializedPostgreSQL::needRewriteQueryWithFinal(const Names & column_names) const
 {
     return needRewriteQueryWithFinalForStorage(column_names, getNested());
+}
+
+
+NameSet StorageMaterializedPostgreSQL::getUnreadableColumns(const ContextPtr & /*query_context*/) const
+{
+    return {"_sign", "_version"};
 }
 
 
@@ -408,7 +430,7 @@ std::optional<UInt64> StorageMaterializedPostgreSQL::totalBytes(ContextPtr query
 void StorageMaterializedPostgreSQL::read(
         QueryPlan & query_plan,
         const Names & column_names,
-        const StorageSnapshotPtr & /*storage_snapshot*/,
+        const StorageSnapshotPtr & storage_snapshot,
         SelectQueryInfo & query_info,
         ContextPtr context_,
         QueryProcessingStage::Enum processed_stage,
@@ -417,7 +439,7 @@ void StorageMaterializedPostgreSQL::read(
 {
     auto nested_table = getNested();
 
-    readFinalFromNestedStorage(query_plan, nested_table, column_names,
+    readFinalFromNestedStorage(query_plan, nested_table, column_names, storage_snapshot,
             query_info, context_, processed_stage, max_block_size, num_streams);
 
     auto lock = lockForShare(context_->getCurrentQueryId(), context_->getSettingsRef()[Setting::lock_acquire_timeout]);
@@ -479,7 +501,7 @@ void StorageMaterializedPostgreSQL::restoreDataFromBackup(
 
 
 boost::intrusive_ptr<ASTColumnDeclaration> StorageMaterializedPostgreSQL::getMaterializedColumnsDeclaration(
-        String name, String type, UInt64 default_value)
+        String name, const String & type, UInt64 default_value)
 {
     auto column_declaration = make_intrusive<ASTColumnDeclaration>();
 

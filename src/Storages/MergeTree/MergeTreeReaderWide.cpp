@@ -48,7 +48,7 @@ namespace ErrorCodes
 
 MergeTreeReaderWide::MergeTreeReaderWide(
     MergeTreeDataPartInfoForReaderPtr data_part_info_,
-    NamesAndTypesList columns_,
+    const NamesAndTypesList & columns_,
     const VirtualFields & virtual_fields_,
     const StorageSnapshotPtr & storage_snapshot_,
     const MergeTreeSettingsPtr & storage_settings_,
@@ -56,9 +56,9 @@ MergeTreeReaderWide::MergeTreeReaderWide(
     ColumnsCache * columns_cache_,
     MarkCache * mark_cache_,
     DeserializationPrefixesCache * deserialization_prefixes_cache_,
-    MarkRanges mark_ranges_,
-    MergeTreeReaderSettings settings_,
-    ValueSizeMap avg_value_size_hints_,
+    const MarkRanges & mark_ranges_,
+    const MergeTreeReaderSettings & settings_,
+    const ValueSizeMap & avg_value_size_hints_,
     const ReadBufferFromFileBase::ProfileCallback & profile_callback_,
     clockid_t clock_type_)
     : IMergeTreeReader(
@@ -199,7 +199,7 @@ void MergeTreeReaderWide::prefetchForColumns(
 
         try
         {
-            auto & cache = caches[columns_to_read[pos].getNameInStorage()];
+            auto & cache = caches[getNameOfSubstreamsCache(columns_to_read[pos])];
             prefetchForColumn(
                 priority, columns_to_read[pos], serializations[pos], from_mark, *continue_reading, cache);
         }
@@ -335,8 +335,9 @@ size_t MergeTreeReaderWide::readSegmentFromDisk(
 
         try
         {
-            auto & cache = caches[column_to_read.getNameInStorage()];
-            auto & deserialize_states_cache = deserialize_states_caches[column_to_read.getNameInStorage()];
+            const auto substreams_cache_name = getNameOfSubstreamsCache(column_to_read);
+            auto & cache = caches[substreams_cache_name];
+            auto & deserialize_states_cache = deserialize_states_caches[substreams_cache_name];
 
             readData(
                 column_to_read,
@@ -1494,8 +1495,9 @@ void MergeTreeReaderWide::deserializePrefixForAllColumnsImpl(size_t num_columns,
 
             try
             {
-                auto & cache = caches[columns_to_read[pos].getNameInStorage()];
-                auto & deserialize_states_cache = deserialize_states_caches[columns_to_read[pos].getNameInStorage()];
+                const auto substreams_cache_name = getNameOfSubstreamsCache(columns_to_read[pos]);
+                auto & cache = caches[substreams_cache_name];
+                auto & deserialize_states_cache = deserialize_states_caches[substreams_cache_name];
                 deserializePrefix(
                     serializations[pos],
                     columns_to_read[pos],
@@ -1535,7 +1537,7 @@ void MergeTreeReaderWide::deserializePrefixForAllColumnsWithPrefetch(size_t num_
         /// Resolved here, on the serial thread: the callback below runs on sibling prefix tasks, and
         /// a non-const lookup in `caches` can insert, so several of them looking the same key up at
         /// once would modify the map while the others read it.
-        auto * column_cache = &caches[name_and_type.getNameInStorage()];
+        auto * column_cache = &caches[getNameOfSubstreamsCache(name_and_type)];
         const auto * resolved_substreams = findResolvedSubstreams(name_and_type.name);
         return [&, column_cache, resolved_substreams](const ISerialization::SubstreamPath & substream_path)
         {

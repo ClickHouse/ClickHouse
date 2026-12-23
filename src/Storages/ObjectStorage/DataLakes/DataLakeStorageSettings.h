@@ -79,6 +79,10 @@ The period in milliseconds to asynchronously prefetch the latest metadata snapsh
     DECLARE(Bool, iceberg_use_version_hint, false, R"(
 Get latest metadata path from version-hint.text file.
 )", 0) \
+    DECLARE(Bool, delta_lake_read_through_object_storage, false, R"(
+Read the log of a Delta Lake table through the object storage of ClickHouse instead of the object store client of `delta-kernel-rs`.
+Only the reads of the table are affected: the writes still use the client of `delta-kernel-rs`.
+)", DATABASE_AND_TABLE_SETTING) \
     DECLARE(NonZeroUInt64, iceberg_format_version, 2, R"(
 Metadata format version.
 )", DATABASE_AND_TABLE_SETTING) \
@@ -182,6 +186,67 @@ Stored in the table definition, so it survives a server restart. Falls back to t
 Per-table counterpart of the query-level setting of the same name: max total number of rows of the data files merged by one compaction merge.
 Stored in the table definition, so it survives a server restart. Falls back to the query-level setting when not set explicitly.
 )", DATABASE_AND_TABLE_SETTING) \
+    DECLARE(NonZeroUInt64, iceberg_compaction_max_parsing_threads, 2, R"(
+Max number of threads that decode the input files of one background compaction merge of this Iceberg table. A merge is a background
+task and many merges can run at the same time, so a merge gets a small budget, not the budget of a query.
+)", DATABASE_AND_TABLE_SETTING) \
+    DECLARE(NonZeroUInt64, iceberg_compaction_max_download_threads, 4, R"(
+Max number of threads that prefetch the input files of one background compaction merge of this Iceberg table, for all its input files
+together. The default is the same as the default of `max_download_threads`.
+)", DATABASE_AND_TABLE_SETTING) \
+    DECLARE(NonZeroUInt64, iceberg_compaction_parquet_memory_high_watermark, 512_MiB, R"(
+Max memory of the Parquet readers of one background compaction merge of this Iceberg table, for all its input files together. A merge
+is a background task and many merges can run at the same time, so a merge gets a small budget, not the budget of a query. If the
+`SETTINGS` of the table have a lower `input_format_parquet_memory_high_watermark`, it is used. `input_format_parquet_memory_low_watermark`
+is limited to this value too.
+
+It is a soft limit: every reader of the merge can read at least one piece of its file, also above the limit. Thus the memory of a
+merge with many input files can be much larger than this value.
+)", DATABASE_AND_TABLE_SETTING) \
+    DECLARE(NonZeroUInt64, iceberg_compaction_parquet_row_group_size_bytes, 64_MiB, R"(
+Max size of a row group before compression, as `output_format_parquet_row_group_size_bytes`, in the Parquet files written by a background
+compaction merge of this Iceberg table. The writer of a merge keeps in memory the rows of the row group it collects and, with
+`output_format_parquet_parallel_encoding`, of several row groups being encoded, so the memory of a merge grows with this value.
+
+The size is chosen by priority:
+- When the table or its `DataLakeCatalog` database sets this setting, a merge uses it, also above `output_format_parquet_row_group_size_bytes`.
+- Else, when the server settings or the `SETTINGS` of the table set `output_format_parquet_row_group_size_bytes`, a merge uses it.
+- Else, a merge uses 64 MiB, the default of this setting.
+)", DATABASE_AND_TABLE_SETTING) \
+    DECLARE(Bool, iceberg_compaction_vertical_merge, true, R"(
+Allows a background compaction merge of this Iceberg table to use the vertical algorithm: the sorting key, the `sign`, `version` and
+`is_deleted` columns and the sources of the partition are merged first, and every other column is gathered separately in the order of
+the merged rows. It applies to sorted tables with Parquet data files in the `Ordinary`, `Replacing` and `Collapsing` modes, when a merge
+passes all `iceberg_compaction_vertical_merge_min_*_to_activate` thresholds.
+
+A vertical merge writes the output file one Parquet row group at a time, and each row group one column at a time: a gathered column is
+encoded into the output file as soon as it is gathered, so the merge keeps in memory one column of one row group instead of a block of every
+input. The size of a row group is `iceberg_compaction_parquet_row_group_size_bytes`, estimated from the uncompressed sizes of the column
+chunks in the Parquet footers of the input files, and at most `output_format_parquet_row_group_size` and
+`iceberg_compaction_vertical_merge_range_rows` rows.
+
+The merged sorting key and the sources of the rows for the whole merge are written to temporary storage. If their estimated size exceeds the
+remaining `max_temporary_data_on_disk_size` of the server or the unreserved space of the temporary volume, the merge is horizontal.
+)", DATABASE_AND_TABLE_SETTING) \
+    DECLARE(UInt64, iceberg_compaction_vertical_merge_min_rows_to_activate, 131072, R"(
+Minimal total number of rows of the input files of a compaction merge of this Iceberg table to use the vertical algorithm, see
+`iceberg_compaction_vertical_merge`.
+)", DATABASE_AND_TABLE_SETTING) \
+    DECLARE(UInt64, iceberg_compaction_vertical_merge_min_bytes_to_activate, 1_GiB, R"(
+Minimal total size of the input files of a compaction merge of this Iceberg table to use the vertical algorithm, see
+`iceberg_compaction_vertical_merge`. A smaller merge is horizontal and writes no temporary data.
+)", DATABASE_AND_TABLE_SETTING) \
+    DECLARE(UInt64, iceberg_compaction_vertical_merge_min_columns_to_activate, 11, R"(
+Minimal number of the gathered columns, which are not merged by the key, of a compaction merge of this Iceberg table to use the vertical
+algorithm, see `iceberg_compaction_vertical_merge`.
+)", DATABASE_AND_TABLE_SETTING) \
+    DECLARE(NonZeroUInt64, iceberg_compaction_vertical_merge_range_rows, 8388608, R"(
+The maximal number of input rows in one output row group of a vertical compaction merge of this Iceberg table, including the rows that the
+merge removes in the `Replacing` and `Collapsing` modes, see `iceberg_compaction_vertical_merge`. Every gathered column of a row group reads the
+inputs again from the page of the first row of the row group, so smaller row groups read and decompress more. A row group keeps in memory
+the numbers of the input rows it reads, 8 bytes per row, and the sources of its rows, 1 byte per row. The row group derived from
+`iceberg_compaction_parquet_row_group_size_bytes` is not smaller than `merge_max_block_size` rows.
+)", DATABASE_AND_TABLE_SETTING) \
     DECLARE(DatabaseDataLakeCatalogType, storage_catalog_type, DatabaseDataLakeCatalogType::NONE, "Catalog type", 0) \
     DECLARE(SecretString, storage_catalog_credential, "", "", 0)             \
     DECLARE(String, storage_auth_scope, "PRINCIPAL_ROLE:ALL", "Authorization scope for client credentials or token exchange", 0)             \
@@ -230,6 +295,13 @@ struct DataLakeStorageSettings
     static bool hasBuiltin(std::string_view name);
     /// Returns the canonical name of a setting given under one of its aliases.
     static std::string_view resolveName(std::string_view name);
+
+    /// Whether `name` is a deprecated setting that connected a table to a catalog. A table rejects these settings when
+    /// it gets its catalog (see `checkNoDeprecatedCatalogSettings`), so a `DataLakeCatalog` database does not give them.
+    static bool isDeprecatedCatalogSetting(std::string_view name);
+
+    /// Throws if one of the deprecated settings that connected a table to a catalog is set.
+    void checkNoDeprecatedCatalogSettings() const;
 
     void serialize(WriteBuffer & out) const;
     static DataLakeStorageSettings deserialize(ReadBuffer & in);
