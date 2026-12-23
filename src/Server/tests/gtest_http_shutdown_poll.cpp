@@ -8,7 +8,8 @@
 TEST(HTTPServerSession, ShutdownPollInterval)
 {
     int sockets[2];
-    ASSERT_EQ(::socketpair(AF_UNIX, SOCK_STREAM, 0, sockets), 0);
+    const int rc = ::socketpair(AF_UNIX, SOCK_STREAM, 0, sockets);
+    ASSERT_EQ(rc, 0);
     Poco::Net::StreamSocket client(new Poco::Net::StreamSocketImpl(sockets[0]));
     Poco::Net::StreamSocket server(new Poco::Net::StreamSocketImpl(sockets[1]));
 
@@ -32,7 +33,8 @@ TEST(HTTPServerSession, ShutdownPollInterval)
 TEST(HTTPServerSession, ZeroShutdownPollIntervalDisablesChecks)
 {
     int sockets[2];
-    ASSERT_EQ(::socketpair(AF_UNIX, SOCK_STREAM, 0, sockets), 0);
+    const int rc = ::socketpair(AF_UNIX, SOCK_STREAM, 0, sockets);
+    ASSERT_EQ(rc, 0);
     Poco::Net::StreamSocket client(new Poco::Net::StreamSocketImpl(sockets[0]));
     Poco::Net::StreamSocket server(new Poco::Net::StreamSocketImpl(sockets[1]));
 
