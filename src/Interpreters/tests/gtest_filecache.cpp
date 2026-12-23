@@ -6641,6 +6641,8 @@ DB::FileCacheSettings getSettingsForManyFileSegments()
 {
     DB::FileCacheSettings settings;
     settings[FileCacheSetting::path] = cache_base_path;
+    /// All file segments are held at once, which would not fit into the probationary queue of SLRU.
+    settings[FileCacheSetting::cache_policy] = FileCachePolicy::LRU;
     settings[FileCacheSetting::max_size] = 2 * MANY_FILE_SEGMENTS;
     settings[FileCacheSetting::max_elements] = 2 * MANY_FILE_SEGMENTS;
     settings[FileCacheSetting::max_file_segment_size] = 1;
