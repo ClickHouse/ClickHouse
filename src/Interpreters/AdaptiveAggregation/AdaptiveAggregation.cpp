@@ -349,6 +349,20 @@ bool Aggregator::adaptiveTableWorthSpilling(
 
 void Aggregator::freezeAdaptive(AggregatedDataVariants & result, AdaptiveAggregationProducer & adaptive) const
 {
+    /// A frozen table takes no more keys, so twice its cells shorten every probe of the frozen rows. The grown table stays
+    /// within the byte bound.
+    if (result.type == AggregatedDataVariants::Type::key64 && params.adaptive_aggregator_freeze_threshold_bytes
+        && 2 * result.hashTableBufferBytes() <= params.adaptive_aggregator_freeze_threshold_bytes)
+    {
+        /// The new cells belong to the table, while the freeze runs under the aggregator's tracker (see `executeOnBlock`).
+        std::optional<MemoryTrackerSwitcher> table_scope;
+        if (result.memory_tracker)
+            table_scope.emplace(result.memory_tracker.get());
+        auto & table = result.key64->data;
+        /// At the grower's maximum fill of a half, room for as many keys as the table has cells takes twice its cells.
+        table.reserve(table.getBufferSizeInCells());
+    }
+
     /// A table that was written to disk freezes again with the records and the bins it already has.
     if (!adaptive.partitions)
     {

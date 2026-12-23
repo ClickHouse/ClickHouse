@@ -1,0 +1,5 @@
+<test>
+    <!-- Half of the rows are of 8192 frequent keys and half of unique keys, so every frozen table of the adaptive
+         aggregator keeps probing. The frozen table of a `UInt64` key has twice the cells it froze with. -->
+    <query>SELECT if(number % 2 = 0, intHash64(number) % 8192, intHash64(number)) AS k, count() FROM numbers_mt(40000000) GROUP BY k SETTINGS max_threads = 4 FORMAT Null</query>
+</test>
