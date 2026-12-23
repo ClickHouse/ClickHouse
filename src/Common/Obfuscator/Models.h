@@ -966,8 +966,7 @@ private:
             }
             else
             {
-                /// The weight of `END` grows exponentially past the desired size and does not fit in `UInt64`:
-                /// draw the point in `double`, which keeps the relative weights of the buckets and of `END`.
+                /// The weight of `END` grows exponentially past the desired size and may not fit in `UInt64`.
                 const double point = static_cast<double>(random) * 0x1p-64 * (static_cast<double>(total) + end_weight);
                 if (!(point < static_cast<double>(total)))
                     return END;
