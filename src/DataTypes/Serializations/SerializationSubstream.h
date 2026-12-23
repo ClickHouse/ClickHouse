@@ -161,6 +161,8 @@ struct SerializationSubstream
         ObjectTypedSharedDataHeader,
         ObjectTypedSharedDataPathsData,
         ObjectTypedSharedDataPathsMarks,
+        /// The SHARED typed paths of Object stored in the streams of ordinary typed paths, each behind ObjectTypedPath.
+        ObjectTypedSharedDataPaths,
         /// A SHARED typed path of Object: the identity element of the resolved path, with no file of its own.
         ObjectTypedSharedDataPath,
         ObjectStructure,

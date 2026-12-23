@@ -157,7 +157,7 @@ HDFSClientParameters loadHDFSClientParameters(
     /// the server exported it to libhdfs3 for all clients. A relative path is relative to the working directory, or, if there is
     /// no such file, to the directory of the main configuration file.
     const auto global_context = Context::getGlobalContextInstance();
-    const Poco::Util::AbstractConfiguration & server_config = global_context ? global_context->getConfigRef() : config;
+    const Poco::Util::AbstractConfiguration & server_config = global_context ? global_context->getConfigRefSlow() : config;
     if (String file = server_config.getString("hdfs.libhdfs3_conf", ""); !file.empty())
     {
         if (fs::path(file).is_relative() && !fs::exists(file))

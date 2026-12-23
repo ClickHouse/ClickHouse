@@ -103,6 +103,18 @@ void CorrelatedSubtrees::assertEmpty(std::string_view reason) const
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Correlated subqueries {} are not supported", reason);
 }
 
+bool correlatedSubqueryInputIsAlwaysBuffered(const ContextPtr & context)
+{
+    auto buffers = [](const Settings & settings_to_check)
+    {
+        return settings_to_check[Setting::correlated_subqueries_use_in_memory_buffer]
+            && settings_to_check[Setting::correlated_subqueries_default_join_kind] == DecorrelationJoinKind::RIGHT
+            && !settings_to_check[Setting::make_distributed_plan];
+    };
+    return buffers(context->getSettingsRef())
+        && (!context->hasQueryContext() || buffers(context->getQueryContext()->getSettingsRef()));
+}
+
 namespace
 {
 
@@ -305,14 +317,14 @@ struct ExpressionRenaming
 };
 
 /// Builds accurateCastOrNull(node, 'TypeName'): NULL for values that do not convert exactly,
-/// the result type is Nullable(target_type).
+/// the result type is Nullable(target_type), with the storage type of a `SimpleAggregateFunction`.
 const ActionsDAG::Node & addAccurateCastOrNull(
     ActionsDAG & dag,
     const ActionsDAG::Node & node,
     const DataTypePtr & target_type,
     const ContextPtr & query_context)
 {
-    auto type_name = target_type->getName();
+    auto type_name = removeSimpleAggregateFunction(target_type, node.result_type)->getName();
     auto type_name_column = DataTypeString().createColumnConst(0, type_name);
     /// The name is prefixed to avoid a collision with a column of the subplan header.
     const auto & type_name_node = dag.addColumn(std::move(type_name_column), make_intrusive<DataTypeString>(), "__correlated_cast_type_" + type_name);
@@ -426,15 +438,7 @@ bool referencedInputUsesInMemoryBuffer(const DecorrelationContext & context)
 /// (`rand`) or fail for a source that cannot be cloned.
 bool referencedInputAlwaysUsesInMemoryBuffer(const DecorrelationContext & context)
 {
-    auto buffers = [](const Settings & settings_to_check)
-    {
-        return settings_to_check[Setting::correlated_subqueries_use_in_memory_buffer]
-            && settings_to_check[Setting::correlated_subqueries_default_join_kind] == DecorrelationJoinKind::RIGHT
-            && !settings_to_check[Setting::make_distributed_plan];
-    };
-    const auto top_level_context = context.planner_context->getQueryContext();
-    return buffers(top_level_context->getSettingsRef())
-        && (!top_level_context->hasQueryContext() || buffers(top_level_context->getQueryContext()->getSettingsRef()));
+    return correlatedSubqueryInputIsAlwaysBuffered(context.planner_context->getQueryContext());
 }
 
 /// The distinct values of the correlated columns in the outer plan (the domain of the correlated subquery),
@@ -640,10 +644,13 @@ QueryPlan addMissingCorrelatedGroupsToAggregateResult(DecorrelationContext & con
 /// Every correlated aggregate without keys must count: a missing row of any other one would change the input of an
 /// aggregate above it, which the restore would then evaluate over the wrong rows. The restore joins the groups with the
 /// domain of the outer rows, so the outer input must be buffered: a clone of the outer plan could read other rows.
-bool canRestoreEmptyGroupsOfScalarSubquery(const DecorrelationContext & context)
+/// The aggregate filled after the result join (`filled_after_result_join`) needs no restore join, so only the others need the buffer.
+bool canRestoreEmptyGroupsOfScalarSubquery(const DecorrelationContext & context, const QueryPlan::Node * filled_after_result_join)
 {
-    if (!referencedInputAlwaysUsesInMemoryBuffer(context))
+    const bool restore_reads_buffer = referencedInputAlwaysUsesInMemoryBuffer(context);
+    if (!restore_reads_buffer && !filled_after_result_join)
         return false;
+
     for (const auto & [node, is_correlated] : context.correlated_plan_steps)
     {
         const auto * aggregating_step = typeid_cast<const AggregatingStep *>(node->step.get());
@@ -651,7 +658,8 @@ bool canRestoreEmptyGroupsOfScalarSubquery(const DecorrelationContext & context)
             continue;
         const auto & params = aggregating_step->getAggregatorParameters();
         if (params.keys.empty() && !params.empty_result_for_aggregation_by_empty_set
-            && !std::ranges::all_of(params.aggregates, countsToDefaultOverEmptyInput))
+            && ((node != filled_after_result_join && !restore_reads_buffer)
+                || !std::ranges::all_of(params.aggregates, countsToDefaultOverEmptyInput)))
             return false;
     }
     return true;
@@ -729,6 +737,20 @@ void fillEmptyGroupAfterResultJoin(QueryPlan & query_plan, const CorrelatedSubqu
     auto step = std::make_unique<ExpressionStep>(query_plan.getCurrentHeader(), std::move(dag));
     step->setStepDescription("Fill the count of the empty correlated group");
     query_plan.addStep(std::move(step));
+}
+
+QueryPlan decorrelateQueryPlan(DecorrelationContext & context, QueryPlan::Node * node);
+
+/// An equality above a step that keeps a number of rows per evaluation (`LIMIT`, `OFFSET`) does not
+/// constrain the rows the step chooses from, so its equivalences must not be used below the step.
+QueryPlan decorrelateRowLimitingStepInput(DecorrelationContext & context, QueryPlan::Node * input)
+{
+    DecorrelationScope input_scope;
+    input_scope.identifiers_used_outside_equalities = context.scope_stack.back().identifiers_used_outside_equalities;
+    context.scope_stack.push_back(std::move(input_scope));
+    auto decorrelated_input = decorrelateQueryPlan(context, input);
+    context.scope_stack.pop_back();
+    return decorrelated_input;
 }
 
 QueryPlan decorrelateQueryPlan(
@@ -1325,27 +1347,24 @@ QueryPlan decorrelateQueryPlan(
         /// The correlated columns are hidden keys: the user's `max_rows_to_group_by` would count groups over all
         /// outer rows at once instead of within one evaluation of the subquery.
         /// Without user keys one evaluation has exactly one group, so the limit can never be exceeded there and is
-        /// dropped: a `LATERAL` subquery without `GROUP BY` must not throw or be truncated because of the outer rows.
+        /// dropped: a correlated subquery without `GROUP BY` must not throw or be truncated because of the outer rows.
         /// With a user `GROUP BY` the limit is not enforced per correlated-key partition. With `throw` it bounds the
         /// total number of groups of all evaluations, which can only throw earlier than a per-evaluation limit and
         /// never changes the result. `any` / `break` would silently drop groups of unrelated outer rows, so they are
         /// rejected.
-        if (context.correlated_subquery.kind == CorrelatedSubqueryKind::LATERAL_JOIN)
+        if (original_aggregator_params.keys.empty())
         {
-            if (original_aggregator_params.keys.empty())
-            {
-                new_aggregator_params.max_rows_to_group_by = 0;
-                new_aggregator_params.group_by_overflow_mode = OverflowMode::THROW;
-            }
-            else if (original_aggregator_params.max_rows_to_group_by != 0
-                && original_aggregator_params.group_by_overflow_mode != OverflowMode::THROW)
-            {
-                throw Exception(
-                    ErrorCodes::NOT_IMPLEMENTED,
-                    "`group_by_overflow_mode` other than `throw` with a nonzero `max_rows_to_group_by` is not supported "
-                    "for a `LATERAL` subquery with `GROUP BY`, because the limit cannot be applied within one evaluation "
-                    "of the subquery");
-            }
+            new_aggregator_params.max_rows_to_group_by = 0;
+            new_aggregator_params.group_by_overflow_mode = OverflowMode::THROW;
+        }
+        else if (original_aggregator_params.max_rows_to_group_by != 0
+            && original_aggregator_params.group_by_overflow_mode != OverflowMode::THROW)
+        {
+            throw Exception(
+                ErrorCodes::NOT_IMPLEMENTED,
+                "`group_by_overflow_mode` other than `throw` with a nonzero `max_rows_to_group_by` is not supported "
+                "for `GROUP BY` in a correlated subquery, because the limit cannot be applied within one evaluation "
+                "of the subquery");
         }
 
         auto result_step = std::make_unique<AggregatingStep>(
@@ -1420,7 +1439,7 @@ QueryPlan decorrelateQueryPlan(
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                 "Correlated subquery decorrelation does not support LIMIT ... WITH TIES");
 
-        auto decorrelated_query_plan = decorrelateQueryPlan(context, node->children.front());
+        auto decorrelated_query_plan = decorrelateRowLimitingStepInput(context, node->children.front());
         auto input_header = decorrelated_query_plan.getCurrentHeader();
 
         /// Convert `LIMIT N OFFSET M` into `LIMIT N OFFSET M BY correlated_columns`.
@@ -1446,7 +1465,7 @@ QueryPlan decorrelateQueryPlan(
     }
     if (auto * offset_step = typeid_cast<OffsetStep *>(node->step.get()))
     {
-        auto decorrelated_query_plan = decorrelateQueryPlan(context, node->children.front());
+        auto decorrelated_query_plan = decorrelateRowLimitingStepInput(context, node->children.front());
         auto input_header = decorrelated_query_plan.getCurrentHeader();
 
         /// A bare `OFFSET M` (without `LIMIT`) becomes `LIMIT <unbounded> OFFSET M BY correlated_columns`,
@@ -1984,7 +2003,9 @@ void addStepForResultRenaming(
     const auto & result_column = subquery_result_columns[0];
     auto expected_result_type = correlated_subquery.query_tree->getResultType();
     /// Scalar correlated subquery must return nullable result. See method `QueryNode::getResultType()` for details.
-    if (!expected_result_type->equals(*makeNullableOrLowCardinalityNullableSafe(result_column.type)))
+    const auto & result_type = result_column.type;
+    if (!expected_result_type->equals(*makeNullableOrLowCardinalityNullableSafe(
+            isNullableOrLowCardinalityNullable(result_type) ? result_type : removeSimpleAggregateFunction(result_type))))
         throw Exception(
             ErrorCodes::LOGICAL_ERROR,
             "Expected {} as correlated subquery result, but got {}",
@@ -2068,9 +2089,10 @@ void buildQueryPlanForCorrelatedSubquery(
                 .scope_stack = { DecorrelationScope{} }
             };
 
-            context.restores_empty_groups_of_scalar_subquery = canRestoreEmptyGroupsOfScalarSubquery(context);
+            const auto * counting_aggregate = findCountingAggregateOfScalarSubqueryResult(context);
+            context.restores_empty_groups_of_scalar_subquery = canRestoreEmptyGroupsOfScalarSubquery(context, counting_aggregate);
             if (context.restores_empty_groups_of_scalar_subquery)
-                context.aggregate_filled_after_result_join = findCountingAggregateOfScalarSubqueryResult(context);
+                context.aggregate_filled_after_result_join = counting_aggregate;
             auto decorrelated_plan = decorrelateQueryPlan(context, context.correlated_query_plan.getRootNode());
             buildRenamingForScalarSubquery(decorrelated_plan, correlated_subquery);
 

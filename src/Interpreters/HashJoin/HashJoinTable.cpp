@@ -1,11 +1,13 @@
 #include <Interpreters/HashJoin/HashJoinTable.h>
 
 #include <Columns/ColumnNullable.h>
+#include <Columns/ColumnsCommon.h>
 #include <Columns/ColumnsNumber.h>
 #include <Common/Exception.h>
 #include <Common/iota.h>
 #include <base/sanitizer_defs.h>
 #include <Functions/castTypeToEither.h>
+#include <Interpreters/RuntimeBloomFilterHash.h>
 #include <Interpreters/joinDispatch.h>
 #include <Processors/QueryPlan/RuntimeFilterLookup.h>
 
@@ -149,6 +151,63 @@ void insertKey(MutableColumns & columns, const KeyLayout & layout, std::string_v
     }
 }
 
+namespace
+{
+
+size_t
+countJoinedRows(std::optional<NullMapView> null_map, const JoinCommon::JoinMask & join_mask, const ScatteredBlock::Selector & selector)
+{
+    if (join_mask.getKind() == JoinCommon::JoinMask::Kind::AllFalse)
+        return 0;
+    if (join_mask.getKind() == JoinCommon::JoinMask::Kind::AllTrue)
+    {
+        if (!null_map)
+            return selector.size();
+        if (selector.isContinuousRange())
+        {
+            const auto [first, second] = selector.getRange();
+            return second - first - countBytesInFilter(null_map->data(), first, second);
+        }
+    }
+
+    size_t joined_rows = 0;
+    if (selector.isContinuousRange())
+    {
+        const auto [first, second] = selector.getRange();
+        for (size_t row = first; row < second; ++row)
+            joined_rows += !(null_map && (*null_map)[row]) && !join_mask.isRowFiltered(row);
+    }
+    else
+    {
+        for (const UInt64 row : selector.getIndexes().getData())
+            joined_rows += !(null_map && (*null_map)[row]) && !join_mask.isRowFiltered(row);
+    }
+    return joined_rows;
+}
+
+}
+
+ColumnsHashing::RowRange joinKeyRows(
+    std::optional<NullMapView> null_map,
+    const JoinCommon::JoinMask & join_mask,
+    const ScatteredBlock::Selector & selector,
+    bool count_asked_rows)
+{
+    if (selector.size() == 0)
+        return {.begin = 0, .end = 0};
+
+    const size_t begin = selector[0];
+    const size_t end = selector[selector.size() - 1] + 1;
+    const bool skips_rows = !selector.isContinuousRange() || join_mask.getKind() != JoinCommon::JoinMask::Kind::AllTrue
+        || (null_map && !memoryIsZero(null_map->data(), begin, end));
+    return {
+        .begin = begin,
+        .end = end,
+        .skips_rows = skips_rows,
+        .asks_few_rows
+        = skips_rows && count_asked_rows && ColumnsHashing::asksAboutFewRows(countJoinedRows(null_map, join_mask, selector), end - begin),
+    };
+}
 }
 
 void HashJoinTable::freezeForProbing()
@@ -190,6 +249,14 @@ size_t HashJoinTable::cellSize() const
     return std::visit(
         [&](const auto & maps_)
         { return maps_.visit(key_type, []<typename Table>(const std::shared_ptr<Table> &) { return sizeof(typename Table::cell_type); }); },
+        maps);
+}
+
+size_t HashJoinTable::mapKeySize() const
+{
+    return std::visit(
+        [&](const auto & maps_)
+        { return maps_.visit(key_type, []<typename Table>(const std::shared_ptr<Table> &) { return sizeof(typename Table::key_type); }); },
         maps);
 }
 
@@ -551,6 +618,156 @@ size_t HashJoinTable::halveBucket(size_t bucket)
 void HashJoinTable::releaseMaps()
 {
     std::visit([](auto & maps_) { maps_ = std::decay_t<decltype(maps_)>(); }, maps);
+}
+
+VectorWithMemoryTracking<std::pair<size_t, size_t>> HashJoinTable::getCellRanges(size_t keys_per_range) const
+{
+    chassert(keys_per_range);
+    VectorWithMemoryTracking<std::pair<size_t, size_t>> ranges;
+    size_t begin = 0;
+    size_t bucket_begin = 0;
+    size_t keys_until_split = keys_per_range;
+    auto split_bucket = [&](size_t offsets, size_t bucket_keys)
+    {
+        for (; keys_until_split < bucket_keys; keys_until_split += keys_per_range)
+        {
+            const size_t end = bucket_begin + static_cast<size_t>(UInt128(offsets) * keys_until_split / bucket_keys);
+            ranges.emplace_back(begin, end);
+            begin = end;
+        }
+        keys_until_split -= bucket_keys;
+        bucket_begin += offsets;
+    };
+
+    std::visit(
+        [&](const auto & maps_)
+        {
+            maps_.visit(
+                key_type,
+                [&]<typename Table>(const std::shared_ptr<Table> & map)
+                {
+                    if constexpr (is_partitioned_fixed_table<Table>)
+                        throw Exception(ErrorCodes::LOGICAL_ERROR, "A direct-addressed map of type {} has no bucket tables", key_type);
+                    else if (map)
+                        for (const auto & impl : map->impls)
+                            split_bucket(impl.getBufferSizeInCells() + 1, impl.size());
+                });
+        },
+        maps);
+
+    ranges.emplace_back(begin, bucket_begin);
+    return ranges;
+}
+
+HashJoinTable::KeyHashesWritten
+HashJoinTable::writeRuntimeBloomFilterHashes(size_t begin, size_t end, size_t key_position, std::span<UInt64> hashes) const
+{
+    return std::visit(
+        [&](const auto & typed_maps)
+        {
+            return dispatchType([&]<Type TYPE>()
+                                { return writeRuntimeBloomFilterHashesTyped<TYPE>(typed_maps, begin, end, key_position, hashes); });
+        },
+        maps);
+}
+
+template <HashJoinTable::Type TYPE, typename Maps>
+HashJoinTable::KeyHashesWritten HashJoinTable::writeRuntimeBloomFilterHashesTyped(
+    const Maps & typed_maps, size_t begin, size_t end, size_t key_position, std::span<UInt64> hashes) const
+{
+    using Map = JoinMapOf<TYPE, Maps>;
+    if constexpr (!canWriteRuntimeBloomFilterHashes(TYPE))
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot write runtime Bloom filter hashes of a join map of type {}", TYPE);
+    else
+    {
+        using KeyGetter = typename KeyGetterForType<TYPE, Map>::Type;
+        const auto & map_ptr = typed_maps.template mapOf<TYPE>();
+        if (!map_ptr)
+            return {.count = 0, .resume_offset = end};
+        const Map & map = *map_ptr;
+
+        auto walk = [&](auto && hash_of_key) ALWAYS_INLINE
+        {
+            size_t count = 0;
+            auto write_cell = [&](const auto & cell) ALWAYS_INLINE { hashes[count++] = hash_of_key(cell.getKey()); };
+
+            size_t bucket_begin = 0;
+            for (const auto & impl : map.impls)
+            {
+                const size_t bucket_end = bucket_begin + impl.getBufferSizeInCells() + 1;
+                const size_t local_end = std::min(end, bucket_end) - bucket_begin;
+                size_t offset = std::max(begin, bucket_begin) - bucket_begin;
+                /// An offset holds at most one cell, so a window of at most `hashes.size() - count` offsets cannot overflow `hashes`.
+                while (offset < local_end && count < hashes.size())
+                {
+                    const size_t window_end = std::min(local_end, offset + (hashes.size() - count));
+                    impl.forEachCellInOffsetRange(offset, window_end, write_cell);
+                    offset = window_end;
+                }
+                /// Skip unoccupied offsets so that `resume_offset` is `end` when every key fit.
+                for (; offset < local_end; ++offset)
+                {
+                    bool occupied = false;
+                    impl.forEachCellInOffsetRange(offset, offset + 1, [&](const auto &) { occupied = true; });
+                    if (occupied)
+                        return KeyHashesWritten{.count = count, .resume_offset = bucket_begin + offset};
+                }
+                if (end <= bucket_end)
+                    break;
+                bucket_begin = bucket_end;
+            }
+            return KeyHashesWritten{.count = count, .resume_offset = end};
+        };
+
+        if constexpr (detail::PacksKeysIntoBlob<KeyGetter>)
+        {
+            const auto order = KeyGetter::packedKeysOrder(key_sizes);
+            const size_t column_width = key_sizes[key_position];
+            size_t column_offset = 0;
+            size_t packed_size = 0;
+            for (size_t i = 0; i < key_sizes.size(); ++i)
+            {
+                const size_t slot = order ? (*order)[i] : i;
+                if (slot == key_position)
+                    column_offset = packed_size;
+                packed_size += key_sizes[slot];
+            }
+            if (packed_size > sizeof(typename Map::key_type))
+                throw Exception(
+                    ErrorCodes::LOGICAL_ERROR,
+                    "The join keys occupy {} bytes but the map key holds {}",
+                    packed_size,
+                    sizeof(typename Map::key_type));
+
+            return walk([&](const auto & key) ALWAYS_INLINE
+            {
+                const char * value = reinterpret_cast<const char *>(&key) + column_offset;
+                /// Common packed fields can skip the width switch in `RuntimeBloomFilterHash::ofBytes`.
+                if (column_width == sizeof(UInt64))
+                    return RuntimeBloomFilterHash::ofInteger<UInt64>(value);
+                if (column_width == sizeof(UInt32))
+                    return RuntimeBloomFilterHash::ofInteger<UInt32>(value);
+                return RuntimeBloomFilterHash::ofBytes(value, column_width);
+            });
+        }
+        else
+        {
+            chassert(key_sizes.size() == 1 && key_position == 0);
+
+            return walk([](const auto & key) ALWAYS_INLINE
+            {
+                using Key = std::remove_cvref_t<decltype(key)>;
+                if constexpr (isPackedStringType(TYPE))
+                    return RuntimeBloomFilterHash::ofPackedString(key);
+                else
+                {
+                    static_assert(std::is_same_v<Key, std::string_view> || (std::is_integral_v<Key> && sizeof(Key) <= sizeof(UInt64)));
+                    const std::string_view bytes = detail::keyBytes(key);
+                    return RuntimeBloomFilterHash::ofBytes(bytes.data(), bytes.size());
+                }
+            });
+        }
+    }
 }
 
 }

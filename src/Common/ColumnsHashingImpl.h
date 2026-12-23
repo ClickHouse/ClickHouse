@@ -8,7 +8,9 @@
 #include <Common/HashTable/HashTableKeyHolder.h>
 #include <Interpreters/KeysNullMap.h>
 #include <Common/HashTable/Prefetching.h>
+#include <base/getL2CacheSize.h>
 
+#include <algorithm>
 #include <cstring>
 #include <limits>
 
@@ -73,6 +75,10 @@ struct RowRange
     size_t end = std::numeric_limits<size_t>::max();
     /// Some rows of the range are never asked about (e.g. the rows with a NULL key), so no state hashes rows ahead of the asked ones.
     bool skips_rows = false;
+    /// Fewer than one row in `max_rows_per_asked_row` of the range is asked about, so chunked and ordered states pack per row.
+    bool asks_few_rows = false;
+    /// If known, which rows those are: the rows whose byte here is not zero (e.g. a null map).
+    const UInt8 * skipped_rows = nullptr;
 };
 
 /// The state type to build over a sub-range of a block. It differs from `State` only where `State` does
@@ -90,6 +96,68 @@ using SubRangeState = typename SubRangeStateOf<State>::Type;
 /// at least this many rows. It packs the rows of a shorter one one by one: the array would cost more to allocate and
 /// fill than the rows it saves packing.
 constexpr size_t min_rows_to_batch_pack_sub_range = 256;
+
+/// Byte budget of one packed or serialized key chunk, kept small enough to stay in L2 until its lookups.
+inline size_t maxBytesInKeyChunk()
+{
+    return std::clamp<size_t>(getL2CacheSize() / 8, 64 * 1024, 1024 * 1024);
+}
+
+/// The state type for a caller that asks about few of the rows of its block.
+template <typename State>
+struct SparseStateOf
+{
+    using Type = State;
+};
+
+template <typename State>
+using SparseState = typename SparseStateOf<State>::Type;
+
+/// Cache-chunked counterpart of a whole-block `State`; `key_bytes` is zero when `State` has none.
+template <typename State>
+struct ChunkedStateOf
+{
+    using Type = State;
+    static constexpr size_t key_bytes = 0;
+};
+
+template <typename State>
+using ChunkedState = typename ChunkedStateOf<State>::Type;
+
+template <typename State>
+bool keysOutgrowCache(size_t rows)
+{
+    return rows * ChunkedStateOf<State>::key_bytes > getL2CacheSize() / 2;
+}
+
+/// Below one asked row in this many, packing only the asked rows costs less than batch-packing the skipped ones too.
+constexpr size_t max_rows_per_asked_row = 6;
+
+inline bool asksAboutFewRows(size_t asked_rows, size_t rows)
+{
+    return asked_rows < rows / max_rows_per_asked_row;
+}
+
+/// Dispatches `run` on `SparseState<State>`, `ChunkedState<State>`, or `State`, passing `asks_few_rows`.
+/// Invokes `count_asked_rows` only when `skips_rows` holds and the count can change the choice.
+template <typename State, typename CountAskedRows, typename Run>
+ALWAYS_INLINE decltype(auto) withStateForAskedRows(size_t rows, bool skips_rows, CountAskedRows && count_asked_rows, Run && run)
+{
+    constexpr bool has_sparse_state = !std::is_same_v<SparseState<State>, State>;
+    constexpr bool has_chunked_state = !std::is_same_v<ChunkedState<State>, State>;
+    static_assert(!(has_sparse_state && has_chunked_state));
+    if constexpr (has_sparse_state)
+    {
+        if (skips_rows && asksAboutFewRows(count_asked_rows(), rows))
+            return run.template operator()<SparseState<State>>(true);
+    }
+    if constexpr (has_chunked_state)
+    {
+        if (keysOutgrowCache<State>(rows))
+            return run.template operator()<ChunkedState<State>>(skips_rows && asksAboutFewRows(count_asked_rows(), rows));
+    }
+    return run.template operator()<State>(false);
+}
 
 namespace columns_hashing_impl
 {
