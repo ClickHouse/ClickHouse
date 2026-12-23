@@ -1,0 +1,18 @@
+auto
+off
+auto
+-- small stream filter
+auto	200000	1999900000
+forced	200000	1999900000
+off	200000	1999900000
+-- default stream filter
+auto	200000	1999900000
+forced	200000	1999900000
+off	200000	1999900000
+-- filters left to the join, built, declined
+join_bloom_setting_default_auto	0	0	0
+join_bloom_setting_default_forced	1	1	0
+join_bloom_setting_default_off	0	0	0
+join_bloom_setting_small_auto	1	0	1
+join_bloom_setting_small_forced	1	1	0
+join_bloom_setting_small_off	0	0	0

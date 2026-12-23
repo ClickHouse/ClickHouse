@@ -20,6 +20,7 @@
 #include <Formats/FormatFilterInfo.h>
 #include <Common/Exception.h>
 #include <Common/WKB.h>
+#include <Common/checkStackSize.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesDecimal.h>
 #include <DataTypes/DataTypeArray.h>
@@ -582,7 +583,7 @@ void prepareColumnNullable(
     const ColumnNullable * column_nullable = assert_cast<const ColumnNullable *>(column.get());
     ColumnPtr nested_column = column_nullable->getNestedColumnPtr();
     DataTypePtr nested_type = assert_cast<const DataTypeNullable *>(type.get())->getNestedType();
-    const NullMap & null_map = column_nullable->getNullMapData();
+    std::optional<NullMapView> null_map = column_nullable->tryGetNullMapData();
 
     size_t child_states_begin = states.size();
     size_t child_schema_idx = schemas.size();
@@ -621,7 +622,10 @@ void prepareColumnNullable(
     for (size_t i = child_states_begin; i < states.size(); ++i)
     {
         auto & s = states[i];
-        updateRepDefLevelsAndFilterColumnForNullable(s, null_map);
+        if (null_map)
+            updateRepDefLevelsAndFilterColumnForNullable(s, *null_map);
+        else
+            updateDefLevelsForAlwaysPresentOptionalGroup(s);
     }
 }
 
@@ -653,7 +657,7 @@ std::optional<DataTypes> getFileLogicalTypeElementTypes(const DataTypeTuple & ty
                     "Cannot write column {} as Parquet `FILE` logical type: element `{}` must be an integer, got {}. "
                     "Disable the setting `output_format_parquet_write_file_logical_type` to write it as an ordinary group",
                     name, element_name, element_type->getName());
-            result.push_back(makeNullable(std::make_shared<DataTypeInt64>()));
+            result.push_back(makeNullable(make_intrusive<DataTypeInt64>()));
         }
         else
         {
@@ -662,7 +666,7 @@ std::optional<DataTypes> getFileLogicalTypeElementTypes(const DataTypeTuple & ty
                     "Cannot write column {} as Parquet `FILE` logical type: element `{}` must be a `String` or `FixedString`, got {}. "
                     "Disable the setting `output_format_parquet_write_file_logical_type` to write it as an ordinary group",
                     name, element_name, element_type->getName());
-            result.push_back(makeNullable(std::make_shared<DataTypeString>()));
+            result.push_back(makeNullable(make_intrusive<DataTypeString>()));
         }
     }
     return result;
@@ -962,10 +966,10 @@ void prepareColumnVariant(
 
     const size_t child_states_begin = states.size();
     preparePrimitiveColumn(
-        std::move(metadata), std::make_shared<DataTypeString>(), "metadata", blob_options, states, schemas, std::nullopt,
+        std::move(metadata), make_intrusive<DataTypeString>(), "metadata", blob_options, states, schemas, std::nullopt,
         Nested::concatenateName(column_path, "metadata"), iceberg_optionality);
     preparePrimitiveColumn(
-        std::move(value), std::make_shared<DataTypeString>(), "value", blob_options, states, schemas, std::nullopt,
+        std::move(value), make_intrusive<DataTypeString>(), "value", blob_options, states, schemas, std::nullopt,
         Nested::concatenateName(column_path, "value"), iceberg_optionality);
 
     for (size_t i = child_states_begin; i < states.size(); ++i)
@@ -981,6 +985,8 @@ void prepareColumnRecursive(
     ColumnChunkWriteStates & states, SchemaElements & schemas, const std::optional<ColumnNameToFieldId> & column_field_ids,
     const String & column_path, const IcebergOptionality & iceberg_optionality)
 {
+    checkStackSize();
+
     /// Remove const and sparse but leave LowCardinality as the encoder can directly use it for
     /// parquet dictionary-encoding.
     column = removeSpecialRepresentations(column)->convertToFullColumnIfConst();
@@ -1124,7 +1130,7 @@ static bool prepareGeoColumn(ColumnPtr & column, DataTypePtr & type)
             null_map->insertValue(0);
         }
         column = ColumnNullable::create(std::move(result), std::move(null_map));
-        type = std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>());
+        type = make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>());
         return true;
     }
 
@@ -1154,7 +1160,7 @@ static bool prepareGeoColumn(ColumnPtr & column, DataTypePtr & type)
         transformed_column->insert(transformed_field);
     }
     column = std::move(transformed_column);
-    type = std::make_shared<DataTypeString>();
+    type = make_intrusive<DataTypeString>();
     return true;
 }
 

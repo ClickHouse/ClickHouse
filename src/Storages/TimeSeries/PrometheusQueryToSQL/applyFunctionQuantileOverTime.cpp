@@ -105,13 +105,8 @@ SQLQueryPiece applyFunctionQuantileOverTime(
     res.end_time = end_time;
     res.step = step;
 
-    /// `quantile_over_time` always drops the metric name (PromQL: function outputs have no `__name__`). A scalar has no metric name.
-    if (from_scalar)
-        res.metric_name_dropped = true;
-    else
-        res = dropMetricName(std::move(res), context);
-
-    return res;
+    /// `quantile_over_time` always drops the metric name (PromQL: function outputs have no `__name__`).
+    return dropMetricName(std::move(res), context);
 }
 
 }

@@ -1,0 +1,9 @@
+INNER ANY	20000	199990000
+INNER ANY, AMAC	20000	199990000
+RIGHT SEMI	20000	199990000
+RIGHT SEMI, AMAC	20000	199990000
+-- profile events: AMAC used, left to the join, built, declined
+join_bloom_any_semi_inner_any	0	1	0	1
+join_bloom_any_semi_inner_any_amac	1	1	0	1
+join_bloom_any_semi_right_semi	0	1	0	1
+join_bloom_any_semi_right_semi_amac	1	1	0	1

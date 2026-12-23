@@ -59,6 +59,9 @@ public:
     RowPolicyFilterPtr getFilter(const String & database, const String & table_name, RowPolicyFilterType filter_type) const;
     RowPolicyFilterPtr getFilter(const String & database, const String & table_name, RowPolicyFilterType filter_type, RowPolicyFilterPtr combine_with_filter) const;
 
+    /// Whether a filter of the specified type restricts the rows of some table.
+    bool hasRestrictingFilter(RowPolicyFilterType filter_type) const;
+
 private:
     friend class RowPolicyCache;
     explicit EnabledRowPolicies(const Params & params_);

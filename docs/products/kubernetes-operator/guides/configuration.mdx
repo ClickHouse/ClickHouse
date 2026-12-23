@@ -980,7 +980,7 @@ spec:
 
 When enabled, the operator synchronizes Replicated and integration tables to new replicas.
 
-Every replica Pod carries the `clickhouse.com/ReplicaInitialized` readiness gate, so a new replica is published through the public headless Service only after the operator completes its initialization: the `default` database is converted to the Replicated engine and the schema is synchronized. Until then, the operator and the other replicas reach it through its internal Service. With `enableDatabaseSync: false`, the operator marks replicas initialized immediately, so readiness follows the container probes alone.
+Every replica Pod carries the `clickhouse.com/ReplicaInitialized` readiness gate, so a new replica is published through the public headless Service only after the operator completes its initialization: the `default` database is converted to the Replicated engine, a replica rejoining with its previous volume is re-registered in Keeper, and the schema is synchronized. Until then, the operator and the other replicas reach it through its internal Service. With `enableDatabaseSync: false`, the operator marks replicas initialized immediately, so readiness follows the container probes alone.
 
 The operator never drops a populated non-Replicated `default` database. Such a replica still starts serving client traffic after schema preparation, but the cluster reports `SchemaInSync=False` with reason `DefaultDatabaseNotReplicated` until you resolve that database yourself.
 
@@ -1225,6 +1225,19 @@ The operator reconciles clusters concurrently; the number of parallel reconciles
 Outside the reconciliation loop, the operator periodically observes the externally visible state of every cluster: Keeper quorum via the `mntr` command, and ClickHouse replica reachability, applied configuration-reload revisions, and `system.warnings`. When the observed state changes, the affected cluster is reconciled immediately, so health transitions and completed configuration reloads reach the status conditions within the observation interval instead of waiting for a Kubernetes event or the next resync.
 
 The interval is controlled by the operator's `OBSERVE_INTERVAL` environment variable (default `15s`). Setting it to `0` disables observation: observed state transitions then surface only on the `RESYNC_PERIOD` cadence.
+
+## Object cache {#object-cache}
+
+The operator caches only the Kubernetes built-in objects labeled with `clickhouse.com/cluster`, which it sets on every resource it creates, and reads Secrets, PersistentVolumeClaims, and Jobs directly from the API server. Its memory usage doesn't grow with unrelated objects in the watched namespaces.
+
+Operator versions up to v0.0.8 don't set this label on all resources. When upgrading from them, set the `ENABLE_FILTERED_CACHE` environment variable to `false` to cache all objects, and resume paused clusters. Keeper replicas restart one at a time to pick up the label. Remove the variable once the new version has reconciled every cluster and each reports `ConfigurationInSync=True` and `ClusterSizeAligned=True`.
+
+```yaml
+# in the operator Deployment spec
+env:
+- name: ENABLE_FILTERED_CACHE
+  value: "false"
+```
 
 ## Pausing reconciliation {#pausing-reconciliation}
 

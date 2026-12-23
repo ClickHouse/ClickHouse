@@ -78,7 +78,7 @@ catch (...)
 TransactionManager::TransactionManager()
     : global_context(Context::getGlobalContextInstance())
     , log(getLogger("TransactionManager"))
-    , zookeeper_path(global_context->getConfigRef().getString("transaction_log.zookeeper_path", "/clickhouse/txn"))
+    , zookeeper_path(global_context->getConfigRefSlow().getString("transaction_log.zookeeper_path", "/clickhouse/txn"))
     , zookeeper_path_replicas(zookeeper_path + "/replicas")
     , zookeeper_path_invalid_tids(zookeeper_path + "/invalid_tids")
     , my_replica_id(ServerUUID::get())
@@ -86,11 +86,11 @@ TransactionManager::TransactionManager()
           zookeeper_path_replicas,
           zookeeper_path_invalid_tids,
           my_replica_id,
-          global_context->getConfigRef().getInt64("transaction_log.dead_replica_threshold_ms", 30'000),
+          global_context->getConfigRefSlow().getInt64("transaction_log.dead_replica_threshold_ms", 30'000),
           log)
     , txn_log(zookeeper_path, session, stop_flag, log)
-    , fault_probability_before_commit(global_context->getConfigRef().getDouble("transaction_log.fault_probability_before_commit", 0))
-    , fault_probability_after_commit(global_context->getConfigRef().getDouble("transaction_log.fault_probability_after_commit", 0))
+    , fault_probability_before_commit(global_context->getConfigRefSlow().getDouble("transaction_log.fault_probability_before_commit", 0))
+    , fault_probability_after_commit(global_context->getConfigRefSlow().getDouble("transaction_log.fault_probability_after_commit", 0))
 {
     auto component_guard = Coordination::setCurrentComponent("TransactionManager::TransactionManager");
 
@@ -794,7 +794,17 @@ CSN TransactionManager::getCSNImpl(const TransactionID & tid)
     if (session.isInvalidated(tid_hash))
         return Tx::RolledBackCSN;
 
-    /// Miss in both. Read the TID from the Keeper `/log` tail instead of calling `sync()`:
+    /// A RUNNING transaction of this server has written no `csn-*` znode, so its CSN is unknown. A COMMITTING one may
+    /// already have a durable znode that only the Keeper read below sees. `running_list` is keyed by hash, so compare the
+    /// full TID: a TID of another server with the same hash must not be answered from our list.
+    {
+        std::lock_guard lock{running_list_mutex};
+        auto it = running_list.find(tid_hash);
+        if (it != running_list.end() && it->second->tid == tid && it->second->getState() == MergeTreeTransaction::RUNNING)
+            return Tx::UnknownCSN;
+    }
+
+    /// Every local lookup missed. Read the TID from the Keeper `/log` tail instead of calling `sync()`:
     /// `sync()` waits for `runUpdatingThread`, which may itself be waiting for a data-parts
     /// lock the caller holds — the deadlock we are avoiding. A returned UnknownCSN is
     /// authoritative (the TID is not in the log up to the tip we read).
