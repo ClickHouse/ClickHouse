@@ -4178,10 +4178,12 @@ private:
 
         if (ctx->execute_ttl_type == ExecuteTTLType::NORMAL)
         {
-            /// A full rewrite can move an expired timestamp into the future. The old maximum
-            /// would let `TTLTransform` drop every row or reset an entire column before evaluating it.
-            /// All columns are available here, so recalculate every bound from the mutated block.
+            /// A full rewrite can move an expired timestamp into the future, and the old maximum would let `TTLTransform`
+            /// drop every row or reset a whole column before evaluating it. `GROUP BY` bounds are kept:
+            /// `TTLAggregationAlgorithm::finalize` stores the inherited bound back for a rule that has not finished.
+            auto group_by_ttl = std::move(ctx->new_data_part->ttl_infos.group_by_ttl);
             ctx->new_data_part->ttl_infos.resetBounds();
+            ctx->new_data_part->ttl_infos.group_by_ttl = std::move(group_by_ttl);
             auto transform = std::make_shared<TTLTransform>(
                 ctx->context,
                 builder->getSharedHeader(),

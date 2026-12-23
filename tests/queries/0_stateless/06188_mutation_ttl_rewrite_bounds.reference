@@ -2,3 +2,8 @@
 1	1
 1	RESET
 2	keep
+materialize	Compact	1	1
+materialize	Wide	1	1
+update	Compact	1	1
+update	Wide	1	1
+materialize column	1	1
