@@ -143,6 +143,10 @@ DataTypePtr DataTypeFactory::getImpl(const String & full_name) const
 
 bool DataTypeFactory::isTypeNameTooDeep(const String & type_name)
 {
+    /// A name without brackets is a single identifier.
+    if (type_name.find('(') == std::string::npos)
+        return false;
+
     ParserDataType parser;
     String error;
     const char * pos = type_name.data();

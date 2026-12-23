@@ -16,6 +16,7 @@ Dynamic, VALUES	TOO_DEEP_AST	1
 Dynamic, JSONEachRow	TOO_DEEP_AST	1
 Dynamic, CAST	TOO_DEEP_AST	1
 Dynamic, CAST from String	TOO_DEEP_AST	1
+JSONExtract deep, shallow	1	0
 rows stored	0
 -- stored rows with such a type are read and merged
 2	321

@@ -144,6 +144,7 @@ refused_with "Dynamic, VALUES" <<< "INSERT INTO t_dyn_160 SETTINGS input_format_
 refused_with "Dynamic, JSONEachRow" <<< "INSERT INTO t_dyn_160 SETTINGS input_format_json_max_depth = 1000 FORMAT JSONEachRow {\"d\":$DEEP}"
 refused_with "Dynamic, CAST" <<< "INSERT INTO t_dyn_160 SELECT CAST($DEEP AS Dynamic)"
 refused_with "Dynamic, CAST from String" <<< "INSERT INTO t_dyn_160 SELECT CAST('$DEEP' AS Dynamic) SETTINGS cast_string_to_dynamic_use_inference = 1, input_format_json_max_depth = 1000"
+$CLICKHOUSE_CLIENT -q "SELECT 'JSONExtract deep, shallow', JSONExtract('{\"a\":$DEEP}', 'a', 'Dynamic') IS NULL, JSONExtract('{\"a\":[[1]]}', 'a', 'Dynamic') IS NULL SETTINGS input_format_json_max_depth = 1000"
 $CLICKHOUSE_CLIENT -q "SELECT 'rows stored', (SELECT count() FROM t_json_160) + (SELECT count() FROM t_json_shared_160) + (SELECT count() FROM t_dyn_160)"
 
 echo "-- stored rows with such a type are read and merged"
