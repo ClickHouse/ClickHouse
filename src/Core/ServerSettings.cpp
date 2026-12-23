@@ -40,6 +40,9 @@
 #if USE_PARQUET
 #    include <Processors/Formats/Impl/ParquetMetadataCache.h>
 #endif
+#if USE_VORTEX
+#    include <Processors/Formats/Impl/Vortex/VortexMetadataCache.h>
+#endif
 #include <Storages/System/ServerSettingColumnsParams.h>
 #if ENABLE_DISTRIBUTED_CACHE
 #    include <Core/DistributedCacheDefines.h>
@@ -796,6 +799,8 @@ This setting can be modified at runtime and will take effect immediately.
     DECLARE(UInt64, parquet_metadata_cache_size, DEFAULT_PARQUET_METADATA_CACHE_MAX_SIZE, "Maximum size of parquet metadata cache in bytes. Zero means disabled.", 0) \
     DECLARE(UInt64, parquet_metadata_cache_max_entries, DEFAULT_PARQUET_METADATA_CACHE_MAX_ENTRIES, "Maximum size of parquet metadata files cache in entries. Zero means disabled.", 0) \
     DECLARE(Double, parquet_metadata_cache_size_ratio, DEFAULT_PARQUET_METADATA_CACHE_SIZE_RATIO, "The size of the protected queue (in case of SLRU policy) in the parquet metadata cache relative to the cache's total size.", 0) \
+    DECLARE(UInt64, vortex_metadata_cache_size, DEFAULT_VORTEX_METADATA_CACHE_MAX_SIZE, "Maximum size in bytes of the cache of parsed footers of Vortex files, see the setting `use_vortex_metadata_cache`. A footer counts with an estimate of its memory, including the layouts that queries build from it later. Zero means disabled.", 0) \
+    DECLARE(UInt64, vortex_metadata_cache_max_entries, DEFAULT_VORTEX_METADATA_CACHE_MAX_ENTRIES, "Maximum number of files in the cache of parsed footers of Vortex files. Zero means no limit.", 0) \
     DECLARE(String, allowed_disks_for_table_engines, "", "List of disks allowed for use with Iceberg", 0) \
     DECLARE(String, vector_similarity_index_cache_policy, DEFAULT_VECTOR_SIMILARITY_INDEX_CACHE_POLICY, "Vector similarity index cache eviction policy name. Possible values: `LRU`, `SLRU`, `SIEVE`.", 0) \
     DECLARE(UInt64, vector_similarity_index_cache_size, DEFAULT_VECTOR_SIMILARITY_INDEX_CACHE_MAX_SIZE, R"(Size of cache for vector similarity indexes. Zero means disabled.
@@ -1405,7 +1410,7 @@ Only directly dependent views are considered here, and the creation of one view 
     DECLARE(UInt32, max_database_replicated_create_table_thread_pool_size, 1, R"(The number of threads to create tables during replica recovery in DatabaseReplicated. Zero means number of threads equal number of cores.)", 0) \
     DECLARE(Bool, database_replicated_allow_detach_permanently, true, R"(Allow detaching tables permanently in Replicated databases)", 0) \
     DECLARE(Bool, database_replicated_drop_broken_tables, false, R"(Drop unexpected tables from Replicated databases instead of moving them to a separate local database)", 0) \
-    DECLARE(Bool, distributed_ddl_use_initial_user_and_roles, false, R"(If enabled, ON CLUSTER queries will preserve and use the initiator's user and roles for execution on remote shards. This ensures consistent access control across the cluster but requires that the user and roles exist on all nodes.)", 0) \
+    DECLARE(Bool, distributed_ddl_use_initial_user_and_roles, false, R"(If enabled, ON CLUSTER queries will preserve and use the initiator's user and roles for execution on remote shards. This ensures consistent access control across the cluster but requires that the user and roles exist on all nodes. Since version 27.1, this does not depend on `distributed_ddl_entry_format_version`, and the replicas of a `Replicated` database also execute the queries as the user who submitted them. The user and its roles must exist on every replica. A user whose name contains a tab or a line feed cannot run such queries.)", 0) \
     DECLARE(String, default_replica_path, "/clickhouse/tables/{uuid}/{shard}", R"(
 The path to the table in ZooKeeper.
 
@@ -4378,6 +4383,17 @@ ChangeableSettingsMap collectChangeableServerSettings(ContextPtr context)
         changeable_settings.insert(
             {"parquet_metadata_cache_max_entries",
              {std::to_string(parquet_metadata_cache->maxCount()), ChangeableWithoutRestart::Yes}});
+    }
+#endif
+#if USE_VORTEX
+    if (const auto vortex_metadata_cache = context->tryGetVortexMetadataCache())
+    {
+        changeable_settings.insert(
+            {"vortex_metadata_cache_size",
+             {std::to_string(vortex_metadata_cache->maxSizeInBytes()), ChangeableWithoutRestart::Yes}});
+        changeable_settings.insert(
+            {"vortex_metadata_cache_max_entries",
+             {std::to_string(vortex_metadata_cache->maxCount()), ChangeableWithoutRestart::Yes}});
     }
 #endif
 

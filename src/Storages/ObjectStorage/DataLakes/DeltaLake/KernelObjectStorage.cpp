@@ -198,8 +198,25 @@ int64_t toMilliseconds(const DB::ObjectMetadata & metadata)
     return metadata.last_modified.epochMicroseconds() / 1000;
 }
 
-template <typename T>
-void setFailure(::EngineExecResult<T> * out, ::FFIKernelError etype, const std::string & message)
+template <typename Result>
+struct ResultTags;
+
+template <>
+struct ResultTags<::ExternalReadResult>
+{
+    static constexpr auto success = ::ExternalReadResult::Tag::ExternalReadResultSuccess;
+    static constexpr auto failure = ::ExternalReadResult::Tag::ExternalReadResultFailure;
+};
+
+template <>
+struct ResultTags<::ExternalListResult>
+{
+    static constexpr auto success = ::ExternalListResult::Tag::ExternalListResultSuccess;
+    static constexpr auto failure = ::ExternalListResult::Tag::ExternalListResultFailure;
+};
+
+template <typename Result>
+void setFailure(Result * out, ::FFIKernelError etype, const std::string & message)
 {
     std::string_view valid_message = message;
     if (!DB::UTF8::isValidUTF8(reinterpret_cast<const UInt8 *>(message.data()), message.size()))
@@ -207,12 +224,12 @@ void setFailure(::EngineExecResult<T> * out, ::FFIKernelError etype, const std::
     auto string = ::allocate_kernel_string(KernelUtils::toDeltaString(valid_message), &KernelUtils::allocateError);
     if (string.tag != ::ExternResult<::ExclusiveRustString *>::Tag::Ok)
         return;
-    out->tag = ::EngineExecResult<T>::Tag::Failure;
+    out->tag = ResultTags<Result>::failure;
     out->failure._0 = ::EngineExecError{.etype = etype, .message = string.ok._0};
 }
 
-template <typename T>
-void setCurrentExceptionAsFailure(const void * context, ::EngineExecResult<T> * out) noexcept
+template <typename Result>
+void setCurrentExceptionAsFailure(const void * context, Result * out) noexcept
 {
     try
     {
@@ -245,8 +262,8 @@ private:
     Push push;
 };
 
-template <typename T, typename F>
-void runCallback(void * context, ::EngineExecResult<T> * out, F && f)
+template <typename Result, typename F>
+void runCallback(void * context, Result * out, F && f)
 {
     try
     {
@@ -255,8 +272,8 @@ void runCallback(void * context, ::EngineExecResult<T> * out, F && f)
         if (!DB::hasThreadStatus())
             thread_status.emplace();
         DB::ThreadGroupSwitcher switcher(storage.thread_group.lock(), DB::ThreadName::UNKNOWN, /* allow_existing_group */ true);
-        T result = f(storage);
-        out->tag = ::EngineExecResult<T>::Tag::Success;
+        auto result = f(storage);
+        out->tag = ResultTags<Result>::success;
         out->success._0 = result;
     }
     catch (...) // Ok: the exception is returned to the kernel
@@ -306,7 +323,7 @@ bool listObjectsImpl(
     const ObjectStorageContext & storage,
     std::string_view prefix,
     std::string_view start_after,
-    const Sink<::ExternalPushObjectsFn, ::FfiSlice<::ExternalObject>> & emit)
+    const Sink<::ExternalPushObjectsFn, ::ExternalObjects> & emit)
 {
     const auto prefix_key = withTrailingSlash(storage.toKey(prefix));
     std::optional<std::string> start_after_key;
@@ -332,7 +349,7 @@ bool listObjectsImpl(
                 .path = KernelUtils::toDeltaString(paths.back()),
                 .meta = ::ExternalObjectMeta{.size = metadata.size_bytes, .last_modified_ms = toMilliseconds(metadata)}});
         }
-        if (!emit(::FfiSlice<::ExternalObject>{.ptr = objects.data(), .len = objects.size()}))
+        if (!emit(::ExternalObjects{.ptr = objects.data(), .len = objects.size()}))
             break;
     }
     return true;
@@ -346,7 +363,7 @@ void readObject(
     bool from_end,
     void * sink,
     ::ExternalPushBytesFn push,
-    ::EngineExecResult<::ExternalObjectMeta> * out)
+    ::ExternalReadResult * out)
 {
     runCallback(context, out, [&](const ObjectStorageContext & storage)
     {
@@ -360,7 +377,7 @@ void listObjects(
     ::KernelStringSlice start_after,
     void * sink,
     ::ExternalPushObjectsFn push,
-    ::EngineExecResult<bool> * out)
+    ::ExternalListResult * out)
 {
     runCallback(context, out, [&](const ObjectStorageContext & storage)
     {

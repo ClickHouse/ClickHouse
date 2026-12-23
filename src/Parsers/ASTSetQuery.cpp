@@ -130,7 +130,10 @@ void ASTSetQuery::formatImpl(WriteBuffer & ostr, const FormatSettings & format, 
             if (format.hidden_secrets && *masked == HIDDEN_SECRET_LITERAL)
                 format.hidden_secrets->add(change.value);
             else if (format.hidden_secrets)
+            {
                 format.hidden_secrets->add(applyVisitor(FieldVisitorToSetting(), change.value), *masked);
+                format.hidden_secrets->addParameters(change.value);
+            }
         }
         else
             ostr << " = " << applyVisitor(FieldVisitorToSetting(), change.value);
@@ -155,7 +158,18 @@ void ASTSetQuery::formatImpl(WriteBuffer & ostr, const FormatSettings & format, 
             first = false;
 
         formatSettingName(QUERY_PARAMETER_NAME_PREFIX + name, ostr);
-        ostr << " = " << quoteString(value);
+        /// The binding of a placeholder that the query hides, which is formatted before its settings.
+        if (!format.show_secrets && format.hidden_secrets && format.hidden_secrets->hidesBinding(name, value))
+        {
+            ostr << " = " << HIDDEN_SECRET_LITERAL;
+            format.hidden_secrets->addText(value);
+        }
+        else
+        {
+            ostr << " = " << quoteString(value);
+            if (format.hidden_secrets)
+                format.hidden_secrets->addVisibleBinding();
+        }
     }
 }
 
