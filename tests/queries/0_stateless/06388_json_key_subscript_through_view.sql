@@ -28,3 +28,17 @@ SELECT count() FROM v_json_key_subscript WHERE p = 3 SETTINGS force_index_by_dat
 
 DROP VIEW v_json_key_subscript;
 DROP TABLE t_json_key_subscript;
+
+DROP TABLE IF EXISTS t_json_key_subscript_output;
+
+CREATE TABLE t_json_key_subscript_output (j JSON(k UInt64, payload String))
+ENGINE = MergeTree ORDER BY j['k']
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+
+INSERT INTO t_json_key_subscript_output SELECT concat('{"k":', toString(number), ',"payload":"', repeat('x', 1024), '"}')::JSON FROM numbers(1000);
+
+-- A key path used only for output still reads its subcolumn and not the whole JSON
+SELECT sum(j['k']) FROM t_json_key_subscript_output SETTINGS max_bytes_to_read = 100000;
+SELECT sum(k) FROM (SELECT j['k'] AS k FROM t_json_key_subscript_output) SETTINGS max_bytes_to_read = 100000;
+
+DROP TABLE t_json_key_subscript_output;

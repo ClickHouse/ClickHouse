@@ -35,6 +35,7 @@
 #include <Interpreters/convertFieldToType.h>
 
 #include <Analyzer/AggregationUtils.h>
+#include <Analyzer/ArrayJoinNode.h>
 #include <Analyzer/ColumnNode.h>
 #include <Analyzer/ConstantNode.h>
 #include <Analyzer/FunctionNode.h>
@@ -1500,8 +1501,11 @@ public:
         /// needChildVisit will update it to true when we descend into WHERE or PREWHERE.
         if (node->as<QueryNode>())
         {
+            outer_filter_reaches_stack.push_back(canOuterFilterReachSubquery());
             in_where_prewhere_stack.push_back(false);
             in_prewhere_stack.push_back(false);
+            in_projection_stack.push_back(false);
+            in_join_tree_stack.push_back(false);
             query_nodes.push_back(node);
         }
 
@@ -1584,6 +1588,9 @@ public:
         {
             in_where_prewhere_stack.pop_back();
             in_prewhere_stack.pop_back();
+            in_projection_stack.pop_back();
+            in_join_tree_stack.pop_back();
+            outer_filter_reaches_stack.pop_back();
             query_nodes.pop_back();
         }
 
@@ -1610,6 +1617,8 @@ public:
                 bool is_prewhere = query_node->hasPrewhere() && child.get() == query_node->getPrewhere().get();
                 in_where_prewhere_stack.back() = is_where || is_prewhere;
                 in_prewhere_stack.back() = is_prewhere;
+                in_projection_stack.back() = child.get() == query_node->getProjectionNode().get();
+                in_join_tree_stack.back() = child.get() == query_node->getJoinTreeNode().get();
             }
         }
         return true;
@@ -1698,6 +1707,32 @@ private:
         return false;
     }
 
+    /// The query plan pushes a filter or a join condition of a query down only into the subqueries of its join tree.
+    /// Called on entering a subquery, before its own entries are pushed.
+    [[nodiscard]] bool canOuterFilterReachSubquery() const
+    {
+        if (query_nodes.empty() || !in_join_tree_stack.back())
+            return false;
+
+        if (outer_filter_reaches_stack.back())
+            return true;
+
+        const auto & outer_query = query_nodes.back()->as<const QueryNode &>();
+        const auto & join_tree = outer_query.getJoinTreeNode();
+        return outer_query.hasWhere() || outer_query.hasPrewhere() || outer_query.hasHaving() || outer_query.hasQualify()
+            || join_tree->as<JoinNode>() || join_tree->as<CrossJoinNode>() || join_tree->as<ArrayJoinNode>();
+    }
+
+    /// A key path in the projection is read only for output, unless an outer filter can be pushed down to it.
+    [[nodiscard]] bool isOutputOnlyUse() const
+    {
+        if (in_projection_stack.empty() || !in_projection_stack.back() || outer_filter_reaches_stack.back())
+            return false;
+
+        /// A view body is analyzed apart from the query that reads it, so its outer filters are unknown here.
+        return !getContext()->isViewInnerQuery();
+    }
+
     ColumnInSourceSet columns_in_prewhere;
     ColumnInSourceSet maps_on_storages_rejecting_subcolumns_in_prewhere;
     std::unordered_set<const IQueryTreeNode *> sources_with_additional_table_filters;
@@ -1717,6 +1752,12 @@ private:
     /// Stack tracking whether the current node is inside a WHERE or PREWHERE clause.
     /// One entry per QueryNode depth; true means we are inside WHERE/PREWHERE.
     std::vector<bool> in_where_prewhere_stack;
+    /// One entry per `QueryNode` depth; true means we are inside the projection.
+    std::vector<bool> in_projection_stack;
+    /// One entry per `QueryNode` depth; true means we are inside the join tree.
+    std::vector<bool> in_join_tree_stack;
+    /// One entry per `QueryNode` depth; true means a filter of an outer query can be pushed down into this query.
+    std::vector<bool> outer_filter_reaches_stack;
     std::vector<QueryTreeNodePtr> query_nodes;
 
     CorrelatedColumnsStack correlated_columns;
@@ -1857,7 +1898,7 @@ private:
                         {
                             if (auto key = tryGetJSONPathElement(args[1], /*allow_nullable_or_low_cardinality=*/ true))
                             {
-                                if (it->second.contains(*key))
+                                if (it->second.contains(*key) && !isOutputOnlyUse())
                                     is_index_safe = false;
                             }
                         }
