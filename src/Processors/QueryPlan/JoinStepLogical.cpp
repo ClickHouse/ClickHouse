@@ -1190,19 +1190,26 @@ struct JoinClauseNodes
     VectorWithMemoryTracking<RuntimeFilter> runtime_filters;
 };
 
-/// Adds the filters of the right column `build_key_name` to the clause. The clause compares this column as `right_key`.
+/// Adds the filters of the equality `original_left = original_right` to the clause, which compares the right side as
+/// `right_key`. Another equality can compare the same right column after another conversion.
 static void addRuntimeFiltersOfKey(
     JoinClauseNodes & clause,
     const VectorWithMemoryTracking<SharedRuntimeFilterDescriptor> & descriptors,
-    const String & build_key_name,
+    const JoinActionRef & original_left,
+    const JoinActionRef & original_right,
     const JoinActionRef & right_key,
     bool is_key_converted)
 {
     for (const auto & descriptor : descriptors)
     {
+        if (descriptor.build_key_name != original_right.getColumnName() || descriptor.probe_key_name != original_left.getColumnName())
+            continue;
+
+        /// The condition can repeat the equality.
         const bool is_added = std::ranges::contains(
-            clause.runtime_filters, descriptor.filter_key, [](const auto & filter) { return filter.descriptor.filter_key; });
-        if (descriptor.build_key_name != build_key_name || is_added)
+            clause.runtime_filters, descriptor.filter_key,
+            [](const auto & filter) -> const String & { return filter.descriptor.filter_key; });
+        if (is_added)
             continue;
 
         auto & filter = clause.runtime_filters.emplace_back(descriptor, right_key.getNode());
@@ -1236,6 +1243,7 @@ static bool addJoinPredicatesToClause(VectorWithMemoryTracking<JoinActionRef> & 
         }
 
         bool null_safe_comparison = JoinConditionOperator::NullSafeEquals == predicate_op;
+        const auto original_lhs = lhs;
         const auto original_rhs = rhs;
         predicateOperandsToCommonType(
             lhs, rhs, join_settings, planning_context, /* allow_conversion_to_subtype= */ !null_safe_comparison);
@@ -1246,10 +1254,9 @@ static bool addJoinPredicatesToClause(VectorWithMemoryTracking<JoinActionRef> & 
         /// We applied predicate, do not add it to residual conditions; the keys are added below, once the clause is known.
         bool null_safe_nullable = null_safe_comparison && isNullableOrLowCardinalityNullable(lhs.getType())
             && isNullableOrLowCardinalityNullable(rhs.getType());
-        /// The hash table does not have the values of a key that is split or wrapped in a tuple.
-        if (!null_safe_nullable)
+        if (!null_safe_comparison)
             addRuntimeFiltersOfKey(
-                clause, shared_runtime_filter_descriptors, original_rhs.getColumnName(), rhs, is_rhs_converted);
+                clause, shared_runtime_filter_descriptors, original_lhs, original_rhs, rhs, is_rhs_converted);
         keys.push_back({std::move(lhs), std::move(rhs), null_safe_comparison, null_safe_nullable});
     }
 

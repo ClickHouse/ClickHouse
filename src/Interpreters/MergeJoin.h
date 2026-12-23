@@ -178,6 +178,8 @@ private:
     /// Only rows where conditions are met can be joined.
     std::optional<size_t> left_condition;
     std::optional<size_t> right_condition;
+    String left_condition_key_name;
+    String right_condition_key_name;
 
     /// The left columns that the result does not have, and the condition key.
     std::set<size_t> left_positions_to_remove;

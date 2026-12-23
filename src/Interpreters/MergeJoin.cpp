@@ -45,9 +45,13 @@ namespace ErrorCodes
 namespace
 {
 
-String getConditionKeyName(JoinTableSide side)
+/// The sort and the temporary files find a column by its name, so the key needs a name that `header` does not have.
+String getConditionKeyName(const Block & header)
 {
-    return side == JoinTableSide::Left ? "--pmj_cond_left" : "--pmj_cond_right";
+    String name = "--pmj_cond";
+    while (header.has(name))
+        name += '_';
+    return name;
 }
 
 /*
@@ -56,7 +60,7 @@ String getConditionKeyName(JoinTableSide side)
  * 0 converted to NULL and such rows won't be joined,
  * 1 converted to 0 (any constant non-NULL value to join)
  */
-ColumnWithTypeAndName makeConditionKey(const Block & block, std::optional<size_t> condition, JoinTableSide side)
+ColumnWithTypeAndName makeConditionKey(const Block & block, std::optional<size_t> condition, const String & name)
 {
     size_t res_size = block.rows();
     auto data_col = ColumnUInt8::create(res_size, static_cast<UInt8>(0));
@@ -68,7 +72,7 @@ ColumnWithTypeAndName makeConditionKey(const Block & block, std::optional<size_t
 
     ColumnPtr res_col = ColumnNullable::create(std::move(data_col), std::move(null_map));
     DataTypePtr res_col_type = make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt8>());
-    return {res_col, res_col_type, getConditionKeyName(side)};
+    return {res_col, res_col_type, name};
 }
 
 // Compare with (left NULL != right NULL) logic
@@ -669,6 +673,8 @@ MergeJoin::MergeJoin(JoinParametersPtr parameters_, SharedHeader right_sample_bl
         JoinCommon::createMissedColumns(left_sample_block);
         JoinCommon::createMissedColumns(right_sample_block);
 
+        left_condition_key_name = getConditionKeyName(left_sample_block);
+        right_condition_key_name = getConditionKeyName(right_sample_block);
         left_key_positions.push_back(left_sample_block.columns());
         right_key_positions.push_back(right_sample_block.columns());
         addConditionKey(left_sample_block, JoinTableSide::Left);
@@ -701,14 +707,11 @@ MergeJoin::MergeJoin(JoinParametersPtr parameters_, SharedHeader right_sample_bl
     JoinCommon::createMissedColumns(right_columns_to_add);
 
     /// `HashJoin` removes the same columns: a join that switches between the two has one layout of the result.
-    const bool removes_left_columns = HashJoin::canRemoveColumnsFromLeftBlock(*parameters);
     for (size_t position = 0; position < left_sample_block.columns(); ++position)
-    {
-        const bool is_condition_key = position >= join_spec.left_header->columns();
-        if (is_condition_key
-            || (removes_left_columns && !std::ranges::contains(join_spec.outputs, JoinColumnSource{JoinTableSide::Left, position})))
-            left_positions_to_remove.insert(position);
-    }
+        left_positions_to_remove.insert(position);
+    for (const auto & output : join_spec.outputs)
+        if (output.side == JoinTableSide::Left)
+            left_positions_to_remove.erase(output.position);
 
     LOG_DEBUG(log, "Joining keys: {}", join_spec.formatClauses());
 
@@ -1864,7 +1867,9 @@ bool MergeJoin::hasConditionKey() const
 
 void MergeJoin::addConditionKey(Block & block, JoinTableSide side) const
 {
-    block.insert(makeConditionKey(block, side == JoinTableSide::Left ? left_condition : right_condition, side));
+    const bool is_left_side = side == JoinTableSide::Left;
+    block.insert(makeConditionKey(
+        block, is_left_side ? left_condition : right_condition, is_left_side ? left_condition_key_name : right_condition_key_name));
 }
 
 bool MergeJoin::isSupported(const JoinSpec & join_spec)

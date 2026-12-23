@@ -17,6 +17,8 @@ struct Settings;
 struct SharedRuntimeFilterDescriptor
 {
     String filter_key;
+    /// The filter is for the equality `probe_key_name = build_key_name` of the join.
+    String probe_key_name;
     String build_key_name;
     DataTypePtr common_type;
     /// The filter keeps its original type when the planner casts the join keys and updates `common_type`.

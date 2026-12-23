@@ -262,6 +262,7 @@ static const ActionsDAG::Node & addJoinKeyRuntimeFilter(
     {
         SharedRuntimeFilterDescriptor descriptor;
         descriptor.filter_key = id.key;
+        descriptor.probe_key_name = join_key_probe_side.name;
         descriptor.build_key_name = join_key_build_side.name;
         descriptor.common_type = common_type;
         descriptor.filter_type = common_type;
