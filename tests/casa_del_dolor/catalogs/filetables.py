@@ -720,13 +720,14 @@ def _to_spark_column(mapper: ClickHouseTypeMapper, val: dict, is_avro: bool):
     mapper.increment()
     # A table created `AS` a lake table infers `Int64` where BuzzHouse has a wide integer
     mapper.wide_ints_as_decimal = False
-    mapper.renamed_tuple_element = False
+    mapper.tuple_unreadable_in_avro = False
     _, nullable, spark_type = mapper.clickhouse_to_spark(
         val["type"], False, ClickHouseMapping.Spark
     )
-    # ClickHouse finds the fields of an Avro record by name, so an unnamed tuple cannot be read back
+    # ClickHouse finds the fields of an Avro record by name, so an unnamed tuple cannot be read back,
+    # and it does not read an Avro string as an empty tuple
     if is_avro and (
-        mapper.renamed_tuple_element or not avro_compatible(spark_type, val["name"])
+        mapper.tuple_unreadable_in_avro or not avro_compatible(spark_type, val["name"])
     ):
         return None
     return SparkColumn(val["name"], spark_type, nullable, False, val["type"])
