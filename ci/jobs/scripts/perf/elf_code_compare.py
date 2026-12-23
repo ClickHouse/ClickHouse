@@ -38,7 +38,8 @@ The limits of that:
   code that a compiler made, a register holds the same part on every path to an instruction that uses it.
 - What a field leads to is told by the symbol and the offset. The contents are compared only of read-only data:
   all of a symbol (of up to 1 MiB), and of data without a symbol what is said above, so a longer constant
-  without a symbol that differs further is not told apart.
+  without a symbol that differs further is not told apart. The constant of an entry of `ProfileEvents` or
+  `CurrentMetrics` only has to hold the number of an entry in both, as an entry added before it renumbers it.
 """
 
 import bisect
@@ -138,6 +139,7 @@ class Elf:
         self._unwind_formats = {}
         self._thunks = {}
         self._symbols = {}
+        self._constants = {}
         self.no_return = {}  # see `never_returns`
 
     def name(self, offset):
@@ -227,6 +229,21 @@ class Elf:
             return None
         j = bisect.bisect_left(self.object_addrs, start)
         return frozenset(self.name(o[2]) for o in self.objects[j : i + 1]), vaddr - start
+
+    def constant(self, name):
+        """The value of the read-only object of 8 bytes called `name`, None unless there is exactly one."""
+        if name not in self._constants:
+            needle = name.encode() + b"\0"
+            start = self.strtab
+            found = {o[0] for o in self.objects if o[1] == 8 and self.data[start + o[2] : start + o[2] + len(needle)] == needle}
+            value = None
+            if len(found) == 1:
+                vaddr = found.pop()
+                data = self.read(vaddr, 8)
+                if data is not None and not self.section(vaddr)[1] & (SHF_WRITE | SHF_EXECINSTR):
+                    value = struct.unpack("<Q", data)[0]
+            self._constants[name] = value
+        return self._constants[name]
 
     def through_thunk(self, vaddr):
         """The destination of an aarch64 range-extension thunk that starts at `vaddr`; `vaddr` itself otherwise."""
@@ -484,6 +501,27 @@ def same_names(names_a, names_b):
     return bool({normalize(name) for name in names_a} & {normalize(name) for name in names_b})
 
 
+# The lists that number their entries in order, and the constant of the size of each. An entry added to a list
+# renumbers the entries after it, and the files of the lists are compiled without LTO (`src/CMakeLists.txt`),
+# so the code loads the number of an entry from the constant of its name.
+NUMBERED_LISTS = {
+    "_ZN13ProfileEvents": "_ZN13ProfileEvents8Counters12num_countersE",
+    "_ZN14CurrentMetrics": "_ZN14CurrentMetrics11num_metricsE",
+}
+_SOURCE_NAME = re.compile(r"(\d+)([A-Za-z_]\w*)E")
+
+
+def entry_number(elf, vaddr, name):
+    """Whether `name` is a variable of the namespace of a list of `NUMBERED_LISTS` and the 8 bytes at `vaddr`
+    hold the number of an entry of that list in `elf` (less than its size)."""
+    for prefix, size_name in NUMBERED_LISTS.items():
+        match = _SOURCE_NAME.fullmatch(name, len(prefix)) if name.startswith(prefix) else None
+        if match and len(match[2]) == int(match[1]):
+            size, data = elf.constant(size_name), elf.read(vaddr, 8)
+            return size is not None and data is not None and struct.unpack("<Q", data)[0] < size
+    return False
+
+
 # The bytes of read-only data without a name that have to be the same when it is not known how many are read.
 # It covers every operand of x86-64 but a vector of 512 bits, whose size `compare_x86_64` tells. What is read
 # further through an address that the code only takes (`lea`, `adr`) is not compared.
@@ -520,6 +558,10 @@ def same_target(a, va, b, vb, function_a=None, function_b=None, depth=0, strict=
                     return None
                 if ta[4] == tb[4] and a.read(ta[3], ta[4]) == b.read(tb[3], tb[4]):
                     return None
+                if ta[2] == 0 and ta[4] == tb[4] == 8 and any(
+                    entry_number(a, ta[3], name) and entry_number(b, tb[3], name) for name in ta[1] & tb[1]
+                ):
+                    return None  # the same entry of a numbered list, renumbered
                 return f"other contents of {sorted(ta[1] & tb[1])[0]}"
             if flags & SHF_EXECINSTR and ta[2] == 0 and depth < 3:
                 # Two functions without a common name: the linker folds functions with identical code and
