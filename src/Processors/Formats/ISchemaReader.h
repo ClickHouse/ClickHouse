@@ -17,6 +17,9 @@ namespace ErrorCodes
     extern const int INCORRECT_DATA;
 }
 
+class ColumnMapper;
+using ColumnMapperPtr = std::shared_ptr<ColumnMapper>;
+
 /// Base class for schema inference for the data in some specific format.
 /// It reads some data from read buffer and tries to determine the schema
 /// from read data.
@@ -35,8 +38,19 @@ public:
     /// Exceptions: JSON, TSKV.
     [[nodiscard]] virtual bool hasStrictOrderOfColumns() const { return true; }
 
+    /// True if `readSchemaFromFormat` must apply the setting `schema_inference_hints` to the schema returned by `readSchema`.
+    /// It is true for the formats that store the column types in the data and can read the data as other types, like `Parquet`:
+    /// their schema readers return the stored types, and the data is converted to the hinted types, like with an explicit structure.
+    /// It is false for the schema readers that apply the hints themselves while they infer the types, for the formats that require
+    /// the types stored in the data (`-WithNamesAndTypes` formats, `JSON` with metadata), and for the formats whose schema is fixed
+    /// by ClickHouse rather than stored in the data, like `ParquetMetadata`.
+    [[nodiscard]] virtual bool needSchemaInferenceHintsApplied() const { return false; }
+
     [[nodiscard]] virtual bool needContext() const { return false; }
     virtual void setContext(const ContextPtr &) {}
+
+    /// Infer the names `column_mapper` gives to the file's field ids, like `IInputFormat::setColumnMapper`.
+    virtual void setColumnMapper(const ColumnMapperPtr & /*column_mapper*/) {}
 
     virtual void setMaxRowsAndBytesToRead(size_t, size_t) {}
     [[nodiscard]] virtual size_t getNumRowsRead() const { return 0; }
