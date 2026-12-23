@@ -37,6 +37,10 @@ struct DataLakeObjectMetadata
     /// The exact number of rows of the object as the table metadata records it (before excluding `excluded_rows`), if known
     /// (`numRecords` of Delta Lake). A query that reads nothing from the object takes its number of rows from here.
     std::optional<UInt64> num_rows;
+
+    /// `num_rows` is already counted in the totals of the scan (see `IObjectIterator::requestScanTotals`),
+    /// so it must not be reported again as the progress of this object (see `IObjectIterator::getNumRowsHint`).
+    bool num_rows_counted_in_scan_totals = false;
 };
 
 }

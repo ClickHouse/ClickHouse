@@ -78,6 +78,9 @@ run "SELECT p, _file, count() FROM deltaLakeLocal('${REL}') GROUP BY p, _file OR
 echo '-- filter by a partition column'
 run "SELECT p, count() FROM deltaLakeLocal('${REL}') WHERE p = 1 GROUP BY p SETTINGS optimize_move_to_prewhere = 0"
 
+echo '-- without the totals of the scan up front'
+run "SELECT p, count() FROM deltaLakeLocal('${REL}') GROUP BY p ORDER BY p SETTINGS delta_lake_report_scan_totals_upfront = 0"
+
 echo '-- optimize_count_from_files = 0'
 run "SELECT p, count() FROM deltaLakeLocal('${REL}') GROUP BY p ORDER BY p SETTINGS optimize_count_from_files = 0"
 

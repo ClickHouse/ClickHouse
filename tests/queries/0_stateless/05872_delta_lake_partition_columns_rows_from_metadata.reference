@@ -10,6 +10,10 @@ objects read: 0
 -- filter by a partition column
 1	8
 objects read: 0
+-- without the totals of the scan up front
+1	8
+2	7
+objects read: 0
 -- optimize_count_from_files = 0
 1	8
 2	7
