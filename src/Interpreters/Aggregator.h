@@ -1646,10 +1646,7 @@ private:
     };
 
     template <typename Method>
-    SpilledGroupRecord<Method> spilledGroupRecordFormat() const
-    {
-        return {adaptive_packed_key_bytes, has_nullable_keys, ranksByCountState()};
-    }
+    auto spilledGroupRecordFormat() const;
 
     /// Writes the groups of `table`, the table of `adaptive`, to the spill streams of its session (see
     /// `TableGroupsWriter`).
@@ -1681,9 +1678,15 @@ private:
     /// Drains a block of groups of a spill stream into `table`, only those whose routing hash `filter` takes, as
     /// `drainAdaptivePartition` drains staged records. The next block overwrites this one, so new string-like
     /// keys are copied into `arena`. Returns how many groups it skipped.
-    template <typename Method, typename Table, typename Filter>
+    template <typename KeyFormat, typename Table, typename Filter>
     size_t drainSpilledGroups(
-        Table & table, Arena * arena, const AdaptiveRecordRanges & ranges, const Filter & filter, AdaptiveMergeTask & task, SpilledGroupStream * streamed) const;
+        const SpilledGroupRecord<KeyFormat> & format,
+        Table & table,
+        Arena * arena,
+        const AdaptiveRecordRanges & ranges,
+        const Filter & filter,
+        AdaptiveMergeTask & task,
+        SpilledGroupStream * streamed) const;
 
     void executeAggregateInstructions(
         Arena * aggregates_pool,

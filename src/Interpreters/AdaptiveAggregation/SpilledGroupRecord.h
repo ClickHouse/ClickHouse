@@ -10,6 +10,7 @@
 #include <Common/PartitionedRecordBuffer.h>
 #include <IO/VarInt.h>
 #include <Interpreters/AdaptiveAggregation/StagedRecords.h>
+#include <Interpreters/Aggregator.h>
 
 /// The records of the groups that go to disk when a producer writes its table (see
 /// `Aggregator::spillAdaptiveTable`). The write and the merge both follow the format here.
@@ -97,24 +98,18 @@ private:
 
 /// A group on disk starts with the same key-only record as a staged key, followed by its serialized
 /// states (see `SpilledGroupStatesField`). The merge can therefore use the same key lookup for both.
-/// `Method` is the two-level method even when the producer indexes a single-level table.
-template <typename Method>
+template <typename KeyFormat>
 struct SpilledGroupRecord
 {
-    using CellKey = typename AdaptiveBucketTable<Method>::key_type;
-    using RecordKey = AdaptiveRecordKey<Method>;
-    using KeyRecord = decltype(stagedKeyRecordFormat<Method, /*with_count=*/false>(0, false));
+    using RecordKey = StagedRecordKey<KeyFormat>;
 
-    SpilledGroupRecord(size_t packed_key_bytes, bool has_nullable_keys, bool with_rank)
-        : key_record(stagedKeyRecordFormat<Method, /*with_count=*/false>(packed_key_bytes, has_nullable_keys))
-        , states_field{with_rank}
-    {
-    }
+    const KeyFormat key_record;
+    const SpilledGroupStatesField states_field;
 
     /// The string in `key`, the key of a cell of the table: the whole key, the string beside its fixed-width
     /// keys, or nothing for a fixed-width key. A table can hand out a short string as a view of the integer
     /// that packs it in its cell, so only the bytes of the string may be read.
-    static std::string_view keyString(const CellKey & key)
+    static std::string_view keyString(const auto & key)
     {
         if constexpr (is_keys_and_packed_string<RecordKey>)
             return static_cast<std::string_view>(key.str);
@@ -125,7 +120,7 @@ struct SpilledGroupRecord
     }
 
     /// The size of `key`, the key of a cell of the table, as the key formats take it.
-    static size_t keySize(const CellKey & key)
+    static size_t keySize(const auto & key)
     {
         if constexpr (is_keys_and_packed_string<RecordKey>)
             return sizeof(key.keys) + keyString(key).size();
@@ -138,7 +133,7 @@ struct SpilledGroupRecord
     /// Appends a group with the key and hash of the producer's cell. A numeric cell may be wider than
     /// the key in the record (see `AdaptiveRecordKey`).
     char * append(
-        PartitionedRecordBuffer & records, size_t partition, const CellKey & key, UInt64 hash, const SpilledGroupStates & states) const
+        PartitionedRecordBuffer & records, size_t partition, const auto & key, UInt64 hash, const SpilledGroupStates & states) const
     {
         const size_t key_size = keySize(key);
         const size_t record_bytes = key_record.bytesForKey(key_size, /*count=*/0) + states_field.bytesFor(states);
@@ -215,9 +210,16 @@ struct SpilledGroupRecord
     {
         return key_record.hasString(record);
     }
-
-    const KeyRecord key_record;
-    const SpilledGroupStatesField states_field;
 };
+
+/// The writer and both merge passes use the same key layout and optional rank. Selecting the layout
+/// here lets methods with the same record format share the merge loops.
+template <typename Method>
+auto Aggregator::spilledGroupRecordFormat() const
+{
+    return SpilledGroupRecord{
+        stagedKeyRecordFormat<Method, /*with_count=*/false>(adaptive_packed_key_bytes, has_nullable_keys),
+        SpilledGroupStatesField{ranksByCountState()}};
+}
 
 }

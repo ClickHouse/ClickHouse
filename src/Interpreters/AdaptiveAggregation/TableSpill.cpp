@@ -278,7 +278,7 @@ private:
     /// The producers often write their tables at the same time. Each starts at a bucket of its own so they
     /// do not queue on the lock of the same stream.
     const size_t first_bucket;
-    const SpilledGroupRecord<Method> format;
+    const decltype(aggregator.spilledGroupRecordFormat<Method>()) format;
 
     AdaptiveSpillStreams::Writer streams;
     const size_t large_threshold;

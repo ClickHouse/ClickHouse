@@ -23,7 +23,8 @@ extern const int TOO_MANY_ROWS_OR_BYTES;
 TEST(AdaptiveSpillStreams, RejectsTruncatedGroupRecords)
 {
     using Method = decltype(AggregatedDataVariants::key64_two_level)::element_type;
-    const SpilledGroupRecord<Method> format(sizeof(UInt64), false, false);
+    const auto fixed_key = stagedKeyRecordFormat<Method, /*with_count=*/false>(sizeof(UInt64), false);
+    const SpilledGroupRecord format{fixed_key, {/*with_rank=*/false}};
     const std::string key(sizeof(UInt64), '\0');
     const std::string group = key + '\0';
     EXPECT_EQ(format.checkedEnd(group), group.data() + group.size());
@@ -39,16 +40,18 @@ TEST(AdaptiveSpillStreams, RejectsTruncatedGroupRecords)
     EXPECT_THROW((void)format.checkedEnd(group + group, /*null_group=*/false, /*streamed=*/true), DB::Exception);
 
     /// The rank must end inside its own field even when more bytes follow in the block.
-    const SpilledGroupRecord<Method> ranked(sizeof(UInt64), false, /*with_rank=*/true);
+    const SpilledGroupRecord ranked{fixed_key, {/*with_rank=*/true}};
     EXPECT_THROW((void)ranked.checkedEnd(key + "\x02\x80" + group), DB::Exception);
 
     using StringMethod = decltype(AggregatedDataVariants::key_packed_string_two_level)::element_type;
-    const SpilledGroupRecord<StringMethod> string_format(0, false, false);
-    const std::string hash(sizeof(SpilledGroupRecord<StringMethod>::KeyRecord::StoredHash), '\0');
+    const auto string_key = stagedKeyRecordFormat<StringMethod, /*with_count=*/false>(0, false);
+    const SpilledGroupRecord string_format{string_key, {/*with_rank=*/false}};
+    const std::string hash(sizeof(decltype(string_key)::StoredHash), '\0');
     EXPECT_THROW((void)string_format.checkedEnd(hash + "\x02x"), DB::Exception);
 
     using PackedMethod = decltype(AggregatedDataVariants::keys32_packed_string_two_level)::element_type;
-    const SpilledGroupRecord<PackedMethod> packed_format(sizeof(UInt16), false, false);
+    const auto packed_key = stagedKeyRecordFormat<PackedMethod, /*with_count=*/false>(sizeof(UInt16), false);
+    const SpilledGroupRecord packed_format{packed_key, {/*with_rank=*/false}};
     EXPECT_THROW((void)packed_format.checkedEnd("\x01"), DB::Exception);
 }
 

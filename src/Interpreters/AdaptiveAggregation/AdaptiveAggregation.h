@@ -103,8 +103,8 @@ class AdaptivePartitionLayout;
 /// The threshold of a top-K by `count`, `uniqExact`, `uniqExactIf`, `max` or `min` that the merge threads share.
 class AdaptiveTopKThreshold;
 
-/// The record layout of a group spilled from a table of `Method`.
-template <typename Method>
+/// A spilled group stores its key in `KeyFormat` followed by its aggregate states.
+template <typename KeyFormat>
 struct SpilledGroupRecord;
 
 /// The states of a group that went to disk with its table, as the merge reads them from the group's record.

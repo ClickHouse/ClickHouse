@@ -236,6 +236,10 @@ using AdaptiveKeyHolder = decltype(
 template <typename Method>
 using AdaptiveRecordKey = std::remove_cvref_t<decltype(keyHolderGetKey(std::declval<AdaptiveKeyHolder<Method> &>()))>;
 
+/// Several aggregation methods share a record format. Its readers need only the key it returns.
+template <typename Format>
+using StagedRecordKey = decltype(std::declval<const Format &>().readKey(nullptr, 0));
+
 /// The two-level bucket table of `Method`, into which the merge emplaces the staged keys. The staging and the merge
 /// both take from it the form in which the records store the hash (see `AdaptiveStagedHash`), so they agree on it.
 template <typename Method>
