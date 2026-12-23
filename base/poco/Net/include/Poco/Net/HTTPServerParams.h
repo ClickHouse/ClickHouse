@@ -87,6 +87,10 @@ namespace Net
         const Poco::Timespan & getKeepAliveTimeout() const;
         /// Returns the connection timeout for HTTP connections.
 
+        void setShutdownPollInterval(Poco::Timespan interval) { _shutdownPollInterval = interval; }
+        Poco::Timespan getShutdownPollInterval() const { return _shutdownPollInterval; }
+        /// Interval between stop checks on idle sockets. Zero disables periodic checks.
+
         void setMaxKeepAliveRequests(size_t maxKeepAliveRequests);
         /// Specifies the maximum number of requests allowed
         /// during a persistent connection. 0 means unlimited
@@ -108,6 +112,7 @@ namespace Net
         bool _keepAlive;
         size_t _maxKeepAliveRequests;
         Poco::Timespan _keepAliveTimeout;
+        Poco::Timespan _shutdownPollInterval{};
     };
 
 

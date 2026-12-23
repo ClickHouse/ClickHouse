@@ -47,6 +47,8 @@ private:
 };
 
 
+/// Lemmatizers by language. The `en` model is built in, the others are configured in `<lemmatizers>`,
+/// which also overrides the built-in model.
 class Lemmatizers
 {
 public:

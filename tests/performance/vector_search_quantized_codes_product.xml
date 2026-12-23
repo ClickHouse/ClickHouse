@@ -1,0 +1,19 @@
+<test iceberg="0">
+    <!-- Not on Iceberg tables: `Quantized` codec columns. -->
+    <!-- The codes scan of two-stage vector search over `product` codes, which scores each block with lookup tables built from the part's codebook. -->
+    <settings>
+        <enable_quantized_codec>1</enable_quantized_codec>
+        <max_threads>1</max_threads>
+    </settings>
+
+    <create_query>CREATE TABLE vq_pq (id UInt32, vec Array(BFloat16) CODEC(Quantized('product', 768, 8, 96))) ENGINE = MergeTree ORDER BY id</create_query>
+
+    <fill_query>INSERT INTO vq_pq SELECT number, arrayMap(i -> toBFloat16((toInt64(sipHash64(number, i) % 2001) - 1000) / 1000.), range(768)) FROM numbers_mt(1000000) SETTINGS max_threads = 8, max_insert_threads = 8</fill_query>
+    <fill_query>OPTIMIZE TABLE vq_pq FINAL</fill_query>
+
+    <query>SELECT id FROM vq_pq ORDER BY L2Distance(vec, arrayMap(i -> toBFloat16(sin(i)), range(768))) LIMIT 10 SETTINGS vector_search_use_quantized_codes = 1, vector_search_index_fetch_multiplier = 1 FORMAT Null</query>
+    <query>SELECT id FROM vq_pq ORDER BY cosineDistance(vec, arrayMap(i -> toBFloat16(sin(i)), range(768))) LIMIT 10 SETTINGS vector_search_use_quantized_codes = 1, vector_search_index_fetch_multiplier = 1 FORMAT Null</query>
+    <query>SELECT id FROM vq_pq ORDER BY L2Distance(vec, arrayMap(i -> toBFloat16(sin(i)), range(768))) LIMIT 10 SETTINGS vector_search_use_quantized_codes = 1, vector_search_index_fetch_multiplier = 10 FORMAT Null</query>
+
+    <drop_query>DROP TABLE IF EXISTS vq_pq</drop_query>
+</test>
