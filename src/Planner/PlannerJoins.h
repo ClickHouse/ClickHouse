@@ -15,6 +15,8 @@ namespace DB
 {
 
 struct SelectQueryInfo;
+class PlannerContext;
+using PlannerContextPtr = std::shared_ptr<PlannerContext>;
 
 struct JoinAlgorithmParams
 {
