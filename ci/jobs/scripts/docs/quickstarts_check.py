@@ -46,7 +46,9 @@ guide):
    locale.
 
 6. Cloud setup signup attribution. The English and localized Cloud setup
-   guides must all use the same attributed signup URL.
+   guides must each have exactly one signup link with the Cloud quick-start
+   attribution. Any other signup links must use a `docs-get-started-`
+   attribution.
 
 7. Localized quickstart navigation. The group labels added for the quickstart
    explorer must use each locale's existing terminology instead of rendering
@@ -694,9 +696,16 @@ def check_localized_homepage_links(docs_root: Path) -> list:
 
 
 def check_cloud_setup_signup_attribution(docs_root: Path) -> list:
-    """Ensure every Cloud setup guide uses the attributed signup URL."""
+    """Ensure every Cloud setup guide keeps its attributed signup URL.
+
+    Each guide has exactly one link to `CLOUD_SIGNUP_URL`. Other signup links,
+    such as a card's, must use their own `docs-get-started-` attribution.
+    """
     signup_link = re.compile(
-        r"https://(?:console\.)?clickhouse\.cloud/signUp(?:\?[^)\s]+)?"
+        r"""https://(?:console\.)?clickhouse\.cloud/signUp(?:\?[^)\s"'<>]+)?"""
+    )
+    other_signup_url = re.compile(
+        r"https://clickhouse\.cloud/signUp\?loc=docs-get-started-[a-z0-9-]+"
     )
     pages = [docs_root / "get-started" / "setup" / "cloud.mdx"]
     pages += [
@@ -706,18 +715,20 @@ def check_cloud_setup_signup_attribution(docs_root: Path) -> list:
 
     errors = []
     for page in pages:
+        name = page.relative_to(docs_root)
         links = signup_link.findall(page.read_text(encoding="utf-8"))
-        if not links:
+        count = links.count(CLOUD_SIGNUP_URL)
+        if count != 1:
             errors.append(
-                f"{page.relative_to(docs_root)}: no ClickHouse Cloud signup "
-                "link found"
+                f"{name}: expected one signup link {CLOUD_SIGNUP_URL!r}, "
+                f"found {count}"
             )
-            continue
         for link in links:
-            if link != CLOUD_SIGNUP_URL:
+            if link != CLOUD_SIGNUP_URL and not other_signup_url.fullmatch(link):
                 errors.append(
-                    f"{page.relative_to(docs_root)}: signup link is {link!r}; "
-                    f"expected {CLOUD_SIGNUP_URL!r}"
+                    f"{name}: signup link is {link!r}; expected "
+                    f"{CLOUD_SIGNUP_URL!r} or "
+                    "'https://clickhouse.cloud/signUp?loc=docs-get-started-…'"
                 )
     return errors
 

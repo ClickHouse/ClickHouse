@@ -23,26 +23,26 @@ INSERT INTO ts_rows (metric_name, tags, samples) VALUES
     ('m', map('env', 'dev'), [(toDateTime64(150, 3), 10.)]);
 
 SELECT '-- the returned columns for each layout of the table';
-DESCRIBE timeSeriesSelector(ts_buckets, 'm', 0, 5000, 'samples');
-DESCRIBE timeSeriesSelector(ts_buckets, 'm', 0, 5000, 'timestamp_and_value');
-DESCRIBE timeSeriesSelector(ts_rows, 'm', 0, 5000, 'samples');
-DESCRIBE timeSeriesSelector(ts_rows, 'm', 0, 5000, 'timestamp_and_value');
+DESCRIBE timeSeriesSelector(ts_buckets, 'm', min_time = 0, max_time = 5000, return_columns = 'samples');
+DESCRIBE timeSeriesSelector(ts_buckets, 'm', min_time = 0, max_time = 5000, return_columns = 'timestamp_and_value');
+DESCRIBE timeSeriesSelector(ts_rows, 'm', min_time = 0, max_time = 5000, return_columns = 'samples');
+DESCRIBE timeSeriesSelector(ts_rows, 'm', min_time = 0, max_time = 5000, return_columns = 'timestamp_and_value');
 
 SELECT '-- the same samples are returned whatever the layout and the requested columns are';
-SELECT 'buckets as samples', timeSeriesGroupArray(samples) FROM timeSeriesSelector(ts_buckets, 'm{env="prod"}', 0, 5000, 'samples') GROUP BY id;
-SELECT 'buckets as rows', timestamp, value FROM timeSeriesSelector(ts_buckets, 'm{env="prod"}', 0, 5000, 'timestamp_and_value') ORDER BY timestamp;
-SELECT 'rows as samples', timeSeriesGroupArray(samples) FROM timeSeriesSelector(ts_rows, 'm{env="prod"}', 0, 5000, 'samples') GROUP BY id;
-SELECT 'rows as rows', timestamp, value FROM timeSeriesSelector(ts_rows, 'm{env="prod"}', 0, 5000, 'timestamp_and_value') ORDER BY timestamp;
+SELECT 'buckets as samples', timeSeriesGroupArray(samples) FROM timeSeriesSelector(ts_buckets, 'm{env="prod"}', min_time = 0, max_time = 5000, return_columns = 'samples') GROUP BY id;
+SELECT 'buckets as rows', timestamp, value FROM timeSeriesSelector(ts_buckets, 'm{env="prod"}', min_time = 0, max_time = 5000, return_columns = 'timestamp_and_value') ORDER BY timestamp;
+SELECT 'rows as samples', timeSeriesGroupArray(samples) FROM timeSeriesSelector(ts_rows, 'm{env="prod"}', min_time = 0, max_time = 5000, return_columns = 'samples') GROUP BY id;
+SELECT 'rows as rows', timestamp, value FROM timeSeriesSelector(ts_rows, 'm{env="prod"}', min_time = 0, max_time = 5000, return_columns = 'timestamp_and_value') ORDER BY timestamp;
 
 SELECT '-- the time range is applied before the conversion';
-SELECT count(), min(timestamp), max(timestamp) FROM timeSeriesSelector(ts_buckets, 'm', 120, 4000, 'timestamp_and_value');
-SELECT sum(length(samples)) FROM timeSeriesSelector(ts_rows, 'm', 120, 4000, 'samples');
+SELECT count(), min(timestamp), max(timestamp) FROM timeSeriesSelector(ts_buckets, 'm', min_time = 120, max_time = 4000, return_columns = 'timestamp_and_value');
+SELECT sum(length(samples)) FROM timeSeriesSelector(ts_rows, 'm', min_time = 120, max_time = 4000, return_columns = 'samples');
 
-SELECT '-- the argument is required and must be one of the two values';
-SELECT count() FROM timeSeriesSelector(ts_buckets, 'm', 0, 5000); -- { serverError NUMBER_OF_ARGUMENTS_DOESNT_MATCH }
-SELECT count() FROM timeSeriesSelector(ts_buckets, 'm', 0, 5000, 'rows'); -- { serverError BAD_ARGUMENTS }
-SELECT count() FROM timeSeriesSelector(ts_buckets, 'm', 0, 5000, CAST(NULL, 'Nullable(String)')); -- { serverError BAD_ARGUMENTS }
-SELECT count() FROM timeSeriesSelector(ts_buckets, 'm', 0, 5000, toLowCardinality('samples'));
+SELECT '-- the argument is optional and must be one of the values';
+SELECT count() FROM timeSeriesSelector(ts_buckets, 'm', min_time = 0, max_time = 5000);
+SELECT count() FROM timeSeriesSelector(ts_buckets, 'm', min_time = 0, max_time = 5000, return_columns = 'rows'); -- { serverError BAD_ARGUMENTS }
+SELECT count() FROM timeSeriesSelector(ts_buckets, 'm', min_time = 0, max_time = 5000, return_columns = CAST(NULL, 'Nullable(String)')); -- { serverError BAD_ARGUMENTS }
+SELECT count() FROM timeSeriesSelector(ts_buckets, 'm', min_time = 0, max_time = 5000, return_columns = toLowCardinality('samples'));
 
 DROP TABLE ts_rows;
 DROP TABLE ts_buckets;

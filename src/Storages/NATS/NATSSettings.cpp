@@ -8,7 +8,7 @@
 #include <Common/Exception.h>
 #include <Common/NamedCollections/NamedCollections.h>
 
-#include <boost/range/adaptor/map.hpp>
+#include <ranges>
 
 namespace DB
 {
