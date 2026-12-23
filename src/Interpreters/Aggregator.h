@@ -53,6 +53,7 @@ class NativeWriter;
 struct OutputBlockColumns;
 struct ReplicatedRowsGroups;
 class PartitionedRecordBuffer;
+struct SpilledGroupStream;
 
 struct GroupingSetsParams
 {
@@ -865,6 +866,11 @@ private:
     size_t adaptive_distinct_input_aggregate = 0;
     std::vector<size_t> adaptive_parallel_merge_indices;
 
+    /// A spill uses each aggregate's serializer at the current revision. The public state type of
+    /// `groupBitmapOr` is `groupBitmap`, whose version omits the initialization flag. The default version
+    /// of `groupConcat` loses empty strings.
+    VectorWithMemoryTracking<size_t> group_record_state_versions;
+
     /// The tightest top-K skip boundary any aggregation thread has published; shared by the
     /// per-thread heaps of this aggregation (see `SharedTopKBoundary`). Mutable because the
     /// execution paths that publish and read it are `const`.
@@ -992,6 +998,9 @@ private:
     /// functions' states in one JIT call plus the rest generically when the query's functions
     /// are compiled, everything generically otherwise.
     void createAggregateStates(AggregateDataPtr & aggregate_data, bool use_compiled_functions) const;
+
+    /// Destroys the states of aggregate functions for one key.
+    void destroyAggregateStates(AggregateDataPtr aggregate_data) const;
 
     /** Call `destroy` methods for states of aggregate functions.
       * Used in the exception handler for aggregation, since RAII in this case is not applicable.
@@ -1646,11 +1655,58 @@ private:
     /// tails of its partitions, which point into those records (see `AdaptivePartitionTails`).
     void spillAdaptiveStagedRecords(AdaptiveAggregationProducer & adaptive) const;
 
-    /// Writes the producer's learning or frozen table to disk as a part of the ordinary external aggregation, then lets
-    /// the producer learn its keys again in an empty single-level table. Called for a table over the
-    /// external-aggregation threshold when the write frees enough memory (see `adaptiveTableWorthSpilling`), and on
-    /// request of the memory scheduler (see `spillAdaptiveProducer`).
-    void spillAdaptiveTable(AggregatedDataVariants & result, AdaptiveAggregationProducer & adaptive, size_t max_temp_file_size) const;
+    /// Writes the groups of a producer's table to the session's spill streams, each with its key and its
+    /// serialized states (see `SpilledGroupRecord`), and frees the table: the producer goes on with an empty
+    /// one. The streams are those of the staged records, one per partition, so the merge stays the adaptive
+    /// one, which reads them back partition by partition. A learning or frozen producer learns its keys
+    /// again, and a thawed one stays on the baseline path. Called over the external-aggregation threshold and
+    /// at the producer's finish when the write frees enough memory (see `adaptiveTableWorthSpilling`), and on
+    /// request of the memory scheduler (see `spillAdaptiveProducer`). The caller guarantees that the table
+    /// has data and that its tracker is the current one; `aggregator_tracker` takes the memory of the write
+    /// (see `switchToOwnTracker`).
+    void spillAdaptiveTable(
+        AggregatedDataVariants & table, AdaptiveAggregationProducer & adaptive, MemoryTracker * aggregator_tracker) const;
+
+    /// Counts the groups written from one table and their uncompressed bytes, including streamed states.
+    struct WrittenGroups
+    {
+        size_t groups = 0;
+        size_t bytes = 0;
+    };
+
+    /// Writes the groups of `table`, the table of `adaptive`, to the spill streams of its session (see
+    /// `TableGroupsWriter`).
+    WrittenGroups writeTableGroups(AggregatedDataVariants & table, const AdaptiveAggregationProducer & adaptive) const;
+    template <typename Method>
+    class TableGroupsWriter;
+
+    /// Write and read the states of a group on disk: those of its aggregates one after another, each in its
+    /// version of `group_record_state_versions`.
+    void serializeGroupStates(ConstAggregateDataPtr states, WriteBuffer & out) const;
+    void deserializeGroupStates(AggregateDataPtr states, ReadBuffer & in, Arena * arena) const;
+
+    /// Merges the states of a group on disk into `place`, the slot of the group's key in the table of a merge
+    /// unit. A key that is new there (`inserted`) first gets empty states in `arena`, the arena of the unit. Large
+    /// states can wait in `task` for the pool. A group too large for a batch streams directly from `streamed`.
+    void takeSpilledStates(
+        AggregateDataPtr & place, bool inserted, const SpilledGroupStates & spilled, SpilledGroupStream * streamed, Arena * arena, AdaptiveMergeTask & task) const;
+
+    /// Reads the states of a group back from `in` and merges them into those at `place`.
+    void mergeSpilledStates(AggregateDataPtr place, ReadBuffer & in, Arena * arena, AdaptiveMergeTask & task) const;
+
+    /// Deserializes a batch of large states on the pool and merges them like the states of source tables.
+    void mergeLargeSpilledStatesOnPool(
+        AdaptiveMergeTask & task,
+        const ParallelMergeThreshold & parallel_merge,
+        Arena * arena,
+        std::atomic<bool> & is_cancelled) const;
+
+    /// Drains a block of groups of a spill stream into `table`, only those whose routing hash `filter` takes, as
+    /// `drainAdaptivePartition` drains staged records. The next block overwrites this one, so new string-like
+    /// keys are copied into `arena`. Returns how many groups it skipped.
+    template <typename Method, typename Table, typename Filter>
+    size_t drainSpilledGroups(
+        Table & table, Arena * arena, const AdaptiveRecordRanges & ranges, const Filter & filter, AdaptiveMergeTask & task, SpilledGroupStream * streamed) const;
 
     void executeAggregateInstructions(
         Arena * aggregates_pool,

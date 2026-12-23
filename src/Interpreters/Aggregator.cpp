@@ -31,6 +31,7 @@
 #include <Columns/replaceNegativeZeros.h>
 #include <Compression/CompressedWriteBuffer.h>
 #include <Compression/CompressionInfo.h>
+#include <Core/ProtocolDefines.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -1073,20 +1074,22 @@ Aggregator::Aggregator(const Block & header_, const Params & params_)
         /// can have different reduction factors, so they cannot share this estimate. The fixed states of
         /// the other aggregates are covered by the per-key state cost.
         size_t growing_aggregates = 0;
+        group_record_state_versions.reserve(aggregate_functions.size());
         for (size_t i = 0; i < params.aggregates_size; ++i)
         {
-            if (const size_t bytes = aggregate_functions[i]->getStateBytesPerDistinctInput())
+            const auto * function = aggregate_functions[i];
+            if (const size_t bytes = function->getStateBytesPerDistinctInput())
             {
                 ++growing_aggregates;
                 adaptive_state_bytes_per_distinct_input = bytes;
                 adaptive_distinct_input_aggregate = i;
             }
+            if (function->isAbleToParallelizeMerge() && function->isParallelizeMergePrepareNeeded())
+                adaptive_parallel_merge_indices.push_back(i);
+            group_record_state_versions.push_back(function->getVersionFromRevision(DBMS_TCP_PROTOCOL_VERSION));
         }
         if (growing_aggregates != 1)
             adaptive_state_bytes_per_distinct_input = 0;
-        for (size_t i = 0; i < params.aggregates_size; ++i)
-            if (aggregate_functions[i]->isAbleToParallelizeMerge() && aggregate_functions[i]->isParallelizeMergePrepareNeeded())
-                adaptive_parallel_merge_indices.push_back(i);
     }
 
 #if USE_EMBEDDED_COMPILER
@@ -1226,6 +1229,12 @@ void Aggregator::createAggregateStates(AggregateDataPtr & aggregate_data, bool u
     }
 #endif
     createAggregateStates(aggregate_data);
+}
+
+void Aggregator::destroyAggregateStates(AggregateDataPtr aggregate_data) const
+{
+    for (size_t i = 0; i < params.aggregates_size; ++i)
+        aggregate_functions[i]->destroy(aggregate_data + offsets_of_aggregate_states[i]);
 }
 
 bool Aggregator::hasSparseArguments(const AggregateFunctionInstruction * aggregate_instructions)
@@ -3634,9 +3643,7 @@ void Aggregator::writeToTemporaryFile(AggregatedDataVariants & data_variants, si
         throw Exception(ErrorCodes::UNKNOWN_AGGREGATED_DATA_VARIANT, "Unknown aggregated data variant");
 
     /// NOTE Instead of freeing up memory and creating new hash tables and arenas, you can re-use the old ones.
-    data_variants.init(data_variants.type);
-    data_variants.aggregates_pools = Arenas(1, std::make_shared<Arena>());
-    data_variants.aggregates_pool = data_variants.aggregates_pools.back().get();
+    data_variants.replaceWithEmpty();
     if (params.overflow_row || data_variants.type == AggregatedDataVariants::Type::without_key)
     {
         AggregateDataPtr place = data_variants.aggregates_pool->alignedAlloc(total_size_of_aggregate_states, align_aggregate_states);

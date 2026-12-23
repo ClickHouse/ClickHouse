@@ -1605,6 +1605,22 @@ struct StagedByteKeyGeneralArgumentRecord : StagedRecordMultiplicity<multiplicit
     const size_t size_offset;
 };
 
+/// The format of the records of `Method`'s keys that hold no arguments: count records or key-only ones. A key
+/// of fixed-width values and a string has formats of its own, which store its packed values in the bytes that
+/// the key columns fill, and its 32-bit hash only with a non-empty string. `packed_key_bytes` is the sum of
+/// the sizes of the key columns (see `stagedFixedKeyBytes`).
+template <typename Method, bool with_count>
+ALWAYS_INLINE auto stagedKeyRecordFormat(size_t packed_key_bytes)
+{
+    using Key = AdaptiveRecordKey<Method>;
+    if constexpr (is_keys_and_packed_string<Key>)
+        return StagedKeysAndPackedStringRecord<AdaptiveBucketTable<Method>, with_count>(stagedFixedKeyBytes<Method>(packed_key_bytes));
+    else if constexpr (adaptive_key_stages_bytes<Key>)
+        return StagedByteKeyRecord<Key, AdaptiveStagedHash<Method>, with_count>{};
+    else
+        return StagedFixedKeyRecord<Key, with_count>(stagedFixedKeyBytes<Method>(packed_key_bytes));
+}
+
 /// The argument formats of `visitStagedRecordFormat` with the slots `Slots`, which hold the multiplicity of
 /// their records as `multiplicity` says.
 template <typename Method, StagedMultiplicity multiplicity, typename Slots, typename F>
@@ -1667,34 +1683,10 @@ template <typename Method, bool multiplicity_from_layout = false, typename F>
 ALWAYS_INLINE decltype(auto) visitStagedRecordFormat(
     const AdaptiveArgumentLayout * layout, bool is_simple_count, size_t packed_key_bytes, F && f)
 {
-    using Key = AdaptiveRecordKey<Method>;
-    if constexpr (is_keys_and_packed_string<Key>)
-    {
-        /// A key of fixed-width values and a string has formats of its own, which store its packed values in
-        /// the bytes that the key columns fill, and its 32-bit hash only with a non-empty string.
-        using Table = AdaptiveBucketTable<Method>;
-        const size_t key_bytes = stagedFixedKeyBytes<Method>(packed_key_bytes);
-        if (is_simple_count)
-            return f(StagedKeysAndPackedStringRecord<Table, /*with_count_=*/true>(key_bytes));
-        if (!layout)
-            return f(StagedKeysAndPackedStringRecord<Table, /*with_count_=*/false>(key_bytes));
-    }
-    else if constexpr (adaptive_key_stages_bytes<Key>)
-    {
-        using Hash = AdaptiveStagedHash<Method>;
-        if (is_simple_count)
-            return f(StagedByteKeyRecord<Key, Hash, /*with_count_=*/true>{});
-        if (!layout)
-            return f(StagedByteKeyRecord<Key, Hash, /*with_count_=*/false>{});
-    }
-    else
-    {
-        const size_t key_bytes = stagedFixedKeyBytes<Method>(packed_key_bytes);
-        if (is_simple_count)
-            return f(StagedFixedKeyRecord<Key, /*with_count_=*/true>(key_bytes));
-        if (!layout)
-            return f(StagedFixedKeyRecord<Key, /*with_count_=*/false>(key_bytes));
-    }
+    if (is_simple_count)
+        return f(stagedKeyRecordFormat<Method, /*with_count=*/true>(packed_key_bytes));
+    if (!layout)
+        return f(stagedKeyRecordFormat<Method, /*with_count=*/false>(packed_key_bytes));
     if constexpr (multiplicity_from_layout)
         return visitStagedArgumentRecordFormat<Method, StagedMultiplicity::from_layout>(*layout, packed_key_bytes, f);
     else

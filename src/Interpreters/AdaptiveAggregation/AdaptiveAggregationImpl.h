@@ -64,19 +64,32 @@ constexpr size_t adaptive_drain_range_prefetch_bytes = 4096;
 /// A merge unit's table is prefetched into only when it is larger than this: below it the table stays in the
 /// cache through the drain, and a prefetch of a cache-resident slot is pure overhead.
 constexpr size_t adaptive_drain_prefetch_min_table_bytes = 512 << 10;
+
+/// A walk that reads the states of the groups of a producer's table takes the groups in batches of this many,
+/// whose states it prefetches together (see `Aggregator::collectAdaptiveTableStatistics` and
+/// `Aggregator::TableGroupsWriter`).
+constexpr size_t adaptive_table_group_batch = 64;
+
+/// The write of a table to disk prefetches at most this many bytes of the states and of the string key of a
+/// group, and serializes about this many bytes of states at a time (see `Aggregator::TableGroupsWriter`).
+constexpr size_t adaptive_group_write_prefetch_bytes = 256;
+constexpr size_t adaptive_group_write_batch_bytes = 64 << 10;
+
+/// A group that occupies more than an average bucket can hold up its merge unit. The pool can
+/// deserialize such groups together. Below 16 KiB the work rarely pays for scheduling.
+constexpr size_t adaptive_large_states_min_bytes = 16 << 10;
+/// A producer streams larger groups directly so its scratch space stays bounded.
+constexpr size_t adaptive_group_buffer_bytes = 1 << 20;
+/// The pool takes one job per this many serialized bytes, up to one per group.
+constexpr size_t adaptive_large_states_job_bytes = 256 << 10;
+
 /// A producer over the external-aggregation threshold writes its staged records to disk only once they take this much
-/// memory, its learning table only once the table holds this much, and its frozen table only once the table's states
-/// grew by this much since its freeze (see `Aggregator::adaptiveTableWorthSpilling`). A smaller threshold lowers the
-/// floor to half of the threshold split among the threads. A write of staged records takes a block and a lock per
-/// partition, and a written table learns its keys again from empty, so a producer that just wrote must not write a
-/// trickle of new bytes on every block that follows.
+/// memory, its learning or thawed table only once the table grew by this much since the last write emptied it, and its
+/// frozen table only once the table's states grew by this much since its freeze (see
+/// `Aggregator::adaptiveTableWorthSpilling`). A smaller threshold lowers the floor to half of the threshold split among
+/// the threads. Every write takes a block and a lock per partition, and a written table fills again from empty, so a
+/// producer that just wrote must not write a trickle of new bytes on every block that follows.
 constexpr size_t adaptive_spill_min_bytes = 16 << 20;
-/// The spill streams of a session, one per partition, are open together, and each holds about three buffers of the
-/// streams' buffer size: the compression input, the compressed block and the file's write buffer. Their buffer size
-/// therefore follows the external-aggregation threshold, so that the streams together take at most an eighth of it,
-/// but not below this floor, under which the writes and the compressed blocks get too small, and not above the buffer
-/// size configured for temporary files. Without a threshold they take the floor.
-constexpr size_t adaptive_spill_min_buffer_bytes = 4 << 10;
 /// The merge takes a bucket's partitions in units of about this many records and source cells each, so a unit's
 /// table, grown to hold them, stays in the cache while the unit is drained and converted; a bucket smaller than a
 /// unit is merged as one, which spares a small bucket the fixed cost of every further unit.
