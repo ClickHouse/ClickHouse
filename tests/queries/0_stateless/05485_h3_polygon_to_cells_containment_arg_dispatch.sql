@@ -5,9 +5,10 @@
 -- Expected behaviour: the FunctionDocumentation block of src/Functions/h3PolygonToCellsWithContainment.cpp
 -- (first argument Ring/Polygon/MultiPolygon, resolution 0..15, flags 0..3).
 
--- Resolving the return type only type-checks the flags, so a non-Array geometry and a non-UInt8 resolution
--- are both rejected later, while the columns are read.
-SELECT h3PolygonToCellsWithContainment('abc', 7, 0); -- { serverError ILLEGAL_COLUMN }
+-- Resolving the return type type-checks the flags and the geometry kind of the first argument, so a
+-- non-geometry first argument is refused there. A resolution of the wrong type has no check at
+-- analysis, so it is still rejected later, while the columns are read.
+SELECT h3PolygonToCellsWithContainment('abc', 7, 0); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 SELECT h3PolygonToCellsWithContainment([(0., 0.), (0., 0.2), (0.2, 0.2)], 'abc', 0); -- { serverError ILLEGAL_COLUMN }
 
 -- Resolution above the H3 maximum of 15.
