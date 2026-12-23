@@ -174,6 +174,10 @@ namespace
         if (!columns_in_backup || !columns_in_backup->columns)
             return;
 
+        /// No data is restored into an `Alias`, and its target is a table with grants of its own.
+        if (typeid_cast<const StorageAlias *>(&storage_with_data))
+            return;
+
         const auto metadata = storage_with_data.getInMemoryMetadataPtr(context, /*bypass_metadata_cache=*/ true);
         const auto & columns = metadata->getColumns();
         for (const auto & ast : columns_in_backup->columns->children)
@@ -202,10 +206,6 @@ namespace
 
     void checkSimpleAggregateFunctionsAsInBackup(const IStorage & storage, const ASTCreateQuery & create_from_backup, const ContextPtr & context)
     {
-        /// No data is restored into an `Alias`, and its target is a table with grants of its own.
-        if (typeid_cast<const StorageAlias *>(&storage))
-            return;
-
         /// The data of a TimeSeries table is restored into its inner tables, and that of a materialized view into its inner table.
         if (const auto * time_series = typeid_cast<const StorageTimeSeries *>(&storage))
         {

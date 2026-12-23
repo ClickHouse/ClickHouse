@@ -82,6 +82,27 @@ echo "$out" | grep -o -m1 "must be empty"
 echo "SimpleAggregateFunction in the message: $(echo "$out" | grep -c -F "SimpleAggregateFunction")"
 ${CLICKHOUSE_CLIENT} --query "SELECT 'alias target', count() FROM alias_target_max"
 
+# The same when an Alias replaces the inner table of a materialized view (an Atomic database of its own: the Alias
+# needs the inner table's UUID).
+alias_db="${CLICKHOUSE_DATABASE}_alias_inner"
+${CLICKHOUSE_CLIENT} -m --query "
+CREATE DATABASE \`$alias_db\` ENGINE = Atomic;
+CREATE TABLE \`$alias_db\`.input (k UInt8, s UInt64) ENGINE = Null;
+CREATE MATERIALIZED VIEW \`$alias_db\`.dst_inner_alias (k UInt8, s SimpleAggregateFunction(sum, UInt64))
+ENGINE = AggregatingMergeTree ORDER BY k AS SELECT k, sum(s) AS s FROM \`$alias_db\`.input GROUP BY k;
+"
+alias_inner=".inner_id.$(${CLICKHOUSE_CLIENT} --query "SELECT uuid FROM system.tables WHERE database = '$alias_db' AND name = 'dst_inner_alias'")"
+alias_inner_uuid=$(${CLICKHOUSE_CLIENT} --query "SELECT uuid FROM system.tables WHERE database = '$alias_db' AND name = '$alias_inner'")
+${CLICKHOUSE_CLIENT} -m --query "
+DROP TABLE \`$alias_db\`.\`$alias_inner\` SYNC;
+CREATE TABLE \`$alias_db\`.\`$alias_inner\` UUID '$alias_inner_uuid' ENGINE = Alias('${CLICKHOUSE_DATABASE}', 'alias_target_max');
+"
+out=$(${CLICKHOUSE_CLIENT} --query "RESTORE TABLE src_mv AS \`$alias_db\`.dst_inner_alias FROM Disk('backups', '${CLICKHOUSE_TEST_UNIQUE_NAME}') SETTINGS allow_different_table_def = 1 FORMAT Null" 2>&1)
+echo "$out" | grep -o -m1 "must be empty"
+echo "SimpleAggregateFunction in the message: $(echo "$out" | grep -c -F "SimpleAggregateFunction")"
+${CLICKHOUSE_CLIENT} --query "SELECT 'inner alias target', count() FROM alias_target_max"
+${CLICKHOUSE_CLIENT} --query "DROP DATABASE \`$alias_db\`"
+
 ${CLICKHOUSE_CLIENT} -m --query "
 DROP TABLE alias_to_max;
 DROP TABLE alias_target_max;
