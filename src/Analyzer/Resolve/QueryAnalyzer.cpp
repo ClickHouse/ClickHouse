@@ -1272,7 +1272,7 @@ QueryAnalyzer::MaxOrdinaryExpressionsResult QueryAnalyzer::recursivelyCollectMax
 
     // We don't need to have GROUPING under GROUP BY ALL, so we treat GROUPING
     // as an aggregate function for GROUP BY ALL expansion
-    if (function->isAggregationCall() || function->isWindowCall() || Poco::icompare(function->getFunctionName(), "grouping") == 0)
+    if (function->isAggregationCall() || function->isWindowCall() || Poco::icompare(function->getFunctionName(), "grouping") == 0 || tryGetStreamColumnOfFunctionNode(node))
         return {true, {}, 0};
 
     UInt64 pushed_children = 0;
@@ -3619,6 +3619,7 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
 
                     auto lambda_expression_to_resolve = expression_node->clone();
                     auto & lambda_scope = createIdentifierResolveScope(lambda_expression_to_resolve, /*parent_scope=*/&scope);
+                    lambda_scope.sql_udf_calls_not_substituted = true;
                     node_projection_names = resolveLambda(expression_node, lambda_expression_to_resolve, {node}, lambda_scope);
                     auto & lambda_expression_to_resolve_typed = lambda_expression_to_resolve->as<LambdaNode &>();
                     node = lambda_expression_to_resolve_typed.getExpression();
@@ -3645,6 +3646,9 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
                     {
                         scope.pushExpressionNode(function_to_resolve_untyped);
                         SCOPE_EXIT({ scope.popExpressionNode(); });
+                        const bool previous_sql_udf_calls_not_substituted = scope.sql_udf_calls_not_substituted;
+                        scope.sql_udf_calls_not_substituted = true;
+                        SCOPE_EXIT({ scope.sql_udf_calls_not_substituted = previous_sql_udf_calls_not_substituted; });
                         node_projection_names = resolveFunction(function_to_resolve_untyped, scope);
                     }
                     node = function_to_resolve_untyped;
@@ -7892,11 +7896,12 @@ void QueryAnalyzer::inlineViewSubqueryIfNeeded(QueryTreeNodePtr & join_tree_node
     /// Use getAll() rather than getOrdinary(): a view can expose ALIAS (and MATERIALIZED) columns,
     /// which the planner's per-column SELECT check treats as separate privileges, so they must be
     /// covered here too - otherwise a caller lacking SELECT on an ALIAS column would still inline.
+    const auto & columns = storage_snapshot->metadata->getColumns();
     if (!scope.context->getAccess()->isGranted(
             AccessType::SELECT,
             storage_id.getDatabaseName(),
             storage_id.getTableName(),
-            storage_snapshot->metadata->getColumns().getAll().getNames()))
+            columns.getColumnNamesForSelectAccessCheck(columns.getAll().getNames(), scope.context, storage_id)))
         return;
 
     auto view_context = StorageView::getViewSubqueryContext(scope.context, storage_snapshot);

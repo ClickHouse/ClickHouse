@@ -573,7 +573,8 @@ static bool addFilters(
         return false;
 
     const auto & settings = rewrite_context->getSettingsRef();
-    if (!settings[Setting::allow_push_predicate_ast_for_distributed_subqueries])
+    /// A filter pushed from an enclosing scope may have been built with other settings than the remote query runs with.
+    if (!settings[Setting::allow_push_predicate_ast_for_distributed_subqueries] || rewrite_context->settingsDifferFromEnclosingScope())
         return false;
 
     /// A replica plans an IN with a subquery without parallel replicas if the setting forbids it, reading the whole table.
@@ -1229,8 +1230,8 @@ ReadFromParallelRemoteReplicasStep::ReadFromParallelRemoteReplicasStep(
     , context(context_)
     , filter_rewrite_context(std::move(filter_rewrite_context_))
     , throttler(throttler_)
-    , scalars(scalars_)
-    , external_tables{external_tables_}
+    , scalars(std::move(scalars_))
+    , external_tables{std::move(external_tables_)}
     , storage_limits(std::move(storage_limits_))
     , log(log_)
     , pools_to_use(std::move(pools_to_use_))

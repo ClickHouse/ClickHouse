@@ -44,7 +44,7 @@ TabSeparatedRowInputFormat::TabSeparatedRowInputFormat(
     bool with_types_,
     bool is_raw_,
     const FormatSettings & format_settings_)
-    : TabSeparatedRowInputFormat(header_, std::make_unique<PeekableReadBuffer>(in_), params_, with_names_, with_types_, is_raw_, format_settings_)
+    : TabSeparatedRowInputFormat(std::move(header_), std::make_unique<PeekableReadBuffer>(in_), params_, with_names_, with_types_, is_raw_, format_settings_)
 {
 }
 
@@ -57,7 +57,7 @@ TabSeparatedRowInputFormat::TabSeparatedRowInputFormat(
     bool is_raw,
     const FormatSettings & format_settings_)
     : RowInputFormatWithNamesAndTypes(
-        header_,
+        std::move(header_),
         *in_,
         params_,
         false,
@@ -453,6 +453,19 @@ void TabSeparatedFormatReader::skipRow()
             }
         }
     }
+}
+
+size_t TabSeparatedFormatReader::skipRows(size_t max_rows)
+{
+    /// With `skip_trailing_empty_lines`, the empty lines at the end of the data are not rows, and where the end is
+    /// is known only to `checkForSuffix`.
+    if (format_settings.tsv.skip_trailing_empty_lines)
+        return 0;
+
+    ReadBuffer & istr = *buf;
+    const auto skipped = DelimitedTextFieldIndex::skipRowsTSV(istr.position(), istr.buffer().end(), max_rows, !is_raw);
+    istr.position() = const_cast<char *>(skipped.end);
+    return skipped.rows;
 }
 
 bool TabSeparatedFormatReader::checkForEndOfRow()

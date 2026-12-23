@@ -37,6 +37,7 @@
 #include <Processors/Transforms/getSourceFromASTInsertQuery.h>
 #include <Processors/Formats/Impl/NullFormat.h>
 
+#include <Parsers/HiddenSecretsCollector.h>
 #include <Parsers/ASTBackupQuery.h>
 #include <Parsers/ASTQueryWithOnCluster.h>
 #include <Parsers/ASTIdentifier.h>
@@ -339,6 +340,19 @@ static void checkASTSizeLimits(const IAST & ast, const Settings & settings)
 }
 
 
+String logCommentForLogging(const Settings & settings)
+{
+    String comment = settings[Setting::log_comment];
+    if (comment.empty())
+        return comment;
+    comment = wipeSensitiveDataAndCutToLength(std::move(comment), 0, true);
+    maskCredentialsInText(comment);
+    /// `max_query_size = 0` means "unlimited" everywhere else, so it must not truncate the comment to nothing.
+    if (settings[Setting::max_query_size] != 0 && comment.size() > settings[Setting::max_query_size])
+        comment.resize(settings[Setting::max_query_size]);
+    return comment;
+}
+
 /// Log query into text log (not into system table).
 static void logQuery(const String & query, ContextPtr context, bool internal, QueryProcessingStage::Enum stage)
 {
@@ -354,12 +368,7 @@ static void logQuery(const String & query, ContextPtr context, bool internal, Qu
         const auto & initial_query_id = client_info.initial_query_id;
         const auto & current_user = client_info.current_user;
 
-        String comment = context->getSettingsRef()[Setting::log_comment];
-        size_t max_query_size = context->getSettingsRef()[Setting::max_query_size];
-
-        if (max_query_size != 0 && comment.size() > max_query_size)
-            comment.resize(max_query_size);
-
+        String comment = logCommentForLogging(context->getSettingsRef());
         if (!comment.empty())
             comment = fmt::format(" (comment: {})", comment);
 
@@ -440,7 +449,7 @@ static void logException(ContextPtr context, QueryLogElement & elem, bool log_er
 }
 
 static void
-addPrivilegesInfoToQueryLogElement(QueryLogElement & element, const ContextPtr context_ptr)
+addPrivilegesInfoToQueryLogElement(QueryLogElement & element, const ContextPtr & context_ptr)
 {
     const auto & privileges_info = context_ptr->getQueryPrivilegesInfo();
     {
@@ -461,7 +470,7 @@ static ProfileEvents::Event queryKindTimeEvent(const ASTPtr & query_ast)
 }
 
 static void
-addStatusInfoToQueryLogElement(QueryLogElement & element, const QueryStatusInfo & info, const ASTPtr query_ast, const ContextPtr context_ptr, std::chrono::system_clock::time_point time)
+addStatusInfoToQueryLogElement(QueryLogElement & element, const QueryStatusInfo & info, const ASTPtr & query_ast, const ContextPtr & context_ptr, std::chrono::system_clock::time_point time)
 {
     UInt64 elapsed_microseconds = info.elapsed_microseconds;
     element.event_time = timeInSeconds(time);
@@ -482,7 +491,7 @@ addStatusInfoToQueryLogElement(QueryLogElement & element, const QueryStatusInfo 
     element.thread_ids = info.thread_ids;
     element.peak_threads_usage = info.peak_threads_usage;
     if (info.profile_counters)
-        element.profile_counters = *info.profile_counters;
+        element.profile_counters.emplace(*info.profile_counters);
 
     /// We need to refresh the access info since dependent views might have added extra information, either during
     /// creation of the view (PushingToViews chain) or while executing its internal SELECT
@@ -609,6 +618,14 @@ static String formatASTForQueryLog(const IAST & ast, size_t max_length = 0)
     return wipeSensitiveDataAndCutToLength(std::move(text), max_length, false);
 }
 
+/// `formatASTForQueryLog` of an AST already formatted by `formatHidingSecretsOnly`.
+static String formattedASTForQueryLog(String text, size_t max_length)
+{
+    text = wipeSensitiveDataAndCutToLength(std::move(text), 0, true);
+    maskCredentialsInText(text);
+    return wipeSensitiveDataAndCutToLength(std::move(text), max_length, false);
+}
+
 String formatQueryForLogging(const String & query, const Settings & settings)
 {
     const char * pos = query.data();
@@ -699,10 +716,7 @@ QueryLogElement logQueryStart(
         else if (interpreter)
             interpreter->extendQueryLogElem(elem, query_ast, context, query_database, query_table);
 
-        elem.log_comment = settings[Setting::log_comment];
-        /// `max_query_size = 0` means "unlimited" everywhere else, so it must not truncate the comment to nothing.
-        if (settings[Setting::max_query_size] != 0 && elem.log_comment.size() > settings[Setting::max_query_size])
-            elem.log_comment.resize(settings[Setting::max_query_size]);
+        elem.log_comment = logCommentForLogging(settings);
 
         if (elem.type >= settings[Setting::log_queries_min_type] && !settings[Setting::log_queries_min_query_duration_ms].totalMilliseconds())
         {
@@ -752,7 +766,7 @@ QueryLogElement logQueryStart(
     return elem;
 }
 
-static void logQueryMetricLogFinish(ContextPtr context, bool internal, String query_id, std::chrono::system_clock::time_point finish_time, QueryStatusInfoPtr info)
+static void logQueryMetricLogFinish(ContextPtr context, bool internal, const String & query_id, std::chrono::system_clock::time_point finish_time, QueryStatusInfoPtr info)
 {
     if (auto query_metric_log = context->getQueryMetricLog(); query_metric_log && !internal)
     {
@@ -972,17 +986,14 @@ static String maskQueryTextForLogging(const String & query, size_t max_length)
     return wipeSensitiveDataAndCutToLength(std::move(text), max_length, false);
 }
 
-/// The one-line format of `ast` with its secrets hidden, but without `query_masking_rules`.
-static String formatHidingSecretsOnly(const IAST & ast)
+/// The one-line format of `ast` with its secrets hidden, but without `query_masking_rules`, and the values it hides.
+static String formatHidingSecretsOnly(const IAST & ast, HiddenSecretsCollector & hidden_secrets)
 {
-    WriteBufferFromOwnString buf;
     IAST::FormatSettings settings(/*one_line=*/ true);
-    settings.show_secrets = false;
     settings.print_pretty_type_names = false;
     settings.identifier_quoting_rule = IdentifierQuotingRule::WhenNecessary;
     settings.identifier_quoting_style = IdentifierQuotingStyle::Backticks;
-    ast.format(buf, settings);
-    return buf.str();
+    return formatHidingSecrets(ast, settings, hidden_secrets);
 }
 
 /// The document is written into a buffer that grows from here up to the limit, rather than
@@ -1445,10 +1456,7 @@ void logExceptionBeforeStart(
     elem.http_handler_name = context->getHTTPHandlerName();
     elem.http_request_url = httpRequestURLForLogging(context);
 
-    elem.log_comment = settings[Setting::log_comment];
-    /// `max_query_size = 0` means "unlimited" everywhere else, so it must not truncate the comment to nothing.
-    if (settings[Setting::max_query_size] != 0 && elem.log_comment.size() > settings[Setting::max_query_size])
-        elem.log_comment.resize(settings[Setting::max_query_size]);
+    elem.log_comment = logCommentForLogging(settings);
 
     if (auto txn = context->getCurrentTransaction())
         elem.tid = txn->tid;
@@ -3217,11 +3225,12 @@ static BlockIO executeQueryImpl(
         if (out_ast && out_ast->hasSecretParts())
         {
             /// An error can quote a value the query text hides, like a setting value it rejects: the messages of
-            /// the query hide these values too. Compared without `query_masking_rules`, whose replacements would
-            /// stop the comparison.
-            CurrentThread::attachQuerySecrets(collectHiddenValues(out_ast->formatWithSecretsOneLine(), formatHidingSecretsOnly(*out_ast)));
+            /// the query hide these values too.
+            HiddenSecretsCollector hidden_secrets;
+            String hiding_secrets = formatHidingSecretsOnly(*out_ast, hidden_secrets);
+            CurrentThread::attachQuerySecrets(std::move(hidden_secrets).extractValues());
 
-            query_for_logging = formatASTForQueryLog(*out_ast, log_queries_cut_to_length);
+            query_for_logging = formattedASTForQueryLog(std::move(hiding_secrets), log_queries_cut_to_length);
         }
         else
         {
@@ -3665,6 +3674,13 @@ static BlockIO executeQueryImpl(
                 // Increment InsertQuery for async insert with inline data
                 ProfileEvents::increment(ProfileEvents::InsertQuery);
 
+                /// Report buffered data size so X-ClickHouse-Summary is not all-zero (issue #57768).
+                /// Not via QueryStatus::updateProgressIn: it may block on `priority` after the data is already queued.
+                Progress accepted_progress;
+                accepted_progress.async_accepted_bytes = result.async_accepted_bytes;
+                if (auto progress_callback = context->getProgressCallback())
+                    progress_callback(accepted_progress);
+
                 if (settings[Setting::wait_for_async_insert])
                 {
                     auto timeout = saturatedMilliseconds(settings[Setting::wait_for_async_insert_timeout].totalMilliseconds()).count();
@@ -4013,7 +4029,8 @@ static BlockIO executeQueryImpl(
             }
         }
 
-        if (process_list_entry)
+        /// A query without a pipeline has done all its work in the interpreter, so it has finished even if it was killed meanwhile.
+        if (process_list_entry && (query_plan || res.pipeline.initialized()))
         {
             /// Query was killed before execution
             auto query_status = process_list_entry->getQueryStatus();
@@ -4271,11 +4288,20 @@ static bool isReadOnlyQuery(const ASTPtr & ast)
         || kind == IAST::QueryKind::Exists;
 }
 
+/// The name of a database copy. A database engine without UUIDs ignores the UUID, so such a copy is found by its name. And since no
+/// other database, attached or detached, ever had this name, the copy cannot take over another one's metadata and data.
+/// `QueryFuzzer` cuts names at `__fuzz_`, so with this prefix it does not keep a counter for every copy it fuzzes further.
+static String getFuzzedDatabaseName(const UUID & uuid)
+{
+    return "__fuzz_" + toString(uuid);
+}
+
 /// Nothing else drops the databases and tables the fuzzer creates, so each one gets a UUID chosen here, to be found and dropped
 /// right after its statement. The statements of `PARALLEL WITH` and `EXECUTE AS` run as internal queries, which are not fuzzed
 /// on their own. A temporary table goes with the fuzzed query's session, and an `ATTACH` without a definition brings back an
-/// existing object with its own UUID.
-static VectorWithMemoryTracking<UUID> assignUUIDsToFuzzedCreates(const ASTPtr & ast)
+/// existing object with its own UUID. Returns nothing for a statement with a table `ATTACH` that has a definition and no `FROM`,
+/// which is not run: with a new UUID the replicas of a `Replicated` database fail to replay it, and without one nothing drops it.
+static std::optional<VectorWithMemoryTracking<UUID>> assignUUIDsToFuzzedCreates(const ASTPtr & ast)
 {
     VectorWithMemoryTracking<UUID> uuids;
     VectorWithMemoryTracking<ASTPtr> statements{ast};
@@ -4293,6 +4319,8 @@ static VectorWithMemoryTracking<UUID> assignUUIDsToFuzzedCreates(const ASTPtr & 
             /// For a database, a `SETTINGS` clause without `ENGINE` defines an `Atomic` one.
             const bool has_definition = create->columns_list
                 || (create->storage && (create->storage->engine || (!create->table && create->storage->settings)));
+            if (create->attach && create->table && !create->has_attach_from_path && has_definition)
+                return std::nullopt;
             if (!create->attach || has_definition)
             {
                 /// A generated name can already belong to the seed or another table or view.
@@ -4300,6 +4328,8 @@ static VectorWithMemoryTracking<UUID> assignUUIDsToFuzzedCreates(const ASTPtr & 
                 create->create_or_replace = false;
                 create->replace_view = false;
                 create->uuid = UUIDHelpers::generateV4();
+                if (!create->table)
+                    create->setDatabase(getFuzzedDatabaseName(create->uuid));
                 uuids.push_back(create->uuid);
             }
         }
@@ -4310,40 +4340,55 @@ static VectorWithMemoryTracking<UUID> assignUUIDsToFuzzedCreates(const ASTPtr & 
 /// Drops the database or table the fuzzer created with this UUID, if it still exists, under its current name.
 static void dropFuzzedCopy(const UUID & uuid, const ContextPtr & context)
 {
-    try
+    /// A killed waiting drop can stop part way (e.g. after a view's inner table), so a copy still there is dropped without waiting.
+    for (const bool wait : {true, false})
     {
-        auto drop = make_intrusive<ASTDropQuery>();
-        drop->kind = ASTDropQuery::Drop;
-        drop->if_exists = true;
-        drop->sync = true;
-        /// Checked under the DDL guard of the drop, so a later object with the same name is not dropped.
-        drop->uuid = uuid;
+        try
         {
-            /// Released before the drop, which waits until nothing uses the table.
-            auto [database, table] = DatabaseCatalog::instance().tryGetByUUID(uuid);
-            if (!database)
-                return;
-            if (table)
+            auto drop = make_intrusive<ASTDropQuery>();
+            drop->kind = ASTDropQuery::Drop;
+            drop->if_exists = true;
+            drop->sync = wait;
+            /// Checked under the DDL guard of the drop, so a later object with the same name is not dropped.
+            drop->uuid = uuid;
             {
-                const auto table_id = table->getStorageID();
-                drop->setDatabase(table_id.database_name);
-                drop->setTable(table_id.table_name);
-                drop->is_dictionary = table->isDictionary();
+                /// Released before the drop, which waits until nothing uses the table.
+                auto [database, table] = DatabaseCatalog::instance().tryGetByUUID(uuid);
+                if (!database)
+                {
+                    database = DatabaseCatalog::instance().tryGetDatabase(getFuzzedDatabaseName(uuid));
+                    /// A copy that has a UUID is found by it above, so a database that has one here belongs to another session.
+                    if (!database || database->getUUID() != UUIDHelpers::Nil)
+                        return;
+                    drop->uuid = UUIDHelpers::Nil;
+                }
+                if (table)
+                {
+                    const auto table_id = table->getStorageID();
+                    drop->setDatabase(table_id.database_name);
+                    drop->setTable(table_id.table_name);
+                    drop->is_dictionary = table->isDictionary();
+                }
+                else
+                    drop->setDatabase(database->getDatabaseName());
             }
-            else
-                drop->setDatabase(database->getDatabaseName());
-        }
 
-        /// The server owns the copy, so it drops the copy with its own rights.
-        auto drop_context = Context::createCopy(context->getGlobalContext());
-        drop_context->makeQueryContext();
-        drop_context->setCurrentQueryId("");
-        drop_context->setSetting("ignore_drop_queries_probability", Field(0.0));
-        InterpreterDropQuery(drop, drop_context).execute();
-    }
-    catch (...)
-    {
-        tryLogCurrentException(getLogger("ASTFuzzer"), "Cannot drop a fuzzed copy");
+            /// The server owns the copy, so it drops the copy with its own rights.
+            auto drop_context = Context::createCopy(context->getGlobalContext());
+            drop_context->makeQueryContext();
+            drop_context->setCurrentQueryId("");
+            drop_context->setSetting("ignore_drop_queries_probability", Field(0.0));
+            if (wait)
+                drop_context->setProcessListElement(context->getProcessListElementSafe());
+            else
+                drop_context->setSetting("database_atomic_wait_for_drop_and_detach_synchronously", Field(false));
+            InterpreterDropQuery(drop, drop_context).execute();
+            return;
+        }
+        catch (...)
+        {
+            tryLogCurrentException(getLogger("ASTFuzzer"), "Cannot drop a fuzzed copy");
+        }
     }
 }
 
@@ -4474,6 +4519,8 @@ static void executeASTFuzzerQueries(const ASTPtr & ast, const ContextMutablePtr 
         removeOnClusterFromFuzzedQuery(fuzzed_ast);
 
         const auto created_uuids = assignUUIDsToFuzzedCreates(fuzzed_ast);
+        if (!created_uuids)
+            continue;
 
         /// The fuzzer can produce structurally invalid ASTs (e.g. mismatched children counts)
         /// that cause crashes during formatting. Catch and skip those.
@@ -4514,7 +4561,7 @@ static void executeASTFuzzerQueries(const ASTPtr & ast, const ContextMutablePtr 
             if (fuzz_session_context)
                 fuzz_session_context->setCurrentTransaction(NO_TRANSACTION_PTR);
 
-            for (const auto & uuid : created_uuids)
+            for (const auto & uuid : *created_uuids)
                 dropFuzzedCopy(uuid, context);
         };
 
