@@ -59,7 +59,7 @@ function thread5()
     done
 }
 
-TIMEOUT=8
+TIMEOUT=20
 
 thread1 2> /dev/null &
 thread2 2> /dev/null &
@@ -71,12 +71,7 @@ wait
 
 echo "DROP TABLE src SYNC" | ${CLICKHOUSE_CLIENT}
 echo "DROP TABLE dst SYNC" | ${CLICKHOUSE_CLIENT}
-
-# Wait for the finished queries to leave system.processes
-for _ in {1..50}; do
-    [ "$($CLICKHOUSE_CLIENT --query "SELECT count() FROM system.processes WHERE query_id LIKE 'query%'")" = 0 ] && break
-    sleep 0.1
-done
+sleep 5
 
 # Check for deadlocks
 echo "SELECT * FROM system.processes WHERE query_id LIKE 'query%'" | ${CLICKHOUSE_CLIENT}
