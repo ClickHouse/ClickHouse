@@ -6,6 +6,7 @@
 #include <DataTypes/DataTypeDateTime.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeMap.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <Storages/StorageProxy.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreeMutationStatus.h>
@@ -121,6 +122,8 @@ ColumnsDescription StorageSystemMutations::getColumnsDescription()
             "A row is counted for the first command that deletes it, and for each command that updates it, even if its values do not change. "
             "The value is best effort and tracked in memory: `0` can also mean that the rows were not counted."
         },
+        { "bytes_to_do",                  make_intrusive<DataTypeUInt64>(), "The number of on-disk bytes of the data parts that still need to be mutated (`parts_to_do_names`). Derived on read, like `parts_to_do`." },
+        { "progress",                     make_intrusive<DataTypeNullable>(make_intrusive<DataTypeFloat64>()), "Estimated finished fraction of the mutation, from 0 to 1, byte-weighted against the parts to rewrite. NULL while the remaining work is not known yet." },
     };
 }
 
@@ -287,6 +290,15 @@ void StorageSystemMutations::fillData(MutableColumns & res_columns, ContextPtr c
                 res_columns[res_index++]->insert(status.latest_fail_error_code_name);
             if (columns_mask[src_index++])
                 res_columns[res_index++]->insert(status.affected_rows);
+            if (columns_mask[src_index++])
+                res_columns[res_index++]->insert(status.bytes_to_do);
+            if (columns_mask[src_index++])
+            {
+                if (status.progress)
+                    res_columns[res_index++]->insert(*status.progress);
+                else
+                    res_columns[res_index++]->insertDefault();
+            }
         }
     }
 }
