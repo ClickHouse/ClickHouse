@@ -33,6 +33,7 @@
 #include <Common/StringUtils.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/atomicRename.h>
+#include <Common/checkStackSize.h>
 #include <Common/filesystemHelpers.h>
 #include <Common/getRandomASCIIString.h>
 #include <Common/logger_useful.h>
@@ -51,6 +52,7 @@
 #include <Parsers/ASTColumnDeclaration.h>
 #include <Parsers/ASTColumnsMatcher.h>
 #include <Parsers/ASTCreateQuery.h>
+#include <Parsers/ASTCreateSQLFunctionQuery.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTFunctionWithKeyValueArguments.h>
 #include <Parsers/ASTIdentifier.h>
@@ -1329,20 +1331,6 @@ bool hasIdentifiers(const ASTPtr & ast)
     return dynamic_cast<const ASTIdentifier *>(ast.get()) || std::ranges::any_of(ast->children, hasIdentifiers);
 }
 
-/// The position of the argument that names a dictionary, for a function that reads one.
-std::optional<size_t> getPositionOfDictionaryName(const String & function_name, const ASTs & arguments, const ContextPtr & context)
-{
-    if (functionIsDictGet(function_name) || function_name == "predictXGBoost" || function_name.starts_with("naiveBayesClassifier"))
-        return 0;
-
-    /// The second argument of `assignCentroid` holds the centroids when it is an array, otherwise it names a dictionary.
-    if (function_name == "assignCentroid"
-        && (arguments.size() != 2 || hasIdentifiers(arguments[1]) || !isArray(evaluateConstantExpression(arguments[1], context).second)))
-        return 1;
-
-    return {};
-}
-
 /// Whether an expression can take a name from itself: from an alias or from an argument of a lambda function.
 bool hasNameInExpression(const ASTPtr & ast, const String & name)
 {
@@ -1351,19 +1339,93 @@ bool hasNameInExpression(const ASTPtr & ast, const String & name)
         || std::ranges::any_of(ast->children, [&](const ASTPtr & child) { return hasNameInExpression(child, name); });
 }
 
-/// The expression of a default and the columns of the table that it belongs to.
+/// The expression of a default, or the body of a lambda function in it, and the columns of the table that it belongs to.
 struct DefaultExpressionScope
 {
     const ASTPtr & expression;
     const ASTExpressionList & columns;
+    const DefaultExpressionScope * outer = nullptr;
+    /// The arguments of the lambda function that has this body.
+    ASTPtr lambda_arguments = nullptr;
+    /// The function defined in SQL that has this body, if it was passed by its name.
+    String sql_function_name = {};
 };
+
+/// The node with an alias. An alias inside of a lambda function is not seen outside of it.
+const IAST * findAlias(const IAST & ast, const String & name)
+{
+    if (ast.tryGetAlias() == name)
+        return &ast;
+    if (const auto * function = ast.as<ASTFunction>(); function && function->name == "lambda")
+        return nullptr;
+    for (const auto & child : ast.children)
+        if (const auto * found = findAlias(*child, name))
+            return found;
+    return nullptr;
+}
+
+const IAST * findAlias(const DefaultExpressionScope & scope, const String & name)
+{
+    for (const auto * current = &scope; current; current = current->outer)
+        if (const auto * found = findAlias(*current->expression, name))
+            return found;
+    return nullptr;
+}
+
+bool isLambdaArgument(const DefaultExpressionScope & scope, const String & name)
+{
+    for (const auto * current = &scope; current; current = current->outer)
+        if (current->lambda_arguments && hasNameInExpression(current->lambda_arguments, name))
+            return true;
+    return false;
+}
+
+/// The type of a column or a subcolumn of the table itself. `IN` reads it in preference to a table of this name.
+DataTypePtr tryGetTypeOfColumn(const ASTExpressionList & columns_of_table, const String & name)
+{
+    ColumnsDescription columns;
+    for (const auto & child : columns_of_table.children)
+        if (const auto * column = child->as<ASTColumnDeclaration>(); column && column->getType() && !columns.has(column->name))
+            columns.add(ColumnDescription(column->name, DataTypeFactory::instance().get(column->getType())));
+    const auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name);
+    return column ? column->type : nullptr;
+}
+
+/// The second argument of `assignCentroid` holds the centroids when it is an array, otherwise it names a dictionary.
+bool isArrayOfCentroids(const ASTPtr & argument, const DefaultExpressionScope & scope, const ContextPtr & context)
+{
+    if (!hasIdentifiers(argument))
+        return isArray(evaluateConstantExpression(argument, context).second);
+
+    /// An alias and an argument of a lambda function hide a column.
+    const auto * identifier = dynamic_cast<const ASTIdentifier *>(argument.get());
+    if (!identifier || findAlias(scope, identifier->name()) || findAlias(scope, identifier->name_parts[0])
+        || isLambdaArgument(scope, identifier->name_parts[0]))
+        return false;
+    const auto type = tryGetTypeOfColumn(scope.columns, identifier->name());
+    return type && isArray(type);
+}
+
+/// The position of the argument that names a dictionary, for a function that reads one.
+std::optional<size_t> getPositionOfDictionaryName(
+    const String & function_name, const ASTs & arguments, const DefaultExpressionScope & scope, const ContextPtr & context)
+{
+    if (functionIsDictGet(function_name) || function_name == "predictXGBoost" || function_name.starts_with("naiveBayesClassifier"))
+        return 0;
+    if (function_name == "assignCentroid" && (arguments.size() != 2 || !isArrayOfCentroids(arguments[1], scope, context)))
+        return 1;
+    return {};
+}
 
 /// `dictGet(db.dict, ...)` and `joinGet(db.table, ...)` name the object by an identifier only if nothing else has this name.
 bool isIdentifierOfObject(const ASTIdentifier & identifier, const DefaultExpressionScope & scope)
 {
     const auto & parts = identifier.name_parts;
-    if (parts.size() != 2 || hasNameInExpression(scope.expression, parts[0]))
+    if (parts.size() != 2)
         return false;
+    for (const auto * current = &scope; current; current = current->outer)
+        if (hasNameInExpression(current->expression, parts[0]))
+            return false;
 
     const String prefix = parts[0] + ".";
     return std::ranges::none_of(scope.columns.children, [&](const ASTPtr & child)
@@ -1416,16 +1478,6 @@ void checkAccessForNameInExpression(
     }
     else
         checkAccessForTableInExpression(has_database ? qualified_name->database : String{}, has_database ? qualified_name->table : name, &arguments, context);
-}
-
-/// Whether a name is a column or a subcolumn of the table itself, which `IN` reads in preference to a table of this name.
-bool isColumnOfTable(const ASTExpressionList & columns_of_table, const String & name)
-{
-    ColumnsDescription columns;
-    for (const auto & child : columns_of_table.children)
-        if (const auto * column = child->as<ASTColumnDeclaration>(); column && column->getType() && !columns.has(column->name))
-            columns.add(ColumnDescription(column->name, DataTypeFactory::instance().get(column->getType())));
-    return columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name).has_value();
 }
 
 /// Apart from a privilege, the creator of a function checks only that the settings of the session allow the function.
@@ -1486,22 +1538,72 @@ void checkAccessForMacro(const IFunctionOverloadResolver & resolver, const ASTs 
 }
 
 /// Whether a function is a lambda function called by its alias, as `f` in `arrayMap((x -> x + 1) AS f, a), f(b)`.
-/// A function created later does not replace it. An alias inside of a lambda function is not seen outside of it.
-bool isAliasOfLambda(const ASTPtr & ast, const String & name)
+/// A function created later does not replace it.
+bool isAliasOfLambda(const DefaultExpressionScope & scope, const String & name)
 {
-    if (const auto * function = ast->as<ASTFunction>(); function && function->name == "lambda")
-        return function->tryGetAlias() == name;
-    return std::ranges::any_of(ast->children, [&](const ASTPtr & child) { return isAliasOfLambda(child, name); });
+    const auto * node = findAlias(scope, name);
+    const auto * function = node ? node->as<ASTFunction>() : nullptr;
+    return function && function->name == "lambda";
+}
+
+void checkAccessForExpression(const ASTPtr & ast, const DefaultExpressionScope & scope, const ContextPtr & context);
+
+/// `arrayMap(f, a)` and `f | g` call a function by its name, without an `ASTFunction` for the call.
+void checkAccessForFunctionPassedByName(const String & name, const DefaultExpressionScope & scope, const ContextPtr & context)
+{
+    /// A name that is not a function can be a value, as `n` in `arrayPartialSort(n, a)`, or a placeholder, as `_1`.
+    const bool is_placeholder = name.starts_with('_') && std::all_of(name.begin() + 1, name.end(), isNumericASCII);
+    if (!FunctionFactory::instance().has(name) && !UserDefinedSQLFunctionFactory::instance().has(name)
+        && (is_placeholder || findAlias(scope, name) || isLambdaArgument(scope, name) || tryGetTypeOfColumn(scope.columns, name)))
+        return;
+
+    /// The arguments are not known. Their number is enough for every function that is checked by its arguments.
+    const ASTPtr argument = make_intrusive<ASTIdentifier>("_");
+    checkAccessForExpression(makeASTFunction(name, argument, argument, argument), scope, context);
+
+    /// The definition of a function in SQL is put instead of the call only when the default is computed.
+    const auto sql_function = UserDefinedSQLFunctionFactory::instance().tryGet(name);
+    const auto * create_function = sql_function ? sql_function->as<ASTCreateSQLFunctionQuery>() : nullptr;
+    if (!create_function)
+        return;
+
+    for (const auto * current = &scope; current; current = current->outer)
+        if (current->sql_function_name == name)
+            return;
+
+    ASTPtr definition = create_function->function_core->clone();
+    UserDefinedSQLFunctionVisitor::visit(definition, context);
+    checkAccessForExpression(definition, {definition, scope.columns, &scope, nullptr, name}, context);
 }
 
 /// Checks the rights by the names of the functions and of the objects that they read, without an analysis of the expression.
 void checkAccessForExpression(const ASTPtr & ast, const DefaultExpressionScope & scope, const ContextPtr & context)
 {
+    checkStackSize();
+
     if (ast->as<ASTSubquery>() || ast->as<ASTSelectQuery>() || ast->as<ASTSelectWithUnionQuery>())
         throw Exception(ErrorCodes::THERE_IS_NO_DEFAULT_VALUE, "Select query is not allowed in columns DEFAULT expression");
 
-    /// `lambda` and the `f | g` operator are not functions. Their arguments are checked as the rest of the expression.
-    if (const auto * function = ast->as<ASTFunction>(); function && function->name != "lambda" && !isFunctionComposition(*function))
+    const auto check_argument_that_is_function = [&](const ASTPtr & argument)
+    {
+        if (const auto * identifier = dynamic_cast<const ASTIdentifier *>(argument.get()); identifier && identifier->name_parts.size() == 1)
+            checkAccessForFunctionPassedByName(identifier->name(), scope, context);
+    };
+
+    const auto * function = ast->as<ASTFunction>();
+    if (function && function->name == "lambda" && function->arguments && function->arguments->children.size() == 2)
+    {
+        const auto & body = function->arguments->children[1];
+        checkAccessForExpression(body, {body, scope.columns, &scope, function->arguments->children[0]}, context);
+        return;
+    }
+
+    /// The `f | g` operator is not a function. Its arguments are checked as the rest of the expression.
+    if (function && isFunctionComposition(*function))
+    {
+        std::ranges::for_each(function->arguments->children, check_argument_that_is_function);
+    }
+    else if (function)
     {
         const auto & function_factory = FunctionFactory::instance();
         if (function_factory.has(function->name))
@@ -1514,7 +1616,10 @@ void checkAccessForExpression(const ASTPtr & ast, const DefaultExpressionScope &
             const ASTs no_arguments;
             const ASTs & arguments = function->arguments ? function->arguments->children : no_arguments;
 
-            if (const auto position = getPositionOfDictionaryName(function_name, arguments, context))
+            if (resolver && resolver->isHigherOrderFunction() && arguments.size() > 1)
+                check_argument_that_is_function(arguments[0]);
+
+            if (const auto position = getPositionOfDictionaryName(function_name, arguments, scope, context))
                 checkAccessForNameInExpression(AccessType::dictGet, arguments, *position, functionIsDictGet(function_name), scope, context);
             else if (functionIsJoinGet(function_name))
                 checkAccessForNameInExpression(AccessType::SELECT, arguments, 0, true, scope, context);
@@ -1529,7 +1634,7 @@ void checkAccessForExpression(const ASTPtr & ast, const DefaultExpressionScope &
                 {
                     /// A name with one part gets the current database when the table is created, so it is not a column.
                     const auto & parts = identifier->name_parts;
-                    if (parts.size() < 2 || !isColumnOfTable(scope.columns, identifier->name()))
+                    if (parts.size() < 2 || !tryGetTypeOfColumn(scope.columns, identifier->name()))
                         checkAccessForTableInExpression(parts.size() == 2 ? parts[0] : String{}, parts.back(), nullptr, context);
                 }
             }
@@ -1538,7 +1643,7 @@ void checkAccessForExpression(const ASTPtr & ast, const DefaultExpressionScope &
             && !WindowFunctionFactory::instance().isWindowFunctionName(function->name)
             && !UserDefinedExecutableFunctionFactory::has(function->name, context)
             && !UserDefinedSQLFunctionFactory::instance().has(function->name)
-            && !isAliasOfLambda(scope.expression, function->name))
+            && !isAliasOfLambda(scope, function->name))
         {
             checkAccessForUnknownFunction(function->name, context);
         }

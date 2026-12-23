@@ -34,12 +34,24 @@ t_compose AS compose_1
 1
 t_lambda AS lambda_1
 1
+t_lambda_nested AS lambda_nested_1
+1
 t_centroids AS centroids_1
+1
+t_centroids_alias AS centroids_alias_1
 1
 t_macro AS macro_1
 ACCESS_DENIED
 0
 t_macro_public AS macro_public_1
+1
+t_macro_udf AS macro_udf_1
+ACCESS_DENIED
+0
+t_macro_compose AS macro_compose_1
+ACCESS_DENIED
+0
+t_by_name AS by_name_1
 1
 t_dict_existing INTO t_dict_existing
 2
@@ -77,6 +89,10 @@ ACCESS_DENIED
 t_unqualified AS unqualified_2
 1
 t_macro AS macro_2
+1
+t_macro_udf AS macro_udf_2
+1
+t_macro_compose AS macro_compose_2
 1
 t_join_folded AS join_folded_2
 1

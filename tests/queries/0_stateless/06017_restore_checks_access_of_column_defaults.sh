@@ -11,6 +11,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 db=${CLICKHOUSE_DATABASE}
 user="user_${CLICKHOUSE_TEST_UNIQUE_NAME}"
 policy="policy_${CLICKHOUSE_TEST_UNIQUE_NAME}"
+udf="udf_${CLICKHOUSE_TEST_UNIQUE_NAME}"
 backup="Disk('backups', '${CLICKHOUSE_TEST_UNIQUE_NAME}')"
 
 ${CLICKHOUSE_CLIENT} -q "DROP USER IF EXISTS $user"
@@ -44,9 +45,15 @@ CREATE TABLE $db.t_plain (id UInt64, v String DEFAULT concat('id ', toString(id)
 CREATE TABLE $db.t_compose (a Array(UInt64), v Array(UInt64) DEFAULT arrayMap(plus(_, 1) | multiply(_, 2), a)) ENGINE = MergeTree ORDER BY a;
 CREATE TABLE $db.t_lambda (x UInt64, y UInt64 DEFAULT arraySum(arrayMap((a -> a + 1) AS f, [x])) + f(x)) ENGINE = MergeTree ORDER BY x;
 CREATE TABLE $db.t_centroids (vec Array(Float64), c UInt32 DEFAULT assignCentroid(vec, CAST([[0., 0.], [1., 2.]], 'Array(Array(Float64))'))) ENGINE = MergeTree ORDER BY vec;
+CREATE TABLE $db.t_centroids_alias (vec Array(Float64), centers Array(Array(Float64)) ALIAS [[0., 0.], [1., 2.]], c UInt32 DEFAULT assignCentroid(vec, centers)) ENGINE = MergeTree ORDER BY vec;
+CREATE TABLE $db.t_lambda_nested (x UInt64, y Array(UInt64) DEFAULT arrayMap(x -> arraySum(arrayMap((a -> a + 1) AS f, [x])) + f(x), [x])) ENGINE = MergeTree ORDER BY x;
+CREATE TABLE $db.t_by_name (x UInt64, a Array(UInt64), y Array(UInt64) DEFAULT arrayMap(negate | abs, arrayPartialSort(x, a))) ENGINE = MergeTree ORDER BY x;
+CREATE FUNCTION $udf AS a -> getMacro('test');
+CREATE TABLE $db.t_macro_udf (x UInt64, y Array(String) DEFAULT arrayMap($udf, [x])) ENGINE = MergeTree ORDER BY x;
+CREATE TABLE $db.t_macro_compose (x UInt64, y Array(String) DEFAULT if(length(arrayMap(getMacro -> 1, [1])) = 1, arrayMap((a -> 'test') | getMacro, [x]), [])) ENGINE = MergeTree ORDER BY x;
 CREATE TABLE $db.t_macro (x UInt64, y String DEFAULT getMacro('test')) ENGINE = MergeTree ORDER BY x;
 CREATE TABLE $db.t_macro_public (x UInt64, y String DEFAULT getMacro('replica')) ENGINE = MergeTree ORDER BY x;
-BACKUP TABLE $db.t_lambda, TABLE $db.t_centroids, TABLE $db.t_macro, TABLE $db.t_macro_public, TABLE $db.t_dict, TABLE $db.t_dict_identifier, TABLE $db.t_dict_existing, TABLE $db.t_time_series, TABLE $db.t_compose, TABLE $db.t_join, TABLE $db.t_unqualified, TABLE $db.t_in, TABLE $db.t_in_mt, TABLE $db.t_in_column, TABLE $db.t_bayes, TABLE $db.t_ai, TABLE $db.t_join_folded, TABLE $db.t_has_column, TABLE $db.t_plain TO $backup FORMAT Null;
+BACKUP TABLE $db.t_centroids_alias, TABLE $db.t_lambda_nested, TABLE $db.t_by_name, TABLE $db.t_macro_udf, TABLE $db.t_macro_compose, TABLE $db.t_lambda, TABLE $db.t_centroids, TABLE $db.t_macro, TABLE $db.t_macro_public, TABLE $db.t_dict, TABLE $db.t_dict_identifier, TABLE $db.t_dict_existing, TABLE $db.t_time_series, TABLE $db.t_compose, TABLE $db.t_join, TABLE $db.t_unqualified, TABLE $db.t_in, TABLE $db.t_in_mt, TABLE $db.t_in_column, TABLE $db.t_bayes, TABLE $db.t_ai, TABLE $db.t_join_folded, TABLE $db.t_has_column, TABLE $db.t_plain TO $backup FORMAT Null;
 CREATE USER $user;
 GRANT CREATE TABLE, SHOW TABLES, SHOW COLUMNS, INSERT ON $db.* TO $user;
 GRANT TABLE ENGINE ON * TO $user;
@@ -90,11 +97,17 @@ restore t_in_column in_column_1
 restore t_compose compose_1
 # A lambda function called by its alias is not a function that can be created later.
 restore t_lambda lambda_1
+restore t_lambda_nested lambda_nested_1
 # The second argument of `assignCentroid` names a dictionary only if it is not an array of centroids.
 restore t_centroids centroids_1
+restore t_centroids_alias centroids_alias_1
 # `getMacro` requires a right to read a macro that is not public.
 restore t_macro macro_1
 restore t_macro_public macro_public_1
+# A function can be called by its name only.
+restore t_macro_udf macro_udf_1
+restore t_macro_compose macro_compose_1
+restore t_by_name by_name_1
 # A default that the existing table already has is not created by the restore.
 restore_into t_dict_existing t_dict_existing
 restore_into t_dict_existing t_plain
@@ -129,6 +142,8 @@ restore t_unqualified unqualified_1
 ${CLICKHOUSE_CLIENT} -q "GRANT SELECT ON *.* TO $user"
 restore t_unqualified unqualified_2
 restore t_macro macro_2
+restore t_macro_udf macro_udf_2
+restore t_macro_compose macro_compose_2
 restore t_join_folded join_folded_2
 # A table is read in full when a default is computed, so a row policy would not be applied.
 ${CLICKHOUSE_CLIENT} -q "CREATE ROW POLICY $policy ON $db.j USING id = 0 TO $user"
@@ -157,6 +172,7 @@ EOL
 restore t_dict dict_5
 
 ${CLICKHOUSE_CLIENT} -q "DROP USER IF EXISTS $user"
+${CLICKHOUSE_CLIENT} -q "DROP FUNCTION $udf"
 
 # A subquery cannot be checked. A function that does not exist can be created later and read anything, so it needs
 # the rights for everything. `BACKUP` never writes them, so they are emulated by editing the metadata.
