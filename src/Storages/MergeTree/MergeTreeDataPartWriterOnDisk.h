@@ -77,7 +77,6 @@ public:
     }
 
     [[nodiscard]] const Block & getColumnsSample() const override { return block_sample; }
-    [[nodiscard]] DataSkippingIndexWriteStatsByName getSkipIndexWriteStats() const override;
     [[nodiscard]] const ColumnsSubstreams & getColumnsSubstreams() const override { return columns_substreams; }
 
 protected:
@@ -206,14 +205,23 @@ private:
     /// Into `index_columns`, the server's: the caller holds `ServerOwnedMemoryScope` and the parts arena.
     void savePrimaryIndexRowInMemory(const Block & index_block, size_t row);
 
+    MergeTreeIndexSerializationState getIndexSerializationState()
+    {
+        return
+        {
+            .index_granularity = index_granularity.get(),
+            .can_use_adaptive_granularity = settings.can_use_adaptive_granularity,
+            .cached_marks = &cached_index_marks,
+        };
+    }
+
     struct ExecutionStatistics
     {
-        explicit ExecutionStatistics(size_t skip_indices_cnt) : skip_indices_build_us(skip_indices_cnt, 0), skip_indices_rows(skip_indices_cnt, 0)
+        explicit ExecutionStatistics(size_t skip_indices_cnt) : skip_indices_build_us(skip_indices_cnt, 0)
         {
         }
 
         std::vector<size_t> skip_indices_build_us; // [i] corresponds to the i-th index
-        std::vector<size_t> skip_indices_rows; // [i] corresponds to the i-th index
     };
 
     ExecutionStatistics execution_stats;
