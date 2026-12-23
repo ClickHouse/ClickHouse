@@ -84,9 +84,10 @@ function run_case()
     error=$(grep -m1 'Code: ' "$out" | grep -oE '\([A-Z_]+\)' | tail -1 | tr -d '()')
     served=$(grep -c '^row' "$out")
     if [ "$reload" -eq 1 ]; then
-        local new
-        new=$(awk -F'\t' '$1 == "row" && $2 >= 100' "$out" | head -1)
-        echo "$name: $([ "$served" -gt 0 ] && echo served || echo 'not served'), $([ -n "$new" ] && echo 'new values served' || echo 'new values not served'), ${error:-no error}"
+        local first last
+        first=$(awk -F'\t' '$1 == "row" { print $2; exit }' "$out")
+        last=$(awk -F'\t' '$1 == "row" { v = $2 } END { print v }' "$out")
+        echo "$name: $([ -n "$first" ] && [ "$first" -lt 100 ] && echo 'old values first' || echo 'old values not first'), $([ -n "$last" ] && [ "$last" -ge 100 ] && echo 'new values last' || echo 'new values not last'), ${error:-no error}"
     else
         echo "$name: $([ "$served" -gt 0 ] && echo served || echo 'not served'), ${error:-no error}"
     fi

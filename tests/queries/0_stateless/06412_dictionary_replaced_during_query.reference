@@ -3,4 +3,4 @@ B: served, TYPE_MISMATCH
 C: served, TYPE_MISMATCH
 D: served, TYPE_MISMATCH
 E: served, TYPE_MISMATCH
-F: served, new values served, QUERY_WAS_CANCELLED
+F: old values first, new values last, QUERY_WAS_CANCELLED
