@@ -33,6 +33,8 @@ public:
             bool is_materialized_postgresql_database_,
             postgres::ConnectionInterrupterPtr connection_interrupter_);
 
+    ~PostgreSQLReplicationHandler();
+
     /// Activate task to be run from a separate thread: wait until connection is available and call startReplication().
     void startup(bool delayed);
 

@@ -317,14 +317,14 @@ struct ExpressionRenaming
 };
 
 /// Builds accurateCastOrNull(node, 'TypeName'): NULL for values that do not convert exactly,
-/// the result type is Nullable(target_type).
+/// the result type is Nullable(target_type), with the storage type of a `SimpleAggregateFunction`.
 const ActionsDAG::Node & addAccurateCastOrNull(
     ActionsDAG & dag,
     const ActionsDAG::Node & node,
     const DataTypePtr & target_type,
     const ContextPtr & query_context)
 {
-    auto type_name = target_type->getName();
+    auto type_name = removeSimpleAggregateFunction(target_type, node.result_type)->getName();
     auto type_name_column = DataTypeString().createColumnConst(0, type_name);
     /// The name is prefixed to avoid a collision with a column of the subplan header.
     const auto & type_name_node = dag.addColumn(std::move(type_name_column), make_intrusive<DataTypeString>(), "__correlated_cast_type_" + type_name);
@@ -644,10 +644,13 @@ QueryPlan addMissingCorrelatedGroupsToAggregateResult(DecorrelationContext & con
 /// Every correlated aggregate without keys must count: a missing row of any other one would change the input of an
 /// aggregate above it, which the restore would then evaluate over the wrong rows. The restore joins the groups with the
 /// domain of the outer rows, so the outer input must be buffered: a clone of the outer plan could read other rows.
-bool canRestoreEmptyGroupsOfScalarSubquery(const DecorrelationContext & context)
+/// The aggregate filled after the result join (`filled_after_result_join`) needs no restore join, so only the others need the buffer.
+bool canRestoreEmptyGroupsOfScalarSubquery(const DecorrelationContext & context, const QueryPlan::Node * filled_after_result_join)
 {
-    if (!referencedInputAlwaysUsesInMemoryBuffer(context))
+    const bool restore_reads_buffer = referencedInputAlwaysUsesInMemoryBuffer(context);
+    if (!restore_reads_buffer && !filled_after_result_join)
         return false;
+
     for (const auto & [node, is_correlated] : context.correlated_plan_steps)
     {
         const auto * aggregating_step = typeid_cast<const AggregatingStep *>(node->step.get());
@@ -655,7 +658,8 @@ bool canRestoreEmptyGroupsOfScalarSubquery(const DecorrelationContext & context)
             continue;
         const auto & params = aggregating_step->getAggregatorParameters();
         if (params.keys.empty() && !params.empty_result_for_aggregation_by_empty_set
-            && !std::ranges::all_of(params.aggregates, countsToDefaultOverEmptyInput))
+            && ((node != filled_after_result_join && !restore_reads_buffer)
+                || !std::ranges::all_of(params.aggregates, countsToDefaultOverEmptyInput)))
             return false;
     }
     return true;
@@ -1999,7 +2003,9 @@ void addStepForResultRenaming(
     const auto & result_column = subquery_result_columns[0];
     auto expected_result_type = correlated_subquery.query_tree->getResultType();
     /// Scalar correlated subquery must return nullable result. See method `QueryNode::getResultType()` for details.
-    if (!expected_result_type->equals(*makeNullableOrLowCardinalityNullableSafe(result_column.type)))
+    const auto & result_type = result_column.type;
+    if (!expected_result_type->equals(*makeNullableOrLowCardinalityNullableSafe(
+            isNullableOrLowCardinalityNullable(result_type) ? result_type : removeSimpleAggregateFunction(result_type))))
         throw Exception(
             ErrorCodes::LOGICAL_ERROR,
             "Expected {} as correlated subquery result, but got {}",
@@ -2083,9 +2089,10 @@ void buildQueryPlanForCorrelatedSubquery(
                 .scope_stack = { DecorrelationScope{} }
             };
 
-            context.restores_empty_groups_of_scalar_subquery = canRestoreEmptyGroupsOfScalarSubquery(context);
+            const auto * counting_aggregate = findCountingAggregateOfScalarSubqueryResult(context);
+            context.restores_empty_groups_of_scalar_subquery = canRestoreEmptyGroupsOfScalarSubquery(context, counting_aggregate);
             if (context.restores_empty_groups_of_scalar_subquery)
-                context.aggregate_filled_after_result_join = findCountingAggregateOfScalarSubqueryResult(context);
+                context.aggregate_filled_after_result_join = counting_aggregate;
             auto decorrelated_plan = decorrelateQueryPlan(context, context.correlated_query_plan.getRootNode());
             buildRenamingForScalarSubquery(decorrelated_plan, correlated_subquery);
 
