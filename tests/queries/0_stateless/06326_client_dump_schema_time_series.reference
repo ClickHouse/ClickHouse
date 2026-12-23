@@ -1,0 +1,13 @@
+dump rc=0
+replay rc=0
+re-dump equal
+CREATE DATABASE d_ts
+CREATE TABLE d_ts.base
+CREATE TABLE d_ts.zzz_src
+CREATE VIEW d_ts.aaa_range
+CREATE MATERIALIZED VIEW d_ts.aaa_samples
+CREATE VIEW d_ts.aaa_selector
+CREATE MATERIALIZED VIEW d_ts.aaa_tags
+CREATE MATERIALIZED VIEW d_ts.mmm_unknown
+CREATE MATERIALIZED VIEW d_ts.aaa_child
+Warning: d_ts.mmm_unknown has an argument to timeSeriesTags whose dependencies the client could not determine. Check the replay order.

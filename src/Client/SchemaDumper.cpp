@@ -6,6 +6,7 @@
 #include <Core/Defines.h>
 #include <Core/Protocol.h>
 #include <Core/ProtocolDefines.h>
+#include <Core/QualifiedTableName.h>
 #include <Core/Settings.h>
 #include <Core/UUID.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
@@ -21,7 +22,6 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/InterpreterCreateQuery.h>
-#include <Interpreters/StorageID.h>
 #include <Interpreters/getNamedCollectionsOfQuery.h>
 #include <Interpreters/misc.h>
 #include <Parsers/ASTColumnDeclaration.h>
@@ -452,8 +452,8 @@ bool readsClickHouseTables(const String & name)
 {
     static const std::set<std::string_view> names = {"remote", "remoteSecure", "cluster", "clusterAllReplicas", "loop", "dictionary",
         "mergeTreeIndex", "mergeTreeProjection", "mergeTreeTextIndex", "mergeTreeCodecBlockCounts", "mergeTreeAnalyzeIndexes",
-        "prometheusQuery", "prometheusQueryRange", "Distributed", "Remote", "RemoteSecure", "Buffer", "Dictionary", "Alias"};
-    return names.contains(name) || name.starts_with("timeSeries");
+        "Distributed", "Remote", "RemoteSecure", "Buffer", "Dictionary", "Alias"};
+    return names.contains(name);
 }
 
 /// Whether a table function or an engine reads on other servers, naming the table after an address or a cluster.
@@ -473,11 +473,6 @@ NameMatcher regexpMatcher(const IAST & argument)
         return [](const String &) { return true; };
     auto regexp = std::make_shared<OptimizedRegularExpression>(*pattern);
     return [regexp](const String & name) { return regexp->match(name); };
-}
-
-NameMatcher exactMatcher(const String & name)
-{
-    return [name](const String & other) { return other == name; };
 }
 
 /// Parses `text` with `parser`, or returns nullptr when it does not parse, including when the parser throws.
@@ -678,7 +673,6 @@ private:
     const std::map<String, std::set<String>> & read_sources;
     const std::map<QualifiedName, InnerOwner> & inner_owner;
     const CollectionValues & collection_values;
-    const NameMatcher any_name = [](const String &) { return true; };
     NamedObjects result;
     /// Where a name goes and the database of a name without one, which a string the server parses later changes.
     std::set<QualifiedName> * added = &result.names;
@@ -703,7 +697,7 @@ private:
         return name;
     }
 
-    std::map<String, std::optional<String>> collectionValues(const String & collection, const ASTs & arguments) const
+    [[nodiscard]] std::map<String, std::optional<String>> collectionValues(const String & collection, const ASTs & arguments) const
     {
         return collectionValuesWithOverrides(collection_values, collection, arguments);
     }
@@ -918,14 +912,76 @@ private:
                     result.uncertain.emplace(first->empty() ? binding : *first, *second); /// '' is the current database.
     }
 
-    /// These arguments are known to name a database and a table. An expression we cannot read
-    /// statically can match any name in that position.
-    void addTableSource(const std::optional<String> & db, const std::optional<String> & table)
+    /// Defer unknown sources until the reader's dependents are known. Adding all possible tables
+    /// here would make a reader depend on its own downstream views.
+    void addTableSource(const String & function, const std::optional<String> & db, const std::optional<String> & table)
     {
         if (db && table)
             result.uncertain.emplace(db->empty() ? binding : *db, *table);
         else
-            addMatches(db ? exactMatcher(db->empty() ? binding : *db) : any_name, table ? exactMatcher(*table) : any_name);
+            result.unresolved_function = function;
+    }
+
+    /// `TimeSeries` functions take a qualified table or a database and a table before any query arguments.
+    void addTimeSeriesSource(const String & function, const ASTs & arguments)
+    {
+        const IAST * db = nullptr;
+        const IAST * table = nullptr;
+        size_t positional = arguments.size();
+        if (function == "timeSeriesSelector")
+        {
+            /// The selector also accepts named arguments after the positional ones.
+            while (positional)
+            {
+                const auto * equals = arguments[positional - 1]->as<ASTFunction>();
+                if (!equals || equals->name != "equals" || !equals->arguments || equals->arguments->children.size() != 2)
+                    break;
+                const auto & pair = equals->arguments->children;
+                const auto * key = pair[0]->as<ASTIdentifier>();
+                if (!key)
+                    break;
+                if (key->name() == "database")
+                    db = pair[1].get();
+                else if (key->name() == "table")
+                    table = pair[1].get();
+                --positional;
+            }
+        }
+
+        if (positional)
+        {
+            /// Older servers store the five- or six-argument positional form of `timeSeriesSelector`.
+            bool separate_database = positional == 2;
+            if (function == "prometheusQuery")
+                separate_database = positional == 4;
+            else if (function == "prometheusQueryRange")
+                separate_database = positional == 6;
+            else if (function == "timeSeriesSelector")
+                separate_database = positional == 3 || positional == 6;
+            if (separate_database)
+                db = arguments[0].get();
+            table = arguments[separate_database ? 1 : 0].get();
+        }
+
+        if (!table)
+            return;
+        if (db)
+            addTableSource(function, tableArgument(*db), tableArgument(*table));
+        else if (table->as<ASTIdentifier>())
+        {
+            add(*table, binding);
+            addGuess(*table);
+        }
+        else if (const auto text = constantString(*table))
+        {
+            const auto name = QualifiedTableName::tryParseFromString(*text);
+            if (name && !name->database.empty())
+                added->emplace(name->database, name->table);
+            else
+                added->emplace(binding, *text);
+        }
+        else
+            result.unresolved_function = function;
     }
 
     /// A table function or a table engine. What it reads on other servers is not read on this one.
@@ -961,6 +1017,12 @@ private:
         if (!is_engine
             && (function.name.contains('.') || (own_tables != emitted.end() && own_tables->second.contains(function.name))))
             added->insert(splitName(function.name, binding));
+        if (!is_engine
+            && (function.name.starts_with("timeSeries") || function.name == "prometheusQuery" || function.name == "prometheusQueryRange"))
+        {
+            addTimeSeriesSource(function.name, arguments);
+            return;
+        }
         if (readsRemotely(function.name))
             arguments.erase(std::remove_if(arguments.begin(), arguments.end(), [](const ASTPtr & argument)
             {
@@ -976,7 +1038,7 @@ private:
         /// The `mergeTree*` functions take a database and a table before any projection, index or predicate.
         if ((function.name == "loop" || function.name.starts_with("mergeTree")) && arguments.size() >= 2)
         {
-            addTableSource(tableArgument(*arguments[0]), tableArgument(*arguments[1]));
+            addTableSource(function.name, tableArgument(*arguments[0]), tableArgument(*arguments[1]));
             return;
         }
         if (function.name == "loop" && arguments.size() == 1)
@@ -998,7 +1060,7 @@ private:
                 if (arguments.size() > 3)
                     if (const auto * key = dynamic_cast<const ASTIdentifier *>(arguments[3].get()); key && key->name_parts.size() == 1)
                         result.sharding_keys.insert(key->name());
-                addTableSource(tableArgument(*arguments[1]), tableArgument(*arguments[2]));
+                addTableSource(function.name, tableArgument(*arguments[1]), tableArgument(*arguments[2]));
                 return;
             }
             if (arguments.size() > 1)
@@ -1022,7 +1084,7 @@ private:
                     if (name && !name->database.empty())
                         added->emplace(name->database, name->table);
                     else if (arguments.size() > 2)
-                        addTableSource(db, tableArgument(*arguments[2]));
+                        addTableSource(function.name, db, tableArgument(*arguments[2]));
                 }
             }
             return;
@@ -1074,8 +1136,18 @@ private:
                 if (const auto * function = table->table_function ? table->table_function->as<ASTFunction>() : nullptr)
                     addCall(*function, false);
             }
-            else if (const auto * storage = node.as<ASTStorage>(); storage && storage->engine)
-                addCall(*storage->engine, true);
+            else if (const auto * storage = node.as<ASTStorage>())
+            {
+                if (storage->engine)
+                    addCall(*storage->engine, true);
+                /// `disk(..., cache_name = ...)` lives in a setting value, outside the AST children.
+                /// This walk visits the inner engines of a materialized view or `TimeSeries` table too.
+                if (storage->settings)
+                {
+                    const auto collections = getNamedCollectionsOfQuery(storage->settings->ptr());
+                    result.named_collections.insert(collections.used.begin(), collections.used.end());
+                }
+            }
             else if (const auto * set = node.as<ASTSetQuery>(); set && !exact)
                 addSettings(set->changes);
         });
@@ -2043,7 +2115,9 @@ void dumpDatabaseSchema(
     /// reports its uses instead of creating it.
     auto report_collection = [&](const String & object, const String & collection)
     {
-        if (!collection_values.contains(collection))
+        if (collection == "[HIDDEN]")
+            err << "Warning: " << object << " uses a named collection whose name is masked. Make sure it exists before replaying.\n" << flush;
+        else if (!collection_values.contains(collection))
             err << "Warning: " << object << " may use named collection " << backQuoteIfNeed(collection)
                 << ", which this session cannot see. Make sure it exists before replaying.\n" << flush;
         else
