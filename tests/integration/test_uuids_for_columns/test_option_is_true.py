@@ -13,13 +13,13 @@ def create_params_in_zk(zk):
 
 
 def zero_uuids(result):
-    for uuid in result.rstrip().split("\n"):
-        assert uuid == "00000000-0000-0000-0000-000000000000"
+    for value in result.rstrip().split("\n"):
+        assert value == "00000000-0000-0000-0000-000000000000"
 
 
 def non_zero_uuids(result):
-    for uuid in result.rstrip().split("\n"):
-        assert uuid != "00000000-0000-0000-0000-000000000000"
+    for value in result.rstrip().split("\n"):
+        assert value != "00000000-0000-0000-0000-000000000000"
 
 
 node_1 = cluster.add_instance(
