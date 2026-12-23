@@ -1,0 +1,82 @@
+Wide parts
+converted, pending	1	[]
+converted, pending	2	[]
+converted, pending	3	[]
+converted, with the converted member	1	[\'a\',\'b\']	[]
+converted, with the converted member	2	[]	[]
+converted, with the converted member	3	[\'c\']	[]
+converted, size with the converted member	1	[\'a\',\'b\']	0
+converted, size with the converted member	2	[]	0
+converted, size with the converted member	3	[\'c\']	0
+converted, sizes	1	0	0
+converted, sizes	2	0	0
+converted, sizes	3	0	0
+converted, length to subcolumn	1	0	0
+converted, length to subcolumn	2	0	0
+converted, length to subcolumn	3	0	0
+converted, after it materialized	1	[\'a\',\'b\']	[]	0	0
+converted, after it materialized	2	[]	[]	0	0
+converted, after it materialized	3	[\'c\']	[]	0	0
+dropped, pending	[]	0
+dropped, with the converted member	[\'a\',\'b\']	[]
+dropped, after it materialized	[\'a\',\'b\']	[]	0
+kept, pending	1	['','']	2	2
+kept, pending	2	[]	0	0
+kept, with the converted member	1	[\'a\',\'b\']	['','']
+kept, with the converted member	2	[]	[]
+kept, after it materialized	1	[7,8]	['','']	2
+kept, after it materialized	2	[]	[]	0
+Compact parts
+converted, pending	1	[]
+converted, pending	2	[]
+converted, pending	3	[]
+converted, with the converted member	1	[\'a\',\'b\']	[]
+converted, with the converted member	2	[]	[]
+converted, with the converted member	3	[\'c\']	[]
+converted, size with the converted member	1	[\'a\',\'b\']	0
+converted, size with the converted member	2	[]	0
+converted, size with the converted member	3	[\'c\']	0
+converted, sizes	1	0	0
+converted, sizes	2	0	0
+converted, sizes	3	0	0
+converted, length to subcolumn	1	0	0
+converted, length to subcolumn	2	0	0
+converted, length to subcolumn	3	0	0
+converted, after it materialized	1	[\'a\',\'b\']	[]	0	0
+converted, after it materialized	2	[]	[]	0	0
+converted, after it materialized	3	[\'c\']	[]	0	0
+dropped, pending	[]	0
+dropped, with the converted member	[\'a\',\'b\']	[]
+dropped, after it materialized	[\'a\',\'b\']	[]	0
+kept, pending	1	['','']	2	2
+kept, pending	2	[]	0	0
+kept, with the converted member	1	[\'a\',\'b\']	['','']
+kept, with the converted member	2	[]	[]
+kept, after it materialized	1	[7,8]	['','']	2
+kept, after it materialized	2	[]	[]	0
+Compact parts, write_marks_for_substreams_in_compact_parts = 0
+other element type, size subcolumn	0	0
+other element type, size subcolumn	1	1
+other element type, size subcolumn	2	2
+other element type, size subcolumn	3	0
+other element type, size subcolumn	4	1
+other element type, length to subcolumn	0	0
+other element type, length to subcolumn	1	1
+other element type, length to subcolumn	2	2
+other element type, length to subcolumn	3	0
+other element type, length to subcolumn	4	1
+cleared, pending	1	[]
+cleared, pending	2	[]
+Compact parts, write_marks_for_substreams_in_compact_parts = 1
+other element type, size subcolumn	0	0
+other element type, size subcolumn	1	1
+other element type, size subcolumn	2	2
+other element type, size subcolumn	3	0
+other element type, size subcolumn	4	1
+other element type, length to subcolumn	0	0
+other element type, length to subcolumn	1	1
+other element type, length to subcolumn	2	2
+other element type, length to subcolumn	3	0
+other element type, length to subcolumn	4	1
+cleared, pending	1	[]
+cleared, pending	2	[]

@@ -160,6 +160,7 @@ IMergeTreeReader::IMergeTreeReader(
     }
 
     const bool share_nested_offsets_setting = (*storage_settings)[MergeTreeSetting::share_nested_offsets];
+    std::unordered_map<String, bool> nested_has_sizes_source;
     for (const auto & column : getColumns())
     {
         auto column_and_serialization_in_part = getColumnAndSerializationInPart(column);
@@ -167,6 +168,22 @@ IMergeTreeReader::IMergeTreeReader(
         auto & serialization = column_and_serialization_in_part.serialization;
         if (column_and_serialization_in_part.in_place_of_dropped)
             columns_read_in_place_of_dropped.insert(column_to_read.name);
+
+        /// A column missing from the part, or the sizes of a column read as the shared sizes of its `Nested`, see
+        /// `getStorageAndSubcolumnNameInPart`.
+        if (share_nested_offsets_setting)
+        {
+            auto nested_name = Nested::extractTableName(column.getNameInStorage());
+            if (column_and_serialization_in_part.missing
+                || (column_to_read.getNameInStorage() == nested_name && isSubcolumnOffsetsOfNested(column.getNameInStorage(), column)))
+            {
+                auto [it, inserted] = nested_has_sizes_source.try_emplace(nested_name);
+                if (inserted)
+                    it->second = !getNestedSizesSourcesInPart(nested_name).empty();
+                if (!it->second)
+                    columns_without_sizes_source.insert(column_to_read.name);
+            }
+        }
 
         /// DROP/CLEAR invalidates both the physical and the current name; such a column is not filled from the marker.
         const bool dropped = alter_conversions
@@ -285,6 +302,17 @@ bool IMergeTreeReader::isColumnDroppedByPendingMutation(size_t pos) const
 const ColumnsDescription & IMergeTreeReader::getStoredColumns() const
 {
     return stored_columns_without_dropped ? *stored_columns_without_dropped : data_part_info_for_read->getColumnsDescription();
+}
+
+std::vector<NestedSizesSource> IMergeTreeReader::getNestedSizesSourcesInPart(const String & nested_name) const
+{
+    /// Projection parts take no mutations into account, see `isColumnDroppedByPendingMutation`.
+    return getNestedSizesSources(
+        nested_name,
+        storage_snapshot->metadata->getColumns(),
+        data_part_info_for_read->getColumnsDescription(),
+        data_part_info_for_read->isProjectionPart() ? nullptr : alter_conversions.get(),
+        (*storage_settings)[MergeTreeSetting::share_nested_offsets]);
 }
 
 bool IMergeTreeReader::isColumnDroppedByPendingMutation(const String & name_in_part) const
@@ -406,10 +434,15 @@ void IMergeTreeReader::fillMissingColumns(
         else
         {
             NameSet partially_read_requested_columns;
+            NameSet requested_columns_without_sizes;
             auto requested_column = converted_requested_columns.begin();
             for (size_t i = 0; i < num_columns_to_read; i++, requested_column++)
+            {
                 if (partially_read_columns.contains(columns_to_read[i].name))
                     partially_read_requested_columns.insert(requested_column->name);
+                if (columns_without_sizes_source.contains(columns_to_read[i].name))
+                    requested_columns_without_sizes.insert(requested_column->name);
+            }
 
             NamesAndTypesList available_columns(columns_to_read.begin(), columns_to_read.end());
 
@@ -429,7 +462,8 @@ void IMergeTreeReader::fillMissingColumns(
                 storage_snapshot,
                 frozen_column_names,
                 share_nested,
-                previous_step_columns);
+                previous_step_columns,
+                requested_columns_without_sizes);
 
             should_evaluate_missing_defaults
                 = std::any_of(res_columns.begin(), res_columns.end(), [](const auto & column) { return column == nullptr; });
@@ -609,6 +643,10 @@ bool IMergeTreeReader::isNameOfNestedOffsetsTaken(const String & nested_name, co
 
 String IMergeTreeReader::getNameOfSubstreamsCache(const NameAndTypePair & column_in_part) const
 {
+    /// The columns of a `Nested` share the cache of its sizes, which such a column must not take.
+    if (!columns_without_sizes_source.empty() && columns_without_sizes_source.contains(column_in_part.name))
+        return column_in_part.name;
+
     if (column_in_part.isSubcolumn())
     {
         auto name_in_storage = column_in_part.getNameInStorage();
@@ -873,7 +911,7 @@ IMergeTreeReader::ColumnAndSerializationInPart IMergeTreeReader::getColumnAndSer
             if (parent_in_part && !isNested(parent_in_part->type))
             {
                 NameAndTypePair missed_column{Nested::concatenateName(name_pair.first, name_pair.second), required_column.type};
-                return {missed_column, IDataType::getSerialization(missed_column), false, in_place_of_dropped};
+                return {missed_column, IDataType::getSerialization(missed_column), false, in_place_of_dropped, true};
             }
         }
 
@@ -905,7 +943,7 @@ IMergeTreeReader::ColumnAndSerializationInPart IMergeTreeReader::getColumnAndSer
         }
 
         NameAndTypePair missed_column{name_pair.first, name_pair.second, type_in_part, requested_type_in_part};
-        return {missed_column, IDataType::getSerialization(missed_column), frozen, in_place_of_dropped};
+        return {missed_column, IDataType::getSerialization(missed_column), frozen, in_place_of_dropped, true};
     }
 
     /// The `Quantize` codec attaches a custom serialization that exposes companion subcolumns (`quantized`,
@@ -1266,6 +1304,10 @@ IMergeTreeReader::findColumnForOffsets(const NameAndTypePair & required_column) 
     auto required_name_in_storage = Nested::extractTableName(required_column.getNameInStorage());
     auto required_offsets_streams = get_offsets_streams(getSerializationInPart(required_column), required_name_in_storage);
 
+    NameSet sizes_sources;
+    for (const auto & sizes_source : getNestedSizesSourcesInPart(required_name_in_storage))
+        sizes_sources.insert(sizes_source.name_in_part);
+
     size_t max_matched_streams = 0;
     std::optional<ColumnForOffsets> result;
 
@@ -1274,7 +1316,7 @@ IMergeTreeReader::findColumnForOffsets(const NameAndTypePair & required_column) 
     for (const auto & part_column : Nested::convertToSubcolumns(getStoredColumns().getAllPhysical()))
     {
         auto name_in_storage = Nested::extractTableName(part_column.name);
-        if (name_in_storage != required_name_in_storage)
+        if (name_in_storage != required_name_in_storage || !sizes_sources.contains(part_column.name))
             continue;
 
         auto serialization = data_part_info_for_read->getSerialization(part_column);

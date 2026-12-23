@@ -1058,36 +1058,6 @@ static std::optional<std::vector<ASTPtr>> getExpressionsOfUpdatedNestedSubcolumn
     return res;
 }
 
-Names MutationsInterpreter::getStoredNestedMembers(const String & table, const NameSet & excluded) const
-{
-    const auto * data = source.getMergeTreeData();
-    const auto & part = source.getMergeTreeDataPart();
-    if (!data || !part)
-        return {};
-
-    const bool share_nested_offsets = (*data->getSettings())[MergeTreeSetting::share_nested_offsets];
-    const auto & alter_conversions = source.getAlterConversions();
-
-    Names members;
-    for (const auto & column : metadata_snapshot->getColumns().getAllPhysical())
-    {
-        auto [column_table, member] = Nested::splitName(column.name);
-        if (member.empty() || column_table != table || excluded.contains(column.name) || !isArray(column.type))
-            continue;
-
-        String name_in_part = column.name;
-        if (alter_conversions && alter_conversions->isColumnRenamed(name_in_part))
-            name_in_part = alter_conversions->getColumnOldName(name_in_part);
-
-        auto column_in_part = part->getColumnsDescription().tryGetPhysical(name_in_part);
-        if (column_in_part && isArray(column_in_part->type)
-            && !(alter_conversions && alter_conversions->isColumnDropped(name_in_part, share_nested_offsets)))
-            members.push_back(column.name);
-    }
-
-    return members;
-}
-
 void MutationsInterpreter::prepare(bool dry_run)
 {
     auto component_guard = Coordination::setCurrentComponent("MutationsInterpreter");
@@ -2123,9 +2093,13 @@ void MutationsInterpreter::prepare(bool dry_run)
         if (std::ranges::any_of(clear_affected_materialized, shares_offsets_of_table))
             return {};
 
-        auto stored_members = getStoredNestedMembers(table, clear_column_names);
-        if (!stored_members.empty())
-            return stored_members.front();
+        for (const auto & sizes_source : getNestedSizesSources(
+                 table, metadata_snapshot->getColumns(), part->getColumnsDescription(), source.getAlterConversions().get(),
+                 /*share_nested_offsets=*/ true))
+        {
+            if (!clear_column_names.contains(sizes_source.name))
+                return sizes_source.name;
+        }
 
         for (const auto & column : metadata_snapshot->getColumns().getAllPhysical())
         {

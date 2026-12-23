@@ -15,6 +15,7 @@
 #include <Core/Settings.h>
 #include <Columns/ColumnConst.h>
 #include <DataTypes/DataTypesNumber.h>
+#include <DataTypes/NestedUtils.h>
 #include <queue>
 #include <ranges>
 
@@ -757,6 +758,32 @@ void MutationCounters::assertNotNegative() const
 
     if (num_metadata < 0)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "On-fly metadata mutations counter is negative ({})", num_metadata);
+}
+
+std::vector<NestedSizesSource> getNestedSizesSources(
+    const String & nested_name,
+    const ColumnsDescription & columns,
+    const ColumnsDescription & part_columns,
+    const AlterConversions * alter_conversions,
+    bool share_nested_offsets)
+{
+    std::vector<NestedSizesSource> sources;
+    for (const auto & column : columns.getAllPhysical())
+    {
+        if (Nested::extractTableName(column.name) != nested_name || !isArray(column.type))
+            continue;
+
+        String name_in_part = column.name;
+        if (alter_conversions && alter_conversions->isColumnRenamed(name_in_part))
+            name_in_part = alter_conversions->getColumnOldName(name_in_part);
+
+        auto column_in_part = part_columns.tryGetPhysical(name_in_part);
+        if (column_in_part && isArray(column_in_part->type)
+            && !(alter_conversions && alter_conversions->isColumnDropped(name_in_part, share_nested_offsets)))
+            sources.push_back({column.name, std::move(name_in_part)});
+    }
+
+    return sources;
 }
 
 }

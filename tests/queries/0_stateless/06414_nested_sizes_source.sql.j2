@@ -1,0 +1,117 @@
+-- A member of a `Nested` that a part does not store takes the array sizes of a column of the part that is a member of
+-- the table, stored there as an `Array`, not dropped by a pending mutation and still an `Array` after the pending
+-- conversions. Without such a column it reads as defaults, the value it has once the mutations are done.
+
+SET allow_suspicious_low_cardinality_types = 1;
+
+{% for part_type, part_settings in [('Wide', 'min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0'), ('Compact', 'min_bytes_for_wide_part = 1000000000, min_rows_for_wide_part = 1000000000')] %}
+
+SELECT '{{ part_type }} parts';
+
+-- The only member is converted to `String` by a pending mutation, so the part keeps sizes that no array of the table has.
+DROP TABLE IF EXISTS t_sizes_converted;
+CREATE TABLE t_sizes_converted (id UInt64, `n.a` Array(String))
+ENGINE = MergeTree ORDER BY id SETTINGS {{ part_settings }}, share_nested_offsets = 1;
+
+INSERT INTO t_sizes_converted VALUES (1, ['a', 'b']), (2, []), (3, ['c']);
+
+-- Stands in for a mutation that is still running on a big table.
+SYSTEM STOP MERGES t_sizes_converted;
+ALTER TABLE t_sizes_converted MODIFY COLUMN `n.a` String SETTINGS mutations_sync = 0, alter_sync = 0;
+ALTER TABLE t_sizes_converted ADD COLUMN `n.e` Array(String);
+
+SELECT 'converted, pending', id, `n.e` FROM t_sizes_converted ORDER BY id;
+SELECT 'converted, with the converted member', id, `n.a`, `n.e` FROM t_sizes_converted ORDER BY id;
+SELECT 'converted, size with the converted member', id, `n.a`, `n.e`.size0 FROM t_sizes_converted ORDER BY id;
+SELECT 'converted, sizes', id, length(`n.e`), `n.e`.size0 FROM t_sizes_converted ORDER BY id SETTINGS optimize_functions_to_subcolumns = 0;
+SELECT 'converted, length to subcolumn', id, length(`n.e`), `n.e`.size0 FROM t_sizes_converted ORDER BY id SETTINGS optimize_functions_to_subcolumns = 1;
+
+SYSTEM START MERGES t_sizes_converted;
+ALTER TABLE t_sizes_converted DELETE WHERE 0 SETTINGS mutations_sync = 2;
+
+SELECT 'converted, after it materialized', id, `n.a`, `n.e`, length(`n.e`), `n.e`.size0 FROM t_sizes_converted ORDER BY id;
+
+DROP TABLE t_sizes_converted;
+
+-- A member added back in place of a dropped one, while the other member is converted by the same mutation.
+DROP TABLE IF EXISTS t_sizes_dropped;
+CREATE TABLE t_sizes_dropped (id UInt64, `n.a` Array(String), `n.d` Array(String))
+ENGINE = MergeTree ORDER BY id SETTINGS {{ part_settings }}, share_nested_offsets = 1;
+
+INSERT INTO t_sizes_dropped VALUES (1, ['a', 'b'], ['x', 'y']);
+
+SYSTEM STOP MERGES t_sizes_dropped;
+ALTER TABLE t_sizes_dropped DROP COLUMN `n.d`, MODIFY COLUMN `n.a` String SETTINGS mutations_sync = 0, alter_sync = 0;
+ALTER TABLE t_sizes_dropped ADD COLUMN `n.d` Array(String);
+
+SELECT 'dropped, pending', `n.d`, length(`n.d`) FROM t_sizes_dropped;
+SELECT 'dropped, with the converted member', `n.a`, `n.d` FROM t_sizes_dropped;
+
+SYSTEM START MERGES t_sizes_dropped;
+ALTER TABLE t_sizes_dropped DELETE WHERE 0 SETTINGS mutations_sync = 2;
+
+SELECT 'dropped, after it materialized', `n.a`, `n.d`, length(`n.d`) FROM t_sizes_dropped;
+
+DROP TABLE t_sizes_dropped;
+
+-- Another member is still an array: it gives the sizes, before and after the mutation.
+DROP TABLE IF EXISTS t_sizes_kept;
+CREATE TABLE t_sizes_kept (id UInt64, `n.a` Array(String), `n.b` Array(UInt8))
+ENGINE = MergeTree ORDER BY id SETTINGS {{ part_settings }}, share_nested_offsets = 1;
+
+INSERT INTO t_sizes_kept VALUES (1, ['a', 'b'], [7, 8]), (2, [], []);
+
+SYSTEM STOP MERGES t_sizes_kept;
+ALTER TABLE t_sizes_kept MODIFY COLUMN `n.a` String SETTINGS mutations_sync = 0, alter_sync = 0;
+ALTER TABLE t_sizes_kept ADD COLUMN `n.e` Array(String);
+
+SELECT 'kept, pending', id, `n.e`, length(`n.e`), `n.e`.size0 FROM t_sizes_kept ORDER BY id;
+SELECT 'kept, with the converted member', id, `n.a`, `n.e` FROM t_sizes_kept ORDER BY id;
+
+SYSTEM START MERGES t_sizes_kept;
+ALTER TABLE t_sizes_kept DELETE WHERE 0 SETTINGS mutations_sync = 2;
+
+SELECT 'kept, after it materialized', id, `n.b`, `n.e`, length(`n.e`) FROM t_sizes_kept ORDER BY id;
+
+DROP TABLE t_sizes_kept;
+
+{% endfor %}
+
+-- Compact parts written without marks for substreams (all of them before 25.8) read the column that gives the sizes as a
+-- whole column, with its own type.
+{% for marks in [0, 1] %}
+
+SELECT 'Compact parts, write_marks_for_substreams_in_compact_parts = {{ marks }}';
+
+DROP TABLE IF EXISTS t_sizes_type;
+CREATE TABLE t_sizes_type (k UInt32, n Nested(a UInt32))
+ENGINE = MergeTree ORDER BY k
+SETTINGS min_bytes_for_wide_part = 1000000000, min_rows_for_wide_part = 1000000000, share_nested_offsets = 1,
+    write_marks_for_substreams_in_compact_parts = {{ marks }};
+
+INSERT INTO t_sizes_type SELECT number, range(number % 3) FROM numbers(5);
+ALTER TABLE t_sizes_type ADD COLUMN `n.b` Array(UInt64);
+
+SELECT 'other element type, size subcolumn', k, `n.b`.size0 FROM t_sizes_type ORDER BY k;
+SELECT 'other element type, length to subcolumn', k, length(`n.b`) FROM t_sizes_type ORDER BY k SETTINGS optimize_functions_to_subcolumns = 1;
+
+DROP TABLE t_sizes_type;
+
+-- A column cleared by a pending mutation gives no sizes, not even to itself: its inner arrays are inside a `Map`.
+DROP TABLE IF EXISTS t_sizes_cleared;
+CREATE TABLE t_sizes_cleared (k UInt32, a Array(Map(Array(DateTime64(6)), LowCardinality(Float64))))
+ENGINE = MergeTree ORDER BY k
+SETTINGS min_bytes_for_wide_part = 1000000000, min_rows_for_wide_part = 1000000000, share_nested_offsets = 1,
+    write_marks_for_substreams_in_compact_parts = {{ marks }};
+
+INSERT INTO t_sizes_cleared VALUES (1, [map([toDateTime64('2020-01-01 00:00:00', 6, 'UTC')], 1.5)]),
+    (2, [map([], 2.5), map([toDateTime64('2021-01-01 00:00:00', 6, 'UTC'), toDateTime64('2022-01-01 00:00:00', 6, 'UTC')], 3.5)]);
+
+SYSTEM STOP MERGES t_sizes_cleared;
+ALTER TABLE t_sizes_cleared CLEAR COLUMN a SETTINGS mutations_sync = 0, alter_sync = 0;
+
+SELECT 'cleared, pending', k, a FROM t_sizes_cleared ORDER BY k;
+
+DROP TABLE t_sizes_cleared;
+
+{% endfor %}

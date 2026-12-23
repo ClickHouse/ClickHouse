@@ -1134,17 +1134,14 @@ void MergeTreeReaderWide::addStreams(
 std::optional<String> MergeTreeReaderWide::getStreamName(
     const NameAndTypePair & name_and_type, const ISerialization::SubstreamPath & substream_path) const
 {
-    if (!columns_read_in_place_of_dropped.empty() && columns_read_in_place_of_dropped.contains(name_and_type.name))
+    /// The only streams shared by several columns are the array sizes of a `Nested` column, named after it.
+    if (ISerialization::isPossibleOffsetsOfNested(substream_path))
     {
-        /// The only streams shared by several columns are the array sizes of a `Nested` column, named after it.
-        /// They stay while it has a column in the part.
-        if (!ISerialization::isPossibleOffsetsOfNested(substream_path))
-            return {};
-
-        auto nested_in_part = part_columns.tryGetPhysical(Nested::extractTableName(name_and_type.getNameInStorage()));
-        if (!nested_in_part || !isNested(nested_in_part->type))
+        if (!columns_without_sizes_source.empty() && columns_without_sizes_source.contains(name_and_type.name))
             return {};
     }
+    else if (!columns_read_in_place_of_dropped.empty() && columns_read_in_place_of_dropped.contains(name_and_type.name))
+        return {};
 
     return IMergeTreeDataPart::getStreamNameForColumn(
         name_and_type, substream_path, DATA_FILE_EXTENSION, data_part_info_for_read->getChecksums(), storage_settings);

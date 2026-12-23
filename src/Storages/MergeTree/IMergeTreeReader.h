@@ -273,6 +273,13 @@ protected:
     /// drops their column. Its files are still in the part, and they must not be read for them.
     NameSet columns_read_in_place_of_dropped;
 
+    /// The names of the columns of `columns_to_read` that are missing from the part and whose `Nested` has no column
+    /// that gives the shared array sizes (`getNestedSizesSources`). They take no sizes from the part or the block.
+    NameSet columns_without_sizes_source;
+
+    /// The columns of the part that give the array sizes of the `Nested` named @nested_name.
+    [[nodiscard]] std::vector<NestedSizesSource> getNestedSizesSourcesInPart(const String & nested_name) const;
+
     /// Returns true if the column at position @pos in columns_to_read is a system column that was invalidated.
     [[nodiscard]] bool isSystemColumnInvalidated(size_t pos) const;
 
@@ -374,6 +381,7 @@ private:
         SerializationPtr serialization;
         bool frozen = false; /// absent from the part, with a marker of the type whose default the values are
         bool in_place_of_dropped = false; /// absent from the part because a pending mutation drops its column
+        bool missing = false; /// absent from the part
     };
 
     /// Resolves both at once: they share the lookup of the column in the part and, for a subcolumn, the
