@@ -3,10 +3,10 @@
     java_tests.py --binary build/programs/clickhouse
     java_tests.py --binary build/programs/clickhouse --tests consumer.PlaintextConsumerTest
 
-`java_tests/tests.txt` has those that fit. The others need consumer groups, transactions, compression, topics made by clients, or the inside
+`java_tests/tests.txt` has those that fit. The others need the `consumer` group protocol, transactions, compression, topics made by clients, or the inside
 of a Kafka broker. With `--tests` any class can be tried. The adapter in `java_tests/` differs from a Kafka cluster in three points:
 - offsets are counted from 0 without gaps, see `Dense.java`,
-- consumers have no `group.id`,
+- every test has its own consumer groups,
 - the servers restart to get a new topic.
 
 Needs `clojure` (to find the packages), `git` and a JDK. The first run downloads everything.
@@ -124,8 +124,8 @@ def build(names):
 def run(binary, class_path, number, name, methods):
     reports = RESULTS / f"reports/{number}"
     with cluster.Cluster(binary, subnet=number, replicas=3) as c:
-        # The tests of this class expect that the first use of a topic creates it.
-        control = serve(Control(c, creates_topics=name.endswith("PlaintextConsumerTest")))
+        # The tests of these classes expect that the first use of a topic creates it.
+        control = serve(Control(c, creates_topics=name.endswith(("PlaintextConsumerTest", "PlaintextConsumerCallbackTest"))))
         environment = {**os.environ, "CONTROL": control, "BOOTSTRAP": ",".join(f"{r.host}:{cluster.KAFKA}" for r in c.replicas)}
         prefix = "--config=junit.jupiter."
         selected = [f"--select-method={PACKAGE}.{name}#{m}" for m in methods] or [f"--select-class={PACKAGE}.{name}"]

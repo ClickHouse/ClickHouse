@@ -20,7 +20,7 @@ public class KafkaHouseExtension implements TestTemplateInvocationContextProvide
             public List<Extension> getAdditionalExtensions()
             {
                 return List.of(
-                    (BeforeEachCallback) x -> KafkaHouse.control("reset"),
+                    (BeforeEachCallback) x -> { ++KafkaHouse.test; KafkaHouse.control("reset"); },
                     new ParameterResolver()
                     {
                         public boolean supportsParameter(ParameterContext p, ExtensionContext x) { return p.getParameter().getType() == ClusterInstance.class; }

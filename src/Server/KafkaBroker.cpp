@@ -58,6 +58,17 @@ constexpr APIVersionRange supported_apis[] = {
     {toWire(APIKey::InitProducerId), 0, 1},
 };
 
+const VectorWithMemoryTracking<APIVersionRange> & supportedAPIs()
+{
+    static const auto result = []
+    {
+        VectorWithMemoryTracking<APIVersionRange> apis(std::begin(supported_apis), std::end(supported_apis));
+        apis.insert(apis.end(), KafkaGroups::supportedAPIs().begin(), KafkaGroups::supportedAPIs().end());
+        return apis;
+    }();
+    return result;
+}
+
 template <typename Response>
 String encodeResponse(const RequestHeader & header, const Response & response)
 {
@@ -198,8 +209,9 @@ MetadataTopic makeMetadataTopic(const KafkaBroker & broker, const String & name,
 
 void checkSupported(const RequestHeader & header)
 {
-    const auto * api = std::ranges::find(supported_apis, header.api_key, &APIVersionRange::api_key);
-    if (api == std::end(supported_apis))
+    const auto & apis = supportedAPIs();
+    const auto api = std::ranges::find(apis, header.api_key, &APIVersionRange::api_key);
+    if (api == apis.end())
         throwProtocol(fmt::format("Unsupported Kafka API {}", header.api_key));
     checkVersionSupported(header.api_version, api->min_version, api->max_version, "Kafka broker");
 }
@@ -512,7 +524,7 @@ String KafkaBroker::handle(std::string_view frame)
     if (key == toWire(APIKey::APIVersions))
     {
         APIVersionsResponse response;
-        response.api_keys.assign(std::begin(supported_apis), std::end(supported_apis));
+        response.api_keys = supportedAPIs();
         if (version > APIVersionsRequest::max_version)
         {
             response.error_code = BrokerError::UNSUPPORTED_VERSION;
@@ -530,7 +542,12 @@ String KafkaBroker::handle(std::string_view frame)
         case APIKey::Fetch: return handleFetch(*this, reader, header);
         case APIKey::ListOffsets: return handleListOffsets(*this, reader, header);
         case APIKey::InitProducerId: return handleInitProducerId(reader, header);
-        default: throwProtocol(fmt::format("Unsupported Kafka API {}", key));
+        default:
+            return buildFrame([&](Writer & body)
+            {
+                ResponseHeader{header.correlation_id}.encode(body, false);
+                groups.handle(session, {endpoint.broker_id, host, static_cast<Int32>(port)}, header, reader, body);
+            });
     }
 }
 }

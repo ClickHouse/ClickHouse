@@ -192,7 +192,7 @@ def inside(arguments):
         faults = Faults(c)
         nodes = " ".join(f'"{r.host}"' for r in c.replicas)
         options = (f'{{:nodes [{nodes}] :port {cluster.KAFKA} :control "{serve(faults)}" :acks "{arguments.acks}" :concurrency {arguments.concurrency} '
-                   f':rate {arguments.rate} :time-limit {arguments.time_limit} :faults [{" ".join(f"{chr(34)}{x}{chr(34)}" for x in arguments.faults)}]}}')
+                   f':rate {arguments.rate} :groups {arguments.groups} :time-limit {arguments.time_limit} :faults [{" ".join(f"{chr(34)}{x}{chr(34)}" for x in arguments.faults)}]}}')
         code = subprocess.run(["java", "-Xmx8g", "-Djava.awt.headless=true", "-cp", os.environ["JEPSEN_CLASSPATH"], "clojure.main", "-m", "kafkahouse.jepsen", options],
                               cwd=RESULTS).returncode
         faults.stop()
@@ -209,6 +209,7 @@ def main():
     parser.add_argument("--faults", type=lambda x: x.split(",") if x else [], default=NAMES, help=f"default: {','.join(NAMES)}")
     parser.add_argument("--acks", choices=["1", "all"], default="all", help="`all` also makes producers idempotent")
     parser.add_argument("--time-limit", type=int, default=60)
+    parser.add_argument("--groups", type=int, default=0, help="consumers share the partitions in this many consumer groups, and do not choose them")
     parser.add_argument("--rate", type=int, default=200, help="operations per second")
     parser.add_argument("--concurrency", type=int, default=24)
     arguments = parser.parse_args()

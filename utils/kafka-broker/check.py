@@ -23,6 +23,7 @@ from pathlib import Path
 import cluster
 import contract
 import faults
+import groups  # noqa: F401, adds its tests to the contract
 import perf
 
 BAD_LOG = re.compile(r"Sanitizer|<Fatal>|LOGICAL_ERROR|Logical error|runtime error:")
@@ -43,7 +44,7 @@ def run(name, function, binary, subnet, reports):
         detail = function(make)
     except BaseException as error:  # noqa: BLE001
         ok = False
-        lines = [f for f in traceback.extract_tb(error.__traceback__) if f.filename.endswith(("contract.py", "faults.py"))]
+        lines = [f for f in traceback.extract_tb(error.__traceback__) if f.filename.endswith(("contract.py", "groups.py", "faults.py"))]
         detail = f"{type(error).__name__}: {error}\n{lines[-1].name}:{lines[-1].lineno}: {lines[-1].line}" \
             if lines and isinstance(error, (AssertionError, RuntimeError)) \
             else traceback.format_exc()

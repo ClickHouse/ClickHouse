@@ -55,18 +55,20 @@ public class KafkaHouse implements ClusterInstance
     public void stop() { }
     public boolean stopped() { return false; }
 
-    /** There are no groups. A consumer that needs one fails with `InvalidGroupIdException`. */
+    /** The tests share the servers, and many use the same group. */
+    static int test = 0;
+
     public <K, V> Consumer<K, V> consumer(Map<String, Object> configs)
     {
         var c = new HashMap<>(configs);
-        c.put(ConsumerConfig.GROUP_ID_CONFIG, null);
+        c.putIfAbsent(ConsumerConfig.GROUP_ID_CONFIG, "group");
+        if (!"".equals(c.get(ConsumerConfig.GROUP_ID_CONFIG)))
+            c.computeIfPresent(ConsumerConfig.GROUP_ID_CONFIG, (k, v) -> v + "-" + test);
         c.values().removeIf(Objects::isNull);
         c.putIfAbsent("key.deserializer", "org.apache.kafka.common.serialization.ByteArrayDeserializer");
         c.putIfAbsent("value.deserializer", "org.apache.kafka.common.serialization.ByteArrayDeserializer");
         c.putIfAbsent("auto.offset.reset", "earliest");
         c.putIfAbsent("bootstrap.servers", bootstrapServers());
-        c.remove("enable.auto.commit");
-        c.remove("group.instance.id");
         return Dense.consumer(new KafkaConsumer<>(c));
     }
 

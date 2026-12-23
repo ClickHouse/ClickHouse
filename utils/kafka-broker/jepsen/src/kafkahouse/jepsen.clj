@@ -51,14 +51,18 @@
                           ;; Without idempotence no broker can recognize a repeated batch. So every duplicate is an error of the server.
                           "retries"             (int (if (= "all" (:acks test)) Integer/MAX_VALUE 0))})))
 
-(defn open-consumer [test node]
+(defn open-consumer [test node group]
   (KafkaConsumer. ^java.util.Map
                   (merge (common-config test node)
                          {"key.deserializer"       "org.apache.kafka.common.serialization.LongDeserializer"
                           "value.deserializer"     "org.apache.kafka.common.serialization.LongDeserializer"
                           "default.api.timeout.ms" (int 5000)
                           "enable.auto.commit"     false
-                          "auto.offset.reset"      "earliest"})))
+                          "session.timeout.ms"     (int 6000)
+                          "heartbeat.interval.ms"  (int 1000)
+                          "max.poll.interval.ms"   (int 20000)
+                          "auto.offset.reset"      "earliest"}
+                         (when group {"group.id" group}))))
 
 (defn mop! [{:keys [^KafkaProducer producer ^KafkaConsumer consumer]} op [f k v]]
   (case f
@@ -72,9 +76,18 @@
                          (for [tp (.partitions records)]
                            [(tp->k tp) (mapv (fn [^ConsumerRecord r] [(.offset r) (.value r)]) (.records records tp))]))])))
 
-(defrecord Client [producer consumer]
+(defn commit!
+  "After the client has got the records. If this fails, others get them again."
+  [^KafkaConsumer consumer op]
+  (try (.commitSync consumer (Duration/ofMillis 3000))
+       (assoc op :committed? true)
+       (catch Exception e (assoc op :commit-error (.getSimpleName (class e))))))
+
+(defrecord Client [producer consumer group]
   client/Client
-  (open! [this test node] (assoc this :producer (open-producer test node) :consumer (open-consumer test node)))
+  (open! [this test node]
+    (let [group (when (pos? (:groups test)) (str "group-" (rand-int (:groups test))))]
+      (assoc this :group group :producer (open-producer test node) :consumer (open-consumer test node group))))
   (setup! [_ _])
   (invoke! [this _ op]
     (case (:f op)
@@ -85,8 +98,14 @@
                      (when (:seek-to-beginning? op) (.seekToBeginning ^KafkaConsumer consumer tps))
                      (assoc op :type :ok))
                    (catch RuntimeException e (assoc op :type :fail :error (str e))))
+      :subscribe (try (.subscribe ^KafkaConsumer consumer ^java.util.Collection (distinct (map #(.topic (k->tp %)) (:value op))))
+                      (assoc op :type :ok)
+                      (catch RuntimeException e (assoc op :type :fail :error (str e))))
       (:poll :send :txn)
-      (try (assoc op :type :ok :value (mapv #(mop! this op %) (:value op)))
+      (try (let [op (assoc op :type :ok :value (mapv #(mop! this op %) (:value op)))]
+             (if (and (= :poll (:f op)) (seq (.subscription ^KafkaConsumer consumer)))
+               (commit! consumer (assoc op :group group))
+               op))
            (catch Exception e
              (let [cause (if (instance? ExecutionException e) (.getCause e) e)]
                ;; A record of a failed send may be stored nevertheless.
@@ -138,6 +157,36 @@
         (cond-> (assoc result :never-read unseen)
           (seq unseen) (assoc :valid? false))))))
 
+(defn groups
+  "Jepsen allows that consumers skip records when their partitions change. But a group must get every record at least once: none below a record
+  that it has got can be missing, and in the end it must have all. Records that it has got more than once are only counted."
+  []
+  (reify checker/Checker
+    (check [_ test history _]
+      (let [polls    (filter #(and (= :ok (:type %)) (= :poll (:f %))) history)
+            records  (fn [ops] (for [op ops, [_ polled] (:value op), [k pairs] polled, [offset _] pairs] [k offset]))
+            sent     (for [op history :when (and (= :ok (:type op)) (= :send (:f op))), [_ k v] (:value op) :when (and (vector? v) (first v))] [k (first v)])
+            existing (group-by first (distinct (concat sent (records polls))))
+            by-group (group-by :group (filter :group polls))
+            results  (into {} (for [[group ops] by-group]
+                                (let [all    (records ops)
+                                      got    (set all)
+                                      top    (reduce (fn [m [k o]] (assoc m k (max o (get m k -1)))) {} got)
+                                      absent (for [[_ rs] existing, r rs :when (not (got r))] r)]
+                                  [group {:records (count got) :repeated (- (count all) (count got))
+                                          :commits (count (filter :committed? ops)) :failed-commits (frequencies (keep :commit-error ops))
+                                          :skipped (vec (take 10 (filter (fn [[k o]] (< o (get top k -1))) absent)))
+                                          :missing (count absent)}])))]
+        {:valid? (and (= (:groups test) (count by-group)) (every? #(and (empty? (:skipped %)) (zero? (:missing %)) (< 100 (:commits %))) (vals results)))
+         :groups results}))))
+
+(defn finish-groups
+  "Without faults, every group must get to the end."
+  [opts]
+  (gen/clients
+   (gen/phases (gen/each-thread {:type :invoke :f :subscribe :value [0 1]})
+               (->> (gen/repeat {:type :invoke :f :poll :value [[:poll]]}) (gen/stagger 1/100) (gen/time-limit 40)))))
+
 (defn coverage
   "Did the run test anything? Confirmed sends and successful polls during faults, and how many faults."
   []
@@ -157,17 +206,17 @@
             (range))))
 
 (defn kafka-test [opts]
-  (let [opts     (merge {:key-count 8 :max-writes-per-key 1000 :min-txn-length 1 :max-txn-length 1 :sub-via #{:assign} :sub-p 1/64
+  (let [opts     (merge {:key-count 8 :max-writes-per-key 1000 :min-txn-length 1 :max-txn-length 1 :sub-via (if (pos? (:groups opts)) #{:subscribe} #{:assign}) :sub-p 1/64
                          :crash-clients? true :crash-client-interval 20 :ww-deps true} opts)
         workload (kafka/workload opts)]
     (merge tests/noop-test
            opts
-           {:name      (str "kafkahouse acks=" (:acks opts) " " (str/join "," (:faults opts)))
+           {:name      (str "kafkahouse acks=" (:acks opts) (when (pos? (:groups opts)) " groups") " " (str/join "," (:faults opts)))
             :ssh       {:dummy? true}
             :client    (map->Client {})
             :nemesis   (->Nemesis)
-            :sub-via   #{:assign}
-            :checker   (checker/compose {:workload (strict (:checker workload)) :coverage (coverage) :exceptions (checker/unhandled-exceptions)})
+            :checker   (checker/compose (cond-> {:workload (strict (:checker workload)) :coverage (coverage) :exceptions (checker/unhandled-exceptions)}
+                                          (pos? (:groups opts)) (assoc :groups (groups))))
             :generator (gen/phases
                         (->> (:generator workload)
                              (gen/stagger (/ (:rate opts)))
@@ -175,6 +224,7 @@
                              (gen/time-limit (:time-limit opts)))
                         (gen/nemesis {:type :info :f :stop})
                         (gen/sleep 5)
+                        (when (pos? (:groups opts)) (finish-groups opts))
                         (gen/clients (gen/time-limit 120 (:final-generator workload))))})))
 
 (defn -main [options]

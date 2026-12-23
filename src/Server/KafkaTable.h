@@ -24,6 +24,8 @@ struct KafkaBrokerAddress
     Int32 id;
     String host;
     Int32 port;
+
+    bool operator==(const KafkaBrokerAddress &) const = default;
 };
 
 struct KafkaEndpoint
@@ -38,6 +40,10 @@ struct KafkaEndpoint
     VectorWithMemoryTracking<KafkaBrokerAddress> brokers;
     /// Of the state of an idle producer in Keeper.
     std::chrono::milliseconds producer_expiration;
+    /// Of the offsets of a consumer group without members.
+    std::chrono::milliseconds offset_expiration;
+
+    bool operator==(const KafkaEndpoint &) const = default;
 };
 
 /// The table is partitioned by day, and by a hash of topic and partition if that is needed. The partitions of all days with the same

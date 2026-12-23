@@ -53,6 +53,7 @@ public:
         const KafkaEndpoint & endpoint_,
         KafkaLog & log_,
         KafkaWriter & writer_,
+        KafkaGroups & groups_,
         KafkaMemory & requests_,
         KafkaMemory & responses_)
         : TCPServerConnection(socket_)
@@ -61,6 +62,7 @@ public:
         , endpoint(endpoint_)
         , log(log_)
         , writer(writer_)
+        , groups(groups_)
         , requests(requests_)
         , responses(responses_)
     {
@@ -74,7 +76,7 @@ public:
             session.authenticate(endpoint.user, "", socket().peerAddress());
             auto context = session.makeSessionContext();
             const auto address = socket().address();
-            KafkaBroker broker{session, endpoint, address.host().toString(), address.port(), log, writer, responses};
+            KafkaBroker broker{session, endpoint, address.host().toString(), address.port(), log, writer, groups, responses};
             context->checkAccess(AccessType::SELECT, endpoint.table);
             validateKafkaTable(context, endpoint);
             log.start();
@@ -175,6 +177,7 @@ private:
     const KafkaEndpoint & endpoint;
     KafkaLog & log;
     KafkaWriter & writer;
+    KafkaGroups & groups;
     KafkaMemory & requests;
     KafkaMemory & responses;
 };
@@ -188,6 +191,8 @@ public:
         , endpoint(std::move(endpoint_))
         , log(server.context(), endpoint)
         , writer(server.context(), log, endpoint)
+        , listener(KafkaGroups::listen(server.context(), endpoint))
+        , groups(listener->groups)
     {
     }
 
@@ -199,11 +204,12 @@ public:
             LOG_WARNING(getLogger("KafkaHandler"), "Refusing connection from {}: there are already {}", socket.peerAddress().toString(), max_connections);
             return nullptr;
         }
-        return new KafkaHandler(socket, tcp, server, endpoint, log, writer, requests, responses);
+        return new KafkaHandler(socket, tcp, server, endpoint, log, writer, *groups, requests, responses);
     }
 
     void onServerStop() override
     {
+        listener.reset();
         writer.stop();
         log.stop();
     }
@@ -214,6 +220,8 @@ private:
     KafkaEndpoint endpoint;
     KafkaLog log;
     KafkaWriter writer;
+    std::shared_ptr<KafkaGroups::Listener> listener;
+    const std::shared_ptr<KafkaGroups> groups;
     KafkaMemory requests{max_memory_bytes};
     KafkaMemory responses{max_memory_bytes};
 };
@@ -247,6 +255,7 @@ TCPServerConnectionFactory::Ptr createKafkaHandlerFactory(IServer & server, cons
     }
     /// A producer that was idle for longer starts over with a new id, and can repeat its last batches then.
     const std::chrono::seconds producer_expiration(config.getUInt(path + ".producer_expiration_seconds", 7 * 24 * 3600));
+    const std::chrono::seconds offset_expiration(config.getUInt(path + ".offset_expiration_seconds", 7 * 24 * 3600));
     const auto max_connections = config.getUInt(path + ".max_connections", 1024);
     if (!max_connections)
         throw Exception(ErrorCodes::INVALID_CONFIG_PARAMETER, "Kafka max_connections must not be 0");
@@ -254,7 +263,7 @@ TCPServerConnectionFactory::Ptr createKafkaHandlerFactory(IServer & server, cons
         throw Exception(ErrorCodes::INVALID_CONFIG_PARAMETER, "Kafka broker_id {} is not among the brokers", broker_id);
     return new KafkaHandlerFactory(
         server,
-        {*user, std::move(table), {topics.begin(), topics.end()}, partitions, broker_id, std::move(brokers), producer_expiration},
+        {*user, std::move(table), {topics.begin(), topics.end()}, partitions, broker_id, std::move(brokers), producer_expiration, offset_expiration},
         max_connections);
 }
 }

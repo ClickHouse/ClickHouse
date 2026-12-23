@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Common/StringWithMemoryTracking.h>
+#include <Server/KafkaGroups.h>
 #include <Server/KafkaMemory.h>
 #include <Server/KafkaLog.h>
 #include <Server/KafkaWriter.h>
@@ -25,13 +26,14 @@ struct KafkaBroker
     UInt16 port;
     KafkaLog & log;
     KafkaWriter & writer;
+    KafkaGroups & groups;
     KafkaMemory & memory;
     /// Until the response is sent.
     std::optional<KafkaMemory::Lease> response_memory = {};
 
     static bool isProduce(std::string_view frame);
 
-    /// Everything except for `Produce`. A fetch waits here for new records.
+    /// Everything except for `Produce`. A fetch waits here for new records, and a member of a group for the others.
     String handle(std::string_view frame);
 };
 

@@ -19,6 +19,7 @@ class Dense
     static long toDense(TopicPartition tp, long offset) { return offset < 0 ? offset : toDense(offsets(tp), offset); }
     static long toDense(long[] all, long offset)
     {
+        if (all.length == 0) return offset < (1L << 40) ? offset : 0;
         int i = Arrays.binarySearch(all, offset);
         if (i >= 0) return i;
         /// Behind the end keeps its distance, so that it stays wrong.
@@ -29,6 +30,9 @@ class Dense
         long[] all = offsets(tp);
         return n < 0 || all.length == 0 ? n : n < all.length ? all[(int) n] : all[all.length - 1] + 1 + (n - all.length);
     }
+
+    static OffsetAndMetadata toDense(TopicPartition tp, OffsetAndMetadata o) { return new OffsetAndMetadata(toDense(tp, o.offset()), o.leaderEpoch(), o.metadata()); }
+    static OffsetAndMetadata toReal(TopicPartition tp, OffsetAndMetadata o) { return new OffsetAndMetadata(toReal(tp, o.offset()), o.leaderEpoch(), o.metadata()); }
 
     static Object call(Object target, Method m, Object[] args) throws Throwable
     {
@@ -84,7 +88,7 @@ class Dense
                     r.serializedValueSize(), r.key(), r.value(), r.headers(), r.leaderEpoch()));
             out.put(tp, list);
         }
-        return new ConsumerRecords<>(out, mapped(in.nextOffsets(), (tp, o) -> new OffsetAndMetadata(toDense(tp, o.offset()), o.leaderEpoch(), o.metadata())));
+        return new ConsumerRecords<>(out, mapped(in.nextOffsets(), Dense::toDense));
     }
 
     @SuppressWarnings("unchecked")
@@ -107,6 +111,17 @@ class Dense
                     return mapped((Map<TopicPartition, Long>) call(real, m, args), (tp, o) -> toDense(tp, o));
                 case "offsetsForTimes":
                     return mapped((Map<TopicPartition, OffsetAndTimestamp>) call(real, m, args), (tp, o) -> new OffsetAndTimestamp(toDense(tp, o.offset()), o.timestamp(), o.leaderEpoch()));
+                case "committed":
+                    return mapped((Map<TopicPartition, OffsetAndMetadata>) call(real, m, args), Dense::toDense);
+                case "commitSync": case "commitAsync":
+                    for (int i = 0; args != null && i < args.length; ++i)
+                    {
+                        if (args[i] instanceof Map<?, ?> offsets)
+                            args[i] = mapped((Map<TopicPartition, OffsetAndMetadata>) offsets, Dense::toReal);
+                        else if (args[i] instanceof OffsetCommitCallback c)
+                            args[i] = (OffsetCommitCallback) (offsets, e) -> c.onComplete(offsets == null ? null : mapped(offsets, Dense::toDense), e);
+                    }
+                    return call(real, m, args);
                 default: return call(real, m, args);
             }
         });
