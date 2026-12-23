@@ -58,7 +58,7 @@ ActionsDAG addMissingDefaults(
     /// For each nested structure, the member with a default whose sizes its members without a default take.
     NameToNameMap nested_sizes_sources;
     if (share_nested_offsets && nested_sizes_from_defaults)
-        nested_sizes_sources = getNestedSizesSources(header, required_columns, columns);
+        nested_sizes_sources = getNestedSizesSources(header, required_columns, columns, null_as_default);
 
     /// We take given columns from the input block and missed columns without default value
     /// (default and materialized will be computed later).

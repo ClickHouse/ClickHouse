@@ -868,7 +868,8 @@ static bool readsByName(const IAST & ast, const NameSet & members, const NameSet
     return std::ranges::any_of(ast.children, [&](const ASTPtr & child) { return readsByName(*child, members, nested_names); });
 }
 
-NameToNameMap getNestedSizesSources(const Block & block, const NamesAndTypesList & required_columns, const ColumnsDescription & columns)
+NameToNameMap getNestedSizesSources(
+    const Block & block, const NamesAndTypesList & required_columns, const ColumnsDescription & columns, bool null_as_default)
 {
     NameSet nested_names_in_block;
     for (const auto & column : block)
@@ -906,8 +907,14 @@ NameToNameMap getNestedSizesSources(const Block & block, const NamesAndTypesList
         if (readsByName(*column_default.expression, members_without_default, nested_names_without_default))
             return {};
 
-    /// The members without a default get their sizes from the source, so the source must not read them. The defaults of
-    /// the columns in `block` are followed too: `null_as_default` evaluates them for a `Nullable` input.
+    /// The members without a default get their sizes from the source, so the source must not read them. The default of
+    /// a column in `block` is followed only if `null_as_default` evaluates it for a `Nullable` input.
+    Block available_columns;
+    for (const auto & column : block)
+        if (const auto * column_in_table = columns.tryGet(column.name);
+            !column_in_table || !convertsNullToDefault(block, column.name, column_in_table->type, null_as_default))
+            available_columns.insert(column);
+
     NameToNameMap result;
     for (const auto & [nested_name, nested_sources] : sources)
     {
@@ -916,7 +923,7 @@ NameToNameMap getNestedSizesSources(const Block & block, const NamesAndTypesList
 
         for (const auto & source : nested_sources)
         {
-            auto read_columns = getColumnsReadByDefault(source, columns, column_defaults, /*available_columns=*/ {});
+            auto read_columns = getColumnsReadByDefault(source, columns, column_defaults, available_columns);
             if (std::ranges::none_of(read_columns, [&](const String & name) { return members_without_default.contains(name); }))
             {
                 result.emplace(nested_name, source);

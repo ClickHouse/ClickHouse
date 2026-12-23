@@ -189,6 +189,9 @@ ENGINE = Memory;
 INSERT INTO t_nested_default (k, x) SELECT 1, CAST(NULL AS Nullable(UInt8)) SETTINGS insert_null_as_default = 1;
 INSERT INTO t_nested_default (k, x) SELECT 2, CAST(0 AS Nullable(UInt8)) SETTINGS insert_null_as_default = 1;
 
+-- A value given for `x` that is not Nullable is not replaced by its default, so the source gives the sizes.
+INSERT INTO t_nested_default (k, x) VALUES (3, 2);
+
 SELECT k, n.a, n.b, x FROM t_nested_default ORDER BY k;
 
 DROP TABLE t_nested_default;
