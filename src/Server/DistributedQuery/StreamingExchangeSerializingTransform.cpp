@@ -24,7 +24,7 @@ bool hasStateColumns(const Block & header)
 }
 
 StreamingExchangeSerializingTransform::StreamingExchangeSerializingTransform(
-    SharedHeader input_header, CompressionCodecPtr codec_, const DistributedPlanFormats & formats_, size_t max_held_state_packet_bytes_)
+    SharedHeader input_header, CompressionCodecPtr codec_, const DistributedExecutionFormatsVersion & formats_, size_t max_held_state_packet_bytes_)
     : IInflatingTransform(std::move(input_header), StreamingExchangeProtocol::packetStreamHeader())
     , codec(std::move(codec_))
     , formats(formats_)

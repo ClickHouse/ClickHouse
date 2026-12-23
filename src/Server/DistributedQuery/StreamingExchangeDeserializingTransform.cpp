@@ -16,7 +16,7 @@ namespace ErrorCodes
 }
 
 StreamingExchangeDeserializingTransform::StreamingExchangeDeserializingTransform(
-    SharedHeader output_header, String exchange_id_, const DistributedPlanFormats & formats_)
+    SharedHeader output_header, String exchange_id_, const DistributedExecutionFormatsVersion & formats_)
     : ISimpleTransform(StreamingExchangeProtocol::packetStreamHeader(), std::move(output_header), /*skip_empty_chunks_=*/ false)
     , exchange_id(std::move(exchange_id_))
     , formats(formats_)
