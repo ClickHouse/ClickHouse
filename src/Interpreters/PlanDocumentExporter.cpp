@@ -28,6 +28,7 @@
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
+#include <Parsers/ASTSampleRatio.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
 #include <Processors/QueryPlan/ArrayJoinStep.h>
@@ -1279,13 +1280,19 @@ private:
     {
         bool is_final = false;
         PlanDocument::ReadMode mode = PlanDocument::ReadMode::Single;
+        std::optional<ASTSampleRatio::Rational> sample = std::nullopt;
+        std::optional<ASTSampleRatio::Rational> sample_offset = std::nullopt;
     };
 
     /// `header` has the columns of the read that the plan above it uses.
     Relation exportRead(const ReadFromMergeTree & read, const Block & header)
     {
-        if (read.isQueryWithSampling())
-            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Plan document: a read with `SAMPLE` has no form in a plan document");
+        /// A read also samples the table without `SAMPLE` in the query: with `parallel_replicas_count` each replica
+        /// reads a part of the values of the sampling key. A `read` node has no form for that.
+        const auto & query_info = read.getQueryInfo();
+        if (read.isQueryWithSampling() && !query_info.getSampleSizeRatio())
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "Plan document: a read that samples the table for `parallel_replicas_count` has no form in a plan document");
         if (&read.getStorageSnapshot()->storage != &read.getMergeTreeData())
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Plan document: a read from a projection has no form in a plan document");
 
@@ -1301,7 +1308,12 @@ private:
         const auto mode = parts_of_rows == 0 ? PlanDocument::ReadMode::Single
             : (parts_of_rows == 1 ? PlanDocument::ReadMode::Replicated : PlanDocument::ReadMode::Parallel);
 
-        return exportReadOfTable(read.getStorageID(), prewhere, header, ReadModifiers{.is_final = read.isQueryWithFinal(), .mode = mode});
+        return exportReadOfTable(read.getStorageID(), prewhere, header,
+            ReadModifiers{
+                .is_final = read.isQueryWithFinal(),
+                .mode = mode,
+                .sample = query_info.getSampleSizeRatio(),
+                .sample_offset = query_info.getSampleOffsetRatio()});
     }
 
     /// A `read` node applies its condition to the rows that `FINAL` returns, and `PREWHERE` drops rows before `FINAL`
@@ -1330,7 +1342,9 @@ private:
         const auto * source = dynamic_cast<const SourceStepWithFilter *>(&step);
         const auto & query_info = source ? source->getQueryInfo() : typeid_cast<const ReadFromStorageStep &>(step).getQueryInfo();
         if (query_info.getSampleSizeRatio())
-            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Plan document: a read with `SAMPLE` has no form in a plan document");
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "Plan document: a read with `SAMPLE` from the table {}, which is not a `MergeTree` table, has no form in a plan "
+                "document", table.getNameForLogs());
         if (query_info.isStream())
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Plan document: a read of a stream has no form in a plan document");
 
@@ -1363,6 +1377,10 @@ private:
         node.columns = table_columns;
         node.read_mode = modifiers.mode;
         node.is_final = modifiers.is_final;
+        if (modifiers.sample)
+            node.sample = ASTSampleRatio::toString(*modifiers.sample);
+        if (modifiers.sample_offset)
+            node.sample_offset = ASTSampleRatio::toString(*modifiers.sample_offset);
 
         Relation relation{.node = document.nodes.size() - 1, .columns = table_columns};
 

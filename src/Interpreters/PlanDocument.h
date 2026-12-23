@@ -96,7 +96,8 @@ namespace DB
 /// all equal rows; without a phase the server also adds the partial step below it. With `"keeps_order": true` the rows
 /// leave the node in the order of its input.
 ///
-/// A `read` node with `"final": true` reads the table as `FROM table FINAL` does.
+/// A `read` node with `"final": true` reads the table as `FROM table FINAL` does. With `"sample": "1/10"` it reads
+/// a part of the rows as `FROM table SAMPLE 1/10` does, and `"sample_offset": "1/2"` is the `OFFSET` of that clause.
 ///
 /// A `limit_by` node is `LIMIT ... BY`: for each value of the columns in `by` it skips the first `offset` rows of its
 /// input and returns the next `limit` rows. `sorted_by` gives the order that the rows of its input have. The node
@@ -198,6 +199,9 @@ struct PlanDocument
         ReadMode read_mode = ReadMode::Single;
         /// `read`: the rows of the table as `FINAL` gives them.
         bool is_final = false;
+        /// `read`: the ratio and the offset of `SAMPLE`, as `1/10` or `0.1`. Empty: the read takes all rows.
+        String sample;
+        String sample_offset;
 
         /// `read`: names of the table columns. `project`: expressions with optional aliases. `array_join`: names of
         /// the columns with the arrays.

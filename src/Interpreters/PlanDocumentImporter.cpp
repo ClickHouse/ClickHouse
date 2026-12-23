@@ -33,6 +33,7 @@
 #include <Parsers/ASTWindowDefinition.h>
 #include <Parsers/ExpressionElementParsers.h>
 #include <Parsers/ExpressionListParsers.h>
+#include <Parsers/ParserSampleRatio.h>
 #include <Parsers/ParserSelectWithUnionQuery.h>
 #include <Parsers/parseQuery.h>
 #include <Planner/Planner.h>
@@ -757,6 +758,13 @@ private:
         const auto table = checkedText(table_parser, node.table, node, "the table name");
 
         String select = fmt::format("SELECT {} FROM {}{}", backQuotedColumns(node.columns), table, node.is_final ? " FINAL" : "");
+        if (!node.sample.empty())
+        {
+            ParserSampleRatio ratio_parser;
+            select += fmt::format(" SAMPLE {}", checkedText(ratio_parser, node.sample, node, "the sample ratio"));
+            if (!node.sample_offset.empty())
+                select += fmt::format(" OFFSET {}", checkedText(ratio_parser, node.sample_offset, node, "the sample offset"));
+        }
         const auto condition = conditionWithRuntimeFilters(node, "the filter");
         if (!condition.empty())
             select += fmt::format(" WHERE {}", condition);

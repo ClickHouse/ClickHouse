@@ -248,6 +248,10 @@ PlanDocument::Node parseNode(FieldReader & reader, const String & what, NodeRefe
                  {"replicated", PlanDocument::ReadMode::Replicated}},
                 "mode", what);
             node.is_final = reader.getBoolOr("final", false);
+            node.sample = reader.getStringOr("sample", "");
+            node.sample_offset = reader.getStringOr("sample_offset", "");
+            if (node.sample.empty() && !node.sample_offset.empty())
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Plan document: {} has `sample_offset` but no `sample`", what);
             break;
         case NodeKind::Filter:
             node.condition = reader.getStringOr("condition", "");
@@ -734,6 +738,10 @@ void writeNode(const PlanDocument & document, const PlanDocument::Node & node, W
                 writer.field("mode", String("replicated"));
             if (node.is_final)
                 writer.flag("final");
+            if (!node.sample.empty())
+                writer.field("sample", node.sample);
+            if (!node.sample_offset.empty())
+                writer.field("sample_offset", node.sample_offset);
             break;
         case NodeKind::Filter:
             if (!node.condition.empty())
