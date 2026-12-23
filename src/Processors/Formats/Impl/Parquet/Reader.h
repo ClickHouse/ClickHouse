@@ -171,6 +171,9 @@ struct Reader
         /// The decoded type cannot be Nullable, but the requested type holds NULL itself (`Geometry`,
         /// `Dynamic`, `Variant`), so a NULL of the leaf itself is neither an error nor a missing value.
         bool output_holds_null = false;
+        /// The leaf is a requested column itself (e.g. `t.g`), not a part of a requested tuple, so a NULL of
+        /// an enclosing struct is a NULL of the leaf.
+        bool is_requested_column = false;
         /// TODO [parquet]: Consider also adding output_low_cardinality to allow producing LowCardinality
         ///       column directly from parquet dictionary+indices. This is not straightforward
         ///       because ColumnLowCardinality requires values to be unique and the first value to

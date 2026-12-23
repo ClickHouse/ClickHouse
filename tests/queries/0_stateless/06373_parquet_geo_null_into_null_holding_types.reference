@@ -43,6 +43,12 @@ Polygon2	\N	None
 2	((3,4))	Point
 1	[]
 2	[(NULL),((3,4))]
+--- geometry subcolumn of a NULL struct read alone: REQUIRED leaf, OPTIONAL leaf, struct element of an array
+1	\N	None
+2	(3,4)	Point
+1	\N	None
+2	(3,4)	Point
+1	[NULL,(3,4)]	['None','Point']
 === input_format_null_as_default = 0
 --- Geometry DEFAULT
 1	\N	None
@@ -85,6 +91,12 @@ CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN
 2	((3,4))	Point
 1	[]
 2	[(NULL),((3,4))]
+--- geometry subcolumn of a NULL struct read alone: REQUIRED leaf, OPTIONAL leaf, struct element of an array
+1	\N	None
+2	(3,4)	Point
+1	\N	None
+2	(3,4)	Point
+1	[NULL,(3,4)]	['None','Point']
 === Point cannot hold NULL
 Point1	(1,1)
 Point2	(7,7)

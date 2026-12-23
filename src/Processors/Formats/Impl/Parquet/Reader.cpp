@@ -5257,8 +5257,9 @@ void Reader::readRowsInPage(size_t end_row_idx, ColumnSubchunk & subchunk, Colum
         }
     }
 
-    /// The leaf keeps its own NULL (one definition level below the maximum); a NULL of an enclosing struct is still rejected.
-    if (column_info.output_holds_null && !options.format.null_as_default && !page.def.empty())
+    /// Inside a requested tuple, the leaf keeps its own NULL (one definition level below the maximum), but a NULL of an
+    /// enclosing struct is still rejected.
+    if (column_info.output_holds_null && !column_info.is_requested_column && !options.format.null_as_default && !page.def.empty())
     {
         const UInt8 leaf_null_def = column_info.levels.back().def - 1;
         for (size_t i = prev_value_idx; i < page.value_idx; ++i)

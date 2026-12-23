@@ -94,6 +94,11 @@ for s in 1 0; do
     fi
     $CLICKHOUSE_LOCAL -q "SELECT id, t, variantType(t.g) FROM file('$W', Parquet, 'id Int32, t Tuple(g Geometry)') ORDER BY id SETTINGS $SETTINGS"
     $CLICKHOUSE_LOCAL -q "SELECT id, a FROM file('$A', Parquet, 'id Int32, a Array(Tuple(g Geometry))') ORDER BY id SETTINGS $SETTINGS"
+
+    echo "--- geometry subcolumn of a NULL struct read alone: REQUIRED leaf, OPTIONAL leaf, struct element of an array"
+    $CLICKHOUSE_LOCAL -q "SELECT id, \`t.g\`, variantType(\`t.g\`) FROM file('$T', Parquet, 'id Int32, \`t.g\` Geometry DEFAULT CAST((7., 7.)::Point, ''Geometry'')') ORDER BY id SETTINGS $SETTINGS"
+    $CLICKHOUSE_LOCAL -q "SELECT id, \`t.g\`, variantType(\`t.g\`) FROM file('$V', Parquet, 'id Int32, \`t.g\` Geometry') ORDER BY id SETTINGS $SETTINGS"
+    $CLICKHOUSE_LOCAL -q "SELECT id, \`a.g\`, arrayMap(x -> variantType(x), \`a.g\`) FROM file('$AN', Parquet, 'id Int32, \`a.g\` Array(Geometry)') ORDER BY id SETTINGS $SETTINGS"
 done
 
 echo "=== Point cannot hold NULL"

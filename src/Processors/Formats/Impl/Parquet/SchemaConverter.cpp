@@ -613,6 +613,7 @@ void SchemaConverter::processSubtreeImpl(TraversalNode & node)
                     throw Exception(ErrorCodes::COLUMN_QUERIED_MORE_THAN_ONCE, "Requested column {} is part of another requested column", node.getNameForLogging());
 
                 node.requested = true;
+                node.is_requested_column = true;
                 /// Match case. Keep the name according to the parquet schema, it is used to look up
                 /// the GeoParquet metadata.
                 const String & requested_name = sample_block->getByPosition(pos.value()).name;
@@ -890,8 +891,8 @@ bool SchemaConverter::processSubtreePrimitive(TraversalNode & node)
     {
         output_nullable = false;
         output_nullable_if_not_json = false;
-        /// A REQUIRED leaf has no NULL of its own: its null rows are NULLs of an enclosing group.
-        output_holds_null = node.element->repetition_type == parq::FieldRepetitionType::OPTIONAL
+        /// Inside a requested tuple, a REQUIRED leaf has no NULL of its own: its null rows are NULLs of an enclosing group.
+        output_holds_null = (node.is_requested_column || node.element->repetition_type == parq::FieldRepetitionType::OPTIONAL)
             && canContainNull(node.type_hint ? *node.type_hint : *inferred_type);
     }
 
@@ -903,6 +904,7 @@ bool SchemaConverter::processSubtreePrimitive(TraversalNode & node)
     primitive.levels = levels;
     primitive.output_nullable = output_nullable || (output_nullable_if_not_json && !typeid_cast<const DataTypeObject *>(inferred_type.get()));
     primitive.output_holds_null = output_holds_null;
+    primitive.is_requested_column = node.is_requested_column;
     /// Leaf of a physically-nullable struct read as Nullable(Tuple(...)): its def-level null map is
     /// the group null map. Keep that null map (don't throw on the group-null rows) and fill defaults
     /// there; the group null map wraps the ColumnTuple in Reader::formOutputColumn.
