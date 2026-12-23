@@ -1,7 +1,7 @@
 --- control: a direct read of the source is refused ---
 ACCESS_DENIED
 --- control: the expression discloses the source when it is evaluated ---
-leaked: [alice:190000 bob:85000]
+leaked: [190000 85000 alice bob]
 --- numbers ---
 ACCESS_DENIED
 leaked: []

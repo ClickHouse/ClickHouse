@@ -39,7 +39,7 @@ void rejectPartitionValuesInReplicatedDatabase(const IAST & ast, const StorageID
 struct DDLQueryOnClusterParams
 {
     /// A cluster to execute a distributed query.
-    /// If not set, `executeDDLQueryOnCluster` will use `query->cluster` to determine a cluster to execute the query.
+    /// If not set, executeDDLQueryOnCluster() will use `query->cluster` to determine a cluster to execute the query.
     ClusterPtr cluster;
 
     /// 1-bases index of a shard to execute a query on, 0 means all shards.

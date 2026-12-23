@@ -26,10 +26,10 @@ std::string_view PrecedenceAllocation::getTypeName() const { return "precedence_
 void PrecedenceAllocation::attachChild(const std::shared_ptr<ISchedulerNode> & child_base)
 {
     SpaceSharedNodePtr child = std::static_pointer_cast<ISpaceSharedNode>(child_base);
-    if (auto [it, inserted] = children.emplace(child.get(), child); !inserted)
+    if (auto [it, inserted] = children.emplace(child->basename, child); !inserted)
         throw Exception(
             ErrorCodes::INVALID_SCHEDULER_NODE,
-            "Can't add the same scheduler node twice: {}",
+            "Can't add another child with the same path: {}",
             it->second->getPath());
     child->setParentNode(this);
     child->updateMinMaxAllocated(min_max_allocated);
@@ -41,7 +41,7 @@ void PrecedenceAllocation::attachChild(const std::shared_ptr<ISchedulerNode> & c
 
 void PrecedenceAllocation::removeChild(ISchedulerNode * child_base)
 {
-    if (auto iter = children.find(child_base); iter != children.end())
+    if (auto iter = children.find(child_base->basename); iter != children.end())
     {
         SpaceSharedNodePtr child = iter->second;
         propagateUpdate(*child, Update()
@@ -56,11 +56,8 @@ void PrecedenceAllocation::removeChild(ISchedulerNode * child_base)
 
 ISchedulerNode * PrecedenceAllocation::getChild(const String & child_name)
 {
-    for (const auto & [node, _] : children)
-    {
-        if (node->basename == child_name)
-            return node;
-    }
+    if (auto iter = children.find(child_name); iter != children.end())
+        return iter->second.get();
     return nullptr;
 }
 
@@ -103,33 +100,30 @@ ResourceAllocation * PrecedenceAllocation::selectAllocationToKill(IncreaseReques
 void PrecedenceAllocation::approveIncrease()
 {
     chassert(increase);
-    // Child approval can synchronously propagate a new selection back to this node.
-    auto & approved_child = *increase_child;
     SCHED_DBG("{} -- approveIncrease(child={}, id={}, size={})",
-        getPath(), approved_child.basename, increase->allocation.id, increase->size);
+        getPath(), increase_child->basename, increase->allocation.id, increase->size);
     apply(*increase);
-    if (!approved_child.isRunning()) // We are adding the first allocation
-        running_children.insert(approved_child);
+    if (!increase_child->isRunning()) // We are adding the first allocation
+        running_children.insert(*increase_child);
     increase = nullptr;
-    approved_child.approveIncrease();
+    increase_child->approveIncrease();
 
-    setIncrease(approved_child, approved_child.increase, false);
+    setIncrease(*increase_child, increase_child->increase, false);
 }
 
 void PrecedenceAllocation::approveDecrease()
 {
     chassert(decrease);
-    auto & approved_child = *decrease_child;
     SCHED_DBG("{} -- approveDecrease(child={}, id={}, size={})",
-        getPath(), approved_child.basename, decrease->allocation.id, decrease->size);
+        getPath(), decrease_child->basename, decrease->allocation.id, decrease->size);
     apply(*decrease);
-    chassert(approved_child.isRunning());
+    chassert(decrease_child->isRunning());
     // Check if we are removing the last running allocation of the child
-    if (decrease->removing_allocation && approved_child.allocations == 1)
-        running_children.erase(running_children.iterator_to(approved_child));
+    if (decrease->removing_allocation && decrease_child->allocations == 1)
+        running_children.erase(running_children.iterator_to(*decrease_child));
     decrease = nullptr;
-    approved_child.approveDecrease();
-    setDecrease(approved_child, approved_child.decrease, false);
+    decrease_child->approveDecrease();
+    setDecrease(*decrease_child, decrease_child->decrease, false);
 }
 
 void PrecedenceAllocation::propagateUpdate(ISpaceSharedNode & from_child, Update && update)
@@ -160,8 +154,6 @@ void PrecedenceAllocation::propagateUpdate(ISpaceSharedNode & from_child, Update
         else
             update.resetDecrease();
     }
-    // Precedence keys are constant; availability updates only change membership.
-    syncReclaimableMembership(from_child, update.detached == &from_child);
     if (parent && update)
         propagate(std::move(update));
 }
@@ -202,28 +194,10 @@ bool PrecedenceAllocation::setDecrease(ISpaceSharedNode & from_child, DecreaseRe
     return old_decrease != decrease;
 }
 
-void PrecedenceAllocation::syncReclaimableMembership(ISpaceSharedNode & from_child, bool detach_child)
-{
-    bool should_be_member = !detach_child && from_child.reclaimable > 0;
-    bool is_member = from_child.isReclaimable();
-    if (should_be_member && !is_member)
-        reclaimable_children.insert(from_child); // Precedence key is constant, so position is stable
-    else if (!should_be_member && is_member)
-        reclaimable_children.erase(reclaimable_children.iterator_to(from_child));
-}
-
-ResourceAllocation * PrecedenceAllocation::selectAllocationToSpill(ResourceCost at_least, String & details)
-{
-    if (reclaimable_children.empty())
-        return nullptr; // No reclaimable child in this subtree — fail-close.
-    // Descend into the least-precedence reclaimable child (the tail), matching the kill order.
-    return reclaimable_children.rbegin()->selectAllocationToSpill(at_least, details);
-}
-
 void PrecedenceAllocation::updateMinMaxAllocated(ResourceCost new_value)
 {
     min_max_allocated = new_value;
-    for (auto & [_, child] : children)
+    for (auto & [name, child] : children)
         child->updateMinMaxAllocated(min_max_allocated);
 }
 

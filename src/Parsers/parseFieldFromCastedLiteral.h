@@ -13,17 +13,15 @@ namespace DB
 ///   - ASTLiteral — returns `literal->value` directly.
 ///   - ASTFunction `CAST(<literal-value>, <string-literal-type-name>)` — parses the casted
 ///     literal back into a Field of the right type.
-///   - ASTFunction `array(...)` / `tuple(...)`: parses every argument recursively. A Map prints in
-///     that form, so it reads back as an Array.
 ///
 /// Recognised target type names inside the CAST shape:
 ///   - Bool, Float64, String
-///   - Int64/UInt64, Int128/UInt128, Int256/UInt256, Int512/UInt512
-///   - Decimal{32,64,128,256,512}(<scale>)
+///   - Int64/UInt64, Int128/UInt128, Int256/UInt256
+///   - Decimal{32,64,128,256}(<scale>)
 ///   - UUID, IPv4, IPv6
 ///
-/// Throws BAD_ARGUMENTS if the AST shape doesn't match any of those forms, or if the casted
-/// type name is not in the recognised set.
+/// Throws BAD_ARGUMENTS if the AST shape doesn't match either form, or if the casted type
+/// name is not in the recognised set.
 Field parseFieldFromCastedLiteral(const ASTPtr & ast);
 
 }

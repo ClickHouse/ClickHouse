@@ -1,7 +1,7 @@
 #pragma once
 
+#include <filesystem>
 #include <memory>
-#include <string_view>
 #include <Interpreters/PeriodicLog.h>
 #include <Common/ZooKeeper/ErrorCounter.h>
 #include <Common/ZooKeeper/ZooKeeperConstants.h>
@@ -43,13 +43,11 @@ public:
     void observe(
         Int64 session_id,
         Int32 operation,
-        std::string_view path,
+        const std::filesystem::path & path,
         UInt64 latency_microseconds,
         Coordination::Error error,
         StaticString component,
         bool is_subrequest = false);
-
-    static const char * getDefaultTTL() { return "event_date + INTERVAL 30 DAY"; }
 
 private:
     struct EntryKey
