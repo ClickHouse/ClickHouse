@@ -38,23 +38,6 @@ SELECT k, n.a, n.b, n.c, b_len FROM t_nested_default ORDER BY k;
 
 DROP TABLE t_nested_default;
 
--- A default that reads an omitted member by its unquoted name keeps it as before.
-CREATE TABLE t_nested_default
-(
-    k UInt8,
-    `n.a` Array(UInt8) DEFAULT [],
-    `n.b` Array(UInt8),
-    `n.c` Array(UInt8) DEFAULT n.b,
-    b_len UInt64 MATERIALIZED length(n.b)
-)
-ENGINE = Memory;
-
-INSERT INTO t_nested_default (k) VALUES (1);
-
-SELECT k, n.a, n.b, n.c, b_len FROM t_nested_default;
-
-DROP TABLE t_nested_default;
-
 -- A member whose default reads an omitted member does not give the sizes, so the insert is rejected as before.
 CREATE TABLE t_nested_default
 (

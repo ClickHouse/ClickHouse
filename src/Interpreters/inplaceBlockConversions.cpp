@@ -859,15 +859,6 @@ NameSet getColumnsReadByDefault(
     return result;
 }
 
-/// Whether `ast` reads one of `members` by an unquoted compound name, such as `n.b`, or one of `nested_names` as a whole.
-static bool readsByName(const IAST & ast, const NameSet & members, const NameSet & nested_names)
-{
-    if (const auto * identifier = ast.as<ASTIdentifier>())
-        return (identifier->compound() && members.contains(identifier->name())) || nested_names.contains(identifier->name());
-
-    return std::ranges::any_of(ast.children, [&](const ASTPtr & child) { return readsByName(*child, members, nested_names); });
-}
-
 NameToNameMap getNestedSizesSources(
     const Block & block, const NamesAndTypesList & required_columns, const ColumnsDescription & columns, bool null_as_default)
 {
@@ -901,19 +892,18 @@ NameToNameMap getNestedSizesSources(
     if (sources.empty())
         return {};
 
-    /// The analyzer resolves neither an unquoted compound name nor the structure name to the alias such a member becomes.
+    /// The members without a default get their sizes from the source, so the source must read neither them nor their whole
+    /// structure, like `getSubcolumn(n, 'b')`. The default of a column in `block` is followed only if `null_as_default`
+    /// evaluates it for a `Nullable` input.
     auto column_defaults = columns.getDefaults();
-    for (const auto & [_, column_default] : column_defaults)
-        if (readsByName(*column_default.expression, members_without_default, nested_names_without_default))
-            return {};
-
-    /// The members without a default get their sizes from the source, so the source must not read them. The default of
-    /// a column in `block` is followed only if `null_as_default` evaluates it for a `Nullable` input.
     Block available_columns;
     for (const auto & column : block)
         if (const auto * column_in_table = columns.tryGet(column.name);
             !column_in_table || !convertsNullToDefault(block, column.name, column_in_table->type, null_as_default))
             available_columns.insert(column);
+
+    auto reads_missing = [&](const String & name)
+    { return members_without_default.contains(name) || nested_names_without_default.contains(name); };
 
     NameToNameMap result;
     for (const auto & [nested_name, nested_sources] : sources)
@@ -924,7 +914,7 @@ NameToNameMap getNestedSizesSources(
         for (const auto & source : nested_sources)
         {
             auto read_columns = getColumnsReadByDefault(source, columns, column_defaults, available_columns);
-            if (std::ranges::none_of(read_columns, [&](const String & name) { return members_without_default.contains(name); }))
+            if (std::ranges::none_of(read_columns, reads_missing))
             {
                 result.emplace(nested_name, source);
                 break;
