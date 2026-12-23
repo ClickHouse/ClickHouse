@@ -2591,7 +2591,9 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
 
         /// Deletes remove rows of the object, a bucket or a set of rows is only a part of it, and the other
         /// conditions need values that only the reader of the object provides.
-        if (hasAttachedDeletes(*object_info) || object_info->file_bucket_info || object_info->rows_to_read || initial_schema
+        /// Additional file columns (e.g. `_change_type` of a CDC file) are read from the object itself.
+        if (hasAttachedDeletes(*object_info) || data_lake_metadata->additional_file_columns || object_info->file_bucket_info
+            || object_info->rows_to_read || initial_schema
             || headers_requested || VirtualColumnUtils::hasRowDependentVirtualColumns(read_from_format_info.requested_virtual_columns))
             return std::nullopt;
 
@@ -2627,8 +2629,13 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
             *num_rows_from_data_lake_metadata,
             max_block_size)));
 
+        /// As in the reading path below: keep the columns in storage, the requested subcolumns are extracted from them.
         auto schema_transform = object_info->data_lake_metadata->schema_transform->clone();
-        schema_transform.removeUnusedActions(read_from_format_info.requested_columns.getNames());
+        Names needed_names;
+        for (const auto & column : read_from_format_info.requested_columns)
+            needed_names.push_back(column.getNameInStorage());
+        addRequestedSubcolumns(schema_transform, read_from_format_info.requested_columns, builder.getHeader(), context_);
+        schema_transform.removeUnusedActions(needed_names);
         auto schema_modifying_actions = std::make_shared<ExpressionActions>(std::move(schema_transform));
         builder.addSimpleTransform([&](const SharedHeader & header)
         {
