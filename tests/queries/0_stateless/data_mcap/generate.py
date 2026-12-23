@@ -298,3 +298,65 @@ with open(out / "protobuf_maps.mcap", "wb") as f:
     schema = writer.register_schema("maps.M0", "protobuf", descriptor_pb2.FileDescriptorSet(file=[proto]).SerializeToString())
     writer.add_message(writer.register_channel("/maps", "protobuf", schema), START, b"", START, 0)
     writer.finish()
+
+# Extensions of proto2. Their file is the first in the schema, before the file with the messages that they extend.
+base = descriptor_pb2.FileDescriptorProto(name="test/base.proto", package="ext", syntax="proto2")
+part = base.message_type.add(name="Part")
+add_field(part, "a", 1, F.TYPE_INT32)
+part.extension_range.add(start=10, end=21)
+extended = base.message_type.add(name="M")
+add_field(extended, "name", 1, F.TYPE_STRING)
+add_field(extended, "part", 2, F.TYPE_MESSAGE, type_name=".ext.Part")
+extended.extension_range.add(start=100, end=536870912)
+
+extensions = descriptor_pb2.FileDescriptorProto(name="test/extensions.proto", package="ext", syntax="proto2", dependency=["test/base.proto"])
+extensions.extension.add(name="number", number=100, type=F.TYPE_INT32, label=F.LABEL_OPTIONAL, extendee=".ext.M")
+extensions.extension.add(name="tags", number=101, type=F.TYPE_STRING, label=F.LABEL_REPEATED, extendee=".ext.M")
+extensions.extension.add(name="detail", number=102, type=F.TYPE_MESSAGE, label=F.LABEL_OPTIONAL, extendee=".ext.M", type_name=".ext.Part")
+extensions.extension.add(name="parts", number=103, type=F.TYPE_MESSAGE, label=F.LABEL_REPEATED, extendee=".ext.M", type_name=".ext.Part")
+extensions.extension.add(name="ratio", number=10, type=F.TYPE_DOUBLE, label=F.LABEL_OPTIONAL, extendee=".ext.Part")
+
+pool = descriptor_pool.DescriptorPool()
+pool.Add(base)
+pool.Add(extensions)
+Extended = message_factory.GetMessageClassesForFiles(["test/base.proto", "test/extensions.proto"], pool)["ext.M"]
+
+
+def extension(name):
+    return pool.FindExtensionByName("ext." + name)
+
+
+with_extensions = Extended(name="all")
+with_extensions.part.a = 1
+with_extensions.part.Extensions[extension("ratio")] = 0.5
+with_extensions.Extensions[extension("number")] = 7
+with_extensions.Extensions[extension("tags")].extend(["x", "y"])
+with_extensions.Extensions[extension("detail")].a = 2
+with_extensions.Extensions[extension("parts")].add(a=3)
+with_extensions.Extensions[extension("parts")].add(a=4).Extensions[extension("ratio")] = 1.5
+
+with open(out / "protobuf_extensions.mcap", "wb") as f:
+    writer = Writer(f, compression=CompressionType.ZSTD)
+    writer.start(profile="", library="clickhouse-test")
+    schema = writer.register_schema("ext.M", "protobuf", descriptor_pb2.FileDescriptorSet(file=[extensions, base]).SerializeToString())
+    channel = writer.register_channel("/extensions", "protobuf", schema)
+    for i, message in enumerate([Extended(name="none"), with_extensions]):
+        writer.add_message(channel, START + i * 1_000_000, message.SerializeToString(), START + i * 1_000_000, i)
+    writer.finish()
+
+# A chain of message types that starts at the type of an extension. The message has the extension with an empty value.
+proto = descriptor_pb2.FileDescriptorProto(name="test/chain.proto", package="chain", syntax="proto2")
+proto.message_type.add(name="Root").extension_range.add(start=100, end=536870912)
+NUM_TYPES = 1100
+for i in range(NUM_TYPES):
+    message = proto.message_type.add(name=f"C{i}")
+    if i + 1 < NUM_TYPES:
+        add_field(message, "next", 1, F.TYPE_MESSAGE, type_name=f".chain.C{i + 1}")
+proto.extension.add(name="chain", number=100, type=F.TYPE_MESSAGE, label=F.LABEL_OPTIONAL, extendee=".chain.Root", type_name=".chain.C0")
+
+with open(out / "protobuf_extension_chain.mcap", "wb") as f:
+    writer = Writer(f, compression=CompressionType.ZSTD, repeat_schemas=False)
+    writer.start(profile="", library="clickhouse-test")
+    schema = writer.register_schema("chain.Root", "protobuf", descriptor_pb2.FileDescriptorSet(file=[proto]).SerializeToString())
+    writer.add_message(writer.register_channel("/chain", "protobuf", schema), START, b"\xa2\x06\x00", START, 0)
+    writer.finish()

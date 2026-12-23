@@ -36,6 +36,12 @@ because the tests do not have that library.
   map, a `oneof`, an optional field and a `bytes` field of 5000 bytes.
 - `protobuf_maps.mcap` — one empty Protobuf message of a schema with 600
   message types, each with a map whose values have the next type.
+- `protobuf_extensions.mcap` — two Protobuf messages of a proto2 schema with
+  extensions: a number, a repeated string, a message and a repeated message,
+  and an extension of a nested message. The first message has no extensions.
+- `protobuf_extension_chain.mcap` — one Protobuf message with an extension
+  whose type starts a chain of 1100 message types, each the type of a field
+  of the previous one.
 - `other_encodings.mcap` — one message in each of the channels that the format
   does not decode (`wstring`, `ros2idl`, XCDR2, ROS 1, a JSON array), a CDR
   message in big endian and a JSON object.

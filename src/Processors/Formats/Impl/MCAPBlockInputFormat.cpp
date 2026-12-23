@@ -864,7 +864,8 @@ a JSON message that is not an object.
   Images and point clouds are such arrays, and they stay in the `data` column.
 - A `NaN` or an infinity is `NULL`, because JSON has no such numbers.
 - A Protobuf `bytes` field is a string in base64, an enum is the name of its
-  value, and a field has the name that it has in the `.proto` file.
+  value, and a field has the name that it has in the `.proto` file. An
+  extension has its full name in brackets, such as `[package.name]`.
 - A message that cannot be decoded by its schema is an error.
 
 The messages are decoded only if a query uses the `message` column. With the

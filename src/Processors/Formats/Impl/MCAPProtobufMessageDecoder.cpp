@@ -13,6 +13,7 @@
 #include <google/protobuf/descriptor.h>
 #include <google/protobuf/descriptor.pb.h>
 #include <google/protobuf/dynamic_message.h>
+#include <google/protobuf/io/coded_stream.h>
 #include <google/protobuf/message.h>
 
 namespace DB
@@ -54,7 +55,10 @@ public:
 
     void decode(std::string_view data, WriteBuffer & out) override
     {
-        if (!message->ParseFromArray(data.data(), static_cast<int>(data.size())))
+        google::protobuf::io::CodedInputStream input(reinterpret_cast<const uint8_t *>(data.data()), static_cast<int>(data.size()));
+        /// The parser finds the extensions of the schema in `pool`.
+        input.SetExtensionRegistry(&pool, &factory);
+        if (!message->ParseFromCodedStream(&input) || !input.ConsumedEntireMessage())
             throw Exception(ErrorCodes::INCORRECT_DATA, "Damaged Protobuf message of the type '{}'", message->GetDescriptor()->full_name());
         writeMessage(*message, out);
     }
@@ -112,7 +116,7 @@ private:
 
     /// The library makes the prototype of a message type together with the prototypes of the types of its fields, with recursive
     /// calls. The schema is input data, so the chain of such types is limited to keep the stack safe.
-    static void checkDepthOfPrototypes(const google::protobuf::Descriptor & root, std::string_view schema_name)
+    void checkDepthOfPrototypes(const google::protobuf::Descriptor & root, std::string_view schema_name) const
     {
         struct Frame
         {
@@ -128,6 +132,19 @@ private:
         size_t max_depth = 0;
         bool has_cycle = false;
 
+        /// The prototype of the type of an extension is made when a message has the extension, and it starts its own chain.
+        auto add_types_of_extensions = [&](const google::protobuf::Descriptor * type)
+        {
+            if (type->extension_range_count() == 0)
+                return;
+
+            std::vector<const ProtobufField *> extensions; /// STYLE_CHECK_ALLOW_STD_CONTAINERS: the type of the library
+            pool.FindAllExtensions(type, &extensions);
+            for (const auto * extension : extensions)
+                if (extension->cpp_type() == ProtobufField::CPPTYPE_MESSAGE)
+                    starts.push_back(extension->message_type());
+        };
+
         while (!starts.empty())
         {
             const auto * start = starts.back();
@@ -135,6 +152,7 @@ private:
             if (!depths.emplace(start, 0).second)
                 continue;
 
+            add_types_of_extensions(start);
             stack.push_back({start});
             while (!stack.empty())
             {
@@ -166,7 +184,10 @@ private:
 
                 const auto [found, is_new] = depths.emplace(type, 0);
                 if (is_new)
+                {
+                    add_types_of_extensions(type);
                     stack.push_back({type});
+                }
                 else if (found->second == 0)
                     has_cycle = true;
                 else
@@ -201,39 +222,66 @@ private:
             delimiter = ',';
             writeMCAPJSONString(field->name(), out);
             writeChar(':', out);
+            writeField(value, *reflection, *field, out);
+        }
 
-            if (!field->is_repeated())
+        /// Only a message type with extension ranges can have extensions. They are not in the list of its fields.
+        if (descriptor->extension_range_count() != 0)
+        {
+            std::vector<const ProtobufField *> fields; /// STYLE_CHECK_ALLOW_STD_CONTAINERS: the type of the library
+            reflection->ListFields(value, &fields);
+            for (const auto * field : fields)
             {
-                writeValue(value, *reflection, *field, -1, out);
-                continue;
-            }
+                if (!field->is_extension())
+                    continue;
 
-            const int size = reflection->FieldSize(value, field);
-            if (static_cast<UInt64>(size) > max_array_size)
-            {
-                writeCString("null", out);
-                continue;
-            }
+                /// As in the JSON of Protobuf, the name is the full name of the extension in brackets.
+                String name = "[";
+                name += field->full_name();
+                name += ']';
 
-            if (field->is_map())
-            {
-                writeMap(value, *reflection, *field, size, out);
-                continue;
+                writeChar(delimiter, out);
+                delimiter = ',';
+                writeMCAPJSONString(name, out);
+                writeChar(':', out);
+                writeField(value, *reflection, *field, out);
             }
-
-            writeChar('[', out);
-            for (int index = 0; index < size; ++index)
-            {
-                if (index != 0)
-                    writeChar(',', out);
-                writeValue(value, *reflection, *field, index, out);
-            }
-            writeChar(']', out);
         }
 
         if (delimiter == '{')
             writeChar('{', out);
         writeChar('}', out);
+    }
+
+    void writeField(const ProtobufMessage & value, const google::protobuf::Reflection & reflection, const ProtobufField & field, WriteBuffer & out) const
+    {
+        if (!field.is_repeated())
+        {
+            writeValue(value, reflection, field, -1, out);
+            return;
+        }
+
+        const int size = reflection.FieldSize(value, &field);
+        if (static_cast<UInt64>(size) > max_array_size)
+        {
+            writeCString("null", out);
+            return;
+        }
+
+        if (field.is_map())
+        {
+            writeMap(value, reflection, field, size, out);
+            return;
+        }
+
+        writeChar('[', out);
+        for (int index = 0; index < size; ++index)
+        {
+            if (index != 0)
+                writeChar(',', out);
+            writeValue(value, reflection, field, index, out);
+        }
+        writeChar(']', out);
     }
 
     /// A map is a repeated message with the fields `key` and `value`. A key of JSON is a string.
