@@ -1239,10 +1239,10 @@ struct ReadState final : ISerialization::DeserializeBinaryBulkState
     void readPlainOffsets(Input & input, ColumnString & strings, size_t count)
     {
         auto & offsets = strings.getOffsets();
-        size_t first = offsets.size();
+        const size_t first = offsets.size();
+        const UInt64 base = offsets.back();
         offsets.resize(first + count);
         readLengths(*input.lengths, header.length_width, {offsets.data() + first, count});
-        UInt64 base = offsets[first - 1];
         UInt64 end = base;
         UInt64 longest = 0;
         for (size_t i = first; i < offsets.size(); ++i)
@@ -1349,7 +1349,7 @@ struct ReadState final : ISerialization::DeserializeBinaryBulkState
             /// even a billion rows fit in a 64-bit sum. Larger batches need a wider accumulator.
             unsigned __int128 bytes = 0;
             if (strings)
-                bytes = strings->getOffsets().back() - strings->getOffsets()[strings->size() - count - 1];
+                bytes = strings->getOffsets().back() - strings->getChars().size();
             else if (count <= std::numeric_limits<UInt64>::max() / SerializationString::MAX_STRING_SIZE)
                 bytes = std::accumulate(batch.begin(), batch.end(), UInt64{0});
             else
