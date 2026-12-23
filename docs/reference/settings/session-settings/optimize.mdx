@@ -172,6 +172,19 @@ Possible values:
 - 0 — Optimization disabled.
 - 1 — Optimization enabled.
 
+## optimize_functions_to_subcolumns_on_shards {#optimize_functions_to_subcolumns_on_shards}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "1"},{"label": "New setting to apply `optimize_functions_to_subcolumns` in `WHERE` and `PREWHERE` on shards of distributed queries."}]}]}/>
+
+Enables or disables [optimize_functions_to_subcolumns](/reference/settings/session-settings/optimize#optimize_functions_to_subcolumns) inside `WHERE` and `PREWHERE` on shards of distributed queries. Requires `optimize_functions_to_subcolumns` to be enabled.
+
+Possible values:
+
+- 0 — Disabled.
+- 1 — Enabled.
+
 ## optimize_insert_select_in_order {#optimize_insert_select_in_order}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
