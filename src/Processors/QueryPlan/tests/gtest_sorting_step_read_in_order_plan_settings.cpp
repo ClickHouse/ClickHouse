@@ -1,6 +1,6 @@
 #include <gtest/gtest.h>
 
-#include <Core/ProtocolDefines.h>
+#include <Core/QueryPlanProtocolDefines.h>
 #include <Core/Settings.h>
 #include <IO/WriteBufferFromString.h>
 #include <Processors/QueryPlan/QueryPlanSerializationSettings.h>
