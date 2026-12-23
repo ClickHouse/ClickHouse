@@ -1,0 +1,53 @@
+-- REPLACE changes the other clauses: WHERE
+0
+0
+-- the projection
+7	10	8
+7	10	8
+-- GROUP BY
+0	2
+1	1
+0	2
+1	1
+-- ORDER BY
+-11
+-2
+-1
+-11
+-2
+-1
+-- WHERE over JOIN USING
+5	10	\N
+5	\N	20
+5	10	\N
+5	\N	20
+-- WHERE over ARRAY JOIN
+3	5
+3	5
+-- the same name in different tables is not ambiguous
+10	20
+10	20
+0	10	0	20
+0	10	0	20
+-- elements of a Tuple
+1
+1
+2
+2
+9	2
+9	2
+-- a discarded ALIAS column is not analyzed
+1
+1
+1	4
+1	4
+-- a regexp matches the real name, and the result has the real name
+10
+1	10
+Id	V
+0	10
+-- STRICT
+10
+0	10
+-- names of one table that differ only in case are ambiguous
+1	2

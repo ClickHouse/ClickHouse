@@ -21,6 +21,9 @@ struct IdentifierResolveScope;
 /// With `enable_case_insensitive_syntax` identifiers are lower-cased: helpers for the names that are compared with them.
 struct CaseInsensitiveResolution
 {
+    /// The name to compare with the names written in the query: `name` lower-cased into `buffer` if the setting is on, otherwise `name` itself.
+    static const String & getNameKey(const String & name, const IdentifierResolveScope & scope, String & buffer);
+
     /// The only name of `names` equal to `name` ignoring ASCII case; throws `AMBIGUOUS_IDENTIFIER` for several distinct ones.
     template <typename Range, typename Projection = std::identity>
     static std::optional<String> findUniqueNameIgnoringCase(

@@ -2342,6 +2342,32 @@ GetColumnsOptions QueryAnalyzer::buildGetColumnsOptions(QueryTreeNodePtr & match
     return GetColumnsOptions(static_cast<GetColumnsOptions::Kind>(get_columns_options_kind)).withVirtuals(virtuals_kind, VirtualsMaterializationPlace::All);
 }
 
+/// With `enable_case_insensitive_syntax`: throws `AMBIGUOUS_IDENTIFIER` if a name listed in `COLUMNS`, `EXCEPT` or `REPLACE`
+/// matches several columns of one source.
+static void checkNamesListedInMatcherAreUnambiguous(
+    const MatcherNode & matcher_node, const auto & matched_nodes_with_names, const IdentifierResolveScope & scope)
+{
+    if (!scope.isCaseInsensitiveSyntaxEnabled())
+        return;
+
+    auto check_name = [&](const String & listed_name)
+    {
+        CaseInsensitiveResolution::findUniqueNameIgnoringCase(
+            listed_name, matched_nodes_with_names, scope, [](const auto & node_with_name) -> const String & { return node_with_name.second; });
+    };
+
+    for (const auto & identifier : matcher_node.getColumnsIdentifiers())
+        check_name(identifier.getFullName());
+
+    for (const auto & transformer : matcher_node.getColumnTransformers().getNodes())
+    {
+        if (const auto * except_transformer = transformer->as<ExceptColumnTransformerNode>())
+            std::ranges::for_each(except_transformer->getExceptColumnNames(), check_name);
+        else if (const auto * replace_transformer = transformer->as<ReplaceColumnTransformerNode>())
+            std::ranges::for_each(replace_transformer->getReplacementsNames(), check_name);
+    }
+}
+
 QueryAnalyzer::QueryTreeNodesWithNames QueryAnalyzer::getMatchedColumnNodesWithNames(const QueryTreeNodePtr & matcher_node,
     const TableExpressionNodePtr & table_expression_node,
     const NamesAndTypes & matched_columns,
@@ -2357,30 +2383,20 @@ QueryAnalyzer::QueryTreeNodesWithNames QueryAnalyzer::getMatchedColumnNodesWithN
     if (nearest_query_scope)
         table_expression_data = &nearest_query_scope->getTableExpressionDataOrThrow(table_expression_node);
 
-    /// Columns that a name of the `COLUMNS` list matches only ignoring case, see `enable_case_insensitive_syntax`.
-    NameSet columns_matched_ignoring_case;
-    if (matcher_node_typed.getMatcherType() == MatcherNodeType::COLUMNS_LIST && scope.isCaseInsensitiveSyntaxEnabled())
-    {
-        for (const auto & identifier : matcher_node_typed.getColumnsIdentifiers())
-        {
-            auto listed_name = identifier.getFullName();
-            if (auto column_name = CaseInsensitiveResolution::findUniqueNameIgnoringCase(listed_name, matched_columns, scope, &NameAndTypePair::name))
-                columns_matched_ignoring_case.insert(std::move(*column_name));
-        }
-    }
-
     QueryTreeNodes matched_column_nodes;
+    String name_key_buffer;
 
     for (const auto & column : matched_columns)
     {
         const auto & column_name = column.name;
-        if (!matcher_node_typed.isMatchingColumn(column_name) && !columns_matched_ignoring_case.contains(column_name))
+        const auto & name_key = CaseInsensitiveResolution::getNameKey(column_name, scope, name_key_buffer);
+        if (!matcher_node_typed.isMatchingColumn(column_name, name_key))
             continue;
 
         /** A column that `EXCEPT` removes or `REPLACE` substitutes in `resolveMatcher` does not need to be resolved,
           * so the expression of an ALIAS column is not analyzed for `SELECT * EXCEPT (alias_column)`.
           */
-        if (table_expression_data && !matcher_node_typed.isColumnDiscardedByTransformers(column_name))
+        if (table_expression_data && !matcher_node_typed.isColumnDiscardedByTransformers(column_name, name_key))
         {
             if (auto column_node = table_expression_data->tryGetColumnNodeByRealName(column_name))
             {
@@ -2404,6 +2420,7 @@ QueryAnalyzer::QueryTreeNodesWithNames QueryAnalyzer::getMatchedColumnNodesWithN
         matched_column_nodes_with_names.emplace_back(std::move(matched_column_node), std::move(column_name));
     }
 
+    checkNamesListedInMatcherAreUnambiguous(matcher_node_typed, matched_column_nodes_with_names, scope);
     return matched_column_nodes_with_names;
 }
 
@@ -2701,9 +2718,11 @@ QueryAnalyzer::QueryTreeNodesWithNames QueryAnalyzer::resolveQualifiedMatcher(Qu
                 QueryTreeNodesWithNames matched_expression_nodes_with_column_names;
 
                 auto qualified_matcher_element_identifier = matcher_node_typed.getQualifiedIdentifier();
+                String name_key_buffer;
                 for (const auto & element_name : element_names)
                 {
-                    if (!matcher_node_typed.isMatchingColumn(element_name))
+                    const auto & name_key = CaseInsensitiveResolution::getNameKey(element_name, scope, name_key_buffer);
+                    if (!matcher_node_typed.isMatchingColumn(element_name, name_key))
                         continue;
 
                     auto get_subcolumn_function = std::make_shared<FunctionNode>("getSubcolumn");
@@ -2720,6 +2739,7 @@ QueryAnalyzer::QueryTreeNodesWithNames QueryAnalyzer::resolveQualifiedMatcher(Qu
                     matched_expression_nodes_with_column_names.emplace_back(std::move(function_query_node), element_name);
                 }
 
+                checkNamesListedInMatcherAreUnambiguous(matcher_node_typed, matched_expression_nodes_with_column_names, scope);
                 return matched_expression_nodes_with_column_names;
             }
         }
@@ -3008,13 +3028,15 @@ QueryAnalyzer::QueryTreeNodesWithNames QueryAnalyzer::resolveUnqualifiedMatcher(
             if (scope.allow_resolve_from_using && !table_expression_in_resolve_process && join_node->isUsingJoinExpression())
             {
                 auto & join_using_list = join_node->getJoinExpression()->as<ListNode &>();
+                String name_key_buffer;
 
                 for (auto & join_using_node : join_using_list.getNodes())
                 {
                     auto & join_using_column_node = join_using_node->as<ColumnNode &>();
                     const auto & join_using_column_name = join_using_column_node.getColumnName();
 
-                    if (!matcher_node_typed.isMatchingColumn(join_using_column_name))
+                    const auto & name_key = CaseInsensitiveResolution::getNameKey(join_using_column_name, scope, name_key_buffer);
+                    if (!matcher_node_typed.isMatchingColumn(join_using_column_name, name_key))
                         continue;
 
                     const auto & join_using_column_nodes_list = join_using_column_node.getExpressionOrThrow()->as<ListNode &>();
@@ -3593,53 +3615,6 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
             strict_transformer_to_used_column_names.emplace(replace_transformer, std::unordered_set<std::string>());
     }
 
-    /// For a transformer: the matched column equal to a name listed in `EXCEPT` or `REPLACE` only ignoring case, and that name.
-    UnorderedMapWithMemoryTracking<const IQueryTreeNode *, UnorderedMapWithMemoryTracking<std::string, std::string>> transformer_to_listed_column_names;
-    if (scope.isCaseInsensitiveSyntaxEnabled())
-    {
-        auto get_name = [](const auto & node_with_name) -> const String & { return node_with_name.second; };
-
-        for (const auto & transformer : matcher_node_typed.getColumnTransformers().getNodes())
-        {
-            const Names * listed_names = nullptr;
-            if (auto * except_transformer = transformer->as<ExceptColumnTransformerNode>())
-            {
-                if (except_transformer->getExceptTransformerType() == ExceptColumnTransformerType::COLUMN_LIST)
-                    listed_names = &except_transformer->getExceptColumnNames();
-            }
-            else if (auto * replace_transformer = transformer->as<ReplaceColumnTransformerNode>())
-            {
-                listed_names = &replace_transformer->getReplacementsNames();
-            }
-
-            if (!listed_names)
-                continue;
-
-            for (const auto & listed_name : *listed_names)
-            {
-                auto matched_name = CaseInsensitiveResolution::findUniqueNameIgnoringCase(listed_name, matched_expression_nodes_with_names, scope, get_name);
-
-                /// A column listed as written keeps its own entry.
-                if (matched_name && !std::ranges::contains(*listed_names, *matched_name))
-                    transformer_to_listed_column_names[transformer.get()].emplace(std::move(*matched_name), listed_name);
-            }
-        }
-    }
-
-    /// The name under which a transformer lists the column (its own name unless it matched only ignoring case).
-    auto get_listed_column_name = [&](const IQueryTreeNode * transformer, const std::string & column_name) -> const std::string &
-    {
-        if (transformer_to_listed_column_names.empty())
-            return column_name;
-
-        auto transformer_it = transformer_to_listed_column_names.find(transformer);
-        if (transformer_it == transformer_to_listed_column_names.end())
-            return column_name;
-
-        auto listed_name_it = transformer_it->second.find(column_name);
-        return listed_name_it == transformer_it->second.end() ? column_name : listed_name_it->second;
-    };
-
     ListNodePtr list = std::make_shared<ListNode>();
     ProjectionNames result_projection_names;
     ProjectionNames node_projection_names;
@@ -3651,8 +3626,11 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
       */
     std::vector<MatchedColumnBeforeTransformers> matched_columns_before_transformers;
 
+    String name_key_buffer;
     for (auto & [node, column_name] : matched_expression_nodes_with_names)
     {
+        const auto & name_key = CaseInsensitiveResolution::getNameKey(column_name, scope, name_key_buffer);
+
         bool apply_transformer_was_used = false;
         bool replace_transformer_was_used = false;
         bool execute_apply_transformer = false;
@@ -3785,11 +3763,10 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
                 if (apply_transformer_was_used || replace_transformer_was_used)
                     continue;
 
-                const auto & listed_column_name = get_listed_column_name(except_transformer, column_name);
-                if (except_transformer->isColumnMatching(listed_column_name))
+                if (except_transformer->isColumnMatching(column_name, name_key))
                 {
                     if (except_transformer->isStrict())
-                        strict_transformer_to_used_column_names[except_transformer].insert(listed_column_name);
+                        strict_transformer_to_used_column_names[except_transformer].insert(name_key);
 
                     node = {};
                     break;
@@ -3800,8 +3777,7 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
                 if (apply_transformer_was_used || replace_transformer_was_used)
                     continue;
 
-                const auto & listed_column_name = get_listed_column_name(replace_transformer, column_name);
-                auto replace_expression = replace_transformer->findReplacementExpression(listed_column_name);
+                auto replace_expression = replace_transformer->findReplacementExpression(name_key);
                 if (!replace_expression)
                     continue;
 
@@ -3827,9 +3803,9 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
                 matched_columns_before_transformers.back().projection_name_derived_from_column = true;
 
                 if (replace_transformer->isStrict())
-                    strict_transformer_to_used_column_names[replace_transformer].insert(listed_column_name);
+                    strict_transformer_to_used_column_names[replace_transformer].insert(name_key);
 
-                replace_transformer_mappings[column_name] = replace_expression;
+                replace_transformer_mappings[name_key] = replace_expression;
 
                 node = replace_expression->clone();
                 node_projection_names = resolveExpressionNode(node, scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/);

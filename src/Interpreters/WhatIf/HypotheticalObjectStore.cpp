@@ -126,8 +126,11 @@ void bindNames(
         eraseUnbound(table_list->as<ASTColumnsListMatcher &>().column_list->children, columns, masked);
         const auto matcher = buildQueryTree(table_list, context);
         for (const auto & name : table_list->as<ASTColumnsListMatcher &>().column_list->children)
-            if (!matcher->as<MatcherNode &>().isColumnDiscardedByTransformers(name->as<ASTIdentifier &>().name()))
+        {
+            const auto & column_name = name->as<ASTIdentifier &>().name();
+            if (!matcher->as<MatcherNode &>().isColumnDiscardedByTransformers(column_name, column_name))
                 bindNames(*name, columns, context, masked, binding);
+        }
         binding.expansions.emplace_back(table_list, expand(*table_list, columns));
         for (const auto & child : ast.children)
             if (child != list->column_list)
@@ -141,8 +144,11 @@ void bindNames(
         eraseUnbound(table_list->as<ASTQualifiedColumnsListMatcher &>().column_list->children, columns, masked);
         const auto matcher = buildQueryTree(table_list, context);
         for (const auto & name : table_list->as<ASTQualifiedColumnsListMatcher &>().column_list->children)
-            if (!matcher->as<MatcherNode &>().isColumnDiscardedByTransformers(name->as<ASTIdentifier &>().name()))
+        {
+            const auto & column_name = name->as<ASTIdentifier &>().name();
+            if (!matcher->as<MatcherNode &>().isColumnDiscardedByTransformers(column_name, column_name))
                 bindNames(*name, columns, context, masked, binding);
+        }
         binding.expansions.emplace_back(table_list, expand(*table_list, columns));
         for (const auto & child : ast.children)
             if (child != list->column_list)
@@ -190,7 +196,7 @@ Names expand(const IAST & matcher, const ColumnsDescription & columns)
     MatcherNode node = regexp ? MatcherNode(regexp->getPattern()) : MatcherNode();
     Names names;
     for (const auto & column : columns.getAll())
-        if (node.isMatchingColumn(column.name))
+        if (node.isMatchingColumn(column.name, column.name))
             names.push_back(column.name);
     return names;
 }
@@ -217,7 +223,7 @@ void bindExpansions(const ASTPtr & ast, const ColumnsDescription & columns, cons
         const auto matcher = buildQueryTree(ast, context);
         auto names = expand(*ast, columns);
         for (const auto & name : names)
-            if (!matcher->as<MatcherNode &>().isColumnDiscardedByTransformers(name))
+            if (!matcher->as<MatcherNode &>().isColumnDiscardedByTransformers(name, name))
                 bindColumn(name, columns, binding);
         binding.expansions.emplace_back(ast, std::move(names));
     }

@@ -44,6 +44,15 @@ String joinParts(const Parts & parts, size_t begin, size_t end)
 
 }
 
+const String & CaseInsensitiveResolution::getNameKey(const String & name, const IdentifierResolveScope & scope, String & buffer)
+{
+    if (!scope.isCaseInsensitiveSyntaxEnabled())
+        return name;
+
+    buffer = toLowerCopyASCII(name);
+    return buffer;
+}
+
 Names CaseInsensitiveResolution::collectSubcolumnCandidates(const DataTypePtr & type, std::string_view subcolumn_path)
 {
     Names result;
