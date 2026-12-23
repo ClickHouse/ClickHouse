@@ -9365,8 +9365,7 @@ void QueryAnalyzer::resolveUnion(const QueryTreeNodePtr & union_node, Identifier
         for (size_t i = 1; i < queries_nodes.size() && !reads_itself; ++i)
             reads_itself = reads_working_table(queries_nodes[i], final_temporary_table_storage, final_settled_table_storage);
 
-        /// In a union that reads the working table, the queries that do not read it are evaluated once with the first
-        /// one, so the working table takes their types too, also without widening.
+        /// The queries that do not read the working table run once with the first one, so they also set its types.
         bool seed_types_changed = false;
         if (reads_itself)
         {

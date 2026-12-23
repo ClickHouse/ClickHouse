@@ -125,9 +125,8 @@ void NormalizeSelectWithUnionQueryMatcher::visit(ASTSelectWithUnionQuery & ast, 
     SelectUnionModesSet current_set_of_modes;
     bool distinct_found = false;
 
-    /// In the union that defines a recursive CTE, an operand that reads the CTE is evaluated at every step and
-    /// the others once, so a later operand that is a `UNION ALL` stays one operand. The first operand is lifted
-    /// as before: its queries are classified one by one.
+    /// A recursive CTE's union classifies each operand as a whole (run once, or at every step), so a later operand
+    /// that is a `UNION ALL` is not lifted. The first operand is lifted: its queries are classified one by one.
     const bool keep_operands = data.recursive_cte_unions.contains(&ast);
 
     for (Int64 i = static_cast<Int64>(union_modes.size()) - 1; i >= 0; --i)

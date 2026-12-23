@@ -18,7 +18,6 @@ public:
     struct Data
     {
         const SetOperationMode union_default_mode;
-        /// The unions that define a recursive CTE: their operands are kept as written.
         std::unordered_set<const IAST *> recursive_cte_unions = {};
     };
 
