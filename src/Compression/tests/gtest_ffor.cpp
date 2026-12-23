@@ -24,7 +24,7 @@ T generateRandomInput(T * in, UInt8 bits)
     T min = T{5};
     T max = calculateMaxValue(min, bits);
 
-    std::default_random_engine rng(17); // NOLINT
+    std::default_random_engine rng(17); /// NOLINT
     std::uniform_int_distribution<T> in_dist(min, max);
     for (UInt16 i = 0; i < values; ++i)
         in[i] = in_dist(rng);
@@ -51,62 +51,45 @@ void runPackUnpackCorrectnessTest(UInt8 bits, InputGeneratorFn<T, values> genera
     alignas(64) T coded[values];
     alignas(64) T decoded[values];
 
-    // Generate input data using the provided generator
+    /// Generate input data using the provided generator
     T base = generator(in, bits);
 
-    // Encode
+    /// Encode
     Compression::FFOR::bitPack<values>(in, coded, bits, base);
 
-    // Set unused bytes to random values to ensure decoder does not rely on them
+    /// Set unused bytes to random values to ensure decoder does not rely on them
     const UInt16 used_bytes = Compression::FFOR::calculateBitpackedBytes<values>(bits);
     UInt16 total_bytes = sizeof(coded);
     char * coded_bytes = reinterpret_cast<char *>(coded);
-    std::default_random_engine rng(13); // NOLINT
+    std::default_random_engine rng(13); /// NOLINT
     std::uniform_int_distribution<UInt16> byte_dist(0, 255);
     for (auto i = used_bytes; i < total_bytes; ++i)
         coded_bytes[i] = static_cast<char>(byte_dist(rng));
 
-    // Decode
+    /// Decode
     Compression::FFOR::bitUnpack<values>(coded, decoded, bits, base);
 
-    // Verify
+    /// Verify
     for (UInt16 i = 0; i < values; ++i)
         ASSERT_EQ(decoded[i], in[i]) << "bits=" << static_cast<UInt32>(bits) << " index=" << i;
 }
 
-class FFOR16BitTest : public ::testing::TestWithParam<UInt8> { };
-class FFOR32BitTest : public ::testing::TestWithParam<UInt8> { };
-class FFOR64BitTest : public ::testing::TestWithParam<UInt8> { };
-
-TEST_P(FFOR16BitTest, RandomPackUnpackCorrectnessTest)
+class FFOR16BitTest : public ::testing::TestWithParam<UInt8>
 {
-    runPackUnpackCorrectnessTest<UInt16>(GetParam(), generateRandomInput<UInt16>);
-}
-
-TEST_P(FFOR16BitTest, MinMaxPackUnpackCorrectnessTest)
+};
+class FFOR32BitTest : public ::testing::TestWithParam<UInt8>
 {
-    runPackUnpackCorrectnessTest<UInt16>(GetParam(), generateMinMaxInput<UInt16>);
-}
-
-TEST_P(FFOR32BitTest, RandomPackUnpackCorrectnessTest)
+};
+class FFOR64BitTest : public ::testing::TestWithParam<UInt8>
 {
-    runPackUnpackCorrectnessTest<UInt32>(GetParam(), generateRandomInput<UInt32>);
-}
+};
 
-TEST_P(FFOR32BitTest, MinMaxPackUnpackCorrectnessTest)
-{
-    runPackUnpackCorrectnessTest<UInt32>(GetParam(), generateMinMaxInput<UInt32>);
-}
-
-TEST_P(FFOR64BitTest, RandomPackUnpackCorrectnessTest)
-{
-    runPackUnpackCorrectnessTest<UInt64>(GetParam(), generateRandomInput<UInt64>);
-}
-
-TEST_P(FFOR64BitTest, MinMaxPackUnpackCorrectnessTest)
-{
-    runPackUnpackCorrectnessTest<UInt64>(GetParam(), generateMinMaxInput<UInt64>);
-}
+TEST_P(FFOR16BitTest, RandomPackUnpackCorrectnessTest) { runPackUnpackCorrectnessTest<UInt16>(GetParam(), generateRandomInput<UInt16>); }
+TEST_P(FFOR16BitTest, MinMaxPackUnpackCorrectnessTest) { runPackUnpackCorrectnessTest<UInt16>(GetParam(), generateMinMaxInput<UInt16>); }
+TEST_P(FFOR32BitTest, RandomPackUnpackCorrectnessTest) { runPackUnpackCorrectnessTest<UInt32>(GetParam(), generateRandomInput<UInt32>); }
+TEST_P(FFOR32BitTest, MinMaxPackUnpackCorrectnessTest) { runPackUnpackCorrectnessTest<UInt32>(GetParam(), generateMinMaxInput<UInt32>); }
+TEST_P(FFOR64BitTest, RandomPackUnpackCorrectnessTest) { runPackUnpackCorrectnessTest<UInt64>(GetParam(), generateRandomInput<UInt64>); }
+TEST_P(FFOR64BitTest, MinMaxPackUnpackCorrectnessTest) { runPackUnpackCorrectnessTest<UInt64>(GetParam(), generateMinMaxInput<UInt64>); }
 
 INSTANTIATE_TEST_SUITE_P(FFOR, FFOR16BitTest, ::testing::Range<UInt8>(0, sizeof(UInt16) * 8 + 1));
 INSTANTIATE_TEST_SUITE_P(FFOR, FFOR32BitTest, ::testing::Range<UInt8>(0, sizeof(UInt32) * 8 + 1));
