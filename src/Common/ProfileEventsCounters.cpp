@@ -2,6 +2,7 @@
 #include <Common/StackTrace.h>
 #include <Common/thread_local_rng.h>
 #include <Common/ProfileEvents.h>
+#include <Common/ProfileEventsNonZeroCounters.h>
 #include <Common/ProfileEventsStorage.h>
 #include <Common/PerCPU.h>
 #include <Common/CurrentThread.h>
@@ -13,7 +14,9 @@
 #include <Common/StringUtils.h>
 #include <Common/logger_useful.h>
 
+#include <algorithm>
 #include <cfloat>
+#include <limits>
 #include <random>
 #include <ranges>
 
@@ -226,6 +229,35 @@ Counters::Snapshot Counters::getPartiallyAtomicSnapshot() const
     return res;
 }
 
+NonZeroCounters::NonZeroCounters(const Counters::Snapshot & snapshot)
+{
+    const size_t num_counters = Counters::num_counters;
+
+    size_t num_nonzero = 0;
+    for (size_t i = 0; i < num_counters; ++i)
+        num_nonzero += snapshot[Event(i)] != 0;
+    counters.reserve(num_nonzero);
+
+    /// Whole blocks of zeros are skipped with one branch.
+    static constexpr size_t block_size = 8;
+    for (size_t block = 0; block < num_counters; block += block_size)
+    {
+        const size_t block_end = std::min(block + block_size, num_counters);
+
+        Count any = 0;
+        for (size_t i = block; i < block_end; ++i)
+            any |= snapshot[Event(i)];
+        if (!any)
+            continue;
+
+        for (size_t i = block; i < block_end; ++i)
+        {
+            if (Count value = snapshot[Event(i)])
+                counters.emplace_back(Event(i), value);
+        }
+    }
+}
+
 static const std::unordered_map<std::string_view, Event> & getNameToEventMap()
 {
     static const std::unordered_map<std::string_view, Event> map = []
@@ -412,8 +444,12 @@ void Counters::increment(Event event, Count amount)
         current = current->parent.load(std::memory_order_acquire);
     } while (current != nullptr);
 
+#if !defined(OS_WINDOWS)
     if (unlikely(send_to_trace_log))
         DB::TraceSender::send(DB::TraceType::ProfileEvent, StackTrace(), {.event = event, .increment = amount});
+#else
+    UNUSED(send_to_trace_log);
+#endif
 }
 
 void Counters::incrementNoTrace(Event event, Count amount)
@@ -441,10 +477,17 @@ void Counters::incrementSignalSafe(Event event, Count amount)
     } while (current != nullptr);
 }
 
+/// A counter fed by the numbers of a remote server can exceed the range of `Increment`, then the increment saturates.
+static Increment toIncrement(Count count)
+{
+    return static_cast<Increment>(std::min<Count>(count, std::numeric_limits<Increment>::max()));
+}
+
 CountersIncrement::CountersIncrement(Counters::Snapshot const & snapshot)
 {
     init();
-    memcpy(increment_holder.get(), snapshot.counters_holder.get(), Counters::num_counters * sizeof(Increment));
+    for (Event i = Event(0); i < Counters::num_counters; ++i)
+        increment_holder[i] = toIncrement(snapshot[i]);
 }
 
 /// NO_SANITIZE_UNDEFINED - Hardware perf event counters can overflow, prevent exception in ubsan build
@@ -452,7 +495,9 @@ NO_SANITIZE_UNDEFINED CountersIncrement::CountersIncrement(Counters::Snapshot co
 {
     init();
     for (Event i = Event(0); i < Counters::num_counters; ++i)
-        increment_holder[i] = static_cast<Increment>(after[i]) - static_cast<Increment>(before[i]);
+        increment_holder[i] = after[i] >= before[i]
+            ? toIncrement(after[i] - before[i])
+            : static_cast<Increment>(after[i]) - static_cast<Increment>(before[i]);
 }
 
 void CountersIncrement::init()

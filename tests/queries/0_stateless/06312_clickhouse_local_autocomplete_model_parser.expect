@@ -1,0 +1,179 @@
+#!/usr/bin/expect -f
+
+# The predictive autocomplete model (`--autocomplete_model`) knows which tokens have followed each other, not the
+# grammar. In a place of a query that it has not seen, it predicts what has followed the last few tokens in another
+# place: `FROM` after `ORDER BY number, 1`, because `SELECT number, 1 FROM` is what it has learned. So every
+# prediction is checked by the parser, and a token is predicted only if the parser reads it: the query with it is
+# a query, or the beginning of one. A token that is a syntax error whatever is typed after it is not predicted,
+# and the next probable token that is not one is predicted in its place.
+#
+# `clickhouse-local` has no query history to begin with, so everything the model knows here is learned from
+# this session.
+
+set basedir [file dirname $argv0]
+set basename [file tail $argv0]
+if {[info exists env(CLICKHOUSE_TMP)]} {
+    set CLICKHOUSE_TMP $env(CLICKHOUSE_TMP)
+} else {
+    set CLICKHOUSE_TMP "."
+}
+exp_internal -f $CLICKHOUSE_TMP/$basename.debuglog 0
+set history_file $CLICKHOUSE_TMP/$basename.history
+
+log_user 0
+set timeout 60
+match_max -d 100000
+expect_after {
+    # Do not ignore eof from expect
+    -i $any_spawn_id eof { exp_continue }
+    # A default timeout action is to do nothing, change it to fail
+    -i $any_spawn_id timeout { exit 1 }
+}
+
+set RIGHT "\033\[C"
+
+# The width of the prompt of the line that is being typed: of the first line of a query, or of the next ones.
+set prompt_width 3
+
+# Runs what is typed (with `text` added to it) as a query and waits for a line of its result and for the next
+# prompt: the model learns a query when it has finished.
+proc run_query {text result} {
+    global line
+    send -- "$text\r"
+    expect -re $result
+    expect ":) "
+    set line ""
+}
+
+# Drops what is typed.
+proc cancel_line {} {
+    global line prompt_width
+    send -- "\003"
+    expect ":) "
+    set line ""
+    set prompt_width 3
+}
+
+# Waits until the line is drawn with a single hint (in gray, right after the cursor) that is exactly the given text.
+# `line` is the text of the line: the cursor is put into the column after it, counting from one, after the
+# characters of the prompt. The hints are found when the line is drawn, so a key that acts on a hint is sent only
+# after the hint of this very text is seen.
+proc expect_hint {hint} {
+    global line prompt_width
+    regsub -all {[][\\.*+?^$(){}|]} $hint {\\&} quoted
+    set column [expr {[string length $line] + $prompt_width + 1}]
+    expect -re "\\e\\\[0;90m${quoted}\\e\\\[0m\\e\\\[0m\\e\\\[${column}G"
+}
+
+# Types a text and waits for the single hint after it.
+proc type_and_expect_hint {text hint} {
+    global line
+    append line $text
+    send -- $text
+    expect_hint $hint
+}
+
+# Types a text and waits until the line is drawn with no hint at all: nothing is drawn between the end of the
+# line, where the rest of the screen is erased, and the cursor that is put after the line (see `expect_hint`).
+proc type_and_expect_no_hint {text} {
+    global line prompt_width
+    append line $text
+    send -- $text
+    set column [expr {[string length $line] + $prompt_width + 1}]
+    expect -re "\\e\\\[J\\e\\\[0m\\e\\\[${column}G"
+}
+
+# Takes the single hint with Right.
+proc take_hint {hint} {
+    global line RIGHT
+    append line $hint
+    send -- $RIGHT
+}
+
+set line ""
+
+# The hints need the highlighting and the suggestions, so they are not turned off here.
+exec bash -c "rm -f $history_file"
+spawn bash -c "stty rows 24 columns 120 ; source $basedir/../shell_config.sh ; \$CLICKHOUSE_LOCAL --progress-table off --progress no --history_file=$history_file --autocomplete_model 1"
+expect ":) "
+
+set result {\e\[1mnumber\e\[0m[^\r\n]*\r\n[^\r\n]*0}
+run_query "SELECT number, 1 FROM numbers(1)" $result
+
+# The model is built in the background, and it predicts nothing before that, so the line is typed again
+# until its hint is shown. Here `FROM` is what the parser reads.
+set attempts 0
+while {1} {
+    send -- "SELECT number, 1 "
+    expect {
+        -timeout 1
+        -re {\e\[0;90mFROM} { break }
+        timeout {
+            incr attempts
+            if {$attempts > 120} { exit 1 }
+            send -- "\003"
+            expect ":) "
+        }
+    }
+}
+cancel_line
+
+# The same three tokens are before the cursor, and `FROM` is the only token that the model has seen after them.
+# It is a syntax error here, whatever follows it, so it is not shown. Right has no hint to take, and the query runs
+# as it was typed.
+type_and_expect_no_hint "SELECT number FROM numbers(1) ORDER BY number, 1 "
+send -- $RIGHT
+run_query "" $result
+
+# Inside the parentheses `FROM` is a syntax error as well, and the closing parenthesis is not: it is the next
+# probable token, and it is the hint.
+type_and_expect_hint "SELECT number FROM numbers(1) WHERE number IN (number, 1 " ")"
+take_hint ")"
+run_query "" $result
+
+# The same holds for a token whose beginning is typed, here inside a string literal that is not closed yet: it is
+# completed where the parser reads a string literal, and it is not after `DESC`. No other word begins this way, so
+# no hint is left there.
+run_query "SELECT upper('xyzzy value')" {XYZZY VALUE}
+type_and_expect_hint "SELECT upper('xyz" "zy value'"
+cancel_line
+type_and_expect_no_hint "SELECT 1 ORDER BY 1 DESC 'xyz"
+cancel_line
+
+# The parser does not read the data of an `INSERT`, which is not SQL, so nothing is predicted inside it. After the
+# opening parenthesis of a function, the model predicts the string literal.
+type_and_expect_hint "SELECT upper(" "'xyzzy value'"
+cancel_line
+type_and_expect_no_hint "INSERT INTO FUNCTION null('s String') VALUES ("
+cancel_line
+
+# The text is read as the client reads it. A semicolon inside the data does not begin a query, so what is after it
+# is the data as well. The rows of `VALUES` do end at a semicolon, and the query after it gets its hint.
+type_and_expect_no_hint "INSERT INTO FUNCTION null('s String') FORMAT CSV a; SELECT upper("
+cancel_line
+type_and_expect_hint "INSERT INTO FUNCTION null('s String') VALUES ('a'); SELECT upper(" "'xyzzy value'"
+cancel_line
+
+# It is the parser of the queries of the session, with its settings as they are when the token is predicted.
+# `clickhouse-local` reads a query without `SELECT` (the `implicit_select` setting), so `FROM` is predicted in it.
+# Without the setting, such a text is not the beginning of a query, and nothing is predicted in it.
+type_and_expect_hint "number, 1 " "FROM"
+cancel_line
+run_query "SET implicit_select = 0" {Ok\.}
+type_and_expect_no_hint "number, 1 "
+cancel_line
+type_and_expect_hint "SELECT number, 1 " "FROM"
+cancel_line
+
+# A query can be typed in several lines, with a backslash at the end of a line. The parser reads all of them: the
+# second line is not the beginning of a query by itself, as it was just shown, and after the first line it is.
+send -- "SELECT \\\r"
+expect ":-\] "
+set prompt_width 4
+type_and_expect_hint "number, 1 " "FROM"
+cancel_line
+
+send -- "\004"
+expect eof
+
+exec bash -c "rm -f $history_file"

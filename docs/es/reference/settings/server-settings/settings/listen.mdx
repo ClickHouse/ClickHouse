@@ -12,13 +12,13 @@ import SettingsInfoBlock from "/snippets/es/components/SettingsInfoBlock/Setting
 
 Estos ajustes configuran el servidor de ClickHouse y se generan automáticamente a partir del código fuente de ClickHouse.
 
-<div id="listen_backlog">
-  ## listen_backlog
-</div>
+## listen_backlog {#listen_backlog}
 
 <SettingsInfoBlock type="UInt32" default_value="4096" changeable_without_restart="No" />
 
 Backlog (tamaño de la cola de conexiones pendientes) del socket de escucha. El valor predeterminado de `<4096>` es el mismo que el de Linux 5.4+).
+
+También limita las conexiones aceptadas de cada listener que esperan a uno de los `max_connections` thread de conexión: cuando hay tantas en espera, el listener rechaza las nuevas conexiones.
 
 Normalmente no es necesario cambiar este valor, ya que:
 
@@ -36,9 +36,7 @@ Así que, incluso si `<TcpExtListenOverflows>` (de `<nstat>`) no es cero y este 
 <listen_backlog>4096</listen_backlog>
 ```
 
-<div id="listen_host">
-  ## listen_host
-</div>
+## listen_host {#listen_host}
 
 Restricción de los hosts desde los que pueden recibirse solicitudes. Si quiere que el servidor responda a todos ellos, especifique `::`.
 
@@ -49,9 +47,7 @@ Ejemplos:
 <listen_host>127.0.0.1</listen_host>
 ```
 
-<div id="listen_reuse_port">
-  ## listen_reuse_port
-</div>
+## listen_reuse_port {#listen_reuse_port}
 
 <SettingsInfoBlock type="Bool" default_value="0" changeable_without_restart="No" />
 
@@ -63,9 +59,7 @@ Permite que varios servidores escuchen en la misma dirección:puerto. El sistema
 <listen_reuse_port>0</listen_reuse_port>
 ```
 
-<div id="listen_try">
-  ## listen_try
-</div>
+## listen_try {#listen_try}
 
 <SettingsInfoBlock type="Bool" default_value="0" changeable_without_restart="No" />
 
