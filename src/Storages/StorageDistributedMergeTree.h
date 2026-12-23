@@ -254,13 +254,17 @@ private:
     [[nodiscard]] DividedParts chooseFewestReplicasToAsk(
         const Replicas & replicas_snapshot, const VectorWithMemoryTracking<RemotePartToRead> & parts, const NameSet & replicas_without_connection) const;
 
-    void readOnReplicas(
+    /// Returns false if the parts to read have to be chosen again: there is no connection to a replica, and the table
+    /// has shared disks, where the parts of that replica can be read from. `replicas_without_connection` are the replicas
+    /// that the query has not connected to, they are not asked again.
+    bool readOnReplicas(
         QueryPlan & query_plan,
         const StorageSnapshotPtr & storage_snapshot,
         SelectQueryInfo & query_info,
         ContextPtr local_context,
         QueryProcessingStage::Enum processed_stage,
-        PartsToRead && parts_to_read);
+        PartsToRead && parts_to_read,
+        NameSet & replicas_without_connection);
 
     /// --- The disks that are shared between the replicas ---
 

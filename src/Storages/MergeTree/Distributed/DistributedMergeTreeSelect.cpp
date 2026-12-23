@@ -523,13 +523,14 @@ StorageDistributedMergeTree::DividedParts StorageDistributedMergeTree::chooseRep
     return res;
 }
 
-void StorageDistributedMergeTree::readOnReplicas(
+bool StorageDistributedMergeTree::readOnReplicas(
     QueryPlan & query_plan,
     const StorageSnapshotPtr & storage_snapshot,
     SelectQueryInfo & query_info,
     ContextPtr local_context,
     QueryProcessingStage::Enum processed_stage,
-    PartsToRead && parts_to_read)
+    PartsToRead && parts_to_read,
+    NameSet & replicas_without_connection)
 {
     const auto & settings = local_context->getSettingsRef();
     const auto replicas_snapshot = getReplicas();
@@ -596,7 +597,7 @@ void StorageDistributedMergeTree::readOnReplicas(
         const auto timeouts = ConnectionTimeouts::getTCPTimeoutsWithFailover(settings);
 
         DataPartsVector divided_parts_of_this_replica;
-        NameSet replicas_without_connection;
+        const bool has_shared_disks = !getSharedDisks().empty();
 
         while (true)
         {
@@ -644,6 +645,11 @@ void StorageDistributedMergeTree::readOnReplicas(
 
                     replicas_without_connection.insert(replica_to_ask.replica->name);
                     recently_unreachable_replicas->add(replica_to_ask.replica->name);
+
+                    /// The parts of that replica on a shared disk are read from the disk: it is decided along with the parts to read.
+                    if (has_shared_disks)
+                        return false;
+
                     break;
                 }
             }
@@ -742,13 +748,13 @@ void StorageDistributedMergeTree::readOnReplicas(
         auto read_nothing = std::make_unique<ReadFromPreparedSource>(Pipe(std::make_shared<NullSource>(header)));
         read_nothing->setStepDescription("The DistributedMergeTree table has no parts");
         query_plan.addStep(std::move(read_nothing));
-        return;
+        return true;
     }
 
     if (plans.size() == 1)
     {
         query_plan = std::move(*plans.front());
-        return;
+        return true;
     }
 
     SharedHeaders input_headers;
@@ -758,6 +764,7 @@ void StorageDistributedMergeTree::readOnReplicas(
 
     auto union_step = std::make_unique<UnionStep>(std::move(input_headers));
     query_plan.unitePlans(std::move(union_step), std::move(plans));
+    return true;
 }
 
 void StorageDistributedMergeTree::read(
@@ -813,7 +820,14 @@ void StorageDistributedMergeTree::read(
 
         if (process_on_replicas)
         {
-            readOnReplicas(query_plan, storage_snapshot, query_info, local_context, processed_stage, std::move(parts_to_read));
+            /// If there is no connection to a replica and the table has shared disks, the parts are chosen again:
+            /// the parts of that replica on a shared disk are read from the disk then. Every time one more replica
+            /// is not asked anymore, so it ends.
+            NameSet replicas_without_connection;
+            while (!readOnReplicas(
+                query_plan, storage_snapshot, query_info, local_context, processed_stage, std::move(parts_to_read), replicas_without_connection))
+                parts_to_read = choosePartsToRead(local_parts, /*divide_local_parts=*/ !isPlacementForFewReplicas());
+
             return;
         }
 
