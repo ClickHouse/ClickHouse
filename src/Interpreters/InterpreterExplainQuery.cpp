@@ -995,11 +995,12 @@ PlansOfSets copyPlansOfSets(const QueryPlan & plan)
     forEachSubquerySet(&plan, [&](FutureSetFromSubquery & set)
     {
         const auto * plan_of_set = set.getQueryPlan();
-        if (!plan_of_set || copies.contains(&set))
+        const auto * state = set.getSetAndKey().get();
+        if (!plan_of_set || copies.contains(state))
             return false;
 
         /// The copy does not have the step with the sets that the plan of the set uses: those sets get their own copies.
-        copies.emplace(&set, QueryPlan::cloneSubtreeForShipping(plan_of_set->getRootNode(), *plan_of_set));
+        copies.emplace(state, QueryPlan::cloneSubtreeForShipping(plan_of_set->getRootNode(), *plan_of_set));
         return true;
     });
     return copies;

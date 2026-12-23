@@ -98,12 +98,6 @@ RUN PLAN $plan${"version": 1, "result": "r", "nodes": [
   {"id": "a", "op": "filter", "input": "b", "condition": "1"},
   {"id": "b", "op": "filter", "input": "a", "condition": "1"},
   {"id": "r", "op": "filter", "input": "a", "condition": "1"}]}$plan$; -- { serverError BAD_ARGUMENTS }
--- A set that two nodes use.
-RUN PLAN $plan${"version": 1, "result": "j", "nodes": [
-  {"id": "keys", "op": "read", "table": "t_doc_customers", "columns": ["c_id"], "filter": "c_region = 'r1'"},
-  {"id": "o1", "op": "read", "table": "t_doc_orders", "columns": ["o_id"], "filter": "o_cust IN keys", "sets": ["keys"]},
-  {"id": "o2", "op": "read", "table": "t_doc_orders", "columns": ["o_total"], "filter": "o_cust IN keys", "sets": ["keys"]},
-  {"id": "j", "op": "join", "inputs": ["o1", "o2"], "kind": "inner", "on": "o_id = o_total"}]}$plan$; -- { serverError BAD_ARGUMENTS }
 
 DROP TABLE t_doc_orders;
 DROP TABLE t_doc_customers;

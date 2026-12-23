@@ -319,6 +319,12 @@ void FutureSetFromSubquery::replaceSetAndKey(SetAndKeyPtr set)
     set_and_key = std::move(set);
 }
 
+void FutureSetFromSubquery::shareSetOf(const FutureSetFromSubquery & owner)
+{
+    replaceSetAndKey(owner.getSetAndKey());
+    source.reset();
+}
+
 SetPtr FutureSetFromSubquery::get() const
 {
     if (set_and_key->set != nullptr && set_and_key->set->isCreated())

@@ -32,6 +32,9 @@ namespace DB
 ///   {"id": "big", "op": "aggregate", ...},
 ///   {"id": "o", "op": "read", "table": "db.orders", "columns": ["o_id"], "filter": "o_id IN big", "sets": ["big"]}
 ///
+/// More than one node can name one set. Its rows are then made one time. These nodes must be in one plan: all in the
+/// plan of the result, or all in the plan of one other set.
+///
 /// A join can make a runtime filter from the key values of one input, and a `read` or `filter` node below its other
 /// input then drops the rows whose key is not among these values, before they come to the join:
 ///

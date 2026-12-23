@@ -372,7 +372,7 @@ VectorWithMemoryTracking<size_t> sourcesOf(const PlanDocument::Node & node)
 }
 
 /// Every node except the result is used, and the result is used by no node. A node can be an input of more than one
-/// node: its rows are then made one time for all of them. The rows of a set go to one node only.
+/// node, or the set of more than one node: its rows are then made one time for all of them. A node is not both.
 void checkUses(const PlanDocument & document)
 {
     VectorWithMemoryTracking<size_t> uses_as_input(document.nodes.size(), 0);
@@ -393,9 +393,9 @@ void checkUses(const PlanDocument & document)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Plan document: the result node '{}' is used by another node", id);
         if (i != document.result && uses == 0)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Plan document: the node '{}' is not used", id);
-        if (uses_as_set[i] != 0 && uses > 1)
+        if (uses_as_set[i] != 0 && uses_as_input[i] != 0)
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                "Plan document: the node '{}' is a set and is used {} times. The rows of a set go to one node only", id, uses);
+                "Plan document: the node '{}' is a set of a node and an input of a node. It can be only one of them", id);
     }
 }
 

@@ -534,7 +534,9 @@ private:
         if (id == id_of_set.end())
         {
             id = id_of_set.emplace(set_of_plan, export_set(*set_of_plan)).first;
-            sets.push_back(id->second);
+            /// Two objects of the plan can use one set, which has one plan in the document.
+            if (std::ranges::find(sets, id->second) == sets.end())
+                sets.push_back(id->second);
         }
         return make_intrusive<ASTIdentifier>(id->second);
     }
@@ -773,7 +775,7 @@ private:
     /// The plan that the document gets for a set: the plan in `plans_of_sets`, or the plan that the set still has.
     [[nodiscard]] const QueryPlan * planOfSet(const FutureSetFromSubquery & set) const
     {
-        const auto known_plan = plans_of_sets.find(&set);
+        const auto known_plan = plans_of_sets.find(set.getSetAndKey().get());
         return known_plan != plans_of_sets.end() ? &known_plan->second : set.getQueryPlan();
     }
 
@@ -1004,8 +1006,14 @@ private:
     }
 
     /// Adds the plan of the set to the document. The result of that plan has the columns of the set in their order.
+    /// The conditions of more than one step can have one set: the server copies a condition with an `IN` to the other
+    /// input of a join. The document then has the plan of the set one time, and each of these nodes names it.
     String exportSet(const FutureSetFromSubquery & set)
     {
+        const auto * state = set.getSetAndKey().get();
+        if (const auto exported = id_of_exported_set.find(state); exported != id_of_exported_set.end())
+            return exported->second;
+
         const auto * plan = planOfSet(set);
         if (!plan || !plan->getRootNode())
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
@@ -1016,6 +1024,7 @@ private:
         const auto relation = withNamesOfResult(exportStep(*plan->getRootNode()), *plan->getCurrentHeader());
         const auto & id = document.nodes[relation.node].id;
         position_of_set.emplace(id, relation.node);
+        id_of_exported_set.emplace(state, id);
         return id;
     }
 
@@ -1524,7 +1533,9 @@ private:
             auto & read = document.nodes[input.node];
             if (!condition.empty())
                 read.condition = read.condition.empty() ? condition : fmt::format("({}) AND ({})", read.condition, condition);
-            read.sets.insert(read.sets.end(), sets.begin(), sets.end());
+            for (const size_t set : sets)
+                if (std::ranges::find(read.sets, set) == read.sets.end())
+                    read.sets.push_back(set);
             read.apply_runtime_filters.insert(read.apply_runtime_filters.end(), runtime_filters.begin(), runtime_filters.end());
         }
         else if (!condition.empty() || !runtime_filters.empty())
@@ -2287,6 +2298,8 @@ private:
     DocumentNames names;
     /// For the id of the root node of the plan of each set: the position of that node.
     MapWithMemoryTracking<String, size_t> position_of_set;
+    /// The id of the root node of the plan of each set that the document has, by the state that the set fills.
+    MapWithMemoryTracking<const SetAndKey *, String> id_of_exported_set;
     /// The number of partial `sort` and `distinct` nodes for which the document has no final node yet.
     size_t partial_sorts_without_final = 0;
     /// The positions of the `intersect` and `except` nodes with `DISTINCT` whose `DISTINCT` step is not exported yet.

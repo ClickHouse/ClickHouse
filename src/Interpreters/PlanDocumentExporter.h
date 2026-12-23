@@ -8,10 +8,11 @@
 namespace DB
 {
 
-class FutureSetFromSubquery;
+struct SetAndKey;
 
-/// For the set of an `IN`: the optimized plan that makes the rows of the set.
-using PlansOfSets = MapWithMemoryTracking<const FutureSetFromSubquery *, QueryPlan>;
+/// For the set of an `IN`: the optimized plan that makes the rows of the set. The key is the state that the set fills,
+/// see `FutureSetFromSubquery::getSetAndKey`: more than one object of a plan can use one state.
+using PlansOfSets = MapWithMemoryTracking<const SetAndKey *, QueryPlan>;
 
 /// Writes an optimized query plan as a plan document, which `RUN PLAN` takes. The document has the operators and the
 /// exchanges of the plan in the same order and the same places. Throws `NOT_IMPLEMENTED` when the plan has a step

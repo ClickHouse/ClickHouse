@@ -364,11 +364,23 @@ private:
     {
         /// Position of the root node of the plan in the document.
         size_t root = 0;
-        QueryPlan plan;
+        /// Not set when another node got the plan before, see `ImportedSet`.
+        std::optional<QueryPlan> plan;
         /// The sets that the nodes of `plan` use.
         PreparedSets::Subqueries sets_of_plan;
         /// The table that stands for the plan while the node with the `IN` is planned.
         StoragePtr storage;
+    };
+
+    /// A node can be the set of more than one node. The first of these nodes, in the order of the walk, gets the plan
+    /// of the set. Each other node uses the set that this plan fills, so the rows of the set are made one time.
+    struct ImportedSet
+    {
+        /// The set of the first node.
+        FutureSetFromSubqueryPtr set;
+        NamesAndTypesList columns;
+        /// The plan that all nodes with this set are in, see `set_plan_of_walk`.
+        std::optional<size_t> plan_of_uses;
     };
 
     /// One step of the walk of the document: from a join into one of its inputs.
@@ -1577,24 +1589,45 @@ private:
         return plan;
     }
 
-    /// Imports the plan of each set of the node. The sets that the nodes of such a plan use belong to that plan, and
-    /// not to the plan that has the node.
+    /// Imports the plan of each set of the node, if no other node got it before. The sets that the nodes of such a
+    /// plan use belong to that plan, and not to the plan that has the node.
     VectorWithMemoryTracking<SetOfNode> importSets(const Node & node)
     {
         VectorWithMemoryTracking<SetOfNode> sets;
         for (const size_t root : node.sets)
         {
-            auto sets_of_consumer = std::exchange(sets_of_current_plan, {});
-
             auto & set = sets.emplace_back();
             set.root = root;
-            set.plan = importSeparatePlan(set.root, [&] { return importNode(set.root); });
-            set.sets_of_plan = std::exchange(sets_of_current_plan, std::move(sets_of_consumer));
+
+            const auto [position, is_first_use] = imported_sets.try_emplace(root);
+            auto & imported = position->second;
+            if (is_first_use)
+            {
+                imported.plan_of_uses = set_plan_of_walk;
+                importPlanOfSet(set);
+                imported.columns = set.plan->getCurrentHeader()->getNamesAndTypesList();
+            }
+            else if (imported.plan_of_uses != set_plan_of_walk)
+            {
+                /// A plan starts after its sets are filled. A node of another plan could run before that.
+                throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                    "Plan document: the node '{}' is the set of more than one node, and these nodes are not in one plan: "
+                    "one of them is in the plan of a set, and one is not in that plan", document.nodes[root].id);
+            }
+
             set.storage = std::make_shared<StorageDummy>(
-                StorageID{INPUT_TABLES_DATABASE, setTableName(set.root)},
-                ColumnsDescription(set.plan.getCurrentHeader()->getNamesAndTypesList()));
+                StorageID{INPUT_TABLES_DATABASE, setTableName(set.root)}, ColumnsDescription(imported.columns));
         }
         return sets;
+    }
+
+    void importPlanOfSet(SetOfNode & set)
+    {
+        const auto set_plan_of_consumer = std::exchange(set_plan_of_walk, set.root);
+        auto sets_of_consumer = std::exchange(sets_of_current_plan, {});
+        set.plan = importSeparatePlan(set.root, [&] { return importNode(set.root); });
+        set.sets_of_plan = std::exchange(sets_of_current_plan, std::move(sets_of_consumer));
+        set_plan_of_walk = set_plan_of_consumer;
     }
 
     /// In the query of the node, the right side of an `IN` is the id of the root node of a set's plan. Puts there a
@@ -1635,6 +1668,7 @@ private:
     /// For each set of the node, the planner made the plan that reads the table of the set, and put all sets in a step
     /// at the root of the plan of the node. Puts the plan of each set in the place of the read from its table. The
     /// step at the root goes away: the sets go to one step at the root of the plan that has the node, see `addSetsStep`.
+    /// A set whose plan another node got before only takes the set of that node.
     void putSetPlans(QueryPlan & plan, const Node & node, VectorWithMemoryTracking<SetOfNode> sets)
     {
         PreparedSets::Subqueries sets_of_planner;
@@ -1673,14 +1707,29 @@ private:
                 throw Exception(ErrorCodes::LOGICAL_ERROR,
                     "The set '{}' of the plan node '{}' was filled before it got the plan of the set", set_id, node.id);
 
+            auto & imported = imported_sets.at(set.root);
+            if (!set.plan)
+            {
+                if (!imported.set)
+                    throw Exception(ErrorCodes::LOGICAL_ERROR,
+                        "The plan node '{}' uses the set '{}' before the node that has the plan of the set is imported",
+                        node.id, set_id);
+
+                /// This also drops the plan that reads the table of the set. With it, the analysis of an index could
+                /// fill the set of both nodes from that table, which has no rows.
+                set_of_planner->shareSetOf(*imported.set);
+                continue;
+            }
+
             auto & source = *set_of_planner->getQueryPlan();
-            source.replaceNodeWithPlan(read_of_table, std::move(set.plan));
+            source.replaceNodeWithPlan(read_of_table, std::move(*set.plan));
 
             /// The steps above the plan of the set give its columns to the set. No node of the document has them.
             const size_t owner_of_set_steps = addShapeNode(fmt::format("{} (the rows for the set)", set_id), set.root);
             setStepOwners(source.getRootNode(), NodeKind::Project, owner_of_set_steps, owner_of_set_steps);
             addSetsStep(source, std::move(set.sets_of_plan), owner_of_set_steps);
 
+            imported.set = set_of_planner;
             sets_of_current_plan.push_back(std::move(set_of_planner));
         }
     }
@@ -1802,6 +1851,10 @@ private:
     /// The sets that the nodes imported so far use, for the plan that is imported now: the plan of the result or the
     /// plan of a set.
     PreparedSets::Subqueries sets_of_current_plan;
+    /// The root node of the plan of a set that the walk is in. Not set in the plan of the result.
+    std::optional<size_t> set_plan_of_walk;
+    /// By the position of the root node of the plan of the set.
+    MapWithMemoryTracking<size_t, ImportedSet> imported_sets;
 
     /// For each node, the number of the nodes that have it as an input.
     VectorWithMemoryTracking<size_t> uses_as_input;

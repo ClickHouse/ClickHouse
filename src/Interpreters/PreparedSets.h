@@ -216,6 +216,10 @@ public:
     void replaceSetAndKey(SetAndKeyPtr set);
     [[nodiscard]] const SetAndKeyPtr & getSetAndKey() const { return set_and_key; }
 
+    /// Makes this object use the set of `owner`, which is not built yet and which `owner` fills from its plan. Drops
+    /// the plan of this object: otherwise two plans would fill one set. The `hash` should be identical for both objects.
+    void shareSetOf(const FutureSetFromSubquery & owner);
+
     [[nodiscard]] SetPtr get() const override;
     [[nodiscard]] DataTypes getTypes() const override;
     [[nodiscard]] Hash getHash() const override;
