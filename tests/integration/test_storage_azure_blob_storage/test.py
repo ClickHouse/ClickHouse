@@ -3,6 +3,7 @@
 import functools
 import gzip
 import io
+import os
 import random
 import re
 import threading
@@ -17,6 +18,7 @@ from azure.storage.blob import (
 )
 
 from helpers.cluster import ClickHouseCluster
+from helpers.mock_servers import start_mock_servers
 from helpers.test_tools import TSV, assert_logs_contain_with_retry
 from helpers.utility import SafeThread
 
@@ -2158,3 +2160,153 @@ def test_server_credentials_on_reload(cluster):
     node.query("DROP TABLE test_server_credentials_disk_reload SYNC")
     node.query("DROP TABLE system.test_server_credentials_system_disk_reload SYNC")
     node.query("DROP NAMED COLLECTION azure_server_credentials_reload")
+
+
+def test_read_blob_version(cluster):
+    # With the `version_id` argument, a read returns that version of a blob: its data, its size and its schema.
+    # The mock serves a deleted blob: it has two previous versions and no current one, so a request finds
+    # the data only if it names a version with `versionid`.
+    node = cluster.instances["node"]
+    port = 18086
+    start_mock_servers(
+        cluster,
+        os.path.join(os.path.dirname(__file__), "mocks"),
+        [("blob_versions_mock.py", "node", str(port))],
+    )
+    url = f"http://127.0.0.1:{port}/devstoreaccount1"
+    account_key = "Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw=="
+    old_version = "2026-11-20T10:00:00.0000001Z"
+    new_version = "2026-11-20T10:00:01.0000002Z"
+
+    def blob(version_id=None, structure="x UInt64", path="data.csv"):
+        structure = f", '{structure}'" if structure else ""
+        version_id = f", version_id = '{version_id}'" if version_id else ""
+        return (
+            f"azureBlobStorage('{url}', 'cont', '{path}', 'devstoreaccount1', '{account_key}', "
+            f"'CSV', 'auto'{structure}{version_id})"
+        )
+
+    assert "1\n2\n3\n" == azure_query(node, f"SELECT * FROM {blob(old_version)} ORDER BY x")
+    assert "9\n" == azure_query(node, f"SELECT * FROM {blob(new_version)}")
+    assert "6\n" == azure_query(node, f"SELECT DISTINCT _size FROM {blob(old_version)}")
+    assert "c1\tNullable(Int64)\n" == azure_query(
+        node, f"DESCRIBE TABLE {blob(old_version, structure=None)}", settings={"describe_compact_output": 1}
+    )
+
+    # The same with a named collection.
+    assert "9\n" == azure_query(
+        node,
+        f"SELECT * FROM azureBlobStorage(azure_conf2, storage_account_url = '{url}', container = 'cont', "
+        f"blob_path = 'data.csv', format = 'CSV', structure = 'x UInt64', version_id = '{new_version}')",
+    )
+
+    # The blob has no current version.
+    azure_query(node, f"SELECT * FROM {blob()}", expect_error=True)
+    # A version that does not exist.
+    azure_query(node, f"SELECT * FROM {blob('2026-11-20T10:00:02.0000003Z')}", expect_error=True)
+    # A version belongs to a single blob, so every read that lists blobs is rejected: a path with globs,
+    # and hive partitioning, which reads the path as a directory.
+    assert "cannot be used with a path that lists blobs" in azure_query(
+        node, f"SELECT * FROM {blob(old_version, path='*.csv')}", expect_error=True
+    )
+    assert "cannot be used with a path that lists blobs" in azure_query(
+        node,
+        f"CREATE TABLE test_read_blob_version_hive (year UInt16, key UInt64) "
+        f"ENGINE = AzureBlobStorage(azure_conf2, storage_account_url = '{url}', container = 'cont', "
+        f"blob_path = 'hive_root', format = 'Parquet', partition_strategy = 'hive', version_id = '{old_version}') "
+        f"PARTITION BY year",
+        expect_error=True,
+    )
+    # A data lake table has many files.
+    assert "cannot be used with a data lake table" in azure_query(
+        node,
+        f"SELECT * FROM icebergAzure('{url}', 'cont', 'iceberg/', 'devstoreaccount1', '{account_key}', "
+        f"version_id = '{old_version}')",
+        expect_error=True,
+    )
+    # A version can only be read.
+    assert "a version of a blob can only be read" in azure_query(
+        node,
+        f"INSERT INTO TABLE FUNCTION {blob(old_version, path='new.csv')} VALUES (1)",
+        expect_error=True,
+    )
+
+
+def get_azure_blob_metadata(filename, port):
+    connection_string = (
+        f"DefaultEndpointsProtocol=http;AccountName=devstoreaccount1;"
+        f"AccountKey=Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==;"
+        f"BlobEndpoint=http://127.0.0.1:{port}/devstoreaccount1;"
+    )
+    blob_service_client = BlobServiceClient.from_connection_string(connection_string)
+    blob_client = blob_service_client.get_container_client("cont").get_blob_client(filename)
+    return dict(blob_client.get_blob_properties().metadata)
+
+
+def test_write_named_collection_metadata(cluster):
+    node = cluster.instances["node"]
+    port = cluster.env_variables["AZURITE_PORT"]
+    expected = {"cluster_name": "test_cluster", "shard_id": "1"}
+
+    azure_query(
+        node,
+        f"CREATE TABLE test_write_named_collection_metadata (key UInt64, data String) "
+        f"Engine = AzureBlobStorage(azure_conf_metadata, "
+        f"connection_string = '{cluster.env_variables['AZURITE_CONNECTION_STRING']}')",
+    )
+
+    azure_query(
+        node,
+        "INSERT INTO test_write_named_collection_metadata VALUES (1, 'a')",
+        settings={"azure_truncate_on_insert": 1},
+    )
+    assert get_azure_file_content("test_write_metadata.csv", port) == '1,"a"\n'
+    assert get_azure_blob_metadata("test_write_metadata.csv", port) == expected
+
+    azure_query(
+        node,
+        "INSERT INTO test_write_named_collection_metadata SELECT number, randomString(100) FROM numbers(10000)",
+        settings={"azure_truncate_on_insert": 1, "azure_max_single_part_upload_size": 100},
+    )
+    assert get_azure_blob_metadata("test_write_metadata.csv", port) == expected
+
+    azure_query(node, "DROP TABLE test_write_named_collection_metadata")
+
+    azure_query(
+        node,
+        f"INSERT INTO TABLE FUNCTION azureBlobStorage(azure_conf_container, "
+        f"connection_string = '{cluster.env_variables['AZURITE_CONNECTION_STRING']}', "
+        f"blob_path = 'test_write_metadata_sql.csv', "
+        f"structure = 'key UInt64', `metadata.shard_id` = '7', `metadata.Env` = 'prod') VALUES (1)",
+        settings={"azure_truncate_on_insert": 1},
+    )
+    assert get_azure_blob_metadata("test_write_metadata_sql.csv", port) == {
+        "shard_id": "7",
+        "env": "prod",
+    }
+
+
+def test_named_collection_invalid_metadata_name(cluster):
+    node = cluster.instances["node"]
+    error = azure_query(
+        node,
+        f"CREATE TABLE test_invalid_metadata_name (key UInt64) "
+        f"Engine = AzureBlobStorage(azure_conf_bad_metadata, "
+        f"connection_string = '{cluster.env_variables['AZURITE_CONNECTION_STRING']}')",
+        expect_error=True,
+    )
+    assert "Invalid Azure blob metadata name" in error, error
+
+    for override, message in [
+        ("`metadata.tier` = 'v\\r\\nx-ms-access-tier: Archive'", "Invalid value of Azure blob metadata"),
+        ("`metadata.tier` = ''", "Invalid value of Azure blob metadata"),
+        ("`metadata.tier` = 'a', `metadata.Tier` = 'b'", "Duplicate Azure blob metadata name"),
+    ]:
+        error = azure_query(
+            node,
+            f"INSERT INTO TABLE FUNCTION azureBlobStorage(azure_conf_container, "
+            f"connection_string = '{cluster.env_variables['AZURITE_CONNECTION_STRING']}', "
+            f"blob_path = 'test_bad_metadata.csv', structure = 'key UInt64', {override}) VALUES (1)",
+            expect_error=True,
+        )
+        assert message in error and "BAD_ARGUMENTS" in error, error

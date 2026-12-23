@@ -26,7 +26,7 @@ struct TestChunkInfo : public ChunkInfoCloneable<TestChunkInfo>
 SharedHeader makeHeader()
 {
     return std::make_shared<const Block>(
-        Block{ColumnWithTypeAndName(ColumnUInt64::create(), std::make_shared<DataTypeUInt64>(), "x")});
+        Block{ColumnWithTypeAndName(ColumnUInt64::create(), DB::make_intrusive<DataTypeUInt64>(), "x")});
 }
 
 Chunk makeChunk(size_t rows)
@@ -72,7 +72,7 @@ std::vector<UInt64> collectedValues(const Chunks & chunks)
 class OneChunkSink final : public IProcessor
 {
 public:
-    explicit OneChunkSink(SharedHeader header_) : IProcessor({header_}, {}) { }
+    explicit OneChunkSink(SharedHeader header_) : IProcessor({std::move(header_)}, {}) { }
 
     String getName() const override { return "OneChunkSink"; }
 
