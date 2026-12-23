@@ -10,9 +10,9 @@
 # `EXCHANGE`) of the *source* in between would change the owner of the name, so the view would be
 # backfilled from one table while the subscription is wired to whatever table owns the name afterwards -
 # or to a name nobody owns, so the view would silently receive nothing. The DDL guard of the source's
-# name is therefore held across the cut, which serializes source-side DDL after the subscription: the
-# `RENAME` then carries the subscription along with the name, and the `EXCHANGE` leaves it with the name,
-# exactly as for a pre-existing materialized view.
+# name is therefore held across the cut, which serializes source-side DDL after the subscription: both the
+# `RENAME` and the `EXCHANGE` then leave the subscription on the name, exactly as for a pre-existing
+# materialized view.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -52,21 +52,18 @@ $CLICKHOUSE_CLIENT -q "SYSTEM DISABLE FAILPOINT atomic_populate_pause_before_sub
 wait $CREATE_PID
 wait $RENAME_PID
 
-# The subscription was registered on the table the backfill read, and the `RENAME`, serialized after the
-# cut, carried it to the new name - it is not left dangling on the old name. (Whether inserts into the
-# renamed source are then delivered to the view is a separate, pre-existing question of renaming any
-# materialized view's source - the view's stored SELECT still names the old table - and is not asserted
-# here.) Without the source's DDL guard, the subscription would land on the old name, which nobody owns
-# now, and a table created later under that name would feed the view even though it was never its source.
+# The backfill read the source, and the `RENAME`, serialized after the cut, left the subscription on the old
+# name: the view's stored SELECT still names it. So the renamed source has no views, and a table created
+# later under the old name feeds the view.
 $CLICKHOUSE_CLIENT -q "
     SELECT 'renamed source subscribed to the view:', has(dependencies_table, 'mv_04727')
         FROM system.tables WHERE database = currentDatabase() AND name = 'src_renamed_04727';
     SELECT 'rows backfilled from the source:', count(), uniqExact(n) FROM mv_04727;
     CREATE TABLE src_04727 (n UInt64) ENGINE = MergeTree ORDER BY n;
     INSERT INTO src_04727 SELECT number + 1000 FROM numbers(5);
-    SELECT 'impostor under the old name subscribed to the view:', has(dependencies_table, 'mv_04727')
+    SELECT 'new table under the old name subscribed to the view:', has(dependencies_table, 'mv_04727')
         FROM system.tables WHERE database = currentDatabase() AND name = 'src_04727';
-    SELECT 'rows in the view after inserting into the impostor:', count(), uniqExact(n) FROM mv_04727;
+    SELECT 'rows in the view after inserting into the new table:', count(), uniqExact(n) FROM mv_04727;
     DROP TABLE mv_04727;
     DROP TABLE src_04727;
     DROP TABLE src_renamed_04727;
