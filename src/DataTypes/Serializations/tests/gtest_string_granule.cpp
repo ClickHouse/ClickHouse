@@ -329,7 +329,8 @@ TEST_F(StringGranule, PackedIDs)
 {
     /// Each group of eight IDs and the trailing rows must use the same bit order as `PFor`.
     VectorWithMemoryTracking<String> keys;
-    for (UInt8 bits = 1; bits <= std::bit_width(max_keys - 1); ++bits)
+    constexpr unsigned max_bits = std::bit_width(max_keys - 1);
+    for (unsigned bits = 1; bits <= max_bits; ++bits)
     {
         size_t count = (1U << (bits - 1)) + 1;
         while (keys.size() < count)
@@ -347,7 +348,7 @@ TEST_F(StringGranule, PackedIDs)
         PFor::detail::packBits(granule.ids.data(), rows.size(), bits, reinterpret_cast<uint8_t *>(expected.data()));
         auto bytes = layout.str();
         ASSERT_EQ(bytes.size(), choice.layout_bytes);
-        ASSERT_TRUE(bytes.ends_with(expected)) << unsigned(bits);
+        ASSERT_TRUE(bytes.ends_with(expected)) << bits;
     }
 }
 
