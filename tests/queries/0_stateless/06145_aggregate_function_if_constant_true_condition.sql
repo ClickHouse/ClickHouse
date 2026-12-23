@@ -22,7 +22,7 @@ EXPLAIN SYNTAX run_query_tree_passes = 1
 SELECT uniqExactIf(s, 0), uniqExactIf(s, NULL), uniqExactIf(s, k = 1) FROM t_if_constant_condition;
 -- The result type of the function without -If is different.
 EXPLAIN SYNTAX run_query_tree_passes = 1 SELECT simpleLinearRegressionIf(n, k, 1) FROM t_if_constant_condition;
--- The function without -If returns a type with `Nullable` in a different place.
+-- The function without -If returns a different type (`SimpleAggregateFunction` cannot be inside `Nullable`, and `-If` drops `Nullable` from its storage type).
 SELECT toTypeName(maxSimpleStateIf(n, 1)), toTypeName(countStateIf(n, 1)) FROM t_if_constant_condition;
 SELECT toTypeName(maxSimpleStateIf(n, k >= 0)), toTypeName(countStateIf(n, k >= 0)) FROM t_if_constant_condition;
 
