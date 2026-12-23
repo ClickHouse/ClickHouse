@@ -71,7 +71,7 @@ struct ZkNodeCache
     bool changed;
 
     ZkNodeCache() : exists(true), changed(false) { }
-    ZkNodeCache(String path_, bool exists_) : path(path_), exists(exists_), changed(false) { }
+    ZkNodeCache(String path_, bool exists_) : path(std::move(path_)), exists(exists_), changed(false) { }
 
     void insert(const std::vector<String> & nodes, zkutil::ZooKeeperPtr zookeeper, const String & value_to_set, size_t index)
     {
@@ -134,7 +134,7 @@ class ZooKeeperSink final : public SinkToStorage
 
 public:
     ZooKeeperSink(SharedHeader header, ContextPtr context_)
-        : SinkToStorage(header), context(context_)
+        : SinkToStorage(std::move(header)), context(context_)
     {}
 
     String getName() const override { return "ZooKeeperSink"; }
@@ -260,7 +260,7 @@ public:
         SharedHeader header_,
         UInt64 max_block_size_,
         ContextPtr context_)
-        : ISource(header_)
+        : ISource(std::move(header_))
         , max_block_size(max_block_size_)
         , name(std::move(zookeeper_name_))
         , paths(std::move(paths_))
@@ -324,7 +324,7 @@ void StorageSystemZooKeeper::readImpl(
 
 SinkToStoragePtr StorageSystemZooKeeper::write(const ASTPtr &, const StorageMetadataPtr & metadata, ContextPtr context, bool /*async_insert*/)
 {
-    if (!context->getConfigRef().getBool("allow_zookeeper_write", false))
+    if (!context->getConfigRefSlow().getBool("allow_zookeeper_write", false))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Prohibit writing to system.zookeeper, unless config `allow_zookeeper_write` as true");
 
     return std::make_shared<ZooKeeperSink>(std::make_shared<const Block>(metadata->getSampleBlock()), context);

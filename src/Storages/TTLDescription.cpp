@@ -27,7 +27,7 @@
 #include <Interpreters/TreeOptimizer.h>
 #include <Interpreters/TreeRewriter.h>
 #include <Planner/AnalyzeExpression.h>
-#include <Interpreters/InDepthNodeVisitor.h>
+#include <Parsers/InDepthNodeVisitor.h>
 #include <Interpreters/misc.h>
 #include <Interpreters/addTypeConversionToAST.h>
 #include <Parsers/ASTFunction.h>

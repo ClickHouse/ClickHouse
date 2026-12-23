@@ -230,7 +230,7 @@ public:
     }
 
     SinkToStoragePtr createSink() override { return storage->write(query, metadata_snapshot, context, async_insert); }
-    void commit() override {}
+    void commit(const QuerySnapshotPtr & /*snapshot*/) override {}
 
 private:
     const StoragePtr storage;
@@ -440,6 +440,22 @@ StorageID IStorage::getStorageID() const
 {
     std::lock_guard lock(id_mutex);
     return storage_id;
+}
+
+NamesAndTypesList IStorage::removeUnreadableColumns(NamesAndTypesList columns, const ContextPtr & query_context) const
+{
+    const auto unreadable = getUnreadableColumns(query_context);
+    if (unreadable.empty())
+        return columns;
+
+    NamesAndTypesList readable;
+    for (const auto & column : columns)
+        if (!unreadable.contains(column.getNameInStorage()))
+            readable.push_back(column);
+
+    if (readable.empty())
+        return columns;
+    return readable;
 }
 
 bool IStorage::supportsSampling() const

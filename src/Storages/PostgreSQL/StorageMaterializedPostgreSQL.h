@@ -179,7 +179,7 @@ public:
 
 private:
     static boost::intrusive_ptr<ASTColumnDeclaration> getMaterializedColumnsDeclaration(
-            String name, String type, UInt64 default_value);
+            String name, const String & type, UInt64 default_value);
 
     static VirtualColumnsDescription createVirtuals();
 
@@ -211,6 +211,9 @@ private:
     /// Save nested storageID to be able to fetch it. It is set once nested is created and will be
     /// updated only when nested is reloaded or renamed.
     std::optional<StorageID> nested_table_id;
+    /// The nested table with its UUID, found by the first attempt of `dropInnerTableIfAny` (empty if there was none),
+    /// so that a later attempt does not drop another table that took its name.
+    std::optional<StorageID> nested_table_id_to_drop TSA_GUARDED_BY(replication_handler_mutex);
 
     /// Needed only for the case of single MaterializedPostgreSQL storage - in order to make
     /// delayed storage forwarding into replication handler.
