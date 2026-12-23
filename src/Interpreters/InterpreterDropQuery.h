@@ -13,6 +13,7 @@ namespace DB
 class Context;
 using DatabaseAndTable = std::pair<DatabasePtr, StoragePtr>;
 class AccessRightsElements;
+class ASTCreateQuery;
 
 /** Allow to either drop table with all its data (DROP),
   * or remove information about table (just forget) from server (DETACH),
@@ -65,6 +66,16 @@ private:
     BlockIO executeToTableImpl(
         const ContextPtr & context_, ASTDropQuery & query, DatabasePtr & db, UUID & uuid_to_wait,
         const std::unordered_set<String> * tables_left_to_drop = nullptr);
+    BlockIO executeToTableFailedToLoad(
+        const ContextPtr & context_,
+        const ASTDropQuery & query,
+        const DatabasePtr & database,
+        const ASTCreateQuery & create,
+        DatabasePtr & db,
+        UUID & uuid_to_wait);
+
+    /// The `ignore_drop_queries_probability` testing knob.
+    [[nodiscard]] bool isDropIgnoredRandomly(const ASTDropQuery & query, bool is_drop_or_detach_database) const;
 
     static void waitForTableToBeActuallyDroppedOrDetached(const ASTDropQuery & query, const DatabasePtr & db, const UUID & uuid_to_wait, ContextPtr context_);
 
