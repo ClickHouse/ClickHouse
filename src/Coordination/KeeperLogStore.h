@@ -56,8 +56,8 @@ public:
     /// Term if the index
     uint64_t term_at(uint64_t index) override;
 
-    /// Serialize entries in interval [index, index + cnt)
-    nuraft::ptr<nuraft::buffer> pack(uint64_t index, int32_t cnt) override;
+    /// Serialize entries in interval [index, index + cnt). Throws if the log does not have all of them.
+    nuraft::ptr<nuraft::buffer> pack(uint64_t index, int32_t cnt) override TSA_NO_THREAD_SAFETY_ANALYSIS;
 
     /// Apply serialized entries starting from index
     void apply_pack(uint64_t index, nuraft::buffer & pack) override;

@@ -5236,33 +5236,27 @@ LogEntryPtr Changelog::getLatestConfigChange() const
     return entry_storage.getLatestConfigChange();
 }
 
-nuraft::ptr<nuraft::buffer> Changelog::serializeEntriesToBuffer(uint64_t index, int32_t count)
+BufferPtr Changelog::serializeEntriesToBuffer(const LogEntries & entries)
 {
-    std::vector<nuraft::ptr<nuraft::buffer>> returned_logs;
-    returned_logs.reserve(count);
+    /// The same bytes as from `nuraft::log_entry::serialize`, which also rewinds the payload buffer. Other threads
+    /// use the buffers of entries from `latest_logs_cache`, so they are only read here.
+    constexpr size_t entry_header_size = sizeof(nuraft::ulong) + sizeof(nuraft::byte);
 
-    uint64_t size_total = 0;
-    for (uint64_t i = index; i < index + count; ++i)
+    size_t total_size = sizeof(int32_t);
+    for (const auto & entry : entries)
+        total_size += sizeof(int32_t) + entry_header_size + entry->get_buf().size();
+
+    auto buffer = nuraft::buffer::alloc(total_size);
+    buffer->put(static_cast<int32_t>(entries.size()));
+    for (const auto & entry : entries)
     {
-        auto entry = entry_storage.getEntry(i);
-        if (entry == nullptr)
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Don't have log entry {}", i);
-
-        nuraft::ptr<nuraft::buffer> buf = entry->serialize();
-        size_total += buf->size();
-        returned_logs.push_back(std::move(buf));
+        const auto & payload = entry->get_buf();
+        buffer->put(static_cast<int32_t>(entry_header_size + payload.size()));
+        buffer->put(entry->get_term());
+        buffer->put(static_cast<nuraft::byte>(entry->get_val_type()));
+        buffer->put_raw(payload.data_begin(), payload.size());
     }
-
-    nuraft::ptr<nuraft::buffer> buf_out = nuraft::buffer::alloc(sizeof(int32_t) + count * sizeof(int32_t) + size_total);
-    buf_out->pos(0);
-    buf_out->put(count);
-
-    for (auto & entry : returned_logs)
-    {
-        buf_out->put(static_cast<int32_t>(entry->size()));
-        buf_out->put(*entry);
-    }
-    return buf_out;
+    return buffer;
 }
 
 void Changelog::applyEntriesFromBuffer(uint64_t index, nuraft::buffer & buffer)

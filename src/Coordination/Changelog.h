@@ -729,8 +729,8 @@ public:
     /// Return entry at position index
     LogEntryPtr entryAt(uint64_t index) const;
 
-    /// Serialize entries from index into buffer
-    BufferPtr serializeEntriesToBuffer(uint64_t index, int32_t count);
+    /// Serialize entries into the buffer that `applyEntriesFromBuffer` reads
+    static BufferPtr serializeEntriesToBuffer(const LogEntries & entries);
 
     /// Apply entries from buffer overriding existing entries
     void applyEntriesFromBuffer(uint64_t index, nuraft::buffer & buffer);

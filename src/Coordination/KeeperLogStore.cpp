@@ -18,6 +18,12 @@ namespace ProfileEvents
 
 namespace DB
 {
+namespace ErrorCodes
+{
+    extern const int LOGICAL_ERROR;
+    extern const int RAFT_ERROR;
+}
+
 namespace FailPoints
 {
     extern const char keeper_changelog_read_plan_resolved[];
@@ -183,9 +189,44 @@ uint64_t KeeperLogStore::term_at(uint64_t index)
 
 nuraft::ptr<nuraft::buffer> KeeperLogStore::pack(uint64_t index, int32_t cnt)
 {
-    /// Exclusive: serializeEntriesToBuffer -> getEntry may mutate LogEntryStorage::first_log_entry.
-    ProfiledExclusiveLock lock(changelog_lock, ProfileEvents::KeeperChangelogLockWaitMicroseconds);
-    return changelog.serializeEntriesToBuffer(index, cnt);
+    const uint64_t end = index + cnt;
+
+    /// NuRaft uses the result without a check, so this returns a pack or throws. If a `write_at` made the plan stale,
+    /// try again with a new plan.
+    while (true)
+    {
+        LogReadPlan plan;
+        {
+            ProfiledSharedLock lock(changelog_lock, ProfileEvents::KeeperChangelogLockWaitMicroseconds);
+            /// A `write_at` can truncate the range. `getReadPlan` would report that as a broken log.
+            if (end > changelog.getNextEntryIndex())
+                throw Exception(
+                    ErrorCodes::RAFT_ERROR,
+                    "Cannot pack log entries [{}, {}): the next log index is {}",
+                    index,
+                    end,
+                    changelog.getNextEntryIndex());
+            plan = changelog.getReadPlan(index, end, /*max_size_bytes=*/0);
+        }
+        FailPointInjection::pauseFailPoint(FailPoints::keeper_changelog_read_plan_resolved);
+
+        if (auto entries = changelog.executeReadPlan(plan))
+        {
+            if (entries->size() != static_cast<size_t>(cnt))
+                throw Exception(ErrorCodes::LOGICAL_ERROR, "Read {} log entries of [{}, {})", entries->size(), index, end);
+            return Changelog::serializeEntriesToBuffer(*entries);
+        }
+
+        /// `write_at` removes files before it changes the epoch. The lock waits until it is finished.
+        ProfiledSharedLock lock(changelog_lock, ProfileEvents::KeeperChangelogLockWaitMicroseconds);
+        if (plan.epoch == changelog.currentTruncationEpoch())
+            throw Exception(
+                ErrorCodes::RAFT_ERROR,
+                "Cannot pack log entries [{}, {}): they are compacted, the first log index is {}",
+                index,
+                end,
+                changelog.getStartIndex());
+    }
 }
 
 bool KeeperLogStore::compact(uint64_t last_log_index)
