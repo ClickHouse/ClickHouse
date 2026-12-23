@@ -587,10 +587,10 @@ void windowizeImpl(ASTPtr & ast, const ASTs & partition, bool ordered)
             definition->children.push_back(definition->order_by);
 
             definition->frame_is_default = false;
-            definition->frame_type = WindowFrame::FrameType::ROWS;
-            definition->frame_begin_type = WindowFrame::BoundaryType::Unbounded;
+            definition->frame_type = WindowFrameType::ROWS;
+            definition->frame_begin_type = WindowFrameBoundaryType::Unbounded;
             definition->frame_begin_preceding = true;
-            definition->frame_end_type = WindowFrame::BoundaryType::Unbounded;
+            definition->frame_end_type = WindowFrameBoundaryType::Unbounded;
             definition->frame_end_preceding = false;
         }
         function->setIsWindowFunction(true);
@@ -962,27 +962,27 @@ ASTPtr QCompiler::makeWindowFunction(const String & function, ASTs args, QScope 
     definition->children.push_back(definition->order_by);
 
     definition->frame_is_default = false;
-    definition->frame_type = WindowFrame::FrameType::ROWS;
+    definition->frame_type = WindowFrameType::ROWS;
     if (preceding)
     {
         if (*preceding == 0)
-            definition->frame_begin_type = WindowFrame::BoundaryType::Current;
+            definition->frame_begin_type = WindowFrameBoundaryType::Current;
         else
         {
-            definition->frame_begin_type = WindowFrame::BoundaryType::Offset;
+            definition->frame_begin_type = WindowFrameBoundaryType::Offset;
             definition->frame_begin_offset = makeLiteral(Field(*preceding));
             definition->children.push_back(definition->frame_begin_offset);
         }
     }
     else
-        definition->frame_begin_type = WindowFrame::BoundaryType::Unbounded;
+        definition->frame_begin_type = WindowFrameBoundaryType::Unbounded;
     definition->frame_begin_preceding = true;
 
     if (following == 0)
-        definition->frame_end_type = WindowFrame::BoundaryType::Current;
+        definition->frame_end_type = WindowFrameBoundaryType::Current;
     else
     {
-        definition->frame_end_type = WindowFrame::BoundaryType::Offset;
+        definition->frame_end_type = WindowFrameBoundaryType::Offset;
         definition->frame_end_offset = makeLiteral(Field(following));
         definition->children.push_back(definition->frame_end_offset);
     }

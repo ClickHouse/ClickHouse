@@ -892,7 +892,7 @@ ASTPtr ClientBase::parseQuery(const char *& pos, const char * end, const Setting
             /// the caller then skips the whole (possibly multiline) q query and continues with the next one.
             if (ignore_error)
             {
-                error_stream << "Exception on client:" << std::endl << getExceptionMessage(e, print_stack_trace, true) << std::endl << std::endl;
+                error_stream << "Exception on client:\n" << getExceptionMessage(e, print_stack_trace, true) << "\n\n" << flush;
                 client_exception.reset(e.clone());
                 return nullptr;
             }
