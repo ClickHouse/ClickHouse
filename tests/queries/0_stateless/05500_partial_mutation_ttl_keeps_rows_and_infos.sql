@@ -240,3 +240,20 @@ SYSTEM FLUSH LOGS part_log;
 SELECT 'partial', table, ProfileEvents['MutationSomePartColumns'] > 0, ProfileEvents['MutationAllPartColumns'] = 0
 FROM system.part_log WHERE event_date >= yesterday() AND database = currentDatabase() AND event_type = 'MutatePart'
 ORDER BY toUInt32(substring(table, 2));
+
+DROP TABLE t1;
+DROP TABLE t2;
+DROP TABLE t3;
+DROP TABLE t4;
+DROP TABLE t5;
+DROP TABLE t6;
+DROP TABLE t7;
+DROP TABLE t8;
+DROP TABLE t9;
+DROP TABLE t10;
+DROP TABLE t11;
+DROP TABLE t12;
+DROP TABLE t13;
+DROP TABLE t14;
+DROP TABLE t15;
+DROP TABLE t16;
