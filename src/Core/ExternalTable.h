@@ -92,7 +92,7 @@ public:
 
     /// Names of the external tables that the parts of this form upload data to. Unlike
     /// `Context::getExternalTables`, this does not include the temporary tables of the session.
-    const NameSet & getUploadedTableNames() const { return uploaded_table_names; }
+    [[nodiscard]] const NameSet & getUploadedTableNames() const { return uploaded_table_names; }
 
 private:
     const Poco::Net::NameValueCollection & params;
