@@ -61,7 +61,7 @@ drain_queued_insert()
         SELECT count()
         FROM system.asynchronous_insert_log
         WHERE event_date >= yesterday() AND event_time >= now() - 600
-          AND database = currentDatabase() AND table = '$table'
+          AND database = currentDatabase() AND table = '$table' AND query_id = '$query_id'
     "
 }
 
@@ -343,26 +343,42 @@ ${CLICKHOUSE_CLIENT} -q "DROP TABLE test_04633_kill"
 ${CLICKHOUSE_CLIENT} -q "DROP TABLE IF EXISTS test_04633_ready_race"
 ${CLICKHOUSE_CLIENT} -q "CREATE TABLE test_04633_ready_race (n UInt64) ENGINE = MergeTree ORDER BY n"
 
-RACE_ID="test_04633_race_$RANDOM"
-${CLICKHOUSE_CLIENT} --query_id="$RACE_ID" -q "
-    INSERT INTO test_04633_ready_race SELECT number FROM numbers(3)
-    SETTINGS async_insert = 1, wait_for_async_insert = 1,
-             async_insert_use_adaptive_busy_timeout = 0,
-             async_insert_busy_timeout_min_ms = 2000, async_insert_busy_timeout_max_ms = 2000,
-             max_execution_time = 1.99, timeout_overflow_mode = 'throw',
-             $PINNED_SETTINGS_SQL
-" 2>&1 | grep -m1 -o TIMEOUT_EXCEEDED
+# Under load the limit can expire before execution starts. Retry once only if the
+# log confirms that timeout. Drain each attempt before reusing or dropping the table.
+RACE_PREFIX="test_04633_race_$RANDOM"
+for attempt in 1 2; do
+    RACE_ID="${RACE_PREFIX}_${attempt}"
+    RACE_EXIT=0
+    RACE_OUT=$(${CLICKHOUSE_CLIENT} --query_id="$RACE_ID" -q "
+        INSERT INTO test_04633_ready_race SELECT number FROM numbers(3)
+        SETTINGS async_insert = 1, wait_for_async_insert = 1,
+                 async_insert_use_adaptive_busy_timeout = 0,
+                 async_insert_busy_timeout_min_ms = 2000, async_insert_busy_timeout_max_ms = 2000,
+                 max_execution_time = 1.99, timeout_overflow_mode = 'throw',
+                 $PINNED_SETTINGS_SQL
+    " 2>&1) || RACE_EXIT=$?
 
-wait_for_log_rows query_log 1 "
-    SELECT count()
-    FROM system.query_log
-    WHERE event_date >= yesterday() AND event_time >= now() - 600
-      AND current_database = currentDatabase() AND type = 'ExceptionWhileProcessing'
-      AND query_id = '$RACE_ID'
-"
-echo "$LOG_ROW_COUNT"
+    RACE_LOG="FROM system.query_log
+        WHERE event_date >= yesterday() AND event_time >= now() - 600
+          AND current_database = currentDatabase() AND type != 'QueryStart'
+          AND query_id = '$RACE_ID'"
+    wait_for_log_rows query_log 1 "SELECT count() $RACE_LOG"
+    RACE_COUNT=$LOG_ROW_COUNT
+    RACE_RESULT=$(${CLICKHOUSE_CLIENT} -q "
+        SELECT type, exception_code $RACE_LOG
+    ")
+    drain_queued_insert "$RACE_ID" test_04633_ready_race
 
-# A block queued before the limit expired may still be committed by the flush: not asserted, drained only to
-# keep the queue off a dropped table.
-drain_queued_insert "$RACE_ID" test_04633_ready_race
+    if [[ "$RACE_EXIT" -eq 0 || "$RACE_OUT" != *TIMEOUT_EXCEEDED* ]]; then
+        echo "Unexpected client result for $RACE_ID (exit $RACE_EXIT): $RACE_OUT"
+        break
+    fi
+    if [[ "$attempt" = 1 && "$RACE_RESULT" = $'ExceptionBeforeStart\t159' ]]; then
+        continue
+    fi
+    grep -m1 -o TIMEOUT_EXCEEDED <<< "$RACE_OUT"
+    echo "$RACE_COUNT"
+    [[ "$RACE_RESULT" = $'ExceptionWhileProcessing\t159' ]] || echo "Unexpected query log for $RACE_ID: $RACE_RESULT"
+    break
+done
 ${CLICKHOUSE_CLIENT} -q "DROP TABLE test_04633_ready_race"
