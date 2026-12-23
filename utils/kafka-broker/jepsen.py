@@ -217,7 +217,6 @@ def main():
     if "JEPSEN_CLASSPATH" in os.environ:
         sys.exit(inside(arguments))
     RESULTS.mkdir(parents=True, exist_ok=True)
-    os.environ["CLJ_CACHE"] = str(RESULTS / "classpath")
     classpath = subprocess.run(["clojure", "-Spath"], cwd=PROJECT, check=True, capture_output=True, text=True).stdout.strip()
     classpath = ":".join(str(PROJECT / x) for x in classpath.split(":"))
     os.execvpe("unshare", ["unshare", "--map-root-user", "--net", "--mount", sys.executable, *sys.argv], {**os.environ, "JEPSEN_CLASSPATH": classpath})
