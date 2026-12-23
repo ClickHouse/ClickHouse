@@ -22,7 +22,7 @@
 #include <Core/ServerUUID.h>
 #include <IO/WriteHelpers.h>
 #include <Interpreters/Context.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <base/sort.h>
 
 #include <Poco/Net/NetException.h>
