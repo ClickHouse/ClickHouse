@@ -216,8 +216,7 @@ private:
     MergeTreeReaderStream & getOrAddStream(const ISerialization::SubstreamPath & substream_path, const String & stream_name);
 
     void readData(
-        const NameAndTypePair & name_and_type,
-        const SerializationPtr & serialization,
+        size_t pos,
         MutableColumnPtr & column,
         size_t from_mark,
         bool continue_reading,
@@ -316,6 +315,8 @@ private:
         bool read_only_from_part = false;
         /// Read from the part and cacheable: none of the above.
         bool regular = false;
+
+        bool needs_conversion = false;
     };
     std::vector<ColumnKind> column_kinds;
     size_t num_regular_columns = 0;

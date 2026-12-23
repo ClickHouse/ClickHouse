@@ -96,7 +96,8 @@ MergeTreeReaderWide::MergeTreeReaderWide(
     try
     {
         column_kinds.resize(columns_to_read.size());
-        for (size_t i = 0; i < columns_to_read.size(); ++i)
+        auto requested = getColumns().begin();
+        for (size_t i = 0; i < columns_to_read.size(); ++i, ++requested)
         {
             /// Column was dropped by a pending mutation or invalidated. Don't read stale data;
             auto & kind = column_kinds[i];
@@ -105,6 +106,7 @@ MergeTreeReaderWide::MergeTreeReaderWide(
                 addStreams(columns_to_read[i], serializations[i], kind);
             has_columns_read_only_from_part = has_columns_read_only_from_part || kind.read_only_from_part;
             kind.regular = !kind.skipped && !kind.absent_from_part && !kind.read_only_from_part;
+            kind.needs_conversion = !columns_to_read[i].type->equals(*requested->type);
             num_regular_columns += kind.regular;
         }
 
@@ -120,7 +122,7 @@ MergeTreeReaderWide::MergeTreeReaderWide(
             for (size_t i = 0; i < columns_to_read.size(); ++i)
             {
                 const auto * strings = typeid_cast<const SerializationString *>(serializations[i].get());
-                if (!strings || !strings->usesAdaptiveSerialization() || columns_to_read[i].isSubcolumn())
+                if (!strings || !strings->usesAdaptiveSerialization() || columns_to_read[i].isSubcolumn() || column_kinds[i].needs_conversion)
                     continue;
 
                 size_t bytes = data_part_info_for_read->getColumnSize(columns_to_read[i].name).data_uncompressed;
@@ -413,8 +415,7 @@ size_t MergeTreeReaderWide::readSegmentFromDisk(
             auto & deserialize_states_cache = deserialize_states_caches[substreams_cache_name];
 
             readData(
-                column_to_read,
-                serializations[pos],
+                pos,
                 column,
                 from_mark,
                 *continue_reading,
@@ -1707,8 +1708,7 @@ void MergeTreeReaderWide::prefetchForColumn(
 
 
 void MergeTreeReaderWide::readData(
-    const NameAndTypePair & name_and_type,
-    const SerializationPtr & serialization,
+    size_t pos,
     MutableColumnPtr & column,
     size_t from_mark,
     bool continue_reading,
@@ -1716,6 +1716,8 @@ void MergeTreeReaderWide::readData(
     ISerialization::SubstreamsCache & cache,
     ISerialization::SubstreamsDeserializeStatesCache & deserialize_states_cache)
 {
+    const auto & name_and_type = columns_to_read[pos];
+    const auto & serialization = serializations[pos];
     ISerialization::DeserializeBinaryBulkSettings deserialize_settings;
     deserialize_settings.data_part_type = MergeTreeDataPartType::Wide;
     /// Only the columns whose data files are partly there (see `addStreams`) are refilled by
@@ -1820,7 +1822,10 @@ void MergeTreeReaderWide::readData(
             return mark < granularity.getMarksCountWithoutFinal() ? granularity.getMarkRows(mark) : 0;
         };
 
-        const bool direct_read = !columns_cache_reads_possible && !columns_cache_writes_possible
+        /// An `ALTER` can leave a part storing `String` while the query requests another type.
+        /// Decode those rows directly into `ColumnString`. A constant input can be folded out of
+        /// the conversion, and a replicated result can hide the offsets of a converted `Array`.
+        const bool direct_read = !column_kinds[pos].needs_conversion && !columns_cache_reads_possible && !columns_cache_writes_possible
             && num_regular_columns == columns_to_read.size()
             && !(alter_conversions && (alter_conversions->hasMutations() || alter_conversions->hasPatches()));
         const bool query_read = direct_read && caller_drops_unneeded_rows && !settings.is_merge_or_mutation;
