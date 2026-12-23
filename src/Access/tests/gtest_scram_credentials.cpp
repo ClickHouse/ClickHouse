@@ -6,6 +6,7 @@
 
 #include <Access/AccessControl.h>
 #include <Access/AccessRights.h>
+#include <Access/Authentication.h>
 #include <Access/AuthenticationData.h>
 #include <Access/Common/OneTimePassword.h>
 #include <Access/Credentials.h>
@@ -79,6 +80,15 @@ ScramSHA256Credentials clientCredentials(const String & password, const String &
         proof[i] = static_cast<char>(client_key[i] ^ client_signature[i]);
 
     return ScramSHA256Credentials("u", base64Encode(proof), auth_message, 4096, server_salt);
+}
+
+/// The server-final-message that a SCRAM-SHA-256 client which used `password` expects (RFC 5802, section 3).
+String expectedServerFinalMessage(const String & password, const ScramSHA256Credentials & credentials)
+{
+    const auto salted_password = Util::encodeScramSHA256(password, credentials.getSalt());
+    const auto server_key = hmacSHA256(salted_password, "Server Key");
+    const auto server_signature = hmacSHA256(server_key, credentials.getAuthMessage());
+    return "v=" + base64Encode(String(server_signature.begin(), server_signature.end()));
 }
 
 /// Returns 0 if the login succeeds, else the code of the exception.
@@ -161,5 +171,40 @@ TEST(ScramSHA256Credentials, PlaintextPasswordWithNulByte)
     EXPECT_EQ(login({plaintext(password)}, clientCredentials("pre", salt)), ErrorCodes::WRONG_PASSWORD);
     EXPECT_EQ(login({plaintext(password)}, clientCredentials(password, salt)), 0);
 }
+
+TEST(ScramSHA256Credentials, ServerFinalMessageOfRFC7677)
+{
+    /// The example exchange of RFC 7677, section 3.
+    const String rfc_salt = "W22ZaJ0SNY7soEsUEjb6gQ==";
+    const String auth_message = "n=user,r=rOprNGfwEbeRWgbNEkqO,"
+        "r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0,s=W22ZaJ0SNY7soEsUEjb6gQ==,i=4096,"
+        "c=biws,r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0";
+    const ScramSHA256Credentials credentials("user", "dHzbZapWIk4jUhN+Ute9ytag9zjfMHgsqmmiz7AndVQ=", auth_message, 4096, rfc_salt);
+    const String expected = "v=6rriTRBi23WpRR/wtup+mMhUZUn/dB5nLTJRsjl95G4=";
+
+    EXPECT_EQ(Authentication::computeScramServerFinalMessage(credentials, plaintext("pencil")), expected);
+    EXPECT_EQ(Authentication::computeScramServerFinalMessage(credentials, scram("pencil", rfc_salt)), expected);
+}
+
+TEST(ScramSHA256Credentials, ServerFinalMessage)
+{
+    const auto credentials = clientCredentials("p", salt);
+    const auto expected = expectedServerFinalMessage("p", credentials);
+    EXPECT_EQ(Authentication::computeScramServerFinalMessage(credentials, scram("p", salt)), expected);
+    EXPECT_EQ(Authentication::computeScramServerFinalMessage(credentials, plaintext("p")), expected);
+    EXPECT_NE(expected, expectedServerFinalMessage("q", credentials));
+}
+
+#if USE_LIBPQXX
+TEST(ScramSHA256Credentials, ServerFinalMessageOfPlaintextPasswordNormalizedWithSASLprep)
+{
+    /// The signature is derived from the form of the password that the client used.
+    const String password = "a\xC2\xAD" "b";
+    const auto credentials = clientCredentials("ab", salt);
+    const auto expected = expectedServerFinalMessage("ab", credentials);
+    EXPECT_NE(expected, expectedServerFinalMessage(password, credentials));
+    EXPECT_EQ(Authentication::computeScramServerFinalMessage(credentials, plaintext(password)), expected);
+}
+#endif
 
 #endif

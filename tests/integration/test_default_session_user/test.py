@@ -1,4 +1,6 @@
 import base64
+import hashlib
+import hmac
 import json
 import os
 import re
@@ -143,25 +145,53 @@ def recv_exact(sock, size):
 def postgres_login(port, user, password=""):
     """Log in over the PostgreSQL wire protocol and return True if the server
     accepted the credentials. Users with a plaintext password (even an empty
-    one) are asked for it with AuthenticationCleartextPassword first."""
+    one) are asked for it with a SCRAM-SHA-256 exchange first (a server built
+    before that asks with AuthenticationCleartextPassword)."""
     with socket.create_connection((node1.ip_address, port), timeout=10) as sock:
         parameters = b"user\x00" + user.encode("utf-8") + b"\x00\x00"
         body = struct.pack("!I", 196608) + parameters  # protocol version 3.0
         sock.sendall(struct.pack("!I", len(body) + 4) + body)
 
-        # 'R' + Int32 length (8) + Int32 authentication type
-        response = recv_exact(sock, 9)
-        if response[:1] != b"R":
-            return False
-        auth_type = struct.unpack("!I", response[5:9])[0]
-        if auth_type == 3:  # AuthenticationCleartextPassword
-            password_bytes = password.encode("utf-8") + b"\x00"
-            sock.sendall(b"p" + struct.pack("!I", len(password_bytes) + 4) + password_bytes)
-            response = recv_exact(sock, 9)
-            if response[:1] != b"R":
+        def read_authentication_request():
+            """The type and the data of an authentication request, or None for any other message."""
+            # 'R' + Int32 length + Int32 authentication type + data
+            header = recv_exact(sock, 5)
+            if len(header) < 5 or header[:1] != b"R":
+                return None
+            message = recv_exact(sock, struct.unpack("!I", header[1:5])[0] - 4)
+            return struct.unpack("!I", message[:4])[0], message[4:]
+
+        def send_password_message(data):
+            sock.sendall(b"p" + struct.pack("!I", len(data) + 4) + data)
+
+        request = read_authentication_request()
+        if request is not None and request[0] == 3:  # AuthenticationCleartextPassword
+            send_password_message(password.encode("utf-8") + b"\x00")
+            request = read_authentication_request()
+        elif request is not None and request[0] == 10:  # AuthenticationSASL
+            client_first_bare = "n=,r=" + base64.b64encode(os.urandom(18)).decode()
+            client_first = ("n,," + client_first_bare).encode()
+            send_password_message(b"SCRAM-SHA-256\x00" + struct.pack("!I", len(client_first)) + client_first)
+            request = read_authentication_request()
+            if request is None or request[0] != 11:  # AuthenticationSASLContinue
                 return False
-            auth_type = struct.unpack("!I", response[5:9])[0]
-        return auth_type == 0  # AuthenticationOk
+            server_first = request[1].decode()
+            attributes = dict(attribute.split("=", 1) for attribute in server_first.split(","))
+            salted_password = hashlib.pbkdf2_hmac(
+                "sha256", password.encode("utf-8"), base64.b64decode(attributes["s"]), int(attributes["i"]))
+            client_key = hmac.new(salted_password, b"Client Key", hashlib.sha256).digest()
+            client_final_without_proof = "c=biws,r=" + attributes["r"]
+            auth_message = ",".join([client_first_bare, server_first, client_final_without_proof]).encode()
+            client_signature = hmac.new(hashlib.sha256(client_key).digest(), auth_message, hashlib.sha256).digest()
+            proof = base64.b64encode(bytes(a ^ b for a, b in zip(client_key, client_signature))).decode()
+            send_password_message((client_final_without_proof + ",p=" + proof).encode())
+            request = read_authentication_request()
+            if request is not None and request[0] == 12:  # AuthenticationSASLFinal
+                server_key = hmac.new(salted_password, b"Server Key", hashlib.sha256).digest()
+                server_signature = base64.b64encode(hmac.new(server_key, auth_message, hashlib.sha256).digest())
+                assert request[1] == b"v=" + server_signature, "wrong server signature"
+                request = read_authentication_request()
+        return request is not None and request[0] == 0  # AuthenticationOk
 
 
 def session_log_count(node, type_, user, interface):
@@ -487,7 +517,7 @@ def test_postgres_anonymous_logins_disabled():
 
 def test_postgres_default_session_user_with_password():
     # A password-protected default session user on a PostgreSQL listener: the empty
-    # user name is resolved to it before authentication, so the cleartext password
+    # user name is resolved to it before authentication, so the password
     # request must still be answered with the correct password.
     assert not postgres_login(9114, "", "wrong_password")
     with assert_login_success("proto_pg_password_user", "PostgreSQL"):

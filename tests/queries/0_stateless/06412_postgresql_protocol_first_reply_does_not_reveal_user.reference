@@ -13,10 +13,11 @@ different
 --- a scram_sha256_password user shows its own salt
 same
 --- logins
-scram_sha256_password, right password: R 0
+scram_sha256_password, right password: R 12 verified, R 0
 scram_sha256_password, wrong password: E 28P01
-plaintext_password, right password: R 0
+plaintext_password, right password: R 12 verified, R 0
 plaintext_password, wrong password: E 28P01
+plaintext_password, empty password: R 12 verified, R 0
 unknown: E 28P01
 no_password, denied: E 28P01
 --- a user without a SCRAM salt of its own shows the salt that its name shows once the user is dropped

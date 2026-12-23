@@ -4,6 +4,7 @@ import base64
 import datetime
 import decimal
 import hashlib
+import hmac
 import logging
 import os
 import random
@@ -1055,16 +1056,18 @@ def _pg_raw_extended_query_session(node, backend_key=None, port=None):
                 return types
         return types
 
-    # Startup + cleartext-password auth (the 'default' user has password '123').
+    # Startup + password auth (the 'default' user has password '123').
     params = b"user\x00default\x00database\x00default\x00\x00"
     sock.sendall(struct.pack("!I", 8 + len(params)) + struct.pack("!I", 196608) + params)
     sock.settimeout(10)
-    auth = sock.recv(65536)
-    assert auth[0:1] == b"R", "expected authentication request"
-    (auth_code,) = struct.unpack("!I", auth[5:9])
+    auth_type, auth = _pg_read_message(sock)
+    assert auth_type == b"R", "expected authentication request"
+    (auth_code,) = struct.unpack("!I", auth[:4])
     if auth_code == 3:  # AuthenticationCleartextPassword
         pwd = b"123\x00"
         sock.sendall(b"p" + struct.pack("!I", 4 + len(pwd)) + pwd)
+    elif auth_code == 10:  # AuthenticationSASL
+        _pg_scram_sha256_login(sock, "123")
     read_until_ready()  # drain to the first ReadyForQuery
     return sock, read_until_ready
 
@@ -2431,6 +2434,32 @@ def test_dotnet_client(started_cluster):
     assert res == reference
 
 
+def test_dotnet_client_scram_user(started_cluster):
+    """Npgsql checks the server signature that ends a SCRAM-SHA-256 exchange."""
+    node = cluster.instances["node"]
+
+    with open(os.path.join(SCRIPT_DIR, "dotnet.reference")) as fp:
+        reference = fp.read()
+
+    node.query("DROP USER IF EXISTS dotnet_scram_user", password="123")
+    node.query(
+        "CREATE USER dotnet_scram_user IDENTIFIED WITH scram_sha256_password BY 'scram_pass'", password="123"
+    )
+    try:
+        node.query("GRANT SELECT ON *.* TO dotnet_scram_user", password="123")
+        res = started_cluster.exec_in_container(
+            started_cluster.postgresql_dotnet_client_docker_id,
+            [
+                "bash",
+                "-c",
+                f"dotnet /pg_testapp/out/testapp.dll --host {node.hostname} --port {server_port} --username dotnet_scram_user --password scram_pass",
+            ],
+        )
+        assert res == reference
+    finally:
+        node.query("DROP USER IF EXISTS dotnet_scram_user", password="123")
+
+
 def test_restricted_user_cannot_bypass_grants(started_cluster):
     """Verify that a user with limited grants can connect via PostgreSQL protocol
     (pg_type and other system views are initialized internally), but cannot
@@ -3007,6 +3036,40 @@ def _pg_read_message(sock):
     return message_type, recv_exactly(length - 4)
 
 
+def _pg_scram_sha256_login(sock, password):
+    """Answers the `AuthenticationSASL` request that was just read with a SCRAM-SHA-256 exchange for `password`,
+    checks the server signature of `AuthenticationSASLFinal`, and returns after `AuthenticationOk`."""
+
+    def send_password_message(body):
+        sock.sendall(b"p" + struct.pack("!i", 4 + len(body)) + body)
+
+    def expect_authentication(code):
+        message_type, body = _pg_read_message(sock)
+        if message_type == b"E":
+            raise AssertionError(f"the server refused the connection: {body}")
+        assert message_type == b"R" and struct.unpack("!i", body[:4])[0] == code, (message_type, body)
+        return body[4:]
+
+    client_first_bare = "n=,r=" + base64.b64encode(os.urandom(18)).decode()
+    client_first = ("n,," + client_first_bare).encode()
+    send_password_message(b"SCRAM-SHA-256\x00" + struct.pack("!i", len(client_first)) + client_first)
+    server_first = expect_authentication(11).decode()
+    attributes = dict(attribute.split("=", 1) for attribute in server_first.split(","))
+    salted_password = hashlib.pbkdf2_hmac(
+        "sha256", password.encode(), base64.b64decode(attributes["s"]), int(attributes["i"])
+    )
+    client_key = hmac.new(salted_password, b"Client Key", hashlib.sha256).digest()
+    client_final_without_proof = "c=biws,r=" + attributes["r"]
+    auth_message = ",".join([client_first_bare, server_first, client_final_without_proof]).encode()
+    client_signature = hmac.new(hashlib.sha256(client_key).digest(), auth_message, hashlib.sha256).digest()
+    proof = base64.b64encode(bytes(a ^ b for a, b in zip(client_key, client_signature))).decode()
+    send_password_message((client_final_without_proof + ",p=" + proof).encode())
+    server_key = hmac.new(salted_password, b"Server Key", hashlib.sha256).digest()
+    server_signature = base64.b64encode(hmac.new(server_key, auth_message, hashlib.sha256).digest())
+    assert expect_authentication(12) == b"v=" + server_signature, "wrong server signature"
+    expect_authentication(0)
+
+
 def _pg_read_until(sock, wanted_type):
     """Reads messages until one of `wanted_type` arrives, returning the bodies seen along the way."""
     seen = {}
@@ -3028,10 +3091,12 @@ def _pg_connect_raw(node, user, password, database):
         message_type, body = _pg_read_message(sock)
         if message_type == b"R":
             (authentication_type,) = struct.unpack("!i", body[:4])
-            # 0 is `AuthenticationOk`, 3 asks for the password in cleartext.
+            # 0 is `AuthenticationOk`, 3 asks for the password in cleartext, 10 for a SCRAM-SHA-256 exchange.
             if authentication_type == 3:
                 message = password.encode() + b"\x00"
                 sock.sendall(b"p" + struct.pack("!i", 4 + len(message)) + message)
+            elif authentication_type == 10:
+                _pg_scram_sha256_login(sock, password)
             elif authentication_type != 0:
                 raise AssertionError(
                     f"unexpected authentication request {authentication_type}"

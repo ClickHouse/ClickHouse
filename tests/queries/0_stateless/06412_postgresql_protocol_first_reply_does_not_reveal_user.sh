@@ -13,6 +13,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 UNKNOWN_A="pg_unknown_a_${CLICKHOUSE_DATABASE}"
 UNKNOWN_B="pg_unknown_b_${CLICKHOUSE_DATABASE}"
 USER_PLAINTEXT="pg_plaintext_${CLICKHOUSE_DATABASE}"
+USER_PLAINTEXT_EMPTY="pg_plaintext_empty_${CLICKHOUSE_DATABASE}"
 USER_SCRAM="pg_scram_${CLICKHOUSE_DATABASE}"
 USER_SHA256="pg_sha256_${CLICKHOUSE_DATABASE}"
 USER_TWO_SCRAM="pg_two_scram_${CLICKHOUSE_DATABASE}"
@@ -24,11 +25,12 @@ SCRAM_HASH=$(python3 -c "import base64, hashlib; print(hashlib.pbkdf2_hmac('sha2
 
 function drop_users()
 {
-    $CLICKHOUSE_CLIENT --query "DROP USER IF EXISTS ${USER_PLAINTEXT}, ${USER_SCRAM}, ${USER_SHA256}, ${USER_TWO_SCRAM}, ${USER_NO_PASSWORD}, ${USER_NO_PASSWORD_DENIED}"
+    $CLICKHOUSE_CLIENT --query "DROP USER IF EXISTS ${USER_PLAINTEXT}, ${USER_PLAINTEXT_EMPTY}, ${USER_SCRAM}, ${USER_SHA256}, ${USER_TWO_SCRAM}, ${USER_NO_PASSWORD}, ${USER_NO_PASSWORD_DENIED}"
 }
 
 drop_users
 $CLICKHOUSE_CLIENT --query "CREATE USER ${USER_PLAINTEXT} HOST IP '127.0.0.1' IDENTIFIED WITH plaintext_password BY 'plain_pass'"
+$CLICKHOUSE_CLIENT --query "CREATE USER ${USER_PLAINTEXT_EMPTY} HOST IP '127.0.0.1' IDENTIFIED WITH plaintext_password BY ''"
 $CLICKHOUSE_CLIENT --query "CREATE USER ${USER_SCRAM} HOST IP '127.0.0.1' IDENTIFIED WITH scram_sha256_hash BY '${SCRAM_HASH}' SALT '${SCRAM_SALT}'"
 $CLICKHOUSE_CLIENT --query "CREATE USER ${USER_SHA256} HOST IP '127.0.0.1' IDENTIFIED WITH sha256_password BY 'sha_pass'"
 $CLICKHOUSE_CLIENT --query "CREATE USER ${USER_TWO_SCRAM} HOST IP '127.0.0.1' IDENTIFIED WITH scram_sha256_password BY 'p', scram_sha256_password BY 'q'"
@@ -114,7 +116,8 @@ def probe(user):
 
 
 def login(user, password):
-    """The backend message after the final client message of a SCRAM exchange."""
+    """The backend messages after the final client message of a SCRAM exchange. The server signature of
+    `AuthenticationSASLFinal` is checked against the one computed from the password."""
     sock = connect(user)
     message = read_message(sock)
     if describe(message) != "R 10":
@@ -129,9 +132,16 @@ def login(user, password):
     signature = hmac.new(hashlib.sha256(client_key).digest(), auth_message, hashlib.sha256).digest()
     proof = base64.b64encode(bytes(a ^ b for a, b in zip(client_key, signature))).decode()
     send_password_message(sock, (client_final_without_proof + ",p=" + proof).encode())
-    reply = describe(read_message(sock))
+    replies = []
+    message = read_message(sock)
+    if describe(message) == "R 12":
+        server_key = hmac.new(salted_password, b"Server Key", hashlib.sha256).digest()
+        server_signature = base64.b64encode(hmac.new(server_key, auth_message, hashlib.sha256).digest())
+        replies.append("R 12 verified" if message[1][4:] == b"v=" + server_signature else "R 12 wrong signature")
+        message = read_message(sock)
+    replies.append(describe(message))
     sock.close()
-    return reply
+    return ", ".join(replies)
 
 
 command = sys.argv[1]
@@ -180,6 +190,7 @@ run_client login "scram_sha256_password, right password" "${USER_SCRAM}" "scram_
 run_client login "scram_sha256_password, wrong password" "${USER_SCRAM}" "wrong"
 run_client login "plaintext_password, right password" "${USER_PLAINTEXT}" "plain_pass"
 run_client login "plaintext_password, wrong password" "${USER_PLAINTEXT}" "wrong"
+run_client login "plaintext_password, empty password" "${USER_PLAINTEXT_EMPTY}" ""
 run_client login "unknown" "${UNKNOWN_A}" "plain_pass"
 run_client login "no_password, denied" "${USER_NO_PASSWORD_DENIED}" "x"
 
