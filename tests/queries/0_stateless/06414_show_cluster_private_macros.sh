@@ -13,7 +13,7 @@ $CLICKHOUSE_CLIENT -q "DROP USER IF EXISTS $user_name; CREATE USER $user_name"
 function show_cluster()
 {
     $CLICKHOUSE_CLIENT --user "$user_name" --send_logs_level debug -q "SHOW CLUSTER '$1'" 2>&1 \
-        | grep -o -E "Hello, world!|WHERE cluster = '[^']*'|No macro '[^']*'" | sort -u
+        | grep -o -E "Hello, world!|WHERE cluster = '[^']*'|not in the server setting" | sort -u
 }
 
 echo "--- no grant on system.macros"

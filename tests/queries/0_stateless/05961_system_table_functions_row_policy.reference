@@ -10,7 +10,7 @@ ACCESS_DENIED: row policy
 ACCESS_DENIED: row policy
 ACCESS_DENIED: row policy
 0
-ACCESS_DENIED: row policy
+ACCESS_DENIED: not enough privileges
 
 --- grant, selective row policy
 ACCESS_DENIED: row policy

@@ -1,5 +1,7 @@
 #include <Access/Common/AccessRightsElement.h>
 #include <Access/ContextAccess.h>
+#include <Access/EnabledRowPolicies.h>
+#include <Common/Macros.h>
 #include <Common/OpenTelemetryTraceContext.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypesNumber.h>
@@ -45,9 +47,60 @@ namespace Setting
 
 namespace ErrorCodes
 {
+extern const int CLUSTER_DOESNT_EXIST;
 extern const int NOT_IMPLEMENTED;
 extern const int QUERY_IS_PROHIBITED;
 extern const int LOGICAL_ERROR;
+}
+
+
+std::optional<String> tryExpandReadableMacros(const String & str, const ContextPtr & context)
+{
+    if (!str.contains('{'))
+        return str;
+
+    auto access = context->getAccess();
+    auto row_policy_filter = access->getRowPolicyFilter(DatabaseCatalog::SYSTEM_DATABASE, "macros", RowPolicyFilterType::SELECT_FILTER);
+    if (row_policy_filter && !row_policy_filter->isAlwaysTrue())
+        return {};
+
+    auto macros = context->getMacros();
+    if (access->isSelectGrantedWithoutPublicSystemTables("macros", {"macro", "substitution"}))
+        return macros->expand(str);
+
+    auto public_macros = macros->getMacroMap();
+    std::erase_if(public_macros, [&](const auto & macro) { return !macros->isPublic(macro.first); });
+
+    Macros::MacroExpansionInfo info;
+    info.ignore_unknown = true;
+    auto expanded = Macros(std::move(public_macros)).expand(str, info);
+    if (info.has_unknown)
+        return {};
+    return expanded;
+}
+
+
+ClusterPtr getClusterExpandingMacros(String & cluster_name, const ContextPtr & context)
+{
+    String expanded;
+    try
+    {
+        expanded = context->getMacros()->expand(cluster_name);
+    }
+    catch (const Exception & e)
+    {
+        /// The error can contain the value of a macro. If the user can read it, this throws the same error.
+        tryExpandReadableMacros(cluster_name, context);
+        throw Exception(e.code(), "Cannot expand the macros in the cluster name '{}'", cluster_name);
+    }
+
+    auto cluster = context->tryGetCluster(expanded);
+    if (!cluster)
+        throw Exception(ErrorCodes::CLUSTER_DOESNT_EXIST, "Requested cluster '{}' not found",
+            tryExpandReadableMacros(cluster_name, context).value_or(cluster_name));
+
+    cluster_name = std::move(expanded);
+    return cluster;
 }
 
 
@@ -209,10 +262,7 @@ BlockIO executeDDLQueryOnCluster(const ASTPtr & query_ptr_, ContextPtr context, 
 
     ClusterPtr cluster = params.cluster;
     if (!cluster)
-    {
-        query->cluster = context->getMacros()->expand(query->cluster);
-        cluster = context->getCluster(query->cluster);
-    }
+        cluster = getClusterExpandingMacros(query->cluster, context);
 
     span.addAttribute("clickhouse.cluster", query->cluster);
 

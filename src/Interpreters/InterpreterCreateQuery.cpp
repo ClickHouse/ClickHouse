@@ -24,7 +24,6 @@
 #include <Parsers/stripQuerySettings.h>
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
-#include <Common/Macros.h>
 #include <Common/PoolId.h>
 #include <Common/SipHash.h>
 #include <Common/StringUtils.h>
@@ -4920,7 +4919,8 @@ void InterpreterCreateQuery::prepareOnClusterQuery(ASTCreateQuery & create, Cont
 
     /// The initiator normalizes the query with its own default database, which differs between the replicas
     /// of a cross-replication cluster.
-    if (create.table && local_context->getCluster(local_context->getMacros()->expand(cluster_name))->maybeCrossReplication())
+    String expanded_cluster_name = cluster_name;
+    if (create.table && getClusterExpandingMacros(expanded_cluster_name, local_context)->maybeCrossReplication())
         throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                         "CREATE of a table, view or dictionary ON CLUSTER is not supported for a cross-replication cluster. "
                         "Run the CREATE query on each host instead");
