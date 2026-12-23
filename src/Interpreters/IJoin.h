@@ -222,6 +222,8 @@ public:
 
     /** Set/Get totals for right table
       * Keep "totals" (separate part of dataset, see WITH TOTALS) to use later.
+      * A right side with totals has one build stream, which sets them once before the build phase finishes, so they need
+      * no lock.
       */
     virtual void setTotals(const Block & block) { totals = block; }
     [[nodiscard]] virtual const Block & getTotals() const { return totals; }
@@ -324,18 +326,19 @@ public:
 
     /// A join with build steps inserts its stored right blocks on the build streams after the right input ends.
     /// `hasBuildSteps` is read once, when the pipeline is built, and must not change afterwards.
-    /// With several build streams, each stream calls `onBuildStreamInputFinished` with its own number when its right input
+    /// With several build streams, each stream calls `onBuildStreamInputFinished` when its right input
     /// ends. `JoinBuildCoordinatorTransform` calls `beginNextBuildStep` once every stream has returned from
     /// `onBuildStreamInputFinished` and every stream of the previous step has returned from `runBuildStep`. It returns 0 when
     /// the steps are done, else how many streams call `runBuildStep` next. A count above the number of build streams is
     /// clamped to it. Streams `0` to `count - 1` then call `runBuildStep` with their own number, possibly at the same time,
     /// so a step must not wait for another one. `spill` can run during any of these calls.
-    virtual void onBuildStreamInputFinished(size_t /*stream*/) { }
+    /// `onBuildStreamInputFinished` runs in `prepare`, so it may only publish progress.
+    virtual void onBuildStreamInputFinished() { }
     [[nodiscard]] virtual bool hasBuildSteps() const { return false; }
     [[nodiscard]] virtual size_t beginNextBuildStep() { return 0; }
     virtual void runBuildStep(size_t /*stream*/) { }
     /// Called once, instead of the next `beginNextBuildStep`, when the build stops early. It can come before the first
-    /// `beginNextBuildStep`, while other streams still add right blocks. It waits only for the `runBuildStep` calls that run.
+    /// `beginNextBuildStep`, while other streams still add right blocks. It waits only for the calls that already run.
     /// A `runBuildStep` of the open step can still start after it and must then return at once, and some streams of that
     /// step never call `runBuildStep`. It is not called on executor cancellation.
     virtual void cancelBuildSteps() { }

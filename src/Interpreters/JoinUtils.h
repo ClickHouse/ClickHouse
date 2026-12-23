@@ -3,11 +3,9 @@
 #include <Columns/ColumnsNumber.h>
 #include <Columns/IColumn.h>
 #include <Common/HashTable/Hash.h>
-#include <Common/PODArray.h>
 #include <Core/Block_fwd.h>
 #include <Core/Joins.h>
 #include <Interpreters/IJoin.h>
-#include <base/FnTraits.h>
 
 #include <optional>
 
@@ -82,6 +80,7 @@ public:
         return kind == Kind::Unknown ? assert_cast<const ColumnUInt8 &>(*column).getData().data() : nullptr;
     }
 
+    [[nodiscard]] const ColumnPtr & getColumn() const { return column; }
     [[nodiscard]] Kind getKind() const { return kind; }
 
 private:
@@ -135,13 +134,10 @@ void convertColumnsToNullable(MutableColumns & mutable_columns, size_t starting_
 void removeColumnNullability(ColumnWithTypeAndName & column);
 void changeColumnRepresentation(const ColumnPtr & src_column, ColumnPtr & dst_column);
 ColumnPtr emptyNotNullableClone(const ColumnPtr & column);
-ColumnPtr materializeColumn(const Block & block, const String & name);
-Columns materializeColumns(const Block & block, const Names & names);
-/// Like materializeColumns, but keeps LowCardinality columns as-is (only removes Const/Sparse). Used
-/// for the probe side of single-LowCardinality-column joins, whose key getter consumes the dictionary.
-Columns materializeColumnsKeepLowCardinality(const Block & block, const Names & names);
-ColumnRawPtrs materializeColumnsInplace(Block & block, const Names & names);
-ColumnRawPtrs getRawPointers(const Columns & columns);
+/// The key column that the join hash tables read, the same on the build and the probe side: full, without special
+/// representations or `LowCardinality` (with `keep_low_cardinality` only `LowCardinality(Nullable(T))` is expanded),
+/// and with `-0.` replaced by `0.`.
+ColumnPtr prepareJoinKey(const ColumnPtr & column, bool keep_low_cardinality);
 void restoreLowCardinalityInplace(Block & block, const Names & lowcard_keys);
 
 ColumnRawPtrs extractKeysForJoin(const Block & block_keys, const Names & key_names_right);
@@ -193,33 +189,20 @@ void splitAdditionalColumns(const Names & key_names, const Block & sample_block,
 
 void changeLowCardinalityInplace(ColumnWithTypeAndName & column);
 
-template <Fn<size_t(size_t)> Sharder>
-IColumn::Selector hashToSelector(PaddedSpan<const UInt32> hashes, Sharder sharder)
-{
-    size_t num_rows = hashes.size();
+/// The bucket among `std::bit_floor(max_buckets)` that every row of `block` hashes to, if all rows agree. `block` has rows.
+std::optional<size_t> singleScatterBucket(const Strings & key_columns_names, const Block & block, size_t max_buckets);
 
-    IColumn::Selector selector(num_rows);
-    for (size_t i = 0; i < num_rows; ++i)
-        selector[i] = sharder(intHashCRC32(hashes[i]));
-    return selector;
-}
-
-/// The hash by which `scatterBlockByHash` shards the rows of `block`, if all of them have the same one. `block` has rows.
-std::optional<UInt32> oneScatterHash(const Strings & key_columns_names, const Block & block);
-
-/// `oneScatterHash` of the rows that `scatterBlockByHash` puts in shard `shard`, if it has rows.
-struct ShardHash
+/// `singleScatterBucket` of the rows that `scatterBlockByHash` puts in shard `shard`, if it has rows.
+struct ShardDestination
 {
     size_t shard = 0;
-    std::optional<UInt32> hash;
+    size_t max_buckets = 0;
+    std::optional<size_t> bucket;
 };
 
-Blocks scatterBlockByHash(const Strings & key_columns_names, const Block & block, size_t num_shards);
-/// Releases each column of `block` once it is scattered, which frees it if `block` held the last reference.
-/// With one shard, the result is `block` itself. With `shard_hash`, also sets its `hash`.
-Blocks scatterBlockByHash(const Strings & key_columns_names, Block && block, size_t num_shards, ShardHash * shard_hash = nullptr);
-Blocks scatterBlockByHash(const Strings & key_columns_names, const Blocks & blocks, size_t num_shards);
-Blocks scatterBlockByHash(const Strings & key_columns_names, const BlocksList & blocks, size_t num_shards);
+/// `num_shards` is a power of two. Releases each column once scattered if `block` held the last reference. With
+/// `destination`, also sets its `bucket`.
+Blocks scatterBlockByHash(const Strings & key_columns_names, Block block, size_t num_shards, ShardDestination * destination = nullptr);
 
 constexpr bool hasNonJoinedBlocks(JoinKind kind, JoinStrictness strictness)
 {

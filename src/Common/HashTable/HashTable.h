@@ -951,6 +951,11 @@ protected:
             if (new_grower.bufSize() <= old_size)
                 return;
         }
+        else if constexpr (requires { new_grower.tryIncreaseSize(); })
+        {
+            if (!new_grower.tryIncreaseSize())
+                return;
+        }
         else
             new_grower.increaseSize();
 
@@ -1483,9 +1488,6 @@ protected:
 
         if (unlikely(grower.overflow(m_size)))
         {
-            if constexpr (requires { grower.refuseGrowthIfDisabled(); })
-                if (grower.refuseGrowthIfDisabled())
-                    return;
             try
             {
                 resize();
@@ -1542,9 +1544,6 @@ protected:
 
         if (unlikely(grower.overflow(m_size)))
         {
-            if constexpr (requires { grower.refuseGrowthIfDisabled(); })
-                if (grower.refuseGrowthIfDisabled())
-                    return;
             try
             {
                 resize();
@@ -1954,7 +1953,6 @@ public:
 
     /// For a grower that keeps state of its own, see `JoinHashTableGrower`.
     Grower & getGrower() noexcept { return grower; }
-    [[nodiscard]] const Grower & getGrower() const noexcept { return grower; }
 
     /// Grows the buffer to `buf_size` cells, a power of two, if it has fewer, and switches it to the Robin Hood mode if
     /// `robin_hood`. Then lets the table fill up to `max_fill_percent` of its cells before an insert grows it. The calling

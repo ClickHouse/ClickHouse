@@ -132,8 +132,7 @@ private:
     /// The size of an allocation can come from the data, so it is rejected instead of wrapping around.
     [[noreturn]] static void throwTooLargeAllocation(size_t size);
 
-    /// Add next contiguous MemoryChunk of memory with size not less than specified.
-    void NO_INLINE addMemoryChunk(size_t min_size, size_t alignment = 0)
+    [[nodiscard]] size_t nextChunkSize(size_t min_size, size_t alignment) const
     {
         /// The alignment and the padding added here, and the rounding inside `nextSize`, would wrap
         /// around for a size close to the maximum of `size_t`, and then a chunk smaller than the
@@ -143,7 +142,13 @@ private:
         if (min_size > MAX_ALLOCATION_SIZE - alignment - pad_right - linear_growth_threshold - page_size)
             throwTooLargeAllocation(min_size);
 
-        size_t next_size = nextSize(min_size + alignment + pad_right);
+        return nextSize(min_size + alignment + pad_right);
+    }
+
+    /// Add next contiguous MemoryChunk of memory with size not less than specified.
+    void NO_INLINE addMemoryChunk(size_t min_size, size_t alignment = 0)
+    {
+        const size_t next_size = nextChunkSize(min_size, alignment);
         if (head.empty())
         {
             head = MemoryChunk(next_size);
@@ -249,6 +254,16 @@ public:
 
             addMemoryChunk(size, alignment);
         } while (true);
+    }
+
+    /// How much `allocatedBytes` would grow on the next `alloc` or `alignedAlloc`.
+    [[nodiscard]] size_t allocationGrowth(size_t size, size_t alignment = 0) const
+    {
+        void * pos = head.pos;
+        size_t space = head.remaining();
+        if (!head.empty() && size <= space && (!alignment || std::align(alignment, size, pos, space)))
+            return 0;
+        return nextChunkSize(size, alignment);
     }
 
     template <typename T>

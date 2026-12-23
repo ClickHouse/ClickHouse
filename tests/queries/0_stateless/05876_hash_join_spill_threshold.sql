@@ -11,65 +11,50 @@ SET max_bytes_ratio_before_external_join = 0;
 SET collect_hash_table_stats_during_joins = 0;
 SET query_plan_join_swap_table = 'false';
 
-SELECT 'serial fits', count(), sum(r.v)
+-- Keep the two inputs identical when varying the layout, threshold and stream count.
+CREATE VIEW threshold_rows AS SELECT r.v AS v
 FROM (SELECT number AS k FROM numbers(1000000)) AS l
-INNER JOIN (SELECT number AS k, number * 3 AS v FROM numbers(1000000)) AS r ON l.k = r.k
+INNER JOIN (SELECT number AS k, number * 3 AS v FROM numbers(1000000)) AS r ON l.k = r.k;
+
+SELECT 'serial fits', count(), sum(v) FROM threshold_rows
 SETTINGS hash_join_layout = 'serial', max_threads = 4, max_bytes_before_external_join = 110000000, log_comment = 'spill_at_threshold_serial_fits';
 
-SELECT 'serial spills', count(), sum(r.v)
-FROM (SELECT number AS k FROM numbers(1000000)) AS l
-INNER JOIN (SELECT number AS k, number * 3 AS v FROM numbers(1000000)) AS r ON l.k = r.k
+SELECT 'serial spills', count(), sum(v) FROM threshold_rows
 SETTINGS hash_join_layout = 'serial', max_threads = 4, max_bytes_before_external_join = 30000000, log_comment = 'spill_at_threshold_serial_spills';
 
 -- 20% above what the right side needs: the join switches only at its threshold, so it stays in memory.
-SELECT 'serial fits near the threshold', count(), sum(r.v)
-FROM (SELECT number AS k FROM numbers(1000000)) AS l
-INNER JOIN (SELECT number AS k, number * 3 AS v FROM numbers(1000000)) AS r ON l.k = r.k
+SELECT 'serial fits near the threshold', count(), sum(v) FROM threshold_rows
 SETTINGS hash_join_layout = 'serial', max_threads = 4, max_bytes_before_external_join = 60000000, log_comment = 'spill_at_threshold_serial_fits_near';
 
-SELECT 'parallel fits', count(), sum(r.v)
-FROM (SELECT number AS k FROM numbers(1000000)) AS l
-INNER JOIN (SELECT number AS k, number * 3 AS v FROM numbers(1000000)) AS r ON l.k = r.k
+SELECT 'parallel fits', count(), sum(v) FROM threshold_rows
 SETTINGS hash_join_layout = 'parallel', max_threads = 4, max_bytes_before_external_join = 110000000, log_comment = 'spill_at_threshold_parallel_fits';
 
-SELECT 'parallel spills', count(), sum(r.v)
-FROM (SELECT number AS k FROM numbers(1000000)) AS l
-INNER JOIN (SELECT number AS k, number * 3 AS v FROM numbers(1000000)) AS r ON l.k = r.k
+SELECT 'parallel spills', count(), sum(v) FROM threshold_rows
 SETTINGS hash_join_layout = 'parallel', max_threads = 4, max_bytes_before_external_join = 30000000, log_comment = 'spill_at_threshold_parallel_spills';
 
 -- 16 build threads, and a grace bucket that splits while the blocks of the in-memory join are handed over to it.
-SELECT 'parallel spills, 16 threads', count(), sum(r.v)
-FROM (SELECT number AS k FROM numbers(1000000)) AS l
-INNER JOIN (SELECT number AS k, number * 3 AS v FROM numbers(1000000)) AS r ON l.k = r.k
+SELECT 'parallel spills, 16 threads', count(), sum(v) FROM threshold_rows
 SETTINGS hash_join_layout = 'parallel', max_threads = 16, max_bytes_before_external_join = 30000000, log_comment = 'spill_at_threshold_parallel16_spills';
 
 -- One build thread fills every bucket of the parallel layout.
-SELECT 'parallel fits, 1 thread', count(), sum(r.v)
-FROM (SELECT number AS k FROM numbers(1000000)) AS l
-INNER JOIN (SELECT number AS k, number * 3 AS v FROM numbers(1000000)) AS r ON l.k = r.k
+SELECT 'parallel fits, 1 thread', count(), sum(v) FROM threshold_rows
 SETTINGS hash_join_layout = 'parallel', max_threads = 1, max_bytes_before_external_join = 110000000, log_comment = 'spill_at_threshold_parallel1_fits';
 
-SELECT 'parallel spills, 1 thread', count(), sum(r.v)
-FROM (SELECT number AS k FROM numbers(1000000)) AS l
-INNER JOIN (SELECT number AS k, number * 3 AS v FROM numbers(1000000)) AS r ON l.k = r.k
+SELECT 'parallel spills, 1 thread', count(), sum(v) FROM threshold_rows
 SETTINGS hash_join_layout = 'parallel', max_threads = 1, max_bytes_before_external_join = 30000000, log_comment = 'spill_at_threshold_parallel1_spills';
 
 -- `grace_hash` splits its bucket only when the bucket would not fit: at 110 MB nothing is written to disk.
-SELECT 'grace_hash fits', count(), sum(r.v)
-FROM (SELECT number AS k FROM numbers(1000000)) AS l
-INNER JOIN (SELECT number AS k, number * 3 AS v FROM numbers(1000000)) AS r ON l.k = r.k
+SELECT 'grace_hash fits', count(), sum(v) FROM threshold_rows
 SETTINGS join_algorithm = 'grace_hash', max_threads = 4, max_bytes_before_external_join = 110000000, log_comment = 'spill_at_threshold_grace_fits';
 
-SELECT 'grace_hash spills', count(), sum(r.v)
-FROM (SELECT number AS k FROM numbers(1000000)) AS l
-INNER JOIN (SELECT number AS k, number * 3 AS v FROM numbers(1000000)) AS r ON l.k = r.k
+SELECT 'grace_hash spills', count(), sum(v) FROM threshold_rows
 SETTINGS join_algorithm = 'grace_hash', max_threads = 4, max_bytes_before_external_join = 30000000, log_comment = 'spill_at_threshold_grace_spills';
 
 -- 20% above what the bucket needs, so nothing is written to disk.
-SELECT 'grace_hash fits near the threshold', count(), sum(r.v)
-FROM (SELECT number AS k FROM numbers(1000000)) AS l
-INNER JOIN (SELECT number AS k, number * 3 AS v FROM numbers(1000000)) AS r ON l.k = r.k
+SELECT 'grace_hash fits near the threshold', count(), sum(v) FROM threshold_rows
 SETTINGS join_algorithm = 'grace_hash', max_threads = 4, max_bytes_before_external_join = 60000000, log_comment = 'spill_at_threshold_grace_fits_near';
+
+DROP VIEW threshold_rows;
 
 -- Four times the rows: the bucket splits several times.
 SELECT 'grace_hash splits several times', count(), sum(r.v)
@@ -117,12 +102,12 @@ FROM (SELECT number AS k FROM numbers(1000000)) AS l
 FULL JOIN (SELECT number AS k, number * 3 AS v FROM numbers(1000000)) AS r ON l.k = r.k AND l.k < r.v
 SETTINGS hash_join_layout = 'parallel', max_threads = 4, max_bytes_before_external_join = 30000000, log_comment = 'spill_at_threshold_full_mixed_cond_spills';
 
--- Two `Nullable` keys: the join keeps their merged null map for the right rows with a NULL key, 1 MB of the 5 MB the right
--- side needs. `max_rows_in_join` makes the join insert the stored blocks in a round before the last, after which more
--- blocks come.
+-- Both keys have real null maps. The merged map for unmatched right rows takes another 1 MB.
+-- Every row with a `NULL` in `b` already has a `NULL` in `a`.
+-- `max_rows_in_join` forces an early round.
 SELECT 'full, two Nullable keys, spills', count()
 FROM (SELECT toNullable(toUInt8(number % 256)) AS a, toNullable(toUInt8(number % 251)) AS b FROM numbers(1000)) AS l
-FULL JOIN (SELECT if(number % 1000 != 0, NULL, toUInt8(number % 256)) AS a, toNullable(toUInt8(number % 251)) AS b FROM numbers(1000000)) AS r
+FULL JOIN (SELECT if(number % 1000 != 0, NULL, toUInt8(number % 256)) AS a, if(number % 1000 = 1, NULL, toUInt8(number % 251)) AS b FROM numbers(1000000)) AS r
 USING (a, b)
 SETTINGS hash_join_layout = 'serial', max_threads = 1, max_block_size = 16384, max_rows_in_join = 100000,
     max_bytes_before_external_join = 4500000, log_comment = 'spill_at_threshold_full_nullable_keys_spills';
@@ -172,8 +157,9 @@ FROM (SELECT number AS k FROM numbers(1000)) AS l
 ANY LEFT JOIN (SELECT number AS k, toUInt64(1) AS v FROM numbers(1000) UNION ALL SELECT number % 1000 AS k, toUInt64(1) AS v FROM numbers(1000000)) AS r USING (k)
 SETTINGS hash_join_layout = 'parallel', max_threads = 4, max_bytes_before_external_join = 3000000;
 
--- The first later block brings one new key, so the join must keep that block. The block does not fit, and the join
--- spills. Only the rows of that key have `v = 1`.
+-- The first later block brings one new key, so the join must keep that block. The block does not fit, so it waits
+-- until a round puts the first block's 1000 keys in the table. Then the block keeps only the rows of the new key, and
+-- the join does not spill. Only the rows of that key have `v = 1`.
 SELECT 'repeated blocks, then a new key', count(), sum(r.v)
 FROM (SELECT number AS k FROM numbers(1001)) AS l
 ANY LEFT JOIN (SELECT number AS k, toUInt64(0) AS v FROM numbers(1000) UNION ALL SELECT number % 1001 AS k, toUInt64(number % 1001 = 1000) AS v FROM numbers(1000000)) AS r USING (k)
@@ -260,54 +246,35 @@ FROM (SELECT toLowCardinality(concat(toString(number % 3101), repeat('x', 20))) 
 INNER JOIN (SELECT toLowCardinality(concat(toString(number % 3101), repeat('x', 20))) AS k, number % 3101 AS v FROM numbers(80000)) AS r
     ON l.k = r.k
 SETTINGS hash_join_layout = 'serial', max_threads = 1, max_block_size = 4096, max_bytes_before_external_join = 1500000,
-    max_memory_usage = 500000000;
+    max_memory_usage = 500000000, log_comment = 'spill_at_threshold_low_cardinality';
 
 SYSTEM FLUSH LOGS query_log;
 
+CREATE TABLE build_stats ENGINE = Memory AS
 SELECT
-    replaceOne(log_comment, 'spill_at_threshold_', '') AS query,
+    replaceOne(log_comment, 'spill_at_threshold_', '') AS test,
     ProfileEvents['JoinSpillingHashJoinSwitchedToGraceJoin'] AS switched,
-    ProfileEvents['ExternalJoinUncompressedBytes'] > 0 AS wrote_to_disk
+    ProfileEvents['ExternalJoinUncompressedBytes'] > 0 AS wrote_to_disk,
+    ProfileEvents['JoinSpillingHashJoinBytesAtSwitch'] AS switch_bytes,
+    toUInt64(Settings['max_bytes_before_external_join']) AS threshold,
+    memory_usage
 FROM system.query_log
-WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment LIKE 'spill\_at\_threshold\_%'
-ORDER BY event_time_microseconds;
+WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND startsWith(log_comment, 'spill_at_threshold_');
 
--- What a join holds when it switches is below its threshold, unless its empty table is not (`UInt16` keys).
-SELECT
-    replaceOne(log_comment, 'spill_at_threshold_', '') AS query,
-    ProfileEvents['JoinSpillingHashJoinBytesAtSwitch'] < toUInt64(Settings['max_bytes_before_external_join']) AS below_threshold
-FROM system.query_log
-WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment LIKE 'spill\_at\_threshold\_%'
-    AND ProfileEvents['JoinSpillingHashJoinSwitchedToGraceJoin'] > 0
-ORDER BY event_time_microseconds;
+-- A fixed `UInt16` table can exceed the threshold even when empty.
+SELECT test, switched, wrote_to_disk, if(switched != 0, switch_bytes < threshold, switch_bytes = 0) AS within_limit
+FROM build_stats ORDER BY test;
 
--- A join that spills switches before it holds its whole right side, so its query peak stays well below that of the same join
--- when it fits.
-WITH (SELECT memory_usage FROM system.query_log
-      WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = 'spill_at_threshold_serial_fits') AS fits_peak
-SELECT replaceOne(log_comment, 'spill_at_threshold_', '') AS query, memory_usage < 0.85 * fits_peak AS switched_early
-FROM system.query_log
-WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = 'spill_at_threshold_serial_spills';
+-- Spilling must keep the peak below 85% of the in-memory run for the same input.
+SELECT test, memory_usage < 0.85 * (SELECT memory_usage FROM build_stats WHERE test = 'serial_fits')
+FROM build_stats WHERE test = 'serial_spills';
+SELECT test, memory_usage < 0.85 * (SELECT memory_usage FROM build_stats WHERE test = 'grace_fits')
+FROM build_stats WHERE test = 'grace_spills';
 
--- The same for `grace_hash`, which splits a bucket instead of inserting a block that would take it over the threshold.
-WITH (SELECT memory_usage FROM system.query_log
-      WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = 'spill_at_threshold_grace_fits') AS fits_peak
-SELECT replaceOne(log_comment, 'spill_at_threshold_', '') AS query, memory_usage < 0.85 * fits_peak AS split_early
-FROM system.query_log
-WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = 'spill_at_threshold_grace_spills';
-
--- The blocks of repeated keys, 16 of about 1 MB, are dropped, so the peak stays below 12 MB.
-SELECT replaceOne(log_comment, 'spill_at_threshold_', '') AS query, memory_usage < 12000000 AS blocks_dropped
-FROM system.query_log
-WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment LIKE 'spill\_at\_threshold\_repeated\_blocks%'
-ORDER BY event_time_microseconds;
-
--- Each split leaves the bucket a table sized for the rows it keeps: a table twice that size takes the peak past 108 MB.
-SELECT replaceOne(log_comment, 'spill_at_threshold_', '') AS query, memory_usage < 108000000 AS sized_after_split
-FROM system.query_log
-WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = 'spill_at_threshold_grace_splits';
-
--- The split's table holds its 1.1M keys without growing: a table that grew would take the peak to about 100 MB.
-SELECT replaceOne(log_comment, 'spill_at_threshold_', '') AS query, memory_usage < 80000000 AS sized_after_split
-FROM system.query_log
-WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = 'spill_at_threshold_grace_splits_key_only';
+-- The 16 blocks of repeated keys, about 1 MB each, are dropped.
+SELECT test, memory_usage < 12000000 FROM build_stats WHERE startsWith(test, 'repeated_blocks') ORDER BY test;
+-- Each split sizes the bucket's table for the rows it keeps. A table twice that size takes the peak past 108 MB.
+SELECT test, memory_usage < 108000000 FROM build_stats WHERE test = 'grace_splits';
+-- The split's table holds its 1.1M keys without growing. A table that grew would take the peak to about 100 MB.
+SELECT test, memory_usage < 80000000 FROM build_stats WHERE test = 'grace_splits_key_only';
+DROP TABLE build_stats;

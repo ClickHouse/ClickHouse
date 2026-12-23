@@ -203,17 +203,20 @@ private:
     const JoinBuildContext build_context;
     InputPort * totals_input = nullptr;
     InputPort * build_step_input = nullptr;
-    bool notify_build_stream_finished = false;
-    bool build_stream_finished = false;
+    enum class Phase : uint8_t
+    {
+        Input,
+        Totals,
+        Step,
+        Finish,
+    };
+    Phase phase = Phase::Input;
     Chunk chunk;
     bool stop_reading = false;
-    bool for_totals = false;
-    bool set_totals = false;
 
     OutputPort * seal_port = nullptr;
     SealPayloadGetter seal_payload_getter;
     bool seal_done = false;
-    bool completed_the_build = false;
 };
 
 /// Drives the build steps of a join with several build streams (see `IJoin::hasBuildSteps`). Each output feeds the

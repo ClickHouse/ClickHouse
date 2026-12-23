@@ -28,10 +28,11 @@
 #include <Common/CurrentThread.h>
 #include <Common/HashTable/Hash.h>
 #include <Common/MemoryTracker.h>
+#include <Common/PODArray.h>
 #include <Common/typeid_cast.h>
 
-#include <base/FnTraits.h>
 #include <algorithm>
+#include <bit>
 #include <ranges>
 #include <unordered_map>
 
@@ -166,48 +167,44 @@ Int64 getCurrentQueryMemoryUsage()
 
 Block materializeColumnsFromRightBlock(Block block, const Block & sample_block)
 {
-    std::unordered_map<std::string_view, std::vector<ColumnWithTypeAndName *>> block_index;
+    /// Look up the sample for each occurrence, including repeated names in the input.
     for (auto & column : block)
-        block_index[column.name].push_back(&column);
-
-    for (const auto & sample_column : sample_block.getColumnsWithTypeAndName())
     {
-        for (auto * column_ptr : block_index[sample_column.name])
+        const auto * sample = sample_block.findByName(column.name);
+        if (!sample)
+            continue;
+
+        /// There's no optimization for right side const columns. Remove constness if any.
+        column.column = column.column->convertToFullColumnIfConst();
+        auto actual_column = column.column;
+
+        /// We support replicated columns on the right side.
+        const auto * replicated_column = typeid_cast<const ColumnReplicated *>(actual_column.get());
+        /// Keep an owning reference: `column.column` is reassigned below, which can drop the last
+        /// reference to this `ColumnReplicated` and free the indexes it owns.
+        ColumnPtr replicated_indexes;
+        if (replicated_column)
         {
-            auto & column = *column_ptr;
-
-            /// There's no optimization for right side const columns. Remove constness if any.
-            column.column = column.column->convertToFullColumnIfConst();
-            auto actual_column = column.column;
-
-            /// We support replicated columns on the right side.
-            const auto * replicated_column = typeid_cast<const ColumnReplicated *>(actual_column.get());
-            /// Keep an owning reference: `column.column` is reassigned below, which can drop the last
-            /// reference to this `ColumnReplicated` and free the indexes it owns.
-            ColumnPtr replicated_indexes;
-            if (replicated_column)
-            {
-                replicated_indexes = replicated_column->getIndexesColumn();
-                actual_column = replicated_column->getNestedColumn();
-            }
-
-            /// Sparse columns are not supported on the right side.
-            actual_column = recursiveRemoveSparse(actual_column);
-
-            if (actual_column->lowCardinality() && !sample_column.column->lowCardinality())
-            {
-                actual_column = actual_column->convertToFullColumnIfLowCardinality();
-                column.type = removeLowCardinality(column.type);
-            }
-
-            column.column = actual_column;
-
-            if (sample_column.column->isNullable())
-                JoinCommon::convertColumnToNullable(column);
-
-            if (replicated_indexes)
-                column.column = ColumnReplicated::create(column.column, replicated_indexes);
+            replicated_indexes = replicated_column->getIndexesColumn();
+            actual_column = replicated_column->getNestedColumn();
         }
+
+        /// Sparse columns are not supported on the right side.
+        actual_column = recursiveRemoveSparse(actual_column);
+
+        if (actual_column->lowCardinality() && !sample->column->lowCardinality())
+        {
+            actual_column = actual_column->convertToFullColumnIfLowCardinality();
+            column.type = removeLowCardinality(column.type);
+        }
+
+        column.column = actual_column;
+
+        if (sample->column->isNullable())
+            JoinCommon::convertColumnToNullable(column);
+
+        if (replicated_indexes)
+            column.column = ColumnReplicated::create(column.column, replicated_indexes);
     }
 
     return block;
@@ -523,74 +520,17 @@ static ColumnPtr materializeColumn(const ColumnPtr & column)
     return recursiveRemoveLowCardinality(removeSpecialRepresentations(column->convertToFullColumnIfConst()));
 }
 
-ColumnRawPtrs materializeColumnsInplace(Block & block, const Names & names)
+ColumnPtr prepareJoinKey(const ColumnPtr & column, bool keep_low_cardinality)
 {
-    ColumnRawPtrs ptrs;
-    ptrs.reserve(names.size());
+    if (!keep_low_cardinality)
+        return replaceNegativeZeros(materializeColumn(column));
 
-    for (const auto & column_name : names)
-    {
-        auto & column = block.getByName(column_name).column;
-        column = materializeColumn(column);
-        ptrs.push_back(column.get());
-    }
-
-    return ptrs;
-}
-
-ColumnPtr materializeColumn(const Block & block, const String & column_name)
-{
-    const auto & src_column = block.getByName(column_name).column;
-    return materializeColumn(src_column);
-}
-
-Columns materializeColumns(const Block & block, const Names & names)
-{
-    Columns materialized;
-    materialized.reserve(names.size());
-
-    for (const auto & column_name : names)
-    {
-        materialized.emplace_back(materializeColumn(block, column_name));
-    }
-
-    return materialized;
-}
-
-Columns materializeColumnsKeepLowCardinality(const Block & block, const Names & names)
-{
-    Columns materialized;
-    materialized.reserve(names.size());
-
-    for (const auto & column_name : names)
-    {
-        const auto & column = block.getByName(column_name).column;
-        ColumnPtr prepared = removeSpecialRepresentations(column->convertToFullColumnIfConst());
-
-
-        /// Keep the dictionary only for non-nullable LowCardinality. A LowCardinality(Nullable(T))
-        /// key must be materialized so the join extracts its null map and skips NULL keys:
-        /// extractNestedColumnsAndNullMap does not look inside LowCardinality, and the
-        /// dictionary-aware key getter has no null-key path (a NULL must never join).
-        if (const auto * low_cardinality = typeid_cast<const ColumnLowCardinality *>(prepared.get());
-            low_cardinality && low_cardinality->nestedIsNullable())
-            prepared = prepared->convertToFullColumnIfLowCardinality();
-
-        materialized.emplace_back(std::move(prepared));
-    }
-
-    return materialized;
-}
-
-ColumnRawPtrs getRawPointers(const Columns & columns)
-{
-    ColumnRawPtrs ptrs;
-    ptrs.reserve(columns.size());
-
-    for (const auto & column : columns)
-        ptrs.push_back(column.get());
-
-    return ptrs;
+    /// The dictionary-aware getter needs the dictionary. Expand `LowCardinality(Nullable(T))`
+    /// so `extractNestedColumnsAndNullMap` can see its nulls.
+    auto key = removeSpecialRepresentations(column->convertToFullColumnIfConst());
+    if (const auto * dictionary = typeid_cast<const ColumnLowCardinality *>(key.get()); dictionary && dictionary->nestedIsNullable())
+        key = key->convertToFullColumnIfLowCardinality();
+    return replaceNegativeZeros(key);
 }
 
 void restoreLowCardinalityInplace(Block & block, const Names & lowcard_keys)
@@ -822,46 +762,56 @@ static PaddedPODArray<UInt32> hashKeysForScatter(const Strings & key_columns_nam
     PaddedPODArray<UInt32> hash(num_rows, WEAK_HASH32_INITIAL_VALUE);
     for (const auto & key_name : key_columns_names)
     {
+        /// `IColumn::computeHashInto` hashes every representation of a column like its full column.
         /// `-0.` and `0.` are equal keys, so they have to land in the same bucket.
-        ColumnPtr key_col = replaceNegativeZeros(materializeColumn(block, key_name));
+        const auto key_col = replaceNegativeZeros(block.getByName(key_name).column);
         key_col->computeHashInto(0, num_rows, hash.data(), false);
     }
     return hash;
 }
 
-/// The hash of every row that `selector` puts in `shard`, or of every row without `selector`, if they all have one.
-static std::optional<UInt32> sharedHash(const PaddedPODArray<UInt32> & hash, const IColumn::Selector * selector, size_t shard)
+static size_t scatterBucket(UInt32 hash, size_t buckets)
 {
-    std::optional<UInt32> shared;
-    for (size_t row = 0; row < hash.size(); ++row)
+    return intHashCRC32(hash) & (buckets - 1);
+}
+
+/// The bucket among `std::bit_floor(max_buckets)` of every row that `selector` puts in `shard`, or of every row without
+/// `selector`, if it is the same for all of them.
+static std::optional<size_t>
+singleBucket(const PaddedPODArray<UInt32> & hashes, size_t max_buckets, const IColumn::Selector * selector, size_t shard)
+{
+    const size_t count = std::bit_floor(max_buckets);
+    std::optional<size_t> single;
+    for (size_t i = 0; i < hashes.size(); ++i)
     {
-        if (selector && (*selector)[row] != shard)
+        if (selector && (*selector)[i] != shard)
             continue;
-        if (!shared)
-            shared = hash[row];
-        else if (hash[row] != *shared)
+        const size_t bucket = scatterBucket(hashes[i], count);
+        if (!single)
+            single = bucket;
+        else if (bucket != *single)
             return std::nullopt;
     }
-    return shared;
+    return single;
 }
 
-std::optional<UInt32> oneScatterHash(const Strings & key_columns_names, const Block & block)
+std::optional<size_t> singleScatterBucket(const Strings & key_columns_names, const Block & block, size_t max_buckets)
 {
     chassert(block.rows());
-    return sharedHash(hashKeysForScatter(key_columns_names, block), nullptr, 0);
+    return singleBucket(hashKeysForScatter(key_columns_names, block), max_buckets, nullptr, 0);
 }
 
-template <Fn<size_t(size_t)> Sharder>
-static Blocks
-scatterBlockByHashImpl(const Strings & key_columns_names, Block block, size_t num_shards, Sharder sharder, ShardHash * shard_hash)
+Blocks scatterBlockByHash(const Strings & key_columns_names, Block block, size_t num_shards, ShardDestination * destination)
 {
-    size_t num_cols = block.columns();
+    chassert(num_shards && isPowerOf2(num_shards));
+    const auto hashes = hashKeysForScatter(key_columns_names, block);
+    IColumn::Selector selector(hashes.size());
+    for (size_t i = 0; i < hashes.size(); ++i)
+        selector[i] = scatterBucket(hashes[i], num_shards);
+    if (destination)
+        destination->bucket = singleBucket(hashes, destination->max_buckets, &selector, destination->shard);
 
-    const auto hash = hashKeysForScatter(key_columns_names, block);
-    auto selector = hashToSelector(hash, sharder);
-    if (shard_hash)
-        shard_hash->hash = sharedHash(hash, &selector, shard_hash->shard);
-
+    const size_t num_cols = block.columns();
     Blocks result;
     result.reserve(num_shards);
     for (size_t i = 0; i < num_shards; ++i)
@@ -881,75 +831,6 @@ scatterBlockByHashImpl(const Strings & key_columns_names, Block block, size_t nu
         }
     }
     return result;
-}
-
-static Blocks scatterBlockByHashDispatch(const Strings & key_columns_names, Block block, size_t num_shards, ShardHash * shard_hash)
-{
-    if (num_shards == 0)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Number of shards must be positive");
-    if (likely(isPowerOf2(num_shards)))
-    {
-        size_t mask = num_shards - 1;
-        return scatterBlockByHashImpl(
-            key_columns_names, std::move(block), num_shards, [mask](size_t hash) { return hash & mask; }, shard_hash);
-    }
-    /// Use the "fastrange" method from Daniel Lemire:
-    return scatterBlockByHashImpl(
-        key_columns_names,
-        std::move(block),
-        num_shards,
-        [num_shards](size_t hash) { return ((hash & 0xFFFFFFFF) * num_shards) >> 32; },
-        shard_hash);
-}
-
-Blocks scatterBlockByHash(const Strings & key_columns_names, const Block & block, size_t num_shards)
-{
-    return scatterBlockByHashDispatch(key_columns_names, block, num_shards, nullptr);
-}
-
-Blocks scatterBlockByHash(const Strings & key_columns_names, Block && block, size_t num_shards, ShardHash * shard_hash)
-{
-    if (num_shards == 1)
-    {
-        if (shard_hash)
-            shard_hash->hash = block.rows() ? oneScatterHash(key_columns_names, block) : std::nullopt;
-        Blocks result;
-        result.emplace_back(std::move(block));
-        return result;
-    }
-    return scatterBlockByHashDispatch(key_columns_names, std::move(block), num_shards, shard_hash);
-}
-
-template<typename T>
-static Blocks scatterBlockByHashForList(const Strings & key_columns_names, const T & blocks, size_t num_shards)
-{
-    std::vector<Blocks> scattered_blocks(num_shards);
-    for (const auto & block : blocks)
-    {
-        if (block.rows() == 0)
-            continue;
-        auto scattered = scatterBlockByHash(key_columns_names, block, num_shards);
-        for (size_t i = 0; i < num_shards; ++i)
-            scattered_blocks[i].emplace_back(std::move(scattered[i]));
-    }
-
-    Blocks result;
-    result.reserve(num_shards);
-    for (size_t i = 0; i < num_shards; ++i)
-    {
-        result.emplace_back(concatenateBlocks(scattered_blocks[i]));
-    }
-    return result;
-}
-
-Blocks scatterBlockByHash(const Strings & key_columns_names, const Blocks & blocks, size_t num_shards)
-{
-    return scatterBlockByHashForList(key_columns_names, blocks, num_shards);
-}
-
-Blocks scatterBlockByHash(const Strings & key_columns_names, const BlocksList & blocks, size_t num_shards)
-{
-    return scatterBlockByHashForList(key_columns_names, blocks, num_shards);
 }
 
 bool hasNonJoinedBlocks(const TableJoin & table_join)

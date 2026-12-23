@@ -1,7 +1,7 @@
--- The large block 6 makes the only bucket split, so the bucket kept in memory inserts its rows again. `ANY` keeps the first
--- row of each key, so after the split the keys below 3000 must still come from blocks 0 to 2, not from blocks 3 to 5, which
--- repeat them, nor from block 6. The split keeps half of the keys. `break` stops the join after that bucket, so no row comes
--- from blocks 7 to 17.
+-- Tags: memory-engine
+-- Block 6 makes the only bucket split, and the half it keeps inserts its rows again. `ANY` keeps the first row of each
+-- key, so its keys must still come from blocks 0 to 2, not from blocks 3 to 5, which repeat them, nor from block 6.
+-- `break` stops the join after that bucket, so no row comes from blocks 7 to 17.
 SET join_any_take_last_row = 0, join_algorithm = 'grace_hash', grace_hash_join_initial_buckets = 1, max_threads = 1;
 SET max_bytes_ratio_before_external_join = 0, max_bytes_before_external_join = 1100000;
 SET query_plan_join_swap_table = 0, enable_join_runtime_filters = 0, collect_hash_table_stats_during_joins = 0;

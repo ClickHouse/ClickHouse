@@ -1,5 +1,5 @@
--- The joins store no right key column, so each waiting block keeps its keys for the insert, and only a round frees them. A
--- join that cannot spill runs a round before the next block would not fit next to them, and fits in the memory limit.
+-- The joins store no right key column, so a waiting block keeps its key columns until a round inserts it. A join that
+-- cannot spill must run that round before the next block would exceed `max_memory_usage`.
 
 SET join_algorithm = 'hash', max_threads = 1, max_block_size = 32768;
 SET max_bytes_ratio_before_external_join = 0, max_bytes_before_external_join = 0, max_memory_usage = 80000000;

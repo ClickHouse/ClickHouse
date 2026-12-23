@@ -16,7 +16,7 @@ class JoinSpillBudget
 {
 public:
     /// The limit of a join that cannot spill. It is zero, as in the settings, so that a threshold of `UINT64_MAX` still checks
-    /// the workload limits.
+    /// the workload limits. An unlimited budget counts nothing, and `tryAcquire` must not be called on it.
     static constexpr size_t unlimited = 0;
 
     explicit JoinSpillBudget(size_t limit_)
@@ -28,11 +28,19 @@ public:
     size_t getLimit() const { return isUnlimited() ? std::numeric_limits<size_t>::max() : limit; }
     size_t getUsed() const { return used.load(std::memory_order_acquire); }
 
+    /// The largest `bytes` that `tryAcquire(bytes, planned)` accepts now. Other streams can take this room before the caller does.
+    size_t remaining(size_t planned = 0) const
+    {
+        const size_t charged = add(getUsed(), planned);
+        return charged < getLimit() ? getLimit() - charged - 1 : 0;
+    }
+
     /// Acquires `bytes` if `used + bytes + bytes_to_keep_free < getLimit()`. `bytes_to_keep_free` is checked but not acquired, so
     /// that concurrent blocks do not each count the tables of the next round. A refused request never shows in `used`, so a concurrent
     /// `exhausted` does not see it.
     bool tryAcquire(size_t bytes, size_t bytes_to_keep_free = 0)
     {
+        chassert(!isUnlimited());
         const size_t needed = add(bytes, bytes_to_keep_free);
         size_t current = used.load(std::memory_order_acquire);
         while (add(current, needed) < getLimit())
@@ -46,17 +54,26 @@ public:
 
     void acquireUnchecked(size_t bytes)
     {
-        if (bytes == 0)
+        if (isUnlimited() || !bytes)
             return;
         used.fetch_add(bytes, std::memory_order_acq_rel);
     }
 
     void release(size_t bytes)
     {
-        if (bytes == 0)
+        if (isUnlimited() || !bytes)
             return;
         [[maybe_unused]] const size_t prev = used.fetch_sub(bytes, std::memory_order_release);
         chassert(prev >= bytes);
+    }
+
+    /// Replaces a charge of `charged` bytes with `retained`. It checks no limit and does not throw, so it can run on unwind.
+    void settle(size_t charged, size_t retained)
+    {
+        if (retained > charged)
+            acquireUnchecked(retained - charged);
+        else
+            release(charged - retained);
     }
 
     bool exhausted() const { return getUsed() >= getLimit(); }

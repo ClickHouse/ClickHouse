@@ -826,7 +826,7 @@ public:
 protected:
     Chunk generate() override
     {
-        if (join->data->build_streams.front().columns.empty())
+        if (join->data->blocks.empty())
             return {};
 
         Chunk chunk;

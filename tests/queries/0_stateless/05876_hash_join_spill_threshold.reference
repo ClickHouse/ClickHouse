@@ -39,54 +39,44 @@ one key, then NULL keys	1000000	499999500000	65409
 NULL keys, then one key	1000000	499999500000	934591
 NULL keys, then one key, left semi	1
 LowCardinality keys spill	129374	170081251	170081251
-serial_fits	0	0
-serial_spills	1	1
-serial_fits_near	0	0
-parallel_fits	0	0
-parallel_spills	1	1
-parallel16_spills	1	1
-parallel1_fits	0	0
-parallel1_spills	1	1
-grace_fits	0	0
-grace_spills	0	1
-grace_fits_near	0	0
-grace_splits	0	1
-grace_splits_key_only	0	1
-grace_bucket_limit	0	0
-right_fits	0	0
-right_spills	1	1
-full_right_cond_spills	1	1
-full_mixed_cond_fits	0	0
-full_mixed_cond_spills	1	1
-full_nullable_keys_spills	1	1
-duplicate_keys_spills	1	1
-repeated_keys_fits	0	0
-repeated_string_keys_fits	0	0
-repeated_fixed_string_keys_fits	0	0
-repeated_blocks_fits	0	0
-repeated_blocks_grace_fits	0	0
-repeated_blocks_parallel1_fits	0	0
-new_key_after_repeated_blocks	1	1
-new_key_after_repeated_blocks_grace	0	1
-uint16_keys_grace	0	0
-uint16_keys_legacy_grace	0	0
-uint16_keys_hash	1	0
-uint16_keys_right	0	0
-uint16_keys_long_rows	0	1
-one_key_then_nulls	0	1
-nulls_then_one_key	0	1
-nulls_then_one_key_semi	0	0
-serial_spills	1
-parallel_spills	1
-parallel16_spills	1
-parallel1_spills	1
-right_spills	1
-full_right_cond_spills	1
-full_mixed_cond_spills	1
-full_nullable_keys_spills	1
-duplicate_keys_spills	1
-new_key_after_repeated_blocks	1
-uint16_keys_hash	0
+duplicate_keys_spills	1	1	1
+full_mixed_cond_fits	0	0	1
+full_mixed_cond_spills	1	1	1
+full_nullable_keys_spills	1	1	1
+full_right_cond_spills	1	1	1
+grace_bucket_limit	0	0	1
+grace_fits	0	0	1
+grace_fits_near	0	0	1
+grace_spills	0	1	1
+grace_splits	0	1	1
+grace_splits_key_only	0	1	1
+low_cardinality	1	1	1
+new_key_after_repeated_blocks	0	0	1
+new_key_after_repeated_blocks_grace	0	0	1
+nulls_then_one_key	0	1	1
+nulls_then_one_key_semi	0	0	1
+one_key_then_nulls	0	1	1
+parallel16_spills	1	1	1
+parallel1_fits	0	0	1
+parallel1_spills	1	1	1
+parallel_fits	0	0	1
+parallel_spills	1	1	1
+repeated_blocks_fits	0	0	1
+repeated_blocks_grace_fits	0	0	1
+repeated_blocks_parallel1_fits	0	0	1
+repeated_fixed_string_keys_fits	0	0	1
+repeated_keys_fits	0	0	1
+repeated_string_keys_fits	0	0	1
+right_fits	0	0	1
+right_spills	1	1	1
+serial_fits	0	0	1
+serial_fits_near	0	0	1
+serial_spills	1	1	1
+uint16_keys_grace	0	0	1
+uint16_keys_hash	1	0	0
+uint16_keys_legacy_grace	0	0	1
+uint16_keys_long_rows	0	1	1
+uint16_keys_right	0	0	1
 serial_spills	1
 grace_spills	1
 repeated_blocks_fits	1

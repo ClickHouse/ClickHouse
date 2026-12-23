@@ -1,7 +1,5 @@
 #pragma once
 
-#include <mutex>
-
 #include <Core/Block.h>
 #include <Interpreters/HashTablesStatistics.h>
 #include <Interpreters/IJoin.h>
@@ -70,21 +68,6 @@ public:
         return join->getNonJoinedBlocks(left_sample_block, result_sample_block, max_block_size);
     }
 
-    IBlocksStreamPtr getDelayedBlocks() override
-    {
-        return join->getDelayedBlocks();
-    }
-
-    DelayedBlocksBuildPtr getDelayedBlocksBuild(size_t num_streams) override
-    {
-        return join->getDelayedBlocksBuild(num_streams);
-    }
-
-    bool hasDelayedBlocks() const override
-    {
-        return join->hasDelayedBlocks();
-    }
-
     /// Holds once `keepLeftPipelineInOrder` pins this join, which also pins the `MergeJoin` it may switch to.
     bool preservesLeftBlockOrder() const override { return keep_left_block_order; }
     bool canPreserveLeftBlockOrder() const override;
@@ -107,13 +90,12 @@ private:
     SizeLimits limits;
     bool switched;
     bool keep_left_block_order = false;
-    mutable std::mutex switch_mutex;
     std::shared_ptr<TableJoin> table_join;
     const Block right_sample_block;
 
     /// Change join-in-memory to join-on-disk moving right hand JOIN data from one to another.
     /// Throws an error if join-on-disk do not support JOIN kind or strictness.
-    bool switchJoin(JoinBuildContext context);
+    void switchJoin();
 };
 
 }

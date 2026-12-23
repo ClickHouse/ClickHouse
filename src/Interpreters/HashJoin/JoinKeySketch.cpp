@@ -1,4 +1,5 @@
 #include <Interpreters/HashJoin/JoinKeySketch.h>
+#include <Interpreters/RowRefs.h>
 
 #include <algorithm>
 #include <cmath>
@@ -10,7 +11,7 @@ namespace DB
 namespace
 {
 
-/// The series of Ertl's estimator, see `JoinKeySketch::Union::estimateDistinct`.
+/// The series of Ertl's estimator, see `JoinKeySketch::estimateDistinct`.
 double sigma(double x)
 {
     if (x == 1)
@@ -47,37 +48,25 @@ double tau(double x)
 
 }
 
-double JoinKeySketch::Union::merge(std::span<JoinKeySketch * const> sketches)
+void JoinKeySketch::merge(const JoinKeySketch & sketch)
 {
-    bool any_changed = false;
-    for (auto * sketch : sketches)
-    {
-        if (!sketch->changed.exchange(false, std::memory_order_acquire))
-            continue;
-        any_changed = true;
-        /// Not zeroed: the two loops below write every byte.
-        alignas(64) UInt8 copy[num_registers];
-        for (size_t i = 0; i < num_fingerprint_registers; ++i)
-            copy[i] = static_cast<UInt8>(std::atomic_ref<UInt16>(sketch->words[i]).load(std::memory_order_relaxed) >> 5);
-        for (size_t i = num_fingerprint_registers / sizeof(UInt64); i < num_rank_words; ++i)
-        {
-            const UInt64 word = std::atomic_ref<UInt64>(sketch->published_rank_words[i]).load(std::memory_order_relaxed);
-            std::memcpy(&copy[i * sizeof(UInt64)], &word, sizeof(UInt64));
-        }
-        for (size_t i = 0; i < num_registers; ++i)
-            ranks[i] = std::max(ranks[i], copy[i]);
-    }
-    if (any_changed)
-        distinct_keys = estimateDistinct();
-    return distinct_keys;
+    eligible_rows += sketch.eligible_rows;
+    for (size_t i = 0; i < num_fingerprint_registers; ++i)
+        words[i] = combine(words[i], sketch.words[i]);
+    for (size_t i = 0; i < num_registers; ++i)
+        ranks[i] = std::max(ranks[i], sketch.ranks[i]);
 }
 
-double JoinKeySketch::Union::estimateDistinct() const
+/// Ertl's estimator ("New cardinality estimation algorithms for HyperLogLog sketches", 2017) needs no bias correction for
+/// small counts.
+double JoinKeySketch::estimateDistinct() const
 {
     /// Eight histograms summed after: with one, each increment waits for the store of the one before whenever the ranks
     /// repeat, as the empty registers of a small sketch all do.
     std::array<std::array<UInt32, max_rank + 1>, 8> partial{};
-    for (size_t i = 0; i < num_registers; ++i)
+    for (size_t i = 0; i < num_fingerprint_registers; ++i)
+        ++partial[i % partial.size()][words[i] >> rank_shift];
+    for (size_t i = num_fingerprint_registers; i < num_registers; ++i)
         ++partial[i % partial.size()][ranks[i]];
     std::array<size_t, max_rank + 1> counts{};
     for (const auto & histogram : partial)
@@ -94,30 +83,29 @@ double JoinKeySketch::Union::estimateDistinct() const
     return alpha_inf * m * m / z;
 }
 
-double JoinKeySketch::repeatedKeyShare(std::span<JoinKeySketch * const> sketches)
+size_t JoinKeySketch::estimateListNodes(size_t keys) const
 {
-    std::array<UInt16, num_fingerprint_registers> merged{};
-    for (auto * sketch : sketches)
+    /// The first node holds up to seven rows. Chained nodes hold six each.
+    constexpr size_t slots = RowRefList::Batch::SLOTS;
+    static_assert(RowRefList::MAX_LOCAL == slots + 1);
+    chassert(keys <= eligible_rows);
+    size_t samples = 0;
+    size_t unused = 0;
+    for (UInt32 word : words)
     {
-        for (size_t i = 0; i < num_fingerprint_registers; ++i)
+        const size_t n = word & count_mask;
+        samples += n != 0;
+        if (n > 1)
         {
-            const UInt16 word = std::atomic_ref<UInt16>(sketch->words[i]).load(std::memory_order_relaxed);
-            /// A larger pair keeps its flag, an equal pair is not seen once, an empty word changes nothing.
-            if ((word >> 1) > (merged[i] >> 1))
-                merged[i] = word;
-            else if ((word >> 1) == (merged[i] >> 1))
-                merged[i] &= ~UInt16(1);
+            const size_t nodes = n <= slots + 1 ? 1 : (n + slots - 1) / slots;
+            unused += nodes * slots - (n - 1);
         }
     }
-
-    size_t non_empty = 0;
-    size_t seen_once = 0;
-    for (UInt16 word : merged)
-    {
-        non_empty += word != 0;
-        seen_once += word & 1;
-    }
-    return non_empty ? 1 - static_cast<double>(seen_once) / static_cast<double>(non_empty) : 0;
+    /// Account for all duplicates, even a hot key outside the sample. Only
+    /// the unused slots (at most one node per key) come from the sample.
+    const double per_key = samples ? static_cast<double>(unused) / static_cast<double>(samples) : 0;
+    const size_t overhead = static_cast<size_t>(std::llround(static_cast<double>(keys) * per_key));
+    return (eligible_rows - keys + overhead) / slots;
 }
 
 }

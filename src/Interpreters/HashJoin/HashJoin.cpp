@@ -1,11 +1,11 @@
 #include <cmath>
-#include <condition_variable>
 #include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <vector>
 #include <Columns/ColumnIndex.h>
+#include <Columns/ColumnsCommon.h>
 #include <Core/Block.h>
 
 #include <base/getL2CacheSize.h>
@@ -13,7 +13,6 @@
 #include <base/sanitizer_defs.h>
 
 #include <Columns/ColumnConst.h>
-#include <Columns/replaceNegativeZeros.h>
 #include <Columns/ColumnFixedString.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnReplicated.h>
@@ -28,7 +27,7 @@
 #include <Common/ThreadGroupSwitcher.h>
 #include <Common/ThreadStatus.h>
 #include <Common/StackTrace.h>
-#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/logger_useful.h>
 
@@ -140,12 +139,11 @@ bool useZeroCopyApproach(const Block & from_block)
 }
 
 /// A round that checks the spill budget sizes each bucket so that the keys the sketch counted fill it to at most this, and a miss
-/// of the sketch moves the fill only a little. Its buckets never grow, and an insert stops above
+/// of the sketch moves the fill only a little. Preallocated buckets stop above
 /// `HashJoinTable::round_max_fill_percent`, which an accurate sketch never reaches.
 constexpr double round_target_fill = 0.53;
 /// The same for a bucket in the Robin Hood mode, whose limit is 0.9.
 constexpr double robin_hood_round_target_fill = 0.8;
-constexpr size_t row_ref_list_node_bytes = sizeof(RowRefList::Batch);
 
 /// The keys that a plan counts in each bucket of `table` for `keys` keys. The keys of one bucket vary around their share of
 /// `keys`, so the plan allows for 4 standard deviations over it. Only for a map whose buckets a round sizes, see
@@ -180,55 +178,21 @@ size_t planGrownBucketCells(const HashJoinTable & table, size_t keys)
     return planBucketCells(table, keys).first;
 }
 
-/// An early round runs only if more than 1 waiting row in `new_key_rate_check_rows_per_new_key + 1` repeats a key, see
-/// `HashJoin::tryFreeByEarlyRound`.
+/// `tryFreeByEarlyRound` skips a scheduler request if too few rows repeat.
 constexpr size_t new_key_rate_check_rows_per_new_key = 16;
 
-/// Takes up to `bytes` out of `pool`, and returns how much it took.
-size_t takeFromPool(std::atomic<size_t> & pool, size_t bytes)
+QueryStatusPtr currentQueryStatus()
 {
-    size_t cur = pool.load(std::memory_order_relaxed);
-    size_t taken = std::min(cur, bytes);
-    while (taken && !pool.compare_exchange_weak(cur, cur - taken, std::memory_order_relaxed))
-        taken = std::min(cur, bytes);
-    return taken;
+    auto context = CurrentThread::tryGetQueryContext();
+    return context ? context->getProcessListElement() : nullptr;
 }
 
-/// The bytes that the query can still allocate before the strictest hard memory limit of the query, the user, the server or
-/// the workload.
-size_t getQueryRoom()
+/// Only nonempty string contents are copied. Offsets and the `ASOF` time stay in the block.
+size_t keyColumnBytes(const IColumn & key)
 {
-    size_t room = static_cast<size_t>(getCurrentQueryAvailableMemory().value_or(std::numeric_limits<UInt64>::max()));
-    const auto query_context = CurrentThread::tryGetQueryContext();
-    const QueryStatusPtr query = query_context ? query_context->getProcessListElement() : nullptr;
-    if (const MemoryReservation * reservation = query ? query->getMemoryReservation() : nullptr)
-        room = std::min(room, reservation->getHardLimitRoom(query->getMemoryTracker()->get()));
-    return room;
-}
-
-enum class SpillAcquireResult : uint8_t
-{
-    Acquired,
-    /// `smallest` does not fit in `getQueryRoom`.
-    NoMemoryRoom,
-    /// `budget` has no room for `bytes` and `bytes_to_keep_free`.
-    NoBudgetRoom,
-};
-
-/// Acquires `bytes` from `budget` only if `smallest` also fits in `getQueryRoom`. Returns which of them refused, if any.
-SpillAcquireResult tryAcquireForSpill(JoinSpillBudget & budget, size_t bytes, size_t bytes_to_keep_free, size_t smallest)
-{
-    if (smallest > getQueryRoom())
-        return SpillAcquireResult::NoMemoryRoom;
-    return budget.tryAcquire(bytes, bytes_to_keep_free) ? SpillAcquireResult::Acquired : SpillAcquireResult::NoBudgetRoom;
-}
-
-size_t keyColumnBytes(const ColumnRawPtrs & key_columns)
-{
-    size_t bytes = 0;
-    for (const auto * column : key_columns)
-        bytes += column->byteSize();
-    return bytes;
+    if (const auto * strings = typeid_cast<const ColumnString *>(&key))
+        return strings->getChars().size();
+    return key.byteSize();
 }
 
 RobinHoodMode robinHoodMode(const TableJoin & table_join)
@@ -264,41 +228,12 @@ std::pair<Columns, Columns> extractRowStoreColumns(const Block & block, const Co
 
 Columns materializeStoredBlock(StoredBlock & stored_block, const ColumnAccessIndexes & access_indexes)
 {
-    const auto & stored_columns = stored_block.columns;
-    const auto & selector = stored_block.selector;
+    if (access_indexes.empty())
+        return std::move(stored_block.columns);
 
     MutableColumns row_store_columns;
     if (stored_block.hasRowStore())
-    {
-        if (selector.isContinuousRange())
-        {
-            auto [start, end] = selector.getRange();
-            row_store_columns = stored_block.row_store->scatterRows(start, end - start);
-        }
-        else
-            row_store_columns = stored_block.row_store->scatterRows(selector.getIndexes().getData());
-        stored_block.row_store.reset();
-    }
-
-    Columns columnar_columns;
-    columnar_columns.reserve(stored_block.columns.size());
-    if (selector.size() == stored_block.blockRows())
-        columnar_columns = stored_block.columns;
-    else if (selector.isContinuousRange())
-    {
-        auto [start, end] = selector.getRange();
-        for (const auto & c : stored_columns)
-            columnar_columns.push_back(c->cut(start, end - start));
-    }
-    else
-    {
-        const auto & indexes = selector.getIndexes();
-        for (const auto & c : stored_columns)
-            columnar_columns.push_back(c->index(indexes, /*limit*/ 0));
-    }
-
-    if (access_indexes.empty())
-        return columnar_columns;
+        row_store_columns = stored_block.row_store->scatterRows(0, stored_block.blockRows());
 
     Columns result(access_indexes.size());
     for (size_t i = 0; i < access_indexes.size(); ++i)
@@ -307,39 +242,21 @@ Columns materializeStoredBlock(StoredBlock & stored_block, const ColumnAccessInd
         if (access_index.type == ColumnAccessIndex::Type::RowStore)
             result[i] = std::move(row_store_columns[access_index.index]);
         else
-            result[i] = std::move(columnar_columns[access_index.index]);
+            result[i] = std::move(stored_block.columns[access_index.index]);
     }
     return result;
 }
 
-ScatteredBlock::Selector copySelector(const ScatteredBlock::Selector & selector)
-{
-    if (selector.isContinuousRange())
-    {
-        const auto [first, last] = selector.getRange();
-        return {first, last};
-    }
-    const auto & indexes = selector.getIndexes().getData();
-    return ScatteredBlock::Selector(ScatteredBlock::Indexes::create(indexes.begin(), indexes.end()));
 }
 
-}
-
-static void correctNullabilityInplace(ColumnWithTypeAndName & column, bool nullable)
+/// The workload limit here accounts only for this query. The scheduler admits concurrent reservations.
+size_t HashJoin::getQueryRoom()
 {
-    if (nullable)
-    {
-        JoinCommon::convertColumnToNullable(column);
-    }
-    else
-    {
-        /// We have to replace values masked by NULLs with defaults.
-        if (column.column)
-            if (const auto * nullable_column = checkAndGetColumn<ColumnNullable>(&*column.column); nullable_column && nullable_column->hasNullMap())
-                column.column = JoinCommon::filterWithBlanks(column.column, *nullable_column->tryGetNullMapData(), true);
-
-        JoinCommon::removeColumnNullability(column);
-    }
+    size_t room = static_cast<size_t>(getCurrentQueryAvailableMemory().value_or(std::numeric_limits<UInt64>::max()));
+    const auto query = currentQueryStatus();
+    if (const MemoryReservation * reservation = query ? query->getMemoryReservation() : nullptr)
+        room = std::min(room, reservation->getHardLimitRoom(query->getMemoryTracker()->get()));
+    return room;
 }
 
 static HashJoin::Type chooseMethod(const ColumnRawPtrs & key_columns, Sizes & key_sizes);
@@ -397,153 +314,201 @@ static Block rightColumnsToAddWithSeveralDisjuncts(const TableJoin & table_join,
     return columns_to_add;
 }
 
-/// A stored block whose rows are not in the hash tables yet, and what its insert reads besides the stored columns: the keys and
-/// masks of the whole source block, which `selector` indexes.
+/// The queue owns the keys. The stored block survives until neither the maps nor replay need it.
 struct HashJoin::WaitingBlock
 {
     StoredBlocksList::iterator stored;
-    UnorderedMapWithMemoryTracking<String, ColumnPtr> key_columns;
-    VectorWithMemoryTracking<JoinCommon::JoinMask> join_masks;
-    ScatteredBlock::Selector selector;
-    /// The stored columns were copied to fit when the block was stored, or by the round that inserted it, so a round that
-    /// shrinks does not copy them again.
+    VectorWithMemoryTracking<JoinOnKeyColumns> clauses;
+    UInt32 input_stream;
+    /// A partial insert can leave a reference even when the block must still be replayed.
+    bool referenced = false;
+    /// A block shrunk at store or insert needs no second copy at close.
     bool shrunk = false;
-    /// What `key_columns`, `join_masks` and `selector` hold beyond the columns of the stored block, see `bytesBeyondStoredBlock`.
+    /// What the key columns and masks hold beyond the stored columns.
     size_t bytes = 0;
-    /// Its part of `DelayedBuild::waiting_key_bytes`.
-    size_t key_bytes = 0;
 
     [[nodiscard]] size_t bytesBeyondStoredBlock() const
     {
         size_t res = 0;
-        for (const auto & [_, column] : key_columns)
-            if (!std::ranges::any_of(
-                    stored->columns, [&](const ColumnPtr & stored_column) { return stored_column.get() == column.get(); }))
+        UnorderedSetWithMemoryTracking<const IColumn *> seen;
+        const bool one_key = clauses.size() == 1 && clauses.front().key_columns.size() == 1
+            && !clauses.front().join_mask_column.getColumn();
+        const auto count = [&](const ColumnPtr & column)
+        {
+            if (column && !std::ranges::contains(stored->columns, column) && (one_key || seen.insert(column.get()).second))
                 res += column->allocatedBytes();
-        for (const auto & mask : join_masks)
-            if (mask.getKind() == JoinCommon::JoinMask::Kind::Unknown)
-                res += mask.getSize();
-        if (!selector.isContinuousRange())
-            res += selector.getIndexes().allocatedBytes();
+        };
+        for (const auto & keys : clauses)
+        {
+            for (const auto & column : keys.materialized_keys_holder)
+                count(column);
+            /// A single nullable column already pays for its map. Combining several maps allocates a new one.
+            if (keys.null_map_holder && !containsNullMap(keys.materialized_keys_holder, keys.null_map_holder.get()))
+                count(keys.null_map_holder);
+            /// A `Nullable(UInt8)` with no nulls can lend its nested column to the mask.
+            const auto & mask = keys.join_mask_column.getColumn();
+            const auto nested = [](const ColumnPtr & value) { return removeNullable(value); };
+            if (mask && !std::ranges::contains(stored->columns, mask, nested)
+                && !std::ranges::contains(keys.materialized_keys_holder, mask, nested))
+                count(mask);
+        }
         return res;
+    }
+};
+
+/// A round borrows the frozen queue. The owner changes phase under the exclusive lock. Workers hold it shared.
+struct HashJoin::BuildRound
+{
+    explicit BuildRound(RightTableData & data_) : data(data_) {}
+
+    RightTableData & data;
+    const size_t before = data.tableBytes();
+    /// Tables and arenas share a single charge until the workers leave.
+    size_t reserved_bytes = 0;
+    std::atomic<size_t> next_block = 0;
+    std::atomic<size_t> workers = 0;
+    size_t max_workers = 1;
+    bool checked = false;
+    /// For the time limit of the query, checked before each block, and for the workload of `reserved_growth`.
+    QueryStatusPtr query_status = currentQueryStatus();
+    /// Outstanding workload reservation. Workers return the bytes the query tracker has taken over.
+    size_t reserved_growth = 0;
+    bool check_room = false;
+    std::mutex arena_mutex;
+    size_t arena_left = 0;
+    /// Query memory left after accounting for all planned tables, flags and temporary buffers.
+    size_t spare = 0;
+    /// The timer covers planning and insertion, including a refused round.
+    std::optional<ProfileEventTimeIncrement<Microseconds>> timer;
+
+    /// Charge the join first. A workload refusal or exception gives that charge back.
+    bool tryReserve(size_t bytes, size_t peak, size_t keep_free = 0)
+    {
+        if (data.budget->isUnlimited())
+            return true;
+        if (!checked)
+            data.budget->acquireUnchecked(bytes);
+        else if (!data.budget->tryAcquire(bytes, keep_free))
+            return false;
+
+        bool accepted = false;
+        SCOPE_EXIT({
+            if (!accepted)
+                data.budget->release(bytes);
+        });
+        if (auto * reservation = peak && query_status ? query_status->getMemoryReservation() : nullptr)
+        {
+            if (reservation->tryReserveGrowth(query_status->getMemoryTracker(), static_cast<ResourceCost>(peak)))
+                reserved_growth += peak;
+            else if (check_room)
+                return false;
+        }
+        accepted = true;
+        return true;
+    }
+
+    bool tryAcquireArena(size_t bytes)
+    {
+        if (check_room)
+        {
+            CurrentThread::flushUntrackedMemory();
+            const size_t room = getQueryRoom();
+            if (bytes > room - std::min(room, data.flag_bytes))
+                return false;
+        }
+        std::lock_guard lock(arena_mutex);
+        /// Only the part beyond the forecast needs a new reservation.
+        const size_t covered = std::min(bytes, arena_left);
+        if (const size_t extra = bytes - covered)
+        {
+            if ((check_room && extra > spare) || !tryReserve(extra, check_room ? extra : 0))
+                return false;
+            if (check_room)
+                spare -= extra;
+            reserved_bytes += extra;
+        }
+        arena_left -= covered;
+        return true;
+    }
+
+    ~BuildRound()
+    {
+        /// Even a partial insert into a persistent `Join` can leave a larger table.
+        const size_t growth = data.tableBytes() - before;
+        chassert(!checked || growth <= reserved_bytes);
+        data.total_bytes.fetch_add(growth, std::memory_order_relaxed);
+        data.budget->settle(reserved_bytes, growth);
+        /// A query that has already released its reservation released the growth with it.
+        if (reserved_growth)
+            if (MemoryReservation * reservation = query_status->getMemoryReservation())
+                reservation->releaseGrowth(query_status->getMemoryTracker(), static_cast<ResourceCost>(reserved_growth));
     }
 };
 
 struct HashJoin::DelayedBuild
 {
-    /// `Storing` until the right input ends, `LastRound` while the build steps insert the rest, `Done` from the close of the
-    /// last round on, or from the end of the input if the build stopped or a round was refused before the last round opened.
-    enum class Stage : uint8_t
+    enum class Stage : uint32_t
     {
         Storing,
+        Opening,
+        EarlyRound,
         LastRound,
         Done,
     };
 
-    /// A round runs only while this many rows wait, and the rows are at least `min_rows_per_key_for_round` times the keys.
+    /// The thresholds for an early round on repeated keys. A round forced by a size limit can run sooner.
     static constexpr size_t min_waiting_rows_for_round = 1 << 20;
     static constexpr size_t min_rows_per_key_for_round = 4;
 
-    struct alignas(CH_CACHE_LINE_SIZE) Stream
-    {
-        VectorWithMemoryTracking<WaitingBlock> waiting;
-        /// Written only by the stream. Created at its first block, and then published for the refresh.
-        std::unique_ptr<JoinKeySketch> sketch;
-        std::atomic<JoinKeySketch *> published_sketch = nullptr;
-        /// The `known_key_filter_period` in which a block of this stream had more than half of its rows with new keys: the stream
-        /// stores its blocks whole until the next period. Only the stream touches it, and the match words of its lookups.
-        size_t known_key_filter_skipped_period = 0;
-        PaddedPODArray<UInt64> known_key_words;
-        /// Whether this stream has taken its last block under a `break` limit.
-        std::atomic<bool> stopped{false};
-    };
+    explicit DelayedBuild(size_t num_streams) : sketches(num_streams), stopped_streams(num_streams) {}
 
-    /// Defined after `BuildRound`, which `last_round` needs complete.
-    explicit DelayedBuild(size_t num_streams);
+    /// Stores and lookups share this lock. A single early worker keeps it exclusively.
+    /// One stream claims `Opening` before queuing for the exclusive lock. The other streams join as readers.
+    SharedMutex mutex;
+    /// Serialize registration, saving null maps during insertion and claiming blocks for replay.
+    /// Prepare the keys and materialize replay blocks outside this lock.
+    std::mutex publish_mutex;
+    VectorWithMemoryTracking<WaitingBlock> waiting;
+    /// Each stream prepares its own next sketch. A refresh snapshots the pointers and counts together.
+    VectorWithMemoryTracking<std::shared_ptr<const JoinKeySketch>> sketches;
+    /// A `break` stops the streams whose blocks the round took.
+    VectorWithMemoryTracking<std::atomic<bool>> stopped_streams;
+    std::atomic<Stage> stage = Stage::Storing;
+    /// Set on cancellation or a failed insert. Only a persistent `Join` table can resume after a failed insert.
+    std::atomic<bool> stop = false;
+    /// A refused or interrupted round leaves the remaining blocks for a split or a switch.
+    std::atomic<bool> round_refused = false;
+    std::optional<BuildRound> round;
 
-    JoinKeySketch & sketchOf(size_t stream)
+    bool stopped() const
     {
-        auto & stream_state = streams[stream];
-        if (!stream_state.sketch)
-        {
-            stream_state.sketch = std::make_unique<JoinKeySketch>();
-            stream_state.published_sketch.store(stream_state.sketch.get(), std::memory_order_release);
-        }
-        return *stream_state.sketch;
+        return stop.load(std::memory_order_relaxed) || round_refused.load(std::memory_order_relaxed);
     }
 
-    /// Shared while a build stream stores a block: taken before its acquire from the spill budget and held until the block is
-    /// stored, through the refresh of the estimate and the shrink decision, then released before `maybeRunRepeatedRound`.
-    /// Also shared while a build step runs, and for the lookups of `dropRowsOfKnownKeys`. Exclusive while a repeated round runs,
-    /// from the take of the waiting blocks to the end of the round, and to open or close the last round. So the estimate, the
-    /// lookups and the plan of a round read the tables while no round inserts, and a round sees no store.
-    SharedMutex mutex;
-    VectorWithMemoryTracking<Stream> streams;
-    std::atomic<Stage> stage = Stage::Storing;
-    /// Set by `cancelBuildSteps`, never cleared: the rounds of a stopped build stop before their next block.
-    std::atomic<bool> stop = false;
-    /// Set when a round that checks the spill budget finds no room, never cleared. The tables and the used flags of the round
-    /// must fit in the budget and in the memory that the query has left; the growth of its arenas and each block it inserts,
-    /// in the budget. No round runs after it, and the blocks that the rounds did not insert stay stored for another algorithm.
-    std::atomic<bool> round_refused = false;
-    /// Set while a build stream runs a repeated round, or `HashJoin::tryFreeByEarlyRound` runs one from outside any build
-    /// stream. Cleared under `round_mutex`.
-    std::atomic<bool> round_running = false;
-    /// Guards `published_round`, `published_rounds` and `BuildRound::helpers`. The stream that runs a repeated round waits on
-    /// `round_cv` for its helpers to leave, and the helpers wait on it for the next round or for the end of the rounds, see
-    /// `helpRepeatedRounds`.
-    std::mutex round_mutex;
-    std::condition_variable round_cv;
-    /// The repeated round that the other build streams help, see `maybeRunRepeatedRound`.
-    BuildRound * published_round = nullptr;
-    /// The repeated rounds published so far, so that a stream helps each of them once.
-    size_t published_rounds = 0;
-    /// The build streams whose right input has ended, see `onBuildStreamInputFinished`.
+    /// The waiting counts include all streams until `openRound` finishes planning.
     std::atomic<size_t> finished_streams = 0;
-    /// From the build step that opens the last round to the one that closes it.
-    std::unique_ptr<BuildRound> last_round;
-    /// The waiting blocks, their rows, and the count of the rows at the last refresh. A round takes its blocks out of them once
-    /// it has its plan, see `resetWaitingCounters`.
-    std::atomic<size_t> waiting_blocks = 0;
     std::atomic<size_t> waiting_rows = 0;
     std::atomic<size_t> rows_at_refresh = 0;
-    /// The rows of the blocks that rounds took, kept or dropped, and the rows dropped before they were stored. The next
-    /// repeated round waits for as many rows.
+    /// Written by the refresher under `refresh_mutex`, read by `openRound` under the exclusive lock.
+    RoundPlan last_plan;
+    /// Count all rows processed, including duplicates discarded before storage.
     std::atomic<size_t> rows_taken = 0;
-    /// Selected rows in registered blocks, including rows whose keys the sketch skips.
-    std::atomic<size_t> sketched_rows = 0;
+    /// Estimated nodes through the last completed round.
+    size_t list_nodes = 0;
     /// Claimed by the store that refreshes the estimate. The other stores go on meanwhile, up to a bound on the rows they add, see
     /// `tryAddBlockToJoin`.
-    std::atomic<bool> refreshing = false;
+    std::mutex refresh_mutex;
 
-    /// Only the thread that claimed `refreshing`, or `HashJoin::openRound` under the exclusive lock, touches it.
-    JoinKeySketch::Union sketch_union;
     std::atomic<size_t> estimated_keys = 0;
-    /// Of `MapsAll`, see `JoinKeySketch::repeatedKeyShare`.
-    std::atomic<double> repeated_key_share = 0;
-    /// Published by the refresh: what the next round would reserve, its arenas included, or with `OR` the growth of every clause
-    /// table, for the `max_bytes_in_join` request of the store and the memory checks of `JoinSwitcher` and `GraceHashJoin`.
+    /// Normal round estimate for `max_bytes_in_join`, `JoinSwitcher` and `GraceHashJoin`.
     std::atomic<size_t> estimated_next_round_bytes = 0;
-    /// Published by the refresh: what the smallest tables that the next round would accept take, its arenas included, for the
-    /// spill check of each block. An estimate, not a reservation: a block is taken only if this much room stays after it, and
-    /// the round acquires its tables when it opens.
+    /// Leave room for the smallest candidate when admitting a block. Charge it once when the round opens.
     std::atomic<size_t> estimated_min_next_round_bytes = 0;
-    /// The cell-indexed used flags that the rounds acquired into `RightTableData::flag_bytes`.
-    std::atomic<size_t> cell_flag_bytes = 0;
-    /// The bytes of the keys of the waiting rows of maps whose arenas copy each new key, see `copiesKeysToArena`, once for each
-    /// clause table.
-    std::atomic<size_t> waiting_key_bytes = 0;
-    /// Whether the inserts copy each new key into the arena, see `copiesKeysToArena`. Only then do the stores count
-    /// `waiting_key_bytes`, and the plans add the copies to the arenas: the plan of a round, except with `OR`, whose rounds plan
-    /// for no keys, and the estimate of the next round, see `HashJoin::refreshEstimate`.
+    /// Unpacked string keys are copied to the arena once, on insertion of a new key.
+    size_t waiting_key_bytes = 0;
     bool copies_keys_to_arena = false;
-    /// Set by a store when the waiting blocks and one more block like its own would not fit in the memory that the query has
-    /// left, by a store that checks the limits of the join, when the next round could reach them, and by a store that a limited
-    /// spill budget refuses while blocks wait, if the maps drop blocks, see `HashJoin::canRunRepeatedRounds`. Then a repeated
-    /// round inserts the waiting blocks, see `repeatedRoundDue`. Cleared by the round.
+    /// A size limit, an admission refusal or pressure from waiting columns can force a round.
     std::atomic<bool> round_requested = false;
-    /// The rounds closed so far. A refused block comes again only if a round closed since it was refused.
-    std::atomic<size_t> rounds_closed = 0;
     /// Set once a block came with the limits of the join to check.
     std::atomic<bool> checks_join_size_limits = false;
     /// Set by the first round to reach a `break` limit. That round stops its participating streams.
@@ -552,119 +517,17 @@ struct HashJoin::DelayedBuild
     /// Each absent stream processes its next block and then stops. A `grace_hash` bucket sets this to false to stop all streams together.
     bool limit_stops_each_stream = true;
 
-    /// The known-key filter: while it is on, a build stream drops the rows of a block whose keys the tables hold before it stores
-    /// the block, as the next round would drop them. It is on while at least half of the rows still to come are expected to have
-    /// such keys. A round decides from the new keys it inserted, and each refresh from the sketch. 0 when it is off, else the
-    /// number of the period since it came on, see `Stream::known_key_filter_skipped_period`.
-    std::atomic<size_t> known_key_filter_period = 0;
-    size_t known_key_filter_period_count = 0;
-    /// The rows dropped before they were stored, which `sketched_rows` does not count.
-    std::atomic<size_t> rows_dropped_before_store = 0;
-    /// The estimated keys and the rows seen, the rows dropped before they were stored included, at the last decision of the
-    /// refresh, and the keys of the tables and `rows_taken` at the end of the last round. Only the refresh and the rounds touch them.
-    struct KeyAndRowCounts
-    {
-        size_t keys = 0;
-        size_t rows = 0;
-    };
-    std::optional<KeyAndRowCounts> counts_at_last_refresh;
-    KeyAndRowCounts counts_at_last_round;
-
-    /// Called by a round once it has its plan: its blocks wait no more, and the next refresh plans the next round.
+    /// Once admitted, the blocks are in the current round and must not count towards the next one.
     void resetWaitingCounters()
     {
-        waiting_blocks.store(0, std::memory_order_relaxed);
         rows_taken.fetch_add(waiting_rows.exchange(0, std::memory_order_relaxed), std::memory_order_relaxed);
         rows_at_refresh.store(0, std::memory_order_relaxed);
         estimated_next_round_bytes.store(0, std::memory_order_relaxed);
         estimated_min_next_round_bytes.store(0, std::memory_order_relaxed);
-        waiting_key_bytes.store(0, std::memory_order_relaxed);
+        waiting_key_bytes = 0;
         round_requested.store(false, std::memory_order_relaxed);
     }
 };
-
-enum class HashJoin::BlockState : uint8_t
-{
-    Waiting,
-    Kept,
-    /// The insert left the block with no reference. The end of the round erases it from the list of its stream.
-    Unreferenced,
-    /// The insert stopped early, see `BuildResult::capacity_limit_reached`, maybe with some of its rows in the tables. The
-    /// block stays stored for another algorithm.
-    PartlyInserted,
-};
-
-/// The blocks that one round inserts: a repeated round, or the last round of the build steps. Several build streams insert
-/// them at the same time, see `HashJoin::insertRoundBlocks`.
-struct HashJoin::BuildRound
-{
-    struct RoundBlock
-    {
-        WaitingBlock waiting;
-        /// The build stream that stored the block.
-        size_t stream = 0;
-        /// Written by the worker that takes the block and read at the end of the round. So is `waiting.shrunk`.
-        BlockState state = BlockState::Waiting;
-    };
-
-    /// The blocks of the first stream first, the blocks of a stream in the order they came.
-    VectorWithMemoryTracking<RoundBlock> blocks;
-    std::atomic<size_t> next_block = 0;
-    /// The calls of `insertRoundBlocks` so far. Only the first `max_workers` of them insert.
-    std::atomic<size_t> workers = 0;
-    size_t max_workers = 1;
-    /// The streams that help a repeated round, guarded by `DelayedBuild::round_mutex`.
-    size_t helpers = 0;
-    /// Whether the round acquired its plan from the spill budget, see `HashJoin::openRound`.
-    bool checked = false;
-    /// The kept blocks of the earlier rounds at the front of the list of each build stream, before the blocks of this round.
-    VectorWithMemoryTracking<size_t> kept_before;
-    /// Set when the open or an insert of the round throws, so that the other workers stop before their next block and
-    /// `closeRound` treats the round as stopped early.
-    std::atomic<bool> stop = false;
-    /// For the time limit of the query, checked before each block, and for the workload of `reserved_growth`.
-    QueryStatusPtr query_status;
-    /// What `MemoryReservation::tryReserveGrowth` holds for the tables of the round, until its end.
-    size_t reserved_growth = 0;
-    /// Times a round that `HashJoinBuildRounds` counts, from its open to the start of `HashJoin::closeRound`, or to its
-    /// destruction if the round ends without one.
-    std::optional<ProfileEventTimeIncrement<Microseconds>> timer;
-
-    ~BuildRound() { releaseGrowth(); }
-
-    /// Charges the tables of the round to the workload before they are allocated. Without the charge, two queries that both
-    /// find room under its hard limit would both allocate, and the scheduler would kill one of them.
-    bool reserveGrowth(size_t bytes)
-    {
-        MemoryReservation * reservation = query_status ? query_status->getMemoryReservation() : nullptr;
-        if (!reservation)
-            return true;
-        if (!reservation->tryReserveGrowth(query_status->getMemoryTracker(), static_cast<ResourceCost>(bytes)))
-            return false;
-        reserved_growth = bytes;
-        return true;
-    }
-
-    /// Releases what the round reserved in the workload. Only the first call does it.
-    void releaseGrowth()
-    {
-        /// A query that released its reservation released the growth with it.
-        if (const auto growth = std::exchange(reserved_growth, 0))
-            if (MemoryReservation * reservation = query_status->getMemoryReservation())
-                reservation->releaseGrowth(query_status->getMemoryTracker(), static_cast<ResourceCost>(growth));
-    }
-
-    bool stopped(const DelayedBuild & state) const
-    {
-        return stop.load(std::memory_order_relaxed) || state.stop.load(std::memory_order_relaxed)
-            || state.round_refused.load(std::memory_order_relaxed);
-    }
-};
-
-HashJoin::DelayedBuild::DelayedBuild(size_t num_streams)
-    : streams(num_streams)
-{
-}
 
 /// A float key also matches a left key with the other sign of zero, so it is read from the right row. The other keys move
 /// with it to keep the key order that `MergeJoin` emits, which `JoinSwitcher` can switch to.
@@ -700,22 +563,23 @@ static void moveKeysThatCannotBeRestoredFromLeft(
     required_right_keys = std::move(restorable_keys);
     required_right_keys_sources = std::move(restorable_keys_sources);
 }
-
 HashJoin::HashJoin(
     std::shared_ptr<TableJoin> table_join_,
     SharedHeader right_sample_block_,
     bool any_take_last_row_,
     const String & instance_id_,
     HashJoinBuildLayout build_layout_,
-    const HashJoinStatsCollectingParams & stats_collecting_params_)
+    const HashJoinStatsCollectingParams & stats_collecting_params_,
+    const HashJoinBuildPolicy & policy)
     : table_join(table_join_)
     , kind(table_join->kind())
     , strictness(table_join->strictness())
     , any_take_last_row(any_take_last_row_)
     , instance_id(instance_id_)
     , build_layout(build_layout_)
+    , build_owner(policy.owner)
     , asof_inequality(table_join->getAsofInequality())
-    , data(std::make_shared<RightTableData>(build_layout))
+    , data(std::make_shared<RightTableData>(build_layout, policy.budget))
     , right_sample_block(*right_sample_block_)
     , max_joined_block_rows(table_join->maxJoinedBlockRows())
     , max_joined_block_bytes(table_join->maxJoinedBlockBytes())
@@ -725,7 +589,7 @@ HashJoin::HashJoin(
     , stats_collecting_params(stats_collecting_params_)
     , instance_log_id(!instance_id_.empty() ? "(" + instance_id_ + ") " : "")
     , log(getLogger("HashJoin"))
-    , delayed(std::make_unique<DelayedBuild>(data->build_streams.size()))
+    , delayed(std::make_unique<DelayedBuild>(data->num_build_streams))
 {
     if (isCrossOrComma(kind))
         throw Exception(ErrorCodes::LOGICAL_ERROR, "HashJoin cannot execute {}", kind);
@@ -749,20 +613,15 @@ HashJoin::HashJoin(
     validateAdditionalFilterExpression(table_join->getMixedJoinExpression());
 
     used_flags = std::make_unique<JoinStuff::JoinUsedFlags>();
-    used_flags->setNumBuildStreams(data->build_streams.size());
 
     if (table_join->collectAnalyzeStats())
         matched_rows_stats = std::make_unique<MatchedRowsStats>(kind, strictness, table_join->analyzeMode());
-
-    if (table_join->getClauses().empty())
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "HashJoin cannot execute JOIN without keys");
 
     if (table_join->oneDisjunct())
     {
         const auto & key_names_right = table_join->getOnlyClause().key_names_right;
         JoinCommon::splitAdditionalColumns(key_names_right, right_sample_block, right_table_keys, sample_block_with_columns_to_add);
         required_right_keys = table_join->getRequiredRightKeys(right_table_keys, required_right_keys_sources);
-        merges_key_null_maps = mergesKeyNullMaps(key_names_right);
         /// The blocks of a `Join` engine table do not keep the keys of an INNER or LEFT join.
         if (!table_join->getStorageJoin())
             moveKeysThatCannotBeRestoredFromLeft(
@@ -790,7 +649,7 @@ HashJoin::HashJoin(
 
     materializeBlockInplace(right_table_keys);
     initRightBlockStructure(data->sample_block);
-    data->sample_block = prepareRightBlock(data->sample_block);
+    data->sample_block = prepareRightBlock(data->sample_block, data->sample_block);
 
     if (!table_join->isRowStoreEnabled() || data->sample_block.columns() == 0)
         data->row_store_state = RowStoreState::Disabled;
@@ -833,13 +692,8 @@ HashJoin::HashJoin(
             asof_type = SortedLookupVectorBase::getTypeSize(*key_columns.back(), asof_size);
             key_columns.pop_back();
 
-            /// this is going to set up the appropriate hash table for the direct lookup part of the join
-            /// However, this does not depend on the size of the asof join key (as that goes into the BST)
-            /// Therefore, add it back in such that it can be extracted appropriately from the full stored
-            /// key_columns and key_sizes
-            auto & asof_key_sizes = key_sizes.emplace_back();
-            selected_join_method = chooseMethod(key_columns, asof_key_sizes);
-            asof_key_sizes.push_back(asof_size);
+            /// The inequality uses the sorted list. Only the equality columns form the hash key.
+            selected_join_method = chooseMethod(key_columns, key_sizes.emplace_back());
         }
         else
         {
@@ -864,11 +718,18 @@ HashJoin::HashJoin(
         LOG_TRACE(log, "{}Using packed keys for the single String join key", instance_log_id);
     }
 
+    delayed->limit_stops_each_stream = build_owner != HashJoinBuildPolicy::Owner::Grace || !policy.budget;
+
     const auto maps_kind = getMapsKind();
+    /// Multiple clauses and mixed right-side predicates can match different rows of one cell.
+    use_row_flags = !table_join->oneDisjunct() || (table_join->getMixedJoinExpression() && isRightOrFull(kind));
+    dispatchJoinShape(kind, strictness, maps_kind, [this]<JoinKind k, JoinStrictness s, typename Maps>()
+    {
+        used_flags->need_flags = MapGetter<k, s, mapsKindOf<Maps>()>::flagged;
+    });
     data->tables.reserve(disjuncts_num);
     for (auto & clause_key_sizes : key_sizes)
     {
-        auto & table_budget = data->growth_budget.addTable();
         data->tables.push_back(
             std::make_unique<HashJoinTable>(
                 *selected_join_method,
@@ -878,7 +739,7 @@ HashJoin::HashJoin(
                 maps_kind,
                 build_layout,
                 robinHoodMode(*table_join),
-                &table_budget));
+                data->growth_budget));
     }
     chassert(std::ranges::all_of(data->tables, [&](const auto & table) { return table->type() == keyType(); }));
 
@@ -896,11 +757,12 @@ HashJoin::HashJoin(
     if (use_set_maps)
         LOG_TRACE(log, "Using key-only hash tables: the join never reads a right row");
 
-    data->growth_budget.configure(data->total_bytes, data->tables.front()->cellSize(), NUM_HASH_TABLE_BUCKETS, build_layout.num_slots);
-
-    /// `bucket_bytes` only accumulates insert deltas, so seed it with what `create` allocated.
-    recomputeBucketBytes();
-    delayed->copies_keys_to_arena = copiesKeysToArena(keyType());
+    /// Account for the initial buffers of the empty tables.
+    data->setTotalBytes(countMapBytes());
+    delayed->copies_keys_to_arena = data->tables.front()->dispatchType([]<Type type>()
+    {
+        return join_map_copies_key<JoinMapOf<type, MapsSet>>;
+    });
 
     if (table_join->getMixedJoinExpression())
     {
@@ -936,18 +798,6 @@ HashJoin::HashJoin(
     /// tables may not be charged yet. Flush them so the query's limit applies now.
     CurrentThread::flushUntrackedMemory();
     CurrentMemoryTracker::check();
-}
-
-size_t HashJoin::NullMapHolder::allocatedBytes() const
-{
-    if (!column)
-        return 0;
-    size_t rows = column->size();
-    if (rows == 0)
-        return 0;
-    if (rows < selector_rows)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "The column size is smaller than the cached size");
-    return column->allocatedBytes() * selector_rows / rows;
 }
 
 static HashJoin::Type chooseMethod(const ColumnRawPtrs & key_columns, Sizes & key_sizes)
@@ -1105,39 +955,21 @@ bool HashJoin::canUseSetMaps() const
     return strictness == JoinStrictness::Semi && sample_block_with_columns_to_add.columns() == 0;
 }
 
-/// A set map holds no reference into a right block, so the blocks it was built from are not needed - but
-/// the algorithm wrapping this join may still take them back out with `releaseJoinedBlocks`, and then
-/// they have to be there. Only the wrapper knows, and it says so; `join_algorithm` does not, because it
-/// lists what may be chosen rather than what was.
-bool HashJoin::mustKeepRightBlocks() const
-{
-    return right_blocks_may_be_taken;
-}
-
-/// The blocks a set map keeps only for another algorithm are needed while that algorithm can still
-/// take them - which is until the build phase ends: `JoinSwitcher` and `SpillingHashJoin` both take
-/// them out of `addBlockToJoin`, and `GraceHashJoin` while it rebuckets one. Once the wrapper has
-/// settled on this join, they are dead weight for the whole probe phase, so it says so and they go.
 void HashJoin::dropRightBlocksKeptForAnotherAlgorithm()
 {
-    if (!data || getMapsKind() != JoinMapsKind::Set)
+    if (!use_set_maps)
         return;
 
-    /// A nullmap holds a raw pointer into a stored block, and the non-joined stream reads the block
-    /// through it. Both nullmaps are only stored for a RIGHT or FULL join, which never gets a set
-    /// map, so this holds today - it is here so that the drop stays honest if that ever changes.
-    if (!data->build_streams.front().nullmaps.empty())
-        return;
-
+    chassert(data->nullmaps.empty());
     doDebugAsserts();
-    for (auto & stored_columns : data->build_streams.front().columns)
+    for (auto & stored_columns : data->blocks)
     {
-        data->subBytes(data->allocated_size, stored_columns.allocatedBytes());
+        data->releaseBytes(stored_columns.allocatedBytes());
         /// No cell refers to the block, but null the index entry anyway, so that a stale reference
         /// trips the chassert in `StoredColumnsIndex::at` rather than reading freed memory.
         data->stored_columns_index->clearEntry(stored_columns.block_no);
     }
-    data->build_streams.front().columns.clear();
+    data->blocks.clear();
     doDebugAsserts();
 }
 
@@ -1162,69 +994,57 @@ bool HashJoin::alwaysReturnsEmptySet() const
 
 size_t HashJoin::getTotalRowCount() const
 {
-    if (!data)
-        return 0;
-
     return data->keys();
 }
 
-void HashJoin::recomputeBucketBytes()
+size_t HashJoin::RightTableData::tableBytes() const
 {
-    size_t res = 0;
-    for (const auto & table : data->tables)
-        res += table->arenaBytes() + table->bufferBytes();
+    size_t bytes = 0;
+    for (const auto & table : tables)
+        bytes += table->bufferBytes();
+    for (const auto & arena : arenas)
+        bytes += arena->allocatedBytes();
+    return bytes;
+}
 
-    data->setBytes(data->bucket_bytes, res);
+/// On a switch only the stored blocks go to the next join. Count what we discard.
+size_t HashJoin::countMapBytes() const
+{
+    size_t bytes = data->tableBytes();
+    for (const auto & map : data->nullmaps)
+        bytes += map.column->allocatedBytes();
+    return bytes;
+}
+
+size_t HashJoin::countRetainedBytes() const
+{
+    size_t bytes = countMapBytes() + data->waiting_bytes.load(std::memory_order_relaxed);
+    for (const auto & block : data->blocks)
+        bytes += block.allocatedBytes();
+    return bytes;
 }
 
 void HashJoin::doDebugAsserts() const
 {
 #ifdef DEBUG_OR_SANITIZER_BUILD
-    /// Build streams append to their own lists with no shared lock. Walking every
-    /// build stream here races with those pushes (TSan) and can disagree with the atomics.
-    if (data->build_streams.size() > 1 && !build_phase_finished)
+    if (build_layout.num_build_streams > 1 && !build_phase_finished)
         return;
-
-    size_t debug_allocated_size = 0;
-    for (const auto & build_stream : data->build_streams)
-        for (const auto & columns : build_stream.columns)
-            debug_allocated_size += columns.allocatedBytes();
-
-    if (data->allocated_size != debug_allocated_size)
-        throw Exception(
-            ErrorCodes::LOGICAL_ERROR,
-            "data->allocated_size != debug_allocated_size ({} != {})",
-            data->allocated_size.load(std::memory_order_relaxed),
-            debug_allocated_size);
-
-    size_t debug_nullmaps_allocated_size = 0;
-    for (const auto & build_stream : data->build_streams)
-        for (const auto & nullmap : build_stream.nullmaps)
-            debug_nullmaps_allocated_size += nullmap.allocatedBytes();
-
-    if (data->nullmaps_allocated_size != debug_nullmaps_allocated_size)
-        throw Exception(
-            ErrorCodes::LOGICAL_ERROR,
-            "data->nullmaps_allocated_size != debug_nullmaps_allocated_size ({} != {})",
-            data->nullmaps_allocated_size.load(std::memory_order_relaxed),
-            debug_nullmaps_allocated_size);
+    const size_t expected = countRetainedBytes();
+    if (getTotalByteCount() != expected)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Hash join accounts for {} bytes but holds {}", getTotalByteCount(), expected);
 #endif
 }
 
 size_t HashJoin::getTotalByteCount() const
 {
-    if (!data)
-        return 0;
-
-    doDebugAsserts();
     return data->total_bytes.load(std::memory_order_relaxed);
 }
 
-size_t HashJoin::getRawByteCount() const
+size_t HashJoin::bytesAtSwitch() const
 {
-    if (!data)
-        return 0;
-    return data->total_bytes.load(std::memory_order_relaxed);
+    /// Shared null maps count once. Flags count only after allocation.
+    return getTotalByteCount() - data->shared_nullmap_bytes
+        + used_flags->per_offset_flags.size() + used_flags->row_offsets.size() * sizeof(size_t);
 }
 
 void HashJoin::setTotals(const Block & block)
@@ -1232,9 +1052,6 @@ void HashJoin::setTotals(const Block & block)
     if (block.empty())
         return;
 
-    /// The `FillingRightJoinSideTransform`s of a parallel build have no totals port, and each calls this concurrently
-    /// with a zero-row block.
-    std::lock_guard lock(totals_mutex);
     IJoin::setTotals(block);
 }
 
@@ -1266,12 +1083,6 @@ StepAnalysisReport HashJoin::getAnalysisReport() const
     return report;
 }
 
-bool HashJoin::isUsedByAnotherAlgorithm(const TableJoin & table_join)
-{
-    return table_join.isEnabledAlgorithm(JoinAlgorithm::AUTO)
-        || table_join.isEnabledAlgorithm(JoinAlgorithm::GRACE_HASH)
-        || table_join.maxBytesBeforeExternalJoin() > 0;
-}
 bool HashJoin::canRemoveColumnsFromLeftBlock(const TableJoin & table_join)
 {
     /// `auto` may switch HashJoin -> MergeJoin (which keeps all left columns), so pruning would
@@ -1282,11 +1093,6 @@ bool HashJoin::canRemoveColumnsFromLeftBlock(const TableJoin & table_join)
     return !table_join.hasUsing() && !keep_left_columns && table_join.strictness() != JoinStrictness::RightAny;
 }
 
-bool HashJoin::isUsedByAnotherAlgorithm() const
-{
-    return isUsedByAnotherAlgorithm(*table_join);
-}
-
 bool HashJoin::canRemoveColumnsFromLeftBlock() const
 {
     return canRemoveColumnsFromLeftBlock(*table_join);
@@ -1294,17 +1100,15 @@ bool HashJoin::canRemoveColumnsFromLeftBlock() const
 
 void HashJoin::initRightBlockStructure(Block & saved_block_sample)
 {
-    bool multiple_disjuncts = !table_join->oneDisjunct();
-    /// We could remove key columns for LEFT | INNER HashJoin but we should keep them for JoinSwitcher (if any).
-    bool save_key_columns = isUsedByAnotherAlgorithm() ||
-                            isRightOrFull(kind) ||
-                            multiple_disjuncts ||
-                            table_join->getMixedJoinExpression();
-
-    if (save_key_columns)
+    /// A switch can interleave stored blocks with fresh input. Keep the original order and nullability for both.
+    if (build_owner != HashJoinBuildPolicy::Owner::Direct)
     {
-        saved_block_sample = right_table_keys.cloneEmpty();
+        saved_block_sample = materializeBlock(right_sample_block);
+        return;
     }
+
+    if (isRightOrFull(kind) || !table_join->oneDisjunct() || table_join->getMixedJoinExpression())
+        saved_block_sample = right_table_keys.cloneEmpty();
     else if (strictness == JoinStrictness::Asof)
     {
         /// Save ASOF key
@@ -1331,11 +1135,6 @@ void HashJoin::materializeColumnsFromLeftBlock(Block & block) const
     {
         materializeBlockInplace(block);
     }
-}
-
-Block HashJoin::materializeColumnsFromRightBlock(Block block) const
-{
-    return JoinCommon::materializeColumnsFromRightBlock(std::move(block), savedBlockSample());
 }
 
 /// A row store is worth building when reading one output row's payload from it takes at least this
@@ -1419,700 +1218,435 @@ Block HashJoin::prepareRightBlock(const Block & block, const Block & saved_block
     return filterColumnsPresentInSampleBlock(prepared_block, saved_block_sample_);
 }
 
-Block HashJoin::prepareRightBlock(const Block & block) const
+/// An early round always has an owner that can drain it alone. Arriving streams may help.
+/// Never wait for a stream that the pipeline has yet to schedule, or hold a read lock while waiting for the owner.
+std::shared_lock<SharedMutex> HashJoin::lockForStore()
 {
-    return prepareRightBlock(block, savedBlockSample());
-}
-
-void HashJoin::setSpillBudget(JoinSpillBudgetPtr budget, bool limit_stops_each_stream)
-{
-    if (!budget || data->rows_to_join != 0)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot set the spill budget of this HashJoin");
-
-    const size_t bytes = data->total_bytes.load(std::memory_order_relaxed);
-    budget->acquireUnchecked(bytes);
-    data->budget->release(bytes);
-    data->budget = std::move(budget);
-    delayed->limit_stops_each_stream = limit_stops_each_stream;
-
-    /// The chunks that the build streams have started, and fill only later, take at most 1/16 of a limited budget per table,
-    /// unless that is below the smallest chunk size that `HashJoinTable::setArenaChunkBytes` allows.
-    if (!data->budget->isUnlimited())
+    auto & state = *delayed;
+    using Stage = DelayedBuild::Stage;
+    while (true)
     {
-        const size_t chunk_bytes = data->budget->getLimit() / 16 / std::max<size_t>(1, build_layout.num_build_streams);
-        for (auto & table : data->tables)
-            table->setArenaChunkBytes(chunk_bytes);
+        std::shared_lock lock(state.mutex);
+        const auto stage = state.stage.load(std::memory_order_relaxed);
+        if (stage != Stage::Opening && stage != Stage::EarlyRound)
+            return lock;
+        if (stage == Stage::EarlyRound)
+            insertRoundBlocks();
+        lock.unlock();
+        state.stage.wait(stage, std::memory_order_acquire);
     }
 }
 
 bool HashJoin::addBlockToJoin(const Block & source_block, size_t /* num_rows */, JoinBuildContext context)
 {
-    return tryAddBlockToJoin(source_block, context, SpillCheck::CountOnly) != AddBlockResult::StopReading;
+    return tryAddBlockToJoin(source_block, context, countOnly) != AddBlockResult::StopReading;
 }
 
-HashJoin::AddBlockResult HashJoin::tryAddBlockToJoin(const Block & source_block, JoinBuildContext context, SpillCheck spill_check)
+StoredBlock HashJoin::makeStoredBlock(const Block & block, bool shrink) const
 {
-    if (!data)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Join data was released");
+    if (storage_join_lock)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "addBlockToJoin called when HashJoin locked to prevent updates");
 
-    if (context.getNumStreams() > data->build_streams.size())
+    Block saved = filterColumnsPresentInSampleBlock(block, savedBlockSample());
+    if (shrink)
+        saved = saved.shrinkToFit();
+    assertBlocksHaveEqualStructureAllowReplicated(data->sample_block, saved, "joined block");
+
+    if (data->row_store_state != RowStoreState::Initialized)
+        return {saved.getColumns(), block.rows()};
+
+    auto [row_columns, columns] = extractRowStoreColumns(saved, data->column_access_indexes);
+    return {std::move(columns), block.rows(), RowDataStore::create(data->row_store_layout, row_columns)};
+}
+
+bool HashJoin::reserveBlock(size_t bytes, SpillCheck spill_check) const
+{
+    auto & budget = *data->budget;
+    if (spill_check == SpillCheck::CountOnly || budget.isUnlimited())
+    {
+        budget.acquireUnchecked(bytes);
+        return true;
+    }
+
+    /// The query already owns this block. Keep space for one round across all the streams.
+    const size_t next = delayed->estimated_min_next_round_bytes.load(std::memory_order_relaxed);
+    const size_t room = getQueryRoom();
+    const bool query_full = spill_check != SpillCheck::BudgetOnly && next > room;
+    if (!query_full && budget.tryAcquire(bytes, next))
+        return true;
+    LOG_TRACE(
+        log,
+        "{}No room in {} for a block of {} bytes and a round of {} bytes, {} used of {}, {} query bytes free",
+        instance_log_id, query_full ? "query memory" : "spill budget", bytes, next, budget.getUsed(), budget.getLimit(), room);
+    return false;
+}
+
+HashJoin::AddBlockResult HashJoin::tryAddBlockToJoin(const Block & source_block, JoinBuildContext context, CheckBlock check_block)
+{
+    if (context.getNumStreams() > data->num_build_streams)
         throw Exception(
             ErrorCodes::LOGICAL_ERROR,
             "Too many HashJoin build streams: {}, capacity {}",
             context.getNumStreams(),
-            data->build_streams.size());
+            data->num_build_streams);
 
-    /// A round reached a `break` limit, see `DelayedBuild::limit_reached`: a stream that stopped stores no more blocks, and with
-    /// `limit_stops_each_stream` false neither does any other. A stream that has not stopped processes this block and stops after
-    /// it, see the end. Before any work on the block, such as the known-key filter, and again under the lock of the store.
-    const auto stopped_by_limit = [&](bool limit_reached)
+    const size_t stream = context.getStream();
+    chassert(stream < delayed->sketches.size(), "A right block came after the build released its scratch");
+    auto & published = delayed->sketches[stream];
+    const auto stopped_by_limit = [&]
     {
-        return limit_reached && (!delayed->limit_stops_each_stream || isStreamStopped(context.getStream()));
+        return limitReached() && (!delayed->limit_stops_each_stream || isStreamStopped(stream));
     };
-    if (stopped_by_limit(limitReached()))
-        return AddBlockResult::StopReading;
-    /// A later round marks the streams whose blocks it took in `checkSizeLimitsAfterRound`.
+    /// A later round marks the streams whose blocks it took in `closeRound`.
     const auto accepted_or_stop = [&](bool accepted_after_limit)
     {
         if (accepted_after_limit && delayed->limit_stops_each_stream)
-            delayed->streams[context.getStream()].stopped.store(true, std::memory_order_relaxed);
-        return stopped_by_limit(limitReached()) ? AddBlockResult::StopReading : AddBlockResult::Accepted;
+            stopStream(stream);
+        return stopped_by_limit() ? AddBlockResult::StopReading : AddBlockResult::Accepted;
     };
 
-    Block block = materializeColumnsFromRightBlock(source_block);
+    if (stopped_by_limit())
+        return AddBlockResult::StopReading;
+    /// `GraceHashJoin` already normalized the block before scattering it.
+    Block block = build_owner == HashJoinBuildPolicy::Owner::Grace
+        ? source_block
+        : JoinCommon::materializeColumnsFromRightBlock(source_block, savedBlockSample());
 
-    /// RowRef::row_no is UInt32 (not size_t) for hash table Cell memory efficiency.
-    /// It's possible to split bigger blocks and insert them by parts here. But it would be a dead code.
     if (unlikely(block.rows() > std::numeric_limits<decltype(RowRef::row_no)>::max()))
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Too many rows in right table block for HashJoin: {}", block.rows());
 
-    /** We do not allocate memory for stored blocks inside HashJoin, only for hash table.
-      * In case when we have all the blocks allocated before the first `addBlockToJoin` call, will already be quite high.
-      * In that case memory consumed by stored blocks will be underestimated.
-      * The first build thread takes the sample; a later one would include the blocks stored before it.
-      */
-    if (Int64 unset = 0; !memory_usage_before_adding_blocks.load(std::memory_order_relaxed))
-        memory_usage_before_adding_blocks.compare_exchange_strong(unset, JoinCommon::getCurrentQueryMemoryUsage(), std::memory_order_relaxed);
-
-    const auto & right_key_names = table_join->getAllNames(JoinTableSide::Right);
-    UnorderedMapWithMemoryTracking<String, ColumnPtr> all_key_columns(right_key_names.size());
-    auto prepare_key_columns = [&]
+    /// Share the prepared keys between lookup, sketch and insert. Filtering changes the columns.
+    VectorWithMemoryTracking<JoinOnKeyColumns> clauses;
+    clauses.reserve(table_join->getClauses().size());
+    const auto prepare_keys = [&]
     {
-        for (const auto & column_name : right_key_names)
-        {
-            const auto & column = block.getByName(column_name).column;
-            auto prepared_key_column = removeSpecialRepresentations(column->convertToFullColumnIfConst());
-            /// Keep the dictionary for the single-LowCardinality-column maps; their key getter needs it.
-            if (!isLowCardinalityType(keyType()))
-                prepared_key_column = prepared_key_column->convertToFullColumnIfLowCardinality();
-            /// Hash tables compare floating point keys bitwise, but `-0.` is equal to `0.`.
-            all_key_columns[column_name] = replaceNegativeZeros(prepared_key_column);
-        }
+        clauses.clear();
+        /// `splitAdditionalColumns` keeps one column per name, even in `l.a = r.k AND l.b = r.k`.
+        const bool may_repeat = !table_join->oneDisjunct() || table_join->getOnlyClause().key_names_right.size() > right_table_keys.columns();
+        VectorWithMemoryTracking<ColumnPtr> prepared(may_repeat ? block.columns() : 0);
+        for (const auto & clause : table_join->getClauses())
+            clauses.emplace_back(block, clause.key_names_right, clause.condColumnNames().second, isLowCardinalityType(keyType()), prepared);
     };
-    prepare_key_columns();
+    prepare_keys();
 
-    size_t dropped_rows = 0;
-    /// The next round would drop the rows whose keys the tables hold.
-    if (canFilterKnownKeys())
-    {
-        Columns key_columns;
-        for (const auto & name : table_join->getOnlyClause().key_names_right)
-            key_columns.push_back(all_key_columns.at(name));
-        const size_t rows = block.rows();
-        if (!dropRowsOfKnownKeys(block, key_columns, context.getStream()))
-            return accepted_or_stop(limitReached());
-        dropped_rows = rows - block.rows();
-        if (dropped_rows)
-            prepare_key_columns();
-    }
-
-    ScatteredBlock::Selector selector(block.rows());
-
+    /// The null map already excludes `ASOF` rows with no time. Keep the original row numbers
+    /// for mixed blocks, and skip a block with no eligible time.
+    size_t null_times = 0;
     if (strictness == JoinStrictness::Asof)
     {
-        chassert(kind == JoinKind::Left || kind == JoinKind::Inner);
+        const auto * time = typeid_cast<const ColumnNullable *>(clauses.front().materialized_keys_holder.back().get());
+        if (auto nulls = time ? time->tryGetNullMapData() : std::nullopt)
+            null_times = countBytesInFilter(*nulls);
+        if (null_times == block.rows())
+            return accepted_or_stop(limitReached());
+    }
 
-        /// Filter out rows with NULLs in ASOF key, nulls are not joined with anything since they are not comparable
-        /// We support only INNER/LEFT ASOF join, so rows with NULLs never return from the right joined table.
-        /// So filter them out here not to handle in implementation.
-        const auto & asof_key_name = table_join->getOnlyClause().key_names_right.back();
-        const auto & asof_column = block.getByName(asof_key_name);
-
-        if (asof_column.type->isNullable())
+    /// `RIGHT` and `FULL` return the skipped rows after the probe. Reuse the same mask for both phases.
+    if (isRightOrFull(kind) && !use_row_flags)
+    {
+        auto & keys = clauses.front();
+        if (keys.join_mask_column.getKind() != JoinCommon::JoinMask::Kind::AllTrue)
         {
-            /// filter rows with nulls in asof key
-            if (const auto * asof_const_column = typeid_cast<const ColumnConst *>(asof_column.column.get()))
-            {
-                if (asof_const_column->isNullAt(0))
-                    return AddBlockResult::StopReading;
-            }
-            else if (auto asof_null_map = assert_cast<const ColumnNullable &>(*all_key_columns.at(asof_key_name)).tryGetNullMapData())
-            {
-                /// A column without a null map has no NULLs.
-                const auto & asof_column_nullable = *asof_null_map;
-
-                auto new_selector = ScatteredBlock::Indexes::create();
-                auto & new_selector_data = new_selector->getData();
-
-                /// Intersect with the original selector to keep only rows that
-                /// both belong to this partition and have a non-NULL ASOF key
-                for (size_t r : selector)
-                    if (!asof_column_nullable[r])
-                        new_selector_data.push_back(r);
-
-                selector = ScatteredBlock::Selector(std::move(new_selector));
-            }
+            auto skipped = ColumnUInt8::create();
+            keys.buildRowSkipData(skipped->getData());
+            keys.null_map = skipped->getData();
+            keys.null_map_holder = std::move(skipped);
+            keys.join_mask_column = JoinCommon::JoinMask(true, block.rows());
         }
     }
 
-    const size_t rows = selector.size();
-
-    Block block_to_save = filterColumnsPresentInSampleBlock(block, savedBlockSample());
-    /// A parallel build stores copies of narrow rows, made here on a build stream (`shrinkToFit` copies every column).
-    /// The producer then reuses its memory instead of faulting in fresh memory for every block.
-    const bool shrunk = (build_layout.num_slots > 1 && !useZeroCopyApproach(block)) || shrink_blocks.load(std::memory_order_relaxed);
-    if (shrunk)
-        block_to_save = block_to_save.shrinkToFit();
-
-    auto & build_stream = data->build_streams[context.getStream()];
-    /// Whether the store requested a round that could reach a `break` limit. That round takes this block, so it would stop this
-    /// stream right after it.
-    bool round_may_reach_break_limit = false;
-    bool accepted_after_limit = false;
-
+    size_t dropped_rows = 0;
+    /// Pin the tables from the known-key check through admission. A join without the check prepares its blocks outside the
+    /// lock, so an early round need not wait for them.
+    std::shared_lock<SharedMutex> store_lock;
+    if (canFilterKnownKeys())
     {
-        if (storage_join_lock)
-            throw DB::Exception(ErrorCodes::LOGICAL_ERROR, "addBlockToJoin called when HashJoin locked to prevent updates");
+        store_lock = lockForStore();
+        if (stopped_by_limit())
+            return AddBlockResult::StopReading;
+    }
+    const bool checked_known_keys = store_lock && delayed->rows_taken.load(std::memory_order_relaxed);
+    if (checked_known_keys)
+    {
+        const size_t rows = block.rows();
+        if (!dropRowsOfKnownKeys(block, clauses.front()))
+            return accepted_or_stop(limitReached());
+        dropped_rows = rows - block.rows();
+        /// Preparing the keys again would lose the `RIGHT` or `FULL` null map folded above.
+        chassert(!isRightOrFull(kind));
+        if (dropped_rows)
+            prepare_keys();
+    }
 
-        assertBlocksHaveEqualStructureAllowReplicated(data->sample_block, block_to_save, "joined block");
+    const auto spill_check = check_block(block);
 
-        Columns columns;
-        RowDataStorePtr row_store;
-        if (data->row_store_state == RowStoreState::Initialized)
+    /// Keep the list node local until the block is accepted. A splice preserves the iterator and the row references.
+    const bool shrink = (build_layout.num_slots > 1 && !useZeroCopyApproach(block)) || shrink_blocks.load(std::memory_order_relaxed);
+    StoredBlocksList node;
+    auto & stored = node.emplace_back(makeStoredBlock(block, shrink));
+    stored.rows -= null_times;
+    WaitingBlock waiting{.stored = node.begin(), .clauses = std::move(clauses), .input_stream = static_cast<UInt32>(stream), .shrunk = shrink};
+    waiting.bytes = waiting.bytesBeyondStoredBlock();
+    const size_t stored_bytes = stored.allocatedBytes();
+    const size_t block_bytes = stored_bytes + waiting.bytes;
+    size_t key_bytes = 0;
+    if (delayed->copies_keys_to_arena)
+        for (const auto & keys : waiting.clauses)
+            key_bytes += keyColumnBytes(*keys.key_columns.front());
+
+    /// A round can open during preparation. Publish the new sketch only if we admit this block.
+    std::shared_ptr<JoinKeySketch> sketch;
+    if (table_join->oneDisjunct())
+    {
+        ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::HashJoinSketchKeysMicroseconds);
+        const auto & keys = waiting.clauses.front();
+        sketch = published ? std::make_shared<JoinKeySketch>(*published) : std::make_shared<JoinKeySketch>();
+        data->tables.front()->sketchKeys(keys, *sketch);
+    }
+
+    if (!store_lock)
+        store_lock = lockForStore();
+    if (spill_check != SpillCheck::CountOnly && roundRefused())
+        return AddBlockResult::Refused;
+    if (stopped_by_limit())
+        return AddBlockResult::StopReading;
+
+    if (!reserveBlock(block_bytes, spill_check))
+    {
+        if (!canRunRepeatedRounds())
+            return AddBlockResult::Refused;
+
+        /// Inserting the queue can free space, or prove that the table already holds every key in this block.
+        bool admitted = false;
+        if (hasWaitingRows())
         {
-            auto [row_store_columns, remaining_columns] = extractRowStoreColumns(block_to_save, data->column_access_indexes);
-            columns = std::move(remaining_columns);
-            row_store = RowDataStore::create(data->row_store_layout, row_store_columns);
-        }
-        else
-            columns = block_to_save.getColumns();
-
-        StoredBlocksList new_block;
-        new_block.emplace_back(std::move(columns), std::move(selector), std::move(row_store));
-        auto * stored_columns = &new_block.back();
-        const size_t data_allocated_bytes = stored_columns->allocatedBytes();
-
-        VectorWithMemoryTracking<JoinCommon::JoinMask> join_masks;
-        join_masks.reserve(table_join->getClauses().size());
-        for (const auto & clause : table_join->getClauses())
-            join_masks.push_back(JoinCommon::getColumnAsMask(block, clause.condColumnNames().second));
-
-        /// Made before the block is registered, so that its bytes are known and a refused block registers nothing. A splice
-        /// keeps the iterator.
-        auto & stream_state = delayed->streams[context.getStream()];
-        WaitingBlock waiting{
-            .stored = new_block.begin(),
-            .key_columns = std::move(all_key_columns),
-            .join_masks = std::move(join_masks),
-            .selector = copySelector(stored_columns->selector),
-            .shrunk = shrunk};
-        waiting.bytes = waiting.bytesBeyondStoredBlock();
-
-        /// The sketch takes the keys that the insert takes. Before the lock, which a round that opens waits for, and before the
-        /// block is registered, so that a throw leaves no block that the waiting counters do not count. A block that is refused
-        /// is in the sketch, but not in `sketched_rows`. With `OR` the rounds are unsized, so no key is sketched.
-        ColumnRawPtrs key_columns;
-        std::optional<NullMapView> null_map;
-        ColumnPtr null_map_holder;
-        if (table_join->oneDisjunct())
-        {
-            for (const auto & name : table_join->getOnlyClause().key_names_right)
-                key_columns.push_back(waiting.key_columns.at(name).get());
-            null_map_holder = extractNestedColumnsAndNullMap(key_columns, null_map);
-            {
-                ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::HashJoinSketchKeysMicroseconds);
-                data->tables.front()->sketchKeys(
-                    {key_columns, stored_columns->selector, /*stored_block_no=*/0, null_map, waiting.join_masks.front()},
-                    delayed->sketchOf(context.getStream()));
-            }
-            if (delayed->copies_keys_to_arena)
-                waiting.key_bytes = keyColumnBytes(key_columns);
-        }
-        else if (delayed->copies_keys_to_arena)
-        {
-            /// Each clause table copies the keys of its clause into its own arena.
-            for (const auto & clause : table_join->getClauses())
-                for (const auto & name : clause.key_names_right)
-                    waiting.key_bytes += waiting.key_columns.at(name)->byteSize();
-        }
-
-        /// A refused block comes again once, after a repeated round.
-        for (size_t attempt = 0;; ++attempt)
-        {
-            /// So that every stream inserts while a round runs, a stream helps the round to its end before it stores another block.
-            /// Right before the lock: a stream that passed this check and then waits for the lock waits out the round without
-            /// inserting.
-            helpRepeatedRounds(context.getStream());
-            /// A repeated round holds the lock exclusively from the take of the waiting blocks to its end, so the store waits for
-            /// the round before it acquires the block, and the round sees no store.
-            std::shared_lock store_lock(delayed->mutex);
-            if (spill_check == SpillCheck::RefuseIfNoRoom && delayed->round_refused.load(std::memory_order_relaxed))
+            delayed->round_requested.store(true, std::memory_order_relaxed);
+            maybeRunRepeatedRound(check_block, store_lock);
+            if (roundRefused())
                 return AddBlockResult::Refused;
-            /// A round that ran since the check at the top reached a `break` limit: it stopped this stream if it had a block of the
-            /// stream, and with `limit_stops_each_stream` false it stops every stream. A stream that has not stopped processes
-            /// this block, as at the top.
-            accepted_after_limit = limitReached();
-            if (stopped_by_limit(accepted_after_limit))
+            if (stopped_by_limit())
                 return AddBlockResult::StopReading;
-
-            /// A stored block must leave room in the spill budget and in the memory of the query for what inserting the stored blocks
-            /// adds.
-            const size_t block_bytes = data_allocated_bytes + waiting.bytes;
-            const bool checks_budget = spill_check == SpillCheck::RefuseIfNoRoom && !data->budget->isUnlimited();
-            if (checks_budget)
+            /// The round may hold keys of this block that the table did not have before.
+            if (!checked_known_keys && canFilterKnownKeys() && delayed->rows_taken.load(std::memory_order_relaxed))
             {
-                const size_t next_round_min = delayed->estimated_min_next_round_bytes.load(std::memory_order_relaxed);
-                if (const auto acquired = tryAcquireForSpill(*data->budget, block_bytes, next_round_min, next_round_min);
-                    acquired != SpillAcquireResult::Acquired)
-                {
-                    if (acquired == SpillAcquireResult::NoMemoryRoom)
-                        LOG_TRACE(
-                            log,
-                            "{}The hard memory limits have no room for the next round after a block of {} rows: "
-                            "{} bytes for the next round",
-                            instance_log_id,
-                            rows,
-                            next_round_min);
-                    else
-                        LOG_TRACE(
-                            log,
-                            "{}The spill budget has no room for a block of {} rows: {} bytes and {} for the next round, {} used of {}",
-                            instance_log_id,
-                            rows,
-                            block_bytes,
-                            next_round_min,
-                            data->budget->getUsed(),
-                            data->budget->getLimit());
-                    /// A repeated round inserts the waiting blocks and drops those whose keys the tables hold. After it, this block
-                    /// may be dropped too, even if the waiting rows all bring new keys.
-                    if (canRunRepeatedRounds())
-                    {
-                        if (delayed->waiting_rows.load(std::memory_order_relaxed))
-                            delayed->round_requested.store(true, std::memory_order_relaxed);
-                        else if (
-                            canFilterKnownKeys()
-                            && !findNewKeyRows(key_columns, null_map, waiting.join_masks.front(), stream_state.known_key_words, nullptr))
-                        {
-                            countRowsDroppedBeforeStore(rows + dropped_rows);
-                            break;
-                        }
-                    }
-                    const size_t rounds_closed = delayed->rounds_closed.load(std::memory_order_relaxed);
-                    store_lock.unlock();
-                    maybeRunRepeatedRound(context.getStream(), spill_check);
-                    helpRepeatedRounds(context.getStream());
-                    /// A round that did not fit refuses the block again, see the check after the lock.
-                    if (attempt == 0 && canRunRepeatedRounds() && delayed->rounds_closed.load(std::memory_order_acquire) != rounds_closed)
-                        continue;
-                    return AddBlockResult::Refused;
-                }
+                store_lock.unlock();
+                return tryAddBlockToJoin(source_block, context, check_block);
             }
-            else
-                data->budget->acquireUnchecked(block_bytes);
-            /// The splice below registers the block and empties `new_block`.
-            SCOPE_EXIT({
-                if (!new_block.empty())
-                    data->budget->release(block_bytes);
-            });
-
-            /// The `push_back` after the splice must not throw. A `reserve` of one more would reallocate at every block.
-            if (stream_state.waiting.size() == stream_state.waiting.capacity())
-                stream_state.waiting.reserve(2 * stream_state.waiting.size() + 1);
-
-            doDebugAsserts();
-            /// Register the block and account for it while a local list still owns it: `splice` cannot throw,
-            /// so the build stream's list, `data->allocated_size` and `data->rows_to_join` always describe the same set
-            /// of stored blocks. Same ordering as `tryRerangeRightTableDataImpl`; a list node keeps its address.
-            stored_columns->block_no = data->stored_columns_index->add(stored_columns);
-            data->addChargedBytes(data->allocated_size, data_allocated_bytes);
-            data->rows_to_join.fetch_add(rows, std::memory_order_relaxed);
-            build_stream.columns.splice(build_stream.columns.end(), new_block);
-            data->addChargedBytes(data->waiting_bytes, waiting.bytes);
-            stream_state.waiting.push_back(std::move(waiting));
-            delayed->waiting_blocks.fetch_add(1, std::memory_order_relaxed);
-            if (dropped_rows)
-                countRowsDroppedBeforeStore(dropped_rows);
-            doDebugAsserts();
-
-            const auto & waiting_block = stream_state.waiting.back();
-            delayed->sketched_rows.fetch_add(rows, std::memory_order_release);
-            if (delayed->copies_keys_to_arena)
-                delayed->waiting_key_bytes.fetch_add(waiting_block.key_bytes, std::memory_order_relaxed);
-
-            /// A waiting block keeps metadata, such as the key columns that the join does not store, until a round inserts it, and the
-            /// round may copy as much again into its arenas. The checks above do not bound it by the memory the query has left, so
-            /// the store requests a repeated round once that and one more block like this one would not fit there.
-            if (waiting_block.bytes
-                && JoinSpillBudget::add(data->waiting_bytes.load(std::memory_order_relaxed), block_bytes) > getQueryRoom())
-                delayed->round_requested.store(true, std::memory_order_relaxed);
-
-            const size_t waiting_rows = delayed->waiting_rows.fetch_add(rows, std::memory_order_relaxed) + rows;
-            /// One stream refreshes the estimate each time the waiting rows grow by 1/16. Another one that comes meanwhile goes on,
-            /// unless the rows have grown by 1/8 and by a block per stream since the last refresh: it then waits for the refresh, so
-            /// that the stores cannot run far past the estimate that requests the rounds.
-            const size_t rows_at_refresh = delayed->rows_at_refresh.load(std::memory_order_relaxed);
-            if (waiting_rows > rows_at_refresh + rows_at_refresh / 16)
-            {
-                if (!delayed->refreshing.exchange(true, std::memory_order_acquire))
-                {
-                    SCOPE_EXIT({
-                        delayed->refreshing.store(false, std::memory_order_release);
-                        delayed->refreshing.notify_all();
-                    });
-                    refreshEstimate();
-                }
-                else if (waiting_rows > rows_at_refresh + std::max(rows_at_refresh / 8, rows * context.getNumStreams()))
-                    delayed->refreshing.wait(true, std::memory_order_acquire);
-            }
-
-            /// The limits of the join are checked at the end of each round, see `checkSizeLimitsAfterRound`. A round runs once the
-            /// next one could reach a limit: the keys are bounded, as the limits count the keys of all the tables and each waiting
-            /// row may be a new key in each of them, and the bytes are estimated as `JoinSwitcher` estimates them.
-            if (context.joinChecksLimits())
-            {
-                delayed->checks_join_size_limits.store(true, std::memory_order_relaxed);
-                const size_t bytes = getTotalByteCount();
-                updatePeakBuildBytes(bytes);
-                const size_t bytes_after_next_round = JoinSpillBudget::add(bytes, getNextRoundBytes());
-                /// Decided for the bytes after the next round, so that a round with several workers shrinks each block right
-                /// after its insert, rather than at its end on one thread. A waiting block still holds its key columns, so its
-                /// round shrinks it.
-                if (!shrink_blocks.load(std::memory_order_relaxed) && shouldShrinkStoredBlocks(bytes_after_next_round))
-                    startShrinkingStoredBlocks(bytes_after_next_round);
-                const auto & limits = table_join->sizeLimits();
-                const size_t keys_bound = JoinSpillBudget::add(getTotalRowCount(), JoinSpillBudget::mul(waiting_rows, data->tables.size()));
-                if ((limits.max_rows && keys_bound >= limits.max_rows) || (limits.max_bytes && bytes_after_next_round >= limits.max_bytes))
-                {
-                    delayed->round_requested.store(true, std::memory_order_relaxed);
-                    round_may_reach_break_limit = limits.overflow_mode == OverflowMode::BREAK && delayed->limit_stops_each_stream;
-                }
-            }
-            break;
+            admitted = reserveBlock(block_bytes, spill_check);
+        }
+        if (!admitted)
+        {
+            if (hasWaitingRows() || !canFilterKnownKeys()
+                || findNewKeyRows(waiting.clauses.front(), nullptr))
+                return AddBlockResult::Refused;
+            countRowsDroppedBeforeStore(block.rows() + dropped_rows);
+            return accepted_or_stop(limitReached());
         }
     }
-    maybeRunRepeatedRound(context.getStream(), spill_check);
-    /// The round that takes this block may reach the `break` limit, so the stream waits for the end of the round and stops right
-    /// after this block, rather than reading one more block that it would not store. The round closes under the exclusive lock.
-    if (round_may_reach_break_limit)
+    const bool accepted_after_limit = limitReached();
+    const size_t rows = stored.rows;
+    size_t waiting_rows;
     {
-        helpRepeatedRounds(context.getStream());
-        std::shared_lock round_end_lock(delayed->mutex);
+        SCOPE_FAIL({ data->budget->release(block_bytes); });
+        doDebugAsserts();
+        std::lock_guard lock(delayed->publish_mutex);
+        delayed->waiting.push_back(std::move(waiting));
+        SCOPE_FAIL({ delayed->waiting.pop_back(); });
+        stored.block_no = data->stored_columns_index->add(&stored);
+        data->blocks.splice(data->blocks.end(), node);
+        if (sketch)
+            published = std::move(sketch);
+        data->total_bytes.fetch_add(block_bytes, std::memory_order_relaxed);
+        data->waiting_bytes.fetch_add(block_bytes - stored_bytes, std::memory_order_relaxed);
+        data->rows_to_join.fetch_add(rows, std::memory_order_relaxed);
+        if (dropped_rows)
+            countRowsDroppedBeforeStore(dropped_rows);
+        delayed->waiting_key_bytes += key_bytes;
+        waiting_rows = delayed->waiting_rows.fetch_add(rows, std::memory_order_relaxed) + rows;
     }
+    doDebugAsserts();
+    updateAfterStore(context, rows, waiting_rows, block_bytes, block_bytes - stored_bytes);
+    maybeRunRepeatedRound(check_block, store_lock);
     return accepted_or_stop(accepted_after_limit);
 }
 
-HashJoin::BlockState HashJoin::insertStoredBlock(const WaitingBlock & waiting, size_t stream, bool check_spill_budget)
+void HashJoin::updateAfterStore(JoinBuildContext context, size_t rows, size_t waiting_rows, size_t block_bytes, size_t extra)
 {
-    const auto maps_kind = getMapsKind();
-    auto & build_stream = data->build_streams[stream];
-    StoredBlock * stored_columns = &*waiting.stored;
+    /// Even if the spill threshold allows another block, the query may need to free its waiting key columns.
+    if (extra
+        && JoinSpillBudget::add(data->waiting_bytes.load(std::memory_order_relaxed), block_bytes) > getQueryRoom())
+        delayed->round_requested.store(true, std::memory_order_relaxed);
 
-    bool flag_per_row = needUsedFlagsForPerRightTableRow(table_join);
-    const auto & onexprs = table_join->getClauses();
-
-    for (size_t onexpr_idx = 0; onexpr_idx < onexprs.size(); ++onexpr_idx)
+    /// Refresh after 1/16 growth. Wait for another stream's refresh only after 1/8 and a block per stream.
+    const size_t rows_at_refresh = delayed->rows_at_refresh.load(std::memory_order_relaxed);
+    const bool needs_estimate = build_owner != HashJoinBuildPolicy::Owner::Direct
+        || table_join->sizeLimits().max_bytes || canRunRepeatedRounds();
+    if (needs_estimate && waiting_rows > rows_at_refresh + rows_at_refresh / 16)
     {
-        ColumnRawPtrs key_columns;
-        for (const auto & name : onexprs[onexpr_idx].key_names_right)
-            key_columns.push_back(waiting.key_columns.at(name).get());
+        std::unique_lock lock(delayed->refresh_mutex, std::try_to_lock);
+        if (lock)
+            refreshEstimate();
+        else if (waiting_rows > rows_at_refresh + std::max(rows_at_refresh / 8, rows * context.getNumStreams()))
+            lock.lock();
+    }
 
-        /// We will insert to the map only keys, where all components are not NULL.
-        std::optional<NullMapView> null_map;
-        ColumnPtr null_map_holder = extractNestedColumnsAndNullMap(key_columns, null_map);
+    /// Force a round when the pending rows could reach either limit. `closeRound` checks the actual sizes.
+    if (!context.joinChecksLimits())
+        return;
 
-        /// If RIGHT or FULL save blocks with nulls for NotJoinedBlocks
-        UInt8 save_nullmap = 0;
-        if (!flag_per_row && isRightOrFull(kind) && null_map)
+    delayed->checks_join_size_limits.store(true, std::memory_order_relaxed);
+    updatePeakBuildBytes(getTotalByteCount());
+    const size_t bytes_after_next_round = getByteCountEstimate();
+    const auto & limits = table_join->sizeLimits();
+    /// Let each worker compact its own blocks, including those stored before this point.
+    if (limits.max_bytes && bytes_after_next_round > limits.max_bytes / 2)
+        shrink_blocks.store(true, std::memory_order_relaxed);
+    const size_t keys_bound = JoinSpillBudget::add(getTotalRowCount(), JoinSpillBudget::mul(waiting_rows, data->tables.size()));
+    if ((limits.max_rows && keys_bound >= limits.max_rows) || (limits.max_bytes && bytes_after_next_round >= limits.max_bytes))
+        delayed->round_requested.store(true, std::memory_order_relaxed);
+}
+
+bool HashJoinTable::InsertContext::reserveChunk(size_t growth, size_t table_growth)
+{
+    reportAllocation(table_growth);
+    return round.tryAcquireArena(growth);
+}
+
+void HashJoinTable::InsertContext::reportAllocation(size_t table_growth)
+{
+    if (!round.check_room || !round.query_status || (!table_growth && before == pool.allocatedBytes()))
+        return;
+    if (auto * reservation = round.query_status->getMemoryReservation())
+    {
+        /// Hand the new table buffers and arena chunks over to the tracker. The next reservation
+        /// must still cover other workers' pending allocations.
+        CurrentThread::flushUntrackedMemory();
+        const size_t grown = pool.allocatedBytes() - before + table_growth;
+        std::lock_guard lock(round.arena_mutex);
+        chassert(grown <= round.reserved_growth);
+        reservation->releaseGrowth(round.query_status->getMemoryTracker(), static_cast<ResourceCost>(grown));
+        round.reserved_growth -= grown;
+        before = pool.allocatedBytes();
+    }
+}
+
+bool HashJoin::insertStoredBlock(WaitingBlock & waiting, Arena & pool, BuildRound & round)
+{
+    const bool keep_keys = !use_set_maps || build_owner != HashJoinBuildPolicy::Owner::Direct;
+    auto & stored = *waiting.stored;
+    for (size_t i = 0; i < waiting.clauses.size(); ++i)
+    {
+        const auto & keys = waiting.clauses[i];
+        auto & table = *data->tables[i];
+        HashJoinTable::InsertContext context{
+            .keys = keys,
+            .block_no = stored.block_no,
+            .pool = pool,
+            .round = round,
+            .checked = round.checked,
+            .any_take_last_row = anyTakeLastRow(),
+            .enable_software_prefetch = enableSoftwarePrefetch(),
+            .asof_type = asof_type,
+            .asof_inequality = asof_inequality};
+        SCOPE_EXIT({
+            context.reportAllocation();
+            /// An overwrite or a duplicate can add a row reference without adding a key.
+            if (keep_keys && context.referenced)
+                waiting.referenced = true;
+            if (!context.all_values_unique)
+                all_values_unique.store(false, std::memory_order_relaxed);
+        });
+        if (!table.insert(context))
+            return false;
+
+        /// A skipped `NULL` still keeps its block for the join size limit.
+        const bool save_nulls = !use_row_flags && isRightOrFull(kind);
+        if (!use_set_maps && (save_nulls || !context.referenced)
+            && keys.null_map && !memoryIsZero(keys.null_map->data(), 0, keys.null_map->size()))
         {
-            /// Only check rows belonging to this partition's selector
-            for (size_t r : waiting.selector)
+            context.referenced = true;
+            if (!save_nulls)
+                continue;
+
+            std::lock_guard publish(delayed->publish_mutex);
+            const auto & holder = data->nullmaps.emplace_back(stored.block_no, keys.null_map_holder);
+            const size_t bytes = holder.column->allocatedBytes();
+            /// The spill budget already includes this map. The join size limit counts a shared map twice.
+            if (containsNullMap(stored.columns, holder.column.get()))
             {
-                if ((*null_map)[r])
-                {
-                    save_nullmap = 1;
-                    break;
-                }
-            }
-        }
-
-        const auto & join_mask_col = waiting.join_masks[onexpr_idx];
-        /// Save blocks that do not hold conditions in ON section
-        ColumnUInt8::MutablePtr not_joined_map = nullptr;
-        bool has_right_not_joined = false;
-        if (!flag_per_row && isRightOrFull(kind) && join_mask_col.getKind() != JoinCommon::JoinMask::Kind::AllTrue)
-        {
-            ///  - build mask in the source block row space
-            ///  - set bits only for rows that belong to THIS slot (by selector)
-            not_joined_map = ColumnUInt8::create(join_mask_col.getSize(), static_cast<UInt8>(0));
-            const auto & sel = waiting.selector;
-
-            auto mark_if_needed = [&](size_t row)
-            {
-                if (!join_mask_col.isRowFiltered(row))
-                    return; // ON condition passed -> not "non-joined"
-                if (save_nullmap && (*null_map)[row])
-                    return; // already covered by null-keys map
-                not_joined_map->getData()[row] = 1;
-                has_right_not_joined = true;
-            };
-
-            for (size_t r : sel)
-                mark_if_needed(r);
-        }
-
-        BuildResult result;
-
-        dispatchJoinShape(
-            kind,
-            strictness,
-            maps_kind,
-            [&]<JoinKind kind_, JoinStrictness strictness_, typename Maps>()
-            {
-                static_assert((strictness_ == JoinStrictness::Asof) == std::is_same_v<Maps, HashJoin::MapsAsof>);
-                const HashJoinTable::InsertSettings settings{
-                    .any_take_last_row = anyTakeLastRow(),
-                    .enable_software_prefetch = enableSoftwarePrefetch(),
-                    .must_keep_right_blocks = mustKeepRightBlocks(),
-                    .asof_type = getAsofType(),
-                    .asof_inequality = getAsofInequality()};
-                ArenaReservation arena_reservation;
-                result = data->tables[onexpr_idx]->insert<Maps>(
-                    settings,
-                    {key_columns, waiting.selector, stored_columns->block_no, null_map, join_mask_col},
-                    stream,
-                    [&](size_t bytes, bool buffers)
-                    {
-                        if (buffers)
-                            data->addPooledBytes(data->bucket_bytes, data->table_reserve, bytes);
-                        else
-                            settleArenaBytes(arena_reservation, bytes);
-                    },
-                    [&](size_t bytes) { return !check_spill_budget || reserveArenaBytes(arena_reservation, bytes); });
-                if (!result.all_values_unique)
-                    all_values_unique.store(false, std::memory_order_relaxed);
-
-                /// On the first clause only: the per-row used flags do not depend on the inserts, and `JoinUsedFlags`
-                /// expects one entry per block.
-                if (flag_per_row && onexpr_idx == 0)
-                    used_flags->reinit<kind_, strictness_, mapsKindOf<Maps>()>(
-                        stream, stored_columns->block_no, stored_columns->blockRows());
-            });
-
-        if (result.capacity_limit_reached)
-            return BlockState::PartlyInserted;
-
-        if (save_nullmap && result.is_inserted)
-        {
-            auto & h = build_stream.nullmaps.emplace_back(stored_columns, null_map_holder);
-            if (merges_key_null_maps)
-            {
-                /// The round acquired this map with its plan, whether it checks the spill budget or not, see `openRound`.
-                h.budget_bytes = h.allocatedBytes();
-                data->addPooledBytes(data->nullmaps_allocated_size, data->merged_null_map_reserve, h.budget_bytes);
+                data->total_bytes.fetch_add(bytes, std::memory_order_relaxed);
+                data->shared_nullmap_bytes += bytes;
             }
             else
             {
-                /// The map of one `Nullable` key is the map of a stored column, which the block counts, or of a key column that
-                /// the store counted in the waiting bytes of the block. The round releases those after the insert, so it does not
-                /// plan for the map.
-                data->addChargedBytes(data->nullmaps_allocated_size, h.allocatedBytes());
-                if (!containsNullMap(stored_columns->columns, h.column.get()))
-                {
-                    h.budget_bytes = h.allocatedBytes();
-                    data->budget->acquireUnchecked(h.budget_bytes);
-                }
+                chassert(bytes <= waiting.bytes);
+                waiting.bytes -= bytes;
+                data->waiting_bytes.fetch_sub(bytes, std::memory_order_relaxed);
             }
         }
-
-        /// The round acquired this map with the used flags of its plan, whether it checks the spill budget or not, see `openRound`.
-        if (has_right_not_joined)
-        {
-            auto & h = build_stream.nullmaps.emplace_back(stored_columns, std::move(not_joined_map));
-            h.budget_bytes = h.allocatedBytes();
-            data->addPooledBytes(data->nullmaps_allocated_size, data->flag_bytes, h.budget_bytes);
-        }
-
-        /// A saved key null map implies `BuildResult::is_inserted`. The unmatched-row mask and per-row flags can also keep the block.
-        /// Set maps have no per-row used flags.
-        const bool block_is_referenced = result.is_inserted || has_right_not_joined || (flag_per_row && maps_kind != JoinMapsKind::Set);
-        /// Every clause reads its keys out of the block before it goes. Only a set map gets here with
-        /// more than one clause: several clauses always mean `flag_per_row`.
-        const bool last_clause = onexpr_idx + 1 == onexprs.size();
-
-        if (!block_is_referenced && last_clause)
-            return BlockState::Unreferenced;
     }
-    return BlockState::Kept;
-}
 
-bool HashJoin::reserveArenaBytes(ArenaReservation & reservation, size_t bytes)
-{
-    const size_t held = reservation.from_reserve + reservation.acquired;
-    if (bytes <= held)
-        return true;
-    size_t more = bytes - held;
-    const size_t taken = takeFromPool(data->arena_reserve, more);
-    reservation.from_reserve += taken;
-    more -= taken;
-    if (more == 0)
-        return true;
-    if (!data->budget->tryAcquire(more))
-        return false;
-    reservation.acquired += more;
+    /// Every disjunct has seen the block. A later clause cannot discard an earlier clause's reference.
+    if (use_row_flags && !use_set_maps)
+        waiting.referenced = true;
     return true;
 }
 
-void HashJoin::settleArenaBytes(const ArenaReservation & reservation, size_t grown)
+void HashJoin::dropStoredBlock(StoredBlocksList::iterator stored)
 {
-    /// The growth takes the acquired bytes first, so that the rest of the reserve stays for the later inserts of the round.
-    const size_t used_acquired = std::min(grown, reservation.acquired);
-    const size_t used_reserve = std::min(grown - used_acquired, reservation.from_reserve);
-    data->budget->release(reservation.acquired - used_acquired);
-    if (const size_t unused = reservation.from_reserve - used_reserve)
-        data->arena_reserve.fetch_add(unused, std::memory_order_relaxed);
-    data->addChargedBytes(data->bucket_bytes, used_acquired + used_reserve);
-    data->addPooledBytes(data->bucket_bytes, data->arena_reserve, grown - used_acquired - used_reserve);
-}
-
-void HashJoin::dropStoredBlock(BuildStreamData & build_stream, StoredBlocksList::iterator stored, bool joined)
-{
-    const size_t rows = stored->selector.size();
+    const size_t rows = stored->rows;
     doDebugAsserts();
     LOG_TRACE(log, "Skipping inserting block with {} rows", rows);
-    data->subBytes(data->allocated_size, stored->allocatedBytes());
+    data->releaseBytes(stored->allocatedBytes());
     /// A set map references no block at all, so every block is dropped here even though its
     /// rows did take part in the join and must stay counted.
-    if (getMapsKind() != JoinMapsKind::Set || !joined)
+    if (!use_set_maps)
         data->rows_to_join.fetch_sub(rows, std::memory_order_relaxed);
-    /// Nothing was inserted, so no refs to this block exist; null the index entry so
-    /// that a stale ref trips the chassert in `StoredColumnsIndex::at` in debug builds
-    /// (and dereferences nullptr deterministically in release builds) instead of
-    /// silently reading freed memory.
+    /// Block numbers are stable. Leave a hole in the index.
     data->stored_columns_index->clearEntry(stored->block_no);
-    build_stream.columns.erase(stored);
+    data->blocks.erase(stored);
     doDebugAsserts();
 }
 
 void HashJoin::shrinkStoredBlocksToFit()
 {
-    const size_t total_bytes_in_join = getTotalByteCount();
-    const Int64 current_memory_usage = JoinCommon::getCurrentQueryMemoryUsage();
-    logShrinkingStoredBlocks(total_bytes_in_join, current_memory_usage);
-
-    /// Only `StorageJoin` calls it, and its join has one build stream.
-    for (auto & stored_columns : data->build_streams.front().columns)
-        shrinkStoredBlock(stored_columns);
-
-    auto new_total_bytes_in_join = getTotalByteCount();
-    Int64 new_current_memory_usage = JoinCommon::getCurrentQueryMemoryUsage();
-
-    LOG_DEBUG(
-        log,
-        "Shrunk stored blocks {} freed ({} by memory tracker), new memory consumption is {} ({} by memory tracker)",
-        /// The shrink can also grow the byte count, e.g. when it rewrites blocks into new allocations.
-        ReadableSize(static_cast<double>(total_bytes_in_join) - static_cast<double>(new_total_bytes_in_join)),
-        ReadableSize(current_memory_usage - new_current_memory_usage),
-        ReadableSize(new_total_bytes_in_join),
-        ReadableSize(new_current_memory_usage));
+    /// Only `StorageJoin` calls this explicitly, under its write lock.
+    const size_t before = getTotalByteCount();
+    for (auto & block : data->blocks)
+        shrinkStoredBlock(block);
+    LOG_DEBUG(log, "Shrank stored join blocks from {} to {}", ReadableSize(before), ReadableSize(getTotalByteCount()));
 }
 
-bool HashJoin::shouldShrinkStoredBlocks(size_t total_bytes_in_join) const
+void HashJoin::shrinkStoredBlock(StoredBlock & block)
 {
-    const auto max_total_bytes_in_join = table_join->sizeLimits().max_bytes;
-    return max_total_bytes_in_join && total_bytes_in_join > max_total_bytes_in_join / 2;
-}
+    const size_t old_size = block.allocatedBytes();
+    /// Even if cloning fails part way through, the cache must see the new pointers and the
+    /// budget must reflect the replacements. The number of columns is unchanged.
+    SCOPE_EXIT({
+        block.rebuildReplicatedColumns();
+        data->stored_columns_index->invalidateEmitTable();
+        data->releaseBytes(old_size - block.allocatedBytes());
+    });
 
-void HashJoin::startShrinkingStoredBlocks(size_t total_bytes_in_join)
-{
-    if (!shrink_blocks.exchange(true, std::memory_order_relaxed))
-        logShrinkingStoredBlocks(total_bytes_in_join, JoinCommon::getCurrentQueryMemoryUsage());
-}
-
-void HashJoin::logShrinkingStoredBlocks(size_t total_bytes_in_join, Int64 current_memory_usage) const
-{
-    const auto max_total_bytes_in_join = table_join->sizeLimits().max_bytes;
-    const Int64 query_memory_usage_delta = current_memory_usage - memory_usage_before_adding_blocks.load(std::memory_order_relaxed);
-    LOG_DEBUG(
-        log,
-        "Shrinking stored blocks, memory consumption is {} {} calculated by join, {} by memory tracker",
-        ReadableSize(total_bytes_in_join),
-        max_total_bytes_in_join ? fmt::format("/ {}", ReadableSize(max_total_bytes_in_join)) : "",
-        ReadableSize(query_memory_usage_delta));
-}
-
-void HashJoin::shrinkStoredBlock(StoredBlock & stored_block)
-{
-    /// Each cloneResized below replaces a stored column object in place, so any emit table built by a
-    /// prior query (a persistent StorageJoin builds one per SELECT, then OPTIMIZE/insert runs this) is
-    /// left with dangling `const IColumn *`. Bump the generation on every exit - including the exception
-    /// paths, where some columns were already replaced - so the next probe rebuilds it against the new
-    /// columns. invalidateEmitTable only takes a mutex and increments a counter, so it is unwind-safe.
-    SCOPE_EXIT({ data->stored_columns_index->invalidateEmitTable(); });
-
-    doDebugAsserts();
-
-    size_t old_size = stored_block.allocatedBytes();
-    auto account_resized = [&](size_t new_size, bool check_underflow)
+    /// Only the last occurrence compacts an aliased column. Replace all its aliases together,
+    /// or the copies can turn a shrink into growth after the round reserved its memory.
+    auto & columns = block.columns;
+    for (auto it = columns.begin(); it != columns.end(); ++it)
     {
-        if (old_size >= new_size)
-        {
-            const size_t diff = old_size - new_size;
-            if (check_underflow && data->allocated_size.load(std::memory_order_relaxed) < diff)
-                throw Exception(
-                    ErrorCodes::LOGICAL_ERROR,
-                    "Blocks allocated size value is broken: "
-                    "blocks_allocated_size = {}, old_size = {}, new_size = {}",
-                    data->allocated_size.load(std::memory_order_relaxed),
-                    old_size,
-                    new_size);
+        const ColumnPtr old = *it;
+        if (std::find(std::next(it), columns.end(), old) != columns.end())
+            continue;
 
-            data->subBytes(data->allocated_size, diff);
-        }
+        ColumnPtr compact;
+        /// A `RIGHT` or `FULL` join can share this map with its unmatched rows.
+        if (const auto * nullable = typeid_cast<const ColumnNullable *>(old.get()))
+            compact = ColumnNullable::create(
+                ColumnPtr(nullable->getNestedColumn().cloneResized(old->size())), nullable->tryGetNullMapColumnPtr());
         else
-            /// Sometimes after clone resized block can be bigger than original
-            data->addBytes(data->allocated_size, new_size - old_size);
-    };
-
-    try
-    {
-        for (auto & column : stored_block.columns)
-        {
-            /// The null map is kept: a `RIGHT` or `FULL` join may hold it for its rows with a `NULL` key, and the spill budget
-            /// counts such a map only in the block, see `insertStoredBlock`. A copy would leave the old map outside the budget.
-            if (const auto * nullable = typeid_cast<const ColumnNullable *>(column.get()))
-                column = ColumnNullable::create(
-                    ColumnPtr(nullable->getNestedColumn().cloneResized(column->size())), nullable->tryGetNullMapColumnPtr());
-            else
-                column = column->cloneResized(column->size());
-        }
-
-        /// `cloneResized` replaces each column with a new object.
-        /// The raw pointers in `replicated_columns` pointed at the old objects and are now dangling.
-        stored_block.rebuildReplicatedColumns();
+            compact = old->cloneResized(old->size());
+        if (compact->allocatedBytes() < old->allocatedBytes())
+            std::replace(columns.begin(), std::next(it), old, compact);
     }
-    catch (...)
-    {
-        /// If cloneResized throws (e.g., due to memory allocation failure or fault injection),
-        /// some columns may have already been replaced with shrunk copies while
-        /// data->allocated_size still reflects the old sizes. Recalculate to stay consistent.
-        /// Also rebuild replicated_columns for columns that were already replaced, to avoid dangling pointers.
-        stored_block.rebuildReplicatedColumns();
-        account_resized(stored_block.allocatedBytes(), /*check_underflow=*/false);
-        throw;
-    }
-
-    account_resized(stored_block.allocatedBytes(), /*check_underflow=*/true);
-    doDebugAsserts();
 }
 
 bool HashJoin::containsNullMap(const Columns & columns, const IColumn * null_map)
@@ -2124,15 +1658,6 @@ bool HashJoin::containsNullMap(const Columns & columns, const IColumn * null_map
             const auto * nullable = typeid_cast<const ColumnNullable *>(column.get());
             return nullable && nullable->tryGetNullMapColumn() == null_map;
         });
-}
-
-bool HashJoin::mergesKeyNullMaps(const Names & key_names_right) const
-{
-    /// Only a single `LowCardinality` key whose dictionary holds no `Nullable` keeps its dictionary, see `tryGetLowCardinalityMethod`,
-    /// so a `LowCardinality(Nullable)` key is a `ColumnNullable` here.
-    const auto nullable_keys = std::ranges::count_if(
-        key_names_right, [&](const String & name) { return removeLowCardinality(right_table_keys.getByName(name).type)->isNullable(); });
-    return nullable_keys > 1;
 }
 
 DataTypePtr HashJoin::joinGetCheckAndGetReturnType(const DataTypes & data_types, const String & column_name, bool or_null) const
@@ -2275,9 +1800,6 @@ private:
 
 JoinResultPtr HashJoin::joinBlock(Block block)
 {
-    if (!data)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot join after data has been released");
-
     countProbeBlock(block.rows());
 
     for (const auto & onexpr : table_join->getClauses())
@@ -2323,12 +1845,6 @@ void HashJoin::onProbePhaseFinish(std::optional<size_t> matched_right_rows)
 
 HashJoin::~HashJoin()
 {
-    if (!data)
-    {
-        LOG_TEST(log, "{}Join data has been already released", instance_log_id);
-        return;
-    }
-
     try
     {
         if (build_phase_finished)
@@ -2356,9 +1872,18 @@ HashJoin::~HashJoin()
         getTotalRowCount());
 }
 
-HashJoin::RightTableData::RightTableData(const HashJoinBuildLayout & layout)
-    : build_streams(layout.num_build_streams)
+HashJoin::RightTableData::RightTableData(const HashJoinBuildLayout & layout, const JoinSpillBudgetPtr & budget_)
+    : num_build_streams(layout.num_build_streams)
+    , budget(budget_ ? budget_ : std::make_shared<JoinSpillBudget>(JoinSpillBudget::unlimited))
 {
+    /// Target one sixteenth of the budget for the last open chunks. Wide keys may need larger chunks.
+    /// The minimum limits recursion when freeing the arena.
+    const size_t bytes = budget->getLimit() / 16 / num_build_streams;
+    const size_t chunk_size = std::clamp<size_t>(std::bit_floor(bytes), 64 * 1024, 4 * 1024 * 1024);
+    const size_t workers = layout.two_level ? num_build_streams : 1;
+    arenas.reserve(workers);
+    for (size_t i = 0; i < workers; ++i)
+        arenas.push_back(budget->isUnlimited() ? std::make_unique<Arena>() : std::make_unique<Arena>(4096, 2, chunk_size));
 }
 
 size_t HashJoin::RightTableData::keys() const
@@ -2369,45 +1894,22 @@ size_t HashJoin::RightTableData::keys() const
     return res;
 }
 
-void HashJoin::RightTableData::addPooledBytes(std::atomic<size_t> & part, std::atomic<size_t> & pool, size_t n)
-{
-    budget->acquireUnchecked(n - takeFromPool(pool, n));
-    addChargedBytes(part, n);
-}
-
-void HashJoin::RightTableData::releaseUnconsumedReserves()
-{
-    budget->release(
-        table_reserve.exchange(0, std::memory_order_relaxed) + arena_reserve.exchange(0, std::memory_order_relaxed)
-        + merged_null_map_reserve.exchange(0, std::memory_order_relaxed));
-}
-
 size_t HashJoin::RightTableData::budgetBytes() const
 {
-    /// The null maps count in `total_bytes`, but each holder counts its own share of `budget`.
-    size_t nullmap_budget_bytes = 0;
-    for (const auto & build_stream : build_streams)
-        for (const auto & nullmap : build_stream.nullmaps)
-            nullmap_budget_bytes += nullmap.budget_bytes;
-    return total_bytes.load(std::memory_order_relaxed) - nullmaps_allocated_size.load(std::memory_order_relaxed) + nullmap_budget_bytes
-        + table_reserve.load(std::memory_order_relaxed) + arena_reserve.load(std::memory_order_relaxed)
-        + merged_null_map_reserve.load(std::memory_order_relaxed) + flag_bytes.load(std::memory_order_relaxed);
+    return total_bytes.load(std::memory_order_relaxed) - shared_nullmap_bytes
+        + flag_bytes;
 }
 
 HashJoin::RightTableData::~RightTableData()
 {
-    /// Freeing takes time per heap allocation more than per byte, and starting the pool takes a fixed time. So the pool
-    /// frees only a table of many objects: stored columns, null maps, `ASOF` lookups. Arena chunks double, so arenas are not counted.
+    /// Count allocations that can be freed in parallel. The arenas are released separately.
     static constexpr size_t PARALLEL_DESTROY_THRESHOLD_OBJECTS = 2000;
 
     budget->release(budgetBytes());
 
     try
     {
-        /// A cancelled build never reached `onBuildPhaseFinish`, so its lists may still be per build stream.
-        spliceBuildStreamLists();
-        auto & stored = build_streams.front();
-        const size_t num_blocks = stored.columns.size();
+        const size_t num_blocks = blocks.size();
         size_t num_asof_buckets = 0;
         size_t num_asof_keys = 0;
         for (const auto & table : tables)
@@ -2417,23 +1919,19 @@ HashJoin::RightTableData::~RightTableData()
             num_asof_keys += work.keys;
         }
         /// Every stored block has the columns of `sample_block`, though a row store keeps several of them in one buffer.
-        const size_t num_objects = num_blocks * sample_block.columns() + stored.nullmaps.size() + num_asof_keys;
+        const size_t num_objects = num_blocks * sample_block.columns() + nullmaps.size() + num_asof_keys;
         /// The planner gives one build stream to a join with the serial layout or with one thread, so its table is freed serially.
-        const size_t num_threads = std::min(build_streams.size(), num_blocks + num_asof_buckets);
+        const size_t num_threads = std::min(num_build_streams, num_blocks + num_asof_buckets);
         if (num_threads <= 1 || num_objects < PARALLEL_DESTROY_THRESHOLD_OBJECTS)
             return;
 
         /// The jobs refer to these containers. The pool comes after them, so its destructor waits for the jobs first.
-        std::vector<StoredBlocksList> sublists(std::min(num_threads, num_blocks));
-        for (size_t block = 0; !stored.columns.empty(); ++block)
+        VectorWithMemoryTracking<StoredBlocksList> sublists(std::min(num_threads, num_blocks));
+        for (size_t block = 0; !blocks.empty(); ++block)
         {
             auto & sublist = sublists[block % sublists.size()];
-            sublist.splice(sublist.end(), stored.columns, stored.columns.begin());
+            sublist.splice(sublist.end(), blocks, blocks.begin());
         }
-        NullmapList nullmaps = std::move(stored.nullmaps);
-        std::vector<std::unique_ptr<Arena>> released_arenas;
-        for (auto & table : tables)
-            std::ranges::move(table->releaseArenas(), std::back_inserter(released_arenas));
 
         ThreadPool pool(
             CurrentMetrics::HashJoinDestroyThreads,
@@ -2448,8 +1946,9 @@ HashJoin::RightTableData::~RightTableData()
             schedule_destroy(sublist);
         if (!nullmaps.empty())
             schedule_destroy(nullmaps);
-        for (auto & arena : released_arenas)
-            schedule_destroy(arena);
+        for (auto & arena : arenas)
+            if (arena->allocatedBytes())
+                schedule_destroy(arena);
         for (auto & table : tables)
             table->clearInParallel(num_threads, schedule);
         pool.wait();
@@ -2460,47 +1959,18 @@ HashJoin::RightTableData::~RightTableData()
     }
 }
 
-void HashJoin::RightTableData::spliceBuildStreamLists()
-{
-    auto & stored = build_streams.front();
-    for (auto & build_stream : build_streams | std::views::drop(1))
-    {
-        stored.columns.splice(stored.columns.end(), build_stream.columns);
-        /// A moved-from holder keeps its `budget_bytes`: pop it before the next `push_back` can throw, or its charge is released twice.
-        while (!build_stream.nullmaps.empty())
-        {
-            stored.nullmaps.push_back(std::move(build_stream.nullmaps.front()));
-            build_stream.nullmaps.pop_front();
-        }
-    }
-}
-
-/// Stream from not joined earlier rows of the right table.
-/// Based on:
-///   - map offsetInternal saved in used_flags for single disjuncts
-///   - flags in BlockWithFlags for multiple disjuncts
-///
-/// For parallel iteration over two-level hash maps, bucket_idx and num_buckets
-/// can be specified to process only buckets where (bucket % num_buckets == bucket_idx)
+/// Return the unmatched right rows of the buckets assigned to this stream.
 class NotJoinedHash final : public NotJoinedBlocks::RightColumnsFiller
 {
 public:
-    NotJoinedHash(const HashJoin & parent_, UInt64 max_block_size_, bool flag_per_row_)
-        : NotJoinedHash(parent_, max_block_size_, flag_per_row_, 0, 1)
-    {
-    }
-
-    NotJoinedHash(const HashJoin & parent_, UInt64 max_block_size_, bool flag_per_row_,
-                  size_t bucket_idx_, size_t num_buckets_)
+    NotJoinedHash(const HashJoin & parent_, UInt64 max_block_size_, size_t bucket_idx_, size_t num_buckets_)
         : parent(parent_)
         , max_block_size(max_block_size_)
-        , flag_per_row(flag_per_row_)
         , bucket_idx(bucket_idx_)
         , num_buckets(num_buckets_)
+        , next_nullmap(bucket_idx_)
+        , next_block(parent_.data->blocks.begin())
     {
-        if (parent.data == nullptr)
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot join after data has been released");
-
         const Block & saved_block_sample = parent.savedBlockSample();
 
         NamesAndTypes type_name;
@@ -2519,23 +1989,49 @@ public:
 
     size_t fillColumns(MutableColumns & columns_right) override
     {
-        size_t rows_added = 0;
-        auto fill_callback = [&]<JoinKind, JoinStrictness, typename Maps>()
+        PaddedPODArray<UInt64> words;
+        words.reserve(max_block_size);
+        if (parent.use_row_flags)
         {
-            /// Only RIGHT and FULL joins have non-joined rows, and those never run on a set map.
-            if constexpr (SetJoinMaps<Maps>)
-                throw Exception(ErrorCodes::LOGICAL_ERROR, "Non-joined right rows cannot be produced from a set map");
+            /// Each worker scans the stored blocks assigned to it, in build order.
+            for (; next_block != parent.data->blocks.end() && words.size() < max_block_size; ++next_block)
+            {
+                const auto block_no = next_block->block_no;
+                if (num_buckets > 1 && block_no % num_buckets != bucket_idx)
+                    continue;
+                for (size_t row = 0; row < next_block->rows; ++row)
+                    if (!parent.used_flags->getUsedSafe(block_no, row))
+                        words.push_back(RowRef(block_no, row).encode());
+            }
+        }
+        else
+        {
+            const auto & table = *parent.data->tables.front();
+            if (table.holds<HashJoin::MapsAll>())
+                table.scanNotJoined<HashJoin::MapsAll>(position, bucket_idx, num_buckets, *parent.used_flags, max_block_size, words);
+            else if (table.holds<HashJoin::MapsOne>())
+                table.scanNotJoined<HashJoin::MapsOne>(position, bucket_idx, num_buckets, *parent.used_flags, max_block_size, words);
             else
-                rows_added = fillColumns<Maps>(columns_right);
-        };
+                throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected map for unmatched right rows");
 
-        const auto maps_kind = parent.getMapsKind();
-        if (!dispatchJoinShape(parent.kind, parent.strictness, maps_kind, fill_callback))
-            throw Exception(
-                ErrorCodes::LOGICAL_ERROR, "Unknown JOIN strictness '{}' (must be one of: ANY, ALL, ASOF)", parent.strictness);
+            /// Append the rows skipped at insert to the same batch as the unmatched cells.
+            for (; next_nullmap < parent.data->nullmaps.size() && words.size() < max_block_size; next_nullmap += std::max<size_t>(num_buckets, 1))
+            {
+                const auto & [block_no, column] = parent.data->nullmaps[next_nullmap];
+                const auto & mask = assert_cast<const ColumnUInt8 &>(*column).getData();
+                for (size_t row = 0; row < mask.size(); ++row)
+                    if (mask[row])
+                        words.push_back(RowRef(block_no, row).encode());
+            }
+        }
 
-        if (!flag_per_row)
-            fillNullsFromBlocks(columns_right, rows_added);
+        const size_t rows_added = words.size();
+        if (rows_added)
+        {
+            const RefWordSelection selection{
+                .begin = words.data(), .end = words.data() + rows_added, .rows = rows_added, .shape = RefWordShape::Flat};
+            gatherJoinOutputColumns(columns_right, emit_gather, selection, emit_row_store_row_length);
+        }
 
         if (auto * stats = parent.matched_rows_stats.get())
         {
@@ -2551,109 +2047,14 @@ public:
 private:
     const HashJoin & parent;
     UInt64 max_block_size;
-    bool flag_per_row;
     size_t bucket_idx;
     size_t num_buckets;
 
     HashJoinTable::Cursor position;
-    std::optional<size_t> nulls_position;
-    std::optional<HashJoin::StoredBlocksList::const_iterator> used_position;
-
+    size_t next_nullmap;
+    HashJoin::StoredBlocksList::const_iterator next_block;
     std::vector<GatherColumn> emit_gather;
     std::optional<size_t> emit_row_store_row_length;
-
-    [[nodiscard]] bool isBlockInRange(size_t block_no) const
-    {
-        return num_buckets <= 1 || (block_no % num_buckets) == bucket_idx;
-    }
-
-    /// Flat here: a not-joined row is always one inline ref, never a list and never a default.
-    void emitOutputs(MutableColumns & columns_right, PaddedSpan<const UInt64> words) const
-    {
-        const RefWordSelection selection{
-            .begin = words.data(), .end = words.data() + words.size(), .rows = words.size(), .shape = RefWordShape::Flat};
-        gatherJoinOutputColumns(columns_right, emit_gather, selection, emit_row_store_row_length);
-    }
-
-    template <typename Maps>
-    size_t fillColumns(MutableColumns & columns_right)
-    {
-        size_t rows_added = 0;
-
-        PaddedPODArray<UInt64> words;
-        words.reserve(max_block_size);
-
-        if (flag_per_row)
-        {
-            /// parent.data->columns is not partitioned by hash bucket, so distribute the stored
-            /// right blocks across streams by their globally unique block_no instead
-            if (!used_position.has_value())
-                used_position = parent.data->build_streams.front().columns.begin();
-
-            auto end = parent.data->build_streams.front().columns.end();
-
-            for (auto & it = *used_position; it != end && rows_added < max_block_size; ++it)
-            {
-                const auto & mapped_block = *it;
-                if (!isBlockInRange(mapped_block.block_no))
-                    continue;
-
-                size_t rows = mapped_block.blockRows();
-
-                for (size_t row = 0; row < rows; ++row)
-                {
-                    if (!parent.isUsed(mapped_block.block_no, row))
-                    {
-                        ++rows_added;
-                        words.push_back(RowRef(mapped_block.block_no, row).encode());
-                    }
-                }
-            }
-        }
-        else
-            rows_added = parent.data->tables.front()->scanNotJoined<Maps>(
-                position, bucket_idx, num_buckets, *parent.used_flags, max_block_size, words);
-
-        emitOutputs(columns_right, words);
-        return rows_added;
-    }
-
-    void fillNullsFromBlocks(MutableColumns & columns_right, size_t & rows_added)
-    {
-        /// For parallel iteration, stream bucket_idx takes holders bucket_idx, bucket_idx + num_buckets, ...
-        if (!nulls_position.has_value())
-            nulls_position = bucket_idx;
-
-        const auto & nullmaps = parent.data->build_streams.front().nullmaps;
-        const size_t step = std::max<size_t>(num_buckets, 1);
-
-        size_t nulls_added = 0;
-
-        PaddedPODArray<UInt64> words;
-        words.reserve(max_block_size);
-
-        for (size_t & i = *nulls_position; i < nullmaps.size() && rows_added + nulls_added < max_block_size; i += step)
-        {
-            const auto & holder = nullmaps[i];
-            const auto * columns = holder.columns;
-            std::optional<NullMapView> nullmap;
-            if (holder.column)
-                nullmap = assert_cast<const ColumnUInt8 &>(*holder.column).getData();
-
-            /// Iterate only the selector's rows to avoid emitting rows outside this partition.
-            for (size_t row : columns->selector)
-            {
-                if (nullmap && (*nullmap)[row])
-                {
-                    ++nulls_added;
-                    words.push_back(RowRef(columns->block_no, row).encode());
-                }
-            }
-        }
-
-        emitOutputs(columns_right, words);
-        rows_added += nulls_added;
-    }
 };
 
 IBlocksStreamPtr
@@ -2673,15 +2074,14 @@ IBlocksStreamPtr
 HashJoin::getNonJoinedBlocks(const Block & left_sample_block, const Block & result_sample_block, UInt64 max_block_size,
                              size_t bucket_idx, size_t num_buckets) const
 {
-    if (!JoinCommon::hasNonJoinedBlocks(*table_join) || !isRightOrFull(kind) || !data || data->rows_to_join == 0)
+    if (!JoinCommon::hasNonJoinedBlocks(*table_join) || !isRightOrFull(kind) || data->rows_to_join == 0)
         return {};
 
     size_t left_columns_count = left_sample_block.columns();
     if (canRemoveColumnsFromLeftBlock())
         left_columns_count = table_join->getOutputColumns(JoinTableSide::Left).size();
 
-    bool flag_per_row = needUsedFlagsForPerRightTableRow(table_join);
-    if (!flag_per_row)
+    if (!use_row_flags)
     {
         /// With multiple disjuncts, all keys are in sample_block_with_columns_to_add, so invariant is not held
         size_t expected_columns_count = left_columns_count + required_right_keys.columns() + sample_block_with_columns_to_add.columns();
@@ -2703,7 +2103,7 @@ HashJoin::getNonJoinedBlocks(const Block & left_sample_block, const Block & resu
         }
     }
 
-    auto non_joined = std::make_unique<NotJoinedHash>(*this, max_block_size, flag_per_row, bucket_idx, num_buckets);
+    auto non_joined = std::make_unique<NotJoinedHash>(*this, max_block_size, bucket_idx, num_buckets);
     return std::make_unique<NotJoinedBlocks>(std::move(non_joined), result_sample_block, left_columns_count, *table_join);
 }
 
@@ -2713,135 +2113,57 @@ void HashJoin::reuseJoinedData(const HashJoin & join)
     peak_build_bytes.store(join.peak_build_bytes.load(std::memory_order_relaxed), std::memory_order_relaxed);
     from_storage_join = true;
 
-    bool flag_per_row = needUsedFlagsForPerRightTableRow(table_join);
-    if (flag_per_row)
+    if (use_row_flags)
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "StorageJoin with ORs is not supported");
 
-    dispatchJoinShape(
-        kind,
-        strictness,
-        getMapsKind(),
-        [this]<JoinKind kind_, JoinStrictness strictness_, typename Maps>()
-        { used_flags->reinit<kind_, strictness_, mapsKindOf<Maps>()>(data->tables.front()->bufferSizeInCells() + 1); });
+    reinitCellFlags();
 
+    doDebugAsserts();
     if (matched_rows_stats)
-        matched_rows_stats->prepareRightFlagsIfNeeded(data->build_streams.front().columns);
-}
-
-BlocksList HashJoin::releaseJoinedBlocks()
-{
-    /// A set map stores the right blocks only for the algorithm that says it may take them. Asking
-    /// for them without having said so would hand back an empty list and silently lose the right
-    /// side, so say plainly that the join was built for a different contract.
-    if (getMapsKind() == JoinMapsKind::Set && !right_blocks_may_be_taken)
-        throw Exception(
-            ErrorCodes::LOGICAL_ERROR,
-            "Right blocks of a key-only join were asked for, but no algorithm said it would take them");
-
-    LOG_TRACE(
-        log, "{}Join data is being released, {} bytes and {} rows in hash table", instance_log_id, getTotalByteCount(), getTotalRowCount());
-
-    if (!data)
-        return {};
-
-    const auto column_access_indexes = data->column_access_indexes;
-
-    /// The keys that the waiting blocks prepared for their insert go before the blocks are materialized.
-    for (size_t stream = 0; stream < delayed->streams.size(); ++stream)
-        clearWaitingBlocks(stream);
-    data->spliceBuildStreamLists();
-
-    /// names to positions optimization
-    std::vector<size_t> positions;
-    std::vector<bool> is_nullable;
-    if (!data->build_streams.front().columns.empty())
-    {
-        positions.reserve(right_sample_block.columns());
-        for (const auto & sample_column : right_sample_block)
-        {
-            positions.emplace_back(data->sample_block.getPositionByName(sample_column.name));
-            is_nullable.emplace_back(isNullableOrLowCardinalityNullable(sample_column.type));
-        }
-    }
-
-    StoredBlocksList right_columns = std::move(data->build_streams.front().columns);
-    auto sample_block = std::move(data->sample_block);
-    data.reset();
-    /// Materializing the blocks below allocates, so it can throw here with `data` already gone.
-    fiu_do_on(FailPoints::hash_join_throw_after_data_release,
-    {
-        throw Exception(ErrorCodes::FAULT_INJECTED, "Injected failure after the join data was released");
-    });
-
-    BlocksList restored_blocks;
-    for (auto & saved_columns : right_columns)
-    {
-        Columns all_columns = materializeStoredBlock(saved_columns, column_access_indexes);
-        Block restored_block;
-        for (size_t i = 0; i < positions.size(); ++i)
-        {
-            auto column = sample_block.getByPosition(positions[i]);
-            column.column = all_columns[positions[i]];
-            correctNullabilityInplace(column, is_nullable[i]);
-            restored_block.insert(column);
-        }
-        restored_blocks.emplace_back(std::move(restored_block));
-    }
-    return restored_blocks;
+        matched_rows_stats->prepareRightFlagsIfNeeded(data->blocks);
 }
 
 void HashJoin::releaseJoinMaps()
 {
+    chassert(build_owner != HashJoinBuildPolicy::Owner::Direct);
+    delayed->round.reset();
+    const size_t released = countMapBytes();
     for (auto & table : data->tables)
-    {
         table->releaseMaps();
-        table->releaseArenas();
-    }
-    data->setBytes(data->bucket_bytes, 0);
-    data->releaseUnconsumedReserves();
-    data->budget->release(data->flag_bytes.exchange(0, std::memory_order_relaxed));
-    delayed->cell_flag_bytes.store(0, std::memory_order_relaxed);
-    for (size_t stream = 0; stream < data->build_streams.size(); ++stream)
-    {
-        clearWaitingBlocks(stream);
-        auto & nullmaps = data->build_streams[stream].nullmaps;
-        for (const auto & nullmap : nullmaps)
-            data->budget->release(nullmap.budget_bytes);
-        nullmaps.clear();
-    }
-    data->subChargedBytes(data->nullmaps_allocated_size, data->nullmaps_allocated_size.load(std::memory_order_relaxed));
+    data->arenas.clear();
+    *used_flags = {};
+    data->budget->release(std::exchange(data->flag_bytes, 0));
+    clearWaitingBlocks();
+    releaseBuildScratch();
+    data->nullmaps.clear();
+    data->total_bytes.fetch_sub(released, std::memory_order_relaxed);
+    data->budget->release(released - std::exchange(data->shared_nullmap_bytes, 0));
 
-    /// The used flags and the index of the stored blocks serve only the probe of these maps.
-    for (auto & pending : used_flags->pending_per_build_stream)
-        JoinStuff::JoinUsedFlags::PendingPerRowFlags{}.swap(pending);
-    data->stored_columns_index = std::make_shared<StoredColumnsIndex>();
+    data->stored_columns_index.reset();
+    fiu_do_on(FailPoints::hash_join_throw_after_data_release,
+    {
+        throw Exception(ErrorCodes::FAULT_INJECTED, "Injected failure after the join maps were released");
+    });
 }
 
-HashJoin::TakenStoredBlock HashJoin::takeStoredBlock(size_t & next_stream)
+HashJoin::TakenStoredBlock HashJoin::takeStoredBlock()
 {
-    while (next_stream < data->build_streams.size())
-    {
-        auto & build_stream = data->build_streams[next_stream];
-        if (build_stream.columns.empty())
-        {
-            ++next_stream;
-            continue;
-        }
-        const size_t bytes = build_stream.columns.front().allocatedBytes();
-        /// Made first: the guard allocates, and if that throws, the block and its charge stay with the build stream.
-        TakenStoredBlock taken{.source = this, .node = {}, .budget_charge = [budget = data->budget, bytes] { budget->release(bytes); }};
-        taken.node.splice(taken.node.end(), build_stream.columns, build_stream.columns.begin());
-        data->subChargedBytes(data->allocated_size, bytes);
-        return taken;
-    }
-    return {};
-}
+    std::unique_lock lock(delayed->publish_mutex);
+    if (data->blocks.empty())
+        return {};
 
-Block HashJoin::materializeTakenBlock(StoredBlocksList & taken) const
-{
-    Columns columns = materializeStoredBlock(taken.front(), data->column_access_indexes);
-    taken.pop_front();
-    return data->sample_block.cloneWithColumns(columns);
+    const size_t bytes = data->blocks.front().allocatedBytes();
+    StoredBlocksList taken;
+    /// The guard itself can allocate. Create it before detaching the block.
+    scope_guard charge = [budget = data->budget, bytes] { budget->release(bytes); };
+    taken.splice(taken.end(), data->blocks, data->blocks.begin());
+    data->total_bytes.fetch_sub(bytes, std::memory_order_relaxed);
+    lock.unlock();
+
+    if (auto query = currentQueryStatus())
+        query->checkTimeLimit();
+    auto columns = materializeStoredBlock(taken.front(), data->column_access_indexes);
+    return {std::move(charge), data->sample_block.cloneWithColumns(columns)};
 }
 
 const ColumnWithTypeAndName & HashJoin::rightAsofKeyColumn() const
@@ -2901,21 +2223,6 @@ void HashJoin::validateAdditionalFilterExpression(ExpressionActionsPtr additiona
     }
 }
 
-bool HashJoin::isUsed(UInt32 block_no, size_t row_idx) const
-{
-    return used_flags->getUsedSafe(block_no, row_idx);
-}
-
-bool HashJoin::needUsedFlagsForPerRightTableRow(std::shared_ptr<TableJoin> table_join_) const
-{
-    if (!table_join_->oneDisjunct())
-        return true;
-    /// If it'a a all right join with inequal conditions, we need to mark each row
-    if (table_join_->getMixedJoinExpression() && isRightOrFull(table_join_->kind()))
-        return true;
-    return false;
-}
-
 template <JoinKind KIND, typename Maps, JoinStrictness STRICTNESS>
 void HashJoin::tryRerangeRightTableDataImpl()
 {
@@ -2941,7 +2248,7 @@ void HashJoin::tryRerangeRightTableDataImpl()
                 columns.reserve(head_block->columns.size());
                 for (const auto & col : head_block->columns)
                     columns.push_back(col->cloneEmpty());
-                columns_list.emplace_back(std::move(columns), ScatteredBlock::Selector());
+                columns_list.emplace_back(std::move(columns), 0);
                 columns_list.back().block_no = data->stored_columns_index->add(&columns_list.back());
                 /// The index storage might have been reallocated by the append.
                 stored_columns = data->stored_columns_index->blocksData();
@@ -2981,35 +2288,29 @@ void HashJoin::tryRerangeRightTableDataImpl()
             for (size_t i = 0; i < mutable_columns.size(); ++i)
                 merged.columns[i] = std::move(mutable_columns[i]);
 
-            size_t new_rows = merged.columns.at(0)->size();
+            merged.rows = merged.columns.at(0)->size();
+            const size_t new_rows = merged.rows;
             if (new_rows > start_row)
             {
                 const size_t merged_rows = new_rows - start_row;
-                /// The rerange runs on one thread after the build, so no other call uses `arena(0)`.
-                rows_ref.setRange(RowRef(merged.block_no, start_row).encode(), merged_rows, table.arena(0));
+                rows_ref.setRange(RowRef(merged.block_no, start_row).encode(), merged_rows, *data->arenas.front());
             }
         };
 
         StoredBlocksList sorted_columns;
         table.forEachMapped<MapsAll>([&](RowRefList & rows_ref) { merge_rows_into_one_block(sorted_columns, rows_ref); });
         doDebugAsserts();
-        data->build_streams.front().columns.swap(sorted_columns);
+        data->blocks.swap(sorted_columns);
         /// The replaced blocks are destroyed below; null their index entries so that any stale
         /// ref fails loudly instead of reading freed memory. All live cells were rewritten above.
         for (const auto & old_columns : sorted_columns)
             data->stored_columns_index->clearEntry(old_columns.block_no);
-        size_t new_blocks_allocated_size = 0;
-        for (auto & columns : data->build_streams.front().columns)
-        {
-            columns.selector = ScatteredBlock::Selector(columns.columns.at(0)->size());
-            new_blocks_allocated_size += columns.allocatedBytes();
-        }
-        data->setBytes(data->allocated_size, new_blocks_allocated_size);
+        data->setTotalBytes(countRetainedBytes());
 
         /// Every stored block was replaced by a merged one with a fresh block_no, so the flags
         /// keyed by the old numbers are stale. Nothing has been marked yet - the probe runs later.
         if (matched_rows_stats && matched_rows_stats->hasRightFlags())
-            matched_rows_stats->prepareRightFlags(data->build_streams.front().columns);
+            matched_rows_stats->prepareRightFlags(data->blocks);
 
         doDebugAsserts();
     }
@@ -3018,7 +2319,7 @@ void HashJoin::tryRerangeRightTableDataImpl()
 bool HashJoin::isRightTableRerangeEnabled() const
 {
     return table_join->allowJoinSorting() && !table_join->getMixedJoinExpression() && isInnerOrLeft(kind)
-        && strictness == JoinStrictness::All && data && !data->sorted && table_join->oneDisjunct();
+        && strictness == JoinStrictness::All && !data->sorted && table_join->oneDisjunct();
 }
 
 /// We should not rerange the right table on such conditions:
@@ -3032,7 +2333,7 @@ bool HashJoin::isRightTableRerangeEnabled() const
 ///    insignificant performance improvement after reranging by key.
 bool HashJoin::rightTableCanBeReranged() const
 {
-    return isRightTableRerangeEnabled() && !data->build_streams.front().columns.empty()
+    return isRightTableRerangeEnabled() && !data->blocks.empty()
         && data->rows_to_join <= table_join->sortRightMaximumTableRows()
         && data->avgPerKeyRows() >= table_join->sortRightMinimumPerkeyRows();
 }
@@ -3064,7 +2365,7 @@ void HashJoin::tryRerangeRightTableData()
 
 bool HashJoin::canConvertToFixedHashMap() const
 {
-    return !conversion_to_fixed_hash_map_attempted && data && data->rows_to_join && table_join->enableJoinFixedHashTableConversion()
+    return !conversion_to_fixed_hash_map_attempted && data->rows_to_join && table_join->enableJoinFixedHashTableConversion()
         && (keyType() == Type::key32 || keyType() == Type::key64) && table_join->oneDisjunct() && strictness != JoinStrictness::Asof;
 }
 
@@ -3076,17 +2377,10 @@ void HashJoin::freezeMapsForProbing()
         table->freezeForProbing();
 }
 
-void HashJoin::reinitUsedFlags()
+void HashJoin::reinitCellFlags()
 {
-    if (needUsedFlagsForPerRightTableRow(table_join))
-        return;
-
-    dispatchJoinShape(
-        kind,
-        strictness,
-        getMapsKind(),
-        [this]<JoinKind kind_, JoinStrictness strictness_, typename Maps>()
-        { used_flags->reinitAllowShrinking<kind_, strictness_, mapsKindOf<Maps>()>(data->tables.front()->bufferSizeInCells() + 1); });
+    if (used_flags->need_flags && !use_row_flags)
+        used_flags->per_offset_flags = VectorWithMemoryTracking<UInt8>(data->tables.front()->bufferSizeInCells() + 1);
 }
 
 void HashJoin::publishSharedRuntimeFilters()
@@ -3184,7 +2478,19 @@ void HashJoin::tryConvertToFixedHashMap()
     conversion_to_fixed_hash_map_attempted = true;
     const bool is_signed = !right_table_keys.getByPosition(0).type->isValueRepresentedByUnsignedInteger();
     HashJoinTable & table = *data->tables.front();
-    if (!table.tryConvertToFixedHashMap(is_signed))
+    /// Converting just two keys can allocate 65,536 cells. The old table stays live until the copy finishes.
+    const size_t old_buffer = table.bufferBytes();
+    const auto & budget = *data->budget;
+    size_t max_buffer_bytes = std::min(getQueryRoom(), budget.remaining());
+    if (const auto limit = table_join->sizeLimits().max_bytes)
+    {
+        const size_t other_bytes = getTotalByteCount() - old_buffer;
+        max_buffer_bytes = std::min(max_buffer_bytes, limit - std::min(limit, other_bytes));
+    }
+    /// A join with a flag per cell replaces that array too. Each flag takes one byte, plus the zero key.
+    if (cellFlagsBytes(0))
+        max_buffer_bytes /= 2;
+    if (!table.tryConvertToFixedHashMap(is_signed, max_buffer_bytes))
         return;
 
     LOG_DEBUG(
@@ -3195,8 +2501,9 @@ void HashJoin::tryConvertToFixedHashMap()
         table.keys(),
         keyType());
 
-    reinitUsedFlags();
-    recomputeBucketBytes();
+    reinitCellFlags();
+    data->setTotalBytes(getTotalByteCount() - old_buffer + table.bufferBytes());
+    settleCellFlags();
 }
 
 bool HashJoin::recordsRowRefsForStats() const
@@ -3209,11 +2516,6 @@ bool HashJoin::roundRefused() const
     return delayed->round_refused.load(std::memory_order_relaxed);
 }
 
-bool HashJoin::hasWaitingBlocks() const
-{
-    return delayed->waiting_blocks.load(std::memory_order_relaxed) != 0;
-}
-
 bool HashJoin::hasWaitingRows() const
 {
     return delayed->waiting_rows.load(std::memory_order_relaxed) != 0;
@@ -3223,12 +2525,12 @@ bool HashJoin::limitReached() const { return delayed->limit_reached.load(std::me
 
 bool HashJoin::isStreamStopped(size_t stream) const
 {
-    return delayed->streams[stream].stopped.load(std::memory_order_relaxed);
+    return delayed->stopped_streams[stream].load(std::memory_order_relaxed);
 }
 
 bool HashJoin::stopStream(size_t stream)
 {
-    return delayed->streams[stream].stopped.exchange(true, std::memory_order_relaxed);
+    return delayed->stopped_streams[stream].exchange(true, std::memory_order_relaxed);
 }
 
 bool HashJoin::checksJoinSizeLimits() const { return delayed->checks_join_size_limits.load(std::memory_order_relaxed); }
@@ -3236,134 +2538,120 @@ bool HashJoin::checksJoinSizeLimits() const { return delayed->checks_join_size_l
 size_t HashJoin::getKeyCountEstimate() const
 {
     const size_t keys = getTotalRowCount();
-    if (!delayed->waiting_rows.load(std::memory_order_relaxed))
+    if (!hasWaitingRows())
         return keys;
     return std::max(keys, delayed->estimated_keys.load(std::memory_order_relaxed));
 }
 
-size_t HashJoin::getNextRoundBytes() const
+size_t HashJoin::getByteCountEstimate() const
 {
-    if (!delayed->waiting_rows.load(std::memory_order_relaxed))
-        return 0;
-    return delayed->estimated_next_round_bytes.load(std::memory_order_relaxed);
+    const size_t bytes = getTotalByteCount();
+    return hasWaitingRows() ? JoinSpillBudget::add(bytes, delayed->estimated_next_round_bytes.load(std::memory_order_relaxed)) : bytes;
 }
 
-void HashJoin::refreshEstimate()
+HashJoin::RoundPlan HashJoin::refreshEstimate()
 {
     auto & state = *delayed;
-    /// After the right input ends, the estimate stays the one that the last round was sized for.
-    if (state.stage.load(std::memory_order_relaxed) != DelayedBuild::Stage::Storing)
-        return;
-
+    std::unique_lock lock(state.publish_mutex);
     const size_t waiting_rows = state.waiting_rows.load(std::memory_order_relaxed);
-    /// Read the count first so any sketch published before its stream counted those rows is visible to this refresh.
-    const size_t sketched_rows = state.sketched_rows.load(std::memory_order_acquire);
-    VectorWithMemoryTracking<JoinKeySketch *> sketches;
-    sketches.reserve(state.streams.size());
-    for (auto & stream : state.streams)
-        if (auto * sketch = stream.published_sketch.load(std::memory_order_acquire))
-            sketches.push_back(sketch);
-    const double distinct_keys = state.sketch_union.merge(sketches);
+    if (waiting_rows && state.rows_at_refresh.load(std::memory_order_relaxed) == waiting_rows)
+        return state.last_plan;
 
-    /// The keys of all the rounds, in the tables and waiting. A row dropped before it was stored brings no key that the tables lack.
-    const size_t keys = std::min(static_cast<size_t>(std::llround(distinct_keys)), sketched_rows);
+    const size_t key_bytes = state.waiting_key_bytes;
+    const auto sketches = state.sketches;
+    lock.unlock();
+
+    JoinKeySketch merged;
+    if (sketches.size() > 1)
+        for (const auto & part : sketches)
+            if (part)
+                merged.merge(*part);
+    const auto & sketch = sketches.size() == 1 && sketches.front() ? *sketches.front() : merged;
+    const auto & table = *data->tables.front();
+    const size_t rows = sketch.eligible_rows;
+    const size_t keys = std::min(static_cast<size_t>(std::llround(sketch.estimateDistinct())), rows);
     state.estimated_keys.store(keys, std::memory_order_relaxed);
-    if (data->tables.front()->holds<MapsAll>())
-        state.repeated_key_share.store(JoinKeySketch::repeatedKeyShare(sketches), std::memory_order_relaxed);
-    const RoundPlan plan = planRound(keys);
+
+    RoundPlan plan;
+    if (table.roundBuckets())
+        std::tie(plan.bucket_cells, plan.robin_hood) = planBucketCells(table, keys);
+    if (keys && table.holds<MapsAll>())
+    {
+        plan.list_nodes = sketch.estimateListNodes(keys);
+        const size_t growth = plan.list_nodes - std::min(plan.list_nodes, state.list_nodes);
+        plan.arena_bytes = JoinSpillBudget::mul(std::min(waiting_rows, growth), sizeof(RowRefList::Batch));
+    }
+    if (state.copies_keys_to_arena && waiting_rows)
+    {
+        /// Only a new key is copied. The sketch includes keys from earlier rounds.
+        const size_t new_keys = keys - std::min(keys, table.keys());
+        plan.arena_bytes = JoinSpillBudget::add(
+            plan.arena_bytes,
+            static_cast<size_t>(
+                static_cast<double>(key_bytes)
+                * std::min(1.0, static_cast<double>(new_keys) / static_cast<double>(waiting_rows))));
+    }
+    plan = sizeBuckets(plan, plan.bucket_cells);
+    if (state.round)
+        return plan;
+
     size_t estimated_bytes = plan.bytes();
-    /// With `OR` no key is sketched, so the rounds plan for none and every clause table grows as its own keys come. The estimate
-    /// takes each clause table at the size it grows to if each waiting row brings it a new key, never below its current size:
-    /// `planRound` counts the first table with the used flags and the arenas, and the loop adds the growth of the others.
     if (!table_join->oneDisjunct())
     {
-        const HashJoinTable & first_table = *data->tables.front();
-        const size_t first_table_keys = JoinSpillBudget::add(first_table.keys(), waiting_rows);
-        const size_t first_bucket_cells = first_table.roundBuckets() ? planGrownBucketCells(first_table, first_table_keys) : 0;
-        estimated_bytes = planRound(first_table_keys, /*bucket_cells_limit=*/0, /*min_bucket_cells=*/first_bucket_cells).bytes();
-        for (size_t i = 1; i < data->tables.size(); ++i)
-        {
-            const HashJoinTable & clause_table = *data->tables[i];
-            if (const size_t buckets = clause_table.roundBuckets())
+        /// Each clause has its own table and can copy a key per waiting row.
+        estimated_bytes = JoinSpillBudget::add(plan.flag_bytes, key_bytes);
+        for (const auto & clause : data->tables)
+            if (clause->roundBuckets())
             {
-                const size_t table_keys = JoinSpillBudget::add(clause_table.keys(), waiting_rows);
-                const size_t cells = JoinSpillBudget::mul(planGrownBucketCells(clause_table, table_keys), buckets);
-                const size_t current_cells = clause_table.bufferSizeInCells();
-                if (cells > current_cells)
-                    estimated_bytes
-                        = JoinSpillBudget::add(estimated_bytes, JoinSpillBudget::mul(cells - current_cells, clause_table.cellSize()));
+                const size_t count = JoinSpillBudget::add(clause->keys(), waiting_rows);
+                const auto cells = planGrownBucketCells(*clause, count);
+                estimated_bytes = JoinSpillBudget::add(estimated_bytes, clause->bucketGrowth(cells).extra_bytes);
             }
-        }
     }
     state.estimated_next_round_bytes.store(estimated_bytes, std::memory_order_relaxed);
-    state.estimated_min_next_round_bytes.store(planWithSmallerBuckets(keys, plan).value_or(plan).bytes(), std::memory_order_relaxed);
+    if (!data->budget->isUnlimited())
+        state.estimated_min_next_round_bytes.store(planWithSmallerBuckets(keys, plan).value_or(plan).bytes(), std::memory_order_relaxed);
+    state.last_plan = plan;
     state.rows_at_refresh.store(waiting_rows, std::memory_order_relaxed);
-
-    if (canFilterKnownKeys())
-        refreshKnownKeyFilter(keys, sketched_rows);
+    return plan;
 }
 
-size_t HashJoin::findNewKeyRows(
-    const ColumnRawPtrs & key_columns,
-    std::optional<NullMapView> null_map,
-    const JoinCommon::JoinMask & join_mask,
-    PaddedPODArray<UInt64> & words,
-    IColumn::Filter * new_key_rows) const
+size_t HashJoin::findNewKeyRows(const JoinOnKeyColumns & keys, UInt8 * keep) const
 {
-    /// The key search of the probe, which writes the match word of each row: 0 if the tables do not hold its key.
-    JoinProbe::DisjunctState disjunct{
-        .columns = JoinOnKeyColumns(key_columns, null_map, join_mask),
-        .key_getter = nullptr,
-        .skip = {},
-        .skip_buffer = {},
-        .ready_keys_buffer = {}};
-    const UInt8 * skip = disjunct.columns.buildRowSkipData(disjunct.skip_buffer);
-    disjunct.skip = skip;
-    const size_t end = join_mask.getSize();
-    chassert(key_columns.empty() || key_columns.front()->size() == end);
-    const auto mode = JoinProbe::FindKeysMode::Words;
-    const JoinProbe::FindKeysFn find_keys = getMapsKind() == JoinMapsKind::Set
-        ? JoinProbe::selectFindKeys<MapsSet, JoinProbe::PrefetchingLookup>(keyType(), mode, /*fast_path=*/!skip)
-        : JoinProbe::selectFindKeys<MapsOne, JoinProbe::PrefetchingLookup>(keyType(), mode, /*fast_path=*/!skip);
-    /// In batches, so that the match words of a batch stay in the cache until they are read: 64 KiB of them.
-    constexpr size_t batch_rows = 8192;
-    words.resize(std::min(end, batch_rows));
-    size_t new_keys = 0;
-    for (size_t batch_first = 0; batch_first < end; batch_first += batch_rows)
-    {
-        const size_t size = std::min(batch_rows, end - batch_first);
-        find_keys(
-            JoinProbe::FindKeysArgs{
-                .table = *data->tables.front(),
-                .disjunct = disjunct,
-                .rows = {.first = batch_first, .rows = nullptr, .size = size},
-                .enable_prefetch = enableSoftwarePrefetch(),
-                .base = batch_first,
-                .words = words.data(),
-                .key_offsets = nullptr,
-                .max_output_rows = 0});
+    /// A refused insert can leave the two-level offsets stale. Keep every row for replay.
+    const size_t rows = keys.join_mask_column.getSize();
+    if (!rows || delayed->stopped())
+        return rows;
 
-        /// A row with a `NULL` key, or one that the `ON` mask filters out, has no match word either, but the insert does not
-        /// take it.
-        for (size_t i = 0; i < size; ++i)
+    const auto & table = *data->tables.front();
+    JoinProbe::DisjunctState disjunct{.columns = keys, .key_getter = {}, .skip = {}, .skip_buffer = {}, .ready_keys_buffer = {}};
+    const JoinProbe::FindKeysArgs args{.table = table, .disjunct = disjunct, .rows = {.size = rows}, .enable_prefetch = enable_prefetch};
+    const UInt8 * skip = JoinProbe::skipBytesOf(args);
+    auto count = [&]<typename Maps>()
+    {
+        return table.dispatchType([&]<Type type>()
         {
-            const size_t row = batch_first + i;
-            const bool new_key = !words[i] && !(skip && skip[row]);
-            new_keys += new_key;
-            if (new_key_rows)
-                (*new_key_rows)[row] = new_key;
-        }
-    }
-    return new_keys;
+            size_t misses = 0;
+            JoinProbe::PrefetchingLookup::run<type, Maps, false, false>(args, [&](size_t, size_t row, const auto & result)
+            {
+                const bool insert = !result.isFound() && !(skip && skip[row]);
+                misses += insert;
+                if (keep)
+                    keep[row] = insert;
+                return keep || !insert;
+            });
+            return misses;
+        });
+    };
+    return use_set_maps ? count.template operator()<MapsSet>() : count.template operator()<MapsOne>();
 }
 
 void HashJoin::countRowsDroppedBeforeStore(size_t rows)
 {
     /// A set map references no block, but the rows it joined stay counted, see `dropStoredBlock`.
-    if (getMapsKind() == JoinMapsKind::Set)
+    if (use_set_maps)
         data->rows_to_join.fetch_add(rows, std::memory_order_relaxed);
     delayed->rows_taken.fetch_add(rows, std::memory_order_relaxed);
-    delayed->rows_dropped_before_store.fetch_add(rows, std::memory_order_relaxed);
 }
 
 bool HashJoin::canFilterKnownKeys() const
@@ -3371,87 +2659,38 @@ bool HashJoin::canFilterKnownKeys() const
     return canRunRepeatedRounds() && !isRightOrFull(kind);
 }
 
-void HashJoin::setKnownKeyFilter(size_t rows, size_t new_keys, double table_share)
+bool HashJoin::dropRowsOfKnownKeys(Block & block, const JoinOnKeyColumns & keys)
 {
     auto & state = *delayed;
-    if (!rows)
-        return;
-    /// Estimate the fraction of repeats already in the tables by `table_share`, their share of the distinct keys.
-    const double known_share = (1.0 - std::min(1.0, static_cast<double>(new_keys) / static_cast<double>(rows))) * table_share;
-    const bool on = known_share >= 0.5;
-    if (on == (state.known_key_filter_period.load(std::memory_order_relaxed) != 0))
-        return;
-    state.known_key_filter_period.store(on ? ++state.known_key_filter_period_count : 0, std::memory_order_relaxed);
-    LOG_TRACE(
-        log,
-        "{}The known-key filter is {}: {} new keys in {} rows, {:.2f} of the keys in the tables",
-        instance_log_id,
-        on ? "on" : "off",
-        new_keys,
-        rows,
-        table_share);
-}
-
-void HashJoin::refreshKnownKeyFilter(size_t keys, size_t sketched_rows)
-{
-    auto & state = *delayed;
-    auto & last_refresh = state.counts_at_last_refresh;
-    const size_t rows = sketched_rows + state.rows_dropped_before_store.load(std::memory_order_relaxed);
-    /// The first refresh after a round only starts the window: the estimate before the round may miss the keys of the blocks
-    /// added while it waited for its lock.
-    if (!last_refresh)
-    {
-        last_refresh = DelayedBuild::KeyAndRowCounts{.keys = keys, .rows = rows};
-        return;
-    }
-    if (rows <= last_refresh->rows)
-        return;
-    const size_t table_keys = data->tables.front()->keys();
-    const double table_share = keys ? std::min(1.0, static_cast<double>(table_keys) / static_cast<double>(keys)) : 0.0;
-    setKnownKeyFilter(rows - last_refresh->rows, keys > last_refresh->keys ? keys - last_refresh->keys : 0, table_share);
-    last_refresh = DelayedBuild::KeyAndRowCounts{.keys = keys, .rows = rows};
-}
-
-bool HashJoin::dropRowsOfKnownKeys(Block & block, const Columns & key_columns, size_t stream)
-{
-    auto & state = *delayed;
-    auto & stream_state = state.streams[stream];
-    const size_t period = state.known_key_filter_period.load(std::memory_order_relaxed);
-    if (!period || stream_state.known_key_filter_skipped_period == period || !block.rows())
+    /// Probe whole blocks while the table holds at least half the estimated keys. A prefix can miss a run of duplicates.
+    const size_t known = data->tables.front()->keys();
+    if (!block.rows() || state.estimated_keys.load(std::memory_order_relaxed) > 2 * known)
+        return true;
+    /// If every earlier row added a key, the extra probe has saved nothing. A byte limit can still need filtering.
+    if (build_owner == HashJoinBuildPolicy::Owner::Direct && !table_join->sizeLimits().max_bytes
+        && known == state.rows_taken.load(std::memory_order_relaxed))
         return true;
 
-    ColumnRawPtrs key_column_ptrs = JoinCommon::getRawPointers(key_columns);
-    std::optional<NullMapView> null_map;
-    const ColumnPtr null_map_holder = extractNestedColumnsAndNullMap(key_column_ptrs, null_map);
-    const auto join_mask = JoinCommon::getColumnAsMask(block, table_join->getOnlyClause().condColumnNames().second);
-
-    /// The streams help a round that wants to start before they wait for its lock.
-    helpRepeatedRounds(stream);
     IColumn::Filter new_key_rows(block.rows());
-    size_t new_keys = 0;
-    {
-        std::shared_lock lock(state.mutex);
-        new_keys = findNewKeyRows(key_column_ptrs, null_map, join_mask, stream_state.known_key_words, &new_key_rows);
-    }
-    /// The lookups cost more than the rows they drop save.
-    if (new_keys * 2 > block.rows())
-        stream_state.known_key_filter_skipped_period = period;
-    if (new_keys == block.rows())
+    const size_t unknown_rows = findNewKeyRows(keys, new_key_rows.data());
+    /// When most rows are new, keep the input in place. Copying every column for one known row
+    /// can exceed the query limit even when the original columns are already in memory.
+    if (unknown_rows == block.rows() || (unknown_rows > block.rows() / 2 && !table_join->sizeLimits().max_bytes))
         return true;
 
-    if (!new_keys)
+    if (!unknown_rows)
     {
         countRowsDroppedBeforeStore(block.rows());
         return false;
     }
     for (auto & column : block)
-        column.column = column.column->filter(new_key_rows, new_keys);
+        column.column = column.column->filter(new_key_rows, unknown_rows);
     return true;
 }
 
 size_t HashJoin::RoundPlan::bytes() const
 {
-    return JoinSpillBudget::add(JoinSpillBudget::add(reserved_bytes, transient_bytes), arena_bytes);
+    return JoinSpillBudget::add(JoinSpillBudget::add(table_bytes, flag_bytes), arena_bytes);
 }
 
 std::optional<HashJoin::RoundPlan> HashJoin::planWithSmallerBuckets(size_t keys, const RoundPlan & plan) const
@@ -3465,313 +2704,144 @@ std::optional<HashJoin::RoundPlan> HashJoin::planWithSmallerBuckets(size_t keys,
     auto max_keys_per_bucket = [&](bool robin_hood)
     { return static_cast<double>(cells) * static_cast<double>(table.roundMaxFillPercent(cells, robin_hood)) / 100; };
     if (keys_per_bucket <= max_keys_per_bucket(/*robin_hood=*/false))
-        return planRound(keys, cells);
+        return sizeBuckets(plan, cells);
     /// The Robin Hood mode holds more keys in the same cells, but its lookups can be slower. It is taken only if the fullest
     /// bucket fits, with up to 4 standard deviations over `keys_per_bucket`.
     if (!table.robinHoodOnMemoryPressure()
         || keys_per_bucket + (buckets > 1 ? 4 * std::sqrt(keys_per_bucket) : 0) > max_keys_per_bucket(/*robin_hood=*/true))
         return {};
-    RoundPlan smaller = planRound(keys, cells);
+    RoundPlan smaller = sizeBuckets(plan, cells);
     smaller.robin_hood = true;
     return smaller;
 }
 
-HashJoin::RoundPlan HashJoin::planRound(size_t keys, size_t bucket_cells_limit, size_t min_bucket_cells) const
+HashJoin::RoundPlan HashJoin::sizeBuckets(RoundPlan plan, size_t bucket_cells) const
 {
-    RoundPlan plan;
-    const auto & state = *delayed;
-    const HashJoinTable & table = *data->tables.front();
-    size_t cells = table.bufferSizeInCells();
-    const size_t current_bytes = JoinSpillBudget::mul(cells, table.cellSize());
-    const size_t buckets = table.roundBuckets();
-    if (buckets)
-    {
-        std::tie(plan.bucket_cells, plan.robin_hood) = planBucketCells(table, keys);
-        plan.bucket_cells = std::max(plan.bucket_cells, min_bucket_cells);
-        if (bucket_cells_limit)
-            plan.bucket_cells = std::min(plan.bucket_cells, bucket_cells_limit);
-        cells = std::max(cells, JoinSpillBudget::mul(plan.bucket_cells, buckets));
-        const size_t table_bytes = JoinSpillBudget::mul(cells, table.cellSize());
-        const size_t raw_increase = table_bytes > current_bytes ? table_bytes - current_bytes : 0;
-        const size_t unconsumed = data->table_reserve.load(std::memory_order_relaxed);
-        plan.table_bytes_increase = raw_increase > unconsumed ? raw_increase - unconsumed : 0;
-    }
-
-    const size_t waiting_rows = state.waiting_rows.load(std::memory_order_relaxed);
-    size_t flags_increase = 0;
-    if (needUsedFlagsForPerRightTableRow(table_join))
-        flags_increase = waiting_rows;
+    const auto growth = data->tables.front()->bucketGrowth(bucket_cells);
+    plan.bucket_cells = bucket_cells;
+    plan.table_bytes = growth.extra_bytes;
+    plan.old_buffer_bytes = growth.old_buffer_bytes;
+    if (use_row_flags)
+        plan.flag_bytes = used_flags->need_flags ? delayed->waiting_rows.load(std::memory_order_relaxed) : 0;
     else
     {
-        plan.total_cell_flags_bytes = cellFlagsBytes(cells);
-        const size_t base = state.cell_flag_bytes.load(std::memory_order_relaxed);
-        flags_increase = plan.total_cell_flags_bytes > base ? plan.total_cell_flags_bytes - base : 0;
-        /// A `RIGHT` or `FULL` join keeps the rows that its `ON` condition filters out, and the rows with a `NULL` key in the merged
-        /// null map of its keys, see `insertStoredBlock`: a new `PaddedPODArray` of the rows of each block, with its padding.
-        if (isRightOrFull(kind))
-        {
-            if (!table_join->getOnlyClause().condColumnNames().second.empty())
-                flags_increase = JoinSpillBudget::add(flags_increase, waiting_rows);
-            if (merges_key_null_maps)
-            {
-                const size_t padding = ColumnUInt8::Container::pad_left + ColumnUInt8::Container::pad_right;
-                plan.merged_null_map_bytes = JoinSpillBudget::add(
-                    waiting_rows, JoinSpillBudget::mul(state.waiting_blocks.load(std::memory_order_relaxed), padding));
-            }
-        }
+        const size_t total = cellFlagsBytes(growth.cells);
+        plan.flag_bytes = total - std::min(total, data->flag_bytes);
     }
-    plan.reserved_bytes = JoinSpillBudget::add(JoinSpillBudget::add(plan.table_bytes_increase, flags_increase), plan.merged_null_map_bytes);
-
-    /// A repeated key of `MapsAll` adds a row-list node.
-    if (table.holds<MapsAll>())
-    {
-        const double repeated_key_share = state.repeated_key_share.load(std::memory_order_relaxed);
-        plan.arena_bytes = static_cast<size_t>(static_cast<double>(keys) * repeated_key_share) * row_ref_list_node_bytes;
-        /// A key of `n` rows takes at most `(n - 1) / RowRefList::Batch::SLOTS` nodes besides its first one.
-        const size_t new_keys = keys > table.keys() ? keys - table.keys() : 0;
-        plan.arena_bytes = JoinSpillBudget::add(
-            plan.arena_bytes,
-            JoinSpillBudget::mul(
-                (waiting_rows > new_keys ? waiting_rows - new_keys : 0) / RowRefList::Batch::SLOTS, row_ref_list_node_bytes));
-        /// `keys` counts the keys of the earlier rounds too, whose nodes the table holds already. A waiting row adds at most one node.
-        plan.arena_bytes = std::min(plan.arena_bytes, JoinSpillBudget::mul(waiting_rows, row_ref_list_node_bytes));
-    }
-    if (state.copies_keys_to_arena && waiting_rows)
-        plan.arena_bytes = JoinSpillBudget::add(
-            plan.arena_bytes,
-            static_cast<size_t>(
-                static_cast<double>(state.waiting_key_bytes.load(std::memory_order_relaxed))
-                * std::min(1.0, static_cast<double>(keys) / static_cast<double>(waiting_rows))));
-    return plan;
-}
-
-std::optional<HashJoin::RoundPlan> HashJoin::planWithLargerBuckets(size_t keys, const RoundPlan & plan) const
-{
-    const HashJoinTable & table = *data->tables.front();
-    const size_t buckets = table.roundBuckets();
-    if (!buckets || !plan.bucket_cells || plan.robin_hood)
-        return {};
-    /// `shouldUseJoinPrefetch` treats a table up to this size as cache resident. The lookups in such a table do not wait for
-    /// memory, so the longer probe chains of a higher fill make them slower. The lookups in a larger two-level map wait for
-    /// memory, and there the smaller tables of `plan` are faster. A one-bucket map takes the sparser table at any size: its
-    /// lookups are faster in it out of the cache too.
-    if (buckets > 1
-        && JoinSpillBudget::mul(JoinSpillBudget::mul(plan.bucket_cells, buckets), table.cellSize()) > getMinBytesForPrefetchInJoin())
-        return {};
-    /// Each bucket grows by its own keys, so a typical bucket has the share of the keys.
-    const size_t cells = table.grownBucketCells((keys + buckets - 1) / buckets);
-    if (cells <= plan.bucket_cells)
-        return {};
-    return planRound(keys, /*bucket_cells_limit=*/0, /*min_bucket_cells=*/cells);
-}
-
-HashJoin::RoundPlan HashJoin::withOldBuffers(RoundPlan plan, size_t workers, bool grows_with_keys) const
-{
-    const HashJoinTable & table = *data->tables.front();
-    const size_t buckets = table.roundBuckets();
-    /// A round resizes a bucket that holds keys while the worker that does it holds the old buffer too. A bucket that grows as
-    /// the keys come holds keys in each of its old buffers, and the last one can be larger than its buffer now.
-    if (buckets && grows_with_keys)
-        plan.transient_bytes = JoinSpillBudget::mul(
-            workers, JoinSpillBudget::mul(table.bucketCellsBeforeGrowingTo(plan.bucket_cells), table.cellSize()));
-    else if (buckets && table.keys() && JoinSpillBudget::mul(plan.bucket_cells, buckets) > table.bufferSizeInCells())
-        plan.transient_bytes = JoinSpillBudget::mul(workers, table.bufferBytes() / buckets);
     return plan;
 }
 
 size_t HashJoin::cellFlagsBytes(size_t cells) const
 {
-    if (needUsedFlagsForPerRightTableRow(table_join))
-        return 0;
-    size_t bytes = 0;
-    dispatchJoinShape(
-        kind,
-        strictness,
-        getMapsKind(),
-        [&]<JoinKind kind_, JoinStrictness strictness_, typename Maps>()
-        {
-            if constexpr (MapGetter<kind_, strictness_, mapsKindOf<Maps>()>::flagged)
-                bytes = JoinSpillBudget::add(cells, 1);
-        });
-    return bytes;
+    return used_flags->need_flags && !use_row_flags ? JoinSpillBudget::add(cells, 1) : 0;
 }
 
-bool HashJoin::tryReserveCellFlags(bool checked)
+void HashJoin::settleCellFlags()
 {
-    auto & state = *delayed;
-    data->releaseUnconsumedReserves();
-    const size_t total = cellFlagsBytes(data->tables.front()->bufferSizeInCells());
-    const size_t base = state.cell_flag_bytes.load(std::memory_order_relaxed);
-    if (total <= base)
-        return true;
-    if (!checked || data->budget->isUnlimited())
-        data->budget->acquireUnchecked(total - base);
-    else if (tryAcquireForSpill(*data->budget, total - base, /*bytes_to_keep_free=*/0, total - base) != SpillAcquireResult::Acquired)
-        return false;
-    data->flag_bytes.fetch_add(total - base, std::memory_order_relaxed);
-    state.cell_flag_bytes.store(total, std::memory_order_relaxed);
-    return true;
+    if (!cellFlagsBytes(0))
+        return;
+    const size_t flags = cellFlagsBytes(data->tables.front()->bufferSizeInCells());
+    data->budget->settle(data->flag_bytes, flags);
+    data->flag_bytes = flags;
 }
 
 bool HashJoin::canRunRepeatedRounds() const
 {
     const auto & table = *data->tables.front();
     /// A set map that must keep the blocks still drops each block that brings no new key, see `HashJoinTable::insert`.
-    return table_join->oneDisjunct() && !needUsedFlagsForPerRightTableRow(table_join)
-        && (table.holds<MapsSet>() || (table.holds<MapsOne>() && !any_take_last_row));
+    return !use_row_flags && (use_set_maps || (table.holds<MapsOne>() && !any_take_last_row));
 }
 
-void HashJoin::onBuildStreamInputFinished(size_t stream)
+void HashJoin::onBuildStreamInputFinished()
 {
     delayed->finished_streams.fetch_add(1, std::memory_order_relaxed);
-    /// The stream stores no more blocks, so it helps the rounds only here.
-    helpRepeatedRounds(stream);
-}
-
-void HashJoin::helpRepeatedRounds(size_t stream)
-{
-    auto & state = *delayed;
-    if (!state.round_running.load(std::memory_order_relaxed))
-        return;
-
-    size_t helped_round = 0;
-    std::unique_lock lock(state.round_mutex);
-    while (state.round_running.load(std::memory_order_relaxed))
-    {
-        BuildRound * round = state.published_round;
-        if (!round || state.published_rounds == helped_round)
-        {
-            /// The stream that runs the round notifies when it publishes the round and when it clears `round_running`.
-            state.round_cv.wait(lock);
-            continue;
-        }
-
-        helped_round = state.published_rounds;
-        ++round->helpers;
-        lock.unlock();
-        /// The stream that runs the round frees it only after its last helper leaves.
-        SCOPE_EXIT({
-            lock.lock();
-            if (--round->helpers == 0)
-                state.round_cv.notify_all();
-        });
-        insertRoundBlocks(*round, stream);
-    }
 }
 
 bool HashJoin::repeatedRoundDue() const
 {
-    /// A store requests a round when the waiting blocks would leave no memory for the next block, when the next round could
-    /// reach a size limit of the join, or when the spill budget refused a block, see `DelayedBuild::round_requested`. The round
-    /// frees the waiting metadata and checks the limits even if the maps keep every block, so it runs for every kind of map and
-    /// after half of the streams have finished their input, and it skips the gates on the waiting rows and on the rows per key.
+    /// A store can force a round for a limit or to free waiting columns. Otherwise only run
+    /// when the maps can drop blocks, and double the number of input rows between rounds.
+    /// Compare the key estimate with the rows it was made from, as other streams store while one refreshes it.
     auto & state = *delayed;
-    const bool requested = state.round_requested.load(std::memory_order_relaxed);
-    if (state.stage.load(std::memory_order_relaxed) != DelayedBuild::Stage::Storing || state.stop.load(std::memory_order_relaxed)
-        || state.round_refused.load(std::memory_order_relaxed))
+    if (state.stopped())
         return false;
-    if (requested)
+    if (state.round_requested.load(std::memory_order_relaxed))
         return true;
-    if (state.waiting_rows.load(std::memory_order_relaxed)
-            < std::max(DelayedBuild::min_waiting_rows_for_round, state.rows_taken.load(std::memory_order_relaxed))
-        || state.sketched_rows.load(std::memory_order_relaxed)
-            < DelayedBuild::min_rows_per_key_for_round * state.estimated_keys.load(std::memory_order_relaxed)
-        || !canRunRepeatedRounds())
-        return false;
-
-    /// Once half of the streams have finished their input, the last round inserts the rest on every stream.
-    return state.streams.size() <= 1 || state.finished_streams.load(std::memory_order_relaxed) * 2 < state.streams.size();
+    const size_t taken = state.rows_taken.load(std::memory_order_relaxed);
+    const size_t waiting = state.waiting_rows.load(std::memory_order_relaxed);
+    return waiting >= std::max(DelayedBuild::min_waiting_rows_for_round, taken)
+        && taken + state.rows_at_refresh.load(std::memory_order_relaxed)
+            >= DelayedBuild::min_rows_per_key_for_round * state.estimated_keys.load(std::memory_order_relaxed)
+        && canRunRepeatedRounds()
+        /// Once half the readers have finished, the final round can use more workers.
+        && state.finished_streams.load(std::memory_order_relaxed) * 2 < build_layout.num_build_streams;
 }
 
-void HashJoin::maybeRunRepeatedRound(size_t stream, SpillCheck spill_check)
+void HashJoin::maybeRunRepeatedRound(CheckBlock check_block, std::shared_lock<SharedMutex> & store_lock)
 {
+    /// Check under the store lock. A round that includes this block must publish the `break` decision
+    /// before this stream can ask the pipeline for another block.
     if (!repeatedRoundDue())
         return;
 
     auto & state = *delayed;
-    if (state.round_running.exchange(true))
+    using Stage = DelayedBuild::Stage;
+    auto expected = Stage::Storing;
+    const bool owner = state.stage.compare_exchange_strong(expected, Stage::Opening, std::memory_order_relaxed);
+    store_lock.unlock();
+    if (owner)
     {
-        helpRepeatedRounds(stream);
-        return;
+        std::unique_lock lock(state.mutex);
+        runRepeatedRound(check_block, &lock);
     }
-    SCOPE_EXIT({
-        std::lock_guard lock(state.round_mutex);
-        state.round_running.store(false);
-        state.round_cv.notify_all();
-    });
-
-    /// No stream stores from the take of the waiting blocks to the end of the round.
-    std::unique_lock lock(state.mutex);
-    /// A round that ran since the check above took the rows that waited then.
-    if (!repeatedRoundDue())
-        return;
-    runRepeatedRound(stream, spill_check == SpillCheck::RefuseIfNoRoom && !data->budget->isUnlimited(), /*publish=*/true);
+    store_lock = lockForStore();
 }
 
-void HashJoin::runRepeatedRound(size_t stream, bool checked, bool publish)
+void HashJoin::runRepeatedRound(CheckBlock check_block, std::unique_lock<SharedMutex> * owner)
 {
     auto & state = *delayed;
-    auto round = takeWaitingBlocks();
-    /// When the open or an insert throws, the blocks that the round did not reach stay stored. The end of a round that inserts
-    /// all its blocks can throw, and so can the check of the size limits after it, so they are not in the guard.
-    bool closed = false;
+    chassert(
+        state.stage.load(std::memory_order_relaxed) == DelayedBuild::Stage::Storing
+        || state.stage.load(std::memory_order_relaxed) == DelayedBuild::Stage::Opening);
     SCOPE_EXIT({
-        if (!closed)
-            closeRound(*round, /*repeated=*/true);
+        state.round.reset();
+        state.stage.store(DelayedBuild::Stage::Storing, std::memory_order_release);
+        state.stage.notify_all();
+    });
+    SCOPE_FAIL({
+        state.stop.store(true, std::memory_order_relaxed);
     });
 
-    if (openRound(*round, checked))
+    if (state.stopped())
+        return;
+    /// The queue grew after the last admission check. A split may now free more than its file buffers cost.
+    if (openRound(/*last=*/false, check_block({}), owner ? build_layout.num_build_streams : 1))
     {
-        if (!publish)
-            round->max_workers = 1;
-        if (round->max_workers > 1)
-        {
-            {
-                std::lock_guard round_lock(state.round_mutex);
-                state.published_round = round.get();
-                ++state.published_rounds;
-                state.round_cv.notify_all();
-            }
-            SCOPE_EXIT({
-                std::unique_lock round_lock(state.round_mutex);
-                state.published_round = nullptr;
-                state.round_cv.wait(round_lock, [&] { return round->helpers == 0; });
-            });
-            insertRoundBlocks(*round, stream);
-        }
+        if (state.round->max_workers == 1)
+            insertRoundBlocks();
         else
-            insertRoundBlocks(*round, stream);
+        {
+            state.stage.store(DelayedBuild::Stage::EarlyRound, std::memory_order_relaxed);
+            owner->unlock();
+            state.stage.notify_all();
+            SCOPE_EXIT({ owner->lock(); });
+            std::shared_lock worker_lock(state.mutex);
+            insertRoundBlocks();
+        }
+        /// A two-level lookup reads cell offsets. Building their index can allocate, so do it before the cleanup guard runs.
+        if (!state.stopped() && build_layout.two_level && canFilterKnownKeys())
+            data->tables.front()->computeBucketPrefixes();
     }
-
-    updatePeakBuildBytes(getTotalByteCount());
-    closed = true;
-    checkSizeLimitsAfterRound(*round, closeRound(*round, /*repeated=*/true));
-}
-
-void HashJoin::insertWaitingBlocks()
-{
-    if (!hasWaitingBlocks())
-        return;
-
-    /// A round like a repeated one, so that the join stays in `DelayedBuild::Stage::Storing` and stores the next blocks.
-    std::unique_lock lock(delayed->mutex);
-    runRepeatedRound(/*stream=*/0, /*checked=*/false, /*publish=*/false);
+    closeRound();
 }
 
 size_t HashJoin::tryFreeByEarlyRound(size_t at_least_bytes)
 {
     auto & state = *delayed;
-    /// A repeated round that a build stream runs holds the claim until its end.
-    {
-        std::unique_lock round_lock(state.round_mutex);
-        while (state.round_running.exchange(true))
-            state.round_cv.wait(round_lock);
-    }
-    SCOPE_EXIT({
-        std::lock_guard round_lock(state.round_mutex);
-        state.round_running.store(false);
-        state.round_cv.notify_all();
-    });
+    /// `SpillingHashJoin::spill` excludes stores and the coordinator. Skip a last round so the
+    /// caller can signal cancellation before waiting for its workers to release the lock.
+    if (state.stage.load(std::memory_order_relaxed) != DelayedBuild::Stage::Storing)
+        return 0;
 
     std::unique_lock lock(state.mutex);
     const size_t waiting_rows = state.waiting_rows.load(std::memory_order_relaxed);
@@ -3779,15 +2849,14 @@ size_t HashJoin::tryFreeByEarlyRound(size_t at_least_bytes)
     const size_t estimated_keys = state.estimated_keys.load(std::memory_order_relaxed);
     const size_t new_keys = estimated_keys > table_keys ? estimated_keys - table_keys : 0;
     /// Not if at most 1 waiting row in 17 repeats a key: the round would keep nearly every block.
-    if (state.stage.load(std::memory_order_relaxed) != DelayedBuild::Stage::Storing || state.stop.load(std::memory_order_relaxed)
-        || state.round_refused.load(std::memory_order_relaxed) || !canRunRepeatedRounds() || !waiting_rows
+    if (state.stopped() || !canRunRepeatedRounds() || !waiting_rows
         || new_keys * (new_key_rate_check_rows_per_new_key + 1) >= waiting_rows * new_key_rate_check_rows_per_new_key)
         return 0;
 
     /// What this join holds of the budget, which other joins may share.
     const size_t before = data->budgetBytes();
-    runRepeatedRound(/*stream=*/0, /*checked=*/!data->budget->isUnlimited(), /*publish=*/false);
-    if (state.round_refused.load(std::memory_order_relaxed))
+    runRepeatedRound([](const Block &) { return SpillCheck::RefuseIfNoRoom; });
+    if (roundRefused())
         return 0;
     const size_t after = data->budgetBytes();
     const size_t freed = before > after ? before - after : 0;
@@ -3796,292 +2865,194 @@ size_t HashJoin::tryFreeByEarlyRound(size_t at_least_bytes)
 
 size_t HashJoin::getEmptyJoinBytes() const
 {
-    return JoinSpillBudget::add(getRawByteCount(), cellFlagsBytes(data->tables.front()->bufferSizeInCells()));
+    /// The first row offset exists even with no blocks.
+    const size_t flags = used_flags->need_flags && use_row_flags ? sizeof(size_t) : cellFlagsBytes(data->tables.front()->bufferSizeInCells());
+    return JoinSpillBudget::add(getTotalByteCount(), flags);
 }
 
 void HashJoin::insertStorageJoinBlock(const Block & block)
 {
-    chassert(delayed->streams.size() == 1);
+    chassert(build_layout.num_build_streams == 1);
     auto & state = *delayed;
-    auto & stream_state = state.streams.front();
+    auto & published = state.sketches.front();
     /// `StorageJoin` takes every block and ignores the `break` result.
     state.limit_reached.store(false, std::memory_order_relaxed);
 
-    /// If the insert fails without adding a key to the tables, the sketch goes back to the keys sketched before it, so that the
-    /// next insert is not sized for the keys of the failed block. Keys that reached the tables stay in them, so the sketch keeps them.
-    auto sketch_before = stream_state.sketch ? std::make_unique<JoinKeySketch>(*stream_state.sketch) : nullptr;
-    const size_t sketched_rows_before = state.sketched_rows.load(std::memory_order_relaxed);
-    const size_t table_keys_before = getTotalRowCount();
-    const size_t rounds_closed_before = state.rounds_closed.load(std::memory_order_relaxed);
+    /// An overwrite or a duplicate can add a row reference without adding a key.
+    const size_t blocks_before = data->blocks.size();
+    auto sketch_before = published;
+    const size_t list_nodes_before = state.list_nodes;
+    const size_t keys_before = getTotalRowCount();
+    const size_t rows_before = state.rows_taken.load(std::memory_order_relaxed);
     try
     {
         addBlockToJoin(block, block.rows(), JoinBuildContext::serial());
-        insertWaitingBlocks();
+        /// `StorageJoin` holds its write lock throughout this call.
+        if (!state.waiting.empty())
+            runRepeatedRound(countOnly);
         /// The known-key filter can drop every row of the block, and then no round checks the limits.
-        if (state.rounds_closed.load(std::memory_order_relaxed) == rounds_closed_before)
+        if (!limitReached() && published == sketch_before)
             table_join->sizeLimits().check(getTotalRowCount(), getTotalByteCount(), "JOIN", ErrorCodes::SET_SIZE_LIMIT_EXCEEDED);
     }
     catch (...)
     {
-        /// The blocks that still wait have no rows in the tables yet.
-        auto & build_stream = data->build_streams.front();
-        for (const auto & waiting : stream_state.waiting)
-            dropStoredBlock(build_stream, waiting.stored, /*joined=*/false);
-        clearWaitingBlocks(/*stream=*/0);
-        state.resetWaitingCounters();
+        /// A duplicate can keep a block alive without adding any of its new keys.
+        const bool no_new_keys = !state.waiting.empty() && getTotalRowCount() == keys_before;
+        for (const auto & waiting : state.waiting)
+            if (!waiting.referenced)
+                dropStoredBlock(waiting.stored);
+        clearWaitingBlocks();
+        state.stop.store(false, std::memory_order_relaxed);
 
-        if (getTotalRowCount() == table_keys_before)
+        if (no_new_keys || data->blocks.size() == blocks_before)
         {
-            stream_state.sketch = std::move(sketch_before);
-            stream_state.published_sketch.store(stream_state.sketch.get(), std::memory_order_release);
-            state.sketched_rows.store(sketched_rows_before, std::memory_order_release);
-            /// Rebuilt from the restored sketch at the next refresh: a `StorageJoin` has one stream.
-            state.sketch_union = {};
+            state.rows_taken.store(rows_before, std::memory_order_relaxed);
+            published = std::move(sketch_before);
+            state.list_nodes = list_nodes_before;
         }
-        state.counts_at_last_refresh.reset();
         throw;
     }
 }
 
-std::unique_ptr<HashJoin::BuildRound> HashJoin::takeWaitingBlocks()
+bool HashJoin::openRound(bool last, SpillCheck spill_check, size_t workers)
 {
     auto & state = *delayed;
-    auto round = std::make_unique<BuildRound>();
-    const size_t num_blocks = state.waiting_blocks.load(std::memory_order_relaxed);
-    /// The moves below cannot throw, so a stream loses no block if this does.
-    round->blocks.reserve(num_blocks);
-    round->kept_before.resize(state.streams.size());
-    for (size_t stream = 0; stream < state.streams.size(); ++stream)
-    {
-        auto & waiting = state.streams[stream].waiting;
-        /// The waiting blocks are the last ones of the list.
-        chassert(data->build_streams[stream].columns.size() >= waiting.size());
-        round->kept_before[stream] = data->build_streams[stream].columns.size() - waiting.size();
-        for (auto & block : waiting)
-            round->blocks.push_back({.waiting = std::move(block), .stream = stream});
-        waiting.clear();
-    }
-    /// A table of one slot takes one insert at a time.
-    round->max_workers = build_layout.num_slots > 1 ? std::min(data->build_streams.size(), num_blocks) : 1;
-    return round;
-}
-
-void HashJoin::giveBackBlocks(BuildRound & round, size_t from)
-{
-    auto & state = *delayed;
-    for (size_t i = from; i < round.blocks.size(); ++i)
-    {
-        auto & block = round.blocks[i];
-        const size_t rows = block.waiting.selector.size();
-        state.waiting_blocks.fetch_add(1, std::memory_order_relaxed);
-        state.waiting_rows.fetch_add(rows, std::memory_order_relaxed);
-        state.rows_taken.fetch_sub(rows, std::memory_order_relaxed);
-        state.waiting_key_bytes.fetch_add(block.waiting.key_bytes, std::memory_order_relaxed);
-        /// The list of the stream lost these blocks to the round, so it still has the capacity for them.
-        auto & waiting = state.streams[block.stream].waiting;
-        chassert(waiting.size() < waiting.capacity());
-        waiting.push_back(std::move(block.waiting));
-    }
-    round.blocks.resize(from);
-}
-
-bool HashJoin::openRound(BuildRound & round, bool checked, bool refusal_frees_memory)
-{
-    auto & state = *delayed;
+    auto & round = state.round.emplace(*data);
+    const size_t num_blocks = state.waiting.size();
+    SCOPE_EXIT({ state.resetWaitingCounters(); });
     HashJoinTable & table = *data->tables.front();
-    round.checked = checked;
-    if (auto query_context = CurrentThread::tryGetQueryContext())
-        round.query_status = query_context->getProcessListElement();
-    /// The blocks of the round wait no more. A throw gives them back to their streams and stops the round, so that `closeRound`
-    /// finds no block to erase, shrink or hand over.
-    const int exceptions = std::uncaught_exceptions();
-    SCOPE_EXIT({
-        state.resetWaitingCounters();
-        if (std::uncaught_exceptions() > exceptions)
-        {
-            round.stop.store(true, std::memory_order_relaxed);
-            giveBackBlocks(round, /*from=*/0);
-        }
-    });
-
-    /// A last round with no block leaves the tables as they are, but the used flags of the probe still need room.
-    if (round.blocks.empty())
+    const bool unlimited = data->budget->isUnlimited();
+    bool & checked = round.checked;
+    checked = spill_check != SpillCheck::CountOnly && !unlimited;
+    /// Only `GraceHashJoin` and `SpillingHashJoin` limit the budget, and both need one disjunct.
+    chassert(!checked || table_join->oneDisjunct());
+    if (num_blocks)
     {
-        if (tryReserveCellFlags(checked))
-            return true;
-        state.round_refused.store(true, std::memory_order_relaxed);
-        return false;
+        ProfileEvents::increment(ProfileEvents::HashJoinBuildRounds);
+        round.timer.emplace(ProfileEvents::HashJoinBuildRoundMicroseconds);
     }
-
-    ProfileEvents::increment(ProfileEvents::HashJoinBuildRounds);
-    round.timer.emplace(ProfileEvents::HashJoinBuildRoundMicroseconds);
-    refreshEstimate();
+    /// An empty last round can still need the used flags of a fixed table.
+    RoundPlan plan = num_blocks ? refreshEstimate() : sizeBuckets({}, 0);
+    if (!num_blocks && !used_flags->need_flags)
+        return false;
     const size_t keys = state.estimated_keys.load(std::memory_order_relaxed);
     const size_t buckets = table.roundBuckets();
-    const bool unlimited = data->budget->isUnlimited();
-
-    RoundPlan plan = withOldBuffers(planRound(keys), round.max_workers);
     /// A round whose plan could take the join to `max_bytes_in_join` leaves the tables to grow as the keys come, from the sizes
-    /// that the earlier rounds gave them, and takes no sparser plan. A checked one acquires the tables that they grow to, or
-    /// smaller ones, and the tables grow no further.
+    /// that the earlier rounds gave them.
     const size_t max_bytes_in_join = table_join->sizeLimits().max_bytes;
-    const bool may_reach_max_bytes = max_bytes_in_join && state.checks_join_size_limits.load(std::memory_order_relaxed)
+    const bool may_reach_max_bytes = num_blocks && max_bytes_in_join && state.checks_join_size_limits.load(std::memory_order_relaxed)
         && JoinSpillBudget::add(getTotalByteCount(), plan.bytes()) >= max_bytes_in_join;
-    std::optional<RoundPlan> grown;
-    if (checked && may_reach_max_bytes && buckets)
-    {
-        plan = withOldBuffers(planRound(keys), round.max_workers, /*grows_with_keys=*/true);
-        if (const size_t grown_cells = planGrownBucketCells(table, keys); grown_cells > plan.bucket_cells)
-            grown = withOldBuffers(planRound(keys, /*bucket_cells_limit=*/0, grown_cells), round.max_workers, /*grows_with_keys=*/true);
-    }
-    /// The last round takes the sparser tables if they fit. A join that cannot spill takes them as a join with a budget does.
-    /// Without a budget, a one-bucket map takes them in every round. A one-bucket map of `keepPlannedTableSize` never takes them.
-    const bool last = &round == state.last_round.get();
-    const bool cannot_spill = unlimited && !right_blocks_may_be_taken;
-    const bool takes_sparser
-        = buckets == 1 ? !keeps_planned_table_size && ((last && checked) || unlimited) : last && (checked || cannot_spill);
-    std::optional<RoundPlan> sparser;
-    if (!may_reach_max_bytes && takes_sparser)
-        if (const auto candidate = planWithLargerBuckets(keys, plan))
-            sparser = withOldBuffers(*candidate, round.max_workers);
-
+    /// Each worker holds the routing arrays for one block and one old bucket during resize.
+    const size_t max_workers = build_layout.num_slots > 1 && num_blocks ? std::min(workers, num_blocks) : 1;
+    size_t scatter = 0;
+    for (const auto & block : state.waiting)
+        for (size_t i = 0; i < block.clauses.size(); ++i)
+            scatter = std::max(scatter, data->tables[i]->insertScratchBytes(block.clauses[i]));
+    /// Include the last allocations still local to this worker before sizing the tables.
     if (checked)
+        CurrentThread::flushUntrackedMemory();
+    const size_t room = getQueryRoom();
+    const auto admit = [&](RoundPlan candidate, size_t keep_free = 0, bool require_room = true)
     {
-        auto acquire = [&](const RoundPlan & candidate, size_t bytes_to_keep_free = 0)
+        size_t old_buffer = candidate.old_buffer_bytes;
+        if (may_reach_max_bytes && candidate.table_bytes)
         {
-            const size_t bytes = candidate.bytes();
-            if (tryAcquireForSpill(*data->budget, bytes, bytes_to_keep_free, JoinSpillBudget::add(bytes, bytes_to_keep_free))
-                != SpillAcquireResult::Acquired)
-                return false;
-            bool reserved = false;
-            SCOPE_EXIT({
-                if (!reserved)
-                    data->budget->release(bytes);
-            });
-            if (!round.reserveGrowth(bytes))
-                return false;
-            reserved = true;
-            /// The old buffers need the room only while the inserts resize the buckets, and no block is stored meanwhile.
-            data->budget->release(candidate.transient_bytes);
-            return true;
-        };
-        /// The sparser tables only make lookups faster, so they are taken only with room for them twice: the round keeps the
-        /// slack that its inserts may need.
-        bool acquired = sparser && acquire(*sparser, sparser->bytes());
-        if (acquired)
-            plan = *sparser;
-        else if (grown && acquire(*grown))
-        {
-            plan = *grown;
-            acquired = true;
-        }
-        else
-            acquired = acquire(plan);
-        if (!acquired)
-        {
-            /// On memory pressure only a sized round puts its buckets in the Robin Hood mode.
-            const auto smaller = planWithSmallerBuckets(keys, plan);
-            if (smaller && !(may_reach_max_bytes && smaller->robin_hood && table.robinHoodOnMemoryPressure()))
+            size_t cells = candidate.bucket_cells / 2;
+            if (table.roundBuckets() == 1)
             {
-                plan = withOldBuffers(*smaller, round.max_workers, /*grows_with_keys=*/may_reach_max_bytes);
-                acquired = acquire(plan);
+                /// A serial table can skip a power of two. Count its actual last resize.
+                JoinHashTableGrowerSingleLevel grower;
+                grower.setBufSize(std::max(2 * BuildSlots::min_keys_per_bucket, table.bufferSizeInCells()));
+                while (grower.bufSize() < candidate.bucket_cells)
+                {
+                    cells = grower.bufSize();
+                    grower.increaseSize();
+                }
             }
+            old_buffer = JoinSpillBudget::mul(cells, table.cellSize());
         }
-        /// A refusal that frees no memory cannot make the room that the memory limits lack, so the smallest tables go in unchecked
-        /// when the spill budget has room for them.
-        if (!acquired && !refusal_frees_memory
-            && JoinSpillBudget::add(data->budget->getUsed(), plan.bytes()) < data->budget->getLimit())
+        const size_t scratch = JoinSpillBudget::add(scatter, old_buffer);
+        /// A previous round has already charged its flags to the join. The last round allocates them all.
+        if (last && use_row_flags && used_flags->need_flags)
+            candidate.flag_bytes += (data->stored_columns_index->size() + 1) * sizeof(size_t);
+        const size_t growth = JoinSpillBudget::add(candidate.bytes(), last ? data->flag_bytes : 0);
+        const size_t available = room - std::min(room, growth);
+        round.max_workers = scratch ? std::clamp<size_t>(available / scratch, 1, max_workers) : max_workers;
+        if (checked && old_buffer && round.max_workers > 1)
         {
-            LOG_DEBUG(
-                log,
-                "{}No room in the memory limits for the tables of {} keys, which take {} bytes unchecked",
-                instance_log_id,
-                keys,
-                plan.bytes());
-            checked = false;
-            round.checked = false;
-            round.reserveGrowth(plan.bytes());
+            const size_t free = data->budget->remaining(JoinSpillBudget::add(candidate.bytes(), keep_free));
+            round.max_workers = std::clamp<size_t>(free / old_buffer, 1, round.max_workers);
         }
-        else if (!acquired)
+        const size_t peak = JoinSpillBudget::add(growth, JoinSpillBudget::mul(round.max_workers, scratch));
+        if (require_room && (checked || unlimited) && JoinSpillBudget::add(peak, keep_free) > room)
+            return false;
+
+        /// Keep the forecast for arena chunks in the same reservation as the tables.
+        const size_t tables = JoinSpillBudget::add(candidate.table_bytes, JoinSpillBudget::mul(round.max_workers, old_buffer));
+        const size_t reserved = JoinSpillBudget::add(tables, checked ? candidate.arena_bytes : 0);
+        const size_t charge = JoinSpillBudget::add(reserved, candidate.flag_bytes);
+        round.check_room = checked && require_room;
+        if (!round.tryReserve(charge, peak, keep_free))
+            return false;
+        round.arena_left = candidate.arena_bytes;
+        round.spare = round.check_room ? room - peak : 0;
+        round.reserved_bytes = reserved;
+        data->growth_budget.beginRound(
+            table.cellSize(), round.max_workers, checked ? candidate.bucket_cells : 0, JoinSpillBudget::mul(round.max_workers - 1, scatter));
+        data->flag_bytes += candidate.flag_bytes;
+        plan = candidate;
+        return true;
+    };
+
+    /// A one-bucket `JoinSwitcher` or `GraceHashJoin` checks for a spill at the planned size.
+    using Owner = HashJoinBuildPolicy::Owner;
+    const bool prefer_sparse = buckets == 1
+        ? (build_owner == Owner::Direct || build_owner == Owner::Spilling) && ((last && checked) || unlimited)
+        : last && (checked || (unlimited && build_owner == Owner::Direct))
+            && JoinSpillBudget::mul(JoinSpillBudget::mul(plan.bucket_cells, buckets), table.cellSize()) <= getMinBytesForPrefetchInJoin();
+    bool admitted = false;
+    if (plan.bucket_cells && (may_reach_max_bytes ? checked : prefer_sparse && !plan.robin_hood))
+    {
+        /// A grower can jump over the planned size. A preallocated table takes the larger size
+        /// only for faster lookups and only if it cannot trigger a hard limit.
+        const size_t cells = may_reach_max_bytes ? planGrownBucketCells(table, keys) : table.grownBucketCells((keys + buckets - 1) / buckets);
+        if (cells > plan.bucket_cells)
         {
-            LOG_DEBUG(
-                log,
-                "{}No room in the spill budget or the memory limits for the tables of {} keys: {} bytes, {} of them in the arenas, "
-                "{} used of {}",
-                instance_log_id,
-                keys,
-                plan.bytes(),
-                plan.arena_bytes,
-                data->budget->getUsed(),
-                data->budget->getLimit());
+            const auto larger = sizeBuckets(plan, cells);
+            if (may_reach_max_bytes || !max_bytes_in_join || JoinSpillBudget::add(getTotalByteCount(), larger.bytes()) < max_bytes_in_join)
+                admitted = admit(larger, may_reach_max_bytes ? 0 : larger.bytes());
+        }
+    }
+    if (!admitted && !admit(plan))
+    {
+        if (auto smaller = planWithSmallerBuckets(keys, plan))
+        {
+            plan = *smaller;
+            admitted = admit(plan);
+        }
+        /// A split that would spend all its savings on file buffers cannot help the query.
+        if (!admitted && (unlimited || spill_check == SpillCheck::BudgetOnly))
+            admitted = admit(plan, 0, /*require_room=*/false);
+        if (!admitted)
+        {
+            LOG_DEBUG(log, "{}No room for {} keys, estimated {} bytes, {} used of {}",
+                instance_log_id, keys, plan.bytes(), data->budget->getUsed(), data->budget->getLimit());
             state.round_refused.store(true, std::memory_order_relaxed);
             return false;
         }
     }
-    else if (unlimited)
-    {
-        /// Without a budget the round takes the sparser tables if the memory limits have room for them twice, as with a budget.
-        /// Otherwise it takes the smaller tables, if there are any, when its tables do not fit. The inserts may still fail at
-        /// the memory limit.
-        const size_t room = getQueryRoom();
-        if (sparser && JoinSpillBudget::add(sparser->bytes(), sparser->bytes()) <= room)
-            plan = *sparser;
-        else if (plan.bytes() > room)
-            if (const auto smaller = planWithSmallerBuckets(keys, plan))
-                plan = withOldBuffers(*smaller, round.max_workers);
-    }
-    else
-    {
-        /// A round that the budget only counts cannot be refused, but it still reserves its tables in the workload when there
-        /// is room, so that another query does not count on the same memory. A join without a spill threshold does not reserve.
-        round.reserveGrowth(plan.bytes());
-    }
-    /// An unchecked round acquires the tables, the used flags and the null maps of its plan unchecked. Its inserts count their
-    /// arenas after they grow.
-    if (!checked)
-        data->budget->acquireUnchecked(plan.reserved_bytes);
+    if (!num_blocks)
+        return false;
 
-    /// The end of the round releases what its inserts leave of the table, arena and merged null map reserves, see `closeRound`.
-    data->table_reserve.fetch_add(plan.table_bytes_increase, std::memory_order_relaxed);
-    if (checked)
-        data->arena_reserve.fetch_add(plan.arena_bytes, std::memory_order_relaxed);
-    data->merged_null_map_reserve.fetch_add(plan.merged_null_map_bytes, std::memory_order_relaxed);
-    data->flag_bytes.fetch_add(plan.reserved_bytes - plan.table_bytes_increase - plan.merged_null_map_bytes, std::memory_order_relaxed);
-    state.cell_flag_bytes.store(
-        std::max(state.cell_flag_bytes.load(std::memory_order_relaxed), plan.total_cell_flags_bytes), std::memory_order_relaxed);
-
-    /// Each worker scatters the block it inserts by slot, and may hold an old bucket buffer, see `withOldBuffers`. Fewer
-    /// workers run if that does not fit in the memory that the query has left besides the tables and arenas. The tables of
-    /// all the clauses have the same type and slots, so they scatter alike. A mask has a row for each row of the source block.
-    if (round.max_workers > 1)
+    state.list_nodes = plan.list_nodes;
+    /// Multiple disjuncts have separate tables and no common key count. Grow them on demand. Only a join with one disjunct
+    /// can spill, so a checked round has one table.
+    if (plan.bucket_cells)
     {
-        size_t worker_bytes = 0;
-        for (const auto & round_block : round.blocks)
-        {
-            const auto & waiting = round_block.waiting;
-            worker_bytes = std::max(worker_bytes, table.scatterBytes(waiting.selector.size(), waiting.join_masks.front().getSize()));
-        }
-        if (worker_bytes)
-        {
-            worker_bytes = JoinSpillBudget::add(worker_bytes, plan.transient_bytes / round.max_workers);
-            const size_t room = getQueryRoom();
-            const size_t tables_bytes = JoinSpillBudget::add(plan.reserved_bytes, plan.arena_bytes);
-            round.max_workers = std::clamp<size_t>(room > tables_bytes ? (room - tables_bytes) / worker_bytes : 0, 1, round.max_workers);
-        }
-    }
-
-    /// A round with `OR`, which sketches no keys, leaves the tables to grow as the keys come too.
-    const bool grows_with_keys = may_reach_max_bytes || !table_join->oneDisjunct();
-    if (grows_with_keys)
-    {
-        /// Only a join with one disjunct can spill, so a round that checks the spill budget has one table.
-        for (auto & clause_table : data->tables)
-            clause_table->leaveRoundUnsized(checked ? plan.bucket_cells : 0);
-    }
-    else if (plan.bucket_cells)
-    {
-        table.setRoundBucketSize(plan.bucket_cells, plan.robin_hood, /*may_grow=*/!checked);
-        if (plan.robin_hood && table.robinHoodOnMemoryPressure())
+        const bool preallocate = !may_reach_max_bytes && table_join->oneDisjunct();
+        for (auto & clause : data->tables)
+            clause->setRoundBucketSize(preallocate ? plan.bucket_cells : 0, plan.robin_hood, checked ? plan.bucket_cells : 0);
+        if (preallocate && plan.robin_hood && table.robinHoodOnMemoryPressure())
             ProfileEvents::increment(ProfileEvents::JoinRobinHoodSwitchesOnMemoryPressure, buckets);
     }
 
@@ -4089,7 +3060,7 @@ bool HashJoin::openRound(BuildRound & round, bool checked, bool refusal_frees_me
         log,
         "{}Round of {} blocks for {} keys: {} cells per bucket{}, {} bytes {}, {} workers",
         instance_log_id,
-        round.blocks.size(),
+        num_blocks,
         keys,
         plan.bucket_cells,
         plan.robin_hood ? " in the Robin Hood mode" : "",
@@ -4099,147 +3070,123 @@ bool HashJoin::openRound(BuildRound & round, bool checked, bool refusal_frees_me
     return true;
 }
 
-void HashJoin::insertRoundBlocks(BuildRound & round, size_t stream)
+void HashJoin::insertRoundBlocks()
 {
-    /// Bounded by the number of workers, not by stream: any stream inserts the blocks of any stream.
-    if (round.workers.fetch_add(1, std::memory_order_relaxed) >= round.max_workers)
+    auto & state = *delayed;
+    auto & round = *state.round;
+    /// A worker owns this arena until the round closes, even when another stream supplied the block.
+    const size_t worker = round.workers.fetch_add(1, std::memory_order_relaxed);
+    if (worker >= round.max_workers)
         return;
 
-    auto & state = *delayed;
-    /// With one worker, the blocks from this index on have no rows in the tables.
-    size_t inserts_begun = 0;
-    try
+    SCOPE_FAIL({ state.stop.store(true, std::memory_order_relaxed); });
+    while (!state.stopped())
     {
-        for (size_t i = round.next_block.fetch_add(1, std::memory_order_relaxed); i < round.blocks.size() && !round.stopped(state);
-             i = round.next_block.fetch_add(1, std::memory_order_relaxed))
+        const size_t index = round.next_block.fetch_add(1, std::memory_order_relaxed);
+        if (index >= state.waiting.size())
+            return;
+        if (round.query_status)
+            round.query_status->checkTimeLimit();
+        fiu_do_on(FailPoints::hash_join_throw_before_round_block_insert, {
+            throw Exception(ErrorCodes::FAULT_INJECTED, "Injected failure before inserting a block in a hash join round");
+        });
+        auto & block = state.waiting[index];
+        if (!insertStoredBlock(block, *data->arenas[worker], round))
         {
-            if (round.query_status)
-                round.query_status->checkTimeLimit();
-            fiu_do_on(FailPoints::hash_join_throw_before_round_block_insert, {
-                throw Exception(ErrorCodes::FAULT_INJECTED, "Injected failure before inserting a block in a hash join round");
-            });
-            auto & block = round.blocks[i];
-            auto & waiting = block.waiting;
-            inserts_begun = i + 1;
-            /// Other workers insert blocks of the same lists, so the end of the round erases an unreferenced block.
-            block.state = insertStoredBlock(waiting, stream, round.checked);
-            /// The block goes to another algorithm whole.
-            if (block.state == BlockState::PartlyInserted)
-            {
-                state.round_refused.store(true, std::memory_order_relaxed);
-                return;
-            }
-            const bool referenced = block.state == BlockState::Kept;
-            data->subBytes(data->waiting_bytes, waiting.bytes);
-            waiting.key_columns.clear();
-            waiting.join_masks.clear();
-            /// Read after the insert, which acquired the growth of the tables past the plan, and after the block released its
-            /// waiting bytes.
-            const bool exhausted = round.checked && data->budget->exhausted();
-            /// Right after its own insert, once the key columns that the block shared are freed. A round with one worker leaves
-            /// the shrink to `closeRound`, because copies between the inserts slow the inserts down and gain no parallelism.
-            if (referenced && !waiting.shrunk && round.max_workers > 1 && shrink_blocks.load(std::memory_order_relaxed))
-            {
-                shrinkStoredBlock(*waiting.stored);
-                waiting.shrunk = true;
-            }
-            if (exhausted)
-            {
-                state.round_refused.store(true, std::memory_order_relaxed);
-                return;
-            }
+            state.round_refused.store(true, std::memory_order_relaxed);
+            return;
         }
-    }
-    catch (...)
-    {
-        round.stop.store(true, std::memory_order_relaxed);
-        /// The blocks that a failed round with one worker did not begin to insert still wait, see `insertStorageJoinBlock`.
-        if (round.max_workers == 1)
-            giveBackBlocks(round, inserts_begun);
-        throw;
+        block.clauses.clear();
+        data->releaseBytes(block.bytes);
+        data->waiting_bytes.fetch_sub(block.bytes, std::memory_order_relaxed);
+        const bool exhausted = round.checked && data->budget->exhausted();
+        if (block.referenced && !block.shrunk && shrink_blocks.load(std::memory_order_relaxed))
+        {
+            shrinkStoredBlock(*block.stored);
+            block.shrunk = true;
+        }
+        if (exhausted)
+        {
+            state.round_refused.store(true, std::memory_order_relaxed);
+            return;
+        }
     }
 }
 
-void HashJoin::shrinkKeptBlocks(const BuildRound & round)
+void HashJoin::shrinkKeptBlocks()
 {
-    if (!data->earlier_blocks_shrunk)
-    {
-        for (size_t stream = 0; stream < round.kept_before.size(); ++stream)
-        {
-            auto it = data->build_streams[stream].columns.begin();
-            for (size_t n = round.kept_before[stream]; n > 0; --n, ++it)
-                shrinkStoredBlock(*it);
-        }
-    }
-    for (const auto & block : round.blocks)
-        if (block.state == BlockState::Kept && !block.waiting.shrunk)
-            shrinkStoredBlock(*block.waiting.stored);
+    /// `closeRound` has erased the unreferenced blocks, so only the `stored` of a referenced entry is valid here.
+    const auto & waiting = delayed->waiting;
+    const auto first = std::ranges::find(waiting, true, &WaitingBlock::referenced);
+    const auto end = first == waiting.end() ? data->blocks.end() : first->stored;
+    for (auto it = data->blocks.begin(); it != end; ++it)
+        shrinkStoredBlock(*it);
+    for (const auto & block : waiting)
+        if (block.referenced && !block.shrunk)
+            shrinkStoredBlock(*block.stored);
     data->earlier_blocks_shrunk = true;
 }
 
-void HashJoin::checkSizeLimitsAfterRound(const BuildRound & round, size_t not_reached)
+void HashJoin::closeRound()
 {
     auto & state = *delayed;
-    /// A round that stopped early or was refused leaves its blocks to another algorithm, which checks the limits.
-    if (!state.checks_join_size_limits.load(std::memory_order_relaxed) || not_reached || round.stopped(state))
-        return;
-    /// No block waits, so the totals are exact. The stored blocks shrink as in a join that inserts each block at once, see
-    /// `shouldShrinkStoredBlocks`, before the check counts them.
-    if (!shrink_blocks.load(std::memory_order_relaxed) && shouldShrinkStoredBlocks(getTotalByteCount()))
+    auto & round = *state.round;
+    const bool inserted = round.workers.load(std::memory_order_relaxed) != 0;
+    const bool check_growth = inserted && round.checked;
+    if (inserted)
+        settleCellFlags();
+    /// Allocate only when the final maps are ready, before releasing the workload reservation.
+    if (state.stage.load(std::memory_order_relaxed) == DelayedBuild::Stage::Done && !state.stopped() && used_flags->need_flags)
     {
-        startShrinkingStoredBlocks(getTotalByteCount());
-        shrinkKeptBlocks(round);
+        if (use_row_flags)
+        {
+            /// A discarded block leaves a hole.
+            const auto & index = *data->stored_columns_index;
+            used_flags->reinitPerRowFlags(std::span(index.blocksData(), index.size())
+                | std::views::transform([](const StoredBlock * block) { return block ? block->rows : 0; }));
+        }
+        else
+            reinitCellFlags();
     }
-    if (!state.limit_reached.load(std::memory_order_relaxed)
+    state.round.reset();
+    if (check_growth && data->budget->exhausted())
+        state.round_refused.store(true, std::memory_order_relaxed);
+
+    doDebugAsserts();
+    updatePeakBuildBytes(getTotalByteCount());
+    /// Keep the queue through the limit check so `break` stops exactly the streams that participated.
+    SCOPE_EXIT({ clearWaitingBlocks(); });
+    const bool stopped = state.stopped();
+    for (const auto & block : state.waiting)
+    {
+        /// A worker releases the clauses after a complete insert. Keep all other blocks for replay.
+        if (block.clauses.empty() && !block.referenced)
+            dropStoredBlock(block.stored);
+        else if (!stopped && !block.clauses.empty())
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "The hash join round left a block unprocessed");
+    }
+    if (stopped)
+        return;
+
+    /// Compact the old prefix once. From here on even a block that retries admission
+    /// across this round gets compacted by the worker that inserts it.
+    const size_t max_bytes = table_join->sizeLimits().max_bytes;
+    if (checksJoinSizeLimits() && max_bytes && !data->earlier_blocks_shrunk
+        && (shrink_blocks.load(std::memory_order_relaxed) || getTotalByteCount() > max_bytes / 2))
+    {
+        LOG_DEBUG(log, "Shrinking stored blocks, join holds {} bytes of {}", getTotalByteCount(), max_bytes);
+        shrinkKeptBlocks();
+        shrink_blocks.store(true, std::memory_order_relaxed);
+    }
+
+    if (checksJoinSizeLimits() && !limitReached()
         && !table_join->sizeLimits().check(getTotalRowCount(), getTotalByteCount(), "JOIN", ErrorCodes::SET_SIZE_LIMIT_EXCEEDED))
     {
         state.limit_reached.store(true, std::memory_order_relaxed);
         if (state.limit_stops_each_stream)
-            for (const auto & block : round.blocks)
-                state.streams[block.stream].stopped.store(true, std::memory_order_relaxed);
+            for (const auto & block : state.waiting)
+                stopStream(block.input_stream);
     }
-}
-
-size_t HashJoin::closeRound(BuildRound & round, bool repeated)
-{
-    round.releaseGrowth();
-    round.timer.reset();
-    auto & state = *delayed;
-    state.rounds_closed.fetch_add(1, std::memory_order_release);
-    /// The lookups of `findNewKeyRows` read the cell numbers of a two-level map. Also after a round that stopped or threw:
-    /// other streams may look keys up until the join switches or the query stops.
-    if (repeated && canFilterKnownKeys())
-        data->tables.front()->computeBucketPrefixes();
-    /// A round that stopped early hands the blocks that it did not insert whole over to another algorithm.
-    const bool stopped_early = round.stopped(state);
-    size_t not_reached = 0;
-    for (auto & block : round.blocks)
-    {
-        const auto & waiting = block.waiting;
-        if (block.state == BlockState::Waiting || block.state == BlockState::PartlyInserted)
-        {
-            data->subBytes(data->waiting_bytes, waiting.bytes);
-            ++not_reached;
-        }
-        else if (block.state == BlockState::Unreferenced)
-            dropStoredBlock(data->build_streams[block.stream], waiting.stored);
-    }
-    data->releaseUnconsumedReserves();
-
-    const bool stopped = not_reached || stopped_early;
-    if (shrink_blocks.load(std::memory_order_relaxed) && !stopped)
-        shrinkKeptBlocks(round);
-    if (repeated && !stopped && canFilterKnownKeys())
-    {
-        /// All the keys seen are in the tables now. The new keys of the rounds since the last one tell how often a key repeats.
-        const size_t table_keys = data->tables.front()->keys();
-        const size_t rows = state.rows_taken.load(std::memory_order_relaxed);
-        auto & last = state.counts_at_last_round;
-        setKnownKeyFilter(rows - last.rows, table_keys > last.keys ? table_keys - last.keys : 0, /*table_share=*/1.0);
-        last = {.keys = table_keys, .rows = rows};
-        state.counts_at_last_refresh.reset();
-    }
-    return not_reached;
 }
 
 size_t HashJoin::beginNextBuildStep()
@@ -4247,90 +3194,67 @@ size_t HashJoin::beginNextBuildStep()
     return beginNextBuildStep(SpillCheck::CountOnly);
 }
 
-size_t HashJoin::beginNextBuildStep(SpillCheck spill_check, bool refusal_frees_memory)
+size_t HashJoin::beginNextBuildStep(SpillCheck spill_check)
 {
     auto & state = *delayed;
+    using Stage = DelayedBuild::Stage;
     std::unique_lock lock(state.mutex);
-    switch (state.stage.load(std::memory_order_relaxed))
+    const auto stage = state.stage.load(std::memory_order_relaxed);
+    if (stage == Stage::Done)
+        return 0;
+
+    /// An exception during open or close must never leave a step that the next caller can close twice.
+    SCOPE_FAIL({
+        state.round.reset();
+        state.stage.store(Stage::Done, std::memory_order_relaxed);
+    });
+    if (stage == Stage::Storing && !state.stopped()
+        && openRound(/*last=*/true, spill_check, build_layout.num_build_streams))
     {
-        case DelayedBuild::Stage::Storing:
-            if (state.stop.load(std::memory_order_relaxed) || state.round_refused.load(std::memory_order_relaxed))
-            {
-                state.stage.store(DelayedBuild::Stage::Done, std::memory_order_relaxed);
-                return 0;
-            }
-            state.last_round = takeWaitingBlocks();
-            try
-            {
-                if (!openRound(
-                        *state.last_round, spill_check == SpillCheck::RefuseIfNoRoom && !data->budget->isUnlimited(), refusal_frees_memory))
-                {
-                    closeRound(*state.last_round, /*repeated=*/false);
-                    state.last_round.reset();
-                    state.stage.store(DelayedBuild::Stage::Done, std::memory_order_relaxed);
-                    return 0;
-                }
-            }
-            catch (...)
-            {
-                /// A round that throws while it opens, or while it closes after a refused open, ends here, so that the workload
-                /// gets back what it reserved for the tables, and the spill budget what is left of the reserves of the round.
-                data->releaseUnconsumedReserves();
-                state.last_round.reset();
-                throw;
-            }
-            state.stage.store(DelayedBuild::Stage::LastRound, std::memory_order_relaxed);
-            return data->build_streams.size();
-        case DelayedBuild::Stage::LastRound:
-        {
-            /// Before the close erases the blocks that the tables do not refer to.
-            updatePeakBuildBytes(getTotalByteCount());
-            /// Taken out of the state before the close, which can throw after it erased blocks of the round, so that no later
-            /// call closes the round again.
-            const auto round = std::move(state.last_round);
-            state.stage.store(DelayedBuild::Stage::Done, std::memory_order_relaxed);
-            const size_t not_reached = closeRound(*round, /*repeated=*/false);
-            if (not_reached && !round->stopped(state))
-                throw Exception(ErrorCodes::LOGICAL_ERROR, "The last build step left {} blocks", not_reached);
-            chassert(state.stop || (state.waiting_rows == 0 && data->waiting_bytes == 0));
-            checkSizeLimitsAfterRound(*round, not_reached);
-            return 0;
-        }
-        case DelayedBuild::Stage::Done:
-            return 0;
+        state.stage.store(Stage::LastRound, std::memory_order_relaxed);
+        return state.round->max_workers;
     }
+    chassert(stage == Stage::LastRound || stage == Stage::Storing);
+    state.stage.store(Stage::Done, std::memory_order_relaxed);
+    if (state.round)
+        closeRound();
+    return 0;
 }
 
-void HashJoin::runBuildStep(size_t stream)
+void HashJoin::runBuildStep(size_t)
 {
-    auto & state = *delayed;
-    /// Held for the whole step, so that `cancelBuildSteps` can wait for it.
-    std::shared_lock lock(state.mutex);
-    if (state.stage.load(std::memory_order_relaxed) != DelayedBuild::Stage::LastRound)
-        return;
-
-    /// No stream stores any more. The other steps insert blocks of the same round.
-    insertRoundBlocks(*state.last_round, stream);
+    std::shared_lock lock(delayed->mutex);
+    if (delayed->stage.load(std::memory_order_relaxed) == DelayedBuild::Stage::LastRound)
+        insertRoundBlocks();
 }
 
 void HashJoin::cancelBuildSteps()
 {
-    delayed->stop.store(true, std::memory_order_relaxed);
-    /// The build steps that run hold the lock shared and check `stop` between blocks.
-    std::unique_lock lock(delayed->mutex);
+    auto & state = *delayed;
+    state.stop.store(true, std::memory_order_relaxed);
+    /// Wait for running inserts. An early round belongs to its input stream, which closes it.
+    std::unique_lock lock(state.mutex);
+    if (state.stage.load(std::memory_order_relaxed) == DelayedBuild::Stage::LastRound)
+    {
+        /// A scheduler spill must replay all blocks even if closing the round throws.
+        state.round_refused.store(true, std::memory_order_relaxed);
+        state.stage.store(DelayedBuild::Stage::Done, std::memory_order_relaxed);
+        closeRound();
+    }
 }
 
-void HashJoin::clearWaitingBlocks(size_t stream)
+void HashJoin::clearWaitingBlocks()
 {
-    auto & stream_state = delayed->streams[stream];
-    for (const auto & block : stream_state.waiting)
-    {
-        data->subBytes(data->waiting_bytes, block.bytes);
-        delayed->waiting_blocks.fetch_sub(1, std::memory_order_relaxed);
-        delayed->waiting_rows.fetch_sub(block.selector.size(), std::memory_order_relaxed);
-        delayed->waiting_key_bytes.fetch_sub(block.key_bytes, std::memory_order_relaxed);
-    }
-    stream_state.waiting.clear();
+    delayed->waiting.clear();
+    data->releaseBytes(data->waiting_bytes.exchange(0, std::memory_order_relaxed));
+    delayed->resetWaitingCounters();
+}
+
+void HashJoin::releaseBuildScratch()
+{
+    /// After input ends the switching join still reads the per-stream stop flags.
+    VectorWithMemoryTracking<WaitingBlock>().swap(delayed->waiting);
+    delayed->sketches.clear();
 }
 
 void HashJoin::onBuildPhaseFinish()
@@ -4339,11 +3263,8 @@ void HashJoin::onBuildPhaseFinish()
     while (beginNextBuildStep())
         runBuildStep(/*stream=*/0);
 
+    releaseBuildScratch();
     freezeMapsForProbing();
-    reinitUsedFlags();
-
-    used_flags->finalizePerRowFlags(data->stored_columns_index->size());
-    data->spliceBuildStreamLists();
 
     if (all_values_unique && strictness == JoinStrictness::All && isInnerOrLeft(kind) && table_join->oneDisjunct())
     {
@@ -4363,10 +3284,9 @@ void HashJoin::onBuildPhaseFinish()
     size_t total_bytes = getTotalByteCount();
     updatePeakBuildBytes(total_bytes);
 
-    recomputeBucketBytes();
-
+    doDebugAsserts();
     if (matched_rows_stats)
-        matched_rows_stats->prepareRightFlagsIfNeeded(data->build_streams.front().columns);
+        matched_rows_stats->prepareRightFlagsIfNeeded(data->blocks);
     LOG_TRACE(
         log,
         "{}Join data is built, {} and {} rows in hash table",
@@ -4380,7 +3300,7 @@ bool HashJoin::hasPostBuildPhase() const
     /// key8/key16 are already FixedHashMap, so they don't go through tryConvertToFixedHashMap,
     /// but publishSharedRuntimeFilters still needs to run for them when the feature is on.
     const bool needs_shared_filter_publish =
-        data && data->rows_to_join && table_join->oneDisjunct()
+        data->rows_to_join && table_join->oneDisjunct()
         && (keyType() == Type::key8 || keyType() == Type::key16)
         && table_join->joinRuntimeFilterFromFixedHashTable()
         && !table_join->getSharedRuntimeFilterDescriptors().empty();

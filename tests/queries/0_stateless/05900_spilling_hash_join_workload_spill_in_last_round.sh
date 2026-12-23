@@ -5,12 +5,11 @@
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
+set -e
 
-# Two hash joins with a spill threshold run at once in one workload. Each fits under the soft limit alone, so neither spills by
-# its own check, but together their tables do not. The tables come in the last round, after the right side ended: the
-# scheduler must still be able to ask a join to spill then. Under a hard limit alone, neither query may be killed: the join
-# that finds no room for its tables spills instead. The left side is small, so a query that built its tables in memory
-# allocates almost nothing after that, when the spilling join may have taken the rest of the limit.
+# Two joins run at once in one workload. Each fits under the soft limit alone, but not both. They build their tables
+# after reading the last right block, and the scheduler must still be able to make one spill then. Under a hard limit
+# alone, neither may be killed: the join that finds no room spills instead.
 
 workload=w_$CLICKHOUSE_TEST_UNIQUE_NAME
 
@@ -37,8 +36,12 @@ query="SELECT count() FROM numbers(10) l INNER JOIN numbers(5e6) r USING (number
 function run_two()
 {
   $CLICKHOUSE_CLIENT "${settings[@]}" --log_comment "${CLICKHOUSE_TEST_UNIQUE_NAME}_$1_a" -q "$query" &
+  local first=$!
   $CLICKHOUSE_CLIENT "${settings[@]}" --log_comment "${CLICKHOUSE_TEST_UNIQUE_NAME}_$1_b" -q "$query" &
-  wait
+  local second=$! status=0
+  wait "$first" || status=$?
+  wait "$second" || status=$?
+  return "$status"
 }
 
 $CLICKHOUSE_CLIENT -q "CREATE OR REPLACE RESOURCE memory (MEMORY RESERVATION)"
@@ -51,11 +54,11 @@ for limit in 512Mi 448Mi; do
   run_two "hard_$limit"
 done
 
-# One join alone, under a hard limit too low for its tables even after it spills: it may finish or be killed, but a split that
-# frees no memory must not repeat up to the bucket limit, as the write buffers of the files of the buckets take gigabytes.
+# One join alone, under a hard limit too low even after it spills: it may finish or be killed. A split that frees
+# nothing must not repeat up to the bucket limit, because the write buffers of the bucket files would take gigabytes.
 $CLICKHOUSE_CLIENT -q "CREATE OR REPLACE WORKLOAD $workload SETTINGS max_memory = '64Mi'"
 $CLICKHOUSE_CLIENT "${settings[@]}" --log_comment "${CLICKHOUSE_TEST_UNIQUE_NAME}_alone" -q "$query
-SETTINGS grace_hash_join_initial_buckets = 1, temporary_files_buffer_size = 1048576, max_block_size = 65409" > /dev/null 2>&1
+SETTINGS grace_hash_join_initial_buckets = 1, temporary_files_buffer_size = 1048576, max_block_size = 65409" > /dev/null 2>&1 || :
 
 $CLICKHOUSE_CLIENT -q "SYSTEM FLUSH LOGS query_log"
 $CLICKHOUSE_CLIENT -q "
@@ -65,4 +68,5 @@ WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comm
 $CLICKHOUSE_CLIENT -q "
 SELECT count(), max(memory_usage) < 512 * 1024 * 1024
 FROM system.query_log
-WHERE current_database = currentDatabase() AND type != 'QueryStart' AND log_comment = '${CLICKHOUSE_TEST_UNIQUE_NAME}_alone'"
+WHERE current_database = currentDatabase() AND type != 'QueryStart' AND log_comment = '${CLICKHOUSE_TEST_UNIQUE_NAME}_alone'
+  AND (type = 'QueryFinish' OR errorCodeToName(exception_code) IN ('MEMORY_RESERVATION_KILLED', 'MEMORY_LIMIT_EXCEEDED'))"

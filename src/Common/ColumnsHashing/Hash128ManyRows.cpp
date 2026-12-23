@@ -32,8 +32,6 @@ constexpr bool hashes_many_rows = false;
 
 /// The kernel hashes up to this many rows in one chunk.
 constexpr size_t chunk_rows = 256;
-/// The most bytes that the `Rows` layout copies for one chunk. A longer row is hashed by `build`, without a copy.
-constexpr size_t max_chunk_bytes = 64 * 1024;
 
 template <typename... Columns>
 bool isOneOf(const IColumn & column)
@@ -117,7 +115,7 @@ void copyValues(UInt8 * __restrict dst, size_t row_size, const UInt8 * __restric
 
 }
 
-bool Hash128ManyRows::addParts(const IColumn & column, std::vector<Part> & parts)
+bool Hash128ManyRows::addParts(const IColumn & column, Parts & parts)
 {
     /// `ColumnTuple::updateHashWithValue` hashes its elements one after another.
     if (const auto * tuple = typeid_cast<const ColumnTuple *>(&column))
@@ -155,19 +153,21 @@ bool Hash128ManyRows::addParts(const IColumn & column, std::vector<Part> & parts
     return false;
 }
 
+Hash128ManyRows::Parts Hash128ManyRows::keyParts(std::span<const IColumn * const> columns)
+{
+    Parts result;
+    for (const auto * column : columns)
+        if (!addParts(*column, result))
+            return {};
+    return result;
+}
+
 Hash128ManyRows::Hash128ManyRows(const ColumnRawPtrs & key_columns_)
     : key_columns(key_columns_)
+    , parts(hashes_many_rows ? keyParts(key_columns) : Parts{})
 {
-    bool can_copy = hashes_many_rows;
-    for (size_t i = 0; can_copy && i < key_columns.size(); ++i)
-        can_copy = addParts(*key_columns[i], parts);
-
-    /// An empty `Tuple` has no bytes to copy.
-    if (!can_copy || parts.empty())
-    {
-        parts.clear();
+    if (parts.empty())
         return;
-    }
 
     bool all_fixed = true;
     for (const auto & part : parts)
@@ -325,7 +325,11 @@ void Hash128ManyRows::markRepeatedRows(size_t begin, size_t end, UInt8 * skip) c
 template <typename RowAt>
 void Hash128ManyRows::buildFixedRows(RowAt row_at, size_t num_rows, UInt128 * __restrict keys)
 {
-    buffer.resize(num_rows * fixed_size);
+    /// Bound the scratch for wide fixed rows by the same byte limit as variable rows.
+    if (fixed_size > max_chunk_bytes / chunk_rows)
+        return buildRows(row_at, num_rows, keys);
+    /// Round the payload first. The padding must not turn a 64 KiB chunk into a 128 KiB allocation.
+    buffer.resize_exact(std::bit_ceil(num_rows * fixed_size));
     size_t part_offset = 0;
     for (const auto & part : parts)
     {
@@ -411,7 +415,7 @@ void Hash128ManyRows::buildRows(RowAt row_at, size_t num_rows, UInt128 * __restr
             continue;
         }
 
-        buffer.resize(bytes);
+        buffer.resize_exact(std::bit_ceil(bytes));
         for (size_t i = 0; i < count; ++i)
             write_row(row_at(first + i), buffer.data() + offsets[ssize_t(i) - 1]);
 

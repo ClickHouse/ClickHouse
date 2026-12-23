@@ -1,45 +1,37 @@
 #include <Interpreters/HashJoin/AddedColumns.h>
 #include <DataTypes/NullableUtils.h>
-#include <Columns/replaceNegativeZeros.h>
 
+#include <algorithm>
 #include <optional>
 
 namespace DB
 {
 
 JoinOnKeyColumns::JoinOnKeyColumns(
-    const ScatteredBlock & block, const Names & key_names_, const String & cond_column_name, bool keep_lowcardinality)
-    : key_names(key_names_)
-    /// Rare case, when keys are constant or low cardinality. To avoid code bloat, simply materialize them.
-    /// Exception: single-LowCardinality-column joins keep the dictionary so the key getter can use it.
-    , materialized_keys_holder(keep_lowcardinality
-          ? JoinCommon::materializeColumnsKeepLowCardinality(block.getSourceBlock(), key_names)
-          : JoinCommon::materializeColumns(block.getSourceBlock(), key_names))
-    , key_columns(JoinCommon::getRawPointers(materialized_keys_holder))
-    , join_mask_column(JoinCommon::getColumnAsMask(block.getSourceBlock(), cond_column_name))
+    const Block & block, const Names & key_names, const String & cond_column_name, bool keep_lowcardinality, std::span<ColumnPtr> prepared)
+    : join_mask_column(JoinCommon::getColumnAsMask(block, cond_column_name))
 {
-    /// Hash tables compare floating point keys bitwise, but `-0.` is equal to `0.`.
-    replaceNegativeZeros(key_columns, materialized_keys_holder);
+    materialized_keys_holder.reserve(key_names.size());
+    key_columns.reserve(key_names.size());
+    for (const auto & name : key_names)
+    {
+        const size_t pos = block.getPositionByName(name);
+        auto key = prepared.empty() ? ColumnPtr{} : prepared[pos];
+        if (!key)
+        {
+            key = JoinCommon::prepareJoinKey(block.getByPosition(pos).column, keep_lowcardinality);
+            if (!prepared.empty())
+                prepared[pos] = key;
+        }
+        key_columns.push_back(key.get());
+        materialized_keys_holder.push_back(std::move(key));
+    }
     null_map_holder = extractNestedColumnsAndNullMap(key_columns, null_map);
 }
 
-JoinOnKeyColumns::JoinOnKeyColumns(
-    const ColumnRawPtrs & key_columns_, std::optional<NullMapView> null_map_, JoinCommon::JoinMask join_mask_column_)
-    : key_columns(key_columns_)
-    , null_map(null_map_)
-    , join_mask_column(std::move(join_mask_column_))
+const UInt8 * JoinOnKeyColumns::buildRowSkipData(IColumn::Filter & buffer) const
 {
-}
-
-namespace
-{
-
-/// Core of JoinOnKeyColumns::buildRowSkipData; `fill_selected(set_at)` applies `set_at`
-/// to every row position the caller is going to probe.
-template <typename FillSelected>
-const UInt8 * buildRowSkipDataImpl(
-    std::optional<NullMapView> null_map, const JoinCommon::JoinMask & mask, IColumn::Filter & buffer, FillSelected && fill_selected)
-{
+    const auto & mask = join_mask_column;
     const UInt8 * null_map_data = null_map ? null_map->data() : nullptr;
     const auto mask_kind = mask.getKind();
     if (mask_kind == JoinCommon::JoinMask::Kind::AllTrue)
@@ -47,38 +39,23 @@ const UInt8 * buildRowSkipDataImpl(
 
     const size_t mask_size = mask.getSize();
     chassert(!null_map || null_map->size() == mask_size);
-    buffer.resize(mask_size);
+    buffer.resize_exact(mask_size);
     if (mask_kind == JoinCommon::JoinMask::Kind::AllFalse)
     {
-        fill_selected([&](size_t i) { buffer[i] = 1; });
+        std::fill(buffer.begin(), buffer.end(), 1);
     }
     else
     {
         const UInt8 * mask_data = mask.getRawDataOrNull();
         /// The mask bytes are only guaranteed to be boolean-like (0 = filtered), not 0/1.
         if (null_map_data)
-            fill_selected([&](size_t i) { buffer[i] = null_map_data[i] | static_cast<UInt8>(!mask_data[i]); });
+            for (size_t i = 0; i < mask_size; ++i)
+                buffer[i] = null_map_data[i] | static_cast<UInt8>(!mask_data[i]);
         else
-            fill_selected([&](size_t i) { buffer[i] = static_cast<UInt8>(!mask_data[i]); });
+            for (size_t i = 0; i < mask_size; ++i)
+                buffer[i] = static_cast<UInt8>(!mask_data[i]);
     }
     return buffer.data();
-}
-
-}
-
-const UInt8 * buildRowSkipData(std::optional<NullMapView> null_map, const JoinCommon::JoinMask & mask, IColumn::Filter & buffer)
-{
-    const size_t rows = mask.getSize();
-    return buildRowSkipDataImpl(null_map, mask, buffer, [&](auto && set_at)
-    {
-        for (size_t i = 0; i < rows; ++i)
-            set_at(i);
-    });
-}
-
-const UInt8 * JoinOnKeyColumns::buildRowSkipData(IColumn::Filter & buffer) const
-{
-    return DB::buildRowSkipData(null_map, join_mask_column, buffer);
 }
 
 void LazyOutput::addRef(UInt64 ref_word)

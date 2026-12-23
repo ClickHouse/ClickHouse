@@ -30,7 +30,7 @@ WITH (
     SELECT count()
     FROM (SELECT number AS k FROM numbers(1000000)) AS l INNER JOIN (SELECT number AS k FROM numbers(1000000)) AS r USING (k)
     SETTINGS max_threads = 1) AS one_stream
-SELECT 'bytes, four streams', count() >= one_stream - 8192 AND uniqExact(k) = count()
+SELECT 'bytes, four streams', count() < 1000000 AND count() >= one_stream - 8192 AND uniqExact(k) = count()
 FROM (SELECT number AS k FROM numbers(1000000)) AS l INNER JOIN (SELECT number AS k FROM numbers(1000000)) AS r USING (k)
 SETTINGS max_threads = 4;
 
@@ -50,7 +50,7 @@ WITH (
     SELECT count()
     FROM (SELECT number AS k FROM numbers(1000000)) AS l INNER JOIN (SELECT number AS k FROM numbers(1000000)) AS r USING (k)
     SETTINGS max_threads = 1, max_bytes_before_external_join = 14000000, enable_robin_hood_hash_under_memory_pressure = 1) AS one_stream
-SELECT 'bytes, spill threshold, four streams', count() >= one_stream - 8192 AND uniqExact(k) = count()
+SELECT 'bytes, spill threshold, four streams', count() < 1000000 AND count() >= one_stream - 8192 AND uniqExact(k) = count()
 FROM (SELECT number AS k FROM numbers(1000000)) AS l INNER JOIN (SELECT number AS k FROM numbers(1000000)) AS r USING (k)
 SETTINGS max_threads = 4, max_bytes_before_external_join = 14000000, enable_robin_hood_hash_under_memory_pressure = 1;
 SELECT 'bytes, grace bucket past the threshold', count() FROM (SELECT number AS k FROM numbers(1000000)) AS l INNER JOIN (SELECT number AS k FROM numbers(1000000)) AS r USING (k) SETTINGS join_algorithm = 'grace_hash', grace_hash_join_initial_buckets = 1, max_threads = 1, max_bytes_before_external_join = 14000000;
