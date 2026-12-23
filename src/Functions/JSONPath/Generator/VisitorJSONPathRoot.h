@@ -12,24 +12,24 @@ class VisitorJSONPathRoot : public IVisitor<JSONParser>
 public:
     explicit VisitorJSONPathRoot(ASTPtr) { }
 
-    [[nodiscard]] const char * getName() const { return "VisitorJSONPathRoot"; }
+    const char * getName() const override { return "VisitorJSONPathRoot"; }
 
-    VisitorStatus apply(typename JSONParser::Element & /*element*/) const
+    VisitorStatus apply(typename JSONParser::Element & /*element*/) const override
     {
         /// No-op on document, since we are already passed document's root
         return VisitorStatus::Ok;
     }
 
-    VisitorStatus visit(typename JSONParser::Element & element)
+    VisitorStatus visit(typename JSONParser::Element & element) override
     {
         apply(element);
         this->setExhausted(true);
         return VisitorStatus::Ok;
     }
 
-    void reinitialize() { this->setExhausted(false); }
+    void reinitialize() override { this->setExhausted(false); }
 
-    void updateState() { }
+    void updateState() override { }
 };
 
 }

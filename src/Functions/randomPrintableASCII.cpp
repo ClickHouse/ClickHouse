@@ -5,11 +5,6 @@
 #include <DataTypes/DataTypeString.h>
 #include <pcg_random.hpp>
 #include <Common/randomSeed.h>
-#include <base/arithmeticOverflow.h>
-#include <base/defines.h>
-#include <base/simd.h>
-
-#include <cstring>
 
 
 namespace DB
@@ -26,35 +21,45 @@ namespace
 /** Generate random string of specified length with printable ASCII characters, almost uniformly distributed.
   * First argument is length, other optional arguments are ignored and used to prevent common subexpression elimination to get different values.
   */
-class FunctionRandomPrintableASCII final : public IFunction
+class FunctionRandomPrintableASCII : public IFunction
 {
 public:
     static constexpr auto name = "randomPrintableASCII";
     static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionRandomPrintableASCII>(); }
 
-    [[nodiscard]] String getName() const override
+    String getName() const override
     {
         return name;
     }
 
-    [[nodiscard]] bool isVariadic() const override { return true; }
-    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
-    [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
+    bool isVariadic() const override { return true; }
+    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
+    size_t getNumberOfArguments() const override { return 0; }
 
-    [[nodiscard]] String getSignatureString() const override
+    DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
-        return "(Number, [Any]) -> String";
+        FunctionArgumentDescriptors mandatory_args{
+            {"length", &isNumber, nullptr, "(U)Int*"}
+        };
+
+        FunctionArgumentDescriptors optional_args{
+            {"x", nullptr, nullptr, "Any"}
+        };
+
+        validateFunctionArguments(*this, arguments, mandatory_args, optional_args);
+
+        return std::make_shared<DataTypeString>();
     }
 
-    [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
+    DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
-        return make_intrusive<DataTypeString>();
+        return std::make_shared<DataTypeString>();
     }
 
-    [[nodiscard]] bool isDeterministic() const override { return false; }
-    [[nodiscard]] bool isDeterministicInScopeOfQuery() const override { return false; }
+    bool isDeterministic() const override { return false; }
+    bool isDeterministicInScopeOfQuery() const override { return false; }
 
-    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
+    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
         auto col_to = ColumnString::create();
         ColumnString::Chars & data_to = col_to->getChars();
@@ -64,72 +69,43 @@ public:
         pcg64_fast rng(randomSeed());
 
         const IColumn & length_column = *arguments[0].column;
-        if (input_rows_count && isColumnConst(length_column))
-        {
-            /// All rows have the same length, so the strings are one block of `length * input_rows_count` characters.
-            const size_t length = length_column.getUInt(0);
-            checkLength(length);
-            size_t total_size = 0;
-            if (common::mulOverflow(length, input_rows_count, total_size))
-                throw Exception(ErrorCodes::TOO_LARGE_STRING_SIZE, "Too large string size in function {}", name);
 
-            data_to.resize(total_size);
-            IColumn::Offset offset = 0;
-            for (size_t row_num = 0; row_num < input_rows_count; ++row_num)
-            {
-                offset += length;
-                offsets_to[row_num] = offset;
-            }
-            generateChars(rng, data_to.data(), 0, total_size);
-        }
-        else
+        IColumn::Offset offset = 0;
+        for (size_t row_num = 0; row_num < input_rows_count; ++row_num)
         {
-            IColumn::Offset offset = 0;
-            for (size_t row_num = 0; row_num < input_rows_count; ++row_num)
-            {
-                const size_t length = length_column.getUInt(row_num);
-                checkLength(length);
+            size_t length = length_column.getUInt(row_num);
+            if (length > (1 << 30))
+                throw Exception(ErrorCodes::TOO_LARGE_STRING_SIZE, "Too large string size in function {}", getName());
 
-                const IColumn::Offset next_offset = offset + length;
-                data_to.resize(next_offset);
-                offsets_to[row_num] = next_offset;
-                generateChars(rng, data_to.data(), offset, next_offset);
-                offset = next_offset;
+            IColumn::Offset next_offset = offset + length;
+            data_to.resize(next_offset);
+            offsets_to[row_num] = next_offset;
+
+            auto * data_to_ptr = data_to.data();    /// avoid assert on array indexing after end
+            for (size_t pos = offset, end = offset + length; pos < end; pos += 4)    /// We have padding in column buffers that we can overwrite.
+            {
+                UInt64 rand = rng();
+
+                UInt16 rand1 = static_cast<UInt16>(rand);
+                UInt16 rand2 = static_cast<UInt16>(rand >> 16);
+                UInt16 rand3 = static_cast<UInt16>(rand >> 32);
+                UInt16 rand4 = rand >> 48;
+
+                /// Printable characters are from range [32; 126].
+                /// https://lemire.me/blog/2016/06/27/a-fast-alternative-to-the-modulo-reduction/
+
+                data_to_ptr[pos + 0] = 32 + ((rand1 * 95) >> 16);
+                data_to_ptr[pos + 1] = 32 + ((rand2 * 95) >> 16);
+                data_to_ptr[pos + 2] = 32 + ((rand3 * 95) >> 16);
+                data_to_ptr[pos + 3] = 32 + ((rand4 * 95) >> 16);
+
+                /// NOTE gcc failed to vectorize this code (aliasing of char?)
             }
+
+            offset = next_offset;
         }
 
         return col_to;
-    }
-
-private:
-    static void checkLength(size_t length)
-    {
-        if (length > (1 << 30))
-            throw Exception(ErrorCodes::TOO_LARGE_STRING_SIZE, "Too large string size in function {}", name);
-    }
-
-    /// Fills `data[begin, end)` with random characters.
-    ALWAYS_INLINE static void generateChars(pcg64_fast & rng, UInt8 * data, size_t begin, size_t end)
-    {
-        size_t pos = begin;
-        /// Eight characters per iteration from two 64-bit random values, 16 bits each, scaled with a vector
-        /// multiply-high and packed to bytes: one `pmulhuw` plus `packuswb` on x86. We have padding in column
-        /// buffers that we can overwrite, so the tail of up to four characters is produced the same way.
-        for (; pos + 4 < end; pos += 8)
-            generate(data + pos, rng(), rng());
-        if (pos < end)
-            generate(data + pos, rng(), 0);
-    }
-
-    ALWAYS_INLINE static void generate(UInt8 * out, UInt64 rand0, UInt64 rand1)
-    {
-        const UInt64 rand[2] = {rand0, rand1};
-        UInt16x8 words;
-        SIMD::load(words, rand);
-        /// Printable characters are from range [32; 126].
-        /// https://lemire.me/blog/2016/06/27/a-fast-alternative-to-the-modulo-reduction/
-        const UInt16x8 scaled = __builtin_convertvector((__builtin_convertvector(words, UInt32x8) * 95u) >> 16, UInt16x8) + 32;
-        SIMD::store(out, __builtin_convertvector(scaled, UInt8x8));
     }
 };
 
@@ -145,7 +121,7 @@ If you pass `length < 0`, the behavior of the function is undefined.
     FunctionDocumentation::Syntax syntax = "randomPrintableASCII(length[, x])";
     FunctionDocumentation::Arguments arguments = {
         {"length", "String length in bytes.", {"(U)Int*"}},
-        {"x", "Optional and ignored. The only purpose of the argument is to prevent [common subexpression elimination](/reference/functions/regular-functions/overview#common-subexpression-elimination) when the same function call is used multiple times in a query.", {"Any"}}
+        {"x", "Optional and ignored. The only purpose of the argument is to prevent [common subexpression elimination](/sql-reference/functions/overview#common-subexpression-elimination) when the same function call is used multiple times in a query.", {"Any"}}
     };
     FunctionDocumentation::ReturnedValue returned_value = {"Returns a string with a random set of ASCII printable characters.", {"String"}};
     FunctionDocumentation::Examples examples = {

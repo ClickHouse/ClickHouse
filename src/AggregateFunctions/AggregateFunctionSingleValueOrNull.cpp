@@ -3,7 +3,6 @@
 #include <AggregateFunctions/SingleValueData.h>
 #include <Columns/ColumnNullable.h>
 #include <DataTypes/DataTypeNullable.h>
-#include <DataTypes/TypeTree.h>
 
 
 namespace DB
@@ -29,30 +28,24 @@ struct AggregateFunctionSingleValueOrNullData
     using Self = AggregateFunctionSingleValueOrNullData;
 
 private:
-    /// Raw storage populated by `generateSingleValueFromType` via placement construction in the
-    /// `DataTypePtr` constructor. Default-initializing with `{}` would zero the whole block on every
-    /// aggregate-state creation (hot for high-cardinality `GROUP BY`); skip it deliberately.
-    SingleValueDataBaseMemoryBlock v_data; // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init)
+    SingleValueDataBaseMemoryBlock v_data;
     bool first_value = true;
     bool is_null = false;
 
 public:
-    [[noreturn]] explicit AggregateFunctionSingleValueOrNullData() // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init)
+    [[noreturn]] explicit AggregateFunctionSingleValueOrNullData()
     {
         throw Exception(ErrorCodes::LOGICAL_ERROR, "AggregateFunctionSingleValueOrNullData initialized empty");
     }
 
-    explicit AggregateFunctionSingleValueOrNullData(const DataTypePtr & value_type) // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init)
-    {
-        generateSingleValueFromType(value_type, v_data);
-    }
+    explicit AggregateFunctionSingleValueOrNullData(const DataTypePtr & value_type) { generateSingleValueFromType(value_type, v_data); }
 
     ~AggregateFunctionSingleValueOrNullData() { data().~SingleValueDataBase(); }
 
     SingleValueDataBase & data() { return v_data.get(); }
-    [[nodiscard]] const SingleValueDataBase & data() const { return v_data.get(); }
+    const SingleValueDataBase & data() const { return v_data.get(); }
 
-    [[nodiscard]] bool isNull() const { return is_null; }
+    bool isNull() const { return is_null; }
 
     void add(const IColumn & column, size_t row_num, Arena * arena)
     {
@@ -170,7 +163,7 @@ public:
         data(place).add(*columns[0], 0, arena);
     }
 
-    void mergeImpl(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena * arena) const override
+    void merge(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena * arena) const override
     {
         data(place).add(data(rhs), arena);
     }
@@ -186,15 +179,6 @@ public:
     }
 
     bool allocatesMemoryInArena() const override { return singleValueTypeAllocatesMemoryInArena(value_type->getTypeId()); }
-
-    /// A value equal to the kept one leaves the state unchanged. Floating point is excluded: a `NaN` is not
-    /// equal to itself, so a repeated `NaN` turns the result into `NULL`.
-    AggregateFunctionRowSelection getRowSelection() const override
-    {
-        if (anyInTypeTree(*value_type, [](const IDataType & type) { return isFloat(type); }))
-            return {};
-        return {.kind = AggregateFunctionRowSelection::Kind::DistinctRows};
-    }
 
     void insertResultInto(AggregateDataPtr __restrict place, IColumn & to, Arena *) const override
     {
@@ -214,7 +198,6 @@ AggregateFunctionPtr createAggregateFunctionSingleValueOrNull(
 
 }
 
-void registerAggregateFunctionSingleValueOrNull(AggregateFunctionFactory & factory);
 void registerAggregateFunctionSingleValueOrNull(AggregateFunctionFactory & factory)
 {
     FunctionDocumentation::Description description_singleValueOrNull = R"(
@@ -260,6 +243,6 @@ SELECT singleValueOrNull(x) FROM test;
     FunctionDocumentation::Category category_singleValueOrNull = FunctionDocumentation::Category::AggregateFunction;
     FunctionDocumentation documentation_singleValueOrNull = {description_singleValueOrNull, syntax_singleValueOrNull, arguments_singleValueOrNull, parameters_singleValueOrNull, returned_value_singleValueOrNull, examples_singleValueOrNull, introduced_in_singleValueOrNull, category_singleValueOrNull};
 
-    factory.registerFunction("singleValueOrNull", {createAggregateFunctionSingleValueOrNull, documentation_singleValueOrNull, {.variant_arguments_conversion = VariantArgumentsConversion::All}});
+    factory.registerFunction("singleValueOrNull", {createAggregateFunctionSingleValueOrNull, documentation_singleValueOrNull});
 }
 }

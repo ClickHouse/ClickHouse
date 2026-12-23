@@ -10,9 +10,6 @@ CREATE TABLE t_05516 (foo String, filename String, format String) ENGINE = Merge
 INSERT INTO t_05516 VALUES ('a', 'f1', 'fmt1'), ('c', 'f3', 'fmt3');
 
 SET s3_truncate_on_insert = 1;
--- Analyzing the `azureBlobStorage`/`s3` cases below resolves credentials; on a CI host with a managed
--- identity that falls back to the server's own identity, which is refused unless this is enabled.
-SET s3_allow_server_credentials_in_user_queries = 1;
 INSERT INTO FUNCTION s3(s3_conn, filename = '05516_lookup.csv', format = 'CSV', structure = 'foo String') VALUES ('a'), ('b');
 
 SELECT l.foo, l.filename, l.format
@@ -33,7 +30,6 @@ ORDER BY foo;
 -- Without a named collection, `x = 1` is an ordinary comparison and `x` resolves to the alias.
 WITH 1 AS x SELECT count() FROM numbers(x = 1);
 WITH 1 AS x SELECT * FROM values('v UInt8', x = 1);
-WITH 1 AS x SELECT * FROM (VALUES (x = 1));
 
 -- A table function that does not take `key = value` parameters (numbers) must resolve `x = 1` as an
 -- ordinary comparison even when the first positional argument happens to name an existing collection:
