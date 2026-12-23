@@ -7,12 +7,12 @@ CREATE TABLE t (k UInt64) ENGINE = ReplicatedMergeTree('/clickhouse/tables/{data
 INSERT INTO t SELECT number FROM numbers(100) SETTINGS max_partitions_per_insert_block = 0;
 
 -- The loop over the partitions stops on max_execution_time and drops nothing.
-TRUNCATE TABLE t SETTINGS max_execution_time = 0.05; -- { serverError TIMEOUT_EXCEEDED }
+TRUNCATE TABLE t SETTINGS max_execution_time = 0.01; -- { serverError TIMEOUT_EXCEEDED }
 SYSTEM SYNC REPLICA t;
 SELECT count() FROM t;
 
 -- DROP PARTITION ALL takes the same loop, and stops with timeout_overflow_mode = 'break' too: there is no partial result.
-ALTER TABLE t DROP PARTITION ALL SETTINGS max_execution_time = 0.05, timeout_overflow_mode = 'break'; -- { serverError TIMEOUT_EXCEEDED }
+ALTER TABLE t DROP PARTITION ALL SETTINGS max_execution_time = 0.01, timeout_overflow_mode = 'break'; -- { serverError TIMEOUT_EXCEEDED }
 SYSTEM SYNC REPLICA t;
 SELECT count() FROM t;
 
