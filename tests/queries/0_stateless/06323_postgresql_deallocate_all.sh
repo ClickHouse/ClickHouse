@@ -112,6 +112,7 @@ for command in (
     "/* pool */ DISCARD ALL",
     "DISCARD /* pool */ ALL",
     "DISCARD ALL /* pool */;",
+    "DISCARD ALL; /* pool */ ;",
     "DISCARD -- pool\nALL",
     "/* pool */ DEALLOCATE /* pool */ ALL",
 ):
@@ -141,8 +142,10 @@ for i, command in enumerate(("DEALLOCATE ALL", "DEALLOCATE PREPARE ALL", "DISCAR
 
 # `ALL` is a name only in quotes.
 for name in ("ALL", "all"):
-    print(f"PREPARE {name} ->", "Syntax error" if "Syntax error" in simple(f"PREPARE {name} AS SELECT 1") else "no error")
-print('PREPARE "ALL" ->', simple('PREPARE "ALL" AS SELECT 3'), "|", simple('EXECUTE "ALL"'), "|", simple('DEALLOCATE "ALL"'))
+    simple('PREPARE "ALL" AS SELECT 3')
+    for command in (f"PREPARE {name} AS SELECT 1", f"EXECUTE {name}"):
+        print(command, "->", "Syntax error" if "Syntax error" in simple(command) else "no error")
+    print('EXECUTE "ALL" ->', simple('EXECUTE "ALL"'), "|", simple('DEALLOCATE "ALL"'))
 
 parse("", "DEALLOCATE missing")
 execute("")

@@ -435,8 +435,8 @@ UInt32 generateRandomUInt32()
 bool isSingleStatementQuery(const String & query)
 {
     const size_t size = query.size();
-    /// Set once a `;` is seen outside of any literal or comment: nothing but whitespace and comments
-    /// may follow it, otherwise the packet holds more than one statement.
+    /// Set once a `;` is seen outside of any literal or comment: nothing but whitespace, comments and
+    /// more `;` may follow it, otherwise the packet holds more than one statement.
     bool statement_ended = false;
 
     size_t i = 0;
@@ -478,10 +478,10 @@ bool isSingleStatementQuery(const String & query)
         }
 
         /// Comments were skipped above, so any other non-whitespace character after the terminating
-        /// `;` starts a second statement.
+        /// `;` starts a second statement. Empty statements do not count, as in PostgreSQL.
         if (statement_ended)
         {
-            if (!isWhitespaceASCII(c))
+            if (!isWhitespaceASCII(c) && c != ';')
                 return false;
             ++i;
             continue;
