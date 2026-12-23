@@ -48,3 +48,8 @@ ${CLICKHOUSE_LOCAL} -q "
     SELECT count() FROM icebergLocal('${TMP_DIR}/t/', 'Avro') WHERE b = 100;
     SELECT count() FROM icebergLocal('${TMP_DIR}/t/', 'Avro') WHERE c IS NULL AND d = 77;
 "
+
+# An equality delete file is read by field id too. `data_iceberg/avro_equality_delete_evolved_columns` was written by ClickHouse
+# (`id`, `a`, `e`, then `DROP COLUMN a`, `RENAME COLUMN e TO f`, `RENAME COLUMN id TO k`), plus an equality delete file of `id = 1`
+# with the three original columns, listed in a manifest under the last schema.
+${CLICKHOUSE_LOCAL} -q "SELECT * FROM icebergLocal('${CUR_DIR}/data_iceberg/avro_equality_delete_evolved_columns', 'Avro') ORDER BY k"

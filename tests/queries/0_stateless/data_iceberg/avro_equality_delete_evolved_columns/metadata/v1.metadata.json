@@ -1,0 +1,69 @@
+{
+    "current-schema-id" : 0,
+    "current-snapshot-id" : -1,
+    "default-sort-order-id" : 0,
+    "default-spec-id" : 0,
+    "format-version" : 2,
+    "last-column-id" : 3,
+    "last-partition-id" : 999,
+    "last-sequence-number" : 0,
+    "last-updated-ms" : 1798033215172,
+    "location" : "/tmp/warehouse/avro_equality_delete_evolved_columns/",
+    "metadata-log" : [
+
+    ],
+    "partition-specs" : [
+        {
+            "fields" : [
+
+            ],
+            "spec-id" : 0
+        }
+    ],
+    "refs" : {
+    },
+    "schemas" : [
+        {
+            "fields" : [
+                {
+                    "id" : 1,
+                    "name" : "id",
+                    "required" : true,
+                    "type" : "int"
+                },
+                {
+                    "id" : 2,
+                    "name" : "a",
+                    "required" : false,
+                    "type" : "int"
+                },
+                {
+                    "id" : 3,
+                    "name" : "e",
+                    "required" : false,
+                    "type" : "int"
+                }
+            ],
+            "schema-id" : 0,
+            "type" : "struct"
+        }
+    ],
+    "snapshot-log" : [
+
+    ],
+    "snapshots" : [
+
+    ],
+    "sort-orders" : [
+        {
+            "fields" : [
+
+            ],
+            "order-id" : 0
+        }
+    ],
+    "statistics" : [
+
+    ],
+    "table-uuid" : "1ae25718-5857-4744-bb62-974fd61331f8"
+}

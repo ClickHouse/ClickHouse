@@ -1590,6 +1590,16 @@ NameSet getColumnsAbsentFromIcebergFile(
     return result;
 }
 
+std::optional<UnorderedMapWithMemoryTracking<String, String>> getIcebergAvroTopLevelReadNames(
+    const ColumnMapper & column_mapper,
+    const std::map<std::string, std::vector<uint8_t>> & metadata) // STYLE_CHECK_ALLOW_STD_CONTAINERS -- `avro::DataFileReaderBase::metadata` returns std::map
+{
+    std::optional<UnorderedMapWithMemoryTracking<String, String>> top_level_read_names;
+    NameSet columns_without_default;
+    getColumnsAbsentFromIcebergFile({}, column_mapper, metadata, columns_without_default, top_level_read_names);
+    return top_level_read_names;
+}
+
 }
 
 void AvroRowInputFormat::readPrefix()
@@ -1740,6 +1750,7 @@ AvroSchemaReader::AvroSchemaReader(ReadBuffer & in_, bool confluent_, const Form
 NamesAndTypesList AvroSchemaReader::readSchema()
 {
     avro::NodePtr root_node;
+    std::optional<UnorderedMapWithMemoryTracking<String, String>> top_level_read_names;
     if (confluent)
     {
         UInt32 schema_id = readConfluentSchemaId(in);
@@ -1753,6 +1764,8 @@ NamesAndTypesList AvroSchemaReader::readSchema()
         auto file_reader_ptr = std::make_unique<avro::DataFileReaderBase>(
             std::make_unique<AvroInputStreamReadBufferAdapter>(in), MAX_AVRO_SCHEMA_DEPTH);
         root_node = file_reader_ptr->dataSchema().root();
+        if (column_mapper)
+            top_level_read_names = getIcebergAvroTopLevelReadNames(*column_mapper, file_reader_ptr->metadata());
     }
 
     if (root_node->type() != avro::Type::AVRO_RECORD)
@@ -1760,7 +1773,17 @@ NamesAndTypesList AvroSchemaReader::readSchema()
 
     NamesAndTypesList names_and_types;
     for (int i = 0; i != static_cast<int>(root_node->leaves()); ++i)
-        names_and_types.emplace_back(root_node->nameAt(i), avroNodeToDataType(root_node->leafAt(i), format_settings.schema_inference_allow_nullable_tuple_type));
+    {
+        const auto * name = &root_node->nameAt(i);
+        if (top_level_read_names)
+        {
+            auto read_name = top_level_read_names->find(*name);
+            if (read_name == top_level_read_names->end())
+                continue;
+            name = &read_name->second;
+        }
+        names_and_types.emplace_back(*name, avroNodeToDataType(root_node->leafAt(i), format_settings.schema_inference_allow_nullable_tuple_type));
+    }
 
     return names_and_types;
 }

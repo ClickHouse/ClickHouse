@@ -245,6 +245,8 @@ public:
 
     [[nodiscard]] bool needSchemaInferenceHintsApplied() const override { return true; }
 
+    void setColumnMapper(const ColumnMapperPtr & column_mapper_) override { column_mapper = column_mapper_; }
+
     /// If `allow_nullable_tuple_type` is false, a union [null, record] is converted to a plain
     /// Tuple instead of Nullable(Tuple). Schema inference passes
     /// schema_inference_allow_nullable_tuple_type here, because otherwise it would return a type
@@ -255,6 +257,7 @@ private:
 
     bool confluent;
     const FormatSettings format_settings;
+    ColumnMapperPtr column_mapper;
 };
 
 }
