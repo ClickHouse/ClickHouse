@@ -5,16 +5,8 @@
 #include <IO/ReadBufferFromString.h>
 #include <Server/HTTP/ReadHeaders.h>
 
-#include <Poco/CountingStream.h>
-#include <Poco/Net/MultipartReader.h>
-#include <Poco/Net/MultipartWriter.h>
 #include <Poco/Net/NetException.h>
-#include <Poco/Net/NullPartHandler.h>
-#include <Poco/NullStream.h>
-#include <Poco/StreamCopier.h>
 #include <Poco/UTF8String.h>
-
-#include <sstream>
 
 
 namespace DB
@@ -30,6 +22,7 @@ namespace Setting
 
 namespace ErrorCodes
 {
+    extern const int BAD_ARGUMENTS;
     extern const int CANNOT_READ_ALL_DATA;
     extern const int LIMIT_EXCEEDED;
 }
@@ -195,7 +188,10 @@ void HTMLForm::loadBody(const Poco::Net::HTTPRequest & request, ReadBuffer & req
         encoding = media_type;
         if (encoding == ENCODING_MULTIPART)
         {
-            boundary = params["boundary"];
+            /// The boundary comes from the client. Without it, every line starting with `--` would be taken for a boundary line.
+            boundary = params.get("boundary", "");
+            if (boundary.empty())
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "The `boundary` parameter of the `multipart/form-data` content type is missing or empty");
             readMultipart(requestBody, handler);
         }
         else
@@ -285,7 +281,7 @@ void HTMLForm::readQuery(ReadBuffer & in)
 
 void HTMLForm::readMultipart(ReadBuffer & in_, PartHandler & handler)
 {
-    /// Assume there is always a boundary provided.
+    /// `load` rejects a request without a boundary.
     chassert(!boundary.empty());
 
     size_t fields = fields_carried_over;
@@ -322,7 +318,12 @@ void HTMLForm::readMultipart(ReadBuffer & in_, PartHandler & handler)
             throw Poco::Net::HTMLFormException("Field name too long");
 
         if (params.has("filename"))
+        {
             handler.handlePart(header, in);
+            /// A handler is not obliged to read the whole part: `NullPartHandler` reads nothing, and an input format
+            /// such as `One` stops before the end of its data. Skip the rest, so that the next part starts after a boundary.
+            in.ignoreAll();
+        }
         else
         {
             std::string name = params["name"];

@@ -6,7 +6,6 @@
 #include <boost/noncopyable.hpp>
 #include <Poco/Net/HTTPRequest.h>
 #include <Poco/Net/NameValueCollection.h>
-#include <Poco/Net/PartSource.h>
 #include <Poco/URI.h>
 
 namespace DB
@@ -135,14 +134,6 @@ private:
     /// This buffer provides data line by line to check for boundary line in a convenient way.
     class MultipartReadBuffer;
 
-    struct Part
-    {
-        std::string name;
-        std::unique_ptr<Poco::Net::PartSource> source;
-    };
-
-    using PartVec = std::vector<Part>;
-
     /// See applyBodyLimits. These limits are initialized from the constructor's settings and
     /// reapplied from the authenticated user's settings before the request body is parsed.
     size_t max_request_header_size = 0;
@@ -155,7 +146,6 @@ private:
 
     std::string encoding;
     std::string boundary;
-    PartVec parts;
 };
 
 class HTMLForm::PartHandler
