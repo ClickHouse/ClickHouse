@@ -21,6 +21,14 @@
 #include <Common/formatReadable.h>
 #include <Common/logger_useful.h>
 
+#include "config.h"
+
+#if USE_FUZZING_MODE
+#include <base/getThreadId.h>
+#include <Common/IO.h>
+#include <unistd.h>
+#endif
+
 #include <algorithm>
 #include <atomic>
 #include <cstdlib>
@@ -59,6 +67,11 @@ namespace ErrorCodes
 
 void abortOnFailedAssertion(const String & description, std::string_view format_string, void * const * trace, size_t trace_offset, size_t trace_size)
 {
+#if USE_FUZZING_MODE
+    /// The CI report of the fuzzers reads this line: the log has no channel there.
+    String line = fmt::format("=={}== Logical error in thread {}: {:?}\n", getpid(), static_cast<UInt32>(getThreadId()), description);
+    writeRetry(STDERR_FILENO, line.data(), line.size());
+#endif
     auto & logger = Poco::Logger::root();
     LOG_FATAL(&logger, "Logical error: '{}'.", description);
     if (!format_string.empty())
