@@ -259,7 +259,7 @@ struct CharacterJoiner
         return joinSlow(code_point, width, combining);
     }
 
-private:
+    /// Starts a new character with a code point that cannot continue the current one.
     std::nullopt_t start(UInt32 code_point, size_t width)
     {
         first_code_point = code_point;
@@ -268,6 +268,7 @@ private:
         return std::nullopt;
     }
 
+private:
     size_t widen(size_t width)
     {
         const size_t added = width > character_width ? width - character_width : 0;
@@ -345,16 +346,14 @@ size_t computeWidthImpl(const UInt8 * data, size_t size, size_t prefix, size_t l
     size_t character_start = 0;
     for (size_t i = 0; i < size; ++i)
     {
+        /// Quickly skip regular ASCII
         if constexpr (mode != CharacterSize)
         {
-            const size_t ascii_begin = i;
-
-            /// Quickly skip regular ASCII
-            if constexpr (std::endian::native == std::endian::little)
+            /// At a byte that is not printable ASCII, e.g. every byte of a multi-byte character, the blocks
+            /// cannot skip anything, and the mask is expensive to build on ARM, which has no `movemask`.
+            if (isPrintableASCII(data[i]))
             {
-                /// At a byte that is not printable ASCII, e.g. every byte of a multi-byte character, the blocks
-                /// cannot skip anything, and the mask is expensive to build on ARM, which has no `movemask`.
-                if (isPrintableASCII(data[i]))
+                if constexpr (std::endian::native == std::endian::little)
                 {
                     /// Advance by whole blocks until one has a byte to stop at, so that the next load does not
                     /// wait for the position of that byte.
@@ -380,26 +379,23 @@ size_t computeWidthImpl(const UInt8 * data, size_t size, size_t prefix, size_t l
                         width += printable;
                     }
                 }
-            }
 
-            while (i < size && isPrintableASCII(data[i]))
-            {
-                ++width;
-                ++i;
-            }
+                while (i < size && isPrintableASCII(data[i]))
+                {
+                    ++width;
+                    ++i;
+                }
 
-            /// Printable ASCII never continues a character, so the last one is the current character.
-            if (i != ascii_begin)
-            {
-                joiner.join(data[i - 1], 1, false);
+                /// Printable ASCII never continues a character, so the last one is the current character.
+                joiner.start(data[i - 1], 1);
                 character_start = i - 1;
+
+                /// Now i points to position in bytes after regular ASCII sequence
+                /// and if width > limit, then (width - limit) is the number of extra ASCII characters after width limit.
+
+                if (mode == BytesBeforeLimit && width > limit)
+                    return i - (width - limit);
             }
-
-            /// Now i points to position in bytes after regular ASCII sequence
-            /// and if width > limit, then (width - limit) is the number of extra ASCII characters after width limit.
-
-            if (mode == BytesBeforeLimit && width > limit)
-                return i - (width - limit);
         }
 
         if (i < size)
