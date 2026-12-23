@@ -3514,8 +3514,10 @@ void validateVirtualColumns(IStorage & storage, const ASTCreateQuery & create, L
 /// A column default must not name `n` when the storage keeps the `n.*` arrays independent.
 void validateDefaultsWithStorageNestedOffsets(const IStorage & storage, const ASTCreateQuery & create, LoadingStrictnessLevel mode, ContextPtr context)
 {
-    if (mode == LoadingStrictnessLevel::RESTORE || isReplayedTableDefinition(mode, create, context) || !create.columns_list
-        || !create.columns_list->columns)
+    /// A CREATE with a parent table re-creates the view's inner table from its stored definition.
+    /// A table function is executed on first use, not by CREATE.
+    if (mode == LoadingStrictnessLevel::RESTORE || isReplayedTableDefinition(mode, create, context) || context->getParentTable()
+        || create.as_table_function || !create.columns_list || !create.columns_list->columns)
         return;
 
     const auto metadata = storage.getInMemoryMetadataPtr(context, false);

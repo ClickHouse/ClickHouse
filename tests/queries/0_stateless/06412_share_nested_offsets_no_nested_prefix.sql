@@ -37,6 +37,11 @@ EXISTS TABLE t0_create;
 CREATE TEMPORARY TABLE t0_tmp (k UInt64, n Nested(a UInt64, b String), c String DEFAULT toString(n))
     ENGINE = MergeTree ORDER BY k SETTINGS share_nested_offsets = 0; -- { serverError UNKNOWN_IDENTIFIER }
 
+-- A table function is not executed by CREATE.
+DROP TABLE IF EXISTS t0_lazy;
+CREATE TABLE t0_lazy (x UInt64 DEFAULT 1) AS file(currentDatabase() || '_06412_missing.csv', 'CSV');
+DROP TABLE t0_lazy;
+
 -- A scalar `n` next to `n.a` is a column of its own.
 CREATE TABLE t0_scalar (n UInt32, `n.a` Array(String), c String DEFAULT toString(n)) ENGINE = MergeTree ORDER BY n SETTINGS share_nested_offsets = 0;
 INSERT INTO t0_scalar (n, `n.a`) VALUES (7, ['z']);
@@ -65,6 +70,8 @@ DROP TABLE IF EXISTS t0_buffer_def;
 DROP TABLE IF EXISTS t1_buffer_def;
 DROP TABLE IF EXISTS t0_mv_def;
 DROP TABLE IF EXISTS t0_mv_virt;
+DROP TABLE IF EXISTS t0_mv_inner;
+DROP TABLE IF EXISTS t0_ts;
 
 CREATE TABLE t0_alias ENGINE = Alias('t0');
 SELECT n FROM t0_alias; -- { serverError UNKNOWN_IDENTIFIER }
@@ -96,6 +103,12 @@ CREATE MATERIALIZED VIEW t0_mv_def TO t0 (k UInt64, `n.a` Array(UInt64), `n.b` A
     AS SELECT k, `n.a`, `n.b` FROM t0_src; -- { serverError UNKNOWN_IDENTIFIER }
 CREATE MATERIALIZED VIEW t0_mv_virt TO t0 (k UInt64, `n.a` Array(UInt64), `n.b` Array(String), v String DEFAULT toString(_table))
     AS SELECT k, `n.a`, `n.b` FROM t0_src;
+CREATE MATERIALIZED VIEW t0_mv_inner (k UInt64, n Nested(a UInt64, b String), x String DEFAULT toString(n))
+    ENGINE = MergeTree ORDER BY k SETTINGS share_nested_offsets = 0 AS SELECT k, `n.a`, `n.b` FROM t0_src; -- { serverError UNKNOWN_IDENTIFIER }
+EXISTS TABLE t0_mv_inner;
+SET allow_experimental_time_series_table = 1;
+CREATE TABLE t0_ts ENGINE = TimeSeries TAGS INNER COLUMNS (`n.a` Array(UInt64), `n.b` Array(String), x String ALIAS toString(n))
+    TAGS ENGINE = MergeTree PRIMARY KEY metric_name ORDER BY (metric_name, id) SETTINGS share_nested_offsets = 0; -- { serverError UNKNOWN_IDENTIFIER }
 CREATE TABLE t1_buffer_def (k UInt64, n Nested(a UInt64, b String), x String ALIAS toString(n))
     ENGINE = Buffer(currentDatabase(), t1, 1, 1000, 1000, 1000000, 1000000, 1000000000, 1000000000);
 SELECT x FROM t1_buffer_def;
