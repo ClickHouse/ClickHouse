@@ -1,0 +1,59 @@
+=== ROS 2 messages with every kind of field, as text ===
+{"header":{"stamp":{"sec":1767225600,"nanosec":5},"frame_id":"base_link"},"flag":true,"small":0,"big":9223372036854775808,"ratio":0.0,"value":-0.0,"name":"plain","short_name":"abc","rgb":[1,2,250],"samples":[],"bounded":[-1],"tags":[],"points":[],"origin":{"x":1.0,"y":2.0,"z":3.0},"nothing":{},"image":[],"last":7}
+{"header":{"stamp":{"sec":1767225601,"nanosec":5},"frame_id":"base_link"},"flag":false,"small":-1,"big":9223372036854775809,"ratio":0.1,"value":-1.5,"name":"quote \" and \\ slash","short_name":"abc","rgb":[1,2,251],"samples":[null,2.5],"bounded":[-1,0],"tags":["a"],"points":[{"x":0.0,"y":-1.0}],"origin":{"x":1.0,"y":2.0,"z":4.0},"nothing":{},"image":null,"last":6}
+{"header":{"stamp":{"sec":1767225602,"nanosec":5},"frame_id":"base_link"},"flag":true,"small":-2,"big":9223372036854775810,"ratio":0.2,"value":null,"name":"юникод ü","short_name":"abc","rgb":[1,2,252],"samples":[0.0,1.0],"bounded":[-1,0,1],"tags":["a",""],"points":[{"x":0.0,"y":-1.0},{"x":0.5,"y":-1.0}],"origin":{"x":1.0,"y":2.0,"z":5.0},"nothing":{},"image":[9,9],"last":5}
+=== the fields as paths of the JSON type ===
+0	base_link	1767225600	9223372036854775808	plain	3	[]	[]
+1	base_link	1767225601	9223372036854775809	quote " and \\ slash	4	[NULL,2.5]	\N
+2	base_link	1767225602	9223372036854775810	юникод ü	5	[0,1]	[9,9]
+=== the types of the paths ===
+big	['UInt64']
+bounded	['Array(Nullable(Int64))']
+flag	['Bool']
+header.frame_id	['String']
+header.stamp.nanosec	['Int64']
+header.stamp.sec	['Int64']
+image	['Array(Nullable(Int64))','Array(Nullable(String))']
+last	['Int64']
+name	['String']
+origin.x	['Float64']
+origin.y	['Float64']
+origin.z	['Float64']
+points	['Array(JSON(max_dynamic_types=16, max_dynamic_paths=256))','Array(Nullable(String))']
+ratio	['Float64']
+rgb	['Array(Nullable(Int64))']
+samples	['Array(Nullable(Float64))','Array(Nullable(String))']
+short_name	['String']
+small	['Int64']
+tags	['Array(Nullable(String))']
+value	['Float64']
+=== the limit of the size of an array ===
+0	0	[1,2,250]	[]
+1	5000	[1,2,251]	['a']
+2	2	[1,2,252]	['a','']
+0	0	\N	[]
+1	0	\N	['a']
+2	2	\N	['a','']
+=== JSON messages and a ROS 2 message of one type ===
+/imu	json	{"x":0,"y":0}
+/pose	cdr	{"x":1,"y":0.5,"z":-1}
+/log	json	{"msg":"step 2"}
+=== messages that are not decoded, a message in big endian, a JSON array ===
+/big_endian	cdr	ros2msg	{"x":-2,"y":0.25,"s":"ab"}
+/little_endian	cdr	ros2msg	{"x":-2,"y":0.25,"s":"ab"}
+/xcdr2	cdr	ros2msg	{}
+/wide	cdr	ros2msg	{}
+/idl	cdr	ros2idl	{}
+/ros1	ros1	ros1msg	{}
+/json_array	json		{}
+/json_object	json		 {"a": {"b": [1, 2]}, "c": "d"}
+=== the structure of the format has the column ===
+data	String
+message	JSON
+topic:            /text
+message:          {
+schema_name:      std_msgs/msg/String
+=== a message that ends in the middle of a value ===
+Damaged CDR message: a value of 8 bytes is needed at 12, but the message has 17 bytes: While decoding a message of the topic '/damaged' with the schema 'test_msgs/msg/Plain'
+INCORRECT_DATA
+/damaged	17

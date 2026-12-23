@@ -428,6 +428,7 @@ struct FormatSettings : FormatSettingsEnums
         bool verify_checksums = true;
         bool filter_push_down = true;
         bool use_message_index = true;
+        UInt64 max_array_size_in_message = 4096;
     } mcap{};
 
     struct PCAP

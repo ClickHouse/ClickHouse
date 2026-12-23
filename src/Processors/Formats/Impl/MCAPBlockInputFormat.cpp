@@ -9,6 +9,7 @@
 #include <Common/assert_cast.h>
 #include <Common/typeid_cast.h>
 #include <DataTypes/DataTypeDateTime64.h>
+#include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeString.h>
@@ -20,6 +21,8 @@
 #include <Formats/FormatFilterInfo.h>
 #include <Formats/castColumnToRequestedType.h>
 #include <IO/SeekableReadBuffer.h>
+#include <IO/WriteBufferFromVector.h>
+#include <IO/WriteHelpers.h>
 #include <IO/WithFileSize.h>
 #include <Processors/Formats/IRowInputFormat.h>
 #include <Processors/Formats/Impl/MCAPSummary.h>
@@ -53,6 +56,7 @@ enum MCAPColumn : size_t
     COL_PUBLISH_TIME,
     COL_SEQUENCE,
     COL_DATA,
+    COL_MESSAGE,
     COL_MESSAGE_ENCODING,
     COL_SCHEMA_NAME,
     COL_SCHEMA_ENCODING,
@@ -79,6 +83,8 @@ const NamesAndTypes & getMCAPColumns()
         res[COL_PUBLISH_TIME] = {"publish_time", time};
         res[COL_SEQUENCE] = {"sequence", make_intrusive<DataTypeUInt32>()};
         res[COL_DATA] = {"data", string};
+        /// The format writes a JSON object as text, and a column of the JSON type is made from it.
+        res[COL_MESSAGE] = {"message", string};
         res[COL_MESSAGE_ENCODING] = {"message_encoding", low_cardinality_string};
         res[COL_SCHEMA_NAME] = {"schema_name", low_cardinality_string};
         res[COL_SCHEMA_ENCODING] = {"schema_encoding", low_cardinality_string};
@@ -116,6 +122,7 @@ Source getSource(size_t column)
         case COL_PUBLISH_TIME:
         case COL_SEQUENCE:
         case COL_DATA:
+        case COL_MESSAGE:
             return Source::Message;
         case COL_SCHEMA_NAME:
         case COL_SCHEMA_ENCODING:
@@ -205,6 +212,33 @@ MCAPBlockInputFormat::MCAPBlockInputFormat(
 {
     for (const auto & name : getPort().getHeader().getNames())
         column_indexes.push_back(getMCAPColumnIndex(name));
+}
+
+void MCAPBlockInputFormat::decodeMessage(const MCAPMessage & message, WriteBuffer & out)
+{
+    const auto & channels = reader->getChannels();
+    if (decoders.size() < channels.size())
+        decoders.resize(channels.size());
+
+    const auto & channel = channels[message.channel_index];
+    const auto & schema = reader->getSchemas()[reader->getSchemaIndex(channel)];
+    try
+    {
+        auto & decoder = decoders[message.channel_index];
+        if (!decoder)
+            decoder = createMCAPMessageDecoder(channel, schema, format_settings.mcap.max_array_size_in_message);
+
+        /// The messages of an encoding that is not supported are empty objects.
+        if (*decoder)
+            (*decoder)->decode(message.data, out);
+        else
+            writeCString("{}", out);
+    }
+    catch (Exception & e)
+    {
+        e.addMessage("While decoding a message of the topic '{}' with the schema '{}'", channel.topic, schema.name);
+        throw;
+    }
 }
 
 Hyperrectangle MCAPBlockInputFormat::getRanges(const MCAPChannel & channel, const MCAPSchema & schema) const
@@ -514,6 +548,11 @@ Chunk MCAPBlockInputFormat::read()
     /// Blocks of one file have about the same size, and to grow a column of large messages is to copy them again.
     data->getChars().reserve(data_bytes_of_previous_block);
 
+    auto decoded = ColumnString::create();
+    std::optional<WriteBufferFromVector<ColumnString::Chars>> decoded_out;
+    if (need[COL_MESSAGE])
+        decoded_out.emplace(decoded->getChars());
+
     /// The values of the channels and schemas that the block uses are stored once, and a row has the position of its channel.
     MutableColumns values(column_indexes.size());
     if (need_channel)
@@ -621,7 +660,17 @@ Chunk MCAPBlockInputFormat::read()
             data->insertData(message.data.data(), message.data.size());
             num_bytes += message.data.size();
         }
+        if (need[COL_MESSAGE])
+        {
+            const size_t size_before = decoded_out->count();
+            decodeMessage(message, *decoded_out);
+            decoded->getOffsets().push_back(decoded_out->count());
+            num_bytes += decoded_out->count() - size_before;
+        }
     }
+
+    if (decoded_out)
+        decoded_out->finalize();
 
     approx_bytes_read_for_chunk = get_offset() - offset_before;
     data_bytes_of_previous_block = data->getChars().size();
@@ -642,6 +691,7 @@ Chunk MCAPBlockInputFormat::read()
     message_columns[COL_PUBLISH_TIME] = std::move(publish_time);
     message_columns[COL_SEQUENCE] = std::move(sequence);
     message_columns[COL_DATA] = std::move(data);
+    message_columns[COL_MESSAGE] = std::move(decoded);
 
     const RequestedTypeCastSettings cast_settings{
         .check_conversion_from_numbers_to_enum = format_settings.check_conversion_from_numbers_to_enum};
@@ -683,7 +733,8 @@ MCAPSchemaReader::MCAPSchemaReader(ReadBuffer & in_)
 
 NamesAndTypesList MCAPSchemaReader::readSchema()
 {
-    const auto & columns = getMCAPColumns();
+    NamesAndTypes columns = getMCAPColumns();
+    columns[COL_MESSAGE].type = DataTypeFactory::instance().get("JSON");
     return NamesAndTypesList(columns.begin(), columns.end());
 }
 
@@ -723,10 +774,12 @@ describes the structure of its messages. The format produces one row per
 message, and every row also has the properties of the channel and of the
 schema of its message.
 
-The bytes of a message are returned in the `data` column as they are in the
-file. They are not decoded. The `message_encoding` column names their encoding,
-and the `schema_name`, `schema_encoding` and `schema_data` columns hold the
-schema that describes them.
+The `message` column has the message decoded by the schema of its channel, as
+a `JSON` object, see [Decoding of messages](#decoding-of-messages). The bytes
+of a message are also returned in the `data` column as they are in the file.
+The `message_encoding` column names their encoding, and the `schema_name`,
+`schema_encoding` and `schema_data` columns hold the schema that describes
+them.
 
 The [MCAPMetadata](/reference/formats/MCAPMetadata) format reads the metadata
 of a file, such as its channels and the time range of its messages, without
@@ -755,6 +808,7 @@ The `MCAP` format produces the following columns:
 | `publish_time` | `DateTime64(9)` | Time when the message was published. It is equal to `log_time` if the writer does not know it |
 | `sequence` | `UInt32` | Sequence number of the message in its channel. `0` if the writer does not set it |
 | `data` | `String` | Bytes of the message |
+| `message` | `JSON` | The message decoded by the schema of its channel. An empty object if the format does not decode the encoding |
 | `message_encoding` | `LowCardinality(String)` | Encoding of `data`, for example `json`, `protobuf`, `cdr` (ROS 2) or `ros1` |
 | `schema_name` | `LowCardinality(String)` | Name of the schema of the channel, for example `sensor_msgs/msg/Image`. Empty if the channel has no schema |
 | `schema_encoding` | `LowCardinality(String)` | Encoding of `schema_data`, for example `jsonschema`, `protobuf`, `ros2msg` or `ros1msg` |
@@ -770,6 +824,41 @@ such. If the writer used another epoch, for example the start of the robot,
 
 The [well-known encodings](https://mcap.dev/spec/registry) of messages and of
 schemas are listed in the MCAP specification.
+
+## Decoding of messages {#decoding-of-messages}
+
+The `message` column has the fields of a message as paths of a `JSON` object,
+so a query reads them by name:
+
+```sql
+SELECT log_time, message.header.frame_id, message.linear_acceleration.z
+FROM file('recording.mcap', MCAP)
+WHERE topic = '/imu'
+```
+
+The format decodes these messages:
+
+| `message_encoding` | `schema_encoding` | Messages |
+|--------------------|-------------------|----------|
+| `json` | any | JSON objects. They are taken as they are |
+| `cdr` | `ros2msg` | ROS 2 messages. The schema is the text of the `.msg` files |
+| `protobuf` | `protobuf` | Protobuf messages. The schema is a binary `FileDescriptorSet` |
+
+The message of another encoding is an empty object. So is a ROS 2 message
+whose type has a `wstring` field or that is not in the plain CDR encoding, and
+a JSON message that is not an object.
+
+- An array with more than `input_format_mcap_max_array_size_in_message`
+  elements is `NULL`, and so is a Protobuf `bytes` field with more bytes.
+  Images and point clouds are such arrays, and they stay in the `data` column.
+- A `NaN` or an infinity is `NULL`, because JSON has no such numbers.
+- A Protobuf `bytes` field is a string in base64, an enum is the name of its
+  value, and a field has the name that it has in the `.proto` file.
+- A message that cannot be decoded by its schema is an error.
+
+The messages are decoded only if a query uses the `message` column. With the
+type `String` for the column in the structure of the table function, it has
+the JSON object as text.
 
 ## Filter pushdown {#filter-pushdown}
 
@@ -886,6 +975,7 @@ FROM file('recordings/*.mcap', MCAP);
 | `input_format_mcap_prefer_block_bytes` | A block is finished once the bytes of its rows reach this amount, even if it has fewer than `input_format_mcap_max_block_size` rows. It limits the memory of a block for files with large messages, such as images. The count has the bytes of the `data` column and of the channel and schema columns whose type is not `LowCardinality`, because such a column stores the value of the channel in every row. `0` disables the limit. | `16744704` |
 | `input_format_mcap_verify_checksums` | Verify the checksums of the chunks. A chunk whose checksum does not match is an error. | `1` |
 | `input_format_mcap_filter_push_down` | Use the `WHERE` condition to skip chunks and messages, see [Filter pushdown](#filter-pushdown). | `1` |
+| `input_format_mcap_max_array_size_in_message` | The largest array that the `message` column has. A larger array is `NULL`, see [Decoding of messages](#decoding-of-messages). | `4096` |
 | `input_format_mcap_use_message_index` | Read the message indexes instead of the chunks when a query needs only the time and the channel of the messages, see [Reading without the messages](#reading-without-the-messages). | `1` |
 )DOCS_MD"});
 }

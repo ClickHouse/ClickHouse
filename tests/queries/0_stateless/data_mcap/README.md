@@ -1,7 +1,7 @@
 # MCAP test files
 
 `generate.py <output directory>` writes most of the files with the reference
-Python writer (`pip install mcap zstandard lz4`). The files are stored here,
+Python writer (`pip install mcap zstandard lz4 mcap-ros2-support mcap-protobuf-support`). The files are stored here,
 because the tests do not have that library.
 
 - `zstd.mcap`, `lz4.mcap`, `uncompressed.mcap` — 30 messages of three channels
@@ -20,6 +20,18 @@ because the tests do not have that library.
   schema without messages. The statistics count only the schemas and channels
   that have messages, as the writer of rosbag2 does, so the summary section has
   more of them than the statistics say.
+- `ros2.mcap` — ROS 2 messages written by the reference encoder
+  (`mcap-ros2-support`). The type of the channel `/sample` has every kind of
+  field: nested messages, strings, arrays of a fixed and of a variable size, a
+  message type without fields, constants and a default value. One message has
+  an array of 5000 bytes, a `NaN` and an infinity.
+- `protobuf.mcap` — Protobuf messages written by the reference encoder
+  (`mcap-protobuf-support`), with an enum, a nested message, repeated fields, a
+  map, a `oneof`, an optional field and a `bytes` field of 5000 bytes.
+- `other_encodings.mcap` — one message in each of the channels that the format
+  does not decode (`wstring`, `ros2idl`, XCDR2, ROS 1, a JSON array), a CDR
+  message in big endian and a JSON object.
+- `damaged_message.mcap` — a CDR message that ends in the middle of a value.
 - `empty.mcap` — the channels and no messages.
 - `large_messages.mcap` — 20 messages of 64 KiB each.
 - `bad_crc.mcap` — `uncompressed.mcap` with one byte of a message changed, so

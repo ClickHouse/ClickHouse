@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Write the MCAP files of this directory with the reference Python writer.
 
-Usage: pip install mcap zstandard lz4 && ./generate.py <output directory>
+Usage: pip install mcap zstandard lz4 mcap-ros2-support mcap-protobuf-support && ./generate.py <output directory>
 """
 
 import json
@@ -89,3 +89,165 @@ struct.pack_into("<I", data, len(data) - 12, zlib.crc32(data[summary_start : len
 data = (out / "uncompressed.mcap").read_bytes()
 assert data.count(b"step 2\"") == 1
 (out / "bad_crc.mcap").write_bytes(data.replace(b"step 2\"", b"step 7\""))
+
+
+# The files for the `message` column. They need the reference encoders: pip install mcap-ros2-support mcap-protobuf-support
+from google.protobuf import descriptor_pb2, descriptor_pool, message_factory
+from mcap_protobuf.writer import Writer as ProtobufWriter
+from mcap_ros2.writer import Writer as ROS2Writer
+
+SEPARATOR = "=" * 80 + "\n"
+SAMPLE_SCHEMA = (
+    "# A message with every kind of field.\n"
+    "uint8 KIND_A=1\n"
+    'string LABEL = "x # y"\n'
+    "std_msgs/Header header\n"
+    "bool flag\n"
+    "int8 small\n"
+    "uint64 big\n"
+    "float32 ratio\n"
+    "float64 value\n"
+    "string name\n"
+    "string<=8 short_name\n"
+    "uint8[3] rgb\n"
+    "float64[] samples\n"
+    "int32[<=4] bounded\n"
+    "string[] tags\n"
+    "Point[] points\n"
+    "geometry_msgs/Point origin\n"
+    "Empty nothing\n"
+    "uint8[] image\n"
+    "int16 last 7\n"
+    + SEPARATOR + "MSG: std_msgs/Header\nbuiltin_interfaces/Time stamp\nstring frame_id\n"
+    + SEPARATOR + "MSG: builtin_interfaces/Time\nint32 sec\nuint32 nanosec\n"
+    + SEPARATOR + "MSG: test_msgs/Point\nfloat32 x\nfloat32 y\n"
+    + SEPARATOR + "MSG: geometry_msgs/Point\nfloat64 x\nfloat64 y\nfloat64 z\n"
+    + SEPARATOR + "MSG: test_msgs/Empty\n"
+)
+
+with open(out / "ros2.mcap", "wb") as f:
+    writer = ROS2Writer(f)
+    sample = writer.register_msgdef("test_msgs/msg/Sample", SAMPLE_SCHEMA)
+    text = writer.register_msgdef("std_msgs/msg/String", "string data\n")
+    for i in range(3):
+        writer.write_message(
+            "/sample",
+            sample,
+            {
+                "header": {"stamp": {"sec": 1767225600 + i, "nanosec": 5}, "frame_id": "base_link"},
+                "flag": i % 2 == 0,
+                "small": -i,
+                "big": 2**63 + i,
+                "ratio": 0.1 * i,
+                "value": float("inf") if i == 2 else -1.5 * i,
+                "name": ["plain", 'quote " and \\ slash', "юникод ü"][i],
+                "short_name": "abc",
+                "rgb": bytes([1, 2, 250 + i]),
+                "samples": [float("nan"), 2.5] if i == 1 else [float(j) for j in range(i)],
+                "bounded": list(range(-1, i)),
+                "tags": ["a", ""][:i],
+                "points": [{"x": 0.5 * j, "y": -1.0} for j in range(i)],
+                "origin": {"x": 1.0, "y": 2.0, "z": 3.0 + i},
+                "nothing": {},
+                # The second image is over the default limit of the size of an array.
+                "image": bytes(5000) if i == 1 else bytes([9] * i),
+                "last": 7 - i,
+            },
+            log_time=START + i * 1_000_000,
+            publish_time=START + i * 1_000_000,
+            sequence=i,
+        )
+        writer.write_message("/text", text, {"data": f"line {i}"}, log_time=START + i * 1_000_000 + 1, publish_time=START, sequence=i)
+    writer.finish()
+
+# Messages that the format does not decode, and a message in big endian.
+with open(out / "other_encodings.mcap", "wb") as f:
+    writer = Writer(f)
+    writer.start(profile="", library="clickhouse-test")
+    plain = writer.register_schema("test_msgs/msg/Plain", "ros2msg", b"int32 x\nfloat64 y\nstring s\n")
+    channels = [
+        # The channel, the message encoding, the schema and the message.
+        ("/big_endian", "cdr", plain, b"\x00\x00\x00\x00" + struct.pack(">i4xdI", -2, 0.25, 3) + b"ab\x00"),
+        ("/little_endian", "cdr", plain, b"\x00\x01\x00\x00" + struct.pack("<i4xdI", -2, 0.25, 3) + b"ab\x00"),
+        ("/xcdr2", "cdr", plain, b"\x00\x07\x00\x00" + struct.pack("<idI", -2, 0.25, 3) + b"ab\x00"),
+        ("/wide", "cdr", writer.register_schema("test_msgs/msg/Wide", "ros2msg", b"wstring text\n"), b"\x00\x01\x00\x00" + bytes(8)),
+        ("/idl", "cdr", writer.register_schema("test_msgs/msg/Idl", "ros2idl", b"module test_msgs { module msg { struct Idl { long x; }; }; };"), b"\x00\x01\x00\x00" + bytes(4)),
+        ("/ros1", "ros1", writer.register_schema("std_msgs/String", "ros1msg", b"string data\n"), struct.pack("<I", 2) + b"ab"),
+        ("/json_array", "json", 0, b"[1, 2]"),
+        ("/json_object", "json", 0, b' {"a": {"b": [1, 2]}, "c": "d"}'),
+    ]
+    for i, (topic, encoding, schema, data) in enumerate(channels):
+        writer.add_message(writer.register_channel(topic, encoding, schema), START + i, data, START + i, 0)
+    writer.finish()
+
+# The message ends in the middle of a value.
+with open(out / "damaged_message.mcap", "wb") as f:
+    writer = Writer(f)
+    writer.start(profile="", library="clickhouse-test")
+    schema = writer.register_schema("test_msgs/msg/Plain", "ros2msg", b"int32 x\nfloat64 y\nstring s\n")
+    writer.add_message(writer.register_channel("/damaged", "cdr", schema), START, b"\x00\x01\x00\x00" + struct.pack("<i4xd", 1, 2.0)[:-3], START, 0)
+    writer.finish()
+
+
+def add_field(message, name, number, kind, label=descriptor_pb2.FieldDescriptorProto.LABEL_OPTIONAL, type_name=None, **options):
+    field = message.field.add(name=name, number=number, type=kind, label=label, **options)
+    if type_name:
+        field.type_name = type_name
+    return field
+
+
+F = descriptor_pb2.FieldDescriptorProto
+proto = descriptor_pb2.FileDescriptorProto(name="test/sample.proto", package="test", syntax="proto3")
+color = proto.enum_type.add(name="Color")
+color.value.add(name="RED", number=0)
+color.value.add(name="GREEN", number=1)
+point = proto.message_type.add(name="Point")
+add_field(point, "x", 1, F.TYPE_DOUBLE)
+add_field(point, "y", 2, F.TYPE_FLOAT)
+sample = proto.message_type.add(name="Sample")
+add_field(sample, "frame_id", 1, F.TYPE_STRING)
+add_field(sample, "count", 2, F.TYPE_INT32)
+add_field(sample, "big", 3, F.TYPE_UINT64)
+add_field(sample, "negative", 4, F.TYPE_SINT64)
+add_field(sample, "value", 5, F.TYPE_DOUBLE)
+add_field(sample, "flag", 6, F.TYPE_BOOL)
+add_field(sample, "color", 7, F.TYPE_ENUM, type_name=".test.Color")
+add_field(sample, "origin", 8, F.TYPE_MESSAGE, type_name=".test.Point")
+add_field(sample, "points", 9, F.TYPE_MESSAGE, F.LABEL_REPEATED, ".test.Point")
+add_field(sample, "numbers", 10, F.TYPE_INT32, F.LABEL_REPEATED)
+add_field(sample, "data", 11, F.TYPE_BYTES)
+add_field(sample, "labels", 12, F.TYPE_MESSAGE, F.LABEL_REPEATED, ".test.Sample.LabelsEntry")
+add_field(sample, "note", 13, F.TYPE_STRING, proto3_optional=True, oneof_index=1)
+add_field(sample, "text", 14, F.TYPE_STRING, oneof_index=0)
+add_field(sample, "code", 15, F.TYPE_INT32, oneof_index=0)
+sample.oneof_decl.add(name="kind")
+sample.oneof_decl.add(name="_note")
+entry = sample.nested_type.add(name="LabelsEntry")
+entry.options.map_entry = True
+add_field(entry, "key", 1, F.TYPE_STRING)
+add_field(entry, "value", 2, F.TYPE_INT32)
+
+pool = descriptor_pool.DescriptorPool()
+pool.Add(proto)
+Sample = message_factory.GetMessageClass(pool.FindMessageTypeByName("test.Sample"))
+
+with open(out / "protobuf.mcap", "wb") as f:
+    writer = ProtobufWriter(f)
+    for i in range(3):
+        message = Sample(frame_id="base_link", count=i, big=2**63 + i, negative=-i, value=float("nan") if i == 2 else 0.5 * i, flag=i == 1, color=i % 2)
+        if i > 0:
+            message.origin.x = 1.5
+            message.origin.y = -2.0
+            message.note = "set"
+        for j in range(i):
+            message.points.add(x=j, y=0.25)
+            message.numbers.append(-j)
+            message.labels[f"k{j}"] = j
+        # The third value of `data` is over the default limit of the size of an array.
+        message.data = [b"", b"\x00\x01\xff", bytes(5000)][i]
+        if i == 1:
+            message.text = "one"
+        elif i == 2:
+            message.code = 5
+        writer.write_message("/sample", message, log_time=START + i * 1_000_000, publish_time=START + i * 1_000_000, sequence=i)
+    writer.finish()

@@ -1,0 +1,12 @@
+=== Protobuf messages as text ===
+{"frame_id":"base_link","count":0,"big":9223372036854775808,"negative":0,"value":0.0,"flag":false,"color":"RED","points":[],"numbers":[],"data":"","labels":{}}
+{"frame_id":"base_link","count":1,"big":9223372036854775809,"negative":-1,"value":0.5,"flag":true,"color":"GREEN","origin":{"x":1.5,"y":-2.0},"points":[{"x":0.0,"y":0.25}],"numbers":[0],"data":"AAH\/","labels":{"k0":0},"note":"set","text":"one"}
+{"frame_id":"base_link","count":2,"big":9223372036854775810,"negative":-2,"value":null,"flag":false,"color":"RED","origin":{"x":1.5,"y":-2.0},"points":[{"x":0.0,"y":0.25},{"x":1.0,"y":0.25}],"numbers":[0,-1],"data":null,"labels":{"k0":0,"k1":1},"note":"set","code":5}
+=== the fields as paths of the JSON type ===
+0	test.Sample	base_link	9223372036854775808	RED	\N	[]	\N	\N	\N	\N
+1	test.Sample	base_link	9223372036854775809	GREEN	1.5	[0]	0	set	one	\N
+2	test.Sample	base_link	9223372036854775810	RED	1.5	[0,-1]	0	set	\N	5
+=== the limit of the size of an array is also the limit of a bytes field ===
+0	0
+1	3
+2	5000

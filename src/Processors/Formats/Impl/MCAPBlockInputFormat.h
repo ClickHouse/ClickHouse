@@ -5,6 +5,7 @@
 #include <Processors/Formats/IInputFormat.h>
 #include <Processors/Formats/ISchemaReader.h>
 #include <Processors/Formats/Impl/MCAPFileReader.h>
+#include <Processors/Formats/Impl/MCAPMessageDecoder.h>
 
 #include <optional>
 
@@ -55,10 +56,15 @@ private:
     VectorWithMemoryTracking<UInt32> channel_positions;
     VectorWithMemoryTracking<UInt32> schema_positions;
 
+    /// The decoder of each channel of `reader`, which is null for an encoding that is not supported. Not set before the first message.
+    VectorWithMemoryTracking<std::optional<MCAPMessageDecoderPtr>> decoders;
+
     size_t data_bytes_of_previous_block = 0;
     size_t approx_bytes_read_for_chunk = 0;
 
     void open();
+    /// Writes the message as a JSON object.
+    void decodeMessage(const MCAPMessage & message, WriteBuffer & out);
     void initKeyCondition();
     /// The values of the channel are points, and the other columns are not limited.
     Hyperrectangle getRanges(const MCAPChannel & channel, const MCAPSchema & schema) const;
