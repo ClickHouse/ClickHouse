@@ -14,6 +14,7 @@
 #include <Functions/FunctionHelpers.h>
 #include <Functions/IFunction.h>
 #include <base/IPv4andIPv6.h>
+#include <base/simd.h>
 #include <base/unaligned.h>
 
 #include <Common/TargetSpecific.h>
@@ -30,7 +31,7 @@
 #include <immintrin.h>
 #endif
 
-#if defined(__aarch64__) && defined(__ARM_NEON)
+#if CH_SIMD_ARM
 #include <arm_neon.h>
 #endif
 
@@ -40,7 +41,7 @@
 #include <memory>
 #include <base/sanitizer_defs.h>
 
-#if defined(__aarch64__) && defined(__ARM_NEON)
+#if CH_SIMD_ARM
 #define USE_MD5_AARCH64_ASIMD 1
 #else
 #define USE_MD5_AARCH64_ASIMD 0
@@ -116,7 +117,7 @@ public:
         if (!isStringOrFixedString(arguments[0]) && !isIPv6(arguments[0])) [[unlikely]]
             throw Exception(
                 ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Illegal type {} of argument of function {}", arguments[0]->getName(), getName());
-        return std::make_shared<DataTypeFixedString>(MD5_DIGEST_LEN);
+        return make_intrusive<DataTypeFixedString>(MD5_DIGEST_LEN);
     }
 };
 
@@ -408,8 +409,8 @@ DECLARE_MD5_TARGET_CODE(
     /// Batch process ColumnString data using multi-buffer MD5.
     template <typename Ops>
     static void md5BatchColumnString(
-        const ColumnString::Chars & data,
-        const ColumnString::Offsets & offsets,
+        ColumnString::CharsView data,
+        ColumnString::OffsetsView offsets,
         ColumnFixedString::Chars & chars_to,
         size_t input_rows_count)
     {

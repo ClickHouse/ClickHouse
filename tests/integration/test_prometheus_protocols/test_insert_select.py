@@ -53,8 +53,8 @@ def test_insert_basic():
 
     # Check prometheusQuery() can use the inserted data.
     assert node.query(
-        "SELECT * FROM prometheusQuery(prometheus, 'cpu_usage', 2000)"
-    ) == TSV([["[('__name__','cpu_usage'),('instance','localhost:9090'),('job','test')]", "1970-01-01 00:33:20.000", "0.7"]])
+        "SELECT * EXCEPT (histogram) FROM prometheusQuery(prometheus, 'cpu_usage', 2000)"
+    ) == TSV([["{'__name__':'cpu_usage','instance':'localhost:9090','job':'test'}", "1970-01-01 00:33:20.000", "0.7"]])
 
 
 def test_insert_with_metrics_metadata():
@@ -398,8 +398,8 @@ def test_select_with_row_policy():
 
 def test_select_final():
     """The tags inner table is ReplacingMergeTree; until its parts merge, repeated inserts of one series
-    leave duplicate rows. Without FINAL the read returns them as is (cheaper); with FINAL the series is
-    returned exactly once. After the parts are merged both reads agree."""
+    leave duplicate rows. A read returns the series exactly once anyway, with or without FINAL,
+    before and after the parts are merged."""
     node.query("SYSTEM STOP MERGES")
     try:
         # Two separate inserts of the SAME series -> two unmerged tags parts sharing one id.
@@ -415,8 +415,8 @@ def test_select_final():
             " ('http_requests', {'job': 'api'}, [(toDateTime64(2000, 3), 2.0)])"
         )
 
-        # Unmerged: without FINAL the series is returned once per part, with FINAL exactly once.
-        assert node.query("SELECT count() FROM prometheus") == "2\n"
+        # Unmerged: the series is returned exactly once, with or without FINAL.
+        assert node.query("SELECT count() FROM prometheus") == "1\n"
         assert node.query("SELECT count() FROM prometheus FINAL") == "1\n"
         assert node.query("SELECT metric_name, tags FROM prometheus FINAL") == TSV(
             [["http_requests", "{'__name__':'http_requests','job':'api'}"]]
