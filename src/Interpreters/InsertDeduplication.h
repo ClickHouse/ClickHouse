@@ -116,6 +116,13 @@ public:
 
     // if the user token is empty, the unified hash of the data is computed later from the block
     void setUserToken(const String & token, size_t count);
+    /// Equal data is not a duplicate from now on, only the same user token is.
+    void ignoreDataHashes();
+
+    /// The table changes the rows before it splits them into partitions. If duplicates are removed, the partition
+    /// of the other rows is calculated again, from the original rows, and needs the same change.
+    using PrepareRows = std::function<void(Block &)>;
+    void setPrepareRows(PrepareRows prepare_rows_) { prepare_rows = std::move(prepare_rows_); }
     void setSourceBlockNumber(size_t block_number);
     void setRootViewID(const StorageIDMaybeEmpty & id);
 
@@ -257,6 +264,8 @@ private:
     std::vector<StorageIDMaybeEmpty> visited_views;
 
     StorageIDMaybeEmpty retried_view_id;
+
+    PrepareRows prepare_rows;
 };
 
 }

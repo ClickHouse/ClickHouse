@@ -39,6 +39,7 @@ namespace ErrorCodes
 
 namespace MergeTreeSetting
 {
+    extern const MergeTreeSettingsBool assign_kafka_offsets;
     extern const MergeTreeSettingsBool enable_block_number_column;
     extern const MergeTreeSettingsBool enable_block_offset_column;
 }
@@ -50,25 +51,6 @@ UUID checkKafkaAccess(const ContextPtr & context, const KafkaEndpoint & endpoint
     if (context->getAccess()->getRowPolicyFilter(id.database_name, id.table_name, RowPolicyFilterType::SELECT_FILTER))
         throw Exception(ErrorCodes::INCORRECT_DATA, "Kafka does not support row policies on {}", id.getNameForLogs());
     return id.uuid;
-}
-
-void checkKafkaColumns(const NamesAndTypesList & columns)
-{
-    for (const auto & [name, type] : std::initializer_list<std::pair<const char *, const char *>>{
-             {"topic", "String"},
-             {"partition_id", "Int32"},
-             {"batch_id", "UUID"},
-             {"ordinal", "UInt32"},
-             {"timestamp_ms", "Int64"},
-             {"inserted_at", "DateTime64(3, 'UTC')"},
-             {"key", "Nullable(String)"},
-             {"value", "Nullable(String)"},
-             {"headers", "Array(Tuple(String, Nullable(String)))"}})
-    {
-        const auto column = columns.tryGetByName(name);
-        if (!column || column->type->getName() != type)
-            throw Exception(ErrorCodes::INCORRECT_DATA, "Kafka column {} must have type {}", name, type);
-    }
 }
 
 void validateKafkaTable(const ContextPtr & context, const KafkaEndpoint & endpoint)
@@ -83,6 +65,9 @@ void validateKafkaTable(const ContextPtr & context, const KafkaEndpoint & endpoi
     const auto metadata = tree->getInMemoryMetadataPtr(context, false);
     if (!(*settings)[MergeTreeSetting::enable_block_number_column] || !(*settings)[MergeTreeSetting::enable_block_offset_column])
         throw Exception(ErrorCodes::INCORRECT_DATA, "Kafka requires persistent block numbers and offsets");
+    /// Without it consumers could miss the rows of an SQL `INSERT`.
+    if (!(*settings)[MergeTreeSetting::assign_kafka_offsets])
+        throw Exception(ErrorCodes::INCORRECT_DATA, "Kafka requires a table with the setting assign_kafka_offsets = 1");
 
     /// See `KafkaPartitionId`. All records of a logical partition must be in the same bucket.
     const auto & partition_key = metadata->getPartitionKey();

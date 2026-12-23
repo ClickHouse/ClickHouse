@@ -55,15 +55,7 @@ private:
         std::chrono::steady_clock::time_point created;
     };
 
-    /// The day that inserts go to, from Keeper. It is the same for all replicas, whatever their clocks say, and never goes back.
-    struct Day
-    {
-        UUID table = UUIDHelpers::Nil;
-        Int64 number = -1;
-        Int32 version = -1;
-    };
-    /// Starts the next day if it is time for that.
-    Day getDay(const KafkaKeeper & keeper, Int64 unix_ms) const;
+    KafkaDay getDay(const KafkaKeeper & keeper, Int64 unix_ms) const;
 
     struct Submission
     {
@@ -127,7 +119,8 @@ private:
     const KafkaEndpoint & endpoint;
 
     mutable std::mutex day_mutex;
-    mutable Day cached_day;
+    mutable KafkaDay cached_day;
+    mutable UUID day_table = UUIDHelpers::Nil;
 
     std::mutex mutex;
     MapWithMemoryTracking<QueueKey, Queue> queues;

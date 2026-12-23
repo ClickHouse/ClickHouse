@@ -22,7 +22,7 @@ ORDER = "(topic, partition_id, inserted_at, batch_id, ordinal)"
 BLOCK = f"(toInt64(toUInt16(toDate(inserted_at))) * {1 << 27} + _block_number)"
 OFFSET = f"({BLOCK} * {1 << 20} + ordinal)"
 SETTINGS = (
-    "enable_block_number_column = 1, enable_block_offset_column = 1, add_minmax_index_for_block_number_column = 1, "
+    "assign_kafka_offsets = 1, enable_block_number_column = 1, enable_block_offset_column = 1, add_minmax_index_for_block_number_column = 1, "
     "part_minmax_index_columns = 'with_block_number_offset', "
     # A killed server can have a part that is not in Keeper yet. That is more than half of these tiny tables, and then the server would
     # leave the decision to the operator.

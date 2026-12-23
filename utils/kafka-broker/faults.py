@@ -3,12 +3,17 @@
 The load client compares every consumed record with what was acknowledged. A scenario also has to show that it tested something:
 records were acknowledged and consumed before, during and after the fault, and the fault had the effect that it should have.
 """
+import http.client
 import json
 import shutil
 import signal
+import struct
 import subprocess
 import threading
 import time
+
+from cluster import OFFSET
+from wire import Client
 
 SCENARIOS = {}
 
@@ -304,6 +309,88 @@ def rolling_restart(make, slow):
         result = load.stop()
         assert result["reconnects"] >= 16
         return result
+
+
+def follow(c, partition, offset, stopping, log, errors):
+    """Reads `payments` from any replica that answers, after `stopping` up to the latest offset."""
+    i, client, end = partition, None, None
+    try:
+        while True:
+            try:
+                client = client or Client(c.replicas[i % len(c.replicas)].host)
+                if end is None and stopping.is_set():
+                    error, latest = client.offsets(partition, "payments")
+                    if error:
+                        raise OSError(error)
+                    end = latest
+                if end is not None and offset >= end:
+                    return
+                error, _, _, records = client.fetch_many({partition: offset}, topic="payments", wait_ms=100)[partition]
+                assert error != 1, f"The offset {offset} is out of range"
+                if error:
+                    raise OSError(error)
+            except (OSError, struct.error):
+                i, client = i + 1, None
+                time.sleep(0.1)
+                continue
+            log += records
+            offset = records[-1][0] + 1 if records else offset
+    except BaseException as error:  # noqa: BLE001
+        errors.append(repr(error))
+
+
+@scenario
+def sql_inserts_while_servers_die(make, slow):
+    """SQL inserts next to producers. An insert that fails is repeated with its token on the other replica, and stored once."""
+    with make(partitions=2) as c:
+        load, stop, errors, repeats, acknowledged = Load(c, slow), threading.Event(), [], [], []
+
+        def insert(worker):
+            number = 0
+            while not stop.is_set():
+                rows = [f"{worker}-{number}-{i}" for i in range(5)]
+                sql = "INSERT INTO kafka_log (topic, partition_id, value) VALUES " + ", ".join(f"('payments', {i % 2}, '{v}')" for i, v in enumerate(rows))
+                for attempt in range(1000):
+                    try:
+                        c.replicas[(worker + attempt) % 2].query(sql, timeout=20 * slow, insert_deduplication_token=f"{worker}-{number}",
+                                                                 async_insert=worker % 2, wait_for_async_insert=1)
+                        break
+                    except (OSError, RuntimeError, http.client.HTTPException):
+                        repeats.append(number)
+                        time.sleep(0.1)
+                else:
+                    errors.append(f"{sql} was never stored")
+                    return
+                acknowledged.extend(rows)
+                number += 1
+
+        logs, stopping = ([], []), threading.Event()
+        readers = [threading.Thread(target=follow, args=(c, p, 0, stopping, logs[p], errors)) for p in (0, 1)]
+        workers = [threading.Thread(target=insert, args=(i,)) for i in range(8)]
+        for thread in readers + workers:
+            thread.start()
+        try:
+            for replica in (c.a, c.b, c.a, c.b):
+                replica.restart()
+                load.progress("the next kill")
+        finally:
+            stop.set()
+            for thread in workers:
+                thread.join()
+            c.sync()
+            stopping.set()
+            for thread in readers:
+                thread.join(60 * slow)
+        assert not errors and not any(t.is_alive() for t in readers), errors or "A reader is stuck"
+        assert repeats, "No insert failed"
+        for p, log in enumerate(logs):
+            assert [o for o, _ in log] == sorted({o for o, _ in log}), "Offsets are not in order"
+            stored = c.a.query(f"SELECT {OFFSET} AS o, value FROM kafka_log WHERE topic = 'payments' AND partition_id = {p} ORDER BY o").splitlines()
+            read = [f"{o}\t{v.decode()}" for o, v in log]
+            assert stored == read, f"{'The end is' if read == stored[:len(read)] else 'Records in the middle are'} missing. Of {len(stored)} records the consumer has not got {[(i, r) for i, r in enumerate(stored) if r not in set(read)][:10]}, " \
+                                   f"and got others: {[r for r in read if r not in set(stored)][:10]}"
+        assert sorted(v.decode() for log in logs for _, v in log) == sorted(acknowledged)
+        return {"rows": len(acknowledged), "repeated_inserts": len(repeats), **load.stop()}
 
 
 @scenario

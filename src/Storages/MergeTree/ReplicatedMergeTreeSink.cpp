@@ -4,6 +4,7 @@
 #include <Storages/MergeTree/ReplicatedMergeTreeQuorumAddedParts.h>
 #include <Storages/MergeTree/ReplicatedMergeTreeQuorumEntry.h>
 #include <Storages/MergeTree/ReplicatedMergeTreeSink.h>
+#include <Storages/MergeTree/KafkaInsert.h>
 #include <Storages/MergeTree/InsertBlockInfo.h>
 #include <Storages/MergeTree/MergeAlgorithm.h>
 #include <Storages/MergeTree/MergeTreeDataWriter.h>
@@ -67,6 +68,7 @@ namespace Setting
 
 namespace MergeTreeSetting
 {
+    extern const MergeTreeSettingsBool assign_kafka_offsets;
     extern const MergeTreeSettingsMilliseconds sleep_before_commit_local_part_in_replicated_table_ms;
     extern const MergeTreeSettingsUInt64 replicated_deduplication_window;
 }
@@ -345,6 +347,27 @@ void ReplicatedMergeTreeSink::consume(Chunk & chunk)
     std::shared_ptr<IInsertCommitParticipant> commit_participant;
     if (auto info = chunk.getChunkInfos().get<InsertCommitParticipantInfo>(); info && info->table == storage.getStorageID().uuid)
         commit_participant = info->participant;
+    if (!commit_participant && (*storage.getSettings())[MergeTreeSetting::assign_kafka_offsets])
+    {
+        /// Two equal records are two records.
+        deduplication_info = deduplication_info->cloneSelf();
+        deduplication_info->ignoreDataHashes();
+        if (block.rows() > static_cast<size_t>(kafka_offsets_per_block) && deduplication_info->isDisabled())
+        {
+            /// One block would not have enough offsets. With a token it must stay whole: the parts would be duplicates of each other.
+            for (size_t begin = 0; begin < block.rows(); begin += kafka_offsets_per_block)
+            {
+                const auto rows = block.cloneWithCutColumns(begin, std::min<size_t>(kafka_offsets_per_block, block.rows() - begin));
+                Chunk piece(rows.getColumns(), rows.rows());
+                piece.getChunkInfos().add(deduplication_info->cloneSelf());
+                consume(piece);
+            }
+            return;
+        }
+        commit_participant = startKafkaInsert(zookeeper);
+        deduplication_info->setPrepareRows([commit_participant](Block & rows) { commit_participant->beforeSplit(rows); });
+        commit_participant->beforeSplit(block);
+    }
 
     IColumn::Selector partition_selector;
     BlocksWithPartition part_blocks = MergeTreeDataWriter::splitBlockIntoParts(std::move(block), max_parts_per_block, metadata_snapshot, context, &partition_selector);
@@ -406,6 +429,8 @@ void ReplicatedMergeTreeSink::consume(Chunk & chunk)
         }
 
         /// Write part to the filesystem under temporary name. Calculate a checksum.
+        if (commit_participant)
+            commit_participant->beforeWrite(*current_block.block);
         auto temp_part = writeNewTempPart(current_block);
 
         /// If optimize_on_insert setting is true, current_block could become empty after merge
@@ -482,6 +507,27 @@ void ReplicatedMergeTreeSink::consume(Chunk & chunk)
         finishDelayed(zookeeper);
 
     ++num_blocks_processed;
+}
+
+std::shared_ptr<IInsertCommitParticipant> ReplicatedMergeTreeSink::startKafkaInsert(const ZooKeeperWithFaultInjectionPtr & zookeeper)
+{
+    const auto & settings = context->getSettingsRef();
+    std::shared_ptr<IInsertCommitParticipant> result;
+    ZooKeeperRetriesControl retries_ctl(
+        "startKafkaInsert",
+        log,
+        {settings[Setting::insert_keeper_max_retries],
+         settings[Setting::insert_keeper_retry_initial_backoff_ms],
+         settings[Setting::insert_keeper_retry_max_backoff_ms],
+         context->getProcessListElement()});
+    retries_ctl.retryLoop([&]
+    {
+        zookeeper->setKeeper(storage.getZooKeeper());
+        const Int64 unix_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
+        const auto & path = storage.getZooKeeperPath();
+        result = std::make_shared<KafkaInsert>(path, KafkaDay::get(zookeeper, path, unix_ms), unix_ms);
+    });
+    return result;
 }
 
 MergeTreeTemporaryPartPtr ReplicatedMergeTreeSink::writeNewTempPart(BlockWithPartition & block)
@@ -634,6 +680,8 @@ void ReplicatedMergeTreeSink::finishDelayed(const ZooKeeperWithFaultInjectionPtr
 
                 partition.block_with_partition.partition = MergeTreePartition(partition.temp_part->part->partition.value);
                 /// partition.temp_part is already finalized, no need to call cancel
+                if (partition.commit_participant)
+                    partition.commit_participant->beforeWrite(*partition.block_with_partition.block);
                 partition.temp_part = writeNewTempPart(partition.block_with_partition);
 
                 /// If optimize_on_insert setting is true, the rewritten partition.block_with_partition

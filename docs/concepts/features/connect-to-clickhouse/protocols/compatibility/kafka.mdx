@@ -22,7 +22,7 @@ CREATE TABLE kafka_log
     partition_id Int32,
     batch_id UUID,
     ordinal UInt32,
-    timestamp_ms Int64,
+    timestamp_ms Int64 DEFAULT toUnixTimestamp64Milli(now64(3)),
     inserted_at DateTime64(3, 'UTC'),
     key Nullable(String),
     value Nullable(String),
@@ -33,6 +33,7 @@ PARTITION BY toDate(inserted_at)
 ORDER BY (topic, partition_id, inserted_at, batch_id, ordinal)
 TTL toDateTime(inserted_at) + INTERVAL 7 DAY
 SETTINGS
+    assign_kafka_offsets = 1,
     ttl_only_drop_parts = 1,
     enable_block_number_column = 1,
     enable_block_offset_column = 1,
@@ -99,6 +100,35 @@ Then add an endpoint to the configuration of every server. Only `broker_id` diff
 - `acks=1` means that one replica has the records. `acks=all` means that the majority of replicas have them. With two replicas that is both of them, so use at least three if writes have to continue without one.
 - As for every table, a confirmed record can still be in the page cache of the operating system. A server that loses power can lose it, unless the table has `fsync_after_insert = 1`. With `acks=all` this takes a power loss of a majority of the replicas at the same time.
 - A batch of an idempotent producer (`enable.idempotence=true`) is stored once, also if the producer repeats it on another server. This covers the last five batches of a producer in each partition, until its state expires.
+
+## Produce with SQL {#sql-insert}
+
+Every `INSERT` into the table on any replica produces records, and consumers receive them like all others:
+
+```sql
+INSERT INTO kafka_log (topic, partition_id, key, value) VALUES ('orders', 3, 'customer-7', '{"amount": 12}');
+```
+
+This includes `INSERT SELECT`, asynchronous inserts and materialized views, so the changes of another table can become a topic:
+
+```sql
+CREATE MATERIALIZED VIEW orders_to_kafka TO kafka_log AS
+SELECT
+    'orders' AS topic,
+    toInt32(bitAnd(kafkaMurmurHash(toString(customer_id)), 0x7fffffff) % 16) AS partition_id,
+    toString(customer_id) AS key,
+    toJSONString(map('id', toString(id), 'amount', toString(amount))) AS value
+FROM orders;
+```
+
+- The table fills in `batch_id`, `ordinal` and `inserted_at`, and replaces values that the `INSERT` has for them. Materialized views that read from `kafka_log`, and default expressions of additional columns, see these columns before that.
+- You choose `topic` and `partition_id`. The expression above picks the same partition for a key as the Java client does, and 16 is the number of partitions. The server stores rows with a topic or partition that is not in the configuration of the endpoint, but no consumer can ask for them.
+- Rows of a block keep their order within a Kafka partition. An `INSERT SELECT` with several threads has several blocks at the same time, in any order.
+- An `INSERT` is atomic for each block and each partition of the table, not as a whole, like for every other table.
+- Equal rows are different records, so an `INSERT` that is repeated after an error can store them twice. To prevent that, set `insert_deduplication_token` to a value that is unique for the `INSERT`. Each day only knows its own tokens, so a repetition after midnight UTC is stored again.
+- With a token, a block can have at most 1048576 rows for one Kafka partition.
+- An `INSERT` that is running at midnight UTC can fail with the message `A new day has begun for the Kafka table during the insert`. Repeat it.
+- Many small inserts are slower than producers. Use [asynchronous inserts](/concepts/features/operations/insert/asyncinserts), so that they share blocks.
 
 ## Share the work in consumer groups {#consumer-groups}
 
@@ -203,7 +233,7 @@ Do not drop the current day or use `TRUNCATE` for retention. They also remove th
 - A batch can have at most 1 MiB, compressed or not, and a request 8 MiB.
 - Offsets cannot be looked up by timestamp.
 - Do not use `ALTER TABLE ... FORGET PARTITION`. After it, consumers that wait at the start of an empty partition can get `OFFSET_OUT_OF_RANGE`.
-- Insert into the table only through the interface. An SQL `INSERT` can add records to a previous day, and consumers that are already past it miss them. Rows from an SQL `INSERT` are only consumed completely if `ordinal` counts from 0 without gaps for each topic and partition in each block.
+- `ATTACH PARTITION`, `REPLACE PARTITION`, `MOVE PARTITION TO TABLE` and `RESTORE` do not assign offsets. Do not use them to add records to the table, use `INSERT SELECT`.
 - A server only remembers in memory that a consumer has read everything. If all records before the position of a consumer are removed while it is disconnected, or the servers restart after that, the consumer can get `OFFSET_OUT_OF_RANGE` although it has not missed anything. This can happen in a partition without new records for longer than the `TTL`. Prefer `auto.offset.reset=earliest`.
 - After a `TRUNCATE`, do not restart all servers before there are new records. Otherwise a consumer with an old position gets `OFFSET_OUT_OF_RANGE`, and with `auto.offset.reset=latest` it can miss the records that arrive before it has asked for the new position.
 - Row policies on the table are not supported.

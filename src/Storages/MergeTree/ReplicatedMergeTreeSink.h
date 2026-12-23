@@ -91,6 +91,9 @@ protected:
     virtual void finishDelayed(const ZooKeeperWithFaultInjectionPtr & zookeeper);
     virtual TemporaryPartPtr writeNewTempPart(BlockWithPartition & block);
 
+    /// For a table with `assign_kafka_offsets`.
+    std::shared_ptr<IInsertCommitParticipant> startKafkaInsert(const ZooKeeperWithFaultInjectionPtr & zookeeper);
+
     ZooKeeperWithFaultInjectionPtr createKeeper(String name);
 
     /// We can delay processing for previous chunk and start writing a new one.

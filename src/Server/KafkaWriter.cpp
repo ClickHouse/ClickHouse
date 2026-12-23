@@ -8,7 +8,6 @@
 #include <Core/DeduplicateInsert.h>
 #include <Core/Field.h>
 #include <Core/UUID.h>
-#include <Functions/UUIDv7Utils.h>
 #include <IO/ReadHelpers.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/Session.h>
@@ -56,6 +55,8 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
     extern const int VIOLATED_CONSTRAINT;
 }
+
+static constexpr Int64 ms_per_day = 86400 * 1000;
 
 static std::chrono::milliseconds cleanupInterval(const KafkaEndpoint & endpoint)
 {
@@ -114,50 +115,15 @@ void KafkaWriter::removeExpiredProducers() const
     }
 }
 
-namespace
+KafkaDay KafkaWriter::getDay(const KafkaKeeper & keeper, Int64 unix_ms) const
 {
-constexpr Int64 ms_per_day = 86400 * 1000;
-
-String dayPath(const KafkaKeeper & keeper)
-{
-    return zkutil::joinZooKeeperPath(keeper.table_path, "kafka_day");
-}
-}
-
-KafkaWriter::Day KafkaWriter::getDay(const KafkaKeeper & keeper, Int64 unix_ms) const
-{
-    const Int64 today = unix_ms / ms_per_day;
-    const auto path = dayPath(keeper);
     std::lock_guard lock(day_mutex);
-    while (true)
+    if (day_table != keeper.table_uuid || cached_day.version < 0 || cached_day.clamp(unix_ms) / ms_per_day != cached_day.number)
     {
-        if (cached_day.table != keeper.table_uuid || cached_day.version < 0)
-        {
-            String data;
-            Coordination::Stat stat;
-            if (!keeper.client->tryGet(path, data, &stat))
-            {
-                keeper.client->createIfNotExists(path, toString(today));
-                continue;
-            }
-            cached_day = {.table = keeper.table_uuid, .number = parse<Int64>(data), .version = stat.version};
-        }
-        if (cached_day.number >= today)
-            return cached_day;
-
-        /// From now on nobody can commit to the previous days.
-        Coordination::Stat stat;
-        const auto code = keeper.client->trySet(path, toString(today), cached_day.version, &stat);
-        if (code == Coordination::Error::ZOK)
-        {
-            cached_day.number = today;
-            cached_day.version = stat.version;
-            return cached_day;
-        }
-        if (code != Coordination::Error::ZBADVERSION && code != Coordination::Error::ZNONODE)
-            throw Coordination::Exception::fromPath(code, path);
-        cached_day = {};
+        cached_day = KafkaDay::get(keeper.client, keeper.table_path, unix_ms);
+        day_table = keeper.table_uuid;
     }
+    return cached_day;
 }
 
 KafkaWriter::~KafkaWriter()
@@ -171,8 +137,8 @@ KafkaWriter::~KafkaWriter()
 class KafkaWriter::Commit : public IInsertCommitParticipant
 {
 public:
-    Commit(String day_path_, const Day & day_, String directory_, ProducerStates states_, size_t rows_)
-        : day_path(std::move(day_path_))
+    Commit(String table_path_, const KafkaDay & day_, String directory_, ProducerStates states_, size_t rows_)
+        : table_path(std::move(table_path_))
         , day(day_)
         , directory(std::move(directory_))
         , states(std::move(states_))
@@ -189,10 +155,8 @@ public:
     {
         if (rows != expected_rows)
             throw Exception(ErrorCodes::INCORRECT_DATA, "A Kafka insert of {} records was changed to a part of {}", expected_rows, rows);
-        if (block_number >= kafka_blocks_per_day)
-            throw Exception(ErrorCodes::INCORRECT_DATA, "Block number {} is too large for a Kafka offset", block_number);
         block_offset = (day.number * kafka_blocks_per_day + block_number) * kafka_offsets_per_block;
-        ops.push_back(zkutil::makeCheckRequest(day_path, day.version));
+        day.addCheck(table_path, block_number, ops);
         for (const auto & [producer, state] : states)
         {
             const auto path = zkutil::joinZooKeeperPath(directory, nodeName(producer));
@@ -206,8 +170,8 @@ public:
 
     void onConflict() override { is_conflict = true; }
 
-    const String day_path;
-    const Day day;
+    const String table_path;
+    const KafkaDay day;
     const String directory;
     ProducerStates states;
     const size_t expected_rows;
@@ -526,13 +490,10 @@ bool KafkaWriter::tryInsert(
         query_context->setSetting("insert_keeper_retry_max_backoff_ms", UInt64{1000});
         query_context->setSetting("insert_keeper_max_retries", UInt64(timeout_ms / 1000 + 3));
 
-        /// Version 7: the time prefix lets the sorting key keep neighboring blocks together, so a replay can skip granules.
-        auto id = UUIDHelpers::generateV4();
         const Int64 now_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
         const auto day = getDay(keeper, now_ms);
-        /// The clock of this server can be behind the one that has started the day.
-        const Int64 unix_ms = std::max(now_ms, day.number * ms_per_day);
-        UUIDv7Utils::setTimestampAndVersion(id, unix_ms);
+        const Int64 unix_ms = day.clamp(now_ms);
+        const auto id = makeKafkaBatchId(unix_ms);
 
         auto scope = QueryScope::create(query_context);
         auto io = executeQuery(
@@ -582,7 +543,7 @@ bool KafkaWriter::tryInsert(
             }
         }
 
-        auto commit = std::make_shared<Commit>(dayPath(keeper), day, directory, std::move(changed), rows);
+        auto commit = std::make_shared<Commit>(keeper.table_path, day, directory, std::move(changed), rows);
         Chunk chunk(std::move(columns), rows);
         chunk.getChunkInfos().add(std::make_shared<InsertCommitParticipantInfo>(keeper.table_uuid, commit));
         try

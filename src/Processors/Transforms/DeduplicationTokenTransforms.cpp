@@ -60,11 +60,17 @@ void UpdateDeduplicationInfoWithViewIDTransform::transform(Chunk & chunk)
 }
 
 
-SelectPartitionTransform::SelectPartitionTransform(std::string partition_id_, StorageMetadataPtr metadata_snapshot_, ContextPtr contex_, SharedHeader header_)
+SelectPartitionTransform::SelectPartitionTransform(
+    std::string partition_id_,
+    StorageMetadataPtr metadata_snapshot_,
+    ContextPtr contex_,
+    SharedHeader header_,
+    std::function<void(Block &)> prepare_rows_)
     : ISimpleTransform(header_, header_, true)
     , partition_id(std::move(partition_id_))
     , metadata_snapshot(std::move(metadata_snapshot_))
     , context(std::move(contex_))
+    , prepare_rows(std::move(prepare_rows_))
 {
 }
 
@@ -74,6 +80,9 @@ void SelectPartitionTransform::transform(Chunk & chunk)
     auto rows_in_source_chunk = chunk.getNumRows();
 
     auto block = getInputPort().getHeader().cloneWithColumns(chunk.detachColumns());
+
+    if (prepare_rows)
+        prepare_rows(block);
 
     size_t max_parts = 0; // do not limit here part count
     BlocksWithPartition part_blocks = MergeTreeDataWriter::splitBlockIntoParts(std::move(block), max_parts, metadata_snapshot, context);

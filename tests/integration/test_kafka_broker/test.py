@@ -43,7 +43,7 @@ def started_cluster():
                 ENGINE = ReplicatedMergeTree('/kafka_log', 'r{index}')
                 PARTITION BY toDate(inserted_at)
                 ORDER BY (topic, partition_id, inserted_at, batch_id, ordinal)
-                SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1
+                SETTINGS assign_kafka_offsets = 1, enable_block_number_column = 1, enable_block_offset_column = 1
             """)
         yield
     finally:

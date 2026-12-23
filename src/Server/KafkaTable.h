@@ -10,6 +10,7 @@
 #include <Interpreters/Context_fwd.h>
 #include <Parsers/StorageID.h>
 #include <Storages/Kafka/Clients/Protocol/Records.h>
+#include <Storages/MergeTree/KafkaInsert.h>
 #include <Storages/MergeTree/Streaming/Cursors/CursorPromoter.h>
 
 #include <chrono>
@@ -50,7 +51,6 @@ struct KafkaEndpoint
 ///
 /// An insert only commits if the day in Keeper has not changed, and the day never goes back. So the first part of a later day proves
 /// that nothing can be added to an earlier one, and positions grow in the order of commits.
-inline constexpr Int64 kafka_blocks_per_day = 1 << 27;
 
 struct KafkaPartitionId
 {
@@ -63,16 +63,9 @@ struct KafkaPartitionId
     Int64 position(Int64 block) const { return day * kafka_blocks_per_day + block; }
 };
 
-/// One insert allocates one block per physical partition. The low bits hold the ordinal of a record among the records
-/// of the same key in the block, so a merge or a change in physical row order cannot renumber records.
-inline constexpr Int64 kafka_offsets_per_block = 1 << 20;
-
 /// The buffer of `KafkaLog` is shared, and a producer needs to find its records after an insert, so row policies cannot be supported.
 /// Checks on every request what a query would check. Returns the UUID of the table.
 UUID checkKafkaAccess(const ContextPtr & context, const KafkaEndpoint & endpoint, AccessType access);
-
-/// The types that both directions rely on. An `ALTER` can change them at any time, so check the ones that are used.
-void checkKafkaColumns(const NamesAndTypesList & columns);
 
 /// Throws unless the table can back a Kafka endpoint.
 void validateKafkaTable(const ContextPtr & context, const KafkaEndpoint & endpoint);

@@ -1,0 +1,10 @@
+every partition counts from 0, values of the client are replaced
+a	0	0	x	1
+a	0	1	z	1
+a	1	0	v	1
+b	0	0	y	1
+1	1	1
+only a token makes duplicates
+same	2	2
+token	1	1
+the columns are checked

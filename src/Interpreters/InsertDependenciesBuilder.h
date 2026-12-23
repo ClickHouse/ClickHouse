@@ -278,7 +278,7 @@ private:
     /// The session of the destination table (by `root_view`) or of the target of a view, begun on the first call.
     StorageWriteSessionPtr getWriteSession(const StorageIDMaybeEmpty & view_id) const;
 
-    Chain createRetry(const std::vector<StorageIDMaybeEmpty> & path, StorageIDMaybeEmpty start_from, const std::string & partition) const;
+    Chain createRetry(const std::vector<StorageIDMaybeEmpty> & path, StorageIDMaybeEmpty start_from, const std::string & partition, std::function<void(Block &)> prepare_rows) const;
 
     static QueryViewsLogElement::ViewStatus getQueryViewStatus(std::exception_ptr exception, bool before_start);
 

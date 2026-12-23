@@ -1334,3 +1334,128 @@ def zstd_of_zeros(size):
     for _ in range(size // len(chunk)):
         out += compressor.compress(chunk)
     return out + compressor.flush()
+
+
+# --- SQL inserts ---
+
+COLUMNS = "(topic, partition_id, timestamp_ms, key, value, headers)"
+
+
+def sql_values(*items, partition=0):
+    return f"INSERT INTO kafka_log {COLUMNS} VALUES " + ", ".join(f"('orders', {partition}, 1700000000000, 'k', '{x}', [('h', 'v')])" for x in items)
+
+
+def check_offsets(c):
+    """Unique, and without gaps in every block."""
+    for r in c.replicas:
+        assert r.query(f"SELECT count() - uniqExact(topic, partition_id, {OFFSET}) FROM kafka_log") == "0"
+        assert r.query("SELECT count() FROM (SELECT count() AS n, max(ordinal) AS last FROM kafka_log GROUP BY _partition_id, _block_number, topic, partition_id HAVING last != n - 1)") == "0"
+
+
+@test(partitions=2)
+def sql_inserts_reach_consumers(c):
+    """On every server, together with the records of producers, also with a wrong day and position from the client."""
+    clients = [Client(r.host) for r in c.replicas]
+    start = put(clients[0], values("first", 1))
+    c.a.query(sql_values("a", "b"), async_insert=0)
+    c.b.query(sql_values("c", "d", "e"), async_insert=1, wait_for_async_insert=1)
+    put(clients[1], values("middle", 1))
+    c.a.query("INSERT INTO kafka_log SELECT 'orders', 0, generateUUIDv4(), 7, 0, toDateTime64('2020-01-01 00:00:00', 3, 'UTC'), NULL, 'f' || number, [] FROM numbers(2)")
+    c.b.query("INSERT INTO kafka_log (topic, partition_id, value) VALUES ('orders', 1, 'other')")
+    logs = [client.read(start[0][0], 9) for client in clients]
+    assert logs[0] == logs[1] and logs[0] == sorted(logs[0])
+    assert [v for _, v in logs[0]] == [b"first0", b"a", b"b", b"c", b"d", b"e", b"middle0", b"f0", b"f1"]
+    assert clients[0].read(logs[0][1][0], 1, whole=True)[0] == (logs[0][1][0], b"k", b"a", [(b"h", b"v")])
+    assert [v for _, v in clients[0].read(start[0][0], 1, 1)] == [b"other"]
+    c.sync()
+    check_offsets(c)
+    for r in c.replicas:  # Now from the table.
+        r.restart()
+        assert Client(r.host).read(start[0][0], 9, timeout=60) == logs[0]
+
+
+@test()
+def only_tokens_make_sql_inserts_duplicates(c):
+    """Two equal messages are two messages."""
+    from concurrent.futures import ThreadPoolExecutor
+    client = Client(c.a.host)
+    start = put(client, values("first", 1))[0][0]
+    expected = ["first0"]
+    for is_async in (0, 1):
+        options = dict(async_insert=is_async, wait_for_async_insert=1)
+        for token in ("", "", f"t{is_async}", f"t{is_async}"):
+            c.a.query(sql_values(f"equal{is_async}"), insert_deduplication_token=token, **options)
+        expected += [f"equal{is_async}"] * 3
+    # Some inserts of a common block are duplicates. The others still have offsets without gaps.
+    def insert(i):
+        c.a.query(sql_values(f"x{i}", f"y{i}"), async_insert=1, wait_for_async_insert=1, insert_deduplication_token=f"t{i % 2}" if i % 3 == 0 else f"new{i}",
+                  async_insert_use_adaptive_busy_timeout=0, async_insert_busy_timeout_max_ms=1000)
+    with ThreadPoolExecutor(12) as pool:
+        list(pool.map(insert, range(12)))
+    expected += [f"{x}{i}" for i in range(12) if i % 3 for x in "xy"]
+    c.sync()
+    check_offsets(c)
+    found = [v.decode() for _, v in client.read(start, len(expected))]
+    assert found[:7] == expected[:7] and sorted(found) == sorted(expected), found
+    assert not client.fetch(client.offsets()[1], wait_ms=200)[3]
+    assert c.b.query("SELECT count() FROM kafka_log") == str(len(expected))
+
+
+@test(partitions=4, buckets=3)
+def large_sql_inserts_get_offsets(c):
+    """More rows of one partition than a block has offsets, many keys in random order, and rows from a materialized view."""
+    client = Client(c.b.host)
+    c.a.query("INSERT INTO kafka_log (topic, partition_id, value) SELECT 'orders', 0, toString(number) FROM numbers(2500000)", timeout=120, max_insert_threads=1, max_threads=1,
+              min_insert_block_size_rows=2000000, min_insert_block_size_bytes=0)
+    assert c.a.query("SELECT max(ordinal) + 1 FROM kafka_log") == str(1 << 20)
+    c.a.query("INSERT INTO kafka_log (topic, partition_id, value) SELECT if(number % 3, 'orders', 'payments'), 1 + cityHash64(number) % 3, toString(number) FROM numbers(300000)", timeout=120)
+    c.a.query("CREATE TABLE events (id UInt64) ENGINE = MergeTree ORDER BY id")
+    c.a.query("CREATE MATERIALIZED VIEW to_kafka TO kafka_log AS SELECT 'payments' AS topic, 0::Int32 AS partition_id, toString(id) AS value FROM events")
+    c.a.query("INSERT INTO events SELECT number FROM numbers(1000)")
+    c.sync()
+    assert c.b.query("SELECT count(), uniqExact(topic, partition_id, value) FROM kafka_log") == "2801000\t2801000"
+    check_offsets(c)
+    first = int(c.b.query(f"SELECT min({OFFSET}) FROM kafka_log WHERE topic = 'payments' AND partition_id = 0"))
+    assert [v for _, v in client.read(first, 1000, 0, topic="payments")] == values("", 1000)
+    # Around the end of a block with all offsets.
+    offsets = [int(x) for x in c.b.query(f"SELECT {OFFSET} AS o FROM kafka_log WHERE topic = 'orders' AND partition_id = 0 ORDER BY o LIMIT 10 OFFSET {(1 << 20) - 5}").split()]
+    assert [o for o, _ in client.read(offsets[0], 10)][:10] == offsets
+    c.a.query("DROP TABLE to_kafka")
+    c.a.query("DROP TABLE events")
+
+
+@test(partitions=4)
+def sql_insert_copies_records(c):
+    """`INSERT SELECT` passes on columns as they are stored, here `partition_id` as a sparse column."""
+    client = Client(c.a.host)
+    c.a.query("INSERT INTO kafka_log (topic, partition_id, value) SELECT 'orders', if(number % 100 = 7, 3, 0), toString(number) FROM numbers(1000)")
+    assert c.a.query("SELECT DISTINCT serialization_kind FROM system.parts_columns WHERE table = 'kafka_log' AND active AND column = 'partition_id'") == "Sparse"
+    c.a.query("INSERT INTO kafka_log SELECT * FROM kafka_log", max_threads=1)
+    c.sync()
+    check_offsets(c)
+    for partition, numbers in ((3, range(7, 1000, 100)), (0, [i for i in range(1000) if i % 100 != 7])):
+        first = int(c.a.query(f"SELECT min({OFFSET}) FROM kafka_log WHERE partition_id = {partition}"))
+        assert sorted(int(v) for _, v in client.read(first, 2 * len(numbers), partition)) == sorted([*numbers, *numbers])
+
+
+@test()
+def sql_insert_does_not_go_to_the_previous_day(c):
+    """The next day begins right before its commit. Consumers may have gone on, so it must fail."""
+    from concurrent.futures import ThreadPoolExecutor
+    a, b = Client(c.a.host), Client(c.b.host)
+    first = put(a, values("first", 1))
+    c.a.query("SYSTEM ENABLE FAILPOINT rmt_commit_part_pause_before_multi")
+    with ThreadPoolExecutor(1) as pool:
+        insert = pool.submit(c.a.query, sql_values("late"), True, 60, async_insert=0)
+        c.a.query("SYSTEM WAIT FAILPOINT rmt_commit_part_pause_before_multi PAUSE")
+        c.start_day(1)
+        c.a.query("SYSTEM DISABLE FAILPOINT rmt_commit_part_pause_before_multi")
+        try:
+            answer = insert.result()
+        except RuntimeError as error:
+            answer = str(error)
+    assert "A new day has begun" in answer, answer
+    c.a.query(sql_values("repeated"), async_insert=0)
+    for client in (a, b):
+        log = client.read(first[0][0], 2)
+        assert [v for _, v in log] == [b"first0", b"repeated"] and log[1][0] >> 47 == (first[0][0] >> 47) + 1, log

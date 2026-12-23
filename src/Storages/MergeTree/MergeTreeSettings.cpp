@@ -2801,6 +2801,15 @@ Before disabling them, apply the lightweight updates that are not materialized y
 Once the settings are disabled, merges no longer keep `_block_number` and `_block_offset` of the rows, so the remaining patch parts stop matching them and these updates are lost.
 </Note>
 )", 0) \
+    DECLARE(Bool, assign_kafka_offsets, false, R"(
+Makes the rows of every `INSERT` available to consumers of the [Kafka interface](/concepts/features/connect-to-clickhouse/protocols/compatibility/kafka).
+
+An `INSERT` replaces the values of the columns `batch_id`, `ordinal` and `inserted_at`. Rows with the same data are not
+duplicates, only inserts with the same `insert_deduplication_token` are.
+
+The setting can be set only when the table is created.
+)", 0, \
+        {"27.1", false, false, "New setting"}) \
     DECLARE(MergeTreePartMinMaxIndexColumns, part_minmax_index_columns, MergeTreePartMinMaxIndexColumns::PARTITION_KEY_ONLY, R"(
 Selects which columns the per-part min-max index covers. Each value enables an additional group of columns on top of the previous one.
 
@@ -4136,6 +4145,7 @@ bool MergeTreeSettings::isReadonlySetting(const String & name)
         || name == "add_minmax_index_for_temporal_columns"
         || name == "add_minmax_index_for_block_number_column"
         || name == "add_minmax_index_for_block_offset_column"
+        || name == "assign_kafka_offsets"
         || name == "table_disk"
         || name == "leader_election"
         || name == "leader_election_heartbeat_interval"
