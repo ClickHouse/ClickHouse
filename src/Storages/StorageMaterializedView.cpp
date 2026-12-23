@@ -60,6 +60,8 @@
 #include <Core/UUID.h>
 
 #include <Backups/BackupEntriesCollector.h>
+#include <Backups/RestorerFromBackup.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 
 #if CLICKHOUSE_CLOUD
 #include <Interpreters/SharedCatalogIntentions.h>
@@ -94,6 +96,7 @@ namespace MergeTreeSetting
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
+    extern const int CANNOT_RESTORE_TABLE;
     extern const int NOT_IMPLEMENTED;
     extern const int INCORRECT_QUERY;
     extern const int QUERY_IS_NOT_SUPPORTED_IN_MATERIALIZED_VIEW;
@@ -1468,8 +1471,27 @@ void StorageMaterializedView::backupData(BackupEntriesCollector & backup_entries
 
 void StorageMaterializedView::restoreDataFromBackup(RestorerFromBackup & restorer, const String & data_path_in_backup, const std::optional<ASTs> & partitions)
 {
-    if (hasInnerTable() && fixed_uuid)
-        getTargetTable()->restoreDataFromBackup(restorer, data_path_in_backup, partitions);
+    if (!hasInnerTable() || !fixed_uuid)
+        return;
+
+    auto target = getTargetTable();
+    if (restorer.isTableDefinitionSameAsInBackup(*this))
+    {
+        /// A direct ALTER of the inner table can change how it merges restored values without changing the view definition.
+        const auto view_metadata = IStorage::getInMemoryMetadataPtr(restorer.getContext(), false);
+        const auto target_metadata = target->getInMemoryMetadataPtr(restorer.getContext(), false);
+        for (const auto & column : view_metadata->getColumns().getAllPhysical())
+        {
+            auto target_column = target_metadata->getColumns().tryGetPhysical(column.name);
+            if (target_column && !haveSameSimpleAggregateFunctions(column.type, target_column->type))
+                throw Exception(
+                    ErrorCodes::CANNOT_RESTORE_TABLE,
+                    "Column {} of the inner table has type {} with a different SimpleAggregateFunction than {} in the materialized view",
+                    backQuote(column.name), target_column->type->getName(), column.type->getName());
+        }
+    }
+
+    target->restoreDataFromBackup(restorer, data_path_in_backup, partitions);
 }
 
 void StorageMaterializedView::finalizeRestoreFromBackup()
