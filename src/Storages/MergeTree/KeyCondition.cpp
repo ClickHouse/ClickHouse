@@ -9033,7 +9033,7 @@ bool KeyCondition::mayClaimNestedNullOrNaN(const DataTypes & key_types) const
 {
     for (const auto & element : expandAtomGroups(rpn))
     {
-        if (!atomIsNullForNullArgument(element.function) || !atomMayClaimNestedNullOrNaN(element))
+        if (!atomIsNullForNullArgument(element) || !atomMayClaimNestedNullOrNaN(element))
             continue;
 
         for (size_t key_column : element.key_columns)
