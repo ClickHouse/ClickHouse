@@ -2100,8 +2100,21 @@ private:
     /// `sorting_below` is the step directly below the limit, when it is a sort.
     Relation exportLimit(const LimitStep & limit, Relation input, const SortingStep * sorting_below)
     {
+        /// A limit `WITH TIES` is a node of its own: it has the columns to compare, and the plan can have steps
+        /// between it and the sort.
         if (limit.withTies())
-            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Plan document: a limit `WITH TIES` has no form in a plan document");
+        {
+            Names sorted_by;
+            for (const auto & element : limit.getTiesDescription())
+                sorted_by.push_back(sortElementText(element, input));
+
+            auto & node = addNode(NodeKind::Limit, "limit", {input.node});
+            node.limit = limit.getLimit();
+            node.offset = limit.getOffset();
+            node.with_ties = true;
+            node.sort_by = std::move(sorted_by);
+            return Relation{.node = document.nodes.size() - 1, .columns = input.columns};
+        }
 
         /// A `sort` node with a limit returns the first rows only, so the same limit above it changes nothing.
         auto & input_node = document.nodes[input.node];

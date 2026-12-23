@@ -44,11 +44,13 @@
 #include <Processors/QueryPlan/CubeStep.h>
 #include <Processors/QueryPlan/DistinctStep.h>
 #include <Processors/QueryPlan/LimitByStep.h>
+#include <Processors/QueryPlan/LimitStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FillingStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/JoinStepLogical.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
+#include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <Processors/QueryPlan/Optimizations/optimizePrewhere.h>
 #include <Processors/QueryPlan/RollupStep.h>
 #include <Processors/QueryPlan/SortingStep.h>
@@ -1424,6 +1426,9 @@ private:
     QueryPlan importLimit(size_t index)
     {
         const auto & node = document.nodes[index];
+        if (node.with_ties)
+            return importLimitWithTies(index);
+
         auto input = importNode(node.inputs.front());
         String select = fmt::format("SELECT {} FROM {}", backQuotedColumns(input.getCurrentHeader()->getNames()), inputTableName(0));
         select += node.limit ? fmt::format(" LIMIT {} OFFSET {}", *node.limit, node.offset) : fmt::format(" OFFSET {}", node.offset);
@@ -1439,6 +1444,38 @@ private:
                 throw Exception(ErrorCodes::BAD_ARGUMENTS,
                     "Plan document: '{}' in the field '{}' of the node '{}' is not a column of its input. The input has: {}",
                     column, field, node.id, fmt::join(input_header.getNames(), ", "));
+    }
+
+    /// The step is the one that the planner makes for `LIMIT ... WITH TIES`. For a query, the optimization that moves
+    /// limits down then tells the sort below that it only needs the first rows and the rows equal to the last of them.
+    /// The plan of a document does not get that optimization, so this does the same for the sort of that order.
+    QueryPlan importLimitWithTies(size_t index)
+    {
+        const auto & node = document.nodes[index];
+        auto plan = importNode(node.inputs.front());
+        const auto & header = plan.getCurrentHeader();
+
+        auto order = orderOfSortedBy(node);
+        Names columns_of_order;
+        for (const auto & element : order)
+            columns_of_order.push_back(element.column_name);
+        checkAreColumnsOfInput(columns_of_order, node, "sorted_by", *header);
+
+        auto step = std::make_unique<LimitStep>(
+            header, *node.limit, node.offset, /*always_read_till_end_=*/ false, /*with_ties_=*/ true, std::move(order));
+        const auto & limit = *step;
+        shape->owner_of_step.emplace(step.get(), index);
+        plan.addStep(std::move(step));
+
+        auto order_below = limit.getTiesDescription();
+        auto * node_below = plan.getRootNode()->children.front();
+        if (QueryPlanOptimizations::peelPassThroughExpressions(node_below, order_below))
+        {
+            auto * sorting = typeid_cast<SortingStep *>(node_below->step.get());
+            if (sorting && sorting->getSortDescription() == order_below)
+                sorting->setLimitWithTies(limit.getLimitForSorting());
+        }
+        return plan;
     }
 
     /// The step is the one that the planner makes for `LIMIT BY`. The order of `sorted_by` goes to the step as the

@@ -255,6 +255,8 @@ PlanDocument::Node parseNode(FieldReader & reader, const String & what, NodeRefe
                 node.limit = reader.getUInt64("limit");
             if (reader.has("offset"))
                 node.offset = reader.getUInt64("offset");
+            node.with_ties = reader.getBoolOr("with_ties", false);
+            node.sort_by = reader.getStringsOrEmpty("sorted_by");
             break;
         case NodeKind::LimitBy:
             node.keys = reader.getStrings("by");
@@ -346,6 +348,14 @@ void checkNodeFields(const PlanDocument::Node & node)
     if (node.kind == NodeKind::Sort && node.offset != 0 && (!node.limit || node.phase != PlanDocument::Phase::Single))
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
             "Plan document: the sort node '{}' has an offset, so it must have a limit and no phase", node.id);
+    /// The rows that are equal to the last row are counted from a limit, and `sorted_by` has the columns to compare.
+    if (node.kind == NodeKind::Limit && node.with_ties && (!node.limit || node.sort_by.empty()))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "Plan document: the limit node '{}' has the field 'with_ties', so it must have the fields 'limit' and 'sorted_by'",
+            node.id);
+    if (node.kind == NodeKind::Limit && !node.with_ties && !node.sort_by.empty())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "Plan document: the limit node '{}' has the field 'sorted_by', which only a limit with 'with_ties' can have", node.id);
 
     if (node.kind == NodeKind::Exchange)
     {
@@ -683,6 +693,11 @@ void writeNode(const PlanDocument & document, const PlanDocument::Node & node, W
                 writer.field("limit", *node.limit);
             if (node.offset != 0)
                 writer.field("offset", node.offset);
+            if (node.with_ties)
+            {
+                writer.flag("with_ties");
+                writer.field("sorted_by", node.sort_by);
+            }
             break;
         case NodeKind::LimitBy:
             writer.field("by", node.keys);

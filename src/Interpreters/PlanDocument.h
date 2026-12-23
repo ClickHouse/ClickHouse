@@ -93,6 +93,13 @@ namespace DB
 ///
 ///   {"id": "l", "op": "limit_by", "input": "s", "by": ["city"], "limit": 2, "sorted_by": ["score DESC"]}
 ///
+/// A `limit` node with `"with_ties": true` is `LIMIT ... WITH TIES`: after its last row it also returns the next rows
+/// of its input that are equal to that row in the columns of `sorted_by`. `sorted_by` gives the order that the rows of
+/// its input have, and the server does not compare it with the order that the rows really have, as for `limit_by`.
+/// A `sort` node below then only keeps the rows that the limit can return.
+///
+///   {"id": "l", "op": "limit", "input": "s", "limit": 3, "with_ties": true, "sorted_by": ["score DESC"]}
+///
 /// An `array_join` node is `ARRAY JOIN`: it returns one row for each element of the arrays in `columns`, and these
 /// columns then have the elements. The other columns repeat their values. With `"left": true` a row with empty arrays
 /// gives one row with default values, as `LEFT ARRAY JOIN` does.
@@ -216,7 +223,8 @@ struct PlanDocument
 
         /// `sort`: the elements of `ORDER BY`. `window`: the elements of `ORDER BY` of the window. A gather `exchange`:
         /// the order that the rows of each node of the cluster have and that the exchange keeps, when it has one.
-        /// `limit_by`: the order of the rows of its input, which the node keeps.
+        /// `limit_by`: the order of the rows of its input, which the node keeps. `limit` with `with_ties`: the order of
+        /// the rows of its input.
         Names sort_by;
         /// `window`: the frame as in SQL, such as `ROWS BETWEEN 1 PRECEDING AND CURRENT ROW`. Empty for the default frame.
         String frame;
@@ -225,6 +233,8 @@ struct PlanDocument
         /// same for the rows of each value of its columns.
         std::optional<UInt64> limit;
         UInt64 offset = 0;
+        /// `limit`: after its last row the node also returns the rows that are equal to it in the columns of `sort_by`.
+        bool with_ties = false;
 
         ExchangeKind exchange_kind = ExchangeKind::Gather;
     };
