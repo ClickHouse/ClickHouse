@@ -28,7 +28,7 @@ namespace DB::ErrorCodes
 namespace
 {
 
-/// Counts syncs. Once armed, blocks the next sync until a file grows by `grow_by` bytes (5 s at most).
+/// Counts syncs. Once armed, blocks the next sync until a file grows by `grow_by` bytes (30 s at most).
 class SyncHook
 {
 public:
@@ -37,6 +37,7 @@ public:
         std::lock_guard guard(mutex);
         armed = true;
         blocked = false;
+        reached_target = false;
         syncs = 0;
         watched_path = std::move(path);
         watched_growth = grow_by;
@@ -44,10 +45,16 @@ public:
         on_blocked = std::move(on_block);
     }
 
-    void waitUntilBlocked()
+    bool waitUntilBlocked()
     {
         std::unique_lock lock(mutex);
-        blocked_cv.wait(lock, [this] { return blocked; });
+        return blocked_cv.wait_for(lock, std::chrono::seconds(30), [this] { return blocked; });
+    }
+
+    bool reachedTarget()
+    {
+        std::lock_guard guard(mutex);
+        return reached_target;
     }
 
     size_t syncCount()
@@ -83,9 +90,15 @@ public:
         }
         blocked_cv.notify_all();
 
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
         while (fs::file_size(path) < target && std::chrono::steady_clock::now() < deadline)
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
+
+        const bool reached = fs::file_size(path) >= target;
+        {
+            std::lock_guard guard(mutex);
+            reached_target = reached;
+        }
 
         if (fail)
             throw DB::Exception(DB::ErrorCodes::CANNOT_FSYNC, "Injected sync failure");
@@ -96,6 +109,7 @@ private:
     std::condition_variable blocked_cv;
     bool armed = false;
     bool blocked = false;
+    bool reached_target = false;
     size_t syncs = 0;
     std::string watched_path;
     size_t watched_growth = 0;
@@ -286,13 +300,14 @@ TEST_F(PersistentRemovalQueueTest, ConcurrentEntriesShareOneSync)
     disk->sync_hook.arm(logPath(), 2 * entry_size, /*fail=*/false, [&] { keys_during_sync = keys(*queue); });
 
     std::thread first([&] { queue->submitForRemoval(blobs({"keyA"})); });
-    disk->sync_hook.waitUntilBlocked();
+    EXPECT_TRUE(disk->sync_hook.waitUntilBlocked());
     std::thread second([&] { queue->submitForRemoval(blobs({"keyB"})); });
     std::thread third([&] { queue->submitForRemoval(blobs({"keyC"})); });
     first.join();
     second.join();
     third.join();
 
+    EXPECT_TRUE(disk->sync_hook.reachedTarget());
     EXPECT_EQ(keys_during_sync, Keys{});
     EXPECT_EQ(disk->sync_hook.syncCount(), 2);
 
@@ -310,11 +325,12 @@ TEST_F(PersistentRemovalQueueTest, CompactionKeepsEntriesWrittenDuringASync)
     /// The sync of the REMOVED entry waits until the ADD entry is written, then the compaction runs.
     disk->sync_hook.arm(logPath(), entry_size);
     std::thread remover([&] { EXPECT_EQ(queue->markAsRemoved(blobs({"key0"})), 1); });
-    disk->sync_hook.waitUntilBlocked();
+    EXPECT_TRUE(disk->sync_hook.waitUntilBlocked());
     std::thread submitter([&] { queue->submitForRemoval(blobs({"key1"})); });
     remover.join();
     submitter.join();
 
+    EXPECT_TRUE(disk->sync_hook.reachedTarget());
     EXPECT_EQ(keys(*queue), (Keys{"key1"}));
     EXPECT_EQ(keys(*open()), (Keys{"key1"}));
 }
@@ -328,11 +344,12 @@ TEST_F(PersistentRemovalQueueTest, DuplicateEntriesKeepTheLogOrder)
     /// The log reads ADD, ADD, REMOVED for one blob.
     disk->sync_hook.arm(logPath(), entry_size);
     std::thread submitter([&] { queue->submitForRemoval(blobs({"key1"})); });
-    disk->sync_hook.waitUntilBlocked();
+    EXPECT_TRUE(disk->sync_hook.waitUntilBlocked());
     std::thread remover([&] { EXPECT_EQ(queue->markAsRemoved(blobs({"key1"})), 1); });
     submitter.join();
     remover.join();
 
+    EXPECT_TRUE(disk->sync_hook.reachedTarget());
     EXPECT_EQ(keys(*queue), Keys{});
     EXPECT_EQ(keys(*open()), Keys{});
 }
@@ -346,11 +363,12 @@ TEST_F(PersistentRemovalQueueTest, FailedSyncIsRepairedBeforePendingEntriesAreAc
     disk->sync_hook.arm(logPath(), entry_size, /*fail=*/true);
     const size_t rewrites_before = disk->rewrites;
     std::thread first([&] { queue->submitForRemoval(blobs({"keyA"})); });
-    disk->sync_hook.waitUntilBlocked();
+    EXPECT_TRUE(disk->sync_hook.waitUntilBlocked());
     std::thread second([&] { queue->submitForRemoval(blobs({"keyB"})); });
     first.join();
     second.join();
 
+    EXPECT_TRUE(disk->sync_hook.reachedTarget());
     EXPECT_EQ(disk->rewrites - rewrites_before, 1);
     EXPECT_EQ(keys(*queue), (Keys{"keyA", "keyB"}));
     EXPECT_EQ(keys(*open()), (Keys{"keyA", "keyB"}));

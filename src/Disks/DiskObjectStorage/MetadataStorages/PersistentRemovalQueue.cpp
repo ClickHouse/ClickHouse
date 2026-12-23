@@ -12,6 +12,7 @@
 
 #include <expected>
 #include <filesystem>
+#include <utility>
 #include <vector>
 
 namespace fs = std::filesystem;
@@ -85,7 +86,7 @@ void appendEntries(IDisk & disk, const std::string & log_path, EntryType entry_t
     buf->finalize();
 }
 
-void rewriteLog(IDisk & disk, const std::string & log_path, const std::vector<Entry> & entries)
+void rewriteLog(IDisk & disk, const std::string & log_path, const StoredObjects & queued, const std::vector<std::pair<EntryType, const StoredObjects *>> & unapplied)
 {
     const auto tmp_path = log_path + ".tmp";
 
@@ -94,8 +95,12 @@ void rewriteLog(IDisk & disk, const std::string & log_path, const std::vector<En
     UInt32 version = CURRENT_VERSION;
     writeBinaryLittleEndian(version, *buf);
 
-    for (const auto & entry : entries)
-        writeEntry(*buf, entry.type, entry.object);
+    for (const auto & blob : queued)
+        writeEntry(*buf, EntryType::ADD, blob);
+
+    for (const auto & [type, blobs] : unapplied)
+        for (const auto & blob : *blobs)
+            writeEntry(*buf, type, blob);
 
     buf->finalize();
     buf->sync();
@@ -367,16 +372,12 @@ void PersistentRemovalQueue::appendToLog(bool removed, const StoredObjects & blo
 
 void PersistentRemovalQueue::compactLog()
 {
-    std::vector<Entry> entries;
-    for (auto & blob : queue.takeFirst(0))
-        entries.push_back({EntryType::ADD, std::move(blob)});
-
     /// Entries written but not applied yet must survive the rewrite.
+    std::vector<std::pair<EntryType, const StoredObjects *>> unapplied;
     for (const PendingEntry * pending = pending_head; pending; pending = pending->next)
-        for (const auto & blob : *pending->blobs)
-            entries.push_back({pending->removed ? EntryType::REMOVED : EntryType::ADD, blob});
+        unapplied.emplace_back(pending->removed ? EntryType::REMOVED : EntryType::ADD, pending->blobs);
 
-    rewriteLog(*disk, log_path, entries);
+    rewriteLog(*disk, log_path, queue.takeFirst(0), unapplied);
     stale_entries = 0;
 }
 
