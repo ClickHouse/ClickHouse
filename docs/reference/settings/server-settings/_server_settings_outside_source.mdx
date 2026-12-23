@@ -1821,7 +1821,7 @@ Port for communicating with clients over PostgreSQL protocol.
 ## postgresql_mock_salt_secret {#postgresql_mock_salt_secret}
 The secret from which the PostgreSQL protocol derives the SCRAM-SHA-256 salt it shows for a user name that has no salt of its own.
 These are unknown names and users with another authentication method.
-So such a name cannot be told from a `scram_sha256_password` user.
+So such a name cannot be told from a `scram_sha256_password` user whose salt the server generated.
 
 Since version 27.1.
 

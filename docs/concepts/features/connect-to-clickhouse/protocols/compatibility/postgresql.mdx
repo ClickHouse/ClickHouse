@@ -151,4 +151,8 @@ Example configuration for user `user_with_sha256` with the password `abacaba`:
 A user defined in `users.xml` this way has no salt of its own, so the PostgreSQL protocol shows that this user name exists.
 To hide it, create the user with SQL, for example `CREATE USER user_with_sha256 IDENTIFIED WITH scram_sha256_password BY 'abacaba'`.
 
+The same holds for a user created with `scram_sha256_hash ... SALT` whose salt is not 64 uppercase hexadecimal characters, such as a verifier copied from PostgreSQL.
+The protocol sends that salt as it is, while a name that has no salt of its own always gets 64 uppercase hexadecimal characters.
+To hide such a user, set its password again with `ALTER USER ... IDENTIFIED WITH scram_sha256_password BY '...'`, which generates a salt.
+
 View the [PostgreSQL docs](https://jdbc.postgresql.org/documentation/head/ssl-client.html) for more details on their SSL settings.
