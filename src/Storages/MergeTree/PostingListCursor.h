@@ -1,6 +1,6 @@
 #pragma once
 
-#include <absl/container/flat_hash_map.h>
+#include <Common/AbslFlatHashMap.h>
 #include <base/defines.h>
 #include <base/types.h>
 #include <Storages/MergeTree/PostingListBlockCodec.h>
@@ -156,8 +156,8 @@ private:
     /// without decoding block data yet. No-op for shared-array cursors, which already hold the array.
     void prepareSegment(size_t segment_idx);
 
-    /// Reads and parses one compressed segment from `stream` into an immutable `PostingListSegment`.
-    /// Invoked on a cache miss (or directly when no posting cache is available).
+    /// Reads and parses one compressed segment from `stream` into an immutable `PostingListSegment`, checking only the segment
+    /// itself: `prepareSegment` compares it with the row range of the token. Invoked on a cache miss (or when there is no cache).
     PostingListSegment buildPostingSegment(size_t segment_idx);
 
     /// Advance to the first doc_id >= target within the current segment.
@@ -233,7 +233,7 @@ private:
 };
 
 using PostingListCursorPtr = std::shared_ptr<PostingListCursor>;
-using PostingListCursorMap = absl::flat_hash_map<std::string_view, PostingListCursorPtr>;
+using PostingListCursorMap = AbslFlatHashMap<std::string_view, PostingListCursorPtr>;
 
 /// Sorts the cursors for `lazyUnionPostingLists` by descending density, so the densest cursor fills the output first.
 void sortCursorsForUnion(std::vector<PostingListCursor *> & cursors);
