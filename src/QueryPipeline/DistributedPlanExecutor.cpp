@@ -18,6 +18,7 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <QueryPipeline/receiveExchangeStreams.h>
 #include <QueryPipeline/DistributedPlanExecutor.h>
+#include <QueryPipeline/DistributedPlanSpans.h>
 #include <QueryPipeline/DistributedQueryTemporaryFilesRemover.h>
 #include <QueryPipeline/RemoteTaskDispatcher.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/CascadesParams.h>
@@ -52,7 +53,6 @@
 #include <IO/WriteBufferFromFileBase.h>
 #include <IO/ReadBufferFromString.h>
 #include <Server/DistributedQuery/StreamingExchangeLookup.h>
-#include <Server/DistributedQuery/StreamingExchangeProtocol.h>
 #include <Processors/Transforms/MergeRuntimeFiltersTransform.h>
 #include <Interpreters/Cluster.h>
 #include <Access/ContextAccess.h>
@@ -86,11 +86,9 @@ namespace ProfileEvents
 namespace DB
 {
 
-/// The comment at `MAX_TRANSPORTED_RUNTIME_FILTER_STATE_BYTES` explains why the two limits are equal.
-static_assert(MAX_TRANSPORTED_RUNTIME_FILTER_STATE_BYTES == StreamingExchangeProtocol::MAX_DATA_PACKET_BODY_BYTES);
-
 namespace Setting
 {
+    extern const SettingsNonZeroUInt64 distributed_plan_exchange_max_packet_bytes;
     extern const SettingsBool distributed_plan_execute_locally;
     extern const SettingsBool enable_join_runtime_filters_index_analysis;
     extern const SettingsUInt64 distributed_plan_workers_num;
@@ -120,6 +118,16 @@ namespace FailPoints
     extern const char distributed_plan_record_failure_while_starting_tasks[];
     extern const char distributed_plan_local_start_stage_fails_after_first_task[];
     extern const char distributed_plan_runtime_filter_receive_branch_fails_before_connect[];
+}
+
+/// The payloads that the `worker_payload_builders` of `stage` build for `tasks`, the tasks of the stage on one worker.
+/// Called only for a stage that has builders.
+static WorkerPayloadsPtr buildWorkerPayloads(const DistributedQueryStage & stage, const VectorWithMemoryTracking<const DistributedQueryTask *> & tasks)
+{
+    auto payloads = std::make_shared<WorkerPayloads>();
+    for (const auto & builder : stage.worker_payload_builders)
+        builder->build(tasks, *payloads);
+    return payloads;
 }
 
 class TaskParameters : public IParameterLookup
@@ -273,7 +281,7 @@ public:
         std::lock_guard lock(mutex);
         cancelled = true;
         if (!reason)
-            reason = reason_;
+            reason = std::move(reason_);
         has_data.notify_all();
     }
 
@@ -438,7 +446,7 @@ private:
     {
     public:
         SinkFromInMemoryExchange(SharedHeader header_, InMemoryExchangePtr exchange_)
-            : ISink(header_)
+            : ISink(std::move(header_))
             , exchange(std::move(exchange_))
         {
         }
@@ -478,11 +486,12 @@ private:
         InMemoryExchangePtr exchange;
     };
 
+    /// Its rows are not counted as read: the producer task reports the rows it read.
     class SourceFromInMemoryExchange final : public ISource
     {
     public:
         SourceFromInMemoryExchange(SharedHeader header_, InMemoryExchangePtr exchange_)
-            : ISource(header_)
+            : ISource(std::move(header_), /*enable_auto_progress=*/ false)
             , exchange(std::move(exchange_))
         {
         }
@@ -598,9 +607,9 @@ public:
             .createSource(std::move(output_header), exchange_stream_id, output_is_serialized, advisory);
     }
 
-    std::shared_ptr<IProcessor> createSerializer(SharedHeader input_header, const String & exchange_id) override
+    std::shared_ptr<IProcessor> createSerializer(SharedHeader input_header, const String & exchange_id, bool advisory) override
     {
-        return lookupFor(exchange_id).createSerializer(std::move(input_header), exchange_id);
+        return lookupFor(exchange_id).createSerializer(std::move(input_header), exchange_id, advisory);
     }
 
     std::shared_ptr<IProcessor> createDeserializer(SharedHeader output_header, const String & exchange_id) override
@@ -741,22 +750,14 @@ ExchangeLookupPtr createExchangeLookup(
     }
 
 #if defined(OS_LINUX) || defined(OS_DARWIN)
-    auto streaming_exchange_port = context->getConfigRef().getUInt("distributed_query.streaming_exchange_port", 0);
+    /// The listener starts at server startup, and only when both the port and a listen host are configured.
+    /// Reject here instead of connecting to a listener that never started.
+    const UInt16 streaming_exchange_port = context->getStreamingExchangeListenerPort();
     if (streaming_exchange_port == 0)
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-            "Streaming exchange requires `distributed_query.streaming_exchange_port` to be configured; "
-            "set the port, force `distributed_plan_force_exchange_kind = 'Persisted'`, or enable "
-            "`distributed_plan_execute_locally` for in-process testing");
-    if (streaming_exchange_port > 65535)
-        throw Exception(ErrorCodes::INVALID_CONFIG_PARAMETER,
-            "`distributed_query.streaming_exchange_port` must be in range 1..65535, got {}", streaming_exchange_port);
-
-    /// The listener starts only when a listen host is also configured, so streaming peers are
-    /// unreachable without one. Reject here instead of connecting to a listener that never started.
-    if (getMultipleValuesFromConfig(context->getConfigRef(), "distributed_query", "streaming_exchange_listen_host").empty())
-        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-            "Streaming exchange requires `distributed_query.streaming_exchange_listen_host` to be configured; "
-            "set it, force `distributed_plan_force_exchange_kind = 'Persisted'`, or enable "
+            "Streaming exchange requires `distributed_query.streaming_exchange_port` and "
+            "`distributed_query.streaming_exchange_listen_host` to be configured at server startup; "
+            "set them, force `distributed_plan_force_exchange_kind = 'Persisted'`, or enable "
             "`distributed_plan_execute_locally` for in-process testing");
 
     /// A task from an older initiator (version 1) ships no per-stream ports; fall back to this
@@ -764,13 +765,14 @@ ExchangeLookupPtr createExchangeLookup(
     ExchangeStreamSources sources_with_ports = exchange_stream_sources;
     for (auto & [stream, address] : sources_with_ports.stream_hosts)
         if (address.port == 0)
-            address.port = static_cast<UInt16>(streaming_exchange_port);
+            address.port = streaming_exchange_port;
 
     /// The auth token this node presents when opening an outbound exchange connection, taken from
     /// the query context (empty when connection authentication is not configured).
     auto streaming_exchanges = createStreamingExchangeLookup(
         query_id, ExchangeConnections::instance(), sources_with_ports, std::move(cancellation), /*auth_token=*/ String{},
         streamingExchangeCompressionCodec(context->getSettingsRef()),
+        streamingExchangeMaxPacketBytes(context->getSettingsRef()),
         context->getSettingsRef()[Setting::distributed_plan_exchange_max_held_state_packet_bytes]);
     return std::make_shared<AllKindsExchangeLookup>(exchanges_, persisted_exchanges, streaming_exchanges);
 #else
@@ -791,7 +793,7 @@ static String serializeQueryPlan(const QueryPlan & query_plan, const ContextPtr 
         settings[Setting::max_rows_to_transfer], settings[Setting::max_bytes_to_transfer], OverflowMode::THROW);
 
     WriteBufferFromOwnString out;
-    query_plan.serializeForDistributedTask(out, DBMS_QUERY_PLAN_SERIALIZATION_VERSION, sets_transfer_limits);
+    query_plan.serializeForDistributedTask(out, QueryPlanSerializationVersion(), sets_transfer_limits);
     return out.str();
 }
 
@@ -921,7 +923,8 @@ void doExecuteTask(const DistributedQueryTaskDescription & task_description, Obj
     auto logger = Poco::Logger::getShared("executeDistributedQuery");
 
     /// Disable the query condition cache: its per-worker state could make workers read inconsistent
-    /// data for the same fragment.
+    /// data for the same fragment. Skippable marks are instead collected into the query condition cache
+    /// delta installed on the context by the task executor, and shipped back to the coordinator.
     context->setSetting("use_query_condition_cache", false);
 
     Strings input_exchange_streams;
@@ -954,6 +957,7 @@ void doExecuteTask(const DistributedQueryTaskDescription & task_description, Obj
     auto pipeline_settings = BuildQueryPipelineSettings(context);
     pipeline_settings.temporary_file_lookup = temporary_files;
     pipeline_settings.parameter_lookup = std::make_shared<TaskParameters>(task.parameters);
+    pipeline_settings.worker_payloads = task_description.worker_payloads;
     pipeline_settings.exchange_lookup = createExchangeLookup(
         distributed_query_id,
         task_description.exchanges,
@@ -1105,7 +1109,7 @@ void doExecuteTask(const DistributedQueryTaskDescription & task_description, Obj
 /// from object-storage creation so it can be recomputed cheaply (e.g. for cleanup).
 static String getTemporaryFilesPath(const String & unique_temp_file_path, ContextPtr context)
 {
-    const auto & config = context->getConfigRef();
+    const auto & config = context->getConfigRefSlow();
     String config_prefix = "distributed_query.temporary_files_storage";
     if (config.has(config_prefix))
         return config.getString(config_prefix + ".endpoint_subpath") + unique_temp_file_path;
@@ -1118,7 +1122,7 @@ static String getTemporaryFilesPath(const String & unique_temp_file_path, Contex
 /// is shut down, and the storage can be S3.
 std::pair<ObjectStoragePtr, String> getObjectStorageForTemporaryFiles(const String & unique_temp_file_path, ContextPtr context)
 {
-    const auto & config = context->getConfigRef();
+    const auto & config = context->getConfigRefSlow();
     String config_prefix = "distributed_query.temporary_files_storage";
     String object_storage_path = getTemporaryFilesPath(unique_temp_file_path, context);
     if (!config.has(config_prefix))
@@ -1153,6 +1157,12 @@ static SettingsChanges getTaskSettingsChanges(const ContextPtr & context)
 
     if (!user_capped_max_threads)
         std::erase_if(changes, [](const SettingChange & change) { return change.name == "max_threads"; });
+
+    /// The sender and the receiver of a packet must use the same limit, also when a worker's profile
+    /// has another default.
+    std::erase_if(changes, [](const SettingChange & change) { return change.name == "distributed_plan_exchange_max_packet_bytes"; });
+    changes.emplace_back("distributed_plan_exchange_max_packet_bytes",
+        context->getSettingsRef()[Setting::distributed_plan_exchange_max_packet_bytes].value);
 
     /// A newer worker resets the defaults changed after this release, so it runs the task with this server's defaults. A
     /// `compatibility` of the user that is empty or newer than this release resets nothing there, so this release replaces it.
@@ -1224,6 +1234,7 @@ public:
     DistributedQueryPlanExecutorLocal(const UUID & unique_query_id_, const DistributedQueryPlan & distributed_query_plan_, ContextPtr context_, DistributedQueryCancellationPtr cancellation_, StageWakeupPtr stage_wakeup_)
         : DistributedQueryPlanExecutor(unique_query_id_, distributed_query_plan_, makeContextForLocalExecution(context_), std::move(cancellation_), std::move(stage_wakeup_))
     {
+        spans->setExecuteLocally(true);
     }
 
     ~DistributedQueryPlanExecutorLocal() override
@@ -1256,14 +1267,14 @@ protected:
         return new_context;
     }
 
-    std::future<void> startTask(const DistributedQueryTaskDescription & task_description, VectorWithMemoryTracking<std::thread> & threads)
+    std::future<void> startTask(const DistributedQueryTaskDescription & task_description, VectorWithMemoryTracking<std::thread> & threads, const String & stage_name)
     {
         std::promise<void> task_promise;
         std::future<void> future = task_promise.get_future();
 
         /// A raw thread inherits no tracing context (unlike a `ThreadPool` job), so hand the initiator's context over explicitly.
         threads.emplace_back([promise = std::move(task_promise), query_id = unique_query_id, task_description, ctx = context, cancellation = this->cancellation, stage_wakeup = this->stage_wakeup,
-            parent_trace_context = OpenTelemetry::CurrentContext()]() mutable
+            parent_trace_context = OpenTelemetry::CurrentContext(), stage_name, stage_progress = spans->getStageProgress()]() mutable
         {
             ThreadStatus thread_status;
             /// A guard, not a `TracingContextHolder`: the holder would log a span of its own for this
@@ -1276,6 +1287,10 @@ protected:
             try
             {
                 executeTask(query_id, task_description, ctx, cancellation);
+                /// Before the promise is fulfilled, so the stage's end is known once `waitForStage` sees it done.
+                /// A cancelled task returns without an exception too, but it did not finish its work.
+                if (stage_progress && !cancellation->isCancelled())
+                    stage_progress->taskSucceeded(stage_name);
                 promise.set_value();
             }
             catch (...)
@@ -1297,6 +1312,16 @@ protected:
         task_description.serialized_query_plan = std::make_shared<const String>(serializeQueryPlan(stage.query_plan_fragment, context));
         task_description.exchanges = distributed_query_plan.exchange_descriptions; /// TODO: add only exchanges for this stage
 
+        /// All tasks run in this process, as on one worker, so they share one set of payloads.
+        if (!stage.worker_payload_builders.empty())
+        {
+            VectorWithMemoryTracking<const DistributedQueryTask *> task_pointers;
+            task_pointers.reserve(stage.tasks.size());
+            for (const auto & task : stage.tasks)
+                task_pointers.push_back(&task);
+            task_description.worker_payloads = buildWorkerPayloads(stage, task_pointers);
+        }
+
         /// Owned by the members before the first thread starts, so `cleanup` joins it if anything below throws.
         auto & started_tasks = stage_tasks[stage_name];
         auto & started_threads = stage_threads[stage_name];
@@ -1306,7 +1331,7 @@ protected:
         for (const auto & task : stage.tasks)
         {
             task_description.task = task;
-            started_tasks.emplace_back(startTask(task_description, started_threads).share());
+            started_tasks.emplace_back(startTask(task_description, started_threads, stage_name).share());
             /// Fails the stage once its first task has started (05407).
             fiu_do_on(FailPoints::distributed_plan_local_start_stage_fails_after_first_task,
             {
@@ -1401,7 +1426,7 @@ static WorkerAddress resolveWorkerAddress(
     WorkerAddress address;
     address.host = host;
 
-    auto server_level_exchange_port = context->getConfigRef().getUInt("distributed_query.streaming_exchange_port", 0);
+    auto server_level_exchange_port = context->getConfigRefSlow().getUInt("distributed_query.streaming_exchange_port", 0);
     /// Reject out-of-range values instead of silently narrowing them to a different or unset port.
     if (server_level_exchange_port > 65535)
         throw Exception(ErrorCodes::INVALID_CONFIG_PARAMETER,
@@ -1414,7 +1439,7 @@ static WorkerAddress resolveWorkerAddress(
     /// getInterserverIOAddress throws when unconfigured, so an explicit per-node port avoids it).
     UInt64 dispatch_port = cluster_stateless_worker_port;
     if (dispatch_port == 0)
-        dispatch_port = context->getConfigRef().getUInt("stateless_worker_client.port", 0);
+        dispatch_port = context->getConfigRefSlow().getUInt("stateless_worker_client.port", 0);
     if (dispatch_port == 0)
         dispatch_port = context->getInterserverIOAddress().second;
     if (dispatch_port == 0 || dispatch_port > 65535)
@@ -1453,7 +1478,7 @@ size_t getCascadesPlanningNodeCount(ContextPtr context)
     /// With the client disabled the default cluster plans no distributed nodes, but an explicitly named
     /// cluster cannot be served, so reject it instead of silently running locally.
     const String worker_cluster = settings[Setting::distributed_plan_worker_cluster];
-    if (!context->getConfigRef().getBool("stateless_worker_client.enabled", false))
+    if (!context->getConfigRefSlow().getBool("stateless_worker_client.enabled", false))
     {
         if (!worker_cluster.empty())
             throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
@@ -1526,7 +1551,7 @@ public:
         chassert(task_to_host_map);
         dispatcher.emplace(unique_query_id, task_to_host_map->getWorkerAddresses(), logicalQueryId(context->getClientInfo()),
             distributed_query_plan.exchange_descriptions, /// TODO: add only exchanges for this stage
-            getTaskSettingsChanges(context), context, cancellation, stage_wakeup, logger);
+            getTaskSettingsChanges(context), context, cancellation, stage_wakeup, logger, spans->getStageProgress());
         QueryStatusPtr query_status = context->getProcessListElement();
         Strings worker_hosts;
         for (const auto & worker : task_to_host_map->getWorkerAddresses())
@@ -1536,6 +1561,8 @@ public:
         for (const auto & [task_id, worker_index] : task_to_host_map->getTaskWorkerIndices())
             distinct_hosts.insert(task_to_host_map->getWorkerAddresses()[worker_index].host);
         ProfileEvents::increment(ProfileEvents::DistributedPlanHostsUsed, distinct_hosts.size());
+
+        spans->setExecuteLocally(false, distinct_hosts.size());
     }
 
     void cleanup() override
@@ -1605,6 +1632,19 @@ protected:
             batch_stage.serialized_query_plan = serialized_query_plan;
             batch_stage.tasks.push_back({task, getExchangeStreamSources(task)});
         }
+
+        /// Each worker gets what the tasks of the stage share there, built from its tasks.
+        if (!stage.worker_payload_builders.empty())
+        {
+            for (auto & [worker_index, batch_stage] : stage_per_worker)
+            {
+                VectorWithMemoryTracking<const DistributedQueryTask *> tasks;
+                tasks.reserve(batch_stage.tasks.size());
+                for (const auto & batch_task : batch_stage.tasks)
+                    tasks.push_back(&batch_task.task);
+                batch_stage.worker_payloads = buildWorkerPayloads(stage, tasks);
+            }
+        }
         return stage_per_worker;
     }
 
@@ -1612,6 +1652,7 @@ protected:
     {
         dispatcher->flush();
     }
+
 
     TaskToHostMapPtr task_to_host_map;
     /// Set in the constructor, once the map is checked.
@@ -1642,7 +1683,7 @@ void DistributedQueryCancellation::cancel()
     notifyStageWakeup(cancelled_wakeup);
 }
 
-bool DistributedQueryCancellation::recordException(std::exception_ptr exception)
+bool DistributedQueryCancellation::recordException(const std::exception_ptr & exception)
 {
     const FailureRank rank = rankOf(getExceptionErrorCode(exception));
     bool driving_source_reports = false;
@@ -1729,7 +1770,27 @@ DistributedQueryPlanExecutor::DistributedQueryPlanExecutor(const UUID & unique_q
     , cancellation(std::move(cancellation_))
     , stage_wakeup(std::move(stage_wakeup_))
     , logger(getLogger("DistributedQueryPlanExecutor"))
+    , spans(std::make_unique<DistributedPlanSpans>(unique_query_id, logicalQueryId(context->getClientInfo()), distributed_query_plan, cancellation))
 {
+}
+
+DistributedQueryPlanExecutor::~DistributedQueryPlanExecutor() = default;
+
+void DistributedQueryPlanExecutor::stop()
+{
+    /// Before `cleanup`: it cancels the tasks still running, and a cancelled task can end without an
+    /// exception, so afterwards a stage that finished cannot be told from one that was cancelled.
+    spans->finishSucceededStages();
+    /// After `cleanup`: it can record the failure that the execution span reports. A failure recorded after
+    /// this, e.g. by the reader of the result, is a consequence of the stop and is not on the span.
+    SCOPE_EXIT(spans->finish());
+    cleanup();
+}
+
+void DistributedQueryPlanExecutor::finishSpans() noexcept
+{
+    spans->finishSucceededStages();
+    spans->finish();
 }
 
 void DistributedQueryPlanExecutor::checkCancelled() const
@@ -1780,6 +1841,7 @@ void DistributedQueryPlanExecutor::startStageWithDependencies(const String & sta
         {
             while (!waitForStage(dependency, /*timeout_ms=*/ 100))
                 checkCancelled();
+            spans->stageFinished(dependency);
         }
     }
 
@@ -1789,7 +1851,12 @@ void DistributedQueryPlanExecutor::startStageWithDependencies(const String & sta
         "PLAN:\n{}\nTASKS: {}\n"
         "==========================================================================",
         stage_name, dumpQueryPlan(stage.query_plan_fragment), stage.tasks.size());
-    startStage(stage_name, stage);
+    {
+        /// In-process tasks inherit their stage span. Remote tasks are queued here and dispatched
+        /// outside this guard, because one batch can contain tasks from several stages.
+        const auto stage_span_scope = spans->startStage(stage_name, stage);
+        startStage(stage_name, stage);
+    }
     executed_stages.insert(stage_name);
 
     /// The consumer is running now and can accept connections, so start its streaming producers.
@@ -1800,6 +1867,10 @@ void DistributedQueryPlanExecutor::startStageWithDependencies(const String & sta
 void DistributedQueryPlanExecutor::start()
 {
     LOG_DEBUG(logger, "Starting distributed query, unique id: {}", toString(unique_query_id));
+
+    /// Stage spans and remote batch requests descend from the execution span.
+    /// In-process task threads inherit their respective stage spans.
+    const auto execution_span_scope = spans->executionScope();
 
     /// Start from the root stages (those no other stage depends on) so the recursion can start each
     /// consumer before its streaming producers. Entering at an arbitrary stage could start a producer
@@ -1840,10 +1911,14 @@ bool DistributedQueryPlanExecutor::execute(UInt64 poll_timeout_ms)
             return false;
 
         LOG_DEBUG(logger, "Stage '{}' finished", stage_name);
+        spans->stageFinished(stage_name);
         running_stages.pop_front();
         poll_timeout_ms = 0;
     }
 
+    /// Every stage ended without a failure (`waitForStage` throws on one): the distributed
+    /// execution is complete, whatever happens to the result afterwards.
+    spans->executionSucceeded();
     return true;
 }
 
@@ -1874,7 +1949,7 @@ void cancelDistributedQueryInMemoryExchanges(const UUID & unique_query_id, std::
 {
     /// Must not fail on the memory limit: it unblocks the task threads that are joined next.
     LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
-    InMemoryExchanges::instance()->cancelQuery(toString(unique_query_id), failure);
+    InMemoryExchanges::instance()->cancelQuery(toString(unique_query_id), std::move(failure));
 }
 
 }

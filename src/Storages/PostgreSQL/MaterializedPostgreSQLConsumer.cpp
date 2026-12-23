@@ -77,7 +77,7 @@ MaterializedPostgreSQLConsumer::MaterializedPostgreSQLConsumer(
     const size_t max_block_size_,
     bool schema_as_a_part_of_table_name_,
     bool coordinated_,
-    StorageInfos storages_info_,
+    const StorageInfos & storages_info_,
     const String & name_for_logger,
     std::function<void(const String &)> verify_source_)
     : log(getLogger("PostgreSQLReplicaConsumer(" + name_for_logger + ")"))
@@ -933,6 +933,9 @@ void MaterializedPostgreSQLConsumer::processReplicationMessage(const char * repl
             /// with the snapshot LSN of a table. The LSN of an individual change must not be used for that:
             /// a transaction that was still running at `S` has changes below `S` that are not in the snapshot.
             transaction_final_lsn_value = readInt64(replication_message, pos, size);
+            /// It is also the `_version` of the changes of the transaction: transactions are streamed in commit
+            /// order, but a change's own LSN can be lower than a change of a transaction that committed earlier.
+            lsn_value = static_cast<UInt64>(transaction_final_lsn_value);
             readInt64(replication_message, pos, size); /// Int64 transaction commit timestamp
             break;
         }
@@ -1569,7 +1572,7 @@ void MaterializedPostgreSQLConsumer::markTableAsSkipped(
 }
 
 void MaterializedPostgreSQLConsumer::addNested(
-    const String & postgres_table_name, StorageInfo nested_storage_info, const String & table_start_lsn)
+    const String & postgres_table_name, const StorageInfo & nested_storage_info, const String & table_start_lsn)
 {
     chassert(!storages.contains(postgres_table_name));
     storages.emplace(postgres_table_name, StorageData(nested_storage_info, log));
@@ -1598,7 +1601,7 @@ void MaterializedPostgreSQLConsumer::addNested(
     waiting_list[postgres_table_name] = WaitingTable{.start_lsn = table_start_lsn};
 }
 
-void MaterializedPostgreSQLConsumer::updateNested(const String & table_name, StorageInfo nested_storage_info, Int32 table_id, const String & table_start_lsn)
+void MaterializedPostgreSQLConsumer::updateNested(const String & table_name, const StorageInfo & nested_storage_info, Int32 table_id, const String & table_start_lsn)
 {
     chassert(!storages.contains(table_name));
     storages.emplace(table_name, StorageData(nested_storage_info, log));
@@ -1697,7 +1700,6 @@ bool MaterializedPostgreSQLConsumer::consume()
 
             slot_empty = false;
             current_lsn = (*row)[0];
-            lsn_value = getLSNValue(current_lsn);
 
             try
             {

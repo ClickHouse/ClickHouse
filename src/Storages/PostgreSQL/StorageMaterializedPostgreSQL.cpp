@@ -559,6 +559,23 @@ void StorageMaterializedPostgreSQL::checkTableCanBeDropped(ContextPtr /* query_c
 }
 
 
+StorageID StorageMaterializedPostgreSQL::pinNestedTableIdForDrop()
+{
+    /// The nested table can be known only by its name (an attached table that has not been started yet). A drop
+    /// that fails keeps this table, and another table can take the name of the nested table afterwards, so pin the
+    /// nested table by its UUID: a later drop or shutdown of this table must not drop or shut down that other table.
+    /// Under the DDL guard of the nested table's name, the check of its UUID and the drop by name see the same table.
+    auto nested = tryGetNested();
+    if (!nested)
+        return StorageID::createEmpty();
+
+    auto nested_id = nested->getStorageID();
+    std::lock_guard lock(nested_table_id_mutex);
+    nested_table_id = nested_id;
+    return nested_id;
+}
+
+
 void StorageMaterializedPostgreSQL::dropInnerTableIfAny(bool sync, ContextPtr local_context)
 {
     /// If it is a table with database engine MaterializedPostgreSQL - return, because delition of
@@ -620,8 +637,9 @@ void StorageMaterializedPostgreSQL::dropInnerTableIfAny(bool sync, ContextPtr lo
             /// teardown above already runs now, so leaving the nested table's Keeper tree behind for
             /// `database_atomic_delay_before_drop_table_sec` would let a prompt CREATE on the same keeper path
             /// adopt a half-dead shared tree (a ghost replica and stale block deduplication hashes).
-            if (tryGetNested())
-                InterpreterDropQuery::executeDropQuery(ASTDropQuery::Kind::Drop, local_context, getNestedStorageID(), /* sync */ true, /* ignore_sync_setting */ true);
+            if (auto nested_table_to_drop = pinNestedTableIdForDrop())
+                InterpreterDropQuery::executeDropQuery(
+                    ASTDropQuery::Kind::Drop, local_context, nested_table_to_drop, /* sync */ true, /* ignore_sync_setting */ true, /* need_ddl_guard */ true);
 
             /// The local copy is gone: finalize the teardown authoritatively (drops this replica's registration
             /// for the non-last case; a no-op for the last case, whose registration was already removed above).
@@ -674,8 +692,9 @@ void StorageMaterializedPostgreSQL::dropInnerTableIfAny(bool sync, ContextPtr lo
                 "Injected failure while dropping the local nested table of a plain MaterializedPostgreSQL table");
         });
 
-        if (tryGetNested())
-            InterpreterDropQuery::executeDropQuery(ASTDropQuery::Kind::Drop, local_context, getNestedStorageID(), sync, /* ignore_sync_setting */ true);
+        if (auto nested_table_to_drop = pinNestedTableIdForDrop())
+            InterpreterDropQuery::executeDropQuery(
+                ASTDropQuery::Kind::Drop, local_context, nested_table_to_drop, sync, /* ignore_sync_setting */ true, /* need_ddl_guard */ true);
     }
     catch (...)
     {
@@ -722,6 +741,12 @@ bool StorageMaterializedPostgreSQL::needRewriteQueryWithFinal(const Names & colu
     /// lookup of the nested table would report.
     checkNestedAvailable(ErrorCodes::NOT_INITIALIZED, "read");
     return needRewriteQueryWithFinalForStorage(column_names, getNested());
+}
+
+
+NameSet StorageMaterializedPostgreSQL::getUnreadableColumns(const ContextPtr & /*query_context*/) const
+{
+    return {"_sign", "_version"};
 }
 
 
@@ -926,7 +951,7 @@ void StorageMaterializedPostgreSQL::restoreDataFromBackup(
 
 
 boost::intrusive_ptr<ASTColumnDeclaration> StorageMaterializedPostgreSQL::getMaterializedColumnsDeclaration(
-        String name, String type, UInt64 default_value)
+        String name, const String & type, UInt64 default_value)
 {
     auto column_declaration = make_intrusive<ASTColumnDeclaration>();
 

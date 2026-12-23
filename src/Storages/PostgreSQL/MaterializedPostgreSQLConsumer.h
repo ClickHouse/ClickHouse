@@ -100,7 +100,7 @@ public:
             size_t max_block_size_,
             bool schema_as_a_part_of_table_name_,
             bool coordinated_,
-            StorageInfos storages_,
+            const StorageInfos & storages_,
             const String & name_for_logger,
             std::function<void(const String &)> verify_source_ = {});
 
@@ -112,9 +112,9 @@ public:
 
     /// Called from reloadFromSnapshot by replication handler. This method is needed to move a table back into synchronization
     /// process if it was skipped due to schema changes.
-    void updateNested(const String & table_name, StorageInfo nested_storage_info, Int32 table_id, const String & table_start_lsn);
+    void updateNested(const String & table_name, const StorageInfo & nested_storage_info, Int32 table_id, const String & table_start_lsn);
 
-    void addNested(const String & postgres_table_name, StorageInfo nested_storage_info, const String & table_start_lsn);
+    void addNested(const String & postgres_table_name, const StorageInfo & nested_storage_info, const String & table_start_lsn);
 
     void removeNested(const String & postgres_table_name);
 
@@ -205,7 +205,7 @@ private:
 
     std::string current_lsn, final_lsn;
 
-    /// current_lsn converted from String to Int64 via getLSNValue().
+    /// `_version` of the changes of the current transaction: the LSN of its commit record, from the `Begin` message.
     UInt64 lsn_value;
 
     /// The final LSN (the position of the commit record) of the transaction being decoded, from its `Begin` message.
