@@ -216,7 +216,7 @@ private:
     /// `evict` handles the candidates of a key in chunks: one key lock hold per chunk.
     struct CheckedCandidate;
     using CandidatesChunk = VectorWithMemoryTracking<CheckedCandidate>;
-    static constexpr size_t max_candidates_chunk_size = 1000;
+    static constexpr size_t max_candidates_chunk_size = 100;
 
     /// Moves up to `max_candidates_chunk_size` candidates out of `key_candidates`:
     /// to `chunk`, or to `failed_key_candidates` if the check fails.
