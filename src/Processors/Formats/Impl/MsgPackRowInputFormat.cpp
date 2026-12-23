@@ -810,6 +810,13 @@ MsgPackSchemaReader::MsgPackSchemaReader(ReadBuffer & in_, const FormatSettings 
                         "input_format_msgpack_number_of_columns = {} is too large "
                         "(maximum: {})",
                         number_of_columns, DEFAULT_NATIVE_BINARY_MAX_NUM_COLUMNS);
+
+    /// The same check as after the first row, before the row is read.
+    const size_t number_of_column_names = splitColumnNames(format_settings_.column_names_for_schema_inference).size();
+    if (number_of_column_names != 0 && number_of_column_names != number_of_columns)
+        throw Exception(ErrorCodes::INCORRECT_DATA,
+                        "The number of column names {} differs with the number of types {}",
+                        number_of_column_names, number_of_columns);
 }
 
 DataTypePtr MsgPackSchemaReader::getDataType(const char *& pos, const char * end, size_t depth)
