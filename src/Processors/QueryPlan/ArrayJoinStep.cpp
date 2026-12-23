@@ -274,10 +274,9 @@ QueryPlanStepPtr ArrayJoinStep::deserialize(Deserialization & ctx)
 
     ArrayJoin array_join;
     array_join.is_left = is_left;
-    array_join.columns.resize(num_columns);
 
-    for (auto & column : array_join.columns)
-        readStringBinary(column, ctx.in);
+    for (size_t column_num = 0; column_num < num_columns; ++column_num)
+        readStringBinary(array_join.columns.emplace_back(), ctx.in);
 
     auto step = std::make_unique<ArrayJoinStep>(
         ctx.input_headers.front(),

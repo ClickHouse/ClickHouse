@@ -199,9 +199,9 @@ inline void readIPv6Binary(IPv6 & ip, ReadBuffer & buf)
     buf.readStrict(reinterpret_cast<char*>(&ip.toUnderType()), size);
 }
 
-/// The element count is read from `buf` and the vector is resized to it before the elements are
-/// read, so where the count comes from an untrusted peer, pass a `max_size` that the data can
-/// plausibly have instead of relying on the default. `max_element_size` bounds the size of a `String` element.
+/// The element count is read from `buf`. A vector of `String` grows as its elements arrive, any other vector
+/// is resized to the count first, so where the count comes from an untrusted peer, pass a `max_size` that the data
+/// can plausibly have instead of relying on the default. `max_element_size` bounds the size of a `String` element.
 template <StdVector V>
 void readVectorBinary(V & v, ReadBuffer & buf, size_t max_size = DEFAULT_MAX_STRING_SIZE, size_t max_element_size = DEFAULT_MAX_STRING_SIZE)
 {
@@ -214,17 +214,23 @@ void readVectorBinary(V & v, ReadBuffer & buf, size_t max_size = DEFAULT_MAX_STR
         throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE,
                         "Too large array size (maximum: {})", max_size);
 
-    v.resize(size);
-
-    /// std::vector<bool> is bit-packed and has no contiguous element storage, so it cannot use the bulk path.
-    if constexpr (is_trivially_serializable<T> && !std::is_same_v<T, bool>)
-        readNBytes(reinterpret_cast<char *>(v.data()), size * sizeof(T), buf);
-    else if constexpr (std::is_same_v<T, String>)
+    if constexpr (std::is_same_v<T, String>)
+    {
+        v.clear();
         for (size_t i = 0; i < size; ++i)
-            readStringBinary(v[i], buf, max_element_size);
+            readStringBinary(v.emplace_back(), buf, max_element_size);
+    }
     else
-        for (size_t i = 0; i < size; ++i)
-            readBinary(v[i], buf);
+    {
+        v.resize(size);
+
+        /// std::vector<bool> is bit-packed and has no contiguous element storage, so it cannot use the bulk path.
+        if constexpr (is_trivially_serializable<T> && !std::is_same_v<T, bool>)
+            readNBytes(reinterpret_cast<char *>(v.data()), size * sizeof(T), buf);
+        else
+            for (size_t i = 0; i < size; ++i)
+                readBinary(v[i], buf);
+    }
 }
 
 

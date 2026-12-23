@@ -97,9 +97,9 @@ void deserializeNames(Names & names, ReadBuffer & in)
 {
     size_t size = 0;
     readVarUInt(size, in);
-    names.resize(size);
+    names.clear();
     for (size_t i = 0; i < size; ++i)
-        readStringBinary(names[i], in);
+        readStringBinary(names.emplace_back(), in);
 }
 
 }
@@ -129,7 +129,6 @@ std::unique_ptr<IQueryPlanStep> ShuffleSendStep::deserialize(Deserialization & c
     size_t hash_cast_count = 0;
     readVarUInt(hash_cast_count, ctx.in);
     DataTypes hash_cast_types;
-    hash_cast_types.reserve(hash_cast_count);
     for (size_t i = 0; i < hash_cast_count; ++i)
     {
         String type_name;

@@ -443,9 +443,9 @@ QueryPlanStepPtr MergingAggregatedStep::deserialize(Deserialization & ctx)
 
     UInt64 num_keys = 0;
     readVarUInt(num_keys, ctx.in);
-    Names keys(num_keys);
-    for (auto & key : keys)
-        readStringBinary(key, ctx.in);
+    Names keys;
+    for (size_t key_num = 0; key_num < num_keys; ++key_num)
+        readStringBinary(keys.emplace_back(), ctx.in);
 
     GroupingSetsParamsList grouping_sets_params;
     if (has_grouping_sets)
@@ -457,10 +457,10 @@ QueryPlanStepPtr MergingAggregatedStep::deserialize(Deserialization & ctx)
             auto & grouping_set = grouping_sets_params.emplace_back();
             UInt64 num_used_keys = 0;
             readVarUInt(num_used_keys, ctx.in);
-            grouping_set.used_keys.resize(num_used_keys);
             NameSet used_keys_set;
-            for (auto & used_key : grouping_set.used_keys)
+            for (size_t key_num = 0; key_num < num_used_keys; ++key_num)
             {
+                auto & used_key = grouping_set.used_keys.emplace_back();
                 readStringBinary(used_key, ctx.in);
                 used_keys_set.insert(used_key);
             }

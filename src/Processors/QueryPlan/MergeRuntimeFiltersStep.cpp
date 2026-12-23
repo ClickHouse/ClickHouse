@@ -175,10 +175,11 @@ QueryPlanStepPtr MergeRuntimeFiltersStep::deserialize(Deserialization & ctx)
     readVarUInt(fan_in, ctx.in);
     size_t num_outputs = 0;
     readVarUInt(num_outputs, ctx.in);
-    VectorWithMemoryTracking<Output> outputs(num_outputs);
+    VectorWithMemoryTracking<Output> outputs;
     size_t parent_outputs = 0;
-    for (auto & output : outputs)
+    for (size_t output_num = 0; output_num < num_outputs; ++output_num)
     {
+        auto & output = outputs.emplace_back();
         readStringBinary(output.exchange_id, ctx.in);
         readVectorBinary(output.destination_buckets, ctx.in);
         if (output.exchange_id.empty())

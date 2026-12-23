@@ -341,16 +341,16 @@ deserializeWindowFunctions(ReadBuffer & in, const Block & input_header)
     UInt64 num_functions = 0;
     readVarUInt(num_functions, in);
 
-    VectorWithMemoryTracking<WindowFunctionDescription> window_functions(num_functions);
-    for (auto & func : window_functions)
+    VectorWithMemoryTracking<WindowFunctionDescription> window_functions;
+    for (size_t function_num = 0; function_num < num_functions; ++function_num)
     {
+        auto & func = window_functions.emplace_back();
         readStringBinary(func.column_name, in);
 
         UInt64 num_argument_names = 0;
         readVarUInt(num_argument_names, in);
-        func.argument_names.resize(num_argument_names);
-        for (auto & argument_name : func.argument_names)
-            readStringBinary(argument_name, in);
+        for (size_t argument_num = 0; argument_num < num_argument_names; ++argument_num)
+            readStringBinary(func.argument_names.emplace_back(), in);
 
         /// The plan may come from an untrusted client (TCPHandler::receiveQueryPlan). Derive the argument
         /// types from the actual input columns rather than trusting the wire: WindowTransform sizes its
@@ -373,9 +373,8 @@ deserializeWindowFunctions(ReadBuffer & in, const Block & input_header)
 
         UInt64 num_parameters = 0;
         readVarUInt(num_parameters, in);
-        func.function_parameters.resize(num_parameters);
-        for (auto & param : func.function_parameters)
-            param = readFieldBinary(in);
+        for (size_t param_num = 0; param_num < num_parameters; ++param_num)
+            func.function_parameters.push_back(readFieldBinary(in));
 
         if (WindowFunctionFactory::instance().isWindowFunctionName(function_name))
         {

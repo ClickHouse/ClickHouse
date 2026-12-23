@@ -8944,7 +8944,6 @@ std::unique_ptr<IQueryPlanStep> ReadFromMergeTree::deserialize(Deserialization &
     size_t num_columns = 0;
     readVarUInt(num_columns, ctx.in);
     Names column_names;
-    column_names.reserve(num_columns);
     for (size_t i = 0; i < num_columns; ++i)
     {
         String column_name;
