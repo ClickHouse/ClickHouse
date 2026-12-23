@@ -67,11 +67,12 @@ static SharedHeader checkHeaders(const SharedHeaders & input_headers, int error_
     return std::make_shared<const Block>(std::move(common));
 }
 
-UnionStep::UnionStep(SharedHeaders input_headers_, size_t max_threads_, bool allow_narrowing_)
+UnionStep::UnionStep(SharedHeaders input_headers_, size_t max_threads_, bool allow_narrowing_, int header_mismatch_error_code)
     : max_threads(max_threads_)
     , allow_narrowing(allow_narrowing_)
 {
-    updateInputHeaders(std::move(input_headers_));
+    input_headers = std::move(input_headers_);
+    output_header = checkHeaders(input_headers, header_mismatch_error_code);
 }
 
 void UnionStep::updateOutputHeader()
@@ -211,11 +212,8 @@ QueryPlanStepPtr UnionStep::deserialize(Deserialization & ctx)
 
     UInt8 flags = 0;
     readIntBinary(flags, ctx.in);
-
-    /// The constructor checks the same, but with `LOGICAL_ERROR`.
-    checkHeaders(ctx.input_headers, ctx.header_mismatch_error_code);
-
-    return std::make_unique<UnionStep>(ctx.input_headers, /*max_threads_=*/0, /*allow_narrowing_=*/flags & 1);
+    return std::make_unique<UnionStep>(
+        ctx.input_headers, /*max_threads_=*/0, /*allow_narrowing_=*/flags & 1, ctx.header_mismatch_error_code);
 }
 
 QueryPlanStepPtr UnionStep::clone() const

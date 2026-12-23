@@ -5,6 +5,11 @@
 namespace DB
 {
 
+namespace ErrorCodes
+{
+    extern const int LOGICAL_ERROR;
+}
+
 /// Unite several logical streams of data into single logical stream with specified structure.
 class UnionStep : public IQueryPlanStep
 {
@@ -21,7 +26,13 @@ public:
     /// memory-efficient distributed aggregation.
     /// The flag is part of the plan, so it is serialized, and every node that executes a shipped
     /// fragment narrows the same unions the node that built it decided to narrow.
-    explicit UnionStep(SharedHeaders input_headers_, size_t max_threads_ = 0, bool allow_narrowing_ = false);
+    /// Inputs with different headers throw `header_mismatch_error_code` here (e.g. `INCORRECT_DATA` for a plan from a
+    /// client); a later update of the inputs throws `LOGICAL_ERROR`.
+    explicit UnionStep(
+        SharedHeaders input_headers_,
+        size_t max_threads_ = 0,
+        bool allow_narrowing_ = false,
+        int header_mismatch_error_code = ErrorCodes::LOGICAL_ERROR);
 
     [[nodiscard]] String getName() const override { return "Union"; }
 

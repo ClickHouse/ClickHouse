@@ -6,13 +6,24 @@
 namespace DB
 {
 
+namespace ErrorCodes
+{
+    extern const int LOGICAL_ERROR;
+}
+
 class IntersectOrExceptStep : public IQueryPlanStep
 {
 public:
     using Operator = ASTSelectIntersectExceptQuery::Operator;
 
     /// max_threads is used to limit the number of threads for result pipeline.
-    IntersectOrExceptStep(SharedHeaders input_headers_, Operator operator_, size_t max_threads_ = 0);
+    /// Inputs with different headers throw `header_mismatch_error_code` here (e.g. `INCORRECT_DATA` for a plan from a
+    /// client); a later update of the inputs throws `LOGICAL_ERROR`.
+    IntersectOrExceptStep(
+        SharedHeaders input_headers_,
+        Operator operator_,
+        size_t max_threads_ = 0,
+        int header_mismatch_error_code = ErrorCodes::LOGICAL_ERROR);
 
     [[nodiscard]] String getName() const override { return "IntersectOrExcept"; }
 

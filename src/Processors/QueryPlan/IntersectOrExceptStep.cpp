@@ -71,11 +71,12 @@ static SharedHeader checkHeaders(const SharedHeaders & input_headers, int error_
 }
 
 IntersectOrExceptStep::IntersectOrExceptStep(
-    SharedHeaders input_headers_, Operator operator_, size_t max_threads_)
+    SharedHeaders input_headers_, Operator operator_, size_t max_threads_, int header_mismatch_error_code)
     : current_operator(operator_)
     , max_threads(max_threads_)
 {
-    updateInputHeaders(std::move(input_headers_));
+    input_headers = std::move(input_headers_);
+    output_header = checkHeaders(input_headers, header_mismatch_error_code);
 }
 
 void IntersectOrExceptStep::updateOutputHeader()
@@ -179,11 +180,8 @@ QueryPlanStepPtr IntersectOrExceptStep::deserialize(Deserialization & ctx)
     /// `UNKNOWN` is a member of the enum but not a valid operator, reject it too.
     if (!current_operator || *current_operator == Operator::UNKNOWN)
         throw Exception(ErrorCodes::INCORRECT_DATA, "Unexpected intersect/except operator value {}", static_cast<UInt32>(operator_value));
-
-    /// The constructor checks the same, but with `LOGICAL_ERROR`.
-    checkHeaders(ctx.input_headers, ctx.header_mismatch_error_code);
-
-    return std::make_unique<IntersectOrExceptStep>(ctx.input_headers, *current_operator, /*max_threads_=*/0);
+    return std::make_unique<IntersectOrExceptStep>(
+        ctx.input_headers, *current_operator, /*max_threads_=*/0, ctx.header_mismatch_error_code);
 }
 
 void registerIntersectOrExceptStep(QueryPlanStepRegistry & registry);
