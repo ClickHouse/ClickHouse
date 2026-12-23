@@ -17,8 +17,8 @@ SETTINGS group_by_use_nulls = 1;
 
 SELECT '--';
 
--- The matchers inside a deferred `APPLY` transformer register their `REPLACE` mappings in the other clauses:
--- in the body of a lambda and in the parameters of a function.
+-- The matchers inside a deferred `APPLY` transformer, in the body of a lambda and in the parameters of a function,
+-- are resolved in a child scope and do not rewrite the other clauses, as without `group_by_use_nulls`.
 SELECT * APPLY (x -> max(COLUMNS('c') REPLACE (100 - c AS c)))
 FROM (SELECT number AS c FROM numbers(3)) AS t
 GROUP BY GROUPING SETS ((t.c))

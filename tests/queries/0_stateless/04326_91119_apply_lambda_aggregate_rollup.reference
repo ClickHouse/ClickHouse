@@ -114,7 +114,20 @@ UInt8
 -- REPLACE name collides with a subquery-local column (wrong result before fix) ---
 1
 1
--- WITH FILL bound referencing a REPLACE column: sort expression rewrite is OK, FROM bound is not ---
+-- WITH FILL bound referencing a REPLACE column is rewritten too ---
+0	5
+0	5
+1	5
+2	0
+3	0
+4	0
+0	5
+1	5
+2	0
+3	0
+4	0
+\N	5
+4	0
 -- WITH FILL with constant bounds and a REPLACE sort key: both settings agree ---
 -5
 -4

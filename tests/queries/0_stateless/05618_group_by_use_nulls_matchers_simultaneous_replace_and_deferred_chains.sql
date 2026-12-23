@@ -17,7 +17,7 @@ SETTINGS group_by_use_nulls = 1, enable_positional_arguments = 0;
 
 SELECT '--';
 
--- A matcher at the root of the body of a deferred `APPLY` lambda rewrites `HAVING`, as without `group_by_use_nulls`.
+-- A matcher at the root of the body of a deferred `APPLY` lambda does not rewrite `HAVING`, as without `group_by_use_nulls`.
 SELECT * APPLY (x -> COLUMNS('c') REPLACE (100 - c AS c))
 FROM (SELECT number AS c FROM numbers(3)) AS t
 GROUP BY GROUPING SETS ((t.c))
@@ -36,7 +36,7 @@ SETTINGS group_by_use_nulls = 0;
 
 SELECT '--';
 
--- A nested matcher in a later `APPLY` of a chain that does not refer to the lambda argument is still expanded in advance.
+-- A nested matcher in a later `APPLY` of a chain that does not refer to the lambda argument does not rewrite `HAVING` either.
 SELECT * APPLY (x -> x + 1) APPLY (x -> max(COLUMNS('c') REPLACE (100 - c AS c)))
 FROM (SELECT number AS c FROM numbers(3)) AS t
 GROUP BY GROUPING SETS ((t.c))

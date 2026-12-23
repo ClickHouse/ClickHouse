@@ -149,16 +149,14 @@ SELECT * REPLACE (1 AS c) FROM (SELECT number AS c FROM numbers(2)) WHERE arrayM
 SELECT '-- REPLACE name collides with a subquery-local column (wrong result before fix) ---';
 SELECT * REPLACE (1 AS c) FROM (SELECT number AS c FROM numbers(1)) WHERE (SELECT max(c) FROM (SELECT number + 50 AS c FROM numbers(3))) = 52 GROUP BY GROUPING SETS ((), (c)) ORDER BY c NULLS LAST;
 
--- The deferred SELECT * REPLACE rewrite must be type-selective like the matcher-side
--- rewrite: descend only into function arguments / list elements / a SortNode's sort
--- expression / a window node's ORDER BY|PARTITION BY. In particular it must NOT rewrite
--- a SortNode's WITH FILL FROM/TO/STEP children. A generic getChildren() walk rewrote
--- those, so `ORDER BY ... WITH FILL ... c ...` referencing a REPLACE'd name behaved
+-- The deferred SELECT * REPLACE rewrite must walk the same children as the matcher-side
+-- rewrite, including a SortNode's WITH FILL FROM/TO/STEP children, otherwise
+-- `ORDER BY ... WITH FILL ... c ...` referencing a REPLACE'd name behaves
 -- differently under group_by_use_nulls (making the setting observable outside
--- nullability). Both settings must agree now (#91119).
-SELECT '-- WITH FILL bound referencing a REPLACE column: sort expression rewrite is OK, FROM bound is not ---';
-SELECT * REPLACE (5 AS c) FROM (SELECT number, 1 AS c FROM numbers(2)) GROUP BY GROUPING SETS ((number), ()) ORDER BY number WITH FILL FROM 0 TO c SETTINGS enable_positional_arguments = 0, group_by_use_nulls = 0; -- { serverError INVALID_WITH_FILL_EXPRESSION }
-SELECT * REPLACE (5 AS c) FROM (SELECT number, 1 AS c FROM numbers(2)) GROUP BY GROUPING SETS ((number), ()) ORDER BY number WITH FILL FROM 0 TO c SETTINGS enable_positional_arguments = 0, group_by_use_nulls = 1; -- { serverError INVALID_WITH_FILL_EXPRESSION }
+-- nullability). Both settings must agree (#91119).
+SELECT '-- WITH FILL bound referencing a REPLACE column is rewritten too ---';
+SELECT * REPLACE (5 AS c) FROM (SELECT number, 1 AS c FROM numbers(2)) GROUP BY GROUPING SETS ((number), ()) ORDER BY number WITH FILL FROM 0 TO c SETTINGS enable_positional_arguments = 0, group_by_use_nulls = 0;
+SELECT * REPLACE (5 AS c) FROM (SELECT number, 1 AS c FROM numbers(2)) GROUP BY GROUPING SETS ((number), ()) ORDER BY number WITH FILL FROM 0 TO c SETTINGS enable_positional_arguments = 0, group_by_use_nulls = 1;
 SELECT '-- WITH FILL with constant bounds and a REPLACE sort key: both settings agree ---';
 SELECT * REPLACE (-c AS c) FROM (SELECT number AS c FROM numbers(4)) GROUP BY GROUPING SETS ((), (c)) ORDER BY c WITH FILL FROM -5 TO 1 SETTINGS group_by_use_nulls = 0;
 SELECT * REPLACE (-c AS c) FROM (SELECT number AS c FROM numbers(4)) GROUP BY GROUPING SETS ((), (c)) ORDER BY c WITH FILL FROM -5 TO 1 SETTINGS group_by_use_nulls = 1;

@@ -1,8 +1,8 @@
 -- Tags: no-parallel
 -- Tag no-parallel: SQL user defined functions are global, so concurrent runs of the test would drop the function of each other.
 
--- With `group_by_use_nulls`, the `REPLACE` transformers reachable from the clauses resolved before `GROUP BY` are found
--- through the callable aliases of the parent scopes and through SQL user defined functions, while a function name
+-- With `group_by_use_nulls`, the `REPLACE` transformers in the bodies of the callable aliases of the parent scopes and
+-- of SQL user defined functions do not rewrite the outer query, as without the setting, while a function name
 -- never refers to an expression alias. A function-form `APPLY` of a lambda that ignores its input does not need
 -- the result of the preceding transformer as an aggregate function argument.
 

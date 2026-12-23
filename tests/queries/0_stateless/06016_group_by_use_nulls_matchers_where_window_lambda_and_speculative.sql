@@ -1,6 +1,6 @@
 -- Matchers under `group_by_use_nulls` must behave as without it.
 
--- The named window of a window function in a deferred `APPLY` lambda rewrites `HAVING` with its `REPLACE`.
+-- The named window of a window function in a deferred `APPLY` lambda does not rewrite `HAVING` with its `REPLACE`.
 SELECT * APPLY (x -> count() OVER w)
 FROM (SELECT number AS c FROM numbers(3)) AS t
 GROUP BY GROUPING SETS ((t.c))

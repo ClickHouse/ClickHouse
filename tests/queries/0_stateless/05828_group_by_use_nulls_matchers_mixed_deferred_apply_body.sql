@@ -1,5 +1,5 @@
 -- The body of a deferred `APPLY` lambda that follows another deferred transformer uses both its argument and
--- an independent matcher. The `REPLACE` mapping of the independent matcher must reach `HAVING` as without `group_by_use_nulls`,
+-- an independent matcher. The `REPLACE` mapping of the independent matcher must not reach `HAVING`, as without `group_by_use_nulls`,
 -- while the matchers qualified by the argument wait for the result of the preceding transformer.
 
 SET enable_analyzer = 1;

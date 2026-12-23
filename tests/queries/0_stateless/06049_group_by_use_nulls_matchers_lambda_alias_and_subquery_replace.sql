@@ -2,7 +2,7 @@
 -- that an aggregate function takes are resolved with the GROUP BY keys in their original types.
 
 -- A `REPLACE` transformer inside a lambda alias called from `WHERE`, or inside an alias referenced in a lambda,
--- rewrites the `GROUP BY` key into a positional argument.
+-- is resolved in the scope of the lambda and does not rewrite the `GROUP BY` key, as without `group_by_use_nulls`.
 WITH (x -> identity(COLUMNS('c') REPLACE (1 AS c))) AS cond
 SELECT * APPLY (x -> x % 2), count()
 FROM (SELECT number AS c FROM numbers(3)) AS t
