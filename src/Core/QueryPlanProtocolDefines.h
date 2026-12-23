@@ -143,6 +143,12 @@ static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ACTIONS_DAG
 /// name is an alias of the new one, so a worker at this version takes the value that an initiator of release 26.12 sends.
 /// Gates writing it in `AggregatingStep::serializeSettings`.
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ADAPTIVE_AGGREGATOR_COMBINE_ROWS = DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION;
+/// First query-plan serialization version that knows the bloom-filter settings of the preliminary `DISTINCT`
+/// (`distinct_set_limit_for_enabling_bloom_filter`, `distinct_bloom_filter_bytes`,
+/// `distinct_pass_ratio_threshold_for_disabling_bloom_filter` and `distinct_bloom_filter_max_ratio_of_set_bits`).
+/// Below it, the names are not written, because a strict named schema makes an older peer throw on an unknown
+/// name; that peer then runs its exact `DISTINCT` without the bloom filter, which gives the same result.
+static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_DISTINCT_BLOOM_FILTER = DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION;
 /// First query-plan serialization version that writes version 1 of `Filter`, which may carry the query condition cache
 /// key. Release 26.12 is at version 23 and knows only version 0 of `Filter`.
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_FILTER_QUERY_CONDITION_CACHE = DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION;
