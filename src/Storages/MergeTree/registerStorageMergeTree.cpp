@@ -110,6 +110,7 @@ namespace ErrorCodes
     extern const int SUPPORT_IS_DISABLED;
     extern const int ILLEGAL_STATISTICS;
     extern const int NOT_IMPLEMENTED;
+    extern const int FILE_DOESNT_EXIST;
 }
 
 
@@ -1470,15 +1471,38 @@ static StoragePtr create(const StorageFactory::Arguments & args)
             create_query_zk_retries_info);
     }
 
-    return std::make_shared<StorageMergeTree>(
-        args.table_id,
-        args.relative_data_path,
-        metadata,
-        args.mode,
-        context,
-        date_column_name,
-        merging_params,
-        std::move(storage_settings));
+    /// A new construction reloads the metadata of readonly disks, so it loads a newer state of the table that owns the directory.
+    auto all_disks_are_readonly = [&]
+    {
+        const auto & disk = (*storage_settings)[MergeTreeSetting::disk];
+        auto storage_policy = disk.changed ? context->getStoragePolicyFromDisk(disk)
+                                           : context->getStoragePolicy((*storage_settings)[MergeTreeSetting::storage_policy]);
+        return std::ranges::all_of(storage_policy->getDisks(), [](const DiskPtr & d) { return d->isReadOnly(); });
+    };
+
+    static constexpr size_t max_tries = 5;
+    for (size_t try_no = 1;; ++try_no)
+    {
+        try
+        {
+            return std::make_shared<StorageMergeTree>(
+                args.table_id,
+                args.relative_data_path,
+                metadata,
+                args.mode,
+                context,
+                date_column_name,
+                merging_params,
+                std::make_unique<MergeTreeSettings>(*storage_settings));
+        }
+        catch (const Exception & e)
+        {
+            if (e.code() != ErrorCodes::FILE_DOESNT_EXIST || try_no == max_tries || !all_disks_are_readonly())
+                throw;
+            LOG_INFO(
+                getLogger("registerStorageMergeTree"), "{} Loading the table again, attempt {} of {}", e.message(), try_no + 1, max_tries);
+        }
+    }
 }
 
 
@@ -1498,6 +1522,7 @@ void registerStorageMergeTree(StorageFactory & factory)
         .stores_data_on_disk = true,
         .supports_temporary = true,
         .supports_quantized_codec = true,
+        .supports_drop_without_loading = true,
     };
 
     factory.registerStorage("MergeTree", create, SecretArgumentsSpec{}, features, Documentation{
@@ -4714,6 +4739,7 @@ This is a very inefficient way to select data. Don't use it for large tables.
         .related = {"MergeTree", "CollapsingMergeTree", "ReplicatedVersionedCollapsingMergeTree"}});
 
     features.supports_replication = true;
+    features.supports_drop_without_loading = false;
     features.supports_deduplication = true;
     features.supports_schema_inference = true;
     features.supports_unique_key = false;
