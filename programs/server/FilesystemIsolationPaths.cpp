@@ -1,5 +1,4 @@
 #include <FilesystemIsolationPaths.h>
-#include "config.h"
 #include <base/clickhouseGetEnv.h>
 
 #include <Core/Defines.h>
@@ -308,7 +307,7 @@ private:
         return !fs::exists(path, error) && error;
     }
 
-    /// The root directory or `/tmp`, also through links, as `/data/tmp -> /tmp`.
+    /// The root directory or `/tmp`, also through links, as `/var/tmp -> /tmp`.
     static bool isSharedDirectory(const fs::path & directory)
     {
         std::error_code error;
@@ -898,7 +897,7 @@ private:
         {
             addKeyLocation(section + ".hadoop_kerberos_keytab", Access::ReadOnly, runtime_directory);
             std::string cache = config.getString(section + ".hadoop_security_kerberos_ticket_cache_path", "");
-            /// Only `FILE:` caches are files; other types are kept in memory.
+            /// Only `FILE:` caches are files; `MEMORY:` caches have no file and `DIR:` caches are not read.
             if (cache.starts_with("FILE:"))
                 cache = cache.substr(std::string_view("FILE:").size());
             if (!cache.empty() && !cache.contains(':'))

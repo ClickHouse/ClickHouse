@@ -13,6 +13,7 @@
 #include <initializer_list>
 #include <limits>
 #include <mutex>
+#include <utility>
 
 namespace DB
 {
@@ -37,6 +38,37 @@ std::string_view stripIndex(std::string_view key)
     if (bracket != std::string_view::npos && key.ends_with(']'))
         return key.substr(0, bracket);
     return key;
+}
+
+/// The index of a repeated element: `kdc` is 0, `kdc[2]` is 2. Layered configurations enumerate the keys of their
+/// layers one after another, so the order of the keys is not the order of the elements.
+size_t elementIndex(std::string_view key)
+{
+    const size_t bracket = key.find('[');
+    if (bracket == std::string_view::npos || !key.ends_with(']'))
+        return 0;
+    size_t index = 0;
+    for (char c : key.substr(bracket + 1, key.size() - bracket - 2))
+    {
+        if (!isNumericASCII(c) || index > std::numeric_limits<size_t>::max() / 10 - 1)
+            throw Exception(ErrorCodes::KERBEROS_ERROR, "Invalid index of the setting `{}`", key);
+        index = index * 10 + static_cast<size_t>(c - '0');
+    }
+    return index;
+}
+
+/// A section with settings inside must not be given a text instead: it would be read as empty, without its settings.
+void checkNoText(const Poco::Util::AbstractConfiguration & configuration, const String & path)
+{
+    if (!configuration.has(path))
+        return;
+    Poco::Util::AbstractConfiguration::Keys children;
+    configuration.keys(path, children);
+    if (!children.empty())
+        return;
+    const String text = configuration.getString(path, "");
+    if (text.find_first_not_of(" \t\r\n") != String::npos)
+        throw Exception(ErrorCodes::KERBEROS_ERROR, "The section `{}` must contain settings, not the text '{}'", path, text);
 }
 
 /// Throws for a key that is not in `allowed`. A key of `repeatable` may appear several times, others only once.
@@ -268,6 +300,7 @@ std::shared_ptr<const Config> Config::fromConfiguration(const Poco::Util::Abstra
     if (configuration.has(prefix))
     {
         checkSingleSection(configuration, prefix);
+        checkNoText(configuration, prefix);
         checkKeys(
             configuration,
             prefix,
@@ -304,6 +337,7 @@ std::shared_ptr<const Config> Config::fromConfiguration(const Poco::Util::Abstra
         config->default_tgs_encryption_types = read_encryption_types("default_tgs_encryption_types", config->permitted_encryption_types);
 
         const String realms_key = key_prefix + "realms";
+        checkNoText(configuration, realms_key);
         checkKeys(configuration, realms_key, {}, {"realm"});
         Poco::Util::AbstractConfiguration::Keys realm_keys;
         configuration.keys(realms_key, realm_keys);
@@ -323,11 +357,16 @@ std::shared_ptr<const Config> Config::fromConfiguration(const Poco::Util::Abstra
 
             Poco::Util::AbstractConfiguration::Keys keys;
             configuration.keys(path, keys);
+            /// The KDCs are tried in the order of the configuration, so they are sorted by their index.
+            VectorWithMemoryTracking<std::pair<size_t, String>> kdc_keys;
             for (const auto & key : keys)
             {
                 if ("kdc" == stripIndex(key))
-                    realm.kdcs.push_back(parseKDCAddress(path + "." + key, readScalar(configuration, path + "." + key)));
+                    kdc_keys.emplace_back(elementIndex(key), key);
             }
+            std::sort(kdc_keys.begin(), kdc_keys.end());
+            for (const auto & [index, key] : kdc_keys)
+                realm.kdcs.push_back(parseKDCAddress(path + "." + key, readScalar(configuration, path + "." + key)));
             if (realm.kdcs.empty())
                 throw Exception(ErrorCodes::KERBEROS_ERROR, "The realm {} in `{}` needs at least one `kdc`", realm.name, path);
 
@@ -338,6 +377,7 @@ std::shared_ptr<const Config> Config::fromConfiguration(const Poco::Util::Abstra
         }
 
         const String domain_realm_key = key_prefix + "domain_realm";
+        checkNoText(configuration, domain_realm_key);
         checkKeys(configuration, domain_realm_key, {}, {"mapping"});
         Poco::Util::AbstractConfiguration::Keys mapping_keys;
         configuration.keys(domain_realm_key, mapping_keys);

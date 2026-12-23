@@ -6,6 +6,8 @@
 #include <Poco/AutoPtr.h>
 #include <Poco/DOM/DOMParser.h>
 #include <Poco/DOM/Document.h>
+#include <Poco/Util/LayeredConfiguration.h>
+#include <Poco/Util/MapConfiguration.h>
 #include <Poco/Util/XMLConfiguration.h>
 
 #include <gtest/gtest.h>
@@ -211,6 +213,34 @@ TEST(KerberosConfig, ContainersGivenMoreThanOnce)
     /// A nested `kerberos_settings` elsewhere is not the section, and a single section is accepted.
     EXPECT_EQ(configFromDocument("<clickhouse><kerberos_settings><clock_skew_seconds>7</clock_skew_seconds></kerberos_settings>"
                                  "<other><kerberos_settings/></other></clickhouse>")->getClockSkew(), 7);
+}
+
+TEST(KerberosConfig, TextInsteadOfContainers)
+{
+    /// A container given as a value would otherwise be read as empty, so a reload would drop every realm.
+    expectError([] { configFromDocument("<clickhouse><kerberos_settings>R</kerberos_settings></clickhouse>"); },
+        "must contain settings, not the text");
+    expectError([] { makeKerberosConfig("<realms>kdc.example.com</realms>"); }, "must contain settings, not the text");
+    expectError([] { makeKerberosConfig("<domain_realm>.example.com</domain_realm>"); }, "must contain settings, not the text");
+    /// Empty containers and blanks around elements are fine.
+    EXPECT_TRUE(makeKerberosConfig("<realms/><domain_realm> </domain_realm>")->getKDCs("R").empty());
+}
+
+TEST(KerberosConfig, KDCOrderUnderAnOverride)
+{
+    /// The layer of the command line is enumerated before the file, but the KDCs keep the order of their indexes.
+    Poco::XML::DOMParser parser;
+    Poco::AutoPtr<Poco::XML::Document> document = parser.parseString(
+        "<clickhouse><kerberos_settings><realms><realm><name>R</name><kdc>primary</kdc><kdc>old-backup</kdc>"
+        "<kdc>third</kdc></realm></realms></kerberos_settings></clickhouse>");
+    Poco::AutoPtr<Poco::Util::XMLConfiguration> file = new Poco::Util::XMLConfiguration(document);
+    Poco::AutoPtr<Poco::Util::MapConfiguration> command_line = new Poco::Util::MapConfiguration;
+    command_line->setString("kerberos_settings.realms.realm.kdc[1]", "backup");
+    Poco::AutoPtr<Poco::Util::LayeredConfiguration> layered = new Poco::Util::LayeredConfiguration;
+    layered->add(command_line, -100);
+    layered->add(file, 0);
+    EXPECT_EQ(Config::fromConfiguration(*layered)->getKDCs("R"),
+        (VectorWithMemoryTracking<HostAndPort>{{"primary", 88}, {"backup", 88}, {"third", 88}}));
 }
 
 TEST(KerberosConfig, InvalidSections)

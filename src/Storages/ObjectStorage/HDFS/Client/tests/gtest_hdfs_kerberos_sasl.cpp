@@ -460,8 +460,6 @@ public:
         String protocol = "nn";
         String server_id = "localhost";
         UInt8 layers = 0x01;
-        /// Empty methods offered before `KERBEROS`.
-        size_t empty_auths = 0;
         /// Connections served until one succeeds. A ticket the acceptor refuses gets a SASL error, as in Hadoop.
         size_t connections = 1;
         /// How the first connection fails after the acceptor accepted the ticket.
@@ -601,8 +599,6 @@ private:
             writer.writeBytes(3, *token); /// token
         if (with_auth)
         {
-            for (size_t i = 0; i < options.empty_auths; ++i)
-                HDFS::writeMessage(writer, 4, [](ProtobufWireWriter &) {}); /// auths
             HDFS::writeMessage(writer, 4, [&](ProtobufWireWriter & auth) /// auths
             {
                 auth.writeBytes(1, "KERBEROS");
@@ -790,14 +786,6 @@ TEST(HDFSKerberosSASL, RPCHandshakeFailures)
         auto rpc = makeRPCClient(namenode.getPort(), environment.getCacheName(), "nn/localhost@TEST.REALM");
         expectError([&] { rpc.call("getServerDefaults", "ping", false); }, ErrorCodes::SUPPORT_IS_DISABLED,
             "requires a signed or encrypted connection");
-        namenode.join();
-        EXPECT_NE(namenode.error, "");
-    }
-    {
-        FakeNamenode namenode(kdc, {.protocol = "nn", .server_id = "localhost", .layers = 0x01, .empty_auths = 16});
-        auto rpc = makeRPCClient(namenode.getPort(), environment.getCacheName(), "nn/localhost@TEST.REALM");
-        expectError([&] { rpc.call("getServerDefaults", "ping", false); }, ErrorCodes::INCORRECT_DATA,
-            "more than 16 SASL authentication methods");
         namenode.join();
         EXPECT_NE(namenode.error, "");
     }

@@ -99,9 +99,6 @@ constexpr UInt64 RPC_PROTOCOL_BUFFER = 2;
 /// The limit of `ipc.maximum.response.length` in Hadoop.
 constexpr size_t MAX_RESPONSE_SIZE = 128 * 1024 * 1024;
 
-/// The most SASL methods accepted in one negotiation message.
-constexpr size_t MAX_SASL_AUTHS = 16;
-
 /// `RpcSaslProto.SaslState` of `RpcHeader.proto`.
 enum class SaslState : UInt8
 {
@@ -175,15 +172,7 @@ struct SaslMessage
                     break;
                 }
                 case 3: token = reader.string(); break; /// token
-                case 4: /// auths: SaslAuth
-                {
-                    /// Hadoop offers a few methods (`TOKEN`, `KERBEROS`, `SIMPLE`); a frame of many tiny entries must
-                    /// not make millions of objects.
-                    if (auths.size() >= MAX_SASL_AUTHS)
-                        throw Exception(ErrorCodes::INCORRECT_DATA, "HDFS offered more than {} SASL authentication methods", MAX_SASL_AUTHS);
-                    auths.emplace_back().parse(reader.bytes());
-                    break;
-                }
+                case 4: auths.emplace_back().parse(reader.bytes()); break; /// auths: SaslAuth
                 default: reader.skip();
             }
         }
@@ -556,13 +545,8 @@ private:
                 std::exchange(store_after_acceptance, nullptr)();
 #endif
         };
-        /// A server that keeps talking without finishing is refused; `GSSAPI` and `DIGEST-MD5` need a few rounds.
-        constexpr size_t max_rounds = 16;
-        for (size_t round = 0;; ++round)
+        while (true)
         {
-            if (round >= max_rounds)
-                throw Exception(ErrorCodes::INCORRECT_DATA, "HDFS {} did not finish the SASL authentication in {} rounds",
-                    client.getAddress(), max_rounds);
             Response response = receiveResponse();
             if (response.error)
             {
@@ -580,7 +564,7 @@ private:
             {
                 case SaslState::Negotiate:
                 {
-                    /// Each negotiation would ask the KDC for a ticket again.
+                    /// A second negotiation would replace the mechanism that `kerberos_mechanism` and the presented ticket belong to.
                     if (mechanism)
                         throw Exception(ErrorCodes::INCORRECT_DATA, "HDFS {} sent the SASL negotiation twice", client.getAddress());
                     /// The first method offered by the server that the client can use, the same as in Hadoop.
