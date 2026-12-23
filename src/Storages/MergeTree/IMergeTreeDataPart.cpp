@@ -5,6 +5,7 @@
 #include <Storages/MergeTree/PrimaryIndexLoader.h>
 #include <Storages/MergeTree/MergeTreeDataPartCompact.h>
 #include <Storages/MergeTree/IDataPartStorage.h>
+#include <Storages/MergeTree/ReplicatedMergeTreePartHeader.h>
 #include <Storages/MergeTree/DataPartStorageOnDiskBase.h>
 #include <Storages/MergeTree/ColumnsCache.h>
 
@@ -2951,6 +2952,7 @@ void IMergeTreeDataPart::loadChecksums(bool require)
     /// An existing but empty checksums.txt is treated like an absent one (recalculated from the
     /// data files), not as fatal: a zero-byte file left by an interrupted repair would otherwise
     /// brick an intact part, which is strictly worse than the missing-file state that self-heals.
+    /// Except in a UNIQUE KEY part, see below.
     if (buf && !buf->eof())
     {
         if (checksums.read(*buf))
@@ -2966,6 +2968,12 @@ void IMergeTreeDataPart::loadChecksums(bool require)
     {
         if (require)
             throw Exception(ErrorCodes::NO_FILE_IN_DATA_PART, "No checksums.txt in part {}", name);
+
+        /// Not calculated for a UNIQUE KEY part, which fails to load instead: the power loss that emptied `checksums.txt`
+        /// can have lost a delete bitmap too, and checksums of the files that are left would not show it.
+        if (storage.hasUniqueKey())
+            throw Exception(ErrorCodes::NO_FILE_IN_DATA_PART,
+                "checksums.txt of part {} is missing or empty, and a UNIQUE KEY part does not calculate it from the files on disk", name);
 
         /// If the checksums file is not present (or empty), calculate the checksums and write
         /// them to disk. Check the data while we are at it.
@@ -3301,7 +3309,21 @@ void IMergeTreeDataPart::loadColumns(bool require, bool load_metadata_version)
 
     if (columns_file && !columns_file_is_empty)
     {
-        loaded_columns.readText(*columns_file);
+        String columns_text;
+        readStringUntilEOF(columns_text, *columns_file);
+        {
+            ReadBufferFromString columns_buf(columns_text);
+            loaded_columns.readText(columns_buf);
+        }
+
+        /// The file stays as it is, and so does its hash published in ZooKeeper, see `ReplicatedMergeTreePartHeader::fromPart`.
+        legacy_columns_hash.reset();
+        if (columns_text.contains("SimpleAggregateFunction"))
+        {
+            ReadBufferFromString columns_buf(columns_text);
+            if (NamesAndTypesList::hasRewrittenStoredDataTypes(columns_buf))
+                legacy_columns_hash = ReplicatedMergeTreePartHeader::getColumnsHash(columns_text);
+        }
 
         for (auto & column : loaded_columns)
             setVersionToAggregateFunctions(column.type, true);
