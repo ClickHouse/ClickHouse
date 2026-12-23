@@ -53,7 +53,7 @@ SELECT '-- v16+ inner MergeTree defaults can be overridden with INNER SETTINGS a
 CREATE TABLE ts ENGINE = TimeSeries
 SAMPLES INNER SETTINGS merge_selector_base = 5, use_primary_key_cache = 0
 RECENT SAMPLES INNER SETTINGS prewarm_primary_key_cache = 0, min_partition_age_to_force_merge_seconds = 0
-TAGS INNER SETTINGS prewarm_mark_cache = 0;
+TAGS INNER SETTINGS prewarm_mark_cache = 0, min_age_to_force_merge_seconds = 60, min_age_to_force_merge_on_partition_only = 1;
 CREATE TABLE ts_v15 AS ts SETTINGS version = 15;
 CREATE TABLE ts_v16 AS ts_v15;
 

@@ -1480,17 +1480,15 @@ namespace
             {"use_primary_key_cache", 1},
             {"use_const_adaptive_granularity", 1},
         }};
-        static constexpr std::array<std::pair<std::string_view, UInt64>, 5> recent_samples_defaults{{
+        static constexpr std::array<std::pair<std::string_view, UInt64>, 4> recent_samples_defaults{{
             {"min_parts_to_merge_at_once", 5},
             {"min_partition_age_to_force_merge_seconds", 900},
             {"use_primary_key_cache", 1},
             {"prewarm_primary_key_cache", 1},
-            {"use_const_adaptive_granularity", 1},
         }};
-        static constexpr std::array<std::pair<std::string_view, UInt64>, 3> tags_defaults{{
+        static constexpr std::array<std::pair<std::string_view, UInt64>, 2> tags_defaults{{
             {"prewarm_mark_cache", 1},
             {"min_partition_age_to_force_merge_seconds", 1800},
-            {"use_const_adaptive_granularity", 1},
         }};
 
         switch (inner_table_kind)
@@ -2545,8 +2543,12 @@ namespace
         if (!is_replayed_definition && is_merge_tree()
             && (settings[TimeSeriesSetting::version] >= TimeSeriesVersion::MIN_WITH_SAMPLES_DOWNSAMPLING))
         {
+            const bool skip_partition_age_force_merge = has_engine_setting("min_age_to_force_merge_seconds")
+                && has_engine_setting("min_age_to_force_merge_on_partition_only");
             for (const auto & [name, value] : getDefaultInnerMergeTreeSettings(inner_table_kind))
             {
+                if (skip_partition_age_force_merge && name == "min_partition_age_to_force_merge_seconds")
+                    continue;
                 if (!has_engine_setting(name))
                     set_engine_setting(name, value);
             }

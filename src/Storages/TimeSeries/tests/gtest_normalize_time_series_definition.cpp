@@ -225,10 +225,8 @@ namespace
     const String DEFAULT_SAMPLES_MERGE_TREE_SETTINGS = ", merge_selector_base = 10, min_parts_to_merge_at_once = 5, "
         "min_partition_age_to_force_merge_seconds = 3600, use_primary_key_cache = 1, use_const_adaptive_granularity = 1";
     const String DEFAULT_RECENT_SAMPLES_MERGE_TREE_SETTINGS = ", min_parts_to_merge_at_once = 5, "
-        "min_partition_age_to_force_merge_seconds = 900, use_primary_key_cache = 1, prewarm_primary_key_cache = 1, "
-        "use_const_adaptive_granularity = 1";
-    const String DEFAULT_TAGS_MERGE_TREE_SETTINGS = ", prewarm_mark_cache = 1, min_partition_age_to_force_merge_seconds = 1800, "
-        "use_const_adaptive_granularity = 1";
+        "min_partition_age_to_force_merge_seconds = 900, use_primary_key_cache = 1, prewarm_primary_key_cache = 1";
+    const String DEFAULT_TAGS_MERGE_TREE_SETTINGS = ", prewarm_mark_cache = 1, min_partition_age_to_force_merge_seconds = 1800";
 
     const String DEFAULT_SAMPLES_ENGINE = "AggregatingMergeTree PARTITION BY toYYYYMM(toDateTime64(bucket, 0, 'UTC') - 1) ORDER BY (id, bucket) "
         "SETTINGS index_granularity = 256, index_granularity_bytes = 262144" + DEFAULT_SAMPLES_MERGE_TREE_SETTINGS;
@@ -1661,29 +1659,32 @@ TEST_F(NormalizeTimeSeriesDefinitionTest, InnerMergeTreeDefaults)
     EXPECT_FALSE(v16_recent.contains("merge_selector_base")) << v16_recent;
     EXPECT_FALSE(v16_recent.contains("max_parts_to_merge_at_once")) << v16_recent;
     EXPECT_FALSE(v16_recent.contains("min_bytes_for_full_part_storage")) << v16_recent;
+    EXPECT_FALSE(v16_recent.contains("use_const_adaptive_granularity")) << v16_recent;
     EXPECT_FALSE(v16_tags.contains("merge_selector_base")) << v16_tags;
     EXPECT_FALSE(v16_tags.contains("min_parts_to_merge_at_once")) << v16_tags;
     EXPECT_FALSE(v16_tags.contains("use_primary_key_cache")) << v16_tags;
     EXPECT_FALSE(v16_tags.contains("prewarm_primary_key_cache")) << v16_tags;
+    EXPECT_FALSE(v16_tags.contains("use_const_adaptive_granularity")) << v16_tags;
 
     /// User-declared SETTINGS override defaults while omitted defaults are still generated.
     const String overridden = normalizeNewTable(
         "CREATE TABLE db.ts ENGINE = TimeSeries "
-        "SAMPLES INNER SETTINGS merge_selector_base = 5, use_primary_key_cache = 0 "
+        "SAMPLES INNER SETTINGS merge_selector_base = 5, use_primary_key_cache = 0, use_const_adaptive_granularity = 0 "
         "RECENT SAMPLES INNER ENGINE = AggregatingMergeTree SETTINGS prewarm_primary_key_cache = 0, min_partition_age_to_force_merge_seconds = 0 "
-        "TAGS INNER SETTINGS prewarm_mark_cache = 0, use_const_adaptive_granularity = 0");
+        "TAGS INNER SETTINGS prewarm_mark_cache = 0, min_age_to_force_merge_seconds = 60, min_age_to_force_merge_on_partition_only = 1");
     EXPECT_EQ(extractInnerEngine(overridden, "SAMPLES"),
         "AggregatingMergeTree PARTITION BY toYYYYMM(toDateTime64(bucket, 0, 'UTC') - 1) ORDER BY (id, bucket) "
-        "SETTINGS merge_selector_base = 5, use_primary_key_cache = 0, index_granularity = 256, index_granularity_bytes = 262144, "
-        "min_parts_to_merge_at_once = 5, min_partition_age_to_force_merge_seconds = 3600, use_const_adaptive_granularity = 1");
+        "SETTINGS merge_selector_base = 5, use_primary_key_cache = 0, use_const_adaptive_granularity = 0, "
+        "index_granularity = 256, index_granularity_bytes = 262144, "
+        "min_parts_to_merge_at_once = 5, min_partition_age_to_force_merge_seconds = 3600");
     EXPECT_EQ(extractInnerEngine(overridden, "RECENT SAMPLES"),
         "AggregatingMergeTree PARTITION BY toStartOfInterval(toDateTime(bucket, 'UTC') - 1, toIntervalHour(5)) ORDER BY (id, bucket) "
         "TTL toDateTime(bucket) + toIntervalSecond(345600) "
         "SETTINGS prewarm_primary_key_cache = 0, min_partition_age_to_force_merge_seconds = 0, index_granularity = 256, index_granularity_bytes = 131072, "
-        "ttl_only_drop_parts = 1, min_parts_to_merge_at_once = 5, use_primary_key_cache = 1, use_const_adaptive_granularity = 1");
+        "ttl_only_drop_parts = 1, min_parts_to_merge_at_once = 5, use_primary_key_cache = 1");
     EXPECT_EQ(extractInnerEngine(overridden, "TAGS"),
         "ReplacingMergeTree PARTITION BY toYYYYMM(toDateTime64(bucket, 0, 'UTC') - 1) PRIMARY KEY (bucket, metric_name) ORDER BY (bucket, metric_name, id) "
-        "SETTINGS prewarm_mark_cache = 0, use_const_adaptive_granularity = 0, index_granularity = 8192, min_partition_age_to_force_merge_seconds = 1800");
+        "SETTINGS prewarm_mark_cache = 0, min_age_to_force_merge_seconds = 60, min_age_to_force_merge_on_partition_only = 1, index_granularity = 8192");
 
     /// Non-MergeTree engines do not get MergeTree settings.
     EXPECT_EQ(extractInnerEngine(normalizeNewTable("CREATE TABLE db.ts ENGINE = TimeSeries TAGS ENGINE = Memory"), "TAGS"), "Memory");
@@ -1709,14 +1710,15 @@ TEST_F(NormalizeTimeSeriesDefinitionTest, InnerMergeTreeDefaults)
     const String downgraded = normalizeNewTableAs("CREATE TABLE db.copy AS db.src ENGINE = TimeSeries SETTINGS " + v15_setting, overridden);
     EXPECT_EQ(extractInnerEngine(downgraded, "SAMPLES"),
         "AggregatingMergeTree PARTITION BY toYYYYMM(toDateTime64(bucket, 0, 'UTC') - 1) ORDER BY (id, bucket) "
-        "SETTINGS merge_selector_base = 5, use_primary_key_cache = 0, index_granularity = 256, index_granularity_bytes = 262144");
+        "SETTINGS merge_selector_base = 5, use_primary_key_cache = 0, use_const_adaptive_granularity = 0, "
+        "index_granularity = 256, index_granularity_bytes = 262144");
     EXPECT_EQ(extractInnerEngine(downgraded, "RECENT SAMPLES"),
         "AggregatingMergeTree PARTITION BY toStartOfInterval(toDateTime(bucket, 'UTC') - 1, toIntervalHour(5)) ORDER BY (id, bucket) "
         "TTL toDateTime(bucket) + toIntervalSecond(345600) "
         "SETTINGS prewarm_primary_key_cache = 0, min_partition_age_to_force_merge_seconds = 0, index_granularity = 256, index_granularity_bytes = 131072, ttl_only_drop_parts = 1");
     EXPECT_EQ(extractInnerEngine(downgraded, "TAGS"),
         "ReplacingMergeTree PARTITION BY toYYYYMM(toDateTime64(bucket, 0, 'UTC') - 1) PRIMARY KEY (bucket, metric_name) ORDER BY (bucket, metric_name, id) "
-        "SETTINGS prewarm_mark_cache = 0, use_const_adaptive_granularity = 0, index_granularity = 8192");
+        "SETTINGS prewarm_mark_cache = 0, min_age_to_force_merge_seconds = 60, min_age_to_force_merge_on_partition_only = 1, index_granularity = 8192");
 
     /// `CREATE TABLE ... AS` upgrading from v15 adds v16+ defaults while keeping user overrides from the source.
     const String v15_custom = normalizeNewTable(
@@ -1730,5 +1732,5 @@ TEST_F(NormalizeTimeSeriesDefinitionTest, InnerMergeTreeDefaults)
     EXPECT_EQ(extractInnerEngine(upgraded, "RECENT SAMPLES"), DEFAULT_RECENT_SAMPLES_ENGINE);
     EXPECT_EQ(extractInnerEngine(upgraded, "TAGS"),
         "ReplacingMergeTree PARTITION BY toYYYYMM(toDateTime64(bucket, 0, 'UTC') - 1) PRIMARY KEY (bucket, metric_name) ORDER BY (bucket, metric_name, id) "
-        "SETTINGS prewarm_mark_cache = 0, index_granularity = 8192, min_partition_age_to_force_merge_seconds = 1800, use_const_adaptive_granularity = 1");
+        "SETTINGS prewarm_mark_cache = 0, index_granularity = 8192, min_partition_age_to_force_merge_seconds = 1800");
 }
