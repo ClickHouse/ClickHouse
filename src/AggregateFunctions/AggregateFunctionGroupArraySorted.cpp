@@ -657,10 +657,10 @@ private:
             const auto discriminator = column_variant->globalDiscriminatorAt(row);
             if (discriminator == ColumnVariant::NULL_DISCRIMINATOR)
                 return Null();
-            const auto * variant_type = typeid_cast<const DataTypeVariant *>(type);
-            const IDataType * alternative_type
-                = variant_type && discriminator < variant_type->getVariants().size() ? variant_type->getVariant(discriminator).get() : nullptr;
-            return getSortKey(column_variant->getVariantByGlobalDiscriminator(discriminator), column_variant->offsetAt(row), alternative_type);
+            /// The leaves of a `Variant` are not converted to the type of the alternative: `convertFieldToType` returns
+            /// a value that a `Variant` accepts as is, so the `Field` of a `Dynamic` value has them as they are in their
+            /// columns (e.g. a `Bool` alternative is a number), and a `UUID2` value in its column has its own layout.
+            return getSortKey(column_variant->getVariantByGlobalDiscriminator(discriminator), column_variant->offsetAt(row));
         }
 
         if (const auto * column_dynamic = typeid_cast<const ColumnDynamic *>(&column))
