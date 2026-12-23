@@ -1595,7 +1595,7 @@ bool mayBeMergeJoin(const JoinStepLogical & join)
 /// Then the read does not stream: the sorting still sorts all the rows after the skipped columns. A sort column can match
 /// a key column only if it is computed from a column of the sorting key. If every sort column is skipped, the input is
 /// sorted already, and the sort streams.
-bool sortingStaysFull(const MergedPlanDAG & merged, const SortDescription & description)
+bool sortingStaysFull(const MergedPlanDAG & merged, const SortDescription & description, const QueryPlanOptimizationSettings & settings)
 {
     for (const auto & step_output : merged.step_outputs)
         if (const auto * join = typeid_cast<const JoinStepLogical *>(step_output.first->step.get()); join && mayBeMergeJoin(*join))
@@ -1612,8 +1612,21 @@ bool sortingStaysFull(const MergedPlanDAG & merged, const SortDescription & desc
         const auto & header = *step->getOutputHeader();
         if (const auto * merge_tree = typeid_cast<const ReadFromMergeTree *>(step))
         {
-            const auto key_columns = merge_tree->getStorageMetadata()->getColumnsRequiredForSortingKey();
-            const NameSet key(key_columns.begin(), key_columns.end());
+            const auto metadata = merge_tree->getStorageMetadata();
+            const auto key_columns = metadata->getColumnsRequiredForSortingKey();
+            NameSet key(key_columns.begin(), key_columns.end());
+
+            /// `optimizeUseNormalProjections` runs after this pass. A projection can supply the order through
+            /// the join even when the table's sorting key cannot. Include the inputs of its key expressions.
+            if (settings.optimize_projection && settings.read_in_order && settings.read_in_order_through_join)
+            {
+                for (const auto & projection : metadata->getProjections())
+                {
+                    if (projection.type == ProjectionDescription::Type::Normal)
+                        for (const auto & name : projection.metadata->getColumnsRequiredForSortingKey())
+                            key.insert(name);
+                }
+            }
 
             /// A filter pushed into the read can fix a column as well. The row-level filter runs before `PREWHERE`, so a
             /// column of the table goes through the row-level filter, then through `PREWHERE`, to the header of the read.
@@ -1743,7 +1756,7 @@ bool optimizeLazyMaterialization3(
     /// `LIMIT WITH TIES` can let through more rows than the limit, with no bound, and `LazyMaterializingTransform` keeps
     /// all of them before the lazy reads. That is no worse than a full sort, which keeps all its input rows. A sort that
     /// streams keeps one block, and the lazy reads would keep a group of ties of any size.
-    if (limit_step->withTies() && !sortingStaysFull(merged, sorting_step->getSortDescription()))
+    if (limit_step->withTies() && !sortingStaysFull(merged, sorting_step->getSortDescription(), settings))
         return false;
 
     VectorWithMemoryTracking<bool> lazy_sources(merged.sources.size(), false);
