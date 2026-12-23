@@ -2,15 +2,17 @@
 
 #include <Common/StringRangeFilter.h>
 #include <Common/StringSizePredicate.h>
+#include <Interpreters/ActionsDAG.h>
 #include <Interpreters/Context_fwd.h>
 #include <Processors/QueryPlan/RuntimeFilterLookup.h>
 
 namespace DB
 {
 
-class ActionsDAG;
 class ITopKThresholdTracker;
 using TopKThresholdTrackerPtr = std::shared_ptr<ITopKThresholdTracker>;
+
+std::optional<StringSizePredicate> extractStringSizePredicate(const ActionsDAG::Node & comparison, const ActionsDAG::Node & input);
 
 /// Identifies size inputs used exclusively by a single comparison with an unsigned literal.
 /// An output of the original size, even under an alias, rules out substituting representatives.

@@ -23,6 +23,15 @@ void readStringBytes(ColumnString & column, ReadBuffer & in, size_t first_row, c
 namespace StringGranules
 {
 
+struct LengthTotals
+{
+    UInt64 bytes = 0;
+    UInt64 nonempty = 0;
+};
+
+/// The caller seeks to the beginning of each granule in the layout stream.
+LengthTotals readLengthTotals(ReadBuffer & layout, size_t expected_rows);
+
 /// Compaction can release at least half the keys, or keep a short result from retaining a large
 /// dictionary. A reader that knows only the number of rows can use it as the upper bound.
 bool shouldCompactDictionary(const IColumn & values, size_t rows, size_t max_referenced_keys);

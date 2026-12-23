@@ -142,6 +142,41 @@ private:
 
 }
 
+std::optional<StringSizePredicate> extractStringSizePredicate(const ActionsDAG::Node & comparison, const ActionsDAG::Node & input)
+{
+    using Type = ActionsDAG::ActionType;
+    if (comparison.type != Type::FUNCTION || comparison.children.size() != 2)
+        return {};
+    bool reversed = comparison.children[1]->getWithoutAlias() == &input;
+    if (!reversed && comparison.children[0]->getWithoutAlias() != &input)
+        return {};
+    const auto * literal = comparison.children[reversed ? 0 : 1]->getWithoutAlias();
+    if (literal->type != Type::COLUMN || !literal->column || !WhichDataType(literal->result_type).isNativeUInt())
+        return {};
+    UInt64 threshold = literal->column->getUInt(0);
+    const auto & name = comparison.function_base->getName();
+    bool equality = name == "equals" || name == "notEquals";
+    if (!equality)
+    {
+        /// Normalize to the split between lengths below the threshold and all others.
+        /// Both `s.size > 5` and `s.size <= 5` split at 6. The original function supplies polarity.
+        bool above = name == "greater" || name == "lessOrEquals";
+        bool below = name == "less" || name == "greaterOrEquals";
+        if (!above && !below)
+            return {};
+        if (above != reversed)
+        {
+            if (threshold == std::numeric_limits<UInt64>::max())
+                return {};
+            ++threshold;
+        }
+        if (!threshold)
+            return {};
+    }
+    bool inverted = equality ? name == "notEquals" : (name == "less" || name == "lessOrEquals") != reversed;
+    return StringSizePredicate{threshold, equality, inverted};
+}
+
 StringSizePredicates extractStringSizePredicates(const ActionsDAG & actions)
 {
     using Type = ActionsDAG::ActionType;
@@ -160,7 +195,7 @@ StringSizePredicates extractStringSizePredicates(const ActionsDAG & actions)
             if (node.type == Type::ALIAS
                 || !std::ranges::any_of(node.children, [&](const auto * child) { return child->getWithoutAlias() == input; }))
                 continue;
-            if (comparison || node.type != Type::FUNCTION || node.children.size() != 2)
+            if (comparison)
             {
                 comparison = nullptr;
                 break;
@@ -169,33 +204,8 @@ StringSizePredicates extractStringSizePredicates(const ActionsDAG & actions)
         }
         if (!comparison)
             continue;
-
-        bool reversed = comparison->children[1]->getWithoutAlias() == input;
-        const auto * literal = comparison->children[reversed ? 0 : 1]->getWithoutAlias();
-        if (literal->type != Type::COLUMN || !literal->column || !WhichDataType(literal->result_type).isNativeUInt())
-            continue;
-        UInt64 threshold = literal->column->getUInt(0);
-        const auto & name = comparison->function_base->getName();
-        bool equality = name == "equals" || name == "notEquals";
-        if (!equality)
-        {
-            /// Normalize to the split between lengths below the threshold and all others.
-            /// Both `s.size > 5` and `s.size <= 5` split at 6. The original function supplies polarity.
-            bool above = name == "greater" || name == "lessOrEquals";
-            bool below = name == "less" || name == "greaterOrEquals";
-            if (!above && !below)
-                continue;
-            if (above != reversed)
-            {
-                if (threshold == std::numeric_limits<UInt64>::max())
-                    continue;
-                ++threshold;
-            }
-            if (!threshold)
-                continue;
-        }
-        bool inverted = equality ? name == "notEquals" : (name == "less" || name == "lessOrEquals") != reversed;
-        predicates.emplace(input->result_name, StringSizePredicate{threshold, equality, inverted});
+        if (auto predicate = extractStringSizePredicate(*comparison, *input))
+            predicates.emplace(input->result_name, *predicate);
     }
     return predicates;
 }

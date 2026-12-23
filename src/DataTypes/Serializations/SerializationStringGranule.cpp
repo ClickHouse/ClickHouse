@@ -1694,6 +1694,14 @@ private:
 };
 }
 
+LengthTotals readLengthTotals(ReadBuffer & layout, size_t expected_rows)
+{
+    Header header;
+    header.read(layout);
+    check(header.rows == expected_rows, "row count in mark");
+    return {header.total_bytes, header.rows - header.empty};
+}
+
 void readPrefix(
     ReadSettings & settings, StatePtr & state, ISerialization::SubstreamsDeserializeStatesCache * cache, bool sizes_only)
 {

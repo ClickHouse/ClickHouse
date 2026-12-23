@@ -4,6 +4,7 @@
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
 #include <Processors/QueryPlan/Optimizations/projectionsCommon.h>
+#include <Processors/QueryPlan/Optimizations/optimizeGroupedStringLengths.h>
 #include <Storages/MergeTree/WhatIf/HypotheticalProjection.h>
 #include <Columns/ColumnConst.h>
 #include <Functions/FunctionFactory.h>
@@ -1422,6 +1423,7 @@ UseProjectionsResult optimizeUseAggregateProjections(
     size_t exact_count = 0;
     /// Stores one row of aggregate function states computed from column statistics.
     Block statistics_block;
+    QueryPlanStepPtr length_projection;
     ReadFromMergeTree::AnalysisResultPtr parent_reading_select_result;
     ReadFromMergeTree::AnalysisResultPtr inexact_ranges_select_result;
     if (candidates.minmax_projection)
@@ -1666,7 +1668,10 @@ UseProjectionsResult optimizeUseAggregateProjections(
     }
     else
     {
-        return result;
+        if (aggregating && optimization_settings.optimize_use_implicit_projections && optimization_settings.min_max_from_files)
+            length_projection = tryReadGroupedStringLengths(*node.children.front(), *aggregating, *reading, optimization_settings);
+        if (!length_projection)
+            return result;
     }
 
     /// Identify projections selected as the best candidates and update their stat descriptions with appropriate logging
@@ -1763,6 +1768,12 @@ UseProjectionsResult optimizeUseAggregateProjections(
             reading->setAnalyzedResult(std::move(inexact_ranges_select_result));
         else
             short_circuited_with_prepared_source = true;
+    }
+    else if (length_projection)
+    {
+        projection_reading = std::move(length_projection);
+        selected_projection_name = STRING_LENGTH_PROJECTION_NAME;
+        has_parent_parts = true;
     }
     else if (best_candidate == nullptr)
     {
