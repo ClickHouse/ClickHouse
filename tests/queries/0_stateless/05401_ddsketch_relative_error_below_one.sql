@@ -26,15 +26,16 @@ SELECT round(quantilesDDMerge(0.01, 0.5)(s)[1], 6) FROM (
     SELECT unhex(hex(quantilesDDState(0.05, 0.5)(0.9)))::AggregateFunction(quantilesDD(0.01, 0.5), Float64));
 
 -- Gamma 4 is gamma 2 squared, so bin boundaries coincide: a value must not move to a neighbouring bin
--- holding a rounding sliver of its count
+-- holding a rounding sliver of its count. The coarser sketch holds 0 so the merge is non-empty and remaps
 SELECT max(abs(q - x) / abs(x)) <= 0.6 FROM (
-    SELECT x, quantilesDDMerge(0.3333333333333333, 0.5)(s)[1] AS q FROM (
-        SELECT x, quantilesDDState(0.3333333333333333, 0.5)(x) AS s
-        FROM (SELECT arrayJoin([1, -1]) * sqrt(2) * pow(2, number - 30) AS x FROM numbers(61)) GROUP BY x
-        UNION ALL
-        SELECT x, unhex(hex(quantilesDDStateIf(0.6, 0.5)(toFloat64(x), 0)))::AggregateFunction(quantilesDD(0.3333333333333333, 0.5), Float64)
-        FROM (SELECT arrayJoin([1, -1]) * sqrt(2) * pow(2, number - 30) AS x FROM numbers(61)) GROUP BY x)
-    GROUP BY x);
+    SELECT x, if(x < 0, qs[1], qs[2]) AS q FROM (
+        SELECT x, quantilesDDMerge(0.3333333333333333, 0, 1)(s) AS qs FROM (
+            SELECT x, quantilesDDState(0.3333333333333333, 0, 1)(x) AS s
+            FROM (SELECT arrayJoin([1, -1]) * sqrt(2) * pow(2, number - 30) AS x FROM numbers(61)) GROUP BY x
+            UNION ALL
+            SELECT x, unhex(hex(quantilesDDState(0.6, 0, 1)(toFloat64(0))))::AggregateFunction(quantilesDD(0.3333333333333333, 0, 1), Float64)
+            FROM (SELECT arrayJoin([1, -1]) * sqrt(2) * pow(2, number - 30) AS x FROM numbers(61)) GROUP BY x)
+        GROUP BY x));
 
 -- The partial lowest bin goes one bin up, so the state keeps keys that released versions accept when reading it
 SELECT abs(quantileDDMerge(0.01)(s) - 2.28e-308) / 2.28e-308 <= 0.03 FROM (
@@ -67,7 +68,9 @@ SELECT abs(q[1] - 1) <= 0.05 * (1 + 1e-9), q[2] > 1.5e308, isFinite(q[2]) FROM (
             SELECT unhex(hex(quantilesDDState(0.05, 0.5, 1)(1)))::AggregateFunction(quantilesDD(0.01, 0.5, 1), Float64))));
 
 -- With this accuracy the upper bound of the highest bin overflows to inf. Remapping it onto a coarser mapping must keep
--- its count, else the merged sketch is empty and the result is nan
+-- its count, else the merged sketch only holds the zero from the coarser sketch and the maximum is 0
 SELECT isFinite(q), q > 1e305 FROM (
-    SELECT quantileDDMerge(0.99)(s) AS q FROM (
-        SELECT unhex(hex(quantileDDState(0.9704489586316889)(1.7976931348623157e308 / 66.679510006868625)))::AggregateFunction(quantileDD(0.99), Float64) AS s));
+    SELECT quantileDDMerge(0.99, 1)(s) AS q FROM (
+        SELECT unhex(hex(quantileDDState(0.9704489586316889, 1)(1.7976931348623157e308 / 66.679510006868625)))::AggregateFunction(quantileDD(0.99, 1), Float64) AS s
+        UNION ALL
+        SELECT quantileDDState(0.99, 1)(0.0)));

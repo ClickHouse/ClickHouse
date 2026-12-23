@@ -1,0 +1,40 @@
+regular.csv: the number of rows, counted and parsed
+20000
+20000
+regular.csv: with and without parallel parsing
+20000	15205113505592512888
+20000	15205113505592512888
+crlf.csv: the number of rows, counted and parsed
+20000
+20000
+crlf.csv: with and without parallel parsing
+20000	15205113505592512888
+20000	15205113505592512888
+lf_cr.csv: the number of rows, counted and parsed
+5000
+5000
+lf_cr.csv: with and without parallel parsing
+5000	17482513039081746855
+5000	17482513039081746855
+space_before_quote.csv: the number of rows, counted and parsed
+5000
+5000
+space_before_quote.csv: with and without parallel parsing
+5000	14819913654987686119
+5000	14819913654987686119
+regular.tsv: the number of rows, counted and parsed
+20000
+20000
+escapes.tsv: the number of rows, counted and parsed
+5000
+5000
+count_crlf.csv	most rows skipped in batches
+count_escapes.tsv	most rows skipped in batches
+count_lf_cr.csv	no rows skipped in batches
+count_regular.csv	most rows skipped in batches
+count_regular.tsv	most rows skipped in batches
+count_space_before_quote.csv	no rows skipped in batches
+parallel_crlf.csv	most rows skipped in batches
+parallel_lf_cr.csv	no rows skipped in batches
+parallel_regular.csv	most rows skipped in batches
+parallel_space_before_quote.csv	no rows skipped in batches

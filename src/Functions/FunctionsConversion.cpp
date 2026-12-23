@@ -87,6 +87,31 @@ ColumnPtr createNullableResult(IColumn::MutablePtr col_to, ColumnUInt8::MutableP
     return ColumnNullable::create(std::move(col_to), std::move(null_map));
 }
 
+bool conversionCanRejectValue(const IDataType & from, const IDataType & to, FormatSettings::DateTimeOverflowBehavior date_time_overflow_behavior)
+{
+    const WhichDataType which_from(from);
+    const WhichDataType which_to(to);
+    if (which_from.isIPv6() && which_to.isIPv4())
+        return true;
+
+    /// Parsing of text can throw.
+    if (which_from.isStringOrFixedString())
+        return !which_to.isStringOrFixedString();
+
+    /// The kernels of these types read the null map of the source.
+    if (!from.isValueRepresentedByNumber() || which_to.isFloat())
+        return false;
+
+    /// Outside the `throw` overflow mode, only a non-finite float is rejected by these types.
+    if (date_time_overflow_behavior != FormatSettings::DateTimeOverflowBehavior::Throw
+        && (which_to.isDate() || which_to.isDate32() || which_to.isDateTime() || which_to.isTime()))
+        return which_from.isFloat();
+
+    return which_from.isFloat() || which_from.isDecimal() || which_from.isDateTime64() || which_from.isTime64() || which_to.isDecimal()
+        || (date_time_overflow_behavior == FormatSettings::DateTimeOverflowBehavior::Throw
+            && which_to.isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64());
+}
+
 }
 
 namespace detail
@@ -148,7 +173,7 @@ ColumnPtr ConvertImplFromDynamicToColumn::execute(
     const ColumnsWithTypeAndName & arguments,
     const DataTypePtr & result_type,
     size_t input_rows_count,
-    const std::function<ColumnPtr(ColumnsWithTypeAndName &, const DataTypePtr)> & nested_convert,
+    const std::function<ColumnPtr(ColumnsWithTypeAndName &, const DataTypePtr &)> & nested_convert,
     bool throw_on_null)
 {
     /// When casting Dynamic to regular column we should cast all variants from current Dynamic column
@@ -293,7 +318,7 @@ ColumnPtr ConvertImplFromVariantToColumn::execute(
     const ColumnsWithTypeAndName & arguments,
     const DataTypePtr & result_type,
     size_t input_rows_count,
-    const std::function<ColumnPtr(ColumnsWithTypeAndName &, const DataTypePtr)> & nested_convert,
+    const std::function<ColumnPtr(ColumnsWithTypeAndName &, const DataTypePtr &)> & nested_convert,
     bool throw_on_null)
 {
     const auto & variant_column = assert_cast<const ColumnVariant &>(*arguments.front().column.get());
@@ -458,15 +483,45 @@ ExecutableFunctionPtr FunctionCast::prepare(const ColumnsWithTypeAndName & /*sam
     }
 }
 
+/// `adaptor` of `function`, which converts the nested column of a `Nullable` source with its null map when `skips_source_nulls`:
+/// the conversion can throw on a value, and the value under a NULL is any value.
+template <typename Function>
+static FunctionCast::WrapperType createConvertFunctionAdaptor(std::shared_ptr<Function> function, FunctionCast::WrapperType adaptor, bool skips_source_nulls)
+{
+    if (!skips_source_nulls)
+        return adaptor;
+
+    return [adaptor, function](ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, const ColumnNullable * nullable_source, size_t input_rows_count) -> ColumnPtr
+    {
+        if (nullable_source)
+        {
+            if (auto null_map = nullable_source->tryGetNullMapData())
+                return function->executeNestedOfNullable(arguments, result_type, input_rows_count, null_map->data());
+        }
+        return adaptor(arguments, result_type, nullable_source, input_rows_count);
+    };
+}
+
 template <typename ToDataType>
 FunctionCast::WrapperType FunctionCast::createWrapper(const DataTypePtr & from_type, const ToDataType * const to_type, bool requested_result_is_nullable) const
 {
-    TypeIndex from_type_index = from_type->getTypeId();
+    const TypeIndex source_type_index = from_type->getTypeId();
+    /// An `Enum8`/`Enum16` column is the `ColumnVector<Int8>`/`ColumnVector<Int16>` holding its
+    /// underlying values, so the accurate path can dispatch it as that integer.
+    TypeIndex from_type_index = source_type_index;
+    if (cast_type == CastType::accurate || cast_type == CastType::accurateOrNull)
+    {
+        if (source_type_index == TypeIndex::Enum8)
+            from_type_index = TypeIndex::Int8;
+        else if (source_type_index == TypeIndex::Enum16)
+            from_type_index = TypeIndex::Int16;
+    }
     WhichDataType which(from_type_index);
     TypeIndex to_type_index = to_type->getTypeId();
     WhichDataType to(to_type_index);
     bool can_apply_accurate_cast = (cast_type == CastType::accurate || cast_type == CastType::accurateOrNull)
-        && (which.isInt() || which.isUInt() || which.isFloat());
+        && (which.isInt() || which.isUInt() || which.isFloat()
+            || (which.isDecimal() && (to.isInt() || to.isUInt())));
     /// `Time` and `Time64` share the accurate temporal path: widening an exact `Time` value to
     /// `Time64(0)` must not change what `accurateCast` accepts.
     can_apply_accurate_cast |= (cast_type == CastType::accurate || cast_type == CastType::accurateOrNull)
@@ -498,22 +553,16 @@ FunctionCast::WrapperType FunctionCast::createWrapper(const DataTypePtr & from_t
     }
     else if (!can_apply_accurate_cast)
     {
-        if constexpr (std::is_same_v<ToDataType, DataTypeDateTime>)
-        {
-            FunctionPtr function = FunctionTo<DataTypeDateTime>::Type::createFromSettings(settings);
-            return createFunctionAdaptor(function, from_type);
-        }
-        else
-        {
-            FunctionPtr function = FunctionTo<ToDataType>::Type::createFromSettings(settings);
-            return createFunctionAdaptor(function, from_type);
-        }
+        auto function = std::make_shared<typename FunctionTo<ToDataType>::Type>(settings);
+        return createConvertFunctionAdaptor(
+            function, createFunctionAdaptor(function, from_type),
+            conversionCanRejectValue(*from_type, *to_type, settings.date_time_overflow_behavior));
     }
 
     /// Only a conversion asked for a nullable result reports a failure as NULL, see prepareUnpackDictionaries.
     const bool reports_failures = requested_result_is_nullable && cast_type == CastType::accurateOrNull;
 
-    return [this, from_type_index, to_type, reports_failures]
+    return [this, from_type_index, source_type_index, to_type, reports_failures]
         (ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, const ColumnNullable * column_nullable, size_t input_rows_count)
     {
         ColumnPtr result_column;
@@ -523,7 +572,9 @@ FunctionCast::WrapperType FunctionCast::createWrapper(const DataTypePtr & from_t
             using LeftDataType = typename Types::LeftType;
             using RightDataType = typename Types::RightType;
 
-            if constexpr (IsDataTypeNumber<LeftDataType> || is_any_of<LeftDataType, DataTypeTime, DataTypeTime64>)
+            if constexpr (IsDataTypeNumber<LeftDataType> || is_any_of<LeftDataType, DataTypeTime, DataTypeTime64>
+                || (IsDataTypeDecimal<LeftDataType> && !is_any_of<LeftDataType, DataTypeDateTime64, DataTypeTime64>
+                    && IsDataTypeNumber<RightDataType>))
             {
                 if constexpr (IsDataTypeDateOrDateTimeOrTime<RightDataType>)
                 {
@@ -658,7 +709,7 @@ case FormatSettings::DateTimeOverflowBehavior::OVERFLOW_MODE: \
             {
                 throw Exception(ErrorCodes::CANNOT_CONVERT_TYPE,
                     "Conversion from {} to {} is not supported",
-                    from_type_index, to_type->getName());
+                    source_type_index, to_type->getName());
             }
         }
 
@@ -672,7 +723,8 @@ FunctionCast::WrapperType FunctionCast::createStringParsingWrapper(bool requeste
         ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type,
         const ColumnNullable * column_nullable, size_t input_rows_count) -> ColumnPtr
     {
-        const auto parsing_type = requested_result_is_nullable ? makeNullable(result_type) : result_type;
+        /// `Nullable` cannot wrap a `SimpleAggregateFunction`, so its storage type parses the text.
+        const auto parsing_type = requested_result_is_nullable ? makeNullable(getSimpleAggregateFunctionStorageType(result_type)) : result_type;
         if (requested_result_is_nullable && cast_type == CastType::accurateOrNull)
             return ConvertImplGenericFromString<false>::execute(
                 arguments, parsing_type, column_nullable, input_rows_count, settings);
@@ -681,7 +733,7 @@ FunctionCast::WrapperType FunctionCast::createStringParsingWrapper(bool requeste
     };
 }
 
-FunctionCast::WrapperType FunctionCast::createUInt8ToBoolWrapper(const DataTypePtr from_type, const DataTypePtr to_type) const
+FunctionCast::WrapperType FunctionCast::createUInt8ToBoolWrapper(const DataTypePtr & from_type, const DataTypePtr & to_type) const
 {
     return [from_type, to_type] (ColumnsWithTypeAndName & arguments, const DataTypePtr &, const ColumnNullable *, size_t /*input_rows_count*/) -> ColumnPtr
     {
@@ -723,7 +775,12 @@ FunctionCast::WrapperType FunctionCast::createFixedStringWrapper(const DataTypeP
 
 #define GENERATE_INTERVAL_CASE(INTERVAL_KIND) \
         case IntervalKind::Kind::INTERVAL_KIND: \
-            return createFunctionAdaptor(FunctionConvert<DataTypeInterval, NameToInterval##INTERVAL_KIND, PositiveMonotonicity>::createFromSettings(settings), from_type);
+        { \
+            auto function = std::make_shared<FunctionConvert<DataTypeInterval, NameToInterval##INTERVAL_KIND, PositiveMonotonicity>>(settings); \
+            return createConvertFunctionAdaptor( \
+                function, createFunctionAdaptor(function, from_type), \
+                conversionCanRejectValue(*from_type, DataTypeInterval(kind), settings.date_time_overflow_behavior)); \
+        }
 
 FunctionCast::WrapperType FunctionCast::createIntervalWrapper(const DataTypePtr & from_type, IntervalKind kind) const
 {
@@ -772,9 +829,19 @@ FunctionCast::WrapperType FunctionCast::createDecimalWrapper(const DataTypePtr &
                 from_type->getName(), to_type->getName());
     }
 
-    return [this, type_index, scale, to_type, requested_result_is_nullable, reports_failures]
+    const bool skips_source_nulls = conversionCanRejectValue(*from_type, *to_type, settings.date_time_overflow_behavior);
+
+    return [this, type_index, scale, to_type, requested_result_is_nullable, reports_failures, skips_source_nulls]
         (ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, const ColumnNullable *column_nullable, size_t input_rows_count)
     {
+        /// The conversion skips the values under the NULLs of the source, where it can throw.
+        const UInt8 * source_null_map = nullptr;
+        if (skips_source_nulls && column_nullable)
+        {
+            if (auto null_map = column_nullable->tryGetNullMapData())
+                source_null_map = null_map->data();
+        }
+
         ColumnPtr result_column;
         auto res = callOnIndexAndDataType<ToDataType>(type_index, [&](const auto & types) -> bool
         {
@@ -865,7 +932,7 @@ FunctionCast::WrapperType FunctionCast::createDecimalWrapper(const DataTypePtr &
 #define GENERATE_OVERFLOW_MODE_CASE(OVERFLOW_MODE) \
     case FormatSettings::DateTimeOverflowBehavior::OVERFLOW_MODE: \
         result_column = ConvertImpl<LeftDataType, RightDataType, FunctionCastName, FormatSettings::DateTimeOverflowBehavior::OVERFLOW_MODE>::execute( \
-            arguments, result_type, input_rows_count, BehaviourOnErrorFromString::ConvertDefaultBehaviorTag, settings, scale); \
+            arguments, result_type, input_rows_count, BehaviourOnErrorFromString::ConvertDefaultBehaviorTag, settings, scale, source_null_map); \
         break;
                     switch (settings.date_time_overflow_behavior)
                     {
@@ -895,7 +962,8 @@ FunctionCast::WrapperType FunctionCast::createDecimalWrapper(const DataTypePtr &
                 }
             }
 
-            result_column = ConvertImpl<LeftDataType, RightDataType, FunctionCastName>::execute(arguments, result_type, input_rows_count, BehaviourOnErrorFromString::ConvertDefaultBehaviorTag, settings, scale);
+            result_column = ConvertImpl<LeftDataType, RightDataType, FunctionCastName>::execute(
+                arguments, result_type, input_rows_count, BehaviourOnErrorFromString::ConvertDefaultBehaviorTag, settings, scale, source_null_map);
 
             return true;
         });
@@ -1599,7 +1667,7 @@ FunctionCast::WrapperType FunctionCast::createArrayToQBitWrapper(
     /// nested target so the conversion assembles a consistent column; removeNullable() below strips it.
     const DataTypePtr nested_target_type
         = (reports_failures && (isDynamic(from_nested_type) || isVariant(from_nested_type)))
-        ? makeNullable(to_nested_type)
+        ? makeNullable(getSimpleAggregateFunctionStorageType(to_nested_type))
         : to_nested_type;
 
     return [nested_function = prepareUnpackDictionaries(from_nested_type, nested_target_type, reports_failures),
@@ -2673,7 +2741,7 @@ bool castMatchesParse(const ColumnPtr & column, const DataTypePtr & from, const 
 
     auto all_values_convert_exactly = [&]
     {
-        auto probe = castColumnAccurateOrNull({column, from, ""}, makeNullable(to_inner));
+        auto probe = castColumnAccurateOrNull({column, from, ""}, makeNullable(removeSimpleAggregateFunction(to_inner, from)));
         auto null_map = assert_cast<const ColumnNullable &>(*probe).tryGetNullMapData();
         return !null_map || memoryIsZero(null_map->data(), 0, null_map->size());
     };
@@ -3392,7 +3460,8 @@ ColumnPtr convertObjectColumns(
     const ObjectConversionPlan & plan,
     size_t rows,
     const FormatSettings & format_settings,
-    const FunctionConvertSettingsPtr & convert_settings)
+    const FunctionConvertSettingsPtr & convert_settings,
+    std::optional<NullMapView> source_null_map)
 {
     const auto & src = assert_cast<const ColumnObject &>(*src_col_ptr);
     const auto & src_typed_paths = src.getTypedPaths();
@@ -3447,6 +3516,27 @@ ColumnPtr convertObjectColumns(
     };
 
     const bool skip_invalid = format_settings.json.type_json_skip_invalid_typed_paths;
+
+    /// The paths of a NULL row of a Nullable source hold placeholders, which a conversion could reject.
+    IColumn::Filter not_null;
+    size_t not_null_rows = rows;
+    if (source_null_map && !memoryIsZero(source_null_map->data(), 0, rows))
+    {
+        not_null.resize(rows);
+        for (size_t row = 0; row < rows; ++row)
+            not_null[row] = !(*source_null_map)[row];
+        not_null_rows = countBytesInFilter(not_null);
+    }
+    const bool has_source_nulls = not_null_rows != rows;
+    auto filterNotNull = [&](const ColumnPtr & column) { return has_source_nulls ? column->filter(not_null, not_null_rows) : column; };
+    auto expandNotNull = [&](ColumnPtr column) -> ColumnPtr
+    {
+        if (!has_source_nulls)
+            return column;
+        auto expanded = IColumn::mutate(std::move(column));
+        expanded->expand(not_null, /*inverted=*/ false);
+        return expanded;
+    };
 
     /// A new leaf typed path with source data below it (an object in that row) is left to format+parse:
     /// the optimized path cannot build the leaf from the reused sub-columns, and what the parser does
@@ -3508,7 +3598,7 @@ ColumnPtr convertObjectColumns(
         }
         else
         {
-            auto it = src_typed_paths.find(path);
+            const ColumnPtr path_col = filterNotNull(src_typed_paths.find(path)->second);
 
             /// Stripping Nullable and casting reproduces the parser only when a source NULL maps to the
             /// destination default: nothing but the Nullable wrapper may differ (else the converted source
@@ -3533,12 +3623,12 @@ ColumnPtr convertObjectColumns(
                         || parsesDateTimeNumbersUnlikeCast(to_tp, format_settings)))
                 || (nullable_mismatch && !can_strip_nullable))
             {
-                dst_typed_columns[path]
-                    = convertTypedColumnToTyped(it->second, from_tp, to_tp, rows, format_settings, /*skip_on_failure=*/skip_invalid);
+                dst_typed_columns[path] = expandNotNull(
+                    convertTypedColumnToTyped(path_col, from_tp, to_tp, not_null_rows, format_settings, /*skip_on_failure=*/skip_invalid));
             }
             else
             {
-                auto src_col = it->second;
+                auto src_col = path_col;
                 auto src_type = from_tp;
 
                 /// Strip Nullable where destination is non-Nullable to avoid
@@ -3557,9 +3647,9 @@ ColumnPtr convertObjectColumns(
                 if (castMatchesParse(src_col, src_type, to_tp))
                     cast_result = castColumnRejectingInvalid(src_col, src_type, to_tp, convert_settings);
 
-                dst_typed_columns[path] = cast_result
+                dst_typed_columns[path] = expandNotNull(cast_result
                     ? cast_result
-                    : convertTypedColumnToTyped(it->second, from_tp, to_tp, rows, format_settings, /*skip_on_failure=*/skip_invalid);
+                    : convertTypedColumnToTyped(path_col, from_tp, to_tp, not_null_rows, format_settings, /*skip_on_failure=*/skip_invalid));
             }
         }
     }
@@ -3568,15 +3658,24 @@ ColumnPtr convertObjectColumns(
     for (const auto & path : src_dynamic_paths_to_typed)
     {
         auto it_type = plan.new_typed_paths.find(path);
-        auto it_col = src_dynamic_paths.find(path);
-        const auto & dynamic_col = assert_cast<const ColumnDynamic &>(*it_col->second);
+        const ColumnPtr & src_path_col = src_dynamic_paths.find(path)->second;
+        const auto & dynamic_col = assert_cast<const ColumnDynamic &>(*src_path_col);
 
+        /// Any value converts to String, so a NULL row needs no filtering there.
+        if (!skip_invalid && isString(it_type->second) && canCastDynamicToTyped(dynamic_col, it_type->second))
+        {
+            dst_typed_columns[path] = castColumnWithSettings(
+                {src_path_col, make_intrusive<DataTypeDynamic>(dst_max_dynamic_types), ""}, it_type->second, convert_settings, CastType::accurate);
+            continue;
+        }
+
+        const ColumnPtr path_col = filterNotNull(src_path_col);
         if (skip_invalid)
         {
             /// When type_json_skip_invalid_typed_paths is enabled, always use format+parse
             /// with per-row failure handling to match the JSON parser contract.
-            dst_typed_columns[path] = convertDynamicColumnToTyped(
-                it_col->second, it_type->second, rows, format_settings, /*skip_on_failure=*/true);
+            dst_typed_columns[path] = expandNotNull(convertDynamicColumnToTyped(
+                path_col, it_type->second, not_null_rows, format_settings, /*skip_on_failure=*/true));
         }
         else if (it_type->second->isDefaultInsertTrivial()
             && canCastDynamicToTyped(dynamic_col, it_type->second))
@@ -3584,13 +3683,13 @@ ColumnPtr convertObjectColumns(
             /// CAST fills an absent (NULL) row with the plain zero, so it is only correct for a destination
             /// whose default is that zero; an Enum and the like need the parser's insertDefaultInto.
             auto dynamic_type = make_intrusive<DataTypeDynamic>(dst_max_dynamic_types);
-            dst_typed_columns[path] = castColumnWithSettings(
-                {it_col->second, dynamic_type, ""}, it_type->second, convert_settings, CastType::accurate);
+            dst_typed_columns[path] = expandNotNull(castColumnWithSettings(
+                {path_col, dynamic_type, ""}, it_type->second, convert_settings, CastType::accurate));
         }
         else
         {
-            dst_typed_columns[path] = convertDynamicColumnToTyped(
-                it_col->second, it_type->second, rows, format_settings);
+            dst_typed_columns[path] = expandNotNull(convertDynamicColumnToTyped(
+                path_col, it_type->second, not_null_rows, format_settings));
         }
     }
 
@@ -3779,6 +3878,9 @@ ColumnPtr convertObjectColumns(
                 auto it = new_typed_path_mutable_columns.find(String(path));
                 if (it != new_typed_path_mutable_columns.end())
                 {
+                    if (has_source_nulls && !not_null[row])
+                        return;
+
                     /// Deserialize from shared data into reusable Dynamic, serialize to JSON text,
                     /// then parse with JSON parser + typed node to match Object deserialization behavior.
                     ColumnObject::deserializeValueFromSharedData(src_values_col, idx, *reusable_dynamic_col);
@@ -3929,7 +4031,8 @@ ColumnPtr convertObjectViaFormatParse(
 
     ColumnsWithTypeAndName args_with_json_string = {ColumnWithTypeAndName(json_string->getPtr(), make_intrusive<DataTypeString>(), "")};
     if (requested_result_is_nullable && cast_type == CastType::accurateOrNull)
-        return ConvertImplGenericFromString<false>::execute(args_with_json_string, makeNullable(result_type), nullable_source, input_rows_count, parse_settings);
+        return ConvertImplGenericFromString<false>::execute(
+            args_with_json_string, makeNullable(getSimpleAggregateFunctionStorageType(result_type)), nullable_source, input_rows_count, parse_settings);
 
     return ConvertImplGenericFromString<true>::execute(args_with_json_string, result_type, nullable_source, input_rows_count, parse_settings);
 }
@@ -3955,7 +4058,8 @@ FunctionCast::WrapperType FunctionCast::createObjectWrapper(const DataTypePtr & 
         return [this, requested_result_is_nullable](ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, const ColumnNullable * nullable_source, size_t input_rows_count)
         {
             if (requested_result_is_nullable && cast_type == CastType::accurateOrNull)
-                return ConvertImplGenericFromString<false>::execute(arguments, makeNullable(result_type), nullable_source, input_rows_count, settings);
+                return ConvertImplGenericFromString<false>::execute(
+                    arguments, makeNullable(getSimpleAggregateFunctionStorageType(result_type)), nullable_source, input_rows_count, settings);
 
             return ConvertImplGenericFromString<true>::execute(arguments, result_type, nullable_source, input_rows_count, settings);
         };
@@ -4003,7 +4107,8 @@ FunctionCast::WrapperType FunctionCast::createObjectWrapper(const DataTypePtr & 
             {
                 const auto & dst_type_obj = assert_cast<const DataTypeObject &>(*result_type);
                 if (auto result = convertObjectColumns(
-                        arguments[0].column, dst_type_obj, captured_plan, input_rows_count, captured_format_settings, captured_convert_settings))
+                        arguments[0].column, dst_type_obj, captured_plan, input_rows_count, captured_format_settings, captured_convert_settings,
+                        nullable_source ? nullable_source->tryGetNullMapData() : std::nullopt))
                     return result;
 
                 /// The block needs semantics the optimized path cannot reproduce.
@@ -4291,7 +4396,22 @@ FunctionCast::WrapperType FunctionCast::createColumnToVariantWrapper(const DataT
         return createStringToVariantWrapper();
 
     if (!variant_discr_opt)
+    {
+        /// As for any other target type, a `LowCardinality` source converts as its dictionary type.
+        const auto * from_low_cardinality = typeid_cast<const DataTypeLowCardinality *>(from_type.get());
+        if (from_low_cardinality && to_variant.tryGetVariantDiscriminator(removeNullable(from_low_cardinality->getDictionaryType())->getName()))
+        {
+            DataTypePtr dictionary_type = from_low_cardinality->getDictionaryType();
+            auto dictionary_wrapper = createColumnToVariantWrapper(dictionary_type, to_variant);
+            return [dictionary_wrapper, dictionary_type]
+                   (ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, const ColumnNullable * nullable_source, size_t input_rows_count) -> ColumnPtr
+            {
+                ColumnsWithTypeAndName args{{arguments.front().column->convertToFullColumnIfLowCardinality(), dictionary_type, arguments.front().name}};
+                return dictionary_wrapper(args, result_type, nullable_source, input_rows_count);
+            };
+        }
         throw Exception(ErrorCodes::CANNOT_CONVERT_TYPE, "Cannot convert type {} to {}. Conversion to Variant allowed only for types from this Variant", from_type->getName(), to_variant.getName());
+    }
 
     return [variant_discr = *variant_discr_opt]
            (ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, const ColumnNullable *, size_t) -> ColumnPtr
@@ -4302,6 +4422,13 @@ FunctionCast::WrapperType FunctionCast::createColumnToVariantWrapper(const DataT
         {
             const auto & column = col_nullable->getNestedColumnPtr();
             auto null_map = col_nullable->tryGetNullMapData();
+            if (!null_map || memoryIsZero(null_map->data(), 0, null_map->size()))
+            {
+                auto discriminators = ColumnVariant::ColumnDiscriminators::create();
+                discriminators->getData().resize_fill(column->size(), variant_discr);
+                return createVariantFromDescriptorsAndOneNonEmptyVariant(variant_types, std::move(discriminators), column, variant_discr);
+            }
+
             IColumn::Filter filter;
             filter.reserve(column->size());
             auto discriminators = ColumnVariant::ColumnDiscriminators::create();
@@ -4678,8 +4805,10 @@ FunctionCast::WrapperType FunctionCast::createEnumWrapper(
     {
         if (!settings.check_conversion_from_numbers_to_enum && cast_type == CastType::nonAccurate)
         {
-            auto function = Function::createFromSettings(settings);
-            return createFunctionAdaptor(function, from_type);
+            auto function = std::make_shared<Function>(settings);
+            return createConvertFunctionAdaptor(
+                function, createFunctionAdaptor(function, from_type),
+                conversionCanRejectValue(*from_type, *to_type, settings.date_time_overflow_behavior));
         }
 
         if (checkAndGetDataType<DataTypeInt8>(from_type.get()))
@@ -5533,9 +5662,9 @@ FunctionCast::WrapperType FunctionCast::prepareImpl(const DataTypePtr & from_typ
 FunctionConvertSettingsPtr createFunctionConvertSettings(
     const ContextPtr & context,
     FormatSettings::DateTimeOverflowBehavior date_time_overflow_behavior,
-    TupleElementsMatching tuple_elements_matching)
+    const InternalCastSettings & internal_settings)
 {
-    return std::make_shared<const FunctionConvertSettings>(context, date_time_overflow_behavior, tuple_elements_matching);
+    return std::make_shared<const FunctionConvertSettings>(context, date_time_overflow_behavior, internal_settings);
 }
 
 FunctionBasePtr createFunctionBaseCast(
@@ -5543,7 +5672,7 @@ FunctionBasePtr createFunctionBaseCast(
     const char * name,
     const ColumnsWithTypeAndName & arguments,
     const DataTypePtr & return_type,
-    std::optional<CastDiagnostic> diagnostic,
+    const std::optional<CastDiagnostic> & diagnostic,
     CastType cast_type,
     bool nulls_from_source_only)
 {
