@@ -8,10 +8,10 @@ DROP TABLE IF EXISTS t_autopr_filter_inner;
 DROP TABLE IF EXISTS t_autopr_filter_outer;
 
 CREATE TABLE t_autopr_filter_inner (s String) ENGINE = MergeTree ORDER BY s SETTINGS index_granularity = 128;
-CREATE TABLE t_autopr_filter_outer (k String, j String) ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 128;
+CREATE TABLE t_autopr_filter_outer (k String, j String, x UInt64) ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 128;
 
 INSERT INTO t_autopr_filter_inner SELECT leftPad(toString(number), 6, '0') FROM numbers(100000);
-INSERT INTO t_autopr_filter_outer SELECT leftPad(toString(number), 6, '0'), leftPad(toString(99999 - number), 6, '0')
+INSERT INTO t_autopr_filter_outer SELECT leftPad(toString(number), 6, '0'), leftPad(toString(99999 - number), 6, '0'), number
 FROM numbers(100000);
 
 SET enable_analyzer = 1, enable_parallel_replicas = 1, automatic_parallel_replicas_mode = 1,
@@ -47,6 +47,17 @@ SELECT count() FROM (SELECT substring(s, 1, 2) AS p, count() AS c FROM t_autopr_
 JOIN t_autopr_filter_outer AS o ON a.p = substring(o.j, 1, 2)
 WHERE o.k < concat('0', toString(6 - getSetting('automatic_parallel_replicas_mode')))
 SETTINGS log_comment = 'setting_2';
+
+-- A condition only one analysis has, on a column only that condition reads: the result is 50000 either way. The other
+-- read must not be handed an analysis made without the condition, which does not even read the column.
+SELECT count() FROM (SELECT substring(s, 1, 2) AS p, count() AS c FROM t_autopr_filter_inner GROUP BY p) AS a
+JOIN t_autopr_filter_outer AS o ON a.p = substring(o.j, 1, 2)
+WHERE if(getSetting('automatic_parallel_replicas_mode') = 1, o.k < '05', o.k < '05' AND o.x < 1000000)
+SETTINGS log_comment = 'extra_1';
+SELECT count() FROM (SELECT substring(s, 1, 2) AS p, count() AS c FROM t_autopr_filter_inner GROUP BY p) AS a
+JOIN t_autopr_filter_outer AS o ON a.p = substring(o.j, 1, 2)
+WHERE if(getSetting('automatic_parallel_replicas_mode') = 1, o.k < '05', o.k < '05' AND o.x < 1000000)
+SETTINGS log_comment = 'extra_2';
 
 -- `generateRandomStructure` is not deterministic even within a query, so every analysis folds it to a value of its
 -- own. Whichever key the filter selects, exactly one row has it. The keys of the two analyses can coincide, so the

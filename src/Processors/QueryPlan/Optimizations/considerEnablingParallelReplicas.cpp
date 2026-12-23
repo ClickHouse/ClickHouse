@@ -39,7 +39,6 @@
 #include <Common/logger_useful.h>
 #include <Common/typeid_cast.h>
 
-#include <algorithm>
 #include <limits>
 #include <map>
 #include <optional>
@@ -675,9 +674,9 @@ using ConditionsOfReads = UnorderedMapWithMemoryTracking<const ReadFromMergeTree
 
 /// For every read under `root`, the hashes of the conditions its plan filters it by: the row policy, `PREWHERE` and
 /// the filters above the read, as index analysis collects them (see `optimizePrimaryKeyConditionAndLimit`). A
-/// condition reads columns of the table, so the two plans hash it alike. A join runtime filter is known only when
-/// the query runs, so it selects no ranges, and `with_runtime_filters` tells whether to list it.
-ConditionsOfReads collectConditionsOfReads(QueryPlan::Node & root, bool with_runtime_filters)
+/// condition reads columns of the table, so the two plans hash it alike. A join runtime filter is left out: it is known
+/// only when the query runs, so it selects no ranges, and only the join order of one plan may have it.
+ConditionsOfReads collectConditionsOfReads(QueryPlan::Node & root)
 {
     ConditionsOfReads conditions_of_reads;
     Stack stack;
@@ -710,7 +709,7 @@ ConditionsOfReads collectConditionsOfReads(QueryPlan::Node & root, bool with_run
             {
                 for (const auto * condition : ActionsDAG::extractConjunctionAtoms(output))
                 {
-                    if (!with_runtime_filters && anyReachableNode({condition}, is_runtime_filter_id))
+                    if (anyReachableNode({condition}, is_runtime_filter_id))
                         continue;
                     SipHash hash;
                     condition->updateHash(
@@ -884,29 +883,22 @@ bool transplantAnalysisToAllReads(
         }
     }
 
-    /// The transplanted ranges were selected for the single-node read, and the candidate reads them under its own
+    /// The transplanted analysis was made for the single-node read, and the candidate reads by it under its own
     /// conditions. The plans come from two analyses of the query, which may fold an expression to different constants
     /// (`generateRandomStructure`, a SQL function replaced in between), and they were matched only on the subtree the
-    /// replicas execute. So the candidate has to apply every condition the single-node plan filters the read by: the
-    /// rows that pass those are within the ranges. What the candidate applies beyond them, such as a join runtime
-    /// filter only its join order has, only takes rows out, so the ranges are still enough. Whether the two plans
-    /// compute the same is not decided here but by matching them. The conditions are compared as the plans have them
-    /// now, not as they were analyzed: direct read from a text index has rewritten them in both since.
-    const auto single_node_conditions = collectConditionsOfReads(single_node_root, /*with_runtime_filters=*/false);
-    const auto replicas_conditions = collectConditionsOfReads(replicas_root, /*with_runtime_filters=*/true);
+    /// replicas execute. So the candidate has to apply the same conditions as the single-node read. A subset is not
+    /// enough: the analysis holds more than the ranges, such as the columns a lazily materialized read takes, or the
+    /// granules a top-K read without a filter can take its rows from. The conditions are compared as the plans have
+    /// them now, not as they were analyzed: direct read from a text index has rewritten them in both since.
+    const auto single_node_conditions = collectConditionsOfReads(single_node_root);
+    const auto replicas_conditions = collectConditionsOfReads(replicas_root);
     for (const auto & [replicas_read, single_node_read] : paired_by_replicas_read)
     {
-        /// Analyzed with no condition, so every range was selected.
-        if (!single_node_read->getFilterActionsDAG())
-            continue;
-
-        const auto & own_conditions = replicas_conditions.at(replicas_read);
-        const auto applies = [&](const auto & condition) { return own_conditions.contains(condition); };
-        if (!std::ranges::all_of(single_node_conditions.at(single_node_read), applies))
+        if (replicas_conditions.at(replicas_read) != single_node_conditions.at(single_node_read))
         {
             LOG_TRACE(
                 getLogger("AutoParallelReplicas"),
-                "Read of {} in the replicas plan does not apply every condition of its counterpart in the single-node "
+                "Read of {} in the replicas plan does not apply the same conditions as its counterpart in the single-node "
                 "plan; not transplanting index analysis. Skipping optimization",
                 replicas_read->getStorageID().getNameForLogs());
             return false;
