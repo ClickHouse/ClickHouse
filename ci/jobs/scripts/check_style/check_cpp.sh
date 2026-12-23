@@ -83,6 +83,7 @@ EXTERN_TYPES_EXCLUDES=(
     ProfileEvents::Event
     ProfileEvents::Count
     ProfileEvents::Counters
+    ProfileEvents::NonZeroCounters
     ProfileEvents::end
     ProfileEvents::increment
     ProfileEvents::incrementNoTrace
@@ -316,6 +317,12 @@ for dir in "${directories_to_lint_std_containers_usages[@]}"; do
         grep -vE '^[^:]+:[0-9]+:[[:space:]]*(\*|//|/\*)' |
         grep -v "STYLE_CHECK_ALLOW_STD_CONTAINERS" && echo "Use an -WithMemoryTracking alternative or mark these usages with STYLE_CHECK_ALLOW_STD_CONTAINERS"
 done
+
+# Abseil containers are not exception-safe: the aliases supply `AbslAllocator`
+grep -vE '/src/Common/Absl[A-Za-z]+\.h$' "$STYLE_TMPDIR/all_excluded" |
+    xargs rg -Hn 'absl::(flat_hash_map|flat_hash_set|node_hash_map|node_hash_set|btree_map|btree_set|btree_multimap|btree_multiset|linked_hash_map|linked_hash_set)\b' |
+    grep -vE '^[^:]+:[0-9]+:[[:space:]]*(\*|//|/\*)' &&
+    echo "Use AbslFlatHashMap, AbslFlatHashSet, AbslNodeHashMap or AbslBTreeMap from src/Common/Absl*.h instead of the Abseil containers"
 } > "$O.08" 2>&1 &
 
 # 09: Forbid std::cerr/std::cout in src (fine in programs/utils)
@@ -585,6 +592,10 @@ xargs < "$STYLE_TMPDIR/all_excluded" rg -Hn '#[[:space:]]*include[[:space:]]*[<"
 
 # 24: `src/Parsers` includes only what a parser may depend on. Today's violations are listed in the script.
 (cd "$ROOT_PATH" && python3 ci/jobs/scripts/check_style/check_parser_includes.py) > "$O.24" 2>&1 &
+
+# 25: The gates of the query plan serialization version: a new change uses `DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION`,
+# and the version is raised only when a gate uses it. See the rules in src/Core/QueryPlanProtocolDefines.h.
+(cd "$ROOT_PATH" && python3 ci/jobs/scripts/check_style/check_query_plan_version_gates.py) > "$O.25" 2>&1 &
 
 # Wait for all parallel checks to complete, then output results in order
 

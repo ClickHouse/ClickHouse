@@ -120,6 +120,16 @@ namespace FailPoints
     extern const char distributed_plan_runtime_filter_receive_branch_fails_before_connect[];
 }
 
+/// The payloads that the `worker_payload_builders` of `stage` build for `tasks`, the tasks of the stage on one worker.
+/// Called only for a stage that has builders.
+static WorkerPayloadsPtr buildWorkerPayloads(const DistributedQueryStage & stage, const VectorWithMemoryTracking<const DistributedQueryTask *> & tasks)
+{
+    auto payloads = std::make_shared<WorkerPayloads>();
+    for (const auto & builder : stage.worker_payload_builders)
+        builder->build(tasks, *payloads);
+    return payloads;
+}
+
 class TaskParameters : public IParameterLookup
 {
 public:
@@ -271,7 +281,7 @@ public:
         std::lock_guard lock(mutex);
         cancelled = true;
         if (!reason)
-            reason = reason_;
+            reason = std::move(reason_);
         has_data.notify_all();
     }
 
@@ -436,7 +446,7 @@ private:
     {
     public:
         SinkFromInMemoryExchange(SharedHeader header_, InMemoryExchangePtr exchange_)
-            : ISink(header_)
+            : ISink(std::move(header_))
             , exchange(std::move(exchange_))
         {
         }
@@ -481,7 +491,7 @@ private:
     {
     public:
         SourceFromInMemoryExchange(SharedHeader header_, InMemoryExchangePtr exchange_)
-            : ISource(header_, /*enable_auto_progress=*/ false)
+            : ISource(std::move(header_), /*enable_auto_progress=*/ false)
             , exchange(std::move(exchange_))
         {
         }
@@ -901,7 +911,7 @@ static void addTaskSpanAttributes(
 void doExecuteTask(const DistributedQueryTaskDescription & task_description, ObjectStoragePtr object_storage,
     const String & object_storage_path, const String & distributed_query_id, ContextMutablePtr context,
     bool execute_locally, std::function<bool()> is_cancelled, ProgressCallback progress_callback,
-    std::function<void()> on_failure)
+    std::function<void()> on_failure, VectorWithMemoryTracking<QueryLogElement> * query_log_rows)
 {
     Stopwatch execute_task_watch;
     const auto & task = task_description.task;
@@ -947,6 +957,7 @@ void doExecuteTask(const DistributedQueryTaskDescription & task_description, Obj
     auto pipeline_settings = BuildQueryPipelineSettings(context);
     pipeline_settings.temporary_file_lookup = temporary_files;
     pipeline_settings.parameter_lookup = std::make_shared<TaskParameters>(task.parameters);
+    pipeline_settings.worker_payloads = task_description.worker_payloads;
     pipeline_settings.exchange_lookup = createExchangeLookup(
         distributed_query_id,
         task_description.exchanges,
@@ -1031,6 +1042,7 @@ void doExecuteTask(const DistributedQueryTaskDescription & task_description, Obj
     /// helpers below treat a null AST as QueryKind::Select, which is correct here.
     const ASTPtr no_ast;
 
+    bool added_to_query_log = false;
     auto query_log_elem = logQueryStart(
         std::chrono::system_clock::now(),
         context,
@@ -1042,10 +1054,15 @@ void doExecuteTask(const DistributedQueryTaskDescription & task_description, Obj
         /*log_as_internal*/ false,
         /*database*/ "",
         /*table*/ "",
-        /*async_insert*/ false);
+        /*async_insert*/ false,
+        query_log_rows ? &added_to_query_log : nullptr);
 
     try
     {
+        /// Inside the `try`, so a memory limit here still logs the exception row.
+        if (added_to_query_log)
+            query_log_rows->push_back(query_log_elem);
+
         LOG_TEST(logger, "Executing task '{}', pipeline:\n{}",
             task.task_id,
             [&pipeline]() -> String
@@ -1072,12 +1089,21 @@ void doExecuteTask(const DistributedQueryTaskDescription & task_description, Obj
         /// The data work is done; a filter that has not arrived by now has nothing left to serve.
         receive_branches.finish();
 
+        added_to_query_log = false;
         logQueryFinish(query_log_elem, context, no_ast, std::move(pipeline), false,
-            query_span, QueryResultCacheUsage::None, false, /*log_as_internal*/ false);
+            query_span, QueryResultCacheUsage::None, false, /*log_as_internal*/ false,
+            query_log_rows ? &added_to_query_log : nullptr);
+        if (added_to_query_log)
+            query_log_rows->push_back(std::move(query_log_elem));
     }
     catch (...)
     {
-        logQueryException(query_log_elem, context, execute_task_watch, no_ast, query_span, false, /*log_as_internal*/ false, true);
+        added_to_query_log = false;
+        logQueryException(query_log_elem, context, execute_task_watch, no_ast, query_span, false, /*log_as_internal*/ false, true,
+            /*charge_quota_profile_events=*/ true, query_log_rows ? &added_to_query_log : nullptr);
+        /// Within the reserved capacity, so this does not allocate.
+        if (added_to_query_log && query_log_rows->size() < query_log_rows->capacity())
+            query_log_rows->push_back(std::move(query_log_elem));
         if (on_failure)
         {
             /// The task's own exception is rethrown below, so an error of the callback is only logged.
@@ -1146,6 +1172,9 @@ static SettingsChanges getTaskSettingsChanges(const ContextPtr & context)
 
     if (!user_capped_max_threads)
         std::erase_if(changes, [](const SettingChange & change) { return change.name == "max_threads"; });
+
+    /// Only the coordinator reads it, and a worker of an older version, which does not know it, would refuse the task.
+    std::erase_if(changes, [](const SettingChange & change) { return change.name == "distributed_plan_forward_worker_query_log"; });
 
     /// The sender and the receiver of a packet must use the same limit, also when a worker's profile
     /// has another default.
@@ -1300,6 +1329,16 @@ protected:
         DistributedQueryTaskDescription task_description;
         task_description.serialized_query_plan = std::make_shared<const String>(serializeQueryPlan(stage.query_plan_fragment, context));
         task_description.exchanges = distributed_query_plan.exchange_descriptions; /// TODO: add only exchanges for this stage
+
+        /// All tasks run in this process, as on one worker, so they share one set of payloads.
+        if (!stage.worker_payload_builders.empty())
+        {
+            VectorWithMemoryTracking<const DistributedQueryTask *> task_pointers;
+            task_pointers.reserve(stage.tasks.size());
+            for (const auto & task : stage.tasks)
+                task_pointers.push_back(&task);
+            task_description.worker_payloads = buildWorkerPayloads(stage, task_pointers);
+        }
 
         /// Owned by the members before the first thread starts, so `cleanup` joins it if anything below throws.
         auto & started_tasks = stage_tasks[stage_name];
@@ -1611,6 +1650,19 @@ protected:
             batch_stage.serialized_query_plan = serialized_query_plan;
             batch_stage.tasks.push_back({task, getExchangeStreamSources(task)});
         }
+
+        /// Each worker gets what the tasks of the stage share there, built from its tasks.
+        if (!stage.worker_payload_builders.empty())
+        {
+            for (auto & [worker_index, batch_stage] : stage_per_worker)
+            {
+                VectorWithMemoryTracking<const DistributedQueryTask *> tasks;
+                tasks.reserve(batch_stage.tasks.size());
+                for (const auto & batch_task : batch_stage.tasks)
+                    tasks.push_back(&batch_task.task);
+                batch_stage.worker_payloads = buildWorkerPayloads(stage, tasks);
+            }
+        }
         return stage_per_worker;
     }
 
@@ -1649,7 +1701,7 @@ void DistributedQueryCancellation::cancel()
     notifyStageWakeup(cancelled_wakeup);
 }
 
-bool DistributedQueryCancellation::recordException(std::exception_ptr exception)
+bool DistributedQueryCancellation::recordException(const std::exception_ptr & exception)
 {
     const FailureRank rank = rankOf(getExceptionErrorCode(exception));
     bool driving_source_reports = false;
@@ -1915,7 +1967,7 @@ void cancelDistributedQueryInMemoryExchanges(const UUID & unique_query_id, std::
 {
     /// Must not fail on the memory limit: it unblocks the task threads that are joined next.
     LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
-    InMemoryExchanges::instance()->cancelQuery(toString(unique_query_id), failure);
+    InMemoryExchanges::instance()->cancelQuery(toString(unique_query_id), std::move(failure));
 }
 
 }

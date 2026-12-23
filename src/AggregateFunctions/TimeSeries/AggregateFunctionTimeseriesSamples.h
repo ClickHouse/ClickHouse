@@ -1,5 +1,7 @@
 #pragma once
 
+#include <optional>
+
 #include <algorithm>
 #include <bit>
 #include <memory>
@@ -206,6 +208,13 @@ public:
         addSamples(SamplesInTwoArrays{timestamps, values}, count);
     }
 
+    /// Like `addMany`, but in pieces of at most `MAX_GROWING_CHUNK_SIZE` samples: samples in timestamp order then make the same chunks as with `add`.
+    ALWAYS_INLINE void addManyInGrowingChunks(const TimestampType * __restrict timestamps, const ValueType * __restrict values, size_t count)
+    {
+        for (size_t i = 0; i < count; i += MAX_GROWING_CHUNK_SIZE)
+            addMany(timestamps + i, values + i, std::min(count - i, MAX_GROWING_CHUNK_SIZE));
+    }
+
     void merge(const AggregateFunctionTimeseriesSamples & other)
     {
         if (other.empty())
@@ -309,6 +318,14 @@ public:
     {
         sort();
         return std::span<const ChunkPtr>(sorted_chunks.chunks.data(), sorted_chunks.chunks.size());
+    }
+
+    /// A sorted state has no duplicate timestamps, even across chunk boundaries.
+    [[nodiscard]] std::optional<size_t> sizeIfSorted() const
+    {
+        if (!isSorted())
+            return std::nullopt;
+        return sorted_chunks.num_samples + growing_chunk.samples.size();
     }
 
     /// Sorts the samples and returns all of them as one bucket.

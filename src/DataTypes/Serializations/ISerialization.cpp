@@ -499,7 +499,7 @@ String ISerialization::getFileNameForStream(const NameAndTypePair & column, cons
     return getFileNameForStream(column.getNameInStorage(), path, settings);
 }
 
-static bool isPossibleOffsetsOfNested(const ISerialization::SubstreamPath & path)
+bool ISerialization::isPossibleOffsetsOfNested(const SubstreamPath & path)
 {
     /// Arrays of Nested cannot be inside other types.
     /// So it's ok to check only first element of path.
@@ -1034,7 +1034,7 @@ ISerialization::StreamFileNameSettings::StreamFileNameSettings(const MergeTreeSe
     share_nested_offsets = merge_tree_settings[MergeTreeSetting::share_nested_offsets];
 }
 
-void ISerialization::addSubstreamAndCallCallback(ISerialization::SubstreamPath & path, const ISerialization::StreamCallback & callback, ISerialization::Substream substream) const
+void ISerialization::addSubstreamAndCallCallback(ISerialization::SubstreamPath & path, const ISerialization::StreamCallback & callback, const ISerialization::Substream & substream) const
 {
     path.push_back(substream);
     callback(path);
