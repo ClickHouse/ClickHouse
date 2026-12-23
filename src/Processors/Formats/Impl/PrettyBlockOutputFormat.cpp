@@ -300,16 +300,18 @@ void PrettyBlockOutputFormat::calculateWidths(
                 const size_t probe_width = can_be_cut
                     ? std::max<size_t>(value_width_limit, effective_value_width_limit)
                     : effective_value_width_limit;
-                /// A value of fewer bytes than the columns to measure is measured whole.
-                if (!serialized_value.empty() && serialized_value.size() - 1 > probe_width)
+                /// Clamp before multiplying: the limit comes from settings and can be large enough to wrap.
+                const size_t columns_to_measure = std::min<size_t>(probe_width, std::numeric_limits<size_t>::max() / 32 - 1) + 1;
+                /// A value of at most 4 bytes per column to measure is measured whole, which is faster than finding the cut.
+                if (serialized_value.size() > columns_to_measure * 4)
                 {
-                    /// Clamp before multiplying: the limit comes from settings and can be large enough to wrap.
-                    const size_t max_byte_size = (std::min<size_t>(probe_width, std::numeric_limits<size_t>::max() / 32 - 1) + 1) * 32;
+                    const size_t max_byte_size = columns_to_measure * 32;
                     const char * data = serialized_value.data();
                     size_t measured_size = prefixOfMaxWidth(serialized_value, max_byte_size);
                     /// The cut does not split a code point, which would be measured as a replacement character.
-                    for (size_t back = 0; back < 3 && measured_size < serialized_value.size()
-                         && UTF8::isContinuationOctet(static_cast<UInt8>(data[measured_size])); ++back)
+                    for (size_t back = 0; back < 3 && measured_size && measured_size < serialized_value.size()
+                         && UTF8::isContinuationOctet(static_cast<UInt8>(data[measured_size]))
+                         && !isASCII(data[measured_size - 1]); ++back)
                         --measured_size;
 
                     const char * end = data + measured_size;

@@ -92,6 +92,8 @@ SELECT concat(repeat('\x1b[00m', 26), 'abc') AS s, 1 AS n FORMAT PrettyCompactMo
 -- A color change between a pictograph and its text presentation selector does not join the pictograph.
 SELECT visibleWidth(concat('👩‍⚕', '\x1b[31m', unhex('EFB88E'), '\x1b[0m'));
 SELECT concat('👩‍⚕', '\x1b[31m', unhex('EFB88E'), '\x1b[0m') AS s, 1 AS n FORMAT PrettyCompactMonoBlock SETTINGS output_format_pretty_max_value_width = 2, output_format_pretty_color = 0, output_format_pretty_row_numbers = 0, output_format_pretty_fallback_to_vertical = 0;
+-- A stray continuation byte after the measured bytes does not cut the color change before it.
+SELECT concat('a', repeat(unhex('E2808B'), 53), '\x1b[00000000m', unhex('80')) AS s, 1 AS n FORMAT PrettyCompactMonoBlock SETTINGS output_format_pretty_max_value_width = 4, output_format_pretty_multiline_fields = 0, output_format_pretty_display_control_characters = 1, output_format_pretty_fallback_to_vertical = 0, output_format_pretty_row_numbers = 0, output_format_pretty_color = 0;
 -- Combining marks beyond the measured bytes are not cut, and the measured bytes end on a whole code point.
 SELECT concat('a', repeat('\xE2\x83\x9D', 2), repeat('\xCC\x81', 30)) AS s, 1 AS n FORMAT PrettyCompactMonoBlock SETTINGS output_format_pretty_color = 0, output_format_pretty_row_numbers = 0, output_format_pretty_display_control_characters = 1, output_format_pretty_max_value_width = 1, output_format_pretty_multiline_fields = 0;
 -- An escape that does not start a color change is text, and it is cut.
