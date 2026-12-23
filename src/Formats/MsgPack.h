@@ -3,14 +3,15 @@
 #include <base/types.h>
 #include <base/unaligned.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <IO/WriteBuffer.h>
 
 #include <bit>
+#include <limits>
+#include <string_view>
 
 
 namespace DB
 {
-
-class WriteBuffer;
 
 /// The parts of MessagePack (https://github.com/msgpack/msgpack/blob/master/spec.md) that the `MsgPack` formats need:
 /// the header of a value, finding the end of a value that may arrive in parts, and writing values.
@@ -310,18 +311,149 @@ private:
     VectorWithMemoryTracking<UInt64> missing_items;
 };
 
+[[noreturn]] void throwTooLarge(size_t length, bool is_array, std::string_view what);
+
 /// Writers. Every value is written with its shortest encoding, as `msgpack-c` did.
-void writeNil(WriteBuffer & out);
-void writeUnsignedInteger(UInt64 value, WriteBuffer & out);
-void writeSignedInteger(Int64 value, WriteBuffer & out);
-void writeFloat32(Float32 value, WriteBuffer & out);
-void writeFloat64(Float64 value, WriteBuffer & out);
-/// Only the headers: the caller writes the payload, the elements or the pairs.
-void writeStringHeader(size_t length, WriteBuffer & out);
-void writeBinaryHeader(size_t length, WriteBuffer & out);
-void writeExtensionHeader(size_t length, Int8 type, WriteBuffer & out);
-void writeArrayHeader(size_t size, WriteBuffer & out);
-void writeMapHeader(size_t size, WriteBuffer & out);
+/// The header functions write only the header: the caller writes the payload, the elements or the pairs.
+namespace Detail
+{
+
+/// The values of the headers: a format byte and a big-endian field.
+template <typename T>
+inline void writeFormatAndField(UInt8 format, T field, WriteBuffer & out)
+{
+    char bytes[1 + sizeof(T)];
+    bytes[0] = static_cast<char>(format);
+    unalignedStoreBigEndian<T>(bytes + 1, field);
+    out.write(bytes, sizeof(bytes));
+}
+
+inline void writeByte(UInt8 byte, WriteBuffer & out)
+{
+    out.write(static_cast<char>(byte));
+}
+
+/// MessagePack has 32-bit lengths.
+inline void checkLength(size_t length, bool is_array, std::string_view what)
+{
+    if (length > std::numeric_limits<UInt32>::max()) [[unlikely]]
+        throwTooLarge(length, is_array, what);
+}
+
+}
+
+inline void writeNil(WriteBuffer & out)
+{
+    Detail::writeByte(0xc0, out);
+}
+
+inline void writeUnsignedInteger(UInt64 value, WriteBuffer & out)
+{
+    if (value < (1ULL << 7))
+        Detail::writeByte(static_cast<UInt8>(value), out);
+    else if (value < (1ULL << 8))
+        Detail::writeFormatAndField<UInt8>(0xcc, static_cast<UInt8>(value), out);
+    else if (value < (1ULL << 16))
+        Detail::writeFormatAndField<UInt16>(0xcd, static_cast<UInt16>(value), out);
+    else if (value < (1ULL << 32))
+        Detail::writeFormatAndField<UInt32>(0xce, static_cast<UInt32>(value), out);
+    else
+        Detail::writeFormatAndField<UInt64>(0xcf, value, out);
+}
+
+inline void writeSignedInteger(Int64 value, WriteBuffer & out)
+{
+    if (value >= 0)
+        writeUnsignedInteger(static_cast<UInt64>(value), out);
+    else if (value >= -(1LL << 5))
+        /// Negative fixint: the byte of the value.
+        Detail::writeByte(static_cast<UInt8>(static_cast<Int8>(value)), out);
+    else if (value >= -(1LL << 7))
+        Detail::writeFormatAndField<Int8>(0xd0, static_cast<Int8>(value), out);
+    else if (value >= -(1LL << 15))
+        Detail::writeFormatAndField<Int16>(0xd1, static_cast<Int16>(value), out);
+    else if (value >= -(1LL << 31))
+        Detail::writeFormatAndField<Int32>(0xd2, static_cast<Int32>(value), out);
+    else
+        Detail::writeFormatAndField<Int64>(0xd3, value, out);
+}
+
+inline void writeFloat32(Float32 value, WriteBuffer & out)
+{
+    Detail::writeFormatAndField<UInt32>(0xca, std::bit_cast<UInt32>(value), out);
+}
+
+inline void writeFloat64(Float64 value, WriteBuffer & out)
+{
+    Detail::writeFormatAndField<UInt64>(0xcb, std::bit_cast<UInt64>(value), out);
+}
+
+inline void writeStringHeader(size_t length, WriteBuffer & out)
+{
+    Detail::checkLength(length, false, "string");
+    if (length < 32)
+        Detail::writeByte(static_cast<UInt8>(0xa0 | length), out);
+    else if (length < (1ULL << 8))
+        Detail::writeFormatAndField<UInt8>(0xd9, static_cast<UInt8>(length), out);
+    else if (length < (1ULL << 16))
+        Detail::writeFormatAndField<UInt16>(0xda, static_cast<UInt16>(length), out);
+    else
+        Detail::writeFormatAndField<UInt32>(0xdb, static_cast<UInt32>(length), out);
+}
+
+inline void writeBinaryHeader(size_t length, WriteBuffer & out)
+{
+    Detail::checkLength(length, false, "binary string");
+    if (length < (1ULL << 8))
+        Detail::writeFormatAndField<UInt8>(0xc4, static_cast<UInt8>(length), out);
+    else if (length < (1ULL << 16))
+        Detail::writeFormatAndField<UInt16>(0xc5, static_cast<UInt16>(length), out);
+    else
+        Detail::writeFormatAndField<UInt32>(0xc6, static_cast<UInt32>(length), out);
+}
+
+inline void writeExtensionHeader(size_t length, Int8 type, WriteBuffer & out)
+{
+    Detail::checkLength(length, false, "extension");
+    switch (length)
+    {
+        case 1: Detail::writeFormatAndField<Int8>(0xd4, type, out); return;
+        case 2: Detail::writeFormatAndField<Int8>(0xd5, type, out); return;
+        case 4: Detail::writeFormatAndField<Int8>(0xd6, type, out); return;
+        case 8: Detail::writeFormatAndField<Int8>(0xd7, type, out); return;
+        case 16: Detail::writeFormatAndField<Int8>(0xd8, type, out); return;
+        default: break;
+    }
+    if (length < (1ULL << 8))
+        Detail::writeFormatAndField<UInt8>(0xc7, static_cast<UInt8>(length), out);
+    else if (length < (1ULL << 16))
+        Detail::writeFormatAndField<UInt16>(0xc8, static_cast<UInt16>(length), out);
+    else
+        Detail::writeFormatAndField<UInt32>(0xc9, static_cast<UInt32>(length), out);
+    Detail::writeByte(static_cast<UInt8>(type), out);
+}
+
+inline void writeArrayHeader(size_t size, WriteBuffer & out)
+{
+    Detail::checkLength(size, true, "array");
+    if (size < 16)
+        Detail::writeByte(static_cast<UInt8>(0x90 | size), out);
+    else if (size < (1ULL << 16))
+        Detail::writeFormatAndField<UInt16>(0xdc, static_cast<UInt16>(size), out);
+    else
+        Detail::writeFormatAndField<UInt32>(0xdd, static_cast<UInt32>(size), out);
+}
+
+inline void writeMapHeader(size_t size, WriteBuffer & out)
+{
+    Detail::checkLength(size, true, "map");
+    if (size < 16)
+        Detail::writeByte(static_cast<UInt8>(0x80 | size), out);
+    else if (size < (1ULL << 16))
+        Detail::writeFormatAndField<UInt16>(0xde, static_cast<UInt16>(size), out);
+    else
+        Detail::writeFormatAndField<UInt32>(0xdf, static_cast<UInt32>(size), out);
+}
 
 }
 

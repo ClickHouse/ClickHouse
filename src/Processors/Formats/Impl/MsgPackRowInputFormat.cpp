@@ -135,7 +135,7 @@ void MsgPackRowInputFormat::resetReadBuffer()
 }
 
 template <typename InsertFunc>
-static bool checkAndInsertNullable(IColumn & column, DataTypePtr type, InsertFunc insert_func)
+static bool checkAndInsertNullable(IColumn & column, const DataTypePtr & type, InsertFunc insert_func)
 {
     if (type->isNullable())
     {
@@ -151,7 +151,7 @@ static bool checkAndInsertNullable(IColumn & column, DataTypePtr type, InsertFun
 }
 
 template <typename InsertFunc>
-static bool checkAndInsertLowCardinality(IColumn & column, DataTypePtr type, InsertFunc insert_func)
+static bool checkAndInsertLowCardinality(IColumn & column, const DataTypePtr & type, InsertFunc insert_func)
 {
     if (type->lowCardinality())
     {
@@ -166,9 +166,9 @@ static bool checkAndInsertLowCardinality(IColumn & column, DataTypePtr type, Ins
 }
 
 template <typename T>
-static void insertInteger(IColumn & column, DataTypePtr type, T value, bool check_conversion_from_numbers_to_enum)
+static void insertInteger(IColumn & column, const DataTypePtr & type, T value, bool check_conversion_from_numbers_to_enum)
 {
-    auto insert_func = [&](IColumn & column_, DataTypePtr type_)
+    auto insert_func = [&](IColumn & column_, const DataTypePtr & type_)
     {
         insertInteger(column_, type_, value, check_conversion_from_numbers_to_enum);
     };
@@ -261,7 +261,7 @@ static void insertInteger(IColumn & column, DataTypePtr type, T value, bool chec
 }
 
 template <typename ColumnType>
-static void insertFromBinaryRepresentation(IColumn & column, DataTypePtr type, const char * value, size_t size)
+static void insertFromBinaryRepresentation(IColumn & column, const DataTypePtr & type, const char * value, size_t size)
 {
     if (size != sizeof(typename ColumnType::ValueType))
         throw Exception(ErrorCodes::INCORRECT_DATA, "Unexpected size of {} value: {}", type->getName(), size);
@@ -269,9 +269,9 @@ static void insertFromBinaryRepresentation(IColumn & column, DataTypePtr type, c
     assert_cast<ColumnType &>(column).insertData(value, size);
 }
 
-static void insertString(IColumn & column, DataTypePtr type, const char * value, size_t size, bool bin)
+static void insertString(IColumn & column, const DataTypePtr & type, const char * value, size_t size, bool bin)
 {
-    auto insert_func = [&](IColumn & column_, DataTypePtr type_)
+    auto insert_func = [&](IColumn & column_, const DataTypePtr & type_)
     {
         insertString(column_, type_, value, size, bin);
     };
@@ -337,9 +337,9 @@ static void insertString(IColumn & column, DataTypePtr type, const char * value,
     column.insertData(value, size);
 }
 
-static void insertFloat32(IColumn & column, DataTypePtr type, Float32 value) // NOLINT
+static void insertFloat32(IColumn & column, const DataTypePtr & type, Float32 value) // NOLINT
 {
-    auto insert_func = [&](IColumn & column_, DataTypePtr type_)
+    auto insert_func = [&](IColumn & column_, const DataTypePtr & type_)
     {
         insertFloat32(column_, type_, value);
     };
@@ -353,9 +353,9 @@ static void insertFloat32(IColumn & column, DataTypePtr type, Float32 value) // 
     assert_cast<ColumnFloat32 &>(column).insertValue(value);
 }
 
-static void insertFloat64(IColumn & column, DataTypePtr type, Float64 value) // NOLINT
+static void insertFloat64(IColumn & column, const DataTypePtr & type, Float64 value) // NOLINT
 {
-    auto insert_func = [&](IColumn & column_, DataTypePtr type_)
+    auto insert_func = [&](IColumn & column_, const DataTypePtr & type_)
     {
         insertFloat64(column_, type_, value);
     };
@@ -369,9 +369,9 @@ static void insertFloat64(IColumn & column, DataTypePtr type, Float64 value) // 
     assert_cast<ColumnFloat64 &>(column).insertValue(value);
 }
 
-static void insertNull(IColumn & column, DataTypePtr type, UInt8 * read, bool null_as_default)
+static void insertNull(IColumn & column, const DataTypePtr & type, UInt8 * read, bool null_as_default)
 {
-    auto insert_func = [&](IColumn & column_, DataTypePtr type_)
+    auto insert_func = [&](IColumn & column_, const DataTypePtr & type_)
     {
         insertNull(column_, type_, read, null_as_default);
     };
@@ -398,9 +398,9 @@ static void insertNull(IColumn & column, DataTypePtr type, UInt8 * read, bool nu
     assert_cast<ColumnNullable &>(column).insertDefault();
 }
 
-static void insertUUID(IColumn & column, DataTypePtr type, const char * value, size_t size)
+static void insertUUID(IColumn & column, const DataTypePtr & type, const char * value, size_t size)
 {
-    auto insert_func = [&](IColumn & column_, DataTypePtr type_)
+    auto insert_func = [&](IColumn & column_, const DataTypePtr & type_)
     {
         insertUUID(column_, type_, value, size);
     };
