@@ -38,9 +38,19 @@ query_id = str(uuid.uuid4())
 fields = {'code', 'name', 'code_name', 'query_id', 'query', 'formatted_message'}
 
 
+def new_query_id():
+    # Every query gets its own id: a query whose response was cut short by a late exception
+    # can still be in the process list when the next one starts, and a reused id is rejected
+    # with `QUERY_WITH_SAME_ID_IS_ALREADY_RUNNING`.
+    global query_id
+    query_id = str(uuid.uuid4())
+    return query_id
+
+
 def http(query, params=None, structured=True, get=False, compressed=False):
     params = dict(params or {})
-    params.setdefault('query_id', query_id)
+    if 'query_id' not in params:
+        params['query_id'] = new_query_id()
     args = curl + ['-sS', '--max-time', '30', '-D', '-']
     if structured:
         args += ['-H', 'X-ClickHouse-Exception-Format: JSON']
@@ -210,7 +220,7 @@ assert body.strip() == b'42' and status == 0, body
 print('HTTP late and buffered execution errors: OK')
 
 query = 'SELECT missing_structured_exception_column'
-result = subprocess.run(client + ['--query_id', query_id, '--send_logs_level', 'none',
+result = subprocess.run(client + ['--query_id', new_query_id(), '--send_logs_level', 'none',
     '--query', query], capture_output=True, timeout=30)
 assert result.returncode != 0 and b'UNKNOWN_IDENTIFIER' in result.stderr, result
 # Reading a following result proves that the client consumed all three new fields.
@@ -267,7 +277,7 @@ with socket.create_connection((os.environ['CLICKHOUSE_HOST'], int(os.environ['CL
     readstr(sock)
     for _ in range(3):
         readvar(sock)
-    sock.sendall(b'\1' + string(query_id) + string('') + b'\2\0' + string(query))
+    sock.sendall(b'\1' + string(new_query_id()) + string('') + b'\2\0' + string(query))
     # Empty external-data block, including `BlockInfo`.
     sock.sendall(b'\2\0\1\0\2' + struct.pack('<i', -1) + b'\0\0\0')
     assert readvar(sock) == 2
@@ -307,7 +317,7 @@ with socket.socket() as listener, concurrent.futures.ThreadPoolExecutor(max_work
     listener.settimeout(30)
     captured = executor.submit(capture, listener)
     result = subprocess.run(proxy_client + ['--host', '127.0.0.1', '--port', str(listener.getsockname()[1]),
-        '--proto_caps', 'notchunked', '--query_id', query_id, '--send_logs_level', 'none', '--query', query],
+        '--proto_caps', 'notchunked', '--query_id', new_query_id(), '--send_logs_level', 'none', '--query', query],
         capture_output=True, timeout=30)
     assert result.returncode != 0 and b'UNKNOWN_IDENTIFIER' in result.stderr, result
     wire = captured.result(timeout=30)
