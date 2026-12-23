@@ -187,9 +187,10 @@ PlanDocument::Node parseNode(FieldReader & reader, const String & what, NodeRefe
     node.id = reader.getString("id");
     node.kind = parseEnum<NodeKind>(reader.getString("op"),
         {{"read", NodeKind::Read}, {"filter", NodeKind::Filter}, {"project", NodeKind::Project}, {"join", NodeKind::Join},
-         {"aggregate", NodeKind::Aggregate}, {"sort", NodeKind::Sort}, {"limit", NodeKind::Limit}, {"distinct", NodeKind::Distinct},
-         {"window", NodeKind::Window}, {"union", NodeKind::Union}, {"intersect", NodeKind::Intersect},
-         {"except", NodeKind::Except}, {"exchange", NodeKind::Exchange}},
+         {"aggregate", NodeKind::Aggregate}, {"sort", NodeKind::Sort}, {"limit", NodeKind::Limit}, {"limit_by", NodeKind::LimitBy},
+         {"array_join", NodeKind::ArrayJoin}, {"distinct", NodeKind::Distinct}, {"window", NodeKind::Window},
+         {"union", NodeKind::Union}, {"intersect", NodeKind::Intersect}, {"except", NodeKind::Except},
+         {"exchange", NodeKind::Exchange}},
         "op", what);
 
     const bool has_two_inputs = node.kind == NodeKind::Join || node.kind == NodeKind::Intersect || node.kind == NodeKind::Except;
@@ -214,6 +215,7 @@ PlanDocument::Node parseNode(FieldReader & reader, const String & what, NodeRefe
                 {{"single", PlanDocument::ReadMode::Single}, {"parallel", PlanDocument::ReadMode::Parallel},
                  {"replicated", PlanDocument::ReadMode::Replicated}},
                 "mode", what);
+            node.is_final = reader.getBoolOr("final", false);
             break;
         case NodeKind::Filter:
             node.condition = reader.getStringOr("condition", "");
@@ -244,9 +246,21 @@ PlanDocument::Node parseNode(FieldReader & reader, const String & what, NodeRefe
             node.phase = parsePhase(reader, what);
             break;
         case NodeKind::Limit:
+            if (reader.has("limit"))
+                node.limit = reader.getUInt64("limit");
+            if (reader.has("offset"))
+                node.offset = reader.getUInt64("offset");
+            break;
+        case NodeKind::LimitBy:
+            node.keys = reader.getStrings("by");
             node.limit = reader.getUInt64("limit");
             if (reader.has("offset"))
                 node.offset = reader.getUInt64("offset");
+            node.sort_by = reader.getStringsOrEmpty("sorted_by");
+            break;
+        case NodeKind::ArrayJoin:
+            node.columns = reader.getStrings("columns");
+            node.is_left = reader.getBoolOr("left", false);
             break;
         case NodeKind::Distinct:
             node.phase = parsePhase(reader, what);
@@ -312,6 +326,12 @@ void checkNodeFields(const PlanDocument::Node & node)
     if (!node.grouping.empty() && node.keys.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
             "Plan document: the aggregate node '{}' has the field 'grouping', so it must have keys", node.id);
+    if (node.kind == NodeKind::Limit && !node.limit && node.offset == 0)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Plan document: the limit node '{}' has no limit and no offset", node.id);
+    if (node.kind == NodeKind::LimitBy && node.keys.empty())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Plan document: the limit_by node '{}' has no columns in the field 'by'", node.id);
+    if (node.kind == NodeKind::ArrayJoin && node.columns.empty())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Plan document: the array_join node '{}' has no columns", node.id);
     if (node.kind == NodeKind::Sort && node.sort_by.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Plan document: the sort node '{}' has no sort elements", node.id);
     /// Without a limit, each node of the cluster would send all its rows, and the two phases would save nothing.
@@ -547,6 +567,8 @@ const char * nodeKindName(PlanDocument::NodeKind kind)
         case PlanDocument::NodeKind::Aggregate: return "aggregate";
         case PlanDocument::NodeKind::Sort: return "sort";
         case PlanDocument::NodeKind::Limit: return "limit";
+        case PlanDocument::NodeKind::LimitBy: return "limit_by";
+        case PlanDocument::NodeKind::ArrayJoin: return "array_join";
         case PlanDocument::NodeKind::Distinct: return "distinct";
         case PlanDocument::NodeKind::Window: return "window";
         case PlanDocument::NodeKind::Union: return "union";
@@ -611,6 +633,8 @@ void writeNode(const PlanDocument & document, const PlanDocument::Node & node, W
                 writer.field("mode", String("parallel"));
             else if (node.read_mode == PlanDocument::ReadMode::Replicated)
                 writer.field("mode", String("replicated"));
+            if (node.is_final)
+                writer.flag("final");
             break;
         case NodeKind::Filter:
             if (!node.condition.empty())
@@ -646,9 +670,23 @@ void writeNode(const PlanDocument & document, const PlanDocument::Node & node, W
             writePhase(writer, node.phase);
             break;
         case NodeKind::Limit:
+            if (node.limit)
+                writer.field("limit", *node.limit);
+            if (node.offset != 0)
+                writer.field("offset", node.offset);
+            break;
+        case NodeKind::LimitBy:
+            writer.field("by", node.keys);
             writer.field("limit", node.limit.value_or(0));
             if (node.offset != 0)
                 writer.field("offset", node.offset);
+            if (!node.sort_by.empty())
+                writer.field("sorted_by", node.sort_by);
+            break;
+        case NodeKind::ArrayJoin:
+            writer.field("columns", node.columns);
+            if (node.is_left)
+                writer.flag("left");
             break;
         case NodeKind::Distinct:
             writePhase(writer, node.phase);

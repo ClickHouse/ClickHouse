@@ -16,6 +16,7 @@
 #include <Common/typeid_cast.h>
 #include <Core/Joins.h>
 #include <Core/Settings.h>
+#include <DataTypes/IDataType.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/NormalizeSelectWithUnionQueryVisitor.h>
 #include <Interpreters/PlanDocument.h>
@@ -42,6 +43,7 @@
 #include <Processors/QueryPlan/CreatingSetsStep.h>
 #include <Processors/QueryPlan/CubeStep.h>
 #include <Processors/QueryPlan/DistinctStep.h>
+#include <Processors/QueryPlan/LimitByStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FillingStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
@@ -672,6 +674,10 @@ private:
                 return importSort(index);
             case NodeKind::Limit:
                 return importLimit(index);
+            case NodeKind::LimitBy:
+                return importLimitBy(index);
+            case NodeKind::ArrayJoin:
+                return importArrayJoin(index);
             case NodeKind::Distinct:
                 return importDistinct(index);
             case NodeKind::Window:
@@ -691,26 +697,38 @@ private:
     void requireOrderOfMergedRows(const Node & node, QueryPlan & input) const
     {
         const auto & header = input.getCurrentHeader();
+        auto description = orderOfSortedBy(node);
+        for (const auto & element : description)
+            if (!header->has(element.column_name))
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "Plan document: the column '{}' of `sorted_by` of the exchange node '{}' is not a column of its input. "
+                    "The input has: {}", element.column_name, node.id, fmt::join(header->getNames(), ", "));
+
+        input.addStep(std::make_unique<SortingStep>(
+            header, std::move(description), /*limit_=*/ 0, SortingStep::Settings(context->getSettingsRef())));
+    }
+
+    /// The order that the field `sorted_by` of the node gives. Each element is a column with a direction.
+    [[nodiscard]] SortDescription orderOfSortedBy(const Node & node) const
+    {
+        const auto & settings = context->getSettingsRef();
         SortDescription description;
         for (const auto & text : node.sort_by)
         {
             ParserOrderByElement parser;
-            const auto & settings = context->getSettingsRef();
             const ASTPtr ast = parseQuery(
                 parser, text, fmt::format("an element of `sorted_by` of the plan node '{}'", node.id),
                 settings[Setting::max_query_size], settings[Setting::max_parser_depth], settings[Setting::max_parser_backtracks]);
 
             const auto & element = ast->as<ASTOrderByElement &>();
             const auto * column = element.children.front()->as<ASTIdentifier>();
-            if (!column || element.getCollation() || element.with_fill || !header->has(column->name()))
+            if (!column || element.getCollation() || element.with_fill)
                 throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                    "Plan document: the element '{}' of `sorted_by` of the exchange node '{}' must be a column of its input "
-                    "with a direction. The input has: {}", text, node.id, fmt::join(header->getNames(), ", "));
+                    "Plan document: the element '{}' of `sorted_by` of the node '{}' must be a column with a direction",
+                    text, node.id);
             description.emplace_back(column->name(), element.direction, element.nulls_direction);
         }
-
-        input.addStep(std::make_unique<SortingStep>(
-            header, std::move(description), /*limit_=*/ 0, SortingStep::Settings(context->getSettingsRef())));
+        return description;
     }
 
     QueryPlan importRead(size_t index)
@@ -724,7 +742,7 @@ private:
         ParserCompoundIdentifier table_parser;
         const auto table = checkedText(table_parser, node.table, node, "the table name");
 
-        String select = fmt::format("SELECT {} FROM {}", backQuotedColumns(node.columns), table);
+        String select = fmt::format("SELECT {} FROM {}{}", backQuotedColumns(node.columns), table, node.is_final ? " FINAL" : "");
         const auto condition = conditionWithRuntimeFilters(node, "the filter");
         if (!condition.empty())
             select += fmt::format(" WHERE {}", condition);
@@ -1366,8 +1384,61 @@ private:
     {
         const auto & node = document.nodes[index];
         auto input = importNode(node.inputs.front());
-        const auto select = fmt::format("SELECT {} FROM {} LIMIT {} OFFSET {}",
-            backQuotedColumns(input.getCurrentHeader()->getNames()), inputTableName(0), *node.limit, node.offset);
+        String select = fmt::format("SELECT {} FROM {}", backQuotedColumns(input.getCurrentHeader()->getNames()), inputTableName(0));
+        select += node.limit ? fmt::format(" LIMIT {} OFFSET {}", *node.limit, node.offset) : fmt::format(" OFFSET {}", node.offset);
+        return planSelect(index, select, makeInputs(std::move(input)), Context::createCopy(context));
+    }
+
+    /// Without this check, a name that is not a column of the input would give an error about the step or the
+    /// `SELECT` of the node, which the client did not write.
+    static void checkAreColumnsOfInput(const Names & columns, const Node & node, const char * field, const Block & input_header)
+    {
+        for (const auto & column : columns)
+            if (!input_header.has(column))
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "Plan document: '{}' in the field '{}' of the node '{}' is not a column of its input. The input has: {}",
+                    column, field, node.id, fmt::join(input_header.getNames(), ", "));
+    }
+
+    /// The step is the one that the planner makes for `LIMIT BY`. The order of `sorted_by` goes to the step as the
+    /// planner gives it the order of `ORDER BY`: a column of the order that a node below removed is not an error,
+    /// the step then keeps the order in which the rows come.
+    QueryPlan importLimitBy(size_t index)
+    {
+        const auto & node = document.nodes[index];
+        auto plan = importNode(node.inputs.front());
+        const auto & header = plan.getCurrentHeader();
+        checkAreColumnsOfInput(node.keys, node, "by", *header);
+
+        auto step = std::make_unique<LimitByStep>(
+            header, LimitByStep::Settings(context->getSettingsRef()), node.limit.value_or(0), node.offset, node.keys);
+        if (!node.sort_by.empty())
+            step->preserveInputOrder(orderOfSortedBy(node));
+
+        shape->owner_of_step.emplace(step.get(), index);
+        plan.addStep(std::move(step));
+        return plan;
+    }
+
+    /// In the `SELECT` of the node the name of a column with arrays is the name of their elements, as in
+    /// `SELECT tags FROM t ARRAY JOIN tags`. So the node returns the columns of its input under the same names.
+    QueryPlan importArrayJoin(size_t index)
+    {
+        const auto & node = document.nodes[index];
+        auto input = importNode(node.inputs.front());
+        const auto & input_header = input.getCurrentHeader();
+        checkAreColumnsOfInput(node.columns, node, "columns", *input_header);
+        for (const auto & column : node.columns)
+        {
+            const auto & type = input_header->getByName(column).type;
+            if (!isArray(type) && !isMap(type))
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "Plan document: the array_join node '{}' names the column '{}' of the type {}. The node needs columns "
+                    "with arrays or maps", node.id, column, type->getName());
+        }
+
+        const auto select = fmt::format("SELECT {} FROM {} {}ARRAY JOIN {}",
+            backQuotedColumns(input_header->getNames()), inputTableName(0), node.is_left ? "LEFT " : "", backQuotedColumns(node.columns));
         return planSelect(index, select, makeInputs(std::move(input)), Context::createCopy(context));
     }
 

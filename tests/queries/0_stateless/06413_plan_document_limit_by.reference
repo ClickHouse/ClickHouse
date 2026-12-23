@@ -1,0 +1,96 @@
+-- the two rows of each city with the highest scores, then the same query
+17	c1	19
+14	c2	18
+11	c3	17
+8	c0	16
+5	c1	15
+2	c2	14
+19	c3	13
+16	c0	12
+17	c1	19
+14	c2	18
+11	c3	17
+8	c0	16
+5	c1	15
+2	c2	14
+19	c3	13
+16	c0	12
+-- with an offset: the third row of each city, then the same query
+13	c1	11
+10	c2	10
+7	c3	9
+4	c0	8
+13	c1	11
+10	c2	10
+7	c3	9
+4	c0	8
+-- two columns: the first row of each city among the ids below 10 and among the others
+0	c0	0
+1	c1	0
+2	c2	0
+3	c3	0
+10	c2	1
+11	c3	1
+12	c0	1
+13	c1	1
+-- the plan has the sort and one `LimitBy` step
+Output: v_id, v_city, v_score
+
+LimitBy
+└──Expression (Project names)
+   └──Sorting (Sorting for ORDER BY)
+      └──Expression ((Before ORDER BY + (Projection + (Change column names to column identifiers + (Project names + (Projection + Change column names to column identifiers))))))
+         └──ReadFromMergeTree (default.t_doc_visits)
+-- the document of a query with `LIMIT BY`
+{"version": 1, "result": "project_5", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_visits", "columns": ["v_id", "v_city", "v_score"]},
+  {"id": "sort_2", "op": "sort", "input": "read_1", "by": ["v_score DESC"]},
+  {"id": "project_3", "op": "project", "input": "sort_2", "columns": ["v_city", "v_id"]},
+  {"id": "limit_by_4", "op": "limit_by", "input": "project_3", "by": ["v_city"], "limit": 1, "offset": 2, "sorted_by": ["v_score DESC"]},
+  {"id": "project_5", "op": "project", "input": "limit_by_4", "columns": ["v_id", "v_city"]}]}
+-- a column that the input does not have
+-- an expression is not a column of the input
+-- the node needs the columns and the limit
+-- an element of `sorted_by` is a column with a direction
+-- a runtime filter cannot drop rows below the node: the node would return other rows of a city
+-- each node of a cluster sorts its rows, a gather merges them, one node applies the limit
+17	c1	19
+14	c2	18
+11	c3	17
+8	c0	16
+5	c1	15
+2	c2	14
+19	c3	13
+16	c0	12
+-- the document of that plan
+{"version": 1, "result": "limit_by_4", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_visits", "columns": ["v_id", "v_city", "v_score"], "mode": "parallel"},
+  {"id": "sort_2", "op": "sort", "input": "read_1", "by": ["v_score DESC"]},
+  {"id": "exchange_3", "op": "exchange", "input": "sort_2", "kind": "gather", "sorted_by": ["v_score DESC"]},
+  {"id": "limit_by_4", "op": "limit_by", "input": "exchange_3", "by": ["v_city"], "limit": 2, "sorted_by": ["v_score DESC"]}]}
+-- the node saves rows on disk: `sorted_by` keeps the order of the gather, then the same query
+17	c1	19
+14	c2	18
+11	c3	17
+8	c0	16
+5	c1	15
+2	c2	14
+19	c3	13
+16	c0	12
+17	c1	19
+14	c2	18
+11	c3	17
+8	c0	16
+5	c1	15
+2	c2	14
+19	c3	13
+16	c0	12
+-- the same in a plan for one node: the server finds the order of the sort below
+17	c1	19
+14	c2	18
+11	c3	17
+8	c0	16
+5	c1	15
+2	c2	14
+19	c3	13
+16	c0	12

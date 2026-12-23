@@ -1,0 +1,33 @@
+-- without `final` the node returns all versions
+150	56175
+-- with `final` it returns the last version of each key, then the same query
+100	54950
+100	54950
+-- the condition of the node is for the rows that `FINAL` returns, then the same query
+50	50
+51	51
+52	52
+50	50
+51	51
+52	52
+-- the document of a query with `FINAL`
+{"version": 1, "result": "read_1", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_versions", "columns": ["v_key", "v_value"], "filter": "(v_value >= 48) AND (v_value <= 52)", "final": true}]}
+-- a condition on the sorting key that the server moved to `PREWHERE`
+{"version": 1, "result": "project_2", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_versions", "columns": ["v_value", "v_key"], "filter": "v_key < 3", "final": true},
+  {"id": "project_2", "op": "project", "input": "read_1", "columns": ["v_key", "v_value"]}]}
+-- `PREWHERE` on another column drops rows before `FINAL`, which a document cannot say
+0	0
+1	1
+-- a table that has no `FINAL`
+-- the field must be `true` or `false`
+-- a read with `FINAL` by all nodes of a cluster: the versions of one key go to one node
+100	54950
+-- the document of that plan keeps the field
+{"version": 1, "result": "project_5", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_versions", "columns": ["v_key", "v_value"], "mode": "parallel", "final": true},
+  {"id": "exchange_2", "op": "exchange", "input": "read_1", "kind": "gather"},
+  {"id": "project_3", "op": "project", "input": "exchange_2", "columns": ["v_value"]},
+  {"id": "aggregate_4", "op": "aggregate", "input": "project_3", "keys": [], "aggregates": ["count() AS count_1", "sum(v_value) AS sum_1"]},
+  {"id": "project_5", "op": "project", "input": "aggregate_4", "columns": ["count_1 AS rows", "sum_1 AS total"]}]}

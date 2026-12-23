@@ -28,7 +28,9 @@
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
+#include <Interpreters/DatabaseCatalog.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
+#include <Processors/QueryPlan/ArrayJoinStep.h>
 #include <Processors/QueryPlan/BuildRuntimeFilterStep.h>
 #include <Processors/QueryPlan/BroadcastExchangeStep.h>
 #include <Processors/QueryPlan/CreatingSetsStep.h>
@@ -40,20 +42,27 @@
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/GatherExchangeStep.h>
 #include <Processors/QueryPlan/JoinStepLogical.h>
+#include <Processors/QueryPlan/LimitByStep.h>
 #include <Processors/QueryPlan/LimitStep.h>
 #include <Processors/QueryPlan/MergingAggregatedStep.h>
+#include <Processors/QueryPlan/OffsetStep.h>
 #include <Processors/QueryPlan/Optimizations/optimizePrewhere.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/ReadFromCommonBufferStep.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
+#include <Processors/QueryPlan/ReadFromPreparedSource.h>
 #include <Processors/QueryPlan/RollupStep.h>
 #include <Processors/QueryPlan/SaveSubqueryResultToBufferStep.h>
 #include <Processors/QueryPlan/ScatterExchangeStep.h>
 #include <Processors/QueryPlan/ShuffleExchangeStep.h>
 #include <Processors/QueryPlan/SortingStep.h>
+#include <Processors/QueryPlan/SourceStepWithFilter.h>
 #include <Processors/QueryPlan/UnionStep.h>
 #include <Processors/QueryPlan/WindowStep.h>
+#include <Storages/IStorage.h>
 #include <Storages/SelectQueryInfo.h>
+#include <Storages/System/StorageSystemOne.h>
+#include <TableFunctions/ITableFunction.h>
 
 #include <fmt/ranges.h>
 
@@ -131,6 +140,10 @@ private:
     {
         String base(withoutTablePrefix(plan_name));
         const bool has_table_prefix = base.size() != plan_name.size();
+
+        /// The planner's own name for the elements of a column of `ARRAY JOIN`.
+        if (base.starts_with("__array_join_exp_"))
+            return makeUnique("element", /*always_numbered=*/ true);
 
         if (isValidIdentifier(base))
         {
@@ -649,7 +662,25 @@ private:
             || typeid_cast<const CubeStep *>(&step) || typeid_cast<const IntersectOrExceptStep *>(&step)
             || typeid_cast<const DistinctStep *>(&step) || dynamic_cast<const LogicalExchangeStep *>(&step)
             || typeid_cast<const DelayedCreatingSetsStep *>(&step) || typeid_cast<const SaveSubqueryResultToBufferStep *>(&step)
-            || typeid_cast<const ReadFromCommonBufferStep *>(&step) || typeid_cast<const BuildRuntimeFilterStep *>(&step);
+            || typeid_cast<const ReadFromCommonBufferStep *>(&step) || typeid_cast<const BuildRuntimeFilterStep *>(&step)
+            || typeid_cast<const LimitByStep *>(&step) || typeid_cast<const ArrayJoinStep *>(&step)
+            || typeid_cast<const OffsetStep *>(&step) || typeid_cast<const ReadFromSystemOneStep *>(&step)
+            || tryGetOtherTableOfRead(step);
+    }
+
+    /// The table of a step that alone reads a table which is not a `MergeTree` table. The other steps that read a
+    /// `MergeTree` table, such as a read of an index, do not return the rows of the table. A remote table can return
+    /// states of the query in the place of rows.
+    static const IStorage * tryGetOtherTableOfRead(const IQueryPlanStep & step)
+    {
+        const IStorage * storage = nullptr;
+        if (const auto * read = typeid_cast<const ReadFromStorageStep *>(&step))
+            storage = read->getStorage().get();
+        else if (const auto * source = dynamic_cast<const SourceStepWithFilter *>(&step); source && source->getStorageSnapshot())
+            storage = &source->getStorageSnapshot()->storage;
+
+        const bool has_form = storage && !storage->isMergeTree() && !storage->isRemote();
+        return has_form ? storage : nullptr;
     }
 
     static void collectStepsWithoutForm(const QueryPlan::Node & plan_node, MapWithMemoryTracking<String, size_t> & steps)
@@ -720,7 +751,7 @@ private:
             names.reserve(column.name);
 
         /// A read does not return a column that only its `PREWHERE` uses, but the document names it.
-        if (const auto * read = typeid_cast<const ReadFromMergeTree *>(plan_node.step.get()))
+        if (const auto * read = dynamic_cast<const SourceStepWithFilterBase *>(plan_node.step.get()))
             if (const auto prewhere = read->getPrewhereInfo())
                 for (const auto * input : prewhere->prewhere_actions.getInputs())
                     names.reserve(input->result_name);
@@ -810,6 +841,16 @@ private:
     {
         if (const auto * read = typeid_cast<const ReadFromMergeTree *>(&step))
             return exportRead(*read, *read->getOutputHeader());
+        if (typeid_cast<const ReadFromSystemOneStep *>(&step))
+            return exportReadOfTable(StorageID("system", "one"), nullptr, *step.getOutputHeader(), ReadModifiers{});
+        if (const auto * table = tryGetOtherTableOfRead(step))
+            return exportReadOfOtherTable(step, *table);
+        if (const auto * limit_by = typeid_cast<const LimitByStep *>(&step))
+            return exportLimitBy(*limit_by, std::move(inputs.at(0)));
+        if (const auto * array_join = typeid_cast<const ArrayJoinStep *>(&step))
+            return exportArrayJoin(*array_join, std::move(inputs.at(0)));
+        if (const auto * offset = typeid_cast<const OffsetStep *>(&step))
+            return exportOffset(*offset, std::move(inputs.at(0)));
         if (const auto * expression = typeid_cast<const ExpressionStep *>(&step))
             return exportColumns(expression->getExpression(), *step.getOutputHeader(), std::move(inputs.at(0)));
         if (const auto * filter = typeid_cast<const FilterStep *>(&step))
@@ -1184,18 +1225,78 @@ private:
         return exportColumns(dag, header, exportRead(read, used_header));
     }
 
+    /// What a `read` node says about the read besides the table, the columns and the condition.
+    struct ReadModifiers
+    {
+        bool is_final = false;
+        PlanDocument::ReadMode mode = PlanDocument::ReadMode::Single;
+    };
+
     /// `header` has the columns of the read that the plan above it uses.
     Relation exportRead(const ReadFromMergeTree & read, const Block & header)
     {
-        if (read.isQueryWithFinal())
-            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Plan document: a read with `FINAL` has no form in a plan document");
         if (read.isQueryWithSampling())
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Plan document: a read with `SAMPLE` has no form in a plan document");
         if (&read.getStorageSnapshot()->storage != &read.getMergeTreeData())
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Plan document: a read from a projection has no form in a plan document");
 
         const auto prewhere = read.getPrewhereInfo();
+        if (read.isQueryWithFinal() && prewhere && !usesOnlySortingKeyColumns(*prewhere, read))
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "Plan document: a read with `FINAL` and a `PREWHERE` over columns that are not in the sorting key of the table "
+                "has no form in a plan document");
 
+        /// The optimizer makes one part of the rows for each node of the cluster, or one part with all rows that
+        /// every node reads.
+        const size_t parts_of_rows = read.getDistributedReadBucketCount();
+        const auto mode = parts_of_rows == 0 ? PlanDocument::ReadMode::Single
+            : (parts_of_rows == 1 ? PlanDocument::ReadMode::Replicated : PlanDocument::ReadMode::Parallel);
+
+        return exportReadOfTable(read.getStorageID(), prewhere, header, ReadModifiers{.is_final = read.isQueryWithFinal(), .mode = mode});
+    }
+
+    /// A `read` node applies its condition to the rows that `FINAL` returns, and `PREWHERE` drops rows before `FINAL`
+    /// chooses among the rows of one sorting key. The two give the same rows when all rows of a sorting key have the
+    /// same values of the columns of the condition, so the condition drops all of them or none.
+    static bool usesOnlySortingKeyColumns(const PrewhereInfo & prewhere, const ReadFromMergeTree & read)
+    {
+        const auto sorting_key_columns = read.getStorageMetadata()->getSortingKeyColumns();
+        for (const auto * input : prewhere.prewhere_actions.getInputs())
+            if (std::ranges::find(sorting_key_columns, input->result_name) == sorting_key_columns.end())
+                return false;
+        return true;
+    }
+
+    /// The read of a table that is not a `MergeTree` table: a `Memory` table, a system table and others. The step
+    /// knows its table, and the `read` node of the table gives the same step again.
+    Relation exportReadOfOtherTable(const IQueryPlanStep & step, const IStorage & storage)
+    {
+        const auto table = storage.getStorageID();
+        if (table.database_name == ITableFunction::getDatabaseName())
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "Plan document: a read from the table function `{}` has no form in a plan document", table.table_name);
+        if (table.database_name == DatabaseCatalog::TEMPORARY_DATABASE)
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Plan document: a read from a temporary table has no form in a plan document");
+
+        const auto * source = dynamic_cast<const SourceStepWithFilter *>(&step);
+        const auto & query_info = source ? source->getQueryInfo() : typeid_cast<const ReadFromStorageStep &>(step).getQueryInfo();
+        if (query_info.getSampleSizeRatio())
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Plan document: a read with `SAMPLE` has no form in a plan document");
+        if (query_info.isStream())
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Plan document: a read of a stream has no form in a plan document");
+
+        /// A `read` node applies its condition after `FINAL`, see `usesOnlySortingKeyColumns`.
+        const auto prewhere = source ? source->getPrewhereInfo() : nullptr;
+        if (query_info.isFinal() && prewhere)
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "Plan document: a read with `FINAL` and `PREWHERE` from the table {} has no form in a plan document",
+                table.getNameForLogs());
+
+        return exportReadOfTable(table, prewhere, *step.getOutputHeader(), ReadModifiers{.is_final = query_info.isFinal()});
+    }
+
+    Relation exportReadOfTable(const StorageID & table, const PrewhereInfoPtr & prewhere, const Block & header, ReadModifiers modifiers)
+    {
         /// The columns that the read takes from the table: the columns of its header that `PREWHERE` does not compute,
         /// and the columns that `PREWHERE` uses.
         Names table_columns;
@@ -1209,14 +1310,10 @@ private:
                     table_columns.push_back(input->result_name);
 
         auto & node = addNode(NodeKind::Read, "read", {});
-        node.table = read.getStorageID().getFullTableName();
+        node.table = table.getFullTableName();
         node.columns = table_columns;
-
-        /// The optimizer makes one part of the rows for each node of the cluster, or one part with all rows that
-        /// every node reads.
-        const size_t parts_of_rows = read.getDistributedReadBucketCount();
-        node.read_mode = parts_of_rows == 0 ? PlanDocument::ReadMode::Single
-            : (parts_of_rows == 1 ? PlanDocument::ReadMode::Replicated : PlanDocument::ReadMode::Parallel);
+        node.read_mode = modifiers.mode;
+        node.is_final = modifiers.is_final;
 
         Relation relation{.node = document.nodes.size() - 1, .columns = table_columns};
 
@@ -1665,16 +1762,21 @@ private:
 
     String sortElementText(const SortColumnDescription & element, const Relation & input)
     {
+        auto text = orderElementText(element);
+        if (std::ranges::find(input.columns, names.get(element.column_name)) == input.columns.end())
+            throw Exception(ErrorCodes::LOGICAL_ERROR,
+                "The sort column '{}' is not a column of the input of the sort", element.column_name);
+        return text;
+    }
+
+    /// An element of an order of the rows. Its column can be one that the plan removed after the sort.
+    String orderElementText(const SortColumnDescription & element)
+    {
         if (element.collator)
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Plan document: a sort with a collation has no form in a plan document");
 
-        const auto & name = names.get(element.column_name);
-        if (std::ranges::find(input.columns, name) == input.columns.end())
-            throw Exception(ErrorCodes::LOGICAL_ERROR,
-                "The sort column '{}' is not a column of the input of the sort", element.column_name);
-
         /// `NULL` values are last when nothing is written, in both directions.
-        String text = identifierText(name) + (element.direction > 0 ? " ASC" : " DESC");
+        String text = identifierText(names.get(element.column_name)) + (element.direction > 0 ? " ASC" : " DESC");
         if (element.nulls_direction != element.direction)
             text += " NULLS FIRST";
         return text;
@@ -1998,6 +2100,51 @@ private:
         return Relation{.node = document.nodes.size() - 1, .columns = input.columns};
     }
 
+    /// `OFFSET` without `LIMIT` is a `limit` node with only an offset.
+    Relation exportOffset(const OffsetStep & offset, Relation input)
+    {
+        if (offset.getOffset() == 0)
+            return input;
+
+        auto & node = addNode(NodeKind::Limit, "limit", {input.node});
+        node.offset = offset.getOffset();
+        return Relation{.node = document.nodes.size() - 1, .columns = input.columns};
+    }
+
+    Relation exportLimitBy(const LimitByStep & limit_by, Relation input)
+    {
+        auto keys = columnNames(limit_by.getColumns(), input, "a `LIMIT BY`");
+        /// The order of the rows that the step keeps, as the planner or the optimizer gave it to the step.
+        Names sorted_by;
+        for (const auto & element : limit_by.getInputOrder())
+            sorted_by.push_back(orderElementText(element));
+
+        auto & node = addNode(NodeKind::LimitBy, "limit_by", {input.node});
+        node.keys = std::move(keys);
+        node.limit = limit_by.getGroupLength();
+        node.offset = limit_by.getGroupOffset();
+        node.sort_by = std::move(sorted_by);
+        return Relation{.node = document.nodes.size() - 1, .columns = input.columns};
+    }
+
+    Relation exportArrayJoin(const ArrayJoinStep & array_join, Relation input)
+    {
+        if (array_join.isUnaligned())
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "Plan document: an `ARRAY JOIN` of arrays with different sizes has no form in a plan document");
+        if (array_join.hasElementFilter())
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "Plan document: an `ARRAY JOIN` step with a filter of the elements has no form in a plan document");
+
+        auto columns = columnNames(array_join.getColumns(), input, "an `ARRAY JOIN`");
+
+        /// The step puts the elements in the place of the arrays, so the columns keep their names.
+        auto & node = addNode(NodeKind::ArrayJoin, "array_join", {input.node});
+        node.columns = std::move(columns);
+        node.is_left = array_join.isLeft();
+        return Relation{.node = document.nodes.size() - 1, .columns = input.columns};
+    }
+
     Relation exportDistinct(const DistinctStep & distinct, Relation input)
     {
         /// A `distinct` node is by all columns of its input.
@@ -2030,17 +2177,19 @@ private:
         return Relation{.node = document.nodes.size() - 1, .columns = input.columns};
     }
 
-    Names keyNames(const Names & plan_keys, const Relation & input)
+    /// The names that the document has for the columns of its input which the step `step_description` names.
+    Names columnNames(const Names & plan_columns, const Relation & input, const char * step_description)
     {
-        Names keys;
-        for (const auto & plan_key : plan_keys)
+        Names result;
+        for (const auto & plan_column : plan_columns)
         {
-            const auto & name = names.get(plan_key);
+            const auto & name = names.get(plan_column);
             if (std::ranges::find(input.columns, name) == input.columns.end())
-                throw Exception(ErrorCodes::LOGICAL_ERROR, "The key '{}' of an exchange is not a column of its input", plan_key);
-            keys.push_back(name);
+                throw Exception(ErrorCodes::LOGICAL_ERROR,
+                    "The column '{}' of {} is not a column of its input", plan_column, step_description);
+            result.push_back(name);
         }
-        return keys;
+        return result;
     }
 
     Relation exportExchange(const LogicalExchangeStep & exchange, Relation input)
@@ -2073,12 +2222,12 @@ private:
         else if (const auto * shuffle = typeid_cast<const ShuffleExchangeStep *>(&exchange))
         {
             kind = PlanDocument::ExchangeKind::Shuffle;
-            keys = keyNames(shuffle->getKeys(), input);
+            keys = columnNames(shuffle->getKeys(), input, "an exchange");
         }
         else if (const auto * scatter = typeid_cast<const ScatterExchangeStep *>(&exchange))
         {
             kind = PlanDocument::ExchangeKind::Scatter;
-            keys = keyNames(scatter->getKeys(), input);
+            keys = columnNames(scatter->getKeys(), input, "an exchange");
         }
         else
         {
@@ -2141,7 +2290,9 @@ void disablePlanningWithoutPlanDocumentForm(const ContextMutablePtr & context)
     context->setSetting("optimize_trivial_count_query", false);
     context->setSetting("optimize_use_projections", false);
     context->setSetting("query_plan_optimize_lazy_materialization", false);
+    context->setSetting("query_plan_optimize_lazy_final", false);
     context->setSetting("cascades_aggregation_pushdown", false);
+    context->setSetting("query_plan_fuse_filter_into_array_join", false);
 }
 
 }

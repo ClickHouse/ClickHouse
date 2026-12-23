@@ -1,0 +1,24 @@
+-- a join of a `Memory` table and a `StripeLog` table, then the same query
+n0	0
+n1	10
+n2	20
+n3	30
+n0	0
+n1	10
+n2	20
+n3	30
+-- the document of that query
+{"version": 1, "result": "sort_5", "nodes": [
+  {"id": "read_1", "op": "read", "table": "default.t_doc_memory", "columns": ["m_name", "m_id"], "filter": "m_id < 4"},
+  {"id": "read_2", "op": "read", "table": "default.t_doc_stripe", "columns": ["l_value", "l_id"], "filter": "l_id < 4"},
+  {"id": "join_3", "op": "join", "inputs": ["read_1", "read_2"], "kind": "inner", "on": "m_id = l_id"},
+  {"id": "project_4", "op": "project", "input": "join_3", "columns": ["m_name", "l_value"]},
+  {"id": "sort_5", "op": "sort", "input": "project_4", "by": ["m_name ASC"]}]}
+-- a query without a table reads the table `system.one`
+{"version": 1, "result": "project_2", "nodes": [
+  {"id": "read_1", "op": "read", "table": "system.one", "columns": ["dummy"]},
+  {"id": "project_2", "op": "project", "input": "read_1", "columns": ["_CAST(2, \'UInt16\') AS two"]}]}
+-- a document that reads the table `system.one`
+41
+-- a table function has no name that a document can read
+-- a temporary table is only in this session

@@ -68,6 +68,25 @@ namespace DB
 /// A `distinct` node above must then remove the rest. With `"phase": "final"` the node is only the step that removes
 /// all equal rows; without a phase the server also adds the partial step below it. With `"keeps_order": true` the rows
 /// leave the node in the order of its input.
+///
+/// A `read` node with `"final": true` reads the table as `FROM table FINAL` does.
+///
+/// A `limit_by` node is `LIMIT ... BY`: for each value of the columns in `by` it skips the first `offset` rows of its
+/// input and returns the next `limit` rows. `sorted_by` gives the order that the rows of its input have. The node
+/// then returns its rows in this order also when it saves rows on disk; without the order such a node can return
+/// other rows of a group. In a plan for one node the server finds the order of a `sort` node below by itself.
+/// The server does not compare `sorted_by` with the order that the rows really have. If they are different, the
+/// node can return other rows of a group and in another order, as a node without `sorted_by` can.
+///
+///   {"id": "l", "op": "limit_by", "input": "s", "by": ["city"], "limit": 2, "sorted_by": ["score DESC"]}
+///
+/// An `array_join` node is `ARRAY JOIN`: it returns one row for each element of the arrays in `columns`, and these
+/// columns then have the elements. The other columns repeat their values. With `"left": true` a row with empty arrays
+/// gives one row with default values, as `LEFT ARRAY JOIN` does.
+///
+///   {"id": "a", "op": "array_join", "input": "r", "columns": ["tags"]}
+///
+/// A `limit` node has a `limit`, an `offset`, or both. With only an `offset` it returns all rows after the first ones.
 struct PlanDocument
 {
     enum class NodeKind : uint8_t
@@ -79,6 +98,8 @@ struct PlanDocument
         Aggregate,
         Sort,
         Limit,
+        LimitBy,
+        ArrayJoin,
         Distinct,
         Window,
         Union,
@@ -137,9 +158,14 @@ struct PlanDocument
         /// `read`
         String table;
         ReadMode read_mode = ReadMode::Single;
+        /// `read`: the rows of the table as `FINAL` gives them.
+        bool is_final = false;
 
-        /// `read`: names of the table columns. `project`: expressions with optional aliases.
+        /// `read`: names of the table columns. `project`: expressions with optional aliases. `array_join`: names of
+        /// the columns with the arrays.
         Names columns;
+        /// `array_join`: a row with empty arrays gives one row.
+        bool is_left = false;
         /// `read`: optional condition. `filter`: the condition, optional when the node applies runtime filters.
         /// `join`: the `ON` expression.
         String condition;
@@ -155,7 +181,7 @@ struct PlanDocument
         String join_algorithm;
 
         /// `aggregate`: expressions of the keys. `exchange`: names of the key columns. `window`: names of the columns
-        /// of `PARTITION BY`.
+        /// of `PARTITION BY`. `limit_by`: names of the columns of `BY`.
         Names keys;
         /// `aggregate`: aggregate function calls with optional aliases. `window`: the calls of the window functions,
         /// without `OVER`, with aliases.
@@ -173,11 +199,13 @@ struct PlanDocument
 
         /// `sort`: the elements of `ORDER BY`. `window`: the elements of `ORDER BY` of the window. A gather `exchange`:
         /// the order that the rows of each node of the cluster have and that the exchange keeps, when it has one.
+        /// `limit_by`: the order of the rows of its input, which the node keeps.
         Names sort_by;
         /// `window`: the frame as in SQL, such as `ROWS BETWEEN 1 PRECEDING AND CURRENT ROW`. Empty for the default frame.
         String frame;
         /// `sort` and `limit`: the number of rows that the node returns, after it skips the first `offset` rows. A
-        /// `sort` node with them is the sort and the limit of `ORDER BY ... LIMIT ... OFFSET ...`.
+        /// `sort` node with them is the sort and the limit of `ORDER BY ... LIMIT ... OFFSET ...`. `limit_by`: the
+        /// same for the rows of each value of its columns.
         std::optional<UInt64> limit;
         UInt64 offset = 0;
 

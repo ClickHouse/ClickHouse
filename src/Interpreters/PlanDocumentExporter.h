@@ -25,8 +25,9 @@ using PlansOfSets = MapWithMemoryTracking<const FutureSetFromSubquery *, QueryPl
 PlanDocument exportPlanDocument(const QueryPlan & plan, const PlansOfSets & plans_of_sets, bool can_show_secrets);
 
 /// Turns off, for the planning of a query that is written as a plan document, the optimizations whose result has no
-/// form in a plan document: a read of something else than the rows of the table (a stored count, a projection, or the
-/// columns of only the rows of the result), and an aggregation whose first phase is below a join.
+/// form in a plan document: a read of something else than the rows of the table (a stored count, a projection, the
+/// columns of only the rows of the result, or a `FINAL` read that one more read of the keys limits), an aggregation
+/// whose first phase is below a join, and an `ARRAY JOIN` that drops elements by a condition.
 void disablePlanningWithoutPlanDocumentForm(const ContextMutablePtr & context);
 
 }

@@ -87,6 +87,7 @@ public:
     /// spilling `LIMIT BY` may keep any rows of a group that fit its window, and returns them grouped by key.
     void preserveInputOrder(SortDescription input_order_) { input_order = std::move(input_order_); }
     [[nodiscard]] bool preservesInputOrder() const { return !input_order.empty(); }
+    [[nodiscard]] const SortDescription & getInputOrder() const { return input_order; }
 
     /// Only the first `hint` rows of the output are read, by a `LIMIT` above the step (set by the
     /// `limitPushDown` optimization). A spilling `LIMIT BY` stops once its result has that many rows, and

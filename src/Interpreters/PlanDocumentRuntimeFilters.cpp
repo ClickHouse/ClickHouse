@@ -194,7 +194,10 @@ private:
                     throwCannotPass(node, place, "A sort with a limit returns other rows when rows of its input are dropped");
                 return names;
             case NodeKind::Limit:
+            case NodeKind::LimitBy:
                 throwCannotPass(node, place, "A limit returns other rows when rows of its input are dropped");
+            case NodeKind::ArrayJoin:
+                return namesAboveArrayJoin(node, names, place);
             case NodeKind::Window:
                 throwCannotPass(node, place, "A window function returns other values when rows of its input are dropped");
             case NodeKind::Union:
@@ -234,6 +237,18 @@ private:
         if (result.empty())
             throwCannotPass(node, place, "This node does not return the key column of the filter as it is");
         return result;
+    }
+
+    /// The node makes the rows of each row of its input on their own, so without a row of the input the result only
+    /// lacks the rows made from it. A column with arrays gets their elements, so it no longer has the key values.
+    [[nodiscard]] static ColumnNames namesAboveArrayJoin(const Node & node, ColumnNames names, const Place & place)
+    {
+        for (const auto & column : node.columns)
+            names.erase(column);
+
+        if (names.empty())
+            throwCannotPass(node, place, "This node replaces the key column of the filter with the elements of its arrays");
+        return names;
     }
 
     /// The rows of a group have one value of each key. With the key column of the filter among the keys, the filter

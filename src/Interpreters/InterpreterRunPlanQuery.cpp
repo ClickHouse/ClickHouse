@@ -45,6 +45,7 @@ constexpr std::pair<std::string_view, bool> settings_that_keep_plan_as_written[]
     {"query_plan_split_filter", false},
     {"query_plan_merge_filters", false},
     {"query_plan_filter_push_down", false},
+    {"query_plan_filter_push_down_below_limit_by", false},
     {"query_plan_propagate_predicate_across_join", false},
     {"query_plan_fuse_filter_into_array_join", false},
     {"query_plan_push_down_volume_reducing_functions", false},
