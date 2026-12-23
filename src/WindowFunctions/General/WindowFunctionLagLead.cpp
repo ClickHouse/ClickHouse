@@ -1,5 +1,6 @@
 #include <Columns/IColumn.h>
 #include <Core/Settings.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/getLeastSupertype.h>
@@ -121,7 +122,8 @@ DataTypes bindStandardLagLeadArgumentTypes(DataTypes argument_types, const Setti
     if (!argument_types.empty() && argument_types.size() < 3 && settings[Setting::lag_lead_use_nulls]
         && !isNullableOrLowCardinalityNullable(argument_types[0]))
     {
-        auto type_without_low_cardinality = recursiveRemoveLowCardinality(argument_types[0]);
+        /// `SimpleAggregateFunction` cannot be inside `Nullable`, so the NULL is added to its storage type.
+        auto type_without_low_cardinality = recursiveRemoveLowCardinality(removeSimpleAggregateFunction(argument_types[0]));
         if (type_without_low_cardinality->canBeInsideNullable())
             argument_types[0] = makeNullable(type_without_low_cardinality);
     }

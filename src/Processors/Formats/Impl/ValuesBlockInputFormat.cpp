@@ -26,6 +26,7 @@
 #include <DataTypes/Serializations/SerializationNullable.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -46,6 +47,7 @@ namespace ErrorCodes
     extern const int TYPE_MISMATCH;
     extern const int SUPPORT_IS_DISABLED;
     extern const int ARGUMENT_OUT_OF_BOUND;
+    extern const int DECIMAL_OVERFLOW;
     extern const int CANNOT_READ_ALL_DATA;
     extern const int INCORRECT_DATA;
 }
@@ -56,7 +58,7 @@ ValuesBlockInputFormat::ValuesBlockInputFormat(
     SharedHeader header_,
     const RowInputFormatParams & params_,
     const FormatSettings & format_settings_)
-    : ValuesBlockInputFormat(std::make_unique<PeekableReadBuffer>(in_), header_, params_, format_settings_)
+    : ValuesBlockInputFormat(std::make_unique<PeekableReadBuffer>(in_), std::move(header_), params_, format_settings_)
 {
 }
 
@@ -367,8 +369,10 @@ bool ValuesBlockInputFormat::tryReadValue(IColumn & column, size_t column_idx)
     }
     catch (Exception & e)
     {
-        /// Do not consider decimal overflow as parse error to avoid attempts to parse it as expression with float literal
-        bool decimal_overflow = e.code() == ErrorCodes::ARGUMENT_OUT_OF_BOUND;
+        /// Do not consider decimal overflow as parse error to avoid attempts to parse it as expression with float literal.
+        /// The same goes for a `DateTime64` that is out of range (`DECIMAL_OVERFLOW`): as an expression,
+        /// an out-of-range number would be stored saturated instead of being rejected.
+        bool decimal_overflow = e.code() == ErrorCodes::ARGUMENT_OUT_OF_BOUND || e.code() == ErrorCodes::DECIMAL_OVERFLOW;
         /// A throwing read cancels its buffer for good, and the recovery below reads it again.
         if (!isParseError(e.code()) || decimal_overflow || buf->isCanceled())
         {
@@ -449,7 +453,9 @@ namespace
         DataTypePtr merged = mergeElementHintsImpl(remove_wrappers(lhs), remove_wrappers(rhs), remove_wrappers(target));
         if (!merged)
             return nullptr;
-        if (isNullableOrLowCardinalityNullable(lhs) || isNullableOrLowCardinalityNullable(rhs) || isNullableOrLowCardinalityNullable(target))
+        /// A `SimpleAggregateFunction` cannot be inside `Nullable`, and the NULL elements of its target were replaced with defaults.
+        if ((isNullableOrLowCardinalityNullable(lhs) || isNullableOrLowCardinalityNullable(rhs) || isNullableOrLowCardinalityNullable(target))
+            && !typeid_cast<const DataTypeCustomSimpleAggregateFunction *>(merged->getCustomName()))
             merged = makeNullableSafe(merged);
         return merged;
     }
@@ -686,9 +692,11 @@ namespace
             size_t src_tuple_size = tuple_value.size();
             size_t dst_tuple_size = element_types.size();
 
+            /// Do not leave it to `convertFieldToType`: an element that is not convertible can make the whole value NULL before that.
             if (src_tuple_size != dst_tuple_size)
-                throw Exception(ErrorCodes::TYPE_MISMATCH, "Bad size of tuple. Expected size: {}, actual size: {}.",
-                    src_tuple_size, dst_tuple_size);
+                throw Exception(ErrorCodes::TYPE_MISMATCH,
+                    "Bad size of tuple in IN or VALUES section. Expected size: {}, actual size: {}",
+                    dst_tuple_size, src_tuple_size);
 
             const auto * source_tuple = typeid_cast<const DataTypeTuple *>(source);
             if (source_tuple && source_tuple->getElements().size() != src_tuple_size)
@@ -766,8 +774,9 @@ namespace
             size_t dst_tuple_size = type_tuple.getElements().size();
 
             if (src_tuple_size != dst_tuple_size)
-                throw Exception(ErrorCodes::TYPE_MISMATCH, "Bad size of tuple. Expected size: {}, actual size: {}.",
-                    src_tuple_size, dst_tuple_size);
+                throw Exception(ErrorCodes::TYPE_MISMATCH,
+                    "Bad size of tuple in IN or VALUES section. Expected size: {}, actual size: {}",
+                    dst_tuple_size, src_tuple_size);
 
             for (size_t i = 0; i < src_tuple_size; ++i)
             {
@@ -968,7 +977,8 @@ bool ValuesBlockInputFormat::parseExpression(IColumn & column, size_t column_idx
         }
         catch (Exception & e)
         {
-            bool decimal_overflow = e.code() == ErrorCodes::ARGUMENT_OUT_OF_BOUND;
+            /// See `tryReadValue`.
+            bool decimal_overflow = e.code() == ErrorCodes::ARGUMENT_OUT_OF_BOUND || e.code() == ErrorCodes::DECIMAL_OVERFLOW;
             if (!isParseError(e.code()) || decimal_overflow)
             {
                 e.recordToSystemErrors();
