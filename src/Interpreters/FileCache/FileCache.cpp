@@ -2077,11 +2077,10 @@ void FileCache::evictIdleClients(std::chrono::seconds ttl)
 
 void FileCache::iterate(IterateFunc && func, const UserID & user_id)
 {
-    metadata.iterate([&](const LockedKey & locked_key)
+    const auto iterator = metadata.getIterator(user_id);
+    while (iterator->nextBatch(func))
     {
-        for (const auto & file_segment_metadata : locked_key)
-            func(FileSegment::getInfo(file_segment_metadata.second->file_segment));
-    }, user_id);
+    }
 }
 
 FileCache::CacheIteratorPtr FileCache::getCacheIterator(const UserID & user_id)
@@ -2832,11 +2831,7 @@ std::vector<FileSegment::Info> FileCache::getFileSegmentInfos(const UserID & use
     assertCacheCorrectness();
 
     std::vector<FileSegment::Info> file_segments;
-    metadata.iterate([&](const LockedKey & locked_key)
-    {
-        for (const auto & [_, file_segment_metadata] : locked_key)
-            file_segments.push_back(FileSegment::getInfo(file_segment_metadata->file_segment));
-    }, user_id);
+    iterate([&](const FileSegmentInfo & info) { file_segments.push_back(info); }, user_id);
     return file_segments;
 }
 
@@ -3418,13 +3413,7 @@ bool FileCache::doDynamicResizeImpl(
 
 std::vector<FileSegment::Info> FileCache::sync()
 {
-    std::vector<FileSegment::Info> file_segments;
-    metadata.iterate([&](LockedKey & locked_key)
-    {
-        auto broken = locked_key.sync();
-        file_segments.insert(file_segments.end(), broken.begin(), broken.end());
-    }, getInternalOrigin().user_id);
-    return file_segments;
+    return metadata.sync();
 }
 
 }

@@ -153,6 +153,7 @@ namespace DB
     REGULAR(file_cache_stall_free_space_ratio_keeping_thread) \
     PAUSEABLE(file_cache_pause_before_do_eviction) \
     PAUSEABLE(file_cache_pause_eviction_with_locked_key) \
+    PAUSEABLE(file_cache_pause_key_removal_after_deleting_directory) \
     PAUSEABLE_ONCE(file_cache_background_eviction_pause_after_push) \
     PAUSEABLE_ONCE(file_cache_slru_pause_promotion_before_downgrade) \
     PAUSEABLE_ONCE(file_cache_pause_free_space_keeping_after_size_read) \

@@ -11,6 +11,7 @@
 #include <Interpreters/FileCache/ShardedMap.h>
 #include <Common/SharedMutex.h>
 #include <Common/ThreadPool_fwd.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <functional>
 
 #include <map>
@@ -183,10 +184,6 @@ using KeyMetadataPtr = std::shared_ptr<KeyMetadata>;
 class CacheMetadata : private boost::noncopyable
 {
     friend struct KeyMetadata;
-    class IteratorImpl;
-    class BatchedIteratorImpl;
-    using IteratorImplPtr = std::shared_ptr<IteratorImpl>;
-    using BatchedIteratorImplPtr = std::shared_ptr<BatchedIteratorImpl>;
 
 public:
     using Key = FileCacheKey;
@@ -220,6 +217,7 @@ public:
         const OriginInfo & origin,
         std::optional<size_t> size = std::nullopt) const;
 
+    /// Calls `func` under the key lock, but without the metadata bucket lock.
     void iterate(IterateFunc && func, const UserID & user_id);
 
     class Iterator;
@@ -258,6 +256,9 @@ public:
     /// If `pool` is given, metadata buckets are processed in parallel on it
     /// (the calling thread participates as well).
     bool removeAllKeys(const UserID & user_id, ThreadPool * pool = nullptr);
+
+    /// Removes file segments whose files are missing or have an unexpected size, and returns them.
+    std::vector<FileSegmentInfo> sync();
 
     void shutdown();
 
@@ -298,6 +299,10 @@ private:
     {
         CacheMetadataGuard::Lock lock() const;
 
+        /// The keys which `user_id` can access, copied so that the caller handles them without the bucket lock.
+        /// A key can be removed in the meantime, which its state tells.
+        VectorWithMemoryTracking<KeyMetadataPtr> getAccessibleKeys(const UserID & user_id) const;
+
     private:
         mutable CacheMetadataGuard guard;
     };
@@ -333,16 +338,19 @@ private:
 
     MetadataBucket & getMetadataBucket(const Key & key);
     void downloadImpl(FileSegment & file_segment, std::optional<Memory<>> & memory) const;
-    MetadataBucket::iterator removeEmptyKey(
-        MetadataBucket & bucket,
-        MetadataBucket::iterator it,
-        LockedKey &,
-        const CacheMetadataGuard::Lock &);
+
+    /// Removes the file segments which are not in use, and the key if none is left.
+    /// Returns false if some file segments are left.
+    bool removeReleasableFileSegments(const KeyMetadataPtr & key_metadata);
+
+    /// Deletes the key directory without the metadata bucket lock, which is taken only to erase the key.
+    void removeKeyIfQueuedForRemoval(const KeyMetadataPtr & key_metadata);
+    void removeKeyDirectory(LockedKey & locked_key);
+
+    void removeBrokenFileSegments(const KeyMetadataPtr & key_metadata, std::vector<FileSegmentInfo> & broken);
 
     /// Does nothing when the key exists again: the directory then belongs to that key.
     void removeEmptyKeyDirectoryFromStartup(const std::string & key_prefix_directory, const Key & key);
-
-    void removeKeyIfStillQueuedForRemoval(const Key & key);
 
     void downloadThreadFunc(const bool & stop_flag);
 
@@ -355,24 +363,22 @@ private:
     void runCleanupTask(const CleanupTask & task);
 };
 
+/// Walks the infos of file segments. They are copied in chunks, so no lock is held between or during the calls of `func`.
 class CacheMetadata::Iterator
 {
 public:
-    using Impl = std::variant<CacheMetadata::IteratorImplPtr, CacheMetadata::BatchedIteratorImplPtr>;
-    explicit Iterator(const UserID & user_id_, MetadataBuckets & metadata_buckets_);
+    Iterator(const UserID & user_id_, const MetadataBuckets & metadata_buckets_);
+    ~Iterator();
 
     using OnFileSegmentFunc = std::function<void(const FileSegmentInfo &)>;
     /// Execute func for one more file segment.
-    /// Cannot be used from different threads.
-    bool next(OnFileSegmentFunc func);
+    bool next(const OnFileSegmentFunc & func);
     /// Execute func for a batch of file segments.
-    /// Safe to be used from different threads.
-    bool nextBatch(OnFileSegmentFunc func);
+    bool nextBatch(const OnFileSegmentFunc & func);
 
-protected:
-    const UserID user_id;
-    MetadataBuckets & metadata_buckets;
-    std::optional<Impl> impl;
+private:
+    class Impl;
+    const std::unique_ptr<Impl> impl;
 };
 
 /**
@@ -422,8 +428,6 @@ struct LockedKey : private boost::noncopyable
     [[nodiscard]] std::shared_ptr<const KeyMetadata> getKeyMetadata() const { return key_metadata; }
     std::shared_ptr<KeyMetadata> getKeyMetadata() { return key_metadata; }
 
-    bool removeAllFileSegments();
-
     KeyMetadata::iterator removeFileSegment(
         size_t offset,
         const FileSegmentGuard::Lock &,
@@ -448,9 +452,17 @@ struct LockedKey : private boost::noncopyable
 
     void removeFromCleanupQueue();
 
+    /// The caller removes the empty key itself, so the key is not added to the cleanup queue: the cleanup
+    /// thread would delete the same directory, while the caller waits for the key under the metadata bucket lock.
+    void markForRemoval();
+
     void markAsRemoved();
 
-    std::vector<FileSegment::Info> sync();
+    /// Whether the file segment must have a file which nobody is writing or deleting.
+    [[nodiscard]] bool hasFileToCheck(const FileSegmentMetadata & file_segment_metadata) const;
+
+    /// Returns the info of the file segment if it was broken and is removed.
+    std::optional<FileSegmentInfo> removeFileSegmentIfBroken(const FileSegmentMetadata & file_segment_metadata);
 
     [[nodiscard]] std::string toString() const;
 
