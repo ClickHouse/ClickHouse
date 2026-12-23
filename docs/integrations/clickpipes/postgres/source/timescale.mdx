@@ -54,8 +54,8 @@ Postgres pipes in CDC mode need `wal_level` to be `logical`. This may already be
 SHOW wal_level;
 ```
 
-If the result isn't `logical`, contact Tiger Data support, or perform a one-time load of your data (`Initial Load Only`)
-instead.
+If the result isn't `logical`, ask Tiger Data support to enable logical replication. Without it, CDC mode isn't available
+and the pipe can only do a one-time load of your data (`Initial Load Only`).
 </Info>
 
 ## Configuration {#configuration}
