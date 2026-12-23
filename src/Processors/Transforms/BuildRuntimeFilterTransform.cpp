@@ -25,11 +25,11 @@ BuildRuntimeFilterTransform::BuildRuntimeFilterTransform(
     const RuntimeFilterBuildOptions & build_options_,
     ContextPtr query_context_)
     : ISimpleTransform(header_, header_, true)
-    , filter_column_name(filter_column_name_)
+    , filter_column_name(std::move(filter_column_name_))
     , filter_column_position(header_->getPositionByName(filter_column_name))
     , filter_column_original_type(header_->getByPosition(filter_column_position).type)
     , filter_column_target_type(filter_column_type_)
-    , filter_name(filter_name_)
+    , filter_name(std::move(filter_name_))
     , filter_key(std::move(filter_key_))
     , query_context(std::move(query_context_))
 {
@@ -75,6 +75,13 @@ BuildRuntimeFilterTransform::BuildRuntimeFilterTransform(
 }
 
 
+RuntimeFilterConstPtr BuildRuntimeFilterTransform::getRegisteredFilter() const
+{
+    if (!query_context)
+        return nullptr;
+    return query_context->getRuntimeFilterLookup()->find(filter_key);
+}
+
 IProcessor::Status BuildRuntimeFilterTransform::prepare()
 {
     /// Invariant: the filter is published BEFORE the output port closes on end-of-stream.
@@ -103,6 +110,14 @@ void BuildRuntimeFilterTransform::transform(Chunk & chunk)
             filter_column_target_type,
             filter_column->size(),
             false);
+    }
+
+    /// The join marks the filters it takes over after this transform is constructed and before the first chunk arrives.
+    if (!left_to_join_checked)
+    {
+        left_to_join_checked = true;
+        if (query_context && query_context->getRuntimeFilterLookup()->isLeftToJoinBloomFilter(filter_key))
+            built_filter->leaveBloomFilterToJoin();
     }
 
     built_filter->insert(filter_column);

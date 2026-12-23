@@ -45,7 +45,7 @@ public:
         , size_ratio(size_ratio_)
         , current_size_in_bytes_metric(size_in_bytes_metric_)
         , count_metric(count_metric_)
-        , on_remove_entry_function(on_remove_entry_function_)
+        , on_remove_entry_function(std::move(on_remove_entry_function_))
     {
     }
 
@@ -54,22 +54,22 @@ public:
         clearImpl();
     }
 
-    size_t sizeInBytes() const override
+    [[nodiscard]] size_t sizeInBytes() const override
     {
         return current_size_in_bytes;
     }
 
-    size_t count() const override
+    [[nodiscard]] size_t count() const override
     {
         return cells.size();
     }
 
-    size_t maxSizeInBytes() const override
+    [[nodiscard]] size_t maxSizeInBytes() const override
     {
         return max_size_in_bytes;
     }
 
-    size_t maxCount() const override
+    [[nodiscard]] size_t maxCount() const override
     {
         return max_count;
     }
