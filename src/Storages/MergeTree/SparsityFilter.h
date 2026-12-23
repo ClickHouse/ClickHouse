@@ -38,9 +38,7 @@ struct RecognisedSparsityPredicate
 /// default vs non-default rows. Returns nullopt for any other shape. Recognised forms:
 ///   any T:           col = default(T)               -> MatchesDefault
 ///                    col != default(T)              -> MatchesNonDefault
-///   Int* / UInt*:    col = '0' / col != '0'         (a constant string is read as the column type)
 ///   Nullable(T):     isNull(col)                    -> MatchesDefault
-///                    col.null != 0                  -> MatchesDefault
 ///                    isNotNull(col)                 -> MatchesNonDefault
 ///   String:          empty(col) / notEmpty(col)
 ///   Bool:            col = true / col != true       (value space is {false, true})

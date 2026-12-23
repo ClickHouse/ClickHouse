@@ -18,13 +18,13 @@ ColumnsDescription StorageSystemEvents::getColumnsDescription()
 {
     auto description = ColumnsDescription
     {
-        {"event", make_intrusive<DataTypeString>(), "Event name."},
-        {"value", make_intrusive<DataTypeUInt64>(), "Number of events occurred."},
-        {"description", make_intrusive<DataTypeString>(), "Event description."},
+        {"event", std::make_shared<DataTypeString>(), "Event name."},
+        {"value", std::make_shared<DataTypeUInt64>(), "Number of events occurred."},
+        {"description", std::make_shared<DataTypeString>(), "Event description."},
     };
 
     description.setAliases({
-        {"name", make_intrusive<DataTypeString>(), "event"}
+        {"name", std::make_shared<DataTypeString>(), "event"}
     });
 
     return description;

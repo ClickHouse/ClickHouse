@@ -49,7 +49,7 @@ function thread_select()
 export -f thread_drop_create
 export -f thread_select
 
-TIMEOUT=10
+TIMEOUT=30
 thread_drop_create $TIMEOUT &
 thread_select $TIMEOUT &
 
