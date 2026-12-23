@@ -278,6 +278,7 @@ static size_t addNewFilterStepOrThrow(
     auto new_filter = std::make_unique<FilterStep>(
         node.children.at(0)->step->getOutputHeader(), std::move(split_filter.dag), std::move(split_filter_column_name), split_filter.remove_filter);
     new_filter->setOptimizeConstantColumnsAfterFilter(filter->getOptimizeConstantColumnsAfterFilter());
+    new_filter->setViewContext(filter->getViewContext());
     node.step = std::move(new_filter);
     node.step->setStepDescription(*filter);
 
@@ -291,6 +292,7 @@ static size_t addNewFilterStepOrThrow(
             /// Replace current actions to expression, as we don't need to filter anything.
             auto new_step = std::make_unique<ExpressionStep>(child->getOutputHeader(), std::move(expression));
             new_step->setStepDescription(*filter);
+            new_step->setViewContext(filter->getViewContext());
             parent = std::move(new_step);
         }
         else
@@ -796,10 +798,8 @@ std::optional<ActionsDAG> tryToExtractPartialPredicate(
     const Names & available_columns,
     bool only_conditions_safe_on_more_rows = false);
 
-void addFilterOnTop(QueryPlan::Node & join_node, size_t child_idx, QueryPlan::Nodes & nodes, ActionsDAG filter_dag);
-
 static size_t tryPushDownOverJoinStep(
-    QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes, QueryPlan::Node * child_node, const ContextPtr & context)
+    QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes, QueryPlan::Node * child_node, const ContextPtr & plan_context)
 {
     auto & parent = parent_node->step;
     QueryPlanStepPtr & child = child_node->step;
@@ -811,6 +811,9 @@ static size_t tryPushDownOverJoinStep(
 
     if (!join && !filled_join && !logical_join)
         return 0;
+
+    /// A reader's predicate can reach a join inside a transparent view. Its owner is still the reader.
+    const auto context = filter->getFunctionContext(plan_context);
 
     /** For equivalent JOIN with condition `ON lhs.x_1 = rhs.y_1 AND lhs.x_2 = rhs.y_2 ...`, we can build equivalent sets of columns and this
       * will allow to push conditions that only use columns from equivalent sets to both sides of JOIN, without considering JOIN type.
@@ -1488,6 +1491,7 @@ static size_t tryPushDownOverJoinStep(
             /// Replace current actions to expression, as we don't need to filter anything.
             auto expression_step = std::make_unique<ExpressionStep>(child->getOutputHeader(), std::move(filter_expression));
             expression_step->setStepDescription(*filter);
+            expression_step->setViewContext(filter->getViewContext());
             parent = std::move(expression_step);
             filter = nullptr;
         }
@@ -1530,7 +1534,7 @@ static size_t tryPushDownOverJoinStep(
             if (left_partial_filter_dag.has_value())
             {
                 const auto partial_predicate_column_name = left_partial_filter_dag->getOutputs().front()->result_name;
-                addFilterOnTop(*child_node, 0, nodes, std::move(*left_partial_filter_dag));
+                addFilterOnTop(*child_node, 0, nodes, std::move(*left_partial_filter_dag), *filter);
                 ++updated_steps;
                 ++pushed_partial_filters;
                 LOG_DEBUG(&Poco::Logger::get("QueryPlanOptimizations"),
@@ -1546,7 +1550,7 @@ static size_t tryPushDownOverJoinStep(
             if (right_partial_filter_dag.has_value())
             {
                 const auto partial_predicate_column_name = right_partial_filter_dag->getOutputs().front()->result_name;
-                addFilterOnTop(*child_node, 1, nodes, std::move(*right_partial_filter_dag));
+                addFilterOnTop(*child_node, 1, nodes, std::move(*right_partial_filter_dag), *filter);
                 ++updated_steps;
                 ++pushed_partial_filters;
                 LOG_DEBUG(&Poco::Logger::get("QueryPlanOptimizations"),
@@ -1720,6 +1724,7 @@ static size_t tryPushDownOverIntersectOrExceptStep(QueryPlan::Node * parent_node
             filter->getFilterColumnName(),
             filter->removesFilterColumn());
         new_filter->setOptimizeConstantColumnsAfterFilter(filter->getOptimizeConstantColumnsAfterFilter());
+        new_filter->setViewContext(filter->getViewContext());
         filter_node.step = std::move(new_filter);
     }
 
@@ -2012,7 +2017,7 @@ size_t tryPushDownFilter(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes
             if (relaxed_filter)
             {
                 array_join->setHasRelaxedFilterBelow();
-                addFilterOnTop(*child_node, 0, nodes, std::move(*relaxed_filter));
+                addFilterOnTop(*child_node, 0, nodes, std::move(*relaxed_filter), *filter);
                 return 3;
             }
         }
@@ -2098,6 +2103,7 @@ size_t tryPushDownFilter(QueryPlan::Node * parent_node, QueryPlan::Nodes & nodes
                 filter->getFilterColumnName(),
                 filter->removesFilterColumn());
             new_filter->setOptimizeConstantColumnsAfterFilter(filter->getOptimizeConstantColumnsAfterFilter());
+            new_filter->setViewContext(filter->getViewContext());
             filter_node.step = std::move(new_filter);
         }
 

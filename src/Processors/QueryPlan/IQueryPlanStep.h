@@ -7,6 +7,7 @@
 #include <Core/Block_fwd.h>
 #include <Core/Names.h>
 #include <Core/SortDescription.h>
+#include <Interpreters/Context_fwd.h>
 #include <base/types.h>
 #include <Processors/QueryPlan/BuildQueryPipelineSettings.h>
 #include <Processors/QueryPlan/PlanStepIndex.h>
@@ -134,6 +135,15 @@ public:
 
     /// The number in `getUniqID`, which is what identifies the step: see `PlanStepIndex`.
     [[nodiscard]] UInt64 getStepIndex() const { return step_index.get(); }
+
+    /// An inlined view shares the reader's plan, but functions introduced by rewrites of its
+    /// expressions must use the view's privileges. The plan owns the context.
+    void setViewContext(std::shared_ptr<const WithContext> context) { inlined_view_context = std::move(context); }
+    [[nodiscard]] const auto & getViewContext() const { return inlined_view_context; }
+    [[nodiscard]] ContextPtr getFunctionContext(const ContextPtr & plan_context) const
+    {
+        return inlined_view_context ? inlined_view_context->getContext() : plan_context;
+    }
 
     /// Updates the input streams of the given step. Used during query plan optimizations.
     /// It won't do any validation of new streams, so it is your responsibility to ensure that this update doesn't break anything
@@ -289,6 +299,7 @@ protected:
 
 private:
     PlanStepIndex step_index;
+    std::shared_ptr<const WithContext> inlined_view_context;
 };
 
 }

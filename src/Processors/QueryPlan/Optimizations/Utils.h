@@ -16,6 +16,7 @@ namespace DB
 {
 
 class ActionsDAG;
+class FilterStep;
 class ReadFromMergeTree;
 
 struct IDescriptionHolder
@@ -69,6 +70,8 @@ bool isPassthroughActions(const ActionsDAG & actions_dag);
 
 namespace QueryPlanOptimizations
 {
+
+void addFilterOnTop(QueryPlan::Node & node, size_t child_idx, QueryPlan::Nodes & nodes, ActionsDAG filter_dag, const FilterStep & source);
 
 /// Join keys use unnamed tuple elements regardless of `enable_named_columns_in_function_tuple`.
 [[nodiscard]] FunctionOverloadResolverPtr createJoinKeyTupleResolver(const ContextPtr & context);

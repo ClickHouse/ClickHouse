@@ -61,7 +61,8 @@ size_t tryMergeExpressions(QueryPlan::Node * parent_node, QueryPlan::Nodes &, co
         /// once per source row and the value is then replicated across the rows the `arrayJoin`
         /// expands, instead of being drawn once per output row.
         if (child_actions.hasArrayJoin()
-            && (parent_actions.hasStatefulFunctions() || dagContainsNonDeterministicFunction(parent_actions)))
+            && (parent->getViewContext() != child->getViewContext()
+                || parent_actions.hasStatefulFunctions() || dagContainsNonDeterministicFunction(parent_actions)))
             return 0;
 
         /// The merged step returns what the parent returned, unless the plan below the parent was rebuilt.
@@ -74,6 +75,7 @@ size_t tryMergeExpressions(QueryPlan::Node * parent_node, QueryPlan::Nodes &, co
             ? std::make_unique<ExpressionStep>(child_expr->getInputHeaders().front(), std::move(merged), std::move(parent_output_header))
             : std::make_unique<ExpressionStep>(child_expr->getInputHeaders().front(), std::move(merged));
         expr->setStepDescription(mergeStepDescriptions(parent_expr->getStepDescription(), child_expr->getStepDescription()), settings.max_step_description_length);
+        expr->setViewContext(parent->getViewContext());
 
         parent_node->step = std::move(expr);
         parent_node->children.swap(child_node->children);
@@ -87,7 +89,8 @@ size_t tryMergeExpressions(QueryPlan::Node * parent_node, QueryPlan::Nodes &, co
         /// Same as for the expression step above: a stateful or non-deterministic filter must not be
         /// computed before the `arrayJoin` replicates the rows it applies to.
         if (child_actions.hasArrayJoin()
-            && (parent_actions.hasStatefulFunctions() || dagContainsNonDeterministicFunction(parent_actions)))
+            && (parent->getViewContext() != child->getViewContext()
+                || parent_actions.hasStatefulFunctions() || dagContainsNonDeterministicFunction(parent_actions)))
             return 0;
 
         auto merged = ActionsDAG::merge(std::move(child_actions), std::move(parent_actions));
@@ -102,6 +105,7 @@ size_t tryMergeExpressions(QueryPlan::Node * parent_node, QueryPlan::Nodes &, co
             parent_filter->getFilterColumnName(),
             parent_filter->removesFilterColumn());
         filter->setOptimizeConstantColumnsAfterFilter(parent_filter->getOptimizeConstantColumnsAfterFilter());
+        filter->setViewContext(parent_filter->getViewContext());
         filter->setStepDescription(mergeStepDescriptions(parent_filter->getStepDescription(), child_expr->getStepDescription()), settings.max_step_description_length);
 
         parent_node->step = std::move(filter);
@@ -126,6 +130,10 @@ size_t tryMergeFilters(QueryPlan::Node * parent_node, QueryPlan::Nodes &, const 
 
     if (parent_filter && child_filter)
     {
+        /// A later push-down must still know whose privileges to check for each predicate.
+        if (parent_filter->getViewContext() != child_filter->getViewContext())
+            return 0;
+
         auto & child_actions = child_filter->getExpression();
         auto & parent_actions = parent_filter->getExpression();
 
@@ -159,6 +167,7 @@ size_t tryMergeFilters(QueryPlan::Node * parent_node, QueryPlan::Nodes &, const 
                                                    true);
         filter->setOptimizeConstantColumnsAfterFilter(FilterStep::combineOptimizeConstantColumnsAfterFilter(
             parent_filter->getOptimizeConstantColumnsAfterFilter(), child_filter->getOptimizeConstantColumnsAfterFilter()));
+        filter->setViewContext(parent_filter->getViewContext());
         filter->setStepDescription(mergeStepDescriptions(parent_filter->getStepDescription(), child_filter->getStepDescription()), settings.max_step_description_length);
 
         parent_node->step = std::move(filter);
@@ -186,6 +195,7 @@ size_t tryReplaceAlwaysTrueFilter(QueryPlan::Node * node, QueryPlan::Nodes &, co
     dag.removeUnusedActions(false, false);
     auto expression = std::make_unique<ExpressionStep>(filter->getInputHeaders().front(), std::move(dag));
     expression->setStepDescription(*filter);
+    expression->setViewContext(filter->getViewContext());
     node->step = std::move(expression);
     return 1;
 }

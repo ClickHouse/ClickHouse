@@ -21,6 +21,7 @@
 #include <Processors/QueryPlan/SortingStep.h>
 #include <Processors/QueryPlan/TotalsHavingStep.h>
 #include <Processors/Transforms/LazyMaterializingTransform.h>
+#include <Common/assert_cast.h>
 #include <Common/typeid_cast.h>
 
 #include <map>
@@ -1772,7 +1773,6 @@ bool optimizeLazyMaterialization3(
     /// A padded side can be masked by the row index of a MergeTree source on it, with no other padded side in between:
     /// that index is NULL exactly at the rows its join, or a join above it, left unmatched.
     UnorderedMapWithMemoryTracking<const MergedPlanDAG::PaddedSide *, size_t> mask_candidates;
-    ContextPtr context;
     for (size_t source = 0; source < merged.sources.size(); ++source)
     {
         auto * merge_tree = typeid_cast<ReadFromMergeTree *>(merged.sources[source].plan_node->step.get());
@@ -1780,10 +1780,7 @@ bool optimizeLazyMaterialization3(
             continue;
 
         if (const auto * padded_side = merged.getNearestPaddedSideOfSource(source))
-        {
             mask_candidates.emplace(padded_side, source);
-            context = merge_tree->getContext();
-        }
     }
 
     UnorderedSetWithMemoryTracking<const MergedPlanDAG::PaddedSide *> masked_padded_sides;
@@ -1801,9 +1798,19 @@ bool optimizeLazyMaterialization3(
         if (isPaddedRecomputation(merged, frontier, node))
             mask_sources.emplace(merged.getNearestPaddedSide(node), mask_candidates.at(merged.getNearestPaddedSide(node)));
 
-    /// The masks call functions, which need the context of a read they are computed from.
-    if (!mask_sources.empty() && !context)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Lazy materialization over joins has masks, but no context to compute them");
+    /// The masks share a function resolver. Do not combine reads and joins from different view bodies.
+    ContextPtr context;
+    if (!mask_sources.empty())
+    {
+        const auto & read = *merged.sources[mask_sources.begin()->second].plan_node->step;
+        for (const auto & [side, source] : mask_sources)
+        {
+            if (side->join_node->step->getViewContext() != read.getViewContext()
+                || merged.sources[source].plan_node->step->getViewContext() != read.getViewContext())
+                return false;
+        }
+        context = assert_cast<const ReadFromMergeTree &>(read).getContext();
+    }
 
     JoinPlanRebuild rebuild(merged, frontier, lazy_sources, mask_sources, masked_values, context, chain_top, sort_key_positions);
     if (!rebuild.prepare())

@@ -1104,6 +1104,9 @@ void StorageView::readImpl(
         query_plan = std::move(interpreter).extractQueryPlan();
         /// The plan owns the body's query context: its steps hold it only weakly, and the optimizer records projections into it.
         query_plan.addInterpreterContext(view_context);
+        if (!sealed && AccessControl::hasFunctionsRequiringGrant()
+            && (metadata.sql_security_type == SQLSecurityType::DEFINER || metadata.sql_security_type == SQLSecurityType::NONE))
+            query_plan.setViewContext(view_context);
     }
 
     if (sealed && getViewIsolation(*view_context) == SQLSecurityViewIsolation::KEY_LOOKUP)

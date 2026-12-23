@@ -363,10 +363,13 @@ size_t tryConvertJoinToIn(QueryPlan::Node * parent_node, QueryPlan::Nodes & node
         }
     }
 
+    auto view_context = join->getViewContext();
     auto * lhs_in_node = parent_node->children.at(0);
     makeExpressionNodeOnTopOf(*lhs_in_node, std::move(left_pre_join_actions), nodes, makeDescription("Calculate join left keys"));
+    lhs_in_node->step->setViewContext(view_context);
     auto * rhs_in_node = parent_node->children.at(1);
     makeExpressionNodeOnTopOf(*rhs_in_node, std::move(right_pre_join_actions), nodes, makeDescription("Calculate join right keys"));
+    rhs_in_node->step->setViewContext(view_context);
     parent_node->children.pop_back();
 
     auto set_settings = settings.set_settings;
@@ -390,12 +393,13 @@ size_t tryConvertJoinToIn(QueryPlan::Node * parent_node, QueryPlan::Nodes & node
         name_pairs,
         std::move(in_source),
         std::move(set_settings),
-        settings.context);
+        join->getFunctionContext(settings.context));
 
     {
         auto filter_name = in_conversion.dag.getOutputs().front()->result_name;
         const auto & header = lhs_in_node->step->getOutputHeader();
         auto step = std::make_unique<FilterStep>(header, std::move(in_conversion.dag), filter_name, true);
+        step->setViewContext(view_context);
         lhs_in_node = &nodes.emplace_back(QueryPlan::Node{std::move(step), {lhs_in_node}});
     }
 
@@ -420,6 +424,7 @@ size_t tryConvertJoinToIn(QueryPlan::Node * parent_node, QueryPlan::Nodes & node
     parent_node->children = {lhs_in_node};
 
     makeExpressionNodeOnTopOf(*parent_node, std::move(join_output_actions_dag), nodes, makeDescription("Join output actions"));
+    parent_node->step->setViewContext(std::move(view_context));
 
     /// JoinLogical is replaced to [Expression(left_pre_join_actions), Expression(IN), DelayedCreatingSets, Expression(join_output_actions)]
     return 5;

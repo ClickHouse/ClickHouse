@@ -32,6 +32,9 @@
             <!-- Added when planning a JOIN and pushing its filters down. -->
             <function>isNotNull</function>
             <function>toNullable</function>
+            <!-- The `JOIN` to `IN` rewrite and join runtime filters. -->
+            <function>in</function>
+            <function>__applyFilter</function>
         </functions_requiring_grant>
     </access_control_improvements>
 </clickhouse>

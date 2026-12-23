@@ -358,28 +358,47 @@ def test_plan_optimization_records_function_grant():
         )
 
 
-def test_plan_optimization_uses_view_definer():
+@pytest.mark.parametrize("isolation", ["opaque", "transparent"])
+def test_plan_optimization_uses_view_definer(isolation):
     instance.query("CREATE TABLE t (x UInt64, arr Array(UInt64)) ENGINE = Memory")
     instance.query("INSERT INTO t VALUES (1, []), (2, [42]), (3, [99])")
-    instance.query("CREATE USER A SETTINGS query_plan_top_k_through_array_join = 1")
-    instance.query("CREATE USER B")
+    instance.query(
+        f"CREATE USER A SETTINGS sql_security_view_isolation = '{isolation}'"
+    )
+    instance.query("CREATE USER B SETTINGS sql_security_view_isolation = 'transparent'")
     instance.query("GRANT SELECT ON t TO A")
+    instance.query("GRANT FUNCTION ON getSubcolumn TO A")
     instance.query(
         "CREATE VIEW v_top_k DEFINER = A SQL SECURITY DEFINER AS "
         "SELECT arr FROM t ARRAY JOIN arr ORDER BY x LIMIT 1"
     )
     try:
         instance.query("GRANT SELECT ON v_top_k TO B")
-        query = "SELECT arr FROM v_top_k"
-        assert "FUNCTION ON getSubcolumn" in instance.query_and_get_error(
-            query, user="B"
+        # Inlining `B`'s view must preserve `A`'s identity inside the nested view.
+        instance.query(
+            "CREATE VIEW v_nested DEFINER = B SQL SECURITY DEFINER AS "
+            "SELECT arr FROM v_top_k"
         )
-        instance.query("GRANT FUNCTION ON getSubcolumn TO A")
-        assert instance.query(query, user="B") == "42\n"
+        queries = [("v_top_k", "B"), ("v_nested", "default")]
+        settings = {"query_plan_top_k_through_array_join": 1}
+        for view, user in queries:
+            assert (
+                instance.query(f"SELECT arr FROM {view}", user=user, settings=settings)
+                == "42\n"
+            )
+
+        instance.query("GRANT FUNCTION ON getSubcolumn TO B")
+        instance.query("REVOKE FUNCTION ON getSubcolumn FROM A")
+        for view, user in queries:
+            assert "FUNCTION ON getSubcolumn" in instance.query_and_get_error(
+                f"SELECT arr FROM {view}", user=user, settings=settings
+            )
     finally:
+        instance.query("DROP VIEW IF EXISTS v_nested")
         instance.query("DROP VIEW v_top_k")
 
 
+@pytest.mark.parametrize("isolation", ["opaque", "transparent"])
 @pytest.mark.parametrize(
     "function,key_type,join",
     [
@@ -397,31 +416,40 @@ def test_plan_optimization_uses_view_definer():
             "LEFT JOIN t AS r ON l.k = r.k "
             "WHERE ifNull(toDate(r.d), toDate('2000-01-01')) = toDate('2026-01-04')",
         ),
+        ("in", "UInt64", "INNER JOIN t AS r ON l.k = r.k WHERE l.k > 5"),
+        ("__applyFilter", "UInt64", "INNER JOIN t AS r ON l.k = r.k WHERE l.k > 5"),
     ],
 )
-def test_join_functions_use_view_context(function, key_type, join):
+def test_join_functions_use_view_context(isolation, function, key_type, join):
     instance.query(
         f"CREATE TABLE t (k {key_type}, d DateTime('UTC')) ENGINE = MergeTree ORDER BY tuple()"
     )
     instance.query(
         "INSERT INTO t VALUES (1, '2026-01-01 12:00:00'), (6, '2026-01-04 12:00:00')"
     )
-    instance.query("CREATE USER A, B")
-    instance.query("GRANT SELECT ON t TO A, B")
-    # The second query also builds isNotNull inside ifNull.
+    instance.query(
+        f"CREATE USER A SETTINGS sql_security_view_isolation = '{isolation}'"
+    )
+    instance.query("CREATE USER B")
+    instance.query("GRANT SELECT ON t TO A")
+    # The second query also builds `isNotNull` inside `ifNull`.
     if function == "toNullable":
         instance.query("GRANT FUNCTION ON isNotNull TO A, B")
     instance.query(f"GRANT FUNCTION ON {function} TO A")
     instance.query(
         "CREATE VIEW v_join DEFINER = A SQL SECURITY DEFINER AS "
-        f"SELECT l.k AS id FROM t AS l {join} "
-        "SETTINGS join_use_nulls = 1, query_plan_filter_push_down = 1, "
-        "query_plan_convert_outer_join_to_inner_join = 1, query_plan_join_swap_table = 'false', "
-        "enable_join_runtime_filters = 0, optimize_move_to_prewhere = 0"
+        f"SELECT l.k AS id FROM t AS l {join}"
     )
     try:
         instance.query("GRANT SELECT ON v_join TO B")
-        query = "SELECT id FROM v_join"
+        # A transparent view is optimized with the outer query's settings.
+        query = (
+            "SELECT id FROM v_join SETTINGS join_use_nulls = 1, query_plan_filter_push_down = 1, "
+            "query_plan_convert_outer_join_to_inner_join = 1, query_plan_join_swap_table = 'false', "
+            "optimize_move_to_prewhere = 0, join_algorithm = 'hash', join_runtime_filter_min_probe_rows = 0, "
+            f"query_plan_convert_join_to_in = {int(function == 'in')}, "
+            f"enable_join_runtime_filters = {int(function == '__applyFilter')}"
+        )
         assert instance.query(query, user="B") == "6\n"
 
         instance.query(f"GRANT FUNCTION ON {function} TO B")
@@ -430,7 +458,39 @@ def test_join_functions_use_view_context(function, key_type, join):
             query, user="B"
         )
 
+        instance.query("GRANT SELECT ON t TO B")
         instance.query("ALTER TABLE v_join MODIFY SQL SECURITY INVOKER")
+        assert instance.query(query, user="B") == "6\n"
+        instance.query(f"REVOKE FUNCTION ON {function} FROM B")
+        assert f"FUNCTION ON {function}" in instance.query_and_get_error(
+            query, user="B"
+        )
+    finally:
+        instance.query("DROP VIEW v_join")
+
+
+def test_filter_from_reader_keeps_its_context_inside_transparent_view():
+    instance.query("CREATE TABLE t (k Nullable(UInt64)) ENGINE = Memory")
+    instance.query("INSERT INTO t VALUES (1), (6)")
+    instance.query("CREATE USER A SETTINGS sql_security_view_isolation = 'transparent'")
+    instance.query("CREATE USER B")
+    instance.query("GRANT SELECT ON t TO A")
+    instance.query("GRANT FUNCTION ON isNotNull TO A")
+    instance.query(
+        "CREATE VIEW v_join DEFINER = A SQL SECURITY DEFINER AS "
+        "SELECT l.k AS id FROM t AS l INNER JOIN t AS r ON l.k = r.k"
+    )
+    try:
+        instance.query("GRANT SELECT ON v_join TO B")
+        # The optimizer adds `isNotNull` for the reader's cast, inside the view's join.
+        query = (
+            "SELECT id FROM v_join WHERE CAST(id, 'UInt64') > 5 "
+            "SETTINGS join_use_nulls = 1, query_plan_filter_push_down = 1, "
+            "query_plan_join_swap_table = 'false', enable_join_runtime_filters = 0"
+        )
+        assert "FUNCTION ON isNotNull" in instance.query_and_get_error(query, user="B")
+        instance.query("GRANT FUNCTION ON isNotNull TO B")
+        instance.query("REVOKE FUNCTION ON isNotNull FROM A")
         assert instance.query(query, user="B") == "6\n"
     finally:
         instance.query("DROP VIEW v_join")

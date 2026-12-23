@@ -87,6 +87,7 @@ void addArrayJoinEmptinessFilter(
         std::move(filter_column_name),
         /*remove_filter_column_=*/ true);
     filter_node.step->setStepDescription("Non-empty arrays for ARRAY JOIN");
+    filter_node.step->setViewContext(array_join.getViewContext());
     input_node = &filter_node;
 }
 
@@ -159,7 +160,7 @@ size_t tryTopKThroughArrayJoin(QueryPlan::Node * parent_node, QueryPlan::Nodes &
 
     /// `LEFT ARRAY JOIN` gives a row for each input row
     if (!array_join_step->isLeft())
-        addArrayJoinEmptinessFilter(*array_join_step, array_join_input_node, nodes, settings.context);
+        addArrayJoinEmptinessFilter(*array_join_step, array_join_input_node, nodes, array_join_step->getFunctionContext(settings.context));
 
     auto moved_sort_step = std::make_unique<SortingStep>(
         array_join_input_node->step->getOutputHeader(),

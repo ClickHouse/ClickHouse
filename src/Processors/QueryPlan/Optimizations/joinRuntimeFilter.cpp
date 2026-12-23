@@ -218,6 +218,7 @@ static const ActionsDAG::Node & addJoinKeyRuntimeFilter(
     const ColumnWithTypeAndName & join_key_build_side,
     const DataTypePtr & common_type,
     const QueryPlanOptimizationSettings & optimization_settings,
+    const ContextPtr & context,
     const RuntimeFilterGeometry & filter_geometry,
     bool check_left_does_not_contain,
     std::optional<UInt64> distinct_keys_hint,
@@ -231,7 +232,7 @@ static const ActionsDAG::Node & addJoinKeyRuntimeFilter(
         join_key_probe_side.name);
 
     /// Add filter lookup to the probe subtree.
-    const auto & filter_condition = createRuntimeFilterCondition(filter_dag, id, join_key_probe_side, common_type, optimization_settings.getContext());
+    const auto & filter_condition = createRuntimeFilterCondition(filter_dag, id, join_key_probe_side, common_type, context);
 
     /// Add building filter to the build subtree of join.
     QueryPlan::Node * new_build_filter_node = &nodes.emplace_back();
@@ -645,7 +646,7 @@ bool tryAddJoinRuntimeFilter(QueryPlan::Node & node, QueryPlan::Nodes & nodes, c
     ActionsDAG filter_dag(apply_filter_node->step->getOutputHeader()->getColumnsWithTypeAndName(), false);
     String filter_column_name;
 
-    const auto context = optimization_settings.getContext();
+    const auto context = join_step->getFunctionContext(optimization_settings.getContext());
     if (use_tuple_filter)
     {
         auto id = make_id(0);
@@ -731,6 +732,7 @@ bool tryAddJoinRuntimeFilter(QueryPlan::Node & node, QueryPlan::Nodes & nodes, c
                 join_key_build_side,
                 common_type,
                 optimization_settings,
+                context,
                 filter_geometry,
                 check_left_does_not_contain,
                 distinct_keys_hint,
@@ -766,6 +768,7 @@ bool tryAddJoinRuntimeFilter(QueryPlan::Node & node, QueryPlan::Nodes & nodes, c
     new_apply_filter_node->step = std::make_unique<FilterStep>(
         apply_filter_node->step->getOutputHeader(), std::move(filter_dag), filter_column_name, true);
     new_apply_filter_node->step->setStepDescription("Apply runtime join filter");
+    new_apply_filter_node->step->setViewContext(join_step->getViewContext());
     new_apply_filter_node->children = {apply_filter_node};
     apply_filter_node = new_apply_filter_node;
 

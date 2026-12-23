@@ -1504,6 +1504,17 @@ void QueryPlan::cloneInplace(Node * node_to_replace, Node * subplan_root)
     cloneSubplanAndReplace(node_to_replace, subplan_root, nodes);
 }
 
+void QueryPlan::setViewContext(const ContextPtr & context)
+{
+    auto view_context = std::make_shared<WithContext>(context);
+    for (auto & node : nodes)
+    {
+        /// Preserve the owner of an inner `DEFINER` view. An `INVOKER` view inherits the enclosing context.
+        if (node.step && !node.step->getViewContext())
+            node.step->setViewContext(view_context);
+    }
+}
+
 QueryPlan QueryPlan::clone() const
 {
     QueryPlan result;
@@ -1611,6 +1622,7 @@ void QueryPlan::cloneSubplanAndReplace(
                     ErrorCodes::NOT_IMPLEMENTED, "Cannot clone a plan holding a {} step with sets", delayed->getName());
 
             frame.clone->step = frame.node->step->clone();
+            frame.clone->step->setViewContext(frame.node->step->getViewContext());
             frame.clone->children = std::move(frame.children);
 
             original_to_clone[frame.node] = frame.clone;
