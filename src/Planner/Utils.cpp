@@ -10,6 +10,7 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/TypeTree.h>
 
 #include <Columns/getLeastSuperColumn.h>
 #include <Columns/ColumnConst.h>
@@ -153,6 +154,45 @@ Block buildCommonHeaderForUnion(const SharedHeaders & queries_headers, SelectUni
     return common_header;
 }
 
+namespace
+{
+
+/// Collect a type together with all its nested types, in pre-order.
+DataTypes flattenTypeTree(const DataTypePtr & type)
+{
+    DataTypes result;
+    forEachInTypeTree(*type, [&](const IDataType & node) { result.push_back(node.getPtr()); });
+    return result;
+}
+
+/// IDataType::equals() ignores the canUnsignedBeSigned flag of DataTypeUInt64. A CAST converts a whole
+/// column, so it cannot drop the flag on one nested type and add it on another.
+bool convertingToCommonHeaderOnlyStripsSupertypeFlags(const DataTypePtr & branch_type, const DataTypePtr & target_type)
+{
+    /// Anything equals() can see is already converted by makeConvertingActions.
+    if (!branch_type->equals(*target_type))
+        return false;
+
+    DataTypes branch_types = flattenTypeTree(branch_type);
+    DataTypes target_types = flattenTypeTree(target_type);
+    if (branch_types.size() != target_types.size())
+        return false;
+
+    bool strips = false;
+    bool adds = false;
+    for (size_t i = 0; i < branch_types.size(); ++i)
+    {
+        const bool branch_flagged = isUInt64ThatCanBeInt64(branch_types[i]);
+        const bool target_flagged = isUInt64ThatCanBeInt64(target_types[i]);
+        strips |= branch_flagged && !target_flagged;
+        adds |= target_flagged && !branch_flagged;
+    }
+
+    return strips && !adds;
+}
+
+}
+
 void addConvertingToCommonHeaderActionsIfNeeded(
     VectorWithMemoryTracking<std::unique_ptr<QueryPlan>> & query_plans,
     const Block & union_common_header,
@@ -163,7 +203,25 @@ void addConvertingToCommonHeaderActionsIfNeeded(
     for (size_t i = 0; i < queries_size; ++i)
     {
         auto & query_node_plan = query_plans[i];
-        if (blocksHaveEqualStructure(*query_node_plan->getCurrentHeader(), union_common_header))
+        const auto & plan_header = *query_node_plan->getCurrentHeader();
+
+        /// blocksHaveEqualStructure() and makeConvertingActions() do not see the canUnsignedBeSigned flag.
+        bool needs_conversion = !blocksHaveEqualStructure(plan_header, union_common_header);
+        std::vector<size_t> positions_to_force_cast;
+        if (plan_header.columns() == union_common_header.columns())
+        {
+            for (size_t column = 0; column < union_common_header.columns(); ++column)
+            {
+                if (convertingToCommonHeaderOnlyStripsSupertypeFlags(
+                        plan_header.getByPosition(column).type, union_common_header.getByPosition(column).type))
+                {
+                    positions_to_force_cast.push_back(column);
+                    needs_conversion = true;
+                }
+            }
+        }
+
+        if (!needs_conversion)
             continue;
 
         auto actions_dag = ActionsDAG::makeConvertingActions(
@@ -174,6 +232,15 @@ void addConvertingToCommonHeaderActionsIfNeeded(
             false /*ignore_constant_values*/,
             false /*add_cast_columns*/,
             nullptr /*new_names*/);
+
+        auto & outputs = actions_dag.getOutputs();
+        for (size_t position : positions_to_force_cast)
+        {
+            const auto & target = union_common_header.getByPosition(position);
+            const auto & cast_node = actions_dag.addCast(*outputs[position], target.type, {}, context);
+            outputs[position] = &actions_dag.addAlias(cast_node, target.name);
+        }
+
         auto converting_step = std::make_unique<ExpressionStep>(query_node_plan->getCurrentHeader(), std::move(actions_dag));
         converting_step->setStepDescription("Conversion before UNION");
         query_node_plan->addStep(std::move(converting_step));
@@ -834,7 +901,7 @@ FilterDAGInfo buildFilterInfo(QueryTreeNodePtr filter_query_tree,
         table_expression_required_names_without_filter.insert(table_expression_names.begin(), table_expression_names.end());
     }
 
-    collectSourceColumns(filter_query_tree, planner_context, false /*keep_alias_columns*/);
+    collectSourceColumns(filter_query_tree, planner_context, /*keep_alias_columns=*/ false, /*select_added_columns=*/ false);
     collectSets(filter_query_tree, *planner_context);
 
     ActionsDAG filter_actions_dag;
@@ -992,6 +1059,7 @@ bool optimizePlanForExists(QueryPlan & query_plan, bool is_correlated)
     auto * node = query_plan.getRootNode();
     /// `arrayJoin` can make the result empty, so the plan is kept from the topmost such step.
     QueryPlan::Node * changes_number_of_rows = nullptr;
+    bool ignored_changes_number_of_rows = false;
     while (true)
     {
         if (auto * expression = typeid_cast<ExpressionStep *>(node->step.get()))
@@ -1004,11 +1072,21 @@ bool optimizePlanForExists(QueryPlan & query_plan, bool is_correlated)
         if (auto * aggregation = typeid_cast<AggregatingStep *>(node->step.get()))
         {
             const auto & params = aggregation->getParams();
-            bool always_one_row = params.keys_size == 0 && !params.empty_result_for_aggregation_by_empty_set;
+            bool keyless_one_row = params.keys_size == 0 && !params.empty_result_for_aggregation_by_empty_set;
             /// Decorrelation loses the row of an empty input of a keyless aggregate and applies `max_rows_to_group_by`
             /// to all outer rows at once, so for a correlated subquery the steps above such an aggregate are ignored.
-            if (is_correlated && (always_one_row || params.max_rows_to_group_by != 0))
+            if (is_correlated && (keyless_one_row || params.max_rows_to_group_by != 0))
+            {
+                ignored_changes_number_of_rows |= changes_number_of_rows != nullptr;
                 changes_number_of_rows = nullptr;
+            }
+            /// A grouping set without keys returns a row for an empty input, like an aggregation without keys,
+            /// but an ignored step above could have removed that row.
+            bool always_one_row = keyless_one_row
+                || (!params.empty_result_for_aggregation_by_empty_set && !ignored_changes_number_of_rows
+                    && std::ranges::any_of(
+                        aggregation->getGroupingSetsParamsList(),
+                        [](const GroupingSetsParams & grouping_set) { return grouping_set.used_keys.empty(); }));
             if (always_one_row)
             {
                 /// Subquery will always produce at least one row.

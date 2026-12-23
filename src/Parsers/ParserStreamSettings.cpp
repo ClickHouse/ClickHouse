@@ -11,8 +11,15 @@
 #include <Parsers/ParserStreamSettings.h>
 #include <Parsers/parseIntervalKind.h>
 
+#include <base/arithmeticOverflow.h>
+
 namespace DB
 {
+
+namespace ErrorCodes
+{
+    extern const int BAD_ARGUMENTS;
+}
 
 namespace
 {
@@ -121,7 +128,11 @@ std::optional<WatermarkSettings> parseWatermarkClause(IParser::Pos & pos, Expect
             return std::nullopt;
 
         const auto num_intervals = num_intervals_ast->as<ASTLiteral &>().value.safeGet<UInt64>();
-        watermark.idle_timeout = std::chrono::milliseconds(static_cast<Int64>(num_intervals) * interval_kind.toAvgMilliseconds());
+        Int64 idle_timeout_ms = 0;
+        if (num_intervals > static_cast<UInt64>(std::numeric_limits<Int64>::max())
+            || common::mulOverflow(static_cast<Int64>(num_intervals), interval_kind.toAvgMilliseconds(), idle_timeout_ms))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Watermark idle timeout {} {} is out of `Int64` milliseconds range", num_intervals, interval_kind.toKeyword());
+        watermark.idle_timeout = std::chrono::milliseconds(idle_timeout_ms);
     }
 
     return watermark;

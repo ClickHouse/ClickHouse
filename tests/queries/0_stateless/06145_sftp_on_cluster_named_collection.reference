@@ -1,0 +1,4 @@
+ENGINE = SFTP(nc): 1
+ENGINE = SFTP(nc), ON CLUSTER test_shard_localhost: 1
+AS sftp(nc): 1
+AS sftp(nc), ON CLUSTER test_shard_localhost: 1

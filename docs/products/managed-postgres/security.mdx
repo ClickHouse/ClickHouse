@@ -27,26 +27,68 @@ IP filters control which source IP addresses are permitted to connect to your Cl
 
 To configure IP filters:
 
-1. Navigate to the **Settings** tab
-2. Under **IP Filters**, click **Edit**
-3. Add IP addresses or CIDR ranges that should be allowed to connect
-4. Click **Save** to apply the changes
-
-You can specify:
-- Individual IP addresses (e.g., `203.0.113.5`)
-- CIDR ranges for networks (e.g., `192.168.1.0/24`)
-- **Anywhere** to allow all IP addresses (not recommended for production)
-- **Nowhere** to block all connections
+1. Open your Managed Postgres service and go to **Settings** → **Security**.
+2. Under **IP access list**, click **Add IPs** to open the **IP Access List** flyout.
+3. Under **Allow access to this service from**, select one of the following:
+   - **Anywhere**: allow all IP addresses. Not recommended for production.
+   - **Specific locations**: allow only the entries you list.
+   - **Nowhere**: block all connections.
+4. If you selected **Specific locations**, add entries [manually](#adding-entries-manually), [import them from a JSON file](#importing-ip-list-json), or both.
+5. Click **Save** to apply the changes, or **Cancel** to discard them.
 
 <Warning>
 **Production best practices**
 
-If no IP filters are configured, connections from all IP addresses are permitted. For production workloads, restrict access to known IP addresses or CIDR ranges. Consider limiting access to:
+With **Anywhere** selected, connections from all IP addresses are permitted. For production workloads, select **Specific locations** and restrict access to known IP addresses or CIDR ranges. Consider limiting access to:
 - Your application servers
 - VPN gateway IP addresses
 - Bastion hosts for administrative access
 - CI/CD pipeline IPs for automated deployments
 </Warning>
+
+### Adding entries manually {#adding-entries-manually}
+
+The entry controls are shown only while **Specific locations** is selected. Click **Add new IP** to add a row. Each row has the following fields:
+
+| Field | Required | Description |
+|---|---|---|
+| **IP address or CIDR** | Yes | An individual IPv4 address (for example, `203.0.113.5`) or an IPv4 CIDR range (for example, `192.168.1.0/24`). IPv6 addresses and ranges aren't accepted. |
+| **Port range** | Yes | A single port (for example, `5432`) or a range written as `start..end` (for example, `5432..6432`). Ports must be between 1 and 65535, and the start must be less than or equal to the end. |
+| **Description** | No | A free-text note, such as "Office VPN". |
+
+**Save** stays disabled until every row is valid.
+
+Click **Use current IP** to add a row with your current IP address and the port range `5432..6432`.
+
+### Importing an IP list from JSON {#importing-ip-list-json}
+
+To add many entries at once, select **Specific locations** in the **IP Access List** flyout, click **Import IP list (.json)**, and select a file. The button isn't shown while **Anywhere** or **Nowhere** is selected.
+
+The file must be a JSON array of objects:
+
+```json
+[
+  { "source": "203.0.113.10", "port": "5432..6432", "description": "Office VPN" },
+  { "source": "10.0.0.0/24", "port": "6432", "description": "App subnet" },
+  { "source": "198.51.100.24", "port": 5432 }
+]
+```
+
+Each object supports the following fields:
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `source` | string | Yes | An IPv4 address or an IPv4 CIDR range. IPv6 addresses and ranges aren't accepted. |
+| `port` | string or number | Yes | A single port, or a range written as the string `"start..end"`. There is no default, so every entry must specify a port. |
+| `description` | string | No | A note for the entry. Descriptions longer than 100 characters are truncated to the first 100. |
+
+Imports behave as follows:
+
+- Imported entries are appended to the existing list. They don't replace it. Empty rows are dropped.
+- An entry is a duplicate when both its `source` and its `port` match an entry that is already in the list or that appears earlier in the file. Duplicates are skipped. The same IP address with a different port is kept.
+- If any entry is invalid, nothing is imported and the first error is shown, for example `Missing or invalid "port" field.` or `Invalid IP address or CIDR: <value>.`
+- Leading and trailing whitespace is trimmed from `source`, `port`, and `description`.
+- Imported entries aren't applied until you click **Save**.
 
 ## Encryption {#encryption}
 
