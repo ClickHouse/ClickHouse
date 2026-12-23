@@ -11,7 +11,7 @@
 
 using namespace DB;
 
-/// `DeleteBitmapFileOps` over a `DiskLocal`-backed part: `carryBitmap`, `tryReadBitmap`, `enumerateFiles`.
+/// `DeleteBitmapFileOps` over a `DiskLocal`-backed part: `stageBitmap`, `tryReadBitmap`, `enumerateFiles`.
 
 /// ---------- enumerateFiles ----------
 
