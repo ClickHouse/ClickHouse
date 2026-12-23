@@ -1844,7 +1844,7 @@ Allow non-const timezone arguments in certain time-related functions like toTime
 This setting exists only for compatibility reasons. In ClickHouse, the time zone is a property of the data type, respectively of the column.
 Enabling this setting gives the wrong impression that different values within a column can have different timezones.
 Therefore, please do not enable this setting.
-)", 0, \
+)", FEATURE_GATE, \
         {"23.4", true, false, "Allow non-const timezone arguments in certain time-related functions like toTimeZone(), fromUnixTimestamp*(), snowflakeToDateTime*()."}) \
     DECLARE(Bool, use_legacy_to_time, false, R"(
 When enabled, the name `toTime` refers to the legacy [`toTime`](/reference/functions/regular-functions/date-time-functions#toTimeWithFixedDate) function,
@@ -2442,7 +2442,7 @@ The setting assumes that each stored value equals its expression. If a value dif
 - Rows that a column `TTL` or a `TTL ... GROUP BY` changed before it was removed.
 - Partitions attached, replaced or moved from a table with a different expression, table engine or `TTL`.
 )", 0, \
-        {"26.12", false, false, "New setting to analyze `MATERIALIZED` primary key columns as their expressions."}) \
+        {"27.1", false, false, "New setting to analyze `MATERIALIZED` primary key columns as their expressions."}) \
     DECLARE(Bool, optimize_mutations_with_partition_pruning, true, R"(
 When enabled, ClickHouse automatically detects partition key conditions in the WHERE clause of `ALTER TABLE UPDATE`/`DELETE` mutations and lightweight `UPDATE`/`DELETE` statements on tables of the `ReplicatedMergeTree` family and only processes the affected partitions instead of all partitions.
 
