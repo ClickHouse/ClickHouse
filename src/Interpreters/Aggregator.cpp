@@ -949,13 +949,15 @@ void Aggregator::createAggregateStates(AggregateDataPtr & aggregate_data) const
         }
         catch (...)
         {
-            for (size_t rollback_j = 0; rollback_j < j; ++rollback_j)
+            for (size_t rollback_j = 0; rollback_j < params.aggregates_size; ++rollback_j)
             {
+                /// The JIT function created all compiled states before this loop, at any position.
+                bool is_created = rollback_j < j;
                 if constexpr (skip_compiled_aggregate_functions)
-                    if (is_aggregate_function_compiled[j])
-                        continue;
+                    is_created = is_created || is_aggregate_function_compiled[rollback_j];
 
-                aggregate_functions[rollback_j]->destroy(aggregate_data + offsets_of_aggregate_states[rollback_j]);
+                if (is_created)
+                    aggregate_functions[rollback_j]->destroy(aggregate_data + offsets_of_aggregate_states[rollback_j]);
             }
 
             throw;
@@ -3953,6 +3955,11 @@ void Aggregator::createStatesAndFillKeyColumnsWithSingleKey(
     AggregateDataPtr place = data_variants.aggregates_pool->alignedAlloc(total_size_of_aggregate_states, align_aggregate_states);
     createAggregateStates(place);
     data_variants.without_key = place;
+    /// `data_variants` will destroy the states in the destructor until the result columns take them
+    data_variants.aggregator = this;
+    /// Called for every key of in-order aggregation: `init` is too costly there
+    if (data_variants.type != AggregatedDataVariants::Type::without_key)
+        data_variants.init(AggregatedDataVariants::Type::without_key);
 
     fillKeyColumnsWithSingleKey(key_columns, key_row, final_key_columns);
 }
