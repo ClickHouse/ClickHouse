@@ -981,7 +981,7 @@ ON equi_cond AND closest_match_cond
 TOLERANCE INTERVAL 5 SECOND
 ```
 
-A closest row that is farther than the tolerance is not a match: `ASOF LEFT JOIN` returns the row of `table_1` with default values or `NULL`, and `ASOF JOIN` skips it. A distance equal to the tolerance is a match. The tolerance is a non-negative constant. It is a number in the units of the closest-match column (milliseconds for `DateTime64(3)`), or, for a date or time column, an `INTERVAL` in weeks or smaller units.
+A closest row that is farther than the tolerance is not a match: `ASOF LEFT JOIN` returns the row of `table_1` with default values or `NULL`, and `ASOF JOIN` skips it. A distance equal to the tolerance is a match. The tolerance is a non-negative constant. It is an integer in the units of the closest-match column (milliseconds for `DateTime64(3)`), or, for a date or time column, an `INTERVAL` in weeks or smaller units. The closest-match column must be an integer, a date or a time: `TOLERANCE` is not supported for `Float` and `Decimal` columns.
 
 <Note>
 Of the JOIN algorithms, only [`hash`](/concepts/features/operations/select/join-algorithms#hash) and [`full_sorting_merge`](/concepts/features/operations/select/join-algorithms#full-sorting-merge) support `ASOF` strictness. See [Supported JOIN types per algorithm](/concepts/features/operations/select/join-algorithms#supported-join-types-per-algorithm).

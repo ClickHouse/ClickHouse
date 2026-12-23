@@ -7852,9 +7852,9 @@ void QueryAnalyzer::resolveJoin(QueryTreeNodePtr & join_node, IdentifierResolveS
         /// a scalar subquery gives a nullable constant
         const auto * constant = tolerance->as<ConstantNode>();
         const auto type = constant ? removeNullable(constant->getResultType()) : nullptr;
-        if (!constant || constant->isNull() || !(isNumber(type) || isInterval(type)))
+        if (!constant || constant->isNull() || !(isInteger(type) || isInterval(type)))
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                "ASOF JOIN TOLERANCE must be a constant number or interval, got {}. In scope {}",
+                "ASOF JOIN TOLERANCE must be a constant integer or interval, got {}. In scope {}",
                 tolerance->formatASTForErrorMessage(),
                 scope.scope_node->formatASTForErrorMessage());
 
