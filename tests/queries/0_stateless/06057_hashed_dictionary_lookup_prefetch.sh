@@ -44,37 +44,42 @@ function check()
         SELECT '$layout';
     "
 
-    # The keys of the last query are in order and in blocks of the default size, and the keys of the others are not.
+    # The keys of the last case are in order and in blocks of the default size, and the keys of the others are not.
     # The small blocks are around the distance of the prefetch, which is 16 keys. There are only a few of them:
     # a query with hundreds of blocks takes seconds under the thread fuzzer of the flaky check.
+    # All the cases are in one query, because under MSan the analysis of a query this large takes longer than its lookups.
+    # A case reads its keys in a subquery with its own block size, and the first column is the largest of its blocks.
+    local keys=""
     local rows_and_block_size
     for rows_and_block_size in "8 1" "60 15" "64 16" "68 17" "132 33" "70000 65409" "20000 0"
     do
         local rows=${rows_and_block_size% *}
         local block_size=${rows_and_block_size#* }
-        local keys="SELECT toUInt64(intHash64(number) % 700000) AS k FROM numbers($rows)"
-        local settings="SETTINGS max_block_size = $block_size"
+        local case_keys="SELECT $block_size AS block_size, toUInt64(intHash64(number) % 700000) AS k
+            FROM (SELECT number FROM numbers($rows) SETTINGS max_block_size = $block_size)"
         if [ "$block_size" = 0 ]
         then
-            keys="SELECT number * 7 AS k FROM numbers($rows)"
-            settings=""
+            case_keys="SELECT $block_size AS block_size, number * 7 AS k FROM numbers($rows)"
         fi
-
-        queries+="
-            SELECT
-                $block_size AS block_size,
-                sum(dictGet('d', 'v', $key)) = sum(if($FOUND, intDiv(k, 2) * 3 + 1, 0)) AS get_number,
-                sum(dictGetOrDefault('d', 'v', $key, toUInt64(7))) = sum(if($FOUND, intDiv(k, 2) * 3 + 1, 7)) AS get_or_constant,
-                sum(dictGetOrDefault('d', 'v', $key, k + 5)) = sum(if($FOUND, intDiv(k, 2) * 3 + 1, k + 5)) AS get_or_expression,
-                sum(cityHash64(dictGet('d', 's', $key))) = sum(cityHash64(if($FOUND, toString(intDiv(k, 2)), ''))) AS get_string,
-                sum(dictGet('d', 'n', $key)) = sum(if($FOUND AND intDiv(k, 2) % 3 != 0, intDiv(k, 2), 0)) AS get_nullable,
-                countIf(dictGet('d', 'n', $key) IS NULL) = countIf(NOT ($FOUND AND intDiv(k, 2) % 3 != 0)) AS get_null,
-                sum(dictHas('d', $key)) = countIf($FOUND) AS has,
-                sum(dictHas('d_nullable', $key)) = countIf($FOUND) AS has_nullable,
-                sum(dictHas('d_keys', $key)) = countIf($FOUND) AS has_keys
-            FROM ($keys) $settings;
-        "
+        keys+="${keys:+ UNION ALL }$case_keys"
     done
+
+    queries+="
+        SELECT
+            if(block_size = 0, 0, max(blockSize())),
+            sum(dictGet('d', 'v', $key)) = sum(if($FOUND, intDiv(k, 2) * 3 + 1, 0)) AS get_number,
+            sum(dictGetOrDefault('d', 'v', $key, toUInt64(7))) = sum(if($FOUND, intDiv(k, 2) * 3 + 1, 7)) AS get_or_constant,
+            sum(dictGetOrDefault('d', 'v', $key, k + 5)) = sum(if($FOUND, intDiv(k, 2) * 3 + 1, k + 5)) AS get_or_expression,
+            sum(cityHash64(dictGet('d', 's', $key))) = sum(cityHash64(if($FOUND, toString(intDiv(k, 2)), ''))) AS get_string,
+            sum(dictGet('d', 'n', $key)) = sum(if($FOUND AND intDiv(k, 2) % 3 != 0, intDiv(k, 2), 0)) AS get_nullable,
+            countIf(dictGet('d', 'n', $key) IS NULL) = countIf(NOT ($FOUND AND intDiv(k, 2) % 3 != 0)) AS get_null,
+            sum(dictHas('d', $key)) = countIf($FOUND) AS has,
+            sum(dictHas('d_nullable', $key)) = countIf($FOUND) AS has_nullable,
+            sum(dictHas('d_keys', $key)) = countIf($FOUND) AS has_keys
+        FROM ($keys)
+        GROUP BY block_size
+        ORDER BY block_size = 0, block_size;
+    "
 
     queries+="
         DROP DICTIONARY d;

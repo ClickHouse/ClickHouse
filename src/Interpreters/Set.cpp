@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <atomic>
 #include <optional>
 #include <shared_mutex>
@@ -8,6 +9,8 @@
 #include <Columns/ColumnsNumber.h>
 #include <Columns/replaceNegativeZeros.h>
 
+#include <Common/CurrentThread.h>
+#include <Common/FailPoint.h>
 #include <Common/Logger.h>
 #include <Common/ServerOwnedMemory.h>
 #include <Common/MemoryTrackerUtils.h>
@@ -64,6 +67,11 @@ namespace ErrorCodes
     extern const int SET_SIZE_LIMIT_EXCEEDED;
     extern const int TYPE_MISMATCH;
     extern const int NUMBER_OF_COLUMNS_DOESNT_MATCH;
+}
+
+namespace FailPoints
+{
+    extern const char creating_sets_transform_pause[];
 }
 
 Set::Set(const SizeLimits & limits_, size_t max_elements_to_fill_, bool transform_null_in_)
@@ -398,37 +406,62 @@ size_t NO_INLINE Set::insertFromBlockImplCase(
         nullptr,
         {.skips_rows = has_null_map, .asks_few_rows = asks_few_rows, .skipped_rows = has_null_map ? null_map->data() : nullptr});
 
-    /// For all rows
-    for (size_t i = 0; i < rows; ++i)
+    /// The `QueryStatus`, not an `IProcessor::isCancelled`: `Set` is not a processor and has no
+    /// cancel flag of its own, while the thread that fills the set has the query attached.
+    /// Polled once per 4096 rows, so that a `KILL QUERY` (or a subquery timeout) lands in the
+    /// middle of hashing a chunk instead of after all of it.
+    ///
+    /// The poll is the outer loop on purpose. A per-row `(i & 0xFFF) == 0` branch instead adds
+    /// several instructions to every iteration and pushes the duplicate-key fast path of the
+    /// numeric-key methods out of its cheapest form, which is measurable on a query that hashes
+    /// hundreds of millions of rows into one small set. The inner loop must therefore contain
+    /// only the row work.
+    static constexpr size_t cancellation_poll_interval = 4096;
+
+    for (size_t i = 0; i < rows;)
     {
-        if constexpr (has_null_map)
+        /// Not at the first boundary: a test releases the pause by resuming the fail point, and
+        /// pausing at the entry of a chunk would make it a window before the work instead of
+        /// one inside it.
+        if (i > 0)
+            FailPointInjection::pauseFailPoint(FailPoints::creating_sets_transform_pause);
+
+        CurrentThread::checkIfNotCancelled();
+
+        const size_t chunk_end = std::min(i + cancellation_poll_interval, rows);
+
+        /// For all rows of the chunk
+        for (; i < chunk_end; ++i)
         {
-            if ((*null_map)[i])
+            if constexpr (has_null_map)
+            {
+                if ((*null_map)[i])
+                {
+                    if constexpr (build_filter)
+                    {
+                        (*out_filter)[i] = false;
+                    }
+                    continue;
+                }
+            }
+
+            auto emplace_result = state.emplaceKey(method.data, i, variants.string_pool);
+
+            if constexpr (build_filter)
+                (*out_filter)[i] = emplace_result.isInserted();
+
+            if constexpr (collect_new_rows)
+            {
+                if (emplace_result.isInserted())
+                    out_new_rows->push_back(i);
+            }
+
+            if (emplace_result.isInserted() && method.data.size() > max_keys)
             {
                 if constexpr (build_filter)
-                {
-                    (*out_filter)[i] = false;
-                }
-                continue;
+                    std::fill(out_filter->begin() + i + 1, out_filter->begin() + rows, 0);
+                return i + 1;
             }
-        }
-
-        auto emplace_result = state.emplaceKey(method.data, i, variants.string_pool);
-
-        if constexpr (build_filter)
-            (*out_filter)[i] = emplace_result.isInserted();
-
-        if constexpr (collect_new_rows)
-        {
-            if (emplace_result.isInserted())
-                out_new_rows->push_back(i);
-        }
-
-        if (emplace_result.isInserted() && method.data.size() > max_keys)
-        {
-            if constexpr (build_filter)
-                std::fill(out_filter->begin() + i + 1, out_filter->begin() + rows, 0);
-            return i + 1;
         }
     }
     return rows;
@@ -799,7 +832,23 @@ ColumnPtr Set::castToKeyType(const ColumnWithTypeAndName & column, size_t key, C
         /// `Bool` member only against the byte 1 (see `KeyCondition::tryPrepareSetColumnsForIndex`).
         const bool converts_bool_key = !transform_null_in && isBool(key_type_without_nullable);
         const bool cast_is_no_op = removeNullable(probe.type)->equals(*key_type_without_nullable) && !converts_bool_key;
-        if (canBeAccurateCastOrNullTarget(key_type) && !cast_is_no_op)
+        const ColumnPtr null_map = getOuterNullMap(*probe.column);
+        if (isNothing(key_type_without_nullable))
+        {
+            /// `Nothing` has no values, so only the NULLs of the probe can be members.
+            const size_t rows = probe.column->size();
+            values = key_type_without_nullable->createColumn()->cloneResized(rows);
+            auto non_null_rows = ColumnUInt8::create(rows, static_cast<UInt8>(1));
+            if (null_map)
+            {
+                const auto & null_map_data = assert_cast<const ColumnUInt8 &>(*null_map).getData();
+                auto & non_null_rows_data = non_null_rows->getData();
+                for (size_t i = 0; i < rows; ++i)
+                    non_null_rows_data[i] = !null_map_data[i];
+            }
+            non_member_rows = mergeNullMaps(std::move(non_member_rows), ColumnPtr(std::move(non_null_rows)));
+        }
+        else if (canBeAccurateCastOrNullTarget(key_type) && !cast_is_no_op)
         {
             const ColumnPtr converted = castColumnAccurateOrNullSkipNulls(probe, key_type_without_nullable, cast_cache.get());
             const auto & converted_nullable = assert_cast<const ColumnNullable &>(*converted);
@@ -824,7 +873,6 @@ ColumnPtr Set::castToKeyType(const ColumnWithTypeAndName & column, size_t key, C
         /// NULL and stores the nested columns of nullable keys, see `insertFromColumns`, and a non-nullable
         /// key type has no NULL to match. Nullable fields inside a non-null tuple remain part of the key
         /// value in either mode.
-        const ColumnPtr null_map = getOuterNullMap(*probe.column);
         if (transform_null_in && key_type->isNullable())
         {
             if (null_map)
