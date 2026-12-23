@@ -136,6 +136,34 @@ ALTER TABLE t_readd_nested_size DELETE WHERE 0 SETTINGS mutations_sync = 2;
 
 DROP TABLE t_readd_nested_size;
 
+-- Other subcolumns of re-added leaves take only the sizes of the sibling, also from a Compact part with marks of substreams.
+DROP TABLE IF EXISTS t_readd_nested_subcolumn;
+CREATE TABLE t_readd_nested_subcolumn
+(
+    id UInt64,
+    `n.a` Array(String),
+    `n.d` Array(Nullable(UInt64)),
+    `n.t` Array(Tuple(s String, u UInt64))
+)
+ENGINE = MergeTree ORDER BY id SETTINGS {{ part_settings }}, write_marks_for_substreams_in_compact_parts = 1;
+
+INSERT INTO t_readd_nested_subcolumn VALUES (1, ['a', 'b'], [1, NULL], [('old1', 1), ('old2', 2)]);
+
+SYSTEM STOP MERGES t_readd_nested_subcolumn;
+ALTER TABLE t_readd_nested_subcolumn DROP COLUMN `n.d`, DROP COLUMN `n.t` SETTINGS mutations_sync = 0, alter_sync = 0;
+ALTER TABLE t_readd_nested_subcolumn ADD COLUMN `n.d` Array(Nullable(UInt64)), ADD COLUMN `n.t` Array(Tuple(s String, u UInt64));
+
+SELECT 'subcolumns, while the drop is pending', `n.d`.null, `n.t`.s FROM t_readd_nested_subcolumn;
+SELECT 'subcolumns and sibling, while the drop is pending', `n.a`, `n.d`.null, `n.t`.s FROM t_readd_nested_subcolumn;
+
+SYSTEM START MERGES t_readd_nested_subcolumn;
+ALTER TABLE t_readd_nested_subcolumn DELETE WHERE 0 SETTINGS mutations_sync = 2;
+
+SELECT 'subcolumns, after it materialized', `n.d`.null, `n.t`.s FROM t_readd_nested_subcolumn;
+SELECT 'subcolumns and sibling, after it materialized', `n.a`, `n.d`.null, `n.t`.s FROM t_readd_nested_subcolumn;
+
+DROP TABLE t_readd_nested_subcolumn;
+
 -- A JSON path of a surviving member (`n.x.y.z` of `n.x`) is not the cleared member `n.x.y`.
 DROP TABLE IF EXISTS t_clear_nested_json_path;
 CREATE TABLE t_clear_nested_json_path (`n.x` Array(JSON(y.z UInt64)), `n.x.y` Array(Tuple(old UInt64, z UInt64)))

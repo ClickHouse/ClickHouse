@@ -22,6 +22,10 @@ size, optimize_functions_to_subcolumns = 1	2
 empty	0
 size first	2	['a','b']
 size last	['a','b']	2
+subcolumns, while the drop is pending	[1,1]	['','']
+subcolumns and sibling, while the drop is pending	['a','b']	[1,1]	['','']
+subcolumns, after it materialized	[1,1]	['','']
+subcolumns and sibling, after it materialized	['a','b']	[1,1]	['','']
 json path, pending	[7]
 json path and cleared member, pending	[(0,0)]	[7]
 as scalar, while the drop is pending	['a','b']	
@@ -54,6 +58,10 @@ size, optimize_functions_to_subcolumns = 1	2
 empty	0
 size first	2	['a','b']
 size last	['a','b']	2
+subcolumns, while the drop is pending	[1,1]	['','']
+subcolumns and sibling, while the drop is pending	['a','b']	[1,1]	['','']
+subcolumns, after it materialized	[1,1]	['','']
+subcolumns and sibling, after it materialized	['a','b']	[1,1]	['','']
 json path, pending	[7]
 json path and cleared member, pending	[(0,0)]	[7]
 as scalar, while the drop is pending	['a','b']	
