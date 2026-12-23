@@ -6,6 +6,7 @@ DROP TABLE IF EXISTS t0;
 DROP TABLE IF EXISTS t1;
 DROP TABLE IF EXISTS t0_scalar;
 DROP TABLE IF EXISTS t0_create;
+DROP TABLE IF EXISTS t0_proj;
 
 CREATE TABLE t0 (k UInt64, n Nested(a UInt64, b String)) ENGINE = MergeTree ORDER BY k SETTINGS share_nested_offsets = 0;
 INSERT INTO t0 VALUES (1, [3, 4], ['x', 'y']), (2, [5], ['p', 'q']);
@@ -17,6 +18,11 @@ SELECT t.n FROM t0 AS t; -- { serverError UNKNOWN_IDENTIFIER }
 SELECT k FROM t0 WHERE length(n) > 0; -- { serverError UNKNOWN_IDENTIFIER }
 SELECT k FROM t0 ARRAY JOIN n; -- { serverError UNKNOWN_IDENTIFIER }
 SELECT count() FROM mergeTreeAnalyzeIndexes(currentDatabase(), t0, length(n) > 0); -- { serverError UNKNOWN_IDENTIFIER }
+CREATE TABLE t0_proj (k UInt64, n Nested(a UInt64, b String), PROJECTION p (SELECT k, `n.a`, `n.b` ORDER BY k))
+    ENGINE = MergeTree ORDER BY k SETTINGS share_nested_offsets = 0;
+INSERT INTO t0_proj VALUES (1, [3, 4], ['x']);
+SELECT n FROM mergeTreeProjection(currentDatabase(), t0_proj, p); -- { serverError UNKNOWN_IDENTIFIER }
+SELECT `n.a`, `n.b` FROM mergeTreeProjection(currentDatabase(), t0_proj, p);
 
 ALTER TABLE t0 ADD COLUMN c String DEFAULT toString(n); -- { serverError UNKNOWN_IDENTIFIER }
 ALTER TABLE t0 ADD COLUMN c String MATERIALIZED toString(n); -- { serverError UNKNOWN_IDENTIFIER }
@@ -27,6 +33,8 @@ ALTER TABLE t0 MODIFY COLUMN c String DEFAULT toString(n); -- { serverError UNKN
 CREATE TABLE t0_create (k UInt64, n Nested(a UInt64, b String), c String DEFAULT toString(n))
     ENGINE = MergeTree ORDER BY k SETTINGS share_nested_offsets = 0; -- { serverError UNKNOWN_IDENTIFIER }
 EXISTS TABLE t0_create;
+CREATE TEMPORARY TABLE t0_tmp (k UInt64, n Nested(a UInt64, b String), c String DEFAULT toString(n))
+    ENGINE = MergeTree ORDER BY k SETTINGS share_nested_offsets = 0; -- { serverError UNKNOWN_IDENTIFIER }
 
 -- A scalar `n` next to `n.a` is a column of its own.
 CREATE TABLE t0_scalar (n UInt32, `n.a` Array(String), c String DEFAULT toString(n)) ENGINE = MergeTree ORDER BY n SETTINGS share_nested_offsets = 0;
@@ -51,6 +59,9 @@ DROP TABLE IF EXISTS t0_buffer;
 DROP TABLE IF EXISTS t0_alias_buffer;
 DROP TABLE IF EXISTS t1_alias_buffer;
 DROP TABLE IF EXISTS t0_alias_mv;
+DROP TABLE IF EXISTS t0_buffer_def;
+DROP TABLE IF EXISTS t1_buffer_def;
+DROP TABLE IF EXISTS t0_mv_def;
 
 CREATE TABLE t0_alias ENGINE = Alias('t0');
 SELECT n FROM t0_alias; -- { serverError UNKNOWN_IDENTIFIER }
@@ -76,6 +87,13 @@ CREATE TABLE t1_alias_buffer AS t1 ENGINE = Buffer(currentDatabase(), t1_alias, 
 SELECT n FROM t1_alias_buffer;
 CREATE MATERIALIZED VIEW t0_alias_mv TO t0_alias AS SELECT k, `n.a`, `n.b` FROM t0_src;
 SELECT n FROM t0_alias_mv; -- { serverError UNKNOWN_IDENTIFIER }
+CREATE TABLE t0_buffer_def (k UInt64, n Nested(a UInt64, b String), x String ALIAS toString(n))
+    ENGINE = Buffer(currentDatabase(), t0, 1, 1000, 1000, 1000000, 1000000, 1000000000, 1000000000); -- { serverError UNKNOWN_IDENTIFIER }
+CREATE MATERIALIZED VIEW t0_mv_def TO t0 (k UInt64, `n.a` Array(UInt64), `n.b` Array(String), x String ALIAS toString(n))
+    AS SELECT k, `n.a`, `n.b` FROM t0_src; -- { serverError UNKNOWN_IDENTIFIER }
+CREATE TABLE t1_buffer_def (k UInt64, n Nested(a UInt64, b String), x String ALIAS toString(n))
+    ENGINE = Buffer(currentDatabase(), t1, 1, 1000, 1000, 1000000, 1000000, 1000000000, 1000000000);
+SELECT x FROM t1_buffer_def;
 
 DROP TABLE t0_rmv;
 DROP TABLE t0_mv;
@@ -85,7 +103,9 @@ DROP TABLE t0_buffer;
 DROP TABLE t0_alias_buffer;
 DROP TABLE t1_alias_buffer;
 DROP TABLE t0_alias;
+DROP TABLE t1_buffer_def;
 DROP TABLE t1_alias;
 DROP TABLE t0;
 DROP TABLE t1;
 DROP TABLE t0_scalar;
+DROP TABLE t0_proj;

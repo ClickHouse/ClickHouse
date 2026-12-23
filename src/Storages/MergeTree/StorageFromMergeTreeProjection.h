@@ -27,6 +27,7 @@ public:
         size_t num_streams) override;
 
     bool supportsPrewhere() const override { return true; }
+    bool sharesNestedOffsets() const override { return parent_storage->sharesNestedOffsets(); }
 
     StorageSnapshotPtr getStorageSnapshot(const StorageMetadataPtr & metadata_snapshot, ContextPtr query_context) const override;
 

@@ -26,7 +26,6 @@
 #include <Storages/MergeTree/MergeTreeVirtualColumns.h>
 #include <Storages/StatisticsDescription.h>
 
-#include <Parsers/ASTColumnDeclaration.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTFunction.h>
@@ -93,7 +92,6 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsString primary_key_compression_codec;
     extern const MergeTreeSettingsString storage_policy;
     extern const MergeTreeSettingsBool table_readonly;
-    extern const MergeTreeSettingsBool share_nested_offsets;
 }
 
 namespace ServerSetting
@@ -1381,25 +1379,6 @@ static StoragePtr create(const StorageFactory::Arguments & args)
     if (is_fresh_definition && args.mode != LoadingStrictnessLevel::RESTORE && !is_ddl_replay && !is_stored_definition && !args.columns.empty()
         && !local_settings[Setting::allow_suspicious_ttl_expressions])
         MergeTreeData::checkTTLExpressionNamesForCollision(metadata, nullptr);
-
-    /// With independent `n.*` arrays a column default must not name `n`; the query checked the defaults without this setting.
-    if (is_fresh_definition && args.mode != LoadingStrictnessLevel::RESTORE && !is_ddl_replay && !is_stored_definition && !args.columns.empty()
-        && !(*storage_settings)[MergeTreeSetting::share_nested_offsets] && args.query.columns_list && args.query.columns_list->columns)
-    {
-        DefaultExpressionsInfo default_expr_info;
-        default_expr_info.expr_list = make_intrusive<ASTExpressionList>();
-        for (const auto & ast : args.query.columns_list->columns->children)
-        {
-            const auto & col_decl = ast->as<ASTColumnDeclaration &>();
-            if (!col_decl.getDefaultExpression())
-                continue;
-            if (const auto * column = metadata.columns.tryGet(col_decl.name))
-                getDefaultExpressionInfoInto(col_decl, column->type, default_expr_info);
-        }
-        validateColumnsDefaults(
-            default_expr_info.expr_list, metadata.columns.getAll(), args.getLocalContext(), default_expr_info.insert_time_default_columns,
-            /*share_nested_offsets=*/ false);
-    }
 
     DataTypes data_types = metadata.partition_key.data_types;
     if (is_fresh_definition && !(*storage_settings)[MergeTreeSetting::allow_floating_point_partition_key])
