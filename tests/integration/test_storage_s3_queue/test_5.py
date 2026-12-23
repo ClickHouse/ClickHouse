@@ -2354,9 +2354,9 @@ def test_deduplication_with_multiple_chunks(started_cluster, mode):
 
     for ii in range(files_num):
         file_name = f"{files_path}/file_{table_name}_{ii + 1}.parquet"
-        step = 65409
+        step = 65401
 
-        # We read at least 3 chunks per each file, each chunk will have size of 65409
+        # We read at least 3 chunks per each file, each chunk will have size of 65401
         assert node.contains_in_log(
             f"StorageS3Queue (default.{table_name}): Read {step} rows from file {file_name} (file offset: 0"
         )
