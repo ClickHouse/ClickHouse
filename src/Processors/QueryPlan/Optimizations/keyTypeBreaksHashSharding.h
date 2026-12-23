@@ -16,8 +16,8 @@ namespace QueryPlanOptimizations
 ///   - Floating-point: `-0.0` / `+0.0` (and NaNs) compare equal but have different bit patterns.
 ///   - `Object('json')` / `JSON` and `Dynamic`: `compareAt` compares the logical value, the hash depends on
 ///     the physical layout (typed/dynamic subcolumn vs `shared_data`, typed vs shared variant), and that
-///     layout can differ between blocks. `Dynamic` keys are rejected earlier by
-///     `TableJoin::inferJoinKeyCommonType` unless `allow_dynamic_type_in_join_keys` is enabled.
+///     layout can differ between blocks. `Dynamic` join keys are rejected earlier, when the join is planned,
+///     unless `allow_dynamic_type_in_join_keys` is enabled.
 /// Detected at the top level or nested inside `Nullable`/`LowCardinality`/`Array`/`Tuple`/`Map`/`Variant`.
 bool keyTypeBreaksHashSharding(const IDataType & type);
 

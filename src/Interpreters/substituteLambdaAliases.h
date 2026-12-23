@@ -1,0 +1,24 @@
+#pragma once
+
+#include <Core/NamesAndTypes.h>
+#include <Parsers/IAST_fwd.h>
+
+namespace DB
+{
+
+/// `TreeRewriter` collected the aliases of the whole expression, also the ones defined in the bodies of lambdas, and
+/// substituted them everywhere. The analyzer sees an alias defined in the body of a lambda only inside that lambda, so
+/// outside it an identifier of the same name means a column, or nothing. To keep the meaning of the expressions that
+/// were accepted before, the expression of such an alias is substituted for the identifiers outside the lambda,
+/// recursively, so that a chain of aliases is resolved too. An alias is not substituted when it depends on the
+/// parameters of a lambda, is defined more than once or also outside lambdas, or the identifier is shadowed by
+/// a parameter of a lambda. Subqueries are not visited.
+void substituteLambdaAliases(ASTPtr & ast);
+
+/// `TreeRewriter` also substituted an alias by its full name, so `c.x` meant the expression with the alias `c.x`, even when
+/// there is a column `c.x`. The analyzer looks up an alias only by the first part of a compound identifier, so it would take
+/// the column, or find nothing. So the compound aliases (outside subqueries) and the identifiers that refer to them are
+/// renamed to `<new_name_prefix><number>`, a name that is not used in the expression and is not a name of `columns`.
+void renameCompoundAliases(ASTPtr & ast, const NamesAndTypesList & columns, const String & new_name_prefix);
+
+}

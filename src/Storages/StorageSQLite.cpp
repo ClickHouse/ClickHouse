@@ -154,7 +154,7 @@ std::shared_ptr<std::timed_mutex> getSQLiteWriterMutex(const String & database_f
 /// the column it belongs to.
 std::optional<NameSet> getColumnNamesReferencedByFilter(const SelectQueryInfo & query_info)
 {
-    if (query_info.syntax_analyzer_result || !query_info.query_tree)
+    if (!query_info.query_tree)
         return std::nullopt;
 
     const auto * query_node = query_info.query_tree->as<QueryNode>();
@@ -290,8 +290,8 @@ void StorageSQLite::updateExternalDynamicMetadataIfExists(ContextPtr query_conte
     if (!generated_columns_reclassification_pending.load(std::memory_order_acquire))
         return;
 
-    /// The interpreters call this hook right before they freeze the query's metadata snapshot and run the
-    /// materialized-column checks (`InterpreterInsertQuery`, `InterpreterSelectQuery`, `InterpreterDescribeQuery`),
+    /// The interpreters and the analyzer call this hook right before they freeze the query's metadata snapshot and run the
+    /// materialized-column checks (`InterpreterInsertQuery`, `IdentifierResolver`, `InterpreterDescribeQuery`),
     /// so repairing the pending generated-column classification here - rather than only in `read`/`write`, which
     /// run after the snapshot is taken - lets even the first query after the database file becomes reachable
     /// (including an `INSERT`, whose column list and `SQLiteSink` omit-set both depend on the classification)

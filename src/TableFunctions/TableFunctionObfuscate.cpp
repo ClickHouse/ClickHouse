@@ -1,8 +1,6 @@
 #include <Core/Names.h>
-#include <Core/Settings.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
-#include <Interpreters/InterpreterSelectWithUnionQuery.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Processors/Sources/ObfuscateSource.h>
@@ -15,10 +13,6 @@
 
 namespace DB
 {
-namespace Setting
-{
-    extern const SettingsBool allow_experimental_analyzer;
-}
 
 namespace ErrorCodes
 {
@@ -56,16 +50,11 @@ ColumnsDescription TableFunctionObfuscate::getActualTableStructure(ContextPtr co
     chassert(create.children.size() == 1);
     chassert(create.children[0]->as<ASTSelectWithUnionQuery>());
 
-    SharedHeader sample_block;
-
     /// Interpret the inner query with the same context adjustments as the execution
     /// in `ObfuscateSource`.
     auto inner_context = ObfuscateSource::makeInnerContext(context);
 
-    if (inner_context->getSettingsRef()[Setting::allow_experimental_analyzer])
-        sample_block = InterpreterSelectQueryAnalyzer::getSampleBlock(create.children[0], inner_context);
-    else
-        sample_block = InterpreterSelectWithUnionQuery::getSampleBlock(create.children[0], inner_context);
+    SharedHeader sample_block = InterpreterSelectQueryAnalyzer::getSampleBlock(create.children[0], inner_context);
 
     /// Neither the `obfuscate_*` settings nor the output types are validated here, although that would
     /// let `DESCRIBE` and `CREATE VIEW` reject a definition that throws on every read. Both checks

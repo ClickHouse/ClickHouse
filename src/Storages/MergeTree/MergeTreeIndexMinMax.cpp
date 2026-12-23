@@ -2,7 +2,6 @@
 #include <DataTypes/TypeTree.h>
 
 #include <Interpreters/ExpressionActions.h>
-#include <Interpreters/ExpressionAnalyzer.h>
 
 #include <base/arithmeticOverflow.h>
 

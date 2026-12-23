@@ -397,7 +397,6 @@ WhatIfResult estimateHypotheticalObjects(
         forced_strings.push_back(context->getSettingsRef()[Setting::force_data_skipping_indexes]);
 
     SelectQueryOptions query_options;
-    query_options.setExplain();
     QueryPlan plan;
     ContextPtr plan_context = local_context;
 

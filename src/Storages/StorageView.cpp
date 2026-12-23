@@ -1065,7 +1065,7 @@ void StorageView::readImpl(
             current_inner_query->as<ASTSelectWithUnionQuery &>(), *sample_size, query_info.getSampleOffsetRatio(), getStorageID());
     }
 
-    auto options = SelectQueryOptions(QueryProcessingStage::Complete, 0, false, query_info.settings_limit_offset_done);
+    auto options = SelectQueryOptions(QueryProcessingStage::Complete, 0, false);
 
     auto view_context = getViewContext(context, storage_snapshot, this, current_inner_query, query_info.isFinal());
     const bool sealed = (isSealed(metadata, context, view_context) && !isReadByDefiner(metadata, context))

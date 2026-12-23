@@ -1,0 +1,17 @@
+template
+1	true
+2	true
+only templates
+1	true
+2	true
+without templates
+1	true
+2	true
+template with IN over constants
+1	(1,true)
+2	(0,true)
+constraint without IN
+100
+constraint with IN (subquery)
+1
+2

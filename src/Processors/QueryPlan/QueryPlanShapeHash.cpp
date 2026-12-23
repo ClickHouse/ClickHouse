@@ -497,8 +497,8 @@ void hashJoin(const IJoin & join, const Block * left_header, const Block * right
     }
 
     /// Columns added from the right side: by position, or by name for a table the join reads itself.
-    hash.update(table_join.columnsAddedByJoin().size());
-    for (const auto & column : table_join.columnsAddedByJoin())
+    hash.update(table_join.getOutputColumns(JoinTableSide::Right).size());
+    for (const auto & column : table_join.getOutputColumns(JoinTableSide::Right))
         hashColumn(column.name, right_header, hash);
 
     /// A condition over both sides, evaluated by the join.
