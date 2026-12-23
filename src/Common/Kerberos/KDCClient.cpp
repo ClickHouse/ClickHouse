@@ -1,5 +1,6 @@
 #include <Common/Kerberos/KDCClient.h>
 
+#include <Common/ErrnoException.h>
 #include <Common/Exception.h>
 #include <Common/Kerberos/ASN1.h>
 #include <Common/Kerberos/Config.h>
@@ -7,13 +8,19 @@
 #include <Common/Kerberos/Crypto.h>
 #include <Common/Kerberos/Keytab.h>
 #include <Common/Kerberos/Messages.h>
+#include <Common/Stopwatch.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/logger_useful.h>
 #include <base/scope_guard.h>
 
 #include <openssl/crypto.h>
 
 #include <algorithm>
+#include <cerrno>
 #include <cstring>
+#include <limits>
+#include <mutex>
 
 namespace DB::ErrorCodes
 {
@@ -182,8 +189,24 @@ struct TGSRequestParameters
     Int64 till = 0;
 };
 
+/// The deadline of one high level operation, see `KDC_OPERATION_TIMEOUT_SECONDS`.
+UInt64 operationDeadline()
+{
+    return clock_gettime_ns() + static_cast<UInt64>(KDC_OPERATION_TIMEOUT_SECONDS) * 1000000000;
+}
+
+/// `now + duration` for a time of a request, refused if it does not fit.
+Int64 addToTime(Int64 now, Int64 duration, std::string_view what)
+{
+    Int64 result = 0;
+    if (__builtin_add_overflow(now, duration, &result))
+        throw Exception(ErrorCodes::KERBEROS_ERROR, "The {} of {} seconds is too long", what, duration);
+    return result;
+}
+
 /// One TGS exchange with `ticket` in the `PA-TGS-REQ`. Checks everything but the server name of the reply.
-Credential exchangeTGS(IKDCTransport & transport, const Config & config, const Credential & ticket, const TGSRequestParameters & parameters)
+Credential exchangeTGS(
+    IKDCTransport & transport, const Config & config, const Credential & ticket, const TGSRequestParameters & parameters, UInt64 deadline_ns)
 {
     checkKey(ticket.session_key);
     if (ticket.ticket.empty())
@@ -219,7 +242,7 @@ Credential exchangeTGS(IKDCTransport & transport, const Config & config, const C
     request.preauthentication_data.push_back(
         PreauthenticationData{PreauthenticationType::TGS_REQ, encodeAPRequest(0, ticket.ticket, encrypted_authenticator)});
 
-    String reply_bytes = transport.exchange(parameters.realm, encodeTGSRequest(request));
+    String reply_bytes = transport.exchangeBefore(parameters.realm, encodeTGSRequest(request), deadline_ns);
     Int32 message_type = peekMessageType(reply_bytes);
     if (message_type == MessageType::KRB_ERROR)
         throwKDCError(decodeKRBError(reply_bytes), parameters.realm, ticket.client, parameters.server);
@@ -305,6 +328,7 @@ Credential KDCClient::getInitialCredential(const Keytab & keytab, const Principa
     LoggerPtr log = getKerberosLogger();
 
     PreauthenticationDataList preauthentication_data;
+    const UInt64 deadline_ns = operationDeadline();
     /// The first request goes without pre-authentication; at most one retry with an encrypted timestamp.
     for (size_t attempt = 0; attempt < 2; ++attempt)
     {
@@ -314,16 +338,16 @@ Credential KDCClient::getInitialCredential(const Keytab & keytab, const Principa
         request.body.client = request_client;
         request.body.realm = realm;
         request.body.server = server;
-        request.body.till = now + lifetime;
+        request.body.till = addToTime(now, lifetime, "ticket lifetime");
         if (renew_lifetime > 0)
         {
             request.body.options |= KDCOption::RENEWABLE;
-            request.body.renew_till = now + renew_lifetime;
+            request.body.renew_till = addToTime(now, renew_lifetime, "renew lifetime");
         }
         request.body.nonce = generateNonce();
         request.body.encryption_types = encryption_types;
 
-        String reply_bytes = transport->exchange(realm, encodeASRequest(request));
+        String reply_bytes = transport->exchangeBefore(realm, encodeASRequest(request), deadline_ns);
         Int32 message_type = peekMessageType(reply_bytes);
         if (message_type == MessageType::KRB_ERROR)
         {
@@ -337,10 +361,13 @@ Credential KDCClient::getInitialCredential(const Keytab & keytab, const Principa
             PreauthenticationDataList methods = decodeMethodData(*error.data);
             bool timestamp_offered = false;
             const KeytabEntry * key = nullptr;
+            std::optional<String> cookie;
             for (const auto & method : methods)
             {
                 if (method.type == PreauthenticationType::ENC_TIMESTAMP)
                     timestamp_offered = true;
+                if (method.type == PreauthenticationType::FX_COOKIE && !cookie)
+                    cookie = method.value;
                 if (method.type == PreauthenticationType::ETYPE_INFO2 && !key)
                 {
                     for (const auto & entry : decodeETypeInfo2(method.value))
@@ -366,6 +393,9 @@ Credential KDCClient::getInitialCredential(const Keytab & keytab, const Principa
             Time timestamp = currentTime();
             String cipher = encrypt(key->key, KeyUsage::AS_REQ_PA_ENC_TIMESTAMP, encodePAEncTimestamp(timestamp.seconds, timestamp.microseconds));
             preauthentication_data.clear();
+            /// As MIT: the cookie of the KDC goes back unchanged, so that a KDC that keeps state can find it.
+            if (cookie)
+                preauthentication_data.push_back(PreauthenticationData{PreauthenticationType::FX_COOKIE, std::move(*cookie)});
             preauthentication_data.push_back(PreauthenticationData{
                 PreauthenticationType::ENC_TIMESTAMP, encodeEncryptedDataWithoutKeyVersion(key->key.type, cipher)});
             LOG_TRACE(log, "The KDC of realm {} requires pre-authentication of {}, using an encrypted timestamp with {}",
@@ -412,7 +442,7 @@ Credential KDCClient::renewCredential(const Credential & ticket) const
     parameters.server = ticket.server;
     parameters.options = KDCOption::RENEW | KDCOption::RENEWABLE;
     parameters.till = ticket.renew_till;
-    Credential renewed = exchangeTGS(*transport, *config, ticket, parameters);
+    Credential renewed = exchangeTGS(*transport, *config, ticket, parameters, operationDeadline());
     if (!(renewed.server == ticket.server))
         throwInvalidReply(parameters.realm, fmt::format("the renewed ticket is for {} instead of {}", renewed.server.toString(), ticket.server.toString()));
     LOG_DEBUG(getKerberosLogger(), "Renewed the ticket of {} for {}", ticket.client.toString(), ticket.server.toString());
@@ -428,6 +458,8 @@ ServiceTicket KDCClient::getServiceTicket(const Credential & ticket_granting_tic
     const Credential * current = &ticket_granting_ticket;
     ServiceTicket result;
     VectorWithMemoryTracking<String> visited_realms{getTicketGrantingServiceRealm(ticket_granting_ticket)};
+    /// One deadline for all hops.
+    const UInt64 deadline_ns = operationDeadline();
 
     for (size_t hop = 0; hop <= MAX_REALM_HOPS; ++hop)
     {
@@ -449,7 +481,7 @@ ServiceTicket KDCClient::getServiceTicket(const Credential & ticket_granting_tic
         }
         parameters.till = current->end_time;
 
-        Credential credential = exchangeTGS(*transport, *config, *current, parameters);
+        Credential credential = exchangeTGS(*transport, *config, *current, parameters, deadline_ns);
         if (ask_for_service && sameComponents(credential.server, service) && credential.server.realm == realm)
         {
             result.ticket = std::move(credential);
@@ -485,6 +517,9 @@ PrincipalName makeHostBasedServicePrincipal(const Config & config, std::string_v
     PrincipalName name;
     name.type = NameType::SRV_HST;
     name.components.emplace_back(service);
+    /// As MIT: `host.example.com.` is the same host as `host.example.com`.
+    if (host.size() > 1 && host.ends_with('.'))
+        host.remove_suffix(1);
     String lowercase_host(host);
     std::transform(lowercase_host.begin(), lowercase_host.end(), lowercase_host.begin(),
         [](char c) { return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c; });
@@ -493,15 +528,79 @@ PrincipalName makeHostBasedServicePrincipal(const Config & config, std::string_v
     return name;
 }
 
-bool isCredentialUsable(const Credential & credential, Int64 now, Int64 clock_skew)
+bool isCredentialUsable(const Credential & credential, Int64 now, Int64 clock_skew, const VectorWithMemoryTracking<Int32> & permitted)
 {
     Int64 start_time = credential.start_time ? credential.start_time : credential.auth_time;
     return credential.end_time > now && start_time <= now + clock_skew && !(credential.ticket_flags & TicketFlag::INVALID)
-        && isSupportedEncryptionType(credential.session_key.type) && !credential.ticket.empty();
+        && !credential.is_user_to_user && isPermittedEncryptionType(credential.session_key.type, permitted) && !credential.ticket.empty();
+}
+
+namespace
+{
+
+/// Service tickets of caches that cannot be written (a read-only file made by an external `kinit`), kept in the process
+/// so that the KDC is not asked again for every connection. MIT ignores the failure to store a service ticket too.
+struct UnstoredTickets
+{
+    /// A bound per cache; real use has a few services.
+    static constexpr size_t MAX_TICKETS_PER_CACHE = 1024;
+
+    std::mutex mutex;
+    UnorderedMapWithMemoryTracking<String, CredentialCacheContents> caches;
+    UnorderedSetWithMemoryTracking<String> warned;
+};
+
+UnstoredTickets & unstoredTickets()
+{
+    static UnstoredTickets instance;
+    return instance;
+}
+
+/// The errors of a cache that is read only for us, for example a file of another process mode `0400`, a directory
+/// we cannot create files in, or a read-only mount. Other errors, also malformed data, propagate.
+bool isCacheNotWritable(const ErrnoException & e)
+{
+    return e.getErrno() == EACCES || e.getErrno() == EPERM || e.getErrno() == EROFS;
+}
+
+/// How a cached ticket must be named. A service without a realm (no `[domain_realm]` entry) is first asked from the
+/// realm of the client, so the ticket is for `service@CLIENT_REALM`; a ticket that came through referrals from another
+/// realm is stored also under the requested name with the empty realm, as MIT does, and is found by that name.
+/// A ticket of some other realm never matches.
+bool isCachedTicketFor(const Credential & credential, const PrincipalName & client, const PrincipalName & service)
+{
+    if (!(credential.client == client) || credential.server.components != service.components)
+        return false;
+    if (!service.realm.empty())
+        return credential.server.realm == service.realm;
+    return credential.server.realm.empty() || credential.server.realm == client.realm;
+}
+
+const Credential * findCachedTicket(
+    const CredentialCacheContents & contents,
+    const PrincipalName & service,
+    Int64 now,
+    Int64 clock_skew,
+    const VectorWithMemoryTracking<Int32> & permitted)
+{
+    const Credential * cached = nullptr;
+    for (const auto & credential : contents.credentials)
+    {
+        if (isCachedTicketFor(credential, contents.default_principal, service) && isCredentialUsable(credential, now, clock_skew, permitted)
+            && (!cached || credential.end_time > cached->end_time))
+            cached = &credential;
+    }
+    return cached;
+}
+
 }
 
 Credential getServiceTicketUsingCache(
-    const KDCClient & kdc_client, const String & cache_name, const PrincipalName & service, const PrincipalName * client)
+    const KDCClient & kdc_client,
+    const String & cache_name,
+    const PrincipalName & service,
+    const PrincipalName * client,
+    CachedServiceTicket cached_service_ticket)
 {
     auto contents = loadCredentialCache(cache_name);
     if (!contents)
@@ -511,21 +610,25 @@ Credential getServiceTicketUsingCache(
         throw Exception(ErrorCodes::KERBEROS_ERROR,
             "Principal in credential cache does not match desired name (the cache {} is for {}, wanted {})",
             cache_name, principal.toString(), client->toString());
+    if (principal.realm.empty())
+        throw Exception(ErrorCodes::KERBEROS_ERROR, "The default principal {} of the cache {} has no realm", principal.toString(), cache_name);
 
     Int64 now = currentTime().seconds;
     Int64 clock_skew = kdc_client.getConfig().getClockSkew();
+    const auto permitted = kdc_client.getConfig().getPermittedEncryptionTypes();
+    auto & unstored = unstoredTickets();
 
-    /// With an unknown realm the ticket may come from any realm through referrals.
-    const Credential * cached = nullptr;
-    for (const auto & credential : contents->credentials)
+    if (cached_service_ticket == CachedServiceTicket::Reuse)
     {
-        if (credential.client == principal && sameComponents(credential.server, service)
-            && (service.realm.empty() || credential.server.realm == service.realm) && isCredentialUsable(credential, now, clock_skew)
-            && (!cached || credential.end_time > cached->end_time))
-            cached = &credential;
+        if (const Credential * cached = findCachedTicket(*contents, service, now, clock_skew, permitted))
+            return *cached;
+        std::lock_guard lock(unstored.mutex);
+        if (auto it = unstored.caches.find(cache_name); it != unstored.caches.end() && it->second.default_principal == principal)
+        {
+            if (const Credential * cached = findCachedTicket(it->second, service, now, clock_skew, permitted))
+                return *cached;
+        }
     }
-    if (cached)
-        return *cached;
 
     const Credential * ticket_granting_ticket = contents->findTicketGrantingTicket();
     if (!ticket_granting_ticket)
@@ -534,7 +637,7 @@ Credential getServiceTicketUsingCache(
     if (ticket_granting_ticket->end_time <= now)
         throw Exception(ErrorCodes::KERBEROS_ERROR, "Ticket expired (the ticket granting ticket of {} in the cache {})",
             principal.toString(), cache_name);
-    if (!isCredentialUsable(*ticket_granting_ticket, now, clock_skew))
+    if (!isCredentialUsable(*ticket_granting_ticket, now, clock_skew, permitted))
         throw Exception(ErrorCodes::KERBEROS_ERROR, "The ticket granting ticket of {} in the cache {} cannot be used",
             principal.toString(), cache_name);
 
@@ -542,26 +645,63 @@ Credential getServiceTicketUsingCache(
     if (!service.realm.empty() && service.realm != principal.realm)
     {
         const Credential * cross_realm = contents->findTicketGrantingTicket(service.realm);
-        if (cross_realm && isCredentialUsable(*cross_realm, now, clock_skew))
+        if (cross_realm && isCredentialUsable(*cross_realm, now, clock_skew, permitted))
             start = cross_realm;
     }
 
     ServiceTicket result = kdc_client.getServiceTicket(*start, service);
 
+    VectorWithMemoryTracking<Credential> to_store = result.cross_realm_tickets;
+    to_store.push_back(result.ticket);
+    if (service.realm.empty() && result.ticket.server.realm != principal.realm)
+    {
+        Credential under_requested_name = result.ticket;
+        under_requested_name.server = service;
+        to_store.push_back(std::move(under_requested_name));
+    }
+    auto add_tickets = [&](CredentialCacheContents & current)
+    {
+        current.removeExpired(now);
+        for (const auto & credential : to_store)
+        {
+            /// A ticket the server refused is replaced even if the cache has a newer one of the same name.
+            if (cached_service_ticket == CachedServiceTicket::Replace && credential.server.components == service.components)
+                current.addOrReplace(credential);
+            else
+                current.addOrReplaceIfNotOlder(credential);
+        }
+    };
+
     /// The cache is read again under its lock, so that a ticket granting ticket stored meanwhile (by `kerberosInit`)
     /// is not overwritten by the contents read above.
-    updateCredentialCache(
-        cache_name,
-        [&](std::optional<CredentialCacheContents> & current)
-        {
-            /// A cache that was removed or initialized for another principal meanwhile does not get our tickets.
-            if (!current || !(current->default_principal == principal))
-                return false;
-            for (const auto & credential : result.cross_realm_tickets)
-                current->addOrReplaceIfNotOlder(credential);
-            current->addOrReplaceIfNotOlder(result.ticket);
-            return true;
-        });
+    try
+    {
+        updateCredentialCache(
+            cache_name,
+            [&](std::optional<CredentialCacheContents> & current)
+            {
+                /// A cache that was removed or initialized for another principal meanwhile does not get our tickets.
+                if (!current || !(current->default_principal == principal))
+                    return false;
+                add_tickets(*current);
+                return true;
+            });
+    }
+    catch (const ErrnoException & e)
+    {
+        if (!isCacheNotWritable(e))
+            throw;
+        std::lock_guard lock(unstored.mutex);
+        if (unstored.warned.insert(cache_name).second)
+            LOG_WARNING(getKerberosLogger(), "Cannot store service tickets in the credential cache {}, keeping them in memory: {}",
+                cache_name, e.message());
+        auto & copy = unstored.caches[cache_name];
+        if (!(copy.default_principal == principal))
+            copy = CredentialCacheContents{.default_principal = principal, .credentials = {}};
+        add_tickets(copy);
+        if (copy.credentials.size() > UnstoredTickets::MAX_TICKETS_PER_CACHE)
+            copy.credentials.erase(copy.credentials.begin(), copy.credentials.end() - UnstoredTickets::MAX_TICKETS_PER_CACHE);
+    }
     return std::move(result.ticket);
 }
 

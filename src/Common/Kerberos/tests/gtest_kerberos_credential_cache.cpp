@@ -1,4 +1,5 @@
 #include <base/clickhouseGetEnv.h>
+#include <Common/Kerberos/Config.h>
 #include <Common/Kerberos/CredentialCache.h>
 
 #include <Common/Exception.h>
@@ -889,4 +890,78 @@ TEST(KerberosCredentialCache, FailedUpdateLeavesOldCache)
     expectEqual(*loadCredentialCache(missing), contents);
 
     fs::remove_all(directory);
+}
+
+TEST(KerberosCredentialCache, EmptyFileIsMissing)
+{
+    std::filesystem::path directory = makeTestDirectory();
+    String path = (directory / "cc").string();
+    /// The placeholder of a writer that died before it wrote anything.
+    writeFile(path, "", 0600);
+    EXPECT_FALSE(loadCredentialCache(path).has_value());
+    std::filesystem::remove_all(directory);
+}
+
+TEST(KerberosCredentialCache, UpdateThroughSymbolicLink)
+{
+    namespace fs = std::filesystem;
+    fs::path directory = makeTestDirectory();
+    fs::create_directories(directory / "real");
+    String target = (directory / "real" / "cc").string();
+    String data = fromHex(MIT_CACHE_V4_HEX);
+    writeFile(target, data, 0600);
+    /// A relative link, as `ln -s real/cc link` makes it.
+    fs::create_symlink("real/cc", directory / "link");
+    String link = (directory / "link").string();
+
+    Credential added = makeCredential("alice@TEST.CLICKHOUSE.LOCAL", "svc/added@TEST.CLICKHOUSE.LOCAL", 2000000000);
+    updateCredentialCache(
+        "FILE:" + link,
+        [&](std::optional<CredentialCacheContents> & current)
+        {
+            EXPECT_TRUE(current.has_value());
+            current->credentials.push_back(added);
+            return true;
+        });
+
+    /// The link stays a link, and the target got the update, so both names see it.
+    EXPECT_TRUE(fs::is_symlink(directory / "link"));
+    auto through_target = loadCredentialCache(target);
+    ASSERT_TRUE(through_target);
+    EXPECT_EQ(through_target->credentials.size(), parseCredentialCache(data).credentials.size() + 1);
+    auto through_link = loadCredentialCache(link);
+    ASSERT_TRUE(through_link);
+    expectEqual(*through_link, *through_target);
+
+    /// A dangling link creates its target.
+    fs::create_symlink("real/new", directory / "dangling");
+    storeCredentialCache((directory / "dangling").string(), *through_target);
+    EXPECT_TRUE(fs::is_symlink(directory / "dangling"));
+    EXPECT_TRUE(fs::is_regular_file(directory / "real" / "new"));
+
+    /// A loop of links is an error, not an endless resolution.
+    fs::create_symlink("loop_b", directory / "loop_a");
+    fs::create_symlink("loop_a", directory / "loop_b");
+    EXPECT_THROW(loadCredentialCache((directory / "loop_a").string()), Exception);
+    fs::remove_all(directory);
+}
+
+TEST(KerberosCredentialCache, WriterRefusesMoreEntriesThanTheReader)
+{
+    CredentialCacheContents contents;
+    contents.default_principal = PrincipalName::parse("alice@EXAMPLE.COM");
+    Credential credential = makeCredential("alice@EXAMPLE.COM", "svc/host@EXAMPLE.COM", 2000000000);
+    contents.credentials.assign(65536, credential);
+    EXPECT_EQ(parseCredentialCache(serializeCredentialCache(contents)).credentials.size(), 65536u);
+    contents.credentials.push_back(credential);
+    EXPECT_THROW(serializeCredentialCache(contents), Exception);
+}
+
+TEST(KerberosCredentialCache, DefaultNameIsExpandedOnlyWhenUsed)
+{
+    auto config = Config::parse("[libdefaults]\n default_ccache_name = FILE:/tmp/%{unknown_token}\n");
+    EnvironmentGuard guard("KRB5CCNAME", "");
+    /// An explicit name has priority, so the bad default does not matter.
+    EXPECT_EQ(resolveCredentialCacheName("FILE:/tmp/explicit", *config), "FILE:/tmp/explicit");
+    EXPECT_THROW(resolveCredentialCacheName("", *config), Exception);
 }

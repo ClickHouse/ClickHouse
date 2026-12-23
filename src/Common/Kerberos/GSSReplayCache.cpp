@@ -44,21 +44,28 @@ void GSSReplayCache::record(std::string_view authenticator_ciphertext, Int64 aut
     const Int64 expires = authenticator_time + static_cast<Int64>(clock_skew);
 
     std::lock_guard lock(mutex);
-    auto it = entries.find(key);
-    if (it != entries.end())
+    if (entries.contains(key))
         throw Exception(ErrorCodes::KERBEROS_ERROR, "{}: the authenticator was already used", errorCodeText(ErrorCode::KRB_AP_ERR_REPEAT));
 
-    if (entries.size() >= next_cleanup_size || entries.size() >= max_entries)
-    {
-        removeExpired(now);
-        next_cleanup_size = std::max<size_t>(1024, entries.size() * 2);
-    }
+    removeExpired(now);
+    /// A copy of this authenticator recorded before may have been removed already, so it cannot be checked any more.
+    if (expires < removed_before)
+        throw Exception(
+            ErrorCodes::KERBEROS_ERROR,
+            "{}: the authenticator time is {} seconds since the epoch, which is too old to check for a replay",
+            errorCodeText(ErrorCode::KRB_AP_ERR_SKEW),
+            authenticator_time);
     if (entries.size() >= max_entries)
         throw Exception(
             ErrorCodes::KERBEROS_ERROR,
             "The Kerberos replay cache is full ({} authenticators within the clock skew), the authenticator is refused",
             entries.size());
-    entries.emplace(key, expires);
+
+    /// Both containers are grown first, so that a failed allocation leaves them consistent.
+    expiry_heap.reserve(expiry_heap.size() + 1);
+    entries.insert(key);
+    expiry_heap.push_back(Expiry{expires, key});
+    std::push_heap(expiry_heap.begin(), expiry_heap.end(), [](const Expiry & left, const Expiry & right) { return left.expires > right.expires; });
 }
 
 size_t GSSReplayCache::size() const
@@ -69,7 +76,14 @@ size_t GSSReplayCache::size() const
 
 void GSSReplayCache::removeExpired(Int64 now)
 {
-    std::erase_if(entries, [now](const auto & entry) { return entry.second < now; });
+    auto later = [](const Expiry & left, const Expiry & right) { return left.expires > right.expires; };
+    while (!expiry_heap.empty() && expiry_heap.front().expires < now)
+    {
+        std::pop_heap(expiry_heap.begin(), expiry_heap.end(), later);
+        entries.erase(expiry_heap.back().key);
+        expiry_heap.pop_back();
+    }
+    removed_before = std::max(removed_before, now);
 }
 
 }

@@ -7,6 +7,7 @@
 #   include <Common/Kerberos/GSSReplayCache.h>
 #   include <Common/Kerberos/GSSSPNEGOAdapter.h>
 #   include <Common/Kerberos/Keytab.h>
+#   include <Common/Kerberos/SPNEGO.h>
 #   include <Common/StringUtils.h>
 
 #   include <filesystem>
@@ -68,6 +69,9 @@ AcceptorName parseAcceptorName(const String & text)
 
     if (text.find('/') != String::npos)
     {
+        /// `HTTP/host@` would be a principal of the empty realm, which would match every realm like a name without `@`.
+        if (text.ends_with('@'))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid Kerberos principal '{}': the realm after `@` is empty", text);
         result.principal = Kerberos::PrincipalName::parse(text);
         return result;
     }
@@ -129,7 +133,11 @@ void GSSAcceptorContext::reset()
 
     auto keytab = std::make_shared<const Kerberos::Keytab>(Kerberos::Keytab::loadFromFile(keytab_name));
     acceptor = std::make_unique<Kerberos::NegotiateAcceptor>(
-        std::move(keytab), std::move(acceptor_name.principal), static_cast<UInt32>(clock_skew), Kerberos::GSSReplayCache::getProcessWide());
+        std::move(keytab),
+        std::move(acceptor_name.principal),
+        static_cast<UInt32>(clock_skew),
+        Kerberos::GSSReplayCache::getProcessWide(),
+        config->getPermittedEncryptionTypes());
     required_service = std::move(acceptor_name.service);
 }
 
@@ -140,7 +148,12 @@ String GSSAcceptorContext::processToken(const String & input_token, LoggerPtr lo
     try
     {
         if (is_ready || is_failed || !acceptor)
+        {
+            /// The configuration and the keytab are read for every new authentication: a malformed token of an
+            /// unauthenticated client is refused before that work.
+            Kerberos::checkInitialNegotiateToken(input_token);
             reset();
+        }
 
         String reply = acceptor->processToken(input_token);
 

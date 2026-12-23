@@ -33,6 +33,10 @@ public:
     virtual void verifyMIC(std::string_view message, std::string_view mic) = 0;
 };
 
+/// The checks of the first token of an initiator that need no keytab: it is not empty, not NTLM, and has the framing of
+/// RFC 2743 with the OID of SPNEGO or Kerberos 5. Throws `KERBEROS_ERROR`. For callers that load the keytab only after.
+void checkInitialNegotiateToken(std::string_view token);
+
 /// Negotiates with one initiator, one token per call. Accepts an initial SPNEGO token (`NegTokenInit`, also the
 /// `NegTokenInit2` form of MS-SPNG), the `NegTokenResp` tokens that follow it, and a plain Kerberos token without SPNEGO.
 /// Every failure is an exception with `ErrorCodes::KERBEROS_ERROR`; after one the acceptor refuses all calls.

@@ -21,6 +21,12 @@ enum class EncryptionType : Int32
 
 bool isSupportedEncryptionType(Int32 type);
 
+/// All supported types, in the order of `DEFAULT` of MIT: 18, 17, 20, 19. The permitted types when nothing restricts them.
+VectorWithMemoryTracking<Int32> supportedEncryptionTypes();
+
+/// Whether `type` is supported and in `permitted` (`permitted_enctypes` of `krb5.conf`).
+bool isPermittedEncryptionType(Int32 type, const VectorWithMemoryTracking<Int32> & permitted);
+
 /// The name used in `krb5.conf`, also for the types we refuse; `etype N` for unknown ones.
 String encryptionTypeName(Int32 type);
 
@@ -112,7 +118,12 @@ struct Time
 /// The time all Kerberos code uses for clock skew and lifetime checks.
 Time currentTime();
 
-/// For tests: replaces the time source. An empty function restores the system clock.
+/// `currentTime`, but later than every result before it, as MIT makes the time of authenticators: when the clock gives the
+/// same or a slightly earlier time (less than a second), one microsecond after the last result. A larger step back is
+/// taken as it is. Two contexts with the same ticket then never accept each other's AP-REP, which echoes only the time.
+Time uniqueCurrentTime();
+
+/// For tests: replaces the time source. An empty function restores the system clock. Resets `uniqueCurrentTime`.
 void setTimeSourceForTests(std::function<Time()> source);
 
 }

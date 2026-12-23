@@ -3,6 +3,7 @@
 #include <Common/DNSResolver.h>
 #include <Common/Exception.h>
 #include <Common/Kerberos/Config.h>
+#include <Common/Kerberos/Messages.h>
 #include <Common/NetException.h>
 #include <Common/Stopwatch.h>
 #include <Common/logger_useful.h>
@@ -12,6 +13,13 @@
 #include <Poco/Net/StreamSocket.h>
 
 #include <sys/socket.h>
+
+/// macOS has no `MSG_NOSIGNAL`; Poco sets `SO_NOSIGPIPE` on its sockets there instead.
+#if defined(MSG_NOSIGNAL)
+constexpr int KDC_SEND_FLAGS = MSG_NOSIGNAL;
+#else
+constexpr int KDC_SEND_FLAGS = 0;
+#endif
 
 namespace DB::ErrorCodes
 {
@@ -43,7 +51,7 @@ void sendAll(Poco::Net::StreamSocket & socket, std::string_view data, UInt64 dea
     {
         socket.setSendTimeout(remainingTime(deadline_ns, address));
         size_t chunk = std::min<size_t>(data.size() - sent, 1 << 20);
-        int result = socket.sendBytes(data.data() + sent, static_cast<int>(chunk), MSG_NOSIGNAL);
+        int result = socket.sendBytes(data.data() + sent, static_cast<int>(chunk), KDC_SEND_FLAGS);
         if (result <= 0)
             throw NetException(ErrorCodes::NETWORK_ERROR, "Cannot send the request to the KDC {}", address.toString());
         sent += static_cast<size_t>(result);
@@ -64,9 +72,22 @@ void receiveAll(Poco::Net::StreamSocket & socket, char * buffer, size_t size, UI
     }
 }
 
+UInt64 deadlineAfter(const Poco::Timespan & timeout)
+{
+    return clock_gettime_ns() + static_cast<UInt64>(std::max<Int64>(timeout.totalMicroseconds(), 0)) * 1000;
 }
 
-String exchangeWithKDC(const Poco::Net::SocketAddress & address, std::string_view request, const KDCTransportSettings & settings)
+/// A `KRB-ERROR` with `KDC_ERR_SVC_UNAVAILABLE` is the answer of a KDC that cannot serve now; MIT tries the next one.
+/// Other replies, also malformed ones, are for the caller to check.
+bool isServiceUnavailableError(std::string_view reply)
+{
+    return peekMessageType(reply) == MessageType::KRB_ERROR && decodeKRBError(reply).error_code == ErrorCode::KDC_ERR_SVC_UNAVAILABLE;
+}
+
+}
+
+String exchangeWithKDC(
+    const Poco::Net::SocketAddress & address, std::string_view request, const KDCTransportSettings & settings, UInt64 operation_deadline_ns)
 {
     if (request.size() > std::numeric_limits<Int32>::max())
         throw Exception(ErrorCodes::KERBEROS_ERROR, "Kerberos request of {} bytes is too long", request.size());
@@ -74,9 +95,12 @@ String exchangeWithKDC(const Poco::Net::SocketAddress & address, std::string_vie
     try
     {
         Poco::Net::StreamSocket socket;
-        socket.connect(address, settings.connect_timeout);
+        Poco::Timespan connect_timeout = settings.connect_timeout;
+        if (operation_deadline_ns != NO_DEADLINE)
+            connect_timeout = std::min(connect_timeout, remainingTime(operation_deadline_ns, address));
+        socket.connect(address, connect_timeout);
         socket.setNoDelay(true);
-        UInt64 deadline_ns = clock_gettime_ns() + static_cast<UInt64>(std::max<Int64>(settings.exchange_timeout.totalMicroseconds(), 0)) * 1000;
+        UInt64 deadline_ns = std::min(deadlineAfter(settings.exchange_timeout), operation_deadline_ns);
 
         String framed;
         framed.reserve(4 + request.size());
@@ -119,6 +143,11 @@ KDCTCPTransport::KDCTCPTransport(std::shared_ptr<const Config> config_, KDCTrans
 
 String KDCTCPTransport::exchange(std::string_view realm, std::string_view request)
 {
+    return exchangeBefore(realm, request, deadlineAfter(Poco::Timespan(KDC_OPERATION_TIMEOUT_SECONDS, 0)));
+}
+
+String KDCTCPTransport::exchangeBefore(std::string_view realm, std::string_view request, UInt64 deadline_ns)
+{
     auto kdcs = config->getKDCs(realm);
     if (kdcs.empty())
         throw Exception(ErrorCodes::KERBEROS_ERROR,
@@ -127,8 +156,11 @@ String KDCTCPTransport::exchange(std::string_view realm, std::string_view reques
 
     LoggerPtr log = getLogger("Kerberos");
     String errors;
+    auto deadline_passed = [&] { return clock_gettime_ns() >= deadline_ns; };
     for (const auto & kdc : kdcs)
     {
+        if (deadline_passed())
+            break;
         VectorWithMemoryTracking<Poco::Net::SocketAddress> addresses;
         try
         {
@@ -143,10 +175,16 @@ String KDCTCPTransport::exchange(std::string_view realm, std::string_view reques
 
         for (const auto & address : addresses)
         {
+            if (deadline_passed())
+                break;
             try
             {
                 LOG_TRACE(log, "Sending a request of {} bytes to the KDC {} of realm {}", request.size(), address.toString(), realm);
-                return exchangeWithKDC(address, request, settings);
+                String reply = exchangeWithKDC(address, request, settings, deadline_ns);
+                if (!isServiceUnavailableError(reply))
+                    return reply;
+                LOG_DEBUG(log, "KDC {} of realm {} is unavailable, trying the next one", address.toString(), realm);
+                errors += fmt::format("; {}: the KDC answered that the service is unavailable", address.toString());
             }
             catch (const NetException & e)
             {
@@ -155,6 +193,8 @@ String KDCTCPTransport::exchange(std::string_view realm, std::string_view reques
             }
         }
     }
+    if (deadline_passed())
+        throw NetException(ErrorCodes::SOCKET_TIMEOUT, "Timeout exceeded while talking to the KDCs of realm '{}'{}", realm, errors);
     throw NetException(ErrorCodes::NETWORK_ERROR, "Cannot contact any KDC for realm '{}'{}", realm, errors);
 }
 

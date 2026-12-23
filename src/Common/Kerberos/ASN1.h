@@ -70,6 +70,7 @@ namespace ObjectIdentifier
 }
 
 /// Dotted form of encoded object identifier contents, for messages. Throws if the encoding is invalid.
+/// Contents longer than 64 bytes are not formatted: only their size is named.
 String objectIdentifierToString(std::string_view encoded);
 
 /// `YYYYMMDDHHMMSSZ` to seconds since the epoch and back. Years 0000 to 9999 of the proleptic Gregorian calendar.

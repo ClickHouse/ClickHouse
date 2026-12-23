@@ -18,6 +18,7 @@
 
 #include <atomic>
 #include <filesystem>
+#include <limits>
 #include <map>
 #include <mutex>
 #include <thread>
@@ -35,6 +36,7 @@ namespace DB::ErrorCodes
 {
     extern const int KERBEROS_ERROR;
     extern const int NETWORK_ERROR;
+    extern const int SOCKET_TIMEOUT;
 }
 
 namespace
@@ -1287,7 +1289,7 @@ TEST_F(KerberosKDCCacheTest, MissThenHit)
     EXPECT_EQ(realm.requests.size(), 1);
     EXPECT_EQ(second.session_key.value, first.session_key.value);
 
-    /// Without realm, the cached ticket of any realm with the same name is found.
+    /// Without realm, the cached ticket of the realm of the client is found.
     getServiceTicketUsingCache(client, cache_name, withoutRealm(service));
     EXPECT_EQ(realm.requests.size(), 1);
 }
@@ -1335,7 +1337,7 @@ TEST_F(KerberosKDCCacheTest, Errors)
     EXPECT_TRUE(realm.requests.empty());
 }
 
-TEST_F(KerberosKDCCacheTest, StoreErrorPropagates)
+TEST_F(KerberosKDCCacheTest, NotWritableCacheKeepsTicketsInMemory)
 {
     if (::geteuid() == 0)
         GTEST_SKIP() << "root ignores directory permissions";
@@ -1344,7 +1346,161 @@ TEST_F(KerberosKDCCacheTest, StoreErrorPropagates)
     std::filesystem::create_directories(directory / "sub");
     storeCredentialCache(file_cache, *loadCredentialCache(cache_name));
     std::filesystem::permissions(directory / "sub", std::filesystem::perms::owner_read | std::filesystem::perms::owner_exec);
-    EXPECT_THROW(getServiceTicketUsingCache(makeClient(), file_cache, service), Exception);
+    /// The ticket is used, as MIT does, and kept in the process, so the KDC is asked only once.
+    Credential first = getServiceTicketUsingCache(makeClient(), file_cache, service);
     EXPECT_EQ(realm.requests.size(), 1);
+    Credential second = getServiceTicketUsingCache(makeClient(), file_cache, service);
+    EXPECT_EQ(realm.requests.size(), 1);
+    EXPECT_EQ(second.session_key.value, first.session_key.value);
+    EXPECT_EQ(loadCredentialCache(file_cache)->credentials.size(), 1);
     std::filesystem::permissions(directory / "sub", std::filesystem::perms::owner_all);
+}
+
+TEST_F(KerberosKDCCacheTest, TicketOfAnotherRealmDoesNotMatchUnknownRealm)
+{
+    /// A ticket with the name of the service, but of another realm than that of the client.
+    KDCClient client = makeClient();
+    Credential first = getServiceTicketUsingCache(client, cache_name, service);
+    auto contents = loadCredentialCache(cache_name);
+    for (auto & credential : contents->credentials)
+        if (credential.server == service)
+            credential.server.realm = "OTHER.REALM";
+    storeCredentialCache(cache_name, *contents);
+    realm.requests.clear();
+
+    Credential second = getServiceTicketUsingCache(client, cache_name, withoutRealm(service));
+    EXPECT_EQ(realm.requests.size(), 1);
+    EXPECT_EQ(second.server, service);
+    /// The ticket of the realm of the client is found by the name without realm.
+    getServiceTicketUsingCache(client, cache_name, withoutRealm(service));
+    EXPECT_EQ(realm.requests.size(), 1);
+}
+
+TEST_F(KerberosKDCCacheTest, ReplaceCachedTicket)
+{
+    KDCClient client = makeClient();
+    Credential first = getServiceTicketUsingCache(client, cache_name, service);
+    Credential second = getServiceTicketUsingCache(client, cache_name, service, nullptr, CachedServiceTicket::Replace);
+    EXPECT_EQ(realm.requests.size(), 2);
+    EXPECT_NE(second.session_key.value, first.session_key.value);
+    auto contents = loadCredentialCache(cache_name);
+    ASSERT_TRUE(contents);
+    EXPECT_EQ(contents->credentials.size(), 2);
+    EXPECT_EQ(contents->findCredential(service)->session_key.value, second.session_key.value);
+    /// The next call uses the new ticket.
+    EXPECT_EQ(getServiceTicketUsingCache(client, cache_name, service).session_key.value, second.session_key.value);
+    EXPECT_EQ(realm.requests.size(), 2);
+}
+
+TEST_F(KerberosKDCCacheTest, UnusableCachedTickets)
+{
+    KDCClient client = makeClient();
+    Credential first = getServiceTicketUsingCache(client, cache_name, service);
+    auto contents = loadCredentialCache(cache_name);
+    for (auto & credential : contents->credentials)
+        if (credential.server == service)
+            credential.is_user_to_user = true;
+    storeCredentialCache(cache_name, *contents);
+    realm.requests.clear();
+    /// A user to user ticket is not used, a new one is obtained.
+    getServiceTicketUsingCache(client, cache_name, service);
+    EXPECT_EQ(realm.requests.size(), 1);
+
+    Int64 now = currentTime().seconds;
+    EXPECT_TRUE(isCredentialUsable(first, now, 300));
+    EXPECT_FALSE(isCredentialUsable(first, now, 300, {first.session_key.type == AES256 ? AES128 : AES256}));
+    Credential user_to_user = first;
+    user_to_user.is_user_to_user = true;
+    EXPECT_FALSE(isCredentialUsable(user_to_user, now, 300));
+}
+
+TEST_F(KerberosKDCClientTest, FastCookieIsEchoed)
+{
+    String second_request;
+    realm.raw_response = [&](std::string_view request) -> Response
+    {
+        if (realm.requests.size() == 1)
+        {
+            String methods = encodeMethodData({{PreauthenticationType::ENC_TIMESTAMP, ""}, {PreauthenticationType::FX_COOKIE, "kdc-state"}});
+            return Response{frame(encodeKRBError(ErrorCode::KDC_ERR_PREAUTH_REQUIRED, PrincipalName::ticketGrantingService("TEST.LOCAL", "TEST.LOCAL"), methods)), false};
+        }
+        second_request = String(request);
+        return Response{frame(encodeKRBError(ErrorCode::KDC_ERR_PREAUTH_FAILED, PrincipalName::ticketGrantingService("TEST.LOCAL", "TEST.LOCAL"))), false};
+    };
+    expectKerberosError([&] { makeClient().getInitialCredential(keytab, alice); });
+    DecodedRequest decoded = decodeKDCRequest(second_request);
+    bool cookie_found = false;
+    for (const auto & data : decoded.preauthentication_data)
+        if (data.type == PreauthenticationType::FX_COOKIE && data.value == "kdc-state")
+            cookie_found = true;
+    EXPECT_TRUE(cookie_found);
+}
+
+TEST_F(KerberosKDCClientTest, UnavailableKDCIsSkipped)
+{
+    FakeKDCServer unavailable([](std::string_view)
+    {
+        return Response{frame(encodeKRBError(ErrorCode::KDC_ERR_SVC_UNAVAILABLE, PrincipalName::ticketGrantingService("TEST.LOCAL", "TEST.LOCAL"))), false};
+    });
+    config = Config::parse(makeConfig({{"TEST.LOCAL", {unavailable.getPort(), server->getPort()}}}));
+    Credential tgt = makeClient().getInitialCredential(keytab, alice);
+    EXPECT_EQ(tgt.client, alice);
+
+    config = Config::parse(makeConfig({{"TEST.LOCAL", {unavailable.getPort()}}}));
+    String message = expectKerberosError([&] { makeClient().getInitialCredential(keytab, alice); }, ErrorCodes::NETWORK_ERROR);
+    EXPECT_NE(message.find("the service is unavailable"), String::npos) << message;
+}
+
+TEST_F(KerberosKDCClientTest, PassedDeadline)
+{
+    KDCTCPTransport transport(config);
+    String message = expectKerberosError([&] { transport.exchangeBefore("TEST.LOCAL", "request", clock_gettime_ns() - 1); }, ErrorCodes::SOCKET_TIMEOUT);
+    EXPECT_NE(message.find("Timeout exceeded"), String::npos) << message;
+    EXPECT_TRUE(realm.requests.empty());
+}
+
+TEST_F(KerberosKDCClientTest, LifetimeOverflow)
+{
+    InitialCredentialOptions options;
+    options.lifetime = std::numeric_limits<Int64>::max();
+    String message = expectKerberosError([&] { makeClient().getInitialCredential(keytab, alice, options); });
+    EXPECT_NE(message.find("too long"), String::npos) << message;
+    EXPECT_TRUE(realm.requests.empty());
+}
+
+TEST(KerberosKDCClient, HostWithTrailingDot)
+{
+    auto config = Config::parse("[domain_realm]\n .example.com = EXAMPLE.COM\n");
+    PrincipalName name = makeHostBasedServicePrincipal(*config, "kafka", "Broker.Example.Com.");
+    EXPECT_EQ(name.toString(), "kafka/broker.example.com@EXAMPLE.COM");
+}
+
+TEST_F(KerberosKDCReferralTest, ReferralTicketIsCachedUnderRequestedName)
+{
+    createRealms(2);
+    trust(0, 1);
+    PrincipalName service = addService(1);
+    realms[0]->addReferral("svc/host", "R1");
+
+    std::filesystem::path directory = std::filesystem::temp_directory_path() / ("kerberos_referral_cache_test_" + std::to_string(getpid()));
+    std::filesystem::create_directories(directory);
+    String cache_name = "FILE:" + (directory / "ccache").string();
+    CredentialCacheContents contents;
+    contents.default_principal = alice;
+    contents.credentials.push_back(getTGT());
+    storeCredentialCache(cache_name, contents);
+
+    KDCClient client(config);
+    Credential first = getServiceTicketUsingCache(client, cache_name, withoutRealm(service));
+    EXPECT_EQ(first.server, service);
+    size_t requests = realms[0]->requests.size() + realms[1]->requests.size();
+
+    /// As MIT: the ticket of R1 is also stored as `svc/host@`, and found by that name.
+    auto stored = loadCredentialCache(cache_name);
+    ASSERT_TRUE(stored);
+    EXPECT_TRUE(stored->findCredential(withoutRealm(service)));
+    Credential second = getServiceTicketUsingCache(client, cache_name, withoutRealm(service));
+    EXPECT_EQ(second.session_key.value, first.session_key.value);
+    EXPECT_EQ(realms[0]->requests.size() + realms[1]->requests.size(), requests);
+    std::filesystem::remove_all(directory);
 }

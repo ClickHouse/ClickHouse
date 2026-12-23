@@ -210,7 +210,7 @@ protected:
 
     std::unique_ptr<SASLMechanism> makeMechanism(const String & host = "broker.test")
     {
-        return DB::Kafka::createGSSAPIMechanism(SASLGSSAPIConfig{}, host, [this] { return broker.issue(); });
+        return DB::Kafka::createGSSAPIMechanism(SASLGSSAPIConfig{}, host, [this] { return DB::Kafka::GSSAPITicket{broker.issue(), supportedEncryptionTypes()}; });
     }
 
     /// Runs the context establishment between the client and the broker.
@@ -309,7 +309,7 @@ TEST_F(KafkaClientSASLGSSAPI, HandshakeErrors)
 {
     /// The errors of the ticket acquisition name the broker and keep the Kerberos text.
     auto expired = DB::Kafka::createGSSAPIMechanism(
-        SASLGSSAPIConfig{}, "broker.test", []() -> Credential { throw DB::Exception(DB::ErrorCodes::KERBEROS_ERROR, "Ticket expired (test)"); });
+        SASLGSSAPIConfig{}, "broker.test", []() -> DB::Kafka::GSSAPITicket { throw DB::Exception(DB::ErrorCodes::KERBEROS_ERROR, "Ticket expired (test)"); });
     EXPECT_KAFKA_ERROR(expired->firstMessage(), ErrorKind::Connection, "GSSAPI handshake for kafka@broker.test failed: Ticket expired (test)");
 
     EXPECT_KAFKA_ERROR(makeMechanism("")->firstMessage(), ErrorKind::Config, "requires the broker host name");

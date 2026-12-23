@@ -2,6 +2,7 @@
 
 #include <Common/ErrnoException.h>
 #include <Common/Exception.h>
+#include <Common/Kerberos/FileLock.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 
 #include <IO/ReadBufferFromFile.h>
@@ -11,6 +12,7 @@
 
 #include <algorithm>
 #include <climits>
+#include <optional>
 
 #include <fcntl.h>
 #include <openssl/crypto.h>
@@ -22,7 +24,6 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
-    extern const int CANNOT_FCNTL;
     extern const int CANNOT_FSTAT;
     extern const int INCORRECT_DATA;
     extern const int TOO_LARGE_SIZE_COMPRESSED;
@@ -96,20 +97,7 @@ private:
 /// Waits for a shared lock, as MIT does: its keytab writers change the file in place under an exclusive lock.
 void lockForReading(int fd, const String & path)
 {
-    struct flock lock{};
-    lock.l_type = F_RDLCK;
-    lock.l_whence = SEEK_SET;
-#if defined(F_OFD_SETLKW)
-    /// Linux: a lock of the open file description, which another thread closing the same file cannot release.
-    constexpr int lock_command = F_OFD_SETLKW;
-#else
-    constexpr int lock_command = F_SETLKW;
-#endif
-    while (::fcntl(fd, lock_command, &lock) != 0)
-    {
-        if (errno != EINTR)
-            ErrnoException::throwFromPath(ErrorCodes::CANNOT_FCNTL, path, "Cannot lock keytab file {}", path);
-    }
+    lockWholeFile(fd, F_RDLCK, path, "keytab file");
 }
 
 String readFileWithLimit(const String & path)
@@ -117,6 +105,12 @@ String readFileWithLimit(const String & path)
     /// The C library would stop at a NUL byte and open another file.
     if (path.find('\0') != String::npos)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Keytab file name contains a NUL byte");
+
+    /// Without open file description locks, another thread that closes the same file would release our POSIX lock.
+    /// Two names of one file (links) are not serialised; then only an in-place writer could change the bytes we read.
+    std::optional<InProcessFileLock> process_lock;
+    if (!hasOpenFileDescriptionLocks())
+        process_lock.emplace(path);
 
     /// Without `O_NONBLOCK` the open of a FIFO would wait for a writer; the file type is checked right after.
     /// Symbolic links are followed, as in MIT: keytabs are often mounted as links, for example Kubernetes secrets.

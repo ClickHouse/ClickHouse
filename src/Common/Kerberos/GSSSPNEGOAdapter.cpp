@@ -45,8 +45,10 @@ NegotiateAcceptor::NegotiateAcceptor(
     std::shared_ptr<const Keytab> keytab,
     std::optional<PrincipalName> acceptor_principal,
     UInt32 clock_skew,
-    std::shared_ptr<GSSReplayCache> replay_cache)
-    : context(std::make_unique<GSSKerberosAcceptor>(std::move(keytab), std::move(acceptor_principal), clock_skew, std::move(replay_cache)))
+    std::shared_ptr<GSSReplayCache> replay_cache,
+    VectorWithMemoryTracking<Int32> permitted_encryption_types)
+    : context(std::make_unique<GSSKerberosAcceptor>(
+          std::move(keytab), std::move(acceptor_principal), clock_skew, std::move(replay_cache), std::move(permitted_encryption_types)))
     , mechanism(*context)
     , spnego(mechanism)
 {

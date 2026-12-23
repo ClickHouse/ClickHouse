@@ -67,7 +67,7 @@ void kerberosInitImpl(const String & keytab_file, const String & principal_name,
 
     const auto config = Kerberos::Config::load();
 
-    const String cache = Kerberos::resolveCredentialCacheName(cache_name, config->getDefaultCredentialCacheName());
+    const String cache = Kerberos::resolveCredentialCacheName(cache_name, *config);
     LOG_TRACE(log, "Using cache: {}", cache);
 
     Kerberos::PrincipalName principal = Kerberos::PrincipalName::parse(principal_name);

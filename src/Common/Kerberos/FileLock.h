@@ -1,0 +1,45 @@
+#pragma once
+
+#include <base/types.h>
+
+#include <string_view>
+
+/// Locking of the files that MIT Kerberos tools share with us: credential caches and keytabs.
+namespace DB::Kerberos
+{
+
+/// Whether `lockWholeFile` takes open file description locks (Linux). They belong to the descriptor, so threads of one
+/// process exclude each other. Elsewhere (macOS, FreeBSD) the lock is a POSIX record lock, which belongs to the process:
+/// a second lock of the same process replaces the first one instead of waiting, and closing any descriptor of the file
+/// in any thread releases it. Callers then hold `InProcessFileLock` from the open of the file to the close.
+bool hasOpenFileDescriptionLocks();
+
+/// Waits for an `fcntl` lock of the whole file, `F_RDLCK` or `F_WRLCK`, the same kind of lock as MIT takes, so that
+/// MIT processes and we exclude each other. Throws `CANNOT_FCNTL`. `what` names the file in the message.
+void lockWholeFile(int fd, short type, const String & path, std::string_view what);
+
+/// Serialises the users of one path inside this process, from construction to destruction.
+/// The mutexes are created on demand and removed when their last user is gone.
+class InProcessFileLock
+{
+public:
+    explicit InProcessFileLock(const String & path_);
+    ~InProcessFileLock();
+
+    InProcessFileLock(const InProcessFileLock &) = delete;
+    InProcessFileLock & operator=(const InProcessFileLock &) = delete;
+
+    /// The mutex of a path, an implementation detail.
+    struct Entry;
+
+private:
+    String path;
+    Entry * entry = nullptr;
+};
+
+/// Follows the symbolic links of the last component of `path` (at most 40), so that the lock, the read and the rename
+/// of a credential cache all refer to the target. A missing target ends the resolution: its path is returned.
+/// A relative link target is relative to the directory of the link. Throws for a loop or an unreadable link.
+String resolveSymbolicLinks(const String & path);
+
+}

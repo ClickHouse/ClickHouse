@@ -47,7 +47,8 @@ public:
         std::shared_ptr<const Keytab> keytab,
         std::optional<PrincipalName> acceptor_principal,
         UInt32 clock_skew,
-        std::shared_ptr<GSSReplayCache> replay_cache);
+        std::shared_ptr<GSSReplayCache> replay_cache,
+        VectorWithMemoryTracking<Int32> permitted_encryption_types = supportedEncryptionTypes());
     ~NegotiateAcceptor();
 
     NegotiateAcceptor(const NegotiateAcceptor &) = delete;

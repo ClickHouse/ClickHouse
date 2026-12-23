@@ -209,6 +209,11 @@ constexpr Int64 MAX_GENERALIZED_TIME = 253402300799;
 
 String objectIdentifierToString(std::string_view encoded)
 {
+    /// The OIDs in use have at most a few dozen bytes; a long one from a peer is not copied into messages and logs.
+    constexpr size_t max_formatted_size = 64;
+    if (encoded.size() > max_formatted_size)
+        return fmt::format("(an object identifier of {} bytes)", encoded.size());
+
     String result;
     bool first = true;
     decodeObjectIdentifier(encoded, "OBJECT IDENTIFIER", [&](UInt64 arc)

@@ -33,6 +33,8 @@ struct ServiceTicket
 
 /// Every reply is checked before it is used: it must decrypt with our key, its nonce, client and server must be the
 /// ones of the request, the session key must be of a requested and supported type, and its times must be sane.
+/// Each of `getInitialCredential`, `renewCredential` and `getServiceTicket` gives up after
+/// `KDC_OPERATION_TIMEOUT_SECONDS` in total, over all its requests, KDCs and addresses.
 /// Thread safe: holds no mutable state.
 class KDCClient
 {
@@ -64,19 +66,38 @@ private:
 };
 
 /// `service/host`, the principal of a host based service name (`service@host` of GSS-API), with the realm of the host
-/// in `[domain_realm]`, or an empty realm (follow referrals) if there is none. The host is lowercased, not canonicalized.
+/// in `[domain_realm]`, or an empty realm (follow referrals) if there is none. The host is lowercased, not canonicalized;
+/// a trailing dot is removed.
 PrincipalName makeHostBasedServicePrincipal(const Config & config, std::string_view service, std::string_view host);
+
+enum class CachedServiceTicket : UInt8
+{
+    /// A valid ticket of the cache is used.
+    Reuse,
+    /// A new ticket is obtained and replaces the one of the cache, for example after the server refused it.
+    Replace,
+};
 
 /// A service ticket through a credential cache, as a GSS-API initiator gets it:
 /// a valid ticket for `service` in the cache is returned as is; otherwise the ticket granting ticket of the default
 /// principal of the cache is used for a TGS exchange, and the new tickets are stored in the cache.
+/// A service without a realm is asked from the realm of the client, and referrals are followed. A cached ticket matches
+/// by the full name: `service@REALM` for a service with a realm; for one without, `service@CLIENT_REALM`, or `service@`
+/// (the empty realm), under which a ticket that came through referrals from another realm is stored too, as MIT does.
 /// If `client` is given, it must be the default principal of the cache. An expired ticket granting ticket
-/// throws `Ticket expired` without contacting the KDC. Errors of reading or writing the cache propagate.
+/// throws `Ticket expired` without contacting the KDC. Errors of reading the cache propagate. If the cache cannot be
+/// written (no permission, read-only file system), the ticket is used anyway: a warning is logged once per cache and the
+/// tickets are kept in this process, so that later calls find them. Other errors of writing the cache propagate.
 Credential getServiceTicketUsingCache(
-    const KDCClient & kdc_client, const String & cache_name, const PrincipalName & service, const PrincipalName * client = nullptr);
+    const KDCClient & kdc_client,
+    const String & cache_name,
+    const PrincipalName & service,
+    const PrincipalName * client = nullptr,
+    CachedServiceTicket cached_service_ticket = CachedServiceTicket::Reuse);
 
-/// A credential that can be used now: it has started (within the clock skew) and has not ended,
-/// it is not marked invalid, and its session key is of a supported type.
-bool isCredentialUsable(const Credential & credential, Int64 now, Int64 clock_skew);
+/// A credential that can be used now: it has started (within the clock skew) and has not ended, it is not marked
+/// invalid, it is not a user to user ticket, and its session key is of a type of `permitted` (`permitted_enctypes`).
+bool isCredentialUsable(
+    const Credential & credential, Int64 now, Int64 clock_skew, const VectorWithMemoryTracking<Int32> & permitted = supportedEncryptionTypes());
 
 }

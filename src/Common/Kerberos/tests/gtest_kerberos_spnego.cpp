@@ -956,3 +956,16 @@ TEST(KerberosSPNEGO, MechanismFailure)
         [&] { acceptor.processToken(negTokenInit({.mechanisms = {OID::KRB5}, .mech_token = FAKE_AP_REQ})); }, "unexpected token");
     expectKerberosError([&] { acceptor.processToken(negTokenResp({}, FAKE_AP_REQ, {})); }, "already failed");
 }
+
+TEST(KerberosSPNEGO, InitialTokenCheckWithoutKeytab)
+{
+    /// The tokens of real initiators pass: SPNEGO and plain Kerberos.
+    checkInitialNegotiateToken(MIT_INIT_TOKEN);
+    checkInitialNegotiateToken(RAW_AP_REQ);
+    expectKerberosError([] { checkInitialNegotiateToken(""); }, "the initial token is empty");
+    expectKerberosError([] { checkInitialNegotiateToken(NTLM_NEGOTIATE); }, "NTLM is not supported");
+    expectKerberosError([] { checkInitialNegotiateToken("garbage"); }, "");
+    /// Another mechanism, and a long OID that is not copied into the message.
+    expectKerberosError([] { checkInitialNegotiateToken(framed(unhexString("2b06010401823702020a"), "x")); }, "NTLM");
+    expectKerberosError([] { checkInitialNegotiateToken(framed(String(100, '\x01'), "x")); }, "an object identifier of 100 bytes");
+}

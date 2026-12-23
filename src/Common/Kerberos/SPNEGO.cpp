@@ -180,6 +180,20 @@ String SPNEGOAcceptor::processToken(std::string_view token)
     throw Exception(ErrorCodes::KERBEROS_ERROR, "SPNEGO: unexpected state");
 }
 
+void checkInitialNegotiateToken(std::string_view token)
+{
+    if (token.empty())
+        throw Exception(ErrorCodes::KERBEROS_ERROR, "SPNEGO: the initial token is empty");
+    if (token.starts_with(NTLMSSP_SIGNATURE))
+        throwNTLMNotSupported();
+
+    Framing framing = parseFraming(token, "the initial GSS-API token");
+    if (!isKerberosMechanism(framing.mechanism) && framing.mechanism != ASN1::ObjectIdentifier::SPNEGO)
+        throw Exception(ErrorCodes::KERBEROS_ERROR,
+            "The initial GSS-API token is for the mechanism {}, but only SPNEGO and Kerberos 5 are supported",
+            describeMechanism(framing.mechanism));
+}
+
 String SPNEGOAcceptor::processInitialToken(std::string_view token)
 {
     if (token.empty())

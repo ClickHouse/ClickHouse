@@ -2,8 +2,10 @@
 
 #include <Common/Exception.h>
 
+#include <algorithm>
 #include <array>
 #include <chrono>
+#include <limits>
 #include <mutex>
 
 namespace DB
@@ -85,6 +87,9 @@ void appendQuoted(String & result, std::string_view text)
 
 std::mutex time_source_mutex;
 std::function<Time()> time_source;
+
+std::mutex unique_time_mutex;
+Int64 last_unique_microseconds = std::numeric_limits<Int64>::min();
 
 }
 
@@ -212,10 +217,40 @@ Time currentTime()
     return Time{microseconds / 1000000, static_cast<Int32>(microseconds % 1000000)};
 }
 
+VectorWithMemoryTracking<Int32> supportedEncryptionTypes()
+{
+    return {
+        static_cast<Int32>(EncryptionType::AES256_CTS_HMAC_SHA1_96),
+        static_cast<Int32>(EncryptionType::AES128_CTS_HMAC_SHA1_96),
+        static_cast<Int32>(EncryptionType::AES256_CTS_HMAC_SHA384_192),
+        static_cast<Int32>(EncryptionType::AES128_CTS_HMAC_SHA256_128),
+    };
+}
+
+bool isPermittedEncryptionType(Int32 type, const VectorWithMemoryTracking<Int32> & permitted)
+{
+    return isSupportedEncryptionType(type) && std::find(permitted.begin(), permitted.end(), type) != permitted.end();
+}
+
+Time uniqueCurrentTime()
+{
+    const Time now = currentTime();
+    Int64 microseconds = now.seconds * 1000000 + now.microseconds;
+    std::lock_guard lock(unique_time_mutex);
+    if (microseconds <= last_unique_microseconds && last_unique_microseconds - microseconds < 1000000)
+        microseconds = last_unique_microseconds + 1;
+    last_unique_microseconds = microseconds;
+    return Time{microseconds / 1000000, static_cast<Int32>(microseconds % 1000000)};
+}
+
 void setTimeSourceForTests(std::function<Time()> source)
 {
-    std::lock_guard lock(time_source_mutex);
-    time_source = std::move(source);
+    {
+        std::lock_guard lock(time_source_mutex);
+        time_source = std::move(source);
+    }
+    std::lock_guard lock(unique_time_mutex);
+    last_unique_microseconds = std::numeric_limits<Int64>::min();
 }
 
 }

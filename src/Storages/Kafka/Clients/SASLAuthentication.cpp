@@ -357,10 +357,10 @@ private:
 
 /// The service ticket for `service/broker_host` from the default credential cache, as a GSS-API initiator gets it.
 /// The cache is filled by `kerberosInit` or by the tools of the OS (`kinit`).
-Kerberos::Credential getServiceTicketFromCache(const SASLGSSAPIConfig & config, const String & broker_host)
+GSSAPITicket getServiceTicketFromCache(const SASLGSSAPIConfig & config, const String & broker_host)
 {
     const auto kerberos_config = Kerberos::Config::load();
-    const String cache = Kerberos::resolveCredentialCacheName("", kerberos_config->getDefaultCredentialCacheName());
+    const String cache = Kerberos::resolveCredentialCacheName("", *kerberos_config);
     /// The realm of the host comes from `[domain_realm]`; without an entry the KDC of the client's realm is asked and
     /// its referrals are followed.
     const Kerberos::PrincipalName service = Kerberos::makeHostBasedServicePrincipal(*kerberos_config, config.service_name, broker_host);
@@ -373,7 +373,10 @@ Kerberos::Credential getServiceTicketFromCache(const SASLGSSAPIConfig & config, 
             client->realm = kerberos_config->getDefaultRealm();
     }
     const Kerberos::KDCClient kdc_client(kerberos_config);
-    return Kerberos::getServiceTicketUsingCache(kdc_client, cache, service, client ? &*client : nullptr);
+    return GSSAPITicket{
+        .credential = Kerberos::getServiceTicketUsingCache(kdc_client, cache, service, client ? &*client : nullptr),
+        .permitted_encryption_types = kerberos_config->getPermittedEncryptionTypes(),
+    };
 }
 
 /// GSSAPI/Kerberos (RFC 4752) over SASLHandshake/SASLAuthenticate:
@@ -402,7 +405,9 @@ public:
             throw Exception(ErrorKind::Protocol, "The GSSAPI exchange with {}@{} has already started", config.service_name, broker_host);
         return translateErrors("handshake", [&]
         {
-            context.emplace(get_ticket(), Kerberos::GSSFlag::MUTUAL | Kerberos::GSSFlag::SEQUENCE);
+            GSSAPITicket ticket = get_ticket();
+            context.emplace(
+                std::move(ticket.credential), Kerberos::GSSFlag::MUTUAL | Kerberos::GSSFlag::SEQUENCE, std::move(ticket.permitted_encryption_types));
             return step({});
         });
     }

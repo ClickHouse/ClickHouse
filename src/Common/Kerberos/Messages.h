@@ -39,6 +39,8 @@ namespace PreauthenticationType
     constexpr Int32 TGS_REQ = 1;
     constexpr Int32 ENC_TIMESTAMP = 2;
     constexpr Int32 ETYPE_INFO2 = 19;
+    /// RFC 6113: an opaque value of the KDC that the client returns in its next request.
+    constexpr Int32 FX_COOKIE = 133;
 }
 
 /// KDC options (RFC 4120, section 5.4.1) as a 32-bit value, bit 0 is the most significant bit.
@@ -87,6 +89,7 @@ namespace ErrorCode
     constexpr Int32 KDC_ERR_PREAUTH_FAILED = 24;
     constexpr Int32 KDC_ERR_PREAUTH_REQUIRED = 25;
     constexpr Int32 KDC_ERR_SERVER_NOMATCH = 26;
+    constexpr Int32 KDC_ERR_SVC_UNAVAILABLE = 29;
     constexpr Int32 KRB_AP_ERR_BAD_INTEGRITY = 31;
     constexpr Int32 KRB_AP_ERR_TKT_EXPIRED = 32;
     constexpr Int32 KRB_AP_ERR_TKT_NYV = 33;

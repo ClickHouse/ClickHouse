@@ -46,7 +46,7 @@ Kerberos::PrincipalName parseClientPrincipal(const Kerberos::Config & config, co
 /// `hadoop.security.kerberos.ticket.cache.path`, else `KRB5CCNAME`, else `default_ccache_name` of `krb5.conf`, as MIT.
 String resolveCacheName(const Kerberos::Config & config, const String & ticket_cache_path)
 {
-    return Kerberos::resolveCredentialCacheName(ticket_cache_path, config.getDefaultCredentialCacheName());
+    return Kerberos::resolveCredentialCacheName(ticket_cache_path, config);
 }
 
 }
@@ -102,7 +102,11 @@ String GSSAPIClient::evaluate(std::string_view challenge)
 }
 
 std::unique_ptr<Kerberos::GSSKerberosInitiator> createGSSAPIInitiator(
-    const String & protocol, const String & server_id, const Credentials & credentials, const String & expected_principal)
+    const String & protocol,
+    const String & server_id,
+    const Credentials & credentials,
+    const String & expected_principal,
+    bool replace_cached_ticket)
 {
     const auto config = Kerberos::Config::load();
 
@@ -119,9 +123,13 @@ std::unique_ptr<Kerberos::GSSKerberosInitiator> createGSSAPIInitiator(
         client = parseClientPrincipal(*config, credentials.kerberos_principal);
 
     const Kerberos::KDCClient kdc_client(config);
-    Kerberos::Credential ticket
-        = Kerberos::getServiceTicketUsingCache(kdc_client, resolveCacheName(*config, credentials.kerberos_ticket_cache_path), target, client ? &*client : nullptr);
-    return std::make_unique<Kerberos::GSSKerberosInitiator>(std::move(ticket), getGSSAPIRequestFlags());
+    Kerberos::Credential ticket = Kerberos::getServiceTicketUsingCache(
+        kdc_client,
+        resolveCacheName(*config, credentials.kerberos_ticket_cache_path),
+        target,
+        client ? &*client : nullptr,
+        replace_cached_ticket ? Kerberos::CachedServiceTicket::Replace : Kerberos::CachedServiceTicket::Reuse);
+    return std::make_unique<Kerberos::GSSKerberosInitiator>(std::move(ticket), getGSSAPIRequestFlags(), config->getPermittedEncryptionTypes());
 }
 
 String getKerberosPrincipalFromCache(const String & principal, const String & ticket_cache_path)

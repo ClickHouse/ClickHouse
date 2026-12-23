@@ -69,7 +69,10 @@ public:
     /// `credential` is the service ticket of the target with its session key. Throws for other flags than the allowed ones.
     /// The first `step` (with an empty token) returns the AP-REQ token. With `MUTUAL` the second `step` takes the AP-REP
     /// token and returns nothing; without it the context is complete after the first step.
-    GSSKerberosInitiator(Credential credential_, UInt32 requested_flags);
+    /// The ticket, its session key and the subkey of the acceptor must have a type of `permitted_encryption_types_`
+    /// (`permitted_enctypes` of `krb5.conf`). User to user tickets are refused.
+    GSSKerberosInitiator(
+        Credential credential_, UInt32 requested_flags, VectorWithMemoryTracking<Int32> permitted_encryption_types_ = supportedEncryptionTypes());
     ~GSSKerberosInitiator() override;
 
     const PrincipalName & getServerPrincipal() const { return credential.server; }
@@ -80,6 +83,7 @@ private:
     void processReply(std::string_view input_token);
 
     Credential credential;
+    VectorWithMemoryTracking<Int32> permitted_encryption_types;
     /// Our subkey, sent in the authenticator.
     EncryptionKey subkey;
     UInt32 initial_sequence_number = 0;
@@ -97,11 +101,14 @@ public:
     /// Without `acceptor_principal_`, a ticket for any principal that has a key in the keytab is accepted (as MIT does
     /// without acceptor credentials). An acceptor principal without realm matches tickets of every realm.
     /// `replay_cache_` is usually `GSSReplayCache::getProcessWide`.
+    /// The ticket, its session key and the subkey of the initiator must have a type of `permitted_encryption_types_`
+    /// (`permitted_enctypes` of `krb5.conf`), as MIT checks.
     GSSKerberosAcceptor(
         std::shared_ptr<const Keytab> keytab_,
         std::optional<PrincipalName> acceptor_principal_,
         UInt32 clock_skew_,
-        std::shared_ptr<GSSReplayCache> replay_cache_);
+        std::shared_ptr<GSSReplayCache> replay_cache_,
+        VectorWithMemoryTracking<Int32> permitted_encryption_types_ = supportedEncryptionTypes());
     ~GSSKerberosAcceptor() override;
 
     /// The principal of the keytab key that decrypted the ticket. Throws if the context is not complete.
@@ -117,6 +124,7 @@ private:
     std::optional<PrincipalName> acceptor_principal;
     UInt32 clock_skew;
     std::shared_ptr<GSSReplayCache> replay_cache;
+    VectorWithMemoryTracking<Int32> permitted_encryption_types;
 
     PrincipalName server;
     Int64 ticket_end_time = 0;

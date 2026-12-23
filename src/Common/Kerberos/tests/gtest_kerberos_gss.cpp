@@ -667,6 +667,8 @@ TEST_F(KerberosGSS, MutualAuthenticationChecks)
     /// An AP-REP without a sequence number, and one with an unsupported subkey.
     for (bool bad_subkey : {false, true})
     {
+        /// Resets the uniqueness of the authenticator time, so that the authenticator has exactly the time of the clock.
+        setTime(NOW, NOW_MICROSECONDS);
         GSSKerberosInitiator initiator(credential, GSSFlag::MUTUAL);
         initiator.step("");
         EncAPReplyPart part;
@@ -684,6 +686,7 @@ TEST_F(KerberosGSS, MutualAuthenticationChecks)
     }
     /// The AP-REP of an acceptor that was given another authenticator.
     {
+        setTime(NOW, NOW_MICROSECONDS);
         GSSKerberosInitiator first(credential, GSSFlag::MUTUAL);
         first.step("");
         setTime(NOW, NOW_MICROSECONDS + 1);
@@ -1543,4 +1546,118 @@ TEST_F(KerberosGSS, InteropWithMITTestBed)
         ASSERT_NE(credential, nullptr);
         EXPECT_KERBEROS_ERROR(GSSKerberosInitiator(*credential, GSSFlag::MUTUAL).step(""), "unsupported encryption type " + expected);
     }
+}
+
+TEST_F(KerberosGSS, PermittedEncryptionTypes)
+{
+    const Int32 aes128 = static_cast<Int32>(EncryptionType::AES128_CTS_HMAC_SHA1_96);
+    const Int32 aes256_sha384 = static_cast<Int32>(EncryptionType::AES256_CTS_HMAC_SHA384_192);
+    const VectorWithMemoryTracking<Int32> only_sha384{aes256_sha384};
+    auto acceptor_permitting = [&](const TestKDC & kdc, const VectorWithMemoryTracking<Int32> & permitted)
+    {
+        return GSSKerberosAcceptor(kdc.keytab(), {}, GSSKerberosAcceptor::DEFAULT_CLOCK_SKEW, replay_cache, permitted);
+    };
+
+    /// A ticket of a type that is not permitted.
+    {
+        TestKDC kdc(aes128);
+        String request = GSSKerberosInitiator(kdc.issue(), GSSFlag::MUTUAL).step("");
+        auto acceptor = acceptor_permitting(kdc, only_sha384);
+        EXPECT_KERBEROS_ERROR(acceptor.step(request), "is encrypted with aes128-cts-hmac-sha1-96, which `permitted_enctypes` does not permit");
+    }
+    /// A permitted ticket with a session key of a type that is not permitted.
+    {
+        TestKDC kdc(aes256_sha384, aes128);
+        String request = GSSKerberosInitiator(kdc.issue(), GSSFlag::MUTUAL).step("");
+        auto acceptor = acceptor_permitting(kdc, only_sha384);
+        EXPECT_KERBEROS_ERROR(acceptor.step(request), "session key of the ticket for HTTP/host.test@TEST.REALM has the encryption type aes128");
+    }
+    /// The same for the initiator: the session key, and the ticket.
+    {
+        TestKDC kdc(aes256_sha384, aes128);
+        EXPECT_KERBEROS_ERROR(GSSKerberosInitiator(kdc.issue(), GSSFlag::MUTUAL, only_sha384).step(""), "`permitted_enctypes` does not permit");
+        TestKDC other(aes128, aes256_sha384);
+        EXPECT_KERBEROS_ERROR(GSSKerberosInitiator(other.issue(), GSSFlag::MUTUAL, only_sha384).step(""), "`permitted_enctypes` does not permit");
+    }
+    /// All of the same permitted type works.
+    {
+        TestKDC kdc(aes256_sha384);
+        GSSKerberosInitiator initiator(kdc.issue(), GSSFlag::MUTUAL, only_sha384);
+        auto acceptor = acceptor_permitting(kdc, only_sha384);
+        establish(initiator, acceptor);
+    }
+}
+
+TEST_F(KerberosGSS, UserToUserTicketRefusedByInitiator)
+{
+    TestKDC kdc(static_cast<Int32>(EncryptionType::AES256_CTS_HMAC_SHA1_96));
+    Credential credential = kdc.issue();
+    credential.is_user_to_user = true;
+    EXPECT_KERBEROS_ERROR(GSSKerberosInitiator(credential, GSSFlag::MUTUAL).step(""), "user to user ticket");
+}
+
+TEST_F(KerberosGSS, ContextsOfOneTicketDoNotShareReplies)
+{
+    /// The clock does not move: the authenticators still get different times.
+    TestKDC kdc(static_cast<Int32>(EncryptionType::AES256_CTS_HMAC_SHA1_96));
+    Credential credential = kdc.issue();
+    GSSKerberosInitiator first(credential, GSSFlag::MUTUAL);
+    GSSKerberosInitiator second(credential, GSSFlag::MUTUAL);
+    String first_request = first.step("");
+    String second_request = second.step("");
+    String second_reply = makeAcceptor(kdc)->step(second_request);
+    EXPECT_KERBEROS_ERROR(first.step(second_reply), "Mutual authentication failed");
+    String first_reply = makeAcceptor(kdc)->step(first_request);
+    EXPECT_KERBEROS_ERROR(second.step(first_reply), "Mutual authentication failed");
+}
+
+TEST_F(KerberosGSS, TicketEndingBeforeItStarts)
+{
+    TestKDC kdc(static_cast<Int32>(EncryptionType::AES128_CTS_HMAC_SHA1_96));
+    Credential credential = kdc.issue(NOW + 200, NOW - 200);
+    /// The initiator refuses an ended credential itself, so present it as valid to the initiator.
+    credential.end_time = 0;
+    String request = GSSKerberosInitiator(credential, GSSFlag::MUTUAL).step("");
+    EXPECT_KERBEROS_ERROR(makeAcceptor(kdc)->step(request), "before it starts");
+}
+
+TEST_F(KerberosGSS, ReplyWithAnotherMechanismOID)
+{
+    TestKDC kdc(static_cast<Int32>(EncryptionType::AES128_CTS_HMAC_SHA1_96));
+    GSSKerberosInitiator initiator(kdc.issue(), GSSFlag::MUTUAL);
+    String reply = makeAcceptor(kdc)->step(initiator.step(""));
+    const KerberosToken parsed = parseKerberosToken(reply);
+    String reframed = frameKerberosToken(ASN1::ObjectIdentifier::KERBEROS_5_MICROSOFT, parsed.token_id, parsed.message);
+    EXPECT_KERBEROS_ERROR(initiator.step(reframed), "another mechanism OID");
+}
+
+TEST_F(KerberosGSS, ReplayCacheRemovesInExpiryOrder)
+{
+    GSSReplayCache cache(4);
+    /// Recorded out of the order of their expiry.
+    cache.record("late", NOW + 100, 300, NOW);
+    cache.record("early", NOW - 100, 300, NOW);
+    cache.record("middle", NOW, 300, NOW);
+    cache.record("last", NOW + 200, 300, NOW);
+    EXPECT_KERBEROS_ERROR(cache.record("full", NOW, 300, NOW), "replay cache is full");
+    /// Only `early` (ends at NOW + 200) has expired at NOW + 201.
+    cache.record("new", NOW + 201, 300, NOW + 201);
+    EXPECT_EQ(cache.size(), 4u);
+    EXPECT_KERBEROS_ERROR(cache.record("middle", NOW, 300, NOW + 201), "Request is a replay");
+    /// At NOW + 501 only `new`, which ends then, is left of the old entries.
+    cache.record("newer", NOW + 501, 300, NOW + 501);
+    EXPECT_EQ(cache.size(), 2u);
+}
+
+TEST_F(KerberosGSS, ReplayCacheRefusesWhatItCannotCheck)
+{
+    GSSReplayCache cache;
+    cache.record("a", NOW, 300, NOW);
+    /// A later call removed `a`, which ended at NOW + 300.
+    cache.record("b", NOW + 301, 300, NOW + 301);
+    EXPECT_EQ(cache.size(), 1u);
+    /// A caller that checked the skew of `a` at NOW + 300 and stalled must not get it accepted again.
+    EXPECT_KERBEROS_ERROR(cache.record("a", NOW, 300, NOW + 300), "too old to check for a replay");
+    /// Also after the clock went back.
+    EXPECT_KERBEROS_ERROR(cache.record("c", NOW, 300, NOW), "too old to check for a replay");
 }

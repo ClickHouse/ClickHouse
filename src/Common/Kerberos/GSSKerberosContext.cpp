@@ -44,12 +44,45 @@ UInt32 randomSequenceNumber()
     return unalignedLoadBigEndian<UInt32>(bytes.data()) & 0x3FFFFFFF;
 }
 
-/// Throws with a message that names the type if the key is of an unsupported type or has the wrong length.
-void checkKeyOf(const EncryptionKey & key, std::string_view what)
+/// Throws with a message that names the type if the key is of an unsupported or not permitted type or has the wrong length.
+void checkKeyOf(const EncryptionKey & key, std::string_view what, const VectorWithMemoryTracking<Int32> & permitted)
 {
     if (!isSupportedEncryptionType(key.type))
         throw Exception(ErrorCodes::KERBEROS_ERROR, "The {} has the unsupported encryption type {}", what, encryptionTypeName(key.type));
+    if (!isPermittedEncryptionType(key.type, permitted))
+        throw Exception(
+            ErrorCodes::KERBEROS_ERROR,
+            "The {} has the encryption type {}, which `permitted_enctypes` does not permit",
+            what,
+            encryptionTypeName(key.type));
     checkKey(key);
+}
+
+void checkTicketEncryptionType(Int32 type, const String & server_name, const VectorWithMemoryTracking<Int32> & permitted)
+{
+    if (!isSupportedEncryptionType(type))
+        throw Exception(
+            ErrorCodes::KERBEROS_ERROR,
+            "The ticket for {} is encrypted with the unsupported encryption type {}",
+            server_name,
+            encryptionTypeName(type));
+    if (!isPermittedEncryptionType(type, permitted))
+        throw Exception(
+            ErrorCodes::KERBEROS_ERROR,
+            "The ticket for {} is encrypted with {}, which `permitted_enctypes` does not permit",
+            server_name,
+            encryptionTypeName(type));
+}
+
+/// The text of a `KRB-ERROR` comes from the peer; a long one is cut for the message.
+String peerText(const std::optional<String> & text)
+{
+    constexpr size_t max_size = 256;
+    if (!text)
+        return {};
+    if (text->size() <= max_size)
+        return fmt::format(": {}", *text);
+    return fmt::format(": {}... ({} bytes)", std::string_view(*text).substr(0, max_size), text->size());
 }
 
 }
@@ -114,8 +147,10 @@ void GSSKerberosContext::establish(GSSMessageProtection::Parameters parameters)
     complete = true;
 }
 
-GSSKerberosInitiator::GSSKerberosInitiator(Credential credential_, UInt32 requested_flags)
+GSSKerberosInitiator::GSSKerberosInitiator(
+    Credential credential_, UInt32 requested_flags, VectorWithMemoryTracking<Int32> permitted_encryption_types_)
     : credential(std::move(credential_))
+    , permitted_encryption_types(std::move(permitted_encryption_types_))
 {
     if (requested_flags & ~ALLOWED_REQUEST_FLAGS)
         throw Exception(
@@ -147,16 +182,13 @@ String GSSKerberosInitiator::makeRequest(std::string_view input_token)
         throw Exception(ErrorCodes::KERBEROS_ERROR, "The first step of a GSS-API initiator takes no token");
 
     const String server_name = credential.server.toString();
-    checkKeyOf(credential.session_key, fmt::format("session key of the ticket for {}", server_name));
+    if (credential.is_user_to_user)
+        throw Exception(ErrorCodes::KERBEROS_ERROR, "The ticket for {} is a user to user ticket, which is not supported", server_name);
+    checkKeyOf(credential.session_key, fmt::format("session key of the ticket for {}", server_name), permitted_encryption_types);
     const Ticket ticket = decodeTicket(credential.ticket);
-    if (!isSupportedEncryptionType(ticket.encrypted_part.encryption_type))
-        throw Exception(
-            ErrorCodes::KERBEROS_ERROR,
-            "The ticket for {} is encrypted with the unsupported encryption type {}",
-            server_name,
-            encryptionTypeName(ticket.encrypted_part.encryption_type));
+    checkTicketEncryptionType(ticket.encrypted_part.encryption_type, server_name, permitted_encryption_types);
 
-    authenticator_time = currentTime();
+    authenticator_time = uniqueCurrentTime();
     if (credential.end_time != 0 && authenticator_time.seconds >= credential.end_time)
         throw Exception(
             ErrorCodes::KERBEROS_ERROR,
@@ -206,6 +238,9 @@ String GSSKerberosInitiator::makeRequest(std::string_view input_token)
 void GSSKerberosInitiator::processReply(std::string_view input_token)
 {
     const KerberosToken token = parseKerberosToken(input_token);
+    /// As MIT: the reply has the OID of our request.
+    if (token.mechanism != mechanism)
+        throw Exception(ErrorCodes::KERBEROS_ERROR, "The reply of the Kerberos acceptor has another mechanism OID than the request");
     if (token.token_id == GSSTokenId::KRB_ERROR)
     {
         const KRBError error = decodeKRBError(token.message);
@@ -215,7 +250,7 @@ void GSSKerberosInitiator::processReply(std::string_view input_token)
             credential.server.toString(),
             errorCodeText(error.error_code),
             error.error_code,
-            error.text ? fmt::format(": {}", *error.text) : String());
+            peerText(error.text));
     }
     if (token.token_id != GSSTokenId::AP_REP)
         throw Exception(ErrorCodes::KERBEROS_ERROR, "Expected an AP-REP token from the Kerberos acceptor, got token identifier 0x{:04x}", token.token_id);
@@ -247,7 +282,7 @@ void GSSKerberosInitiator::processReply(std::string_view input_token)
     parameters.is_initiator = true;
     if (reply.subkey)
     {
-        checkKeyOf(*reply.subkey, "acceptor subkey");
+        checkKeyOf(*reply.subkey, "acceptor subkey", permitted_encryption_types);
         parameters.key = *reply.subkey;
         parameters.key_is_acceptor_subkey = true;
     }
@@ -266,11 +301,13 @@ GSSKerberosAcceptor::GSSKerberosAcceptor(
     std::shared_ptr<const Keytab> keytab_,
     std::optional<PrincipalName> acceptor_principal_,
     UInt32 clock_skew_,
-    std::shared_ptr<GSSReplayCache> replay_cache_)
+    std::shared_ptr<GSSReplayCache> replay_cache_,
+    VectorWithMemoryTracking<Int32> permitted_encryption_types_)
     : keytab(std::move(keytab_))
     , acceptor_principal(std::move(acceptor_principal_))
     , clock_skew(clock_skew_)
     , replay_cache(std::move(replay_cache_))
+    , permitted_encryption_types(std::move(permitted_encryption_types_))
 {
     if (!keytab)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "A Kerberos acceptor needs a keytab");
@@ -312,12 +349,7 @@ String GSSKerberosAcceptor::stepImpl(std::string_view input_token)
     /// Find the service key by the name in the ticket, its encryption type and its key version.
     const PrincipalName & ticket_server = request.ticket.server;
     const Int32 ticket_type = request.ticket.encrypted_part.encryption_type;
-    if (!isSupportedEncryptionType(ticket_type))
-        throw Exception(
-            ErrorCodes::KERBEROS_ERROR,
-            "The ticket for {} is encrypted with the unsupported encryption type {}",
-            ticket_server.toString(),
-            encryptionTypeName(ticket_type));
+    checkTicketEncryptionType(ticket_type, ticket_server.toString(), permitted_encryption_types);
 
     PrincipalName key_principal = ticket_server;
     if (acceptor_principal)
@@ -353,7 +385,7 @@ String GSSKerberosAcceptor::stepImpl(std::string_view input_token)
     SCOPE_EXIT(wipe(ticket_plaintext));
     EncTicketPart ticket = decodeEncTicketPart(ticket_plaintext);
     SCOPE_EXIT(wipe(ticket.key.value));
-    checkKeyOf(ticket.key, fmt::format("session key of the ticket for {}", ticket_server.toString()));
+    checkKeyOf(ticket.key, fmt::format("session key of the ticket for {}", ticket_server.toString()), permitted_encryption_types);
 
     /// We never know the address of the peer, so address-bound tickets are refused rather than accepted unchecked.
     if (!ticket.addresses.empty())
@@ -393,6 +425,14 @@ String GSSKerberosAcceptor::stepImpl(std::string_view input_token)
     const Time now = currentTime();
     const Int64 skew = clock_skew;
     const Int64 start_time = ticket.start_time.value_or(ticket.auth_time);
+    /// The skew below would otherwise give a ticket that ends before it starts a window of validity.
+    if (ticket.end_time < start_time)
+        throw Exception(
+            ErrorCodes::KERBEROS_ERROR,
+            "{}: the ticket ends at {}, before it starts at {}",
+            errorCodeText(ErrorCode::KRB_AP_ERR_TKT_NYV),
+            ASN1::formatGeneralizedTime(ticket.end_time),
+            ASN1::formatGeneralizedTime(start_time));
     if (start_time - skew > now.seconds)
         throw Exception(
             ErrorCodes::KERBEROS_ERROR,
@@ -430,7 +470,7 @@ String GSSKerberosAcceptor::stepImpl(std::string_view input_token)
         throw Exception(ErrorCodes::KERBEROS_ERROR, "DCE style GSS-API contexts are not supported");
 
     if (authenticator.subkey)
-        checkKeyOf(*authenticator.subkey, "initiator subkey");
+        checkKeyOf(*authenticator.subkey, "initiator subkey", permitted_encryption_types);
     if (!authenticator.sequence_number)
         throw Exception(ErrorCodes::KERBEROS_ERROR, "The authenticator has no sequence number");
     const UInt32 initiator_sequence_number = *authenticator.sequence_number;

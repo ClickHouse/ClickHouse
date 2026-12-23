@@ -311,8 +311,13 @@ class GSSAPIMechanism : public SaslMechanism
 {
 public:
     /// The server is the configured `expected_principal`, so Kerberos authenticates exactly it.
-    GSSAPIMechanism(const String & protocol, const String & server_id, const Credentials & client_credentials, const String & expected_principal)
-        : client(createGSSAPIInitiator(protocol, server_id, client_credentials, expected_principal))
+    GSSAPIMechanism(
+        const String & protocol,
+        const String & server_id,
+        const Credentials & client_credentials,
+        const String & expected_principal,
+        bool replace_cached_ticket)
+        : client(createGSSAPIInitiator(protocol, server_id, client_credentials, expected_principal, replace_cached_ticket))
     {
     }
 
@@ -377,9 +382,11 @@ RPCResponse parseRPCResponseFrame(std::string_view frame)
 class RPCClient::Connection
 {
 public:
-    Connection(const Poco::Net::SocketAddress & address_, const RPCClient & client_)
+    /// `replace_cached_ticket_`: get a new service ticket instead of the one in the cache, which the server refused.
+    Connection(const Poco::Net::SocketAddress & address_, const RPCClient & client_, bool replace_cached_ticket_ = false)
         : address(address_)
         , client(client_)
+        , replace_cached_ticket(replace_cached_ticket_)
     {
         open();
         handshake();
@@ -518,8 +525,13 @@ private:
         sendSasl(SaslMessage{.state = SaslState::Negotiate, .token = {}, .auths = {}});
         std::unique_ptr<SaslMechanism> mechanism;
         String chosen_method;
-        while (true)
+        /// A server that keeps talking without finishing is refused; `GSSAPI` and `DIGEST-MD5` need a few rounds.
+        constexpr size_t max_rounds = 16;
+        for (size_t round = 0;; ++round)
         {
+            if (round >= max_rounds)
+                throw Exception(ErrorCodes::INCORRECT_DATA, "HDFS {} did not finish the SASL authentication in {} rounds",
+                    client.getAddress(), max_rounds);
             Response response = receiveResponse();
             if (response.error)
                 throw RemoteException(response.exception_class, response.error_message, fmt::format("HDFS {} authentication", client.getAddress()));
@@ -530,6 +542,9 @@ private:
             {
                 case SaslState::Negotiate:
                 {
+                    /// Each negotiation would ask the KDC for a ticket again.
+                    if (mechanism)
+                        throw Exception(ErrorCodes::INCORRECT_DATA, "HDFS {} sent the SASL negotiation twice", client.getAddress());
                     /// The first method offered by the server that the client can use, the same as in Hadoop.
                     /// See `SaslRpcClient.selectSaslClient`.
                     const SaslAuth * chosen = nullptr;
@@ -557,7 +572,7 @@ private:
                     {
 #if USE_SSL
                         mechanism = std::make_unique<GSSAPIMechanism>(chosen->protocol.value_or(""), chosen->server_id.value_or(""), client.credentials,
-                            client.getExpectedServerPrincipal(address.host()));
+                            client.getExpectedServerPrincipal(address.host()), replace_cached_ticket);
 #else
                         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Kerberos authentication to HDFS is disabled, because ClickHouse was built without SSL");
 #endif
@@ -612,6 +627,7 @@ private:
 
     Poco::Net::SocketAddress address;
     const RPCClient & client;
+    const bool replace_cached_ticket;
     Poco::Net::StreamSocket socket;
     std::unique_ptr<ReadBuffer> in;
     std::unique_ptr<WriteBuffer> out;
@@ -795,7 +811,9 @@ RPCClient::ConnectionPtr RPCClient::connect()
             {
                 try
                 {
-                    return std::make_unique<Connection>(address, *this);
+                    /// The first retry after a refused authentication gets a new service ticket: the server may have
+                    /// refused the cached one (for example after a change of its key). The later retries use that one.
+                    return std::make_unique<Connection>(address, *this, /* replace_cached_ticket_= */ authentication_attempt == 1);
                 }
                 catch (const Exception & e)
                 {

@@ -12,15 +12,11 @@
 
 #include <Storages/Kafka/Clients/ClientConfig.h>
 #include <Storages/Kafka/Clients/Types.h>
+#include <Common/Kerberos/Types.h>
 
 #include <functional>
 #include <memory>
 #include <optional>
-
-namespace DB::Kerberos
-{
-struct Credential;
-}
 
 namespace DB::Kafka
 {
@@ -58,8 +54,16 @@ void checkSASLMechanismSupported(const SASLConfig & config);
 /// Test hook: a fixed client nonce makes the SCRAM exchange deterministic.
 std::unique_ptr<SASLMechanism> createSCRAMMechanism(const SASLSCRAMConfig & config, String client_nonce);
 
-/// The service ticket of `<service>/<broker_host>` for a GSSAPI exchange, called by `firstMessage`.
-using GSSAPITicketProvider = std::function<Kerberos::Credential()>;
+/// The service ticket of `<service>/<broker_host>` for a GSSAPI exchange, and the encryption types that
+/// `permitted_enctypes` of `krb5.conf` allows for the ticket and the subkey of the broker.
+struct GSSAPITicket
+{
+    Kerberos::Credential credential;
+    VectorWithMemoryTracking<Int32> permitted_encryption_types;
+};
+
+/// Called by `firstMessage`.
+using GSSAPITicketProvider = std::function<GSSAPITicket()>;
 
 /// Test hook: GSSAPI with the ticket of `get_ticket` instead of the one of the default credential cache.
 /// Only in builds with SSL.
