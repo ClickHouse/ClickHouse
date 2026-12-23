@@ -847,7 +847,8 @@ size_t TemporaryDataBuffer::startNewBlock()
 
 std::unique_ptr<ReadBuffer> TemporaryDataBuffer::readFromPosition(size_t position, size_t until_position)
 {
-    auto in = readRaw();
+    /// Keep the buffer no larger than the part to read, to avoid memory overhead for a large amount of small parts.
+    auto in = readRaw(until_position ? std::min<size_t>(until_position - position, DBMS_DEFAULT_BUFFER_SIZE) : DBMS_DEFAULT_BUFFER_SIZE);
     if (until_position)
         in->setReadUntilPosition(until_position);
     in->seek(position, SEEK_SET);
