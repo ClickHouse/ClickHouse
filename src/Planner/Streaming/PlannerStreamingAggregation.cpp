@@ -11,18 +11,13 @@
 #include <Processors/Streaming/Aggregation/StreamingAggregationParams.h>
 
 #include <Interpreters/Context.h>
+#include <Interpreters/getEffectiveMaxThreads.h>
 
-#include <Core/Settings.h>
 #include <Core/Streaming/Settings.h>
 #include <Core/Streaming/StreamColumns.h>
 
 namespace DB
 {
-
-namespace Setting
-{
-    extern const SettingsMaxThreads max_threads;
-}
 
 namespace
 {
@@ -35,12 +30,12 @@ std::optional<NameAndTypePair> tryGetTimeAttributeOfWindow(const QueryNode & que
     return std::nullopt;
 }
 
-size_t getNumPartitions(const Names & keys, const Settings & settings)
+size_t getNumPartitions(const Names & keys, const Context & context)
 {
     if (keys.empty())
         return 1;
     else
-        return settings[Setting::max_threads];
+        return getEffectiveMaxThreads(context);
 }
 
 }
@@ -76,11 +71,11 @@ void addStreamingAggregationStep(
     auto & aggregation = expression_analysis_result.getAggregation();
     addExpressionStep(planner_context, query_plan, aggregation.before_aggregation_actions, {}, select_query_options, "Before GROUP BY", useful_sets, /*allow_in_to_join=*/ false);
 
-    const auto & settings = planner_context->getQueryContext()->getSettingsRef();
+    const auto query_context = planner_context->getQueryContext();
     const auto & header = query_plan.getCurrentHeader();
     const auto grid = tryGetPaneGrid(query_node);
-    const auto num_partitions = getNumPartitions(aggregation.aggregation_keys, settings);
-    auto params = StreamingAggregationParams::create(*header, aggregation.aggregation_keys, aggregation.aggregate_descriptions, settings);
+    const auto num_partitions = getNumPartitions(aggregation.aggregation_keys, *query_context);
+    auto params = StreamingAggregationParams::create(*header, aggregation.aggregation_keys, aggregation.aggregate_descriptions, query_context->getSettingsRef());
 
     query_plan.addStep(std::make_unique<WindowAggregationStep>(header, std::move(params), *grid, num_partitions));
 }
