@@ -69,11 +69,16 @@ wait_stale()
 }
 
 inner_table=""
+owner_user="owner_${CLICKHOUSE_DATABASE}"
+reader_user="reader_${CLICKHOUSE_DATABASE}"
 
 # Resume only the replicas paused by this test: other tests running on the same server can keep theirs paused.
 # The tables are dropped together with the database of the test.
 cleanup()
 {
+    # A user cannot be dropped while it is the definer of a view.
+    ${CLICKHOUSE_CLIENT} --query="DROP VIEW IF EXISTS definer_view_private_source, definer_view_replicated2" >/dev/null 2>&1 || true
+    ${CLICKHOUSE_CLIENT} --query="DROP USER IF EXISTS ${owner_user}, ${reader_user}" >/dev/null 2>&1 || true
     ${CLICKHOUSE_CLIENT} --query="SYSTEM START REPLICATION QUEUES replicated2" >/dev/null 2>&1 || true
     if [[ -n "${inner_table}" ]]; then
         ${CLICKHOUSE_CLIENT} --query="SYSTEM START REPLICATION QUEUES \`${inner_table}\`" >/dev/null 2>&1 || true
@@ -235,6 +240,52 @@ ${CLICKHOUSE_CLIENT} -n --query="
 
 expect_success "[local] distributed_mv_to_target" "${local_settings[@]}" --query="SELECT count() FROM distributed_mv_to_target"
 expect_success "[remote] distributed_mv_to_target" "${remote_settings[@]}" --query="SELECT count() FROM distributed_mv_to_target"
+
+# ── Scalar subquery returning an array ───────────────────────────────────────
+# Such a scalar is normally replaced with a lookup of its result, which does not keep the subquery.
+
+${CLICKHOUSE_CLIENT} -n --query="
+    CREATE VIEW view_array_scalar_replicated2 AS SELECT (SELECT groupArray(n) FROM replicated2) AS a;
+
+    CREATE TABLE distributed_view_array_scalar_replicated2 (a Array(UInt64))
+        ENGINE = Distributed('test_shard_localhost', currentDatabase(), 'view_array_scalar_replicated2');"
+
+expect_stale_error "[local] distributed_view_array_scalar_replicated2" "${local_settings[@]}" --query="SELECT count() FROM distributed_view_array_scalar_replicated2"
+expect_stale_error "[remote] distributed_view_array_scalar_replicated2" "${remote_settings[@]}" --query="SELECT count() FROM distributed_view_array_scalar_replicated2"
+
+# ── SQL SECURITY INVOKER view inside a SQL SECURITY DEFINER view ─────────────
+# The inner view runs as the definer of the outer one, so the reader needs grants only on the outer view.
+
+${CLICKHOUSE_CLIENT} -n --query="
+    CREATE USER ${owner_user} IDENTIFIED WITH no_password;
+    CREATE USER ${reader_user} IDENTIFIED WITH no_password;
+
+    CREATE TABLE private_source (n UInt64) ENGINE = MergeTree ORDER BY n;
+    INSERT INTO private_source VALUES (42);
+
+    CREATE VIEW invoker_view_private_source SQL SECURITY INVOKER AS SELECT n FROM private_source;
+    CREATE VIEW definer_view_private_source DEFINER = ${owner_user} SQL SECURITY DEFINER AS SELECT n FROM invoker_view_private_source;
+    CREATE TABLE distributed_definer_view_private_source (n UInt64)
+        ENGINE = Distributed('test_shard_localhost', currentDatabase(), 'definer_view_private_source');
+
+    CREATE VIEW invoker_view_replicated2 SQL SECURITY INVOKER AS SELECT n FROM replicated2;
+    CREATE VIEW definer_view_replicated2 DEFINER = ${owner_user} SQL SECURITY DEFINER AS SELECT n FROM invoker_view_replicated2;
+    CREATE TABLE distributed_definer_view_replicated2 (n UInt64)
+        ENGINE = Distributed('test_shard_localhost', currentDatabase(), 'definer_view_replicated2');
+
+    GRANT SELECT ON ${CLICKHOUSE_DATABASE}.private_source TO ${owner_user};
+    GRANT SELECT ON ${CLICKHOUSE_DATABASE}.invoker_view_private_source TO ${owner_user};
+    GRANT SELECT ON ${CLICKHOUSE_DATABASE}.replicated2 TO ${owner_user};
+    GRANT SELECT ON ${CLICKHOUSE_DATABASE}.invoker_view_replicated2 TO ${owner_user};
+    GRANT SELECT ON ${CLICKHOUSE_DATABASE}.definer_view_private_source TO ${reader_user};
+    GRANT SELECT ON ${CLICKHOUSE_DATABASE}.distributed_definer_view_private_source TO ${reader_user};
+    GRANT SELECT ON ${CLICKHOUSE_DATABASE}.definer_view_replicated2 TO ${reader_user};
+    GRANT SELECT ON ${CLICKHOUSE_DATABASE}.distributed_definer_view_replicated2 TO ${reader_user};"
+
+expect_success "[local] distributed_definer_view_private_source" "${local_settings[@]}" --user="${reader_user}" --query="SELECT n FROM distributed_definer_view_private_source"
+expect_success "[remote] distributed_definer_view_private_source" "${remote_settings[@]}" --user="${reader_user}" --query="SELECT n FROM distributed_definer_view_private_source"
+expect_stale_error "[local] distributed_definer_view_replicated2" "${local_settings[@]}" --user="${reader_user}" --query="SELECT count() FROM distributed_definer_view_replicated2"
+expect_stale_error "[remote] distributed_definer_view_replicated2" "${remote_settings[@]}" --user="${reader_user}" --query="SELECT count() FROM distributed_definer_view_replicated2"
 
 # ── View whose query needs a setting of the reading query ────────────────────
 # The status request of the remote path does not carry the settings of the query, so the query of

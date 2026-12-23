@@ -41,7 +41,7 @@ public:
 
     ReplicatedTableDelay collect(const StoragePtr & storage)
     {
-        visitTable(storage);
+        visitTable(storage, context);
         return info;
     }
 
@@ -53,13 +53,14 @@ private:
     /// so the calls are told apart by their queries.
     UnorderedSetWithMemoryTracking<String> visited_parameterized_view_calls;
 
-    void visitTable(const StoragePtr & table)
+    /// `table_context` is the context in which `table` is read: inside a view, that of the view's query.
+    void visitTable(const StoragePtr & table, const ContextPtr & table_context)
     {
         if (!table)
             return;
 
         auto storage = resolveStorageProxyLoading(table);
-        if (!markVisited(storage))
+        if (!markVisited(storage, table_context))
             return;
 
         if (const auto replicated = castStorage<StorageReplicatedMergeTree>(storage, DeferredTable::Skip))
@@ -72,13 +73,13 @@ private:
 
         if (const auto materialized_view = castStorage<StorageMaterializedView>(storage, DeferredTable::Skip))
         {
-            visitTable(materialized_view->tryGetTargetTable());
+            visitTable(materialized_view->tryGetTargetTable(), table_context);
             return;
         }
 
         if (const auto view = castStorage<StorageView>(storage, DeferredTable::Skip))
         {
-            visitViewQuery(*view);
+            visitViewQuery(*view, table_context);
             return;
         }
 
@@ -87,23 +88,23 @@ private:
             return;
 
         for (const auto & underlying : storage->getUnderlyingStorages())
-            visitTable(underlying);
+            visitTable(underlying, table_context);
     }
 
-    bool markVisited(const StoragePtr & storage)
+    bool markVisited(const StoragePtr & storage, const ContextPtr & table_context)
     {
         const auto view = castStorage<StorageView>(storage, DeferredTable::Skip);
         if (!view || !view->isParameterizedView())
             return visited_tables.insert(storage->getStorageID()).second;
 
-        const auto metadata = storage->getInMemoryMetadataPtr(context, /* bypass_metadata_cache */ false);
+        const auto metadata = storage->getInMemoryMetadataPtr(table_context, /* bypass_metadata_cache */ false);
         const auto query_hash = metadata->getSelectQuery().inner_query->getTreeHash(/* ignore_aliases */ false);
         return visited_parameterized_view_calls.insert(storage->getStorageID().getFullTableName() + '\n' + toString(query_hash)).second;
     }
 
-    void visitViewQuery(const StorageView & view)
+    void visitViewQuery(const StorageView & view, const ContextPtr & table_context)
     {
-        const auto metadata = view.getInMemoryMetadataPtr(context, /* bypass_metadata_cache */ false);
+        const auto metadata = view.getInMemoryMetadataPtr(table_context, /* bypass_metadata_cache */ false);
         const auto & query = metadata->getSelectQuery().inner_query;
 
         /// A parameterized view can only be read through a call, which builds a separate storage with the arguments filled in.
@@ -111,8 +112,9 @@ private:
         if (!analyzeReceiveQueryParams(query).empty())
             return;
 
-        /// The same context as for reading the view: as its definer if it has `SQL SECURITY DEFINER`.
-        const auto view_context = StorageView::getViewSubqueryContext(context, view.getStorageSnapshot(metadata, context));
+        auto view_context = Context::createCopy(StorageView::getViewSubqueryContext(table_context, view.getStorageSnapshot(metadata, table_context)));
+        /// Otherwise a scalar subquery is replaced with `__getScalar`, which does not keep the subquery.
+        view_context->setSetting("enable_scalar_subquery_optimization", false);
         auto query_tree = buildQueryTree(query->clone(), view_context);
 
         QueryAnalysisPass(
@@ -123,31 +125,31 @@ private:
             /* allow_compound_table_identifier_qualification */ view.isQueryTableFunctionArgument())
             .run(query_tree, view_context);
 
-        visitQueryTree(query_tree);
+        visitQueryTree(query_tree, view_context);
     }
 
-    void visitQueryTree(const QueryTreeNodePtr & node)
+    void visitQueryTree(const QueryTreeNodePtr & node, const ContextPtr & view_context)
     {
         if (const auto * table = node->as<TableNode>())
         {
-            visitTable(table->getStorage());
+            visitTable(table->getStorage(), view_context);
             return;
         }
 
         /// A call of a parameterized view is a table function whose storage is the view with the arguments filled in.
         if (const auto * table_function = node->as<TableFunctionNode>())
         {
-            visitTable(table_function->getStorage());
+            visitTable(table_function->getStorage(), view_context);
             return;
         }
 
         /// With `only_analyze`, a scalar subquery is replaced with a placeholder constant that keeps the subquery as its source.
         if (const auto * constant = node->as<ConstantNode>(); constant && constant->getSourceExpression())
-            visitQueryTree(constant->getSourceExpression());
+            visitQueryTree(constant->getSourceExpression(), view_context);
 
         for (const auto & child : node->getChildren())
             if (child)
-                visitQueryTree(child);
+                visitQueryTree(child, view_context);
     }
 };
 
