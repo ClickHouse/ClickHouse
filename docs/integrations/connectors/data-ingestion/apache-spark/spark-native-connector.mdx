@@ -355,9 +355,7 @@ spark.sql.catalog.clickhouse.http_port      8443
 spark.sql.catalog.clickhouse.option.ssl     true
 ```
 
-ClickHouse Cloud serves a publicly trusted certificate, so keep the default certificate verification
-(`option.ssl_mode` `STRICT`). Set `option.ssl_mode` to `TRUST` only when testing against a server with a self-signed
-certificate.
+The `option.ssl_mode` setting isn't supported.
 
 ### Read data {#read-data}
 
@@ -992,13 +990,9 @@ df.write()
 | `user`       | Username for authentication                      | `default`      | No       |
 | `password`   | Password for authentication                      | (empty string) | No       |
 | `ssl`        | Connect over HTTPS. Set `http_port` to the HTTPS port (`8443` for ClickHouse Cloud) | `false`        | No       |
-| `ssl_mode`   | Server certificate verification (Java client 0.11.1, connector 0.11.0+): `STRICT`, `VERIFY_CA` or `TRUST`. See below | `STRICT`       | No       |
 | `timezone`   | Time zone for date/time values: `server`, `client` (the Spark JVM's zone), or a zone ID. See below | `server`       | No       |
 | `option.<key>` | A ClickHouse Java client option, for example `option.clickhouse_setting_<name>` for a server setting. See [Passing query settings and Java client options](#passing-query-settings) | N/A | No |
 
-- **`ssl_mode`**: `STRICT` verifies the certificate and the hostname, `VERIFY_CA` verifies only the certificate, and
-  `TRUST` accepts any certificate. Use `TRUST` only for testing against self-signed certificates. `NONE` is no longer
-  supported.
 - **`timezone`**: if it isn't set, the ClickHouse `use_time_zone` client option is used as a fallback (pass it as
   `.option("option.use_time_zone", "Asia/Shanghai")`). An explicit `timezone` always takes precedence.
 
