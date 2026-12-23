@@ -45,15 +45,11 @@ struct PartStorageFixture
     [[nodiscard]] std::filesystem::path partFile(const std::string & name) const { return base_path / part_dir / name; }
 };
 
-/// A carried file, built the way the tests need one. Production only ever gets one by copying a
-/// source's, so there is no entry point that writes a bitmap straight under that name.
+/// A plain staged file under the carried name for `version`, as a merge writes its union.
 inline void writeCarried(
     IDataPartStorage & storage, UInt64 version, const String & target, const DeleteBitmap & bitmap)
 {
-    const DeleteBitmapFileOps::BitmapFile staged{/*version=*/ 0, target};
-    DeleteBitmapFileOps::stageBitmap(storage, staged, bitmap);
-    DeleteBitmapFileOps::carryBitmap(storage, staged, storage, {version, target});
-    storage.removeFileIfExists(staged.fileName());
+    DeleteBitmapFileOps::stageBitmap(storage, {version, target}, bitmap);
 }
 
 }
