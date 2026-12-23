@@ -61,14 +61,23 @@ $CLICKHOUSE_CLIENT --query "SYSTEM ENABLE FAILPOINT transaction_hold_unknown_sta
 $CLICKHOUSE_CLIENT --query "SYSTEM ENABLE FAILPOINT transaction_force_unknown_state_after_commit"
 $CLICKHOUSE_CLIENT --query "SYSTEM SCHEDULE MERGE uk_stamp PARTS $(data_parts uk_stamp)"
 wait_for_server_log "query_id LIKE '$uuid::%' AND message LIKE '%lost the commit reply, waiting%'" "the merge's wait"
+merged=$($CLICKHOUSE_CLIENT --query "
+    SELECT result_part_name FROM system.merges WHERE database = currentDatabase() AND table = 'uk_stamp'")
+[[ -n "$merged" ]] || { echo "no merge of uk_stamp in system.merges"; exit 1; }
 $CLICKHOUSE_CLIENT --query "SYSTEM DISABLE FAILPOINT transaction_force_unknown_state_after_commit"
 
-# The transaction log resolves the commit and stops after writing the merged part's CSN to disk.
+# The transaction log stamps the merged part's CSN on disk and stops before memory takes it.
 $CLICKHOUSE_CLIENT --query "SYSTEM ENABLE FAILPOINT version_metadata_pause_before_set_info"
 $CLICKHOUSE_CLIENT --query "SYSTEM DISABLE FAILPOINT transaction_hold_unknown_state"
 $CLICKHOUSE_CLIENT --max_execution_time 120 --query "
     SYSTEM WAIT FAILPOINT version_metadata_pause_before_set_info PAUSE"
-wait_for_server_log "message LIKE '%($uuid)|%setAndStoreCreationCSN%'" "the merged part's CSN stamp"
+wait_for_server_log "message LIKE '%($uuid)|$merged, stored metadata content:%' AND match(message, 'creation_csn: [1-9]')" \
+    "the merged part's commit CSN stored on disk"
+[[ $($CLICKHOUSE_CLIENT --query "
+    SELECT creation_csn FROM system.parts
+    WHERE database = currentDatabase() AND table = 'uk_stamp' AND name = '$merged'") == 0 ]] \
+    || { echo "the pause does not hold the merged part's stamp"; exit 1; }
+echo "stamp_on_disk_not_in_memory"
 
 # Cancelled, the merge leaves its wait and checks the merged part's version metadata.
 $CLICKHOUSE_CLIENT --query "SYSTEM STOP MERGES uk_stamp"
