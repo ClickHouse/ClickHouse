@@ -486,19 +486,19 @@ TEST_F(KerberosGSS, AuthenticatorReplayRefused)
 
 TEST_F(KerberosGSS, ReplayCacheExpiryAndLimit)
 {
+    constexpr Int64 window = GSSReplayCache::MAX_CLOCK_SKEW;
     GSSReplayCache cache(3);
-    cache.record("a", NOW, 300, NOW);
-    cache.record("b", NOW, 300, NOW);
-    cache.record("c", NOW + 10, 300, NOW);
-    EXPECT_KERBEROS_ERROR(cache.record("a", NOW, 300, NOW + 100), "Request is a replay");
-    EXPECT_KERBEROS_ERROR(cache.record("d", NOW, 300, NOW + 300), "replay cache is full");
-    /// After the skew window of `a` and `b` they are removed.
-    cache.record("d", NOW + 301, 300, NOW + 301);
+    cache.record("a", NOW, NOW);
+    cache.record("b", NOW, NOW);
+    cache.record("c", NOW + 10, NOW);
+    EXPECT_KERBEROS_ERROR(cache.record("a", NOW, NOW + 100), "Request is a replay");
+    EXPECT_KERBEROS_ERROR(cache.record("d", NOW, NOW + window), "replay cache is full");
+    /// After the window of `a` and `b` they are removed.
+    cache.record("d", NOW + window + 1, NOW + window + 1);
     EXPECT_EQ(cache.size(), 2);
-    cache.record("a", NOW + 301, 300, NOW + 301);
-    EXPECT_KERBEROS_ERROR(cache.record("c", NOW + 10, 300, NOW + 301), "Request is a replay");
+    cache.record("a", NOW + window + 1, NOW + window + 1);
+    EXPECT_KERBEROS_ERROR(cache.record("c", NOW + 10, NOW + window + 1), "Request is a replay");
     EXPECT_THROW(GSSReplayCache(0), DB::Exception);
-    EXPECT_EQ(GSSReplayCache::getProcessWide(), GSSReplayCache::getProcessWide());
 }
 
 TEST_F(KerberosGSS, ClockSkew)
@@ -1421,42 +1421,45 @@ TEST_F(KerberosGSS, ReplyWithAnotherMechanismOID)
 
 TEST_F(KerberosGSS, ReplayCacheRemovesInExpiryOrder)
 {
+    constexpr Int64 window = GSSReplayCache::MAX_CLOCK_SKEW;
     GSSReplayCache cache(4);
     /// Recorded out of the order of their expiry.
-    cache.record("late", NOW + 100, 300, NOW);
-    cache.record("early", NOW - 100, 300, NOW);
-    cache.record("middle", NOW, 300, NOW);
-    cache.record("last", NOW + 200, 300, NOW);
-    EXPECT_KERBEROS_ERROR(cache.record("full", NOW, 300, NOW), "replay cache is full");
-    /// Only `early` (ends at NOW + 200) has expired at NOW + 201.
-    cache.record("new", NOW + 201, 300, NOW + 201);
+    cache.record("late", NOW + 100, NOW);
+    cache.record("early", NOW - 100, NOW);
+    cache.record("middle", NOW, NOW);
+    cache.record("last", NOW + 200, NOW);
+    EXPECT_KERBEROS_ERROR(cache.record("full", NOW, NOW), "replay cache is full");
+    /// Only `early` (ends at NOW + window - 100) has expired one second later.
+    const Int64 later = NOW + window - 99;
+    cache.record("new", later, later);
     EXPECT_EQ(cache.size(), 4u);
-    EXPECT_KERBEROS_ERROR(cache.record("middle", NOW, 300, NOW + 201), "Request is a replay");
-    /// At NOW + 501 only `new`, which ends then, is left of the old entries.
-    cache.record("newer", NOW + 501, 300, NOW + 501);
+    EXPECT_KERBEROS_ERROR(cache.record("middle", NOW, later), "Request is a replay");
+    /// When `new` ends only it is left of the old entries.
+    cache.record("newer", later + window, later + window);
     EXPECT_EQ(cache.size(), 2u);
 }
 
 TEST_F(KerberosGSS, ReplayCacheRefusesWhatItCannotCheck)
 {
+    constexpr Int64 window = GSSReplayCache::MAX_CLOCK_SKEW;
     GSSReplayCache cache;
-    cache.record("a", NOW, 300, NOW);
-    /// A later call removed `a`, which ended at NOW + 300.
-    cache.record("b", NOW + 301, 300, NOW + 301);
+    cache.record("a", NOW, NOW);
+    /// A later call removed `a`, which ended at NOW + window.
+    cache.record("b", NOW + window + 1, NOW + window + 1);
     EXPECT_EQ(cache.size(), 1u);
-    /// A caller that checked the skew of `a` at NOW + 300 and stalled must not get it accepted again.
-    EXPECT_KERBEROS_ERROR(cache.record("a", NOW, 300, NOW + 300), "too old to check for a replay");
+    /// A caller that checked the skew of `a` at NOW + window and stalled must not get it accepted again.
+    EXPECT_KERBEROS_ERROR(cache.record("a", NOW, NOW + window), "too old to check for a replay");
     /// Also after the clock went back.
-    EXPECT_KERBEROS_ERROR(cache.record("c", NOW, 300, NOW), "too old to check for a replay");
+    EXPECT_KERBEROS_ERROR(cache.record("c", NOW, NOW), "too old to check for a replay");
 }
 
 TEST_F(KerberosGSS, ReplayCacheBoundMovesOnlyOnEviction)
 {
     GSSReplayCache cache;
     /// A request accepted while the clock was ahead removes nothing.
-    cache.record("ahead", NOW + 1000, 300, NOW + 1000);
+    cache.record("ahead", NOW + 1000, NOW + 1000);
     /// After the clock is stepped back, fresh authenticators are still accepted.
-    cache.record("fresh", NOW, 300, NOW);
+    cache.record("fresh", NOW, NOW);
     EXPECT_EQ(cache.size(), 2u);
 }
 
@@ -1465,7 +1468,7 @@ TEST_F(KerberosGSS, ReplayCacheFillsInLinearTime)
     /// With exact `reserve` on every insert this copies the heap each time and takes minutes.
     GSSReplayCache cache(200000);
     for (size_t i = 0; i < 200000; ++i)
-        cache.record(std::to_string(i), NOW, 300, NOW);
+        cache.record(std::to_string(i), NOW, NOW);
     EXPECT_EQ(cache.size(), 200000u);
-    EXPECT_KERBEROS_ERROR(cache.record("one more", NOW, 300, NOW), "replay cache is full");
+    EXPECT_KERBEROS_ERROR(cache.record("one more", NOW, NOW), "replay cache is full");
 }

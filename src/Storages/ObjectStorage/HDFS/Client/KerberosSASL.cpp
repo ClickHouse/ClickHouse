@@ -106,12 +106,12 @@ String GSSAPIClient::evaluate(std::string_view challenge)
     return response;
 }
 
-std::unique_ptr<Kerberos::GSSKerberosInitiator> createGSSAPIInitiator(
+GSSAPIInitiator createGSSAPIInitiator(
     const String & protocol,
     const String & server_id,
     const Credentials & credentials,
     const String & expected_principal,
-    const String * refused_ticket)
+    const VectorWithMemoryTracking<String> & refused_tickets)
 {
     const auto config = Kerberos::Config::load();
 
@@ -123,19 +123,35 @@ std::unique_ptr<Kerberos::GSSKerberosInitiator> createGSSAPIInitiator(
     if (target.components.size() != 2 || target.components[0] != protocol || target.components[1] != server_id)
         throw Exception(ErrorCodes::ACCESS_DENIED, "HDFS has the Kerberos principal {}/{}, expected {}", protocol, server_id, expected_principal);
 
+    /// The client is the configured principal, else the user of the connection, which is the default principal of the
+    /// cache when the client was created: if the cache changes hands later, the connection fails instead of
+    /// authenticating as somebody else.
     std::optional<Kerberos::PrincipalName> client;
     if (!credentials.kerberos_principal.empty())
         client = parseClientPrincipal(*config, credentials.kerberos_principal);
+    else if (!credentials.user.empty())
+        client = parseClientPrincipal(*config, credentials.user);
 
     const Kerberos::KDCClient kdc_client(config);
-    Kerberos::Credential ticket = Kerberos::getServiceTicketUsingCache(
-        kdc_client,
-        resolveCacheName(*config, credentials.kerberos_ticket_cache_path),
-        target,
-        client ? &*client : nullptr,
-        refused_ticket ? Kerberos::CachedServiceTicket::Replace : Kerberos::CachedServiceTicket::Reuse,
-        refused_ticket);
-    return std::make_unique<Kerberos::GSSKerberosInitiator>(std::move(ticket), getGSSAPIRequestFlags(), config->getPermittedEncryptionTypes());
+    const String cache = resolveCacheName(*config, credentials.kerberos_ticket_cache_path);
+    GSSAPIInitiator result;
+    Kerberos::Credential ticket;
+    if (refused_tickets.empty())
+    {
+        ticket = Kerberos::getServiceTicketUsingCache(kdc_client, cache, target, client ? &*client : nullptr);
+    }
+    else
+    {
+        auto retry = Kerberos::getServiceTicketForRetry(kdc_client, cache, target, client ? &*client : nullptr, refused_tickets);
+        ticket = std::move(retry.ticket);
+        if (retry.new_tickets)
+            result.store_after_acceptance = [cache, target, new_tickets = std::move(*retry.new_tickets)]
+            {
+                Kerberos::storeServiceTicket(cache, target, new_tickets);
+            };
+    }
+    result.context = std::make_unique<Kerberos::GSSKerberosInitiator>(std::move(ticket), getGSSAPIRequestFlags(), config->getPermittedEncryptionTypes());
+    return result;
 }
 
 String getKerberosPrincipalFromCache(const String & principal, const String & ticket_cache_path)

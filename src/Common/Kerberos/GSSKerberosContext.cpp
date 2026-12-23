@@ -313,6 +313,13 @@ GSSKerberosAcceptor::GSSKerberosAcceptor(
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "A Kerberos acceptor needs a keytab");
     if (!replay_cache)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "A Kerberos acceptor needs a replay cache");
+    /// The replay cache keeps entries for `MAX_CLOCK_SKEW`: with a larger skew a replay after that would be accepted.
+    if (clock_skew > GSSReplayCache::MAX_CLOCK_SKEW)
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "The clock skew of a Kerberos acceptor is {} seconds, at most {} are allowed (`clockskew` in `krb5.conf`)",
+            clock_skew,
+            GSSReplayCache::MAX_CLOCK_SKEW);
     if (acceptor_principal && acceptor_principal->components.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "The Kerberos acceptor principal has no name");
 }
@@ -475,7 +482,7 @@ String GSSKerberosAcceptor::stepImpl(std::string_view input_token)
         throw Exception(ErrorCodes::KERBEROS_ERROR, "The authenticator has no sequence number");
     const UInt32 initiator_sequence_number = *authenticator.sequence_number;
 
-    replay_cache->record(request.authenticator.cipher, authenticator.time, clock_skew, now.seconds);
+    replay_cache->record(request.authenticator.cipher, authenticator.time, now.seconds);
 
     /// The initiator subkey protects messages if there is no acceptor subkey, else the session key.
     const EncryptionKey & initiator_key = authenticator.subkey ? *authenticator.subkey : ticket.key;

@@ -955,6 +955,7 @@ Producer permissions (for writing messages):
 
 To deal with Kerberos-aware Kafka, add `security_protocol` child element with `sasl_plaintext` value. It is enough if Kerberos ticket-granting ticket is obtained by OS facilities (`kinit`) into a `FILE:` credential cache that the server can read (`KRB5CCNAME=FILE:...`); `KCM:` and `KEYRING:` caches of the operating system are not read.
 ClickHouse is able to maintain Kerberos credentials using a keytab file. Consider `sasl_kerberos_service_name`, `sasl_kerberos_keytab` and `sasl_kerberos_principal` child elements.
+With a keytab, the tickets of each principal are kept in a credential cache of its own in the memory of the server, not in the default cache, so tables with different principals do not displace each other; after a restart they are obtained again from the KDC.
 Only the AES encryption types are supported. The KDC is reached over TCP at the `kdc` entries of `[realms]` in `krb5.conf` (there is no DNS SRV lookup). The host name of the broker is not canonicalized.
 
 Example:

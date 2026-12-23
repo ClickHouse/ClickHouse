@@ -940,6 +940,26 @@ VectorWithMemoryTracking<Int32> parseEncryptionTypeList(std::string_view key, st
     return list;
 }
 
+/// A value of a relation that asks for a restriction this implementation cannot honour.
+struct UnsupportedRestriction
+{
+    /// Looked up in `[libdefaults] REALM`, then in `[libdefaults]`, as MIT `krb5int_libdefault_string` does.
+    std::string_view relation;
+    /// True for a value that asks for what we cannot do. May throw for an invalid value.
+    bool (*is_unsupported)(std::string_view value);
+    /// Follows "`relation = value` in `[section]`".
+    std::string_view explanation;
+};
+
+/// The restricting relations of the initial ticket requests that cannot be honoured. The decisions for all other
+/// relations are in the documentation of the Kerberos support: they are honoured, or only loosen, or are irrelevant.
+constexpr UnsupportedRestriction initial_credential_restrictions[] = {
+    {"noaddresses",
+     [](std::string_view value) { return !parseBoolean(value); },
+     "asks for initial tickets bound to the network addresses of this host, which this implementation does not support "
+     "(tickets without addresses also work through NAT); remove the relation or set it to true"},
+};
+
 }
 
 Int64 parseDuration(std::string_view text)
@@ -1274,6 +1294,58 @@ String Config::getDefaultKeytabName() const
 bool Config::getIgnoreAcceptorHostname() const
 {
     return getBoolean({"libdefaults", "ignore_acceptor_hostname"}, false);
+}
+
+String Config::getEncryptedTimestampDisabledBy(std::string_view realm) const
+{
+    constexpr std::string_view relation = "disable_encrypted_timestamp";
+    if (!realm.empty())
+    {
+        if (getBoolean({"realms", realm, relation}, false))
+            return fmt::format("`{} = true` in `[realms] {}` (remove the relation or set it to false)", relation, realm);
+        if (getBoolean({"libdefaults", realm, relation}, false))
+            return fmt::format("`{} = true` in `[libdefaults] {}` (remove the relation or set it to false)", relation, realm);
+    }
+    /// MIT reads the relation only in `[realms]`; it asks for a restriction, so it is honoured here too.
+    if (getBoolean({"libdefaults", relation}, false))
+        return fmt::format("`{} = true` in `[libdefaults]` (remove the relation or set it to false)", relation);
+
+    /// The module names of MIT are compared exactly, one per value.
+    constexpr std::string_view module = "encrypted_timestamp";
+    auto disabled = getValues({"plugins", "clpreauth", "disable"});
+    if (std::find(disabled.begin(), disabled.end(), module) != disabled.end())
+        return fmt::format("`disable = {}` in `[plugins] clpreauth` (remove that value)", module);
+    auto enabled_only = getValues({"plugins", "clpreauth", "enable_only"});
+    if (!enabled_only.empty() && std::find(enabled_only.begin(), enabled_only.end(), module) == enabled_only.end())
+        return fmt::format("`enable_only` of `[plugins] clpreauth` without `{0}` (add `enable_only = {0}`)", module);
+    /// `module = encrypted_timestamp:<library>` replaces the built-in module of MIT with a library of the site, whose
+    /// policy is not known here.
+    for (const auto & value : getValues({"plugins", "clpreauth", "module"}))
+    {
+        if (value.starts_with(module) && value.size() > module.size() && value[module.size()] == ':')
+            return fmt::format("`module = {}` in `[plugins] clpreauth` (remove that value)", value);
+    }
+    return {};
+}
+
+void Config::checkInitialCredentialPolicy(std::string_view realm) const
+{
+    for (const auto & restriction : initial_credential_restrictions)
+    {
+        String section = "[libdefaults]";
+        std::optional<String> value;
+        if (!realm.empty())
+        {
+            value = getString({"libdefaults", realm, restriction.relation});
+            if (value)
+                section = fmt::format("[libdefaults] {}", realm);
+        }
+        if (!value)
+            value = getString({"libdefaults", restriction.relation});
+        if (value && restriction.is_unsupported(*value))
+            throw Exception(ErrorCodes::KERBEROS_ERROR, "The Kerberos configuration `{} = {}` in `{}` {} (files read: {})",
+                restriction.relation, *value, section, restriction.explanation, sources.empty() ? String("none") : sources);
+    }
 }
 
 }

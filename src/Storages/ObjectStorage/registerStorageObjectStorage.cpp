@@ -1137,6 +1137,8 @@ Only the authentication is supported, datanode communications are not secured by
 security approach).
 
 If `hadoop_kerberos_keytab` and `hadoop_kerberos_principal` are specified, ClickHouse gets the Kerberos ticket with `kinit` and renews it. They do not select the authentication: `hadoop_security_authentication` must be `kerberos` for that.
+The ticket is stored in the ticket cache that the connections use. A cache that already belongs to another principal is replaced only if `hadoop_security_kerberos_ticket_cache_path` is set in the same section as `hadoop_kerberos_principal`; otherwise (a cache path of `libhdfs3_conf`, of `KRB5CCNAME` or of `krb5.conf`, or a principal of a user section) the `kinit` fails, so that a login never changes the principal that other connections using the cache authenticate as.
+A connection without `hadoop_kerberos_principal` uses the principal that the cache had when the client was created.
 
 As in Hadoop, the Kerberos principals of the servers must be configured: `dfs_namenode_kerberos_principal`, and `dfs_datanode_kerberos_principal`
 for the calls to the datanodes that are authenticated with Kerberos rather than a block access token, for example, `hdfs/_HOST@EXAMPLE.COM`,

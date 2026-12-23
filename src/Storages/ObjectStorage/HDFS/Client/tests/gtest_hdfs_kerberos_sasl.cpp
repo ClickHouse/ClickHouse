@@ -5,25 +5,35 @@
 #include <gtest/gtest.h>
 #include <Common/tests/gtest_unset_environment_variable.h>
 
+#include <Access/KerberosInit.h>
+#include <Storages/ObjectStorage/HDFS/Client/Client.h>
 #include <Storages/ObjectStorage/HDFS/Client/ClientConfig.h>
 #include <Storages/ObjectStorage/HDFS/Client/KerberosSASL.h>
 #include <Storages/ObjectStorage/HDFS/Client/Protocol.h>
 #include <Storages/ObjectStorage/HDFS/Client/RPC.h>
+#include <Storages/ObjectStorage/HDFS/HDFSCommon.h>
 
 #include <Common/Exception.h>
 #include <Common/Kerberos/ASN1.h>
+#include <Common/Kerberos/Config.h>
 #include <Common/Kerberos/CredentialCache.h>
 #include <Common/Kerberos/Crypto.h>
 #include <Common/Kerberos/GSSKerberosContext.h>
 #include <Common/Kerberos/GSSReplayCache.h>
+#include <Common/Kerberos/KDCClient.h>
 #include <Common/Kerberos/Keytab.h>
 #include <Common/Kerberos/Messages.h>
+#include <Common/Kerberos/tests/KerberosFakeKDC.h>
+#include <Common/tests/gtest_global_context.h>
+#include <Interpreters/Context.h>
 #include <IO/ProtobufWire.h>
 #include <base/clickhouseGetEnv.h>
+#include <base/scope_guard.h>
 #include <base/unaligned.h>
 
 #include <Poco/Net/ServerSocket.h>
 #include <Poco/Net/StreamSocket.h>
+#include <Poco/Util/MapConfiguration.h>
 
 #include <filesystem>
 #include <fstream>
@@ -404,7 +414,7 @@ TEST(HDFSKerberosSASL, InitiatorFromCache)
         for (const String & client_principal : {"", "alice", "alice@TEST.REALM"})
         {
             credentials.kerberos_principal = client_principal;
-            auto initiator = HDFS::createGSSAPIInitiator("nn", "localhost", credentials, expected);
+            auto initiator = std::move(HDFS::createGSSAPIInitiator("nn", "localhost", credentials, expected).context);
             EXPECT_EQ(initiator->getServerPrincipal().toString(), "nn/localhost@TEST.REALM");
             auto acceptor = kdc.makeAcceptor();
             acceptor->step(initiator->step(""));
@@ -474,6 +484,8 @@ public:
             RemoteError,
         };
         FailureAfterAcceptance failure_after_acceptance = FailureAfterAcceptance::None;
+        /// A peer that is not the server: every ticket gets this error before any reply, as "Server busy".
+        std::optional<String> refuse_with = {};
     };
 
     FakeNamenode(const TestKDC & kdc_, Options options_)
@@ -497,6 +509,8 @@ public:
     void join() { thread.join(); }
 
     String error;
+    /// The client principal of the last ticket the acceptor accepted.
+    String authenticated_client;
     size_t refused = 0;
     size_t failed_after_acceptance = 0;
     String effective_user;
@@ -673,10 +687,17 @@ private:
         Sasl initiate = receiveSasl(connection);
         if (initiate.state != 2 || initiate.method != "KERBEROS")
             throw std::runtime_error("expected INITIATE with KERBEROS");
+        if (options.refuse_with)
+        {
+            ++refused;
+            sendFatalError(connection, SASL_CALL_ID, "org.apache.hadoop.ipc.RetriableException", *options.refuse_with);
+            throw std::runtime_error("refused");
+        }
         String reply;
         try
         {
             reply = acceptor->step(initiate.token);
+            authenticated_client = acceptor->getClientPrincipal().toString();
         }
         catch (const DB::Exception & e)
         {
@@ -825,6 +846,123 @@ TEST(HDFSKerberosSASL, RPCFailureAfterAcceptanceKeepsTheTicket)
         EXPECT_EQ(namenode.failed_after_acceptance, 1);
         EXPECT_EQ(namenode.refused, 0);
     }
+}
+
+TEST(HDFSKerberosSASL, RefusalOfAnUnauthenticatedPeerHasNoLastingEffect)
+{
+    /// The cache has only the service ticket. A peer that answers it with an error before it authenticated itself
+    /// (anybody who can intercept the connection) must not make it unusable for the real server.
+    TestKDC kdc;
+    KerberosEnvironment environment({kdc.issue()});
+    {
+        FakeNamenode peer(kdc, {.protocol = "nn", .server_id = "localhost", .layers = 0x01, .connections = 2, .refuse_with = "Server busy"});
+        auto rpc = makeRPCClient(peer.getPort(), environment.getCacheName(), "nn/localhost@TEST.REALM");
+        EXPECT_THROW(rpc.call("getServerDefaults", "ping", /* idempotent= */ false), DB::Exception);
+        peer.join();
+        EXPECT_GE(peer.refused, 1);
+    }
+    FakeNamenode namenode(kdc, {.protocol = "nn", .server_id = "localhost", .layers = 0x01});
+    auto rpc = makeRPCClient(namenode.getPort(), environment.getCacheName(), "nn/localhost@TEST.REALM");
+    EXPECT_EQ(rpc.call("getServerDefaults", "ping", /* idempotent= */ false), "pong");
+    namenode.join();
+    EXPECT_EQ(namenode.error, "");
+    EXPECT_EQ(namenode.refused, 0);
+    EXPECT_EQ(namenode.authenticated_client, "alice@TEST.REALM");
+}
+
+TEST(HDFSKerberosSASL, LoginOfAnotherPrincipalDoesNotChangeTheIdentityOfOtherQueries)
+{
+    /// The sequence of the review: the cache of `libhdfs3_conf` belongs to alice (an external `kinit`), and the tables
+    /// have no principal of their own. A query of the administrator with the principal and keytab of bob must not
+    /// replace the cache, or the next query of the reader would authenticate as bob.
+    FakeKDC::FakeRealm realm("TEST.REALM");
+    const PrincipalName alice = PrincipalName::parse("alice@TEST.REALM");
+    const PrincipalName bob = PrincipalName::parse("bob@TEST.REALM");
+    const EncryptionKey alice_key = generateRandomKey(FakeKDC::AES256);
+    const EncryptionKey bob_key = generateRandomKey(FakeKDC::AES256);
+    realm.addClientKey(alice, alice_key);
+    realm.addClientKey(bob, bob_key);
+    TestKDC kdc;
+    kdc.kvno = 1;
+    realm.addServiceKey(kdc.server, kdc.service_key);
+    FakeKDC::FakeKDCServer server([&](std::string_view request) { return realm.handle(request); });
+
+    String pattern = (std::filesystem::temp_directory_path() / "hdfs_kerberos_identity_XXXXXX").string();
+    ASSERT_NE(::mkdtemp(pattern.data()), nullptr);
+    const std::filesystem::path directory = pattern;
+    SCOPE_EXIT({
+        std::error_code error;
+        std::filesystem::remove_all(directory, error);
+    });
+    std::ofstream(directory / "krb5.conf") << FakeKDC::makeConfig({{"TEST.REALM", {server.getPort()}}});
+    EnvironmentGuard krb5_config("KRB5_CONFIG", (directory / "krb5.conf").string());
+    std::ofstream(directory / "bob.keytab", std::ios::binary) << FakeKDC::makeKeytab({{bob, {bob_key, 1}}});
+    const String cache = (directory / "shared_ccache").string();
+    std::ofstream(directory / "libhdfs3.xml") << "<configuration>"
+        "<property><name>hadoop.security.authentication</name><value>kerberos</value></property>"
+        "<property><name>hadoop.security.kerberos.ticket.cache.path</name><value>" << cache << "</value></property>"
+        "<property><name>dfs.namenode.kerberos.principal</name><value>nn/localhost@TEST.REALM</value></property>"
+        "</configuration>";
+
+    /// The external `kinit` of alice.
+    {
+        const auto config = Kerberos::Config::load();
+        const Keytab alice_keytab = Keytab::parse(FakeKDC::makeKeytab({{alice, {alice_key, 1}}}));
+        CredentialCacheContents contents;
+        contents.default_principal = alice;
+        contents.credentials.push_back(KDCClient(config).getInitialCredential(alice_keytab, alice));
+        storeCredentialCache("FILE:" + cache, contents);
+    }
+
+    /// `libhdfs3_conf` is read from the configuration of the server.
+    Poco::AutoPtr<Poco::Util::MapConfiguration> server_config = new Poco::Util::MapConfiguration;
+    server_config->setString("hdfs.libhdfs3_conf", (directory / "libhdfs3.xml").string());
+    getMutableContext().context->setConfig(server_config);
+    SCOPE_EXIT({ getMutableContext().context->setConfig(new Poco::Util::MapConfiguration); });
+
+    /// Returns the principal that the namenode authenticated for a query with `config`.
+    auto query = [&](const Poco::Util::AbstractConfiguration & config) -> String
+    {
+        FakeNamenode namenode(kdc, {.protocol = "nn", .server_id = "localhost", .layers = 0x01});
+        HDFS::ClientPtr client;
+        try
+        {
+            client = createHDFSClient(fmt::format("hdfs://127.0.0.1:{}/data", namenode.getPort()), config);
+        }
+        catch (...)
+        {
+            /// The client connects at the first request: one connection ends the wait of the namenode.
+            Poco::Net::StreamSocket(Poco::Net::SocketAddress("127.0.0.1", namenode.getPort())).close();
+            namenode.join();
+            throw;
+        }
+        try
+        {
+            client->getFileInfo("/data");
+        }
+        catch (const DB::Exception &) // NOLINT(bugprone-empty-catch)
+        {
+            /// The namenode answers the call with junk; only the authentication matters here.
+        }
+        namenode.join();
+        return namenode.authenticated_client;
+    };
+
+    Poco::AutoPtr<Poco::Util::MapConfiguration> reader_config = new Poco::Util::MapConfiguration;
+    Poco::AutoPtr<Poco::Util::MapConfiguration> administrator_config = new Poco::Util::MapConfiguration;
+    administrator_config->setString("hdfs.hadoop_kerberos_principal", "bob@TEST.REALM");
+    administrator_config->setString("hdfs.hadoop_kerberos_keytab", (directory / "bob.keytab").string());
+
+    EXPECT_EQ(query(*reader_config), "alice@TEST.REALM");
+    realm.requests.clear();
+    expectError([&] { query(*administrator_config); }, ErrorCodes::KERBEROS_ERROR, "is initialized for alice@TEST.REALM");
+    EXPECT_TRUE(realm.requests.empty());
+    EXPECT_EQ(query(*reader_config), "alice@TEST.REALM");
+    EXPECT_EQ(loadCredentialCache("FILE:" + cache)->default_principal, alice);
+
+    /// With the cache path in the same section as the principal, the cache is the own cache of bob and is initialized for him.
+    administrator_config->setString("hdfs.hadoop_security_kerberos_ticket_cache_path", cache);
+    EXPECT_EQ(query(*administrator_config), "bob@TEST.REALM");
 }
 
 #endif

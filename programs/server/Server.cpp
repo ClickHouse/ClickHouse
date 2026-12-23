@@ -193,6 +193,7 @@
 #endif
 
 #if USE_SSL
+#    include <Common/Kerberos/GSSReplayCache.h>
 #    include <Poco/Net/SecureServerSocket.h>
 #    include <Server/CertificateReloader.h>
 #    include <Server/ACME/Client.h>
@@ -1930,6 +1931,11 @@ try
         });
 
     global_context->setPath(path_str);
+
+#if USE_SSL
+    /// Before any server accepts connections. The file is created on the first HTTP `Negotiate` authentication.
+    Kerberos::GSSReplayCache::initializeProcessWide(pathToGenericString(path / "kerberos_replay_cache"));
+#endif
 
     StatusFile status{pathToGenericString(path / "status"), StatusFile::write_full_info};
 

@@ -70,6 +70,7 @@ void loadFromConfig(
             #if USE_SSL
             kerberos.need_kinit = true;
             kerberos.principal = config.getString(key_path);
+            kerberos.principal_section = prefix;
             #else // USE_SSL
             LOG_WARNING(
                 getLogger("HDFSClient"),
@@ -87,6 +88,7 @@ void loadFromConfig(
             }
 
             kerberos.ticket_cache_path = config.getString(key_path);
+            kerberos.ticket_cache_path_section = prefix;
             // standard param - pass further
             #else // USE_SSL
             LOG_WARNING(
@@ -100,12 +102,16 @@ void loadFromConfig(
 }
 
 #if USE_SSL
-void runKinit(const KerberosParameters & kerberos, bool force)
+void runKinit(const KerberosParameters & kerberos, const String & ticket_cache_path)
 {
     LOG_DEBUG(getLogger("HDFSClient"), "Running KerberosInit");
+    /// A cache that comes from `libhdfs3_conf`, from the environment or from `krb5.conf` is shared with the connections
+    /// that have no principal: a login of another principal must not change who they authenticate as.
+    const bool own_cache = !kerberos.ticket_cache_path.empty() && kerberos.ticket_cache_path_section == kerberos.principal_section;
     try
     {
-        kerberosInit(kerberos.keytab, kerberos.principal, kerberos.ticket_cache_path, force);
+        kerberosInit(kerberos.keytab, kerberos.principal, ticket_cache_path, /* force= */ false,
+            own_cache ? KerberosInitCacheOfOtherPrincipal::Reinitialize : KerberosInitCacheOfOtherPrincipal::Refuse);
     }
     catch (const DB::Exception & e)
     {
@@ -226,11 +232,10 @@ HDFS::ClientPtr createHDFSClient(const HDFSClientParameters & parameters)
     if (kerberos.need_kinit)
     {
         /// The cache that the connections read, also if only the file of `libhdfs3_conf` sets its path.
-        KerberosParameters kinit_parameters = kerberos;
-        kinit_parameters.ticket_cache_path = settings.kerberos_ticket_cache_path;
-        runKinit(kinit_parameters, /* force= */ false);
-        /// The server refused the ticket: renew it even if the cache has a fresh one.
-        credentials.refresh_kerberos_ticket = [kinit_parameters] { runKinit(kinit_parameters, /* force= */ true); };
+        runKinit(kerberos, settings.kerberos_ticket_cache_path);
+        /// A failed authentication renews the ticket granting ticket if it is due, so that a ticket that expired since
+        /// the client was created is replaced. A fresh one is kept: the refusal may come from anybody on the network.
+        credentials.refresh_kerberos_ticket = [kerberos, path = settings.kerberos_ticket_cache_path] { runKinit(kerberos, path); };
     }
     #endif // USE_SSL
 

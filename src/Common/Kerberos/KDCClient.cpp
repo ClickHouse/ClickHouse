@@ -8,7 +8,6 @@
 #include <Common/Kerberos/Crypto.h>
 #include <Common/Kerberos/Keytab.h>
 #include <Common/Kerberos/Messages.h>
-#include <Common/SipHash.h>
 #include <Common/Stopwatch.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/logger_useful.h>
@@ -285,6 +284,9 @@ Credential KDCClient::getInitialCredential(const Keytab & keytab, const Principa
         throw Exception(ErrorCodes::KERBEROS_ERROR, "The client principal '{}' has no realm", client.toString());
 
     const String & realm = client.realm;
+    /// Before any request: a restriction of `krb5.conf` that cannot be honoured is an error, not ignored.
+    config->checkInitialCredentialPolicy(realm);
+    const String encrypted_timestamp_disabled_by = config->getEncryptedTimestampDisabledBy(realm);
     Int64 lifetime = options.lifetime.value_or(config->getTicketLifetime(realm));
     Int64 renew_lifetime = options.renew_lifetime.value_or(config->getRenewLifetime(realm));
     if (lifetime <= 0)
@@ -370,6 +372,13 @@ Credential KDCClient::getInitialCredential(const Keytab & keytab, const Principa
             KRBError error = decodeKRBError(reply_bytes);
             if (error.error_code != ErrorCode::KDC_ERR_PREAUTH_REQUIRED || attempt > 0)
                 throwKDCError(error, realm, client, server);
+            /// As MIT: the configuration forbids the only mechanism we have, so the login fails without a timestamp.
+            if (!encrypted_timestamp_disabled_by.empty())
+                throw Exception(ErrorCodes::KERBEROS_ERROR,
+                    "The KDC of realm {} requires pre-authentication of {}, but encrypted timestamp, the only pre-authentication "
+                    "of this implementation, is disabled by {}, or let the KDC not require "
+                    "pre-authentication of the principal",
+                    realm, client.toString(), encrypted_timestamp_disabled_by);
 
             /// The e-data is not authenticated: it only chooses the key for the encrypted timestamp.
             if (!error.data)
@@ -447,6 +456,8 @@ Credential KDCClient::getInitialCredential(const Keytab & keytab, const Principa
 
 Credential KDCClient::renewCredential(const Credential & ticket) const
 {
+    /// The same restrictions as for the initial ticket: with `noaddresses = false` MIT asks for addresses here too.
+    config->checkInitialCredentialPolicy(ticket.client.realm);
     Int64 now = currentTime().seconds;
     if (!(ticket.ticket_flags & TicketFlag::RENEWABLE) || ticket.renew_till == 0)
         throw Exception(ErrorCodes::KERBEROS_ERROR, "The ticket of {} for {} is not renewable", ticket.client.toString(), ticket.server.toString());
@@ -470,6 +481,8 @@ ServiceTicket KDCClient::getServiceTicket(const Credential & ticket_granting_tic
 {
     if (service.components.empty())
         throw Exception(ErrorCodes::KERBEROS_ERROR, "The service principal has no components");
+    /// The same restrictions as for the initial ticket: with `noaddresses = false` MIT asks for addresses here too.
+    config->checkInitialCredentialPolicy(ticket_granting_ticket.client.realm);
 
     const bool follow_referrals = service.realm.empty();
     const Credential * current = &ticket_granting_ticket;
@@ -545,86 +558,65 @@ PrincipalName makeHostBasedServicePrincipal(const Config & config, std::string_v
     return name;
 }
 
-/// The invariants of the ticket selection of `getServiceTicketUsingCache` and `findUsableTicketGrantingTicket`:
-/// 1. Usable means `isCredentialUsable` (not ended, started within the clock skew, not postdated, a permitted session key,
-///    not user to user) and not refused by a server. Every selection, of service tickets and of ticket granting tickets
-///    alike, is `selectUsable`: it keeps the usable tickets of the full name first, then takes the latest end time,
-///    so an unusable ticket never hides a usable one. A service ticket must also be encrypted with a permitted type.
-/// 2. The candidates are the tickets of the cache and those the process keeps in memory for it, memory first on a tie.
-/// 3. A usable service ticket is returned without asking the KDC and without a write. Otherwise a usable ticket granting
+/// The invariants of the ticket selection of `getServiceTicketUsingCache`, `getServiceTicketForRetry` and
+/// `findUsableTicketGrantingTicket`:
+/// 1. Usable means `isCredentialUsable` with the session key types of `getUsableSessionKeyTypes` (not ended, started
+///    within the clock skew, not postdated, a session key of `default_tgs_enctypes` that `permitted_enctypes` allows,
+///    not user to user), as MIT selects cached tickets. Every selection, of service tickets and of ticket granting
+///    tickets alike, is `selectUsable`: it keeps the usable tickets of the full name first, then takes the latest end
+///    time, so an unusable ticket never hides a usable one. A service ticket must also be encrypted with a permitted type.
+/// 2. Every ticket that is selected or stored is one of the client principal of the request: the configured principal,
+///    which must be the default principal of the cache. Tickets of other clients are never returned, and a cache that
+///    was initialized for another principal meanwhile gets none of ours.
+/// 3. The candidates are the tickets of the cache and those the process keeps in memory for it, memory first on a tie.
+/// 4. A usable service ticket is returned without asking the KDC and without a write. Otherwise a usable ticket granting
 ///    ticket of the realm of the service, else of the home realm, gets a new one from the KDC.
-/// 4. Only then is the cache written, under its lock on contents read again: refused and expired tickets go, the new
-///    tickets and those kept in memory are added unless a ticket of the same name issued later is there.
-/// 5. A cache that cannot be written (`isCacheNotWritable`) keeps the new tickets in memory. A ticket leaves memory only
-///    when a write stored it, or when it ended or was refused.
-bool isCredentialUsable(const Credential & credential, Int64 now, Int64 clock_skew, const VectorWithMemoryTracking<Int32> & permitted)
+/// 5. Only then is the cache written, under its lock on contents read again: expired tickets go, the new tickets and
+///    those kept in memory are added unless a ticket of the same name issued later is there.
+/// 6. Nothing that a server sends before it authenticated itself has a lasting effect. A ticket that a server refused is
+///    skipped only by the retries of the same connection (`getServiceTicketForRetry`), and a new ticket obtained for
+///    such a retry is stored only after a server accepted it (`storeServiceTicket`), so it replaces the old one only then.
+/// 7. A cache that cannot be written (`isCacheNotWritable`) keeps the new tickets in memory. A ticket leaves memory only
+///    when a write stored it, or when it ended.
+bool isCredentialUsable(const Credential & credential, Int64 now, Int64 clock_skew, const VectorWithMemoryTracking<Int32> & session_key_types)
 {
     Int64 start_time = credential.start_time ? credential.start_time : credential.auth_time;
     return credential.end_time > now && start_time <= now + clock_skew && !(credential.ticket_flags & TicketFlag::INVALID)
-        && !credential.is_user_to_user && isPermittedEncryptionType(credential.session_key.type, permitted) && !credential.ticket.empty();
+        && !credential.is_user_to_user && isPermittedEncryptionType(credential.session_key.type, session_key_types)
+        && !credential.ticket.empty();
+}
+
+VectorWithMemoryTracking<Int32> getUsableSessionKeyTypes(const Config & config)
+{
+    return filterPermitted(config.getDefaultTGSEncryptionTypes(), config.getPermittedEncryptionTypes());
 }
 
 namespace
 {
 
-/// What the process remembers about the tickets of credential caches, under one mutex.
-struct InProcessTickets
+/// The service tickets of caches that cannot be written (a read-only file made by an external `kinit`), by cache name,
+/// so that the KDC is not asked again for every connection. MIT ignores the failure to store a service ticket too.
+struct UnstoredTickets
 {
-    /// Bounds; real use has a few caches, a few services and rarely a refused ticket.
+    /// Bounds; real use has a few caches and a few services.
     static constexpr size_t MAX_TICKETS_PER_CACHE = 1024;
     static constexpr size_t MAX_CACHES = 64;
-    static constexpr size_t MAX_REJECTED = 1024;
-
-    struct RejectedTicket
-    {
-        UInt128 hash;
-        Int64 end_time = 0;
-    };
 
     std::mutex mutex;
-    /// Service tickets of caches that cannot be written (a read-only file made by an external `kinit`), by cache name,
-    /// so that the KDC is not asked again for every connection. MIT ignores the failure to store a service ticket too.
-    UnorderedMapWithMemoryTracking<String, CredentialCacheContents> unstored;
-    /// Tickets that a server refused, by a hash of the ticket, until they expire. A cache that cannot be written keeps them.
-    VectorWithMemoryTracking<RejectedTicket> rejected;
+    UnorderedMapWithMemoryTracking<String, CredentialCacheContents> caches;
 };
 
-InProcessTickets & inProcessTickets()
+UnstoredTickets & unstoredTickets()
 {
-    static InProcessTickets instance;
+    static UnstoredTickets instance;
     return instance;
 }
 
-UInt128 hashTicket(const Credential & credential)
-{
-    return sipHash128(credential.ticket.data(), credential.ticket.size());
-}
-
-bool isRejected(const InProcessTickets & tickets, const Credential & credential)
-{
-    const UInt128 hash = hashTicket(credential);
-    return std::any_of(tickets.rejected.begin(), tickets.rejected.end(), [&](const auto & rejected) { return rejected.hash == hash; });
-}
-
-/// Called with the mutex held. When the list is full, the ticket that expires first makes room.
-void reject(InProcessTickets & tickets, const Credential & credential, Int64 now)
-{
-    auto & rejected = tickets.rejected;
-    std::erase_if(rejected, [now](const auto & ticket) { return ticket.end_time <= now; });
-    if (isRejected(tickets, credential))
-        return;
-    if (rejected.size() >= InProcessTickets::MAX_REJECTED)
-        rejected.erase(std::min_element(rejected.begin(), rejected.end(),
-            [](const auto & left, const auto & right) { return left.end_time < right.end_time; }));
-    rejected.push_back({hashTicket(credential), credential.end_time});
-}
-
 /// The errors of a cache that is read only for us, for example a file of another process mode `0400`, a directory
-/// we cannot create files in, a read-only mount, or a file that is a mount point (a single file mounted into a container),
-/// which `rename` cannot replace (`EBUSY`). Other errors, also malformed data, propagate.
+/// we cannot create files in, or a read-only mount. Other errors, also malformed data, propagate.
 bool isCacheNotWritable(const ErrnoException & e)
 {
-    return e.getErrno() == EACCES || e.getErrno() == EPERM || e.getErrno() == EROFS || e.getErrno() == EBUSY;
+    return e.getErrno() == EACCES || e.getErrno() == EPERM || e.getErrno() == EROFS;
 }
 
 /// How a cached ticket must be named. A service without a realm (no `[domain_realm]` entry) is first asked from the
@@ -651,19 +643,31 @@ struct Usability
 {
     Int64 now = 0;
     Int64 clock_skew = 0;
+    /// `getUsableSessionKeyTypes`.
+    VectorWithMemoryTracking<Int32> session_key_types;
+    /// `permitted_enctypes`, for the encryption type of a service ticket.
     VectorWithMemoryTracking<Int32> permitted;
+
+    explicit Usability(const Config & config)
+        : now(currentTime().seconds)
+        , clock_skew(config.getClockSkew())
+        , session_key_types(getUsableSessionKeyTypes(config))
+        , permitted(config.getPermittedEncryptionTypes())
+    {
+    }
+
+    Usability(Int64 now_, Int64 clock_skew_, VectorWithMemoryTracking<Int32> session_key_types_)
+        : now(now_), clock_skew(clock_skew_), session_key_types(std::move(session_key_types_))
+    {
+    }
 };
 
 /// The one selection of a ticket, see the invariants above: of the tickets in `memory` (may be null) and `contents` that
 /// `matches` accepts, the usable one with the latest end time, the first one on a tie. A service ticket must be encrypted
-/// with a permitted type, as the initiator checks; a malformed one that would be selected is an error. Called with the mutex held.
+/// with a permitted type, as the initiator checks; a malformed one that would be selected is an error.
 template <typename Matches>
 const Credential * selectUsable(
-    const InProcessTickets & tickets,
-    const CredentialCacheContents * memory,
-    const CredentialCacheContents & contents,
-    Matches && matches,
-    const Usability & usability,
+    const CredentialCacheContents * memory, const CredentialCacheContents & contents, Matches && matches, const Usability & usability,
     bool is_service_ticket)
 {
     VectorWithMemoryTracking<const Credential *> candidates;
@@ -673,8 +677,7 @@ const Credential * selectUsable(
             continue;
         for (const auto & credential : source->credentials)
         {
-            if (matches(credential) && isCredentialUsable(credential, usability.now, usability.clock_skew, usability.permitted)
-                && !isRejected(tickets, credential))
+            if (matches(credential) && isCredentialUsable(credential, usability.now, usability.clock_skew, usability.session_key_types))
                 candidates.push_back(&credential);
         }
     }
@@ -688,47 +691,42 @@ const Credential * selectUsable(
     return nullptr;
 }
 
-/// The tickets the process keeps in memory for the cache, or null. Called with the mutex held.
-const CredentialCacheContents * findInMemory(const InProcessTickets & tickets, const String & cache_name)
+/// Adds `credential` in place of every entry of the same names that was not issued later, so that a duplicate that MIT
+/// appended does not outlive it. Nothing changes if an entry of the same names was issued later.
+bool addReplacingOlder(CredentialCacheContents & contents, const Credential & credential)
 {
-    auto it = tickets.unstored.find(cache_name);
-    return it == tickets.unstored.end() ? nullptr : &it->second;
+    auto issued = [](const Credential & entry) { return entry.start_time ? entry.start_time : entry.auth_time; };
+    auto same_names = [&](const Credential & entry)
+    {
+        return entry.is_user_to_user == credential.is_user_to_user && entry.client == credential.client && entry.server == credential.server;
+    };
+    if (std::ranges::any_of(contents.credentials, [&](const Credential & entry) { return same_names(entry) && issued(entry) > issued(credential); }))
+        return false;
+    std::erase_if(contents.credentials, same_names);
+    contents.credentials.push_back(credential);
+    return true;
 }
 
-/// See `findUsableTicketGrantingTicket`. Called with the mutex held.
+/// The tickets the process keeps in memory for the cache, or null. Called with the mutex held.
+const CredentialCacheContents * findInMemory(const UnstoredTickets & tickets, const String & cache_name)
+{
+    auto it = tickets.caches.find(cache_name);
+    return it == tickets.caches.end() ? nullptr : &it->second;
+}
+
+/// See `findUsableTicketGrantingTicket`.
 const Credential * selectTicketGrantingTicket(
-    const InProcessTickets & tickets,
-    const CredentialCacheContents * memory,
-    const CredentialCacheContents & contents,
-    std::string_view realm,
-    const Usability & usability)
+    const CredentialCacheContents * memory, const CredentialCacheContents & contents, std::string_view realm, const Usability & usability)
 {
     const PrincipalName & client = contents.default_principal;
     const PrincipalName server = PrincipalName::ticketGrantingService(realm.empty() ? std::string_view(client.realm) : realm, client.realm);
-    return selectUsable(tickets, memory, contents,
+    return selectUsable(memory, contents,
         [&](const Credential & credential) { return isTicketGrantingTicketFor(credential, client, server); }, usability, false);
 }
 
-}
-
-const Credential * findUsableTicketGrantingTicket(
-    const CredentialCacheContents & contents, std::string_view realm, Int64 now, Int64 clock_skew, const VectorWithMemoryTracking<Int32> & permitted)
+/// The cache and its default principal, which must be `client` if it is given.
+CredentialCacheContents loadCacheOfClient(const String & cache_name, const PrincipalName * client)
 {
-    auto & tickets = inProcessTickets();
-    std::lock_guard lock(tickets.mutex);
-    return selectTicketGrantingTicket(tickets, nullptr, contents, realm, Usability{now, clock_skew, permitted});
-}
-
-Credential getServiceTicketUsingCache(
-    const KDCClient & kdc_client,
-    const String & cache_name,
-    const PrincipalName & service,
-    const PrincipalName * client,
-    CachedServiceTicket cached_service_ticket,
-    const String * refused_ticket)
-{
-    if ((cached_service_ticket == CachedServiceTicket::Replace) != (refused_ticket != nullptr))
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "A refused ticket must be given exactly with `CachedServiceTicket::Replace`");
     auto contents = loadCredentialCache(cache_name);
     if (!contents)
         throw Exception(ErrorCodes::KERBEROS_ERROR, "No credentials cache found (cache {})", cache_name);
@@ -739,46 +737,47 @@ Credential getServiceTicketUsingCache(
             cache_name, principal.toString(), client->toString());
     if (principal.realm.empty())
         throw Exception(ErrorCodes::KERBEROS_ERROR, "The default principal {} of the cache {} has no realm", principal.toString(), cache_name);
+    return std::move(*contents);
+}
 
-    const Int64 now = currentTime().seconds;
-    const Usability usability{now, kdc_client.getConfig().getClockSkew(), kdc_client.getConfig().getPermittedEncryptionTypes()};
-    auto & tickets = inProcessTickets();
+/// A usable cached service ticket of the default principal of `contents` that is not one of `skipped`, or nullopt.
+std::optional<Credential> findCachedServiceTicket(
+    const String & cache_name, const CredentialCacheContents & contents, const PrincipalName & service, const Usability & usability,
+    const VectorWithMemoryTracking<String> & skipped)
+{
+    const PrincipalName & principal = contents.default_principal;
+    auto & tickets = unstoredTickets();
+    std::lock_guard lock(tickets.mutex);
+    const Credential * selected = selectUsable(findInMemory(tickets, cache_name), contents,
+        [&](const Credential & credential)
+        {
+            return isCachedTicketFor(credential, principal, service)
+                && std::find(skipped.begin(), skipped.end(), credential.ticket) == skipped.end();
+        },
+        usability, true);
+    if (!selected)
+        return std::nullopt;
+    return *selected;
+}
 
-    /// The hashes of the tickets that servers refused, also from earlier calls, which a write removes from the cache.
-    VectorWithMemoryTracking<UInt128> rejected_hashes;
+/// A new service ticket from the KDC with a usable ticket granting ticket of the cache. Nothing is stored.
+ServiceTicket getServiceTicketFromKDC(
+    const KDCClient & kdc_client, const String & cache_name, const CredentialCacheContents & contents, const PrincipalName & service,
+    const Usability & usability)
+{
+    const PrincipalName & principal = contents.default_principal;
     /// A copy, because the tickets in memory may change once the mutex is released.
     std::optional<Credential> start;
     {
+        auto & tickets = unstoredTickets();
         std::lock_guard lock(tickets.mutex);
-        /// Only the ticket that the server refused is not selected again. Another ticket, for example the replacement
-        /// that a concurrent retry got, is returned.
-        if (refused_ticket)
-        {
-            auto reject_refused = [&](const VectorWithMemoryTracking<Credential> & credentials)
-            {
-                for (const auto & credential : credentials)
-                {
-                    if (credential.ticket == *refused_ticket && isCachedTicketFor(credential, principal, service))
-                        reject(tickets, credential, now);
-                }
-            };
-            if (const auto * memory = findInMemory(tickets, cache_name))
-                reject_refused(memory->credentials);
-            reject_refused(contents->credentials);
-        }
         const CredentialCacheContents * memory = findInMemory(tickets, cache_name);
-        if (const Credential * selected = selectUsable(tickets, memory, *contents,
-                [&](const Credential & credential) { return isCachedTicketFor(credential, principal, service); }, usability, true))
-            return *selected;
-        for (const auto & rejected : tickets.rejected)
-            rejected_hashes.push_back(rejected.hash);
-
         /// A ticket granting ticket of the realm of the service is used directly, the one of the home realm is not needed then.
         const Credential * ticket_granting_ticket = nullptr;
         if (!service.realm.empty() && service.realm != principal.realm)
-            ticket_granting_ticket = selectTicketGrantingTicket(tickets, memory, *contents, service.realm, usability);
+            ticket_granting_ticket = selectTicketGrantingTicket(memory, contents, service.realm, usability);
         if (!ticket_granting_ticket)
-            ticket_granting_ticket = selectTicketGrantingTicket(tickets, memory, *contents, {}, usability);
+            ticket_granting_ticket = selectTicketGrantingTicket(memory, contents, {}, usability);
         if (ticket_granting_ticket)
             start = *ticket_granting_ticket;
     }
@@ -786,43 +785,54 @@ Credential getServiceTicketUsingCache(
     if (!start)
     {
         /// Only for the message: why no ticket granting ticket of the home realm is usable.
-        const Credential * unusable = contents->findTicketGrantingTicket();
+        const Credential * unusable = contents.findTicketGrantingTicket();
         if (!unusable)
             throw Exception(ErrorCodes::KERBEROS_ERROR, "Matching credential not found: the cache {} has no ticket granting ticket for {}",
                 cache_name, principal.toString());
-        if (unusable->end_time <= now)
+        if (unusable->end_time <= usability.now)
             throw Exception(ErrorCodes::KERBEROS_ERROR, "Ticket expired (the ticket granting ticket of {} in the cache {})",
                 principal.toString(), cache_name);
         throw Exception(ErrorCodes::KERBEROS_ERROR, "The ticket granting ticket of {} in the cache {} cannot be used",
             principal.toString(), cache_name);
     }
+    return kdc_client.getServiceTicket(*start, service);
+}
 
-    ServiceTicket result = kdc_client.getServiceTicket(*start, service);
+}
 
-    VectorWithMemoryTracking<Credential> to_store = result.cross_realm_tickets;
-    to_store.push_back(result.ticket);
-    if (service.realm.empty() && result.ticket.server.realm != principal.realm)
+const Credential * findUsableTicketGrantingTicket(
+    const CredentialCacheContents & contents, std::string_view realm, Int64 now, Int64 clock_skew,
+    const VectorWithMemoryTracking<Int32> & session_key_types)
+{
+    return selectTicketGrantingTicket(nullptr, contents, realm, Usability(now, clock_skew, session_key_types));
+}
+
+void storeServiceTicket(const String & cache_name, const PrincipalName & service, const ServiceTicket & tickets)
+{
+    const PrincipalName & principal = tickets.ticket.client;
+    const Int64 now = currentTime().seconds;
+    VectorWithMemoryTracking<Credential> to_store = tickets.cross_realm_tickets;
+    to_store.push_back(tickets.ticket);
+    if (service.realm.empty() && tickets.ticket.server.realm != principal.realm)
     {
-        Credential under_requested_name = result.ticket;
+        Credential under_requested_name = tickets.ticket;
         under_requested_name.server = service;
         to_store.push_back(std::move(under_requested_name));
     }
     auto add_tickets = [&](CredentialCacheContents & current)
     {
-        current.removeExpired(now);
-        /// The refused tickets for the service go, so that other readers of the cache do not use them either.
-        /// A ticket that no server refused stays, also one that a concurrent call stored meanwhile.
+        /// Only expired tickets of our client go: the entries of others are not ours to change.
         std::erase_if(current.credentials, [&](const Credential & credential)
         {
-            return isCachedTicketFor(credential, principal, service)
-                && std::find(rejected_hashes.begin(), rejected_hashes.end(), hashTicket(credential)) != rejected_hashes.end();
+            return !credential.is_user_to_user && credential.client == principal && credential.end_time <= now;
         });
         for (const auto & credential : to_store)
-            current.addOrReplaceIfNotOlder(credential);
+            addReplacingOlder(current, credential);
     };
 
+    auto & unstored = unstoredTickets();
     /// The cache is read again under its lock, so that a ticket granting ticket stored meanwhile (by `kerberosInit`)
-    /// is not overwritten by the contents read above.
+    /// is not overwritten by the contents read before.
     try
     {
         /// The tickets that the process kept for the principal because the cache could not be written, and that are
@@ -841,36 +851,36 @@ Credential getServiceTicketUsingCache(
                     return false;
                 VectorWithMemoryTracking<Credential> in_memory;
                 {
-                    std::lock_guard lock(tickets.mutex);
-                    if (const auto * memory = findInMemory(tickets, cache_name))
+                    std::lock_guard lock(unstored.mutex);
+                    if (const auto * memory = findInMemory(unstored, cache_name))
                     {
                         for (const auto & credential : memory->credentials)
                         {
-                            if (credential.client == principal && credential.end_time > now && !isRejected(tickets, credential))
+                            if (credential.client == principal && credential.end_time > now)
                                 in_memory.push_back(credential);
                         }
                     }
                 }
                 for (const auto & credential : in_memory)
                 {
-                    if (current->addOrReplaceIfNotOlder(credential))
+                    if (addReplacingOlder(*current, credential))
                         moved_from_memory.push_back(credential);
                 }
                 add_tickets(*current);
                 written = true;
                 return true;
             });
-        /// The cache was written: the tickets that were moved are in it now, and the refused and expired ones are not
-        /// needed. Tickets of another principal, which a cache initialized for it meanwhile may match, stay.
+        /// The cache was written: the tickets that were moved are in it now, and the expired ones are not needed.
+        /// Tickets of another principal, which a cache initialized for it meanwhile may match, stay.
         if (written)
         {
-            std::lock_guard lock(tickets.mutex);
-            if (auto it = tickets.unstored.find(cache_name); it != tickets.unstored.end())
+            std::lock_guard lock(unstored.mutex);
+            if (auto it = unstored.caches.find(cache_name); it != unstored.caches.end())
             {
                 std::erase_if(it->second.credentials, [&](const Credential & credential)
                 {
                     return credential.client == principal
-                        && (credential.end_time <= now || isRejected(tickets, credential)
+                        && (credential.end_time <= now
                             || std::any_of(moved_from_memory.begin(), moved_from_memory.end(),
                                 [&](const Credential & moved)
                                 {
@@ -879,7 +889,7 @@ Credential getServiceTicketUsingCache(
                                 }));
                 });
                 if (it->second.credentials.empty())
-                    tickets.unstored.erase(it);
+                    unstored.caches.erase(it);
             }
         }
     }
@@ -887,23 +897,53 @@ Credential getServiceTicketUsingCache(
     {
         if (!isCacheNotWritable(e))
             throw;
-        std::lock_guard lock(tickets.mutex);
-        auto it = tickets.unstored.find(cache_name);
-        if (it == tickets.unstored.end())
+        std::lock_guard lock(unstored.mutex);
+        auto it = unstored.caches.find(cache_name);
+        if (it == unstored.caches.end())
         {
             LOG_WARNING(getKerberosLogger(), "Cannot store service tickets in the credential cache {}, keeping them in memory: {}",
                 cache_name, e.message());
             /// Another copy makes room; its tickets are asked from the KDC again when needed.
-            if (tickets.unstored.size() >= InProcessTickets::MAX_CACHES)
-                tickets.unstored.erase(tickets.unstored.begin());
-            it = tickets.unstored.emplace(cache_name, CredentialCacheContents{}).first;
+            if (unstored.caches.size() >= UnstoredTickets::MAX_CACHES)
+                unstored.caches.erase(unstored.caches.begin());
+            it = unstored.caches.emplace(cache_name, CredentialCacheContents{}).first;
         }
         add_tickets(it->second);
         auto & credentials = it->second.credentials;
-        if (credentials.size() > InProcessTickets::MAX_TICKETS_PER_CACHE)
-            credentials.erase(credentials.begin(), credentials.end() - InProcessTickets::MAX_TICKETS_PER_CACHE);
+        if (credentials.size() > UnstoredTickets::MAX_TICKETS_PER_CACHE)
+            credentials.erase(credentials.begin(), credentials.end() - UnstoredTickets::MAX_TICKETS_PER_CACHE);
     }
+}
+
+Credential getServiceTicketUsingCache(
+    const KDCClient & kdc_client, const String & cache_name, const PrincipalName & service, const PrincipalName * client)
+{
+    const CredentialCacheContents contents = loadCacheOfClient(cache_name, client);
+    /// Also for cached tickets, so that the configuration is refused whether the cache has the ticket or not.
+    kdc_client.getConfig().checkInitialCredentialPolicy(contents.default_principal.realm);
+    const Usability usability(kdc_client.getConfig());
+    if (auto cached = findCachedServiceTicket(cache_name, contents, service, usability, {}))
+        return std::move(*cached);
+    ServiceTicket result = getServiceTicketFromKDC(kdc_client, cache_name, contents, service, usability);
+    storeServiceTicket(cache_name, service, result);
     return std::move(result.ticket);
+}
+
+ServiceTicketForRetry getServiceTicketForRetry(
+    const KDCClient & kdc_client,
+    const String & cache_name,
+    const PrincipalName & service,
+    const PrincipalName * client,
+    const VectorWithMemoryTracking<String> & refused_tickets)
+{
+    const CredentialCacheContents contents = loadCacheOfClient(cache_name, client);
+    kdc_client.getConfig().checkInitialCredentialPolicy(contents.default_principal.realm);
+    const Usability usability(kdc_client.getConfig());
+    if (auto cached = findCachedServiceTicket(cache_name, contents, service, usability, refused_tickets))
+        return ServiceTicketForRetry{.ticket = std::move(*cached), .new_tickets = {}};
+    ServiceTicket result = getServiceTicketFromKDC(kdc_client, cache_name, contents, service, usability);
+    Credential ticket = result.ticket;
+    return ServiceTicketForRetry{.ticket = std::move(ticket), .new_tickets = std::move(result)};
 }
 
 }

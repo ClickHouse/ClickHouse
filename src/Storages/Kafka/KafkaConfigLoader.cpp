@@ -1404,7 +1404,9 @@ void initKerberos(const KafkaProperties & properties, const LoggerPtr & log)
         /// Every other error (keytab, principal, an answer of the KDC, the cache) is one of the configuration.
         try
         {
-            kerberosInit(keytab, principal);
+            /// Each principal has its own cache in memory, so that the login of one table never changes the
+            /// principal of the cache that another table uses.
+            kerberosInit(keytab, principal, getKeytabLoginCacheName(principal));
         }
         catch (Exception & e)
         {
@@ -1532,10 +1534,18 @@ Kafka::SASLConfig makeSASLConfig(
     if (boost::iequals(mechanism, "GSSAPI"))
     {
         initKerberos(properties, params.log);
-        /// Without `sasl.kerberos.principal` the default principal of the credential cache is used.
+        /// Without `sasl.kerberos.principal` the default principal of the credential cache is used. With a keytab and
+        /// a principal, the tickets are in the cache of the login of `initKerberos`.
+        const String principal = properties.getString("sasl.kerberos.principal");
+        String cache_name;
+#if USE_SSL
+        if (properties.has("sasl.kerberos.keytab") && !principal.empty())
+            cache_name = getKeytabLoginCacheName(principal);
+#endif
         return Kafka::SASLGSSAPIConfig{
             .service_name = properties.getString("sasl.kerberos.service.name", "kafka"),
-            .principal = properties.getString("sasl.kerberos.principal")};
+            .principal = principal,
+            .cache_name = std::move(cache_name)};
     }
 
     if (boost::iequals(mechanism, "OAUTHBEARER"))

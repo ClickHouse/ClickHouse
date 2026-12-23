@@ -61,7 +61,7 @@ String resolveCredentialCacheName(std::string_view explicit_name, std::string_vi
 String resolveCredentialCacheName(std::string_view explicit_name, const Config & config);
 
 /// Reads a cache. `FILE:` names are read from the file under a shared lock; `nullopt` if the file does not exist or is
-/// empty (the placeholder of a writer that died). Symbolic links are resolved first. The file must be a regular file
+/// empty (the placeholder of a writer that died, or a rewrite that crashed). Symbolic links are resolved first. The file must be a regular file
 /// owned by the effective user or root and not writable by the group or by others.
 /// A file that was replaced or removed while waiting for the lock is opened again.
 /// All other types (`KCM:`, `KEYRING:`, `DIR:`, `MEMORY:`, `API:`) are not talked to: they live in a process-wide
@@ -76,12 +76,16 @@ using CredentialCacheUpdate = std::function<bool(std::optional<CredentialCacheCo
 /// The read, modify and write of a cache as one step, so that concurrent writers do not lose each other's updates.
 /// Every writer uses it. A `FILE:` path is resolved through symbolic links, and the target is locked exclusively with
 /// `fcntl` (an OFD lock on Linux, a POSIX lock elsewhere, as MIT does, so that it excludes MIT processes too), plus a
-/// mutex of this process for the path. It is read again under the lock and replaced by a temporary file with the mode
-/// `0600` in the same directory that is synced and renamed over it; then the directory is synced. If the file was
-/// replaced meanwhile (`kinit` of MIT removes and recreates it without waiting for our lock), the update is done again
-/// on the new file. A missing file is created as a locked empty placeholder first. If the write fails, the old cache stays.
-/// Not prevented: an MIT process that opened the old file before our rename and appends to it after we release the
-/// lock writes into the replaced file, so its ticket is lost (MIT asks the KDC for it again when it needs it).
+/// mutex of this process for the path. It is read again under the lock and written in place, as MIT does, so that the
+/// file keeps its inode, owner, mode and ACL: new tickets are appended, other changes truncate the file and write it
+/// from the start, then the file is synced. A crash in the middle of a rewrite leaves an empty file (a missing cache) or
+/// a prefix of the new cache, never a mix with the old one. If the write fails, the old bytes are put back.
+/// An update that changes the default principal (a re-initialization, as `kinit` does) or that writes into an existing
+/// empty file writes a new file with the mode `0600` and no ACL, syncs it and renames it over the path under the lock of
+/// the old file, then syncs the directory (opened first, so that a failure to open it changes nothing),
+/// as MIT `kinit` makes a new file: descriptors of the old file never see the new tickets. A missing file is created
+/// with the mode `0600` as a locked empty placeholder first. If the file was replaced or removed meanwhile (`kinit` of
+/// MIT removes and recreates it without waiting for our lock), the update is done again on the new file.
 /// Throws if the cache would be larger than the reader accepts (16 MiB, 65536 entries). Other types are updated under
 /// the mutex of the process-wide map.
 void updateCredentialCache(const String & name, const CredentialCacheUpdate & update);

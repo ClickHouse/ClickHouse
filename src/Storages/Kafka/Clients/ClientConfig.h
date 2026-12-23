@@ -114,6 +114,8 @@ struct SASLGSSAPIConfig
     /// Client principal, which must be the default principal of the credential
     /// cache; empty = any default principal of the cache.
     String principal;
+    /// The credential cache; empty = the default cache (`KRB5CCNAME`, `default_ccache_name`).
+    String cache_name = {};
 };
 
 using SASLConfig = std::variant<SASLPlainConfig, SASLSCRAMConfig, SASLOAuthBearerConfig, SASLGSSAPIConfig>;

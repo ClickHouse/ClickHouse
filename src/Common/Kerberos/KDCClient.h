@@ -72,51 +72,65 @@ private:
 /// a trailing dot is removed.
 PrincipalName makeHostBasedServicePrincipal(const Config & config, std::string_view service, std::string_view host);
 
-enum class CachedServiceTicket : UInt8
-{
-    /// A valid ticket of the cache is used.
-    Reuse,
-    /// The server refused the given ticket: it is not returned again, another usable one or a new one is.
-    Replace,
-};
-
 /// A service ticket through a credential cache, as a GSS-API initiator gets it:
 /// a valid ticket for `service` in the cache is returned as is; otherwise the ticket granting ticket of the default
-/// principal of the cache is used for a TGS exchange, and the new tickets are stored in the cache.
+/// principal of the cache is used for a TGS exchange, and the new tickets are stored in the cache (`storeServiceTicket`).
 /// A service without a realm is asked from the realm of the client, and referrals are followed. A cached ticket matches
 /// by the full name: `service@REALM` for a service with a realm; for one without, `service@CLIENT_REALM`, or `service@`
 /// (the empty realm), under which a ticket that came through referrals from another realm is stored too, as MIT does.
-/// If `client` is given, it must be the default principal of the cache. An expired ticket granting ticket
-/// throws `Ticket expired` without contacting the KDC. Errors of reading the cache propagate. If the cache cannot be
-/// written (no permission, read-only file system, a file that is a mount point), the ticket is used anyway: a warning is logged and the tickets are
-/// kept in this process until the cache can be written again, so that later calls find them. They win over tickets of
-/// the cache that are not newer, and match only while their client is the default principal of the cache. Other errors
-/// of writing the cache propagate; a successful write also stores the tickets the process kept for the principal.
-/// With `Replace`, `refused_ticket` (the DER `Ticket` the server refused, required exactly then) is remembered by a hash
-/// until it expires and never returned again, and refused tickets are removed from the cache when it is written. Other
-/// tickets stay: one that a concurrent retry obtained meanwhile is returned without asking the KDC.
+/// If `client` is given, it must be the default principal of the cache. Only tickets of the default principal are used.
+/// An expired ticket granting ticket throws `Ticket expired` without contacting the KDC. Errors of reading the cache propagate.
 /// For a service of another realm, a usable ticket granting ticket of that realm in the cache is used without the one
 /// of the home realm. User to user tickets of the cache are never returned, replaced or removed.
-/// Of the usable tickets (`isCredentialUsable`), service tickets and ticket granting tickets alike, the one with the
-/// latest end time is used; a service ticket must be encrypted with a permitted type, and a malformed ticket that would
-/// be returned is an error.
+/// Of the usable tickets (`isCredentialUsable` with `getUsableSessionKeyTypes`), service tickets and ticket granting
+/// tickets alike, the one with the latest end time is used; a service ticket must be encrypted with a permitted type,
+/// and a malformed ticket that would be returned is an error.
 Credential getServiceTicketUsingCache(
+    const KDCClient & kdc_client, const String & cache_name, const PrincipalName & service, const PrincipalName * client = nullptr);
+
+/// What `getServiceTicketForRetry` returns.
+struct ServiceTicketForRetry
+{
+    Credential ticket;
+    /// Set if `ticket` is new from the KDC. It is not stored yet: `storeServiceTicket` stores it once a server accepted it.
+    std::optional<ServiceTicket> new_tickets;
+};
+
+/// The same as `getServiceTicketUsingCache` for a retry of one connection whose server refused `refused_tickets`
+/// (DER `Ticket`s) before it authenticated itself, which anybody on the network can do: another usable cached ticket
+/// that is not refused, else a new one from the KDC, which is not stored. Nothing is changed: the refused tickets stay
+/// usable for other connections, and the new ticket replaces them only when it is stored after a server accepted it.
+ServiceTicketForRetry getServiceTicketForRetry(
     const KDCClient & kdc_client,
     const String & cache_name,
     const PrincipalName & service,
-    const PrincipalName * client = nullptr,
-    CachedServiceTicket cached_service_ticket = CachedServiceTicket::Reuse,
-    const String * refused_ticket = nullptr);
+    const PrincipalName * client,
+    const VectorWithMemoryTracking<String> & refused_tickets);
+
+/// Stores the tickets of a TGS exchange for `service` (the requested name) in the cache, if it is still initialized
+/// for their client; a ticket of the same name issued later is kept. If the cache cannot be written (no permission,
+/// read-only file system), a warning is logged and the tickets are kept in this process until the cache can be
+/// written again, so that later calls find them; they win over tickets of the cache that are not newer, and match
+/// only while their client is the default principal of the cache. Other errors of writing the cache propagate;
+/// a successful write also stores the tickets the process kept for the principal.
+void storeServiceTicket(const String & cache_name, const PrincipalName & service, const ServiceTicket & tickets);
+
+/// The session key types of usable cached tickets: `default_tgs_enctypes` that `permitted_enctypes` allows, in the
+/// order of `default_tgs_enctypes`, as MIT matches cached credentials (`KRB5_TC_SUPPORTED_KTYPES`).
+VectorWithMemoryTracking<Int32> getUsableSessionKeyTypes(const Config & config);
 
 /// A credential that can be used now: it has started (within the clock skew) and has not ended, it is not marked
-/// invalid, it is not a user to user ticket, and its session key is of a type of `permitted` (`permitted_enctypes`).
+/// invalid, it is not a user to user ticket, and its session key is of a type of `session_key_types`
+/// (`getUsableSessionKeyTypes`).
 bool isCredentialUsable(
-    const Credential & credential, Int64 now, Int64 clock_skew, const VectorWithMemoryTracking<Int32> & permitted = supportedEncryptionTypes());
+    const Credential & credential, Int64 now, Int64 clock_skew,
+    const VectorWithMemoryTracking<Int32> & session_key_types = supportedEncryptionTypes());
 
 /// The usable (`isCredentialUsable`) ticket granting ticket of the default principal of `contents` with the latest end
 /// time, the same selection as in `getServiceTicketUsingCache`: `krbtgt/HOME@HOME` if `realm` is empty, else
 /// `krbtgt/realm@HOME`, where `HOME` is the realm of the default principal. Null if there is none.
 const Credential * findUsableTicketGrantingTicket(
-    const CredentialCacheContents & contents, std::string_view realm, Int64 now, Int64 clock_skew, const VectorWithMemoryTracking<Int32> & permitted);
+    const CredentialCacheContents & contents, std::string_view realm, Int64 now, Int64 clock_skew,
+    const VectorWithMemoryTracking<Int32> & session_key_types);
 
 }

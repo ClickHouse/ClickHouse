@@ -45,6 +45,8 @@ void callGetters(const Config & config)
         Fuzzing::runCatchingExpected([&] { config.getTicketLifetime(realm); });
         Fuzzing::runCatchingExpected([&] { config.getRenewLifetime(realm); });
         Fuzzing::runCatchingExpected([&] { config.getValues({"realms", realm, "kdc"}); });
+        Fuzzing::runCatchingExpected([&] { config.getEncryptedTimestampDisabledBy(realm); });
+        Fuzzing::runCatchingExpected([&] { config.checkInitialCredentialPolicy(realm); });
     }
     for (std::string_view host : {"host.example.com", "HOST.Example.COM.", "a.b.c.d.e", "127.0.0.1", "::1", "nodots", "", "."})
     {

@@ -4,6 +4,7 @@
 #include <Common/Kerberos/FileLock.h>
 
 #include <Common/Exception.h>
+#include <base/scope_guard.h>
 
 #include <gtest/gtest.h>
 #include <Common/tests/gtest_unset_environment_variable.h>
@@ -16,10 +17,19 @@
 #include <latch>
 #include <memory>
 #include <thread>
+#include <tuple>
 #include <vector>
 
+#include <csignal>
+#include <cerrno>
+#include <fcntl.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <unistd.h>
+
+#if defined(OS_LINUX)
+#include <sys/xattr.h>
+#endif
 
 namespace DB::ErrorCodes
 {
@@ -561,13 +571,13 @@ TEST(KerberosCredentialCache, FileStoreAndLoad)
         ++files;
     EXPECT_EQ(files, 1u);
 
-    /// A rewrite keeps the group read access of the old file, but never gives access to others.
-    for (const auto & [old_mode, new_mode] : {std::pair<mode_t, mode_t>{0640, 0640}, {0644, 0640}, {0604, 0600}, {0600, 0600}})
+    /// A rewrite of the same principal writes into the file and leaves its mode as it was.
+    for (mode_t mode : {0640, 0644, 0604, 0600})
     {
-        ASSERT_EQ(::chmod(path.c_str(), old_mode), 0);
+        ASSERT_EQ(::chmod(path.c_str(), mode), 0);
         storeCredentialCache(path, contents);
         ASSERT_EQ(::stat(path.c_str(), &file_stat), 0);
-        EXPECT_EQ(file_stat.st_mode & 0777, new_mode) << old_mode;
+        EXPECT_EQ(file_stat.st_mode & 0777, mode) << mode;
     }
 
     /// A file of MIT is read as well.
@@ -683,7 +693,7 @@ TEST(KerberosCredentialCache, FileChecks)
     EXPECT_THROW(storeCredentialCache(path, huge), Exception);
     EXPECT_EQ(loadCredentialCache(path)->credentials.size(), contents.credentials.size());
 
-    /// A failed store removes nothing but its own temporary file.
+    /// A failed store removes nothing.
     size_t files = 0;
     for ([[maybe_unused]] const auto & item : fs::directory_iterator(directory))
         ++files;
@@ -912,15 +922,27 @@ TEST(KerberosCredentialCache, FailedUpdateLeavesOldCache)
     updateCredentialCache(path, [](std::optional<CredentialCacheContents> &) { return false; });
     expectEqual(*loadCredentialCache(path), contents);
 
-    /// The temporary file cannot be created in a read only directory (root could still create it).
+    /// A file that is not writable is not changed (root could still write it).
     if (::geteuid() != 0)
     {
-        fs::permissions(directory, fs::perms::owner_read | fs::perms::owner_exec);
+        fs::permissions(path, fs::perms::owner_read);
         EXPECT_THROW(storeCredentialCache(path, CredentialCacheContents{}), Exception);
-        fs::permissions(directory, fs::perms::owner_all);
+        fs::permissions(path, fs::perms::owner_read | fs::perms::owner_write);
         expectEqual(*loadCredentialCache(path), contents);
     }
     EXPECT_EQ(countFiles(directory), 1u);
+
+    /// The file is written in place, so a read only directory does not matter, as for a single file mounted in a container.
+    if (::geteuid() != 0)
+    {
+        auto changed = contents;
+        changed.credentials.pop_back();
+        fs::permissions(directory, fs::perms::owner_read | fs::perms::owner_exec);
+        storeCredentialCache(path, changed);
+        fs::permissions(directory, fs::perms::owner_all);
+        expectEqual(*loadCredentialCache(path), changed);
+        storeCredentialCache(path, contents);
+    }
 
     /// A failed first write leaves no file, and neither does an update that writes nothing.
     String missing = (directory / "missing").string();
@@ -1203,5 +1225,349 @@ TEST(KerberosCredentialCache, RelativeLinksThroughDirectories)
     EXPECT_FALSE(fs::is_symlink(resolved));
     EXPECT_TRUE(fs::equivalent(resolved, directory / "real" / "cc"));
     ASSERT_TRUE(loadCredentialCache("FILE:" + (directory / "link").string()));
+    fs::remove_all(directory);
+}
+
+namespace
+{
+
+String readWholeFile(const std::filesystem::path & path)
+{
+    std::ifstream in(path, std::ios::binary);
+    return String(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+}
+
+struct FileIdentity
+{
+    mode_t mode = 0;
+    ino_t inode = 0;
+};
+
+FileIdentity identityOf(const String & path)
+{
+    struct stat file_stat;
+    if (::stat(path.c_str(), &file_stat) != 0)
+        throw std::runtime_error("stat failed");
+    return {file_stat.st_mode & 07777, file_stat.st_ino};
+}
+
+/// The update of a service ticket store: one credential is added to the cache of the same principal.
+void addServiceTicket(const String & path, const String & server)
+{
+    updateCredentialCache(
+        path,
+        [&](std::optional<CredentialCacheContents> & current)
+        {
+            return current->addOrReplaceIfNotOlder(makeCredential("alice@TEST.CLICKHOUSE.LOCAL", server, 2000000000));
+        });
+}
+
+#if defined(OS_LINUX)
+
+constexpr const char * ACCESS_ACL = "system.posix_acl_access";
+
+/// The raw value of `system.posix_acl_access`: version 2, then tag, permissions and id of each entry, little endian.
+String makeAccessAcl(UInt16 group_permissions, UInt32 named_user, UInt16 named_user_permissions, UInt16 mask_permissions)
+{
+    String value;
+    auto append = [&](UInt32 number, size_t bytes)
+    {
+        for (size_t i = 0; i < bytes; ++i)
+            value.push_back(static_cast<char>((number >> (8 * i)) & 0xFF));
+    };
+    constexpr UInt32 undefined_id = 0xFFFFFFFF;
+    append(2, 4);
+    for (const auto & [tag, permissions, id] : std::vector<std::tuple<UInt16, UInt16, UInt32>>{
+             {0x01, 6, undefined_id}, {0x02, named_user_permissions, named_user}, {0x04, group_permissions, undefined_id},
+             {0x10, mask_permissions, undefined_id}, {0x20, 0, undefined_id}})
+    {
+        append(tag, 2);
+        append(permissions, 2);
+        append(id, 4);
+    }
+    return value;
+}
+
+/// The access ACL of the file, `nullopt` if it has none.
+std::optional<String> getAccessAcl(const String & path)
+{
+    char buffer[1024];
+    ssize_t size = ::getxattr(path.c_str(), ACCESS_ACL, buffer, sizeof(buffer));
+    if (size < 0 && errno == ENODATA)
+        return std::nullopt;
+    if (size < 0)
+        throw std::runtime_error("getxattr failed");
+    return String(buffer, static_cast<size_t>(size));
+}
+
+/// `user:nobody:r--`, `group::---`, `mask::r--`. False if the file system has no ACLs.
+bool setNobodyAcl(const String & path)
+{
+    const String value = makeAccessAcl(0, 65534, 4, 4);
+    if (::setxattr(path.c_str(), ACCESS_ACL, value.data(), value.size(), 0) == 0)
+        return true;
+    if (errno == ENOTSUP || errno == EOPNOTSUPP)
+        return false;
+    throw std::runtime_error("setxattr failed");
+}
+
+#endif
+
+}
+
+/// A service ticket store writes into the same file, as MIT `kvno` does: the inode, the mode and the ACL stay, and the
+/// old bytes stay the prefix of the file.
+TEST(KerberosCredentialCache, ServiceTicketStoreKeepsFile)
+{
+    std::filesystem::path directory = makeTestDirectory();
+    const String path = (directory / "cc").string();
+    /// Written by us: MIT puts the configuration entry between credentials, we write it first, so the first update
+    /// of a file of MIT is a rewrite.
+    const String original = serializeCredentialCache(parseCredentialCache(fromHex(MIT_CACHE_V4_HEX)));
+    for (mode_t mode : {0640, 0600, 0644})
+    {
+        writeFile(path, original, mode);
+        const FileIdentity before = identityOf(path);
+        addServiceTicket(path, "svc/added@TEST.CLICKHOUSE.LOCAL");
+        const FileIdentity after = identityOf(path);
+        EXPECT_EQ(after.mode, mode) << mode;
+        EXPECT_EQ(after.inode, before.inode) << mode;
+        const String written = readWholeFile(path);
+        EXPECT_GT(written.size(), original.size());
+        EXPECT_EQ(written.substr(0, original.size()), original) << mode;
+        EXPECT_NE(loadCredentialCache(path)->findCredential(PrincipalName::parse("svc/added@TEST.CLICKHOUSE.LOCAL")), nullptr);
+    }
+
+#if defined(OS_LINUX)
+    writeFile(path, original, 0600);
+    if (setNobodyAcl(path))
+    {
+        const std::optional<String> acl = getAccessAcl(path);
+        ASSERT_TRUE(acl.has_value());
+        /// The group bits of the mode are the mask of the ACL.
+        EXPECT_EQ(identityOf(path).mode, 0640u);
+        addServiceTicket(path, "svc/added@TEST.CLICKHOUSE.LOCAL");
+        EXPECT_EQ(getAccessAcl(path), acl);
+        EXPECT_EQ(identityOf(path).mode, 0640u);
+    }
+#endif
+    std::filesystem::remove_all(directory);
+}
+
+/// A cache initialized for another principal is readable only by its owner, as after MIT `kinit`, which removes the file
+/// and creates it with the mode `0600`, so that the ACL is gone too.
+TEST(KerberosCredentialCache, ReinitializationForAnotherPrincipalResetsPermissions)
+{
+    std::filesystem::path directory = makeTestDirectory();
+    const String path = (directory / "cc").string();
+    const String original = fromHex(MIT_CACHE_V4_HEX);
+    CredentialCacheContents other;
+    other.default_principal = PrincipalName::parse("clickhouse@TEST.CLICKHOUSE.LOCAL");
+    other.addOrReplace(makeCredential("clickhouse@TEST.CLICKHOUSE.LOCAL", "krbtgt/TEST.CLICKHOUSE.LOCAL@TEST.CLICKHOUSE.LOCAL", 2000000000));
+
+    writeFile(path, original, 0640);
+    storeCredentialCache(path, other);
+    EXPECT_EQ(identityOf(path).mode, 0600u);
+    expectEqual(*loadCredentialCache(path), other);
+
+#if defined(OS_LINUX)
+    writeFile(path, original, 0600);
+    if (setNobodyAcl(path))
+    {
+        storeCredentialCache(path, other);
+        EXPECT_EQ(identityOf(path).mode, 0600u);
+        EXPECT_FALSE(getAccessAcl(path).has_value());
+    }
+#endif
+
+    /// The same principal again is not a re-initialization: the mode stays.
+    ASSERT_EQ(::chmod(path.c_str(), 0640), 0);
+    storeCredentialCache(path, other);
+    EXPECT_EQ(identityOf(path).mode, 0640u);
+    std::filesystem::remove_all(directory);
+}
+
+/// A new cache is readable only by its owner, whatever the umask.
+TEST(KerberosCredentialCache, NewCacheIsReadableOnlyByItsOwner)
+{
+    std::filesystem::path directory = makeTestDirectory();
+    const String path = (directory / "cc").string();
+    const mode_t old_umask = ::umask(0);
+    SCOPE_EXIT({ ::umask(old_umask); });
+    storeCredentialCache(path, parseCredentialCache(fromHex(MIT_CACHE_V4_HEX)));
+    EXPECT_EQ(identityOf(path).mode, 0600u);
+    std::filesystem::remove_all(directory);
+}
+
+/// A write that fails in the middle (here at the file size limit) puts the old bytes back.
+TEST(KerberosCredentialCache, FailedInPlaceWriteRestoresTheOldBytes)
+{
+    std::filesystem::path directory = makeTestDirectory();
+    const String path = (directory / "cc").string();
+    const String original = fromHex(MIT_CACHE_V4_HEX);
+    writeFile(path, original, 0640);
+    const FileIdentity before = identityOf(path);
+
+    /// A write beyond `RLIMIT_FSIZE` fails with `EFBIG` instead of raising `SIGXFSZ`.
+    struct rlimit old_limit;
+    ASSERT_EQ(::getrlimit(RLIMIT_FSIZE, &old_limit), 0);
+    auto * old_handler = ::signal(SIGXFSZ, SIG_IGN);
+    bool appended_failed = false;
+    bool rewritten_failed = false;
+    {
+        SCOPE_EXIT({
+            ::setrlimit(RLIMIT_FSIZE, &old_limit);
+            ::signal(SIGXFSZ, old_handler);
+        });
+        struct rlimit limit = old_limit;
+        limit.rlim_cur = original.size() + 10;
+        if (0 == ::setrlimit(RLIMIT_FSIZE, &limit))
+        {
+            /// Appended: a new ticket. Rewritten: the first ticket gets longer, so the bytes after it move.
+            try
+            {
+                addServiceTicket(path, "svc/added@TEST.CLICKHOUSE.LOCAL");
+            }
+            catch (const Exception &)
+            {
+                appended_failed = true;
+            }
+            try
+            {
+                updateCredentialCache(
+                    path,
+                    [](std::optional<CredentialCacheContents> & current)
+                    {
+                        current->credentials[0].ticket += String(100, 'x');
+                        return true;
+                    });
+            }
+            catch (const Exception &)
+            {
+                rewritten_failed = true;
+            }
+        }
+    }
+    EXPECT_TRUE(appended_failed);
+    EXPECT_TRUE(rewritten_failed);
+    EXPECT_EQ(readWholeFile(path), original);
+    EXPECT_EQ(identityOf(path).inode, before.inode);
+    EXPECT_EQ(identityOf(path).mode, 0640u);
+    std::filesystem::remove_all(directory);
+}
+
+/// A reader that opened the cache of one principal and keeps the descriptor never sees the tickets of the principal
+/// that the cache is initialized for next: the new cache is a new file, as after MIT `kinit`.
+TEST(KerberosCredentialCache, ReinitializationDoesNotWriteIntoTheOldFile)
+{
+    std::filesystem::path directory = makeTestDirectory();
+    const String path = (directory / "cc").string();
+    const String original = fromHex(MIT_CACHE_V4_HEX);
+    writeFile(path, original, 0640);
+#if defined(OS_LINUX)
+    const bool has_acl = setNobodyAcl(path);
+#endif
+    const FileIdentity before = identityOf(path);
+    const int reader = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    ASSERT_GE(reader, 0);
+    SCOPE_EXIT({ ::close(reader); });
+
+    const String bob = "bob@TEST.CLICKHOUSE.LOCAL";
+    updateCredentialCache(
+        path,
+        [&](std::optional<CredentialCacheContents> & current)
+        {
+            current.emplace();
+            current->default_principal = PrincipalName::parse(bob);
+            current->addOrReplace(makeCredential(bob, "krbtgt/TEST.CLICKHOUSE.LOCAL@TEST.CLICKHOUSE.LOCAL", 2000000000));
+            return true;
+        });
+
+    String through_old(original.size() * 2, '\0');
+    const ssize_t size = ::pread(reader, through_old.data(), through_old.size(), 0);
+    ASSERT_GE(size, 0);
+    through_old.resize(static_cast<size_t>(size));
+    EXPECT_EQ(through_old, original);
+    EXPECT_EQ(through_old.find("bob"), String::npos);
+
+    const FileIdentity after = identityOf(path);
+    EXPECT_NE(after.inode, before.inode);
+    EXPECT_EQ(after.mode, 0600u);
+#if defined(OS_LINUX)
+    if (has_acl)
+        EXPECT_FALSE(getAccessAcl(path).has_value());
+#endif
+    EXPECT_EQ(loadCredentialCache(path)->default_principal.toString(), bob);
+    /// Nothing but the cache is left in the directory.
+    EXPECT_EQ(countFiles(directory), 1u);
+
+    /// A later update of the same principal writes into the new file.
+    addServiceTicket(path, "svc/added@TEST.CLICKHOUSE.LOCAL");
+    EXPECT_EQ(identityOf(path).inode, after.inode);
+    std::filesystem::remove_all(directory);
+}
+
+/// An existing file without a cache (empty after a rewrite that crashed) may be readable by others: the cache is
+/// initialized on a new file with the mode `0600`, as for another principal.
+TEST(KerberosCredentialCache, EmptyFileIsInitializedOnANewFile)
+{
+    std::filesystem::path directory = makeTestDirectory();
+    const String path = (directory / "cc").string();
+    writeFile(path, "", 0640);
+#if defined(OS_LINUX)
+    const bool has_acl = setNobodyAcl(path);
+#endif
+    const FileIdentity before = identityOf(path);
+    const int reader = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    ASSERT_GE(reader, 0);
+    SCOPE_EXIT({ ::close(reader); });
+
+    storeCredentialCache(path, parseCredentialCache(fromHex(MIT_CACHE_V4_HEX)));
+
+    struct stat old_file;
+    ASSERT_EQ(::fstat(reader, &old_file), 0);
+    EXPECT_EQ(old_file.st_size, 0);
+    const FileIdentity after = identityOf(path);
+    EXPECT_NE(after.inode, before.inode);
+    EXPECT_EQ(after.mode, 0600u);
+#if defined(OS_LINUX)
+    if (has_acl)
+        EXPECT_FALSE(getAccessAcl(path).has_value());
+#endif
+    EXPECT_TRUE(loadCredentialCache(path).has_value());
+    EXPECT_EQ(countFiles(directory), 1u);
+    std::filesystem::remove_all(directory);
+}
+
+/// The directory is opened for its sync before the new file is published: in a directory that can be written and
+/// searched but not read, the re-initialization fails and the old cache stays.
+TEST(KerberosCredentialCache, ReinitializationFailsBeforePublishingInAnUnreadableDirectory)
+{
+    if (::geteuid() == 0)
+        GTEST_SKIP() << "root ignores directory permissions";
+    namespace fs = std::filesystem;
+    fs::path directory = makeTestDirectory();
+    fs::create_directories(directory / "sub");
+    const String path = (directory / "sub" / "cc").string();
+    const String original = fromHex(MIT_CACHE_V4_HEX);
+    writeFile(path, original, 0600);
+    CredentialCacheContents other;
+    other.default_principal = PrincipalName::parse("bob@TEST.CLICKHOUSE.LOCAL");
+    other.addOrReplace(makeCredential("bob@TEST.CLICKHOUSE.LOCAL", "krbtgt/TEST.CLICKHOUSE.LOCAL@TEST.CLICKHOUSE.LOCAL", 2000000000));
+
+    fs::permissions(directory / "sub", fs::perms::owner_write | fs::perms::owner_exec);
+    bool thrown = false;
+    try
+    {
+        storeCredentialCache(path, other);
+    }
+    catch (const Exception &)
+    {
+        thrown = true;
+    }
+    fs::permissions(directory / "sub", fs::perms::owner_all);
+    EXPECT_TRUE(thrown);
+    EXPECT_EQ(readWholeFile(path), original);
+    EXPECT_EQ(countFiles(directory / "sub"), 1u);
     fs::remove_all(directory);
 }

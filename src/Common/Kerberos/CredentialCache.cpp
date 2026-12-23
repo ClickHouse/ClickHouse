@@ -6,18 +6,14 @@
 #include <Common/getRandomASCIIString.h>
 #include <Common/Kerberos/Config.h>
 #include <Common/Kerberos/FileLock.h>
-#include <Common/logger_useful.h>
-
-#include <IO/WriteBufferFromFile.h>
 
 #include <base/clickhouseGetEnv.h>
-#include <base/errnoToString.h>
 #include <base/scope_guard.h>
 #include <base/unaligned.h>
 
 #include <algorithm>
-#include <limits>
 #include <filesystem>
+#include <limits>
 #include <mutex>
 
 #include <fcntl.h>
@@ -33,9 +29,11 @@ namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
     extern const int CANNOT_FSTAT;
+    extern const int CANNOT_FSYNC;
     extern const int CANNOT_LINK;
     extern const int CANNOT_OPEN_FILE;
     extern const int CANNOT_READ_FROM_FILE_DESCRIPTOR;
+    extern const int CANNOT_TRUNCATE_FILE;
     extern const int CANNOT_WRITE_TO_FILE_DESCRIPTOR;
     extern const int INCORRECT_DATA;
     extern const int LOGICAL_ERROR;
@@ -327,7 +325,7 @@ void checkFileName(const String & path)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Credential cache file name contains a NUL byte");
 }
 
-/// Waits for the lock; `kinit` of MIT rewrites the file in place under an exclusive lock.
+/// Waits for the lock; MIT takes the same locks: `kvno` appends to the file under an exclusive lock.
 void lockFile(int fd, short type, const String & path)
 {
     lockWholeFile(fd, type, path, "credential cache file");
@@ -376,7 +374,8 @@ void checkOpenedFile(int fd, const String & path)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Credential cache {} is not a regular file", path);
     if (file_stat.st_uid != ::geteuid() && file_stat.st_uid != 0)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Credential cache {} is owned by the user {}, refusing to use it", path, file_stat.st_uid);
-    /// Others could put their tickets into it. Group or world readable caches are accepted, as in MIT.
+    /// Others could put their tickets into it. Group or world readable caches are accepted, as in MIT. With an ACL the
+    /// group bits are its mask, so a named user or group that may write is refused too.
     if ((file_stat.st_mode & (S_IWGRP | S_IWOTH)) != 0)
         throw Exception(
             ErrorCodes::BAD_ARGUMENTS,
@@ -385,8 +384,8 @@ void checkOpenedFile(int fd, const String & path)
             static_cast<UInt32>(file_stat.st_mode & 07777));
 }
 
-/// Whether the locked file is still the one at the path: a writer may have renamed a new file over it, or removed it,
-/// while we waited for the lock.
+/// Whether the locked file is still the one at the path: `kinit` of MIT removes the file and creates a new one without
+/// waiting for our lock.
 bool isStillAtPath(int fd, const String & path)
 {
     struct stat opened;
@@ -403,19 +402,22 @@ bool isStillAtPath(int fd, const String & path)
 }
 
 /// Reads the whole locked file. The size is taken after the lock, because a writer can change the file before it.
-std::optional<CredentialCacheContents> readLockedFile(int fd, const String & path, bool empty_is_missing)
+/// The caller wipes the result.
+String readLockedFile(int fd, const String & path)
 {
     struct stat file_stat;
     if (::fstat(fd, &file_stat) != 0)
         ErrnoException::throwFromPath(ErrorCodes::CANNOT_FSTAT, path, "Cannot stat the credential cache file {}", path);
     if (static_cast<UInt64>(file_stat.st_size) > MAX_CACHE_SIZE)
         throw Exception(ErrorCodes::TOO_LARGE_SIZE_COMPRESSED, "Credential cache {} is larger than {} bytes", path, MAX_CACHE_SIZE);
-    if (file_stat.st_size == 0 && empty_is_missing)
-        return std::nullopt;
 
     String content;
     content.resize(static_cast<size_t>(file_stat.st_size));
-    SCOPE_EXIT(OPENSSL_cleanse(content.data(), content.size()));
+    bool complete = false;
+    SCOPE_EXIT({
+        if (!complete)
+            OPENSSL_cleanse(content.data(), content.size());
+    });
     size_t done = 0;
     while (done < content.size())
     {
@@ -429,7 +431,16 @@ std::optional<CredentialCacheContents> readLockedFile(int fd, const String & pat
             throw Exception(ErrorCodes::CANNOT_READ_FROM_FILE_DESCRIPTOR, "Credential cache file {} became shorter while locked", path);
         done += static_cast<size_t>(res);
     }
+    complete = true;
+    return content;
+}
 
+/// An empty file is the placeholder of a writer that died before it wrote the cache, or of a writer that crashed after it
+/// truncated the file for a rewrite: it is a missing cache, which `kerberosInit` creates again.
+std::optional<CredentialCacheContents> parseFile(const String & content, const String & path)
+{
+    if (content.empty())
+        return std::nullopt;
     try
     {
         return parseCredentialCache(content);
@@ -453,8 +464,7 @@ std::optional<CredentialCacheContents> loadFromFile(const String & name)
     if (!hasOpenFileDescriptionLocks())
         process_lock.emplace(path);
 
-    /// The shared lock is still needed although our writers replace the file by `rename`: `kinit` of MIT appends
-    /// to the file in place under an exclusive lock.
+    /// Writers, ours and MIT's, change the file in place under an exclusive lock, so the shared lock gives a whole file.
     for (size_t attempt = 0; attempt < MAX_OPEN_ATTEMPTS; ++attempt)
     {
         /// Without `O_NONBLOCK` the open of a FIFO would wait for a writer; the file type is checked right after.
@@ -470,133 +480,127 @@ std::optional<CredentialCacheContents> loadFromFile(const String & name)
         lockFile(file.get(), F_RDLCK, path);
         if (!isStillAtPath(file.get(), path))
             continue;
-        /// An empty file is the placeholder of a writer that died before it wrote the cache, or that is still writing
-        /// it on a system without open file description locks; `kerberosInit` then creates the cache again.
-        return readLockedFile(file.get(), path, /*empty_is_missing=*/ true);
+        String content = readLockedFile(file.get(), path);
+        SCOPE_EXIT(OPENSSL_cleanse(content.data(), content.size()));
+        return parseFile(content, path);
     }
     throw Exception(
         ErrorCodes::CANNOT_OPEN_FILE, "Credential cache file {} was replaced {} times while waiting for its lock", path, MAX_OPEN_ATTEMPTS);
 }
 
-/// Writes a new file beside `path` and renames it over `path`, unless `path` no longer refers to the file locked by
-/// `locked_fd`: then nothing is changed and false is returned, so that the caller reads the new file and tries again.
-bool storeToFile(const String & path, const CredentialCacheContents & contents, int locked_fd)
+/// Writes all of `data` at `offset`. Returns false with `errno` set on failure.
+bool writeAt(int fd, std::string_view data, size_t offset)
 {
-    checkFileName(path);
-
-    String data = serializeCredentialCache(contents);
-    SCOPE_EXIT(OPENSSL_cleanse(data.data(), data.size()));
-    if (data.size() > MAX_CACHE_SIZE)
-        throw Exception(
-            ErrorCodes::TOO_LARGE_SIZE_COMPRESSED, "Credential cache of {} bytes would be larger than {} bytes", data.size(), MAX_CACHE_SIZE);
-
-    String temporary_path = path + ".tmp." + getRandomASCIIString(16);
-
-    /// A rewrite keeps the group access of the existing file, as MIT did by writing into it. Other users get no access.
-    struct stat existing;
-    if (::fstat(locked_fd, &existing) != 0)
-        ErrnoException::throwFromPath(ErrorCodes::CANNOT_FSTAT, path, "Cannot stat the credential cache file {}", path);
-    const mode_t group_bits = existing.st_mode & S_IRGRP;
-
-    /// Only a file this call created is removed on failure, never one that existed.
-    bool created = false;
-    try
+    size_t done = 0;
+    while (done < data.size())
     {
-        WriteBufferFromFile out(temporary_path, 4096, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, /*throttler_=*/ {}, 0600);
-        created = true;
-        if (group_bits)
+        ssize_t res = ::pwrite(fd, data.data() + done, data.size() - done, static_cast<off_t>(offset + done));
+        if (res < 0 && errno == EINTR)
+            continue;
+        if (res < 0)
+            return false;
+        if (res == 0)
         {
-            struct stat temporary;
-            if (::fstat(out.getFD(), &temporary) != 0)
-                ErrnoException::throwFromPath(ErrorCodes::CANNOT_FSTAT, temporary_path, "Cannot stat the file {}", temporary_path);
-            /// The group bits are only given to the group of the existing file, never to another one.
-            if (temporary.st_gid == existing.st_gid || 0 == ::fchown(out.getFD(), static_cast<uid_t>(-1), existing.st_gid))
-            {
-                if (::fchmod(out.getFD(), S_IRUSR | S_IWUSR | group_bits) != 0)
-                    ErrnoException::throwFromPath(
-                        ErrorCodes::CANNOT_WRITE_TO_FILE_DESCRIPTOR, temporary_path, "Cannot set the mode of the file {}", temporary_path);
-            }
-            else
-            {
-                LOG_WARNING(getLogger("Kerberos"), "Cannot give the credential cache {} the group {} of the old file, it is only readable by its owner: {}",
-                    path, existing.st_gid, errnoToString(errno));
-            }
+            errno = EIO;
+            return false;
         }
-        out.write(data.data(), data.size());
-        /// A rename of an unsynced file can leave an empty cache after a power loss.
-        out.sync();
-        out.finalize();
-    }
-    catch (...)
-    {
-        if (created)
-        {
-            std::error_code ignored;
-            std::filesystem::remove(temporary_path, ignored);
-        }
-        throw;
-    }
-
-    /// From here on the temporary file is removed on every way out but the rename, also when a check throws.
-    bool renamed = false;
-    SCOPE_EXIT({
-        if (!renamed)
-        {
-            std::error_code ignored;
-            std::filesystem::remove(temporary_path, ignored);
-        }
-    });
-
-    /// Opened before the rename, so that a failure here leaves the old cache in place.
-    String directory = std::filesystem::path(path).parent_path().string();
-    if (directory.empty())
-        directory = ".";
-    FileDescriptor directory_file(::open(directory.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
-    if (directory_file.get() < 0)
-        ErrnoException::throwFromPath(
-            ErrorCodes::CANNOT_OPEN_FILE, directory, "Cannot open the directory {} of the credential cache {}", directory, path);
-
-    /// `kinit` of MIT does not wait for our lock: it removes the file and creates a new one. Our rename would replace its
-    /// new cache with contents read before, so the update is done again on the new file. The check and the rename
-    /// are not atomic, which leaves a window of a few system calls.
-    if (!isStillAtPath(locked_fd, path))
-        return false;
-
-    if (::rename(temporary_path.c_str(), path.c_str()) != 0)
-        ErrnoException::throwFromPath(
-            ErrorCodes::CANNOT_WRITE_TO_FILE_DESCRIPTOR, path, "Cannot replace the credential cache file {}", path);
-    renamed = true;
-
-    /// The new cache is in place and used from now on, so a failed sync of the directory is not a failed update.
-    if (::fsync(directory_file.get()) != 0)
-    {
-        int error = errno;
-        LOG_WARNING(getLogger("Kerberos"), "Cannot sync the directory {} of the credential cache {}: {}", directory, path, errnoToString(error));
+        done += static_cast<size_t>(res);
     }
     return true;
 }
 
-/// Creates an empty file at the path that is locked before anybody can open it: it is locked under a temporary name
-/// and then linked to the path. Returns -1 if the path exists by then.
-int createLockedPlaceholder(const String & path)
+/// Writes `data` over the locked file that holds `old_data`, in place as MIT does, so that the file keeps its inode,
+/// owner, mode and ACL. If `data` only appends to `old_data` (a new ticket), only the tail is written, and the old bytes
+/// stay as they are. Otherwise the file is truncated first and then written, so that it never holds a mix of old and new
+/// entries: a crash in between leaves an empty file (a missing cache) or a prefix of the new cache, which the reader
+/// either takes as a cache with fewer of the new tickets or refuses as malformed. On failure the old bytes are put back.
+void writeInPlace(int fd, const String & path, std::string_view old_data, std::string_view data)
 {
-    String temporary_path = path + ".lock." + getRandomASCIIString(16);
-    int fd = ::open(temporary_path.c_str(), O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    const bool append = data.starts_with(old_data);
+    try
+    {
+        if (!append && ::ftruncate(fd, 0) != 0)
+            ErrnoException::throwFromPath(ErrorCodes::CANNOT_TRUNCATE_FILE, path, "Cannot truncate the credential cache file {}", path);
+        const size_t offset = append ? old_data.size() : 0;
+        if (!writeAt(fd, data.substr(offset), offset))
+            ErrnoException::throwFromPath(
+                ErrorCodes::CANNOT_WRITE_TO_FILE_DESCRIPTOR, path, "Cannot write the credential cache file {}", path);
+        if (::fsync(fd) != 0)
+            ErrnoException::throwFromPath(ErrorCodes::CANNOT_FSYNC, path, "Cannot sync the credential cache file {}", path);
+    }
+    catch (...)
+    {
+        /// An appended tail is cut off, a rewritten file gets the old bytes again. Errors are ignored: the exception
+        /// of the write propagates.
+        if ((append || (::ftruncate(fd, 0) == 0 && writeAt(fd, old_data, 0)))
+            && 0 == ::ftruncate(fd, static_cast<off_t>(old_data.size())))
+        {
+            [[maybe_unused]] int synced = ::fsync(fd);
+        }
+        throw;
+    }
+}
+
+/// The directory of `path`, opened to sync its entries. A directory that can be searched but not read cannot be
+/// opened so, which is found before anything is changed.
+int openDirectoryOf(const String & path)
+{
+    String directory = std::filesystem::path(path).parent_path().string();
+    if (directory.empty())
+        directory = ".";
+    int fd = ::open(directory.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (fd < 0)
         ErrnoException::throwFromPath(
-            ErrorCodes::CANNOT_OPEN_FILE, temporary_path, "Cannot create the credential cache file {}", temporary_path);
-    FileDescriptor file(fd);
-    SCOPE_EXIT({ [[maybe_unused]] int removed = ::unlink(temporary_path.c_str()); });
+            ErrorCodes::CANNOT_OPEN_FILE, directory, "Cannot open the directory {} of the credential cache {}", directory, path);
+    return fd;
+}
 
-    lockFile(file.get(), F_WRLCK, temporary_path);
-    if (::link(temporary_path.c_str(), path.c_str()) != 0)
-    {
-        if (errno == EEXIST)
-            return -1;
-        ErrnoException::throwFromPath(ErrorCodes::CANNOT_LINK, path, "Cannot create the credential cache file {}", path);
-    }
-    /// The descriptor and its lock now belong to the caller.
-    return file.release();
+void syncDirectory(int directory_fd, const String & path)
+{
+    if (::fsync(directory_fd) != 0)
+        ErrnoException::throwFromPath(ErrorCodes::CANNOT_FSYNC, path, "Cannot sync the directory of the credential cache {}", path);
+}
+
+/// The cache initialized for another principal, or in an existing empty file, is a new file with the mode `0600` and no
+/// ACL, renamed over the path
+/// while the old file is locked, as `kinit` of MIT makes a new file: readers that keep a descriptor of the old file do
+/// not see the new tickets. Returns false if the path no longer refers to the locked file, then nothing is changed.
+bool replaceFile(int locked_fd, const String & path, std::string_view data)
+{
+    FileDescriptor directory(openDirectoryOf(path));
+    /// A temporary file left by a crash is not reused: every attempt has a new name.
+    const String temporary_path = path + ".tmp." + getRandomASCIIString(16);
+    FileDescriptor file(::open(temporary_path.c_str(), O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600));
+    if (file.get() < 0)
+        ErrnoException::throwFromPath(
+            ErrorCodes::CANNOT_OPEN_FILE, temporary_path, "Cannot create the credential cache file {}", temporary_path);
+    bool renamed = false;
+    SCOPE_EXIT({
+        if (!renamed)
+        {
+            [[maybe_unused]] int removed = ::unlink(temporary_path.c_str());
+        }
+    });
+
+    /// Against a umask such as `0277`, as MIT does.
+    if (::fchmod(file.get(), S_IRUSR | S_IWUSR) != 0)
+        ErrnoException::throwFromPath(
+            ErrorCodes::CANNOT_WRITE_TO_FILE_DESCRIPTOR, temporary_path, "Cannot set the mode of the file {}", temporary_path);
+    if (!writeAt(file.get(), data, 0))
+        ErrnoException::throwFromPath(
+            ErrorCodes::CANNOT_WRITE_TO_FILE_DESCRIPTOR, temporary_path, "Cannot write the credential cache file {}", temporary_path);
+    if (::fsync(file.get()) != 0)
+        ErrnoException::throwFromPath(ErrorCodes::CANNOT_FSYNC, temporary_path, "Cannot sync the file {}", temporary_path);
+
+    /// `kinit` of MIT does not wait for our lock. The check and the rename are not atomic, a window of a system call.
+    if (!isStillAtPath(locked_fd, path))
+        return false;
+    if (::rename(temporary_path.c_str(), path.c_str()) != 0)
+        ErrnoException::throwFromPath(
+            ErrorCodes::CANNOT_WRITE_TO_FILE_DESCRIPTOR, path, "Cannot replace the credential cache file {}", path);
+    renamed = true;
+    syncDirectory(directory.get(), path);
+    return true;
 }
 
 /// Removes the placeholder this process created if it is still at the path. Errors are ignored: this runs while
@@ -612,11 +616,85 @@ void removePlaceholder(int fd, const String & path) noexcept
     }
 }
 
+/// Creates an empty file with the mode `0600` at the path that is locked before anybody can open it: it is locked under
+/// a temporary name and then linked to the path. Returns -1 if the path exists by then.
+int createLockedPlaceholder(const String & path)
+{
+    String temporary_path = path + ".lock." + getRandomASCIIString(16);
+    int fd = ::open(temporary_path.c_str(), O_RDWR | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    if (fd < 0)
+        ErrnoException::throwFromPath(
+            ErrorCodes::CANNOT_OPEN_FILE, temporary_path, "Cannot create the credential cache file {}", temporary_path);
+    FileDescriptor file(fd);
+    SCOPE_EXIT({ [[maybe_unused]] int removed = ::unlink(temporary_path.c_str()); });
+
+    /// A umask such as `0277` would leave a file that the next writer cannot open, as MIT does.
+    if (::fchmod(file.get(), S_IRUSR | S_IWUSR) != 0)
+        ErrnoException::throwFromPath(
+            ErrorCodes::CANNOT_WRITE_TO_FILE_DESCRIPTOR, temporary_path, "Cannot set the mode of the file {}", temporary_path);
+    lockFile(file.get(), F_WRLCK, temporary_path);
+    FileDescriptor directory(openDirectoryOf(path));
+    if (::link(temporary_path.c_str(), path.c_str()) != 0)
+    {
+        if (errno == EEXIST)
+            return -1;
+        ErrnoException::throwFromPath(ErrorCodes::CANNOT_LINK, path, "Cannot create the credential cache file {}", path);
+    }
+    try
+    {
+        syncDirectory(directory.get(), path);
+    }
+    catch (...)
+    {
+        removePlaceholder(file.get(), path);
+        throw;
+    }
+    /// The descriptor and its lock now belong to the caller.
+    return file.release();
+}
+
+enum class UpdateResult
+{
+    NOTHING_WRITTEN,
+    WRITTEN,
+    /// The file was removed or replaced by then, the update is done again on the new file.
+    FILE_REPLACED,
+};
+
+/// Runs the update on the locked file and writes the result into it.
+/// `created`: the file is the placeholder this call made, new and readable only by its owner.
+UpdateResult updateLockedFile(int fd, const String & path, bool created, const CredentialCacheUpdate & update)
+{
+    String old_data = readLockedFile(fd, path);
+    SCOPE_EXIT(OPENSSL_cleanse(old_data.data(), old_data.size()));
+    std::optional<CredentialCacheContents> contents = parseFile(old_data, path);
+    std::optional<PrincipalName> old_principal;
+    if (contents)
+        old_principal = contents->default_principal;
+
+    if (!update(contents))
+        return UpdateResult::NOTHING_WRITTEN;
+    if (!contents)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Update of the credential cache {} left no contents to write", path);
+
+    String data = serializeCredentialCache(*contents);
+    SCOPE_EXIT(OPENSSL_cleanse(data.data(), data.size()));
+    if (data.size() > MAX_CACHE_SIZE)
+        throw Exception(
+            ErrorCodes::TOO_LARGE_SIZE_COMPRESSED, "Credential cache of {} bytes would be larger than {} bytes", data.size(), MAX_CACHE_SIZE);
+
+    /// A re-initialization, or an existing file without a cache, which may be readable by others.
+    if (old_principal ? !(*old_principal == contents->default_principal) : !created)
+        return replaceFile(fd, path, data) ? UpdateResult::WRITTEN : UpdateResult::FILE_REPLACED;
+    writeInPlace(fd, path, old_data, data);
+    /// `kinit` of MIT may have removed the file while we wrote it, then the update was lost.
+    return isStillAtPath(fd, path) ? UpdateResult::WRITTEN : UpdateResult::FILE_REPLACED;
+}
+
 void updateFile(const String & name, const CredentialCacheUpdate & update)
 {
     checkFileName(name);
-    /// The lock, the read and the rename refer to the target of a symbolic link: a rename over the link would leave the
-    /// target with the old contents for those who open it by another name.
+    /// The lock, the read and the write refer to the target of a symbolic link, as in MIT.
     const String path = resolveSymbolicLinks(name);
 
     /// The writers of this process wait here first, per cache. With open file description locks they would exclude
@@ -648,25 +726,10 @@ void updateFile(const String & name, const CredentialCacheUpdate & update)
                 continue;
         }
 
-        bool replaced_meanwhile = false;
+        UpdateResult result;
         try
         {
-            /// An empty file is a placeholder of a writer that died before it wrote the cache.
-            std::optional<CredentialCacheContents> contents;
-            if (!created)
-                contents = readLockedFile(file.get(), path, /*empty_is_missing=*/ true);
-
-            if (update(contents))
-            {
-                if (!contents)
-                    throw Exception(ErrorCodes::LOGICAL_ERROR, "Update of the credential cache {} left no contents to write", path);
-                /// The rename keeps the lock on the old file, which waiting writers then see replaced.
-                replaced_meanwhile = !storeToFile(path, *contents, file.get());
-            }
-            else if (created)
-            {
-                removePlaceholder(file.get(), path);
-            }
+            result = updateLockedFile(file.get(), path, created, update);
         }
         catch (...)
         {
@@ -674,8 +737,11 @@ void updateFile(const String & name, const CredentialCacheUpdate & update)
                 removePlaceholder(file.get(), path);
             throw;
         }
-        if (replaced_meanwhile)
+        if (result == UpdateResult::FILE_REPLACED)
             continue;
+        /// A placeholder that got no contents is not left behind.
+        if (created && result == UpdateResult::NOTHING_WRITTEN)
+            removePlaceholder(file.get(), path);
         return;
     }
     throw Exception(

@@ -25,6 +25,10 @@ struct HDFSKerberosParameters
     String principal;
     String ticket_cache_path;
     bool need_kinit = false;
+    /// The configuration sections that set `principal` and `ticket_cache_path`. The cache is the own cache of the
+    /// principal only if one section sets both; `kinit` replaces a cache of another principal only then.
+    String principal_section;
+    String ticket_cache_path_section;
 };
 
 /// How a client checks the addresses of the datanodes, which the namenode returns, with `remote_url_allow_hosts`.

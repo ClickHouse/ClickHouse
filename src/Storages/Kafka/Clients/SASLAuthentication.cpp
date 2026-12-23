@@ -356,11 +356,12 @@ private:
 #if USE_SSL
 
 /// The service ticket for `service/broker_host` from the default credential cache, as a GSS-API initiator gets it.
-/// The cache is filled by `kerberosInit` or by the tools of the OS (`kinit`).
+/// The cache is the one of the keytab login of the principal (`kerberosInit`), else the default cache, which the tools
+/// of the OS (`kinit`) fill.
 GSSAPITicket getServiceTicketFromCache(const SASLGSSAPIConfig & config, const String & broker_host)
 {
     const auto kerberos_config = Kerberos::Config::load();
-    const String cache = Kerberos::resolveCredentialCacheName("", *kerberos_config);
+    const String cache = Kerberos::resolveCredentialCacheName(config.cache_name, *kerberos_config);
     /// The realm of the host comes from `[domain_realm]`; without an entry the KDC of the client's realm is asked and
     /// its referrals are followed.
     const Kerberos::PrincipalName service = Kerberos::makeHostBasedServicePrincipal(*kerberos_config, config.service_name, broker_host);

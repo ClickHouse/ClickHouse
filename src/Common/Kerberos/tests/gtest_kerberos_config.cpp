@@ -1101,3 +1101,63 @@ TEST(KerberosConfig, DirectoryInTheListOfFiles)
     /// `include` of a directory is still not a file.
     expectKerberosError([&] { Config::parse("include " + directory.file("conf.d") + "\n"); }, "not a regular file");
 }
+
+TEST(KerberosConfig, EncryptedTimestampDisabledBy)
+{
+    EXPECT_EQ(Config::parse("")->getEncryptedTimestampDisabledBy("R"), "");
+    EXPECT_EQ(Config::parse("[realms]\n R = {\n  disable_encrypted_timestamp = false\n }\n")->getEncryptedTimestampDisabledBy("R"), "");
+
+    auto realms = Config::parse("[realms]\n R = {\n  disable_encrypted_timestamp = yes\n }\n");
+    EXPECT_NE(realms->getEncryptedTimestampDisabledBy("R").find("in `[realms] R`"), String::npos);
+    /// Only for that realm.
+    EXPECT_EQ(realms->getEncryptedTimestampDisabledBy("OTHER"), "");
+
+    auto libdefaults_realm = Config::parse("[libdefaults]\n R = {\n  disable_encrypted_timestamp = true\n }\n");
+    EXPECT_NE(libdefaults_realm->getEncryptedTimestampDisabledBy("R").find("in `[libdefaults] R`"), String::npos);
+    EXPECT_EQ(libdefaults_realm->getEncryptedTimestampDisabledBy("OTHER"), "");
+
+    /// Any true value wins, a false one elsewhere does not enable it again.
+    auto libdefaults = Config::parse(
+        "[libdefaults]\n disable_encrypted_timestamp = true\n[realms]\n R = {\n  disable_encrypted_timestamp = false\n }\n");
+    EXPECT_NE(libdefaults->getEncryptedTimestampDisabledBy("R").find("in `[libdefaults]`"), String::npos);
+    EXPECT_NE(libdefaults->getEncryptedTimestampDisabledBy("OTHER").find("in `[libdefaults]`"), String::npos);
+
+    auto disabled = Config::parse("[plugins]\n clpreauth = {\n  disable = pkinit\n  disable = encrypted_timestamp\n }\n");
+    EXPECT_NE(disabled->getEncryptedTimestampDisabledBy("R").find("`disable = encrypted_timestamp`"), String::npos);
+    auto enabled_only_other = Config::parse("[plugins]\n clpreauth = {\n  enable_only = pkinit\n }\n");
+    EXPECT_NE(enabled_only_other->getEncryptedTimestampDisabledBy("R").find("`enable_only`"), String::npos);
+    auto enabled_only = Config::parse("[plugins]\n clpreauth = {\n  enable_only = pkinit\n  enable_only = encrypted_timestamp\n }\n");
+    EXPECT_EQ(enabled_only->getEncryptedTimestampDisabledBy("R"), "");
+    /// A library of the site that replaces the built-in module has a policy that is not known.
+    auto replaced = Config::parse("[plugins]\n clpreauth = {\n  module = encrypted_timestamp:/usr/lib/site_preauth.so\n }\n");
+    EXPECT_NE(replaced->getEncryptedTimestampDisabledBy("R").find("`module = encrypted_timestamp:"), String::npos);
+    EXPECT_EQ(Config::parse("[plugins]\n clpreauth = {\n  module = otp:/usr/lib/otp.so\n }\n")->getEncryptedTimestampDisabledBy("R"), "");
+    /// Other interfaces do not matter.
+    EXPECT_EQ(Config::parse("[plugins]\n kdcpreauth = {\n  disable = encrypted_timestamp\n }\n")->getEncryptedTimestampDisabledBy("R"), "");
+
+    expectKerberosError(
+        [] { Config::parse("[realms]\n R = {\n  disable_encrypted_timestamp = sometimes\n }\n")->getEncryptedTimestampDisabledBy("R"); },
+        "boolean");
+}
+
+TEST(KerberosConfig, InitialCredentialPolicy)
+{
+    Config::parse("")->checkInitialCredentialPolicy("R");
+    Config::parse("[libdefaults]\n noaddresses = true\n extra_addresses = 10.0.0.1\n")->checkInitialCredentialPolicy("R");
+
+    expectKerberosError([] { Config::parse("[libdefaults]\n noaddresses = false\n")->checkInitialCredentialPolicy("R"); },
+        "`noaddresses = false` in `[libdefaults]` asks for initial tickets bound to the network addresses");
+    expectKerberosError([] { Config::parse("[libdefaults]\n noaddresses = off\n")->checkInitialCredentialPolicy(""); },
+        "remove the relation or set it to true");
+
+    /// `[libdefaults] REALM` first, as MIT.
+    auto per_realm = Config::parse("[libdefaults]\n noaddresses = false\n R = {\n  noaddresses = true\n }\n S = {\n  noaddresses = 0\n }\n");
+    per_realm->checkInitialCredentialPolicy("R");
+    expectKerberosError([&] { per_realm->checkInitialCredentialPolicy("S"); }, "`noaddresses = 0` in `[libdefaults] S`");
+    expectKerberosError([&] { per_realm->checkInitialCredentialPolicy("OTHER"); }, "`noaddresses = false` in `[libdefaults]`");
+
+    /// Elsewhere the relation is not read by MIT either.
+    Config::parse("[realms]\n R = {\n  noaddresses = false\n }\n")->checkInitialCredentialPolicy("R");
+
+    expectKerberosError([] { Config::parse("[libdefaults]\n noaddresses = perhaps\n")->checkInitialCredentialPolicy("R"); }, "boolean");
+}

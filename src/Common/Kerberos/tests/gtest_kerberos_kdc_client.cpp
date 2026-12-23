@@ -8,6 +8,7 @@
 #include <Common/Kerberos/Crypto.h>
 #include <Common/Kerberos/Keytab.h>
 #include <Common/Kerberos/Messages.h>
+#include <Common/Kerberos/tests/KerberosFakeKDC.h>
 #include <Common/NetException.h>
 #include <Common/Stopwatch.h>
 #include <base/clickhouseGetEnv.h>
@@ -52,691 +53,10 @@ namespace DB::ErrorCodes
     extern const int NETWORK_ERROR;
 }
 
+using namespace DB::Kerberos::FakeKDC;
+
 namespace
 {
-
-constexpr Int32 AES128 = static_cast<Int32>(EncryptionType::AES128_CTS_HMAC_SHA1_96);
-constexpr Int32 AES256 = static_cast<Int32>(EncryptionType::AES256_CTS_HMAC_SHA1_96);
-constexpr Int32 AES128_SHA2 = static_cast<Int32>(EncryptionType::AES128_CTS_HMAC_SHA256_128);
-constexpr Int32 AES256_SHA2 = static_cast<Int32>(EncryptionType::AES256_CTS_HMAC_SHA384_192);
-
-/// Test-only DER encoders and decoders of the KDC side.
-
-void writePrincipalName(Writer & writer, const PrincipalName & name)
-{
-    writer.writeSequence([&](Writer & sequence)
-    {
-        sequence.writeContext(0, [&](Writer & field) { field.writeInteger(name.type); });
-        sequence.writeContext(1, [&](Writer & field)
-        {
-            field.writeSequence([&](Writer & components)
-            {
-                for (const auto & component : name.components)
-                    components.writeGeneralString(component);
-            });
-        });
-    });
-}
-
-PrincipalName readPrincipalName(Reader & reader)
-{
-    FieldReader fields(reader.readSequence("PrincipalName"), "PrincipalName");
-    PrincipalName name;
-    name.type = fields.required(0, "name-type", &Reader::readInt32);
-    name.components = fields.required(1, "name-string", [](Reader & field)
-    {
-        Reader list = field.readSequence("name-string");
-        VectorWithMemoryTracking<String> result;
-        while (!list.empty())
-            result.push_back(list.readGeneralString("name-string"));
-        return result;
-    });
-    fields.finish();
-    return name;
-}
-
-void writeEncryptionKey(Writer & writer, const EncryptionKey & key)
-{
-    writer.writeSequence([&](Writer & sequence)
-    {
-        sequence.writeContext(0, [&](Writer & field) { field.writeInteger(key.type); });
-        sequence.writeContext(1, [&](Writer & field) { field.writeOctetString(key.value); });
-    });
-}
-
-void writeEncryptedData(Writer & writer, const EncryptedData & data)
-{
-    writer.writeSequence([&](Writer & sequence)
-    {
-        sequence.writeContext(0, [&](Writer & field) { field.writeInteger(data.encryption_type); });
-        if (data.key_version)
-            sequence.writeContext(1, [&](Writer & field) { field.writeUInt32(*data.key_version); });
-        sequence.writeContext(2, [&](Writer & field) { field.writeOctetString(data.cipher); });
-    });
-}
-
-EncryptedData decodeEncryptedData(std::string_view der)
-{
-    Reader top(der);
-    FieldReader fields(top.readSequence("EncryptedData"), "EncryptedData");
-    EncryptedData data;
-    data.encryption_type = fields.required(0, "etype", &Reader::readInt32);
-    data.key_version = fields.optional(1, "kvno", &Reader::readUInt32);
-    data.cipher = fields.required(2, "cipher", &Reader::readOctetString);
-    fields.finish();
-    top.expectEnd("EncryptedData");
-    return data;
-}
-
-String encodeEncTicketPart(const EncTicketPart & part)
-{
-    Writer writer;
-    writer.writeApplication(MessageType::ENC_TICKET_PART, [&](Writer & application)
-    {
-        application.writeSequence([&](Writer & sequence)
-        {
-            sequence.writeContext(0, [&](Writer & field) { field.writeFlags(part.flags); });
-            sequence.writeContext(1, [&](Writer & field) { writeEncryptionKey(field, part.key); });
-            sequence.writeContext(2, [&](Writer & field) { field.writeGeneralString(part.client.realm); });
-            sequence.writeContext(3, [&](Writer & field) { writePrincipalName(field, part.client); });
-            sequence.writeContext(4, [&](Writer & field)
-            {
-                field.writeSequence([&](Writer & transited)
-                {
-                    transited.writeContext(0, [&](Writer & inner) { inner.writeInteger(1); });
-                    transited.writeContext(1, [&](Writer & inner) { inner.writeOctetString(""); });
-                });
-            });
-            sequence.writeContext(5, [&](Writer & field) { field.writeGeneralizedTime(part.auth_time); });
-            if (part.start_time)
-                sequence.writeContext(6, [&](Writer & field) { field.writeGeneralizedTime(*part.start_time); });
-            sequence.writeContext(7, [&](Writer & field) { field.writeGeneralizedTime(part.end_time); });
-            if (part.renew_till)
-                sequence.writeContext(8, [&](Writer & field) { field.writeGeneralizedTime(*part.renew_till); });
-        });
-    });
-    return writer.release();
-}
-
-String encodeEncKDCReplyPart(const EncKDCReplyPart & part, UInt32 application_number)
-{
-    Writer writer;
-    writer.writeApplication(application_number, [&](Writer & application)
-    {
-        application.writeSequence([&](Writer & sequence)
-        {
-            sequence.writeContext(0, [&](Writer & field) { writeEncryptionKey(field, part.key); });
-            sequence.writeContext(1, [&](Writer & field) { field.writeSequence([](Writer &) {}); });
-            sequence.writeContext(2, [&](Writer & field) { field.writeUInt32(part.nonce); });
-            sequence.writeContext(4, [&](Writer & field) { field.writeFlags(part.flags); });
-            sequence.writeContext(5, [&](Writer & field) { field.writeGeneralizedTime(part.auth_time); });
-            if (part.start_time)
-                sequence.writeContext(6, [&](Writer & field) { field.writeGeneralizedTime(*part.start_time); });
-            sequence.writeContext(7, [&](Writer & field) { field.writeGeneralizedTime(part.end_time); });
-            if (part.renew_till)
-                sequence.writeContext(8, [&](Writer & field) { field.writeGeneralizedTime(*part.renew_till); });
-            sequence.writeContext(9, [&](Writer & field) { field.writeGeneralString(part.server.realm); });
-            sequence.writeContext(10, [&](Writer & field) { writePrincipalName(field, part.server); });
-            if (!part.addresses.empty())
-            {
-                sequence.writeContext(11, [&](Writer & field)
-                {
-                    field.writeSequence([&](Writer & list)
-                    {
-                        for (const auto & address : part.addresses)
-                        {
-                            list.writeSequence([&](Writer & item)
-                            {
-                                item.writeContext(0, [&](Writer & value) { value.writeInteger(address.type); });
-                                item.writeContext(1, [&](Writer & value) { value.writeOctetString(address.address); });
-                            });
-                        }
-                    });
-                });
-            }
-        });
-    });
-    return writer.release();
-}
-
-String encodeKDCReply(Int32 message_type, const PrincipalName & client, std::string_view ticket_der, const EncryptedData & encrypted_part)
-{
-    Writer writer;
-    writer.writeApplication(message_type, [&](Writer & application)
-    {
-        application.writeSequence([&](Writer & sequence)
-        {
-            sequence.writeContext(0, [&](Writer & field) { field.writeInteger(5); });
-            sequence.writeContext(1, [&](Writer & field) { field.writeInteger(message_type); });
-            sequence.writeContext(3, [&](Writer & field) { field.writeGeneralString(client.realm); });
-            sequence.writeContext(4, [&](Writer & field) { writePrincipalName(field, client); });
-            sequence.writeContext(5, [&](Writer & field) { field.writeEncoded(ticket_der); });
-            sequence.writeContext(6, [&](Writer & field) { writeEncryptedData(field, encrypted_part); });
-        });
-    });
-    return writer.release();
-}
-
-String encodeKRBError(Int32 error_code, const PrincipalName & server, std::optional<String> data = {})
-{
-    Writer writer;
-    writer.writeApplication(MessageType::KRB_ERROR, [&](Writer & application)
-    {
-        application.writeSequence([&](Writer & sequence)
-        {
-            sequence.writeContext(0, [&](Writer & field) { field.writeInteger(5); });
-            sequence.writeContext(1, [&](Writer & field) { field.writeInteger(MessageType::KRB_ERROR); });
-            sequence.writeContext(4, [&](Writer & field) { field.writeGeneralizedTime(currentTime().seconds); });
-            sequence.writeContext(5, [&](Writer & field) { field.writeInteger(0); });
-            sequence.writeContext(6, [&](Writer & field) { field.writeInteger(error_code); });
-            sequence.writeContext(9, [&](Writer & field) { field.writeGeneralString(server.realm); });
-            sequence.writeContext(10, [&](Writer & field) { writePrincipalName(field, server); });
-            if (data)
-                sequence.writeContext(12, [&](Writer & field) { field.writeOctetString(*data); });
-        });
-    });
-    return writer.release();
-}
-
-String encodeMethodData(const VectorWithMemoryTracking<std::pair<Int32, String>> & methods)
-{
-    Writer writer;
-    writer.writeSequence([&](Writer & list)
-    {
-        for (const auto & [type, value] : methods)
-        {
-            list.writeSequence([&](Writer & element)
-            {
-                element.writeContext(1, [&](Writer & field) { field.writeInteger(type); });
-                element.writeContext(2, [&](Writer & field) { field.writeOctetString(value); });
-            });
-        }
-    });
-    return writer.release();
-}
-
-String encodeETypeInfo2(const VectorWithMemoryTracking<Int32> & types)
-{
-    Writer writer;
-    writer.writeSequence([&](Writer & list)
-    {
-        for (Int32 type : types)
-        {
-            list.writeSequence([&](Writer & entry)
-            {
-                entry.writeContext(0, [&](Writer & field) { field.writeInteger(type); });
-                entry.writeContext(1, [&](Writer & field) { field.writeGeneralString("SALT"); });
-            });
-        }
-    });
-    return writer.release();
-}
-
-struct DecodedRequest
-{
-    Int32 message_type = 0;
-    PreauthenticationDataList preauthentication_data;
-    KDCRequestBody body;
-    /// The exact DER of the body, for the checksum of the TGS authenticator.
-    String body_der;
-};
-
-DecodedRequest decodeKDCRequest(std::string_view der)
-{
-    DecodedRequest result;
-    result.message_type = peekMessageType(der);
-    Reader top(der);
-    Reader application = top.readApplication(static_cast<UInt32>(result.message_type), "KDC-REQ");
-    top.expectEnd("KDC-REQ");
-    FieldReader fields(application.readSequence("KDC-REQ"), "KDC-REQ");
-    EXPECT_EQ(fields.required(1, "pvno", &Reader::readInt32), 5);
-    EXPECT_EQ(fields.required(2, "msg-type", &Reader::readInt32), result.message_type);
-    if (auto padata = fields.optionalField(3))
-    {
-        Reader list = padata->readSequence("padata");
-        while (!list.empty())
-        {
-            FieldReader element(list.readSequence("PA-DATA"), "PA-DATA");
-            PreauthenticationData data;
-            data.type = element.required(1, "padata-type", &Reader::readInt32);
-            data.value = element.required(2, "padata-value", &Reader::readOctetString);
-            element.finish();
-            result.preauthentication_data.push_back(std::move(data));
-        }
-    }
-    Reader body_field = fields.requiredField(4);
-    Element body_element = body_field.readElement("KDC-REQ-BODY");
-    result.body_der = String(body_element.encoding);
-    fields.finish();
-
-    Reader body_reader(result.body_der);
-    FieldReader body(body_reader.readSequence("KDC-REQ-BODY"), "KDC-REQ-BODY");
-    result.body.options = body.required(0, "kdc-options", &Reader::readFlags);
-    result.body.client = body.optional(1, "cname", readPrincipalName);
-    result.body.realm = body.required(2, "realm", &Reader::readGeneralString);
-    result.body.server = body.optional(3, "sname", readPrincipalName);
-    result.body.from = body.optional(4, "from", &Reader::readGeneralizedTime);
-    result.body.till = body.required(5, "till", &Reader::readGeneralizedTime);
-    result.body.renew_till = body.optional(6, "rtime", &Reader::readGeneralizedTime);
-    result.body.nonce = body.required(7, "nonce", &Reader::readUInt32);
-    result.body.encryption_types = body.required(8, "etype", [](Reader & field)
-    {
-        Reader list = field.readSequence("etype");
-        VectorWithMemoryTracking<Int32> types;
-        while (!list.empty())
-            types.push_back(list.readInt32("etype"));
-        return types;
-    });
-    body.finish();
-    if (result.body.client)
-        result.body.client->realm = result.body.realm;
-    if (result.body.server)
-        result.body.server->realm = result.body.realm;
-    return result;
-}
-
-String frame(std::string_view message)
-{
-    String result;
-    UInt32 length = static_cast<UInt32>(message.size());
-    for (int shift = 24; shift >= 0; shift -= 8)
-        result.push_back(static_cast<char>((length >> shift) & 0xFF));
-    result.append(message);
-    return result;
-}
-
-/// What the server sends back for one request.
-struct Response
-{
-    /// Sent as is: the caller frames it.
-    String bytes;
-    /// Keep the connection open without answering until the client goes away.
-    bool hold = false;
-};
-
-/// A TCP server on a loopback ephemeral port that answers each connection with `handler`.
-class FakeKDCServer
-{
-public:
-    using Handler = std::function<Response(std::string_view request)>;
-
-    explicit FakeKDCServer(Handler handler_)
-        : handler(std::move(handler_)), socket(Poco::Net::SocketAddress("127.0.0.1", 0))
-    {
-        port = socket.address().port();
-        thread = std::thread([this] { run(); });
-    }
-
-    ~FakeKDCServer()
-    {
-        stop = true;
-        thread.join();
-    }
-
-    UInt16 getPort() const { return port; }
-
-private:
-    void run()
-    {
-        while (!stop)
-        {
-            if (!socket.poll(Poco::Timespan(0, 20000), Poco::Net::Socket::SELECT_READ))
-                continue;
-            Poco::Net::StreamSocket connection = socket.acceptConnection();
-            try
-            {
-                serve(connection);
-            }
-            catch (...) // NOLINT(bugprone-empty-catch)
-            {
-                /// The client may go away at any moment, which is what some tests do.
-            }
-        }
-    }
-
-    void receive(Poco::Net::StreamSocket & connection, char * buffer, size_t size)
-    {
-        size_t received = 0;
-        while (received < size)
-        {
-            int result = connection.receiveBytes(buffer + received, static_cast<int>(size - received));
-            if (result <= 0)
-                throw std::runtime_error("closed");
-            received += static_cast<size_t>(result);
-        }
-    }
-
-    void serve(Poco::Net::StreamSocket & connection)
-    {
-        connection.setReceiveTimeout(Poco::Timespan(5, 0));
-        unsigned char prefix[4];
-        receive(connection, reinterpret_cast<char *>(prefix), 4);
-        UInt32 length = (UInt32{prefix[0]} << 24) | (UInt32{prefix[1]} << 16) | (UInt32{prefix[2]} << 8) | UInt32{prefix[3]};
-        String request(length, '\0');
-        receive(connection, request.data(), length);
-        Response response = handler(request);
-        if (response.hold)
-        {
-            /// Waits until the client closes the connection or the server stops.
-            char byte;
-            while (!stop)
-            {
-                if (connection.poll(Poco::Timespan(0, 20000), Poco::Net::Socket::SELECT_READ) && connection.receiveBytes(&byte, 1) <= 0)
-                    break;
-            }
-            return;
-        }
-        connection.sendBytes(response.bytes.data(), static_cast<int>(response.bytes.size()));
-        connection.shutdownSend();
-    }
-
-    Handler handler;
-    Poco::Net::ServerSocket socket;
-    UInt16 port = 0;
-    std::atomic<bool> stop{false};
-    std::thread thread;
-};
-
-/// The parts of a reply that the tests can change before it is encoded.
-struct ReplyParts
-{
-    Int32 message_type = 0;
-    PrincipalName client;
-    PrincipalName ticket_server;
-    EncKDCReplyPart part;
-};
-
-/// A minimal KDC of one realm: AS with optional encrypted timestamp pre-authentication, TGS, renewal and referrals.
-class FakeRealm
-{
-public:
-    explicit FakeRealm(String realm_) : realm(std::move(realm_))
-    {
-        addServiceKey(PrincipalName::ticketGrantingService(realm, realm), generateRandomKey(AES256));
-    }
-
-    void addClientKey(const PrincipalName & principal, EncryptionKey key, UInt32 kvno = 1)
-    {
-        std::lock_guard lock(mutex);
-        client_keys[principal.toString()].push_back({std::move(key), kvno});
-    }
-
-    void addServiceKey(const PrincipalName & principal, EncryptionKey key)
-    {
-        std::lock_guard lock(mutex);
-        service_keys[principal.toString()] = std::move(key);
-    }
-
-    /// Requests for `name` (without realm, e.g. `svc/host` or `krbtgt/TARGET`) get `krbtgt/next_realm@realm`.
-    void addReferral(const String & name, const String & next_realm)
-    {
-        std::lock_guard lock(mutex);
-        referrals[name] = next_realm;
-    }
-
-    Response handle(std::string_view request_bytes)
-    {
-        std::lock_guard lock(mutex);
-        requests.emplace_back(request_bytes);
-        if (raw_response)
-            return raw_response(request_bytes);
-        DecodedRequest request = decodeKDCRequest(request_bytes);
-        String reply = request.message_type == MessageType::AS_REQ ? handleAS(request) : handleTGS(request);
-        return Response{frame(reply), false};
-    }
-
-    String realm;
-    bool require_preauthentication = true;
-    /// The order of the entries of ETYPE-INFO2; empty means no ETYPE-INFO2 at all.
-    VectorWithMemoryTracking<Int32> etype_info_types{AES256};
-    Int64 max_lifetime = 36000;
-    std::function<void(ReplyParts &)> tamper;
-    std::function<Response(std::string_view)> raw_response;
-    std::optional<Int32> force_error;
-    /// Filled by `handle`.
-    VectorWithMemoryTracking<String> requests;
-    std::optional<Int32> preauthentication_type_used;
-
-private:
-    struct ClientKey
-    {
-        EncryptionKey key;
-        UInt32 kvno = 1;
-    };
-
-    String issue(Int32 message_type, const PrincipalName & client, const PrincipalName & server, const EncryptionKey & server_key,
-        const KDCRequestBody & body, UInt32 flags, const EncryptionKey & reply_key, Int32 reply_usage, std::optional<UInt32> reply_kvno,
-        Int64 auth_time, std::optional<Int64> renew_till)
-    {
-        Int64 now = currentTime().seconds;
-        EncryptionKey session_key = generateRandomKey(body.encryption_types.front());
-
-        ReplyParts parts;
-        parts.message_type = message_type;
-        parts.client = client;
-        parts.ticket_server = server;
-        parts.part.key = session_key;
-        parts.part.nonce = body.nonce;
-        parts.part.flags = flags;
-        parts.part.auth_time = auth_time;
-        parts.part.start_time = now;
-        parts.part.end_time = std::min(body.till, now + max_lifetime);
-        parts.part.renew_till = renew_till;
-        parts.part.server = server;
-        if (tamper)
-            tamper(parts);
-
-        EncTicketPart ticket_part;
-        ticket_part.flags = parts.part.flags;
-        ticket_part.key = parts.part.key;
-        ticket_part.client = client;
-        ticket_part.auth_time = auth_time;
-        ticket_part.start_time = parts.part.start_time;
-        ticket_part.end_time = parts.part.end_time;
-        ticket_part.renew_till = parts.part.renew_till;
-        Ticket ticket;
-        ticket.server = parts.ticket_server;
-        ticket.encrypted_part.encryption_type = server_key.type;
-        ticket.encrypted_part.key_version = 1;
-        ticket.encrypted_part.cipher = encrypt(server_key, KeyUsage::TICKET, encodeEncTicketPart(ticket_part));
-
-        EncryptedData encrypted_part;
-        encrypted_part.encryption_type = reply_key.type;
-        encrypted_part.key_version = reply_kvno;
-        UInt32 application = message_type == MessageType::AS_REP ? MessageType::ENC_AS_REP_PART : MessageType::ENC_TGS_REP_PART;
-        encrypted_part.cipher = encrypt(reply_key, reply_usage, encodeEncKDCReplyPart(parts.part, application));
-        return encodeKDCReply(message_type, parts.client, encodeTicket(ticket), encrypted_part);
-    }
-
-    String handleAS(const DecodedRequest & request)
-    {
-        PrincipalName client = *request.body.client;
-        PrincipalName server = *request.body.server;
-        if (force_error)
-            return encodeKRBError(*force_error, server);
-        auto it = client_keys.find(client.toString());
-        if (it == client_keys.end())
-            return encodeKRBError(ErrorCode::KDC_ERR_C_PRINCIPAL_UNKNOWN, server);
-        auto server_key = service_keys.find(server.toString());
-        if (server_key == service_keys.end())
-            return encodeKRBError(ErrorCode::KDC_ERR_S_PRINCIPAL_UNKNOWN, server);
-
-        const ClientKey * reply_key = nullptr;
-        for (Int32 type : request.body.encryption_types)
-        {
-            for (const auto & key : it->second)
-                if (key.key.type == type && !reply_key)
-                    reply_key = &key;
-        }
-        if (!reply_key)
-            return encodeKRBError(ErrorCode::KDC_ERR_ETYPE_NOSUPP, server);
-
-        UInt32 flags = TicketFlag::INITIAL;
-        const PreauthenticationData * timestamp = nullptr;
-        for (const auto & data : request.preauthentication_data)
-            if (data.type == PreauthenticationType::ENC_TIMESTAMP)
-                timestamp = &data;
-        if (timestamp)
-        {
-            EncryptedData encrypted = decodeEncryptedData(timestamp->value);
-            const ClientKey * key = nullptr;
-            for (const auto & candidate : it->second)
-                if (candidate.key.type == encrypted.encryption_type)
-                    key = &candidate;
-            if (!key)
-                return encodeKRBError(ErrorCode::KDC_ERR_PREAUTH_FAILED, server);
-            try
-            {
-                String plaintext = decrypt(key->key, KeyUsage::AS_REQ_PA_ENC_TIMESTAMP, encrypted.cipher);
-                Reader reader(plaintext);
-                FieldReader fields(reader.readSequence("PA-ENC-TS-ENC"), "PA-ENC-TS-ENC");
-                Int64 time = fields.required(0, "patimestamp", &Reader::readGeneralizedTime);
-                fields.optional(1, "pausec", &Reader::readInt32);
-                fields.finish();
-                if (std::abs(time - currentTime().seconds) > 300)
-                    return encodeKRBError(ErrorCode::KRB_AP_ERR_SKEW, server);
-            }
-            catch (const Exception &)
-            {
-                return encodeKRBError(ErrorCode::KDC_ERR_PREAUTH_FAILED, server);
-            }
-            preauthentication_type_used = encrypted.encryption_type;
-            reply_key = key;
-            flags |= TicketFlag::PRE_AUTHENT;
-        }
-        else if (require_preauthentication)
-        {
-            VectorWithMemoryTracking<std::pair<Int32, String>> methods;
-            if (!etype_info_types.empty())
-                methods.emplace_back(PreauthenticationType::ETYPE_INFO2, encodeETypeInfo2(etype_info_types));
-            methods.emplace_back(PreauthenticationType::ENC_TIMESTAMP, "");
-            return encodeKRBError(ErrorCode::KDC_ERR_PREAUTH_REQUIRED, server, encodeMethodData(methods));
-        }
-
-        std::optional<Int64> renew_till;
-        if (request.body.options & KDCOption::RENEWABLE)
-        {
-            flags |= TicketFlag::RENEWABLE;
-            renew_till = request.body.renew_till;
-        }
-        return issue(MessageType::AS_REP, client, server, server_key->second, request.body, flags, reply_key->key,
-            KeyUsage::AS_REP_ENCRYPTED_PART, reply_key->kvno, currentTime().seconds, renew_till);
-    }
-
-    String handleTGS(const DecodedRequest & request)
-    {
-        PrincipalName server = *request.body.server;
-        if (force_error)
-            return encodeKRBError(*force_error, server);
-        EXPECT_EQ(request.preauthentication_data.size(), 1);
-        EXPECT_EQ(request.preauthentication_data.at(0).type, PreauthenticationType::TGS_REQ);
-        APRequest ap_request = decodeAPRequest(request.preauthentication_data.at(0).value);
-        auto ticket_key = service_keys.find(ap_request.ticket.server.toString());
-        if (ticket_key == service_keys.end())
-            return encodeKRBError(ErrorCode::KRB_AP_ERR_NOT_US, server);
-        EncTicketPart ticket = decodeEncTicketPart(decrypt(ticket_key->second, KeyUsage::TICKET, ap_request.ticket.encrypted_part.cipher));
-        Authenticator authenticator = decodeAuthenticator(decrypt(ticket.key, KeyUsage::TGS_REQ_AUTHENTICATOR, ap_request.authenticator.cipher));
-        EXPECT_EQ(authenticator.client, ticket.client);
-        EXPECT_TRUE(authenticator.checksum.has_value());
-        EXPECT_FALSE(authenticator.subkey.has_value());
-        if (!authenticator.checksum
-            || !verifyChecksum(ticket.key, KeyUsage::TGS_REQ_AUTHENTICATOR_CHECKSUM, request.body_der, authenticator.checksum->value))
-            return encodeKRBError(ErrorCode::KRB_AP_ERR_MODIFIED, server);
-        if (ticket.end_time <= currentTime().seconds)
-            return encodeKRBError(ErrorCode::KRB_AP_ERR_TKT_EXPIRED, server);
-
-        if (request.body.options & KDCOption::RENEW)
-        {
-            if (!(ticket.flags & TicketFlag::RENEWABLE) || !(ap_request.ticket.server == server))
-                return encodeKRBError(ErrorCode::KDC_ERR_BADOPTION, server);
-            return issue(MessageType::TGS_REP, ticket.client, server, ticket_key->second, request.body, ticket.flags, ticket.key,
-                KeyUsage::TGS_REP_ENCRYPTED_PART_SESSION_KEY, {}, ticket.auth_time, ticket.renew_till);
-        }
-
-        PrincipalName issued = server;
-        auto server_key = service_keys.find(server.toString());
-        if (server_key == service_keys.end())
-        {
-            auto referral = referrals.find(server.toStringWithoutRealm());
-            if (referral == referrals.end())
-                return encodeKRBError(ErrorCode::KDC_ERR_S_PRINCIPAL_UNKNOWN, server);
-            issued = PrincipalName::ticketGrantingService(referral->second, realm);
-            server_key = service_keys.find(issued.toString());
-            if (server_key == service_keys.end())
-                return encodeKRBError(ErrorCode::KDC_ERR_S_PRINCIPAL_UNKNOWN, server);
-        }
-        UInt32 flags = ticket.flags & ~(TicketFlag::INITIAL | TicketFlag::PRE_AUTHENT);
-        return issue(MessageType::TGS_REP, ticket.client, issued, server_key->second, request.body, flags, ticket.key,
-            KeyUsage::TGS_REP_ENCRYPTED_PART_SESSION_KEY, {}, ticket.auth_time, ticket.renew_till);
-    }
-
-    std::mutex mutex;
-    std::map<String, VectorWithMemoryTracking<ClientKey>> client_keys;
-    std::map<String, EncryptionKey> service_keys;
-    std::map<String, String> referrals;
-};
-
-/// Keytab bytes in the format `0x0502`.
-String makeKeytab(const VectorWithMemoryTracking<std::pair<PrincipalName, std::pair<EncryptionKey, UInt32>>> & entries)
-{
-    auto put16 = [](String & out, UInt16 value)
-    {
-        out.push_back(static_cast<char>(value >> 8));
-        out.push_back(static_cast<char>(value));
-    };
-    auto put32 = [&](String & out, UInt32 value)
-    {
-        put16(out, static_cast<UInt16>(value >> 16));
-        put16(out, static_cast<UInt16>(value));
-    };
-    auto put_string = [&](String & out, const String & value)
-    {
-        put16(out, static_cast<UInt16>(value.size()));
-        out += value;
-    };
-    String result("\x05\x02", 2);
-    for (const auto & [principal, key_and_version] : entries)
-    {
-        const auto & [key, kvno] = key_and_version;
-        String entry;
-        put16(entry, static_cast<UInt16>(principal.components.size()));
-        put_string(entry, principal.realm);
-        for (const auto & component : principal.components)
-            put_string(entry, component);
-        put32(entry, 1);
-        put32(entry, 1700000000);
-        entry.push_back(static_cast<char>(kvno & 0xFF));
-        put16(entry, static_cast<UInt16>(key.type));
-        put_string(entry, key.value);
-        put32(entry, kvno);
-        put32(result, static_cast<UInt32>(entry.size()));
-        result += entry;
-    }
-    return result;
-}
-
-String makeConfig(const VectorWithMemoryTracking<std::pair<String, VectorWithMemoryTracking<UInt16>>> & realms, const String & extra = "")
-{
-    String text = "[libdefaults]\n default_realm = " + realms.front().first + "\n ticket_lifetime = 10h\n renew_lifetime = 7d\n" + extra
-        + "[realms]\n";
-    for (const auto & [name, ports] : realms)
-    {
-        text += " " + name + " = {\n";
-        for (UInt16 port : ports)
-            text += "  kdc = 127.0.0.1:" + std::to_string(port) + "\n";
-        text += " }\n";
-    }
-    return text;
-}
-
-/// A port on which nothing listens (taken from a socket that is closed again).
-UInt16 closedPort()
-{
-    Poco::Net::ServerSocket socket(Poco::Net::SocketAddress("127.0.0.1", 0));
-    UInt16 port = socket.address().port();
-    socket.close();
-    return port;
-}
 
 template <typename F>
 String expectKerberosError(F && f, int code = ErrorCodes::KERBEROS_ERROR)
@@ -1358,6 +678,8 @@ TEST_F(KerberosKDCCacheTest, NotWritableCacheKeepsTicketsInMemory)
     String file_cache = "FILE:" + (directory / "sub" / "ccache").string();
     std::filesystem::create_directories(directory / "sub");
     storeCredentialCache(file_cache, *loadCredentialCache(cache_name));
+    /// The cache is updated in place, so the file itself is made read only too.
+    std::filesystem::permissions(directory / "sub" / "ccache", std::filesystem::perms::owner_read);
     std::filesystem::permissions(directory / "sub", std::filesystem::perms::owner_read | std::filesystem::perms::owner_exec);
     /// The ticket is used, as MIT does, and kept in the process, so the KDC is asked only once.
     Credential first = getServiceTicketUsingCache(makeClient(), file_cache, service);
@@ -1367,9 +689,10 @@ TEST_F(KerberosKDCCacheTest, NotWritableCacheKeepsTicketsInMemory)
     EXPECT_EQ(second.session_key.value, first.session_key.value);
     EXPECT_EQ(loadCredentialCache(file_cache)->credentials.size(), 1);
     std::filesystem::permissions(directory / "sub", std::filesystem::perms::owner_all);
+    std::filesystem::permissions(directory / "sub" / "ccache", std::filesystem::perms::owner_read | std::filesystem::perms::owner_write);
 }
 
-TEST_F(KerberosKDCCacheTest, NotWritableCacheRefusedTicketIsNotReturnedAgain)
+TEST_F(KerberosKDCCacheTest, NotWritableCacheKeepsTheAcceptedReplacementInMemory)
 {
     if (::geteuid() == 0)
         GTEST_SKIP() << "root ignores directory permissions";
@@ -1378,35 +701,42 @@ TEST_F(KerberosKDCCacheTest, NotWritableCacheRefusedTicketIsNotReturnedAgain)
     std::filesystem::create_directories(directory / "sub");
     storeCredentialCache(file_cache, *loadCredentialCache(cache_name));
     Credential on_disk = getServiceTicketUsingCache(makeClient(), file_cache, service);
+    /// The cache is updated in place, so the file itself is made read only too.
+    std::filesystem::permissions(directory / "sub" / "ccache", std::filesystem::perms::owner_read);
     std::filesystem::permissions(directory / "sub", read_only);
     realm.requests.clear();
 
-    /// The server refused the ticket of the cache: the new one stays in memory and wins from now on.
-    Credential replaced = getServiceTicketUsingCache(makeClient(), file_cache, service, nullptr, CachedServiceTicket::Replace, &on_disk.ticket);
-    EXPECT_NE(replaced.session_key.value, on_disk.session_key.value);
-    EXPECT_EQ(getServiceTicketUsingCache(makeClient(), file_cache, service).session_key.value, replaced.session_key.value);
+    /// The server refused the ticket of the cache: a new one, which is not kept until a server accepts it.
+    auto replaced = getServiceTicketForRetry(makeClient(), file_cache, service, nullptr, {on_disk.ticket});
+    EXPECT_NE(replaced.ticket.session_key.value, on_disk.session_key.value);
+    ASSERT_TRUE(replaced.new_tickets);
+    EXPECT_EQ(realm.requests.size(), 1);
+    EXPECT_EQ(getServiceTicketUsingCache(makeClient(), file_cache, service).session_key.value, on_disk.session_key.value);
+
+    /// Accepted: it stays in memory and wins from now on.
+    storeServiceTicket(file_cache, service, *replaced.new_tickets);
+    EXPECT_EQ(getServiceTicketUsingCache(makeClient(), file_cache, service).session_key.value, replaced.ticket.session_key.value);
     EXPECT_EQ(realm.requests.size(), 1);
 
-    /// A refused ticket of the process is not returned again either.
-    Credential again = getServiceTicketUsingCache(makeClient(), file_cache, service, nullptr, CachedServiceTicket::Replace, &replaced.ticket);
-    EXPECT_NE(again.session_key.value, replaced.session_key.value);
-    EXPECT_EQ(getServiceTicketUsingCache(makeClient(), file_cache, service).session_key.value, again.session_key.value);
-    EXPECT_EQ(realm.requests.size(), 2);
-
-    /// When the cache can be written again, the new ticket replaces the refused tickets of the service there.
+    /// When the cache can be written again, the next write stores it in place of the old ticket.
     std::filesystem::permissions(directory / "sub", std::filesystem::perms::owner_all);
-    Credential stored = getServiceTicketUsingCache(makeClient(), file_cache, service, nullptr, CachedServiceTicket::Replace, &again.ticket);
-    EXPECT_EQ(realm.requests.size(), 3);
+    std::filesystem::permissions(directory / "sub" / "ccache", std::filesystem::perms::owner_read | std::filesystem::perms::owner_write);
+    auto again = getServiceTicketForRetry(makeClient(), file_cache, service, nullptr, {replaced.ticket.ticket});
+    EXPECT_EQ(again.ticket.session_key.value, on_disk.session_key.value);
+    EXPECT_FALSE(again.new_tickets);
+    auto fresh = getServiceTicketForRetry(makeClient(), file_cache, service, nullptr, {replaced.ticket.ticket, on_disk.ticket});
+    ASSERT_TRUE(fresh.new_tickets);
+    storeServiceTicket(file_cache, service, *fresh.new_tickets);
+    EXPECT_EQ(realm.requests.size(), 2);
     auto contents = loadCredentialCache(file_cache);
     ASSERT_TRUE(contents);
     EXPECT_EQ(std::count_if(contents->credentials.begin(), contents->credentials.end(),
         [&](const Credential & credential) { return credential.server == service; }), 1);
-    EXPECT_EQ(contents->findCredential(service)->session_key.value, stored.session_key.value);
-    EXPECT_EQ(getServiceTicketUsingCache(makeClient(), file_cache, service).session_key.value, stored.session_key.value);
-    EXPECT_EQ(realm.requests.size(), 3);
+    EXPECT_EQ(contents->findCredential(service)->session_key.value, fresh.ticket.session_key.value);
+    EXPECT_EQ(getServiceTicketUsingCache(makeClient(), file_cache, service).session_key.value, fresh.ticket.session_key.value);
+    EXPECT_EQ(realm.requests.size(), 2);
 }
-
-TEST_F(KerberosKDCCacheTest, ReplaceRemovesOnlyTheRefusedTicket)
+TEST_F(KerberosKDCCacheTest, RetrySkipsOnlyTheRefusedTicketsAndChangesNothing)
 {
     KDCClient client = makeClient();
     Credential first = getServiceTicketUsingCache(client, cache_name, service);
@@ -1421,38 +751,63 @@ TEST_F(KerberosKDCCacheTest, ReplaceRemovesOnlyTheRefusedTicket)
     EXPECT_EQ(getServiceTicketUsingCache(client, cache_name, service).session_key.value, duplicate.session_key.value);
     realm.requests.clear();
 
-    /// The server refused it: the other ticket, which no server refused, is used without asking the KDC.
-    Credential other = getServiceTicketUsingCache(client, cache_name, service, nullptr, CachedServiceTicket::Replace, &duplicate.ticket);
-    EXPECT_EQ(other.session_key.value, first.session_key.value);
+    /// The server refused it: the other ticket, which this connection did not present, is used without asking the KDC.
+    auto other = getServiceTicketForRetry(client, cache_name, service, nullptr, {duplicate.ticket});
+    EXPECT_EQ(other.ticket.session_key.value, first.session_key.value);
+    EXPECT_FALSE(other.new_tickets);
     EXPECT_TRUE(realm.requests.empty());
 
-    /// That one is refused too: a new ticket replaces both refused tickets in the cache.
-    Credential replaced = getServiceTicketUsingCache(client, cache_name, service, nullptr, CachedServiceTicket::Replace, &first.ticket);
+    /// That one is refused too: a new ticket, which changes nothing until it is stored.
+    auto replaced = getServiceTicketForRetry(client, cache_name, service, nullptr, {duplicate.ticket, first.ticket});
+    ASSERT_TRUE(replaced.new_tickets);
     EXPECT_EQ(realm.requests.size(), 1);
+    EXPECT_EQ(getServiceTicketUsingCache(client, cache_name, service).session_key.value, duplicate.session_key.value);
+    EXPECT_EQ(loadCredentialCache(cache_name)->credentials.size(), 3);
+
+    /// Stored after a server accepted it: it replaces both old tickets of the service.
+    storeServiceTicket(cache_name, service, *replaced.new_tickets);
     auto contents = loadCredentialCache(cache_name);
     ASSERT_TRUE(contents);
     EXPECT_EQ(std::count_if(contents->credentials.begin(), contents->credentials.end(),
         [&](const Credential & credential) { return credential.server == service; }), 1);
-    EXPECT_EQ(getServiceTicketUsingCache(client, cache_name, service).session_key.value, replaced.session_key.value);
+    EXPECT_EQ(getServiceTicketUsingCache(client, cache_name, service).session_key.value, replaced.ticket.session_key.value);
     EXPECT_EQ(realm.requests.size(), 1);
 }
-
-TEST_F(KerberosKDCCacheTest, ConcurrentRetryReusesTheReplacement)
+TEST_F(KerberosKDCCacheTest, ConcurrentRetryReusesTheAcceptedReplacement)
 {
     KDCClient client = makeClient();
     Credential refused = getServiceTicketUsingCache(client, cache_name, service);
     realm.requests.clear();
-    /// Two connections were refused the same ticket. The first retry gets a new one; the second one finds it and uses it,
-    /// it is not refused because the server never saw it.
-    Credential first_retry = getServiceTicketUsingCache(client, cache_name, service, nullptr, CachedServiceTicket::Replace, &refused.ticket);
+    /// Two connections were refused the same ticket. The first retry gets a new one, which a server accepted; the
+    /// second one finds it and uses it, because this connection never presented it.
+    auto first_retry = getServiceTicketForRetry(client, cache_name, service, nullptr, {refused.ticket});
+    ASSERT_TRUE(first_retry.new_tickets);
+    storeServiceTicket(cache_name, service, *first_retry.new_tickets);
     EXPECT_EQ(realm.requests.size(), 1);
-    Credential second_retry = getServiceTicketUsingCache(client, cache_name, service, nullptr, CachedServiceTicket::Replace, &refused.ticket);
+    auto second_retry = getServiceTicketForRetry(client, cache_name, service, nullptr, {refused.ticket});
+    EXPECT_FALSE(second_retry.new_tickets);
     EXPECT_EQ(realm.requests.size(), 1);
-    EXPECT_EQ(second_retry.session_key.value, first_retry.session_key.value);
-    EXPECT_EQ(getServiceTicketUsingCache(client, cache_name, service).session_key.value, first_retry.session_key.value);
+    EXPECT_EQ(second_retry.ticket.session_key.value, first_retry.ticket.session_key.value);
+    EXPECT_EQ(getServiceTicketUsingCache(client, cache_name, service).session_key.value, first_retry.ticket.session_key.value);
     EXPECT_EQ(realm.requests.size(), 1);
 }
 
+TEST_F(KerberosKDCCacheTest, RefusalWithoutReplacementKeepsTheTicket)
+{
+    /// A cache with only the service ticket: a peer that refused it before authenticating itself cannot make it unusable.
+    KDCClient client = makeClient();
+    Credential ticket = getServiceTicketUsingCache(client, cache_name, service);
+    updateCredentialCache(cache_name, [&](std::optional<CredentialCacheContents> & current)
+    {
+        std::erase_if(current->credentials, [](const Credential & credential) { return credential.server.isTicketGrantingService(); });
+        return true;
+    });
+    realm.requests.clear();
+    expectKerberosError([&] { getServiceTicketForRetry(client, cache_name, service, nullptr, {ticket.ticket}); });
+    EXPECT_TRUE(realm.requests.empty());
+    EXPECT_EQ(getServiceTicketUsingCache(client, cache_name, service).session_key.value, ticket.session_key.value);
+    EXPECT_EQ(getServiceTicketForRetry(client, cache_name, service, nullptr, {}).ticket.session_key.value, ticket.session_key.value);
+}
 TEST_F(KerberosKDCCacheTest, UserToUserEntryIsKept)
 {
     KDCClient client = makeClient();
@@ -1470,10 +825,12 @@ TEST_F(KerberosKDCCacheTest, UserToUserEntryIsKept)
     });
     realm.requests.clear();
 
-    /// It is not used, and neither the new ticket nor a `Replace` overwrites or removes it.
+    /// It is not used, and neither the new ticket nor a stored replacement overwrites or removes it.
     Credential ordinary = getServiceTicketUsingCache(client, cache_name, service);
     EXPECT_EQ(realm.requests.size(), 1);
-    getServiceTicketUsingCache(client, cache_name, service, nullptr, CachedServiceTicket::Replace, &ordinary.ticket);
+    auto replacement = getServiceTicketForRetry(client, cache_name, service, nullptr, {ordinary.ticket});
+    ASSERT_TRUE(replacement.new_tickets);
+    storeServiceTicket(cache_name, service, *replacement.new_tickets);
     EXPECT_EQ(realm.requests.size(), 2);
     auto contents = loadCredentialCache(cache_name);
     ASSERT_TRUE(contents);
@@ -1493,9 +850,12 @@ TEST_F(KerberosKDCCacheTest, TicketsKeptInMemoryAreStoredByTheNextWrite)
     String file_cache = "FILE:" + (directory / "sub" / "ccache").string();
     std::filesystem::create_directories(directory / "sub");
     storeCredentialCache(file_cache, *loadCredentialCache(cache_name));
+    /// The cache is updated in place, so the file itself is made read only too.
+    std::filesystem::permissions(directory / "sub" / "ccache", std::filesystem::perms::owner_read);
     std::filesystem::permissions(directory / "sub", std::filesystem::perms::owner_read | std::filesystem::perms::owner_exec);
     Credential in_memory = getServiceTicketUsingCache(makeClient(), file_cache, service);
     std::filesystem::permissions(directory / "sub", std::filesystem::perms::owner_all);
+    std::filesystem::permissions(directory / "sub" / "ccache", std::filesystem::perms::owner_read | std::filesystem::perms::owner_write);
 
     /// The write for another service stores the ticket kept in memory too, so it is not asked from the KDC again.
     getServiceTicketUsingCache(makeClient(), file_cache, other_service);
@@ -1611,7 +971,10 @@ TEST_F(KerberosKDCCacheTest, ReplaceCachedTicket)
 {
     KDCClient client = makeClient();
     Credential first = getServiceTicketUsingCache(client, cache_name, service);
-    Credential second = getServiceTicketUsingCache(client, cache_name, service, nullptr, CachedServiceTicket::Replace, &first.ticket);
+    auto retry = getServiceTicketForRetry(client, cache_name, service, nullptr, {first.ticket});
+    ASSERT_TRUE(retry.new_tickets);
+    storeServiceTicket(cache_name, service, *retry.new_tickets);
+    const Credential & second = retry.ticket;
     EXPECT_EQ(realm.requests.size(), 2);
     EXPECT_NE(second.session_key.value, first.session_key.value);
     auto contents = loadCredentialCache(cache_name);
@@ -1846,9 +1209,12 @@ TEST_F(KerberosKDCCacheTest, TicketKeptInMemoryStaysWhenTheCacheHasOneIssuedLate
     String file_cache = "FILE:" + (directory / "sub" / "ccache").string();
     std::filesystem::create_directories(directory / "sub");
     storeCredentialCache(file_cache, *loadCredentialCache(cache_name));
+    /// The cache is updated in place, so the file itself is made read only too.
+    std::filesystem::permissions(directory / "sub" / "ccache", std::filesystem::perms::owner_read);
     std::filesystem::permissions(directory / "sub", std::filesystem::perms::owner_read | std::filesystem::perms::owner_exec);
     Credential in_memory = getServiceTicketUsingCache(makeClient(), file_cache, service);
     std::filesystem::permissions(directory / "sub", std::filesystem::perms::owner_all);
+    std::filesystem::permissions(directory / "sub" / "ccache", std::filesystem::perms::owner_read | std::filesystem::perms::owner_write);
 
     /// Another writer stores a ticket for the service that was issued later, but ends earlier.
     Credential issued_later = makeClient().getServiceTicket(*loadCredentialCache(file_cache)->findTicketGrantingTicket(), service).ticket;
@@ -1868,9 +1234,9 @@ TEST_F(KerberosKDCCacheTest, TicketKeptInMemoryStaysWhenTheCacheHasOneIssuedLate
 }
 
 #if defined(OS_LINUX)
-TEST_F(KerberosKDCCacheTest, CacheThatIsAMountPointKeepsTicketsInMemory)
+TEST_F(KerberosKDCCacheTest, CacheThatIsAMountPointIsWrittenInPlace)
 {
-    /// A cache file mounted into a container is a mount point: `rename` cannot replace it and fails with `EBUSY`.
+    /// A cache file mounted into a container is a mount point, which `rename` could not replace; it is written in place.
     /// The mount is made in a child process with its own user and mount namespaces; the fake KDC of this process serves it.
     const auto mounted = directory / "mounted";
     const auto source = directory / "source";
@@ -1916,8 +1282,11 @@ TEST_F(KerberosKDCCacheTest, CacheThatIsAMountPointKeepsTicketsInMemory)
     if (WEXITSTATUS(status) == skipped)
         GTEST_SKIP() << "user and mount namespaces are not available";
     EXPECT_EQ(WEXITSTATUS(status), 0);
-    /// The ticket was used and kept in memory, so the KDC was asked once.
+    /// The KDC was asked once, and the ticket went into the file behind the mount.
     EXPECT_EQ(realm.requests.size(), 1);
+    auto contents = loadCredentialCache("FILE:" + source.string());
+    ASSERT_TRUE(contents);
+    EXPECT_TRUE(contents->findCredential(service));
 }
 #endif
 
@@ -1989,4 +1358,248 @@ TEST_F(KerberosKDCCacheTest, KerberosInitReplacesPostdatedDuplicateTicketGrantin
     EXPECT_NE(ticket_granting_tickets.front()->ticket, postdated.ticket);
     EXPECT_NE(ticket_granting_tickets.front()->ticket, usable.ticket);
     EXPECT_TRUE(isCredentialUsable(*ticket_granting_tickets.front(), currentTime().seconds, 300));
+}
+
+namespace
+{
+
+/// The restrictions of `krb5.conf` on the AS exchange: honoured, or a clear error before anything is sent.
+class KerberosKDCClientPolicyTest : public KerberosKDCClientTest
+{
+protected:
+    /// `libdefaults` goes into `[libdefaults]`, `rest` after the sections of `makeConfig` (sections of the same name merge).
+    KDCClient makeClientWithConfig(const String & libdefaults, const String & rest = "")
+    {
+        config = Config::parse(makeConfig({{"TEST.LOCAL", {server->getPort()}}}, libdefaults) + rest);
+        return makeClient();
+    }
+
+    bool anyRequestHasEncryptedTimestamp() const
+    {
+        return std::any_of(realm.requests.begin(), realm.requests.end(), [](const String & bytes)
+        {
+            const auto & data = decodeKDCRequest(bytes).preauthentication_data;
+            return std::any_of(data.begin(), data.end(),
+                [](const PreauthenticationData & element) { return element.type == PreauthenticationType::ENC_TIMESTAMP; });
+        });
+    }
+
+    void expectEncryptedTimestampRefused(const KDCClient & client, std::string_view relation)
+    {
+        String message = expectKerberosError([&] { client.getInitialCredential(keytab, alice); });
+        EXPECT_NE(message.find(relation), String::npos) << message;
+        EXPECT_NE(message.find("requires pre-authentication"), String::npos) << message;
+        EXPECT_EQ(realm.requests.size(), 1);
+        EXPECT_FALSE(anyRequestHasEncryptedTimestamp());
+        EXPECT_FALSE(realm.preauthentication_type_used);
+    }
+};
+
+}
+
+TEST_F(KerberosKDCClientPolicyTest, DisableEncryptedTimestampInRealmsWithPreauthenticationRequired)
+{
+    /// Where MIT reads it.
+    auto client = makeClientWithConfig("", "[realms]\n TEST.LOCAL = {\n  disable_encrypted_timestamp = true\n }\n");
+    expectEncryptedTimestampRefused(client, "disable_encrypted_timestamp = true` in `[realms] TEST.LOCAL`");
+}
+
+TEST_F(KerberosKDCClientPolicyTest, DisableEncryptedTimestampInLibdefaultsWithPreauthenticationRequired)
+{
+    auto client = makeClientWithConfig(" disable_encrypted_timestamp = true\n");
+    expectEncryptedTimestampRefused(client, "disable_encrypted_timestamp = true` in `[libdefaults]`");
+}
+
+TEST_F(KerberosKDCClientPolicyTest, DisableEncryptedTimestampInLibdefaultsRealmWithPreauthenticationRequired)
+{
+    auto client = makeClientWithConfig(" TEST.LOCAL = {\n  disable_encrypted_timestamp = true\n }\n");
+    expectEncryptedTimestampRefused(client, "disable_encrypted_timestamp = true` in `[libdefaults] TEST.LOCAL`");
+}
+
+TEST_F(KerberosKDCClientPolicyTest, ClientPreauthenticationPluginDisabled)
+{
+    auto client = makeClientWithConfig("", "[plugins]\n clpreauth = {\n  disable = encrypted_timestamp\n }\n");
+    expectEncryptedTimestampRefused(client, "disable = encrypted_timestamp` in `[plugins] clpreauth`");
+}
+
+TEST_F(KerberosKDCClientPolicyTest, ClientPreauthenticationPluginEnableOnlyOther)
+{
+    auto client = makeClientWithConfig("", "[plugins]\n clpreauth = {\n  enable_only = pkinit\n }\n");
+    expectEncryptedTimestampRefused(client, "enable_only` of `[plugins] clpreauth`");
+}
+
+TEST_F(KerberosKDCClientPolicyTest, DisableEncryptedTimestampWithoutPreauthenticationRequired)
+{
+    /// As MIT: the relation only forbids the encrypted timestamp, a KDC that does not ask for it gives the ticket.
+    realm.require_preauthentication = false;
+    auto client = makeClientWithConfig("", "[realms]\n TEST.LOCAL = {\n  disable_encrypted_timestamp = true\n }\n");
+    Credential ticket_granting_ticket = client.getInitialCredential(keytab, alice);
+    EXPECT_EQ(ticket_granting_ticket.client, alice);
+    EXPECT_EQ(realm.requests.size(), 1);
+    EXPECT_FALSE(anyRequestHasEncryptedTimestamp());
+}
+
+TEST_F(KerberosKDCClientPolicyTest, EncryptedTimestampAllowed)
+{
+    auto client = makeClientWithConfig(" disable_encrypted_timestamp = false\n",
+        "[realms]\n TEST.LOCAL = {\n  disable_encrypted_timestamp = false\n }\n"
+        "[plugins]\n clpreauth = {\n  disable = pkinit\n  enable_only = encrypted_timestamp\n }\n");
+    client.getInitialCredential(keytab, alice);
+    EXPECT_EQ(realm.requests.size(), 2);
+    EXPECT_TRUE(anyRequestHasEncryptedTimestamp());
+}
+
+TEST_F(KerberosKDCClientPolicyTest, DisableEncryptedTimestampInvalidBoolean)
+{
+    auto client = makeClientWithConfig("", "[realms]\n TEST.LOCAL = {\n  disable_encrypted_timestamp = maybe\n }\n");
+    String message = expectKerberosError([&] { client.getInitialCredential(keytab, alice); });
+    EXPECT_NE(message.find("boolean"), String::npos) << message;
+    EXPECT_TRUE(realm.requests.empty());
+}
+
+TEST_F(KerberosKDCClientPolicyTest, AddressBoundTicketsRefused)
+{
+    const Credential ticket_granting_ticket = makeClient().getInitialCredential(keytab, alice);
+    realm.requests.clear();
+    auto client = makeClientWithConfig(" noaddresses = false\n");
+    String message = expectKerberosError([&] { client.getInitialCredential(keytab, alice); });
+    EXPECT_NE(message.find("`noaddresses = false` in `[libdefaults]`"), String::npos) << message;
+    EXPECT_NE(message.find("set it to true"), String::npos) << message;
+    /// Service tickets and renewals with a ticket granting ticket of an external `kinit` too.
+    message = expectKerberosError([&] { client.getServiceTicket(ticket_granting_ticket, service); });
+    EXPECT_NE(message.find("`noaddresses = false` in `[libdefaults]`"), String::npos) << message;
+    message = expectKerberosError([&] { client.renewCredential(ticket_granting_ticket); });
+    EXPECT_NE(message.find("`noaddresses = false` in `[libdefaults]`"), String::npos) << message;
+    EXPECT_TRUE(realm.requests.empty());
+}
+
+TEST_F(KerberosKDCClientPolicyTest, AddressBoundTicketsRefusedForRealm)
+{
+    /// As MIT, `[libdefaults] REALM` wins over `[libdefaults]`.
+    auto client = makeClientWithConfig(" noaddresses = true\n TEST.LOCAL = {\n  noaddresses = no\n }\n");
+    String message = expectKerberosError([&] { client.getInitialCredential(keytab, alice); });
+    EXPECT_NE(message.find("`noaddresses = no` in `[libdefaults] TEST.LOCAL`"), String::npos) << message;
+    EXPECT_TRUE(realm.requests.empty());
+
+    auto other_realm_client = makeClientWithConfig(" noaddresses = false\n TEST.LOCAL = {\n  noaddresses = true\n }\n");
+    other_realm_client.getInitialCredential(keytab, alice);
+}
+
+TEST_F(KerberosKDCClientPolicyTest, IgnoredRelationsDoNotChangeTheExchange)
+{
+    /// Relations that only loosen, or that are irrelevant to what this implementation does, see `KRB5_CONF_POLICY.md`.
+    auto client = makeClientWithConfig(
+        " noaddresses = true\n extra_addresses = 10.0.0.1\n forwardable = true\n proxiable = true\n canonicalize = true\n"
+        " allow_weak_crypto = true\n allow_rc4 = true\n allow_des3 = true\n rdns = true\n dns_canonicalize_hostname = fallback\n"
+        " dns_lookup_kdc = true\n dns_lookup_realm = true\n dns_uri_lookup = true\n verify_ap_req_nofail = true\n kdc_timesync = 1\n"
+        " ccache_type = 3\n preferred_preauth_types = 17, 16, 15, 14\n spake_preauth_groups = P-256\n udp_preference_limit = 1\n"
+        " enforce_ok_as_delegate = true\n ignore_acceptor_hostname = true\n client_aware_channel_bindings = true\n"
+        " kdc_default_options = 0x40000010\n qualify_shortname = example.com\n realm_try_domains = 1\n err_fmt = %M\n"
+        " k5login_authoritative = true\n k5login_directory = /nonexistent\n plugin_base_dir = /nonexistent\n"
+        " default_rcache_name = dfl:\n request_timeout = 1h\n kdc_req_checksum_type = 2\n ap_req_checksum_type = 2\n"
+        " safe_checksum_type = 2\n pkinit_anchors = FILE:/nonexistent\n pkinit_require_crl_checking = true\n",
+        "[realms]\n TEST.LOCAL = {\n  admin_server = 127.0.0.1\n  primary_kdc = 127.0.0.1\n  master_kdc = 127.0.0.1\n"
+        "  auth_to_local = RULE:[1:$1@$0](.*@OTHER)s/.*/nobody/\n  auth_to_local = DEFAULT\n  default_domain = example.com\n"
+        "  http_anchors = FILE:/nonexistent\n  sitename = site\n  v4_realm = V4\n  pkinit_identities = FILE:/nonexistent\n }\n"
+        "[capaths]\n TEST.LOCAL = {\n  OTHER.LOCAL = .\n }\n"
+        "[appdefaults]\n kinit = {\n  forwardable = true\n }\n"
+        "[plugins]\n localauth = {\n  disable = an2ln\n }\n clpreauth = {\n  disable = pkinit\n }\n");
+    Credential ticket_granting_ticket = client.getInitialCredential(keytab, alice);
+    EXPECT_EQ(realm.requests.size(), 2);
+    EXPECT_TRUE(anyRequestHasEncryptedTimestamp());
+    DecodedRequest first = decodeKDCRequest(realm.requests.at(0));
+    EXPECT_EQ(first.body.options & ~KDCOption::RENEWABLE, 0U);
+    EXPECT_TRUE(ticket_granting_ticket.ticket_flags & TicketFlag::PRE_AUTHENT);
+}
+
+TEST_F(KerberosKDCCacheTest, CachedTicketWithASessionKeyTypeThatIsNotRequestedIsNotUsed)
+{
+    /// As MIT: a cached ticket is used only if its session key has a type of `default_tgs_enctypes` that is permitted.
+    /// The ticket granting ticket of the fixture has an `aes256-cts-hmac-sha1-96` session key.
+    const auto aes128_config = Config::parse(makeConfig({{"TEST.LOCAL", {server->getPort()}}}, " default_tgs_enctypes = aes128-cts-hmac-sha1-96 aes256-cts-hmac-sha1-96\n"));
+    const Credential aes128_ticket = getServiceTicketUsingCache(KDCClient(aes128_config), cache_name, service);
+    EXPECT_EQ(aes128_ticket.session_key.type, AES128);
+    realm.requests.clear();
+
+    const auto aes256_config = Config::parse(makeConfig({{"TEST.LOCAL", {server->getPort()}}}, " default_tgs_enctypes = aes256-cts-hmac-sha1-96\n"));
+    const Credential ticket = getServiceTicketUsingCache(KDCClient(aes256_config), cache_name, service);
+    EXPECT_EQ(realm.requests.size(), 1);
+    EXPECT_EQ(ticket.session_key.type, AES256);
+    EXPECT_EQ(getServiceTicketUsingCache(KDCClient(aes256_config), cache_name, service).session_key.value, ticket.session_key.value);
+    EXPECT_EQ(realm.requests.size(), 1);
+    EXPECT_FALSE(isCredentialUsable(aes128_ticket, currentTime().seconds, 300, getUsableSessionKeyTypes(*aes256_config)));
+    EXPECT_EQ(getUsableSessionKeyTypes(*Config::parse(makeConfig({{"TEST.LOCAL", {server->getPort()}}},
+        " default_tgs_enctypes = aes256-cts-hmac-sha1-96 aes128-cts-hmac-sha1-96\n permitted_enctypes = aes128-cts-hmac-sha1-96\n"))),
+        VectorWithMemoryTracking<Int32>{AES128});
+
+    /// The ticket granting ticket too: with only a type that it does not have, there is no usable one.
+    ASSERT_EQ(loadCredentialCache(cache_name)->findTicketGrantingTicket()->session_key.type, AES256);
+    const auto other_config = Config::parse(makeConfig({{"TEST.LOCAL", {server->getPort()}}}, " default_tgs_enctypes = aes128-cts-hmac-sha1-96\n"));
+    PrincipalName other_service = PrincipalName::parse("svc/other@TEST.LOCAL");
+    other_service.type = NameType::SRV_HST;
+    realm.addServiceKey(other_service, generateRandomKey(AES256));
+    realm.requests.clear();
+    String message = expectKerberosError([&] { getServiceTicketUsingCache(KDCClient(other_config), cache_name, other_service); });
+    EXPECT_NE(message.find("cannot be used"), String::npos) << message;
+    EXPECT_TRUE(realm.requests.empty());
+}
+
+TEST_F(KerberosKDCCacheTest, KerberosInitDoesNotReplaceTheCacheOfAnotherPrincipal)
+{
+    /// Connections that use the cache without a principal of their own would authenticate as bob after a replacement.
+    const PrincipalName bob = PrincipalName::parse("bob@TEST.LOCAL");
+    const EncryptionKey bob_key = generateRandomKey(AES256);
+    realm.addClientKey(bob, bob_key);
+    const auto config_path = directory / "krb5.conf";
+    const auto keytab_path = directory / "bob.keytab";
+    std::ofstream(config_path) << makeConfig({{"TEST.LOCAL", {server->getPort()}}});
+    std::ofstream(keytab_path, std::ios::binary) << makeKeytab({{bob, {bob_key, 1}}});
+    ScopedEnvironmentVariable environment("KRB5_CONFIG", config_path.string());
+
+    String message = expectKerberosError([&] { kerberosInit(keytab_path.string(), "bob@TEST.LOCAL", cache_name); });
+    EXPECT_NE(message.find("is initialized for alice@TEST.LOCAL"), String::npos) << message;
+    EXPECT_TRUE(realm.requests.empty());
+    EXPECT_EQ(loadCredentialCache(cache_name)->default_principal, alice);
+    EXPECT_EQ(getServiceTicketUsingCache(makeClient(), cache_name, service).client, alice);
+
+    /// The own cache of the caller is initialized for the principal, as `kinit` does.
+    kerberosInit(keytab_path.string(), "bob@TEST.LOCAL", cache_name, false, KerberosInitCacheOfOtherPrincipal::Reinitialize);
+    EXPECT_EQ(loadCredentialCache(cache_name)->default_principal, bob);
+
+    /// A login into a cache of its own (Kafka) leaves the others alone.
+    const String login_cache = getKeytabLoginCacheName("bob@TEST.LOCAL");
+    kerberosInit(keytab_path.string(), "bob@TEST.LOCAL", login_cache);
+    EXPECT_EQ(loadCredentialCache(login_cache)->default_principal, bob);
+    EXPECT_NE(getKeytabLoginCacheName("alice@TEST.LOCAL"), login_cache);
+    /// The name of a principal is not expanded as a cache name.
+    EXPECT_EQ(getKeytabLoginCacheName("a%{uid}"), "MEMORY:clickhouse-keytab-login:61257b7569647d");
+    EXPECT_NE(getKeytabLoginCacheName("a%{uid}"), getKeytabLoginCacheName("a%{euid}"));
+}
+
+TEST_F(KerberosKDCCacheTest, NoAddressesFalseIsRefusedAlsoWithACachedTicket)
+{
+    getServiceTicketUsingCache(makeClient(), cache_name, service);
+    realm.requests.clear();
+    const auto no_addresses = Config::parse(makeConfig({{"TEST.LOCAL", {server->getPort()}}}, " noaddresses = false\n"));
+    String message = expectKerberosError([&] { getServiceTicketUsingCache(KDCClient(no_addresses), cache_name, service); });
+    EXPECT_NE(message.find("`noaddresses = false`"), String::npos) << message;
+    EXPECT_TRUE(realm.requests.empty());
+}
+
+TEST_F(KerberosKDCCacheTest, ExpiredEntriesOfOtherClientsAreKept)
+{
+    /// An expired ticket of another client in the cache is not ours to remove when our tickets are stored.
+    Credential foreign = loadCredentialCache(cache_name)->credentials.front();
+    foreign.client = PrincipalName::parse("bob@TEST.LOCAL");
+    foreign.end_time = currentTime().seconds - 10;
+    updateCredentialCache(cache_name, [&](std::optional<CredentialCacheContents> & current)
+    {
+        current->credentials.push_back(foreign);
+        return true;
+    });
+    getServiceTicketUsingCache(makeClient(), cache_name, service);
+    auto contents = loadCredentialCache(cache_name);
+    ASSERT_TRUE(contents);
+    EXPECT_TRUE(std::any_of(contents->credentials.begin(), contents->credentials.end(),
+        [&](const Credential & credential) { return credential.client == foreign.client && credential.ticket == foreign.ticket; }));
 }

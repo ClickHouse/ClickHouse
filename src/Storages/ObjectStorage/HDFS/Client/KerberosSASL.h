@@ -6,6 +6,9 @@
 
 #include <base/types.h>
 
+#include <Common/VectorWithMemoryTracking.h>
+
+#include <functional>
 #include <memory>
 #include <string_view>
 
@@ -49,19 +52,29 @@ private:
 /// The flags that the client requests for the context, the same as Hadoop with `gss_init_sec_context` before.
 UInt32 getGSSAPIRequestFlags();
 
+/// An initiator context and what to do once the server accepted its ticket.
+struct GSSAPIInitiator
+{
+    std::unique_ptr<Kerberos::GSSKerberosInitiator> context;
+    /// Stores the new ticket that a retry got from the KDC (`Kerberos::storeServiceTicket`). Empty if there is none.
+    std::function<void()> store_after_acceptance;
+};
+
 /// The context for the server that advertised `protocol/server_id` in its `KERBEROS` authentication method.
 /// Throws `ACCESS_DENIED` if it is not the configured `expected_principal` (as `SaslRpcClient.getServerPrincipal` in Hadoop).
 /// The service ticket for `expected_principal` comes from the ticket cache of `credentials`, or from the KDC with the
 /// ticket granting ticket of the cache. Without a realm, the principal is in the default realm of `krb5.conf`, or,
 /// if there is none, in the realm of the client with referrals (see `Kerberos::getServiceTicketUsingCache` for how a
-/// cached ticket then matches). `refused_ticket` is the ticket the server refused before (see
-/// `GSSKerberosInitiator::getTicket`): it is not used again (`Kerberos::CachedServiceTicket::Replace`).
-std::unique_ptr<Kerberos::GSSKerberosInitiator> createGSSAPIInitiator(
+/// cached ticket then matches). The client is `credentials.kerberos_principal`, else `credentials.user`, else the
+/// default principal of the cache. `refused_tickets` are the tickets that servers refused in earlier attempts of the
+/// same connection (see `GSSKerberosInitiator::getTicket`): they are not presented again, see
+/// `Kerberos::getServiceTicketForRetry`.
+GSSAPIInitiator createGSSAPIInitiator(
     const String & protocol,
     const String & server_id,
     const Credentials & credentials,
     const String & expected_principal,
-    const String * refused_ticket = nullptr);
+    const VectorWithMemoryTracking<String> & refused_tickets = {});
 
 }
 

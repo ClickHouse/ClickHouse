@@ -45,9 +45,10 @@ struct ConfigNode
 /// The contents of `krb5.conf` and the lookups that the Kerberos code needs, with the semantics and the defaults of MIT krb5.
 ///
 /// Immutable after loading, so it can be shared between threads as `std::shared_ptr<const Config>`.
-/// Relations that this implementation does not use are parsed and ignored. In particular these have no effect:
-/// `udp_preference_limit`, `rdns`, `dns_canonicalize_hostname`, `dns_lookup_realm`, `forwardable`, `proxiable`,
-/// `allow_weak_crypto`, `allow_rc4`, `allow_des3`, `[capaths]`, `[plugins]`, `[appdefaults]` and `[logging]`.
+/// Relations that this implementation does not use are parsed and ignored, but only those that loosen what we do or
+/// that configure something we do not have, for example `udp_preference_limit`, `rdns`, `dns_canonicalize_hostname`,
+/// `dns_lookup_realm`, `forwardable`, `proxiable`, `allow_weak_crypto`, `[capaths]`, `[appdefaults]` and `[logging]`.
+/// A restricting value that cannot be honoured is an error where it would matter, see `checkInitialCredentialPolicy`.
 class Config
 {
 public:
@@ -133,6 +134,17 @@ public:
 
     /// `[libdefaults] ignore_acceptor_hostname`, default false.
     bool getIgnoreAcceptorHostname() const;
+
+    /// What forbids encrypted timestamp pre-authentication for clients of `realm`, for the error message, or an empty
+    /// string if nothing does: `disable_encrypted_timestamp = true` in `[realms] REALM` (where MIT reads it), in
+    /// `[libdefaults] REALM` or in `[libdefaults]`, or `[plugins] clpreauth` with `disable = encrypted_timestamp` or with
+    /// `enable_only` values that do not name it. Any of them is enough. Throws `KERBEROS_ERROR` for an invalid boolean.
+    String getEncryptedTimestampDisabledBy(std::string_view realm) const;
+
+    /// Throws `KERBEROS_ERROR` if a relation asks for a restriction of the initial ticket requests of `realm` that this
+    /// implementation cannot honour, for example `noaddresses = false`. The rules are in a table in `Config.cpp`;
+    /// the reasons for every other relation are in the documentation of the Kerberos support.
+    void checkInitialCredentialPolicy(std::string_view realm) const;
 
 private:
     Config(VectorWithMemoryTracking<std::unique_ptr<ConfigNode>> roots_, String sources_);

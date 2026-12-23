@@ -11,7 +11,6 @@
 #   include <Common/StringUtils.h>
 
 #   include <filesystem>
-#   include <limits>
 #   include <optional>
 #endif
 
@@ -128,8 +127,13 @@ void GSSAcceptorContext::reset()
     AcceptorName acceptor_name = parseAcceptorName(params.principal);
 
     const Int64 clock_skew = config->getClockSkew();
-    if (clock_skew < 0 || clock_skew > std::numeric_limits<UInt32>::max())
-        throw Exception(ErrorCodes::KERBEROS_ERROR, "Invalid `clockskew` {} in the Kerberos configuration", clock_skew);
+    /// Refused rather than clamped: the replay cache keeps an authenticator only for `MAX_CLOCK_SKEW` seconds.
+    if (clock_skew < 0 || clock_skew > Kerberos::GSSReplayCache::MAX_CLOCK_SKEW)
+        throw Exception(
+            ErrorCodes::KERBEROS_ERROR,
+            "Invalid `clockskew` {} in the Kerberos configuration: HTTP `Negotiate` authentication allows at most {} seconds",
+            clock_skew,
+            Kerberos::GSSReplayCache::MAX_CLOCK_SKEW);
 
     auto keytab = std::make_shared<const Kerberos::Keytab>(Kerberos::Keytab::loadFromFile(keytab_name));
     acceptor = std::make_unique<Kerberos::NegotiateAcceptor>(
