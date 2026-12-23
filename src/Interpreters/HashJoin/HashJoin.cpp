@@ -941,12 +941,7 @@ bool HashJoin::isUsedByAnotherAlgorithm() const
 }
 bool HashJoin::canRemoveColumnsFromLeftBlock(const JoinParameters & parameters)
 {
-    /// `auto` may switch HashJoin -> MergeJoin (which keeps all left columns), so pruning would
-    /// desync block structure; keep `grace_hash` conservative too. A spill threshold alone only
-    /// switches HashJoin -> GraceHashJoin (same result path), so it must not disable pruning.
-    const bool keep_left_columns = parameters.settings.isAlgorithmEnabled(JoinAlgorithm::AUTO)
-        || parameters.settings.isAlgorithmEnabled(JoinAlgorithm::GRACE_HASH);
-    return !keep_left_columns && parameters.spec->strictness != JoinStrictness::RightAny;
+    return parameters.spec->strictness != JoinStrictness::RightAny;
 }
 
 bool HashJoin::canRemoveColumnsFromLeftBlock() const
