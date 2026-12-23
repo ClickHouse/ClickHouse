@@ -104,6 +104,8 @@ struct DDLLogEntry
     bool enable_uuids_for_columns = false;
 
     void setSettingsIfRequired(ContextPtr context, const ASTPtr & query_ast = nullptr);
+    /// The version becomes at least `INITIATOR_USER_VERSION`, so that the entry stores the user.
+    void setInitiatorUserIfRequired(ContextPtr context);
     [[nodiscard]] String toString() const;
     void parse(const String & data);
     void assertVersion() const;
