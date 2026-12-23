@@ -23,7 +23,7 @@ struct Interval
 
     Interval(IntervalStorageType left_, IntervalStorageType right_) : left(left_), right(right_) { }
 
-    bool contains(IntervalStorageType point) const { return left <= point && point <= right; }
+    [[nodiscard]] bool contains(IntervalStorageType point) const { return left <= point && point <= right; }
 };
 
 template <typename IntervalStorageType>
@@ -105,12 +105,19 @@ public:
 
     IntervalTree() { nodes.resize(1); }
 
+    /// An interval with the left bound above the right one has no points. An interval with a bound that is a NaN
+    /// has no points either, and it cannot be in the tree: it is not ordered with the other intervals.
+    static bool isValid(const Interval & interval)
+    {
+        return interval.left <= interval.right;
+    }
+
     template <typename TValue = Value>
     requires std::is_same_v<Value, IntervalTreeVoidValue>
     ALWAYS_INLINE bool emplace(Interval interval)
     {
         chassert(!tree_is_built);
-        if (unlikely(interval.left > interval.right))
+        if (unlikely(!isValid(interval)))
             return false;
 
         sorted_intervals.emplace_back(interval);
@@ -124,7 +131,7 @@ public:
     ALWAYS_INLINE bool emplace(Interval interval, Args &&... args)
     {
         chassert(!tree_is_built);
-        if (unlikely(interval.left > interval.right))
+        if (unlikely(!isValid(interval)))
             return false;
 
         sorted_intervals.emplace_back(
@@ -205,7 +212,7 @@ public:
     }
 
     /// Check if there is an interval intersecting point
-    bool has(IntervalStorageType point) const
+    [[nodiscard]] bool has(IntervalStorageType point) const
     {
         bool has_intervals = false;
 
@@ -250,13 +257,13 @@ public:
         return Iterator(end_index, last_interval_index, this);
     }
 
-    const_iterator begin() const
+    [[nodiscard]] const_iterator begin() const
     {
         size_t start_index = findFirstIteratorNodeIndex();
         return Iterator(start_index, 0, this);
     }
 
-    const_iterator end() const
+    [[nodiscard]] const_iterator end() const
     {
         size_t end_index = findLastIteratorNodeIndex();
         size_t last_interval_index = 0;
@@ -267,13 +274,13 @@ public:
         return Iterator(end_index, last_interval_index, this);
     }
 
-    const_iterator cbegin() const { return begin(); }
+    [[nodiscard]] const_iterator cbegin() const { return begin(); }
 
-    const_iterator cend() const { return end(); }
+    [[nodiscard]] const_iterator cend() const { return end(); }
 
-    size_t getIntervalsSize() const { return intervals_size; }
+    [[nodiscard]] size_t getIntervalsSize() const { return intervals_size; }
 
-    size_t getSizeInBytes() const
+    [[nodiscard]] size_t getSizeInBytes() const
     {
         size_t nodes_size_in_bytes = nodes.size() * sizeof(Node);
         size_t intervals_size_in_bytes = sorted_intervals.size() * sizeof(IntervalWithValue);
@@ -290,7 +297,7 @@ private:
 
         IntervalStorageType middle_element;
 
-        bool hasValue() const { return sorted_intervals_range_size != 0; }
+        [[nodiscard]] bool hasValue() const { return sorted_intervals_range_size != 0; }
     };
 
     using IntervalWithEmptyValue = Interval;
@@ -400,7 +407,7 @@ public:
             }
         }
 
-        const IntervalWithValue & getCurrentValue() const
+        [[nodiscard]] const IntervalWithValue & getCurrentValue() const
         {
             auto & current_node = tree->nodes[node_index];
             size_t interval_index = current_node.sorted_intervals_range_start_index + current_interval_index;
@@ -456,7 +463,8 @@ private:
                 {
                     auto & interval_with_value_right_sorted_desc = sorted_intervals[start];
                     auto & interval_right_sorted_desc = getInterval(interval_with_value_right_sorted_desc);
-                    if (interval_right_sorted_desc.right < point)
+                    /// A point that is a NaN is here as well, and no interval has it.
+                    if (!(point <= interval_right_sorted_desc.right))
                         break;
 
                     bool should_continue = callCallback(interval_with_value_right_sorted_desc, callback);
@@ -490,7 +498,7 @@ private:
         }
     }
 
-    size_t findFirstIteratorNodeIndex() const
+    [[nodiscard]] size_t findFirstIteratorNodeIndex() const
     {
         size_t nodes_size = nodes.size();
         size_t result_index = 0;
@@ -507,7 +515,7 @@ private:
         return result_index;
     }
 
-    size_t findLastIteratorNodeIndex() const
+    [[nodiscard]] size_t findLastIteratorNodeIndex() const
     {
         if (unlikely(nodes.empty()))
             return 0;
@@ -555,11 +563,14 @@ private:
     static void
     intervalsToPoints(const std::vector<IntervalWithValue> & intervals, std::vector<IntervalStorageType> & temporary_points_storage)
     {
+        const size_t old_size = temporary_points_storage.size();
+        temporary_points_storage.resize(old_size + intervals.size() * 2);
+        IntervalStorageType * points = temporary_points_storage.data() + old_size;
         for (const auto & interval_with_value : intervals)
         {
             auto & interval = getInterval(interval_with_value);
-            temporary_points_storage.emplace_back(interval.left);
-            temporary_points_storage.emplace_back(interval.right);
+            *points++ = interval.left;
+            *points++ = interval.right;
         }
     }
 

@@ -20,8 +20,8 @@ public:
         : IStorage(table_id_)
     {
         StorageInMemoryMetadata storage_metadata;
-        storage_metadata.setColumns(columns_description_);
-        storage_metadata.setConstraints(constraints_);
+        storage_metadata.setColumns(std::move(columns_description_));
+        storage_metadata.setConstraints(std::move(constraints_));
         storage_metadata.setComment(comment);
         setInMemoryMetadata(storage_metadata);
     }
@@ -51,6 +51,9 @@ public:
     bool supportsSubcolumns() const override { return true; }
 
     bool supportsColumnsWithDynamicStructure() const override { return true; }
+    bool supportsQuantizedCodec() const override { return true; }
+
+    bool supportsTruncate() const override { return false; }
 
     SinkToStoragePtr write(const ASTPtr &, const StorageMetadataPtr & metadata_snapshot, ContextPtr, bool) override
     {
@@ -59,7 +62,7 @@ public:
 
     void checkAlterIsPossible(const AlterCommands & commands, ContextPtr context) const override;
 
-    void alter(const AlterCommands & params, ContextPtr context, AlterLockHolder & table_lock_holder) override;
+    void alter(const AlterCommands & params, ContextPtr context, AlterLockHolder & table_lock_holder, DDLGuardPtr & ddl_guard) override;
 
     std::optional<UInt64> totalRows(ContextPtr) const override
     {

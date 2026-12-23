@@ -1,6 +1,7 @@
 #include <Columns/IColumn.h>
 #include <Formats/FormatFactory.h>
 #include <Formats/FormatParserSharedResources.h>
+#include <Formats/ParseError.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Processors/Executors/StreamingFormatExecutor.h>
@@ -8,6 +9,9 @@
 #include <Storages/FileLog/FileLogSource.h>
 #include <Common/Stopwatch.h>
 #include <Common/logger_useful.h>
+#include <base/scope_guard.h>
+
+#include <map>
 
 namespace DB
 {
@@ -22,7 +26,8 @@ FileLogSource::FileLogSource(
     size_t poll_time_out_,
     size_t stream_number_,
     size_t max_streams_number_,
-    StreamingHandleErrorMode handle_error_mode_)
+    StreamingHandleErrorMode handle_error_mode_,
+    bool skip_broken_records_)
     : ISource(std::make_shared<const Block>(storage_snapshot_->getSampleBlockForColumns(columns)))
     , storage(storage_)
     , storage_snapshot(storage_snapshot_)
@@ -33,6 +38,7 @@ FileLogSource::FileLogSource(
     , stream_number(stream_number_)
     , max_streams_number(max_streams_number_)
     , handle_error_mode(handle_error_mode_)
+    , skip_broken_records(skip_broken_records_)
     , non_virtual_header(storage_snapshot->metadata->getSampleBlockNonMaterialized())
     , virtual_header(storage_snapshot->metadata->virtuals.getSampleBlock(VirtualsKind::All, VirtualsMaterializationPlace::Reader))
 {
@@ -51,7 +57,7 @@ FileLogSource::~FileLogSource()
 {
     try
     {
-        if (!finished)
+        if (!closed)
             close();
     }
     catch (...)
@@ -62,9 +68,27 @@ FileLogSource::~FileLogSource()
 
 void FileLogSource::close()
 {
+    closed = true;
+    SCOPE_EXIT(storage.reduceStreams());
     storage.closeFilesAndStoreMeta(start, end);
-    storage.reduceStreams();
-    finished = true;
+}
+
+void FileLogSource::closeAndRestoreReadPositions(const std::vector<ReadPosition> & positions)
+{
+    closed = true;
+    SCOPE_EXIT(storage.reduceStreams());
+
+    auto & file_infos = storage.getFileInfos();
+    for (size_t i = start; i < end; ++i)
+    {
+        auto & file_ctx = StorageFileLog::findInMap(file_infos.context_by_name, file_infos.file_names[i]);
+        if (file_ctx.reader && file_ctx.reader->is_open())
+            file_ctx.reader->close();
+
+        const auto & position = positions[i - start];
+        StorageFileLog::findInMap(file_infos.meta_by_inode, file_ctx.inode).last_writen_position = position.offset;
+        file_ctx.status = position.status;
+    }
 }
 
 Chunk FileLogSource::generate()
@@ -72,6 +96,32 @@ Chunk FileLogSource::generate()
     /// Store metas of last written chunk into disk
     storage.storeMetas(start, end);
 
+    auto & file_infos = storage.getFileInfos();
+    std::vector<ReadPosition> stored_read_positions;
+    stored_read_positions.reserve(end - start);
+    for (size_t i = start; i < end; ++i)
+    {
+        const auto & file_ctx = StorageFileLog::findInMap(file_infos.context_by_name, file_infos.file_names[i]);
+        const auto & meta = StorageFileLog::findInMap(file_infos.meta_by_inode, file_ctx.inode);
+        stored_read_positions.push_back({meta.last_writen_position, file_ctx.status});
+    }
+
+    try
+    {
+        return generateImpl();
+    }
+    catch (...)
+    {
+        /// `FileLogConsumer` moves the read positions of the files as soon as it reads their records, before they are parsed.
+        /// Move them back to the ones just stored, so that the next read starts with the records of the failed chunk.
+        if (!closed)
+            closeAndRestoreReadPositions(stored_read_positions);
+        throw;
+    }
+}
+
+Chunk FileLogSource::generateImpl()
+{
     if (!consumer || consumer->noRecords())
     {
         /// There is no close for ISource, we call it
@@ -83,17 +133,29 @@ Chunk FileLogSource::generate()
     MutableColumns virtual_columns = virtual_header.cloneEmptyColumns();
 
     EmptyReadBuffer empty_buf;
-    auto input_format = FormatFactory::instance().getInput(
-        storage.getFormatName(),
-        empty_buf,
-        non_virtual_header,
-        context,
-        max_block_size,
-        std::nullopt,
-        FormatParserSharedResources::singleThreaded(context->getSettingsRef()));
+    auto parser_shared_resources = FormatParserSharedResources::singleThreaded(context->getSettingsRef());
+    auto create_format = [&]
+    {
+        return FormatFactory::instance().getInput(
+            storage.getFormatName(),
+            empty_buf,
+            non_virtual_header,
+            context,
+            max_block_size,
+            parsing_format_settings,
+            parser_shared_resources);
+    };
 
     std::optional<String> exception_message;
     size_t total_rows = 0;
+
+    struct SkippedRecords
+    {
+        size_t count = 0;
+        UInt64 first_offset = 0;
+        String first_error;
+    };
+    std::map<String, SkippedRecords> skipped_records;
 
     auto on_error = [&](const MutableColumns & result_columns, const ColumnCheckpoints & checkpoints, Exception & e)
     {
@@ -106,16 +168,26 @@ Chunk FileLogSource::generate()
                 result_columns[i]->rollback(*checkpoints[i]);
 
                 // All data columns will get default value in case of error.
-                result_columns[i]->insertDefault();
+                non_virtual_header.getByPosition(i).type->insertDefaultInto(*result_columns[i]);
             }
 
             return 1;
         }
 
+        if (skip_broken_records && isParseError(e.code()))
+        {
+            exception_message = e.message();
+            for (size_t i = 0; i < result_columns.size(); ++i)
+                result_columns[i]->rollback(*checkpoints[i]);
+            return 0;
+        }
+
         throw std::move(e);
     };
 
-    StreamingFormatExecutor executor(non_virtual_header, input_format, on_error);
+    StreamingFormatExecutor executor(non_virtual_header, std::move(create_format), on_error);
+
+    const Field table_name = storage.getStorageID().getTableName();
 
     size_t failed_poll_attempts = 0;
 
@@ -135,7 +207,7 @@ Chunk FileLogSource::generate()
             {
                 virtual_columns[0]->insert(file_name);
                 virtual_columns[1]->insert(offset);
-                virtual_columns[2]->insert(storage.getStorageID().getTableName());
+                virtual_columns[2]->insert(table_name);
                 if (handle_error_mode == StreamingHandleErrorMode::STREAM)
                 {
                     if (exception_message)
@@ -157,6 +229,15 @@ Chunk FileLogSource::generate()
         else /// poll succeed, but parse failed
         {
             ++failed_poll_attempts;
+            if (exception_message)
+            {
+                auto & skipped = skipped_records[consumer->getFileName()];
+                if (skipped.count++ == 0)
+                {
+                    skipped.first_offset = consumer->getOffset();
+                    skipped.first_error = std::move(*exception_message);
+                }
+            }
         }
 
         if (!consumer->hasMorePolledRecords()
@@ -167,8 +248,14 @@ Chunk FileLogSource::generate()
         }
     }
 
+    for (const auto & [file_name, skipped] : skipped_records)
+        LOG_ERROR(storage.getLog(), "Skipped {} records of file {} that could not be parsed, the first one at offset {}: {}",
+            skipped.count, file_name, skipped.first_offset, skipped.first_error);
+
     if (total_rows == 0)
     {
+        if (!skipped_records.empty() && !consumer->noRecords())
+            storage.setReadMoreAfterSkippedRecords();
         close();
         return {};
     }

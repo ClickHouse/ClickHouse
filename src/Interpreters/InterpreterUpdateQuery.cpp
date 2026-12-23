@@ -8,6 +8,7 @@
 #include <Interpreters/AddDefaultDatabaseVisitor.h>
 #include <Interpreters/ApplyWithSubqueryVisitor.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/ExpandedASTBudget.h>
 #include <Interpreters/FunctionNameNormalizer.h>
 #include <Interpreters/replaceLegacyToTime.h>
 #include <Interpreters/InterpreterAlterQuery.h>
@@ -24,6 +25,7 @@
 #include <Core/Settings.h>
 #include <Core/ServerSettings.h>
 #include <Interpreters/executeDDLQueryOnCluster.h>
+#include <Interpreters/getColumnsReadByExpressionsOverTable.h>
 
 
 namespace DB
@@ -41,6 +43,7 @@ namespace ErrorCodes
 namespace Setting
 {
     extern const SettingsSeconds lock_acquire_timeout;
+    extern const SettingsUInt64 max_expanded_ast_elements;
     extern const SettingsBool enable_lightweight_update;
     extern const SettingsBool use_legacy_to_time;
     extern const SettingsUInt64 max_parser_depth;
@@ -99,8 +102,7 @@ BlockIO InterpreterUpdateQuery::execute()
         UserDefinedSQLFunctionVisitor::visit(query_ptr, getContext());
 
     /// The spelling must be canonical before the query is enqueued for ON CLUSTER or a Replicated
-    /// database: the oldest DDL entry format carries no settings, so the replaying host would
-    /// otherwise resolve `toTime` with its own default.
+    /// database: the replaying host may not carry this session's settings.
     if (settings[Setting::use_legacy_to_time])
         replaceLegacyToTime(*query_ptr);
 
@@ -122,16 +124,18 @@ BlockIO InterpreterUpdateQuery::execute()
         update_query.setDatabase(resolved_table_id.database_name);
         table_for_access = DatabaseCatalog::instance().tryGetTable(resolved_table_id, getContext());
     }
-    const bool row_exists_is_marker = InterpreterAlterQuery::isRowExistsLightweightDeleteMarker(table_for_access, getContext());
+    const auto row_exists_column_kind = InterpreterAlterQuery::getRowExistsColumnKind(table_for_access, getContext());
 
     bool deletes_via_row_exists = false;
     bool updates_columns = false;
     for (const ASTPtr & assignment_ast : update_query.assignments->children)
     {
-        if (row_exists_is_marker && isLightweightDeleteAssignment(assignment_ast->as<const ASTAssignment &>()))
-            deletes_via_row_exists = true;
-        else
+        const bool is_lightweight_delete_assignment = isLightweightDeleteAssignment(assignment_ast->as<const ASTAssignment &>());
+        if (!is_lightweight_delete_assignment
+            || row_exists_column_kind != InterpreterAlterQuery::RowExistsColumnKind::LightweightDeleteMarker)
             updates_columns = true;
+        if (is_lightweight_delete_assignment && row_exists_column_kind != InterpreterAlterQuery::RowExistsColumnKind::Regular)
+            deletes_via_row_exists = true;
     }
 
     AccessRightsElements required_access;
@@ -139,6 +143,18 @@ BlockIO InterpreterUpdateQuery::execute()
         required_access.emplace_back(AccessType::ALTER_DELETE, update_query.getDatabase(), update_query.getTable());
     if (updates_columns)
         required_access.emplace_back(AccessType::ALTER_UPDATE, update_query.getDatabase(), update_query.getTable());
+
+    /// Don't let `UPDATE t SET public = secret` copy a column the user can't read into one they can.
+    /// The hosts of `ON CLUSTER` may have other columns than this host, so its table is not consulted then.
+    const Names columns_read = getColumnsReadByExpressionsOverTable(
+        InterpreterAlterQuery::getExpressionsEvaluatedByUpdate(update_query.assignments->children, update_query.predicate, row_exists_column_kind),
+        StorageID(update_query.getDatabase(), update_query.getTable()),
+        table_for_access && update_query.cluster.empty()
+            ? table_for_access->getInMemoryMetadataPtr(getContext(), /*bypass_metadata_cache=*/ false)
+            : StorageMetadataHandle{},
+        getContext());
+    if (!columns_read.empty())
+        required_access.emplace_back(AccessType::SELECT, update_query.getDatabase(), update_query.getTable(), columns_read);
 
     if (!update_query.cluster.empty())
     {
@@ -156,6 +172,12 @@ BlockIO InterpreterUpdateQuery::execute()
 
         DDLQueryOnClusterParams params;
         params.access_to_check = std::move(required_access);
+        params.additional_access_check = [captured_query_ptr = query_ptr, context = getContext()](const String & cluster_default_database, bool throw_if_unresolved)
+        {
+            const auto & captured_update = captured_query_ptr->as<const ASTUpdateQuery &>();
+            const auto default_database = captured_update.getDatabase().empty() ? cluster_default_database : captured_update.getDatabase();
+            checkNoRowPolicyForSetOperands(captured_query_ptr, default_database, context, throw_if_unresolved);
+        };
         return executeDDLQueryOnCluster(query_ptr, getContext(), params);
     }
 
@@ -176,30 +198,35 @@ BlockIO InterpreterUpdateQuery::execute()
     if (auto supports = table->supportsLightweightUpdate(); !supports)
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Lightweight updates are not supported. {}", supports.error().text);
 
+    checkNoRowPolicyForSetOperands(query_ptr, table_id.database_name, getContext());
+
     DatabasePtr database = DatabaseCatalog::instance().getDatabase(table_id.database_name);
     if (database->shouldReplicateQuery(getContext(), query_ptr))
     {
+        /// The other replicas evaluate a partition value without the user, see `rejectPartitionValuesInReplicatedDatabase`.
+        rejectPartitionValuesInReplicatedDatabase(*query_ptr, table_id);
         auto guard = DatabaseCatalog::instance().getDDLGuard(table_id.database_name, table_id.table_name, database.get());
         guard->releaseTableLock();
-        return database->tryEnqueueReplicatedDDL(query_ptr, getContext(), {}, std::move(guard));
+        return database->tryEnqueueReplicatedDDL(query_ptr, getContext(), {.run_as_submitting_user = true}, std::move(guard));
     }
 
     /// Expand CTEs before filling the default database, otherwise a CTE alias is qualified as if it
-    /// were a table.
+    /// were a table. The context makes CTE expansion respect `enable_global_with_statement`: a CTE
+    /// name a subquery does not see is a table name there, and has to be qualified.
+    /// The predicate and the assignments share one budget, so `max_expanded_ast_elements` bounds the whole query.
+    ExpandedASTBudget expansion_budget(settings[Setting::max_expanded_ast_elements], *query_ptr);
     if (update_query.predicate)
     {
         ASTPtr predicate = update_query.predicate->ptr();
-        ApplyWithSubqueryVisitor::visit(predicate);
+        ApplyWithSubqueryVisitor::visit(predicate, getContext(), expansion_budget);
     }
     if (update_query.assignments)
     {
         ASTPtr assignments = update_query.assignments->ptr();
-        ApplyWithSubqueryVisitor::visit(assignments);
+        ApplyWithSubqueryVisitor::visit(assignments, getContext(), expansion_budget);
     }
 
     /// Add default database to table identifiers that we can encounter in the update expression.
-    /// A separate visitor per expression: it remembers the names of the recursive common table
-    /// expressions it walked, and the two expressions have separate scopes.
     if (update_query.predicate)
     {
         AddDefaultDatabaseVisitor visitor(getContext(), table_id.getDatabaseName());
@@ -216,7 +243,7 @@ BlockIO InterpreterUpdateQuery::execute()
     MutationCommands commands;
     commands.emplace_back(createMutationCommand(update_query, settings));
 
-    auto table_lock = table->lockForShare(getContext()->getCurrentQueryId(), settings[Setting::lock_acquire_timeout]);
+    auto table_lock = table->lockForShare(getContext()->getInitialQueryId(), settings[Setting::lock_acquire_timeout]);
 
     BlockIO res;
     res.pipeline = table->updateLightweight(commands, getContext());

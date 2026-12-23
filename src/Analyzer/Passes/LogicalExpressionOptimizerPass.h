@@ -96,6 +96,18 @@ namespace DB
  * SELECT * FROM t1 WHERE a AND b AND (c OR d)
  * SELECT * FROM t1 WHERE a AND b
  * -------------------------------
+ * In WHERE and PREWHERE, the disjuncts that several conjuncts share are also taken out of them,
+ * if what is left of the conjuncts is always false, or if one of the conjuncts has nothing left.
+ * The conjuncts are kept otherwise: they serve PREWHERE and index analysis better than their combination.
+ * -------------------------------
+ * SELECT * FROM t1 WHERE (a > 5 OR c) AND (a < 3 OR c)
+ * SELECT * FROM t1 WHERE c AND (a OR c)
+ *
+ * will be transformed into
+ *
+ * SELECT * FROM t1 WHERE c
+ * SELECT * FROM t1 WHERE c
+ * -------------------------------
  *
  * 7. Populate constant comparison in AND chains. Support operators <, <=, >, >=, = and mix of them.
  * -------------------------------
@@ -107,7 +119,7 @@ namespace DB
  * -------------------------------
  *
  * 8. Prune redundant comparisons and detect conflicting comparison conditions on the same expression
- *     within AND chains.  Controlled by setting `optimize_redundant_comparisons`.
+ *     within AND chains.  Controlled by `optimize_redundant_comparisons`, except an always-false `equals` pair.
  *     Handles all six comparison operators (=, !=, <, <=, >, >=) and their combinations:
  *     duplicate removal, contradiction detection, and range tightening.
  * -------------------------------

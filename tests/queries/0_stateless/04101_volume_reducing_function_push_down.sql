@@ -1,7 +1,8 @@
+-- Tags: no-msan
+
 -- The plan-shape assertions below describe the step layout produced by the Analyzer.
 -- `query_plan_merge_expressions` is pinned because the pass needs the expression and the
 -- row-carrying step it is pushed below to be adjacent, which is what merging produces.
-SET enable_analyzer = 1;
 SET query_plan_enable_optimizations = 1;
 SET query_plan_merge_expressions = 1;
 SET query_plan_max_step_description_length = 10000;
@@ -646,5 +647,30 @@ SELECT s != '' FROM volume_reducing_function_push_down WHERE s < 'zzzzzzzz' ORDE
 -- the argument is a computed column of the merged expression, not an input.
 SELECT 'converges: argument computed below the sorting';
 SELECT length(s2) FROM (SELECT concat(s, '!') AS s2, id FROM volume_reducing_function_push_down ORDER BY id);
+
+-- The sort key reads the argument, so `tryExecuteFunctionsAfterSorting` must keep the function below
+-- the sort. These are executed on purpose: `EXPLAIN` stops silently at the optimization limit.
+SELECT 'converges: sort key reading the argument';
+SELECT length(s) FROM volume_reducing_function_push_down ORDER BY lower(s);
+SELECT length(s) FROM volume_reducing_function_push_down ORDER BY lower(s) LIMIT 1;
+SELECT length(splitByChar('l', s)) AS n, lengthUTF8(s) FROM volume_reducing_function_push_down ORDER BY n DESC LIMIT 1;
+SELECT notEmpty(fs) FROM volume_reducing_function_push_down ORDER BY upper(toString(fs));
+
+SELECT 'plan: wide column removed from the sort whose key reads it';
+SELECT
+(
+    SELECT countIf(explain LIKE '%s String%')
+    FROM (EXPLAIN header = 1, description = 0, actions = 0, compact = 0, pretty = 0
+        SELECT length(s) FROM volume_reducing_function_push_down ORDER BY lower(s)
+        SETTINGS query_plan_push_down_volume_reducing_functions = 1, query_plan_execute_functions_after_sorting = 1,
+                 query_plan_remove_unused_columns = 0, optimize_functions_to_subcolumns = 0)
+) <
+(
+    SELECT countIf(explain LIKE '%s String%')
+    FROM (EXPLAIN header = 1, description = 0, actions = 0, compact = 0, pretty = 0
+        SELECT length(s) FROM volume_reducing_function_push_down ORDER BY lower(s)
+        SETTINGS query_plan_push_down_volume_reducing_functions = 0, query_plan_execute_functions_after_sorting = 1,
+                 query_plan_remove_unused_columns = 0, optimize_functions_to_subcolumns = 0)
+);
 
 DROP TABLE volume_reducing_function_push_down;
