@@ -55,7 +55,7 @@ Minimal hit rate of a cache which is used for consecutive keys optimization in a
 
 <SettingsInfoBlock type="UInt64" default_value="64" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "64"},{"label": "New setting to skip loading statistics when the primary key leaves only a small read."}]}]}/>
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "64"},{"label": "The setting was backported to 26.10 and is recorded there."}]}, {"id": "row-2","items": [{"label": "26.10"},{"label": "64"},{"label": "New setting to skip loading statistics when the primary key leaves only a small read."}]}]}/>
 
 The minimum number of marks left to read after the primary key analysis, per data part whose statistics are not in memory yet, for column statistics to be loaded for pruning parts and for ordering the conditions of `PREWHERE`.
 

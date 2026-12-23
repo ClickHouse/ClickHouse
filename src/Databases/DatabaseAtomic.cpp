@@ -72,7 +72,7 @@ public:
 };
 
 DatabaseAtomic::DatabaseAtomic(
-    String name_,
+    const String & name_,
     String metadata_path_,
     UUID uuid,
     const String & logger_name,
@@ -84,7 +84,7 @@ DatabaseAtomic::DatabaseAtomic(
         pathToGenericString(DatabaseCatalog::getStoreDirPath() / ""),
         logger_name,
         context_,
-        database_metadata_disk_settings_)
+        std::move(database_metadata_disk_settings_))
     , path_to_table_symlinks(DatabaseCatalog::getDataDirPath(name_) / "")
     , path_to_metadata_symlink(DatabaseCatalog::getMetadataDirPath(name_))
     , db_uuid(uuid)
@@ -93,8 +93,8 @@ DatabaseAtomic::DatabaseAtomic(
 }
 
 DatabaseAtomic::DatabaseAtomic(
-    String name_, String metadata_path_, UUID uuid, ContextPtr context_, DatabaseMetadataDiskSettings database_metadata_disk_settings_)
-    : DatabaseAtomic(name_, std::move(metadata_path_), uuid, "DatabaseAtomic (" + name_ + ")", context_, database_metadata_disk_settings_)
+    const String & name_, String metadata_path_, UUID uuid, ContextPtr context_, DatabaseMetadataDiskSettings database_metadata_disk_settings_)
+    : DatabaseAtomic(name_, std::move(metadata_path_), uuid, "DatabaseAtomic (" + name_ + ")", context_, std::move(database_metadata_disk_settings_))
 {
 }
 
@@ -322,13 +322,20 @@ void DatabaseAtomic::renameTable(ContextPtr local_context, const String & table_
         return table_data_path_saved;
     };
 
+    /// The symlink is created after the database mutexes are released (see `create_symlink`), as in `commitCreateTable`.
     auto attach = [](DatabaseAtomic & db, const String & table_name_, const String & table_data_path_, const StoragePtr & table_) TSA_REQUIRES(db.mutex)
     {
         db.tables.emplace(table_name_, table_);
         if (table_data_path_.empty())
             return;
         db.table_name_to_path.emplace(table_name_, table_data_path_);
-        if (table_->storesDataOnDisk())
+    };
+
+    /// Asking a lazily loaded table for its data paths loads it, and loading a table can resolve other tables of
+    /// the same database (e.g. a subquery in a `TTL` expression), which needs the database mutex again.
+    auto create_symlink = [](DatabaseAtomic & db, const String & table_data_path_, const StoragePtr & table_)
+    {
+        if (!table_data_path_.empty() && table_->storesDataOnDisk())
             db.tryCreateSymlink(table_);
     };
 
@@ -428,9 +435,14 @@ void DatabaseAtomic::renameTable(ContextPtr local_context, const String & table_
 
     /// The tables that keep their names in Keeper write the new ones. It is a request to Keeper,
     /// so it is done without the locks of the databases.
-    if (other_db_lock.owns_lock())
+    if (db_lock)
+        db_lock.unlock();
+    if (other_db_lock)
         other_db_lock.unlock();
-    db_lock.unlock();
+
+    create_symlink(other_db, table_data_path, table);
+    if (exchange)
+        create_symlink(*this, other_table_data_path, other_table);
 
     names_in_keeper.publish();
 }
