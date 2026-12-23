@@ -995,7 +995,7 @@ def main():
                     f" local Z:{unicode_dir}/тест.sql)\" && test \"$out\" = 42",
                 ),
                 # An existing error log named outside ASCII is kept, and the errors go to a file
-                # with `_new` appended: the probe for the existing file and the file that is
+                # with `_1` appended: the probe for the existing file and the file that is
                 # opened must agree on the name.
                 (
                     "Existing non-ASCII error log is not overwritten",
@@ -1006,7 +1006,7 @@ def main():
                     f" input_format_parallel_parsing = 0,"
                     f" input_format_record_errors_file_path = 'Z:{unicode_dir}/café.csv' FORMAT Null\""
                     f" && test \"$(cat {unicode_dir}/café.csv)\" = 'keep this log'"
-                    f" && test -s {unicode_dir}/café.csv_new",
+                    f" && test -s {unicode_dir}/café.csv_1",
                 ),
                 # A top-level directory named outside ASCII on a `plain_rewritable` disk: created
                 # by one process and listed by another, which reloads it from the metadata. The

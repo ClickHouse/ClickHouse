@@ -8,10 +8,13 @@
 #include <DataTypes/DataTypeString.h>
 #include <Columns/IColumn.h>
 #include <DataTypes/DataTypesNumber.h>
+#include <Common/ErrnoException.h>
 #include <Common/filesystemHelpers.h>
 #include <Core/Settings.h>
 #include <Formats/FormatFactory.h>
 #include <Storages/StorageFile.h>
+
+#include <fcntl.h>
 
 
 namespace DB
@@ -86,11 +89,25 @@ void InputFormatErrorsLogger::openErrorsFile()
     /// Through `pathFromString`: the narrow `fs::path` constructor decodes through the active code
     /// page on Windows, so it would probe another name than the one `WriteBufferFromFile` opens - and
     /// truncate an existing log instead of writing next to it.
-    const String base_path = errors_file_path;
-    for (size_t suffix = 1; fs::exists(pathFromString(errors_file_path)); ++suffix)
-        errors_file_path = fmt::format("{}_{}", base_path, suffix);
+    String path = errors_file_path;
+    for (size_t suffix = 1; !write_buf; ++suffix)
+    {
+        if (!fs::exists(pathFromString(path)))
+        {
+            try
+            {
+                write_buf = std::make_shared<WriteBufferFromFile>(path, DBMS_DEFAULT_BUFFER_SIZE, O_WRONLY | O_CREAT | O_EXCL);
+            }
+            catch (const ErrnoException & e)
+            {
+                /// Another reader has created the file after the check above.
+                if (e.getErrno() != EEXIST)
+                    throw;
+            }
+        }
+        path = fmt::format("{}_{}", errors_file_path, suffix);
+    }
 
-    write_buf = std::make_shared<WriteBufferFromFile>(errors_file_path);
     writer = context->getOutputFormat(output_format, *write_buf, header);
 }
 

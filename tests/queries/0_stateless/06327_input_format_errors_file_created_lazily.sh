@@ -45,6 +45,20 @@ for parallel in 0 1; do
     done
 done
 
+echo '--- SELECT from several files with errors at once'
+for i in {1..8}; do
+    yes bad | head -n 1000 > "${FILES_DIR}/many_${i}.csv"
+done
+for i in {1..10}; do
+    ${CLICKHOUSE_CLIENT} -q "
+        SELECT * FROM file('${FILES_DIR}/many_*.csv', CSV, 'a UInt32')
+        SETTINGS input_format_allow_errors_num = 1000, input_format_record_errors_file_path = '${FILES_DIR}/errors_${i}.csv',
+                 input_format_parallel_parsing = 0, max_threads = 8"
+    ${CLICKHOUSE_CLIENT} -q "
+        SELECT count() FROM file('${FILES_DIR}/errors_${i}.csv*', CSV,
+            'time DateTime, database Nullable(String), table Nullable(String), offset UInt32, reason String, raw_data String')"
+done
+
 echo '--- The file cannot be created'
 select_csv no_such_directory/clean.csv '1,1\n3,3' 0
 select_csv no_such_directory/bad.csv '1,1\n2,x\n3,3' 0 2>&1 | grep -o -m1 'FILE_DOESNT_EXIST'
