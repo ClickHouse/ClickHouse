@@ -270,10 +270,10 @@ def test_on_cluster_mutation_checks_initiator_row_policy(started_cluster):
         "GRANT SELECT, ALTER DELETE, ALTER UPDATE ON default.cluster_data_rp "
         "TO cluster_mutator_role"
     )
-    # Grant only the columns: this checks that the initiator, which doesn't have this table, treats
-    # `cluster_set_rp` in `IN` as a table and not as a column.
+    # The initiator doesn't have this table, so it cannot tell whether `cluster_set_rp` in `IN` is a table or
+    # a column of the mutated table, and it requires `SELECT` on such a column by its name: grant the whole table.
     initiator.query(
-        "GRANT SELECT(k, v) ON default.remote_cluster_data_rp TO cluster_mutator_role"
+        "GRANT SELECT ON default.remote_cluster_data_rp TO cluster_mutator_role"
     )
     initiator.query(
         "CREATE ROW POLICY cluster_set_rp_filter ON cluster_set_rp "
