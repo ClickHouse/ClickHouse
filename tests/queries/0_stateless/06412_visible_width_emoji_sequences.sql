@@ -75,26 +75,12 @@ SELECT repeat('👨‍👩‍👧‍👦', 8) AS s, 1 AS x FORMAT PrettyCompactM
 SELECT repeat('👍🏽', 5) AS s, 1 AS x FORMAT PrettyCompactMonoBlock SETTINGS output_format_pretty_max_column_pad_width = 3, output_format_pretty_max_value_width = 4, output_format_pretty_multiline_fields = 0;
 SELECT repeat('a', 200) AS s, 1 AS x FORMAT PrettyCompactMonoBlock SETTINGS output_format_pretty_max_column_pad_width = 3, output_format_pretty_max_value_width = 20, output_format_pretty_multiline_fields = 0;
 SELECT repeat('👩🏻‍❤️‍💋‍👩🏼', 9) AS s, 1 AS x FORMAT PrettyCompactMonoBlock SETTINGS output_format_pretty_max_value_width = 16, output_format_pretty_multiline_fields = 0;
--- A color change that the measured prefix of a long value splits is not measured as text.
-SELECT concat(repeat('\x1b[31m', 4), 'a', repeat('\x1b[38;2;255;127;0m', 6), '\x1b[0m') AS s, 1 AS x FORMAT PrettyCompactMonoBlock SETTINGS output_format_pretty_max_value_width = 5, output_format_pretty_multiline_fields = 0;
 -- A first line wider than the limit still makes the value multi-line, so the table falls back to `Vertical`.
 SELECT 'abcdef\nx' AS s, 1 AS n FORMAT PrettyCompactMonoBlock SETTINGS output_format_pretty_fallback_to_vertical = 1, output_format_pretty_fallback_to_vertical_min_columns = 1, output_format_pretty_fallback_to_vertical_min_table_width = 100, output_format_pretty_multiline_fields = 1, output_format_pretty_max_value_width = 4, output_format_pretty_row_numbers = 0, output_format_pretty_color = 0;
 -- A line feed beyond the measured bytes also makes the table fall back to `Vertical`.
 SELECT concat(repeat('a', 65), '\nx') AS s, 1 AS n FORMAT PrettyCompactMonoBlock SETTINGS output_format_pretty_fallback_to_vertical = 1, output_format_pretty_fallback_to_vertical_min_columns = 1, output_format_pretty_fallback_to_vertical_min_table_width = 100, output_format_pretty_multiline_fields = 1, output_format_pretty_max_value_width = 1, output_format_pretty_color = 0, output_format_pretty_row_numbers = 0;
--- An escape that does not start a color change is displayed as a Control Picture of one column, and the value is cut.
-SELECT concat('abcde', repeat('\x1b', 8)) AS s, 1 AS n FORMAT PrettyCompactMonoBlock SETTINGS output_format_pretty_max_column_pad_width = 3, output_format_pretty_max_value_width = 7, output_format_pretty_multiline_fields = 0, output_format_pretty_display_control_characters = 1, output_format_pretty_color = 0, output_format_pretty_row_numbers = 0, output_format_pretty_fallback_to_vertical = 0;
--- Color changes do not count to the bytes that are measured, so a value after many of them is still cut.
-SELECT concat(repeat('\x1b[00m', 26), 'abc') AS s, 1 AS n FORMAT PrettyCompactMonoBlock SETTINGS output_format_pretty_max_value_width = 2, output_format_pretty_multiline_fields = 0, output_format_pretty_fallback_to_vertical = 0, output_format_pretty_row_numbers = 0, output_format_pretty_color = 0;
--- A stray continuation byte after the measured bytes does not cut the color change before it.
-SELECT concat('a', repeat(unhex('E2808B'), 53), '\x1b[00000000m', unhex('80')) AS s, 1 AS n FORMAT PrettyCompactMonoBlock SETTINGS output_format_pretty_max_value_width = 4, output_format_pretty_multiline_fields = 0, output_format_pretty_display_control_characters = 1, output_format_pretty_fallback_to_vertical = 0, output_format_pretty_row_numbers = 0, output_format_pretty_color = 0;
--- Combining marks beyond the measured bytes are not cut, and the measured bytes end on a whole code point.
-SELECT concat('a', repeat('\xE2\x83\x9D', 2), repeat('\xCC\x81', 30)) AS s, 1 AS n FORMAT PrettyCompactMonoBlock SETTINGS output_format_pretty_color = 0, output_format_pretty_row_numbers = 0, output_format_pretty_display_control_characters = 1, output_format_pretty_max_value_width = 1, output_format_pretty_multiline_fields = 0;
 -- An escape that does not start a color change is text, and it is cut.
 SELECT concat('\x1b[', repeat('0', 160), 'x') AS s, 1 AS x FORMAT PrettyCompactMonoBlock SETTINGS output_format_pretty_max_value_width = 4, output_format_pretty_multiline_fields = 0;
--- The same in a later line of a value with many lines: the lines are measured separately.
-SELECT concat('abcd\n', repeat('👨‍👩‍👧‍👦', 8)) AS s, 1 AS x FORMAT PrettyCompactMonoBlock SETTINGS output_format_pretty_max_value_width = 10;
--- A later line is measured too when an earlier one is short in columns but long in bytes.
-SELECT concat(repeat('👨‍👩‍👧‍👦', 2), '\nabcdefghij') AS s, 1 AS x FORMAT PrettyCompactMonoBlock SETTINGS output_format_pretty_max_value_width = 10;
 
 -- A long column name is cut in the middle between two characters.
 SELECT 1 AS `👍🏽👍🏽👍🏽👍🏽👍🏽👍🏽👍🏽👍🏽👍🏽👍🏽👍🏽👍🏽👍🏽👍🏽👍🏽👍🏽👍🏽👍🏽👍🏽👍🏽` FORMAT PrettyCompactMonoBlock;

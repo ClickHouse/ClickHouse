@@ -197,44 +197,6 @@ bool PrettyBlockOutputFormat::cutInTheMiddle(size_t row_num, size_t num_rows, si
 }
 
 
-namespace
-{
-
-/// The longest prefix of a value that is at most `limit` columns wide for sure: a byte takes at most one column, a tab 8,
-/// a color change none, and another escape one, as a Control Picture.
-size_t prefixOfMaxWidth(std::string_view value, size_t limit)
-{
-    size_t max_width = 0;
-    const char * begin = value.data();
-    const char * pos = begin;
-    const char * end = pos + value.size();
-    while (pos < end)
-    {
-        /// No need to search beyond the byte that makes the prefix wider than the limit.
-        const size_t room = limit - max_width;
-        const char * search_end = static_cast<size_t>(end - pos) > room ? pos + room : end;
-        const char * next = find_first_symbols<'\t', '\x1b'>(pos, search_end);
-        max_width += next - pos;
-        if (next == end)
-            break;
-        size_t sgr_size = 0;
-        if (*next == '\x1b'
-            && UTF8::matchSGRSequence(reinterpret_cast<const UInt8 *>(next), end - next, sgr_size) == UTF8::SGRSequence::Complete)
-        {
-            pos = next + sgr_size;
-            continue;
-        }
-        const size_t width = *next == '\t' ? 8 : 1;
-        if (width > limit - max_width)
-            return next - begin;
-        max_width += width;
-        pos = next + 1;
-    }
-    return value.size();
-}
-
-}
-
 /// Evaluate the visible width of the values and column names.
 /// Note that number of code points is just a rough approximation of visible string width.
 void PrettyBlockOutputFormat::calculateWidths(
@@ -287,52 +249,28 @@ void PrettyBlockOutputFormat::calculateWidths(
                 serialization->serializeText(*column, j, out_serialize, format_settings);
             }
 
-            /// Avoid calculating the width of too long strings: each line is measured to one column beyond the limit, until the
-            /// first line that reaches it, and on at most 32 bytes outside color changes per column (`👩🏻‍❤️‍💋‍👩🏼` takes
-            /// 35 bytes for 2 columns). A string of many combining or non-printable characters can still be measured narrower.
-            /// A single-line value is cut by the width measured here, so it is measured beyond `max_value_width` too, unless it
-            /// is too short to be cut.
+            /// Avoid calculating the width of too long strings: a value is measured to one column beyond the limit, on at most
+            /// 32 bytes per column (`👩🏻‍❤️‍💋‍👩🏼` takes 35 bytes for 2 columns). A single-line value is cut by the width measured
+            /// here, so it is measured to `max_value_width` if it can be wider: a byte takes at most one column and a tab 8.
             if (effective_value_width_limit)
             {
-                /// Only a limit of the cut above the pad width measures more.
-                const bool can_be_cut = !split_by_lines && value_width_limit > effective_value_width_limit
-                    && prefixOfMaxWidth(serialized_value, value_width_limit) < serialized_value.size();
+                const char * data = serialized_value.data();
+                const char * end = data + serialized_value.size();
+                if (split_by_lines && find_first_symbols<'\n'>(data, end) != end)
+                    out_has_newlines = true;
+
+                const bool can_be_cut = !split_by_lines && value_width_limit
+                    && (serialized_value.size() > value_width_limit
+                        || serialized_value.size() + 7 * std::count(data, end, '\t') > value_width_limit);
                 const size_t probe_width = can_be_cut
                     ? std::max<size_t>(value_width_limit, effective_value_width_limit)
                     : effective_value_width_limit;
                 /// Clamp before multiplying: the limit comes from settings and can be large enough to wrap.
                 const size_t columns_to_measure = std::min<size_t>(probe_width, std::numeric_limits<size_t>::max() / 32 - 1) + 1;
-                /// A value of at most 4 bytes per column to measure is measured whole, which is faster than finding the cut.
+                /// A value of at most 4 bytes per column is measured whole, which is faster than finding the cut.
                 if (serialized_value.size() > columns_to_measure * 4)
-                {
-                    const size_t max_byte_size = columns_to_measure * 32;
-                    const char * data = serialized_value.data();
-                    size_t measured_size = prefixOfMaxWidth(serialized_value, max_byte_size);
-                    /// The cut does not split a code point, which would be measured as a replacement character.
-                    for (size_t back = 0; back < 3 && measured_size && measured_size < serialized_value.size()
-                         && UTF8::isContinuationOctet(static_cast<UInt8>(data[measured_size]))
-                         && !isASCII(data[measured_size - 1]); ++back)
-                        --measured_size;
-
-                    const char * end = data + measured_size;
-                    const char * line = data;
-                    while (true)
-                    {
-                        const char * line_end = split_by_lines ? find_first_symbols<'\n'>(line, end) : end;
-                        const size_t line_size = line_end - line;
-                        const size_t line_keep = UTF8::computeBytesToWidth(
-                            reinterpret_cast<const UInt8 *>(line), line_size, prefix, probe_width + 1);
-                        if (line_keep < line_size || line_end == end)
-                        {
-                            /// A line feed after the cut still makes the value multi-line.
-                            const char * value_end = data + serialized_value.size();
-                            out_has_newlines |= split_by_lines && find_first_symbols<'\n'>(line + line_keep, value_end) != value_end;
-                            serialized_value.resize(line - data + line_keep);
-                            break;
-                        }
-                        line = line_end + 1;
-                    }
-                }
+                    serialized_value.resize(UTF8::computeBytesToWidth(
+                        reinterpret_cast<const UInt8 *>(data), std::min(serialized_value.size(), columns_to_measure * 32), prefix, columns_to_measure));
             }
 
             /// The widths have to be calculated on the same text that `writeValueWithPadding` prints,
