@@ -507,6 +507,27 @@ JoinAlgorithmParams::JoinAlgorithmParams(
     lock_acquire_timeout = lock_acquire_timeout_;
 }
 
+void checkJoinBeforeAlgorithmChoice(
+    const TableJoin & table_join, const Block & right_header, const VectorWithMemoryTracking<String> & right_storage_columns)
+{
+    if (table_join.getMixedJoinExpression()
+        && !table_join.isEnabledAlgorithm(JoinAlgorithm::HASH)
+        && !table_join.isEnabledAlgorithm(JoinAlgorithm::GRACE_HASH))
+    {
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+            "JOIN with mixed conditions supports only hash join or grace hash join");
+    }
+
+    if (auto storage = table_join.getStorageJoin())
+    {
+        for (size_t position = 0; position < right_header.columns(); ++position)
+            if (right_storage_columns.at(position).empty())
+                throw Exception(ErrorCodes::INCOMPATIBLE_TYPE_OF_JOIN,
+                    "JOIN with 'Join' table engine should be performed by storage keys [{}], but column '{}' was found",
+                    fmt::join(storage->getKeyNames(), ", "), right_header.getByPosition(position).name);
+    }
+}
+
 std::shared_ptr<IJoin> chooseJoinAlgorithm(
     std::shared_ptr<TableJoin> & table_join,
     const VectorWithMemoryTracking<String> & right_storage_columns,
@@ -514,13 +535,7 @@ std::shared_ptr<IJoin> chooseJoinAlgorithm(
     SharedHeader right_table_expression_header,
     const JoinAlgorithmParams & params)
 {
-    if (table_join->getMixedJoinExpression()
-        && !table_join->isEnabledAlgorithm(JoinAlgorithm::HASH)
-        && !table_join->isEnabledAlgorithm(JoinAlgorithm::GRACE_HASH))
-    {
-        throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-            "JOIN with mixed conditions supports only hash join or grace hash join");
-    }
+    checkJoinBeforeAlgorithmChoice(*table_join, *right_table_expression_header, right_storage_columns);
 
     /// JOIN with Join engine.
     if (auto storage = table_join->getStorageJoin())
@@ -528,16 +543,8 @@ std::shared_ptr<IJoin> chooseJoinAlgorithm(
         /// The storage column of each column of the right header, with the name of the column in the query.
         NamesWithAliases storage_columns;
         for (size_t position = 0; position < right_table_expression_header->columns(); ++position)
-        {
-            const auto & result_column = right_table_expression_header->getByPosition(position);
-            const String & storage_column = right_storage_columns.at(position);
-            if (storage_column.empty())
-                throw Exception(ErrorCodes::INCOMPATIBLE_TYPE_OF_JOIN,
-                    "JOIN with 'Join' table engine should be performed by storage keys [{}], but column '{}' was found",
-                    fmt::join(storage->getKeyNames(), ", "), result_column.name);
-
-            storage_columns.emplace_back(storage_column, result_column.name);
-        }
+            storage_columns.emplace_back(
+                right_storage_columns[position], right_table_expression_header->getByPosition(position).name);
 
         return storage->getJoinLocked(table_join, params.initial_query_id, params.lock_acquire_timeout, storage_columns);
     }

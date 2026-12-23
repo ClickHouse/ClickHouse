@@ -152,11 +152,18 @@ Names StorageJoin::getKeyNames() const
 
 HashJoinPtr StorageJoin::createEmptyJoin() const
 {
-    /// `joinGet` probes this join with a block of the key arguments in the order of the keys.
+    /// `joinGet` probes this join with one argument for each distinct key, in the order of their first use.
+    /// A key that the engine lists twice reads its argument twice.
     HashJoinClause clause;
     clause.right_keys = build_spec.storage_keys;
-    for (size_t position = 0; position < build_spec.storage_keys.size(); ++position)
-        clause.left_keys.push_back(position);
+    VectorWithMemoryTracking<size_t> distinct_keys;
+    for (size_t key : build_spec.storage_keys)
+    {
+        const auto it = std::ranges::find(distinct_keys, key);
+        clause.left_keys.push_back(it - distinct_keys.begin());
+        if (it == distinct_keys.end())
+            distinct_keys.push_back(key);
+    }
 
     /// Filled from one thread, then shared unchanged. A `SELECT` from the table can read only the serial map layout.
     return HashJoin::create(

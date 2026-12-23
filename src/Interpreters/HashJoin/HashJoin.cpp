@@ -1723,14 +1723,16 @@ ColumnWithTypeAndName HashJoin::joinGet(const Block & block, const Block & block
     bool is_valid = (strictness == JoinStrictness::Any || strictness == JoinStrictness::RightAny) && kind == JoinKind::Left;
     if (!is_valid)
         throw Exception(ErrorCodes::INCOMPATIBLE_TYPE_OF_JOIN, "joinGet only supports StorageJoin of type Left Any");
-    const auto & key_names_right = table_join->getOnlyClause().key_names_right;
+    if (block.columns() != right_table_keys.columns())
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "joinGet got {} key arguments for {} keys of the table", block.columns(), right_table_keys.columns());
 
     /// Two arguments can have one name and two types, so the keys get the names of the table.
     Block keys;
     for (size_t i = 0; i < block.columns(); ++i)
     {
         auto key = block.getByPosition(i);
-        key.name = key_names_right[i];
+        key.name = right_table_keys.getByPosition(i).name;
         keys.insert(std::move(key));
     }
 

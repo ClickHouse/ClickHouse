@@ -23,6 +23,10 @@ namespace ErrorCodes
 static MutableColumns convertBlockStructure(
     const Block & source_sample_block, const Block & result_sample_block, MutableColumns && columns, PaddedSpan<const UInt8> null_map)
 {
+    if (columns.size() != source_sample_block.columns())
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "The storage of a direct join returned {} columns for the header [{}]", columns.size(), source_sample_block.dumpNames());
+
     MutableColumns result_columns;
     for (const auto & out_sample_col : result_sample_block)
     {
@@ -76,10 +80,9 @@ DirectKeyValueJoin::DirectKeyValueJoin(
         throw DB::Exception(ErrorCodes::UNSUPPORTED_JOIN_KEYS, "Not supported by direct JOIN");
 
     left_key_position = join_spec->clauses.front().keys.front().left;
-    right_key_position = join_spec->clauses.front().keys.front().right;
 
     const auto & left_key = join_spec->left_header->safeGetByPosition(left_key_position);
-    const auto & right_key = right_sample_block.safeGetByPosition(right_key_position);
+    const auto & right_key = right_sample_block.safeGetByPosition(join_spec->clauses.front().keys.front().right);
     const auto left_type = JoinCommon::getComparisonTypeOfKey(left_key.type);
     const auto right_type = JoinCommon::getComparisonTypeOfKey(right_key.type);
     if (!left_type->equals(*right_type))
@@ -105,6 +108,12 @@ DirectKeyValueJoin::DirectKeyValueJoin(
     /// would be dropped instead of applied.
     if (table_join->getMixedJoinExpression())
         throw DB::Exception(ErrorCodes::LOGICAL_ERROR, "Direct JOIN cannot evaluate a mixed JOIN ON condition");
+
+    /// The storage can reject the type of the key. A lookup of no keys finds this before the query has rows.
+    NullMap null_map;
+    IColumn::Offsets offsets;
+    storage->getByKeys(
+        {left_key.cloneEmpty()}, right_sample_block_with_storage_column_names.getNames(), null_map, offsets);
 
     LOG_TRACE(log, "Using direct join");
 }

@@ -74,6 +74,12 @@ struct JoinAlgorithmParams
         std::chrono::milliseconds lock_acquire_timeout_);
 };
 
+/// The checks that `chooseJoinAlgorithm` does before the choice, with its `right_storage_columns`.
+/// They reject a mixed condition without a hash algorithm, and a right column that a table of the `Join` engine
+/// does not have.
+void checkJoinBeforeAlgorithmChoice(
+    const TableJoin & table_join, const Block & right_header, const VectorWithMemoryTracking<String> & right_storage_columns);
+
 /** Choose JOIN algorithm for table join, right table expression, right table expression header and planner context.
   * Table join structure can be modified during JOIN algorithm choosing for special JOIN algorithms.
   * For example JOIN with Dictionary engine, or JOIN with JOIN engine.

@@ -56,9 +56,8 @@ private:
     Block right_sample_block;
     Block right_sample_block_with_storage_column_names;
     Block sample_block_with_columns_to_add;
-    /// The key of the only equality: its position in a left block and in `right_sample_block`.
+    /// The position of the key of the only equality in a left block.
     size_t left_key_position = 0;
-    size_t right_key_position = 0;
     LoggerPtr log;
 
     std::atomic<UInt64> left_rows_total{0};

@@ -3257,37 +3257,6 @@ static QueryPlanNode buildPhysicalJoinImpl(
     ActionsDAG right_type_correction_actions;
     if (right_type_corrections.empty())
         post_join_sources = getPostJoinSources(residual_dag, residual_dag_inputs, pre_join_columns);
-    else
-    {
-        for (const auto * input : residual_dag.getInputs())
-        {
-            auto origin = residual_dag_inputs.find(input);
-            if (origin == residual_dag_inputs.end())
-                throw Exception(ErrorCodes::LOGICAL_ERROR, "Input {} of the post-join actions reads no node", input->result_name);
-
-            if (auto source = pre_join_columns.find(origin->second); source != pre_join_columns.end())
-            {
-                post_join_sources.push_back(source->second);
-                post_join_inputs.push_back({.source = source->second, .correction = 0});
-            }
-            else if (auto correction = std::ranges::find(right_type_corrections, origin->second); correction != right_type_corrections.end())
-                post_join_inputs.push_back(
-                    {.source = std::nullopt, .correction = static_cast<size_t>(correction - right_type_corrections.begin())});
-            else
-                throw Exception(ErrorCodes::LOGICAL_ERROR,
-                    "Input {} of the post-join actions is not an output of the pre-join actions", input->result_name);
-        }
-
-        ActionsDAG::NodeMapping copy_map;
-        auto corrections = ActionsDAG::cloneSubDAG(right_type_corrections, copy_map, /*remove_aliases=*/ false);
-        const auto correction_inputs = getOriginsOfInputs(corrections, copy_map);
-        for (const auto * origin : correction_inputs)
-        {
-            correction_sources.push_back({JoinTableSide::Right, getPreJoinPosition(origin, JoinTableSide::Right, pre_join_columns)});
-            post_join_sources.push_back(correction_sources.back());
-        }
-        right_type_correction_actions = std::move(corrections);
-    }
 
     /// Neither the InequalityJoin nor the block nested loop path reaches chooseJoinAlgorithm, so
     /// `table_join` (consumed only there) gets no clauses.
@@ -3324,6 +3293,43 @@ static QueryPlanNode buildPhysicalJoinImpl(
 
     /// Only the algorithms of the hash family read the mixed join expression of `TableJoin`.
     table_join->getMixedJoinExpression() = std::move(mixed_join_expression);
+
+    /// Only a join with a table of the `Join` engine has corrections, and it takes neither of the two paths above.
+    if (!right_type_corrections.empty())
+    {
+        /// A computed key can consume the input that a correction reads. The table rejects such a key with its
+        /// own error, so the checks of the algorithm choice come before the corrections look for their inputs.
+        checkJoinBeforeAlgorithmChoice(*table_join, *right_sample_block, right_storage_columns);
+
+        for (const auto * input : residual_dag.getInputs())
+        {
+            auto origin = residual_dag_inputs.find(input);
+            if (origin == residual_dag_inputs.end())
+                throw Exception(ErrorCodes::LOGICAL_ERROR, "Input {} of the post-join actions reads no node", input->result_name);
+
+            if (auto source = pre_join_columns.find(origin->second); source != pre_join_columns.end())
+            {
+                post_join_sources.push_back(source->second);
+                post_join_inputs.push_back({.source = source->second, .correction = 0});
+            }
+            else if (auto correction = std::ranges::find(right_type_corrections, origin->second); correction != right_type_corrections.end())
+                post_join_inputs.push_back(
+                    {.source = std::nullopt, .correction = static_cast<size_t>(correction - right_type_corrections.begin())});
+            else
+                throw Exception(ErrorCodes::LOGICAL_ERROR,
+                    "Input {} of the post-join actions is not an output of the pre-join actions", input->result_name);
+        }
+
+        ActionsDAG::NodeMapping copy_map;
+        auto corrections = ActionsDAG::cloneSubDAG(right_type_corrections, copy_map, /*remove_aliases=*/ false);
+        const auto correction_inputs = getOriginsOfInputs(corrections, copy_map);
+        for (const auto * origin : correction_inputs)
+        {
+            correction_sources.push_back({JoinTableSide::Right, getPreJoinPosition(origin, JoinTableSide::Right, pre_join_columns)});
+            post_join_sources.push_back(correction_sources.back());
+        }
+        right_type_correction_actions = std::move(corrections);
+    }
 
     /// Right keys of the Join engine whose output type is corrected after the join (USING
     /// common-type promotion). For a LEFT/FULL join these must be emitted as Nullable so an
