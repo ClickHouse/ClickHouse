@@ -391,6 +391,8 @@ def test_on_cluster():
             " ENGINE = Backup('data', S3('http://localhost:8123/backups/full/', 'test', 'testtest'))",
             "CREATE TABLE remote_disk_table ON CLUSTER some_cluster (x UInt8) ENGINE = MergeTree ORDER BY x"
             " SETTINGS disk = disk(type = web, endpoint = 'http://localhost:8123/ping/')",
+            # The database may exist only on the hosts, which would apply the settings with full access.
+            "ALTER DATABASE database_only_on_hosts ON CLUSTER some_cluster MODIFY SETTING region = 'us-east-2'",
         ]:
             error = node.query_and_get_error(query, **ALICE)
             assert "ACCESS_DENIED" in error, query

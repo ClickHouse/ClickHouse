@@ -1143,14 +1143,15 @@ namespace
 /// `MODIFY SETTING` of a database whose engine connects to a remote source can change the source (e.g. the credentials
 /// or the warehouse of a `DataLakeCatalog`), so it is subject to the restriction of remote sources, like `CREATE DATABASE`,
 /// see `ContextAccess::checkRemoteSourcesAllowed`.
+bool modifiesDatabaseSettings(const AlterCommands & alter_commands)
+{
+    return std::ranges::any_of(
+        alter_commands, [](const AlterCommand & command) { return command.type == AlterCommand::MODIFY_DATABASE_SETTING; });
+}
+
 void checkRemoteSourcesAllowedForDatabaseSettings(const DatabasePtr & database, const AlterCommands & alter_commands, const ContextPtr & context)
 {
-    if (!database)
-        return;
-
-    const bool modifies_settings = std::ranges::any_of(
-        alter_commands, [](const AlterCommand & command) { return command.type == AlterCommand::MODIFY_DATABASE_SETTING; });
-    if (!modifies_settings)
+    if (!database || !modifiesDatabaseSettings(alter_commands))
         return;
 
     const auto & engines = DatabaseFactory::instance().getDatabaseEngines();
@@ -1188,6 +1189,19 @@ BlockIO InterpreterAlterQuery::executeToDatabase(const ASTAlterQuery & alter)
 
         DDLQueryOnClusterParams params;
         params.access_to_check = getRequiredAccess(nullptr);
+
+        /// Without the user, the hosts apply the settings with full access, and the database on a host may connect to a remote
+        /// source even if it does not exist here or has another engine here, so the restriction is applied regardless of the engine.
+        if (modifiesDatabaseSettings(alter_commands))
+        {
+            params.additional_access_check = [context = getContext()](const String &, bool throw_if_unresolved)
+            {
+                /// `throw_if_unresolved` means the hosts do not run the query as this user.
+                if (throw_if_unresolved)
+                    context->getAccess()->checkRemoteSourcesAllowed();
+            };
+        }
+
         return executeDDLQueryOnCluster(query_ptr, getContext(), params);
     }
 
