@@ -452,8 +452,21 @@ BlockIO InterpreterCreateQuery::createDatabase(ASTCreateQuery & create)
     TemporaryLockForUUIDDirectory uuid_lock;
     if (need_lock_uuid)
         uuid_lock = TemporaryLockForUUIDDirectory{create.uuid};
-    else if (create.uuid != UUIDHelpers::Nil && !DatabaseCatalog::instance().hasUUIDMapping(create.uuid))
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot find UUID mapping for {}, it's a bug", create.uuid);
+    else if (create.uuid != UUIDHelpers::Nil)
+    {
+        /// A detached database keeps its UUID reserved, so its full definition must name the same UUID.
+        if (!create.attach_short_syntax)
+        {
+            auto stored_ast = DatabaseOnDisk::parseQueryFromMetadata(nullptr, getContext(), default_db_disk, pathToGenericString(metadata_file_path));
+            if (stored_ast->as<ASTCreateQuery &>().uuid != create.uuid)
+                throw Exception(ErrorCodes::INCORRECT_QUERY,
+                    "Cannot attach database {} with UUID {}: the detached database with this name has a different UUID. "
+                    "If you want to attach the detached database, use just ATTACH DATABASE {};",
+                    backQuoteIfNeed(database_name), create.uuid, backQuoteIfNeed(database_name));
+        }
+        if (!DatabaseCatalog::instance().hasUUIDMapping(create.uuid))
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot find UUID mapping for {}, it's a bug", create.uuid);
+    }
 
     DatabasePtr database = DatabaseFactory::instance().get(
         create, pathToGenericString(metadata_path / ""), getContext(), mode, internal, is_metadata_replay, is_restore_from_backup);
