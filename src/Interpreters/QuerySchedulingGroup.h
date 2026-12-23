@@ -36,7 +36,6 @@ public:
     /// Sent to the stateless workers that run tasks of the query.
     const UUID & getId() const { return id; }
 
-
     [[nodiscard]] const ClassifierPtr & getClassifier() const { return classifier; }
 
     /// Returns the query slot of the group, acquiring one through `link` if no member holds it.
