@@ -1,5 +1,6 @@
--- An `ALTER` of an `ALIAS` column used only in the `preprocessor` of an existing `bloom_sliced` index must be
--- rejected: the existing parts were built with the old transform and would not be rebuilt.
+-- An `ALTER` of an `ALIAS` column used only in the `preprocessor` of an existing `bloom_sliced` index must not
+-- change the transform of the index: the existing parts were built with the old one and would not be rebuilt.
+-- The index definition stores the expanded transform, so the index keeps using it.
 -- An unrelated `ALTER` of a table that already has a `bloom_sliced` index must keep working
 -- when `allow_experimental_bloom_sliced_index` is disabled, and so must rebuilding the existing index.
 
@@ -18,7 +19,9 @@ ENGINE = MergeTree ORDER BY id;
 
 INSERT INTO bloom_sliced_alter_alias (id, s) VALUES (1, 'Hello World'), (2, 'Something Else');
 
-ALTER TABLE bloom_sliced_alter_alias MODIFY COLUMN t String ALIAS substring(s, 2, 3); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE bloom_sliced_alter_alias MODIFY COLUMN t String ALIAS substring(s, 2, 3);
+SELECT position(create_table_query, 'preprocessor = lower(s)') > 0 FROM system.tables WHERE database = currentDatabase() AND name = 'bloom_sliced_alter_alias';
+SELECT id FROM bloom_sliced_alter_alias WHERE s LIKE '%World%' ORDER BY id;
 
 -- Unrelated alterations still work, including of other `ALIAS` columns.
 ALTER TABLE bloom_sliced_alter_alias ADD COLUMN u String ALIAS upper(s);

@@ -47,5 +47,7 @@ ENGINE = MergeTree ORDER BY id;
 INSERT INTO rename_alias VALUES (1, 'Hello World');
 ALTER TABLE rename_alias RENAME COLUMN s TO renamed;
 SELECT 'rename of the column of an alias', count() FROM rename_alias WHERE renamed LIKE '%Hello%';
-ALTER TABLE rename_alias MODIFY COLUMN a String ALIAS upper(renamed); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+-- The index keeps the transform it was built with, so changing the `ALIAS` does not reinterpret the existing index files.
+ALTER TABLE rename_alias MODIFY COLUMN a String ALIAS upper(renamed);
+SELECT 'alias changed after the index was declared', count() FROM rename_alias WHERE renamed LIKE '%Hello%';
 DROP TABLE rename_alias;

@@ -7,3 +7,4 @@ splitByString hasAllTokens	1
 sparseGrams tombstones	1
 rename with the setting disabled	1
 rename of the column of an alias	1
+alias changed after the index was declared	1
