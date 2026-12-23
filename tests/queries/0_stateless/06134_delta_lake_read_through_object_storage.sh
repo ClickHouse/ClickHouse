@@ -25,7 +25,7 @@ INSERT INTO t_write VALUES (4, 'd');
 DROP TABLE t_write;
 "
 
-# Data files first, then the log in version order: a copy that stops at a failed statement leaves a readable table.
+# Data files first, then the log in version order, so a copy that stops at a failed statement leaves no commit that references a missing file.
 function table_files()
 {
     (
