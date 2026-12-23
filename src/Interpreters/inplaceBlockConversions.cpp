@@ -483,32 +483,139 @@ void collectIdentifierNames(const ASTPtr & ast, NameSet & names)
         collectIdentifierNames(child, names);
 }
 
-/// Collect the names of the functions called in an expression that may refer to a callable alias of the scope of
-/// the expression. A call in the body of a nested lambda that has a callable alias with the same name refers to
-/// that alias (see `collectLambdaBodyLambdaAliases`), so it is not collected: `g(1)` in
-/// `arrayMap(x -> arraySum(arrayMap((y -> y) AS g, [x])) + g(1), [1])` does not call an alias `g` around the lambda.
-void collectCalledFunctionNames(const ASTPtr & ast, NameSet & names)
+bool isCalledInScope(const ASTPtr & body, NameSet names, const NameSet & other_callable_names);
+
+bool isCalledInScopeImpl(const ASTPtr & ast, const NameSet & names, const NameSet & other_callable_names)
+{
+    checkStackSize();
+
+    if (auto * lambda = tryGetLambda(ast))
+    {
+        /// A callable alias of the nested lambda hides a name with the same name around it, also when it refers to
+        /// another callable name (`(f AS g)` in `x -> arraySum(arrayMap((f AS g), [x])) + g(1)`).
+        const auto & body = lambda->arguments->children[1];
+        NameSet hiding_aliases;
+        collectLambdaBodyLambdaAliases(body, hiding_aliases, other_callable_names);
+        NameSet body_names;
+        for (const auto & name : names)
+            if (!hiding_aliases.contains(name))
+                body_names.insert(name);
+        if (body_names.empty())
+            return false;
+        return isCalledInScope(body, std::move(body_names), getCallableNamesInLambdaBody(other_callable_names, hiding_aliases));
+    }
+
+    if (const auto * function = ast->as<ASTFunction>(); function && names.contains(function->name))
+        return true;
+
+    return std::ranges::any_of(ast->children, [&](const ASTPtr & child) { return isCalledInScopeImpl(child, names, other_callable_names); });
+}
+
+/// Whether a function is called in `body`, the body of a lambda or a whole expression, by one of the callable names
+/// `names` visible there: directly, or through an alias of an identifier (`(g AS abs) + abs(-2)` calls `g`), also in
+/// the nested lambdas. `other_callable_names` are the other callable names visible in `body`: an alias of a nested
+/// lambda that refers to one of them is another callable, which hides a name of `names` in that lambda.
+bool isCalledInScope(const ASTPtr & body, NameSet names, const NameSet & other_callable_names)
+{
+    NameSet lambda_aliases;
+    std::vector<std::pair<String, String>> identifier_aliases;
+    collectCallableAliasCandidates(body, lambda_aliases, identifier_aliases);
+
+    bool changed = true;
+    while (changed)
+    {
+        changed = false;
+        for (const auto & [alias, identifier_name] : identifier_aliases)
+            if (names.contains(identifier_name) && !lambda_aliases.contains(alias) && names.insert(alias).second)
+                changed = true;
+    }
+
+    return isCalledInScopeImpl(body, names, other_callable_names);
+}
+
+/// The identifiers `old_name` of `body`, the body of a lambda or a whole expression, are not renamed, because they
+/// refer to a value (a parameter of the lambda, or a column of the table with `prefer_column_name_to_alias`), while
+/// the calls `old_name(...)` are renamed with the callable alias `old_name` around it (`callable_names` are the
+/// callable names visible around `body`). The alias `g` of such an identifier (`(old_name AS g) + g(-2)`) refers to
+/// the value as a value, but to the renamed callable alias as a function, see
+/// `QueryExpressionsAliasVisitor::updateAliasesIfNeeded`. One alias cannot keep both. Returns whether such an alias
+/// is called, directly or through another alias: an alias that is only used as a value refers only to the value,
+/// which is kept.
+bool areValueAliasesCalled(const ASTPtr & body, const String & old_name, const NameSet & callable_names)
+{
+    NameSet lambda_aliases;
+    std::vector<std::pair<String, String>> identifier_aliases;
+    collectCallableAliasCandidates(body, lambda_aliases, identifier_aliases);
+
+    NameSet value_aliases;
+    for (const auto & [alias, identifier_name] : identifier_aliases)
+        if (identifier_name == old_name)
+            value_aliases.insert(alias);
+    if (value_aliases.empty())
+        return false;
+
+    /// The callable names visible in `body` that do not refer to the renamed alias, as in `collectLambdaBodyLambdaAliases`.
+    NameSet other_callable_names = callable_names;
+    other_callable_names.insert(lambda_aliases.begin(), lambda_aliases.end());
+    other_callable_names.erase(old_name);
+    bool changed = true;
+    while (changed)
+    {
+        changed = false;
+        for (const auto & [alias, identifier_name] : identifier_aliases)
+            if (identifier_name != old_name && !value_aliases.contains(alias) && other_callable_names.contains(identifier_name)
+                && other_callable_names.insert(alias).second)
+                changed = true;
+    }
+
+    return isCalledInScope(body, value_aliases, other_callable_names);
+}
+
+/// Whether `renameLambdaParameterReferences` with the same arguments keeps the meaning of the expression: it does not,
+/// if an alias of an identifier `old_name` that is not renamed is called (see `areValueAliasesCalled`).
+/// It follows the scopes as `renameLambdaParameterReferences` does.
+bool renameKeepsValueAliases(
+    const ASTPtr & ast, const String & old_name, bool rename_calls, const NameSet & callable_names, bool rename_identifiers)
 {
     checkStackSize();
 
     if (auto * lambda = tryGetLambda(ast))
     {
         const auto & body = lambda->arguments->children[1];
-        NameSet body_names;
-        collectCalledFunctionNames(body, body_names);
-        NameSet body_callable_aliases;
-        collectLambdaBodyLambdaAliases(body, body_callable_aliases);
-        for (const auto & body_name : body_names)
-            if (!body_callable_aliases.contains(body_name))
-                names.insert(body_name);
-        return;
+        auto bound_names = getLambdaBoundNames(*lambda);
+        bool nested_rename_identifiers = rename_identifiers;
+        bool nested_rename_calls = rename_calls;
+        NameSet lambda_aliases;
+        collectLambdaBodyLambdaAliases(body, lambda_aliases, callable_names);
+        if (bound_names.contains(old_name))
+        {
+            nested_rename_identifiers = false;
+            if (lambda_aliases.contains(old_name))
+                nested_rename_calls = false;
+        }
+        if (!nested_rename_identifiers && !nested_rename_calls)
+            return true;
+        if (!nested_rename_identifiers && areValueAliasesCalled(body, old_name, callable_names))
+            return false;
+        return renameKeepsValueAliases(
+            body, old_name, nested_rename_calls, getCallableNamesInLambdaBody(callable_names, lambda_aliases), nested_rename_identifiers);
     }
 
-    if (const auto * function = ast->as<ASTFunction>())
-        names.insert(function->name);
+    return std::ranges::all_of(ast->children, [&](const ASTPtr & child)
+    {
+        return renameKeepsValueAliases(child, old_name, rename_calls, callable_names, rename_identifiers);
+    });
+}
 
-    for (const auto & child : ast->children)
-        collectCalledFunctionNames(child, names);
+/// Throws if `renameLambdaParameterReferences` with the same arguments would change the meaning of the expression.
+void checkRenameKeepsValueAliases(
+    const ASTPtr & ast, const String & old_name, bool rename_calls, const NameSet & callable_names, bool rename_identifiers)
+{
+    if (!renameKeepsValueAliases(ast, old_name, rename_calls, callable_names, rename_identifiers))
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+            "Cannot rewrite the default expression that reads a subcolumn of a calculated column: "
+            "an alias of the identifier {} refers to both a value and the callable alias {} around it",
+            backQuote(old_name), backQuote(old_name));
 }
 
 /// Rename the references to the parameter or the alias `old_name` of a lambda in its body.
@@ -522,7 +629,8 @@ void collectCalledFunctionNames(const ASTPtr & ast, NameSet & names)
 /// lambda hides it. `callable_names` are the callable names visible at `ast`.
 /// `rename_identifiers` is false inside a nested lambda that binds `old_name` in another way: the identifiers there
 /// refer to that binding, while the calls still refer to the alias of the outer lambda.
-/// `called_names` are the names of the functions called in the scope of the renaming (see `collectCalledFunctionNames`).
+/// An alias of an identifier `old_name` that is not renamed may refer to the renamed callable alias as well:
+/// the caller checks that it does not with `renameKeepsValueAliases`.
 void renameLambdaParameterReferences(
     ASTPtr & ast,
     const String & old_name,
@@ -530,7 +638,6 @@ void renameLambdaParameterReferences(
     const NameSet & sibling_parameters,
     bool rename_calls,
     const NameSet & callable_names,
-    const NameSet & called_names,
     const NameSet & nested_parameters = {},
     bool rename_identifiers = true)
 {
@@ -539,20 +646,7 @@ void renameLambdaParameterReferences(
     if (const auto * identifier = ast->as<ASTIdentifier>())
     {
         if (!rename_identifiers)
-        {
-            /// The alias `g` of the short identifier `old_name` (`(old_name AS g) + g(-2)`) refers to the binding of
-            /// `old_name` in the nested lambda as a value, but to the callable alias `old_name` of the outer lambda
-            /// as a function, see `QueryExpressionsAliasVisitor::updateAliasesIfNeeded`. Only the second one is
-            /// renamed, and one alias cannot keep both, so refuse instead of calling another function. If the alias is
-            /// never called (`old_name AS g` is only used as a value), it refers only to the value, which is kept.
-            if (rename_calls && !identifier->compound() && identifier->name() == old_name && !ast->tryGetAlias().empty()
-                && called_names.contains(ast->tryGetAlias()))
-                throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-                    "Cannot rewrite the default expression that reads a subcolumn of a calculated column: "
-                    "the alias {} of the identifier {} refers to both a value and the callable alias {} of an outer lambda",
-                    backQuote(ast->tryGetAlias()), backQuote(old_name), backQuote(old_name));
             return;
-        }
 
         /// With the parameters `p.x` of this lambda and `p` of a nested one,
         /// the unquoted `p.x` is an element of the nested parameter.
@@ -595,7 +689,7 @@ void renameLambdaParameterReferences(
         auto nested_callable_names = getCallableNamesInLambdaBody(callable_names, lambda_aliases);
         nested.merge(bound_names);
         renameLambdaParameterReferences(
-            body, old_name, new_name, sibling_parameters, nested_rename_calls, nested_callable_names, called_names, nested,
+            body, old_name, new_name, sibling_parameters, nested_rename_calls, nested_callable_names, nested,
             nested_rename_identifiers);
         return;
     }
@@ -605,7 +699,15 @@ void renameLambdaParameterReferences(
 
     for (auto & child : ast->children)
         renameLambdaParameterReferences(
-            child, old_name, new_name, sibling_parameters, rename_calls, callable_names, called_names, nested_parameters, rename_identifiers);
+            child, old_name, new_name, sibling_parameters, rename_calls, callable_names, nested_parameters, rename_identifiers);
+}
+
+/// `name`, with as many `_` appended as needed to differ from `used_names` and `reserved_names`.
+String makeFreshName(String name, const NameSet & used_names, const NameSet & reserved_names)
+{
+    while (used_names.contains(name) || reserved_names.contains(name))
+        name += "_";
+    return name;
 }
 
 /// The default expressions of the other columns of the table. The defaults of the missing columns are calculated
@@ -616,8 +718,8 @@ void renameLambdaParameterReferences(
 class OtherDefaultsScope
 {
 public:
-    OtherDefaultsScope(const ColumnsDescription & columns_, const String & defined_column_)
-        : columns(columns_), defined_column(defined_column_)
+    OtherDefaultsScope(const ColumnsDescription & columns_, const String & defined_column_, bool prefer_column_name_to_alias_)
+        : columns(columns_), defined_column(defined_column_), prefer_column_name_to_alias(prefer_column_name_to_alias_)
     {
     }
 
@@ -626,6 +728,21 @@ public:
     {
         compute();
         return computed_aliases;
+    }
+
+    /// Whether a callable alias `getSubcolumn` in another default may capture the calls of the function `getSubcolumn`
+    /// in this one. Only a callable alias is found by the name of a function call, an alias of a value
+    /// (`1 AS getSubcolumn`) is not (see `collectLambdaBodyLambdaAliases`). A callable alias that the other default
+    /// renames when it is calculated (see `canRenameGetSubcolumnAlias`) does not capture them.
+    bool mayCaptureGetSubcolumn() const;
+
+    /// Whether another default may refer to a callable alias `getSubcolumn` of this one, which shares the scope of
+    /// aliases with them: by an identifier or by a call that is not bound in that default itself (a lambda parameter,
+    /// an alias in the body of a lambda, or a callable alias of a lambda around the call), or by an alias with this name.
+    bool refersToGetSubcolumn() const
+    {
+        compute();
+        return computed_refers_to_get_subcolumn;
     }
 
     /// The names a fresh name must not collide with: the columns of the table and the names used in the other defaults.
@@ -649,23 +766,117 @@ private:
             collectLambdaBodyAliases(column.default_desc.expression, computed_aliases);
             collectIdentifierNames(column.default_desc.expression, computed_used_names);
         }
+
+        /// An alias of another default may refer to a callable alias of a third one.
+        size_t previous_size = 0;
+        do
+        {
+            previous_size = computed_callable_aliases.size();
+            const NameSet outer_callable_names = computed_callable_aliases;
+            for (const auto & column : columns)
+                if (column.name != defined_column && column.default_desc.expression)
+                    collectLambdaBodyLambdaAliases(column.default_desc.expression, computed_callable_aliases, outer_callable_names);
+        } while (computed_callable_aliases.size() != previous_size);
+
+        for (const auto & column : columns)
+        {
+            if (column.name == defined_column || !column.default_desc.expression)
+                continue;
+            const auto & expression = column.default_desc.expression;
+            if (hasFreeReference(expression, "getSubcolumn", {}) || isCalledInScope(expression, {"getSubcolumn"}, {}))
+                computed_refers_to_get_subcolumn = true;
+        }
+        if (computed_aliases.contains("getSubcolumn"))
+            computed_refers_to_get_subcolumn = true;
+
         computed = true;
     }
 
     const ColumnsDescription & columns;
     const String & defined_column;
+    const bool prefer_column_name_to_alias;
     mutable bool computed = false;
     mutable NameSet computed_aliases;
+    mutable NameSet computed_callable_aliases;
     mutable NameSet computed_used_names;
+    mutable bool computed_refers_to_get_subcolumn = false;
 };
 
-/// `name`, with as many `_` appended as needed to differ from `used_names` and `reserved_names`.
-String makeFreshName(String name, const NameSet & used_names, const NameSet & reserved_names)
+/// Whether the callable alias `getSubcolumn` of a default expression outside of the lambdas, if there is one, can be
+/// renamed, so that it does not capture the calls of the function `getSubcolumn` that the replacement of a reference
+/// to a subcolumn brings, in this default or in another one (they share the scope of aliases, see `OtherDefaultsScope`).
+/// It cannot if another default may refer to it (see `OtherDefaultsScope::refersToGetSubcolumn`), or if an alias of
+/// an identifier `getSubcolumn` that is not renamed refers to it as well (see `renameKeepsValueAliases`).
+/// With `prefer_column_name_to_alias`, the identifiers `getSubcolumn` refer to the column of the table with this name,
+/// if there is one, rather than to the alias: only the calls are renamed then.
+bool canRenameGetSubcolumnAlias(
+    const ASTPtr & expression, const ColumnsDescription & columns, const OtherDefaultsScope & other_defaults, bool prefer_column_name_to_alias)
 {
-    while (used_names.contains(name) || reserved_names.contains(name))
-        name += "_";
-    return name;
+    NameSet callable_aliases;
+    collectLambdaBodyLambdaAliases(expression, callable_aliases);
+    if (!callable_aliases.contains("getSubcolumn"))
+        return true;
+    if (other_defaults.refersToGetSubcolumn())
+        return false;
+    const bool rename_identifiers = !(prefer_column_name_to_alias && columns.has("getSubcolumn"));
+    if (!rename_identifiers && areValueAliasesCalled(expression, "getSubcolumn", {}))
+        return false;
+    return renameKeepsValueAliases(expression, "getSubcolumn", /*rename_calls=*/ true, callable_aliases, rename_identifiers);
 }
+
+/// Renames the callable alias `getSubcolumn` of a default expression outside of the lambdas, if there is one.
+/// It must be possible, see `canRenameGetSubcolumnAlias`.
+void renameGetSubcolumnAlias(
+    ASTPtr & expression, const ColumnsDescription & columns, const OtherDefaultsScope & other_defaults, bool prefer_column_name_to_alias)
+{
+    NameSet callable_aliases;
+    collectLambdaBodyLambdaAliases(expression, callable_aliases);
+    if (!callable_aliases.contains("getSubcolumn"))
+        return;
+
+    if (!canRenameGetSubcolumnAlias(expression, columns, other_defaults, prefer_column_name_to_alias))
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot rename the callable alias `getSubcolumn` of the default expression {}",
+            expression->formatForErrorMessage());
+
+    NameSet used_names;
+    collectIdentifierNames(expression, used_names);
+    String new_name = makeFreshName("__alias_getSubcolumn", used_names, other_defaults.usedNames());
+    const bool rename_identifiers = !(prefer_column_name_to_alias && columns.has("getSubcolumn"));
+    renameLambdaParameterReferences(
+        expression, "getSubcolumn", new_name, {}, /*rename_calls=*/ true, callable_aliases, {}, rename_identifiers);
+    renameLambdaBodyAliases(expression, "getSubcolumn", new_name);
+}
+
+bool OtherDefaultsScope::mayCaptureGetSubcolumn() const
+{
+    compute();
+    if (!computed_callable_aliases.contains("getSubcolumn"))
+        return false;
+
+    for (const auto & column : columns)
+    {
+        if (column.name == defined_column || !column.default_desc.expression)
+            continue;
+
+        const auto & expression = column.default_desc.expression;
+        NameSet callable_aliases;
+        collectLambdaBodyLambdaAliases(expression, callable_aliases, computed_callable_aliases);
+        if (!callable_aliases.contains("getSubcolumn"))
+            continue;
+
+        /// The alias is callable only through another default, so it is not renamed with that default.
+        NameSet own_callable_aliases;
+        collectLambdaBodyLambdaAliases(expression, own_callable_aliases);
+        if (!own_callable_aliases.contains("getSubcolumn"))
+            return true;
+
+        const OtherDefaultsScope scope_of_other(columns, column.name, prefer_column_name_to_alias);
+        if (!canRenameGetSubcolumnAlias(expression, columns, scope_of_other, prefer_column_name_to_alias))
+            return true;
+    }
+    return false;
+}
+
 
 /// Replace the identifiers `name` with `getSubcolumn(column_name, 'subcolumn_name')`.
 /// Only the free references are replaced: a parameter of a lambda stays an identifier, and the body of a lambda
@@ -728,9 +939,8 @@ void replaceIdentifierWithSubcolumnExtraction(
             bool rename_calls = lambda_aliases.contains(old_name);
 
             parameters.erase(old_name);
-            NameSet called_names;
-            collectCalledFunctionNames(body, called_names);
-            renameLambdaParameterReferences(body, old_name, new_name, sibling_parameters, rename_calls, body_callable_names, called_names);
+            checkRenameKeepsValueAliases(body, old_name, rename_calls, body_callable_names, /*rename_identifiers=*/ true);
+            renameLambdaParameterReferences(body, old_name, new_name, sibling_parameters, rename_calls, body_callable_names);
             for (auto * parameter : lambda_parameters_asts)
                 if ((*parameter)->as<ASTIdentifier &>().name() == old_name)
                     replaceIdentifier(*parameter, {new_name});
@@ -793,20 +1003,20 @@ bool replaceReferencesToSubcolumn(
     if (!hasFreeReference(expression, name, {}))
         return true;
 
-    /// An alias of another default with the name of the reference, of the owning column or of the function
-    /// `getSubcolumn` is visible here as well: the reference refers to it, or it would capture the replacement.
+    /// An alias of another default with the name of the reference or of the owning column, or a callable alias with
+    /// the name of the function `getSubcolumn`, is visible here as well: the reference refers to it, or it would capture
+    /// the replacement. An alias of a value is not found by the name of a function call.
     const auto & other_aliases = other_defaults.aliases();
-    if (other_aliases.contains(name) || other_aliases.contains(column_name) || other_aliases.contains("getSubcolumn"))
+    if (other_aliases.contains(name) || other_aliases.contains(column_name) || other_defaults.mayCaptureGetSubcolumn())
         return false;
 
     /// An alias of this expression that has to be renamed may be referred to by another default.
     const bool rename_column_name_alias = !prefer_column_name_to_alias && expression_aliases.contains(column_name);
     NameSet callable_aliases;
     collectLambdaBodyLambdaAliases(expression, callable_aliases);
-    const bool rename_get_subcolumn_alias = callable_aliases.contains("getSubcolumn");
     const auto & other_used_names = other_defaults.usedNames();
     if ((rename_column_name_alias && other_used_names.contains(column_name))
-        || (rename_get_subcolumn_alias && other_used_names.contains("getSubcolumn")))
+        || !canRenameGetSubcolumnAlias(expression, columns, other_defaults, prefer_column_name_to_alias))
         return false;
 
     /// The identifier `column_name` that the replacement brings must refer to the column: an alias with this name
@@ -819,35 +1029,20 @@ bool replaceReferencesToSubcolumn(
         NameSet used_names;
         collectIdentifierNames(expression, used_names);
         String new_name = makeFreshName("__alias_" + column_name, used_names, other_used_names);
-        NameSet called_names;
-        collectCalledFunctionNames(expression, called_names);
-        renameLambdaParameterReferences(
-            expression, column_name, new_name, {}, /*rename_calls=*/ callable_aliases.contains(column_name), callable_aliases, called_names);
+        const bool rename_calls = callable_aliases.contains(column_name);
+        checkRenameKeepsValueAliases(expression, column_name, rename_calls, callable_aliases, /*rename_identifiers=*/ true);
+        renameLambdaParameterReferences(expression, column_name, new_name, {}, rename_calls, callable_aliases);
         renameLambdaBodyAliases(expression, column_name, new_name);
     }
 
     /// The function `getSubcolumn` of the replacement must not call a callable alias with its name
-    /// outside of the lambdas, see `collectLambdaBodyLambdaAliases`.
-    if (rename_get_subcolumn_alias)
-    {
-        /// The renaming above may have changed the callable aliases.
-        callable_aliases.clear();
-        collectLambdaBodyLambdaAliases(expression, callable_aliases);
-        if (callable_aliases.contains("getSubcolumn"))
-        {
-            NameSet used_names;
-            collectIdentifierNames(expression, used_names);
-            String new_name = makeFreshName("__alias_getSubcolumn", used_names, other_used_names);
-            /// With `prefer_column_name_to_alias`, the identifiers `getSubcolumn` refer to the column of the table with
-            /// this name, if there is one, rather than to the alias: only the calls are renamed then.
-            const bool rename_identifiers = !(prefer_column_name_to_alias && columns.has("getSubcolumn"));
-            NameSet called_names;
-            collectCalledFunctionNames(expression, called_names);
-            renameLambdaParameterReferences(
-                expression, "getSubcolumn", new_name, {}, /*rename_calls=*/ true, callable_aliases, called_names, {}, rename_identifiers);
-            renameLambdaBodyAliases(expression, "getSubcolumn", new_name);
-        }
-    }
+    /// outside of the lambdas, see `collectLambdaBodyLambdaAliases`. The renaming above may have changed the callable
+    /// aliases, so it is checked again.
+    if (!canRenameGetSubcolumnAlias(expression, columns, other_defaults, prefer_column_name_to_alias))
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+            "Cannot rewrite the default expression that reads a subcolumn of a calculated column: "
+            "the callable alias `getSubcolumn` of the expression cannot be renamed");
+    renameGetSubcolumnAlias(expression, columns, other_defaults, prefer_column_name_to_alias);
 
     NameSet callable_names;
     collectLambdaBodyLambdaAliases(expression, callable_names);
@@ -938,7 +1133,12 @@ void addDefaultRequiredExpressionsRecursively(
     {
         /// expressions must be cloned to prevent modification by the ExpressionAnalyzer
         auto column_default_expr = column_default->expression->clone();
-        const OtherDefaultsScope other_defaults(columns, required_column_name);
+        const OtherDefaultsScope other_defaults(columns, required_column_name, prefer_column_name_to_alias);
+        /// A callable alias `getSubcolumn` of this default would capture the calls of the function `getSubcolumn` that
+        /// the replacement of a reference to a subcolumn brings to another default, which shares the scope of aliases
+        /// with this one. Rename it, if possible, whether this default is rewritten or not, see `mayCaptureGetSubcolumn`.
+        if (canRenameGetSubcolumnAlias(column_default_expr, columns, other_defaults, prefer_column_name_to_alias))
+            renameGetSubcolumnAlias(column_default_expr, columns, other_defaults, prefer_column_name_to_alias);
         replaceReferencesToSubcolumnsOfMissingColumns(column_default_expr, block, columns, other_defaults, required_column_name, prefer_column_name_to_alias);
 
         /// Our default may depend on columns with default expr which not present in block
