@@ -9,6 +9,7 @@
 #include <Poco/JSON/Object.h>
 #include <Poco/Net/HTTPResponse.h>
 #include <memory>
+#include <optional>
 #include <string_view>
 #include <utility>
 
@@ -73,7 +74,8 @@ struct AIChatRequest : AIRequest
 
     /// Controls randomness of the response. 0 = deterministic, higher = more creative.
     /// Accepted range depends on the provider (0-2 for OpenAI, 0-1 for Anthropic).
-    float temperature = 0;
+    /// Not sent when empty, so the provider's default applies.
+    std::optional<float> temperature;
 
     /// Maximum number of tokens the model may generate in its response. This is a per-request limit, not a per-query limit.
     UInt64 max_tokens = 0;

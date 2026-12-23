@@ -50,7 +50,8 @@ void AnthropicProvider::call(const AIChatRequest & ai_request, const ConnectionT
 
     Poco::JSON::Object::Ptr root = new Poco::JSON::Object;
     root->set("model", ai_request.model);
-    root->set("temperature", ai_request.temperature);
+    if (ai_request.temperature)
+        root->set("temperature", *ai_request.temperature);
     root->set("max_tokens", static_cast<Int64>(ai_request.max_tokens));
 
     if (!ai_request.system_prompt.empty())
