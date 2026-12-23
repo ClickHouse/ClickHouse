@@ -81,3 +81,15 @@ out=$(${CLICKHOUSE_CLIENT} --query "RESTORE TABLE src_mv AS alias_to_max FROM Di
 echo "$out" | grep -o -m1 "must be empty"
 echo "SimpleAggregateFunction in the message: $(echo "$out" | grep -c -F "SimpleAggregateFunction")"
 ${CLICKHOUSE_CLIENT} --query "SELECT 'alias target', count() FROM alias_target_max"
+
+${CLICKHOUSE_CLIENT} -m --query "
+DROP TABLE alias_to_max;
+DROP TABLE alias_target_max;
+DROP VIEW dst_rmv_inner_sum;
+DROP VIEW dst_rmv_inner_max;
+DROP VIEW dst_inner_sum;
+DROP VIEW dst_inner_max;
+DROP VIEW src_mv;
+DROP TABLE input_dst;
+DROP TABLE input_src;
+"
