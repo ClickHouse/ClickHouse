@@ -80,9 +80,6 @@
 [submodule "contrib/fmtlib"]
 	path = contrib/fmtlib
 	url = https://github.com/ClickHouse/fmt
-[submodule "contrib/krb5"]
-	path = contrib/krb5
-	url = https://github.com/ClickHouse/krb5
 [submodule "contrib/croaring"]
 	path = contrib/croaring
 	url = https://github.com/RoaringBitmap/CRoaring

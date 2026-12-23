@@ -22,14 +22,15 @@ To enable Kerberos, one should include `kerberos` section in `config.xml`. This 
 
 #### Parameters {#parameters}
 
-- `principal` - canonical service principal name that will be acquired and used when accepting security contexts.
-  - This parameter is optional, if omitted, the default principal will be used.
+- `principal` - service principal name that is accepted when accepting security contexts.
+  - This parameter is optional, if omitted, any service principal found in the keytab is accepted.
+  - Accepted formats: `service/host@REALM`, `service/host` (any realm), `service@host` (host-based name, any realm), and `service` (`service/<any host>`).
 
 - `realm` - a realm, that will be used to restrict authentication to only those requests whose initiator's realm matches it.
   - This parameter is optional, if omitted, no additional filtering by realm will be applied.
 
 - `keytab` - path to service keytab file.
-  - This parameter is optional, if omitted, path to service keytab file must be set in `KRB5_KTNAME` environment variable.
+  - This parameter is optional, if omitted, the keytab is taken from the `KRB5_KTNAME` environment variable, then from `default_keytab_name` of `krb5.conf`, then `/etc/krb5.keytab`. The keytab is read at every authentication.
 
 Example (goes into `config.xml`):
 
@@ -69,6 +70,16 @@ You can define only one `kerberos` section. The presence of multiple `kerberos` 
 <Note>
 `principal` and `realm` sections cannot be specified at the same time. The presence of both `principal` and `realm` sections will force ClickHouse to disable Kerberos authentication.
 </Note>
+
+## Limitations of the built-in Kerberos implementation {#kerberos-implementation-limitations}
+
+ClickHouse uses its own Kerberos implementation (no external Kerberos library is bundled). It is used by the HTTP `Negotiate` authenticator, the [Kafka](/reference/engines/table-engines/integrations/kafka#kafka-kerberos-support) engine (SASL `GSSAPI`) and the [HDFS](/reference/engines/table-engines/integrations/hdfs#kerberos-support) client. It reads `krb5.conf` (`KRB5_CONFIG`, then `/etc/krb5.conf`, `/usr/local/etc/krb5.conf`) and has these limits:
+
+- Only AES encryption types are supported: `aes128-cts-hmac-sha1-96`, `aes256-cts-hmac-sha1-96`, `aes128-cts-hmac-sha256-128` and `aes256-cts-hmac-sha384-192`. Keytabs and tickets that use only other types (for example RC4 or DES) are not supported.
+- The KDC is contacted over TCP only. It is found through the `kdc` entries of the `[realms]` section of `krb5.conf`; DNS SRV lookup is not used.
+- Only `FILE:` credential caches are files on disk. Other cache types (`KCM:`, `KEYRING:`, `DIR:`, `MEMORY:`) live in the memory of the server process and are filled only by ClickHouse itself, so tickets obtained with an operating system `kinit` must be in a `FILE:` cache (set `KRB5CCNAME=FILE:...`).
+- Host names are not canonicalized (`rdns` and `dns_canonicalize_hostname` are ignored); the host name is used lowercased as given.
+- Tickets that carry client addresses, an unchecked `transited` path or critical authorization data are refused. The replay cache is kept in memory.
 
 ## Kerberos as an external authenticator for existing users {#kerberos-as-an-external-authenticator-for-existing-users}
 

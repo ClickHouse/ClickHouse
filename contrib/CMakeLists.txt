@@ -221,9 +221,7 @@ add_contrib (fastops-cmake fastops)
 add_contrib (liburing-cmake liburing)
 add_contrib (azure-cmake azure)
 add_contrib (fmtlib-cmake fmtlib)
-add_contrib (krb5-cmake krb5)
-# The HDFS client is implemented in `src/Storages/ObjectStorage/HDFS/Client` and does not need third-party libraries
-# besides `krb5` for Kerberos.
+# The HDFS client is implemented in `src/Storages/ObjectStorage/HDFS/Client` and does not need third-party libraries.
 option(ENABLE_HDFS "Enable HDFS" ${ENABLE_LIBRARIES})
 add_contrib (hive-metastore-cmake hive-metastore) # requires: thrift, avro, arrow, HDFS
 

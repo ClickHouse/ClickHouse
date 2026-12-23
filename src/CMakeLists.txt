@@ -791,11 +791,6 @@ if (TARGET ch_contrib::fastpfor)
     target_link_libraries(dbms PUBLIC ch_contrib::fastpfor)
 endif()
 
-if (TARGET ch_contrib::krb5)
-    target_link_libraries(dbms PRIVATE ch_contrib::krb5)
-    target_link_libraries(clickhouse_compression PRIVATE ch_contrib::krb5)
-endif()
-
 if (TARGET ch_contrib::nuraft)
     target_link_libraries(dbms PUBLIC ch_contrib::nuraft)
     target_link_libraries(clickhouse_compression PUBLIC ch_contrib::nuraft)
@@ -1133,10 +1128,6 @@ if (ENABLE_TESTS)
     # `gtest_memchr_strlen_page_boundary` calls every x86_64 `memchr` / `strlen` tier directly.
     if (TARGET libllvmlibc_str_test_candidates)
         target_link_libraries(unit_tests_dbms PRIVATE libllvmlibc_str_test_candidates)
-    endif()
-
-    if (TARGET ch_contrib::krb5)
-        target_link_libraries(unit_tests_dbms PRIVATE ch_contrib::krb5)
     endif()
 
     if (TARGET ch_contrib::brotli)
