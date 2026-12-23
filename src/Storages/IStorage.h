@@ -248,6 +248,10 @@ public:
     /// can be read without reading the whole column. Gates the `m['key']` -> `m.key_<key>` rewrite.
     virtual bool hasBucketedMapSerialization() const { return false; }
 
+    /// Returns true if new data stores the sizes of top-level `String` columns separately from
+    /// their bytes. The optimizer uses this hint when the query also needs the full strings.
+    virtual bool hasSeparateStringSizes() const { return false; }
+
     /// Returns true if the storage supports transactions for SELECT, INSERT and ALTER queries.
     /// Storage may throw an exception later if some query kind is not fully supported.
     /// This method can return true for readonly engines that return the same rows for reading (such as SystemNumbers)

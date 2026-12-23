@@ -1599,6 +1599,13 @@ bool MergeTreeData::hasBucketedMapSerialization() const
         || (*settings)[MergeTreeSetting::map_serialization_version_for_zero_level_parts] == MergeTreeMapSerializationVersion::WITH_BUCKETS;
 }
 
+bool MergeTreeData::hasSeparateStringSizes() const
+{
+    auto settings = getSettings();
+    return (*settings)[MergeTreeSetting::serialization_info_version] >= MergeTreeSerializationInfoVersion::WITH_TYPES
+        && (*settings)[MergeTreeSetting::string_serialization_version] != MergeTreeStringSerializationVersion::SINGLE_STREAM;
+}
+
 static void checkKeyExpression(const ExpressionActions & expr, const Block & sample_block, const String & key_name, bool allow_nullable_key)
 {
     if (expr.hasArrayJoin())

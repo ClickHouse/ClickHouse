@@ -29,6 +29,7 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/convertFieldToType.h>
+#include <Interpreters/extractStringValueFilters.h>
 
 #include <Analyzer/AggregationUtils.h>
 #include <Analyzer/ColumnNode.h>
@@ -39,6 +40,7 @@
 #include <Analyzer/LambdaNode.h>
 #include <Analyzer/JoinNode.h>
 #include <Analyzer/QueryNode.h>
+#include <Analyzer/SortNode.h>
 #include <Analyzer/TableFunctionNode.h>
 #include <Analyzer/TableNode.h>
 #include <Analyzer/UnionNode.h>
@@ -64,10 +66,15 @@ namespace DB
 namespace Setting
 {
     extern const SettingsMap additional_table_filters;
+    extern const SettingsBool apply_string_filters_during_scan;
     extern const SettingsBool group_by_use_nulls;
     extern const SettingsBool json_type_escape_dots_in_keys;
     extern const SettingsBool join_use_nulls;
     extern const SettingsBool optimize_functions_to_subcolumns;
+    extern const SettingsBool optimize_move_to_prewhere;
+    extern const SettingsBool query_plan_enable_optimizations;
+    extern const SettingsUInt64 query_plan_max_limit_for_lazy_materialization;
+    extern const SettingsBool query_plan_optimize_lazy_materialization;
 }
 
 namespace
@@ -1413,6 +1420,88 @@ getTypedNodesForChainedOptimization(
     return {function_node, first_argument_column_node, column_source, std::move(intermediates)};
 }
 
+/// A positive search on another column can discard whole granules before reading the strings.
+/// Require simple conjuncts so the emptiness check is the only filter that needs this column.
+bool hasIndependentStringSearch(const FunctionNode & conjunction, const FunctionNode & emptiness, const String & column_name)
+{
+    bool found_emptiness = false;
+    bool found_search = false;
+    for (const auto & node : conjunction.getArguments().getNodes())
+    {
+        if (node.get() == &emptiness)
+        {
+            found_emptiness = true;
+            continue;
+        }
+
+        const auto * function = node->as<FunctionNode>();
+        if (!function || function->getArguments().getNodes().size() != 2)
+            return false;
+        const auto & args = function->getArguments().getNodes();
+        const auto * column = args[0]->as<ColumnNode>();
+        const auto * constant = args[1]->as<ConstantNode>();
+        if (!column || column->hasExpression() || column->getColumnName() == column_name || !constant)
+            return false;
+
+        if (!found_search && function->getFunctionName() == "like" && isString(column->getColumnType()) && isString(constant->getResultType()))
+            found_search = likePatternHasStringValueFilterConditions(constant->getValue().safeGet<String>());
+    }
+    return found_emptiness && found_search;
+}
+
+/// In `SELECT s FROM t WHERE notEmpty(s) ORDER BY ts LIMIT 10`, reading `s.size` in `PREWHERE`
+/// lets the lazy reader fetch `s` for just ten rows. Sorting by `s` still needs the full column
+/// for the top-K filter, even when another predicate can discard most rows.
+bool canDeferStringRead(
+    const QueryNode & query,
+    const FunctionNode & emptiness,
+    const NameAndTypePair & column,
+    const QueryTreeNodePtr & source,
+    const Settings & settings)
+{
+    if (!isString(column.type) || (emptiness.getFunctionName() != "empty" && emptiness.getFunctionName() != "notEmpty"))
+        return false;
+
+    if (query.getJoinTreeNode() != source || !settings[Setting::query_plan_enable_optimizations]
+        || (query.hasWhere() && query.hasPrewhere())
+        || (query.hasWhere() && !settings[Setting::optimize_move_to_prewhere]))
+        return false;
+
+    auto snapshot = getStorageSnapshotForColumnSource(source);
+    if (!snapshot->storage.hasSeparateStringSizes() || !snapshot->metadata->getColumns().hasPhysical(column.name))
+        return false;
+
+    if (!query.hasGroupBy())
+    {
+        for (const auto & node : query.getOrderBy().getNodes())
+        {
+            const auto & sort = node->as<SortNode &>();
+            const auto * key = sort.getExpression()->as<ColumnNode>();
+            if (sort.withFill() || !key || key->hasExpression() || key->getColumnName() == column.name)
+                return false;
+        }
+    }
+
+    const auto & filter = query.hasPrewhere() ? query.getPrewhere() : query.getWhere();
+    if (filter.get() != &emptiness)
+    {
+        const auto * conjunction = filter->as<FunctionNode>();
+        return settings[Setting::apply_string_filters_during_scan] && conjunction && conjunction->getFunctionName() == "and"
+            && hasIndependentStringSearch(*conjunction, emptiness, column.name);
+    }
+
+    if (!settings[Setting::query_plan_optimize_lazy_materialization] || !query.hasOrderBy() || !query.hasLimit()
+        || query.isLimitWithTies() || query.hasLimitBy() || query.hasGroupBy() || query.isDistinct() || query.hasWindow())
+        return false;
+
+    const auto * limit = query.getLimit()->as<ConstantNode>();
+    if (!limit || limit->getValue().getType() != Field::Types::UInt64)
+        return false;
+    const auto rows = limit->getValue().safeGet<UInt64>();
+    const auto max_rows = settings[Setting::query_plan_max_limit_for_lazy_materialization];
+    return rows > 0 && (!max_rows || rows <= max_rows);
+}
+
 /// First pass collects info about identifiers to determine which identifiers are allowed to optimize.
 class FunctionToSubcolumnsVisitorFirstPass : public InDepthQueryTreeVisitorWithContext<FunctionToSubcolumnsVisitorFirstPass>
 {
@@ -1728,8 +1817,9 @@ private:
             ++optimized_identifiers_count[qualified_name];
             if (transformers_safe_with_indexes.contains(transformer_key))
                 ++optimized_identifiers_index_safe_count[qualified_name];
-            if (transformers_optimize_in_filter_with_full_column.contains(transformer_key)
-                && !in_where_prewhere_stack.empty() && in_where_prewhere_stack.back())
+            if (!in_where_prewhere_stack.empty() && in_where_prewhere_stack.back()
+                && (transformers_optimize_in_filter_with_full_column.contains(transformer_key)
+                    || canDeferStringRead(query_nodes.back()->as<QueryNode &>(), function_node, column, column_source, getSettings())))
                 identifiers_with_filter_optimization.insert(qualified_name);
         }
     }
