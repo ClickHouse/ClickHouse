@@ -15,6 +15,7 @@ UUID_B=$($CLICKHOUSE_CLIENT -q "SELECT generateUUIDv4()")
 UUID_C=$($CLICKHOUSE_CLIENT -q "SELECT generateUUIDv4()")
 UUID_D=$($CLICKHOUSE_CLIENT -q "SELECT generateUUIDv4()")
 UUID_E=$($CLICKHOUSE_CLIENT -q "SELECT generateUUIDv4()")
+UUID_F=$($CLICKHOUSE_CLIENT -q "SELECT generateUUIDv4()")
 ENGINE="ENGINE = MaterializedPostgreSQL('127.0.0.1:1', 'x', 'y', 'u', 'p') ORDER BY key"
 
 $CLICKHOUSE_CLIENT -nm -q "
@@ -49,6 +50,12 @@ INSERT INTO $DB.\`${UUID_E}_nested\` VALUES (1, 1::Int64, 100, 1, 1), (2, 2::Int
 ATTACH TABLE $DB.e UUID '$UUID_E' (key Int32, v Variant(Int64, String)) $ENGINE;
 SELECT v.Int64 FROM $DB.e; -- { serverError TYPE_MISMATCH }
 SELECT v FROM $DB.e ORDER BY key;
+
+CREATE TABLE $DB.\`${UUID_F}_nested\` (key Int32, t Tuple(a Int64), \`t.a\` Int64 ALIAS 999, _sign Int8, _version UInt64) ENGINE = ReplacingMergeTree(_version) ORDER BY key;
+INSERT INTO $DB.\`${UUID_F}_nested\` VALUES (1, tuple(1), 1, 1), (2, tuple(2), 1, 2);
+ATTACH TABLE $DB.f UUID '$UUID_F' (key Int32, t Tuple(a Int64)) $ENGINE;
+SELECT t.a FROM $DB.f; -- { serverError NO_SUCH_COLUMN_IN_TABLE }
+SELECT t FROM $DB.f ORDER BY key;
 
 CREATE TABLE $DB.\`${UUID_D}_nested\` (key Int32, value Int64, _sign Int8, _version UInt64) ENGINE = ReplacingMergeTree(_version) ORDER BY key;
 INSERT INTO $DB.\`${UUID_D}_nested\` VALUES (1, 10, 1, 1), (2, -20, 1, 2);

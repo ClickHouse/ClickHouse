@@ -40,10 +40,12 @@ const auto physical_with_subcolumns = GetColumnsOptions(GetColumnsOptions::AllPh
 
 void checkNestedStorageColumn(const StorageMetadataPtr & metadata, const StoragePtr & storage, const NameAndTypePair & expected)
 {
-    const auto column = metadata->getColumns().tryGetColumn(physical_with_subcolumns, expected.name);
-    if (!column)
+    const auto & columns = metadata->getColumns();
+    /// The same lookup as the nested read's `StorageSnapshot::tryGetSampleColumn`.
+    const auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, expected.name);
+    if (!column || !columns.hasPhysical(column->getNameInStorage()))
         throw Exception(ErrorCodes::NO_SUCH_COLUMN_IN_TABLE,
-            "There is no column {} in table {}, which is read as the nested table of a MaterializedPostgreSQL table",
+            "There is no stored column {} in table {}, which is read as the nested table of a MaterializedPostgreSQL table",
             backQuote(expected.name), storage->getStorageID().getNameForLogs());
 
     if (column->getNameInStorage() != expected.getNameInStorage())
@@ -86,8 +88,10 @@ void readFinalFromNestedStorage(
     checkNestedStorageColumn(nested_metadata, nested_storage, {"_sign", make_intrusive<DataTypeInt8>()});
     checkNestedStorageColumn(nested_metadata, nested_storage, {"_version", make_intrusive<DataTypeUInt64>()});
     for (const auto & column_name : column_names)
+    {
         if (auto column = storage_snapshot->tryGetColumn(physical_with_subcolumns, column_name))
             checkNestedStorageColumn(nested_metadata, nested_storage, *column);
+    }
     const String sign_column_name = "_sign";
 
     String filter_column_name;
