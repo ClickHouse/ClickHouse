@@ -353,6 +353,8 @@ public:
         MergeTreeSerializationSpillErrorMode serialization_spill_error_mode = MergeTreeSerializationSpillErrorMode::THROW;
         /// Not set when the write provides no temporary data.
         GetTemporaryDataScope get_temporary_data_scope;
+        /// The maximum number of shared data paths in the written statistics of Object, a default if not set.
+        std::optional<size_t> object_shared_data_max_paths_in_statistics;
         /// The maximum number of buckets that can be used for Map type with "with_buckets" serialization.
         size_t max_buckets_in_map = 1;
         /// Strategy for choosing the number of buckets in Map type with "with_buckets" serialization.
@@ -417,8 +419,16 @@ public:
         bool native_format = false;
         const FormatSettings * format_settings{};
 
-        /// Whether the stream contains statistics for `Dynamic`, `JSON`, and `Map`.
-        bool read_statistics = false;
+        /// Statistics of `Dynamic`, `JSON`, and `Map`.
+        enum class StatisticsMode
+        {
+            NONE, /// The stream contains no statistics.
+            SKIP, /// The stream contains statistics, but they are not needed.
+            READ, /// Read the statistics and attach them to the column.
+        };
+        StatisticsMode read_statistics = StatisticsMode::NONE;
+        /// The maximum number of shared data paths in the statistics of Object that the reader's table uses, a default if not set.
+        std::optional<size_t> object_shared_data_max_paths_in_statistics;
 
         /// Callback to start prefetches for specific substreams during prefixes deserialization.
         StreamCallback prefixes_prefetch_callback;
