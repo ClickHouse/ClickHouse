@@ -99,16 +99,7 @@ std::optional<String> tryReadQueryParameterString(std::string_view name, std::st
 
     String result;
     ReadBufferFromMemory buf(value.data(), value.size());
-    try
-    {
-        /// Only a check: the error must not count in `system.errors`.
-        Exception::SuppressErrorCodesScope suppress_error_codes;
-        readEscapedString(result, buf);
-    }
-    catch (const Exception &)
-    {
-        return std::nullopt;
-    }
+    readEscapedString(result, buf);
     if (!buf.eof())
         return std::nullopt;
     return result;
