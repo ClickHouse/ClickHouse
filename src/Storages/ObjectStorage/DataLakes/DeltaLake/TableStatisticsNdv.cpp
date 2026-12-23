@@ -43,8 +43,7 @@ bool isStatisticsFilePath(std::string_view path)
     if (!path.starts_with(STATISTICS_DIRECTORY))
         return false;
     const auto name = path.substr(STATISTICS_DIRECTORY.size());
-    return name.ends_with(".puffin") && !name.starts_with('.') && name.find('/') == std::string_view::npos
-        && name.find('\\') == std::string_view::npos;
+    return name.ends_with(".puffin") && !name.starts_with('.') && !name.contains('/') && !name.contains('\\');
 }
 
 struct TableStatisticsNdv
