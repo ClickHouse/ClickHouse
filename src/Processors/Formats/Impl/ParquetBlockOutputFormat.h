@@ -38,6 +38,9 @@ public:
     UnorderedMapWithMemoryTracking<String, size_t> getColumnSizesOnDisk() const override { return column_sizes_on_disk; }
     VectorWithMemoryTracking<UInt64> getRowGroupOffsets() const override { return row_group_offsets; }
 
+    size_t getBufferedBytes() const override { return staging_bytes + bytes_in_flight; }
+    void writeBufferedRows() override;
+
 private:
     struct MemoryToken
     {
@@ -117,6 +120,8 @@ private:
     void resetFormatterImpl() override;
     void onCancel() noexcept override;
 
+    void writeStagingChunks();
+    void waitForRowGroups();
     void writeRowGroup(Chunks chunks);
     void writeRowGroupInOneThread(Chunk chunk);
     void writeRowGroupInParallel(Chunks chunks);

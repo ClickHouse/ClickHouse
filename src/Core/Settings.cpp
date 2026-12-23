@@ -11639,6 +11639,14 @@ completes, so higher values hide more upload latency at the cost of memory. `0` 
 writing the next one.
 )", 0, \
         {"26.11", 0, 8, "New setting. An INSERT into Iceberg on S3 or Azure no longer waits for the upload of each finished data file."}) \
+    DECLARE(UInt64, iceberg_insert_max_partition_buffer_bytes, 1_GiB, R"(
+Max uncompressed bytes of incomplete Parquet row groups that one stream of an `INSERT` into a partitioned Iceberg table
+buffers across all partitions. Past it, the largest buffers are written to their data files early, as smaller row groups.
+The number of streams is limited by `max_insert_threads`. Lower values reduce the memory usage of an `INSERT` into many
+partitions at the cost of smaller row groups. 0 means unlimited: every partition buffers up to a whole row group,
+see `output_format_parquet_row_group_size` and `output_format_parquet_row_group_size_bytes`.
+)", 0, \
+        {"27.1", 0, 1_GiB, "New setting. An `INSERT` into many partitions of an Iceberg table no longer buffers a whole Parquet row group for each of them."}) \
     DECLARE(UInt64, iceberg_insert_max_sort_buffer_bytes, 1_GiB, R"(
 Max uncompressed bytes an `INSERT` into an Iceberg table with a sort order buffers across all partitions before
 writing them sorted. Past it, the largest buffer is written early as a smaller sorted data file. 0 means unlimited.

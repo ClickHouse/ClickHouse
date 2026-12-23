@@ -189,35 +189,54 @@ void ParquetBlockOutputFormat::consume(Chunk chunk)
     staging_bytes = 0;
 }
 
+void ParquetBlockOutputFormat::writeStagingChunks()
+{
+    if (staging_chunks.empty())
+        return;
+
+    writeRowGroup(std::move(staging_chunks));
+    staging_chunks.clear();
+    staging_rows = 0;
+    staging_bytes = 0;
+}
+
+void ParquetBlockOutputFormat::waitForRowGroups()
+{
+    if (!workers)
+        return;
+
+    std::unique_lock lock(mutex);
+
+    /// Wait for background work to complete.
+    while (true)
+    {
+        reapCompletedRowGroups(lock);
+
+        if (background_exception)
+            std::rethrow_exception(background_exception);
+        workers->rethrowException();
+
+        if (is_stopped || row_groups.empty())
+            return;
+
+        CurrentThread::checkIfNotCancelled();
+        if (!runTaskInThisThread(lock))
+            condvar.wait(lock);
+    }
+}
+
+void ParquetBlockOutputFormat::writeBufferedRows()
+{
+    writeStagingChunks();
+    waitForRowGroups();
+}
+
 void ParquetBlockOutputFormat::finalizeImpl()
 {
-    if (!staging_chunks.empty())
-        writeRowGroup(std::move(staging_chunks));
-
-    if (workers)
-    {
-        std::unique_lock lock(mutex);
-
-        /// Wait for background work to complete.
-        while (true)
-        {
-            reapCompletedRowGroups(lock);
-
-            if (background_exception)
-                std::rethrow_exception(background_exception);
-            workers->rethrowException();
-
-            if (is_stopped)
-                return;
-
-            if (row_groups.empty())
-                break;
-
-            CurrentThread::checkIfNotCancelled();
-            if (!runTaskInThisThread(lock))
-                condvar.wait(lock);
-        }
-    }
+    writeStagingChunks();
+    waitForRowGroups();
+    if (workers && is_stopped)
+        return;
 
     if (file_state.offset == 0)
     {

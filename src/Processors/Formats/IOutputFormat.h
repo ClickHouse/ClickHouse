@@ -108,6 +108,9 @@ public:
     virtual UnorderedMapWithMemoryTracking<String, size_t> getColumnSizesOnDisk() const { return {}; }
     virtual VectorWithMemoryTracking<UInt64> getRowGroupOffsets() const { return {}; }
 
+    virtual size_t getBufferedBytes() const { return 0; }
+    virtual void writeBufferedRows() {}
+
     /// A framing format (see IFramingFormat.h) multiplexes the formatted data along with auxiliary
     /// packets (progress, logs, profile events, exceptions) in the output stream. The format must
     /// have been created over the framing format's payload buffer. When set, the format notifies

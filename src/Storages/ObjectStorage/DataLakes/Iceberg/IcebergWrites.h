@@ -250,6 +250,7 @@ private:
 
     MultipleFileWriter & getWriter(const ChunkPartitioner::PartitionKey & partition_key);
     void writePendingFile(const ChunkPartitioner::PartitionKey & partition_key, SortedPendingFile & pending_file);
+    void limitPartitionBuffers();
     /// Commits the rows consumed so far in a snapshot, if `iceberg_insert_snapshot_interval_minutes` has passed since the last one.
     void commitEarlyIfDue();
     void finalizeBuffers();

@@ -192,6 +192,17 @@ void MultipleFileWriter::clearAllDataFiles() const
         object_storage->removeObjectIfExists(StoredObject(path_resolver->resolve(metadata_path)));
 }
 
+size_t MultipleFileWriter::getBufferedBytes() const
+{
+    return output_format ? output_format->getBufferedBytes() : 0;
+}
+
+void MultipleFileWriter::writeBufferedRows()
+{
+    output_format->writeBufferedRows();
+    output_format->flush();
+}
+
 UInt64 MultipleFileWriter::getResultBytes() const
 {
     return total_bytes;

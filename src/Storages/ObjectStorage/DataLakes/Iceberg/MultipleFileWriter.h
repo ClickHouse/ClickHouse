@@ -62,6 +62,9 @@ public:
 
     [[nodiscard]] UInt64 getResultBytes() const;
 
+    [[nodiscard]] size_t getBufferedBytes() const;
+    void writeBufferedRows();
+
     [[nodiscard]] const std::vector<Iceberg::IcebergPathFromMetadata> & getDataFiles() const
     {
         return data_file_names;

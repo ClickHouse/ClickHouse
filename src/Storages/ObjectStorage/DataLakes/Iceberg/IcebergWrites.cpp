@@ -1,4 +1,5 @@
 #include <Analyzer/FunctionNode.h>
+#include <base/sort.h>
 #include <Columns/ColumnsNumber.h>
 #include <Columns/IColumn.h>
 #include <Columns/IColumn_fwd.h>
@@ -112,6 +113,7 @@ namespace Setting
     extern const SettingsUInt64 iceberg_manifest_min_count_to_compact;
     extern const SettingsNonZeroUInt64 iceberg_metadata_previous_versions_max;
     extern const SettingsUInt64 iceberg_insert_max_data_files_in_upload;
+    extern const SettingsUInt64 iceberg_insert_max_partition_buffer_bytes;
     extern const SettingsUInt64 iceberg_insert_max_sort_buffer_bytes;
     extern const SettingsFloat iceberg_insert_snapshot_interval_minutes;
     extern const SettingsNonZeroUInt64 max_block_size;
@@ -609,7 +611,9 @@ void IcebergStorageSink::consume(Chunk & chunk)
         }
 
         getWriter(partition_key).consume(part_chunk);
+        part_chunk.clear();
     }
+    limitPartitionBuffers();
 
     auto new_chunk = Chunk(withoutSortColumns(chunk.getColumns(), start_columns_size), chunk.getNumRows());
     new_chunk.setChunkInfos(chunk.getChunkInfos());
@@ -673,6 +677,35 @@ void IcebergStorageSink::writePendingFile(const ChunkPartitioner::PartitionKey &
     }
     pending_bytes -= pending_file.bytes;
     pending_file = {};
+    limitPartitionBuffers();
+}
+
+void IcebergStorageSink::limitPartitionBuffers()
+{
+    const UInt64 max_bytes = context->getSettingsRef()[Setting::iceberg_insert_max_partition_buffer_bytes];
+    if (max_bytes == 0 || writer_per_partition_key.size() < 2)
+        return;
+
+    size_t total_bytes = 0;
+    VectorWithMemoryTracking<std::pair<size_t, MultipleFileWriter *>> buffers;
+    buffers.reserve(writer_per_partition_key.size());
+    for (auto & [_, partition_writer] : writer_per_partition_key)
+    {
+        const size_t bytes = partition_writer->writer.getBufferedBytes();
+        total_bytes += bytes;
+        buffers.emplace_back(bytes, &partition_writer->writer);
+    }
+    if (total_bytes <= max_bytes)
+        return;
+
+    ::sort(buffers.begin(), buffers.end(), [](const auto & lhs, const auto & rhs) { return lhs.first > rhs.first; });
+    for (auto & [bytes, writer] : buffers)
+    {
+        if (total_bytes <= max_bytes)
+            break;
+        writer->writeBufferedRows();
+        total_bytes -= bytes;
+    }
 }
 
 void IcebergStorageSink::onFinish()
