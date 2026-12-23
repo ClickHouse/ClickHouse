@@ -5,6 +5,7 @@ DROP TABLE IF EXISTS set_src;
 DROP TABLE IF EXISTS set_copy;
 DROP TABLE IF EXISTS set_np;
 DROP TABLE IF EXISTS join_src;
+DROP TABLE IF EXISTS set_str;
 
 -- Two inserts make two data files (1.bin, 2.bin) with overlapping keys.
 CREATE TABLE set_src (k UInt64) ENGINE = Set;
@@ -37,6 +38,14 @@ RESTORE TABLE set_src FROM Memory('set_b') FORMAT Null; -- { serverError CANNOT_
 RESTORE TABLE set_src FROM Memory('set_b') SETTINGS allow_non_empty_tables = 1 FORMAT Null;
 SELECT 'non-empty', count() FROM numbers(300) WHERE number IN set_src;
 
+-- A restore whose data does not load leaves the table as it was, also after a reload.
+CREATE TABLE set_str (k String) ENGINE = Set;
+INSERT INTO set_str VALUES ('kept');
+RESTORE TABLE set_src AS set_str FROM Memory('set_b') SETTINGS allow_different_table_def = 1, allow_non_empty_tables = 1 FORMAT Null; -- { serverError TYPE_MISMATCH }
+DETACH TABLE set_str;
+ATTACH TABLE set_str;
+SELECT 'failed restore', 'kept' IN set_str;
+
 -- Join shares the storage code with Set.
 CREATE TABLE join_src (k UInt64, v String) ENGINE = Join(ANY, LEFT, k);
 INSERT INTO join_src VALUES (1, 'a'), (2, 'b');
@@ -50,3 +59,4 @@ DROP TABLE set_src;
 DROP TABLE set_copy;
 DROP TABLE set_np;
 DROP TABLE join_src;
+DROP TABLE set_str;

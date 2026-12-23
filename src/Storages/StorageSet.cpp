@@ -530,8 +530,19 @@ void StorageSetOrJoinBase::restoreDataImpl(const BackupPtr & backup, const Strin
         String tmp_file_path = pathToGenericString(fs::path(path) / "tmp" / file_name);
         String file_path = pathToGenericString(fs::path(path) / file_name);
         backup->copyFileToDisk(file_path_in_backup, disk, tmp_file_path, WriteMode::Rewrite, /* sync= */ false);
+
+        /// Load the file before it becomes a data file of the table, as an INSERT does:
+        /// a data file that does not load would make the table fail to load at the next start.
+        try
+        {
+            restoreFromFile(tmp_file_path);
+        }
+        catch (...)
+        {
+            disk->removeFileIfExists(tmp_file_path);
+            throw;
+        }
         disk->replaceFile(tmp_file_path, file_path);
-        restoreFromFile(file_path);
     }
 }
 
