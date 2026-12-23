@@ -86,12 +86,15 @@ StoragePtr StorageAlias::getTargetTable(std::optional<TargetAccess> access_check
 
     /// The `SELECT` check classifies the names with the target's columns, which are known only once it is resolved.
     if (access_check && access_check->access_type == AccessType::SELECT && !access_check->column_names.empty())
+    {
+        const auto target_metadata = target->getInMemoryMetadataPtr(access_check->context, false);
         access_check->context->checkAccess(
             AccessType::SELECT,
             target_database,
             target_table,
-            target->getInMemoryMetadataPtr(access_check->context, false)->getColumns().getColumnNamesForSelectAccessCheck(
+            target_metadata->getColumns().getColumnNamesForSelectAccessCheck(
                 access_check->column_names, access_check->context, StorageID(target_database, target_table)));
+    }
 
     return target;
 }
@@ -116,11 +119,12 @@ bool StorageAlias::isDeclaredTargetGranted(ContextPtr query_context, AccessType 
     if (!target)
         return true;
 
+    const auto target_metadata = target->getInMemoryMetadataPtr(query_context, false);
     return access->isGranted(
         AccessType::SELECT,
         target_database,
         target_table,
-        target->getInMemoryMetadataPtr(query_context, false)->getColumns().getColumnNamesForSelectAccessCheck(
+        target_metadata->getColumns().getColumnNamesForSelectAccessCheck(
             {column_name}, query_context, StorageID(target_database, target_table)).front());
 }
 

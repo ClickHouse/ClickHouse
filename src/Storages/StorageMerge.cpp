@@ -2400,11 +2400,12 @@ StorageMerge::StorageListWithLocks ReadFromMerge::getSelectedTables(
                         if  (!granted_select_on_all_tables)
                         {
                             const auto columns_to_check = VirtualColumnUtils::filterVirtualColumns(all_column_names, storage_snapshot->metadata, VirtualsKind::All, VirtualsMaterializationPlace::All);
+                            const auto child_metadata = storage->getInMemoryMetadataPtr(query_context, false);
                             access->checkAccess(
                                 AccessType::SELECT,
                                 iterator->databaseName(),
                                 iterator->name(),
-                                storage->getInMemoryMetadataPtr(query_context, false)->getColumns().getColumnNamesForSelectAccessCheck(
+                                child_metadata->getColumns().getColumnNamesForSelectAccessCheck(
                                     columns_to_check, query_context, StorageID(iterator->databaseName(), iterator->name())));
                         }
 
