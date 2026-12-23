@@ -22,6 +22,9 @@ finite before +Inf	2
 mixed infinities	nan
 negative infinity	-inf
 positive infinity	inf
+-- weighted mix at the limits
+0
+inf
 -- grouping
 1	-674702.4000000001
 -- Float32 values

@@ -19,6 +19,9 @@
 {'test':'positive infinity'}	inf
 {'test':'positive infinity'}	inf
 {'test':'negative infinity'}	-inf
+-- weighted mix at the limits
+{'test':'opposite limits'}	0
+{'test':'finite before two +Inf'}	inf
 -- level out of range per step
 {}	-inf
 {}	inf

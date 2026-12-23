@@ -45,8 +45,8 @@ std::optional<Float64> calculateTimeseriesQuantileOfSorted(const Values & values
     const size_t lower = static_cast<size_t>(std::floor(rank));
     const size_t upper = static_cast<size_t>(std::ceil(rank));
 
-    /// An exact rank gives the sample itself. Prometheus has no such shortcut and computes `lower * 1 + upper * 0`,
-    /// which is NaN when either sample is infinite.
+    /// An exact rank gives the sample itself, like in Prometheus: `lower * 1 + upper * 0` would be NaN when either
+    /// sample is infinite.
     if (lower == upper)
         return static_cast<Float64>(values[lower]);
 

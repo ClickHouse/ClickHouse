@@ -48,6 +48,13 @@ FROM
 GROUP BY name
 ORDER BY name;
 
+-- Between two values the result is `lower * (1 - weight) + upper * weight`, like in Prometheus.
+-- The form `lower + weight * (upper - lower)` would overflow to +Inf between the two limits, and give NaN
+-- (`inf - inf`) between the two infinite values. The SQL function `quantileExactInclusive` returns these.
+SELECT '-- weighted mix at the limits';
+SELECT timeSeriesQuantile(value, 0.5) FROM (SELECT arrayJoin([-1.7e308, 1.7e308]) AS value);
+SELECT timeSeriesQuantile(value, 0.75) FROM (SELECT arrayJoin([1., inf, inf]) AS value);
+
 -- The same 40 values, six of them NaN, are collected in 2, 3, 4, 5 and 7 partial states: the quantile does not depend
 -- on the grouping or on the order of the values. With 7 states, one of them holds only NaN values.
 SELECT '-- grouping';

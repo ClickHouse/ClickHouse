@@ -35,6 +35,15 @@ INSERT INTO ts (metric_name, tags, samples) VALUES
     ('inf_data', {'test': 'mixed infinities', 'point': 'b'}, [(0, inf)]);
 
 -- Not from the Prometheus test files; the expected values are from a run of Prometheus 3.16.0.
+-- Values at the limits of a number, where the form of the weighted mix decides the result.
+INSERT INTO ts (metric_name, tags, samples) VALUES
+    ('limit_data', {'test': 'opposite limits', 'point': 'a'}, [(0, -1.7e308)]),
+    ('limit_data', {'test': 'opposite limits', 'point': 'b'}, [(0, 1.7e308)]),
+    ('limit_data', {'test': 'finite before two +Inf', 'point': 'a'}, [(0, 1)]),
+    ('limit_data', {'test': 'finite before two +Inf', 'point': 'b'}, [(0, inf)]),
+    ('limit_data', {'test': 'finite before two +Inf', 'point': 'c'}, [(0, inf)]);
+
+-- Not from the Prometheus test files; the expected values are from a run of Prometheus 3.16.0.
 -- `g{point="a"}` has no sample before 20, `g{point="b"}` is always NaN, and the level `lvl` is below 0, above 1,
 -- NaN and valid, one after the other.
 INSERT INTO ts (metric_name, tags, samples) VALUES
@@ -75,6 +84,13 @@ SELECT '-- infinite values';
 SELECT tags, value FROM prometheusQuery(ts, 'quantile without(point)(0.5, inf_data)', 0) ORDER BY ALL;
 SELECT tags, value FROM prometheusQuery(ts, 'quantile without(point)(1, inf_data{test="positive infinity"})', 0) ORDER BY ALL;
 SELECT tags, value FROM prometheusQuery(ts, 'quantile without(point)(0, inf_data{test="negative infinity"})', 0) ORDER BY ALL;
+
+-- Between two values the result is `lower * (1 - weight) + upper * weight`, like in Prometheus.
+-- The form `lower + weight * (upper - lower)` would overflow to +Inf between the two limits, and give NaN
+-- (`inf - inf`) between the two infinite values.
+SELECT '-- weighted mix at the limits';
+SELECT tags, value FROM prometheusQuery(ts, 'quantile without(point)(0.5, limit_data{test="opposite limits"})', 0) ORDER BY ALL;
+SELECT tags, value FROM prometheusQuery(ts, 'quantile without(point)(0.75, limit_data{test="finite before two +Inf"})', 0) ORDER BY ALL;
 
 -- A level below 0 gives -Inf, a level above 1 gives +Inf and a NaN level gives NaN, whatever the values are.
 -- At 30 the level is 0.5 and the values are NaN, 4, 8.
