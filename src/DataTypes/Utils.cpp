@@ -506,9 +506,14 @@ std::vector<std::string_view> getImplicitTimeZones(const IDataType & type)
 
 }
 
+bool haveSameImplicitTimeZones(const IDataType & lhs, const IDataType & rhs)
+{
+    return getImplicitTimeZones(lhs) == getImplicitTimeZones(rhs);
+}
+
 bool isSameTypeWithTimeZones(const IDataType & lhs, const IDataType & rhs)
 {
-    return isSameType(lhs, rhs) && getImplicitTimeZones(lhs) == getImplicitTimeZones(rhs);
+    return isSameType(lhs, rhs) && haveSameImplicitTimeZones(lhs, rhs);
 }
 
 bool isSameValue(const IColumn & lhs, const IDataType & lhs_type, size_t n, const IColumn & rhs, const IDataType & rhs_type, size_t m)

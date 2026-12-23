@@ -69,4 +69,9 @@ bool isSameValue(const IColumn & lhs, const IDataType & lhs_type, size_t n, cons
   */
 bool isSameTypeWithTimeZones(const IDataType & lhs, const IDataType & rhs);
 
+/// Whether the `DateTime` and `DateTime64` types without an explicit time zone in `lhs` and in `rhs` have the same time zones,
+/// in the order of the type trees. Unlike `isSameTypeWithTimeZones`, the types can differ otherwise, e.g. in `Nullable` and
+/// `LowCardinality`, which do not change the order of the `DateTime` types in the tree.
+bool haveSameImplicitTimeZones(const IDataType & lhs, const IDataType & rhs);
+
 }
