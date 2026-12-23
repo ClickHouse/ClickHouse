@@ -4,10 +4,9 @@
 #include <Common/PODArray.h>
 
 #include <bit>
+#include <optional>
 
-#if defined(__aarch64__) && defined(__ARM_NEON)
-#    include <arm_neon.h>
-#endif
+#include <base/simd.h>
 
 /// Common helper methods for implementation of different columns.
 
@@ -63,51 +62,26 @@ void insertFromEitherFixedSize(
 /// Transform 64-byte mask to 64-bit mask
 inline UInt64 bytes64MaskToBits64Mask(const UInt8 * bytes64)
 {
-#if defined(__aarch64__) && defined(__ARM_NEON)
+#if CH_SIMD_ARM
     /// NEON has no instruction that extracts a bit per lane, so the mask is built by hand: each
     /// lane keeps its own bit of the result, and a pairwise-add tree folds the four groups into
     /// one register, leaving a single move out of the vector unit.
-    const uint8x16_t bitmask = {0x01, 0x02, 0x4, 0x8, 0x10, 0x20, 0x40, 0x80, 0x01, 0x02, 0x4, 0x8, 0x10, 0x20, 0x40, 0x80};
-    const auto * src = reinterpret_cast<const unsigned char *>(bytes64);
-    const uint8x16_t p0 = vceqzq_u8(vld1q_u8(src));
-    const uint8x16_t p1 = vceqzq_u8(vld1q_u8(src + 16));
-    const uint8x16_t p2 = vceqzq_u8(vld1q_u8(src + 32));
-    const uint8x16_t p3 = vceqzq_u8(vld1q_u8(src + 48));
-    uint8x16_t t0 = vandq_u8(p0, bitmask);
-    uint8x16_t t1 = vandq_u8(p1, bitmask);
-    uint8x16_t t2 = vandq_u8(p2, bitmask);
-    uint8x16_t t3 = vandq_u8(p3, bitmask);
-    uint8x16_t sum0 = vpaddq_u8(t0, t1);
-    uint8x16_t sum1 = vpaddq_u8(t2, t3);
-    sum0 = vpaddq_u8(sum0, sum1);
-    sum0 = vpaddq_u8(sum0, sum0);
-    return ~vgetq_lane_u64(vreinterpretq_u64_u8(sum0), 0);
+    const UInt8x16 bitmask = {0x01, 0x02, 0x4, 0x8, 0x10, 0x20, 0x40, 0x80, 0x01, 0x02, 0x4, 0x8, 0x10, 0x20, 0x40, 0x80};
+    const UInt8x16 t0 = simdEqualZero(simdLoad16(bytes64)) & bitmask;
+    const UInt8x16 t1 = simdEqualZero(simdLoad16(bytes64 + 16)) & bitmask;
+    const UInt8x16 t2 = simdEqualZero(simdLoad16(bytes64 + 32)) & bitmask;
+    const UInt8x16 t3 = simdEqualZero(simdLoad16(bytes64 + 48)) & bitmask;
+    UInt8x16 sum0 = simdPairwiseAdd(t0, t1);
+    const UInt8x16 sum1 = simdPairwiseAdd(t2, t3);
+    sum0 = simdPairwiseAdd(sum0, sum1);
+    sum0 = simdPairwiseAdd(sum0, sum0);
+    return ~simdLow64(sum0);
 #else
-    if constexpr (std::endian::native == std::endian::little)
-    {
-        /// Compiles to `vpcmpeqb` plus `vpmovmskb` at `x86-64-v3`, and to a single `vptestmb`
-        /// plus `kmovq` at `x86-64-v4`.
-        using ByteVector = UInt8 __attribute__((ext_vector_type(64)));
-        using BitMask = bool __attribute__((ext_vector_type(64)));
-        static_assert(sizeof(BitMask) == sizeof(UInt64), "A lane of `BitMask` must be one bit");
-
-        ByteVector bytes;
-        __builtin_memcpy(&bytes, bytes64, sizeof(bytes));
-
-        /// Converting to `bool` lanes is `!= 0`; a comparison would depend on `-faltivec-src-compat` on PowerPC.
-        const BitMask mask = __builtin_convertvector(bytes, BitMask);
-
-        return std::bit_cast<UInt64>(mask);
-    }
-    else
-    {
-        /// A bitcast of a vector of bits to an integer follows the endianness of the target, so on
-        /// a big-endian machine the branch above puts the first byte in the most significant bit.
-        UInt64 res = 0;
-        for (size_t i = 0; i < 64; ++i)
-            res |= static_cast<UInt64>(0 == bytes64[i]) << i;
-        return ~res;
-    }
+    /// Compiles to `vpcmpeqb` plus `vpmovmskb` at `x86-64-v3`, and to a single `vptestmb`
+    /// plus `kmovq` at `x86-64-v4`.
+    UInt8x64 bytes;
+    SIMD::load(bytes, bytes64);
+    return SIMD::bitMask<64>(SIMD::nonZero(bytes));
 #endif
 }
 
@@ -147,7 +121,7 @@ void filterArraysImplInPlace(
 namespace detail
 {
     template <typename T>
-    const PaddedPODArray<T> * getIndexesData(const IColumn & indexes);
+    std::optional<PaddedSpan<const T>> getIndexesData(const IColumn & indexes);
 }
 
 /// Check limit <= indexes->size() and call column.indexImpl(const PaddedPodArray<Type> & indexes, UInt64 limit).
@@ -160,13 +134,13 @@ ColumnPtr selectIndexImpl(const Column & column, const IColumn & indexes, size_t
     if (indexes.size() < limit)
         throwIndexesSizeTooSmall(indexes.size(), limit);
 
-    if (const auto * data_uint8 = detail::getIndexesData<UInt8>(indexes))
+    if (const auto data_uint8 = detail::getIndexesData<UInt8>(indexes))
         return column.template indexImpl<UInt8>(*data_uint8, limit);
-    if (const auto * data_uint16 = detail::getIndexesData<UInt16>(indexes))
+    if (const auto data_uint16 = detail::getIndexesData<UInt16>(indexes))
         return column.template indexImpl<UInt16>(*data_uint16, limit);
-    if (const auto * data_uint32 = detail::getIndexesData<UInt32>(indexes))
+    if (const auto data_uint32 = detail::getIndexesData<UInt32>(indexes))
         return column.template indexImpl<UInt32>(*data_uint32, limit);
-    if (const auto * data_uint64 = detail::getIndexesData<UInt64>(indexes))
+    if (const auto data_uint64 = detail::getIndexesData<UInt64>(indexes))
         return column.template indexImpl<UInt64>(*data_uint64, limit);
 
     throwUnsupportedIndexesColumnType(indexes.getName());

@@ -78,7 +78,7 @@ TEST(ColumnDynamic, InsertFieldsIntegerWidening)
     ASSERT_EQ((*column)[1], Field(Int64(1944)));
 }
 
-static ColumnDynamic::MutablePtr getDynamicWithManyVariants(size_t num_variants, Field tuple_element = Field(42))
+static ColumnDynamic::MutablePtr getDynamicWithManyVariants(size_t num_variants, const Field & tuple_element = Field(42))
 {
     auto column = ColumnDynamic::create(254);
     for (size_t i = 0; i != num_variants; ++i)
