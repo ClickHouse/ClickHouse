@@ -20,6 +20,7 @@
 #include <IO/ReadHelpers.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/WriteHelpers.h>
+#include <Common/DateLUTImpl.h>
 #include <Common/Exception.h>
 
 #include <rapidjson/document.h>
