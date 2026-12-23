@@ -14,6 +14,11 @@ WITH materialize((reinterpret(unhex('02'), 'Bool'), toUInt8(1))) AS t
 SELECT t = (2, 1) OR t = (3, 1) OR t = (4, 1), t != (2, 1) AND t != (3, 1) AND t != (4, 1);
 WITH reinterpret(unhex('02'), 'SimpleAggregateFunction(any, Bool)') AS b, materialize(toUInt8(2)) AS x
 SELECT x = b OR x = 3 OR x = 4, x != b AND x != 3 AND x != 4;
+WITH materialize((toUInt8(1), reinterpret(unhex('02'), 'Bool'))) AS t
+SELECT t = (1, 2) OR t = (1, 3) OR t = (1, true), t != (1, 2) AND t != (1, 3) AND t != (1, true);
+WITH (reinterpret(unhex('02'), 'Bool'), toUInt8(1)) AS c, materialize((toUInt8(2), toUInt8(1))) AS x
+SELECT x = c OR x = (3, 1) OR x = (true, 1), x != c AND x != (3, 1) AND x != (true, 1);
+WITH materialize([reinterpret(unhex('02'), 'Bool')]) AS a SELECT a = [2] OR a = [3] OR a = [4], a != [2] AND a != [3] AND a != [4];
 
 SET optimize_min_equality_disjunction_chain_length = 100, optimize_min_inequality_conjunction_chain_length = 100;
 
@@ -26,7 +31,24 @@ WITH materialize((reinterpret(unhex('02'), 'Bool'), toUInt8(1))) AS t
 SELECT t = (2, 1) OR t = (3, 1) OR t = (4, 1), t != (2, 1) AND t != (3, 1) AND t != (4, 1);
 WITH reinterpret(unhex('02'), 'SimpleAggregateFunction(any, Bool)') AS b, materialize(toUInt8(2)) AS x
 SELECT x = b OR x = 3 OR x = 4, x != b AND x != 3 AND x != 4;
+WITH materialize((toUInt8(1), reinterpret(unhex('02'), 'Bool'))) AS t
+SELECT t = (1, 2) OR t = (1, 3) OR t = (1, true), t != (1, 2) AND t != (1, 3) AND t != (1, true);
+WITH (reinterpret(unhex('02'), 'Bool'), toUInt8(1)) AS c, materialize((toUInt8(2), toUInt8(1))) AS x
+SELECT x = c OR x = (3, 1) OR x = (true, 1), x != c AND x != (3, 1) AND x != (true, 1);
+WITH materialize([reinterpret(unhex('02'), 'Bool')]) AS a SELECT a = [2] OR a = [3] OR a = [4], a != [2] AND a != [3] AND a != [4];
 
 -- A string compared with a `Bool` is parsed with `bool_true_representation`, so the chain is kept.
 SET optimize_min_equality_disjunction_chain_length = 3, optimize_min_inequality_conjunction_chain_length = 3;
 WITH materialize(true) AS b SELECT b = '2' OR b = 3 OR b = 4, b != '2' AND b != 3 AND b != 4 SETTINGS bool_true_representation = '2';
+WITH materialize((true, toUInt8(1))) AS t
+SELECT t = ('2', 1) OR t = (3, 1) OR t = (4, 1), t != ('2', 1) AND t != (3, 1) AND t != (4, 1) SETTINGS bool_true_representation = '2';
+
+-- A chain on a tuple of `Bool` and `UInt8`, or with `Bool` constants, is still rewritten to `IN` and `NOT IN`.
+SELECT countIf(explain LIKE '%function_name: in,%') FROM (EXPLAIN QUERY TREE
+WITH materialize((toUInt8(1), true)) AS t SELECT t = (1, true) OR t = (2, false) OR t = (3, true));
+SELECT countIf(explain LIKE '%function_name: in,%') FROM (EXPLAIN QUERY TREE
+WITH materialize((toUInt8(1), toUInt8(1))) AS t SELECT t = (1, true) OR t = (2, false) OR t = (3, true));
+SELECT countIf(explain LIKE '%function_name: notIn,%') FROM (EXPLAIN QUERY TREE
+WITH materialize((toUInt8(1), true)) AS t SELECT t != (1, true) AND t != (2, false) AND t != (3, true));
+SELECT countIf(explain LIKE '%function_name: notIn,%') FROM (EXPLAIN QUERY TREE
+WITH materialize((toUInt8(1), toUInt8(1))) AS t SELECT t != (1, true) AND t != (2, false) AND t != (3, true));
