@@ -39,3 +39,12 @@ $CLICKHOUSE_LOCAL -q "
 " 2>&1
 
 $CLICKHOUSE_CLIENT -q "DROP TABLE t_excel_defaults"
+
+# D5 and E5 are empty in both workbooks. Neither enum contains the underlying integer default of zero.
+for file in "$CUR_DIR/data_excel/sample.xlsx" "$CUR_DIR/data_excel/sample.xls"; do
+    $CLICKHOUSE_LOCAL -q "
+        SELECT e8, toInt8(e8), e16, toInt16(e16)
+        FROM file('$file', auto, 'e8 Enum8(\\'a\\' = 1, \\'b\\' = 2), e16 Enum16(\\'x\\' = -300, \\'y\\' = 300)')
+        SETTINGS input_format_excel_range = 'D5:E5', input_format_excel_header = 0,
+                 input_format_excel_skip_empty_rows = 0, input_format_null_as_default = 1"
+done

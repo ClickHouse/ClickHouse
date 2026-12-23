@@ -994,7 +994,7 @@ bool insertCell(
                 "Cannot insert an empty cell into a column of non-Nullable type {}. "
                 "Enable the setting `input_format_null_as_default` to insert the default value instead",
                 type->getName());
-        column.insertDefault();
+        type->insertDefaultInto(column);
         return false;
     }
 
