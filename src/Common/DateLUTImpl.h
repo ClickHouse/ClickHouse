@@ -1337,7 +1337,7 @@ public:
 
         const LUTIndex i = toLUTIndex(v);
         /// That's effectively the year of thursday of current week.
-        return toYear(toLUTIndex(i + (4 - toDayOfWeek(i))));
+        return toYear(toLUTIndex(i + (4 - lut[i].day_of_week)));
     }
 
     /// ISO year begins with a monday of the week that is contained more than by half in the corresponding calendar year.
