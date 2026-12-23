@@ -443,7 +443,11 @@ void StorageMergeTreeTextIndex::checkAccess(const ContextPtr & context, const St
             "distributed query can execute it only as the initiating user: through a cluster with an interserver secret, "
             "or through `remote` with the credentials of that user");
 
-    context->checkAccess(AccessType::SELECT, source_storage_id, index.getColumnsRequiredForIndexCalc());
+    const auto source_metadata = source_table.getInMemoryMetadataPtr(context, false);
+    context->checkAccess(
+        AccessType::SELECT,
+        source_storage_id,
+        source_metadata->getColumns().getColumnNamesForSelectAccessCheck(index.getColumnsRequiredForIndexCalc(), context, source_storage_id));
 
     /// The index is built over all rows of a part, so it contains tokens of the rows a row policy hides,
     /// regardless of which columns the policy filters on. The policy cannot be applied to the dictionary.

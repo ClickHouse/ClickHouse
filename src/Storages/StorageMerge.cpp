@@ -1852,7 +1852,13 @@ StorageMerge::StorageListWithLocks ReadFromMerge::getSelectedTables(
                         if  (!granted_select_on_all_tables)
                         {
                             const auto columns_to_check = VirtualColumnUtils::filterVirtualColumns(all_column_names, storage_snapshot->metadata, VirtualsKind::All, VirtualsMaterializationPlace::All);
-                            access->checkAccess(AccessType::SELECT, iterator->databaseName(), iterator->name(), columns_to_check);
+                            const auto child_metadata = storage->getInMemoryMetadataPtr(query_context, false);
+                            access->checkAccess(
+                                AccessType::SELECT,
+                                iterator->databaseName(),
+                                iterator->name(),
+                                child_metadata->getColumns().getColumnNamesForSelectAccessCheck(
+                                    columns_to_check, query_context, StorageID(iterator->databaseName(), iterator->name())));
                         }
 
                         auto table_lock = storage->lockForShare(query_context->getCurrentQueryId(), settings[Setting::lock_acquire_timeout]);
@@ -2266,9 +2272,14 @@ bool StorageMerge::supportsTrivialCountOptimization(const StorageSnapshotPtr &, 
         if (!has_select_access)
         {
             const auto metadata = table->getInMemoryMetadataPtr(ctx, false);
-            for (const auto & column : metadata->getColumns())
+            const auto & columns = metadata->getColumns();
+            for (const auto & column : columns)
             {
-                if (access->isGranted(AccessType::SELECT, id.database_name, id.table_name, column.name))
+                if (access->isGranted(
+                        AccessType::SELECT,
+                        id.database_name,
+                        id.table_name,
+                        columns.getColumnNamesForSelectAccessCheck({column.name}, ctx, id).front()))
                 {
                     has_select_access = true;
                     break;

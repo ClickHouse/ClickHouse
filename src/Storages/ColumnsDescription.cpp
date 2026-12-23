@@ -24,7 +24,10 @@
 #include <IO/WriteBuffer.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/WriteHelpers.h>
+#include <Access/AccessRights.h>
+#include <Access/ContextAccess.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/StorageID.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/ExpressionAnalyzer.h>
 #include <Interpreters/FunctionNameNormalizer.h>
@@ -852,6 +855,75 @@ Names ColumnsDescription::getNamesOfPhysical() const
         if (col.default_desc.kind != ColumnDefaultKind::Alias && col.default_desc.kind != ColumnDefaultKind::Ephemeral)
             ret.emplace_back(col.name);
     return ret;
+}
+
+Names ColumnsDescription::getColumnNamesForSelectAccessCheck(
+    const Names & column_names, const ContextPtr & context, const StorageID & table_id) const
+{
+    Names result;
+    result.reserve(column_names.size());
+    NameSet seen;
+    std::shared_ptr<const AccessRights> access_rights;
+    String database;
+    String table;
+    auto init_access_rights = [&]
+    {
+        if (access_rights)
+            return;
+        access_rights = context->getAccess()->getAccessRightsWithImplicit();
+        database = table_id.hasDatabase() ? table_id.getDatabaseName() : context->getCurrentDatabase();
+        table = table_id.getTableName();
+    };
+    /// Whether `name` is granted and would be without a grant or revoke of its own.
+    auto is_granted_inherited = [&](const String & name)
+    {
+        return access_rights->isGranted(AccessType::SELECT, database, table, name)
+            && access_rights->isGrantedInherited(AccessType::SELECT, database, table, name);
+    };
+
+    for (const auto & name : column_names)
+    {
+        String name_to_check = name;
+
+        /// A `REVOKE` on a column applies to its subcolumns that have no grant or revoke of their own.
+        if (auto column = tryGetColumnOrSubcolumn(GetColumnsOptions::All, name); column && column->isSubcolumn())
+        {
+            init_access_rights();
+            auto name_in_storage = column->getNameInStorage();
+            if (is_granted_inherited(name) && !access_rights->isGranted(AccessType::SELECT, database, table, name_in_storage))
+                name_to_check = std::move(name_in_storage);
+        }
+
+        /// A `REVOKE` on the name of a flattened `Nested` structure applies to its columns that have no grant or revoke of their own.
+        if (auto nested_names = getFlattenedNestedNames(name_to_check); !nested_names.empty())
+        {
+            init_access_rights();
+            if (is_granted_inherited(name_to_check))
+            {
+                auto denied = std::ranges::find_if(
+                    nested_names,
+                    [&](const String & nested_name) { return !access_rights->isGranted(AccessType::SELECT, database, table, nested_name); });
+                if (denied != nested_names.end())
+                    name_to_check = std::move(*denied);
+            }
+        }
+
+        if (seen.insert(name_to_check).second)
+            result.push_back(std::move(name_to_check));
+    }
+
+    return result;
+}
+
+Names ColumnsDescription::getFlattenedNestedNames(const String & column_name) const
+{
+    Names result;
+    if (auto column = tryGetColumn(GetColumnsOptions(GetColumnsOptions::All), column_name); column && !isArray(column->type))
+        return result;
+    for (auto [nested_name, _] : Nested::getAllColumnAndSubcolumnPairs(column_name))
+        if (String name(nested_name); !tryGetColumn(GetColumnsOptions(GetColumnsOptions::All), name))
+            result.push_back(std::move(name));
+    return result;
 }
 
 std::optional<NameAndTypePair> ColumnsDescription::tryGetColumn(const GetColumnsOptions & options, const String & column_name) const
