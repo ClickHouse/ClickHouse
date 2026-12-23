@@ -1,5 +1,7 @@
 #pragma once
 
+#include <bit>
+
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesSamples.h>
 #include <DataTypes/DataTypeArray.h>
@@ -398,6 +400,50 @@ public:
         });
 
         offsets_to.push_back(offsets_to.back() + num_samples);
+    }
+
+    void insertResultIntoBatch(
+        size_t row_begin,
+        size_t row_end,
+        AggregateDataPtr * places,
+        size_t place_offset,
+        IColumn & to,
+        Arena * arena) const override
+    {
+        if (to.empty())
+        {
+            /// Reserved before any state is freed: allow one partition of overshoot beyond the adaptive merge target of 4 MiB.
+            static constexpr size_t max_samples = (8 << 20) / (sizeof(TimestampType) + sizeof(ValueType));
+            size_t num_samples = 0;
+            for (size_t i = row_begin; i < row_end; ++i)
+            {
+                const auto size = data(places[i] + place_offset).sizeIfSorted();
+                if (!size || *size > max_samples - num_samples)
+                    return Base::insertResultIntoBatch(row_begin, row_end, places, place_offset, to, arena);
+                num_samples += *size;
+            }
+
+            /// Pays off only when power-of-two growth leaves plenty of slack; both element widths are powers of two.
+            if (std::bit_ceil(num_samples) < num_samples + num_samples / 2)
+                return Base::insertResultIntoBatch(row_begin, row_end, places, place_offset, to, arena);
+
+            try
+            {
+                auto & tuple = typeid_cast<ColumnTuple &>(typeid_cast<ColumnArray &>(to).getData());
+                if (tuple.tupleSize() == 2)
+                {
+                    typeid_cast<TimestampColumnType &>(tuple.getColumn(0)).getData().reserve_exact(num_samples);
+                    typeid_cast<ValueColumnType &>(tuple.getColumn(1)).getData().reserve_exact(num_samples);
+                }
+            }
+            catch (...)
+            {
+                Base::destroyBatch(row_begin, row_end, places, place_offset);
+                throw;
+            }
+        }
+
+        Base::insertResultIntoBatch(row_begin, row_end, places, place_offset, to, arena);
     }
 
 private:

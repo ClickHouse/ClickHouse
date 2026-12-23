@@ -5,6 +5,8 @@
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/JoinStepLogical.h>
+#include <Processors/QueryPlan/LimitStep.h>
+#include <Processors/QueryPlan/SortingStep.h>
 #include <Common/typeid_cast.h>
 
 #include <ranges>
@@ -229,6 +231,14 @@ bool canEnterStep(const QueryPlan::Node & node)
     if (typeid_cast<const BuildRuntimeFilterStep *>(step))
         return node.children.size() == 1;
 
+    /// a sort and a limit with ties pass their columns through, the limit above the subtree bounds the rows
+    if (typeid_cast<const SortingStep *>(step))
+        return node.children.size() == 1;
+
+    /// a plain limit stays a source: it bounds its own rows, so lazy materialization starts from it for what is below
+    if (const auto * limit_step = typeid_cast<const LimitStep *>(step))
+        return node.children.size() == 1 && limit_step->withTies();
+
     /// A join reads a prepared storage, as a direct join does, from a lookup that has to stay its immediate child, which a
     /// step added above the lookup - a copy of a carried column - would not be. Such a join is a source as a whole.
     if (const auto * join_step = typeid_cast<const JoinStepLogical *>(step))
@@ -452,6 +462,20 @@ std::optional<Built> tryBuildFromStep(QueryPlan::Node & node, VectorWithMemoryTr
             return {};
 
         built.dag.step_read_nodes.push_back(*key_it);
+        return finish(built, outputs);
+    }
+
+    if (typeid_cast<SortingStep *>(step) || typeid_cast<LimitStep *>(step))
+    {
+        auto built = std::move(children.front());
+
+        /// the step outputs its input, the columns it does not let go are the ones it reads
+        const auto outputs = built.dag.getOutputs();
+        const auto unneeded = step->getUnneededColumns({std::from_range, std::views::iota(size_t(0), outputs.size())}).front();
+        for (size_t position = 0; position < outputs.size(); ++position)
+            if (!std::ranges::binary_search(unneeded, position))
+                built.dag.step_read_nodes.push_back(outputs[position]);
+
         return finish(built, outputs);
     }
 
