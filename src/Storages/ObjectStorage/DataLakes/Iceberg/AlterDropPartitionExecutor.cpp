@@ -615,7 +615,7 @@ AlterDropPartitionExecutor::ManifestListWriteResult AlterDropPartitionExecutor::
             DataManifestsRewriter::UnrewritableManifests::Refuse);
         rewriter->collect(
             partially_matched,
-            [&](const IcebergPathFromMetadata & path) { return plan.target_file_paths.contains(components.path_resolver.resolve(path)); });
+            [&](const IcebergPathFromMetadata & path) { return plan.target_file_paths.contains(path.serialize()); });
 
         if (rewriter->hasEncryptedDataFiles())
             throw Exception(
