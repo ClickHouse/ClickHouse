@@ -71,7 +71,7 @@ $CLICKHOUSE_LOCAL -q "
 
 # Without an alias the column of the view or the projection is named after the old function name, which the restored `SELECT`
 # no longer produces, also when the column comes from a subquery or a matcher. A column of a projection keeps that name
-# even with an alias. A call renamed to or from the name of a lambda or of its argument would call another function.
+# even with an alias. A call renamed to or from the name of a lambda or of a lambda argument would call another function.
 for table in mv mv_nested mv_apply mv_lambda mv_lambda_arg pts_proj pts_proj_key pts_proj_alias pts_proj_with; do
     $CLICKHOUSE_LOCAL -q "RESTORE TABLE ${table} FROM File('${dir}/backup/') FORMAT Null" "${local_args[@]}" 2>&1 \
         | grep -o -m1 'CANNOT_RESTORE_TABLE'

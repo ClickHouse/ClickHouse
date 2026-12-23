@@ -282,8 +282,8 @@ static void collectCallsAndAliases(const IAST & ast, std::unordered_map<String, 
 }
 
 /// Whether normalizing the function names renames a call to or from an alias or a lambda argument, such as `readWKBPoint(wkb)`
-/// in `WITH x -> x AS readWKBPoint` or in `readWKBPoint -> readWKBPoint(wkb)`: a call is resolved to a lambda with an alias
-/// of its name, or passed as an argument of its name, before a function.
+/// in `WITH x -> x AS readWKBPoint` or in `readWKBPoint -> readWKBPoint(wkb)`: a call is resolved, before a function, to a lambda
+/// with an alias of its name or to a lambda passed as an argument of that name.
 /// A call is renamed only from a name that is not canonical to a canonical one, so the number of calls of the alias changes.
 static bool normalizationRenamesCallOfAlias(const IAST & ast)
 {
@@ -317,7 +317,7 @@ bool compareRestoredTableDef(const IAST & restored_table_create_query, const IAS
 
     /// A backup of an older version can keep a function name that `RESTORE` now normalizes when it creates the table.
     /// It is not when that renames a column of a view or a projection, which then would not match the stored columns,
-    /// or a call to or from an alias, which then would call another function.
+    /// or a call to or from an alias or a lambda argument, which then would call another function.
     if (!normalizationRenamesSelectColumns(create_query_from_backup) && !normalizationRenamesCallOfAlias(create_query_from_backup))
     {
         FunctionNameNormalizer::visit(query1.get());
