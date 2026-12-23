@@ -14,6 +14,7 @@ namespace ErrorCodes
 }
 
 class Credentials;
+class ScramSHA256Credentials;
 class ExternalAuthenticators;
 class OneTimePasswordUsageTracker;
 class SettingsChanges;
@@ -74,6 +75,10 @@ struct Authentication
       * lifetime of another method.
       */
     static bool scramProofCannotEnforce(const AuthenticationData & authentication_method, const String & salt);
+
+    /// The SCRAM-SHA-256 server-final-message (`v=<ServerSignature>`) for `credentials`, which `authentication_method`
+    /// has accepted.
+    static String computeScramServerFinalMessage(const ScramSHA256Credentials & credentials, const AuthenticationData & authentication_method);
 
     /// Whether this authentication method accepts an empty password, judged by its password hash or by the absence of a password,
     /// with the same checks as a login. Ignores `VALID UNTIL`. Methods verified by an external system (LDAP, HTTP, Kerberos, JWT)

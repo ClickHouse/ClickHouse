@@ -78,6 +78,9 @@ public:
     /// Returns the ID of the authenticated user, or `std::nullopt` before the authentication.
     std::optional<UUID> getUserID() const { return user_id; }
 
+    /// The authentication method the user logged in with, set by `authenticate`.
+    const AuthenticationData & getUserAuthenticatedWith() const { return user_authenticated_with; }
+
     /// Modify the session's ClientInfo.
     void setClientInfo(const ClientInfo & client_info);
     void setClientName(const String & client_name);

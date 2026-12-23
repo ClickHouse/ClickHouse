@@ -709,6 +709,35 @@ public:
     }
 };
 
+class AuthenticationSASLFinal : public Messaging::BackendMessage
+{
+public:
+    String data;
+
+    explicit AuthenticationSASLFinal(const String & data_)
+        : data(data_)
+    {
+    }
+
+    void serialize(WriteBuffer & out) const override
+    {
+        out.write('R');
+        writeBinaryBigEndian(size(), out);
+        writeBinaryBigEndian(static_cast<Int32>(12), out);
+        out.write(data.data(), data.size());
+    }
+
+    [[nodiscard]] Int32 size() const override
+    {
+        return 4 + 4 + static_cast<Int32>(data.size());
+    }
+
+    [[nodiscard]] MessageType getMessageType() const override
+    {
+        return MessageType::AUTHENTICATION_SASL_FINAL;
+    }
+};
+
 class SASLResponse : public Messaging::FrontMessage
 {
 public:
@@ -2016,6 +2045,7 @@ public:
      * - Messaging::AuthenticationSASL: Initial SASL authentication request.
      * - Messaging::AuthenticationSASLContinue:  SASL continue message.
      * - Messaging::SASLResponse: Generic SASL response from the server.
+     * - Messaging::AuthenticationSASLFinal: the server signature, after a successful login.
      *
      * **SCRAM-SHA-256 Message Formats:**
      *
@@ -2032,6 +2062,8 @@ public:
      *    - c: Attribute for channel binding data (often empty).
      *    - r: Attribute for the combined client and server nonces.
      *    - p: Attribute for the client's computed proof.
+     *
+     *  - **Server Final Message:** v=<server_signature>
      *
      * The function retrieves the salt from the user's authentication methods.
      * It then computes the client proof and uses it to authenticate the session.
@@ -2053,6 +2085,8 @@ public:
         const auto result = exchange(scram_salt.salt, mt);
         auto credentials = ScramSHA256Credentials(user_name, result.proof, result.auth_message, num_iterations, scram_salt.salt);
         session.authenticate(credentials, address);
+        mt.send(Messaging::AuthenticationSASLFinal(
+            Authentication::computeScramServerFinalMessage(credentials, session.getUserAuthenticatedWith())));
     }
 
     /// The exchange for a name that cannot log in with SCRAM, so that its messages are the same as for a user that can.
