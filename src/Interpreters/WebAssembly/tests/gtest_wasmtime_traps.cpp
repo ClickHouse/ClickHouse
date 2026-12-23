@@ -3,9 +3,24 @@
 #if USE_WASMTIME
 
 #include <Common/Exception.h>
+#include <Common/SignalHandlers.h>
 #include <Interpreters/WebAssembly/WasmTimeRuntime.h>
 
+#include <base/defines.h>
+
 #include <gtest/gtest.h>
+
+#include <csignal>
+#include <cstdlib>
+#include <cstring>
+#include <functional>
+#include <iostream>
+#include <string_view>
+#include <thread>
+
+#include <poll.h>
+#include <sys/mman.h>
+#include <unistd.h>
 
 using namespace DB;
 using namespace DB::WebAssembly;
@@ -49,17 +64,9 @@ void expectWasmError(const std::function<void()> & call)
     }
 }
 
-}
-
-/// A guest fault is a query error under both ways of catching it: explicit bounds checks in the
-/// generated code, or guard pages and the signal handlers of the engine.
-class WasmTimeTraps : public ::testing::TestWithParam<bool>
+void checkGuestFaultsAreErrors(bool signals_based_traps)
 {
-};
-
-TEST_P(WasmTimeTraps, GuestFaultsAreErrors)
-{
-    WasmTimeRuntime engine(/* signals_based_traps */ GetParam());
+    WasmTimeRuntime engine(/* signals_based_traps */ signals_based_traps);
     const std::string_view code(reinterpret_cast<const char *>(faulting_module), sizeof(faulting_module));
     auto module = engine.compileModule("faulting", code, FuelMode::Disabled);
 
@@ -79,6 +86,85 @@ TEST_P(WasmTimeTraps, GuestFaultsAreErrors)
     EXPECT_EQ(compartment->invoke<uint32_t>("load", {page_size - 4}, StopToken{}), 1u);
 }
 
+#if defined(OS_LINUX)
+
+/// A failed gtest assertion in the child would not reach the parent, which sees only the exit code.
+void require(bool condition, std::string_view what)
+{
+    if (!condition)
+    {
+        std::cerr << "failed: " << what << '\n';
+        std::_Exit(1);
+    }
+}
+
+bool waitForFaultRecord(int timeout_ms)
+{
+    pollfd descriptor{.fd = HandledSignals::instance().signal_pipe.fds_rw[0], .events = POLLIN, .revents = 0};
+    return ::poll(&descriptor, 1, timeout_ms) == 1;
+}
+
+[[noreturn]] void checkTrapsWithServerSignalHandlers()
+{
+    /// The order of the server: its own handlers first, the engine installs its handlers over them.
+    HandledSignals::instance().setupCommonDeadlySignalHandlers();
+
+    checkGuestFaultsAreErrors(/* signals_based_traps */ true);
+    require(!::testing::Test::HasFailure(), "guest faults are errors");
+    require(!waitForFaultRecord(/* timeout_ms */ 0), "guest faults are not reported as crashes");
+    require(!isCrashed(), "guest faults do not mark the server as crashed");
+
+    void * inaccessible = mmap(nullptr, page_size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    require(inaccessible != MAP_FAILED, "mapping the inaccessible page");
+
+    /// The handler of the server does not return from a fault, so another thread checks its report.
+    std::thread listener([inaccessible]
+    {
+        require(waitForFaultRecord(/* timeout_ms */ 60000), "a host fault is reported");
+
+        char report[signal_pipe_buf_size];
+        const ssize_t size = ::read(HandledSignals::instance().signal_pipe.fds_rw[0], report, sizeof(report));
+        int sig = 0;
+        siginfo_t info{};
+        require(size >= static_cast<ssize_t>(sizeof(sig) + sizeof(info)), "the report is complete");
+        memcpy(&sig, report, sizeof(sig));
+        memcpy(&info, report + sizeof(sig), sizeof(info));
+        require(sig == SIGSEGV, "the report is about SIGSEGV");
+        require(info.si_addr == inaccessible, "the report has the address of the host fault");
+        std::_Exit(0);
+    });
+
+    *static_cast<volatile char *>(inaccessible) = 1;
+    require(false, "a host fault does not return");
+    std::_Exit(1);
+}
+
+#endif
+
+}
+
+/// A guest fault is a query error under both ways of catching it: explicit bounds checks in the
+/// generated code, or guard pages and the signal handlers of the engine.
+class WasmTimeTraps : public ::testing::TestWithParam<bool>
+{
+};
+
+TEST_P(WasmTimeTraps, GuestFaultsAreErrors)
+{
+    checkGuestFaultsAreErrors(GetParam());
+}
+
 INSTANTIATE_TEST_SUITE_P(SignalsBasedTraps, WasmTimeTraps, ::testing::Bool());
+
+#if defined(OS_LINUX)
+/// The engine takes only the faults of the guest, everything else still reaches the handlers of the server.
+/// Runs in a child process: it installs the real handlers, which must not survive into the rest of
+/// the test binary.
+TEST(WasmTimeTrapsDeathTest, CoexistWithServerSignalHandlers)
+{
+    ::testing::FLAGS_gtest_death_test_style = "threadsafe";
+    EXPECT_EXIT(checkTrapsWithServerSignalHandlers(), ::testing::ExitedWithCode(0), ".*");
+}
+#endif
 
 #endif
