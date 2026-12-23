@@ -265,12 +265,11 @@ bool MCAPBlockInputFormat::canHaveRows(const Hyperrectangle & ranges) const
     return key_condition->checkInHyperrectangle(ranges, key_types).can_be_true;
 }
 
-/// The statistics of some writers count only the channels and schemas that have messages, so the summary section can have more of them.
+/// Whether the summary section has the index of every chunk, and the channel with its schema of every message.
 static bool hasAllChunksAndChannels(const MCAPSummary & summary)
 {
     const auto & statistics = summary.statistics;
-    if (!statistics || statistics->chunk_count != summary.chunks.size() || statistics->channel_count > summary.channels.size()
-        || statistics->schema_count > summary.schemas.size())
+    if (!statistics || statistics->chunk_count != summary.chunks.size())
         return false;
 
     UnorderedSetWithMemoryTracking<UInt16> schema_ids;
@@ -281,6 +280,12 @@ static bool hasAllChunksAndChannels(const MCAPSummary & summary)
     for (const auto & channel : summary.channels)
         if (channel.schema_id == 0 || schema_ids.contains(channel.schema_id))
             channel_ids.insert(channel.id);
+
+    /// Without the number of messages of each channel it is not known which channels have messages, so all of them are needed.
+    /// With it, the statistics of some writers count only the channels that have messages, and the summary section has more.
+    if (statistics->channel_message_counts.empty()
+        && (statistics->channel_count != channel_ids.size() || statistics->schema_count != schema_ids.size()))
+        return false;
 
     for (const auto & [channel_id, num_messages] : statistics->channel_message_counts)
         if (num_messages != 0 && !channel_ids.contains(channel_id))

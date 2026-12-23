@@ -47,6 +47,12 @@ chunks read	7	pruned	0
 chunks read	2	pruned	5
 [('/imu',12),('/pose',13),('/log',14),('/imu',15),('/pose',16),('/log',17)]
 chunks read	7	pruned	0
+=== the channel without messages is defined again after the chunk with its schema, which is skipped ===
+--- log_time >= '2026-01-01 00:00:00.012' AND log_time < '2026-01-01 00:00:00.018' ---
+[('/imu',12),('/pose',13),('/log',14),('/imu',15),('/pose',16),('/log',17)]
+chunks read	2	pruned	5
+[('/imu',12),('/pose',13),('/log',14),('/imu',15),('/pose',16),('/log',17)]
+chunks read	7	pruned	0
 === other types of the columns: the condition on the time is not used ===
 --- topic = '/pose' AND log_time < '2026-01-01 00:00:00.006' ---
 [('/pose',1),('/pose',4)]

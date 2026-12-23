@@ -23,6 +23,9 @@ because the tests do not have that library.
 - `unused_schema.mcap` — `unused_channel.mcap` without the schema of the
   channel that has no messages in the summary section. The data section still
   has it.
+- `repeated_channel.mcap` — `unused_schema.mcap` with the Channel record of the
+  channel without messages once more, outside of chunks at the end of the data
+  section. Its schema is only in the first chunk.
 - `ros2.mcap` — ROS 2 messages written by the reference encoder
   (`mcap-ros2-support`). The type of the channel `/sample` has every kind of
   field: nested messages, strings, arrays of a fixed and of a variable size, a
@@ -31,6 +34,8 @@ because the tests do not have that library.
 - `protobuf.mcap` — Protobuf messages written by the reference encoder
   (`mcap-protobuf-support`), with an enum, a nested message, repeated fields, a
   map, a `oneof`, an optional field and a `bytes` field of 5000 bytes.
+- `protobuf_maps.mcap` — one empty Protobuf message of a schema with 600
+  message types, each with a map whose values have the next type.
 - `other_encodings.mcap` — one message in each of the channels that the format
   does not decode (`wstring`, `ros2idl`, XCDR2, ROS 1, a JSON array), a CDR
   message in big endian and a JSON object.

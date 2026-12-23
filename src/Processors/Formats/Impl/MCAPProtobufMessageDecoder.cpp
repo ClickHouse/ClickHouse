@@ -156,8 +156,9 @@ private:
                     continue;
 
                 /// The prototype of the type of a repeated field or of a field of a `oneof` is made later, and it starts its own chain.
+                /// A map is not such a field. The library makes the prototypes of its entry and of its value at once.
                 const auto * type = field->message_type();
-                if (field->is_repeated() || field->real_containing_oneof())
+                if ((field->is_repeated() && !field->is_map()) || field->real_containing_oneof())
                 {
                     starts.push_back(type);
                     continue;

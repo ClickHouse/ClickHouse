@@ -38,6 +38,9 @@ check "file('$DATA_DIR/unused_channel.mcap', MCAP)" "log_time >= '2026-01-01 00:
 echo "=== the summary section has no schema of the channel without messages ==="
 check "file('$DATA_DIR/unused_schema.mcap', MCAP)" "log_time >= '2026-01-01 00:00:00.012' AND log_time < '2026-01-01 00:00:00.018'"
 
+echo "=== the channel without messages is defined again after the chunk with its schema, which is skipped ==="
+check "file('$DATA_DIR/repeated_channel.mcap', MCAP)" "log_time >= '2026-01-01 00:00:00.012' AND log_time < '2026-01-01 00:00:00.018'"
+
 echo "=== other types of the columns: the condition on the time is not used ==="
 check "file('$DATA_DIR/zstd.mcap', MCAP, 'topic String, log_time DateTime64(3, \'UTC\')')" "topic = '/pose' AND log_time < '2026-01-01 00:00:00.006'"
 

@@ -99,6 +99,19 @@ while record < len(data) - 37:
 footer = struct.pack("<BQQQI", 0x02, 20, summary_start, 0, 0)
 (out / "unused_schema.mcap").write_bytes(data[:summary_start] + b"".join(records) + footer + data[-8:])
 
+# The same file with the Channel record of the channel that has no messages once more, outside of chunks at the end of the
+# data section. The schema of the channel is only in the first chunk.
+data = (out / "unused_schema.mcap").read_bytes()
+summary_start = struct.unpack_from("<Q", data, len(data) - 28)[0]
+record = summary_start
+while not (data[record] == 0x04 and struct.unpack_from("<H", data, record + 9)[0] == 4):
+    record += 9 + struct.unpack_from("<Q", data, record + 1)[0]
+channel = data[record : record + 9 + struct.unpack_from("<Q", data, record + 1)[0]]
+# The Data End record is 13 bytes before the summary section. Its checksum of the data section becomes zero, which means none.
+data_end = struct.pack("<BQI", 0x0F, 4, 0)
+footer = struct.pack("<BQQQI", 0x02, 20, summary_start + len(channel), 0, 0)
+(out / "repeated_channel.mcap").write_bytes(data[: summary_start - 13] + channel + data_end + data[summary_start:-37] + footer + data[-8:])
+
 # One byte of a message is changed, so the checksum of its chunk does not match.
 data = (out / "uncompressed.mcap").read_bytes()
 assert data.count(b"step 2\"") == 1
@@ -264,4 +277,24 @@ with open(out / "protobuf.mcap", "wb") as f:
         elif i == 2:
             message.code = 5
         writer.write_message("/sample", message, log_time=START + i * 1_000_000, publish_time=START + i * 1_000_000, sequence=i)
+    writer.finish()
+
+# A chain of message types through maps. The message is empty.
+proto = descriptor_pb2.FileDescriptorProto(name="test/maps.proto", package="maps", syntax="proto3")
+NUM_TYPES = 600
+for i in range(NUM_TYPES):
+    message = proto.message_type.add(name=f"M{i}")
+    if i + 1 < NUM_TYPES:
+        add_field(message, "next", 1, F.TYPE_MESSAGE, F.LABEL_REPEATED, f".maps.M{i}.NextEntry")
+        entry = message.nested_type.add(name="NextEntry")
+        entry.options.map_entry = True
+        add_field(entry, "key", 1, F.TYPE_STRING)
+        add_field(entry, "value", 2, F.TYPE_MESSAGE, type_name=f".maps.M{i + 1}")
+
+with open(out / "protobuf_maps.mcap", "wb") as f:
+    # The schema is large, so it is only in the compressed chunk.
+    writer = Writer(f, compression=CompressionType.ZSTD, repeat_schemas=False)
+    writer.start(profile="", library="clickhouse-test")
+    schema = writer.register_schema("maps.M0", "protobuf", descriptor_pb2.FileDescriptorSet(file=[proto]).SerializeToString())
+    writer.add_message(writer.register_channel("/maps", "protobuf", schema), START, b"", START, 0)
     writer.finish()

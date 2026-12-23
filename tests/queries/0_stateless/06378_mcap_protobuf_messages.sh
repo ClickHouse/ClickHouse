@@ -44,3 +44,5 @@ $CLICKHOUSE_LOCAL -q "
         mcapRecord(2, repeat(char(0), 20)),
         magic)) FORMAT Null" 2>&1 | grep -o -m1 'TOO_DEEP_RECURSION'
 
+echo "=== a chain of message types through maps that is too long ==="
+$CLICKHOUSE_LOCAL -q "SELECT message FROM file('$DATA_DIR/protobuf_maps.mcap', MCAP) FORMAT Null" 2>&1 | grep -o -m1 'TOO_DEEP_RECURSION'

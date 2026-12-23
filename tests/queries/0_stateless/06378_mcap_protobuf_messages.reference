@@ -12,3 +12,5 @@
 2	5000
 === a chain of message types of a schema that is too long ===
 TOO_DEEP_RECURSION
+=== a chain of message types through maps that is too long ===
+TOO_DEEP_RECURSION

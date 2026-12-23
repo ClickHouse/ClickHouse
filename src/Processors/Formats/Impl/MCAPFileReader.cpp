@@ -147,8 +147,14 @@ void MCAPFileReader::addChannel(MCAPChannel channel)
         return;
 
     if (findIndex(schema_index_by_id, channel.schema_id) == unknown_id)
+    {
+        /// With skipped chunks the schema can be in one of them. The summary section has the schemas of all the channels
+        /// that have messages, so this channel has none.
+        if (seekable_in)
+            return;
         throw Exception(ErrorCodes::INCORRECT_DATA,
             "MCAP channel {} refers to the schema {}, which is not defined before it", channel.id, channel.schema_id);
+    }
 
     channels.push_back(std::move(channel));
     setIndex(channel_index_by_id, channels.back().id, channels.size() - 1);
@@ -157,14 +163,12 @@ void MCAPFileReader::addChannel(MCAPChannel channel)
 void MCAPFileReader::skipRanges(
     SeekableReadBuffer & seekable_in_, const MCAPSummary & summary, MCAPRanges ranges, MCAPRanges message_indexes)
 {
+    seekable_in = &seekable_in_;
     for (const auto & schema : summary.schemas)
         addSchema(schema);
-    /// The summary section can lack the schema of a channel that has no messages. Such a channel is not needed.
     for (const auto & channel : summary.channels)
-        if (findIndex(schema_index_by_id, channel.schema_id) != unknown_id)
-            addChannel(channel);
+        addChannel(channel);
 
-    seekable_in = &seekable_in_;
     skipped_ranges = std::move(ranges);
     message_index_ranges = std::move(message_indexes);
     data_end = summary.data_end;
