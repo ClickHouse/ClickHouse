@@ -47,7 +47,7 @@ public:
     {
         /// The parts a staged bitmap was written for
         std::vector<MergeTreePartInfo> targets;
-        /// The bitmaps this write copied in rather than wrote (`DeleteBitmapStore::selectCarriedBitmaps`)
+        /// The bitmaps this write carried from its sources (`DeleteBitmapStore::selectCarriedBitmaps`)
         std::vector<DeleteBitmapStore::BitmapLink> carried;
 
         /// `targets` plus the targets of `carried`
