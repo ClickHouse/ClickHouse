@@ -74,7 +74,7 @@ const DataTypePtr & ColumnDynamic::getSharedVariantDataType()
 ColumnDynamic::ColumnDynamic(size_t max_dynamic_types_) : max_dynamic_types(max_dynamic_types_), global_max_dynamic_types(max_dynamic_types)
 {
     /// Create Variant with shared variant.
-    setVariantType(std::make_shared<DataTypeVariant>(DataTypes{getSharedVariantDataType()}));
+    setVariantType(make_intrusive<DataTypeVariant>(DataTypes{getSharedVariantDataType()}));
 }
 
 ColumnDynamic::ColumnDynamic(
@@ -136,14 +136,19 @@ void ColumnDynamic::createVariantInfo(const DataTypePtr & variant_type)
     variant_info.variant_names.reserve(variants.size());
     variant_info.variant_name_to_discriminator.clear();
     variant_info.variant_name_to_discriminator.reserve(variants.size());
+    variant_info.variant_serializations.clear();
+    variant_info.variant_serializations.reserve(variants.size());
     for (ColumnVariant::Discriminator discr = 0; discr != variants.size(); ++discr)
     {
         const auto & variant_name = variant_info.variant_names.emplace_back(variants[discr]->getName());
         variant_info.variant_name_to_discriminator[variant_name] = discr;
+        variant_info.variant_serializations.push_back(variants[discr]->getDefaultSerialization());
     }
 
-    if (!variant_info.variant_name_to_discriminator.contains(getSharedVariantTypeName()))
+    auto shared_variant_it = variant_info.variant_name_to_discriminator.find(getSharedVariantTypeName());
+    if (shared_variant_it == variant_info.variant_name_to_discriminator.end())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Variant in Dynamic column doesn't contain shared variant");
+    variant_info.shared_variant_discriminator = shared_variant_it->second;
 }
 
 bool ColumnDynamic::addNewVariant(const DataTypePtr & new_variant, const String & new_variant_name)
@@ -165,7 +170,7 @@ bool ColumnDynamic::addNewVariant(const DataTypePtr & new_variant, const String 
     const DataTypes & current_variants = assert_cast<const DataTypeVariant &>(*variant_info.variant_type).getVariants();
     DataTypes all_variants = current_variants;
     all_variants.push_back(new_variant);
-    auto new_variant_type = std::make_shared<DataTypeVariant>(all_variants);
+    auto new_variant_type = make_intrusive<DataTypeVariant>(all_variants);
     updateVariantInfoAndExpandVariantColumn(new_variant_type);
     return true;
 }
@@ -243,7 +248,7 @@ VectorWithMemoryTracking<ColumnVariant::Discriminator> * ColumnDynamic::combineV
 
         DataTypes all_variants = current_variants;
         all_variants.insert(all_variants.end(), other_variants.begin(), other_variants.end());
-        auto new_variant_type = std::make_shared<DataTypeVariant>(all_variants);
+        auto new_variant_type = make_intrusive<DataTypeVariant>(all_variants);
         updateVariantInfoAndExpandVariantColumn(new_variant_type);
     }
 
@@ -598,7 +603,7 @@ void ColumnDynamic::doInsertRangeFrom(const IColumn & src_, size_t start, size_t
             new_variants.push_back(src_variants[discr]);
         }
 
-        auto new_variant_type = std::make_shared<DataTypeVariant>(new_variants);
+        auto new_variant_type = make_intrusive<DataTypeVariant>(new_variants);
         updateVariantInfoAndExpandVariantColumn(new_variant_type);
         auto shared_variant_discr = getSharedVariantDiscriminator();
         for (const auto & variant_name : dynamic_src.variant_info.variant_names)
@@ -831,7 +836,7 @@ std::string_view ColumnDynamic::serializeValueIntoArena(size_t n, Arena & arena,
         return {pos, sizeof(UInt8)};
     }
 
-    WriteBufferFromOwnString buf;
+    PODArrayWithStackMemory<char, 256> serialized_variant_value;
     std::string_view type_and_value;
     /// If we have value from shared variant, it's already stored in the desired format.
     if (discr == getSharedVariantDiscriminator())
@@ -841,10 +846,12 @@ std::string_view ColumnDynamic::serializeValueIntoArena(size_t n, Arena & arena,
     /// For regular variants serialize its type and value in binary format.
     else
     {
+        WriteBufferFromVector<PODArrayWithStackMemory<char, 256>> buf(serialized_variant_value);
         const auto & variant_type = assert_cast<const DataTypeVariant &>(*variant_info.variant_type).getVariant(discr);
         encodeDataType(variant_type, buf);
-        variant_type->getDefaultSerialization()->serializeBinary(variant_col.getVariantByGlobalDiscriminator(discr), variant_col.offsetAt(n), buf, getDefaultFormatSettings());
-        type_and_value = buf.str();
+        variant_info.variant_serializations[discr]->serializeBinary(variant_col.getVariantByGlobalDiscriminator(discr), variant_col.offsetAt(n), buf, getDefaultFormatSettings());
+        buf.finalize();
+        type_and_value = {serialized_variant_value.data(), serialized_variant_value.size()};
     }
 
     char * pos = arena.allocContinue(sizeof(UInt8) + sizeof(size_t) + type_and_value.size(), begin);
@@ -1603,11 +1610,11 @@ void ColumnDynamic::prepareVariantsForSquashing(const VectorWithMemoryTracking<C
         for (const auto & [_, new_variant] : variants_with_sizes)
             result_variants.push_back(new_variant);
 
-        result_variant_type = std::make_shared<DataTypeVariant>(result_variants);
+        result_variant_type = make_intrusive<DataTypeVariant>(result_variants);
     }
     else
     {
-        result_variant_type = std::make_shared<DataTypeVariant>(all_variants);
+        result_variant_type = make_intrusive<DataTypeVariant>(all_variants);
     }
 
     if (!result_variant_type->equals(*variant_info.variant_type))
@@ -1739,11 +1746,11 @@ void ColumnDynamic::chooseDynamicStructureForMerge(const VectorWithMemoryTrackin
         for (const auto & variant_with_size : variants_with_sizes)
             result_variants.push_back(std::get<2>(variant_with_size));
 
-        result_variant_type = std::make_shared<DataTypeVariant>(result_variants);
+        result_variant_type = make_intrusive<DataTypeVariant>(result_variants);
     }
     else
     {
-        result_variant_type = std::make_shared<DataTypeVariant>(all_variants);
+        result_variant_type = make_intrusive<DataTypeVariant>(all_variants);
     }
 
     /// Now we have resulting Variant and can set variant info.

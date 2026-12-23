@@ -9,11 +9,21 @@
 #include <Columns/ColumnsNumber.h>
 #include <Common/assert_cast.h>
 #include <Core/Block.h>
+#include <Core/SortCursor.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeDate.h>
+#include <DataTypes/DataTypeDate32.h>
+#include <DataTypes/DataTypeDateTime.h>
+#include <DataTypes/DataTypeDateTime64.h>
+#include <DataTypes/DataTypeEnum.h>
 #include <DataTypes/DataTypeFixedString.h>
+#include <DataTypes/DataTypeIPv4andIPv6.h>
+#include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
+#include <DataTypes/DataTypeTime64.h>
 #include <DataTypes/DataTypeUUID.h>
+#include <DataTypes/DataTypesDecimal.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Processors/Transforms/SortingTransform.h>
 
@@ -26,7 +36,7 @@ SharedHeader makeHeader(const DataTypePtr & key_type)
 {
     return std::make_shared<const Block>(Block{
         ColumnWithTypeAndName(key_type, "key"),
-        ColumnWithTypeAndName(std::make_shared<DataTypeUInt64>(), "payload")});
+        ColumnWithTypeAndName(DB::make_intrusive<DataTypeUInt64>(), "payload")});
 }
 
 Chunk makeChunk(const Block & header, const Array & keys, UInt64 first_payload)
@@ -60,16 +70,42 @@ SortDescription ascending()
     return description;
 }
 
+template <typename Queue>
+struct QueueCursor;
+
+template <typename Cursor, SortingQueueStrategy strategy, SortingQueueContainer container>
+struct QueueCursor<SortingQueueImpl<Cursor, strategy, container>>
+{
+    using Type = Cursor;
+};
+
+template <typename Cursor>
+constexpr bool is_cached_key_cursor = false;
+
+template <typename ColumnType>
+constexpr bool is_cached_key_cursor<SpecializedSingleColumnCachedKeySortCursor<ColumnType>> = true;
+
+/// Both the default and the batch queue for one `key` column of this type compare cached keys.
+bool queuesCompareCachedKeys(const DataTypePtr & type)
+{
+    SortQueueVariants variants(DataTypes{type}, ascending());
+    auto is_cached = [](auto & queue) { return is_cached_key_cursor<typename QueueCursor<std::decay_t<decltype(queue)>>::Type>; };
+    bool default_queue = variants.callOnVariant(is_cached);
+    bool batch_queue = variants.callOnBatchVariant(is_cached);
+    EXPECT_EQ(default_queue, batch_queue) << type->getName();
+    return default_queue && batch_queue;
+}
+
 }
 
 TEST(MergeSorter, LimitedGroupRowsKeepFirstPayloadAcrossBatches)
 {
-    const auto numbers = std::make_shared<DataTypeUInt64>();
+    const auto numbers = DB::make_intrusive<DataTypeUInt64>();
     const std::vector<std::pair<DataTypePtr, Array>> cases{
         {numbers, {0u, 1u, 2u, 3u, 4u}},
-        {std::make_shared<DataTypeNullable>(numbers), {0u, 1u, 2u, 3u, Null{}}},
-        {std::make_shared<DataTypeString>(), {"a", "b", "c", "d", "e"}},
-        {std::make_shared<DataTypeArray>(numbers), {Array{0u}, Array{1u}, Array{2u}, Array{3u}, Array{4u}}}};
+        {DB::make_intrusive<DataTypeNullable>(numbers), {0u, 1u, 2u, 3u, Null{}}},
+        {DB::make_intrusive<DataTypeString>(), {"a", "b", "c", "d", "e"}},
+        {DB::make_intrusive<DataTypeArray>(numbers), {Array{0u}, Array{1u}, Array{2u}, Array{3u}, Array{4u}}}};
 
     for (const auto & [type, keys] : cases)
     {
@@ -96,7 +132,7 @@ TEST(MergeSorter, LimitedGroupRowsKeepFirstPayloadAcrossBatches)
 
 TEST(MergeSorter, DuplicateBatchPrefixKeepsRemainingRange)
 {
-    const auto header = makeHeader(std::make_shared<DataTypeUInt64>());
+    const auto header = makeHeader(DB::make_intrusive<DataTypeUInt64>());
     for (const size_t block_size : {2, 3, 64})
     {
         Chunks chunks;
@@ -109,7 +145,7 @@ TEST(MergeSorter, DuplicateBatchPrefixKeepsRemainingRange)
 
 TEST(MergeSorter, DuplicateOnlyReadsPreserveProgress)
 {
-    const auto header = makeHeader(std::make_shared<DataTypeUInt64>());
+    const auto header = makeHeader(DB::make_intrusive<DataTypeUInt64>());
     Chunks chunks;
     for (size_t index = 0; index < 9; ++index)
         chunks.push_back(makeChunk(*header, {1u}, index));
@@ -134,7 +170,7 @@ TEST(MergeSorter, DuplicateOnlyReadsPreserveProgress)
 
 TEST(MergeSorter, ExhaustedDuplicateTailFinishes)
 {
-    const auto header = makeHeader(std::make_shared<DataTypeUInt64>());
+    const auto header = makeHeader(DB::make_intrusive<DataTypeUInt64>());
     Chunks chunks;
     chunks.push_back(makeChunk(*header, {1u}, 100));
     chunks.push_back(makeChunk(*header, {1u}, 200));
@@ -144,7 +180,7 @@ TEST(MergeSorter, ExhaustedDuplicateTailFinishes)
 
 TEST(MergeSorter, CompositeKeysAndDescendingOrder)
 {
-    const auto header = makeHeader(std::make_shared<DataTypeUInt64>());
+    const auto header = makeHeader(DB::make_intrusive<DataTypeUInt64>());
     SortDescription description;
     description.emplace_back("key", 1, 1);
     description.emplace_back("payload", -1, -1);
@@ -158,7 +194,7 @@ TEST(MergeSorter, CompositeKeysAndDescendingOrder)
 
 TEST(MergeSorter, CollationKeepsFirstRepresentation)
 {
-    const auto header = makeHeader(std::make_shared<DataTypeString>());
+    const auto header = makeHeader(DB::make_intrusive<DataTypeString>());
     SortDescription description;
     description.emplace_back("key", 1, 1, std::make_shared<Collator>("en-u-ks-level2"));
     Chunks chunks;
@@ -181,7 +217,7 @@ TEST(MergeSorter, CollationKeepsFirstRepresentation)
 
 TEST(MergeSorter, SortEqualFloatingPointKeysKeepFirstBits)
 {
-    const auto header = makeHeader(std::make_shared<DataTypeFloat64>());
+    const auto header = makeHeader(DB::make_intrusive<DataTypeFloat64>());
     const auto nan = std::numeric_limits<Float64>::quiet_NaN();
     const auto other_nan = std::bit_cast<Float64>(std::bit_cast<UInt64>(nan) ^ 1);
     Chunks chunks;
@@ -197,7 +233,7 @@ TEST(MergeSorter, SortEqualFloatingPointKeysKeepFirstBits)
 
 TEST(MergeSorter, EmptyAndSingleChunkRespectBounds)
 {
-    const auto header = makeHeader(std::make_shared<DataTypeUInt64>());
+    const auto header = makeHeader(DB::make_intrusive<DataTypeUInt64>());
     for (const auto mode : {MergeSorter::Mode::PreserveRows, MergeSorter::Mode::LimitGroupRows})
     {
         MergeSorter empty(header, {}, ascending(), 2, 0, mode);
@@ -222,7 +258,7 @@ TEST(MergeSorter, EmptyAndSingleChunkRespectBounds)
 
 TEST(MergeSorter, PreserveRowsKeepsDuplicates)
 {
-    const auto header = makeHeader(std::make_shared<DataTypeUInt64>());
+    const auto header = makeHeader(DB::make_intrusive<DataTypeUInt64>());
     for (const UInt64 limit : {0, 1, 3, 5, 8})
     {
         Chunks chunks;
@@ -238,7 +274,7 @@ TEST(MergeSorter, PreserveRowsKeepsDuplicates)
 
 TEST(MergeSorter, ConstantSparseAndReplicatedColumns)
 {
-    const auto header = makeHeader(std::make_shared<DataTypeUInt64>());
+    const auto header = makeHeader(DB::make_intrusive<DataTypeUInt64>());
     for (const auto mode : {MergeSorter::Mode::PreserveRows, MergeSorter::Mode::LimitGroupRows})
     {
         Chunks chunks;
@@ -265,7 +301,7 @@ TEST(MergeSorter, ConstantSparseAndReplicatedColumns)
 
 TEST(MergeSorter, PreferredBytesRespectTheRowLimit)
 {
-    const auto header = makeHeader(std::make_shared<DataTypeUInt64>());
+    const auto header = makeHeader(DB::make_intrusive<DataTypeUInt64>());
     for (const size_t row_limit : {1, 64, 1024})
     for (const size_t byte_target : {0, 1, 4096})
     for (const auto mode : {MergeSorter::Mode::PreserveRows, MergeSorter::Mode::LimitGroupRows})
@@ -294,13 +330,13 @@ TEST(MergeSorter, FixedSizeColumnsGrowTogether)
 {
     /// Values of 1, 3, 16 and 32 bytes reach different row capacities, and a String column takes the generic path.
     const auto header = std::make_shared<const Block>(Block{
-        ColumnWithTypeAndName(std::make_shared<DataTypeUInt64>(), "key"),
-        ColumnWithTypeAndName(std::make_shared<DataTypeUInt8>(), "u8"),
-        ColumnWithTypeAndName(std::make_shared<DataTypeFixedString>(3), "fs"),
-        ColumnWithTypeAndName(std::make_shared<DataTypeUUID>(), "uuid"),
-        ColumnWithTypeAndName(std::make_shared<DataTypeUInt256>(), "u256"),
-        ColumnWithTypeAndName(std::make_shared<DataTypeString>(), "str"),
-        ColumnWithTypeAndName(std::make_shared<DataTypeUInt64>(), "payload")});
+        ColumnWithTypeAndName(DB::make_intrusive<DataTypeUInt64>(), "key"),
+        ColumnWithTypeAndName(DB::make_intrusive<DataTypeUInt8>(), "u8"),
+        ColumnWithTypeAndName(DB::make_intrusive<DataTypeFixedString>(3), "fs"),
+        ColumnWithTypeAndName(DB::make_intrusive<DataTypeUUID>(), "uuid"),
+        ColumnWithTypeAndName(DB::make_intrusive<DataTypeUInt256>(), "u256"),
+        ColumnWithTypeAndName(DB::make_intrusive<DataTypeString>(), "str"),
+        ColumnWithTypeAndName(DB::make_intrusive<DataTypeUInt64>(), "payload")});
     const auto fixed_string = [](UInt64 payload) { return std::to_string(1000000 + payload).substr(4); };
 
     /// The first chunk is empty, so cursor positions differ from chunk numbers, and the second one has 2 rows,
@@ -371,4 +407,26 @@ TEST(MergeSorter, FixedSizeColumnsGrowTogether)
         }
         EXPECT_EQ(index, expected.size());
     }
+}
+
+TEST(MergeSorter, OneIntegerDateTimeOrDecimalKeyComparesCachedKeys)
+{
+    const DataTypes cached = {
+        DB::make_intrusive<DataTypeUInt8>(), DB::make_intrusive<DataTypeUInt16>(), DB::make_intrusive<DataTypeUInt32>(),
+        DB::make_intrusive<DataTypeUInt64>(), DB::make_intrusive<DataTypeInt8>(), DB::make_intrusive<DataTypeInt16>(),
+        DB::make_intrusive<DataTypeInt32>(), DB::make_intrusive<DataTypeInt64>(), DB::make_intrusive<DataTypeDate>(),
+        DB::make_intrusive<DataTypeDate32>(), DB::make_intrusive<DataTypeDateTime>(), DB::make_intrusive<DataTypeDateTime64>(3),
+        DB::make_intrusive<DataTypeTime64>(3), DB::make_intrusive<DataTypeDecimal32>(9, 2),
+        DB::make_intrusive<DataTypeDecimal64>(18, 4),
+        DB::make_intrusive<DataTypeEnum8>(DataTypeEnum8::Values{{"neg", -2}, {"pos", 3}}), DB::make_intrusive<DataTypeIPv4>()};
+    for (const auto & type : cached)
+        EXPECT_TRUE(queuesCompareCachedKeys(type)) << type->getName();
+
+    const DataTypes not_cached = {
+        DB::make_intrusive<DataTypeFloat64>(), DB::make_intrusive<DataTypeInt128>(), DB::make_intrusive<DataTypeUUID>(),
+        DB::make_intrusive<DataTypeString>(), DB::make_intrusive<DataTypeDecimal128>(38, 4),
+        makeNullable(DB::make_intrusive<DataTypeInt64>()),
+        DB::make_intrusive<DataTypeLowCardinality>(DB::make_intrusive<DataTypeUInt64>())};
+    for (const auto & type : not_cached)
+        EXPECT_FALSE(queuesCompareCachedKeys(type)) << type->getName();
 }

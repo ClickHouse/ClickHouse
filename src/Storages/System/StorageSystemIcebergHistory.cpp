@@ -50,7 +50,7 @@ extern const SettingsBool database_datalake_require_metadata_access;
 
 ColumnsDescription StorageSystemIcebergHistory::getColumnsDescription()
 {
-    auto operation_column_description = std::make_shared<DataTypeEnum8>(DataTypeEnum8::Values{
+    auto operation_column_description = make_intrusive<DataTypeEnum8>(DataTypeEnum8::Values{
         {"UNKNOWN", static_cast<Int8>(-1)},
 #if USE_AVRO
         {"APPEND", static_cast<Int8>(Iceberg::SnapshotSummaryOperation::APPEND)},
@@ -61,22 +61,22 @@ ColumnsDescription StorageSystemIcebergHistory::getColumnsDescription()
     });
 
     return ColumnsDescription{
-        {"database", std::make_shared<DataTypeString>(), "Database name."},
-        {"table", std::make_shared<DataTypeString>(), "Table name."},
+        {"database", make_intrusive<DataTypeString>(), "Database name."},
+        {"table", make_intrusive<DataTypeString>(), "Table name."},
         {"made_current_at",
-         std::make_shared<DataTypeNullable>(std::make_shared<DataTypeDateTime64>(TIME_SCALE)),
+         make_intrusive<DataTypeNullable>(make_intrusive<DataTypeDateTime64>(TIME_SCALE)),
          "Date & time when this snapshot was made current snapshot"},
-        {"snapshot_id", std::make_shared<DataTypeUInt64>(), "Snapshot id which is used to identify a snapshot."},
-        {"parent_id", std::make_shared<DataTypeUInt64>(), "Parent id of this snapshot."},
+        {"snapshot_id", make_intrusive<DataTypeUInt64>(), "Snapshot id which is used to identify a snapshot."},
+        {"parent_id", make_intrusive<DataTypeUInt64>(), "Parent id of this snapshot."},
         {"is_current_ancestor",
-         std::make_shared<DataTypeUInt8>(),
+         make_intrusive<DataTypeUInt8>(),
          "Flag that indicates if this snapshot is an ancestor of the current snapshot."},
         {"operation",
          std::move(operation_column_description),
          "Snapshot operation (APPEND, OVERWRITE, DELETE, REPLACE and UNKNOWN). The UNKNOWN status means either that we were unable to read "
          "the summary or that it is empty (it's optional for v1). The correct 'operation' field is required"},
         {"summary",
-         std::make_shared<DataTypeMap>(std::make_shared<DataTypeString>(), std::make_shared<DataTypeString>()),
+         make_intrusive<DataTypeMap>(make_intrusive<DataTypeString>(), make_intrusive<DataTypeString>()),
          "Snapshot summary fields"}};
 }
 
@@ -93,9 +93,8 @@ void StorageSystemIcebergHistory::fillData(
     context_copy->setSettings(settings_copy);
 
     const auto access = context_copy->getAccess();
-
-    if (!access->isGranted(AccessType::SHOW_TABLES))
-        return;
+    const bool check_databases = !access->isGranted(AccessType::SHOW_DATABASES);
+    const bool check_tables = !access->isGranted(AccessType::SHOW_TABLES);
 
     auto log = getLogger("SystemIcebergHistory");
 
@@ -113,10 +112,13 @@ void StorageSystemIcebergHistory::fillData(
                 // Table was dropped while acquiring the lock, skipping table
                 return;
 
-            auto * object_storage = castStorage<StorageObjectStorage>(storage, DeferredTable::Skip).get();
+            auto object_storage = castStorage<StorageObjectStorage>(storage, DeferredTable::Skip);
 
             if (!object_storage || !object_storage->isIcebergStorage())
+            {
+                LOG_DEBUG(log, "Skipping {}.{} (engine {}): not a loaded Iceberg table", database_name, table_name, storage->getName());
                 return;
+            }
 
             if (auto iceberg_metadata = std::dynamic_pointer_cast<IcebergMetadata>(object_storage->getExternalMetadata(context_copy));
                 iceberg_metadata)
@@ -164,11 +166,15 @@ void StorageSystemIcebergHistory::fillData(
         const auto database_name_filter = extractNameFilter(predicate, "database", context_copy);
         MutableColumnPtr database_column = ColumnString::create();
         for (const auto & [name, db] : catalog.getDatabases({.with_datalake_catalogs = true, .with_remote_databases = false}))
+        {
+            if (name == DatabaseCatalog::TEMPORARY_DATABASE || (check_databases && !access->isGranted(AccessType::SHOW_DATABASES, name)))
+                continue;
             if (!database_name_filter || database_name_filter(name))
                 database_column->insert(name);
+        }
 
         Block databases_block{
-            {std::move(database_column), std::make_shared<DataTypeString>(), "database"},
+            {std::move(database_column), make_intrusive<DataTypeString>(), "database"},
         };
         VirtualColumnUtils::filterBlockWithPredicate(predicate, databases_block, context_copy);
         return databases_block;
@@ -193,14 +199,16 @@ void StorageSystemIcebergHistory::fillData(
 
             for (const auto & table_details : database->getLightweightTablesIteratorWithHint(context_copy, {}, true, tables_filter))
             {
+                if (check_tables && !access->isGranted(AccessType::SHOW_TABLES, database_name, table_details.name))
+                    continue;
                 database_column->insert(database_name);
                 table_column->insert(table_details.name);
             }
         }
 
         Block filtered_block{
-            {std::move(database_column), std::make_shared<DataTypeString>(), "database"},
-            {std::move(table_column), std::make_shared<DataTypeString>(), "table"},
+            {std::move(database_column), make_intrusive<DataTypeString>(), "database"},
+            {std::move(table_column), make_intrusive<DataTypeString>(), "table"},
         };
         VirtualColumnUtils::filterBlockWithPredicate(predicate, filtered_block, context_copy);
         return filtered_block;
@@ -218,9 +226,6 @@ void StorageSystemIcebergHistory::fillData(
         const String database_name{databases.getDataAt(i)};
         const String table_name{tables.getDataAt(i)};
 
-        if (!access->isGranted(AccessType::SHOW_TABLES, database_name, table_name))
-            continue;
-
         DatabasePtr database = DatabaseCatalog::instance().tryGetDatabase(database_name);
         if (!database)
             continue;
@@ -231,7 +236,10 @@ void StorageSystemIcebergHistory::fillData(
         {
             storage = database->tryGetTable(table_name, context_copy);
             if (!storage)
+            {
+                LOG_DEBUG(log, "Skipping {}.{}: table unavailable", database_name, table_name);
                 continue;
+            }
         }
         catch (...)
         {
@@ -250,8 +258,8 @@ Block StorageSystemIcebergHistory::getFilterSampleBlock() const
 {
 #if USE_AVRO
     return {
-        {{}, std::make_shared<DataTypeString>(), "database"},
-        {{}, std::make_shared<DataTypeString>(), "table"},
+        {{}, make_intrusive<DataTypeString>(), "database"},
+        {{}, make_intrusive<DataTypeString>(), "table"},
     };
 #else
     return {};

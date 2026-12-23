@@ -7,6 +7,7 @@
 #include <Core/ServerSettings.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypesNumber.h>
+#include <IO/ArraysLittleEndian.h>
 #include <IO/WriteHelpers.h>
 #include <IO/ReadHelpers.h>
 #include <IO/Operators_pcg_random.h>
@@ -340,8 +341,8 @@ void decodeRow(const UInt8 * row, size_t dim, TypeIndex nested_type, Float * out
     }
     else
     {
-        const Float bias = unalignedLoad<Float>(row + dim);
-        const Float scale = unalignedLoad<Float>(row + dim + sizeof(Float));
+        const Float bias = unalignedLoadLittleEndian<Float>(row + dim);
+        const Float scale = unalignedLoadLittleEndian<Float>(row + dim + sizeof(Float));
         for (size_t coord = 0; coord < dim; ++coord)
             out[coord] = decodeLVQ8(bias, scale, row[coord]);
     }
@@ -429,27 +430,31 @@ private:
 /// Renormalize centroids to unit length, which turns the L2 argmin into an exact cosine argmin. The
 /// guarantee must be absolute or `assignCentroid` ends up ranking against a direction-less centroid.
 /// Zero-norm inputs are rejected at `add`, so a zero here is an exactly cancelling mean - substitute e0.
+template <typename Source>
+void normalizeCentroid(const Source * source, Float * centroid, size_t dim)
+{
+    double sq_norm = 0;
+    for (size_t coord = 0; coord < dim; ++coord)
+        sq_norm += static_cast<double>(source[coord]) * static_cast<double>(source[coord]);
+
+    if (sq_norm > 0)
+    {
+        /// In double: below a norm of 1 / FLT_MAX the Float32 reciprocal overflows.
+        const double inv_norm = 1.0 / std::sqrt(sq_norm);
+        for (size_t coord = 0; coord < dim; ++coord)
+            centroid[coord] = static_cast<Float>(static_cast<double>(source[coord]) * inv_norm);
+    }
+    else
+    {
+        std::fill(centroid, centroid + dim, 0.0f);
+        centroid[0] = 1.0f;
+    }
+}
+
 void normalizeCentroids(Float * centroids, size_t num_centroids, size_t dim)
 {
     for (size_t cluster = 0; cluster < num_centroids; ++cluster)
-    {
-        Float * centroid = centroids + cluster * dim;
-        double sq_norm = 0;
-        for (size_t coord = 0; coord < dim; ++coord)
-            sq_norm += static_cast<double>(centroid[coord]) * static_cast<double>(centroid[coord]);
-
-        if (sq_norm > 0)
-        {
-            const Float inv_norm = static_cast<Float>(1.0 / std::sqrt(sq_norm));
-            for (size_t coord = 0; coord < dim; ++coord)
-                centroid[coord] *= inv_norm;
-        }
-        else
-        {
-            std::fill(centroid, centroid + dim, 0.0f);
-            centroid[0] = 1.0f;
-        }
-    }
+        normalizeCentroid(centroids + cluster * dim, centroids + cluster * dim, dim);
 }
 
 /// Transpose row-major centroids into the column-major layout `assignRows` wants, and their squared norms.
@@ -617,8 +622,11 @@ VectorWithMemoryTracking<Float> kMeansLloyd(
                 points.readRow(random_row, &centroids[cluster * dim]);
                 continue;
             }
-            for (size_t coord = 0; coord < dim; ++coord)
-                centroids[cluster * dim + coord] = static_cast<Float>(sums[cluster * dim + coord] / static_cast<double>(counts[cluster]));
+            if (params.spherical) /// the sum points like the mean, which can be too small for Float32
+                normalizeCentroid(&sums[cluster * dim], &centroids[cluster * dim], dim);
+            else
+                for (size_t coord = 0; coord < dim; ++coord)
+                    centroids[cluster * dim + coord] = static_cast<Float>(sums[cluster * dim + coord] / static_cast<double>(counts[cluster]));
         }
 
         if (params.spherical)
@@ -1164,8 +1172,8 @@ public:
 
     static DataTypePtr createResultType()
     {
-        return std::make_shared<DataTypeArray>(
-            std::make_shared<DataTypeArray>(std::make_shared<DataTypeFloat32>()));
+        return make_intrusive<DataTypeArray>(
+            make_intrusive<DataTypeArray>(make_intrusive<DataTypeFloat32>()));
     }
 
     void create(AggregateDataPtr __restrict place) const override
@@ -1278,8 +1286,9 @@ public:
                     ? static_cast<UInt8>(std::clamp(std::round(offset / static_cast<double>(scale)), 0.0, 255.0))
                     : 0;
             }
-            unalignedStore<Float>(row + length, bias);
-            unalignedStore<Float>(row + length + sizeof(Float), scale);
+            /// The rows are the bytes of the state, so the numbers in them are little-endian on every platform.
+            unalignedStoreLittleEndian<Float>(row + length, bias);
+            unalignedStoreLittleEndian<Float>(row + length + sizeof(Float), scale);
         }
     }
 
@@ -1294,7 +1303,7 @@ public:
         writeVarUInt(state.dim, buf);
         writeVarUInt(state.seen, buf);
         writeVarUInt(state.samples.size(), buf);
-        buf.write(reinterpret_cast<const char *>(state.samples.data()), state.samples.size() * sizeof(T));
+        writeArrayLittleEndian(state.samples.data(), state.samples.size(), buf);
 
         /// The RNG is part of the state. Without it a deserialized state would resume from a default-constructed
         /// generator, so every shard would replay the same draws and the reservoir would stop being uniform.
@@ -1327,7 +1336,7 @@ public:
                 "requires exactly {}", have, state.seen, sample_cap, expected);
 
         state.samples.resize(num_values);
-        buf.readStrict(reinterpret_cast<char *>(state.samples.data()), num_values * sizeof(T));
+        readArrayLittleEndian(state.samples.data(), num_values, buf);
 
         /// `add` checks these on the way in, and a transported state never went through `add`.
         const Float limit = state.dim ? coordinateLimit(state.dim) : 0;
