@@ -9,16 +9,15 @@
 #include <Common/Kerberos/Keytab.h>
 #include <Common/Kerberos/Messages.h>
 #include <Common/Kerberos/tests/KerberosFakeKDC.h>
+#include <Common/Kerberos/tests/KerberosTestConfig.h>
 #include <Common/NetException.h>
 #include <Common/Stopwatch.h>
-#include <base/clickhouseGetEnv.h>
 
 #include <Poco/Net/ServerSocket.h>
 #include <Poco/Net/SocketAddress.h>
 #include <Poco/Net/StreamSocket.h>
 
 #include <gtest/gtest.h>
-#include <Common/tests/gtest_unset_environment_variable.h>
 
 #include <algorithm>
 #include <atomic>
@@ -90,7 +89,7 @@ protected:
         realm.addServiceKey(service, generateRandomKey(AES128_SHA2));
         keytab = Keytab::parse(makeKeytab({{alice, {alice_aes256, 1}}, {alice, {alice_aes128, 1}}}));
         server = std::make_unique<FakeKDCServer>([this](std::string_view request) { return realm.handle(request); });
-        config = Config::parse(makeConfig({{"TEST.LOCAL", {server->getPort()}}}));
+        config = makeKerberosConfig(makeConfig({{"TEST.LOCAL", {server->getPort()}}}));
     }
 
     KDCClient makeClient(KDCTransportSettings settings = {}) const
@@ -264,7 +263,7 @@ TEST_F(KerberosKDCClientTest, UnsupportedSessionKey)
     EXPECT_NE(message.find("arcfour-hmac"), String::npos) << message;
 
     /// A supported type that was not requested.
-    config = Config::parse(makeConfig({{"TEST.LOCAL", {server->getPort()}}}, " permitted_enctypes = aes256-cts-hmac-sha1-96 aes128-cts-hmac-sha1-96\n"));
+    config = makeKerberosConfig(makeConfig({{"TEST.LOCAL", {server->getPort()}}}, "<permitted_encryption_types>aes256-cts-hmac-sha1-96 aes128-cts-hmac-sha1-96</permitted_encryption_types>"));
     realm.tamper = [](ReplyParts & parts) { parts.part.key = generateRandomKey(AES128_SHA2); };
     message = expectKerberosError([&] { makeClient().getInitialCredential(keytab, alice); });
     EXPECT_NE(message.find("was not requested"), String::npos) << message;
@@ -331,11 +330,11 @@ TEST_F(KerberosKDCClientTest, BadFraming)
 
 TEST_F(KerberosKDCClientTest, ConnectionRefusedThenSecondKDC)
 {
-    config = Config::parse(makeConfig({{"TEST.LOCAL", {closedPort(), server->getPort()}}}));
+    config = makeKerberosConfig(makeConfig({{"TEST.LOCAL", {closedPort(), server->getPort()}}}));
     Credential tgt = makeClient().getInitialCredential(keytab, alice);
     EXPECT_EQ(tgt.client, alice);
 
-    config = Config::parse(makeConfig({{"TEST.LOCAL", {closedPort()}}}));
+    config = makeKerberosConfig(makeConfig({{"TEST.LOCAL", {closedPort()}}}));
     String message = expectKerberosError([&] { makeClient().getInitialCredential(keytab, alice); }, ErrorCodes::NETWORK_ERROR);
     EXPECT_NE(message.find("Cannot contact any KDC for realm 'TEST.LOCAL'"), String::npos) << message;
 }
@@ -353,7 +352,7 @@ TEST_F(KerberosKDCClientTest, Timeout)
 
 TEST_F(KerberosKDCClientTest, NoKDCForRealm)
 {
-    config = Config::parse("[libdefaults]\n default_realm = TEST.LOCAL\n");
+    config = makeKerberosConfig("<default_realm>TEST.LOCAL</default_realm>");
     String message = expectKerberosError([&] { makeClient().getInitialCredential(keytab, alice); });
     EXPECT_NE(message.find("Cannot find KDC for realm \"TEST.LOCAL\""), String::npos) << message;
 }
@@ -455,7 +454,7 @@ protected:
         VectorWithMemoryTracking<std::pair<String, VectorWithMemoryTracking<UInt16>>> entries;
         for (size_t i = 0; i < count; ++i)
             entries.emplace_back(realms[i]->realm, VectorWithMemoryTracking<UInt16>{servers[i]->getPort()});
-        config = Config::parse(makeConfig(entries));
+        config = makeKerberosConfig(makeConfig(entries));
         alice = PrincipalName::parse("alice@R0");
         EncryptionKey key = generateRandomKey(AES256);
         realms[0]->addClientKey(alice, key);
@@ -648,9 +647,76 @@ TEST_F(KerberosKDCReferralTest, ForwardableTicketGrantingTicketGivesForwardableT
     EXPECT_TRUE(renewed.ticket_flags & TicketFlag::FORWARDABLE);
 }
 
+/// A reload of `default_realm` between naming the keytab login cache of an unqualified principal and the login must not
+/// put the tickets of the principal of the new realm into the cache named for the old one.
+TEST_F(KerberosKDCReferralTest, KeytabLoginCacheNamedBeforeADefaultRealmReloadIsRefused)
+{
+    createRealms(2);
+    const PrincipalName in_r0 = PrincipalName::parse("reload_before_login@R0");
+    const PrincipalName in_r1 = PrincipalName::parse("reload_before_login@R1");
+    const EncryptionKey key_r0 = generateRandomKey(AES256);
+    const EncryptionKey key_r1 = generateRandomKey(AES256);
+    realms[0]->addClientKey(in_r0, key_r0);
+    realms[1]->addClientKey(in_r1, key_r1);
+    const auto directory = std::filesystem::temp_directory_path() / ("kerberos_keytab_login_reload_" + std::to_string(getpid()));
+    std::filesystem::create_directories(directory);
+    const auto keytab_path = directory / "keytab";
+    std::ofstream(keytab_path, std::ios::binary) << makeKeytab({{in_r0, {key_r0, 1}}, {in_r1, {key_r1, 1}}});
+    const auto config_r1 = makeKerberosConfig(makeConfig({{"R1", {servers[1]->getPort()}}, {"R0", {servers[0]->getPort()}}}));
+
+    const ScopedCurrentKerberosConfig current_r0(config);
+    const String cache = getKeytabLoginCacheName("reload_before_login");
+    EXPECT_EQ(cache, getKeytabLoginCacheName("reload_before_login@R0"));
+    {
+        const ScopedCurrentKerberosConfig current_r1(config_r1);
+        const String message = expectKerberosError([&] { kerberosInit(keytab_path.string(), "reload_before_login", cache); });
+        EXPECT_NE(message.find("is not the one of reload_before_login@R1"), String::npos) << message;
+    }
+    EXPECT_FALSE(loadCredentialCache(cache));
+    EXPECT_TRUE(realms[1]->requests.empty());
+    std::filesystem::remove_all(directory);
+}
+
+/// The callers resolve the principal once (`resolveKeytabLoginPrincipal`) and use the full name for the cache, the login
+/// and the refreshes: after a reload of `default_realm` they still log in the principal of the first realm into its cache.
+TEST_F(KerberosKDCReferralTest, ResolvedKeytabLoginPrincipalSurvivesADefaultRealmReload)
+{
+    createRealms(2);
+    const PrincipalName in_r0 = PrincipalName::parse("reload_after_resolve@R0");
+    const PrincipalName in_r1 = PrincipalName::parse("reload_after_resolve@R1");
+    const EncryptionKey key_r0 = generateRandomKey(AES256);
+    const EncryptionKey key_r1 = generateRandomKey(AES256);
+    realms[0]->addClientKey(in_r0, key_r0);
+    realms[1]->addClientKey(in_r1, key_r1);
+    const auto directory = std::filesystem::temp_directory_path() / ("kerberos_keytab_login_resolved_" + std::to_string(getpid()));
+    std::filesystem::create_directories(directory);
+    const auto keytab_path = directory / "keytab";
+    std::ofstream(keytab_path, std::ios::binary) << makeKeytab({{in_r0, {key_r0, 1}}, {in_r1, {key_r1, 1}}});
+    const auto config_r1 = makeKerberosConfig(makeConfig({{"R1", {servers[1]->getPort()}}, {"R0", {servers[0]->getPort()}}}));
+
+    const ScopedCurrentKerberosConfig current_r0(config);
+    const String principal = resolveKeytabLoginPrincipal("reload_after_resolve");
+    EXPECT_EQ(principal, "reload_after_resolve@R0");
+    const String cache = getKeytabLoginCacheName(principal);
+    {
+        const ScopedCurrentKerberosConfig current_r1(config_r1);
+        EXPECT_EQ(getKeytabLoginCacheName(principal), cache);
+        kerberosInit(keytab_path.string(), principal, cache);
+        /// A refresh, for example of an HDFS client after a failed authentication.
+        kerberosInit(keytab_path.string(), principal, cache, true);
+    }
+    const auto contents = loadCredentialCache(cache);
+    ASSERT_TRUE(contents);
+    EXPECT_EQ(contents->default_principal, in_r0);
+    EXPECT_FALSE(realms[0]->requests.empty());
+    EXPECT_TRUE(realms[1]->requests.empty());
+    std::filesystem::remove_all(directory);
+}
+
 TEST_F(KerberosKDCReferralTest, HostBasedServicePrincipal)
 {
-    auto mapping = Config::parse("[libdefaults]\n default_realm = R0\n[domain_realm]\n .other.example = R1\n");
+    auto mapping = makeKerberosConfig(
+        "<default_realm>R0</default_realm><domain_realm><mapping><domain>.other.example</domain><realm>R1</realm></mapping></domain_realm>");
     PrincipalName name = makeHostBasedServicePrincipal(*mapping, "kafka", "Broker.Other.Example");
     EXPECT_EQ(name.toString(), "kafka/broker.other.example@R1");
     EXPECT_EQ(name.type, NameType::SRV_HST);
@@ -997,27 +1063,6 @@ TEST_F(KerberosKDCClientTest, MixedKeyVersionsAskForTheTypesOfTheNewestKeyFirst)
 namespace
 {
 
-/// Sets an environment variable for the lifetime of the object.
-struct ScopedEnvironmentVariable
-{
-    ScopedEnvironmentVariable(const char * name_, const String & value) : name(name_)
-    {
-        if (const char * old = clickhouseGetEnv(name_))
-            saved = old;
-        ::setenv(name_, value.c_str(), 1); // NOLINT(concurrency-mt-unsafe)
-    }
-
-    ~ScopedEnvironmentVariable()
-    {
-        if (saved)
-            ::setenv(name, saved->c_str(), 1); // NOLINT(concurrency-mt-unsafe)
-        else
-            unsetEnvironmentVariable(name);
-    }
-
-    const char * name;
-    std::optional<String> saved;
-};
 
 }
 
@@ -1033,15 +1078,9 @@ TEST_F(KerberosKDCCacheTest, KerberosInitReplacesPostdatedTicketGrantingTicket)
         postdated.ticket_flags = TicketFlag::INVALID;
         return true;
     });
-    const auto config_path = directory / "krb5.conf";
     const auto keytab_path = directory / "keytab";
-    {
-        std::ofstream config_file(config_path);
-        config_file << makeConfig({{"TEST.LOCAL", {server->getPort()}}});
-        std::ofstream keytab_file(keytab_path, std::ios::binary);
-        keytab_file << makeKeytab({{alice, {alice_aes256, 1}}, {alice, {alice_aes128, 1}}});
-    }
-    ScopedEnvironmentVariable environment("KRB5_CONFIG", config_path.string());
+    std::ofstream(keytab_path, std::ios::binary) << makeKeytab({{alice, {alice_aes256, 1}}, {alice, {alice_aes128, 1}}});
+    const ScopedCurrentKerberosConfig current_config(config);
 
     kerberosInit(keytab_path.string(), "alice@TEST.LOCAL", cache_name);
     EXPECT_EQ(realm.requests.size(), 2);
@@ -1213,11 +1252,11 @@ TEST_F(KerberosKDCClientTest, UnavailableKDCIsSkipped)
     {
         return Response{frame(encodeKRBError(ErrorCode::KDC_ERR_SVC_UNAVAILABLE, PrincipalName::ticketGrantingService("TEST.LOCAL", "TEST.LOCAL"))), false};
     });
-    config = Config::parse(makeConfig({{"TEST.LOCAL", {unavailable.getPort(), server->getPort()}}}));
+    config = makeKerberosConfig(makeConfig({{"TEST.LOCAL", {unavailable.getPort(), server->getPort()}}}));
     Credential tgt = makeClient().getInitialCredential(keytab, alice);
     EXPECT_EQ(tgt.client, alice);
 
-    config = Config::parse(makeConfig({{"TEST.LOCAL", {unavailable.getPort()}}}));
+    config = makeKerberosConfig(makeConfig({{"TEST.LOCAL", {unavailable.getPort()}}}));
     String message = expectKerberosError([&] { makeClient().getInitialCredential(keytab, alice); }, ErrorCodes::NETWORK_ERROR);
     EXPECT_NE(message.find("the service is unavailable"), String::npos) << message;
 }
@@ -1287,7 +1326,7 @@ TEST_F(KerberosKDCClientTest, LifetimeOverflow)
 
 TEST(KerberosKDCClient, HostWithTrailingDot)
 {
-    auto config = Config::parse("[domain_realm]\n .example.com = EXAMPLE.COM\n");
+    auto config = makeKerberosConfig("<domain_realm><mapping><domain>.example.com</domain><realm>EXAMPLE.COM</realm></mapping></domain_realm>");
     PrincipalName name = makeHostBasedServicePrincipal(*config, "kafka", "Broker.Example.Com.");
     EXPECT_EQ(name.toString(), "kafka/broker.example.com@EXAMPLE.COM");
 }
@@ -1364,8 +1403,8 @@ TEST_F(KerberosKDCClientTest, KeyOfAnUnrequestedTypeDoesNotHideTheNewestRequeste
     realm.addClientKey(bob, generateRandomKey(AES256), 2);
     realm.addClientKey(bob, new_aes128, 2);
     realm.require_preauthentication = false;
-    config = Config::parse(makeConfig({{"TEST.LOCAL", {server->getPort()}}},
-        " default_tkt_enctypes = aes128-cts-hmac-sha256-128 aes256-cts-hmac-sha1-96 aes128-cts-hmac-sha1-96\n"));
+    config = makeKerberosConfig(makeConfig({{"TEST.LOCAL", {server->getPort()}}},
+        "<default_ticket_encryption_types>aes128-cts-hmac-sha256-128 aes256-cts-hmac-sha1-96 aes128-cts-hmac-sha1-96</default_ticket_encryption_types>"));
     Keytab rotated = Keytab::parse(makeKeytab(
         {{bob, {generateRandomKey(AES256), 1}}, {bob, {new_aes128, 2}}, {bob, {generateRandomKey(AES256_SHA2), 3}}}));
 
@@ -1476,15 +1515,9 @@ TEST_F(KerberosKDCCacheTest, KerberosInitReplacesPostdatedDuplicateTicketGrantin
         current->credentials.insert(current->credentials.begin(), postdated);
         return true;
     });
-    const auto config_path = directory / "krb5.conf";
     const auto keytab_path = directory / "keytab";
-    {
-        std::ofstream config_file(config_path);
-        config_file << makeConfig({{"TEST.LOCAL", {server->getPort()}}});
-        std::ofstream keytab_file(keytab_path, std::ios::binary);
-        keytab_file << makeKeytab({{alice, {alice_aes256, 1}}, {alice, {alice_aes128, 1}}});
-    }
-    ScopedEnvironmentVariable environment("KRB5_CONFIG", config_path.string());
+    std::ofstream(keytab_path, std::ios::binary) << makeKeytab({{alice, {alice_aes256, 1}}, {alice, {alice_aes128, 1}}});
+    const ScopedCurrentKerberosConfig current_config(config);
 
     /// The new ticket granting ticket replaces both.
     kerberosInit(keytab_path.string(), "alice@TEST.LOCAL", cache_name, /* force= */ true);
@@ -1505,14 +1538,15 @@ TEST_F(KerberosKDCCacheTest, KerberosInitReplacesPostdatedDuplicateTicketGrantin
 namespace
 {
 
-/// The restrictions of `krb5.conf` on the AS exchange: honoured, or a clear error before anything is sent.
+/// The restrictions of `kerberos_settings` on the AS exchange: honoured, or a clear error before anything is sent.
 class KerberosKDCClientPolicyTest : public KerberosKDCClientTest
 {
 protected:
-    /// `libdefaults` goes into `[libdefaults]`, `rest` after the sections of `makeConfig` (sections of the same name merge).
-    KDCClient makeClientWithConfig(const String & libdefaults, const String & rest = "")
+    /// `settings` are more children of `kerberos_settings`, `realm_settings` more children of the realm `TEST.LOCAL`.
+    KDCClient makeClientWithConfig(const String & settings, const String & realm_settings = "")
     {
-        config = Config::parse(makeConfig({{"TEST.LOCAL", {server->getPort()}}}, libdefaults) + rest);
+        config = makeKerberosConfig("<default_realm>TEST.LOCAL</default_realm>" + settings + "<realms><realm><name>TEST.LOCAL</name>"
+            "<kdc>127.0.0.1:" + std::to_string(server->getPort()) + "</kdc>" + realm_settings + "</realm></realms>");
         return makeClient();
     }
 
@@ -1539,42 +1573,29 @@ protected:
 
 }
 
-TEST_F(KerberosKDCClientPolicyTest, DisableEncryptedTimestampInRealmsWithPreauthenticationRequired)
+TEST_F(KerberosKDCClientPolicyTest, DisableEncryptedTimestampOfTheRealmWithPreauthenticationRequired)
 {
-    /// Where MIT reads it.
-    auto client = makeClientWithConfig("", "[realms]\n TEST.LOCAL = {\n  disable_encrypted_timestamp = true\n }\n");
-    expectEncryptedTimestampRefused(client, "disable_encrypted_timestamp = true` in `[realms] TEST.LOCAL`");
+    auto client = makeClientWithConfig("", "<disable_encrypted_timestamp>true</disable_encrypted_timestamp>");
+    expectEncryptedTimestampRefused(client, "`disable_encrypted_timestamp` of the realm TEST.LOCAL");
 }
 
-TEST_F(KerberosKDCClientPolicyTest, DisableEncryptedTimestampInLibdefaultsWithPreauthenticationRequired)
+TEST_F(KerberosKDCClientPolicyTest, DisableEncryptedTimestampGloballyWithPreauthenticationRequired)
 {
-    auto client = makeClientWithConfig(" disable_encrypted_timestamp = true\n");
-    expectEncryptedTimestampRefused(client, "disable_encrypted_timestamp = true` in `[libdefaults]`");
-}
-
-TEST_F(KerberosKDCClientPolicyTest, DisableEncryptedTimestampInLibdefaultsRealmWithPreauthenticationRequired)
-{
-    auto client = makeClientWithConfig(" TEST.LOCAL = {\n  disable_encrypted_timestamp = true\n }\n");
-    expectEncryptedTimestampRefused(client, "disable_encrypted_timestamp = true` in `[libdefaults] TEST.LOCAL`");
-}
-
-TEST_F(KerberosKDCClientPolicyTest, ClientPreauthenticationPluginDisabled)
-{
-    auto client = makeClientWithConfig("", "[plugins]\n clpreauth = {\n  disable = encrypted_timestamp\n }\n");
-    expectEncryptedTimestampRefused(client, "disable = encrypted_timestamp` in `[plugins] clpreauth`");
-}
-
-TEST_F(KerberosKDCClientPolicyTest, ClientPreauthenticationPluginEnableOnlyOther)
-{
-    auto client = makeClientWithConfig("", "[plugins]\n clpreauth = {\n  enable_only = pkinit\n }\n");
-    expectEncryptedTimestampRefused(client, "enable_only` of `[plugins] clpreauth`");
+    auto client = makeClientWithConfig("<disable_encrypted_timestamp>true</disable_encrypted_timestamp>");
+    expectEncryptedTimestampRefused(client, "`kerberos_settings.disable_encrypted_timestamp`");
+    /// Any true value wins: the realm cannot allow what the global setting forbids.
+    auto realm_client = makeClientWithConfig(
+        "<disable_encrypted_timestamp>true</disable_encrypted_timestamp>", "<disable_encrypted_timestamp>false</disable_encrypted_timestamp>");
+    realm.requests.clear();
+    realm.preauthentication_type_used.reset();
+    expectEncryptedTimestampRefused(realm_client, "`kerberos_settings.disable_encrypted_timestamp`");
 }
 
 TEST_F(KerberosKDCClientPolicyTest, DisableEncryptedTimestampWithoutPreauthenticationRequired)
 {
-    /// As MIT: the relation only forbids the encrypted timestamp, a KDC that does not ask for it gives the ticket.
+    /// As MIT: the setting only forbids the encrypted timestamp, a KDC that does not ask for it gives the ticket.
     realm.require_preauthentication = false;
-    auto client = makeClientWithConfig("", "[realms]\n TEST.LOCAL = {\n  disable_encrypted_timestamp = true\n }\n");
+    auto client = makeClientWithConfig("", "<disable_encrypted_timestamp>true</disable_encrypted_timestamp>");
     Credential ticket_granting_ticket = client.getInitialCredential(keytab, alice);
     EXPECT_EQ(ticket_granting_ticket.client, alice);
     EXPECT_EQ(realm.requests.size(), 1);
@@ -1583,69 +1604,8 @@ TEST_F(KerberosKDCClientPolicyTest, DisableEncryptedTimestampWithoutPreauthentic
 
 TEST_F(KerberosKDCClientPolicyTest, EncryptedTimestampAllowed)
 {
-    auto client = makeClientWithConfig(" disable_encrypted_timestamp = false\n",
-        "[realms]\n TEST.LOCAL = {\n  disable_encrypted_timestamp = false\n }\n"
-        "[plugins]\n clpreauth = {\n  disable = pkinit\n  enable_only = encrypted_timestamp\n }\n");
-    client.getInitialCredential(keytab, alice);
-    EXPECT_EQ(realm.requests.size(), 2);
-    EXPECT_TRUE(anyRequestHasEncryptedTimestamp());
-}
-
-TEST_F(KerberosKDCClientPolicyTest, DisableEncryptedTimestampInvalidBoolean)
-{
-    auto client = makeClientWithConfig("", "[realms]\n TEST.LOCAL = {\n  disable_encrypted_timestamp = maybe\n }\n");
-    String message = expectKerberosError([&] { client.getInitialCredential(keytab, alice); });
-    EXPECT_NE(message.find("boolean"), String::npos) << message;
-    EXPECT_TRUE(realm.requests.empty());
-}
-
-TEST_F(KerberosKDCClientPolicyTest, AddressBoundTicketsRefused)
-{
-    const Credential ticket_granting_ticket = makeClient().getInitialCredential(keytab, alice);
-    realm.requests.clear();
-    auto client = makeClientWithConfig(" noaddresses = false\n");
-    String message = expectKerberosError([&] { client.getInitialCredential(keytab, alice); });
-    EXPECT_NE(message.find("`noaddresses = false` in `[libdefaults]`"), String::npos) << message;
-    EXPECT_NE(message.find("set it to true"), String::npos) << message;
-    /// Service tickets and renewals with a ticket granting ticket of an external `kinit` too.
-    message = expectKerberosError([&] { client.getServiceTicket(ticket_granting_ticket, service); });
-    EXPECT_NE(message.find("`noaddresses = false` in `[libdefaults]`"), String::npos) << message;
-    message = expectKerberosError([&] { client.renewCredential(ticket_granting_ticket); });
-    EXPECT_NE(message.find("`noaddresses = false` in `[libdefaults]`"), String::npos) << message;
-    EXPECT_TRUE(realm.requests.empty());
-}
-
-TEST_F(KerberosKDCClientPolicyTest, AddressBoundTicketsRefusedForRealm)
-{
-    /// As MIT, `[libdefaults] REALM` wins over `[libdefaults]`.
-    auto client = makeClientWithConfig(" noaddresses = true\n TEST.LOCAL = {\n  noaddresses = no\n }\n");
-    String message = expectKerberosError([&] { client.getInitialCredential(keytab, alice); });
-    EXPECT_NE(message.find("`noaddresses = no` in `[libdefaults] TEST.LOCAL`"), String::npos) << message;
-    EXPECT_TRUE(realm.requests.empty());
-
-    auto other_realm_client = makeClientWithConfig(" noaddresses = false\n TEST.LOCAL = {\n  noaddresses = true\n }\n");
-    other_realm_client.getInitialCredential(keytab, alice);
-}
-
-TEST_F(KerberosKDCClientPolicyTest, IgnoredRelationsDoNotChangeTheExchange)
-{
-    /// Relations that only loosen, or that are irrelevant to what this implementation does, see `KRB5_CONF_POLICY.md`.
     auto client = makeClientWithConfig(
-        " noaddresses = true\n extra_addresses = 10.0.0.1\n forwardable = true\n proxiable = true\n canonicalize = true\n"
-        " allow_weak_crypto = true\n allow_rc4 = true\n allow_des3 = true\n rdns = true\n dns_canonicalize_hostname = fallback\n"
-        " dns_lookup_kdc = true\n dns_lookup_realm = true\n dns_uri_lookup = true\n verify_ap_req_nofail = true\n kdc_timesync = 1\n"
-        " ccache_type = 3\n preferred_preauth_types = 17, 16, 15, 14\n spake_preauth_groups = P-256\n udp_preference_limit = 1\n"
-        " enforce_ok_as_delegate = true\n ignore_acceptor_hostname = true\n client_aware_channel_bindings = true\n"
-        " kdc_default_options = 0x40000010\n qualify_shortname = example.com\n realm_try_domains = 1\n err_fmt = %M\n"
-        " k5login_authoritative = true\n k5login_directory = /nonexistent\n plugin_base_dir = /nonexistent\n"
-        " default_rcache_name = dfl:\n request_timeout = 1h\n kdc_req_checksum_type = 2\n ap_req_checksum_type = 2\n"
-        " safe_checksum_type = 2\n pkinit_anchors = FILE:/nonexistent\n pkinit_require_crl_checking = true\n",
-        "[realms]\n TEST.LOCAL = {\n  admin_server = 127.0.0.1\n  primary_kdc = 127.0.0.1\n  master_kdc = 127.0.0.1\n"
-        "  auth_to_local = RULE:[1:$1@$0](.*@OTHER)s/.*/nobody/\n  auth_to_local = DEFAULT\n  default_domain = example.com\n"
-        "  http_anchors = FILE:/nonexistent\n  sitename = site\n  v4_realm = V4\n  pkinit_identities = FILE:/nonexistent\n }\n"
-        "[capaths]\n TEST.LOCAL = {\n  OTHER.LOCAL = .\n }\n"
-        "[appdefaults]\n kinit = {\n  forwardable = true\n }\n"
-        "[plugins]\n localauth = {\n  disable = an2ln\n }\n clpreauth = {\n  disable = pkinit\n }\n");
+        "<disable_encrypted_timestamp>false</disable_encrypted_timestamp>", "<disable_encrypted_timestamp>false</disable_encrypted_timestamp>");
     Credential ticket_granting_ticket = client.getInitialCredential(keytab, alice);
     EXPECT_EQ(realm.requests.size(), 2);
     EXPECT_TRUE(anyRequestHasEncryptedTimestamp());
@@ -1654,29 +1614,37 @@ TEST_F(KerberosKDCClientPolicyTest, IgnoredRelationsDoNotChangeTheExchange)
     EXPECT_TRUE(ticket_granting_ticket.ticket_flags & TicketFlag::PRE_AUTHENT);
 }
 
+TEST_F(KerberosKDCClientPolicyTest, DisableEncryptedTimestampInvalidBoolean)
+{
+    /// Refused when the settings are read, before any request.
+    String message = expectKerberosError([&] { makeClientWithConfig("", "<disable_encrypted_timestamp>maybe</disable_encrypted_timestamp>"); });
+    EXPECT_NE(message.find("boolean"), String::npos) << message;
+    EXPECT_TRUE(realm.requests.empty());
+}
+
 TEST_F(KerberosKDCCacheTest, CachedTicketWithASessionKeyTypeThatIsNotRequestedIsNotUsed)
 {
-    /// As MIT: a cached ticket is used only if its session key has a type of `default_tgs_enctypes` that is permitted.
+    /// As MIT: a cached ticket is used only if its session key has a type of `default_tgs_encryption_types` that is permitted.
     /// The ticket granting ticket of the fixture has an `aes256-cts-hmac-sha1-96` session key.
-    const auto aes128_config = Config::parse(makeConfig({{"TEST.LOCAL", {server->getPort()}}}, " default_tgs_enctypes = aes128-cts-hmac-sha1-96 aes256-cts-hmac-sha1-96\n"));
+    const auto aes128_config = makeKerberosConfig(makeConfig({{"TEST.LOCAL", {server->getPort()}}}, "<default_tgs_encryption_types>aes128-cts-hmac-sha1-96 aes256-cts-hmac-sha1-96</default_tgs_encryption_types>"));
     const Credential aes128_ticket = getServiceTicketUsingCache(KDCClient(aes128_config), cache_name, service);
     EXPECT_EQ(aes128_ticket.session_key.type, AES128);
     realm.requests.clear();
 
-    const auto aes256_config = Config::parse(makeConfig({{"TEST.LOCAL", {server->getPort()}}}, " default_tgs_enctypes = aes256-cts-hmac-sha1-96\n"));
+    const auto aes256_config = makeKerberosConfig(makeConfig({{"TEST.LOCAL", {server->getPort()}}}, "<default_tgs_encryption_types>aes256-cts-hmac-sha1-96</default_tgs_encryption_types>"));
     const Credential ticket = getServiceTicketUsingCache(KDCClient(aes256_config), cache_name, service);
     EXPECT_EQ(realm.requests.size(), 1);
     EXPECT_EQ(ticket.session_key.type, AES256);
     EXPECT_EQ(getServiceTicketUsingCache(KDCClient(aes256_config), cache_name, service).session_key.value, ticket.session_key.value);
     EXPECT_EQ(realm.requests.size(), 1);
     EXPECT_FALSE(isCredentialUsable(aes128_ticket, currentTime().seconds, 300, getUsableSessionKeyTypes(*aes256_config)));
-    EXPECT_EQ(getUsableSessionKeyTypes(*Config::parse(makeConfig({{"TEST.LOCAL", {server->getPort()}}},
-        " default_tgs_enctypes = aes256-cts-hmac-sha1-96 aes128-cts-hmac-sha1-96\n permitted_enctypes = aes128-cts-hmac-sha1-96\n"))),
+    EXPECT_EQ(getUsableSessionKeyTypes(*makeKerberosConfig(makeConfig({{"TEST.LOCAL", {server->getPort()}}},
+        "<default_tgs_encryption_types>aes256-cts-hmac-sha1-96 aes128-cts-hmac-sha1-96</default_tgs_encryption_types><permitted_encryption_types>aes128-cts-hmac-sha1-96</permitted_encryption_types>"))),
         VectorWithMemoryTracking<Int32>{AES128});
 
     /// The ticket granting ticket too: with only a type that it does not have, there is no usable one.
     ASSERT_EQ(loadCredentialCache(cache_name)->findTicketGrantingTicket()->session_key.type, AES256);
-    const auto other_config = Config::parse(makeConfig({{"TEST.LOCAL", {server->getPort()}}}, " default_tgs_enctypes = aes128-cts-hmac-sha1-96\n"));
+    const auto other_config = makeKerberosConfig(makeConfig({{"TEST.LOCAL", {server->getPort()}}}, "<default_tgs_encryption_types>aes128-cts-hmac-sha1-96</default_tgs_encryption_types>"));
     PrincipalName other_service = PrincipalName::parse("svc/other@TEST.LOCAL");
     other_service.type = NameType::SRV_HST;
     realm.addServiceKey(other_service, generateRandomKey(AES256));
@@ -1692,11 +1660,9 @@ TEST_F(KerberosKDCCacheTest, KerberosInitDoesNotReplaceTheCacheOfAnotherPrincipa
     const PrincipalName bob = PrincipalName::parse("bob@TEST.LOCAL");
     const EncryptionKey bob_key = generateRandomKey(AES256);
     realm.addClientKey(bob, bob_key);
-    const auto config_path = directory / "krb5.conf";
     const auto keytab_path = directory / "bob.keytab";
-    std::ofstream(config_path) << makeConfig({{"TEST.LOCAL", {server->getPort()}}});
     std::ofstream(keytab_path, std::ios::binary) << makeKeytab({{bob, {bob_key, 1}}});
-    ScopedEnvironmentVariable environment("KRB5_CONFIG", config_path.string());
+    const ScopedCurrentKerberosConfig current_config(config);
 
     String message = expectKerberosError([&] { kerberosInit(keytab_path.string(), "bob@TEST.LOCAL", cache_name); });
     EXPECT_NE(message.find("is initialized for alice@TEST.LOCAL"), String::npos) << message;
@@ -1720,16 +1686,6 @@ TEST_F(KerberosKDCCacheTest, KerberosInitDoesNotReplaceTheCacheOfAnotherPrincipa
     /// An empty realm is not the default realm, as in MIT.
     expectKerberosError([&] { getKeytabLoginCacheName("bob@"); });
     expectKerberosError([&] { kerberosInit(keytab_path.string(), "bob@", login_cache); });
-}
-
-TEST_F(KerberosKDCCacheTest, NoAddressesFalseIsRefusedAlsoWithACachedTicket)
-{
-    getServiceTicketUsingCache(makeClient(), cache_name, service);
-    realm.requests.clear();
-    const auto no_addresses = Config::parse(makeConfig({{"TEST.LOCAL", {server->getPort()}}}, " noaddresses = false\n"));
-    String message = expectKerberosError([&] { getServiceTicketUsingCache(KDCClient(no_addresses), cache_name, service); });
-    EXPECT_NE(message.find("`noaddresses = false`"), String::npos) << message;
-    EXPECT_TRUE(realm.requests.empty());
 }
 
 TEST_F(KerberosKDCCacheTest, ExpiredEntriesOfOtherClientsAreKept)
@@ -1763,15 +1719,9 @@ TEST_F(KerberosKDCCacheTest, ConcurrentLoginKeepsTheTicketGrantingTicketIssuedIn
     ASSERT_TRUE(stored);
     const Int64 stored_issued = stored->start_time;
 
-    const auto config_path = directory / "krb5.conf";
     const auto keytab_path = directory / "keytab";
-    {
-        std::ofstream config_file(config_path);
-        config_file << makeConfig({{"TEST.LOCAL", {server->getPort()}}});
-        std::ofstream keytab_file(keytab_path, std::ios::binary);
-        keytab_file << makeKeytab({{alice, {alice_aes256, 1}}, {alice, {alice_aes128, 1}}});
-    }
-    ScopedEnvironmentVariable environment("KRB5_CONFIG", config_path.string());
+    std::ofstream(keytab_path, std::ios::binary) << makeKeytab({{alice, {alice_aes256, 1}}, {alice, {alice_aes128, 1}}});
+    const ScopedCurrentKerberosConfig current_config(config);
 
     /// The login that started before the other one stored its ticket granting ticket, so it asks the KDC anyway.
     realm.tamper = [&](ReplyParts & parts) { parts.part.start_time = stored_issued; };
@@ -1787,12 +1737,12 @@ TEST_F(KerberosKDCCacheTest, ConcurrentLoginKeepsTheTicketGrantingTicketIssuedIn
     EXPECT_EQ(realm.requests.size(), requests);
 }
 
-/// A cached ticket of a type that `permitted_enctypes` no longer allows is never selected, so it must not stop the store
+/// A cached ticket of a type that `permitted_encryption_types` no longer allows is never selected, so it must not stop the store
 /// of its usable replacement either, although it was issued later: else every connection would ask the KDC.
 TEST_F(KerberosKDCCacheTest, TicketOfATypeThatIsNotPermittedDoesNotStopTheStoreOfItsReplacement)
 {
     realm.addServiceKey(service, generateRandomKey(AES256_SHA2));
-    const auto sha2_config = Config::parse(makeConfig({{"TEST.LOCAL", {server->getPort()}}}, " default_tgs_enctypes = aes256-cts-hmac-sha1-96\n"));
+    const auto sha2_config = makeKerberosConfig(makeConfig({{"TEST.LOCAL", {server->getPort()}}}, "<default_tgs_encryption_types>aes256-cts-hmac-sha1-96</default_tgs_encryption_types>"));
     Credential cached = getServiceTicketUsingCache(KDCClient(sha2_config), cache_name, service);
     ASSERT_EQ(decodeTicket(cached.ticket).encrypted_part.encryption_type, AES256_SHA2);
     /// Issued after the replacement will be, still within the clock skew.
@@ -1804,8 +1754,8 @@ TEST_F(KerberosKDCCacheTest, TicketOfATypeThatIsNotPermittedDoesNotStopTheStoreO
     });
 
     realm.addServiceKey(service, generateRandomKey(AES256));
-    const auto sha1_config = Config::parse(makeConfig({{"TEST.LOCAL", {server->getPort()}}},
-        " default_tgs_enctypes = aes256-cts-hmac-sha1-96\n permitted_enctypes = aes256-cts-hmac-sha1-96 aes128-cts-hmac-sha1-96\n"));
+    const auto sha1_config = makeKerberosConfig(makeConfig({{"TEST.LOCAL", {server->getPort()}}},
+        "<default_tgs_encryption_types>aes256-cts-hmac-sha1-96</default_tgs_encryption_types><permitted_encryption_types>aes256-cts-hmac-sha1-96 aes128-cts-hmac-sha1-96</permitted_encryption_types>"));
     realm.requests.clear();
     const Credential replacement = getServiceTicketUsingCache(KDCClient(sha1_config), cache_name, service);
     EXPECT_EQ(decodeTicket(replacement.ticket).encrypted_part.encryption_type, AES256);

@@ -36,7 +36,7 @@ public:
         String principal;
         /// If not empty, only clients of this realm are accepted.
         String realm;
-        /// Empty: `KRB5_KTNAME`, `default_keytab_name` of `krb5.conf`, `/etc/krb5.keytab`.
+        /// The keytab of the acceptor, required: there is no default keytab.
         String keytab;
     };
 

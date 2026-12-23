@@ -1,0 +1,13 @@
+<clickhouse>
+    <!-- The HTTP acceptor needs no KDC; the section is read at startup, `krb5.conf` of the container is not. -->
+    <kerberos_settings>
+        <default_realm>TEST.CLICKHOUSE.TECH</default_realm>
+        <clock_skew_seconds>300</clock_skew_seconds>
+        <realms>
+            <realm>
+                <name>TEST.CLICKHOUSE.TECH</name>
+                <kdc>kerberoskdc</kdc>
+            </realm>
+        </realms>
+    </kerberos_settings>
+</clickhouse>

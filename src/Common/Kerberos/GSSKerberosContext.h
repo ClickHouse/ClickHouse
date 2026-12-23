@@ -70,7 +70,7 @@ public:
     /// The first `step` (with an empty token) returns the AP-REQ token. With `MUTUAL` the second `step` takes the AP-REP
     /// token and returns nothing; without it the context is complete after the first step.
     /// The ticket, its session key and the subkey of the acceptor must have a type of `permitted_encryption_types_`
-    /// (`permitted_enctypes` of `krb5.conf`). User to user tickets are refused.
+    /// (`kerberos_settings.permitted_encryption_types`). User to user tickets are refused.
     GSSKerberosInitiator(
         Credential credential_, UInt32 requested_flags, VectorWithMemoryTracking<Int32> permitted_encryption_types_ = supportedEncryptionTypes());
     ~GSSKerberosInitiator() override;
@@ -97,14 +97,14 @@ private:
 class GSSKerberosAcceptor final : public GSSKerberosContext
 {
 public:
-    /// The default of MIT (`clockskew` in `krb5.conf`).
+    /// The default of `kerberos_settings.clock_skew_seconds`.
     static constexpr UInt32 DEFAULT_CLOCK_SKEW = 300;
 
     /// Without `acceptor_principal_`, a ticket for any principal that has a key in the keytab is accepted (as MIT does
     /// without acceptor credentials). An acceptor principal without realm matches tickets of every realm.
-    /// `replay_cache_` is usually `GSSReplayCache::resolveDefault`, shared with MIT processes of the same user.
+    /// `replay_cache_` is usually `GSSReplayCache::getProcessWide`, shared by all acceptors of the process.
     /// The ticket, its session key and the subkey of the initiator must have a type of `permitted_encryption_types_`
-    /// (`permitted_enctypes` of `krb5.conf`), as MIT checks.
+    /// (`kerberos_settings.permitted_encryption_types`), as MIT checks.
     GSSKerberosAcceptor(
         std::shared_ptr<const Keytab> keytab_,
         std::optional<PrincipalName> acceptor_principal_,

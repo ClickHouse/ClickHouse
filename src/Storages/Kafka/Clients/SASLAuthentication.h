@@ -8,7 +8,7 @@
 /// a build with SSL for the OpenSSL crypto), OAUTHBEARER (RFC 7628, token
 /// supplied by a caller-provided provider — the AWS MSK IAM pattern) and
 /// GSSAPI/Kerberos (RFC 4752, requires a build with SSL; the ticket comes
-/// from the default credential cache, filled by ClickHouse's `kerberosInit`).
+/// from the credential cache of the keytab login, filled by ClickHouse's `kerberosInit`).
 
 #include <Storages/Kafka/Clients/ClientConfig.h>
 #include <Storages/Kafka/Clients/Types.h>
@@ -55,7 +55,7 @@ void checkSASLMechanismSupported(const SASLConfig & config);
 std::unique_ptr<SASLMechanism> createSCRAMMechanism(const SASLSCRAMConfig & config, String client_nonce);
 
 /// The service ticket of `<service>/<broker_host>` for a GSSAPI exchange, and the encryption types that
-/// `permitted_enctypes` of `krb5.conf` allows for the ticket and the subkey of the broker.
+/// `kerberos_settings.permitted_encryption_types` allows for the ticket and the subkey of the broker.
 struct GSSAPITicket
 {
     Kerberos::Credential credential;
@@ -65,7 +65,7 @@ struct GSSAPITicket
 /// Called by `firstMessage`.
 using GSSAPITicketProvider = std::function<GSSAPITicket()>;
 
-/// Test hook: GSSAPI with the ticket of `get_ticket` instead of the one of the default credential cache.
+/// Test hook: GSSAPI with the ticket of `get_ticket` instead of the one of the credential cache.
 /// Only in builds with SSL.
 std::unique_ptr<SASLMechanism> createGSSAPIMechanism(const SASLGSSAPIConfig & config, String broker_host, GSSAPITicketProvider get_ticket);
 

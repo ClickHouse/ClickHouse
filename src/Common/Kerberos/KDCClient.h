@@ -19,7 +19,8 @@ struct CredentialCacheContents;
 
 struct InitialCredentialOptions
 {
-    /// Seconds. Unset means `ticket_lifetime` and `renew_lifetime` of `krb5.conf` for the realm of the client.
+    /// Seconds. Unset means `ticket_lifetime_seconds` and `renew_lifetime_seconds` of `kerberos_settings` for the realm
+    /// of the client.
     /// A renew lifetime above 0 asks for a renewable ticket.
     std::optional<Int64> lifetime;
     std::optional<Int64> renew_lifetime;
@@ -71,8 +72,8 @@ private:
 };
 
 /// `service/host`, the principal of a host based service name (`service@host` of GSS-API), with the realm of the host
-/// in `[domain_realm]`, or an empty realm (follow referrals) if there is none. The host is lowercased, not canonicalized;
-/// a trailing dot is removed.
+/// in `kerberos_settings.domain_realm`, or an empty realm (follow referrals) if there is none. The host is lowercased,
+/// not canonicalized; a trailing dot is removed.
 PrincipalName makeHostBasedServicePrincipal(const Config & config, std::string_view service, std::string_view host);
 
 /// A principal named in the configuration, in a concrete realm as MIT `krb5_parse_name` gives it: without `@` the
@@ -84,15 +85,17 @@ PrincipalName parseConfiguredPrincipal(const Config & config, std::string_view t
 /// principal of the cache is used for a TGS exchange, and the new tickets are stored in the cache (`storeServiceTicket`).
 /// Only the tickets in the cache are candidates: the process keeps none of its own.
 /// A service without a realm is asked from the realm of the client, and referrals are followed. A cached ticket matches
-/// by the full name: `service@REALM` for a service with a realm; for one without, `service@CLIENT_REALM`, or `service@`
-/// (the empty realm), under which a ticket that came through referrals from another realm is stored too, as MIT does.
+/// by the full name: `service@REALM` for a service with a realm; for one without, as MIT, first `service@` (the empty
+/// realm), under which a ticket that came through referrals from another realm is stored too, and only if no usable
+/// ticket has that name, `service@CLIENT_REALM`.
 /// If `client` is given, it must be the default principal of the cache. Only tickets of the default principal are used.
 /// An expired ticket granting ticket throws `Ticket expired` without contacting the KDC. Errors of reading the cache propagate.
 /// For a service of another realm, a usable ticket granting ticket of that realm in the cache is used without the one
 /// of the home realm. User to user tickets of the cache are never returned, replaced or removed.
 /// Of the usable tickets (`isCredentialUsable` with `getUsableSessionKeyTypes`), service tickets and ticket granting
-/// tickets alike, the one with the latest end time is used; a service ticket must be encrypted with a permitted type,
-/// and a malformed ticket that would be returned is an error.
+/// tickets alike, the one issued last is used; a service ticket must be encrypted with a permitted type and have no
+/// authorization data, and a malformed ticket that would be returned is an error. A new ticket from the KDC that this
+/// selection would refuse is an error, and nothing of that request is stored.
 Credential getServiceTicketUsingCache(
     const KDCClient & kdc_client, const String & cache_name, const PrincipalName & service, const PrincipalName * client = nullptr);
 
@@ -122,10 +125,11 @@ ServiceTicketForRetry getServiceTicketForRetry(
 /// permission, read-only file system) is left as it is and the tickets are not kept anywhere, so the next request asks
 /// the KDC again. Other errors of writing the cache propagate.
 /// `config` gives the usability rules: only a usable ticket issued later stops the store. A missing cache is not created.
+/// Tickets that the selection would refuse are an error, and nothing is stored then.
 void storeServiceTicket(const Config & config, const String & cache_name, const PrincipalName & service, const ServiceTicket & tickets);
 
-/// The session key types of usable cached tickets: `default_tgs_enctypes` that `permitted_enctypes` allows, in the
-/// order of `default_tgs_enctypes`, as MIT matches cached credentials (`KRB5_TC_SUPPORTED_KTYPES`).
+/// The session key types of usable cached tickets: `default_tgs_encryption_types` that `permitted_encryption_types`
+/// allows, in the order of `default_tgs_encryption_types`, as MIT matches cached credentials (`KRB5_TC_SUPPORTED_KTYPES`).
 VectorWithMemoryTracking<Int32> getUsableSessionKeyTypes(const Config & config);
 
 /// A credential that can be used now: it has started (within the clock skew) and has not ended, it is not marked

@@ -193,6 +193,8 @@
 #endif
 
 #if USE_SSL
+#    include <Common/Kerberos/Config.h>
+#    include <Common/Kerberos/GSSReplayCache.h>
 #    include <Poco/Net/SecureServerSocket.h>
 #    include <Server/CertificateReloader.h>
 #    include <Server/ACME/Client.h>
@@ -1965,6 +1967,15 @@ try
     ServerSettings::checkUnknownSettings(
         *loaded_config.configuration, config_path, config().getBool("skip_check_for_incorrect_settings", false));
 
+#if USE_SSL
+    /// The Kerberos settings of HTTP `Negotiate` and of the Kafka and HDFS clients, before anything uses them.
+    /// An invalid section stops the startup.
+    Kerberos::Config::setCurrent(Kerberos::Config::fromConfiguration(config()));
+    /// The replay cache of HTTP `Negotiate` refuses authenticators stamped before its creation, so it is created
+    /// before the server accepts connections.
+    Kerberos::GSSReplayCache::initializeProcessWide();
+#endif
+
     /// We need to reload server settings because config could be updated via zookeeper.
     server_settings.loadSettingsFromConfig(config());
     validate_insert_deduplication_version(server_settings);
@@ -2872,11 +2883,18 @@ try
             /// Parsed BEFORE config().replace below, for the same reason as above.
             auto new_connection_config = Context::parseServerConnectionConfig(*reload_config);
             const UInt64 new_query_metric_log_collect_interval = QueryMetricLog::parseCollectIntervalMilliseconds(*reload_config);
+#if USE_SSL
+            /// An invalid `kerberos_settings` section fails the reload, and the old Kerberos settings stay.
+            auto new_kerberos_config = Kerberos::Config::fromConfiguration(*reload_config);
+#endif
 
             config().replace("default", loaded_config, PRIO_DEFAULT, true);
 
             /// Right after the replacement, so that they never disagree with the live config if a later step throws.
             global_context->setServerConnectionConfig(std::move(new_connection_config));
+#if USE_SSL
+            Kerberos::Config::setCurrent(std::move(new_kerberos_config));
+#endif
             if (auto query_metric_log = global_context->getQueryMetricLog())
                 query_metric_log->setCollectIntervalMilliseconds(new_query_metric_log_collect_interval);
 

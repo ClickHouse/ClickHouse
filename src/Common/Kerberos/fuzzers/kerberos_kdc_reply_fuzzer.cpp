@@ -5,6 +5,7 @@
 #include <Common/Kerberos/Keytab.h>
 #include <Common/Kerberos/Messages.h>
 #include <Common/Kerberos/fuzzers/KerberosFuzzerHelpers.h>
+#include <Common/Kerberos/tests/KerberosTestConfig.h>
 
 #include <algorithm>
 #include <cstdlib>
@@ -23,15 +24,8 @@ namespace
 
 constexpr UInt32 CLIENT_KEY_VERSION = 3;
 
-const char * const CONFIG = R"(
-[libdefaults]
-    default_realm = TEST.REALM
-    renew_lifetime = 7d
-[realms]
-    TEST.REALM = {
-        kdc = kdc.test.realm
-    }
-)";
+const char * const CONFIG = "<default_realm>TEST.REALM</default_realm><renew_lifetime_seconds>604800</renew_lifetime_seconds>"
+    "<realms><realm><name>TEST.REALM</name><kdc>kdc.test.realm</kdc></realm></realms>";
 
 /// Realms of referrals and cross-realm paths.
 constexpr std::string_view REALMS[] = {"TEST.REALM", "A.REALM", "B.REALM", "C.REALM"};
@@ -65,7 +59,7 @@ const Keytab & getKeytab()
 
 std::shared_ptr<const Config> getConfig()
 {
-    static const std::shared_ptr<const Config> config = Config::parse(CONFIG);
+    static const std::shared_ptr<const Config> config = makeKerberosConfig(CONFIG);
     return config;
 }
 

@@ -5,10 +5,8 @@
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/getRandomASCIIString.h>
-#include <Common/Kerberos/Config.h>
 #include <Common/Kerberos/FileLock.h>
 
-#include <base/clickhouseGetEnv.h>
 #include <base/scope_guard.h>
 #include <base/unaligned.h>
 
@@ -20,7 +18,6 @@
 
 #include <fcntl.h>
 #include <openssl/crypto.h>
-#include <pwd.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -189,6 +186,7 @@ bool readCredential(Reader & reader, UInt16 version, Credential & credential)
     /// Not used, but written back as they were. Both counts zero, the common case, is written so without the copy.
     if (address_count || authdata_count)
         credential.cache_addresses_and_authorization_data = reader.readSince(unused_fields_begin);
+    credential.has_authorization_data = authdata_count != 0;
 
     credential.ticket = reader.readData();
     /// The second ticket is not used either.
@@ -400,48 +398,6 @@ SplitName splitName(std::string_view name)
     result.type = name.substr(0, colon);
     result.residual = name.substr(colon + 1);
     result.is_file = result.type == "FILE";
-    return result;
-}
-
-String currentUserName()
-{
-    uid_t effective_user = ::geteuid();
-    struct passwd password_entry;
-    struct passwd * found = nullptr;
-    char buffer[4096];
-    if (::getpwuid_r(effective_user, &password_entry, buffer, sizeof(buffer), &found) != 0 || !found)
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot find the user name for uid {} to expand %{{username}}", effective_user);
-    return found->pw_name;
-}
-
-/// The expansion of `%{token}` as in MIT: `uid` is the real user, `euid` the effective one.
-String expandTokens(std::string_view name)
-{
-    String result;
-    size_t position = 0;
-    while (position < name.size())
-    {
-        size_t begin = name.find("%{", position);
-        if (begin == std::string_view::npos)
-        {
-            result.append(name.substr(position));
-            break;
-        }
-        result.append(name.substr(position, begin - position));
-        size_t end = name.find('}', begin);
-        if (end == std::string_view::npos)
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Credential cache name '{}' has a variable without the closing brace", name);
-        std::string_view token = name.substr(begin + 2, end - begin - 2);
-        if (token == "uid")
-            result += std::to_string(::getuid());
-        else if (token == "euid")
-            result += std::to_string(::geteuid());
-        else if (token == "username")
-            result += currentUserName();
-        else
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unsupported variable '%{{{}}}' in the credential cache name '{}'", token, name);
-        position = end + 1;
-    }
     return result;
 }
 
@@ -1190,48 +1146,16 @@ String checkUserFacingName(String name, std::string_view source, KeytabLoginCach
     return name;
 }
 
-/// `KRB5CCNAME` if it is set, also if it is empty, as MIT `krb5_cc_default_name` uses it then.
-std::optional<String> getEnvironmentCacheName()
-{
-    const char * from_environment = clickhouseGetEnv("KRB5CCNAME");
-    if (!from_environment)
-        return std::nullopt;
-    if (!*from_environment)
-        throw Exception(ErrorCodes::KERBEROS_ERROR, "The environment variable KRB5CCNAME is set but empty");
-    /// Literal, as in MIT, which expands only the value of `default_ccache_name`.
-    return checkUserFacingName(from_environment, "the environment variable KRB5CCNAME", KeytabLoginCache::REFUSE);
 }
 
-}
-
-String resolveCredentialCacheName(std::string_view explicit_name, std::string_view configured_default)
+String resolveCredentialCacheName(std::string_view name, std::string_view setting, KeytabLoginCache keytab_login_cache)
 {
-    if (!explicit_name.empty())
-        return checkUserFacingName(String(explicit_name), "the configuration", KeytabLoginCache::REFUSE);
-    if (auto from_environment = getEnvironmentCacheName())
-        return std::move(*from_environment);
-    if (!configured_default.empty())
-        return checkUserFacingName(expandTokens(configured_default), "default_ccache_name", KeytabLoginCache::REFUSE);
-    return expandTokens("FILE:/tmp/krb5cc_%{uid}");
-}
-
-String resolveCredentialCacheName(std::string_view explicit_name, const Config & config, KeytabLoginCache keytab_login_cache)
-{
-    /// `default_ccache_name` is expanded only when it is used: an unsupported token in it must not break a name that
-    /// has priority over it.
-    if (!explicit_name.empty())
-        return checkUserFacingName(String(explicit_name), "the configuration", keytab_login_cache);
-    if (auto from_environment = getEnvironmentCacheName())
-        return std::move(*from_environment);
-    if (config.getString({"libdefaults", "default_ccache_name"}))
-    {
-        /// Expanded once, by `Config`, as MIT `k5_expand_path_tokens` does.
-        String configured = config.getDefaultCredentialCacheName();
-        if (configured.empty())
-            throw Exception(ErrorCodes::KERBEROS_ERROR, "default_ccache_name of krb5.conf is empty");
-        return checkUserFacingName(std::move(configured), "default_ccache_name", KeytabLoginCache::REFUSE);
-    }
-    return expandTokens("FILE:/tmp/krb5cc_%{uid}");
+    if (name.empty())
+        throw Exception(
+            ErrorCodes::KERBEROS_ERROR,
+            "No Kerberos credential cache is configured: set {} (there is no default credential cache)",
+            setting);
+    return checkUserFacingName(String(name), setting, keytab_login_cache);
 }
 
 std::optional<CredentialCacheContents> loadCredentialCache(const String & name)

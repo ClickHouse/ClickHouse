@@ -3,7 +3,6 @@
 #if USE_HDFS && USE_SSL
 
 #include <gtest/gtest.h>
-#include <Common/tests/gtest_unset_environment_variable.h>
 
 #include <Access/KerberosInit.h>
 #include <Storages/ObjectStorage/HDFS/Client/Client.h>
@@ -19,16 +18,15 @@
 #include <Common/Kerberos/CredentialCache.h>
 #include <Common/Kerberos/Crypto.h>
 #include <Common/Kerberos/GSSKerberosContext.h>
-#include <Common/Kerberos/GSSReplayCache.h>
 #include <Common/Kerberos/KDCClient.h>
 #include <Common/Kerberos/Keytab.h>
 #include <Common/Kerberos/Messages.h>
 #include <Common/Kerberos/tests/KerberosFakeKDC.h>
 #include <Common/Kerberos/tests/KerberosTemporaryReplayCache.h>
+#include <Common/Kerberos/tests/KerberosTestConfig.h>
 #include <Common/tests/gtest_global_context.h>
 #include <Interpreters/Context.h>
 #include <IO/ProtobufWire.h>
-#include <base/clickhouseGetEnv.h>
 #include <base/scope_guard.h>
 #include <base/unaligned.h>
 
@@ -56,12 +54,6 @@ extern const int SUPPORT_IS_DISABLED;
 namespace
 {
 
-/// The replay caches of the test acceptors, in a temporary directory removed at exit.
-TemporaryReplayCache & temporaryReplayCaches()
-{
-    static TemporaryReplayCache caches;
-    return caches;
-}
 
 void put16(String & out, UInt16 value)
 {
@@ -203,7 +195,7 @@ struct TestKDC
     std::unique_ptr<GSSKerberosAcceptor> makeAcceptor() const
     {
         return std::make_unique<GSSKerberosAcceptor>(
-            keytab(), std::nullopt, GSSKerberosAcceptor::DEFAULT_CLOCK_SKEW, temporaryReplayCaches().fresh());
+            keytab(), std::nullopt, GSSKerberosAcceptor::DEFAULT_CLOCK_SKEW, TemporaryReplayCache::fresh());
     }
 };
 
@@ -252,36 +244,14 @@ Session establish(const TestKDC & kdc)
     return session;
 }
 
-struct EnvironmentGuard
-{
-    EnvironmentGuard(const char * name_, const String & value) : name(name_)
-    {
-        if (const char * old = clickhouseGetEnv(name_))
-            saved = old;
-        ::setenv(name_, value.c_str(), 1); // NOLINT(concurrency-mt-unsafe)
-    }
-
-    ~EnvironmentGuard()
-    {
-        if (saved)
-            ::setenv(name, saved->c_str(), 1); // NOLINT(concurrency-mt-unsafe)
-        else
-            unsetEnvironmentVariable(name);
-    }
-
-    const char * name;
-    std::optional<String> saved;
-};
-
-/// A directory with `krb5.conf` (default realm `TEST.REALM`, selected with `KRB5_CONFIG`) and a credential cache of `alice`.
+/// The Kerberos settings with the default realm `TEST.REALM`, and a directory with a credential cache of `alice`.
 class KerberosEnvironment
 {
 public:
     explicit KerberosEnvironment(const VectorWithMemoryTracking<Credential> & credentials)
         : directory(makeDirectory())
-        , krb5_config("KRB5_CONFIG", (directory / "krb5.conf").string())
+        , kerberos_config("<default_realm>TEST.REALM</default_realm>")
     {
-        std::ofstream(directory / "krb5.conf") << "[libdefaults]\n    default_realm = TEST.REALM\n";
         CredentialCacheContents contents;
         contents.default_principal = PrincipalName::parse("alice@TEST.REALM");
         contents.credentials = credentials;
@@ -307,7 +277,7 @@ private:
     }
 
     std::filesystem::path directory;
-    EnvironmentGuard krb5_config;
+    ScopedCurrentKerberosConfig kerberos_config;
 };
 
 }
@@ -458,9 +428,7 @@ TEST(HDFSKerberosSASL, InitiatorFromCache)
     credentials.kerberos_ticket_cache_path = environment.getCacheName();
     expectError([&] { HDFS::createGSSAPIInitiator("nn", "localhost", credentials, "nn/localhost@"); },
         ErrorCodes::KERBEROS_ERROR, "has an empty realm");
-    const char * krb5_config = clickhouseGetEnv("KRB5_CONFIG");
-    ASSERT_NE(krb5_config, nullptr);
-    std::ofstream(krb5_config) << "[libdefaults]\n    dns_lookup_kdc = false\n";
+    const ScopedCurrentKerberosConfig without_default_realm("");
     expectError([&] { HDFS::createGSSAPIInitiator("nn", "localhost", credentials, "nn/localhost"); },
         ErrorCodes::KERBEROS_ERROR, "The default Kerberos realm is not configured");
 }
@@ -902,13 +870,12 @@ class HDFSIdentityTest
 public:
     HDFSIdentityTest()
         : directory(makeDirectory())
-        , krb5_config("KRB5_CONFIG", (directory / "krb5.conf").string())
+        , kerberos_config(FakeKDC::makeConfig({{"TEST.REALM", {server.getPort()}}}))
     {
         realm.addClientKey(alice, alice_key);
         realm.addClientKey(bob, bob_key);
         kdc.kvno = 1;
         realm.addServiceKey(kdc.server, kdc.service_key);
-        std::ofstream(directory / "krb5.conf") << FakeKDC::makeConfig({{"TEST.REALM", {server.getPort()}}});
         std::ofstream(directory / "alice.keytab", std::ios::binary) << FakeKDC::makeKeytab({{alice, {alice_key, 1}}});
         std::ofstream(directory / "bob.keytab", std::ios::binary) << FakeKDC::makeKeytab({{bob, {bob_key, 1}}});
         std::ofstream(directory / "libhdfs3.xml") << "<configuration>"
@@ -933,7 +900,7 @@ public:
     /// The external `kinit` of alice into the shared cache.
     void storeAliceInSharedCache() const
     {
-        const auto config = Kerberos::Config::load();
+        const auto config = Kerberos::Config::getCurrent();
         const Keytab alice_keytab = Keytab::parse(FakeKDC::makeKeytab({{alice, {alice_key, 1}}}));
         CredentialCacheContents contents;
         contents.default_principal = alice;
@@ -1003,7 +970,7 @@ private:
     TestKDC kdc;
     FakeKDC::FakeKDCServer server{[this](std::string_view request) { return realm.handle(request); }};
     std::filesystem::path directory;
-    EnvironmentGuard krb5_config;
+    ScopedCurrentKerberosConfig kerberos_config;
     String cache = (directory / "shared_ccache").string();
 };
 
@@ -1072,7 +1039,7 @@ TEST(HDFSKerberosSASL, KeytabLoginDoesNotCreateTheSharedCache)
     EXPECT_FALSE(test.sharedCacheExists());
 }
 
-/// An empty cache path is an error, not the default cache, which may be of another principal (`KRB5CCNAME`, `krb5.conf`).
+/// An empty cache path is an error: there is no default cache.
 TEST(HDFSKerberosSASL, EmptyTicketCachePathIsAnError)
 {
     HDFS::Configuration configuration;
@@ -1085,6 +1052,8 @@ TEST(HDFSKerberosSASL, EmptyTicketCachePathIsAnError)
     configuration.set("hadoop.security.authentication", "simple");
     configuration.set("hadoop.security.kerberos.ticket.cache.path", "");
     EXPECT_NO_THROW(HDFS::ClientSettings{configuration});
+    /// Without a cache path and without a login there is no cache to use.
+    expectError([] { HDFS::getKerberosPrincipalFromCache("", ""); }, ErrorCodes::KERBEROS_ERROR, "there is no default credential cache");
 }
 
 #endif

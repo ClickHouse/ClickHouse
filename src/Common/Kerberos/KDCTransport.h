@@ -66,8 +66,8 @@ public:
 /// of the resolver. The first reply ends the exchange, unless it is a `KRB-ERROR` with `KDC_ERR_SVC_UNAVAILABLE`.
 /// Network errors, malformed framing and that error make it try the next address; if all fail or the deadline passes,
 /// throws `NETWORK_ERROR` naming every attempt (`isKDCUnreachableError`). A realm without `kdc` entries is a `KERBEROS_ERROR`.
-/// `exchange` has a deadline of `KDC_OPERATION_TIMEOUT_SECONDS`. `request_timeout` of `krb5.conf` shortens the deadline of
-/// each request, as in MIT (`Config::getRequestTimeout`).
+/// `exchange` has a deadline of `KDC_OPERATION_TIMEOUT_SECONDS`. `kerberos_settings.request_timeout_seconds` shortens
+/// the deadline of each request, as `request_timeout` in MIT (`Config::getRequestTimeout`).
 class KDCTCPTransport final : public IKDCTransport
 {
 public:

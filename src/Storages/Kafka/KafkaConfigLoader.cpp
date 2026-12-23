@@ -1387,38 +1387,35 @@ Kafka::TLSConfig makeTLSConfig(const KafkaProperties & properties)
     return tls;
 }
 
-void initKerberos(const KafkaProperties & properties, const LoggerPtr & log)
+/// `principal` is the result of `resolveKeytabLoginPrincipal`, the same as of the cache name of the connections.
+void initKerberos(const KafkaProperties & properties, [[maybe_unused]] const String & principal, const LoggerPtr & log)
 {
 #if USE_SSL
     if (properties.has("sasl.kerberos.kinit.cmd"))
         LOG_WARNING(log, "sasl.kerberos.kinit.cmd configuration parameter is ignored.");
 
-    if (properties.has("sasl.kerberos.keytab") && properties.has("sasl.kerberos.principal"))
+    const String keytab = properties.getString("sasl.kerberos.keytab");
+    LOG_DEBUG(log, "Running KerberosInit");
+    /// A KDC that cannot be reached must not stop the tables while the ticket granting ticket in the cache is
+    /// still valid: it is renewed early, at 80% of its lifetime. Nothing is weakened by going on: the GSSAPI
+    /// exchange of every connection still needs a valid ticket of this principal and fails without one.
+    /// Every other error (keytab, principal, an answer of the KDC, the cache) is one of the configuration.
+    try
     {
-        const String keytab = properties.getString("sasl.kerberos.keytab");
-        const String principal = properties.getString("sasl.kerberos.principal");
-        LOG_DEBUG(log, "Running KerberosInit");
-        /// A KDC that cannot be reached must not stop the tables while the ticket granting ticket in the cache is
-        /// still valid: it is renewed early, at 80% of its lifetime. Nothing is weakened by going on: the GSSAPI
-        /// exchange of every connection still needs a valid ticket of this principal and fails without one.
-        /// Every other error (keytab, principal, an answer of the KDC, the cache) is one of the configuration.
-        try
-        {
-            /// Each principal has its own cache in memory, so that the login of one table never changes the
-            /// principal of the cache that another table uses.
-            kerberosInit(keytab, principal, getKeytabLoginCacheName(principal));
-        }
-        catch (Exception & e)
-        {
-            if (!Kerberos::isKDCUnreachableError(e))
-                throw;
-            LOG_ERROR(
-                log,
-                "KerberosInit failure: {}. The connections use the tickets that are already in the credential cache",
-                getExceptionMessageForLogging(e, false));
-        }
-        LOG_DEBUG(log, "Finished KerberosInit");
+        /// Each principal has its own cache in memory, so that the login of one table never changes the
+        /// principal of the cache that another table uses.
+        kerberosInit(keytab, principal, getKeytabLoginCacheName(principal));
     }
+    catch (Exception & e)
+    {
+        if (!Kerberos::isKDCUnreachableError(e))
+            throw;
+        LOG_ERROR(
+            log,
+            "KerberosInit failure: {}. The connections use the tickets that are already in the credential cache",
+            getExceptionMessageForLogging(e, false));
+    }
+    LOG_DEBUG(log, "Finished KerberosInit");
 #else
     if (properties.has("sasl.kerberos.keytab") || properties.has("sasl.kerberos.principal"))
         LOG_WARNING(log, "Ignoring Kerberos-related parameters because ClickHouse was built without SSL support.");
@@ -1533,15 +1530,22 @@ Kafka::SASLConfig makeSASLConfig(
 
     if (boost::iequals(mechanism, "GSSAPI"))
     {
-        initKerberos(properties, params.log);
-        /// Without `sasl.kerberos.principal` the default principal of the credential cache is used. With a keytab and
-        /// a principal, the tickets are in the cache of the login of `initKerberos`.
-        const String principal = properties.getString("sasl.kerberos.principal");
+        /// There is no default credential cache: the tickets come only from the login with the keytab, in the cache of
+        /// that login (`initKerberos`). A ticket that the operating system obtained (`kinit`, `KRB5CCNAME`) is not used.
+        String principal = properties.getString("sasl.kerberos.principal");
+        if (properties.getString("sasl.kerberos.keytab").empty() || principal.empty())
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "The SASL mechanism `GSSAPI` of Kafka needs `sasl_kerberos_keytab` and `sasl_kerberos_principal`: "
+                "there is no default credential cache, a ticket obtained with `kinit` is not used");
         String cache_name;
 #if USE_SSL
-        if (properties.has("sasl.kerberos.keytab") && !principal.empty())
-            cache_name = getKeytabLoginCacheName(principal);
+        /// Resolved once from one snapshot of `default_realm`: the login, the cache name and the connections all use
+        /// the same full name, also if the settings are reloaded meanwhile.
+        principal = resolveKeytabLoginPrincipal(principal);
+        cache_name = getKeytabLoginCacheName(principal);
 #endif
+        initKerberos(properties, principal, params.log);
         return Kafka::SASLGSSAPIConfig{
             .service_name = properties.getString("sasl.kerberos.service.name", "kafka"),
             .principal = principal,

@@ -9,11 +9,6 @@
 #include <Common/filesystemHelpers.h>
 #include <Server/CloudPlacementInfo.h>
 
-#if USE_SSL
-#    include <Common/Kerberos/Config.h>
-#    include <Common/Kerberos/GSSReplayCache.h>
-#endif
-
 #include <Poco/Exception.h>
 #include <Poco/Glob.h>
 #include <Poco/String.h>
@@ -44,7 +39,6 @@ namespace DB
 
 namespace ErrorCodes
 {
-    extern const int BAD_ARGUMENTS;
     extern const int CANNOT_CREATE_DIRECTORY;
 }
 
@@ -190,8 +184,6 @@ public:
         addPlacementFiles();
         addLogs();
         addCertificates();
-        addKerberosProfiles();
-        addKerberosReplayCache();
         addCloudCredentials();
         addBridge();
         addJemallocProfiles();
@@ -316,7 +308,7 @@ private:
         return !fs::exists(path, error) && error;
     }
 
-    /// The root directory or `/tmp`, also through links, as `/var/tmp -> /tmp`.
+    /// The root directory or `/tmp`, also through links, as `/data/tmp -> /tmp`.
     static bool isSharedDirectory(const fs::path & directory)
     {
         std::error_code error;
@@ -1019,93 +1011,6 @@ private:
 #endif
 
         return Poco::trim(home);
-    }
-
-    /// The profiles of Kerberos at the default paths that `Kerberos::Config::load` reads without `KRB5_CONFIG`, with the
-    /// files and directories they name in `include` and `includedir`. They hold the default realm and the locations of
-    /// the KDCs, which the clients of HDFS and Kafka with a keytab need, and these can be created at runtime by tables.
-    void addKerberosProfiles()
-    {
-        std::vector<fs::path> pending = {"/etc/krb5.conf", "/usr/local/etc/krb5.conf"};
-        std::set<fs::path> seen;
-        /// Against a loop of includes and an unbounded number of files.
-        constexpr size_t max_files = 100;
-        while (!pending.empty() && seen.size() < max_files)
-        {
-            const fs::path file = std::move(pending.back());
-            pending.pop_back();
-            std::error_code error;
-            if (!seen.insert(file).second || !fs::is_regular_file(file, error))
-                continue;
-            add(file, Access::ReadOnly, "a profile of Kerberos");
-            addLinkTargetDirectories(file, Access::ReadOnly, "a profile of Kerberos");
-
-            std::ifstream in(file);
-            std::string line;
-            while (std::getline(in, line))
-            {
-                /// As `profile_parse_file` does: the directive at the start of a line, followed by whitespace and an
-                /// absolute path, which is the rest of the line.
-                for (const std::string_view directive : {"include", "includedir"})
-                {
-                    if (!line.starts_with(directive) || line.size() <= directive.size() || !std::isspace(static_cast<unsigned char>(line[directive.size()])))
-                        continue;
-                    const size_t begin = line.find_first_not_of(" \t", directive.size());
-                    const size_t end = line.find_last_not_of(" \t\r");
-                    if (begin == std::string::npos || line[begin] != '/')
-                        continue;
-                    const fs::path included = absolute(line.substr(begin, end + 1 - begin), "/");
-                    if (directive == "include")
-                    {
-                        pending.push_back(included);
-                    }
-                    else if (fs::is_directory(included, error))
-                    {
-                        /// The directory itself, for the files added to it later, and the files in it, which may be
-                        /// links to other places.
-                        add(included, Access::ReadOnly, "a directory of profiles of Kerberos");
-                        for (const auto & entry : fs::directory_iterator(included, error))
-                            pending.push_back(entry.path());
-                    }
-                }
-            }
-        }
-    }
-
-    /// The replay cache of the HTTP `Negotiate` authenticator (the section `kerberos`), resolved as the acceptors
-    /// resolve it at runtime (MIT `k5_rc_default`). It is shared with the MIT programs of the host and with other
-    /// servers, so its directory of the host is visible and writable: the file is created there, and the directory is
-    /// synced after every record. A cache directly in `/tmp` or `/` cannot be shared: the isolated `/tmp` is a private
-    /// tmpfs, and the root directory cannot be visible; the server refuses to start then.
-    void addKerberosReplayCache()
-    {
-#if USE_SSL
-        if (!config.has("kerberos"))
-            return;
-        const auto cache = Kerberos::GSSReplayCache::resolveDefault(*Kerberos::Config::load());
-        const fs::path file = absolute(cache->getPath(), runtime_directory);
-        /// `addLocation` follows the links of the file and exposes the directory of every link and target too, so each
-        /// of them is checked: a link to a file in `/tmp` would make the `/tmp` of the host visible over the private one.
-        constexpr size_t max_links = 40;
-        fs::path current = file;
-        for (size_t i = 0;; ++i)
-        {
-            if (isSharedDirectory(current.parent_path()))
-                throw Exception(
-                    ErrorCodes::BAD_ARGUMENTS,
-                    "The Kerberos replay cache {} is directly in `/tmp` or `/`{}, which cannot be shared with the host when the "
-                    "filesystem is isolated: set `KRB5RCACHEDIR`, `KRB5RCACHENAME` or `default_rcache_name` to a directory of its own",
-                    file.string(),
-                    current == file ? String() : fmt::format(" through the symbolic link to {}", current.string()));
-            if (i == max_links || !FS::isSymlinkNoThrow(current))
-                break;
-            fs::path target = FS::readSymlink(current);
-            if (target.is_relative())
-                target = fs::canonical(current.parent_path()) / target;
-            current = absolute(target.string(), "/");
-        }
-        addLocation(file, Access::ReadWrite, "the Kerberos replay cache of HTTP `Negotiate`");
-#endif
     }
 
     /// The server starts `clickhouse-odbc-bridge` from the directory of its own executable. Only the program is

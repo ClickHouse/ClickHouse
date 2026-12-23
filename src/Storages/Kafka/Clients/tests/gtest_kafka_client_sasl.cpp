@@ -5,7 +5,6 @@
 
 #include <gtest/gtest.h>
 
-#include <base/clickhouseGetEnv.h>
 #include <base/types.h>
 
 #include <memory>
@@ -272,11 +271,12 @@ TEST(KafkaClientSASL, GSSAPISupportMatchesTheBuild)
     DB::Kafka::checkSASLMechanismSupported(SASLConfig{DB::Kafka::SASLGSSAPIConfig{}});
     /// There is no KDC and no ticket in this credential cache, so the first
     /// handshake step must fail with a Kafka exception.
-    const char * saved = clickhouseGetEnv("KRB5CCNAME");
-    const String saved_value = saved ? saved : "";
-    ::setenv("KRB5CCNAME", "MEMORY:gtest_kafka_client_sasl_nothing", 1); // NOLINT(concurrency-mt-unsafe)
+    auto with_cache = createSASLMechanism(
+        SASLConfig{DB::Kafka::SASLGSSAPIConfig{.service_name = "kafka", .principal = {}, .cache_name = "MEMORY:gtest_kafka_client_sasl_nothing"}},
+        "broker.test");
+    EXPECT_THROW(with_cache->firstMessage(), Exception);
+    /// Without a cache: there is no default one.
     EXPECT_THROW(mechanism->firstMessage(), Exception);
-    ::setenv("KRB5CCNAME", saved_value.c_str(), 1); // NOLINT(concurrency-mt-unsafe)
 #else
     EXPECT_THROW(createSASLMechanism(SASLConfig{DB::Kafka::SASLGSSAPIConfig{}}, "broker.test"), Exception);
     EXPECT_THROW(DB::Kafka::checkSASLMechanismSupported(SASLConfig{DB::Kafka::SASLGSSAPIConfig{}}), Exception);

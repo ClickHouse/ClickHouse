@@ -63,7 +63,7 @@ struct GSSAPIInitiator
 /// The context for the server that advertised `protocol/server_id` in its `KERBEROS` authentication method.
 /// Throws `ACCESS_DENIED` if it is not the configured `expected_principal` (as `SaslRpcClient.getServerPrincipal` in Hadoop).
 /// The service ticket for `expected_principal` comes from the ticket cache of `credentials`, or from the KDC with the
-/// ticket granting ticket of the cache. Without a realm, the principal is in the default realm of `krb5.conf`, or,
+/// ticket granting ticket of the cache. Without a realm, the principal is in `kerberos_settings.default_realm`, or,
 /// if there is none, in the realm of the client with referrals (see `Kerberos::getServiceTicketUsingCache` for how a
 /// cached ticket then matches). The client is `credentials.kerberos_principal`, else `credentials.user`, else the
 /// default principal of the cache. `refused_tickets` are the tickets that servers refused in earlier attempts of the

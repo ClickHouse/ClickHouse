@@ -48,12 +48,14 @@ Kerberos::PrincipalName parseServerPrincipal(const Kerberos::Config & config, co
     return Kerberos::parseConfiguredPrincipal(config, text);
 }
 
-/// `hadoop.security.kerberos.ticket.cache.path`, else `KRB5CCNAME`, else `default_ccache_name` of `krb5.conf`, as MIT.
-/// Only the login cache that `createHDFSClient` made may be a keytab login cache.
-String resolveCacheName(const Kerberos::Config & config, const String & ticket_cache_path, bool is_login_cache)
+/// The login cache that `createHDFSClient` made, else `hadoop.security.kerberos.ticket.cache.path`. There is no default
+/// cache. Only the login cache may be a keytab login cache.
+String resolveCacheName(const String & ticket_cache_path, bool is_login_cache)
 {
     return Kerberos::resolveCredentialCacheName(
-        ticket_cache_path, config, is_login_cache ? Kerberos::KeytabLoginCache::ALLOW : Kerberos::KeytabLoginCache::REFUSE);
+        ticket_cache_path,
+        "`hadoop_security_kerberos_ticket_cache_path`, or `hadoop_kerberos_keytab` and `hadoop_kerberos_principal`",
+        is_login_cache ? Kerberos::KeytabLoginCache::ALLOW : Kerberos::KeytabLoginCache::REFUSE);
 }
 
 }
@@ -120,7 +122,7 @@ GSSAPIInitiator createGSSAPIInitiator(
     const String & expected_principal,
     const VectorWithMemoryTracking<String> & refused_tickets)
 {
-    const auto config = Kerberos::Config::load();
+    const auto config = Kerberos::Config::getCurrent();
 
     const Kerberos::PrincipalName target = parseServerPrincipal(*config, expected_principal);
 
@@ -138,7 +140,7 @@ GSSAPIInitiator createGSSAPIInitiator(
         client = parseClientPrincipal(*config, credentials.user);
 
     const Kerberos::KDCClient kdc_client(config);
-    const String cache = resolveCacheName(*config, credentials.kerberos_ticket_cache_path, credentials.kerberos_ticket_cache_is_login);
+    const String cache = resolveCacheName(credentials.kerberos_ticket_cache_path, credentials.kerberos_ticket_cache_is_login);
     GSSAPIInitiator result;
     Kerberos::Credential ticket;
     if (refused_tickets.empty())
@@ -161,8 +163,8 @@ GSSAPIInitiator createGSSAPIInitiator(
 
 String getKerberosPrincipalFromCache(const String & principal, const String & ticket_cache_path, bool is_login_cache)
 {
-    const auto config = Kerberos::Config::load();
-    const String cache = resolveCacheName(*config, ticket_cache_path, is_login_cache);
+    const auto config = Kerberos::Config::getCurrent();
+    const String cache = resolveCacheName(ticket_cache_path, is_login_cache);
 
     const auto contents = Kerberos::loadCredentialCache(cache);
     if (!contents)

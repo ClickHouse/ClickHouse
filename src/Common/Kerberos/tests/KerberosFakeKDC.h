@@ -703,18 +703,22 @@ inline String makeKeytab(const VectorWithMemoryTracking<std::pair<PrincipalName,
     return result;
 }
 
+/// The children of `kerberos_settings` for `makeKerberosConfig`: the first realm is the default one, with a ticket lifetime
+/// of 10 hours and a renew lifetime of 7 days. `extra` is more settings of the section, for example
+/// `<permitted_encryption_types>aes256-cts-hmac-sha1-96</permitted_encryption_types>`.
 inline String makeConfig(const VectorWithMemoryTracking<std::pair<String, VectorWithMemoryTracking<UInt16>>> & realms, const String & extra = "")
 {
-    String text = "[libdefaults]\n default_realm = " + realms.front().first + "\n ticket_lifetime = 10h\n renew_lifetime = 7d\n" + extra
-        + "[realms]\n";
+    String text = "<default_realm>" + realms.front().first + "</default_realm>"
+        "<ticket_lifetime_seconds>36000</ticket_lifetime_seconds><renew_lifetime_seconds>604800</renew_lifetime_seconds>" + extra
+        + "<realms>";
     for (const auto & [name, ports] : realms)
     {
-        text += " " + name + " = {\n";
+        text += "<realm><name>" + name + "</name>";
         for (UInt16 port : ports)
-            text += "  kdc = 127.0.0.1:" + std::to_string(port) + "\n";
-        text += " }\n";
+            text += "<kdc>127.0.0.1:" + std::to_string(port) + "</kdc>";
+        text += "</realm>";
     }
-    return text;
+    return text + "</realms>";
 }
 
 /// A port on which nothing listens (taken from a socket that is closed again).

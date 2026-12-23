@@ -9,8 +9,6 @@
 namespace DB::Kerberos
 {
 
-class Config;
-
 /// What a credential cache holds: the default principal and the credentials (tickets).
 /// Header fields (such as the KDC time offset) and configuration entries (server realm `X-CACHECONF:`, such as
 /// `fast_avail` of MIT) of the `FILE:` format version 4 are not used, but kept as raw bytes and written back unchanged,
@@ -71,19 +69,11 @@ enum class KeytabLoginCache
     ALLOW,
 };
 
-/// The name of the cache: `explicit_name` if not empty, else `KRB5CCNAME` from the environment, else
-/// `configured_default` (`default_ccache_name` of `krb5.conf`), else `FILE:/tmp/krb5cc_%{uid}`.
-/// As in MIT, only the value of `default_ccache_name` and the built-in default have their tokens (`%{uid}`, `%{euid}`,
-/// `%{username}`) expanded, once; `explicit_name` and `KRB5CCNAME` are used literally. A name without a type is a file
-/// path. A `KRB5CCNAME` that is set but empty is an error, as in MIT, which uses it as the name. A name of a keytab
-/// login cache is refused.
-String resolveCredentialCacheName(std::string_view explicit_name, std::string_view configured_default);
-
-/// The same with `default_ccache_name` of `config`, which is read (and its tokens expanded) only if nothing before it
-/// is set; set but empty, or empty after the expansion, it is an error. `keytab_login_cache` applies to
-/// `explicit_name` only: the environment and `krb5.conf` never name a keytab login cache.
+/// The name of a configured cache, used literally; a name without a type is a file path. There is no default
+/// cache: an empty `name` is an error that names `setting`. A name of a keytab login cache is refused unless
+/// `keytab_login_cache` allows it.
 String resolveCredentialCacheName(
-    std::string_view explicit_name, const Config & config, KeytabLoginCache keytab_login_cache = KeytabLoginCache::REFUSE);
+    std::string_view name, std::string_view setting, KeytabLoginCache keytab_login_cache = KeytabLoginCache::REFUSE);
 
 /// Reads a cache. `FILE:` names are read from the file under a shared lock, waited for until a deadline as by writers;
 /// `nullopt` if the file does not exist or is empty (the placeholder of a writer that died, or a rewrite that crashed).

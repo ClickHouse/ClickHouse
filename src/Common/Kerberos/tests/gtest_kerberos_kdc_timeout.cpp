@@ -1,4 +1,3 @@
-#include <base/clickhouseGetEnv.h>
 #include <Common/Kerberos/KDCClient.h>
 
 #include <Access/KerberosInit.h>
@@ -8,21 +7,20 @@
 #include <Common/Kerberos/Crypto.h>
 #include <Common/Kerberos/Keytab.h>
 #include <Common/Kerberos/tests/KerberosFakeKDC.h>
+#include <Common/Kerberos/tests/KerberosTestConfig.h>
 #include <Common/Stopwatch.h>
 #include <base/scope_guard.h>
 
 #include <gtest/gtest.h>
-#include <Common/tests/gtest_unset_environment_variable.h>
 
 #include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <future>
-#include <optional>
 
 #include <stdlib.h>
 
-/// The timeouts of the KDC exchange: `request_timeout` of `krb5.conf`, and that a login waiting for a silent KDC
+/// The timeouts of the KDC exchange: `kerberos_settings.request_timeout_seconds`, and that a login waiting for a silent KDC
 /// does not delay the logins of other principals.
 
 using namespace DB;
@@ -36,30 +34,6 @@ namespace DB::ErrorCodes
 
 namespace
 {
-
-/// Sets an environment variable for the life of the object, and restores the previous value.
-class EnvironmentVariableGuard
-{
-public:
-    EnvironmentVariableGuard(const char * name_, const String & value) : name(name_)
-    {
-        if (const char * old = clickhouseGetEnv(name))
-            saved = old;
-        ::setenv(name, value.c_str(), 1); // NOLINT(concurrency-mt-unsafe)
-    }
-
-    ~EnvironmentVariableGuard()
-    {
-        if (saved)
-            ::setenv(name, saved->c_str(), 1); // NOLINT(concurrency-mt-unsafe)
-        else
-            unsetEnvironmentVariable(name);
-    }
-
-private:
-    const char * name;
-    std::optional<String> saved;
-};
 
 std::filesystem::path makeTemporaryDirectory()
 {
@@ -86,11 +60,11 @@ struct SilentKDC
 
 TEST(KerberosKDCTimeout, RequestTimeoutBoundsTheExchangeWithASilentKDC)
 {
-    /// The exchange timeout of one KDC is 10 seconds; `request_timeout = 1s` makes MIT give up after one second.
+    /// The exchange timeout of one KDC is 10 seconds; `request_timeout_seconds` of 1 gives up after one second.
     SilentKDC kdc;
     const PrincipalName alice = PrincipalName::parse("alice@TEST.LOCAL");
     const Keytab keytab = Keytab::parse(makeKeytab({{alice, {generateRandomKey(AES256), 1}}}));
-    const auto config = Config::parse(makeConfig({{"TEST.LOCAL", {kdc.server.getPort()}}}, " request_timeout = 1s\n"));
+    const auto config = makeKerberosConfig(makeConfig({{"TEST.LOCAL", {kdc.server.getPort()}}}, "<request_timeout_seconds>1</request_timeout_seconds>"));
 
     Stopwatch watch;
     try
@@ -125,11 +99,11 @@ TEST(KerberosKDCTimeout, LoginWaitingForASilentKDCDoesNotDelayOtherPrincipals)
         std::error_code error;
         std::filesystem::remove_all(directory, error);
     });
-    std::ofstream(directory / "krb5.conf")
-        << makeConfig({{"FAST.REALM", {fast_kdc.getPort()}}, {"SLOW.REALM", {slow_kdc.server.getPort()}}}, " request_timeout = 4s\n");
+    const ScopedCurrentKerberosConfig current_config(makeConfig(
+        {{"FAST.REALM", {fast_kdc.getPort()}}, {"SLOW.REALM", {slow_kdc.server.getPort()}}},
+        "<request_timeout_seconds>4</request_timeout_seconds>"));
     std::ofstream(directory / "fast.keytab", std::ios::binary) << makeKeytab({{fast, {fast_key, 1}}});
     std::ofstream(directory / "slow.keytab", std::ios::binary) << makeKeytab({{slow, {generateRandomKey(AES256), 1}}});
-    EnvironmentVariableGuard krb5_config("KRB5_CONFIG", (directory / "krb5.conf").string());
 
     const String slow_keytab = (directory / "slow.keytab").string();
     const String slow_name = slow.toString();
@@ -160,8 +134,8 @@ TEST(KerberosKDCTimeout, RequestTimeoutLeavesTimeForTheNextKDC)
     realm.addClientKey(alice, alice_key);
     FakeKDCServer kdc([&](std::string_view request) { return realm.handle(request); });
     const Keytab keytab = Keytab::parse(makeKeytab({{alice, {alice_key, 1}}}));
-    const auto config = Config::parse(
-        makeConfig({{"TEST.LOCAL", {silent_kdc.server.getPort(), kdc.getPort()}}}, " request_timeout = 3s\n"));
+    const auto config = makeKerberosConfig(makeConfig(
+        {{"TEST.LOCAL", {silent_kdc.server.getPort(), kdc.getPort()}}}, "<request_timeout_seconds>3</request_timeout_seconds>"));
 
     /// Two requests (the first one is answered with `PREAUTH_REQUIRED`), each within its own `request_timeout`.
     Stopwatch watch;

@@ -11,15 +11,13 @@
 #include <Common/Kerberos/CredentialCache.h>
 #include <Common/Kerberos/GSSContext.h>
 #include <Common/Kerberos/GSSKerberosContext.h>
-#include <Common/Kerberos/GSSReplayCache.h>
 #include <Common/Kerberos/Keytab.h>
 #include <Common/Kerberos/Messages.h>
 #include <Common/Kerberos/tests/KerberosTemporaryReplayCache.h>
-#include <base/clickhouseGetEnv.h>
+#include <Common/Kerberos/tests/KerberosTestConfig.h>
 #include <base/unaligned.h>
 
 #include <gtest/gtest.h>
-#include <Common/tests/gtest_unset_environment_variable.h>
 
 #include <memory>
 #include <optional>
@@ -39,12 +37,6 @@ using DB::Kafka::SASLMechanism;
 namespace
 {
 
-/// The replay caches of the test acceptors, in a temporary directory removed at exit.
-TemporaryReplayCache & temporaryReplayCaches()
-{
-    static TemporaryReplayCache caches;
-    return caches;
-}
 
 constexpr Int64 NOW = 1800000000;
 constexpr Int32 TYPE = static_cast<Int32>(EncryptionType::AES256_CTS_HMAC_SHA1_96);
@@ -184,32 +176,8 @@ struct TestBroker
     std::unique_ptr<GSSKerberosAcceptor> makeAcceptor() const
     {
         return std::make_unique<GSSKerberosAcceptor>(
-            makeKeytab(server, service_key), server, GSSKerberosAcceptor::DEFAULT_CLOCK_SKEW, temporaryReplayCaches().fresh());
+            makeKeytab(server, service_key), server, GSSKerberosAcceptor::DEFAULT_CLOCK_SKEW, TemporaryReplayCache::fresh());
     }
-};
-
-/// Sets an environment variable for the time of a test.
-class EnvironmentGuard
-{
-public:
-    EnvironmentGuard(const char * name_, const char * value) : name(name_)
-    {
-        if (const char * old = clickhouseGetEnv(name))
-            saved = old;
-        ::setenv(name, value, 1); // NOLINT(concurrency-mt-unsafe)
-    }
-
-    ~EnvironmentGuard()
-    {
-        if (saved)
-            ::setenv(name, saved->c_str(), 1); // NOLINT(concurrency-mt-unsafe)
-        else
-            unsetEnvironmentVariable(name);
-    }
-
-private:
-    const char * name;
-    std::optional<String> saved;
 };
 
 class KafkaClientSASLGSSAPI : public ::testing::Test
@@ -338,13 +306,13 @@ TEST_F(KafkaClientSASLGSSAPI, HandshakeErrors)
     EXPECT_KAFKA_ERROR(mechanism->nextMessage(reply), ErrorKind::Connection, "GSSAPI handshake for kafka@broker.test failed");
 }
 
-/// The default way of getting the ticket: from the default credential cache, with the service principal of the host.
+/// The default way of getting the ticket: from the credential cache of the login, with the service principal of the host.
 TEST_F(KafkaClientSASLGSSAPI, TicketFromCredentialCache)
 {
-    EnvironmentGuard config_guard("KRB5_CONFIG", "/dev/null");
-    EnvironmentGuard cache_guard("KRB5CCNAME", "MEMORY:gtest_kafka_client_sasl_gssapi");
+    const ScopedCurrentKerberosConfig current_config("");
+    const String cache_name = "MEMORY:gtest_kafka_client_sasl_gssapi";
 
-    /// No `[domain_realm]` in the configuration: the service principal has no realm, and a ticket of any realm matches.
+    /// No `domain_realm` in the configuration: the service principal has no realm, and a ticket of any realm matches.
     CredentialCacheContents contents;
     contents.default_principal = broker.client;
     contents.credentials.push_back(broker.issue());
@@ -354,18 +322,23 @@ TEST_F(KafkaClientSASLGSSAPI, TicketFromCredentialCache)
     {
         auto acceptor = broker.makeAcceptor();
         /// The host is lowercased, as MIT does.
-        auto mechanism = DB::Kafka::createSASLMechanism(SASLConfig{SASLGSSAPIConfig{.service_name = "kafka", .principal = principal}}, "Broker.TEST");
+        auto mechanism = DB::Kafka::createSASLMechanism(SASLConfig{SASLGSSAPIConfig{.service_name = "kafka", .principal = principal, .cache_name = cache_name}}, "Broker.TEST");
         establish(*mechanism, *acceptor);
         EXPECT_EQ(acceptor->getClientPrincipal().toString(), "alice@TEST.REALM");
     }
 
     auto other_principal = DB::Kafka::createSASLMechanism(
-        SASLConfig{SASLGSSAPIConfig{.service_name = "kafka", .principal = "bob@TEST.REALM"}}, "broker.test");
+        SASLConfig{SASLGSSAPIConfig{.service_name = "kafka", .principal = "bob@TEST.REALM", .cache_name = cache_name}}, "broker.test");
     EXPECT_KAFKA_ERROR(other_principal->firstMessage(), ErrorKind::Connection, "does not match desired name");
 
     /// No ticket for another service and no ticket granting ticket in the cache: the KDC is never asked.
-    auto other_service = DB::Kafka::createSASLMechanism(SASLConfig{SASLGSSAPIConfig{.service_name = "other", .principal = {}}}, "broker.test");
+    auto other_service = DB::Kafka::createSASLMechanism(SASLConfig{SASLGSSAPIConfig{.service_name = "other", .principal = {}, .cache_name = cache_name}}, "broker.test");
     EXPECT_KAFKA_ERROR(other_service->firstMessage(), ErrorKind::Connection, "GSSAPI handshake for other@broker.test failed: Matching credential not found");
+
+    /// There is no default credential cache.
+    auto without_cache = DB::Kafka::createSASLMechanism(
+        SASLConfig{SASLGSSAPIConfig{.service_name = "kafka", .principal = {}, .cache_name = {}}}, "broker.test");
+    EXPECT_KAFKA_ERROR(without_cache->firstMessage(), ErrorKind::Connection, "there is no default credential cache");
 
     contents.credentials.clear();
     storeCredentialCache("MEMORY:gtest_kafka_client_sasl_gssapi", contents);

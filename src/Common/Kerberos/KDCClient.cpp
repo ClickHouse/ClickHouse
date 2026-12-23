@@ -298,8 +298,6 @@ Credential KDCClient::getInitialCredential(const Keytab & keytab, const Principa
         throw Exception(ErrorCodes::KERBEROS_ERROR, "The client principal '{}' has no realm", client.toString());
 
     const String & realm = client.realm;
-    /// Before any request: a restriction of `krb5.conf` that cannot be honoured is an error, not ignored.
-    config->checkInitialCredentialPolicy(realm);
     const String encrypted_timestamp_disabled_by = config->getEncryptedTimestampDisabledBy(realm);
     Int64 lifetime = options.lifetime.value_or(config->getTicketLifetime(realm));
     Int64 renew_lifetime = options.renew_lifetime.value_or(config->getRenewLifetime(realm));
@@ -470,8 +468,6 @@ Credential KDCClient::getInitialCredential(const Keytab & keytab, const Principa
 
 Credential KDCClient::renewCredential(const Credential & ticket) const
 {
-    /// The same restrictions as for the initial ticket: with `noaddresses = false` MIT asks for addresses here too.
-    config->checkInitialCredentialPolicy(ticket.client.realm);
     Int64 now = currentTime().seconds;
     if (!(ticket.ticket_flags & TicketFlag::RENEWABLE) || ticket.renew_till == 0)
         throw Exception(ErrorCodes::KERBEROS_ERROR, "The ticket of {} for {} is not renewable", ticket.client.toString(), ticket.server.toString());
@@ -495,9 +491,6 @@ ServiceTicket KDCClient::getServiceTicket(const Credential & ticket_granting_tic
 {
     if (service.components.empty())
         throw Exception(ErrorCodes::KERBEROS_ERROR, "The service principal has no components");
-    /// The same restrictions as for the initial ticket: with `noaddresses = false` MIT asks for addresses here too.
-    config->checkInitialCredentialPolicy(ticket_granting_ticket.client.realm);
-
     const bool follow_referrals = service.realm.empty();
     const Credential * current = &ticket_granting_ticket;
     ServiceTicket result;
@@ -586,13 +579,14 @@ PrincipalName makeHostBasedServicePrincipal(const Config & config, std::string_v
 /// The invariants of the ticket selection of `getServiceTicketUsingCache`, `getServiceTicketForRetry` and
 /// `findUsableTicketGrantingTicket`:
 /// 1. Usable means `isCredentialUsable` with the session key types of `getUsableSessionKeyTypes` (not ended, started
-///    within the clock skew, not postdated, a session key of `default_tgs_enctypes` that `permitted_enctypes` allows,
+///    within the clock skew, not postdated, a session key of a permitted type of `default_tgs_encryption_types`,
 ///    not user to user), as MIT selects cached tickets. Every selection, of service tickets and of ticket granting
 ///    tickets alike, is `selectUsable`: it keeps the usable tickets of the full name first, then takes the one issued
 ///    last (start time, else authentication time), on a tie the later entry of the cache, so an unusable ticket never
 ///    hides a usable one, and a replacement that was appended wins over the old ticket of the same name even if that
 ///    one lasts longer (MIT `krb5_cc_retrieve_cred` returns the first match instead; our stores append and never
-///    replace, see 5). A service ticket must also be encrypted with a permitted type.
+///    replace, see 5). A service ticket must also be encrypted with a permitted type and have no authorization data
+///    (MIT `KRB5_TC_MATCH_AUTHDATA`: our requests have none). All of it is `findRefusal`.
 /// 2. Every ticket that is selected or stored is one of the client principal of the request: the configured principal,
 ///    which must be the default principal of the cache. Tickets of other clients are never returned, and a cache that
 ///    was initialized for another principal meanwhile gets none of ours.
@@ -600,20 +594,44 @@ PrincipalName makeHostBasedServicePrincipal(const Config & config, std::string_v
 ///    own, so no ticket outlives the cache it came from: a cache that was replaced or emptied gives only what it has.
 /// 4. A usable service ticket is returned without asking the KDC and without a write. Otherwise a usable ticket granting
 ///    ticket of the realm of the service, else of the home realm, gets a new one from the KDC.
-/// 5. Only then is the cache written, under its lock on contents read again, and only if it still has the ticket
-///    granting ticket the request used: the new tickets are appended, as MIT `krb5_cc_store_cred` does, unless a ticket
+/// 5. A new ticket that `findRefusal` refuses is an error before anything is stored or returned (`checkNewTickets`),
+///    so a failing request never grows the cache. A new ticket is checked with the time after the reply, and again with
+///    the time under the lock of the store. Only then is the cache written, under its lock on contents read again, and
+///    only if it still has the ticket granting ticket the request used: the new tickets are appended, as MIT `krb5_cc_store_cred` does, unless a ticket
 ///    of the same name issued later is there. Nothing is removed; expired tickets go at the next initialization.
 /// 6. Nothing that a server sends before it authenticated itself has a lasting effect. A ticket that a server refused is
 ///    skipped only by the retries of the same connection (`getServiceTicketForRetry`), and a new ticket obtained for
 ///    such a retry is stored only after a server accepted it (`storeServiceTicket`), so it replaces the old one only then.
 /// 7. As MIT, a cache that cannot be written (`isCacheNotWritable`) still gives the new ticket to the caller, which is
 ///    not kept anywhere, so each request with such a cache asks the KDC again.
-bool isCredentialUsable(const Credential & credential, Int64 now, Int64 clock_skew, const VectorWithMemoryTracking<Int32> & session_key_types)
+namespace
+{
+
+/// Why `credential` is not usable (`isCredentialUsable`), null if it is.
+const char * findUnusableReason(
+    const Credential & credential, Int64 now, Int64 clock_skew, const VectorWithMemoryTracking<Int32> & session_key_types)
 {
     Int64 start_time = credential.start_time ? credential.start_time : credential.auth_time;
-    return credential.end_time > now && start_time <= now + clock_skew && !(credential.ticket_flags & TicketFlag::INVALID)
-        && !credential.is_user_to_user && isPermittedEncryptionType(credential.session_key.type, session_key_types)
-        && !credential.ticket.empty();
+    if (credential.end_time <= now)
+        return "it has ended";
+    if (start_time > now + clock_skew)
+        return "it starts later than the clock skew allows";
+    if (credential.ticket_flags & TicketFlag::INVALID)
+        return "it is marked invalid";
+    if (credential.is_user_to_user)
+        return "it is a user to user ticket";
+    if (!isPermittedEncryptionType(credential.session_key.type, session_key_types))
+        return "its session key is not of a permitted type of `default_tgs_encryption_types`";
+    if (credential.ticket.empty())
+        return "it has no ticket";
+    return nullptr;
+}
+
+}
+
+bool isCredentialUsable(const Credential & credential, Int64 now, Int64 clock_skew, const VectorWithMemoryTracking<Int32> & session_key_types)
+{
+    return !findUnusableReason(credential, now, clock_skew, session_key_types);
 }
 
 VectorWithMemoryTracking<Int32> getUsableSessionKeyTypes(const Config & config)
@@ -631,17 +649,12 @@ bool isCacheNotWritable(const ErrnoException & e)
     return e.getErrno() == EACCES || e.getErrno() == EPERM || e.getErrno() == EROFS;
 }
 
-/// How a cached ticket must be named. A service without a realm (no `[domain_realm]` entry) is first asked from the
-/// realm of the client, so the ticket is for `service@CLIENT_REALM`; a ticket that came through referrals from another
-/// realm is stored also under the requested name with the empty realm, as MIT does, and is found by that name.
-/// A ticket of some other realm never matches, and neither does a user to user ticket, which is not ours to replace.
-bool isCachedTicketFor(const Credential & credential, const PrincipalName & client, const PrincipalName & service)
+/// A ticket of `client` cached under exactly the name `server`: the components and the realm, not the name type, as MIT
+/// `princs_match` compares. A user to user ticket never matches, it is not ours to use or replace.
+bool isCachedTicketNamed(const Credential & credential, const PrincipalName & client, const PrincipalName & server)
 {
-    if (credential.is_user_to_user || !(credential.client == client) || credential.server.components != service.components)
-        return false;
-    if (!service.realm.empty())
-        return credential.server.realm == service.realm;
-    return credential.server.realm.empty() || credential.server.realm == client.realm;
+    return !credential.is_user_to_user && credential.client == client && credential.server.components == server.components
+        && credential.server.realm == server.realm;
 }
 
 /// The ticket granting ticket `krbtgt/realm@HOME` of `client`, where `HOME` is the realm of `client`.
@@ -657,7 +670,7 @@ struct Usability
     Int64 clock_skew = 0;
     /// `getUsableSessionKeyTypes`.
     VectorWithMemoryTracking<Int32> session_key_types;
-    /// `permitted_enctypes`, for the encryption type of a service ticket.
+    /// `permitted_encryption_types`, for the encryption type of a service ticket.
     VectorWithMemoryTracking<Int32> permitted;
 
     explicit Usability(const Config & config)
@@ -674,9 +687,28 @@ struct Usability
     }
 };
 
-/// The one selection of a ticket, see the invariants above: of the tickets in `contents` that `matches` accepts, the
-/// usable one issued last, on a tie the later entry, which was stored last. A service ticket must be encrypted with a permitted
-/// type, as the initiator checks; a malformed one that would be selected is an error.
+/// Why a usable service ticket cannot be selected, null if it can: authorization data, which our requests never have
+/// (MIT `KRB5_TC_MATCH_AUTHDATA`), or a ticket encryption type that the initiator refuses. A malformed ticket is an error.
+const char * findServiceTicketRefusal(const Credential & credential, const Usability & usability)
+{
+    if (credential.has_authorization_data)
+        return "it has authorization data, which is never requested";
+    if (!isPermittedEncryptionType(decodeTicket(credential.ticket).encrypted_part.encryption_type, usability.permitted))
+        return "it is encrypted with a type that `permitted_encryption_types` does not permit";
+    return nullptr;
+}
+
+/// Why the selection refuses `credential`, null if it does not, see the invariants above.
+const char * findRefusal(const Credential & credential, const Usability & usability, bool is_service_ticket)
+{
+    if (const char * reason = findUnusableReason(credential, usability.now, usability.clock_skew, usability.session_key_types))
+        return reason;
+    return is_service_ticket ? findServiceTicketRefusal(credential, usability) : nullptr;
+}
+
+/// The one selection of a ticket, see the invariants above: of the tickets in `contents` that `matches` accepts and
+/// `findRefusal` does not refuse, the one issued last, on a tie the later entry, which was stored last. A malformed
+/// service ticket is an error only if it would be selected.
 template <typename Matches>
 const Credential * selectUsable(const CredentialCacheContents & contents, Matches && matches, const Usability & usability, bool is_service_ticket)
 {
@@ -693,16 +725,16 @@ const Credential * selectUsable(const CredentialCacheContents & contents, Matche
         [&](const Credential * left, const Credential * right) { return issued(left) > issued(right); });
     for (const Credential * candidate : candidates)
     {
-        if (!is_service_ticket || isPermittedEncryptionType(decodeTicket(candidate->ticket).encrypted_part.encryption_type, usability.permitted))
+        if (!is_service_ticket || !findServiceTicketRefusal(*candidate, usability))
             return candidate;
     }
     return nullptr;
 }
 
 /// Whether the cache has a usable entry of the same names as `credential` that was issued later, which a store keeps
-/// selected instead of appending an older ticket. An entry that `selectUsable` would skip, such as the tombstone of MIT
-/// `krb5_cc_remove_cred` (no start time, end time 0, authentication time -1) or a service ticket of a type that is not
-/// permitted, never stops the store of a usable ticket.
+/// selected instead of appending an older ticket. An entry that `findRefusal` refuses, such as the tombstone of MIT
+/// `krb5_cc_remove_cred` (no start time, end time 0, authentication time -1), a service ticket of a type that is not
+/// permitted or one with authorization data, never stops the store of a usable ticket.
 bool hasLaterTicket(const CredentialCacheContents & contents, const Credential & credential, const Usability & usability)
 {
     auto issued = [](const Credential & entry) { return entry.start_time ? entry.start_time : entry.auth_time; };
@@ -711,9 +743,7 @@ bool hasLaterTicket(const CredentialCacheContents & contents, const Credential &
     {
         return entry.is_user_to_user == credential.is_user_to_user && entry.client == credential.client
             && entry.server == credential.server && issued(entry) > issued(credential)
-            && isCredentialUsable(entry, usability.now, usability.clock_skew, usability.session_key_types)
-            && (!is_service_ticket
-                || isPermittedEncryptionType(decodeTicket(entry.ticket).encrypted_part.encryption_type, usability.permitted));
+            && !findRefusal(entry, usability, is_service_ticket);
     });
 }
 
@@ -743,24 +773,66 @@ CredentialCacheContents loadCacheOfClient(const String & cache_name, const Princ
 }
 
 /// A usable cached service ticket of the default principal of `contents` that is not one of `skipped`, or nullopt.
+/// As MIT `check_cache` and `krb5_cc_retrieve_cred`: the requested name first, which for a service without a realm is
+/// `service@` (the empty realm), under which a ticket that came through referrals is stored. Only if no usable ticket
+/// has that name, also none that is skipped, `service@CLIENT_REALM` is looked up, so a ticket of the home realm never
+/// wins over the referral alias. MIT also stops at an alias whose session key type is not permitted; we do not, because
+/// our referral-free tickets of the home realm are stored without the alias, and the KDC would be asked every time.
 std::optional<Credential> findCachedServiceTicket(
     const CredentialCacheContents & contents, const PrincipalName & service, const Usability & usability,
     const VectorWithMemoryTracking<String> & skipped)
 {
     const PrincipalName & principal = contents.default_principal;
-    const Credential * selected = selectUsable(contents,
-        [&](const Credential & credential)
-        {
-            return isCachedTicketFor(credential, principal, service)
-                && std::find(skipped.begin(), skipped.end(), credential.ticket) == skipped.end();
-        },
-        usability, true);
+    auto select = [&](const PrincipalName & name, bool skip)
+    {
+        return selectUsable(contents,
+            [&](const Credential & credential)
+            {
+                return isCachedTicketNamed(credential, principal, name)
+                    && !(skip && std::find(skipped.begin(), skipped.end(), credential.ticket) != skipped.end());
+            },
+            usability, true);
+    };
+    const Credential * selected = select(service, true);
+    if (!selected && service.realm.empty() && !select(service, false))
+    {
+        PrincipalName in_client_realm = service;
+        in_client_realm.realm = principal.realm;
+        selected = select(in_client_realm, true);
+    }
     if (!selected)
         return std::nullopt;
     return *selected;
 }
 
-/// A new service ticket from the KDC with a usable ticket granting ticket of the cache. Nothing is stored.
+/// Refuses new tickets that the selection would refuse, before anything is stored or returned, so that unusable tickets
+/// never fill the cache: every ticket must be of `principal`, the cross-realm ticket granting tickets usable, and the
+/// service ticket for `service` (in any realm if `service` has none) and not refused by `findRefusal`.
+void checkNewTickets(const ServiceTicket & tickets, const PrincipalName & principal, const PrincipalName & service, const Usability & usability)
+{
+    auto check = [&](const Credential & credential, bool is_service_ticket)
+    {
+        const char * reason = nullptr;
+        if (!(credential.client == principal))
+            reason = "it is of another client";
+        else if (is_service_ticket != !credential.server.isTicketGrantingService())
+            reason = is_service_ticket ? "it is a ticket granting ticket" : "it is not a ticket granting ticket";
+        else if (is_service_ticket && (credential.server.components != service.components
+            || (!service.realm.empty() && credential.server.realm != service.realm)))
+            reason = "it is for another service";
+        else
+            reason = findRefusal(credential, usability, is_service_ticket);
+        if (reason)
+            throw Exception(ErrorCodes::KERBEROS_ERROR, "The new ticket of {} for {} cannot be used and is not stored: {}",
+                credential.client.toString(), credential.server.toString(), reason);
+    };
+    for (const auto & cross_realm_ticket : tickets.cross_realm_tickets)
+        check(cross_realm_ticket, false);
+    check(tickets.ticket, true);
+}
+
+/// A new service ticket from the KDC with a usable ticket granting ticket of the cache, checked by `checkNewTickets`.
+/// Nothing is stored.
 ServiceTicket getServiceTicketFromKDC(
     const KDCClient & kdc_client, const String & cache_name, const CredentialCacheContents & contents, const PrincipalName & service,
     const Usability & usability)
@@ -787,6 +859,11 @@ ServiceTicket getServiceTicketFromKDC(
             principal.toString(), cache_name);
     }
     ServiceTicket result = kdc_client.getServiceTicket(*ticket_granting_ticket, service);
+    /// The time after the reply, as its validation uses: a ticket that the KDC started when it answered is not refused
+    /// as starting later than the clock skew allows.
+    Usability after_reply = usability;
+    after_reply.now = currentTime().seconds;
+    checkNewTickets(result, principal, service, after_reply);
     result.ticket_granting_ticket = *ticket_granting_ticket;
     return result;
 }
@@ -815,6 +892,7 @@ void storeServiceTicket(const Config & config, const String & cache_name, const 
     }
 
     const Usability usability(config);
+    checkNewTickets(tickets, principal, service, usability);
     /// The cache is read again under its lock, so that a cache initialized meanwhile (by `kerberosInit` or `kinit`)
     /// is recognized and nothing that others stored is lost. A cache that is gone is not created again.
     try
@@ -823,6 +901,10 @@ void storeServiceTicket(const Config & config, const String & cache_name, const 
             cache_name,
             [&](const CredentialCacheContents & current)
             {
+                /// The wait for the lock may have taken long enough for the new tickets to end: checked again with the
+                /// time under the lock, and an exception leaves the cache as it was.
+                const Usability under_lock(config);
+                checkNewTickets(tickets, principal, service, under_lock);
                 VectorWithMemoryTracking<Credential> appended;
                 /// A cache that was initialized meanwhile, also for the same principal, does not get our tickets: they
                 /// came from a ticket granting ticket that it does not have.
@@ -831,7 +913,7 @@ void storeServiceTicket(const Config & config, const String & cache_name, const 
                 /// A ticket of the same names that was issued later stays the one selected.
                 for (const auto & credential : to_store)
                 {
-                    if (!hasLaterTicket(current, credential, usability))
+                    if (!hasLaterTicket(current, credential, under_lock))
                         appended.push_back(credential);
                 }
                 return appended;
@@ -851,8 +933,6 @@ Credential getServiceTicketUsingCache(
     const KDCClient & kdc_client, const String & cache_name, const PrincipalName & service, const PrincipalName * client)
 {
     const CredentialCacheContents contents = loadCacheOfClient(cache_name, client);
-    /// Also for cached tickets, so that the configuration is refused whether the cache has the ticket or not.
-    kdc_client.getConfig().checkInitialCredentialPolicy(contents.default_principal.realm);
     const Usability usability(kdc_client.getConfig());
     if (auto cached = findCachedServiceTicket(contents, service, usability, {}))
         return std::move(*cached);
@@ -869,7 +949,6 @@ ServiceTicketForRetry getServiceTicketForRetry(
     const VectorWithMemoryTracking<String> & refused_tickets)
 {
     const CredentialCacheContents contents = loadCacheOfClient(cache_name, client);
-    kdc_client.getConfig().checkInitialCredentialPolicy(contents.default_principal.realm);
     const Usability usability(kdc_client.getConfig());
     if (auto cached = findCachedServiceTicket(contents, service, usability, refused_tickets))
         return ServiceTicketForRetry{.ticket = std::move(*cached), .new_tickets = {}};

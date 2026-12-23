@@ -52,7 +52,7 @@ void checkKeyOf(const EncryptionKey & key, std::string_view what, const VectorWi
     if (!isPermittedEncryptionType(key.type, permitted))
         throw Exception(
             ErrorCodes::KERBEROS_ERROR,
-            "The {} has the encryption type {}, which `permitted_enctypes` does not permit",
+            "The {} has the encryption type {}, which `kerberos_settings.permitted_encryption_types` does not permit",
             what,
             encryptionTypeName(key.type));
     checkKey(key);
@@ -69,7 +69,7 @@ void checkTicketEncryptionType(Int32 type, const String & server_name, const Vec
     if (!isPermittedEncryptionType(type, permitted))
         throw Exception(
             ErrorCodes::KERBEROS_ERROR,
-            "The ticket for {} is encrypted with {}, which `permitted_enctypes` does not permit",
+            "The ticket for {} is encrypted with {}, which `kerberos_settings.permitted_encryption_types` does not permit",
             server_name,
             encryptionTypeName(type));
 }
@@ -475,7 +475,7 @@ String GSSKerberosAcceptor::stepImpl(std::string_view input_token)
         throw Exception(ErrorCodes::KERBEROS_ERROR, "The authenticator has no sequence number");
     const UInt32 initiator_sequence_number = *authenticator.sequence_number;
 
-    replay_cache->record(request.authenticator.encryption_type, request.authenticator.cipher, authenticator.time, clock_skew);
+    replay_cache->record(request.authenticator.cipher, Time{authenticator.time, authenticator.microseconds}, clock_skew, now);
 
     /// The initiator subkey protects messages if there is no acceptor subkey, else the session key.
     const EncryptionKey & initiator_key = authenticator.subkey ? *authenticator.subkey : ticket.key;

@@ -77,10 +77,6 @@ list(APPEND EXAMPLES_SOURCES ../Storages/examples/merge_selector.cpp)
 list(APPEND EXAMPLES_SOURCES ../Storages/examples/merge_selector2.cpp)
 list(APPEND EXAMPLES_SOURCES ../Storages/examples/get_current_inserts_in_replicated.cpp)
 
-if (ENABLE_SSL)
-    list(APPEND EXAMPLES_SOURCES ../Access/examples/kerberos_init.cpp)
-endif()
-
 if (OS_LINUX)
     list(APPEND EXAMPLES_SOURCES ../Common/examples/thread_creation_latency.cpp)
     list(APPEND EXAMPLES_SOURCES ../Common/examples/memory_statistics_os_perf.cpp)

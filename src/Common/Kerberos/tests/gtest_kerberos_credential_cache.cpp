@@ -1,5 +1,3 @@
-#include <base/clickhouseGetEnv.h>
-#include <Common/Kerberos/Config.h>
 #include <Common/Kerberos/CredentialCache.h>
 #include <Common/Kerberos/FileLock.h>
 
@@ -8,7 +6,6 @@
 #include <base/scope_guard.h>
 
 #include <gtest/gtest.h>
-#include <Common/tests/gtest_unset_environment_variable.h>
 
 #include <chrono>
 #include <cstdlib>
@@ -198,30 +195,6 @@ String fromHex(std::string_view hex)
         result.push_back(static_cast<char>(digit(hex[i]) * 16 + digit(hex[i + 1])));
     return result;
 }
-
-struct EnvironmentGuard
-{
-    EnvironmentGuard(const char * name_, const char * value) : name(name_)
-    {
-        if (const char * old = clickhouseGetEnv(name_))
-            saved = old;
-        if (value)
-            ::setenv(name_, value, 1); // NOLINT(concurrency-mt-unsafe)
-        else
-            unsetEnvironmentVariable(name_);
-    }
-
-    ~EnvironmentGuard()
-    {
-        if (saved)
-            ::setenv(name, saved->c_str(), 1); // NOLINT(concurrency-mt-unsafe)
-        else
-            unsetEnvironmentVariable(name);
-    }
-
-    const char * name;
-    std::optional<String> saved;
-};
 
 void expectEqual(const PrincipalName & left, const PrincipalName & right)
 {
@@ -526,31 +499,22 @@ TEST(KerberosCredentialCache, Helpers)
 
 TEST(KerberosCredentialCache, NameResolution)
 {
-    EnvironmentGuard guard("KRB5CCNAME", nullptr);
-    String uid = std::to_string(::getuid());
-    String euid = std::to_string(::geteuid());
-
-    EXPECT_EQ(resolveCredentialCacheName("", ""), "FILE:/tmp/krb5cc_" + uid);
-    EXPECT_EQ(resolveCredentialCacheName("", "FILE:/var/cc_%{uid}"), "FILE:/var/cc_" + uid);
-    EXPECT_EQ(resolveCredentialCacheName("", "/var/cc_%{euid}"), "/var/cc_" + euid);
-    EXPECT_EQ(resolveCredentialCacheName("KCM:", "FILE:/var/cc"), "KCM:");
-    EXPECT_EQ(resolveCredentialCacheName("FILE:/explicit", "FILE:/var/cc"), "FILE:/explicit");
-
-    /// `KRB5CCNAME` and explicit names are literal, as in MIT; only `default_ccache_name` is expanded.
-    ::setenv("KRB5CCNAME", "FILE:/from/env_%{uid}", 1); // NOLINT(concurrency-mt-unsafe)
-    EXPECT_EQ(resolveCredentialCacheName("", "FILE:/var/cc"), "FILE:/from/env_%{uid}");
-    EXPECT_EQ(resolveCredentialCacheName("FILE:/explicit", "FILE:/var/cc"), "FILE:/explicit");
-    EXPECT_EQ(resolveCredentialCacheName("FILE:/x/%{unknown}", ""), "FILE:/x/%{unknown}");
-    unsetEnvironmentVariable("KRB5CCNAME");
-
-    EXPECT_NE(resolveCredentialCacheName("", "FILE:/x/%{username}"), "FILE:/x/%{username}");
-    EXPECT_THROW(resolveCredentialCacheName("", "FILE:/x/%{TEMP}"), Exception);
-    EXPECT_THROW(resolveCredentialCacheName("", "FILE:/x/%{unknown}"), Exception);
-    EXPECT_THROW(resolveCredentialCacheName("", "FILE:/x/%{uid"), Exception);
-
-    /// The value of `krb5.conf` is expanded once: a `%` that the expansion produced stays.
-    auto config = Config::parse("[libdefaults]\n default_ccache_name = FILE:/x/%{uid}\n");
-    EXPECT_EQ(resolveCredentialCacheName("", *config), "FILE:/x/" + uid);
+    /// Names are used literally; a name without a type is a file path, as before.
+    EXPECT_EQ(resolveCredentialCacheName("KCM:", "`setting`"), "KCM:");
+    EXPECT_EQ(resolveCredentialCacheName("FILE:/explicit", "`setting`"), "FILE:/explicit");
+    EXPECT_EQ(resolveCredentialCacheName("FILE:/x/%{uid}", "`setting`"), "FILE:/x/%{uid}");
+    /// There is no default cache: an empty name names the setting to set.
+    try
+    {
+        resolveCredentialCacheName("", "`some_setting`");
+        ADD_FAILURE() << "no exception";
+    }
+    catch (const Exception & e)
+    {
+        EXPECT_EQ(e.code(), ErrorCodes::KERBEROS_ERROR);
+        EXPECT_NE(e.message().find("`some_setting`"), String::npos) << e.message();
+        EXPECT_NE(e.message().find("there is no default credential cache"), String::npos) << e.message();
+    }
 }
 
 TEST(KerberosCredentialCache, FileStoreAndLoad)
@@ -1087,15 +1051,6 @@ TEST(KerberosCredentialCache, WriterRefusesMoreEntriesThanTheReader)
     EXPECT_EQ(parseCredentialCache(serializeCredentialCache(contents)).credentials.size(), 65536u);
     contents.credentials.push_back(credential);
     EXPECT_THROW(serializeCredentialCache(contents), Exception);
-}
-
-TEST(KerberosCredentialCache, DefaultNameIsExpandedOnlyWhenUsed)
-{
-    auto config = Config::parse("[libdefaults]\n default_ccache_name = FILE:/tmp/%{unknown_token}\n");
-    EnvironmentGuard guard("KRB5CCNAME", nullptr);
-    /// An explicit name has priority, so the bad default does not matter.
-    EXPECT_EQ(resolveCredentialCacheName("FILE:/tmp/explicit", *config), "FILE:/tmp/explicit");
-    EXPECT_THROW(resolveCredentialCacheName("", *config), Exception);
 }
 
 namespace
@@ -1823,65 +1778,15 @@ TEST(KerberosCredentialCache, ReinitializationFailsBeforePublishingInAnUnreadabl
     fs::remove_all(directory);
 }
 
-/// MIT `krb5_cc_default_name` uses a `KRB5CCNAME` that is set but empty, which then fails: falling through to the next
-/// source would pick another cache, and so maybe another identity.
-TEST(KerberosCredentialCache, EmptySelectedNameIsAnError)
-{
-    auto with_default = Config::parse("[libdefaults]\n default_ccache_name = FILE:/tmp/configured\n");
-    auto empty_default = Config::parse("[libdefaults]\n default_ccache_name = \"\"\n");
-    auto without_default = Config::parse("[libdefaults]\n");
-    {
-        EnvironmentGuard guard("KRB5CCNAME", "");
-        EXPECT_THROW(resolveCredentialCacheName("", *with_default), Exception);
-        EXPECT_THROW(resolveCredentialCacheName("", *without_default), Exception);
-        EXPECT_THROW(resolveCredentialCacheName("", ""), Exception);
-        /// An explicit name has priority.
-        EXPECT_EQ(resolveCredentialCacheName("FILE:/tmp/explicit", *with_default), "FILE:/tmp/explicit");
-    }
-    EnvironmentGuard guard("KRB5CCNAME", nullptr);
-    EXPECT_EQ(resolveCredentialCacheName("", *with_default), "FILE:/tmp/configured");
-    EXPECT_EQ(resolveCredentialCacheName("", *without_default), "FILE:/tmp/krb5cc_" + std::to_string(::getuid()));
-    try
-    {
-        resolveCredentialCacheName("", *empty_default);
-        ADD_FAILURE() << "no exception";
-    }
-    catch (const Exception & e)
-    {
-        EXPECT_EQ(e.code(), ErrorCodes::KERBEROS_ERROR);
-        EXPECT_NE(e.message().find("default_ccache_name"), String::npos) << e.message();
-    }
-}
-
 /// The private caches of keytab logins are reachable only through names that the code made, never through a name of
-/// the configuration, the environment or `krb5.conf`.
+/// the configuration.
 TEST(KerberosCredentialCache, KeytabLoginCacheIsNotReachableFromUserFacingNames)
 {
     const String login_cache = String(KEYTAB_LOGIN_CACHE_PREFIX) + "616c696365";
     EXPECT_TRUE(isKeytabLoginCacheName(login_cache));
     EXPECT_FALSE(isKeytabLoginCacheName("MEMORY:other"));
-    auto refers_to_login = Config::parse("[libdefaults]\n default_ccache_name = " + login_cache + "\n");
-    auto plain = Config::parse("[libdefaults]\n");
-    {
-        EnvironmentGuard guard("KRB5CCNAME", nullptr);
-        EXPECT_THROW(resolveCredentialCacheName(login_cache, *plain), Exception);
-        EXPECT_THROW(resolveCredentialCacheName(login_cache, ""), Exception);
-        EXPECT_THROW(resolveCredentialCacheName("", login_cache), Exception);
-        EXPECT_THROW(resolveCredentialCacheName("", *refers_to_login), Exception);
-        EXPECT_THROW(resolveCredentialCacheName("", *refers_to_login, KeytabLoginCache::ALLOW), Exception);
-        EXPECT_EQ(resolveCredentialCacheName(login_cache, *plain, KeytabLoginCache::ALLOW), login_cache);
-    }
-    EnvironmentGuard guard("KRB5CCNAME", login_cache.c_str());
-    try
-    {
-        resolveCredentialCacheName("", *plain, KeytabLoginCache::ALLOW);
-        ADD_FAILURE() << "no exception";
-    }
-    catch (const Exception & e)
-    {
-        EXPECT_EQ(e.code(), ErrorCodes::KERBEROS_ERROR);
-        EXPECT_NE(e.message().find("KRB5CCNAME"), String::npos) << e.message();
-    }
+    EXPECT_THROW(resolveCredentialCacheName(login_cache, "`setting`"), Exception);
+    EXPECT_EQ(resolveCredentialCacheName(login_cache, "`setting`", KeytabLoginCache::ALLOW), login_cache);
 }
 
 /// A store only appends, as MIT `fcc_store` does: the old bytes stay as they are, also the configuration entries of

@@ -1,13 +1,10 @@
-#include <base/clickhouseGetEnv.h>
 #include <Common/Kerberos/Keytab.h>
-#include <Common/Kerberos/Config.h>
 #include <Common/Kerberos/FileLock.h>
 #include <base/scope_guard.h>
 
 #include <Common/Exception.h>
 
 #include <gtest/gtest.h>
-#include <Common/tests/gtest_unset_environment_variable.h>
 
 #include <chrono>
 #include <climits>
@@ -118,30 +115,6 @@ PrincipalName http()
 {
     return PrincipalName::parse("HTTP/host.example.com@EXAMPLE.COM");
 }
-
-struct EnvironmentGuard
-{
-    EnvironmentGuard(const char * name_, const char * value) : name(name_)
-    {
-        if (const char * old = clickhouseGetEnv(name_))
-            saved = old;
-        if (value)
-            ::setenv(name_, value, 1); // NOLINT(concurrency-mt-unsafe)
-        else
-            unsetEnvironmentVariable(name_);
-    }
-
-    ~EnvironmentGuard()
-    {
-        if (saved)
-            ::setenv(name, saved->c_str(), 1); // NOLINT(concurrency-mt-unsafe)
-        else
-            unsetEnvironmentVariable(name);
-    }
-
-    const char * name;
-    std::optional<String> saved;
-};
 
 }
 
@@ -453,29 +426,6 @@ TEST(KerberosKeytab, LockWaitEndsAtTheDeadline)
     /// The lock is released with its descriptor.
     EXPECT_EQ(Keytab::loadFromFile(path).getEntries().size(), 5u);
     fs::remove_all(directory);
-}
-
-TEST(KerberosKeytab, DefaultName)
-{
-    auto configured = Config::parse("[libdefaults]\n default_keytab_name = FILE:/configured\n");
-    auto unconfigured = Config::parse("");
-    /// A malformed token is not expanded when the environment variable has priority.
-    auto malformed = Config::parse("[libdefaults]\n default_keytab_name = /k/%{uid\n");
-    {
-        EnvironmentGuard guard("KRB5_KTNAME", "FILE:/from/env");
-        EXPECT_EQ(resolveDefaultKeytabName(*configured), "FILE:/from/env");
-        EXPECT_EQ(resolveDefaultKeytabName(*malformed), "FILE:/from/env");
-    }
-    EnvironmentGuard guard("KRB5_KTNAME", nullptr);
-    EXPECT_EQ(resolveDefaultKeytabName(*configured), "FILE:/configured");
-    EXPECT_EQ(resolveDefaultKeytabName(*unconfigured), "FILE:/etc/krb5.keytab");
-    EXPECT_THROW(resolveDefaultKeytabName(*malformed), Exception);
-    /// Set but empty is an error, as in MIT, not the next source.
-    ::setenv("KRB5_KTNAME", "", 1); // NOLINT(concurrency-mt-unsafe)
-    EXPECT_THROW(resolveDefaultKeytabName(*unconfigured), Exception);
-    EXPECT_THROW(resolveDefaultKeytabName(*configured), Exception);
-    unsetEnvironmentVariable("KRB5_KTNAME");
-    EXPECT_THROW(resolveDefaultKeytabName(*Config::parse("[libdefaults]\n default_keytab_name = \"\"\n")), Exception);
 }
 
 TEST(KerberosKeytab, ComponentCountLimit)

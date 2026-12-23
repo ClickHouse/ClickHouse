@@ -120,6 +120,11 @@
 #   include <azure/storage/common/internal/xml_wrapper.hpp>
 #endif
 
+#if USE_SSL
+#   include <Common/Kerberos/Config.h>
+#   include <Common/Kerberos/GSSReplayCache.h>
+#endif
+
 
 namespace CurrentMetrics
 {
@@ -1664,6 +1669,14 @@ void LocalServer::processConfig()
     }
 
     setDefaultFormatsAndCompressionFromConfiguration();
+
+#if USE_SSL
+    /// The Kerberos settings of the Kafka and HDFS clients and of HTTP `Negotiate`. An invalid section is an error.
+    Kerberos::Config::setCurrent(Kerberos::Config::fromConfiguration(getClientConfiguration()));
+    /// The replay cache of HTTP `Negotiate` refuses authenticators stamped before its creation, so it is created
+    /// at startup, before `SYSTEM START LISTEN` can open a port, as in `clickhouse-server`.
+    Kerberos::GSSReplayCache::initializeProcessWide();
+#endif
 
     /// Sets external authenticators config (LDAP, Kerberos).
     global_context->setExternalAuthenticatorsConfig(getClientConfiguration());

@@ -14,7 +14,7 @@ Existing and properly configured ClickHouse users can be authenticated via Kerbe
 
 Currently, Kerberos can only be used as an external authenticator for existing users, which are defined in `users.xml` or in local access control paths. Those users may only use HTTP requests and must be able to authenticate using GSS-SPNEGO mechanism.
 
-For this approach, Kerberos must be configured in the system and must be enabled in ClickHouse config.
+For this approach, Kerberos must be enabled in ClickHouse config. ClickHouse does not read `krb5.conf` or the `KRB5_*` environment variables: all Kerberos settings are in the ClickHouse configuration.
 
 ## Enabling Kerberos in ClickHouse {#enabling-kerberos-in-clickhouse}
 
@@ -30,14 +30,16 @@ To enable Kerberos, one should include `kerberos` section in `config.xml`. This 
   - This parameter is optional, if omitted, no additional filtering by realm will be applied.
 
 - `keytab` - path to service keytab file.
-  - This parameter is optional, if omitted, the keytab is taken from the `KRB5_KTNAME` environment variable, then from `default_keytab_name` of `krb5.conf`, then `/etc/krb5.keytab`. The keytab is read at every authentication.
+  - This parameter is required: there is no default keytab (`KRB5_KTNAME`, `default_keytab_name` and `/etc/krb5.keytab` are not used). Without it, Kerberos authentication is disabled with an error in the log. The keytab is read at every authentication.
 
 Example (goes into `config.xml`):
 
 ```xml
 <clickhouse>
     <!- ... -->
-    <kerberos />
+    <kerberos>
+        <keytab>/etc/clickhouse-server/http.keytab</keytab>
+    </kerberos>
 </clickhouse>
 ```
 
@@ -48,6 +50,7 @@ With principal specification:
     <!- ... -->
     <kerberos>
         <principal>HTTP/clickhouse.example.com@EXAMPLE.COM</principal>
+        <keytab>/etc/clickhouse-server/http.keytab</keytab>
     </kerberos>
 </clickhouse>
 ```
@@ -59,6 +62,7 @@ With filtering by realm:
     <!- ... -->
     <kerberos>
         <realm>EXAMPLE.COM</realm>
+        <keytab>/etc/clickhouse-server/http.keytab</keytab>
     </kerberos>
 </clickhouse>
 ```
@@ -71,24 +75,102 @@ You can define only one `kerberos` section. The presence of multiple `kerberos` 
 `principal` and `realm` sections cannot be specified at the same time. The presence of both `principal` and `realm` sections will force ClickHouse to disable Kerberos authentication.
 </Note>
 
+## Kerberos settings {#kerberos-settings}
+
+The section `kerberos_settings` of `config.xml` holds the realms, their KDCs and the other settings of the Kerberos clients of ClickHouse: the [Kafka](/reference/engines/table-engines/integrations/kafka#kafka-kerberos-support) engine (SASL `GSSAPI`) and the [HDFS](/reference/engines/table-engines/integrations/hdfs#kerberos-support) client. The HTTP `Negotiate` authenticator uses `clock_skew_seconds` and `permitted_encryption_types` from it. The presence of the section does not enable anything. It replaces `krb5.conf`, which is not read anymore.
+
+The section is read at startup and at every reload of the configuration. An invalid section stops the startup; at a reload it is an error in the log, and the previous settings stay. Every value is checked when the section is read: an unknown or repeated setting, a value out of range, an invalid KDC address or an unknown or unsupported encryption type is an error naming the setting.
+
+Parameters (all optional):
+
+- `default_realm` - the realm of principals without one. Without it, a principal without a realm is an error.
+- `clock_skew_seconds` - the allowed difference between the clocks of the hosts, default 300.
+- `request_timeout_seconds` - the longest time of one request to the KDCs of a realm over all of them, default 0 (no limit beyond the built-in ones, see below).
+- `ticket_lifetime_seconds` - the lifetime asked for initial tickets, default 86400 (one day).
+- `renew_lifetime_seconds` - the renewable lifetime asked for initial tickets, default 0 (not renewable).
+- `permitted_encryption_types` - the encryption types allowed for tickets, session keys and subkeys, default all four supported types.
+- `default_ticket_encryption_types` - the encryption types asked for initial tickets, default `permitted_encryption_types`.
+- `default_tgs_encryption_types` - the encryption types asked for service tickets, and the types of the session keys of cached tickets that are used, default `permitted_encryption_types`.
+- `disable_encrypted_timestamp` - never use encrypted timestamp pre-authentication, default `false`. Then a KDC that requires pre-authentication makes the login fail with an error naming the setting.
+- `realms` - a `realm` element per realm, with:
+  - `name` - the name of the realm.
+  - `kdc` - an address of a KDC: `host`, `host:port`, `[ipv6]` or `[ipv6]:port`, the default port is 88. At least one, repeat it for more KDCs; they are tried in order.
+  - `ticket_lifetime_seconds`, `renew_lifetime_seconds` - override the global settings for the realm.
+  - `disable_encrypted_timestamp` - for the realm; a `true` here or in the global setting is enough.
+- `domain_realm` - `mapping` elements with `domain` and `realm`: the realm of a host, looked up as MIT does for `[domain_realm]` (the host name lowercased, then each suffix: `a.b.c`, `.b.c`, `b.c`, `.c`, `c`). A host without a mapping is first asked from the realm of the client, and the referrals of the KDC are followed.
+
+The encryption types are given as a comma or space separated list of the names `aes256-cts-hmac-sha1-96`, `aes128-cts-hmac-sha1-96`, `aes256-cts-hmac-sha384-192`, `aes128-cts-hmac-sha256-128`, their MIT aliases (for example `aes256-cts`, `aes128-sha2`), or `aes` for all four.
+
+Example:
+
+```xml
+<clickhouse>
+    <kerberos_settings>
+        <default_realm>EXAMPLE.COM</default_realm>
+        <clock_skew_seconds>300</clock_skew_seconds>
+        <ticket_lifetime_seconds>86400</ticket_lifetime_seconds>
+        <renew_lifetime_seconds>604800</renew_lifetime_seconds>
+        <permitted_encryption_types>aes256-cts-hmac-sha1-96, aes256-cts-hmac-sha384-192</permitted_encryption_types>
+        <realms>
+            <realm>
+                <name>EXAMPLE.COM</name>
+                <kdc>kdc1.example.com</kdc>
+                <kdc>kdc2.example.com:88</kdc>
+            </realm>
+            <realm>
+                <name>PARTNER.ORG</name>
+                <kdc>[2001:db8::1]:88</kdc>
+                <disable_encrypted_timestamp>true</disable_encrypted_timestamp>
+            </realm>
+        </realms>
+        <domain_realm>
+            <mapping><domain>.example.com</domain><realm>EXAMPLE.COM</realm></mapping>
+            <mapping><domain>example.com</domain><realm>EXAMPLE.COM</realm></mapping>
+        </domain_realm>
+    </kerberos_settings>
+</clickhouse>
+```
+
+### Migration from `krb5.conf` {#migration-from-krb5-conf}
+
+Earlier versions read `krb5.conf` and the Kerberos environment variables. Move the settings to `kerberos_settings`:
+
+| Before | Now |
+|---|---|
+| `krb5.conf` `[libdefaults] default_realm` | `kerberos_settings.default_realm` |
+| `[realms] R kdc` | `kerberos_settings.realms.realm` with `name` and `kdc` |
+| `[domain_realm]` | `kerberos_settings.domain_realm.mapping` |
+| `clockskew`, `request_timeout`, `ticket_lifetime`, `renew_lifetime` | `clock_skew_seconds`, `request_timeout_seconds`, `ticket_lifetime_seconds`, `renew_lifetime_seconds` (in seconds) |
+| `permitted_enctypes`, `default_tkt_enctypes`, `default_tgs_enctypes` | `permitted_encryption_types`, `default_ticket_encryption_types`, `default_tgs_encryption_types` |
+| `disable_encrypted_timestamp` | the same name, global or per realm |
+| `[libdefaults] R { ... }` | the settings of the realm in `kerberos_settings.realms.realm` |
+| `KRB5_CONFIG`, `include`, `includedir` | no longer supported |
+| `KRB5_KTNAME`, `default_keytab_name`, `/etc/krb5.keytab` | `kerberos.keytab` (required) |
+| `KRB5CCNAME`, `default_ccache_name`, `/tmp/krb5cc_<uid>` | HDFS: `hadoop_security_kerberos_ticket_cache_path`, or `hadoop_kerberos_keytab` and `hadoop_kerberos_principal`; Kafka: `sasl_kerberos_keytab` and `sasl_kerberos_principal` (required) |
+| `KRB5RCACHENAME`, `KRB5RCACHETYPE`, `KRB5RCACHEDIR`, `default_rcache_name`, the replay cache file in `/var/tmp` | no longer supported: the replay cache is in the memory of the server, no file is used |
+| `[plugins] clpreauth` | `disable_encrypted_timestamp` |
+| `noaddresses`, `dns_*`, `rdns`, `forwardable`, `[capaths]`, `[appdefaults]` and other relations | no longer read: the strict behaviour is always used (no addresses, no DNS lookup, no forwardable tickets) |
+
+Tickets obtained with `kinit` of the operating system are not used by Kafka anymore, and by HDFS only through `hadoop_security_kerberos_ticket_cache_path`.
+
 ## Limitations of the built-in Kerberos implementation {#kerberos-implementation-limitations}
 
-ClickHouse uses its own Kerberos implementation (no external Kerberos library is bundled). It is used by the HTTP `Negotiate` authenticator, the [Kafka](/reference/engines/table-engines/integrations/kafka#kafka-kerberos-support) engine (SASL `GSSAPI`) and the [HDFS](/reference/engines/table-engines/integrations/hdfs#kerberos-support) client. It reads the files of `KRB5_CONFIG` (a colon separated list), or if it is not set `/etc/krb5.conf` and `/usr/local/etc/krb5.conf` (on macOS also `/Library/Preferences/edu.mit.Kerberos` first, but not the file of the same name in the home directory), and has these limits:
+ClickHouse uses its own Kerberos implementation (no external Kerberos library is bundled). It is used by the HTTP `Negotiate` authenticator, the Kafka engine and the HDFS client, and has these limits:
 
 - Only AES encryption types are supported: `aes128-cts-hmac-sha1-96`, `aes256-cts-hmac-sha1-96`, `aes128-cts-hmac-sha256-128` and `aes256-cts-hmac-sha384-192`. Keytabs and tickets that use only other types (for example RC4 or DES) are not supported.
-- The KDC is contacted over TCP only. It is found through the `kdc` entries of the `[realms]` section of `krb5.conf`; DNS SRV lookup is not used.
-- Only `FILE:` credential caches are files on disk. Other cache types (`KCM:`, `KEYRING:`, `DIR:`, `MEMORY:`) live in the memory of the server process and are filled only by ClickHouse itself, so tickets obtained with an operating system `kinit` must be in a `FILE:` cache (set `KRB5CCNAME=FILE:...`).
-- Host names are not canonicalized (`rdns` and `dns_canonicalize_hostname` are ignored); the host name is used lowercased as given.
-- Tickets that carry client addresses, an unchecked `transited` path or critical authorization data are refused.
-- `permitted_enctypes` of `krb5.conf` is enforced for the ticket, its session key and the subkeys, as before.
-- The replay cache of HTTP `Negotiate` is the replay cache of MIT krb5 1.18 and later, in its file format (`file2`), so ClickHouse and MIT programs of the same user on a host share it, and an upgrade from or a downgrade to a version linked with MIT keeps the authenticators that were already used. Acceptors that share a service principal must resolve the cache to the same file. The cache is chosen as MIT does: `KRB5RCACHENAME` (for example `file2:/var/lib/clickhouse/krb5.rcache2`), else `KRB5RCACHETYPE`, else `default_rcache_name` of `[libdefaults]`, else `dfl:`, the file `krb5_<euid>.rcache2` in `KRB5RCACHEDIR`, else `TMPDIR`, else `/var/tmp`. In `default_rcache_name` (and `default_ccache_name`, `default_keytab_name`) the Unix path tokens of MIT are expanded: `%{uid}` and `%{USERID}` (the real uid), `%{euid}`, `%{username}` (the name of the effective uid; an error if it has none), `%{TEMP}` (`TMPDIR`, else `/tmp`) and `%{null}`; `%{LIBDIR}`, `%{BINDIR}` and `%{SBINDIR}` name directories of an MIT installation and are an error. As in MIT, only the `dfl:` file is checked to belong to the user of the server and not to be a symbolic link; an explicit `file2:` path is opened as given, so it must be in a directory that only the user of the server can write. The type `none`, which disables replay detection in MIT, makes every `Negotiate` authentication fail with an error naming the setting; other types are an error too. The file is opened, locked and written for every authentication, as MIT does, and any error (the file cannot be opened, is not a regular file, a `dfl:` file belongs to another user, it cannot be locked, written or synced, or it is full at 2 GiB) makes the authentication fail. Unlike MIT, each record and the directory of the file are synced to disk before the authentication succeeds (two syncs per authentication), the time of the authenticator is checked again while the file is locked, and a file whose length is not a 16 byte seed followed by whole 16 byte records (a write cut off by a crash, or damage) makes every authentication fail with an error naming the file until it is removed; MIT continues to use such a file. A record is kept until it is twice `clockskew` old, since an authenticator can be accepted up to `clockskew` after its time, which itself can be `clockskew` after the record. This cannot be enforced for other writers of the file: MIT programs reuse a record after one `clockskew`, and ClickHouse servers with a smaller `clockskew` after twice their own, so while they write to the same file a record can be overwritten (only when another authenticator lands in the same slot) while its authenticator can still be accepted. Give all acceptors of one file the same `clockskew`, and after the last MIT acceptor of the file stops, or after raising `clockskew`, this window stays open for twice the (new) `clockskew`. A step of the clock backwards by more than `clockskew` has the same effect: records then look newer than they are, but an authenticator checked against the earlier clock can be accepted again. With `filesystem_isolation`, the directory of the replay cache file is made visible and writable, and a cache directly in `/tmp` (which is private in the isolation) makes the server refuse to start. Another replica with the same keytab on another host has its own file and does not see the authenticators of this one (as with MIT), so use HTTPS, so that tokens cannot be captured.
+- The KDC is contacted over TCP only, at the `kdc` addresses of `kerberos_settings.realms`; DNS SRV lookup is not used.
+- Only `FILE:` credential caches are files on disk. Other cache types (`KCM:`, `KEYRING:`, `DIR:`, `MEMORY:`) live in the memory of the server process and are filled only by ClickHouse itself, so a cache that another program fills must be a `FILE:` cache.
+- Host names are not canonicalized; the host name is used lowercased as given.
+- Tickets that carry client addresses, an unchecked `transited` path or critical authorization data are refused. Initial tickets are never forwardable, proxiable or bound to addresses.
+- `permitted_encryption_types` is enforced for the ticket, its session key and the subkeys.
+- The HTTP `Negotiate` authenticator keeps a replay cache, so that an authenticator is accepted only once. The cache is in the memory of the server process only: no file is read or written, and it is not shared with other processes. It holds the authenticators accepted within `clock_skew_seconds` (up to one million); when it is full, new authenticators are refused until old ones expire.
+- Because the replay cache does not survive a restart, the server refuses every authenticator stamped at or before the moment it started, so that a token used before a restart or an upgrade is not accepted again. A client whose clock is behind the server's by N seconds is therefore refused for the first N seconds after a server start (at most `clock_skew_seconds`); the error message says that the authenticator predates the start of the server and gives both times. A token stamped after the start by a client whose clock is ahead of the server's, and used before the restart, is not refused.
+- Other servers that use the same service principal do not see each other's authenticators: neither servers on the same host (unlike MIT Kerberos, whose processes of one user on a host shared one replay cache file) nor replicas on other hosts. Use HTTPS, so that tokens cannot be captured.
 - `FILE:` credential caches are updated in place under a lock, as MIT does: the file keeps its owner, mode and ACL; a cache initialized for another principal, or an empty cache file that is initialized, is written to a new file with mode 0600 and no ACL that replaces the old one, as with MIT `kinit`. A login with a keytab (Kafka and HDFS) never creates or changes a cache that other connections or programs use: the tickets of each principal are kept in a cache of its own in memory, which only the connections configured with that principal use, so they do not survive a restart and other programs do not see them.
 - A ticket that a server refused before it authenticated itself (anybody on the network can send such a refusal) is only skipped by the retries of that connection; it stays usable for others, and a replacement from the KDC replaces it only after a server accepted the replacement.
-- Cached tickets are used only if their session key has a type of `default_tgs_enctypes` that `permitted_enctypes` allows, as in MIT.
-- The KDCs are contacted over TCP only, one after another. Each KDC address gets 5 seconds to connect and 10 seconds for the reply, and a whole operation (a login with its pre-authentication, or a service ticket with its referrals) gives up after 30 seconds. `request_timeout` of `[libdefaults]` limits each request over all KDCs, as in MIT, but cannot extend these limits.
-- Relations of `krb5.conf` that restrict the behaviour are honoured, or are an error when set to a value that cannot be honoured. `disable_encrypted_timestamp = true` (in `[realms]`, as in MIT, and also in `[libdefaults]`) and `[plugins] clpreauth` settings that disable or replace `encrypted_timestamp` are honoured: a KDC that requires pre-authentication then makes the login fail with an error naming the setting. `noaddresses = false` is an error for every login and every use of a credential cache, because tickets bound to addresses are not supported. Relations that only loosen the behaviour (`forwardable`, `rdns`, `dns_canonicalize_hostname`, `kdc_timesync`, `allow_weak_crypto`) or that configure features that do not exist here (PKINIT, SPAKE, `auth_to_local`, `.k5login`, `[appdefaults]`) are ignored.
-- `ignore_acceptor_hostname` is ignored. To accept tickets for every host name, set `principal` to the service name only, for example `HTTP`.
-- Each operation with the KDC (getting a ticket, with its retries and referrals) gives up after 30 seconds in total.
+- Cached tickets are used only if their session key has a type of `default_tgs_encryption_types` that `permitted_encryption_types` allows, as in MIT.
+- The KDCs are contacted one after another. Each KDC address gets 5 seconds to connect and 10 seconds for the reply, and a whole operation (a login with its pre-authentication, or a service ticket with its referrals) gives up after 30 seconds. `request_timeout_seconds` limits each request over all KDCs, but cannot extend these limits.
+- There is no setting to accept tickets for any host name of the keytab (`ignore_acceptor_hostname` of MIT). To accept tickets for every host name, set `principal` to the service name only, for example `HTTP`.
 
 ## Kerberos as an external authenticator for existing users {#kerberos-as-an-external-authenticator-for-existing-users}
 

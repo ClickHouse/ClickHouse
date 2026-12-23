@@ -11,7 +11,6 @@
 #   include <Common/StringUtils.h>
 
 #   include <filesystem>
-#   include <limits>
 #   include <optional>
 #endif
 
@@ -108,31 +107,25 @@ void GSSAcceptorContext::reset()
     acceptor.reset();
     required_service.clear();
 
-    auto config = Kerberos::Config::load();
+    const auto config = Kerberos::Config::getCurrent();
 
-    String keytab_name;
-    if (!params.keytab.empty())
-    {
-        if (!std::filesystem::exists(params.keytab))
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Keytab file not found");
-        keytab_name = params.keytab;
-    }
-    else
-    {
-        keytab_name = Kerberos::resolveDefaultKeytabName(*config);
-    }
+    /// There is no default keytab: `parseKerberosParams` already refuses a section without one.
+    if (params.keytab.empty())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "The keytab of HTTP Kerberos authentication is not configured: set `kerberos.keytab`");
+    if (!std::filesystem::exists(params.keytab))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Keytab file not found");
+    const String & keytab_name = params.keytab;
 
     if (!params.principal.empty() && !params.realm.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Realm and principal name cannot be specified simultaneously");
 
     AcceptorName acceptor_name = parseAcceptorName(params.principal);
 
+    /// Validated by `Config::fromConfiguration` to fit in 32 bits.
     const Int64 clock_skew = config->getClockSkew();
-    if (clock_skew < 0 || clock_skew > std::numeric_limits<UInt32>::max())
-        throw Exception(ErrorCodes::KERBEROS_ERROR, "Invalid `clockskew` {} in the Kerberos configuration", clock_skew);
 
-    /// The replay cache of MIT, so that a build linked with MIT and other acceptors of the host share it.
-    auto replay_cache = Kerberos::GSSReplayCache::resolveDefault(*config);
+    /// In memory, shared by all acceptors of the process.
+    auto replay_cache = Kerberos::GSSReplayCache::getProcessWide();
     auto keytab = std::make_shared<const Kerberos::Keytab>(Kerberos::Keytab::loadFromFile(keytab_name));
     acceptor = std::make_unique<Kerberos::NegotiateAcceptor>(
         std::move(keytab),

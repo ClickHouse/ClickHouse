@@ -223,27 +223,33 @@ HDFS::ClientPtr createHDFSClient(const HDFSClientParameters & parameters)
     credentials.use_kerberos = settings.use_kerberos;
     credentials.kerberos_ticket_cache_path = settings.kerberos_ticket_cache_path;
 
+    String kerberos_principal = kerberos.principal;
     #if USE_SSL
     if (kerberos.need_kinit)
     {
+        /// Resolved once from one snapshot of `default_realm`: the login, its cache, the refreshes and the connections of
+        /// this client all use the same full name, also after a reload of the settings.
+        KerberosParameters login = kerberos;
+        login.principal = resolveKeytabLoginPrincipal(kerberos.principal);
+        kerberos_principal = login.principal;
         /// The connections with a principal and a keytab use only the cache of its login, connections without them use
-        /// only the cache that is configured or the default one, as they find it.
-        const String login_cache = getKeytabLoginCacheName(kerberos.principal);
-        runKinit(kerberos, login_cache);
+        /// only the configured cache, as they find it (there is no default cache).
+        const String login_cache = getKeytabLoginCacheName(login.principal);
+        runKinit(login, login_cache);
         credentials.kerberos_ticket_cache_path = login_cache;
         credentials.kerberos_ticket_cache_is_login = true;
         /// A failed authentication renews the ticket granting ticket if it is due, so that a ticket that expired since
         /// the client was created is replaced. A fresh one is kept: the refusal may come from anybody on the network.
-        credentials.refresh_kerberos_ticket = [kerberos, login_cache] { runKinit(kerberos, login_cache); };
+        credentials.refresh_kerberos_ticket = [login, login_cache] { runKinit(login, login_cache); };
     }
     #endif // USE_SSL
 
     if (credentials.use_kerberos)
     {
-        credentials.kerberos_principal = kerberos.principal;
+        credentials.kerberos_principal = kerberos_principal;
         /// The full name, as the namenode authenticates it: a configured name without the realm would be a different user.
         credentials.user = HDFS::getKerberosPrincipalFromCache(
-            kerberos.principal, credentials.kerberos_ticket_cache_path, credentials.kerberos_ticket_cache_is_login);
+            kerberos_principal, credentials.kerberos_ticket_cache_path, credentials.kerberos_ticket_cache_is_login);
     }
     else
     {

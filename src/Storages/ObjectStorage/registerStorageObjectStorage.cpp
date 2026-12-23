@@ -1136,16 +1136,16 @@ Parameters are [here](#clickhouse-extras) and `hadoop_security_kerberos_ticket_c
 Only the authentication is supported, datanode communications are not secured by SASL (`HADOOP_SECURE_DN_USER` is a reliable indicator of such
 security approach).
 
-If `hadoop_kerberos_keytab` and `hadoop_kerberos_principal` are specified, ClickHouse gets the Kerberos ticket with `kinit` and renews it. They do not select the authentication: `hadoop_security_authentication` must be `kerberos` for that.
-The ticket is kept in a credential cache of that principal in the memory of the server, which only the connections configured with the same principal use: the login never writes a ticket cache file, also not the one of `hadoop_security_kerberos_ticket_cache_path`, of `libhdfs3_conf`, of `KRB5CCNAME` or of `krb5.conf`, so that it never changes the principal that other connections or other programs using that cache authenticate as. The ticket does not survive a restart of the server, and other programs do not see it.
-A connection without `hadoop_kerberos_principal` and `hadoop_kerberos_keytab` uses only the cache of `hadoop_security_kerberos_ticket_cache_path` (also from `libhdfs3_conf`), else the default cache (`KRB5CCNAME`, `default_ccache_name` of `krb5.conf`), as it finds it, with the principal that the cache had when the client was created, and fails if there is no such cache.
+If `hadoop_kerberos_keytab` and `hadoop_kerberos_principal` are specified, ClickHouse gets the Kerberos ticket from the keytab and renews it. They do not select the authentication: `hadoop_security_authentication` must be `kerberos` for that.
+The ticket is kept in a credential cache of that principal in the memory of the server, which only the connections configured with the same principal use: the login never writes a ticket cache file, also not the one of `hadoop_security_kerberos_ticket_cache_path` or of `libhdfs3_conf`, so that it never changes the principal that other connections or other programs using that cache authenticate as. The ticket does not survive a restart of the server, and other programs do not see it.
+A connection without `hadoop_kerberos_principal` and `hadoop_kerberos_keytab` uses only the cache of `hadoop_security_kerberos_ticket_cache_path` (also from `libhdfs3_conf`), as it finds it, with the principal that the cache had when the client was created, and fails if there is no such cache. There is no default cache: `KRB5CCNAME` and the default cache of the operating system are not used, so without the keytab and the principal the cache path must be set.
 
 As in Hadoop, the Kerberos principals of the servers must be configured: `dfs_namenode_kerberos_principal`, and `dfs_datanode_kerberos_principal`
 for the calls to the datanodes that are authenticated with Kerberos rather than a block access token, for example, `hdfs/_HOST@EXAMPLE.COM`,
 where `_HOST` is replaced with the canonical name of the server. They are also read from `libhdfs3_conf`, so a copy of `hdfs-site.xml` of the cluster has them.
 A server without security is refused, unless `ipc_client_fallback-to-simple-auth-allowed` is `true`.
 
-Only the AES encryption types are supported. The KDC is reached over TCP at the `kdc` entries of `[realms]` in `krb5.conf` (there is no DNS SRV lookup). Only `FILE:` credential caches are files on disk. The host name of the namenode is not canonicalized.
+The realms and their KDCs come from the `kerberos_settings` section of the server configuration (`krb5.conf` is not read). Only the AES encryption types are supported. The KDC is reached over TCP (there is no DNS SRV lookup). Only `FILE:` credential caches are files on disk. The host name of the namenode is not canonicalized.
 ## HDFS Namenode HA support {#namenode-ha}
 
 ClickHouse supports HDFS namenode HA: a request is sent to the next namenode of a nameservice if a namenode is in the standby state or cannot be reached,

@@ -2,13 +2,11 @@
 
 #include <Common/ErrnoException.h>
 #include <Common/Exception.h>
-#include <Common/Kerberos/Config.h>
 #include <Common/Kerberos/FileLock.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 
 #include <IO/ReadBufferFromFile.h>
 
-#include <base/clickhouseGetEnv.h>
 #include <base/unaligned.h>
 
 #include <algorithm>
@@ -27,7 +25,6 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
     extern const int CANNOT_FSTAT;
     extern const int INCORRECT_DATA;
-    extern const int KERBEROS_ERROR;
     extern const int TOO_LARGE_SIZE_COMPRESSED;
     extern const int UNKNOWN_FORMAT_VERSION;
 }
@@ -409,26 +406,6 @@ bool Keytab::hasAnySupportedKey() const
     {
         return isSupportedEncryptionType(entry.key.type);
     });
-}
-
-String resolveDefaultKeytabName(const Config & config)
-{
-    /// Set but empty is an error, as MIT, which uses the empty name and fails, instead of another keytab.
-    if (const char * from_environment = clickhouseGetEnv("KRB5_KTNAME"))
-    {
-        if (!*from_environment)
-            throw Exception(ErrorCodes::KERBEROS_ERROR, "The environment variable KRB5_KTNAME is set but empty");
-        return from_environment;
-    }
-    /// Expanded only when it is used: an unsupported token in it must not break `KRB5_KTNAME`.
-    if (config.getString({"libdefaults", "default_keytab_name"}))
-    {
-        String configured_default = config.getDefaultKeytabName();
-        if (configured_default.empty())
-            throw Exception(ErrorCodes::KERBEROS_ERROR, "default_keytab_name of krb5.conf is empty");
-        return configured_default;
-    }
-    return "FILE:/etc/krb5.keytab";
 }
 
 }

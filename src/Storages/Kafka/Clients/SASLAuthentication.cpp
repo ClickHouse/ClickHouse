@@ -355,16 +355,16 @@ private:
 
 #if USE_SSL
 
-/// The service ticket for `service/broker_host` from the default credential cache, as a GSS-API initiator gets it.
-/// The cache is the one of the keytab login of the principal (`kerberosInit`), else the default cache, which the tools
-/// of the OS (`kinit`) fill.
+/// The service ticket for `service/broker_host` from the credential cache, as a GSS-API initiator gets it.
+/// The cache is the one of the keytab login of the principal (`kerberosInit`). There is no default cache.
 GSSAPITicket getServiceTicketFromCache(const SASLGSSAPIConfig & config, const String & broker_host)
 {
-    const auto kerberos_config = Kerberos::Config::load();
+    const auto kerberos_config = Kerberos::Config::getCurrent();
     /// `cache_name` is set only to the keytab login cache of the configured principal, never from the configuration.
-    const String cache = Kerberos::resolveCredentialCacheName(config.cache_name, *kerberos_config, Kerberos::KeytabLoginCache::ALLOW);
-    /// The realm of the host comes from `[domain_realm]`; without an entry the KDC of the client's realm is asked and
-    /// its referrals are followed.
+    const String cache = Kerberos::resolveCredentialCacheName(
+        config.cache_name, "`sasl_kerberos_keytab` and `sasl_kerberos_principal`", Kerberos::KeytabLoginCache::ALLOW);
+    /// The realm of the host comes from `kerberos_settings.domain_realm`; without a mapping the KDC of the client's
+    /// realm is asked and its referrals are followed.
     const Kerberos::PrincipalName service = Kerberos::makeHostBasedServicePrincipal(*kerberos_config, config.service_name, broker_host);
     std::optional<Kerberos::PrincipalName> client;
     if (!config.principal.empty())

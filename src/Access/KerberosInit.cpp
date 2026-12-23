@@ -34,8 +34,9 @@ namespace
 /// on every call instead costs a round trip each time an HDFS client is created.
 bool hasFreshTicket(const Kerberos::Credential & ticket_granting_ticket, const Kerberos::Config & config, Int64 now)
 {
-    /// Only a ticket whose session key has a usable encryption type (`default_tgs_enctypes` and `permitted_enctypes`)
-    /// counts, as MIT selects it, so that after a change of the encryption policy a new ticket is obtained from the keytab.
+    /// Only a ticket whose session key has a usable encryption type (`default_tgs_encryption_types` and
+    /// `permitted_encryption_types`) counts, as MIT selects it, so that after a change of the encryption policy a new
+    /// ticket is obtained from the keytab.
     if (!Kerberos::isPermittedEncryptionType(ticket_granting_ticket.session_key.type, Kerberos::getUsableSessionKeyTypes(config)))
         return false;
 
@@ -78,17 +79,21 @@ void kerberosInitImpl(
     if (!std::filesystem::exists(keytab_file))
         throw Exception(ErrorCodes::KERBEROS_ERROR, "Keytab file does not exist");
 
-    const auto config = Kerberos::Config::load();
+    const auto config = Kerberos::Config::getCurrent();
 
     /// The callers pass the name of the keytab login cache of the principal (`getKeytabLoginCacheName`), never a name
     /// from the configuration.
-    const String cache = Kerberos::resolveCredentialCacheName(cache_name, *config, Kerberos::KeytabLoginCache::ALLOW);
+    const String cache = Kerberos::resolveCredentialCacheName(cache_name, "the credential cache of the keytab login", Kerberos::KeytabLoginCache::ALLOW);
     LOG_TRACE(log, "Using cache: {}", cache);
 
     const Kerberos::PrincipalName principal = Kerberos::parseConfiguredPrincipal(*config, principal_name);
-    /// Also when the cache has a fresh ticket and the KDC is not asked.
-    config->checkInitialCredentialPolicy(principal.realm);
     LOG_TRACE(log, "Using principal: {}", principal.toString());
+    /// The name of a keytab login cache comes from the principal with its realm. If `default_realm` was reloaded since the
+    /// caller named the cache, the tickets of this principal must not go into the cache of the other one.
+    if (Kerberos::isKeytabLoginCacheName(cache_name) && cache_name != getKeytabLoginCacheName(principal.toString()))
+        throw Exception(ErrorCodes::KERBEROS_ERROR,
+            "The credential cache {} of the keytab login is not the one of {}: `default_realm` was changed since the cache was "
+            "named, try again", cache_name, principal.toString());
 
     const Int64 now = Kerberos::currentTime().seconds;
 
@@ -191,12 +196,17 @@ void kerberosInit(
     kerberosInitImpl(keytab_file, principal, cache_name, force, other_principal);
 }
 
+String resolveKeytabLoginPrincipal(const String & principal)
+{
+    return Kerberos::parseConfiguredPrincipal(*Kerberos::Config::getCurrent(), principal).toString();
+}
+
 String getKeytabLoginCacheName(const String & principal_name)
 {
     /// The full name, with the realm that `kerberosInit` gives it, so that one setting names one principal's cache also
     /// after a change of `default_realm`. It is written in hex: a cache name expands `%{...}` and may treat other
     /// characters specially, and two principals must never share a cache.
-    const String principal = Kerberos::parseConfiguredPrincipal(*Kerberos::Config::load(), principal_name).toString();
+    const String principal = resolveKeytabLoginPrincipal(principal_name);
     String name(Kerberos::KEYTAB_LOGIN_CACHE_PREFIX);
     const size_t prefix_size = name.size();
     name.resize(prefix_size + principal.size() * 2);

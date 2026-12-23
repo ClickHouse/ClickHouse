@@ -161,7 +161,7 @@ String KDCTCPTransport::exchangeBefore(std::string_view realm, std::string_view 
     auto kdcs = config->getKDCs(realm);
     if (kdcs.empty())
         throw Exception(ErrorCodes::KERBEROS_ERROR,
-            "Cannot find KDC for realm \"{}\": there is no `kdc` entry for the realm in the `[realms]` section of `krb5.conf`"
+            "Cannot find KDC for realm \"{}\": the realm is not in `kerberos_settings.realms` of the server configuration"
             " (DNS lookup of KDCs is not supported)", realm);
 
     LoggerPtr log = getLogger("Kerberos");

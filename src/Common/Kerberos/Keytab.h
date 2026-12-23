@@ -63,10 +63,4 @@ private:
     VectorWithMemoryTracking<KeytabEntry> entries;
 };
 
-class Config;
-
-/// `KRB5_KTNAME` from the environment, then `default_keytab_name` of `config`, then `FILE:/etc/krb5.keytab`.
-/// `default_keytab_name` is read (and its tokens expanded) only if `KRB5_KTNAME` is not set.
-String resolveDefaultKeytabName(const Config & config);
-
 }

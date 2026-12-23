@@ -485,6 +485,25 @@ TEST_F(KerberosGSS, AuthenticatorReplayRefused)
     fresh.step(request);
 }
 
+/// After a restart the replay cache is empty: a token used before the restart is refused, a fresh one is accepted.
+TEST_F(KerberosGSS, AuthenticatorBeforeRestartRefused)
+{
+    TestKDC kdc(static_cast<Int32>(EncryptionType::AES256_CTS_HMAC_SHA1_96));
+    GSSKerberosInitiator initiator(kdc.issue(), GSSFlag::MUTUAL);
+    String request = initiator.step("");
+    makeAcceptor(kdc)->step(request);
+
+    setTime(NOW + 1);
+    auto restarted = std::make_shared<GSSReplayCache>(currentTime());
+    EXPECT_KERBEROS_ERROR(
+        GSSKerberosAcceptor(kdc.keytab(), {}, GSSKerberosAcceptor::DEFAULT_CLOCK_SKEW, restarted).step(request),
+        "predates the start of this server");
+
+    setTime(NOW + 2);
+    GSSKerberosInitiator fresh(kdc.issue(), GSSFlag::MUTUAL);
+    GSSKerberosAcceptor(kdc.keytab(), {}, GSSKerberosAcceptor::DEFAULT_CLOCK_SKEW, restarted).step(fresh.step(""));
+}
+
 TEST_F(KerberosGSS, ClockSkew)
 {
     TestKDC kdc(static_cast<Int32>(EncryptionType::AES128_CTS_HMAC_SHA1_96));
@@ -1335,7 +1354,7 @@ TEST_F(KerberosGSS, PermittedEncryptionTypes)
         TestKDC kdc(aes128);
         String request = GSSKerberosInitiator(kdc.issue(), GSSFlag::MUTUAL).step("");
         auto acceptor = acceptor_permitting(kdc, only_sha384);
-        EXPECT_KERBEROS_ERROR(acceptor.step(request), "is encrypted with aes128-cts-hmac-sha1-96, which `permitted_enctypes` does not permit");
+        EXPECT_KERBEROS_ERROR(acceptor.step(request), "is encrypted with aes128-cts-hmac-sha1-96, which `kerberos_settings.permitted_encryption_types` does not permit");
     }
     /// A permitted ticket with a session key of a type that is not permitted.
     {
@@ -1347,9 +1366,9 @@ TEST_F(KerberosGSS, PermittedEncryptionTypes)
     /// The same for the initiator: the session key, and the ticket.
     {
         TestKDC kdc(aes256_sha384, aes128);
-        EXPECT_KERBEROS_ERROR(GSSKerberosInitiator(kdc.issue(), GSSFlag::MUTUAL, only_sha384).step(""), "`permitted_enctypes` does not permit");
+        EXPECT_KERBEROS_ERROR(GSSKerberosInitiator(kdc.issue(), GSSFlag::MUTUAL, only_sha384).step(""), "`kerberos_settings.permitted_encryption_types` does not permit");
         TestKDC other(aes128, aes256_sha384);
-        EXPECT_KERBEROS_ERROR(GSSKerberosInitiator(other.issue(), GSSFlag::MUTUAL, only_sha384).step(""), "`permitted_enctypes` does not permit");
+        EXPECT_KERBEROS_ERROR(GSSKerberosInitiator(other.issue(), GSSFlag::MUTUAL, only_sha384).step(""), "`kerberos_settings.permitted_encryption_types` does not permit");
     }
     /// All of the same permitted type works.
     {

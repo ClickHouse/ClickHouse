@@ -24,13 +24,13 @@ bool isSupportedEncryptionType(Int32 type);
 /// All supported types, in the order of `DEFAULT` of MIT: 18, 17, 20, 19. The permitted types when nothing restricts them.
 VectorWithMemoryTracking<Int32> supportedEncryptionTypes();
 
-/// Whether `type` is supported and in `permitted` (`permitted_enctypes` of `krb5.conf`).
+/// Whether `type` is supported and in `permitted` (`kerberos_settings.permitted_encryption_types`).
 bool isPermittedEncryptionType(Int32 type, const VectorWithMemoryTracking<Int32> & permitted);
 
-/// The name used in `krb5.conf`, also for the types we refuse; `etype N` for unknown ones.
+/// The MIT name, also for the types we refuse; `etype N` for unknown ones.
 String encryptionTypeName(Int32 type);
 
-/// Parses a name or an alias from `krb5.conf` (`aes256-cts`, `aes256-cts-hmac-sha1-96`, `rc4-hmac`, ...). Returns 0 if unknown.
+/// Parses an MIT name or alias (`aes256-cts`, `aes256-cts-hmac-sha1-96`, `rc4-hmac`, ...). Returns 0 if unknown.
 Int32 encryptionTypeFromName(std::string_view name);
 
 /// Principal name types (RFC 4120, section 6.2).
@@ -118,6 +118,9 @@ struct Credential
     /// Empty for a credential that did not come from a cache file, which is written without them.
     String cache_addresses_and_authorization_data;
     String cache_second_ticket;
+    /// The cache entry has authorization data that its client asked for. We never ask for any, so such a service ticket
+    /// is never selected (MIT `KRB5_TC_MATCH_AUTHDATA` with the empty authorization data of the request).
+    bool has_authorization_data = false;
 };
 
 struct Time
