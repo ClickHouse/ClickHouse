@@ -5,6 +5,8 @@
 
 SET use_query_condition_cache = 0;
 SET use_skip_indexes_on_data_read = 0;
+SET query_plan_direct_read_from_text_index = 1;
+SET query_plan_text_index_add_hint = 1;
 
 DROP TABLE IF EXISTS src;
 DROP TABLE IF EXISTS docs_none;
@@ -47,60 +49,60 @@ INSERT INTO docs_nullable VALUES (12, NULL);
 
 SELECT '-- lowerUTF8: rows with the index, rows without it, granules';
 
-SELECT 'issue', arraySort(groupArray(id)) FROM docs_lower_utf8 WHERE match(s, '(?i)(duckdb|mysql|postgres(?:ql)?|sqlite|mongodb)') SETTINGS query_plan_direct_read_from_text_index = 1, query_plan_text_index_add_hint = 1;
+SELECT 'issue', arraySort(groupArray(id)) FROM docs_lower_utf8 WHERE match(s, '(?i)(duckdb|mysql|postgres(?:ql)?|sqlite|mongodb)');
 SELECT 'issue', arraySort(groupArray(id)) FROM docs_lower_utf8 WHERE match(s, '(?i)(duckdb|mysql|postgres(?:ql)?|sqlite|mongodb)') SETTINGS use_skip_indexes = 0;
 SELECT 'issue', arraySort(groupArray(id)) FROM docs_lower_utf8 WHERE match(s, '(?i)(duckdb|mysql|postgres(?:ql)?|sqlite|mongodb)') SETTINGS query_plan_direct_read_from_text_index = 0;
 SELECT 'granules', groupArray(trimLeft(explain)) FROM (EXPLAIN indexes = 1 SELECT id FROM docs_lower_utf8 WHERE match(s, '(?i)(duckdb|mysql|postgres(?:ql)?|sqlite|mongodb)')) WHERE explain LIKE '%Granules: %/%';
 
-SELECT 'case-sensitive', arraySort(groupArray(id)) FROM docs_lower_utf8 WHERE match(s, '(duckdb|mysql|postgres(?:ql)?|sqlite|mongodb)') SETTINGS query_plan_direct_read_from_text_index = 1, query_plan_text_index_add_hint = 1;
+SELECT 'case-sensitive', arraySort(groupArray(id)) FROM docs_lower_utf8 WHERE match(s, '(duckdb|mysql|postgres(?:ql)?|sqlite|mongodb)');
 SELECT 'case-sensitive', arraySort(groupArray(id)) FROM docs_lower_utf8 WHERE match(s, '(duckdb|mysql|postgres(?:ql)?|sqlite|mongodb)') SETTINGS use_skip_indexes = 0;
 SELECT 'granules', groupArray(trimLeft(explain)) FROM (EXPLAIN indexes = 1 SELECT id FROM docs_lower_utf8 WHERE match(s, '(duckdb|mysql|postgres(?:ql)?|sqlite|mongodb)')) WHERE explain LIKE '%Granules: %/%';
 
 -- A plain literal is not served by this path.
-SELECT 'literal', arraySort(groupArray(id)) FROM docs_lower_utf8 WHERE match(s, 'sqlite') SETTINGS query_plan_direct_read_from_text_index = 1, query_plan_text_index_add_hint = 1;
+SELECT 'literal', arraySort(groupArray(id)) FROM docs_lower_utf8 WHERE match(s, 'sqlite');
 SELECT 'literal', arraySort(groupArray(id)) FROM docs_lower_utf8 WHERE match(s, 'sqlite') SETTINGS use_skip_indexes = 0;
 SELECT 'granules', groupArray(trimLeft(explain)) FROM (EXPLAIN indexes = 1 SELECT id FROM docs_lower_utf8 WHERE match(s, 'sqlite')) WHERE explain LIKE '%Granules: %/%';
 
-SELECT 'group', arraySort(groupArray(id)) FROM docs_lower_utf8 WHERE match(s, '(sqlite)') SETTINGS query_plan_direct_read_from_text_index = 1, query_plan_text_index_add_hint = 1;
+SELECT 'group', arraySort(groupArray(id)) FROM docs_lower_utf8 WHERE match(s, '(sqlite)');
 SELECT 'group', arraySort(groupArray(id)) FROM docs_lower_utf8 WHERE match(s, '(sqlite)') SETTINGS use_skip_indexes = 0;
 SELECT 'granules', groupArray(trimLeft(explain)) FROM (EXPLAIN indexes = 1 SELECT id FROM docs_lower_utf8 WHERE match(s, '(sqlite)')) WHERE explain LIKE '%Granules: %/%';
 
-SELECT 'flag', arraySort(groupArray(id)) FROM docs_lower_utf8 WHERE match(s, '(?i)sqlite') SETTINGS query_plan_direct_read_from_text_index = 1, query_plan_text_index_add_hint = 1;
+SELECT 'flag', arraySort(groupArray(id)) FROM docs_lower_utf8 WHERE match(s, '(?i)sqlite');
 SELECT 'flag', arraySort(groupArray(id)) FROM docs_lower_utf8 WHERE match(s, '(?i)sqlite') SETTINGS use_skip_indexes = 0;
 SELECT 'granules', groupArray(trimLeft(explain)) FROM (EXPLAIN indexes = 1 SELECT id FROM docs_lower_utf8 WHERE match(s, '(?i)sqlite')) WHERE explain LIKE '%Granules: %/%';
 
-SELECT 'scoped flag', arraySort(groupArray(id)) FROM docs_lower_utf8 WHERE match(s, '(?i:duckdb)') SETTINGS query_plan_direct_read_from_text_index = 1, query_plan_text_index_add_hint = 1;
+SELECT 'scoped flag', arraySort(groupArray(id)) FROM docs_lower_utf8 WHERE match(s, '(?i:duckdb)');
 SELECT 'scoped flag', arraySort(groupArray(id)) FROM docs_lower_utf8 WHERE match(s, '(?i:duckdb)') SETTINGS use_skip_indexes = 0;
 SELECT 'granules', groupArray(trimLeft(explain)) FROM (EXPLAIN indexes = 1 SELECT id FROM docs_lower_utf8 WHERE match(s, '(?i:duckdb)')) WHERE explain LIKE '%Granules: %/%';
 
-SELECT 'fullMatch', arraySort(groupArray(id)) FROM docs_lower_utf8 WHERE fullMatch(s, '(?i)duckdb') SETTINGS query_plan_direct_read_from_text_index = 1, query_plan_text_index_add_hint = 1;
+SELECT 'fullMatch', arraySort(groupArray(id)) FROM docs_lower_utf8 WHERE fullMatch(s, '(?i)duckdb');
 SELECT 'fullMatch', arraySort(groupArray(id)) FROM docs_lower_utf8 WHERE fullMatch(s, '(?i)duckdb') SETTINGS use_skip_indexes = 0;
 SELECT 'granules', groupArray(trimLeft(explain)) FROM (EXPLAIN indexes = 1 SELECT id FROM docs_lower_utf8 WHERE fullMatch(s, '(?i)duckdb')) WHERE explain LIKE '%Granules: %/%';
 
-SELECT 'REGEXP', arraySort(groupArray(id)) FROM docs_lower_utf8 WHERE s REGEXP '(?i)mysql' SETTINGS query_plan_direct_read_from_text_index = 1, query_plan_text_index_add_hint = 1;
+SELECT 'REGEXP', arraySort(groupArray(id)) FROM docs_lower_utf8 WHERE s REGEXP '(?i)mysql';
 SELECT 'REGEXP', arraySort(groupArray(id)) FROM docs_lower_utf8 WHERE s REGEXP '(?i)mysql' SETTINGS use_skip_indexes = 0;
 SELECT 'granules', groupArray(trimLeft(explain)) FROM (EXPLAIN indexes = 1 SELECT id FROM docs_lower_utf8 WHERE s REGEXP '(?i)mysql') WHERE explain LIKE '%Granules: %/%';
 
-SELECT 'flag in the middle', arraySort(groupArray(id)) FROM docs_lower_utf8 WHERE match(s, 'post(?i)GRES') SETTINGS query_plan_direct_read_from_text_index = 1, query_plan_text_index_add_hint = 1;
+SELECT 'flag in the middle', arraySort(groupArray(id)) FROM docs_lower_utf8 WHERE match(s, 'post(?i)GRES');
 SELECT 'flag in the middle', arraySort(groupArray(id)) FROM docs_lower_utf8 WHERE match(s, 'post(?i)GRES') SETTINGS use_skip_indexes = 0;
 SELECT 'granules', groupArray(trimLeft(explain)) FROM (EXPLAIN indexes = 1 SELECT id FROM docs_lower_utf8 WHERE match(s, 'post(?i)GRES')) WHERE explain LIKE '%Granules: %/%';
 
-SELECT 'NOT', arraySort(groupArray(id)) FROM docs_lower_utf8 WHERE NOT match(s, '(?i)sqlite') SETTINGS query_plan_direct_read_from_text_index = 1, query_plan_text_index_add_hint = 1;
+SELECT 'NOT', arraySort(groupArray(id)) FROM docs_lower_utf8 WHERE NOT match(s, '(?i)sqlite');
 SELECT 'NOT', arraySort(groupArray(id)) FROM docs_lower_utf8 WHERE NOT match(s, '(?i)sqlite') SETTINGS use_skip_indexes = 0;
 SELECT 'NOT', arraySort(groupArray(id)) FROM docs_lower_utf8 WHERE NOT match(s, '(?i)sqlite') SETTINGS query_plan_direct_read_from_text_index = 0;
 SELECT 'granules', groupArray(trimLeft(explain)) FROM (EXPLAIN indexes = 1 SELECT id FROM docs_lower_utf8 WHERE NOT match(s, '(?i)sqlite')) WHERE explain LIKE '%Granules: %/%';
 
 -- An alternative shorter than `text_index_like_min_pattern_length`, or one without a literal, disables the search.
-SELECT 'short alternative', arraySort(groupArray(id)) FROM docs_lower_utf8 WHERE match(s, '(?i)(ab|duckdb)') SETTINGS query_plan_direct_read_from_text_index = 1, query_plan_text_index_add_hint = 1;
+SELECT 'short alternative', arraySort(groupArray(id)) FROM docs_lower_utf8 WHERE match(s, '(?i)(ab|duckdb)');
 SELECT 'short alternative', arraySort(groupArray(id)) FROM docs_lower_utf8 WHERE match(s, '(?i)(ab|duckdb)') SETTINGS use_skip_indexes = 0;
 SELECT 'granules', groupArray(trimLeft(explain)) FROM (EXPLAIN indexes = 1 SELECT id FROM docs_lower_utf8 WHERE match(s, '(?i)(ab|duckdb)')) WHERE explain LIKE '%Granules: %/%';
 
-SELECT 'no literal', arraySort(groupArray(id)) FROM docs_lower_utf8 WHERE match(s, '(?i)(duckdb|.*)') SETTINGS query_plan_direct_read_from_text_index = 1, query_plan_text_index_add_hint = 1;
+SELECT 'no literal', arraySort(groupArray(id)) FROM docs_lower_utf8 WHERE match(s, '(?i)(duckdb|.*)');
 SELECT 'no literal', arraySort(groupArray(id)) FROM docs_lower_utf8 WHERE match(s, '(?i)(duckdb|.*)') SETTINGS use_skip_indexes = 0;
 SELECT 'granules', groupArray(trimLeft(explain)) FROM (EXPLAIN indexes = 1 SELECT id FROM docs_lower_utf8 WHERE match(s, '(?i)(duckdb|.*)')) WHERE explain LIKE '%Granules: %/%';
 
 -- A complete token keeps using the token search.
-SELECT 'token', arraySort(groupArray(id)) FROM docs_lower_utf8 WHERE match(s, ' sqlite ') SETTINGS query_plan_direct_read_from_text_index = 1, query_plan_text_index_add_hint = 1;
+SELECT 'token', arraySort(groupArray(id)) FROM docs_lower_utf8 WHERE match(s, ' sqlite ');
 SELECT 'token', arraySort(groupArray(id)) FROM docs_lower_utf8 WHERE match(s, ' sqlite ') SETTINGS use_skip_indexes = 0;
 SELECT 'granules', groupArray(trimLeft(explain)) FROM (EXPLAIN indexes = 1 SELECT id FROM docs_lower_utf8 WHERE match(s, ' sqlite ')) WHERE explain LIKE '%Granules: %/%';
 
@@ -108,69 +110,78 @@ SELECT 'dictionary scan disabled', arraySort(groupArray(id)) FROM docs_lower_utf
 SELECT 'granules', groupArray(trimLeft(explain)) FROM (EXPLAIN indexes = 1 SELECT id FROM docs_lower_utf8 WHERE match(s, '(?i)(duckdb|mysql|postgres(?:ql)?|sqlite|mongodb)') SETTINGS use_text_index_like_evaluation_by_dictionary_scan = 0) WHERE explain LIKE '%Granules: %/%';
 
 -- The search result is a row-level hint, checked by `match` itself.
-SELECT count() > 0 FROM (EXPLAIN actions = 1 SELECT id FROM docs_lower_utf8 WHERE match(s, '(?i)sqlite') SETTINGS query_plan_direct_read_from_text_index = 1, query_plan_text_index_add_hint = 1) WHERE explain LIKE '%\_\_text\_index\_idx\_match\_%';
-SELECT 'hint and match', countIf(explain LIKE '%\_\_text\_index\_idx\_match\_%') > 0, countIf(explain LIKE '%match(s, %') > 0 FROM (EXPLAIN actions = 1 SELECT id FROM docs_lower_utf8 WHERE match(s, 'post(?i)GRES') SETTINGS query_plan_direct_read_from_text_index = 1, query_plan_text_index_add_hint = 1);
+SELECT count() > 0 FROM (EXPLAIN actions = 1 SELECT id FROM docs_lower_utf8 WHERE match(s, '(?i)sqlite')) WHERE explain LIKE '%\_\_text\_index\_idx\_match\_%';
+SELECT 'hint and match', countIf(explain LIKE '%\_\_text\_index\_idx\_match\_%') > 0, countIf(explain LIKE '%match(s, %') > 0 FROM (EXPLAIN actions = 1 SELECT id FROM docs_lower_utf8 WHERE match(s, 'post(?i)GRES'));
+-- At runtime the hint is used or discarded by `text_index_hint_max_selectivity`; `match` drops row 4 either way.
+SELECT 'runtime hint used', arraySort(groupArray(id)) FROM docs_lower_utf8 WHERE match(s, 'post(?i)GRES') SETTINGS text_index_hint_max_selectivity = 1, log_comment = '06412_runtime_hint_used';
+SELECT 'runtime hint discarded', arraySort(groupArray(id)) FROM docs_lower_utf8 WHERE match(s, 'post(?i)GRES') SETTINGS text_index_hint_max_selectivity = 0, log_comment = '06412_runtime_hint_discarded';
+SYSTEM FLUSH LOGS query_log;
+SELECT log_comment, ProfileEvents['TextIndexUseHint'] > 0, ProfileEvents['TextIndexDiscardHint'] > 0
+FROM system.query_log
+WHERE event_date >= yesterday() AND event_time >= now() - 600 AND current_database = currentDatabase()
+  AND type = 'QueryFinish' AND log_comment IN ('06412_runtime_hint_used', '06412_runtime_hint_discarded')
+ORDER BY log_comment;
 
 SELECT '-- other preprocessors: rows with the index, granules';
 
-SELECT 'none issue', arraySort(groupArray(id)) FROM docs_none WHERE match(s, '(?i)(duckdb|mysql|postgres(?:ql)?|sqlite|mongodb)') SETTINGS query_plan_direct_read_from_text_index = 1, query_plan_text_index_add_hint = 1;
+SELECT 'none issue', arraySort(groupArray(id)) FROM docs_none WHERE match(s, '(?i)(duckdb|mysql|postgres(?:ql)?|sqlite|mongodb)');
 SELECT 'granules', groupArray(trimLeft(explain)) FROM (EXPLAIN indexes = 1 SELECT id FROM docs_none WHERE match(s, '(?i)(duckdb|mysql|postgres(?:ql)?|sqlite|mongodb)')) WHERE explain LIKE '%Granules: %/%';
-SELECT 'none case-sensitive', arraySort(groupArray(id)) FROM docs_none WHERE match(s, '(duckdb|mysql|postgres(?:ql)?|sqlite|mongodb)') SETTINGS query_plan_direct_read_from_text_index = 1, query_plan_text_index_add_hint = 1;
+SELECT 'none case-sensitive', arraySort(groupArray(id)) FROM docs_none WHERE match(s, '(duckdb|mysql|postgres(?:ql)?|sqlite|mongodb)');
 SELECT 'granules', groupArray(trimLeft(explain)) FROM (EXPLAIN indexes = 1 SELECT id FROM docs_none WHERE match(s, '(duckdb|mysql|postgres(?:ql)?|sqlite|mongodb)')) WHERE explain LIKE '%Granules: %/%';
-SELECT 'none flag', arraySort(groupArray(id)) FROM docs_none WHERE match(s, '(?i)sqlite') SETTINGS query_plan_direct_read_from_text_index = 1, query_plan_text_index_add_hint = 1;
+SELECT 'none flag', arraySort(groupArray(id)) FROM docs_none WHERE match(s, '(?i)sqlite');
 SELECT 'granules', groupArray(trimLeft(explain)) FROM (EXPLAIN indexes = 1 SELECT id FROM docs_none WHERE match(s, '(?i)sqlite')) WHERE explain LIKE '%Granules: %/%';
-SELECT 'none scoped flag', arraySort(groupArray(id)) FROM docs_none WHERE match(s, '(?i:duckdb)') SETTINGS query_plan_direct_read_from_text_index = 1, query_plan_text_index_add_hint = 1;
+SELECT 'none scoped flag', arraySort(groupArray(id)) FROM docs_none WHERE match(s, '(?i:duckdb)');
 SELECT 'granules', groupArray(trimLeft(explain)) FROM (EXPLAIN indexes = 1 SELECT id FROM docs_none WHERE match(s, '(?i:duckdb)')) WHERE explain LIKE '%Granules: %/%';
 
-SELECT 'upperUTF8 issue', arraySort(groupArray(id)) FROM docs_upper_utf8 WHERE match(s, '(?i)(duckdb|mysql|postgres(?:ql)?|sqlite|mongodb)') SETTINGS query_plan_direct_read_from_text_index = 1, query_plan_text_index_add_hint = 1;
+SELECT 'upperUTF8 issue', arraySort(groupArray(id)) FROM docs_upper_utf8 WHERE match(s, '(?i)(duckdb|mysql|postgres(?:ql)?|sqlite|mongodb)');
 SELECT 'granules', groupArray(trimLeft(explain)) FROM (EXPLAIN indexes = 1 SELECT id FROM docs_upper_utf8 WHERE match(s, '(?i)(duckdb|mysql|postgres(?:ql)?|sqlite|mongodb)')) WHERE explain LIKE '%Granules: %/%';
-SELECT 'upperUTF8 case-sensitive', arraySort(groupArray(id)) FROM docs_upper_utf8 WHERE match(s, '(duckdb|mysql|postgres(?:ql)?|sqlite|mongodb)') SETTINGS query_plan_direct_read_from_text_index = 1, query_plan_text_index_add_hint = 1;
+SELECT 'upperUTF8 case-sensitive', arraySort(groupArray(id)) FROM docs_upper_utf8 WHERE match(s, '(duckdb|mysql|postgres(?:ql)?|sqlite|mongodb)');
 SELECT 'granules', groupArray(trimLeft(explain)) FROM (EXPLAIN indexes = 1 SELECT id FROM docs_upper_utf8 WHERE match(s, '(duckdb|mysql|postgres(?:ql)?|sqlite|mongodb)')) WHERE explain LIKE '%Granules: %/%';
-SELECT 'upperUTF8 flag', arraySort(groupArray(id)) FROM docs_upper_utf8 WHERE match(s, '(?i)sqlite') SETTINGS query_plan_direct_read_from_text_index = 1, query_plan_text_index_add_hint = 1;
+SELECT 'upperUTF8 flag', arraySort(groupArray(id)) FROM docs_upper_utf8 WHERE match(s, '(?i)sqlite');
 SELECT 'granules', groupArray(trimLeft(explain)) FROM (EXPLAIN indexes = 1 SELECT id FROM docs_upper_utf8 WHERE match(s, '(?i)sqlite')) WHERE explain LIKE '%Granules: %/%';
-SELECT 'upperUTF8 scoped flag', arraySort(groupArray(id)) FROM docs_upper_utf8 WHERE match(s, '(?i:duckdb)') SETTINGS query_plan_direct_read_from_text_index = 1, query_plan_text_index_add_hint = 1;
+SELECT 'upperUTF8 scoped flag', arraySort(groupArray(id)) FROM docs_upper_utf8 WHERE match(s, '(?i:duckdb)');
 SELECT 'granules', groupArray(trimLeft(explain)) FROM (EXPLAIN indexes = 1 SELECT id FROM docs_upper_utf8 WHERE match(s, '(?i:duckdb)')) WHERE explain LIKE '%Granules: %/%';
 
-SELECT 'caseFoldUTF8 issue', arraySort(groupArray(id)) FROM docs_case_fold_utf8 WHERE match(s, '(?i)(duckdb|mysql|postgres(?:ql)?|sqlite|mongodb)') SETTINGS query_plan_direct_read_from_text_index = 1, query_plan_text_index_add_hint = 1;
+SELECT 'caseFoldUTF8 issue', arraySort(groupArray(id)) FROM docs_case_fold_utf8 WHERE match(s, '(?i)(duckdb|mysql|postgres(?:ql)?|sqlite|mongodb)');
 SELECT 'granules', groupArray(trimLeft(explain)) FROM (EXPLAIN indexes = 1 SELECT id FROM docs_case_fold_utf8 WHERE match(s, '(?i)(duckdb|mysql|postgres(?:ql)?|sqlite|mongodb)')) WHERE explain LIKE '%Granules: %/%';
-SELECT 'caseFoldUTF8 case-sensitive', arraySort(groupArray(id)) FROM docs_case_fold_utf8 WHERE match(s, '(duckdb|mysql|postgres(?:ql)?|sqlite|mongodb)') SETTINGS query_plan_direct_read_from_text_index = 1, query_plan_text_index_add_hint = 1;
+SELECT 'caseFoldUTF8 case-sensitive', arraySort(groupArray(id)) FROM docs_case_fold_utf8 WHERE match(s, '(duckdb|mysql|postgres(?:ql)?|sqlite|mongodb)');
 SELECT 'granules', groupArray(trimLeft(explain)) FROM (EXPLAIN indexes = 1 SELECT id FROM docs_case_fold_utf8 WHERE match(s, '(duckdb|mysql|postgres(?:ql)?|sqlite|mongodb)')) WHERE explain LIKE '%Granules: %/%';
-SELECT 'caseFoldUTF8 flag', arraySort(groupArray(id)) FROM docs_case_fold_utf8 WHERE match(s, '(?i)sqlite') SETTINGS query_plan_direct_read_from_text_index = 1, query_plan_text_index_add_hint = 1;
+SELECT 'caseFoldUTF8 flag', arraySort(groupArray(id)) FROM docs_case_fold_utf8 WHERE match(s, '(?i)sqlite');
 SELECT 'granules', groupArray(trimLeft(explain)) FROM (EXPLAIN indexes = 1 SELECT id FROM docs_case_fold_utf8 WHERE match(s, '(?i)sqlite')) WHERE explain LIKE '%Granules: %/%';
-SELECT 'caseFoldUTF8 scoped flag', arraySort(groupArray(id)) FROM docs_case_fold_utf8 WHERE match(s, '(?i:duckdb)') SETTINGS query_plan_direct_read_from_text_index = 1, query_plan_text_index_add_hint = 1;
+SELECT 'caseFoldUTF8 scoped flag', arraySort(groupArray(id)) FROM docs_case_fold_utf8 WHERE match(s, '(?i:duckdb)');
 SELECT 'granules', groupArray(trimLeft(explain)) FROM (EXPLAIN indexes = 1 SELECT id FROM docs_case_fold_utf8 WHERE match(s, '(?i:duckdb)')) WHERE explain LIKE '%Granules: %/%';
 
-SELECT 'lower issue', arraySort(groupArray(id)) FROM docs_lower WHERE match(s, '(?i)(duckdb|mysql|postgres(?:ql)?|sqlite|mongodb)') SETTINGS query_plan_direct_read_from_text_index = 1, query_plan_text_index_add_hint = 1;
+SELECT 'lower issue', arraySort(groupArray(id)) FROM docs_lower WHERE match(s, '(?i)(duckdb|mysql|postgres(?:ql)?|sqlite|mongodb)');
 SELECT 'granules', groupArray(trimLeft(explain)) FROM (EXPLAIN indexes = 1 SELECT id FROM docs_lower WHERE match(s, '(?i)(duckdb|mysql|postgres(?:ql)?|sqlite|mongodb)')) WHERE explain LIKE '%Granules: %/%';
-SELECT 'lower case-sensitive', arraySort(groupArray(id)) FROM docs_lower WHERE match(s, '(duckdb|mysql|postgres(?:ql)?|sqlite|mongodb)') SETTINGS query_plan_direct_read_from_text_index = 1, query_plan_text_index_add_hint = 1;
+SELECT 'lower case-sensitive', arraySort(groupArray(id)) FROM docs_lower WHERE match(s, '(duckdb|mysql|postgres(?:ql)?|sqlite|mongodb)');
 SELECT 'granules', groupArray(trimLeft(explain)) FROM (EXPLAIN indexes = 1 SELECT id FROM docs_lower WHERE match(s, '(duckdb|mysql|postgres(?:ql)?|sqlite|mongodb)')) WHERE explain LIKE '%Granules: %/%';
-SELECT 'lower flag', arraySort(groupArray(id)) FROM docs_lower WHERE match(s, '(?i)sqlite') SETTINGS query_plan_direct_read_from_text_index = 1, query_plan_text_index_add_hint = 1;
+SELECT 'lower flag', arraySort(groupArray(id)) FROM docs_lower WHERE match(s, '(?i)sqlite');
 SELECT 'granules', groupArray(trimLeft(explain)) FROM (EXPLAIN indexes = 1 SELECT id FROM docs_lower WHERE match(s, '(?i)sqlite')) WHERE explain LIKE '%Granules: %/%';
-SELECT 'lower scoped flag', arraySort(groupArray(id)) FROM docs_lower WHERE match(s, '(?i:duckdb)') SETTINGS query_plan_direct_read_from_text_index = 1, query_plan_text_index_add_hint = 1;
+SELECT 'lower scoped flag', arraySort(groupArray(id)) FROM docs_lower WHERE match(s, '(?i:duckdb)');
 SELECT 'granules', groupArray(trimLeft(explain)) FROM (EXPLAIN indexes = 1 SELECT id FROM docs_lower WHERE match(s, '(?i:duckdb)')) WHERE explain LIKE '%Granules: %/%';
 
-SELECT 'upper issue', arraySort(groupArray(id)) FROM docs_upper WHERE match(s, '(?i)(duckdb|mysql|postgres(?:ql)?|sqlite|mongodb)') SETTINGS query_plan_direct_read_from_text_index = 1, query_plan_text_index_add_hint = 1;
+SELECT 'upper issue', arraySort(groupArray(id)) FROM docs_upper WHERE match(s, '(?i)(duckdb|mysql|postgres(?:ql)?|sqlite|mongodb)');
 SELECT 'granules', groupArray(trimLeft(explain)) FROM (EXPLAIN indexes = 1 SELECT id FROM docs_upper WHERE match(s, '(?i)(duckdb|mysql|postgres(?:ql)?|sqlite|mongodb)')) WHERE explain LIKE '%Granules: %/%';
-SELECT 'upper case-sensitive', arraySort(groupArray(id)) FROM docs_upper WHERE match(s, '(duckdb|mysql|postgres(?:ql)?|sqlite|mongodb)') SETTINGS query_plan_direct_read_from_text_index = 1, query_plan_text_index_add_hint = 1;
+SELECT 'upper case-sensitive', arraySort(groupArray(id)) FROM docs_upper WHERE match(s, '(duckdb|mysql|postgres(?:ql)?|sqlite|mongodb)');
 SELECT 'granules', groupArray(trimLeft(explain)) FROM (EXPLAIN indexes = 1 SELECT id FROM docs_upper WHERE match(s, '(duckdb|mysql|postgres(?:ql)?|sqlite|mongodb)')) WHERE explain LIKE '%Granules: %/%';
-SELECT 'upper flag', arraySort(groupArray(id)) FROM docs_upper WHERE match(s, '(?i)sqlite') SETTINGS query_plan_direct_read_from_text_index = 1, query_plan_text_index_add_hint = 1;
+SELECT 'upper flag', arraySort(groupArray(id)) FROM docs_upper WHERE match(s, '(?i)sqlite');
 SELECT 'granules', groupArray(trimLeft(explain)) FROM (EXPLAIN indexes = 1 SELECT id FROM docs_upper WHERE match(s, '(?i)sqlite')) WHERE explain LIKE '%Granules: %/%';
-SELECT 'upper scoped flag', arraySort(groupArray(id)) FROM docs_upper WHERE match(s, '(?i:duckdb)') SETTINGS query_plan_direct_read_from_text_index = 1, query_plan_text_index_add_hint = 1;
+SELECT 'upper scoped flag', arraySort(groupArray(id)) FROM docs_upper WHERE match(s, '(?i:duckdb)');
 SELECT 'granules', groupArray(trimLeft(explain)) FROM (EXPLAIN indexes = 1 SELECT id FROM docs_upper WHERE match(s, '(?i:duckdb)')) WHERE explain LIKE '%Granules: %/%';
 
 SELECT '-- Nullable(String) with a NULL row';
 
-SELECT 'nullable issue', arraySort(groupArray(id)) FROM docs_nullable WHERE match(s, '(?i)(duckdb|mysql|postgres(?:ql)?|sqlite|mongodb)') SETTINGS query_plan_direct_read_from_text_index = 1, query_plan_text_index_add_hint = 1;
+SELECT 'nullable issue', arraySort(groupArray(id)) FROM docs_nullable WHERE match(s, '(?i)(duckdb|mysql|postgres(?:ql)?|sqlite|mongodb)');
 SELECT 'nullable issue', arraySort(groupArray(id)) FROM docs_nullable WHERE match(s, '(?i)(duckdb|mysql|postgres(?:ql)?|sqlite|mongodb)') SETTINGS use_skip_indexes = 0;
 SELECT 'granules', groupArray(trimLeft(explain)) FROM (EXPLAIN indexes = 1 SELECT id FROM docs_nullable WHERE match(s, '(?i)(duckdb|mysql|postgres(?:ql)?|sqlite|mongodb)')) WHERE explain LIKE '%Granules: %/%';
-SELECT 'nullable NOT', arraySort(groupArray(id)) FROM docs_nullable WHERE NOT match(s, '(?i)sqlite') SETTINGS query_plan_direct_read_from_text_index = 1, query_plan_text_index_add_hint = 1;
+SELECT 'nullable NOT', arraySort(groupArray(id)) FROM docs_nullable WHERE NOT match(s, '(?i)sqlite');
 SELECT 'nullable NOT', arraySort(groupArray(id)) FROM docs_nullable WHERE NOT match(s, '(?i)sqlite') SETTINGS use_skip_indexes = 0;
 
 SELECT '-- use_skip_indexes_on_data_read = 1';
 
-SELECT 'on data read issue', arraySort(groupArray(id)) FROM docs_lower_utf8 WHERE match(s, '(?i)(duckdb|mysql|postgres(?:ql)?|sqlite|mongodb)') SETTINGS use_skip_indexes_on_data_read = 1, query_plan_direct_read_from_text_index = 1, query_plan_text_index_add_hint = 1;
-SELECT 'on data read flag in the middle', arraySort(groupArray(id)) FROM docs_lower_utf8 WHERE match(s, 'post(?i)GRES') SETTINGS use_skip_indexes_on_data_read = 1, query_plan_direct_read_from_text_index = 1, query_plan_text_index_add_hint = 1;
-SELECT 'on data read NOT', arraySort(groupArray(id)) FROM docs_lower_utf8 WHERE NOT match(s, '(?i)sqlite') SETTINGS use_skip_indexes_on_data_read = 1, query_plan_direct_read_from_text_index = 1, query_plan_text_index_add_hint = 1;
+SELECT 'on data read issue', arraySort(groupArray(id)) FROM docs_lower_utf8 WHERE match(s, '(?i)(duckdb|mysql|postgres(?:ql)?|sqlite|mongodb)') SETTINGS use_skip_indexes_on_data_read = 1;
+SELECT 'on data read flag in the middle', arraySort(groupArray(id)) FROM docs_lower_utf8 WHERE match(s, 'post(?i)GRES') SETTINGS use_skip_indexes_on_data_read = 1;
+SELECT 'on data read NOT', arraySort(groupArray(id)) FROM docs_lower_utf8 WHERE NOT match(s, '(?i)sqlite') SETTINGS use_skip_indexes_on_data_read = 1;
 
 DROP TABLE src;
 DROP TABLE docs_none;

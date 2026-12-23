@@ -44,6 +44,10 @@ dictionary scan disabled	[1,2,3,4,5,6,7,9,10,11]
 granules	[]
 1
 hint and match	1	1
+runtime hint used	[5]
+runtime hint discarded	[5]
+06412_runtime_hint_discarded	0	1
+06412_runtime_hint_used	1	0
 -- other preprocessors: rows with the index, granules
 none issue	[1,2,3,4,5,6,7,9,10,11]
 granules	['Granules: 10/11']
