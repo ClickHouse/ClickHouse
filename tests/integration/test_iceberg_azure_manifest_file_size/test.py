@@ -20,6 +20,7 @@ def started_cluster():
         cluster.add_instance(
             "node1",
             main_configs=["configs/config.d/named_collections.xml"],
+            user_configs=["configs/users.xml"],
             with_azurite=True,
             stay_alive=True,
         )
@@ -61,7 +62,7 @@ def test_manifest_file_size_matches_blob_size(started_cluster):
 
     node.query(
         f"""
-        CREATE TABLE {table} (x Int64, s String) ENGINE = IcebergAzure(azure,
+        CREATE TABLE {table} (x UInt64, s String) ENGINE = IcebergAzure(azure,
             container = '{AZURE_CONTAINER}',
             storage_account_url = '{azurite_url}',
             blob_path = '{blob_path}')

@@ -1,6 +1,7 @@
 #include <Access/Common/AccessRightsElement.h>
 #include <Backups/BackupUtils.h>
 #include <Backups/DDLAdjustingForBackupVisitor.h>
+#include <Databases/DatabaseBackup.h>
 #include <Databases/DDLRenamingVisitor.h>
 #include <Databases/LoadingStrictnessLevel.h>
 #include <Disks/IStoragePolicy.h>
@@ -14,10 +15,8 @@
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/StorageMergeTree.h>
 #include <Storages/StorageMaterializedView.h>
-#include <Storages/StorageProxy.h>
 #include <Storages/StorageTimeSeries.h>
 #include <Storages/TimeSeries/normalizeTimeSeriesDefinition.h>
-#include <Common/logger_useful.h>
 #include <Common/typeid_cast.h>
 
 
@@ -147,7 +146,20 @@ bool compareRestoredTableDef(const IAST & restored_table_create_query, const IAS
 
 bool compareRestoredDatabaseDef(const IAST & restored_database_create_query, const IAST & create_query_from_backup, const ContextPtr & global_context)
 {
-    return compareRestoredTableDef(restored_database_create_query, create_query_from_backup, global_context);
+    if (compareRestoredTableDef(restored_database_create_query, create_query_from_backup, global_context))
+        return true;
+
+    /// A `Backup` database pins the backups it was authorized for when it is created, and a definition backed up
+    /// before the pin existed has none, so the database restored from it has a pin the backed-up one lacks. Only this
+    /// difference is ignored. A pinned definition does not match an existing database without a pin, which can read
+    /// other backups.
+    auto restored = boost::static_pointer_cast<ASTCreateQuery>(restored_database_create_query.clone());
+    auto from_backup = boost::static_pointer_cast<ASTCreateQuery>(create_query_from_backup.clone());
+    const bool restored_had_pin = DatabaseBackup::tryRemovePinnedBackupChain(*restored);
+    const bool from_backup_had_pin = DatabaseBackup::tryRemovePinnedBackupChain(*from_backup);
+    if (!restored_had_pin || from_backup_had_pin)
+        return false;
+    return compareRestoredTableDef(*restored, *from_backup, global_context);
 }
 
 bool isInnerTable(const QualifiedTableName & table_name)
@@ -166,11 +178,11 @@ namespace
 
 /// The `MergeTreeData` behind `storage` if it is on a storage policy marked `backup_metadata_only`. Only a `MergeTreeData`
 /// keeps its data on a storage policy: `Alias`, `Distributed` and `StorageProxy` report one but keep no data of their own.
-/// Loads a lazily loaded table, whose `StorageTableProxy` reports no storage policy, but never runs the table function
-/// behind a `StorageTableFunctionProxy`, which is checked for every table backed up or restored.
+/// A proxy is not resolved here, unlike on master, where `resolveStorageProxyLoading` loads a lazily loaded table: the
+/// helpers it needs are not on this branch, so a table behind a proxy keeps its data backed up as usual.
 std::shared_ptr<MergeTreeData> getMergeTreeOnBackupMetadataOnlyStoragePolicy(const StoragePtr & storage)
 {
-    auto merge_tree = castStorage<MergeTreeData>(resolveStorageProxyLoading(storage), DeferredTable::Skip);
+    auto merge_tree = std::dynamic_pointer_cast<MergeTreeData>(storage);
     if (!merge_tree)
         return nullptr;
     auto policy = merge_tree->getStoragePolicy();
@@ -179,57 +191,26 @@ std::shared_ptr<MergeTreeData> getMergeTreeOnBackupMetadataOnlyStoragePolicy(con
     return merge_tree;
 }
 
-void warnBackupMetadataOnlyIgnored(const StoragePtr & storage, const String & reason)
-{
-    LOG_WARNING(
-        getLogger("BackupUtils"),
-        "{} is on a storage policy marked backup_metadata_only, which BACKUP and RESTORE support only for tables of the MergeTree "
-        "family that are neither replicated nor shared, but {}: its data is backed up and restored as usual",
-        storage->getStorageID().getNameForLogs(),
-        reason);
 }
 
-}
-
-bool isDataOnBackupMetadataOnlyStoragePolicy(const StoragePtr & storage, const ContextPtr & context)
+/// `context` is unused here: only the `TimeSeries` targets left out on this branch needed it.
+bool isDataOnBackupMetadataOnlyStoragePolicy(const StoragePtr & storage, [[maybe_unused]] const ContextPtr & context)
 {
     /// Only a table of the plain `MergeTree` family reopens the parts it finds on the storage. `RESTORE` creates a
     /// `ReplicatedMergeTree` table in a mode that refuses them, a `SharedMergeTree` table sees only the parts in Keeper,
     /// and a view looks for the data of its inner tables in the backup. For the others the flag is ignored.
-    if (const auto * materialized_view = typeid_cast<const StorageMaterializedView *>(storage.get()))
-    {
-        if (materialized_view->hasInnerTable())
-        {
-            auto target = materialized_view->tryGetTargetTable();
-            if (target && getMergeTreeOnBackupMetadataOnlyStoragePolicy(target))
-                warnBackupMetadataOnlyIgnored(storage, fmt::format("it is a materialized view with the inner table {}", target->getStorageID().getNameForLogs()));
-        }
+    ///
+    /// Master warns when it ignores the flag, naming the inner table that carries it. The warning is left out here:
+    /// it needs the inner tables of a `TimeSeries` table through `getTargetKinds`, which is not static on this
+    /// branch, and the answer below does not depend on it.
+    if (typeid_cast<const StorageMaterializedView *>(storage.get()) || typeid_cast<const StorageTimeSeries *>(storage.get()))
         return false;
-    }
-
-    if (const auto * time_series = typeid_cast<const StorageTimeSeries *>(storage.get()))
-    {
-        for (auto target_kind : StorageTimeSeries::getTargetKinds())
-        {
-            if (!time_series->isInnerTable(target_kind))
-                continue;
-            auto target = time_series->tryGetTargetTable(target_kind, context);
-            if (target && getMergeTreeOnBackupMetadataOnlyStoragePolicy(target))
-                warnBackupMetadataOnlyIgnored(storage, fmt::format("it is a TimeSeries table with the inner table {}", target->getStorageID().getNameForLogs()));
-        }
-        return false;
-    }
 
     auto merge_tree = getMergeTreeOnBackupMetadataOnlyStoragePolicy(storage);
     if (!merge_tree)
         return false;
 
-    if (!castStorage<StorageMergeTree>(merge_tree, DeferredTable::Skip))
-    {
-        warnBackupMetadataOnlyIgnored(storage, fmt::format("it is a {} table", merge_tree->getName()));
-        return false;
-    }
-    return true;
+    return std::dynamic_pointer_cast<StorageMergeTree>(merge_tree) != nullptr;
 }
 
 bool isDataOnBackupMetadataOnlyStoragePolicy(const StoragePtr & storage, const ASTPtr & create_table_query, const ContextPtr & context)
@@ -262,12 +243,12 @@ bool isCreatedOnBackupMetadataOnlyStoragePolicy(const ASTCreateQuery & create_qu
         return false;
 
     /// Only the plain family reopens the parts it finds on the storage: the replicated and shared engines are
-    /// registered with `supports_replication`. Decided before the policy is resolved, which throws when the policy is
-    /// not configured on this host: that is allowed for a table whose data the other replicas provide.
+    /// registered with `supports_replication`.
     if (it->second.features.supports_replication)
         return false;
 
-    return context->getStoragePolicy(policy_name->safeGet<String>())->isBackupMetadataOnly();
+    auto policy = context->tryGetStoragePolicy(policy_name->safeGet<String>());
+    return policy && policy->isBackupMetadataOnly();
 }
 
 }

@@ -81,6 +81,7 @@ public:
     time_t getTimestamp() const override { return timestamp; }
     UUID getUUID() const override { return *uuid; }
     const String & getBackupId() const override { return backup_id; }
+    const String & getMetadataSHA256() const override { return metadata_sha256; }
     BackupPtr getBaseBackup() const override;
     size_t getNumFiles() const override;
     UInt64 getTotalSize() const override;
@@ -194,6 +195,7 @@ private:
 
     std::optional<UUID> uuid;
     String backup_id; /// Set from params on write, from the manifest on read; empty for legacy backups without the field.
+    String metadata_sha256; /// Set on read.
     time_t timestamp = 0;
     size_t num_files = 0;
     UInt64 total_size = 0;
@@ -224,13 +226,8 @@ private:
     bool corrupted = false;
     /// Outcome of the one own-lock cleanup a failed `open` performs; see `tryRemoveOwnLockFile`.
     std::optional<bool> own_lock_cleanup_result;
-    /// Whether this `open` wrote the destination lock, which is what makes it ours to take back. After a
-    /// failed lock write it is set only on a backend that creates the lock exclusively: elsewhere the
-    /// matching contents `removeLockFile` relies on may sit in a lock this attempt wrote over.
+    /// Whether this `open` wrote the destination lock, which is what makes it ours to take back.
     bool created_own_lock_file = false;
-    /// `createLockFile` has created the lock file exclusively, or read it back and found this attempt's own
-    /// contents in it, so there is nothing for an immediate re-check to add.
-    bool lock_file_verified_on_create = false;
     const LoggerPtr log;
 };
 

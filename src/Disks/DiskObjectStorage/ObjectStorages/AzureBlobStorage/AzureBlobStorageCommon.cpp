@@ -1,4 +1,5 @@
 #include <Disks/DiskObjectStorage/ObjectStorages/AzureBlobStorage/AzureBlobStorageCommon.h>
+#include <Disks/IO/WriteBufferFromAzureDataLakeStorage.h>
 
 #if USE_AZURE_BLOB_STORAGE
 
@@ -14,10 +15,10 @@
 #include <IO/AzureBlobStorage/PocoHTTPClient.h>
 #include <Common/Exception.h>
 #include <Common/ProfileEvents.h>
-#include <Common/formatReadable.h>
-#include <base/arithmeticOverflow.h>
 #include <Common/re2.h>
 #include <Core/Settings.h>
+#include <Poco/Exception.h>
+#include <Poco/String.h>
 #include <Poco/Util/AbstractConfiguration.h>
 #include <Interpreters/Context.h>
 #include <Common/logger_useful.h>
@@ -28,7 +29,6 @@ namespace ProfileEvents
     extern const Event AzureGetProperties;
     extern const Event DiskAzureGetProperties;
     extern const Event AzureCreateContainer;
-    extern const Event AzureClients;
     extern const Event DiskAzureCreateContainer;
 
     extern const Event AzureGetRequestThrottlerCount;
@@ -57,7 +57,7 @@ namespace Setting
     extern const SettingsUInt64 azure_min_upload_part_size;
     extern const SettingsUInt64 azure_max_upload_part_size;
     extern const SettingsUInt64 azure_max_single_part_copy_size;
-    extern const SettingsNonZeroUInt64 azure_max_blocks_in_multipart_upload;
+    extern const SettingsUInt64 azure_max_blocks_in_multipart_upload;
     extern const SettingsUInt64 azure_max_unexpected_write_error_retries;
     extern const SettingsUInt64 azure_max_inflight_parts_for_one_file;
     extern const SettingsUInt64 azure_strict_upload_part_size;
@@ -91,9 +91,9 @@ namespace ServerSetting
 
 namespace ErrorCodes
 {
+    extern const int AZURE_BLOB_STORAGE_ERROR;
     extern const int BAD_ARGUMENTS;
     extern const int LOGICAL_ERROR;
-    extern const int INVALID_SETTING_VALUE;
 }
 
 namespace AzureBlobStorage
@@ -253,6 +253,57 @@ String ConnectionParams::getConnectionURLWithoutQuery() const
     return endpoint.storage_account_url.substr(0, endpoint.storage_account_url.find_first_of("?#"));
 }
 
+static String getURLWithoutQuery(Azure::Core::Url url)
+{
+    const auto query = url.GetQueryParameters();
+    for (const auto & [key, value] : query)
+        url.RemoveQueryParameter(key);
+    return url.GetAbsoluteUrl();
+}
+
+String ConnectionParams::getContainerURLWithoutSAS() const
+{
+    /// Both branches must give the URL that `createForContainer` uses.
+    if (endpoint.sas_auth.empty() && std::holds_alternative<ConnectionString>(auth_method))
+    {
+        try
+        {
+            auto parts = Azure::Storage::_internal::ParseConnectionString(std::get<ConnectionString>(auth_method).toUnderType());
+            const String container = Azure::Storage::_internal::UrlEncodePath(endpoint.container_name);
+            parts.BlobServiceUrl.AppendPath(container);
+            const bool is_adls_gen2 = [&]
+            {
+                try
+                {
+                    return isAdlsGen2Endpoint(endpoint);
+                }
+                catch (const Poco::URISyntaxException &)
+                {
+                    /// It parses the whole connection string, which fails e.g. when a port is not followed by `/`.
+                    return false;
+                }
+            }();
+            if (is_adls_gen2)
+            {
+                /// Writes go to the DFS endpoint, which a connection string names apart from the blob endpoint.
+                parts.DataLakeServiceUrl.AppendPath(container);
+                parts.DataLakeServiceUrl.SetHost(Poco::toLower(parts.DataLakeServiceUrl.GetHost()));
+                Azure::Core::Url expected_dfs_url = parts.BlobServiceUrl;
+                expected_dfs_url.SetHost(getAdlsGen2WriteHost(Poco::toLower(expected_dfs_url.GetHost())));
+                if (getURLWithoutQuery(expected_dfs_url) != getURLWithoutQuery(parts.DataLakeServiceUrl))
+                    return {};
+            }
+            return getURLWithoutQuery(std::move(parts.BlobServiceUrl));
+        }
+        catch (const std::logic_error & e)
+        {
+            translateAzureSdkParseError(e);
+        }
+    }
+
+    return endpoint.getContainerEndpointWithoutQuery();
+}
+
 std::unique_ptr<ServiceClient> ConnectionParams::createForService() const
 {
     try
@@ -366,8 +417,6 @@ static bool containerExists(const ContainerClient & client)
 
 std::unique_ptr<ContainerClient> getContainerClient(const ConnectionParams & params, bool readonly)
 {
-    ProfileEvents::increment(ProfileEvents::AzureClients);
-
     if (!params.endpoint.sas_auth.empty() || !params.endpoint.additional_params.empty())
         return params.createForContainer();
 
@@ -404,36 +453,30 @@ std::unique_ptr<ContainerClient> getContainerClient(const ConnectionParams & par
     }
 }
 
-AuthConfig readAuthConfig(const Poco::Util::AbstractConfiguration & config, const String & config_prefix)
+String getETag(const Azure::ETag & etag, const String & blob_path)
 {
-    AuthConfig auth_config;
-    if (config.has(config_prefix + ".account_name"))
-        auth_config.account_name = config.getString(config_prefix + ".account_name");
-    if (config.has(config_prefix + ".account_key"))
-        auth_config.account_key = config.getString(config_prefix + ".account_key");
-    if (config.has(config_prefix + ".connection_string"))
-        auth_config.connection_string = config.getString(config_prefix + ".connection_string");
-    auth_config.use_workload_identity = config.getBool(config_prefix + ".use_workload_identity", false);
-    return auth_config;
-}
-
-AuthMethod getAuthMethod(const AuthConfig & auth_config)
-{
-    if (auth_config.account_key.has_value() && auth_config.account_name.has_value())
-        return std::make_shared<Azure::Storage::StorageSharedKeyCredential>(*auth_config.account_name, *auth_config.account_key);
-
-    if (auth_config.connection_string.has_value())
-        return ConnectionString{*auth_config.connection_string};
-
-    if (auth_config.use_workload_identity)
-        return std::make_shared<Azure::Identity::WorkloadIdentityCredential>();
-
-    return getManagedIdentityCredential();
+    if (!etag.HasValue())
+        throw Exception(ErrorCodes::AZURE_BLOB_STORAGE_ERROR, "Azure Blob Storage endpoint did not return an ETag for blob {}", blob_path);
+    return etag.ToString();
 }
 
 AuthMethod getAuthMethod(const Poco::Util::AbstractConfiguration & config, const String & config_prefix)
 {
-    return getAuthMethod(readAuthConfig(config, config_prefix));
+    if (config.has(config_prefix + ".account_key") && config.has(config_prefix + ".account_name"))
+    {
+        return std::make_shared<Azure::Storage::StorageSharedKeyCredential>(
+            config.getString(config_prefix + ".account_name"),
+            config.getString(config_prefix + ".account_key")
+        );
+    }
+
+    if (config.has(config_prefix + ".connection_string"))
+        return ConnectionString{config.getString(config_prefix + ".connection_string")};
+
+    if (config.getBool(config_prefix + ".use_workload_identity", false))
+        return std::make_shared<Azure::Identity::WorkloadIdentityCredential>();
+
+    return getManagedIdentityCredential();
 }
 
 BlobClientOptions getClientOptions(
@@ -647,60 +690,6 @@ Endpoint processEndpoint(const Poco::Util::AbstractConfiguration & config, const
         container_already_exists = {config.getBool(config_prefix + ".container_already_exists")};
 
     return {storage_url, account_name, account_key, container_name, prefix, /* sas_auth */"", /* additional_params */"", container_already_exists, endpoint_contains_account_name};
-}
-
-void RequestSettings::validateUploadSettings() const
-{
-    if (max_blocks_in_multipart_upload == 0)
-        throw Exception(
-            ErrorCodes::INVALID_SETTING_VALUE,
-            "Setting azure_max_blocks_in_multipart_upload cannot be zero");
-
-    /// When strict_upload_part_size is set, a fixed-size allocation policy is used and the
-    /// exponential-growth settings below are irrelevant. The maximum part size, however, is a
-    /// contract of its own and must hold for the fixed size too.
-    if (strict_upload_part_size > max_upload_part_size)
-        throw Exception(
-            ErrorCodes::INVALID_SETTING_VALUE,
-            "Setting azure_strict_upload_part_size ({}) can't be greater than setting azure_max_upload_part_size ({})",
-            ReadableSize(strict_upload_part_size), ReadableSize(max_upload_part_size));
-
-    if (min_upload_part_size == 0)
-    {
-        throw Exception(
-            ErrorCodes::INVALID_SETTING_VALUE,
-            "Setting azure_min_upload_part_size ({}) cannot be zero",
-            ReadableSize(min_upload_part_size));
-    }
-
-    if (max_upload_part_size < min_upload_part_size)
-    {
-        throw Exception(
-            ErrorCodes::INVALID_SETTING_VALUE,
-            "Setting azure_max_upload_part_size ({}) can't be less than setting azure_min_upload_part_size ({})",
-            ReadableSize(max_upload_part_size), ReadableSize(min_upload_part_size));
-    }
-
-    if (strict_upload_part_size == 0)
-    {
-        if (upload_part_size_multiply_factor == 0)
-            throw Exception(
-                ErrorCodes::INVALID_SETTING_VALUE,
-                "Setting azure_upload_part_size_multiply_factor cannot be zero");
-
-        if (upload_part_size_multiply_parts_count_threshold == 0)
-            throw Exception(
-                ErrorCodes::INVALID_SETTING_VALUE,
-                "Setting azure_upload_part_size_multiply_parts_count_threshold cannot be zero");
-
-        size_t maybe_overflow = 0;
-        if (common::mulOverflow(max_upload_part_size, upload_part_size_multiply_factor, maybe_overflow))
-            throw Exception(
-                ErrorCodes::INVALID_SETTING_VALUE,
-                "Setting azure_upload_part_size_multiply_factor is too big ({}). "
-                "Multiplication to azure_max_upload_part_size ({}) will cause integer overflow",
-                upload_part_size_multiply_factor, ReadableSize(max_upload_part_size));
-    }
 }
 
 std::unique_ptr<RequestSettings> getRequestSettings(const Settings & query_settings)

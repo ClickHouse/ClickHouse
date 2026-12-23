@@ -29,8 +29,7 @@ protected:
 
 public:
     /// Resolve an alias to the name its target was registered under, or return `name`
-    /// unchanged when it is not an alias. Both alias maps are consulted, so a
-    /// case-insensitive alias resolves through any spelling of it.
+    /// unchanged when it is not an alias.
     String getAliasToOrName(const String & name) const
     {
         if (aliases.contains(name))
@@ -114,7 +113,7 @@ public:
 
     bool hasNameOrAlias(const String & name) const
     {
-        return getMap().contains(name) || getCaseInsensitiveMap().contains(name) || isAlias(name);
+        return getMap().contains(name) || isAlias(name) || isCaseInsensitive(name);
     }
 
     /// Return the canonical name (the name used in registration) if it's different from `name`.

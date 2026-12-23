@@ -20,14 +20,6 @@
 namespace DB
 {
 
-namespace
-{
-
-bool isEnumType(const String & type_name_upper)
-{
-    return type_name_upper == "ENUM" || type_name_upper == "ENUM8" || type_name_upper == "ENUM16";
-}
-
 /// Integer type names (and MySQL aliases) that accept the MySQL display-width modifier `(N)` and the
 /// SIGNED/UNSIGNED suffix. Matched by exact (uppercased) name: a loose substring test on "INT" also
 /// matched unrelated names like `quantileInterpolatedWeighted`, silently eating their first `(...)`
@@ -41,6 +33,14 @@ bool isIntegerTypeName(const String & type_name_upper)
         "TINYINT", "SMALLINT", "MEDIUMINT", "INT", "INTEGER", "BIGINT", "INT1",
     };
     return integer_type_names.contains(type_name_upper);
+}
+
+namespace
+{
+
+bool isEnumType(const String & type_name_upper)
+{
+    return type_name_upper == "ENUM" || type_name_upper == "ENUM8" || type_name_upper == "ENUM16";
 }
 
 /// Parse enum values directly into the vector without creating ASTLiteral nodes.
@@ -328,16 +328,6 @@ bool ParserDataType::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
 
     if (!type_name_suffix.empty())
         type_name = type_name_upper + " " + type_name_suffix;
-
-    /// The SQL standard, PostgreSQL and Trino spell the composite types case-insensitively,
-    /// e.g. ARRAY(INTEGER), MAP(VARCHAR, BIGINT).
-    if (pos->type == TokenType::OpeningRoundBracket)
-    {
-        if (type_name_upper == "ARRAY")
-            type_name = "Array";
-        else if (type_name_upper == "MAP")
-            type_name = "Map";
-    }
 
     /// skip trailing comma in types, e.g. Tuple(Int, String,)
     if (pos->type == TokenType::Comma)

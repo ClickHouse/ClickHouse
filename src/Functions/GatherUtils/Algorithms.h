@@ -186,7 +186,9 @@ inline ALWAYS_INLINE void writeSlice(const NumericValueSlice<T> & slice, Generic
 template <typename SourceA, typename SourceB, typename Sink>
 void NO_INLINE concat(SourceA && src_a, SourceB && src_b, Sink && sink)
 {
-    sink.reserve(src_a.getSizeForReserve() + src_b.getSizeForReserve());
+    size_t size_to_reserve = 0;
+    if (!common::addOverflow(src_a.getSizeForReserve(), src_b.getSizeForReserve(), size_to_reserve))
+        sink.reserve(size_to_reserve);
 
     while (!src_a.isEnd())
     {
@@ -215,17 +217,20 @@ void concat(const VectorWithMemoryTracking<std::unique_ptr<IArraySource>> & arra
     };
 
     size_t size_to_reserve = 0;
+    bool size_overflow = false;
     for (size_t i = 0; i < sources_num; ++i)
     {
         const auto & source = array_sources[i];
         is_const[i] = source->isConst();
-        if (is_const[i])
-            size_to_reserve += check_and_get_size_to_reserve(typeid_cast<ConstSource<Source> *>(source.get()), source.get());
-        else
-            size_to_reserve += check_and_get_size_to_reserve(typeid_cast<Source *>(source.get()), source.get());
+        const size_t source_size = is_const[i]
+            ? check_and_get_size_to_reserve(typeid_cast<ConstSource<Source> *>(source.get()), source.get())
+            : check_and_get_size_to_reserve(typeid_cast<Source *>(source.get()), source.get());
+        size_overflow |= common::addOverflow(size_to_reserve, source_size, size_to_reserve);
     }
 
-    sink.reserve(size_to_reserve);
+    /// Only elements that take no memory (`Tuple()`, `Nothing`) can overflow the sum, and their sink refuses such a result.
+    if (!size_overflow)
+        sink.reserve(size_to_reserve);
 
     auto write_next = [& sink] (auto source)
     {
@@ -556,9 +561,6 @@ bool sliceHasImplSubstr(const FirstSliceType & first, const SecondSliceType & se
     if (second.size == 0)
         return true;
 
-    if (first.size < second.size)
-        return false;
-
     const bool has_first_null_map = first_null_map != nullptr;
     const bool has_second_null_map = second_null_map != nullptr;
 
@@ -652,23 +654,38 @@ bool sliceHas(const NumericArraySlice<T> & /*first*/, const GenericArraySlice & 
 }
 
 template <ArraySearchType search_type, typename FirstArraySlice, typename SecondArraySlice>
-bool sliceHas(const FirstArraySlice & first, const NullableSlice<SecondArraySlice> & second)
+bool sliceHas(const FirstArraySlice & first, NullableSlice<SecondArraySlice> & second)
 {
-    auto impl = sliceHasImpl<search_type, FirstArraySlice, SecondArraySlice, sliceEqualElements, insliceEqualElements>;
+    auto impl = sliceHasImpl<
+        search_type,
+        FirstArraySlice,
+        SecondArraySlice,
+        sliceEqualElements<FirstArraySlice, SecondArraySlice>,
+        insliceEqualElements<SecondArraySlice>>;
     return impl(first, second, nullptr, second.null_map);
 }
 
 template <ArraySearchType search_type, typename FirstArraySlice, typename SecondArraySlice>
-bool sliceHas(const NullableSlice<FirstArraySlice> & first, const SecondArraySlice & second)
+bool sliceHas(const NullableSlice<FirstArraySlice> & first, SecondArraySlice & second)
 {
-    auto impl = sliceHasImpl<search_type, FirstArraySlice, SecondArraySlice, sliceEqualElements, insliceEqualElements>;
+    auto impl = sliceHasImpl<
+        search_type,
+        FirstArraySlice,
+        SecondArraySlice,
+        sliceEqualElements<FirstArraySlice, SecondArraySlice>,
+        insliceEqualElements<SecondArraySlice>>;
     return impl(first, second, first.null_map, nullptr);
 }
 
 template <ArraySearchType search_type, typename FirstArraySlice, typename SecondArraySlice>
-bool sliceHas(const NullableSlice<FirstArraySlice> & first, const NullableSlice<SecondArraySlice> & second)
+bool sliceHas(const NullableSlice<FirstArraySlice> & first, NullableSlice<SecondArraySlice> & second)
 {
-    auto impl = sliceHasImpl<search_type, FirstArraySlice, SecondArraySlice, sliceEqualElements, insliceEqualElements>;
+    auto impl = sliceHasImpl<
+        search_type,
+        FirstArraySlice,
+        SecondArraySlice,
+        sliceEqualElements<FirstArraySlice, SecondArraySlice>,
+        insliceEqualElements<SecondArraySlice>>;
     return impl(first, second, first.null_map, second.null_map);
 }
 

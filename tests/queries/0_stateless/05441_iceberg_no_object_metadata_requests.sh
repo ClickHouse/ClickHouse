@@ -52,7 +52,7 @@ read_all 6
 ${CLICKHOUSE_CLIENT} $LAZY_SETTINGS --query "SELECT count() > 0 FROM (EXPLAIN $LAZY) WHERE explain ILIKE '%LazilyReadFromObjectStorage%'"
 
 # The filesystem cache and the Parquet metadata cache keep serving the data files without the requests.
-CACHE_SETTINGS="--filesystem_cache_name cache_for_readbigat --read_from_filesystem_cache_if_exists_otherwise_bypass_cache 0 --use_columns_cache 0 --use_parquet_metadata_cache 1"
+CACHE_SETTINGS="--filesystem_cache_name cache_for_readbigat --read_from_filesystem_cache_if_exists_otherwise_bypass_cache 0 --use_parquet_metadata_cache 1"
 ${CLICKHOUSE_CLIENT} $CACHE_SETTINGS --enable_filesystem_cache 1 --query_id "${Q}r1" --query "SELECT sum(c0) FROM t1"
 ${CLICKHOUSE_CLIENT} $CACHE_SETTINGS --enable_filesystem_cache 1 --query_id "${Q}r2" --query "SELECT sum(c0) FROM t1"
 ${CLICKHOUSE_CLIENT} $CACHE_SETTINGS --enable_filesystem_cache 1 --query_id "${Q}r3" --query "SELECT sum(c0), countIf(_etag != '') FROM t1"
@@ -68,8 +68,7 @@ ${CLICKHOUSE_CLIENT} --query "
     SELECT
         q,
         sumIf(head, files = 6) - sumIf(head, files = 3),
-        sumIf(objects, files = 6) - sumIf(objects, files = 3),
-        sumIf(manifests, files = 6) - sumIf(manifests, files = 3)
+        sumIf(objects, files = 6) - sumIf(objects, files = 3)
     FROM
     (
         SELECT
@@ -77,8 +76,7 @@ ${CLICKHOUSE_CLIENT} --query "
             parts[1] AS q,
             toUInt32(parts[2]) AS files,
             ProfileEvents['S3HeadObject'] AS head,
-            ProfileEvents['IcebergMetadataReturnedObjectInfos'] AS objects,
-            ProfileEvents['IcebergManifestFilesRead'] AS manifests
+            ProfileEvents['IcebergMetadataReturnedObjectInfos'] AS objects
         FROM system.query_log
         WHERE current_database = currentDatabase() AND type = 'QueryFinish'
             AND startsWith(query_id, '${Q}') AND match(substring(query_id, length('${Q}') + 1), '^[abcd]_[36]$')

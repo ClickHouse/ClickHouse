@@ -13,10 +13,9 @@
 #include <Parsers/ASTDropQuery.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Storages/IStorage.h>
+#include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/StorageMaterializedView.h>
-#include <Storages/StorageTableFunction.h>
-#include <Storages/StorageTableProxy.h>
-#include <Storages/StorageTimeSeries.h>
+#include <Storages/StorageProxy.h>
 #include <Common/NamedCollections/NamedCollectionsFactory.h>
 #include <Common/escapeForFileName.h>
 #include <Common/quoteString.h>
@@ -62,8 +61,6 @@ namespace ErrorCodes
     extern const int INCORRECT_QUERY;
     extern const int TABLE_IS_PERMANENTLY_READ_ONLY;
     extern const int TABLE_NOT_EMPTY;
-    extern const int TOO_MANY_SIMULTANEOUS_QUERIES;
-    extern const int ASYNC_LOAD_CANCELED;
 }
 
 namespace ActionLocks
@@ -102,7 +99,12 @@ BlockIO InterpreterDropQuery::execute()
 BlockIO InterpreterDropQuery::executeSingleDropQuery(const ASTPtr & drop_query_ptr)
 {
     auto & drop = drop_query_ptr->as<ASTDropQuery &>();
-    if (!drop.cluster.empty() && drop.table && !drop.if_empty && !maybeRemoveOnCluster(current_query_ptr, getContext()))
+    if (!drop.cluster.empty() && drop.is_dictionary && drop.kind == ASTDropQuery::Kind::Truncate)
+        throw Exception(ErrorCodes::SYNTAX_ERROR, "Cannot TRUNCATE dictionary");
+
+    /// `IF EMPTY` is checked locally before the statement is queued, but a temporary object is never queued.
+    if (!drop.cluster.empty() && drop.table && (!drop.if_empty || drop.isTemporary())
+        && !maybeRemoveOnCluster(current_query_ptr, getContext()))
     {
         DDLQueryOnClusterParams params;
         params.access_to_check = getRequiredAccessForDDLOnCluster();
@@ -157,6 +159,21 @@ BlockIO InterpreterDropQuery::executeToTable(ASTDropQuery & query)
     return res;
 }
 
+static void checkTableIsEmpty(const StoragePtr & table, const String & table_name, const ContextPtr & context)
+{
+    auto rows = table->totalRows(context);
+    if (rows > 0)
+        throw Exception(ErrorCodes::TABLE_NOT_EMPTY, "Table {} is not empty", backQuoteIfNeed(table_name));
+
+    /// `totalRows` is only an optional count: for example, a nonempty `TinyLog` or `File` table does not report it.
+    /// If such a table keeps its own data on disk, `DROP` would delete rows we could not count, so refuse.
+    /// A proxy that stores nothing itself (e.g. a never resolved table function) may still be dropped.
+    if (!rows && table->storesDataOnDisk())
+        throw Exception(ErrorCodes::TABLE_NOT_EMPTY,
+            "Cannot check whether table {} is empty: its engine {} does not report the number of rows",
+            backQuoteIfNeed(table_name), table->getName());
+}
+
 BlockIO InterpreterDropQuery::executeToTableImpl(const ContextPtr & context_, ASTDropQuery & query, DatabasePtr & db, UUID & uuid_to_wait)
 {
     if (query.kind == ASTDropQuery::Kind::Detach && query.isTemporary())
@@ -167,7 +184,7 @@ BlockIO InterpreterDropQuery::executeToTableImpl(const ContextPtr & context_, AS
     if (query.isTemporary() || table_id.database_name.empty())
     {
         if (context_->tryResolveStorageID(table_id, Context::ResolveExternal))
-            return executeToTemporaryTable(table_id.getTableName(), query.kind);
+            return executeToTemporaryTable(table_id.getTableName(), query);
         query.setDatabase(table_id.database_name = context_->getCurrentDatabase());
     }
 
@@ -188,10 +205,7 @@ BlockIO InterpreterDropQuery::executeToTableImpl(const ContextPtr & context_, AS
     {
         const auto & settings = getContext()->getSettingsRef();
         if (query.if_empty)
-        {
-            if (auto rows = table->totalRows(getContext()); rows > 0)
-                throw Exception(ErrorCodes::TABLE_NOT_EMPTY, "Table {} is not empty", backQuoteIfNeed(table_id.table_name));
-        }
+            checkTableIsEmpty(table, table_id.table_name, getContext());
         checkStorageSupportsTransactionsIfNeeded(table, context_);
 
         auto & ast_drop_query = query.as<ASTDropQuery &>();
@@ -226,18 +240,7 @@ BlockIO InterpreterDropQuery::executeToTableImpl(const ContextPtr & context_, AS
             && std::uniform_real_distribution<>(0.0, 1.0)(thread_local_rng) <= static_cast<double>(settings[Setting::ignore_drop_queries_probability]))
         {
             ast_drop_query.sync = false;
-            /// A real DROP of an object storage, table function or non-truncatable table does not delete its data, so do not TRUNCATE it.
-            /// The proxy is checked first: its `supportsTruncate` resolves the table function.
-            auto keeps_data_on_drop = [](const IStorage & storage)
-            {
-                return storage.isObjectStorage() || typeid_cast<const StorageTableFunctionProxy *>(&storage) || !storage.supportsTruncate();
-            };
-            /// The TRUNCATE of a materialized view truncates its inner table.
-            StoragePtr inner_table;
-            if (materialized_view && materialized_view->hasInnerTable())
-                inner_table = materialized_view->tryGetTargetTable();
-
-            if (table->storesDataOnDisk() || keeps_data_on_drop(*table) || (inner_table && keeps_data_on_drop(*inner_table)))
+            if (table->storesDataOnDisk())
             {
                 LOG_TEST(getLogger("InterpreterDropQuery"), "Ignore DROP TABLE query for table {}.{}", table_id.database_name, table_id.table_name);
                 return {};
@@ -273,7 +276,11 @@ BlockIO InterpreterDropQuery::executeToTableImpl(const ContextPtr & context_, AS
 
         if (database->shouldReplicateQuery(getContext(), current_query_ptr))
         {
-            if (query.kind == ASTDropQuery::Kind::Detach)
+            if (query.no_access_check)
+            {
+                /// Authorized by the caller.
+            }
+            else if (query.kind == ASTDropQuery::Kind::Detach)
                 context_->checkAccess(drop_storage, table_id);
             else if (query.kind == ASTDropQuery::Kind::Truncate)
                 context_->checkAccess(AccessType::TRUNCATE, table_id);
@@ -312,7 +319,6 @@ BlockIO InterpreterDropQuery::executeToTableImpl(const ContextPtr & context_, AS
                 DatabaseCatalog::instance().checkTableCanBeRemovedOrRenamed(table_id, check_ref_deps, check_loading_deps, is_drop_or_detach_database);
             }
 
-            context_->onQueryExecutionStarted();
             table->flushAndShutdown();
             TableExclusiveLockHolder table_lock;
 
@@ -337,39 +343,22 @@ BlockIO InterpreterDropQuery::executeToTableImpl(const ContextPtr & context_, AS
             if (table->isDictionary())
                 throw Exception(ErrorCodes::SYNTAX_ERROR, "Cannot TRUNCATE dictionary");
 
-            context_->checkAccess(AccessType::TRUNCATE, table_id);
+            if (!query.no_access_check)
+                context_->checkAccess(AccessType::TRUNCATE, table_id);
             if (table->isStaticStorage())
                 throw Exception(ErrorCodes::TABLE_IS_PERMANENTLY_READ_ONLY, "Table is read-only");
 
             table->checkTableCanBeDropped(context_);
 
-            /// A `lazy_load_tables` database hands out a `StorageTableProxy`, which forwards `truncate` to
-            /// the nested storage, so the lock choice below has to be decided on that storage. `nested` is
-            /// already materialized: `checkTableCanBeDropped` above resolves it unconditionally.
-            StoragePtr table_to_classify = table;
-            if (const auto lazy_proxy = std::dynamic_pointer_cast<StorageTableProxy>(table))
-                table_to_classify = lazy_proxy->getNested();
-
             TableExclusiveLockHolder table_excl_lock;
-            TableLockHolder table_shared_lock;
-            /// MergeTree removes its data under its own locks, but the storage still must not be
-            /// dropped or moved to another database meanwhile, the same as for ALTER TABLE ... DROP PARTITION.
+            /// We don't need any lock for ReplicatedMergeTree and for simple MergeTree
             /// For the rest of tables types exclusive lock is needed
             /// An `Alias` runs the truncate on its target, so the exemption follows the target:
-            /// `isMergeTree()` resolves it, and is false for a missing or non-MergeTree target.
-            if (table_to_classify->isMergeTree())
-                table_shared_lock = table->lockForShare(context_->getCurrentQueryId(), context_->getSettingsRef()[Setting::lock_acquire_timeout]);
-            else
+            /// `isMergeTree()` resolves it, and is false while it is missing or not loaded yet.
+            if (!castStorage<MergeTreeData>(table, DeferredTable::Load) && !table->isMergeTree())
                 table_excl_lock = table->lockExclusively(context_->getCurrentQueryId(), context_->getSettingsRef()[Setting::lock_acquire_timeout]);
 
             auto metadata_snapshot = table->getInMemoryMetadataPtr(context_, false);
-
-            /// Only a replicated truncate is safe to run concurrently, and it may wait long enough to stall other DDL.
-            /// The share lock is what replaces the guard, so the guard is dropped only while holding it.
-            if (database->getUUID() != UUIDHelpers::Nil && table_shared_lock && table->supportsReplication())
-                ddl_guard.reset();
-
-            context_->onQueryExecutionStarted();
             /// Drop table data, don't touch metadata
             table->truncate(current_query_ptr, metadata_snapshot, context_, table_excl_lock);
         }
@@ -392,7 +381,6 @@ BlockIO InterpreterDropQuery::executeToTableImpl(const ContextPtr & context_, AS
             bool check_loading_deps = !check_ref_deps && getContext()->getSettingsRef()[Setting::check_table_dependencies];
             DatabaseCatalog::instance().checkTableCanBeRemovedOrRenamed(table_id, check_ref_deps, check_loading_deps, is_drop_or_detach_database);
 
-            context_->onQueryExecutionStarted();
             table->flushAndShutdown(true);
 
             TableExclusiveLockHolder table_lock;
@@ -418,14 +406,14 @@ BlockIO InterpreterDropQuery::executeToTableImpl(const ContextPtr & context_, AS
     return {};
 }
 
-BlockIO InterpreterDropQuery::executeToTemporaryTable(const String & table_name, ASTDropQuery::Kind kind)
+BlockIO InterpreterDropQuery::executeToTemporaryTable(const String & table_name, const ASTDropQuery & query)
 {
     /// The guard in `executeToTableImpl` only catches the explicit
     /// `DETACH TEMPORARY TABLE` form (`query.isTemporary()` is true). When a user
     /// writes `DETACH TABLE tmp` without the `TEMPORARY` keyword and `tmp`
     /// resolves to a temporary table via `Context::ResolveExternal`, we end up
     /// here and must reject the operation the same way. See issue #103475.
-    if (kind == ASTDropQuery::Kind::Detach)
+    if (query.kind == ASTDropQuery::Kind::Detach)
         throw Exception(ErrorCodes::SYNTAX_ERROR, "DETACH of TEMPORARY tables are not supported");
 
     auto context_handle = getContext()->hasSessionContext() ? getContext()->getSessionContext() : getContext();
@@ -433,7 +421,7 @@ BlockIO InterpreterDropQuery::executeToTemporaryTable(const String & table_name,
     if (resolved_id)
     {
         StoragePtr table = DatabaseCatalog::instance().getTable(resolved_id, getContext());
-        if (kind == ASTDropQuery::Kind::Truncate)
+        if (query.kind == ASTDropQuery::Kind::Truncate)
         {
             auto table_lock
                 = table->lockExclusively(getContext()->getCurrentQueryId(), getContext()->getSettingsRef()[Setting::lock_acquire_timeout]);
@@ -441,8 +429,10 @@ BlockIO InterpreterDropQuery::executeToTemporaryTable(const String & table_name,
             auto metadata_snapshot = table->getInMemoryMetadataPtr(getContext(), false);
             table->truncate(current_query_ptr, metadata_snapshot, getContext(), table_lock);
         }
-        else if (kind == ASTDropQuery::Kind::Drop)
+        else if (query.kind == ASTDropQuery::Kind::Drop)
         {
+            if (query.if_empty)
+                checkTableIsEmpty(table, table_name, getContext());
             context_handle->removeExternalTable(table_name);
         }
     }
@@ -527,21 +517,6 @@ BlockIO InterpreterDropQuery::executeToDatabaseImpl(const ASTDropQuery & query, 
     if (query.if_empty)
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "DROP IF EMPTY is not implemented for databases");
 
-    /// The later waits for the database to start cannot be refused: the last of them runs in the
-    /// noexcept `~LoadTask`. A startup that failed for another reason must still leave it droppable.
-    try
-    {
-        database->waitDatabaseStarted();
-    }
-    catch (const Exception & e)
-    {
-        if (e.code() == ErrorCodes::TOO_MANY_SIMULTANEOUS_QUERIES)
-            throw;
-        if (e.code() != ErrorCodes::ASYNC_LOAD_CANCELED)
-            tryLogCurrentException("InterpreterDropQuery", "Async loading failed", LogsLevel::warning);
-    }
-
-    getContext()->onQueryExecutionStarted();
     if (!truncate && database->hasReplicationThread())
         database->stopReplication();
 
@@ -563,8 +538,9 @@ BlockIO InterpreterDropQuery::executeToDatabaseImpl(const ASTDropQuery & query, 
         query_for_table.setDatabase(database_name);
         query_for_table.sync = query.sync;
 
-        /// `TRUNCATE TABLES` keeps storages alive and is handled below without preparing them for shutdown.
-        if (!truncate || !query.has_tables)
+        /// If we have a TRUNCATE TABLES .. LIKE, we should not truncate all tables,
+        /// the logic regarding finding suitable tables is a bit below
+        if (!truncate || !query.has_tables || query.like.empty())
         {
             /// Flush should not be done if shouldBeEmptyOnDetach() == false,
             /// since in this case getTablesIterator() may do some additional work,
@@ -679,23 +655,6 @@ BlockIO InterpreterDropQuery::executeToDatabaseImpl(const ASTDropQuery & query, 
                     local_graph.addDependencies(id, relevant_deps);
                 }
 
-                /// A `TimeSeries` table drops its inner tables in `dropInnerTableIfAny`, so they go first.
-                for (const auto & [id, _] : tables_to_drop)
-                {
-                    auto time_series
-                        = castStorage<StorageTimeSeries>(database->tryGetTable(id.getTableName(), table_context), DeferredTable::Skip);
-                    if (!time_series || !time_series->hasInnerTables())
-                        continue;
-                    for (auto target_kind : StorageTimeSeries::getTargetKinds())
-                    {
-                        if (!time_series->isInnerTable(target_kind))
-                            continue;
-                        auto inner_id = time_series->tryGetTargetTableID(target_kind, table_context);
-                        if (inner_id && table_names_in_drop.contains(inner_id.getFullTableName()))
-                            local_graph.addDependency(inner_id, id);
-                    }
-                }
-
                 auto sorted = local_graph.getTablesSortedByDependency();
 
                 /// Build a position map: tables sorted by dependency order (dependencies first).
@@ -756,8 +715,8 @@ BlockIO InterpreterDropQuery::executeToDatabaseImpl(const ASTDropQuery & query, 
         }
     }
 
-    /// Truncate all tables or only those matching the optional `LIKE` pattern.
-    if (truncate && query.has_tables)
+    /// In case of TRUNCATE TABLES .. LIKE, we truncate only suitable tables
+    if (truncate && query.has_tables && !query.like.empty())
     {
         auto table_context = Context::createCopy(getContext());
         table_context->setInternalQuery(true);
@@ -777,7 +736,7 @@ BlockIO InterpreterDropQuery::executeToDatabaseImpl(const ASTDropQuery & query, 
             const auto & storage_id = table_ptr->getStorageID();
             const auto & tname = storage_id.table_name;
 
-            if (query.has_like)
+            if (!query.like.empty())
             {
                 bool match = matchesLikePattern(tname, query.like, query.case_insensitive_like);
                 if (query.not_like)
@@ -918,6 +877,10 @@ AccessRightsElements InterpreterDropQuery::getRequiredAccessForDDLOnCluster() co
     AccessRightsElements required_access;
     const auto & drop = current_query_ptr->as<const ASTDropQuery &>();
 
+    if (drop.isTemporary())
+        throw Exception(ErrorCodes::INCORRECT_QUERY,
+            "Temporary objects (tables/views) exist only in the current session and cannot be dropped, detached or truncated ON CLUSTER");
+
     if (!drop.table)
     {
         /// `DROP`, `DETACH` and `TRUNCATE` of a database are all authorized by `DROP DATABASE`,
@@ -926,10 +889,7 @@ AccessRightsElements InterpreterDropQuery::getRequiredAccessForDDLOnCluster() co
     }
     else if (drop.is_dictionary)
     {
-        if (drop.kind == ASTDropQuery::Kind::Detach)
-            required_access.emplace_back(AccessType::DROP_DICTIONARY, drop.getDatabase(), drop.getTable());
-        else if (drop.kind == ASTDropQuery::Kind::Drop)
-            required_access.emplace_back(AccessType::DROP_DICTIONARY, drop.getDatabase(), drop.getTable());
+        required_access.emplace_back(AccessType::DROP_DICTIONARY, drop.getDatabase(), drop.getTable());
     }
     else if (!drop.isTemporary())
     {
@@ -945,9 +905,8 @@ AccessRightsElements InterpreterDropQuery::getRequiredAccessForDDLOnCluster() co
     return required_access;
 }
 
-void InterpreterDropQuery::executeDropQuery(ASTDropQuery::Kind kind, ContextPtr global_context, ContextPtr current_context,
-                                            const StorageID & target_table_id, bool sync, bool ignore_sync_setting, bool need_ddl_guard,
-                                            bool propagate_metadata_transaction)
+void InterpreterDropQuery::executeDropQuery(ASTDropQuery::Kind kind, ContextPtr current_context,
+                                            const StorageID & target_table_id, bool sync, bool ignore_sync_setting, bool need_ddl_guard)
 {
     auto ddl_guard = (need_ddl_guard ? DatabaseCatalog::instance().getDDLGuard(target_table_id.database_name, target_table_id.table_name, nullptr) : nullptr);
     if (DatabaseCatalog::instance().tryGetTable(target_table_id, current_context))
@@ -961,27 +920,28 @@ void InterpreterDropQuery::executeDropQuery(ASTDropQuery::Kind kind, ContextPtr 
         drop_query->if_exists = true;
         /// The DDLGuard for this exact name is already held above, and it is not recursive.
         drop_query->no_ddl_lock = need_ddl_guard;
+        /// The table belongs to the table the caller operates on, and the caller has authorized the operation on that one.
+        /// A user with only `DROP VIEW` on a materialized view drops it together with its inner table, and no grant on
+        /// the inner table is required. So the check of the grant on this one table is skipped.
+        drop_query->no_access_check = true;
         ASTPtr ast_drop_query = drop_query;
-        /// FIXME We have to use global context to execute DROP query for inner table
-        /// to avoid "Not enough privileges" error if current user has only DROP VIEW ON mat_view_name privilege
-        /// and not allowed to drop inner table explicitly. Allowing to drop inner table without explicit grant
-        /// looks like expected behaviour and we have tests for it.
-        auto drop_context = Context::createCopy(global_context);
 
-        /// We need to propagate settings related to drop size limits,
-        ///  otherwise we will not be able to drop large inner tables.
-        drop_context->setSettings(current_context->getSettingsRef());
+        /// Everything else is authorized for the caller: the query runs in a copy of the caller's context, and not in
+        /// a context without a user, which is allowed everything. This matters when the table forwards the operation
+        /// to another table: `TRUNCATE` of an `Alias` table truncates its target and requires the grant on the target.
+        auto drop_context = Context::createCopy(current_context);
+        /// The owned table is dropped outside of the caller's transaction, as it was when the query ran in a context
+        /// without a user: e.g. an inner `ReplicatedMergeTree` table, which does not support transactions, of a
+        /// materialized view dropped with `implicit_transaction`.
+        drop_context->resetCurrentTransactionOfCopy();
 
         if (ignore_sync_setting)
             drop_context->setSetting("database_atomic_wait_for_drop_and_detach_synchronously", false);
         drop_context->setDDLOrOnClusterInternal(true);
-        if (auto txn = current_context->getZooKeeperMetadataTransaction())
+        if (current_context->getZooKeeperMetadataTransaction())
         {
             /// For Replicated database
             drop_context->setQueryKindReplicatedDatabaseInternal();
-            drop_context->setQueryContext(std::const_pointer_cast<Context>(current_context));
-            if (propagate_metadata_transaction)
-                drop_context->initZooKeeperMetadataTransaction(txn, true);
         }
         InterpreterDropQuery drop_interpreter(ast_drop_query, drop_context);
         drop_interpreter.execute();

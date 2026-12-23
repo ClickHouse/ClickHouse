@@ -26,6 +26,21 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
 }
 
+namespace
+{
+
+/// Keys of the named collection of a backup engine that choose where its stored credentials are sent.
+NamedCollectionDestinationKeys getBackupEngineDestinationKeys(const String & backup_engine_name)
+{
+    if (backup_engine_name == "S3")
+        return {"url", "metadata_service"};
+    if (backup_engine_name == "AzureBlobStorage")
+        return {"connection_string", "storage_account_url"};
+    return {};
+}
+
+}
+
 String BackupInfo::toString() const
 {
     ASTPtr ast = toAST();
@@ -150,7 +165,7 @@ namespace
     /// reopen its base with the stored locator alone, and a trust policy may pin the session name through
     /// `sts:RoleSessionName`, so dropping it would break such restores (see #116223). This deliberately
     /// differs from the logged query text, where `role_session_name` is masked and only `role_arn` stays
-    /// visible (`isNonSecretExtraCredentialsKey`): the metadata file lives
+    /// visible (`FunctionSecretArgumentsFinder::isNonSecretExtraCredentialsKey`): the metadata file lives
     /// in the user's own backup bucket, next to the data it protects. `external_id` is the shared secret
     /// of the triple and is dropped, as is anything unclassifiable.
     bool isBaseBackupRoleIdentifierKey(std::string_view key)
@@ -507,11 +522,12 @@ NamedCollectionPtr BackupInfo::getNamedCollection(ContextPtr context) const
     /// Apply key-value overrides from the query (e.g., url='...', blob_path='...')
     if (!kv_args.empty())
     {
+        const auto destination_keys = getBackupEngineDestinationKeys(backup_engine_name);
         auto mutable_collection = collection->duplicate();
         auto params_from_query = getParamsMapFromAST(kv_args, context);
         for (const auto & [key, value] : params_from_query)
         {
-            checkNamedCollectionOverride(*collection, key, context);
+            checkNamedCollectionOverride(*collection, key, context, destination_keys);
             /// Marked before the value is written so the mark remembers the replaced stored value.
             mutable_collection->markQueryOverridden(key);
             mutable_collection->setOrUpdate<String>(key, fieldToString(value), {});
