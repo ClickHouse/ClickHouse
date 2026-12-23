@@ -2001,6 +2001,33 @@ void ActionsDAG::substituteInputForConsumersOnly(const std::string & input_name,
     }
 }
 
+static void executeArrayJoinForPartialResult(
+    const ActionsDAG::Node & node, ColumnWithTypeAndName key, size_t input_rows_count, ColumnWithTypeAndName & res_column)
+{
+    /// Carry the ACTUAL nested type, as the `ALIAS` case does and as `ExpressionActions::executeAction`
+    /// does here: the declared `result_type` is stale, and keeping it would hide the difference from the
+    /// `FUNCTION` check. Runs before the early exits, which leave the column null but still hand the TYPE
+    /// to the parent.
+    if (const auto & key_array_type = getArrayJoinDataType(key.type))
+        res_column.type = key_array_type->getNestedType();
+
+    if (!key.column)
+        return;
+
+    /// arrayJoin changes the number of rows, which would break partial evaluation
+    /// where other columns maintain input_rows_count. Skip it for non-header evaluation.
+    if (input_rows_count > 0)
+        return;
+
+    key.column = key.column->convertToFullColumnIfConst();
+
+    const auto * array = getArrayJoinColumnRawPtr(key.column);
+    if (!array)
+        throw Exception(ErrorCodes::TYPE_MISMATCH, "ARRAY JOIN of not array nor map: {}", node.result_name);
+
+    res_column.column = input_rows_count < array->size() ? array->getDataInRange(0, input_rows_count) : array->getDataPtr();
+}
+
 static ColumnWithTypeAndName executeActionForPartialResult(
     const ActionsDAG::Node * node,
     ColumnsWithTypeAndName arguments,
@@ -2011,7 +2038,13 @@ static ColumnWithTypeAndName executeActionForPartialResult(
     res_column.type = node->result_type;
     res_column.name = node->result_name;
 
-    switch (node->isArrayJoin() ? ActionsDAG::ActionType::ARRAY_JOIN : node->type)
+    if (node->isArrayJoin())
+    {
+        executeArrayJoinForPartialResult(*node, arguments.at(0), input_rows_count, res_column);
+        return res_column;
+    }
+
+    switch (node->type)
     {
         case ActionsDAG::ActionType::FUNCTION:
         {
@@ -2081,40 +2114,7 @@ static ColumnWithTypeAndName executeActionForPartialResult(
         }
 
         case ActionsDAG::ActionType::ARRAY_JOIN:
-        {
-            auto key = arguments.at(0);
-
-            /// Carry the ACTUAL nested type, as the `ALIAS` case below does and as
-            /// `ExpressionActions::executeAction` does here: the declared `result_type` is stale, and
-            /// keeping it would hide the difference from the `FUNCTION` check above. Runs before the
-            /// early exits, which leave the column null but still hand the TYPE to the parent.
-            if (const auto & key_array_type = getArrayJoinDataType(key.type))
-                res_column.type = key_array_type->getNestedType();
-
-            if (!key.column)
-                break;
-
-            /// arrayJoin changes the number of rows, which would break partial evaluation
-            /// where other columns maintain input_rows_count. Skip it for non-header evaluation.
-            if (input_rows_count > 0)
-                break;
-
-            key.column = key.column->convertToFullColumnIfConst();
-
-            const auto * array = getArrayJoinColumnRawPtr(key.column);
-            if (!array)
-                throw Exception(ErrorCodes::TYPE_MISMATCH,
-                                "ARRAY JOIN of not array nor map: {}", node->result_name);
-
-            ColumnPtr data;
-            if (input_rows_count < array->size())
-                data = array->getDataInRange(0, input_rows_count);
-            else
-                data = array->getDataPtr();
-
-            res_column.column = data;
-            break;
-        }
+            UNREACHABLE();
 
         case ActionsDAG::ActionType::COLUMN:
         {
@@ -5795,8 +5795,12 @@ void ActionsDAG::serializeNodes(
         /// `__getScalar` reads the sender's query scalars, which a receiver may not have, so ship its value.
         const bool write_as_column = !registry.for_cache_key && node.type == ActionType::FUNCTION && node.column
             && node.function_base->getName() == "__getScalar";
+        ActionType type = node.type;
+        if (write_as_column)
+            type = ActionType::COLUMN;
         /// an older server knows arrayJoin only as this action
-        const ActionType type = write_as_column ? ActionType::COLUMN : node.isArrayJoin() ? ActionType::ARRAY_JOIN : node.type;
+        else if (node.isArrayJoin())
+            type = ActionType::ARRAY_JOIN;
         writeIntBinary(static_cast<UInt8>(type), out);
         /// A cache key must not depend on branch-local column names, and must still tell two same-typed
         /// inputs apart - see `Node::updateHash`, which this mirrors.
