@@ -326,7 +326,7 @@ String getOpenSSLErrors()
     String res;
     const char * data = nullptr;
     int flags = 0;
-    while (unsigned long code = ERR_get_error_all(nullptr, nullptr, nullptr, &data, &flags))
+    while (auto code = ERR_get_error_all(nullptr, nullptr, nullptr, &data, &flags))
     {
         char buf[256];
         ERR_error_string_n(code, buf, sizeof(buf));
