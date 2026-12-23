@@ -23,6 +23,10 @@ ORDER BY level;
 SELECT '-- only NaN values';
 SELECT timeSeriesQuantile(value, 0.5) FROM (SELECT arrayJoin([nan, nan]) AS value);
 
+-- Without rows there is no quantile and no level: the result is NaN, also for a level out of range.
+SELECT '-- no rows';
+SELECT timeSeriesQuantile(value, 0.5), timeSeriesQuantile(value, 2) FROM (SELECT number::Float64 AS value FROM numbers(0));
+
 -- A level below 0 gives -Inf, a level above 1 gives +Inf and a NaN level gives NaN, whatever the values are.
 -- A NaN level in every row is the same level in every row.
 SELECT '-- level out of range';
@@ -119,6 +123,8 @@ SELECT finalizeAggregation(CAST(unhex('020001000000000000E03F0200000000000000000
 SELECT finalizeAggregation(CAST(unhex('010007000000000000E03F020000000000000000000000000000000000000000000840'), 'AggregateFunction(timeSeriesQuantile, Float64, Float64)')); -- { serverError INCORRECT_DATA }
 -- Values without a level.
 SELECT finalizeAggregation(CAST(unhex('010000000000000000E03F020000000000000000000000000000000000000000000840'), 'AggregateFunction(timeSeriesQuantile, Float64, Float64)')); -- { serverError INCORRECT_DATA }
+-- A level without values.
+SELECT finalizeAggregation(CAST(unhex('010001000000000000E03F0000000000000000'), 'AggregateFunction(timeSeriesQuantile, Float64, Float64)')); -- { serverError INCORRECT_DATA }
 -- More values than a state can have.
 SELECT finalizeAggregation(CAST(unhex('010001000000000000E03F01CA9A3B00000000'), 'AggregateFunction(timeSeriesQuantile, Float64, Float64)')); -- { serverError TOO_LARGE_ARRAY_SIZE }
 -- Fewer values than the count says.

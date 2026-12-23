@@ -52,10 +52,7 @@ SQLQueryPiece applyAggregationOperatorQuantile(
         /// of the time grid, like `values`.
         auto phi = getGridAggregateFunctionScalarArgument(std::move(phi_arg), context);
         ASTPtr phi_grid = phi.is_constant
-            ? makeASTFunction(
-                "arrayWithConstant",
-                makeASTFunction("length", make_intrusive<ASTIdentifier>(ColumnNames::Values)),
-                std::move(phi.ast))
+            ? makeASTFunction("replicate", std::move(phi.ast), make_intrusive<ASTIdentifier>(ColumnNames::Values))
             : std::move(phi.ast);
 
         ASTPtr quantile_expr

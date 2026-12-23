@@ -114,6 +114,14 @@ public:
     void serialize(ConstAggregateDataPtr __restrict place, WriteBuffer & buf, std::optional<size_t> /* version */) const override
     {
         const auto & state = this->data(place);
+
+        /// The reader refuses such a state, so it is not written either.
+        if (unlikely(state.values.size() > MAX_ARRAY_SIZE))
+            throw Exception(
+                ErrorCodes::TOO_LARGE_ARRAY_SIZE,
+                "Cannot serialize the state of aggregate function {}: too many values {}, the maximum is {}",
+                getName(), state.values.size(), MAX_ARRAY_SIZE);
+
         writeBinaryLittleEndian(FORMAT_VERSION, buf);
         writeBinaryLittleEndian(static_cast<UInt8>(state.has_level), buf);
         writeBinaryLittleEndian(state.level, buf);
@@ -153,12 +161,17 @@ public:
                 "Cannot deserialize the state of aggregate function {}: too many values {}, the maximum is {}",
                 getName(), values_size, MAX_ARRAY_SIZE);
 
-        /// The level comes with the first value, so a state without a level has no values.
+        /// The level comes with the first value, so a state has both or neither.
         if (!has_level && values_size != 0)
             throw Exception(
                 ErrorCodes::INCORRECT_DATA,
                 "Cannot deserialize the state of aggregate function {}: {} values without a level",
                 getName(), values_size);
+        if (has_level && values_size == 0)
+            throw Exception(
+                ErrorCodes::INCORRECT_DATA,
+                "Cannot deserialize the state of aggregate function {}: a level without values",
+                getName());
 
         /// The count is not trusted: memory grows with the values that are really there.
         state.values.reserve(std::min(values_size, MAX_VALUES_TO_RESERVE));
@@ -197,7 +210,7 @@ private:
                 getName(), state.level, level);
     }
 
-    /// A stored state that claims more values is refused.
+    /// A state with more values is neither written nor read.
     static constexpr UInt64 MAX_ARRAY_SIZE = 1'000'000'000;
 
     /// The room made for the values of a stored state before they are read.

@@ -12,6 +12,8 @@
 1	1
 -- only NaN values
 nan
+-- no rows
+nan	nan
 -- level out of range
 -1	-inf
 2	inf
