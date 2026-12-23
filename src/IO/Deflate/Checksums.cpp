@@ -417,12 +417,13 @@ alignas(16) constexpr auto BLOCK_MULTIPLIERS = []
 template <typename C>
 alignas(16) constexpr auto MERGE_MULTIPLIERS = []
 {
-    std::array<std::array<UInt64, 2>, 2 * LANES> multipliers{};
+    std::array<UInt64, 4 * LANES> multipliers{};
     for (size_t i = 0; i < 2 * LANES; ++i)
     {
         const size_t words = 2 * (LANES - 1 - i % LANES);
         /// x^(-33) for the distance 0.
-        multipliers[i] = {xPowModP<C>(64 * words + 31), xPowModP<C>(words ? 64 * words - 33 : C::ORDER - 33)};
+        multipliers[2 * i] = xPowModP<C>(64 * words + 31);
+        multipliers[2 * i + 1] = xPowModP<C>(words ? 64 * words - 33 : C::ORDER - 33);
     }
     return multipliers;
 }();
@@ -560,7 +561,7 @@ ALWAYS_INLINE Vector crc32BlockImpl(UInt32 crc, const UInt8 * p, size_t k, size_
     const Vector streams = veorq_u64(
         moveForward(registers01, vld1q_u64(BLOCK_MULTIPLIERS<C>[k].data())),
         multiplyLow(hidden(vectorOf(crc2)), hidden(vld1q_u64(BLOCK_MULTIPLIERS<C>[k].data() + 2))));
-    const Vector moved_streams = moveForward(streams, vld1q_u64(MERGE_MULTIPLIERS<C>[LANES - 1 - extra].data()));
+    const Vector moved_streams = moveForward(streams, vld1q_u64(MERGE_MULTIPLIERS<C>.data() + 2 * (LANES - 1 - extra)));
 
     /// The extra vectors are a part of one more iteration: for the first lanes only.
     const auto foldExtra = [&](size_t lane) ALWAYS_INLINE
@@ -585,7 +586,7 @@ ALWAYS_INLINE Vector crc32BlockImpl(UInt32 crc, const UInt8 * p, size_t k, size_
     }
 
     /// Every lane is moved to the place of the last vector of the block, and all of them are summed at once.
-    const UInt64 * merge_multipliers = MERGE_MULTIPLIERS<C>[LANES - extra].data();
+    const UInt64 * merge_multipliers = MERGE_MULTIPLIERS<C>.data() + 2 * (LANES - extra);
     std::array<Vector, LANES> parts{};
     for (size_t lane = 0; lane < LANES; ++lane)
         parts[lane] = moveForward(lanes[lane], vld1q_u64(merge_multipliers + 2 * lane));
