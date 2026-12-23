@@ -62,6 +62,27 @@ protected:
       */
     virtual bool readRow(MutableColumns & columns, RowReadExtension & extra) = 0;
 
+    struct ReadRowsResult
+    {
+        /// If it is zero, the next row has to be read with `readRow`: it can be the end of the data,
+        /// a row that is not entirely in the buffer, or a row with an error.
+        size_t rows = 0;
+        /// The number of the next rows to read with `readRow` before `readRows` is called again. A format asks for it
+        /// when its batches end before they are full, to bound the work that is lost on them and on the calls in vain.
+        size_t rows_to_read_one_by_one = 0;
+    };
+
+    /** Read several next rows at once and append them to the columns, if the format can do it faster
+      * than `readRow` does it for every row. The result must be the same as with `readRow`.
+      * Reads at most `max_rows` rows; the sum of `byteSizeAt` of the appended values is less than `max_bytes`.
+      * The values that were replaced with defaults are recorded in `missing_values`.
+      */
+    virtual ReadRowsResult readRows(MutableColumns & /*columns*/, size_t /*max_rows*/, size_t /*max_bytes*/, BlockMissingValues & /*missing_values*/) { return {}; }
+
+    /// Whether `readRows` can read the rows of the format with its settings.
+    /// If it cannot, the rows are read only with `readRow`, with no other work per row.
+    virtual bool supportsReadRows() const { return false; }
+
     /// Count some rows. Called in a loop until it returns 0, and the return values are added up.
     /// `max_block_size` is the recommended number of rows after which to stop, if the implementation
     /// involves scanning the data. If the implementation just takes the count from metadata,
@@ -106,11 +127,23 @@ protected:
     Serializations serializations;
 
 private:
+    struct BatchOfBlock
+    {
+        size_t rows = 0;
+        /// The sum of `byteSizeAt` of the values of the rows, if it is needed.
+        size_t bytes = 0;
+    };
+
+    /// Reads the next rows of a block with `readRows`, if there are `rows` rows of `total_bytes` bytes in it.
+    BatchOfBlock readBatchOfBlock(MutableColumns & columns, size_t rows, size_t total_bytes, bool need_total_bytes);
+
     Params params;
 
     size_t total_rows = 0;
     size_t num_errors = 0;
     bool prefix_read = false;
+    /// What the last call of `readRows` asked for, see `ReadRowsResult`.
+    size_t rows_to_read_one_by_one = 0;
 
     BlockMissingValues block_missing_values;
     size_t approx_bytes_read_for_chunk = 0;

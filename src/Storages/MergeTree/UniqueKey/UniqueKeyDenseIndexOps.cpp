@@ -1,6 +1,7 @@
 #include <Storages/MergeTree/UniqueKey/UniqueKeyDenseIndexOps.h>
 
 #include <Core/Settings.h>
+#include <IO/copyData.h>
 #include <Interpreters/Context.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Processors/Executors/PullingPipelineExecutor.h>
@@ -293,6 +294,16 @@ void UniqueKeyDenseIndexOps::ensureValidDenseIndex(MutableDataPartPtr & part, bo
 }
 
 
+void UniqueKeyDenseIndexOps::copyDenseIndex(const IDataPartStorage & source, IDataPartStorage & destination, bool fsync)
+{
+    auto in = source.readFile(SSTIndexWriter::FILE_NAME, getReadSettings(), std::nullopt);
+    auto out = destination.writeFile(SSTIndexWriter::FILE_NAME, DBMS_DEFAULT_BUFFER_SIZE, {});
+    copyData(*in, *out);
+    out->finalize();
+    if (fsync)
+        out->sync();
+}
+
 void UniqueKeyDenseIndexOps::onPartAttach(MutableDataPartPtr & part) const
 {
     if (!part)
@@ -316,6 +327,12 @@ Block UniqueKeyDenseIndexOps::readUniqueKeyColumns(
     /// lightweight-delete filter out (deadness is tracked by the DeleteBitmap).
     auto context = Context::createCopy(data.getContext());
     context->setSetting("apply_deleted_mask", false);
+    /// The rebuild reads the whole part, so the profile's read limits and index requirements must not apply.
+    context->setSetting("force_index_by_date", false);
+    context->setSetting("force_primary_key", false);
+    for (const auto * name : {"max_rows_to_read", "max_bytes_to_read", "max_rows_to_read_leaf", "max_bytes_to_read_leaf"})
+        context->setSetting(name, Field(UInt64(0)));
+    context->resetSettingsToDefaultValue({"force_data_skipping_indices", "force_optimize_projection", "force_optimize_projection_name"});
     auto mutations_snapshot = data.getMutationsSnapshot({});
     auto storage_from_part = std::make_shared<StorageFromMergeTreeDataPart>(
         std::const_pointer_cast<const IMergeTreeDataPart>(part), mutations_snapshot);

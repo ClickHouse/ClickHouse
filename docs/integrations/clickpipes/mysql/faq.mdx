@@ -119,6 +119,22 @@ You have several options to resolve these issues:
 
 4. **Skip certificate verification** - For self-hosted MySQL or MariaDB, whose default configurations provision a self-signed certificate we can't validate ([MySQL](https://dev.mysql.com/doc/refman/8.4/en/creating-ssl-rsa-files-using-mysql.html#creating-ssl-rsa-files-using-mysql-automatic), [MariaDB](https://mariadb.com/kb/en/securing-connections-for-client-and-server/#enabling-tls-for-mariadb-server)). Relying on this certificate encrypts the data in transit but runs the risk of server impersonation. We recommend properly signed certificates for production environments, but this option is useful for testing on a one-off instance or connecting to legacy infrastructure.
 
+### Why did my pipe fail with an initial load progress timeout? {#initial-load-progress-timeout}
+
+The initial load fails with this error if no partition completes within 72 hours.
+
+The MySQL ClickPipe partitions a table by its [partition key column](/integrations/clickpipes/mysql/parallel-initial-load#key-mysql-snapshot) during parallel initial load. By default, this is the first column of the primary key, and ClickPipes splits the range between its smallest and largest value into partitions of equal width. If initial load progress times out, check for these causes:
+
+- The source database is slow to return rows. Verify that reads are not throttled.
+- The values of the partition key column have large gaps or outliers, so a few partitions hold most of the rows.
+- The first column of a composite primary key has few distinct values, for example a tenant ID.
+- The table has no primary key, or the partition key column has a type that ClickPipes can't partition, so ClickPipes falls back to a single partition snapshot.
+- The table uses a custom partition key column that isn't indexed.
+
+To resolve the last four causes, select a different partition key column in the table picker. The column should be an indexed integer, `TIMESTAMP`, or `DATETIME` column with evenly spread values.
+
+After you resolve the cause, [resync the ClickPipe](/integrations/clickpipes/mysql/resync). This will restart the initial load process from the beginning.
+
 ### Do you support schema changes? {#do-you-support-schema-changes}
 
 Please refer to the [ClickPipes for MySQL: Schema Changes Propagation Support](/integrations/clickpipes/mysql/schema-changes) page for more information.
@@ -133,3 +149,21 @@ Effort is being made to support input of schema and table separately to get arou
 
 ### Can I include columns I initially excluded from replication? {#include-excluded-columns}
 This isn't yet supported, an alternative would be to [resync the table](/integrations/clickpipes/mysql/table-resync) whose columns you want to include.
+
+### Why is the `_peerdb_raw_mirror_*` table so large, and how do I limit it? {#raw-mirror-table-retention}
+
+A CDC ClickPipe first writes change events to a raw table named `_peerdb_raw_mirror_<pipe id>` in the destination database, then normalizes them into the target tables. ClickPipes doesn't truncate this table. New raw tables are created with a default TTL of 90 days. Raw tables of older pipes may have no TTL and keep every event. Check which applies with `SHOW CREATE TABLE`, and add or change the TTL with:
+
+```sql
+ALTER TABLE <db>._peerdb_raw_mirror_<id>
+    MODIFY SETTING ttl_only_drop_parts = 1;
+
+ALTER TABLE <db>._peerdb_raw_mirror_<id>
+    MODIFY TTL toDateTime(fromUnixTimestamp64Nano(_peerdb_timestamp)) + INTERVAL 90 DAY;
+```
+
+If the raw table has no partition key, the first TTL pass rewrites existing parts and can cause noticeable background I/O on a large table. Follow its progress in `system.mutations`.
+
+<Warning>
+The TTL is evaluated on wall-clock time and doesn't know the pipe state. If the pipe is paused or stalled for longer than the TTL, events that weren't normalized yet are deleted and never reach the target tables. Choose a retention longer than any planned pause.
+</Warning>

@@ -95,6 +95,31 @@ chDB byte strings map to Postgres `text`, `bytea`, and other types.
 
 ## Settings {#settings}
 
+### `chdb.host_credentials_roles` {#chdbhost_credentials_roles}
+
+```sql
+SET chdb.host_credentials_roles = 'loaders, "S3 Users"';
+```
+
+A comma-separated list of roles whose members may use the cloud credentials
+of the PostgreSQL host in `chdb_query()`. Quote names as SQL identifiers where
+they need it. Requires superuser privileges, and every role named must exist.
+Defaults to an empty list.
+
+chDB currently uses only AWS credentials on the host. For a list member, a
+function such as `s3()` called without keys and without `NOSIGN` uses the
+credentials chDB finds as the AWS SDK does: environment variables such as
+`AWS_ACCESS_KEY_ID`, the files named by `AWS_SHARED_CREDENTIALS_FILE` and
+`AWS_CONFIG_FILE`, a web identity token, or the instance or container metadata
+service. If it finds none, the request is anonymous.
+
+For every other role chDB starts with those credentials hidden, rending such a
+request anonymous. A role dropped since it was included in the list will be
+considered anonymous in subsequent queries.
+
+Grant the listed roles with care: their members act with whatever the host's
+credentials allow.
+
 ### `chdb.max_memory` {#chdbmax_memory}
 
 ```sql
@@ -111,7 +136,8 @@ for the number of megabytes or one of the following memory units:
 * `GB` (gigabytes)
 * `TB` (terabytes)
 
-Defaults to `0`, which does not limit the memory.
+Defaults to `4 GB`. Set to `0` to allow unlimited memory usage (up to the
+available RAM) The maximum is `2147483647`.
 
 ### `chdb.max_threads` {#chdmax_threads}
 
@@ -120,8 +146,9 @@ SET chdb.max_threads = 4;
 ```
 
 The maximum number of query processing threads for a chDB query, used to set
-the chDB [`max_threads`] setting. Requires superuser privileges. Defaults to
-`0`, which allows chDB to determine the value.
+the chDB [`max_threads`] setting. Requires superuser privileges. Use `0` to
+allow chDB to use the vCPU size of your service. Defaults to `0`; the maximum
+is `65535`.
 
 We strongly encourage setting `chdb.max_threads` before executing a major
 query in order to prevent chDB from maxing out CPU usage at the expense of
@@ -136,7 +163,7 @@ SET chdb.max_parsing_threads = 2;
 The maximum number of threads chDB can use to parse data in input formats that
 support parallel parsing, used to set the chDB [`max_parsing_threads`]
 setting. Requires superuser privileges. Defaults to `0`, which allows chDB to
-determine the value.
+determine the value. The maximum is `65535`.
 
 We encourage setting `chdb.max_parsing_threads` before executing a query that
 parses a lot of data, such as loading data from [table functions], in order to

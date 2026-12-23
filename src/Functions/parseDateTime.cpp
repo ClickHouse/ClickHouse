@@ -8,7 +8,7 @@
 #include <DataTypes/DataTypeString.h>
 #include <Common/CacheLine.h>
 #include <Common/DateLUTImpl.h>
-#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/StringUtils.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 #include <Functions/FunctionFactory.h>
@@ -71,39 +71,49 @@ namespace
         DateTime64
     };
 
-    /// Built on first use rather than by a static initializer.
-    const UnorderedMapWithMemoryTracking<String, std::pair<String, Int32>> & dayOfWeekMap()
+    /// A day of week or month name: the three letters of its short form, the rest of its full form, and its number.
+    struct DateName
     {
-        static const UnorderedMapWithMemoryTracking<String, std::pair<String, Int32>> map{
-            {"mon", {"day", 1}},
-            {"tue", {"sday", 2}},
-            {"wed", {"nesday", 3}},
-            {"thu", {"rsday", 4}},
-            {"fri", {"day", 5}},
-            {"sat", {"urday", 6}},
-            {"sun", {"day", 7}},
-        };
-        return map;
-    }
+        std::string_view prefix;
+        std::string_view rest;
+        Int32 value;
+    };
 
-    /// Built on first use rather than by a static initializer.
-    const UnorderedMapWithMemoryTracking<String, std::pair<String, Int32>> & monthMap()
+    constexpr DateName day_of_week_names[] = {
+        {"mon", "day", 1},
+        {"tue", "sday", 2},
+        {"wed", "nesday", 3},
+        {"thu", "rsday", 4},
+        {"fri", "day", 5},
+        {"sat", "urday", 6},
+        {"sun", "day", 7},
+    };
+
+    constexpr DateName month_names[] = {
+        {"jan", "uary", 1},
+        {"feb", "ruary", 2},
+        {"mar", "ch", 3},
+        {"apr", "il", 4},
+        {"may", "", 5},
+        {"jun", "e", 6},
+        {"jul", "y", 7},
+        {"aug", "ust", 8},
+        {"sep", "tember", 9},
+        {"oct", "ober", 10},
+        {"nov", "ember", 11},
+        {"dec", "ember", 12},
+    };
+
+    /// Finds the name whose short form equals the three bytes at `text`, ignoring the case of ASCII letters.
+    template <size_t N>
+    const DateName * findDateName(const DateName (&names)[N], const char * text)
     {
-        static const UnorderedMapWithMemoryTracking<String, std::pair<String, Int32>> map{
-            {"jan", {"uary", 1}},
-            {"feb", {"ruary", 2}},
-            {"mar", {"ch", 3}},
-            {"apr", {"il", 4}},
-            {"may", {"", 5}},
-            {"jun", {"e", 6}},
-            {"jul", {"y", 7}},
-            {"aug", {"ust", 8}},
-            {"sep", {"tember", 9}},
-            {"oct", {"ober", 10}},
-            {"nov", {"ember", 11}},
-            {"dec", {"ember", 12}},
-        };
-        return map;
+        for (const auto & name : names)
+        {
+            if (equalsCaseInsensitive(std::string_view(text, 3), name.prefix))
+                return &name;
+        }
+        return nullptr;
     }
 
     /// key: month, value: total days of current month if current year is leap year.
@@ -190,7 +200,7 @@ namespace
 
         bool is_year_of_era = false; /// If true, year is calculated from era and year of era, the latter cannot be zero or negative.
         bool has_year = false; /// Whether a calendar year was parsed (a century alone or a week-year does not count).
-        bool has_century = false; /// Whether a century (`%C`, Joda `C`) was parsed into `year`.
+        bool has_century = false; /// Whether a century (`%C`, Joda `C`) was parsed. It is stored in `year` if no calendar year was.
 
         Int32 week_year = 1970; /// ISO week-year (`%G`, `%g`, Joda `xxxx`), kept apart from `year`: they differ near January 1.
         bool has_week_year = false;
@@ -278,7 +288,9 @@ namespace
             if (century < 0 || century > 99)
                 RETURN_ERROR(ErrorCodes::CANNOT_PARSE_DATETIME, "Value {} for century must be in the range [0, 99]", century)
 
-            year = 100 * century;
+            /// A parsed year wins over the century in any order, as `setYear` does when it comes after the century.
+            if (!has_year)
+                year = 100 * century;
             has_century = true;
             return {};
         }
@@ -571,7 +583,7 @@ namespace
         }
 
         [[nodiscard]]
-        static Int32OrError daysSinceEpochFromDate(Int32 year_, Int32 month_, Int32 day_)
+        static ALWAYS_INLINE Int32OrError daysSinceEpochFromDate(Int32 year_, Int32 month_, Int32 day_)
         {
             if (!isDateValid(year_, month_, day_))
                 RETURN_ERROR(ErrorCodes::CANNOT_PARSE_DATETIME, "Invalid date, out of range (year: {} month: {} day_of_month: {})", year_, month_, day_)
@@ -1021,7 +1033,7 @@ namespace
 
                 /// literal:
                 RETURN_ERROR_IF_FAILED(checkSpace(cur, end, literal.size(), "insufficient space to parse literal", fragment))
-                if (std::string_view(cur, literal.size()) != literal)
+                if (literal.size() == 1 ? *cur != literal[0] : std::string_view(cur, literal.size()) != literal)
                     RETURN_ERROR(
                         ErrorCodes::CANNOT_PARSE_DATETIME,
                         "Unable to parse fragment {} from {} because literal {} is expected but {} provided",
@@ -1035,7 +1047,7 @@ namespace
 
             template <typename T, NeedCheckSpace need_check_space>
             [[nodiscard]]
-            static PosOrError readNumber2(Pos cur, Pos end, [[maybe_unused]] const String & fragment, T & res)
+            static ALWAYS_INLINE PosOrError readNumber2(Pos cur, Pos end, [[maybe_unused]] const String & fragment, T & res)
             {
                 if constexpr (need_check_space == NeedCheckSpace::Yes)
                     RETURN_ERROR_IF_FAILED(checkSpace(cur, end, 2, "readNumber2 requires size >= 2", fragment))
@@ -1048,7 +1060,7 @@ namespace
             }
 
             [[nodiscard]]
-            static PosOrError readDayOfMonthNumber(Pos cur, Pos end, const String & fragment, Int32 & day_of_month)
+            static ALWAYS_INLINE PosOrError readDayOfMonthNumber(Pos cur, Pos end, const String & fragment, Int32 & day_of_month)
             {
                 RETURN_ERROR_IF_FAILED(checkSpace(cur, end, 2, "two digits are expected for day of month", fragment))
                 if (cur[0] < '0' || cur[0] > '9' || cur[1] < '0' || cur[1] > '9') [[unlikely]]
@@ -1063,7 +1075,7 @@ namespace
 
             template <typename T, NeedCheckSpace need_check_space>
             [[nodiscard]]
-            static PosOrError readNumber3(Pos cur, Pos end, [[maybe_unused]] const String & fragment, T & res)
+            static ALWAYS_INLINE PosOrError readNumber3(Pos cur, Pos end, [[maybe_unused]] const String & fragment, T & res)
             {
                 if constexpr (need_check_space == NeedCheckSpace::Yes)
                     RETURN_ERROR_IF_FAILED(checkSpace(cur, end, 3, "readNumber3 requires size >= 3", fragment))
@@ -1078,7 +1090,7 @@ namespace
 
             template <typename T, NeedCheckSpace need_check_space>
             [[nodiscard]]
-            static PosOrError readNumber4(Pos cur, Pos end, [[maybe_unused]] const String & fragment, T & res)
+            static ALWAYS_INLINE PosOrError readNumber4(Pos cur, Pos end, [[maybe_unused]] const String & fragment, T & res)
             {
                 if constexpr (need_check_space == NeedCheckSpace::Yes)
                     RETURN_ERROR_IF_FAILED(checkSpace(cur, end, 4, "readNumber4 requires size >= 4", fragment))
@@ -1151,17 +1163,15 @@ namespace
             {
                 RETURN_ERROR_IF_FAILED(checkSpace(cur, end, 3, "mysqlDayOfWeekTextShort requires size >= 3", fragment))
 
-                String text(cur, 3);
-                boost::to_lower(text);
-                auto it = dayOfWeekMap().find(text);
-                if (it == dayOfWeekMap().end())
+                const DateName * date_name = findDateName(day_of_week_names, cur);
+                if (!date_name)
                     RETURN_ERROR(
                         ErrorCodes::CANNOT_PARSE_DATETIME,
                         "Unable to parse fragment {} from {} because of unknown day of week short text {} ",
                         fragment,
                         std::string_view(cur, end - cur),
-                        text)
-                RETURN_ERROR_IF_FAILED(parsed_value.setDayOfWeek(it->second.second))
+                        toLowerCopyASCII(std::string_view(cur, 3)))
+                RETURN_ERROR_IF_FAILED(parsed_value.setDayOfWeek(date_name->value))
                 cur += 3;
                 return cur;
             }
@@ -1171,18 +1181,16 @@ namespace
             {
                 RETURN_ERROR_IF_FAILED(checkSpace(cur, end, 3, "mysqlMonthOfYearTextShort requires size >= 3", fragment))
 
-                String text(cur, 3);
-                boost::to_lower(text);
-                auto it = monthMap().find(text);
-                if (it == monthMap().end())
+                const DateName * date_name = findDateName(month_names, cur);
+                if (!date_name)
                     RETURN_ERROR(
                         ErrorCodes::CANNOT_PARSE_DATETIME,
                         "Unable to parse fragment {} from {} because of unknown month of year short text {}",
                         fragment,
                         std::string_view(cur, end - cur),
-                        text)
+                        toLowerCopyASCII(std::string_view(cur, 3)))
 
-                RETURN_ERROR_IF_FAILED(parsed_value.setMonth(it->second.second))
+                RETURN_ERROR_IF_FAILED(parsed_value.setMonth(date_name->value))
                 cur += 3;
                 return cur;
             }
@@ -1191,36 +1199,32 @@ namespace
             static PosOrError mysqlMonthOfYearTextLong(Pos cur, Pos end, const String & fragment, ParsedValue<error_handling, return_type> & parsed_value)
             {
                 RETURN_ERROR_IF_FAILED(checkSpace(cur, end, 3, "mysqlMonthOfYearTextLong requires size >= 3", fragment))
-                String text1(cur, 3);
-                boost::to_lower(text1);
-                auto it = monthMap().find(text1);
-                if (it == monthMap().end())
+                const DateName * date_name = findDateName(month_names, cur);
+                if (!date_name)
                     RETURN_ERROR(
                         ErrorCodes::CANNOT_PARSE_DATETIME,
                         "Unable to parse first part of fragment {} from {} because of unknown month of year text: {}",
-                        fragment, std::string_view(cur, end - cur), text1)
+                        fragment, std::string_view(cur, end - cur), toLowerCopyASCII(std::string_view(cur, 3)))
                 cur += 3;
 
-                size_t expected_remaining_size = it->second.first.size();
+                size_t expected_remaining_size = date_name->rest.size();
                 if (cur > end || cur + expected_remaining_size > end) [[unlikely]]
                     RETURN_ERROR(
                         ErrorCodes::CANNOT_PARSE_DATETIME,
-                        "Unable to parse fragment {} from {} because mysqlMonthOfYearTextLong requires the second parg size >= {}",
+                        "Unable to parse fragment {} from {} because mysqlMonthOfYearTextLong requires the second part size >= {}",
                         fragment,
                         std::string_view(cur, end - cur),
                         expected_remaining_size)
-                String text2(cur, expected_remaining_size);
-                boost::to_lower(text2);
-                if (text2 != it->second.first)
+                if (!equalsCaseInsensitive(std::string_view(cur, expected_remaining_size), date_name->rest))
                     RETURN_ERROR(
                         ErrorCodes::CANNOT_PARSE_DATETIME,
                         "Unable to parse second part of fragment {} from {} because of unknown month of year text: {}",
                         fragment,
                         std::string_view(cur, end - cur),
-                        text1 + text2)
+                        toLowerCopyASCII(std::string_view(cur - 3, 3 + expected_remaining_size)))
                 cur += expected_remaining_size;
 
-                RETURN_ERROR_IF_FAILED(parsed_value.setMonth(it->second.second))
+                RETURN_ERROR_IF_FAILED(parsed_value.setMonth(date_name->value))
                 return cur;
             }
 
@@ -1394,38 +1398,34 @@ namespace
             static PosOrError mysqlDayOfWeekTextLong(Pos cur, Pos end, const String & fragment, ParsedValue<error_handling, return_type> & parsed_value)
             {
                 RETURN_ERROR_IF_FAILED(checkSpace(cur, end, 6, "mysqlDayOfWeekTextLong requires size >= 6", fragment))
-                String text1(cur, 3);
-                boost::to_lower(text1);
-                auto it = dayOfWeekMap().find(text1);
-                if (it == dayOfWeekMap().end())
+                const DateName * date_name = findDateName(day_of_week_names, cur);
+                if (!date_name)
                     RETURN_ERROR(
                         ErrorCodes::CANNOT_PARSE_DATETIME,
                         "Unable to parse first part of fragment {} from {} because of unknown day of week text: {}",
                         fragment,
                         std::string_view(cur, end - cur),
-                        text1)
+                        toLowerCopyASCII(std::string_view(cur, 3)))
                 cur += 3;
 
-                size_t expected_remaining_size = it->second.first.size();
+                size_t expected_remaining_size = date_name->rest.size();
                 if (cur > end || cur + expected_remaining_size > end) [[unlikely]]
                     RETURN_ERROR(
                         ErrorCodes::CANNOT_PARSE_DATETIME,
-                        "Unable to parse fragment {} from {} because mysqlDayOfWeekTextLong requires the second parg size >= {}",
+                        "Unable to parse fragment {} from {} because mysqlDayOfWeekTextLong requires the second part size >= {}",
                         fragment,
                         std::string_view(cur, end - cur),
                         expected_remaining_size)
-                String text2(cur, expected_remaining_size);
-                boost::to_lower(text2);
-                if (text2 != it->second.first)
+                if (!equalsCaseInsensitive(std::string_view(cur, expected_remaining_size), date_name->rest))
                     RETURN_ERROR(
                         ErrorCodes::CANNOT_PARSE_DATETIME,
                         "Unable to parse second part of fragment {} from {} because of unknown day of week text: {}",
                         fragment,
                         std::string_view(cur, end - cur),
-                        text1 + text2)
+                        toLowerCopyASCII(std::string_view(cur - 3, 3 + expected_remaining_size)))
                 cur += expected_remaining_size;
 
-                RETURN_ERROR_IF_FAILED(parsed_value.setDayOfWeek(it->second.second))
+                RETURN_ERROR_IF_FAILED(parsed_value.setDayOfWeek(date_name->value))
                 return cur;
             }
 
@@ -1468,9 +1468,23 @@ namespace
 
                 Int32 hour = 0;
                 ASSIGN_RESULT_OR_RETURN_ERROR(cur, (readNumber2<Int32, NeedCheckSpace::No>(cur, end, fragment, hour)))
+                if (hour < 0 || hour > 23)
+                    RETURN_ERROR(
+                        ErrorCodes::CANNOT_PARSE_DATETIME,
+                        "Unable to parse fragment {} from {} because the hour of time zone offset not in range [0, 23]: {}",
+                        fragment,
+                        std::string_view(cur, end - cur),
+                        hour)
 
                 Int32 minute = 0;
                 ASSIGN_RESULT_OR_RETURN_ERROR(cur, (readNumber2<Int32, NeedCheckSpace::No>(cur, end, fragment, minute)))
+                if (minute < 0 || minute > 59)
+                    RETURN_ERROR(
+                        ErrorCodes::CANNOT_PARSE_DATETIME,
+                        "Unable to parse fragment {} from {} because the minute of time zone offset not in range [0, 59]: {}",
+                        fragment,
+                        std::string_view(cur, end - cur),
+                        minute)
 
                 parsed_value.has_time_zone_offset = true;
                 parsed_value.time_zone_offset = sign * (hour * 3600 + minute * 60);
@@ -1798,30 +1812,20 @@ namespace
             {
                 RETURN_ERROR_IF_FAILED(checkSpace(cur, end, 3, "jodaDayOfWeekText requires size >= 3", fragment))
 
-                String text1(cur, 3);
-                boost::to_lower(text1);
-                auto it = dayOfWeekMap().find(text1);
-                if (it == dayOfWeekMap().end())
+                const DateName * date_name = findDateName(day_of_week_names, cur);
+                if (!date_name)
                     RETURN_ERROR(
                         ErrorCodes::CANNOT_PARSE_DATETIME,
                         "Unable to parse fragment {} from {} because of unknown day of week text: {}",
                         fragment,
                         std::string_view(cur, end - cur),
-                        text1)
+                        toLowerCopyASCII(std::string_view(cur, 3)))
                 cur += 3;
-                RETURN_ERROR_IF_FAILED(parsed_value.setDayOfWeek(it->second.second))
+                RETURN_ERROR_IF_FAILED(parsed_value.setDayOfWeek(date_name->value))
 
-                size_t expected_remaining_size = it->second.first.size();
-                if (cur + expected_remaining_size <= end)
-                {
-                    String text2(cur, expected_remaining_size);
-                    boost::to_lower(text2);
-                    if (text2 == it->second.first)
-                    {
-                        cur += expected_remaining_size;
-                        return cur;
-                    }
-                }
+                size_t expected_remaining_size = date_name->rest.size();
+                if (cur + expected_remaining_size <= end && equalsCaseInsensitive(std::string_view(cur, expected_remaining_size), date_name->rest))
+                    cur += expected_remaining_size;
                 return cur;
             }
 
@@ -1857,30 +1861,20 @@ namespace
             static PosOrError jodaMonthOfYearText(int, Pos cur, Pos end, const String & fragment, ParsedValue<error_handling, return_type> & parsed_value)
             {
                 RETURN_ERROR_IF_FAILED(checkSpace(cur, end, 3, "jodaMonthOfYearText requires size >= 3", fragment))
-                String text1(cur, 3);
-                boost::to_lower(text1);
-                auto it = monthMap().find(text1);
-                if (it == monthMap().end())
+                const DateName * date_name = findDateName(month_names, cur);
+                if (!date_name)
                     RETURN_ERROR(
                         ErrorCodes::CANNOT_PARSE_DATETIME,
                         "Unable to parse fragment {} from {} because of unknown month of year text: {}",
                         fragment,
                         std::string_view(cur, end - cur),
-                        text1)
+                        toLowerCopyASCII(std::string_view(cur, 3)))
                 cur += 3;
-                RETURN_ERROR_IF_FAILED(parsed_value.setMonth(it->second.second))
+                RETURN_ERROR_IF_FAILED(parsed_value.setMonth(date_name->value))
 
-                size_t expected_remaining_size = it->second.first.size();
-                if (cur + expected_remaining_size <= end)
-                {
-                    String text2(cur, expected_remaining_size);
-                    boost::to_lower(text2);
-                    if (text2 == it->second.first)
-                    {
-                        cur += expected_remaining_size;
-                        return cur;
-                    }
-                }
+                size_t expected_remaining_size = date_name->rest.size();
+                if (cur + expected_remaining_size <= end && equalsCaseInsensitive(std::string_view(cur, expected_remaining_size), date_name->rest))
+                    cur += expected_remaining_size;
                 return cur;
             }
 
@@ -1977,9 +1971,17 @@ namespace
             static PosOrError jodaTimezone(size_t, Pos cur, Pos end, const String &, ParsedValue<error_handling, return_type> & parsed_value)
             {
                 std::string_view read_time_zone{cur, end};
-                const DateLUTImpl & date_time_zone = DateLUT::instance(read_time_zone);
+                if (read_time_zone.empty())
+                    RETURN_ERROR(ErrorCodes::CANNOT_PARSE_DATETIME, "Expected a time zone name for Joda pattern 'z'")
+
+                const DateLUTImpl * date_time_zone = DateLUT::tryInstance(read_time_zone);
+                if (!date_time_zone)
+                    RETURN_ERROR(
+                        ErrorCodes::BAD_ARGUMENTS,
+                        "Unable to parse date time because time zone {} is not supported. Use a name from `system.time_zones`",
+                        read_time_zone)
                 const bool has_offset_before_time_zone = parsed_value.has_time_zone_offset;
-                const auto result = parsed_value.buildDateTime(date_time_zone);
+                const auto result = parsed_value.buildDateTime(*date_time_zone);
                 if (result.has_value())
                 {
                     /// An offset parsed before the time zone name selects the instant, for example one of the two occurrences
@@ -1987,7 +1989,7 @@ namespace
                     /// keep the offset that `buildDateTime` resolved for the local time: the offset at the resulting instant
                     /// differs from it for a local time that does not exist.
                     if (has_offset_before_time_zone)
-                        parsed_value.time_zone_offset = date_time_zone.timezoneOffset(*result);
+                        parsed_value.time_zone_offset = date_time_zone->timezoneOffset(*result);
                     parsed_value.has_time_zone_offset = true;
                     return end;
                 }

@@ -1270,7 +1270,8 @@ template <typename JSONParser>
 class Time64Node : public JSONExtractTreeNode<JSONParser>
 {
 public:
-    explicit Time64Node(const DataTypeTime64 & time64_type) : scale(time64_type.getScale())
+    explicit Time64Node(const DataTypeTime64 & time64_type)
+        : scale(time64_type.getScale()), max_ticks(maxTicksForTime64(time64_type.getScaleMultiplier().value))
     {
     }
 
@@ -1327,6 +1328,12 @@ public:
                     error = fmt::format("cannot read Time64 value from JSON element: {}", jsonElementToStringForError<JSONParser>(element, format_settings));
                     return false;
             }
+
+            if (value.value < -max_ticks || value.value > max_ticks)
+            {
+                error = fmt::format("value {} is out of bounds of type Time64", jsonElementToStringForError<JSONParser>(element, format_settings));
+                return false;
+            }
         }
 
         assert_cast<ColumnTime64 &>(column).insert(value);
@@ -1346,6 +1353,7 @@ public:
 
 private:
     UInt32 scale;
+    Int64 max_ticks;
 };
 
 template <typename JSONParser, typename Type>
@@ -2510,10 +2518,7 @@ public:
         }
 
         for (auto & [_, dynamic_column] : column_object.getDynamicPathsPtrs())
-        {
-            if (dynamic_column->size() == prev_size)
-                dynamic_column->insertDefault();
-        }
+            dynamic_column->insertDefaultIfSizeIs(prev_size);
 
         return true;
     }
@@ -2743,7 +2748,7 @@ private:
         if (!is_root)
             path += '.';
         if (insert_settings.escape_dots_in_json_keys)
-            path += escapeDotInJSONKey(String(key));
+            escapeDotInJSONKey(path, key);
         else
             path += key;
         return parent_size;
@@ -2756,7 +2761,7 @@ private:
         if (!is_root)
             path.append(".");
         if (insert_settings.escape_dots_in_json_keys)
-            path += escapeDotInJSONKey(String(key));
+            escapeDotInJSONKey(path, key);
         else
             path += key;
         return path;

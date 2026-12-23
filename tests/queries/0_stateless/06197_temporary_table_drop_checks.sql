@@ -17,3 +17,11 @@ SELECT count() FROM system.tables WHERE database = '' AND is_temporary AND name 
 CREATE TEMPORARY VIEW v_06197 AS SELECT 1;
 DROP TEMPORARY VIEW v_06197;
 SELECT count() FROM system.tables WHERE database = '' AND is_temporary AND name = 'v_06197';
+
+-- An engine that does not report the number of rows of a nonempty table is not truncated either.
+CREATE TEMPORARY TABLE l_06197 (id UInt32) ENGINE = TinyLog;
+INSERT INTO l_06197 VALUES (1);
+TRUNCATE TEMPORARY TABLE IF EMPTY l_06197; -- { serverError TABLE_NOT_EMPTY }
+TRUNCATE TABLE IF EMPTY l_06197; -- { serverError TABLE_NOT_EMPTY }
+SELECT count() FROM l_06197;
+DROP TEMPORARY TABLE l_06197;
