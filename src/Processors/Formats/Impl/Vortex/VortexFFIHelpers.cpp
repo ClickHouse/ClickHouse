@@ -45,11 +45,6 @@ void VortexExpressionDeleter::operator()(FFI_VortexExpression * expression) cons
     vortex_ffi_expr_free(expression);
 }
 
-void VortexFooterDeleter::operator()(FFI_VortexFooter * footer) const
-{
-    vortex_ffi_footer_free(footer);
-}
-
 /// An exception escaping into Rust would unwind across the FFI boundary, so the callback catches
 /// everything and reports failure with its return value.
 extern "C" int32_t vortexFFIReadCallback(void * context, uint64_t offset, uint64_t length, uint8_t * out);
@@ -202,8 +197,7 @@ FFI_VortexReader * openVortexReader(
     VortexReadContext & read_context,
     std::shared_ptr<const ArrowIPC::ArrowSchema> & file_schema,
     size_t io_threads,
-    bool is_remote_fs,
-    const FFI_VortexFooter * footer)
+    bool is_remote_fs)
 {
     file = VortexFile::open(in, format_settings, is_stopped);
     if (is_stopped)
@@ -211,9 +205,7 @@ FFI_VortexReader * openVortexReader(
 
     read_context.file = file.get();
 
-    FFI_VortexReaderOptions options = makeReaderOptions(*file, io_threads, is_remote_fs);
-    options.footer = footer;
-
+    const FFI_VortexReaderOptions options = makeReaderOptions(*file, io_threads, is_remote_fs);
     char * error = nullptr;
     auto * reader
         = vortex_ffi_reader_open(runtime, &read_context, vortexFFIReadCallback, static_cast<uint64_t>(file->size()), &options, &error);
