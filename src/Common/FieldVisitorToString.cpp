@@ -206,20 +206,7 @@ String FieldVisitorToString::operator() (const Object & x) const
 
 String convertObjectToString(const Object & object)
 {
-    WriteBufferFromOwnString wb;
-
-    wb << '{';
-    for (auto it = object.begin(); it != object.end(); ++it)
-    {
-        if (it != object.begin())
-            wb << ", ";
-
-        writeDoubleQuoted(it->first, wb);
-        wb << ": " << applyVisitor(FieldVisitorToJSONElement(), it->second);
-    }
-    wb << '}';
-
-    return wb.str();
+    return FieldVisitorToJSONElement{}(object);
 }
 
 }
