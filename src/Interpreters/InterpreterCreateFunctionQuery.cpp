@@ -403,12 +403,12 @@ std::optional<BlockIO> tryExecute(const ASTPtr & query_ptr, ContextMutablePtr cu
     {
         if constexpr (std::is_same_v<ASTCreateWasmFunctionQuery, T>)
         {
-            /// Validate the signature on the initiator before the `ON CLUSTER` dispatch below,
+            /// Validate the signature types on the initiator before the `ON CLUSTER` dispatch below,
             /// mirroring `tryExecuteWithDriver`. Without `ON CLUSTER` the same validation happens
             /// in `UserDefinedWebAssemblyFunctionFactory::prepareFunction`. In particular, this
             /// rejects tuple-element `DEFAULT` expressions, which are allowed only in column
             /// declarations, before the query is fanned out to (possibly older) workers.
-            create_function_query->validateAndGetDefinition();
+            DriverUtils::validateSignatureTypes(create_function_query->getArguments(), create_function_query->getReturnType());
         }
 
         if (current_context->getUserDefinedSQLObjectsStorage().isReplicated())
