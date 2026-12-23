@@ -143,38 +143,31 @@ SGRSequence matchSGRSequence(const UInt8 * data, size_t size, size_t & sequence_
 /// A complete SGR sequence has zero width; any other `ESC` is a control of zero width, and the bytes after it are text.
 /// `prefix` is used to compute the `\t` width which extends the string before
 /// and include `\t` to the nearest longer length with multiple of eight.
-size_t computeWidth(const UInt8 * data, size_t size, size_t prefix = 0) noexcept;
+size_t computeWidth(const UInt8 * data, size_t size, size_t prefix = 0);
 
 /// The number of terminal columns that one code point takes, as `computeWidth` counts it:
 /// zero for a combining or a non-printable one, two for a wide one (CJK, most emoji).
-size_t codePointWidth(UInt32 code_point) noexcept;
+size_t codePointWidth(UInt32 code_point);
 
 /// Whether a terminal draws a glyph of its own for the code point: it takes columns, and it is not a private use one,
 /// whose glyph depends on the font.
-bool isVisibleCodePoint(UInt32 code_point) noexcept;
+bool isVisibleCodePoint(UInt32 code_point);
 
 
-/** Calculate the maximum number of bytes, so that substring of this size fits in 'limit' width.
-  *
-  * For example, we have string "x你好", it has 3 code points and visible width of 5 and byte size of 7.
-
-  * Suppose we have limit = 3.
-  * Then we have to return 4 as maximum number of bytes
-  *  and the truncated string will be "x你": two code points, visible width 3, byte size 4.
-  *
-  * The same result will be for limit 4, because the last character would not fit.
-  *
-  * The result never ends inside a character (see `computeCharacterSize`).
-  */
-size_t computeBytesBeforeWidth(const UInt8 * data, size_t size, size_t prefix, size_t limit) noexcept;
+/// The maximum number of bytes of a prefix of `data` that fits in `limit` columns. It never ends inside a character
+/// (see `computeCharacterSize`).
+///
+/// For example, "x你好" has 3 code points, a width of 5 and 7 bytes. For limit 3, the result is 4: "x你", two code
+/// points of width 3. For limit 4 it is 4 too, because the next character does not fit.
+size_t computeBytesBeforeWidth(const UInt8 * data, size_t size, size_t prefix, size_t limit);
 
 /// The size in bytes of the first character of `data` as `computeWidth` counts it: an emoji sequence, a letter with its
 /// combining marks, a flag. 0 for an empty `data`.
-size_t computeCharacterSize(const UInt8 * data, size_t size) noexcept;
+size_t computeCharacterSize(const UInt8 * data, size_t size);
 
 /// The size in bytes of the shortest prefix of whole characters that is at least `limit` wide, or `size` if all of
 /// `data` is narrower: like `computeBytesBeforeWidth`, but keeps a wide character that crosses the limit.
-size_t computeBytesToWidth(const UInt8 * data, size_t size, size_t prefix, size_t limit) noexcept;
+size_t computeBytesToWidth(const UInt8 * data, size_t size, size_t prefix, size_t limit);
 
 /// Calls `callback(character, width)` for each character of `text` (see `computeCharacterSize`).
 template <typename Callback>

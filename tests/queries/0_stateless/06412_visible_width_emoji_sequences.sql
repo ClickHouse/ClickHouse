@@ -36,7 +36,10 @@ INSERT INTO strings VALUES
     (28, '2764', '❤'),
     (29, '231A FE0E', '⌚︎'),
     (30, '31 20E3', '1⃣'),
-    (31, '1F1FA 1F1F8 1F1F7 1F1FA 1F1F8', '🇺🇸🇷🇺🇸');
+    (31, '1F1FA 1F1F8 1F1F7 1F1FA 1F1F8', '🇺🇸🇷🇺🇸'),
+    (32, '1F469 200D 200D 1F4BB', '👩‍‍💻'),
+    (33, '1F600 93E 200D 1F600', '😀ा‍😀'),
+    (34, '1F1E6 308 1F1E6', '🇦̈🇦');
 
 SELECT n, name, lengthUTF8(s) = length(splitByChar(' ', name)) AS code_points, visibleWidth(s) FROM strings ORDER BY n;
 
@@ -47,6 +50,9 @@ SELECT
     countIf(visibleWidth(s) != visibleWidth(toFixedString(s, 64)))
 FROM strings;
 
+-- A color change inside an emoji does not change its width.
+SELECT visibleWidth(concat('❤', '\x1b[31m', unhex('EFB88F'), '\x1b[0m'));
+
 -- Alignment, and a value cut to 3 columns: `❤️1️⃣` keeps `❤️` whole and drops the keycap whole.
 SELECT * FROM values('s String', ('🤦🏼‍♂️🤦🏼‍♂️'), ('abcd'), ('❤️1️⃣')) FORMAT PrettyCompactMonoBlock;
 SELECT * FROM values('s String', ('🤦🏼‍♂️🤦🏼‍♂️'), ('abcd'), ('❤️1️⃣')) FORMAT PrettyCompactMonoBlock SETTINGS output_format_pretty_max_value_width = 3;
@@ -54,6 +60,9 @@ SELECT * FROM values('s String', ('🤦🏼‍♂️🤦🏼‍♂️'), ('abcd'
 SELECT * FROM values('s String', ('🤦🏼‍♂️🤦🏼‍♂️'), ('abcd'), ('❤️1️⃣')) FORMAT PrettyCompactMonoBlock SETTINGS output_format_pretty_max_value_width = 3, output_format_pretty_multiline_fields = 0;
 SELECT repeat('👨‍👩‍👧‍👦', 8) AS s, 1 AS x FORMAT PrettyCompactMonoBlock SETTINGS output_format_pretty_max_value_width = 10;
 SELECT repeat('👨‍👩‍👧‍👦', 8) AS s, 1 AS x FORMAT PrettyCompactMonoBlock SETTINGS output_format_pretty_max_value_width = 10, output_format_pretty_multiline_fields = 0;
+-- A single-line value is cut to `output_format_pretty_max_value_width` when the column is padded to fewer columns.
+SELECT repeat('👍🏽', 5) AS s, 1 AS x FORMAT PrettyCompactMonoBlock SETTINGS output_format_pretty_max_column_pad_width = 3, output_format_pretty_max_value_width = 4, output_format_pretty_multiline_fields = 0;
+SELECT repeat('a', 200) AS s, 1 AS x FORMAT PrettyCompactMonoBlock SETTINGS output_format_pretty_max_column_pad_width = 3, output_format_pretty_max_value_width = 20, output_format_pretty_multiline_fields = 0;
 -- The same in a later line of a value with many lines: the lines are measured separately.
 SELECT concat('abcd\n', repeat('👨‍👩‍👧‍👦', 8)) AS s, 1 AS x FORMAT PrettyCompactMonoBlock SETTINGS output_format_pretty_max_value_width = 10;
 

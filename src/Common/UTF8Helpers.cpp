@@ -1,5 +1,6 @@
 #include <Common/UTF8Helpers.h>
 #include <Common/Exception.h>
+#include <Common/ServerOwnedMemory.h>
 #include <Common/StringUtils.h>
 #include <Poco/UTF8Encoding.h>
 
@@ -23,6 +24,7 @@ namespace DB
 
 namespace ErrorCodes
 {
+    extern const int CANNOT_ALLOCATE_MEMORY;
     extern const int LOGICAL_ERROR;
 }
 
@@ -103,6 +105,7 @@ struct CodePointProperties
     static constexpr UInt8 EMOJI_MODIFIER = 16;     /// A skin tone.
     static constexpr UInt8 REGIONAL_INDICATOR = 32; /// A half of a flag.
     static constexpr UInt8 PRIVATE_USE = 64;
+    static constexpr UInt8 SPACING_MARK = 128;      /// Extends a character, but not a pictograph that a joiner joins.
 
     UInt8 bits = 0;
 
@@ -127,7 +130,7 @@ UInt8 computeProperties(UChar32 code_point)
         bits = 0;
     else if (category == U_NON_SPACING_MARK || category == U_ENCLOSING_MARK || category == U_COMBINING_SPACING_MARK
         || hangul == U_HST_VOWEL_JAMO || hangul == U_HST_TRAILING_JAMO)
-        bits = CodePointProperties::EXTENDS;
+        bits = CodePointProperties::EXTENDS | (category == U_COMBINING_SPACING_MARK ? CodePointProperties::SPACING_MARK : 0);
     else if (east_asian_width == U_EA_WIDE || east_asian_width == U_EA_FULLWIDTH)
         bits = 2;
     else if (category == U_UNASSIGNED)
@@ -167,13 +170,20 @@ const UCPTrie * buildPropertiesTrie()
     const UCPTrie * trie = umutablecptrie_buildImmutable(builder, UCPTRIE_TYPE_FAST, UCPTRIE_VALUE_BITS_8, &status);
     umutablecptrie_close(builder);
     if (U_FAILURE(status))
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot build the table of the widths of code points: {}", u_errorName(status));
+        throw Exception(
+            status == U_MEMORY_ALLOCATION_ERROR ? ErrorCodes::CANNOT_ALLOCATE_MEMORY : ErrorCodes::LOGICAL_ERROR,
+            "Cannot build the table of the widths of code points: {}", u_errorName(status));
     return trie;
 }
 
 CodePointProperties getProperties(UInt32 code_point)
 {
-    static const UCPTrie * const trie = buildPropertiesTrie();
+    static const UCPTrie * const trie = []
+    {
+        /// Lives as long as the process, not the query that first needs it.
+        ServerOwnedMemoryScope not_charged_to_the_query;
+        return buildPropertiesTrie();
+    }();
     return {UCPTRIE_FAST_GET(trie, UCPTRIE_8, static_cast<UChar32>(code_point))};
 }
 
@@ -202,7 +212,11 @@ struct CharacterJoiner
     CodePointProperties first;
     bool first_is_keycap_base = false;
     size_t character_width = 0;
+    /// The last code point is a pictograph or extends one (UAX #29 GB11), so a joiner after it joins the next pictograph.
+    bool after_pictograph = false;
     bool after_joiner = false;
+    /// The character is one regional indicator, which pairs with a regional indicator right after it.
+    bool lone_regional_indicator = false;
 
     /// The columns that a code point adds to the current character, or `std::nullopt` if it starts a new one.
     ALWAYS_INLINE std::optional<size_t> join(UInt32 code_point, CodePointProperties properties)
@@ -220,7 +234,9 @@ struct CharacterJoiner
         first = properties;
         first_is_keycap_base = isKeycapBase(code_point);
         character_width = properties.width();
+        after_pictograph = properties.has(CodePointProperties::PICTOGRAPHIC);
         after_joiner = false;
+        lone_regional_indicator = properties.has(CodePointProperties::REGIONAL_INDICATOR);
         return std::nullopt;
     }
 
@@ -235,12 +251,13 @@ private:
     std::optional<size_t> joinSlow(UInt32 code_point, CodePointProperties properties)
     {
         const bool joined = std::exchange(after_joiner, false);
+        const bool pairs = std::exchange(lone_regional_indicator, false);
         if (character_width == 0)
             return start(code_point, properties);
 
         if (code_point == zero_width_joiner)
         {
-            after_joiner = true;
+            after_joiner = std::exchange(after_pictograph, false);
             return 0;
         }
 
@@ -249,6 +266,8 @@ private:
             /// A control or a format character, e.g. ZERO WIDTH SPACE, is not a part of a character.
             if (!properties.has(CodePointProperties::EXTENDS))
                 return start(code_point, properties);
+            if (properties.has(CodePointProperties::SPACING_MARK))
+                after_pictograph = false;
             /// An emoji that is narrow as text is wide as an emoji.
             if (code_point == variation_selector_16 && character_width == 1
                 && (first.has(CodePointProperties::PICTOGRAPHIC) || first_is_keycap_base))
@@ -259,15 +278,18 @@ private:
         /// A regional indicator has the width 1, and a pair of them is a flag.
         if (properties.has(CodePointProperties::REGIONAL_INDICATOR))
         {
-            if (character_width == 1 && first.has(CodePointProperties::REGIONAL_INDICATOR))
+            if (pairs)
                 return widen(2);
             return start(code_point, properties);
         }
 
-        const bool continues = properties.has(CodePointProperties::EMOJI_MODIFIER)
-            || (joined && properties.has(CodePointProperties::PICTOGRAPHIC));
-        if (continues && first.has(CodePointProperties::PICTOGRAPHIC))
+        if (properties.has(CodePointProperties::EMOJI_MODIFIER) && after_pictograph)
             return widen(properties.width());
+        if (joined && properties.has(CodePointProperties::PICTOGRAPHIC))
+        {
+            after_pictograph = true;
+            return widen(properties.width());
+        }
         return start(code_point, properties);
     }
 };
@@ -294,7 +316,7 @@ ALWAYS_INLINE UInt32 nonPrintableASCIIMask(const UInt8 * data)
 }
 
 template <ComputeWidthMode mode>
-size_t computeWidthImpl(const UInt8 * data, size_t size, size_t prefix, size_t limit) noexcept
+size_t computeWidthImpl(const UInt8 * data, size_t size, size_t prefix, size_t limit)
 {
     UTF8Decoder decoder;
     CharacterJoiner joiner;
@@ -380,7 +402,8 @@ size_t computeWidthImpl(const UInt8 * data, size_t size, size_t prefix, size_t l
                     std::optional<size_t> added;
                     if (decoder.codepoint == '\x1b' && matchSGRSequence(data + i, size - i, sgr_size) == SGRSequence::Complete)
                     {
-                        added = joiner.join(decoder.codepoint, {});
+                        /// A color change does not end a character.
+                        added = 0;
                         i += sgr_size - 1;
                     }
                     else if (decoder.codepoint == '\t')
@@ -445,33 +468,33 @@ SGRSequence matchSGRSequence(const UInt8 * data, size_t size, size_t & sequence_
     return size < max_sgr_sequence_size ? SGRSequence::Incomplete : SGRSequence::None;
 }
 
-size_t computeWidth(const UInt8 * data, size_t size, size_t prefix) noexcept
+size_t computeWidth(const UInt8 * data, size_t size, size_t prefix)
 {
     return computeWidthImpl<Width>(data, size, prefix, 0);
 }
 
-size_t codePointWidth(UInt32 code_point) noexcept
+size_t codePointWidth(UInt32 code_point)
 {
     return getProperties(code_point).width();
 }
 
-bool isVisibleCodePoint(UInt32 code_point) noexcept
+bool isVisibleCodePoint(UInt32 code_point)
 {
     const auto properties = getProperties(code_point);
     return properties.width() != 0 && !properties.has(CodePointProperties::PRIVATE_USE);
 }
 
-size_t computeBytesBeforeWidth(const UInt8 * data, size_t size, size_t prefix, size_t limit) noexcept
+size_t computeBytesBeforeWidth(const UInt8 * data, size_t size, size_t prefix, size_t limit)
 {
     return computeWidthImpl<BytesBeforeLimit>(data, size, prefix, limit);
 }
 
-size_t computeCharacterSize(const UInt8 * data, size_t size) noexcept
+size_t computeCharacterSize(const UInt8 * data, size_t size)
 {
     return computeWidthImpl<CharacterSize>(data, size, 0, 0);
 }
 
-size_t computeBytesToWidth(const UInt8 * data, size_t size, size_t prefix, size_t limit) noexcept
+size_t computeBytesToWidth(const UInt8 * data, size_t size, size_t prefix, size_t limit)
 {
     size_t bytes = computeBytesBeforeWidth(data, size, prefix, limit);
     if (bytes < size && computeWidth(data, bytes, prefix) < limit)

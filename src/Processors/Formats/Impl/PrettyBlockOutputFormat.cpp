@@ -260,22 +260,23 @@ void PrettyBlockOutputFormat::calculateWidths(
                 size_t max_byte_size = std::min<UInt64>(effective_value_width_limit, std::numeric_limits<size_t>::max() / 4) * 4;
                 if (serialized_value.size() > max_byte_size)
                 {
-                    /// An emoji sequence takes more than 4 bytes per column: keep the first character beyond the limit too,
-                    /// counting the columns of the line that the cut falls into, as each line is measured on its own.
+                    /// An emoji sequence takes more than 4 bytes per column: measure the line that the cut falls into, as
+                    /// each line is measured on its own, one column beyond the limit. A single-line value is cut by the width
+                    /// measured here, so it is measured beyond `max_value_width` too.
                     const char * begin = serialized_value.data();
                     const char * end = begin + serialized_value.size();
                     const char * line_begin = begin;
-                    const char * line_end = end;
                     if (split_by_lines)
-                    {
                         if (const char * last_nl = find_last_symbols_or_null<'\n'>(begin, begin + max_byte_size))
                             line_begin = last_nl + 1;
-                        line_end = find_first_symbols<'\n'>(line_begin, end);
-                    }
-                    const auto * line = reinterpret_cast<const UInt8 *>(line_begin);
-                    const size_t line_size = line_end - line_begin;
-                    /// One column beyond the limit, so that a line that is cut still measures wider than the limit.
-                    size_t keep = UTF8::computeBytesToWidth(line, line_size, prefix, effective_value_width_limit + 1);
+                    const size_t probe_width = split_by_lines
+                        ? effective_value_width_limit
+                        : std::max<size_t>(value_width_limit, effective_value_width_limit);
+                    size_t keep = UTF8::computeBytesToWidth(
+                        reinterpret_cast<const UInt8 *>(line_begin), end - line_begin, prefix,
+                        probe_width + (probe_width < std::numeric_limits<size_t>::max()));
+                    if (split_by_lines)
+                        keep = find_first_symbols<'\n'>(line_begin, line_begin + keep) - line_begin;
                     serialized_value.resize(std::max(max_byte_size, line_begin - begin + keep));
                 }
             }
