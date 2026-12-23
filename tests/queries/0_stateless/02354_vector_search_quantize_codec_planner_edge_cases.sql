@@ -1,6 +1,4 @@
 -- Tags: no-parallel-replicas
--- (the two-stage codes rewrite is deliberately disabled under parallel replicas, so the plan-shape assertions below
---  cannot hold there.)
 -- Edge cases of the two-stage `Quantized(...)` planner rewrite: it must not corrupt or fail queries that select the
 -- companion subcolumn, or that already contain a column named like the rewrite's internal sort key. In those cases the
 -- rewrite either preserves the needed column or bails out to the exact path (the exact full-precision result is always

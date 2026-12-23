@@ -2,6 +2,7 @@ import pytest
 
 from helpers.cluster import ClickHouseCluster
 from helpers.database_disk import get_database_disk_name
+from helpers.test_tools import assert_eq_with_retry
 
 cluster = ClickHouseCluster(__file__)
 node = cluster.add_instance(
@@ -9,6 +10,8 @@ node = cluster.add_instance(
     main_configs=["configs/config.xml"],
     stay_alive=True,
 )
+
+FAILPOINT = "database_replicated_pause_after_snapshot_identity_check"
 
 
 @pytest.fixture(scope="module")
@@ -61,18 +64,36 @@ def test_recovery_time_metric(start_cluster):
         user="root",
     )
 
-    node.restart_clickhouse()
-
-    ret = int(
-        node.query(
-            """
-            SELECT recovery_time
-            FROM system.clusters
-            WHERE cluster = 'rdb'
-            """
-        ).strip()
+    # The failpoint parks the recovery, so the metric is read while it runs.
+    node.replace_in_config(
+        "/etc/clickhouse-server/config.d/config.xml",
+        f"<{FAILPOINT}>false</{FAILPOINT}>",
+        f"<{FAILPOINT}>true</{FAILPOINT}>",
     )
-    assert ret > 0
+    try:
+        node.restart_clickhouse()
+        node.query(f"SYSTEM WAIT FAILPOINT {FAILPOINT} PAUSE", timeout=60)
+        assert_eq_with_retry(
+            node,
+            "SELECT recovery_time > 0 FROM system.clusters WHERE cluster = 'rdb'",
+            "1",
+        )
+    finally:
+        node.replace_in_config(
+            "/etc/clickhouse-server/config.d/config.xml",
+            f"<{FAILPOINT}>true</{FAILPOINT}>",
+            f"<{FAILPOINT}>false</{FAILPOINT}>",
+        )
+        node.query(f"SYSTEM DISABLE FAILPOINT {FAILPOINT}")
+
+    assert_eq_with_retry(
+        node,
+        "SELECT is_active IS NOT NULL AND recovery_time IS NULL FROM system.clusters WHERE cluster = 'rdb'",
+        "1",
+        retry_count=60,
+        sleep_time=0.5,
+    )
+    assert node.query("EXISTS TABLE rdb.t").strip() == "1"
 
     node.query(
         """
