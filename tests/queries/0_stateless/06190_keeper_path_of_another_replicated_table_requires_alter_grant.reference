@@ -1,0 +1,24 @@
+--- the root node of the path has the name of the table
+ReplicatedMergeTree
+database: default
+table: victim
+
+--- the path of another table
+(ACCESS_DENIED)
+(ACCESS_DENIED)
+--- a path inside the path of another table, and a path that has other paths inside
+(BAD_ARGUMENTS)
+(BAD_ARGUMENTS)
+--- a path that nothing uses
+--- parts are fetched from the path of another table
+(ACCESS_DENIED)
+0
+--- a host of an ON CLUSTER query does not know the user
+an object with another name uses this path
+--- with the grant on the table that uses the path
+1
+1	hidden
+(ACCESS_DENIED)
+--- a table with the name that a replica of another host has is one more replica of the table
+(ACCESS_DENIED)
+1	hidden

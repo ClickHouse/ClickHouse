@@ -1,0 +1,7 @@
+--- the replica loses its node in Keeper, and the root node has the name of the table that has created the path
+0
+1
+--- the table has no name in Keeper, so the grant on its name is not for its path
+(ACCESS_DENIED)
+--- and the grant on the name that it had is not either, after the table is renamed
+(ACCESS_DENIED)

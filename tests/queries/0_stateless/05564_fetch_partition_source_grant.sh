@@ -114,7 +114,11 @@ GRANT SHOW TABLES ON $CLICKHOUSE_DATABASE.src_r2 TO $user;
 check_access "$user" "ALTER TABLE dst FETCH PARTITION 1 FROM '$zk/src'"
 
 echo "-- allowed once all of them are readable"
+# The test configuration enables `access_control_improvements.keeper_path_of_another_object_requires_alter_grant`,
+# with which the path of a table with another name also requires `ALTER TABLE` on that table.
 $CLICKHOUSE_CLIENT -q "GRANT SELECT ON $CLICKHOUSE_DATABASE.src_r2 TO $user"
+$CLICKHOUSE_CLIENT -q "GRANT ALTER TABLE ON $CLICKHOUSE_DATABASE.src TO $user"
+$CLICKHOUSE_CLIENT -q "GRANT ALTER TABLE ON $CLICKHOUSE_DATABASE.src_r2 TO $user"
 check_access "$user" "ALTER TABLE dst FETCH PARTITION 1 FROM '$zk/src'"
 check_access "$user" "ALTER TABLE dst FETCH PART '$part' FROM '$zk/src'"
 check_access "$user" "ALTER TABLE dst ATTACH PARTITION 1"
@@ -140,6 +144,7 @@ SELECT engine FROM system.tables WHERE database = '$CLICKHOUSE_DATABASE_1' AND n
 $CLICKHOUSE_CLIENT -q "GRANT SHOW TABLES ON $CLICKHOUSE_DATABASE_1.lsrc TO $user"
 check_access "$user" "ALTER TABLE dst FETCH PARTITION 1 FROM '$zk/lsrc'"
 $CLICKHOUSE_CLIENT -q "GRANT SELECT ON $CLICKHOUSE_DATABASE_1.lsrc TO $user"
+$CLICKHOUSE_CLIENT -q "GRANT ALTER TABLE ON $CLICKHOUSE_DATABASE_1.lsrc TO $user"
 $CLICKHOUSE_CLIENT --user "$user" --password "password" -q "ALTER TABLE dst FETCH PARTITION 1 FROM '$zk/lsrc'" 2>&1 | grep -o -m1 "NO_ACTIVE_REPLICAS\|ACCESS_DENIED"
 $CLICKHOUSE_CLIENT -q "SELECT engine FROM system.tables WHERE database = '$CLICKHOUSE_DATABASE_1' AND name = 'lsrc'"
 

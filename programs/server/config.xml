@@ -927,6 +927,13 @@
              By default this setting is true. -->
         <throw_on_ambiguous_user_or_role_names>true</throw_on_ambiguous_user_or_role_names>
 
+        <!-- A replicated table, a Replicated database and a KeeperMap table keep their state under a path in Keeper,
+             and every object that is defined with this path works with the same state. By default, for backward
+             compatibility, a user who may create such an object may define it with the path of any other object.
+             If it's set to true, a path that another object uses requires the ALTER grant on that object,
+             and a path inside the path of another object, or around it, is refused. -->
+        <keeper_path_of_another_object_requires_alter_grant>false</keeper_path_of_another_object_requires_alter_grant>
+
         <!-- Number of seconds since last access a role is stored in the Role Cache -->
         <role_cache_expiration_time_seconds>600</role_cache_expiration_time_seconds>
 

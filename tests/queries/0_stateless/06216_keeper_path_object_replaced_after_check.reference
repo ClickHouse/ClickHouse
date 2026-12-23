@@ -1,0 +1,48 @@
+--- a replica of a table that is dropped after the check, with another table created at its path
+(UNFINISHED)
+r1
+0
+the same query once more:
+(ACCESS_DENIED)
+the table created at the path has other columns, and the error does not tell them:
+(UNFINISHED)
+0
+--- the parts of a table that is dropped after the check, with another table created at its path
+(UNFINISHED)
+0
+one part:
+(UNFINISHED)
+0
+a part that the table created at the path does not have:
+(UNFINISHED)
+--- a table that stays is fetched from
+1
+--- a KeeperMap table over a table that is dropped after the check, with another table created at its path
+(ACCESS_DENIED)
+1
+0
+the table created at the path has another definition, and the error does not tell it:
+(ACCESS_DENIED)
+0
+--- a KeeperMap table over a table that stays, and the names of the tables in Keeper
+copy_map map_that_stays
+--- a replica of a Replicated database that is dropped after the check, with another database created at its path
+(UNFINISHED)
+s1|r1
+0
+--- the first replica of a Replicated database is created by the request that creates the database
+1
+--- a part is moved to another shard in the background, so only by a user who may use the path of every table
+(ACCESS_DENIED)
+the part is moved in the background
+--- a table that stays gets the replica, and the replica gets the name of its table in Keeper
+r1
+r2
+2
+copy
+--- a user who may use the path of every table does not depend on what uses the path
+r1
+r2
+3
+and may move a part to another shard:
+(NO_SUCH_DATA_PART)

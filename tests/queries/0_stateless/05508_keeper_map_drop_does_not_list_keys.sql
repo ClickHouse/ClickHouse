@@ -27,7 +27,9 @@ FROM
 (
     SELECT path, op_num, max(op_num = 'Remove' AND endsWith(path, '/metadata')) OVER (PARTITION BY session_id, xid) AS removes_metadata
     FROM system.zookeeper_log
-    WHERE type = 'Request' AND startsWith(path, prefix)
+    -- Only the paths of the two tables: with `keeper_path_of_another_object_requires_alter_grant` the check of a path
+    -- also asks for the nodes `metadata`, `replicas` and `data` next to the tables, to tell if the path is inside another table.
+    WHERE type = 'Request' AND startsWith(path, prefix || 'keeper_map_drop')
 )
 GROUP BY table_name
 ORDER BY table_name;

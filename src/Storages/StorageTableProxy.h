@@ -18,9 +18,11 @@ namespace DB
 class StorageTableProxy final : public StorageProxy
 {
 public:
-    StorageTableProxy(const StorageID & table_id_, std::function<StoragePtr()> get_nested_, ColumnsDescription cached_columns)
+    StorageTableProxy(
+        const StorageID & table_id_, std::function<StoragePtr()> get_nested_, ColumnsDescription cached_columns, String engine_name_of_definition_)
         : StorageProxy(table_id_)
         , get_nested(std::move(get_nested_))
+        , engine_name_of_definition(std::move(engine_name_of_definition_))
         , log(getLogger("StorageTableProxy (" + table_id_.getFullTableName() + ")"))
     {
         StorageInMemoryMetadata cached_metadata;
@@ -71,6 +73,9 @@ public:
     }
 
     bool isLazyStandIn() const override { return true; }
+
+    /// The engine that the definition of the table has. It tells what the table is without loading it.
+    [[nodiscard]] const String & getEngineNameOfDefinition() const { return engine_name_of_definition; }
 
     StoragePtr getNested() const override
     {
@@ -288,6 +293,7 @@ private:
     /// Serializes `renameInMemory` with the rename of a freshly loaded table to the current name in `getNested`,
     /// so that the loaded table cannot miss a concurrent rename. Taken after `nested_mutex` or a database mutex.
     mutable std::mutex rename_mutex;
+    const String engine_name_of_definition;
     LoggerPtr log;
 };
 

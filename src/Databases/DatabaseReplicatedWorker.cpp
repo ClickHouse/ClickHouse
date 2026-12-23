@@ -379,6 +379,9 @@ void DatabaseReplicatedDDLWorker::initializeReplication()
 
 void DatabaseReplicatedDDLWorker::scheduleTasks(bool reinitialized)
 {
+    /// A rename of the database could not write its name to Keeper.
+    database->repeatWriteOfNameToKeeper();
+
     DDLWorker::scheduleTasks(reinitialized);
     if (need_update_cached_cluster)
     {
