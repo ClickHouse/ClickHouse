@@ -587,9 +587,10 @@ static bool fileDescriptorsReferToSameFile(int lhs_fd, int rhs_fd)
 
 /// Wrapper for write buffer to execute callback before flush.
 /// Used to prevent progress flickering.
-/// The nested buffer is treated as a borrowed reference: this wrapper
-/// neither finalizes nor cancels it, because the nested buffer (e.g. the client's
+/// When constructed with a raw pointer the nested buffer is treated as a borrowed reference:
+/// this wrapper neither finalizes nor cancels it, because the nested buffer (e.g. the client's
 /// persistent `std_out`) is shared and reused across queries.
+/// When constructed with an owning pointer, the nested buffer is finalized or canceled with it.
 class FlushCallbackWriteBuffer : public WriteBufferWithOwnMemoryDecorator
 {
 public:
@@ -615,10 +616,18 @@ public:
         out->next();
     }
 
-    void finalizeImpl() override { next(); }
+    void finalizeImpl() override
+    {
+        next();
+        if (owning_holder)
+            out->finalize();
+    }
 
-    /// Do not propagate cancellation to the nested buffer.
-    void cancelImpl() noexcept override {}
+    void cancelImpl() noexcept override
+    {
+        if (owning_holder)
+            out->cancel();
+    }
 
 private:
     std::function<void()> on_flush_callback;
@@ -1251,26 +1260,28 @@ try
         const bool output_goes_to_terminal = stdout_is_a_tty || !pager.empty()
             || (tty_buf && fileDescriptorsReferToSameFile(stdout_fd, tty_buf->getFD()));
 
+        auto clear_progress_before_output = [this, output_goes_to_terminal]()
+        {
+            /// If results are written INTO OUTFILE, we can avoid clearing progress to avoid flicker.
+            bool output_may_mix_with_progress = output_goes_to_terminal && (!select_into_file || select_into_file_and_stdout);
+
+            if (need_render_progress && tty_buf && output_may_mix_with_progress)
+            {
+                std::unique_lock lock(tty_mutex);
+                progress_indication.clearProgressOutput(*tty_buf, lock);
+            }
+            if (need_render_progress_table && tty_buf && output_may_mix_with_progress)
+            {
+                std::unique_lock lock(tty_mutex);
+                progress_table.clearTableOutput(*tty_buf, lock);
+            }
+        };
+
         /// Use the flush callback wrapper to prevent progress flickering
         std_out_wrapper = std::make_unique<CancellationReportingWriteBuffer<FlushCallbackWriteBuffer>>(
             output_buffer_canceled,
             underlying_buf,
-            [this, output_goes_to_terminal]()
-            {
-                /// If results are written INTO OUTFILE, we can avoid clearing progress to avoid flicker.
-                bool output_may_mix_with_progress = output_goes_to_terminal && (!select_into_file || select_into_file_and_stdout);
-
-                if (need_render_progress && tty_buf && output_may_mix_with_progress)
-                {
-                    std::unique_lock lock(tty_mutex);
-                    progress_indication.clearProgressOutput(*tty_buf, lock);
-                }
-                if (need_render_progress_table && tty_buf && output_may_mix_with_progress)
-                {
-                    std::unique_lock lock(tty_mutex);
-                    progress_table.clearTableOutput(*tty_buf, lock);
-                }
-            }
+            clear_progress_before_output
         );
 
         WriteBuffer * out_buf = std_out_wrapper.get();
@@ -1345,8 +1356,11 @@ try
                 if (query_with_output->isIntoOutfileWithStdout())
                 {
                     select_into_file_and_stdout = true;
-                    out_file_buf = std::make_unique<ForkWriteBuffer>(ForkWriteBuffer::WriteBufferPtrs{std::move(out_file_buf),
-                        std::make_shared<WriteBufferToStdout>(stdout_fd, stdout_is_broken)});
+                    out_file_buf = std::make_unique<ForkWriteBuffer>(ForkWriteBuffer::WriteBufferPtrs{
+                        std::move(out_file_buf),
+                        std::make_shared<FlushCallbackWriteBuffer>(
+                            std::make_unique<WriteBufferToStdout>(stdout_fd, stdout_is_broken),
+                            clear_progress_before_output)});
                 }
 
                 // We are writing to file, so default format is the same as in non-interactive mode.
