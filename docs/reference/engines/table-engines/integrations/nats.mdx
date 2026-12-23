@@ -140,6 +140,13 @@ More specifically you can add your password for the NATS engine:
 </nats>
 ```
 
+Since version 27.1, the `user`, `password`, `token` and `credential_file` of `<nats>` are used only by a table that:
+
+- takes its NATS server from a named collection defined in the server configuration file, and does not change its `nats_url` or `nats_server_list`;
+- sets no credentials of its own.
+
+A table that names its own NATS server sets its own credentials: `nats_username` and `nats_password`, `nats_token`, or `nats_credentials`.
+
 ## Description {#description}
 
 `SELECT` is not particularly useful for reading messages (except for debugging), because each message can be read only once. It is more practical to create real-time threads using [materialized views](/reference/statements/create/view). To do this:
