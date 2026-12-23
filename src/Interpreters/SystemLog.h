@@ -1932,7 +1932,7 @@ private:
     void savingThreadFunction() override;
 
     /// flushImpl can be executed only in saving_thread.
-    void flushImpl(const SystemLogQueueBase::Batch & to_flush, uint64_t to_flush_end);
+    void flushImpl(SystemLogQueueBase::Batch & to_flush, uint64_t to_flush_end);
     MutableASTPtr getCreateTableQuery();
     MutableASTPtr getCreateUnionTableQuery();
 

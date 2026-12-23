@@ -491,7 +491,7 @@ addStatusInfoToQueryLogElement(QueryLogElement & element, const QueryStatusInfo 
     element.thread_ids = info.thread_ids;
     element.peak_threads_usage = info.peak_threads_usage;
     if (info.profile_counters)
-        element.profile_counters = *info.profile_counters;
+        element.profile_counters.emplace(*info.profile_counters);
 
     /// We need to refresh the access info since dependent views might have added extra information, either during
     /// creation of the view (PushingToViews chain) or while executing its internal SELECT
