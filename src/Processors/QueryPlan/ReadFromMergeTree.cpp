@@ -6654,7 +6654,7 @@ bool ReadFromMergeTree::workerIndexAnalysisCanPruneReceivedMarks() const
         || (query_info.row_level_filter && has_set_from_tuple(query_info.row_level_filter->actions));
 }
 
-void ReadFromMergeTree::configureStringGranuleReads(bool use_sampling, const RuntimeFilterLookupPtr & runtime_filter_lookup)
+void ReadFromMergeTree::configureStringGranuleReads(const AnalysisResult & analysis, const RuntimeFilterLookupPtr & runtime_filter_lookup)
 {
     /// Storage can reuse the IDs on disk independently of lazy replication in joins and array functions.
     reader_settings.allow_replicated_strings = true;
@@ -6663,7 +6663,16 @@ void ReadFromMergeTree::configureStringGranuleReads(bool use_sampling, const Run
     /// and policies can change the visible rows or values before the query reads them.
     const bool can_prune = !query_info.isFinal() && !vector_search_parameters && !query_info.row_level_filter
         && !data.hasEnabledMaskingPolicies(context);
-    const bool can_substitute = can_prune && !use_sampling && !reader_settings.read_in_order;
+
+    /// Adjacent primary-key ranges can share a granule. If one layer reads just the first length
+    /// of [3, 5] and another reads the whole granule as [8, 0] before filtering out the first row,
+    /// the sum is 3 instead of 8. Fault injection can also split an unordered read into layers
+    /// later in `spreadMarkRangesAmongStreams`.
+    const auto & settings = context->getSettingsRef();
+    const bool may_filter_by_layer = !analysis.split_parts.borders.empty()
+        || settings[Setting::merge_tree_read_split_ranges_into_intersecting_and_non_intersecting_injection_probability] > 0;
+    const bool can_substitute = can_prune && !analysis.sampling.use_sampling && !reader_settings.read_in_order && !may_filter_by_layer;
+
     /// A `UNIQUE KEY` delete bitmap can hide rows even without a query filter. The granule's
     /// bounds and byte count still include those rows.
     const bool all_rows = can_substitute && !query_info.prewhere_info && !query_info.filter_actions_dag
@@ -6686,7 +6695,7 @@ void ReadFromMergeTree::configureStringGranuleReads(bool use_sampling, const Run
         reader_settings.string_aggregate_bounds = std::move(bounds);
     }
 
-    if (!can_prune || !context->getSettingsRef()[Setting::apply_string_filters_during_scan])
+    if (!can_prune || !settings[Setting::apply_string_filters_during_scan])
     {
         reader_settings.string_size_predicates.reset();
         return;
@@ -7140,7 +7149,7 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
         query_context && (!join_runtime_filters_for_index_analysis.empty() || !join_runtime_filters_for_string_ranges.empty()))
         runtime_filter_lookup = query_context->getRuntimeFilterLookup();
 
-    configureStringGranuleReads(result.sampling.use_sampling, runtime_filter_lookup);
+    configureStringGranuleReads(result, runtime_filter_lookup);
 
     /// Now check if we have to use primary-key or skip indexes for join pruning
     /// A masking policy rewrites columns at read time like a pending mutation, so the on-disk primary index

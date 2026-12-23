@@ -993,7 +993,7 @@ private:
     /// rebuilding the read step, just like the descriptors for primary and skip indexes above.
     RuntimeFilterIndexAnalysisDescriptors join_runtime_filters_for_string_ranges;
     void addJoinRuntimeFilterForStringRanges(const RuntimeFilterIndexAnalysisDescriptor & descriptor);
-    void configureStringGranuleReads(bool use_sampling, const RuntimeFilterLookupPtr & runtime_filter_lookup);
+    void configureStringGranuleReads(const AnalysisResult & analysis, const RuntimeFilterLookupPtr & runtime_filter_lookup);
 
     /// Row policy / prewhere deferred to after FINAL, if needed
     FilterDAGInfoPtr deferred_row_level_filter;
