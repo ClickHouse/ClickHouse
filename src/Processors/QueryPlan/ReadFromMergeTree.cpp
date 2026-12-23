@@ -17,7 +17,7 @@
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/TableFunctionNode.h>
 #include <Core/Names.h>
-#include <Core/ProtocolDefines.h>
+#include <Core/ParallelReplicasProtocolDefines.h>
 #include <Core/ServerSettings.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeLowCardinality.h>
@@ -4208,7 +4208,7 @@ void ReadFromMergeTree::buildIndexes(
     const MergeTreeData & data,
     const RangesInDataParts & parts,
     [[maybe_unused]] const std::optional<VectorSearchParameters> & vector_search_parameters,
-    [[maybe_unused]] const std::optional<TopKFilterInfo> top_k_filter_info,
+    [[maybe_unused]] const std::optional<TopKFilterInfo> & top_k_filter_info,
     const ContextPtr & query_context,
     const SelectQueryInfo & query_info_,
     const StorageMetadataPtr & metadata_snapshot,
