@@ -330,8 +330,6 @@ const UnorderedMapWithMemoryTracking<String, String> & getRenames()
         {"from_iso8601_date", "toDate"},
         {"at_timezone", "toTimeZone"},
         {"from_unixtime_nanos", "fromUnixTimestamp64Nano"},
-        /// DANGER if unmapped: TO_UNIXTIME in ClickHouse is an alias of parseDateTime.
-        {"to_unixtime", "toUnixTimestamp"},
         {"date_parse", "parseDateTime"},
         {"format_datetime", "formatDateTimeInJodaSyntax"},
         {"parse_datetime", "parseDateTimeInJodaSyntax"},
@@ -680,6 +678,32 @@ const UnorderedMapWithMemoryTracking<String, Rewriter> & getRewriters()
             requireArguments(function, arguments, 1, 2, "(unixtime[, zone]) - fixed offsets are not translated");
             function.name = "toDateTime64";
             arguments.insert(arguments.begin() + 1, make_intrusive<ASTLiteral>(UInt64(3)));
+        }},
+        {"to_unixtime", [](ASTPtr & node, ASTFunction & function, ASTs & arguments)
+        {
+            /// DANGER if unmapped: TO_UNIXTIME in ClickHouse is an alias of parseDateTime.
+            requireArguments(function, arguments, 1, 1, "(timestamp)");
+            /// `addSeconds(x, 0)` keeps the precision of a `DateTime64`, but a `Date` after 2106 wraps through the 32-bit `DateTime`.
+            /// A cast to `DateTime64(0)` does not wrap, so when it is exactly 2^32 seconds ahead that is added back. The cast reads
+            /// strings by `cast_string_to_date_time_mode` or gives NULL, so they keep the `addSeconds` result.
+            /// Both work per type inside `Variant` and `Dynamic`.
+            /// The check costs about 3x, so it runs only for types that may hold a `Date`; the type test folds to a constant.
+            ASTPtr seconds = makeFunctionWithArguments(
+                "toFloat64", {makeFunctionWithArguments("addSeconds", {arguments[0], make_intrusive<ASTLiteral>(UInt64(0))})});
+            ASTPtr cast_seconds = makeFunctionWithArguments(
+                "toFloat64",
+                {makeFunctionWithArguments("accurateCastOrNull", {arguments[0], make_intrusive<ASTLiteral>(String("DateTime64(0)"))})});
+            ASTPtr wrap_seconds = make_intrusive<ASTLiteral>(UInt64(1) << 32);
+            ASTPtr wrapped
+                = makeFunctionWithArguments("equals", {makeFunctionWithArguments("minus", {cast_seconds, seconds}), wrap_seconds});
+            ASTPtr may_hold_date = makeFunctionWithArguments(
+                "match",
+                {makeFunctionWithArguments("toTypeName", {arguments[0]}), make_intrusive<ASTLiteral>(String("\\b(Date|Dynamic)\\b"))});
+            node = makeFunctionWithArguments(
+                "if",
+                {may_hold_date,
+                 makeFunctionWithArguments("if", {wrapped, makeFunctionWithArguments("plus", {seconds, wrap_seconds}), seconds}),
+                 seconds});
         }},
         {"from_iso8601_timestamp", [](ASTPtr &, ASTFunction & function, ASTs & arguments)
         {
