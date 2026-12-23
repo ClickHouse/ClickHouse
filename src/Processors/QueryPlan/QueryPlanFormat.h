@@ -83,6 +83,8 @@ struct ExplainFormatSettings
     /// Set when the plan is rendered as part of EXPLAIN ANALYZE: steps can skip parts of their
     /// static description that the analyzed stats replace (e.g. the join estimation block).
     bool inside_explain_analyze = false;
+    /// See `ExplainPlanOptions::snapshot`.
+    bool snapshot = false;
     const PrettyColumnNameMap & pretty_names;
     const PrettyRuntimeFilterNameMap & runtime_filter_names;
 };

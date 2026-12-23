@@ -37,6 +37,7 @@
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/GatherSendStep.h>
 #include <Processors/QueryPlan/IQueryPlanStep.h>
+#include <Processors/QueryPlan/Optimizations/OptimizationSnapshots.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 #include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <Processors/QueryPlan/QueryPlan.h>
@@ -815,6 +816,7 @@ void QueryPlan::explainPlan(
         .compact = options.compact,
         .pretty = options.pretty,
         .inside_explain_analyze = steps_to_stats != nullptr,
+        .snapshot = options.snapshot,
         .pretty_names = plan_pretty_names ? plan_pretty_names->pretty_names : empty_pretty_names.pretty_names,
         .runtime_filter_names = plan_pretty_names ? plan_pretty_names->runtime_filter_names : empty_pretty_names.runtime_filter_names
     };
@@ -826,6 +828,14 @@ void QueryPlan::explainPlan(
         while (options.actions && settings.compact && node->step->getName() == "Expression" && !node->children.empty())
             node = node->children[0];
         return node;
+    };
+
+    /// A snapshot prints no child plans. Asking for them can make a step build them with the filters it has so far, and
+    /// the optimizations after the snapshot would then use these plans. Printing only the plans built already would count
+    /// their building as a change of the plan, which `EXPLAIN` does not show, as it always builds them.
+    const auto get_child_plans = [&](IQueryPlanStep & step)
+    {
+        return options.snapshot ? QueryPlanRawPtrs{} : step.getChildPlans(/*for_explain=*/ true);
     };
 
     DequeWithMemoryTracking<ExplainPlan::Frame> stack;
@@ -862,7 +872,7 @@ void QueryPlan::explainPlan(
         {
             size_t child_idx = frame.next_child;
 
-            bool has_child_plans_below = !frame.node->step->getChildPlans(/*for_explain=*/ true).empty();
+            bool has_child_plans_below = !get_child_plans(*frame.node->step).empty();
             bool is_last = (frame.next_child + 1) == (frame.node->children.size()) && !has_child_plans_below;
             /// Skip the expression steps if we are in the compact mode
             auto * next_node = skip_expressions(frame.node->children[child_idx]);
@@ -875,7 +885,7 @@ void QueryPlan::explainPlan(
         }
         else
         {
-            auto child_plans = frame.node->step->getChildPlans(/*for_explain=*/ true);
+            auto child_plans = get_child_plans(*frame.node->step);
 
             std::string base_prefix;
             if (options.pretty && !child_plans.empty())
@@ -1080,6 +1090,11 @@ bool QueryPlan::tryMoveRootFilterToPrewhere()
 
 void QueryPlan::optimize(const QueryPlanOptimizationSettings & optimization_settings)
 {
+    optimize(optimization_settings, OptimizationSnapshots::none());
+}
+
+void QueryPlan::optimize(const QueryPlanOptimizationSettings & optimization_settings, OptimizationSnapshots & snapshots)
+{
     ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::QueryPlanOptimizeMicroseconds);
 
     QueryPlanOptimizationSettings effective_settings = optimization_settings;
@@ -1091,10 +1106,13 @@ void QueryPlan::optimize(const QueryPlanOptimizationSettings & optimization_sett
     /// it removes redundant sorting steps, but keep underlying expressions,
     /// so "mergeExpressions" optimization handles them afterwards
     if (effective_settings.remove_redundant_sorting)
+    {
         QueryPlanOptimizations::tryRemoveRedundantSorting(root);
+        snapshots.check();
+    }
 
-    QueryPlanOptimizations::optimizeTreeFirstPass(effective_settings, *root, nodes, *this);
-    QueryPlanOptimizations::optimizeTreeSecondPass(effective_settings, *root, nodes, *this);
+    QueryPlanOptimizations::optimizeTreeFirstPass(effective_settings, *root, nodes, *this, snapshots);
+    QueryPlanOptimizations::optimizeTreeSecondPass(effective_settings, *root, nodes, *this, snapshots);
 
     /// Defer set/CTE expansion: a distributed plan builds the sets on the initiator and ships
     /// their values with the worker tasks, so the non-serializable `CreatingSetsStep` expansion
@@ -1112,9 +1130,15 @@ void QueryPlan::optimize(const QueryPlanOptimizationSettings & optimization_sett
     /// in this plan is claimed. `resolveMaterializingCTEs` then only
     /// materializes the CTEs that were not already materialized inplace.
     if (effective_settings.build_sets)
+    {
         QueryPlanOptimizations::addStepsToBuildSets(effective_settings, *this, *root, nodes);
+        snapshots.check();
+    }
     if (effective_settings.materialize_ctes)
+    {
         QueryPlanOptimizations::resolveMaterializingCTEs(effective_settings, *this, *root, nodes);
+        snapshots.check();
+    }
 }
 
 

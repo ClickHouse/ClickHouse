@@ -160,7 +160,7 @@ void tryReadWindowByLayers(QueryPlan::Node & node)
 void optimizeWindowByLayers(QueryPlan::Node & root)
 {
     Stack stack;
-    traverseQueryPlan(stack, root, [](QueryPlan::Node & node) { tryReadWindowByLayers(node); });
+    traverseQueryPlan(stack, root, OptimizationSnapshots::none(), [](QueryPlan::Node & node) { tryReadWindowByLayers(node); });
 }
 
 }
