@@ -184,11 +184,25 @@ static bool mergeMap(const SummingSortedAlgorithm::MapDescription & desc, const 
 
     auto accumulate = [](Array & dst, const Array & src)
     {
+        /// Without value columns an entry only records its key.
+        if (dst.empty())
+            return true;
+
         bool has_non_zero = false;
         size_t size = dst.size();
         for (size_t i = 0; i < size; ++i)
-            if (applyVisitor(FieldVisitorSum(src[i]), dst[i]))
+        {
+            /// NULL adds nothing, as in `sumMap`.
+            if (src[i].isNull())
+                has_non_zero |= !dst[i].isNull();
+            else if (dst[i].isNull())
+            {
+                dst[i] = src[i];
                 has_non_zero = true;
+            }
+            else if (applyVisitor(FieldVisitorSum(src[i]), dst[i]))
+                has_non_zero = true;
+        }
         return has_non_zero;
     };
 
