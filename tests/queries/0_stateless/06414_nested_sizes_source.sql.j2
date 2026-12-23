@@ -75,6 +75,28 @@ SELECT 'kept, after it materialized', id, `n.b`, `n.e`, length(`n.e`) FROM t_siz
 
 DROP TABLE t_sizes_kept;
 
+-- The only member the part stores is cleared or dropped by a pending mutation.
+{% for command in ['CLEAR', 'DROP'] %}
+DROP TABLE IF EXISTS t_sizes_last;
+CREATE TABLE t_sizes_last (id UInt64, `n.a` Array(UInt32))
+ENGINE = MergeTree ORDER BY id SETTINGS {{ part_settings }}, share_nested_offsets = 1;
+
+INSERT INTO t_sizes_last VALUES (1, [1, 2]), (2, []);
+ALTER TABLE t_sizes_last ADD COLUMN `n.b` Array(UInt32);
+
+SYSTEM STOP MERGES t_sizes_last;
+ALTER TABLE t_sizes_last {{ command }} COLUMN `n.a` SETTINGS mutations_sync = 0, alter_sync = 0;
+
+SELECT '{{ command }} of the only stored member, pending', id, `n.b`, length(`n.b`), `n.b`.size0 FROM t_sizes_last ORDER BY id;
+
+SYSTEM START MERGES t_sizes_last;
+ALTER TABLE t_sizes_last DELETE WHERE 0 SETTINGS mutations_sync = 2;
+
+SELECT '{{ command }} of the only stored member, after it materialized', id, `n.b`, length(`n.b`), `n.b`.size0 FROM t_sizes_last ORDER BY id;
+
+DROP TABLE t_sizes_last;
+{% endfor %}
+
 {% endfor %}
 
 -- Compact parts written without marks for substreams (all of them before 25.8) read the column that gives the sizes as a

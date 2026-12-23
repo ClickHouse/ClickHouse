@@ -1,4 +1,6 @@
 -- the sibling is resized by an UPDATE in the same ALTER
 1	[0,0,0]	[4,5,6]	[1,1,1]	1
 -- a whole-part rewrite applied with the CLEAR writes a sibling the source part does not store
-1	[0,0]	[0,0]	[1,1]	1
+1	[]	[]	[]	1
+-- a sibling the part does not store, written by MATERIALIZE COLUMN in the task of the CLEAR
+1	[0,0]	[5,6]	[1,1]	1

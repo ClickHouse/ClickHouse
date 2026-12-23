@@ -26,6 +26,14 @@ kept, with the converted member	1	[\'a\',\'b\']	['','']
 kept, with the converted member	2	[]	[]
 kept, after it materialized	1	[7,8]	['','']	2
 kept, after it materialized	2	[]	[]	0
+CLEAR of the only stored member, pending	1	[]	0	0
+CLEAR of the only stored member, pending	2	[]	0	0
+CLEAR of the only stored member, after it materialized	1	[]	0	0
+CLEAR of the only stored member, after it materialized	2	[]	0	0
+DROP of the only stored member, pending	1	[]	0	0
+DROP of the only stored member, pending	2	[]	0	0
+DROP of the only stored member, after it materialized	1	[]	0	0
+DROP of the only stored member, after it materialized	2	[]	0	0
 Compact parts
 converted, pending	1	[]
 converted, pending	2	[]
@@ -54,6 +62,14 @@ kept, with the converted member	1	[\'a\',\'b\']	['','']
 kept, with the converted member	2	[]	[]
 kept, after it materialized	1	[7,8]	['','']	2
 kept, after it materialized	2	[]	[]	0
+CLEAR of the only stored member, pending	1	[]	0	0
+CLEAR of the only stored member, pending	2	[]	0	0
+CLEAR of the only stored member, after it materialized	1	[]	0	0
+CLEAR of the only stored member, after it materialized	2	[]	0	0
+DROP of the only stored member, pending	1	[]	0	0
+DROP of the only stored member, pending	2	[]	0	0
+DROP of the only stored member, after it materialized	1	[]	0	0
+DROP of the only stored member, after it materialized	2	[]	0	0
 Compact parts, write_marks_for_substreams_in_compact_parts = 0
 other element type, size subcolumn	0	0
 other element type, size subcolumn	1	1
