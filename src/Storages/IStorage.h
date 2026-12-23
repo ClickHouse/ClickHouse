@@ -319,6 +319,9 @@ public:
     /// A query that needs no column reads another column to count its rows.
     virtual NameSet getUnreadableColumns(const ContextPtr & /*query_context*/) const { return {}; }
 
+    /// `columns` without the unreadable ones, unless no other column is left.
+    NamesAndTypesList removeUnreadableColumns(NamesAndTypesList columns, const ContextPtr & query_context) const;
+
     /// Optional size information of each secondary index.
     /// Valid only for MergeTree family.
     using IndexSizeByName = std::unordered_map<std::string, IndexSize>;
@@ -902,6 +905,14 @@ public:
     /// Returns true if Storage may store some data on disk.
     /// NOTE: may not be equivalent to !getDataPaths().empty()
     virtual bool storesDataOnDisk() const { return false; }
+
+    /// Returns true if `DatabaseCatalog::dropTableFinally` should skip the per-disk
+    /// `removeRecursive(getStoreDirPath(uuid))` loop after `drop()` returns. Storages
+    /// whose data lives on shared object storage and is managed externally (for
+    /// example, `MergeTree` with `leader_election = 1`) override this to true so that
+    /// only one node attempts to clean up the shared prefix and the other nodes do
+    /// not retry forever against keys the first node already deleted.
+    virtual bool dropSkipsDataDirectoryCleanup() const { return false; }
 
     /// Returns true if the table can store its own unreplicated data on disk.
     /// Such a table cannot be created in a `Replicated` database while

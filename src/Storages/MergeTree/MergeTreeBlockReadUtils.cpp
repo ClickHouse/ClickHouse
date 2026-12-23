@@ -1,4 +1,4 @@
-#include <DataTypes/DataTypeFactory.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/Serializations/SerializationInfo.h>
 #include <Storages/MergeTree/MergeTreeBlockReadUtils.h>
@@ -167,6 +167,18 @@ bool injectRequiredColumnsRecursively(
     if (!column_default && column_in_storage && column_in_storage->isSubcolumn())
         column_default = storage_snapshot->getDefault(column_in_storage->getNameInStorage());
 
+    /// The analyzer builds `n` from the members `n.*` of a flattened `Nested`. Expanded once: a member's default may name `n`.
+    if (share_nested && !column_in_storage && !column_default && required_columns.emplace(column_name).second)
+    {
+        bool result = false;
+        for (const auto & member : storage_snapshot->metadata->getColumns().getNested(column_name))
+            if (isArray(member.type))
+                result |= injectRequiredColumnsRecursively(
+                    member.name, storage_snapshot, alter_conversions, data_part_info_for_reader,
+                    index_read_tasks, options, columns, required_columns, injected_columns);
+        return result;
+    }
+
     ASTPtr default_expression = column_default.has_value() ? column_default->expression : nullptr;
     if (!default_expression)
     {
@@ -215,7 +227,7 @@ bool isSubcolumnMissingFromMarkerType(
         return false;
     const auto * missing = data_part_info_for_reader.getSerializationInfos().getMissingColumnInfo(name_in_part);
     return missing && !missing->type_name.empty()
-        && !DataTypeFactory::instance().get(missing->type_name)->tryGetSubcolumnType(subcolumn_name);
+        && !getStoredDataType(missing->type_name)->tryGetSubcolumnType(subcolumn_name);
 }
 
 /** If some of the requested columns are not in the part,

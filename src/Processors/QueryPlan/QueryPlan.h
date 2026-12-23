@@ -14,6 +14,7 @@
 #include <QueryPipeline/QueryPlanResourceHolder.h>
 #include <Processors/QueryPlan/ExchangeLookup.h>
 #include <Processors/QueryPlan/RuntimeFilterGeometry.h>
+#include <Processors/QueryPlan/WorkerPayload.h>
 #include <Parsers/IAST_fwd.h>
 #include <Common/ListWithMemoryTracking.h>
 
@@ -28,6 +29,11 @@
 
 namespace DB
 {
+
+namespace ErrorCodes
+{
+    extern const int LOGICAL_ERROR;
+}
 
 class AnalyzeStepsStats;
 struct ExplainFormatSettings;
@@ -95,6 +101,9 @@ struct ExplainPlanOptions
     /// Draw a plan executed by stateless workers as boxes: one box per step, a frame per query fragment, and the
     /// exchanges as edges between the fragments. Not sent to remote shards by `toSettingsChanges`, like `fragments`.
     bool tree = false;
+    /// Set by `EXPLAIN` when the user may not see secrets: the text it cuts or wraps is masked first, because the masking
+    /// of the whole output does not find a cut or wrapped secret.
+    bool mask_secrets = false;
     /// Add input headers to step.
     bool input_headers = false;
     /// Print structure of columns instead of just their names and types.
@@ -162,7 +171,10 @@ public:
     /// complete values is an error, because a `SubqueryPlan` record would make every task re-run
     /// the subquery.
     void serializeForDistributedTask(WriteBuffer & out, QueryPlanSerializationVersion version, const SizeLimits & sets_transfer_limits) const;
-    static QueryPlanAndSets deserialize(ReadBuffer & in, const ContextPtr & context, size_t max_type_complexity, bool skip_data = false);
+    /// `external_data`: the plan is from an untrusted source, e.g. a client, so a step header mismatch is `INCORRECT_DATA`,
+    /// not `LOGICAL_ERROR`.
+    static QueryPlanAndSets deserialize(
+        ReadBuffer & in, const ContextPtr & context, size_t max_type_complexity, bool skip_data = false, bool external_data = false);
     static QueryPlan makeSets(QueryPlanAndSets plan_and_sets, const ContextPtr & context);
 
     static void serializeReadySets(SerializedSetsRegistry & registry, WriteBuffer & out);
@@ -335,6 +347,8 @@ private:
         /// The plan format of the stream, set on deserialize from the field after the version.
         QueryPlanSerializationFormat format = QueryPlanSerializationFormat::Binary;
         bool skip_data = false;
+        /// The error code of a step header mismatch, `INCORRECT_DATA` for a plan from an untrusted source.
+        int header_mismatch_error_code = ErrorCodes::LOGICAL_ERROR;
         /// See `serializeForDistributedTask`.
         bool sets_must_be_ready = false;
         SizeLimits sets_transfer_limits = {};
@@ -495,6 +509,10 @@ struct DistributedQueryStage
     /// The stage only merges and sends a runtime filter (an `rf_merge_*` stage); it produces no
     /// query data. See `waitsForFilterOnlyStages` for whether an executor waits for it.
     bool filter_only = false;
+
+    /// Build the data that the tasks of the stage share on each worker, when the tasks are dispatched.
+    /// Not sent to workers: they get what the builders build.
+    VectorWithMemoryTracking<WorkerPayloadBuilderPtr> worker_payload_builders;
 };
 
 /// A stage that another stage reads from, and the exchange between them.
