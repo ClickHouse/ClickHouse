@@ -505,6 +505,13 @@ public:
         /// See `setPublishesResultOfReplacedParts`.
         bool publishes_result_of_replaced_parts = false;
 
+        /// Set under `leader_election` when a rename that publishes a part has thrown and the disk could not take
+        /// it back (`onPublishingRenameFailed`): the part may be under its
+        /// persistent name on the shared storage although the journal says that it is in its temporary directory.
+        /// This node then does not know the storage, and its leadership ends once the parts of the transaction
+        /// are out of the working set (`endLeadershipAfterAbandonedPublish`).
+        bool publish_outcome_unknown = false;
+
         /// Set under `leader_election` when a part that replaces other parts is added and it has data or is
         /// the result of a merge: its publish is never taken back, see `undoPublishedRenames`.
         bool publish_replaces_parts = false;
@@ -516,7 +523,15 @@ public:
         /// memory of this node. The takeover of a leadership epoch that began meanwhile has seen them in memory
         /// and so has not loaded them, and the request of `abandonPublishedParts` names the epoch of the
         /// publish, which that takeover has already replaced. So the epoch that is current now ends as well.
+        /// The same when a publishing rename has failed (`publish_outcome_unknown`).
         void endLeadershipAfterAbandonedPublish() noexcept;
+
+        /// The rename that publishes a part has thrown. If the disk has left a change of a failed transaction on
+        /// the storage meanwhile (`getAbandonedStorageRollbacks` is not `abandoned_storage_rollbacks_before`
+        /// anymore), the part may be under its persistent name: the storage has applied the request and the disk
+        /// could not take it back. The part object still has the path of the temporary directory then, so the
+        /// journal cannot tell. A rename that the disk has taken back, or has not sent, changes nothing.
+        void onPublishingRenameFailed(UInt64 abandoned_storage_rollbacks_before) noexcept;
 
         /// `undoPublishedRenames` for the rollback paths. A failure to rename a part back does not stop the
         /// rollback: the entries that remain in the journal are abandoned (left published, and the leadership
@@ -842,6 +857,8 @@ public:
     /// rewrite values but leave the on-disk defaultness stats untouched, so those stats can no
     /// longer be trusted by the sparsity optimizations. Always false outside the Cloud build.
     bool hasEnabledMaskingPolicies(const ContextPtr & query_context) const;
+    /// Same, for the policies of the table named `storage_id`.
+    static bool hasEnabledMaskingPolicies(const StorageID & storage_id, const ContextPtr & query_context);
 
     /// Snapshot for MergeTree contains the current set of data parts
     /// and mutations required to be applied at the moment of the start of query.
@@ -921,6 +938,11 @@ public:
     /// from a background operation of the table. A no-op for every engine but `StorageMergeTree` with
     /// `leader_election`.
     virtual void stepDownFromLeadershipEpoch(UInt64 /*epoch*/) const noexcept {}
+
+    /// How many times a disk of the table has left on the shared storage a change of a transaction that failed,
+    /// so that the storage is no longer what this server has in memory (`ISharedPathWriter::onRollbackAbandoned`).
+    /// Always 0 without `leader_election`.
+    virtual UInt64 getAbandonedStorageRollbacks() const { return 0; }
 
     /// Under `leader_election`. A publication of a part holds it shared from the check of the leadership epoch
     /// until the temporary directory has the name of the part (`Transaction::renameParts`, and

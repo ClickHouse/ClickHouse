@@ -11,8 +11,33 @@
 namespace DB::PFor
 {
 
-/// Delta mode applied before block encoding: none = as-is, d0 = gaps v[i]-v[i-1] (non-decreasing), d1 = gaps-1 (strictly increasing).
+/// Delta mode applied before block encoding, which `compress` stores in its header:
+/// none = as-is, d0 = gaps v[i]-v[i-1] (non-decreasing), d1 = gaps-1 (strictly increasing).
 enum class Delta : uint8_t { none = 0, d0 = 1, d1 = 2 };
+
+/// How `decodeBlocks` restores the values and which order it checks to reject a corrupted stream.
+/// Streams are written only in a `Delta` mode: `d0_strict` decodes a `d0` stream that the caller knows to strictly increase.
+enum class DecodeMode : uint8_t
+{
+    /// The residuals as they are, in no order.
+    none = 0,
+    /// The gaps of `d0`: `prev <= v[0] <= v[1] <= ...`.
+    d0 = 1,
+    /// The gaps minus one of `d1`: `prev < v[0] < v[1] < ...`.
+    d1 = 2,
+    /// The gaps of `d0`, of strictly increasing values: `prev <= v[0] < v[1] < ...`.
+    d0_strict = 3,
+};
+
+/// The decode of a stream written in `mode`.
+constexpr DecodeMode decodeModeOf(Delta mode) noexcept
+{
+    return static_cast<DecodeMode>(mode);
+}
+
+static_assert(decodeModeOf(Delta::none) == DecodeMode::none);
+static_assert(decodeModeOf(Delta::d0) == DecodeMode::d0);
+static_assert(decodeModeOf(Delta::d1) == DecodeMode::d1);
 
 namespace detail
 {
