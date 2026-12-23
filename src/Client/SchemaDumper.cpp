@@ -436,15 +436,19 @@ QualifiedName splitName(const String & name, const String & database)
     return {database, name};
 }
 
-/// The object a `db.t` identifier, a one-part identifier or a string names; a name without a database is in `database`.
+/// Split a computed string like a literal. A quoted one-part identifier can itself contain a dot.
 std::optional<QualifiedName> qualifiedName(const IAST & node, const String & database)
 {
-    if (const auto * identifier = dynamic_cast<const ASTIdentifier *>(&node); identifier && identifier->name_parts.size() == 2)
-        return QualifiedName{identifier->name_parts[0], identifier->name_parts[1]};
-    auto name = plainName(node);
-    if (!name)
-        return std::nullopt;
-    return node.as<ASTLiteral>() ? splitName(*name, database) : QualifiedName{database, *name};
+    if (const auto * identifier = dynamic_cast<const ASTIdentifier *>(&node))
+    {
+        if (identifier->name_parts.size() == 2)
+            return QualifiedName{identifier->name_parts[0], identifier->name_parts[1]};
+        if (identifier->name_parts.size() == 1)
+            return QualifiedName{database, identifier->name()};
+    }
+    else if (const auto text = constantString(node))
+        return splitName(*text, database);
+    return std::nullopt;
 }
 
 /// Whether the arguments of a table function or an engine can name a ClickHouse table; an external service's never do.
@@ -774,8 +778,10 @@ private:
         if (functionIsDictGet(function.name) || functionIsJoinGet(function.name) || function.name == "dictionary"
             || function.name == "predictXGBoost")
         {
-            add(*arguments[0], default_database);
-            addGuess(*arguments[0]);
+            if (add(*arguments[0], default_database))
+                addGuess(*arguments[0]);
+            else
+                result.unresolved_function = function.name;
         }
         else if (functionIsInOrGlobalInOperator(function.name) && arguments.size() == 2
                  && dynamic_cast<const ASTIdentifier *>(arguments[1].get()))
@@ -803,11 +809,11 @@ private:
             addFunction(*function, default_database);
     }
 
-    /// A string argument can be a `structure`, whose DEFAULT expressions can read tables too.
+    /// A `structure` and the names in its `DEFAULT` expressions can both be built with `concat`.
     void addStructure(const IAST & node)
     {
-        if (const auto * literal = node.as<ASTLiteral>(); literal && literal->value.getType() == Field::Types::String)
-            addStructure(literal->value.safeGet<String>());
+        if (const auto text = constantString(node))
+            addStructure(*text);
     }
 
     void addStructure(const String & text)

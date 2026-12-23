@@ -1,76 +1,34 @@
-CREATE DATABASE d_m
-CREATE TABLE d_m.base
-CREATE VIEW d_m.zzz_src
-CREATE MATERIALIZED VIEW d_m.aaa
 dump rc=0
 replay rc=0
 re-dump equal
+CREATE DATABASE d_loop
+CREATE TABLE d_loop.base
+CREATE VIEW d_loop.zzz_src
+CREATE MATERIALIZED VIEW d_loop.a_computed
+CREATE MATERIALIZED VIEW d_loop.a_merge
+CREATE MATERIALIZED VIEW d_loop.a_collection
 cyclic dependencies: 0
-CREATE DATABASE d_c
-CREATE TABLE d_c.base
-CREATE VIEW d_c.zzz_src
-CREATE MATERIALIZED VIEW d_c.aaa
 dump rc=0
 replay rc=0
 re-dump equal
+CREATE DATABASE d_remote
+CREATE TABLE d_remote.base
+CREATE VIEW d_remote.zzz_src
+CREATE MATERIALIZED VIEW d_remote.a_database
+CREATE MATERIALIZED VIEW d_remote.a_empty
+CREATE DICTIONARY d_remote.a_query
+CREATE MATERIALIZED VIEW d_remote.a_table
+CREATE DICTIONARY d_remote.a_collection
 cyclic dependencies: 0
-CREATE DATABASE d_r
-CREATE TABLE d_r.base
-CREATE VIEW d_r.zzz_src
-CREATE MATERIALIZED VIEW d_r.aaa
 dump rc=0
 replay rc=0
 re-dump equal
-cyclic dependencies: 0
-CREATE DATABASE d_n
-CREATE TABLE d_n.base
-CREATE VIEW d_n.zzz_src
-CREATE DICTIONARY d_n.aaa
-dump rc=0
-replay rc=0
-re-dump equal
-cyclic dependencies: 0
-CREATE DATABASE d_d
-CREATE TABLE d_d.base
-CREATE VIEW d_d.zzz_src
-CREATE MATERIALIZED VIEW d_d.aaa
-dump rc=0
-replay rc=0
-re-dump equal
-cyclic dependencies: 0
-CREATE DATABASE d_e
-CREATE TABLE d_e.base
-CREATE VIEW d_e.zzz_src
-CREATE MATERIALIZED VIEW d_e.aaa
-dump rc=0
-replay rc=0
-re-dump equal
-cyclic dependencies: 0
-CREATE DATABASE d_t
-CREATE TABLE d_t.base
-CREATE VIEW d_t.zzz_src
-CREATE MATERIALIZED VIEW d_t.aaa
-dump rc=0
-replay rc=0
-re-dump equal
-cyclic dependencies: 0
-CREATE DATABASE d_q
-CREATE TABLE d_q.base
-CREATE VIEW d_q.zzz_src
-CREATE DICTIONARY d_q.aaa
-dump rc=0
-replay rc=0
-re-dump equal
-cyclic dependencies: 0
 CREATE DATABASE d_w
 CREATE TABLE d_w.base
 CREATE VIEW d_w.zzz_src
 CREATE DICTIONARY d_w.aab
 CREATE MATERIALIZED VIEW d_w.aaa
 CREATE VIEW d_w.aac
-dump rc=0
-replay rc=0
-re-dump equal
 cyclic dependencies: 0
 dump rc=0
 Dumped database d_dz schema to WORK/dir_read/d_dz.sql
@@ -88,9 +46,9 @@ equal
 Warning: d_cc.aaa uses named collection d_base_nc, which the dump does not create; create it before replaying.
 Warning: d_cc.zzz uses named collection d_aaa_nc, which the dump does not create; create it before replaying.
 Warning: d_cc.aaa, d_cc.zzz read named collections whose values this session cannot see, so their order among themselves is a guess; re-run with a session allowed to see secrets to order them.
-CREATE DATABASE d_u
-CREATE TABLE d_u.zzz_src
-CREATE TABLE d_u.aaa_proxy
 dump rc=0
 replay rc=0
 re-dump equal
+CREATE DATABASE d_u
+CREATE TABLE d_u.zzz_src
+CREATE TABLE d_u.aaa_proxy

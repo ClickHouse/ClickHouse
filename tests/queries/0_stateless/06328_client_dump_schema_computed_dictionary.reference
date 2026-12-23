@@ -1,0 +1,11 @@
+dump rc=0
+replay rc=0
+re-dump equal
+CREATE DATABASE d_expr
+CREATE TABLE d_expr.zzz_lookup
+CREATE DICTIONARY d_expr.zzz_rules
+CREATE TABLE d_expr.aaa_proxy
+CREATE TABLE d_expr.aab_join
+CREATE TABLE d_expr.aac_unknown
+CREATE VIEW d_expr.after_unknown
+Warning: d_expr.aac_unknown has an argument to dictGetUInt64 whose dependencies the client could not determine. Check the replay order.

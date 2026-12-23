@@ -9,6 +9,9 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$CUR_DIR"/04836_client_dump_schema.lib
 exec < /dev/null
 
+# A fuzzed copy of the `Remote` database would still require the collection after cleanup.
+CLICKHOUSE_CLIENT+=" --ast_fuzzer_any_query=0"
+
 # The materialized view `a.mv` reads `c.t` when it is created, which is `z.t` through the `Cluster` database `c`,
 # so the dump must create `z.t` before it although `a` is before `z` by name.
 run "

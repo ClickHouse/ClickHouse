@@ -8,6 +8,9 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$CUR_DIR"/04836_client_dump_schema.lib
 exec < /dev/null
 
+# A fuzzed copy of the `Remote` database would still require the collection after cleanup.
+CLICKHOUSE_CLIENT+=" --ast_fuzzer_any_query=0"
+
 cleanup()
 {
     drop "${D}_a" "${D}_p" "${D}_z"
