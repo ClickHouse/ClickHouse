@@ -2463,8 +2463,7 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
     NameSet cleared_columns;
     NameSet renamed_columns;
     const CodecValidationSettings codec_validation_settings(context->getSettingsRef());
-    /// Only the depth check: the other checks of `validateDataType` allow everything by default. Not on the replay of a
-    /// committed `Replicated` database entry, which an older version may have accepted.
+    /// Not on the replay of a committed `Replicated` database entry, which an older version may have accepted.
     DataTypeValidationSettings type_name_depth_settings;
     type_name_depth_settings.validate_type_name_depth = !isSecondaryDDLReplay(context);
     for (size_t i = 0; i < size(); ++i)

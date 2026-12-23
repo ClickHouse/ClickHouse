@@ -3527,8 +3527,7 @@ void checkForUnsupportedColumns(
         type_name_depth_settings.validate_type_name_depth = true;
         for (const auto & column : metadata_snapshot->getColumns().getAll())
         {
-            /// Also the columns the storage inferred, which `validateTableStructure` did not see. Not those of a data lake
-            /// table: they describe an existing table, which the `drop` of a refused storage in `validateStorage` can delete.
+            /// Not for a data lake: its columns describe existing data, which dropping the refused storage can delete.
             if (!create.isView() && !storage.isDataLake())
                 validateDataType(column.type, type_name_depth_settings);
             if (hasQuantizedCodec(*column.type) && !storage.supportsQuantizedCodec())
