@@ -332,7 +332,7 @@ The reader measures the time to first byte and the transfer rate of its own S3 r
 
 In that case the first read of a file's tail, which holds the footer, is also limited to this size. It is never cut below 128 KiB.
 )", 0, \
-        {"26.12", false, true, "New setting: lower the Parquet read coalescing gap on S3 to the measured cost of a request."}) \
+        {"27.1", false, true, "New setting: lower the Parquet read coalescing gap on S3 to the measured cost of a request."}) \
     DECLARE(UInt64, input_format_parquet_filesystem_cache_min_bytes_for_seek, 8192, R"(
 Min bytes required to do seek, instead of read with ignore, in Parquet input format (reader v3) for a file in object storage when everything the reader would read with this threshold is already in the filesystem cache. Every read from the cache has a fixed cost, so a shorter gap between the needed ranges is read from the cache instead of skipped. A value not lower than `remote_read_min_bytes_for_seek` skips gaps in such files as if they were not cached. Column chunks are split into pages by `input_format_parquet_filesystem_cache_min_column_chunk_bytes_for_page_read`.
 )", 0, \
