@@ -1,4 +1,5 @@
 #include <Planner/QueryAnalysisResult.h>
+#include <base/arithmeticOverflow.h>
 
 #include <Planner/PlannerQueryProcessingInfo.h>
 #include <Planner/PlannerSorting.h>
@@ -50,20 +51,20 @@ std::tuple<UInt64, Float64, bool> getLimitOffsetValue(const ConstantNode & node)
     const DataTypePtr & type = node.getResultType();
 
     // First check if it is nonnegative limit since they are more common
-    if (ColumnPtr converted = convertColumnToTypeOrNull(value, type, std::make_shared<DataTypeUInt64>()))
+    if (ColumnPtr converted = convertColumnToTypeOrNull(value, type, make_intrusive<DataTypeUInt64>()))
         return {converted->getUInt(0), 0, false};
 
-    if (ColumnPtr converted = convertColumnToTypeOrNull(value, type, std::make_shared<DataTypeInt64>()))
+    if (ColumnPtr converted = convertColumnToTypeOrNull(value, type, make_intrusive<DataTypeInt64>()))
     {
         Int64 int_value = converted->getInt(0);
 
         chassert(int_value < 0 && "nonnegative limit/offset values should be handled with UInt64");
 
-        const UInt64 magnitude = -static_cast<UInt64>(int_value);
+        const UInt64 magnitude = common::negateIgnoreOverflow(static_cast<UInt64>(int_value));
         return {magnitude, 0, true};
     }
 
-    if (ColumnPtr converted = convertColumnToTypeOrNull(value, type, std::make_shared<DataTypeFloat64>()))
+    if (ColumnPtr converted = convertColumnToTypeOrNull(value, type, make_intrusive<DataTypeFloat64>()))
         return {0, converted->getFloat64(0), false};
 
     throw Exception(

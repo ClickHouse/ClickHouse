@@ -8,6 +8,23 @@
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeTuple.h>
+#include <DataTypes/DataTypeVariant.h>
+#include <DataTypes/DataTypesNumber.h>
+#include <Columns/ColumnArray.h>
+#include <Columns/ColumnConst.h>
+#include <Columns/ColumnDynamic.h>
+#include <Columns/ColumnLowCardinality.h>
+#include <Columns/ColumnMap.h>
+#include <Columns/ColumnNullable.h>
+#include <Columns/ColumnSparse.h>
+#include <Columns/ColumnTuple.h>
+#include <Columns/ColumnVariant.h>
+#include <Columns/ColumnVector.h>
+#include <Core/AccurateComparison.h>
+#include <Functions/castTypeToEither.h>
+#include <base/TypeList.h>
+
+#include <bit>
 
 namespace DB
 {
@@ -16,7 +33,7 @@ namespace
 {
 
 /// The stored integer of a decimal is bounded by its native type, not by the declared precision.
-std::pair<Int256, Int256> decimalNativeRange(TypeIndex type)
+std::pair<Int512, Int512> decimalNativeRange(TypeIndex type)
 {
     switch (type)
     {
@@ -28,6 +45,8 @@ std::pair<Int256, Int256> decimalNativeRange(TypeIndex type)
             return {std::numeric_limits<Int128>::min(), std::numeric_limits<Int128>::max()};
         case TypeIndex::Decimal256:
             return {std::numeric_limits<Int256>::min(), std::numeric_limits<Int256>::max()};
+        case TypeIndex::Decimal512:
+            return {std::numeric_limits<Int512>::min(), std::numeric_limits<Int512>::max()};
         default:
             break;
     }
@@ -55,6 +74,7 @@ bool canBeSafelyCast(const DataTypePtr & from_type, const DataTypePtr & to_type)
         case TypeIndex::UInt64:
         case TypeIndex::UInt128:
         case TypeIndex::UInt256:
+        case TypeIndex::UInt512:
         {
             if (to_which_type.isUInt() &&
                 to_type_unwrapped->getSizeOfValueInMemory() >= from_type->getSizeOfValueInMemory())
@@ -71,6 +91,7 @@ bool canBeSafelyCast(const DataTypePtr & from_type, const DataTypePtr & to_type)
         case TypeIndex::Int64:
         case TypeIndex::Int128:
         case TypeIndex::Int256:
+        case TypeIndex::Int512:
         {
             if (to_which_type.isInt() &&
                 to_type_unwrapped->getSizeOfValueInMemory() >= from_type->getSizeOfValueInMemory())
@@ -116,6 +137,7 @@ bool canBeSafelyCast(const DataTypePtr & from_type, const DataTypePtr & to_type)
         case TypeIndex::Decimal64:
         case TypeIndex::Decimal128:
         case TypeIndex::Decimal256:
+        case TypeIndex::Decimal512:
         {
             if (to_which_type.isDecimal())
             {
@@ -131,7 +153,7 @@ bool canBeSafelyCast(const DataTypePtr & from_type, const DataTypePtr & to_type)
 
                 auto [from_min, from_max] = decimalNativeRange(from_which_type.idx);
                 auto [to_min, to_max] = decimalNativeRange(to_which_type.idx);
-                Int256 multiplier = DecimalUtils::scaleMultiplier<Int256>(to_type_decimal_scale - from_type_decimal_scale);
+                Int512 multiplier = DecimalUtils::scaleMultiplier<Int512>(to_type_decimal_scale - from_type_decimal_scale);
                 return from_max <= to_max / multiplier && from_min >= to_min / multiplier;
             }
 
@@ -385,6 +407,222 @@ bool conversionPreservesOrder(const IDataType & from, const IDataType & to)
         return conversionPreservesOrder(*from_array->getNestedType(), *to_array->getNestedType());
 
     return false;
+}
+
+namespace
+{
+
+using IntegerTypes = TypeList<
+    DataTypeUInt8, DataTypeUInt16, DataTypeUInt32, DataTypeUInt64, DataTypeUInt128, DataTypeUInt256, DataTypeUInt512,
+    DataTypeInt8, DataTypeInt16, DataTypeInt32, DataTypeInt64, DataTypeInt128, DataTypeInt256, DataTypeInt512>;
+using FloatTypes = TypeList<DataTypeBFloat16, DataTypeFloat32, DataTypeFloat64>;
+
+template <typename DataType>
+auto getNumber(const IColumn & column, size_t n)
+{
+    return assert_cast<const ColumnVector<typename DataType::FieldType> &>(column).getData()[n];
+}
+
+/// The conversion is exact for all floating point types.
+template <typename T>
+Float64 toFloat64(T value)
+{
+    if constexpr (std::is_same_v<T, BFloat16>)
+        return static_cast<Float64>(static_cast<Float32>(value));
+    else
+        return static_cast<Float64>(value);
+}
+
+/// Empty if a type is not an integer.
+std::optional<bool> isSameInteger(const IColumn & lhs, const IDataType & lhs_type, size_t n, const IColumn & rhs, const IDataType & rhs_type, size_t m)
+{
+    std::optional<bool> result;
+    castTypeToEither(IntegerTypes{}, &lhs_type, [&]<typename LhsType>(const LhsType &)
+    {
+        return castTypeToEither(IntegerTypes{}, &rhs_type, [&]<typename RhsType>(const RhsType &)
+        {
+            result = accurate::equalsOp(getNumber<LhsType>(lhs, n), getNumber<RhsType>(rhs, m));
+            return true;
+        });
+    });
+    return result;
+}
+
+/// Empty if a type is not a floating point type.
+std::optional<bool> isSameFloat(const IColumn & lhs, const IDataType & lhs_type, size_t n, const IColumn & rhs, const IDataType & rhs_type, size_t m)
+{
+    std::optional<bool> result;
+    castTypeToEither(FloatTypes{}, &lhs_type, [&]<typename LhsType>(const LhsType &)
+    {
+        return castTypeToEither(FloatTypes{}, &rhs_type, [&]<typename RhsType>(const RhsType &)
+        {
+            const auto lhs_value = getNumber<LhsType>(lhs, n);
+            const auto rhs_value = getNumber<RhsType>(rhs, m);
+            if constexpr (std::is_same_v<LhsType, RhsType>)
+            {
+                using Bits = std::conditional_t<sizeof(lhs_value) == 8, UInt64, std::conditional_t<sizeof(lhs_value) == 4, UInt32, UInt16>>;
+                static_assert(sizeof(Bits) == sizeof(lhs_value));
+                result = std::bit_cast<Bits>(lhs_value) == std::bit_cast<Bits>(rhs_value);
+            }
+            else
+            {
+                /// The conversion of a NaN can change its payload, e.g. it makes a signaling NaN quiet.
+                const Float64 lhs_float64 = toFloat64(lhs_value);
+                const Float64 rhs_float64 = toFloat64(rhs_value);
+                result = !isNaN(lhs_float64) && !isNaN(rhs_float64) && std::bit_cast<UInt64>(lhs_float64) == std::bit_cast<UInt64>(rhs_float64);
+            }
+            return true;
+        });
+    });
+    return result;
+}
+
+}
+
+bool isSameValue(const IColumn & lhs, const IDataType & lhs_type, size_t n, const IColumn & rhs, const IDataType & rhs_type, size_t m)
+{
+    /// The wrappers of the columns. A constant has the value in row 0 of its data.
+    if (const auto * column_const = typeid_cast<const ColumnConst *>(&lhs))
+        return isSameValue(column_const->getDataColumn(), lhs_type, 0, rhs, rhs_type, m);
+    if (const auto * column_const = typeid_cast<const ColumnConst *>(&rhs))
+        return isSameValue(lhs, lhs_type, n, column_const->getDataColumn(), rhs_type, 0);
+    if (const auto * column_sparse = typeid_cast<const ColumnSparse *>(&lhs))
+        return isSameValue(column_sparse->getValuesColumn(), lhs_type, column_sparse->getValueIndex(n), rhs, rhs_type, m);
+    if (const auto * column_sparse = typeid_cast<const ColumnSparse *>(&rhs))
+        return isSameValue(lhs, lhs_type, n, column_sparse->getValuesColumn(), rhs_type, column_sparse->getValueIndex(m));
+
+    if (const auto * low_cardinality = typeid_cast<const ColumnLowCardinality *>(&lhs))
+        return isSameValue(
+            *low_cardinality->getDictionary().getNestedColumn(),
+            *assert_cast<const DataTypeLowCardinality &>(lhs_type).getDictionaryType(),
+            low_cardinality->getIndexAt(n),
+            rhs, rhs_type, m);
+    if (const auto * low_cardinality = typeid_cast<const ColumnLowCardinality *>(&rhs))
+        return isSameValue(
+            lhs, lhs_type, n,
+            *low_cardinality->getDictionary().getNestedColumn(),
+            *assert_cast<const DataTypeLowCardinality &>(rhs_type).getDictionaryType(),
+            low_cardinality->getIndexAt(m));
+
+    const auto * lhs_nullable = typeid_cast<const ColumnNullable *>(&lhs);
+    const auto * rhs_nullable = typeid_cast<const ColumnNullable *>(&rhs);
+    if (lhs_nullable || rhs_nullable)
+    {
+        const bool lhs_is_null = lhs_nullable && lhs_nullable->isNullAt(n);
+        const bool rhs_is_null = rhs_nullable && rhs_nullable->isNullAt(m);
+        if (lhs_is_null || rhs_is_null)
+            return lhs_is_null && rhs_is_null;
+
+        return isSameValue(
+            lhs_nullable ? lhs_nullable->getNestedColumn() : lhs,
+            lhs_nullable ? *assert_cast<const DataTypeNullable &>(lhs_type).getNestedType() : lhs_type,
+            n,
+            rhs_nullable ? rhs_nullable->getNestedColumn() : rhs,
+            rhs_nullable ? *assert_cast<const DataTypeNullable &>(rhs_type).getNestedType() : rhs_type,
+            m);
+    }
+
+    if (auto result = isSameInteger(lhs, lhs_type, n, rhs, rhs_type, m))
+        return *result;
+    if (auto result = isSameFloat(lhs, lhs_type, n, rhs, rhs_type, m))
+        return *result;
+
+    const WhichDataType lhs_which(lhs_type);
+    const WhichDataType rhs_which(rhs_type);
+
+    if (lhs_which.isArray() && rhs_which.isArray())
+    {
+        const auto & lhs_array = assert_cast<const ColumnArray &>(lhs);
+        const auto & rhs_array = assert_cast<const ColumnArray &>(rhs);
+        const auto & lhs_nested_type = *assert_cast<const DataTypeArray &>(lhs_type).getNestedType();
+        const auto & rhs_nested_type = *assert_cast<const DataTypeArray &>(rhs_type).getNestedType();
+        const size_t size = lhs_array.getSize(n);
+        if (size != rhs_array.getSize(m))
+            return false;
+
+        for (size_t i = 0; i < size; ++i)
+            if (!isSameValue(
+                    lhs_array.getData(), lhs_nested_type, lhs_array.getOffset(n) + i,
+                    rhs_array.getData(), rhs_nested_type, rhs_array.getOffset(m) + i))
+                return false;
+        return true;
+    }
+
+    if (lhs_which.isTuple() && rhs_which.isTuple())
+    {
+        const auto & lhs_tuple = assert_cast<const ColumnTuple &>(lhs);
+        const auto & rhs_tuple = assert_cast<const ColumnTuple &>(rhs);
+        const auto & lhs_element_types = assert_cast<const DataTypeTuple &>(lhs_type).getElements();
+        const auto & rhs_element_types = assert_cast<const DataTypeTuple &>(rhs_type).getElements();
+        if (lhs_element_types.size() != rhs_element_types.size())
+            return false;
+
+        for (size_t i = 0; i < lhs_element_types.size(); ++i)
+            if (!isSameValue(lhs_tuple.getColumn(i), *lhs_element_types[i], n, rhs_tuple.getColumn(i), *rhs_element_types[i], m))
+                return false;
+        return true;
+    }
+
+    if (lhs_which.isMap() && rhs_which.isMap())
+        return isSameValue(
+            assert_cast<const ColumnMap &>(lhs).getNestedColumn(), *assert_cast<const DataTypeMap &>(lhs_type).getNestedType(), n,
+            assert_cast<const ColumnMap &>(rhs).getNestedColumn(), *assert_cast<const DataTypeMap &>(rhs_type).getNestedType(), m);
+
+    /// The discriminator of a `Variant` is the position of the type in the sorted list of its types, so it is the same value only
+    /// in the same `Variant` type.
+    if (lhs_which.isVariant() && rhs_which.isVariant())
+    {
+        if (!lhs_type.equals(rhs_type))
+            return false;
+
+        const auto & lhs_variant = assert_cast<const ColumnVariant &>(lhs);
+        const auto & rhs_variant = assert_cast<const ColumnVariant &>(rhs);
+        const auto discriminator = lhs_variant.globalDiscriminatorAt(n);
+        if (discriminator != rhs_variant.globalDiscriminatorAt(m))
+            return false;
+        if (discriminator == ColumnVariant::NULL_DISCRIMINATOR)
+            return true;
+
+        const auto & variant_type = *assert_cast<const DataTypeVariant &>(lhs_type).getVariant(discriminator);
+        return isSameValue(
+            lhs_variant.getVariantByGlobalDiscriminator(discriminator), variant_type, lhs_variant.offsetAt(n),
+            rhs_variant.getVariantByGlobalDiscriminator(discriminator), variant_type, rhs_variant.offsetAt(m));
+    }
+
+    /// A value of `Dynamic` has its own type, and the values of other types are other values.
+    if (lhs_which.isDynamic() && rhs_which.isDynamic())
+    {
+        const auto & lhs_dynamic = assert_cast<const ColumnDynamic &>(lhs);
+        const auto & rhs_dynamic = assert_cast<const ColumnDynamic &>(rhs);
+        const auto & lhs_variant = lhs_dynamic.getVariantColumn();
+        const auto & rhs_variant = rhs_dynamic.getVariantColumn();
+        const auto lhs_discriminator = lhs_variant.globalDiscriminatorAt(n);
+        const auto rhs_discriminator = rhs_variant.globalDiscriminatorAt(m);
+        if (lhs_discriminator == ColumnVariant::NULL_DISCRIMINATOR || rhs_discriminator == ColumnVariant::NULL_DISCRIMINATOR)
+            return lhs_discriminator == rhs_discriminator;
+
+        /// A value in the shared variant is serialized with its type. It is not decoded here.
+        if (lhs_discriminator == lhs_dynamic.getSharedVariantDiscriminator() || rhs_discriminator == rhs_dynamic.getSharedVariantDiscriminator())
+            return false;
+
+        const auto & lhs_value_type = *assert_cast<const DataTypeVariant &>(*lhs_dynamic.getVariantInfo().variant_type).getVariant(lhs_discriminator);
+        const auto & rhs_value_type = *assert_cast<const DataTypeVariant &>(*rhs_dynamic.getVariantInfo().variant_type).getVariant(rhs_discriminator);
+        if (!isSameType(lhs_value_type, rhs_value_type))
+            return false;
+
+        return isSameValue(
+            lhs_variant.getVariantByGlobalDiscriminator(lhs_discriminator), lhs_value_type, lhs_variant.offsetAt(n),
+            rhs_variant.getVariantByGlobalDiscriminator(rhs_discriminator), rhs_value_type, rhs_variant.offsetAt(m));
+    }
+
+    /// The types that have no floating point values, and in which `compareAt` finds only the same values equal.
+    const bool is_scalar_without_floats = lhs_which.isStringOrFixedString() || lhs_which.isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64()
+        || lhs_which.isDecimal() || lhs_which.isEnum() || lhs_which.isUUID() || lhs_which.isIPv4() || lhs_which.isIPv6()
+        || lhs_which.isInterval();
+    if (!is_scalar_without_floats || !lhs_type.equals(rhs_type))
+        return false;
+
+    return lhs.compareAt(n, m, rhs, /*nan_direction_hint=*/1) == 0;
 }
 
 }

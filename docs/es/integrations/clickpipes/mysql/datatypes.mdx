@@ -1,15 +1,15 @@
 ---
 title: 'Tipos de datos compatibles'
 slug: /integrations/clickpipes/mysql/datatypes
-description: 'Página que describe el mapeo de tipos de datos de MySQL ClickPipe de MySQL a ClickHouse'
+description: 'Página que describe la correspondencia de tipos de datos de MySQL ClickPipe de MySQL a ClickHouse'
 doc_type: 'reference'
-keywords: ['tipos de datos de MySQL ClickPipe', 'tipos de datos de MySQL a ClickHouse', 'mapeo de tipos de datos de ClickPipe', 'conversión de tipos de MySQL a ClickHouse en ClickPipe', 'compatibilidad de tipos de bases de datos']
+keywords: ['tipos de datos de MySQL ClickPipe', 'tipos de datos de MySQL a ClickHouse', 'correspondencia de tipos de datos de ClickPipe', 'conversión de tipos de MySQL a ClickHouse en ClickPipe', 'compatibilidad de tipos de bases de datos']
 integration:
   - support_level: 'core'
   - category: 'clickpipes'
 ---
 
-A continuación se muestra el mapeo de tipos de datos compatibles para MySQL ClickPipe:
+A continuación se muestra la correspondencia de tipos de datos compatibles para MySQL ClickPipe:
 
 | Tipo de MySQL                        | Tipo de ClickHouse     | Notas                                                                                                                                                                                        |
 | ------------------------------------ | ---------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -32,7 +32,7 @@ A continuación se muestra el mapeo de tipos de datos compatibles para MySQL Cli
 | Long, Long Varchar                   | String                 |                                                                                                                                                                                              |
 | Binary, VarBinary                    | String                 |                                                                                                                                                                                              |
 | Long VarBinary                       | String                 |                                                                                                                                                                                              |
-| JSON                                 | String                 | Solo MySQL; en MariaDB, `json` es solo un alias de `text` con una restricción.                                                                                                               |
+| JSON                                 | String                 | `JSON` con [JSON nativo](#native-json) habilitado. Las columnas `JSON` de MariaDB se detectan a partir de su restricción `json_valid` (MariaDB 10.4.3 o posterior).                          |
 | Geometry &amp; Geometry Types        | String                 | WKT (Well-Known Text). WKT puede sufrir una ligera pérdida de precisión.                                                                                                                     |
 | UUID                                 | UUID                   | Solo MariaDB. Las columnas añadidas durante CDC se agregan como `String` que contiene los 16 bytes sin procesar.                                                                             |
 | INET4, INET6                         | String                 | Solo MariaDB.                                                                                                                                                                                |
@@ -43,3 +43,32 @@ A continuación se muestra el mapeo de tipos de datos compatibles para MySQL Cli
 | Date                                 | Date32                 | El día/mes 00 se asigna a 01.                                                                                                                                                                |
 | Time                                 | DateTime64(6)          | Desplazamiento temporal desde la época Unix.                                                                                                                                                 |
 | Datetime, Timestamp                  | DateTime64(6)          | El día/mes 00 se asigna a 01.                                                                                                                                                                |
+
+## JSON nativo {#native-json}
+
+De forma predeterminada, las columnas `JSON` se replican como `String`. Opcionalmente, puede asignarlas al [tipo JSON nativo](/es/reference/data-types/newjson) de ClickHouse para poder consultar los campos como subcolumnas.
+
+<Note>
+  La correspondencia con el tipo JSON nativo solo puede configurarse al crear la ClickPipe. Para cambiarla en una ClickPipe existente, debe recrearla.
+</Note>
+
+Para habilitar la correspondencia con el tipo JSON nativo, active **Sync JSON values in native JSON format** al configurar las tablas de una nueva ClickPipe. Con [OpenAPI](/es/integrations/clickpipes/programmatic-access/openapi), establezca `useJsonNativeFormat` en `true` en la configuración de la fuente MySQL. Con [Terraform](/es/integrations/clickpipes/programmatic-access/terraform), establezca `use_json_native_format` en `true` en `source.mysql.settings` (provider 3.45.0 o posterior).
+
+| Tipo de MySQL | JSON nativo desactivado (predeterminado) | JSON nativo activado | JSON nativo activado, columnas que admiten valores nulos habilitadas |
+| ------------- | ---------------------------------------- | -------------------- | -------------------------------------------------------------------- |
+| `JSON`        | `String`                                 | `JSON`               | `Nullable(JSON)`                                                     |
+
+El tipo JSON de ClickHouse solo acepta objetos en el nivel superior, mientras que MySQL y MariaDB admiten cualquier valor JSON. ClickPipes encapsula cualquier valor que no sea un objeto como `{"_value": ...}`:
+
+| Valor de origen              | `JSON`                                                           | `Nullable(JSON)`    |
+| ---------------------------- | ---------------------------------------------------------------- | ------------------- |
+| `{"theme": "dark"}`          | `{"theme": "dark"}`                                              | `{"theme": "dark"}` |
+| `"dark"`, `42`, `["a", "b"]` | `{"_value": "dark"}`, `{"_value": 42}`, `{"_value": ["a", "b"]}` | Igual que `JSON`    |
+| `null` de JSON               | `{}`                                                             | `{}`                |
+| `NULL` de SQL                | `{}`                                                             | `NULL`              |
+
+Por ejemplo, para una columna `JSON` llamada `preferences`, los campos del objeto son subcolumnas y los valores encapsulados se encuentran en `_value`:
+
+```sql
+SELECT preferences.theme, preferences._value FROM users;
+```

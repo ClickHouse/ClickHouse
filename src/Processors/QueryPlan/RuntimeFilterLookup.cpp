@@ -1,24 +1,33 @@
 #include <algorithm>
+#include <array>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <bit>
 #include <limits>
 #include <mutex>
 #include <optional>
+#include <ranges>
 #include <unordered_map>
 #include <utility>
 #include <vector>
 #include <Columns/ColumnConst.h>
+#include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnNullable.h>
+#include <Columns/ColumnString.h>
+#include <Columns/ColumnsNumber.h>
+#include <Columns/replaceNegativeZeros.h>
 #include <Columns/ColumnSet.h>
 #include <Columns/ColumnsCommon.h>
 #include <Columns/IColumn.h>
 #include <Core/ProtocolDefines.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeSet.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/IDataType.h>
+#include <DataTypes/NullableUtils.h>
 #include <DataTypes/TypeTree.h>
 #include <DataTypes/hasNullable.h>
 #include <Formats/NativeReader.h>
@@ -31,6 +40,7 @@
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
 #include <Interpreters/HashTablesStatistics.h>
+#include <Interpreters/RuntimeBloomFilterHash.h>
 #include <Interpreters/PreparedSets.h>
 #include <Processors/QueryPlan/RuntimeFilterBloomSizing.h>
 #include <Processors/QueryPlan/RuntimeFilterLookup.h>
@@ -38,8 +48,11 @@
 #include <Common/FailPoint.h>
 #include <Common/MergeLock.h>
 #include <Common/ProfileEvents.h>
+#include <Common/assert_cast.h>
 #include <Common/logger_useful.h>
 #include <Common/typeid_cast.h>
+
+#include <city.h>
 
 namespace ProfileEvents
 {
@@ -51,6 +64,7 @@ namespace ProfileEvents
     extern const Event RuntimeFilterRowsSkipped;
     extern const Event RuntimeFilterBloomFilterBuildsSkipped;
     extern const Event RuntimeFilterDenseBitsetsBuilt;
+    extern const Event RuntimeFiltersLeftToJoinBloomFilter;
 }
 
 namespace DB
@@ -144,6 +158,7 @@ std::string_view toString(RuntimeFilterKind kind)
         case RuntimeFilterKind::DenseBitset: return "dense bitset";
         case RuntimeFilterKind::BloomFilter: return "bloom filter";
         case RuntimeFilterKind::SharedFixedHashMap: return "shared fixed hash map";
+        case RuntimeFilterKind::JoinBloomFilter: return "bloom filter built by join";
         case RuntimeFilterKind::Disabled: return "disabled";
     }
 }
@@ -156,6 +171,7 @@ std::string_view toString(RuntimeFilterDisabledReason reason)
         case RuntimeFilterDisabledReason::ExactSetOverflow: return "too many keys for exact set";
         case RuntimeFilterDisabledReason::BloomFilterPredictedSaturated: return "bloom filter predicted saturated";
         case RuntimeFilterDisabledReason::BloomFilterSaturated: return "bloom filter saturated";
+        case RuntimeFilterDisabledReason::LeftToJoinBloomFilter: return "bloom filter left to the join";
     }
 }
 
@@ -211,7 +227,7 @@ static void mergeBloomFilters(BloomFilter & destination, const BloomFilter & sou
         destination_words[i] |= source_words[i];
 }
 
-static constexpr UInt64 BLOOM_FILTER_SEED = 42;
+static constexpr UInt64 CLASSIC_BLOOM_FILTER_SEED = 42;
 static constexpr size_t HASH_BATCH_SIZE = 1024;
 
 bool detail::RuntimeFilterIndexAnalysis::supportsDataType(const DataTypePtr & data_type)
@@ -290,11 +306,23 @@ namespace
 {
 
 /// Whether `equals` can answer differently from the bitwise comparison a hash table performs on keys:
-/// NaN is not equal to itself, and -0.0 is equal to 0.0. A JSON column counts as a whole, because a
-/// float can appear on a path discovered while reading, which is not among the type's static children.
+/// NaN is not equal to itself, -0.0 is equal to 0.0, and a `Nothing` element makes a tuple comparison NULL.
+/// A JSON column counts as a whole, because a float can appear on a path discovered while reading,
+/// which is not among the type's static children.
 bool equalsCanDisagreeWithHashTable(const IDataType & type)
 {
-    return anyInTypeTree(type, [](const IDataType & nested) { return isFloat(nested) || isObject(nested); });
+    return anyInTypeTree(type, [](const IDataType & nested) { return isFloat(nested) || isObject(nested) || isNothing(nested); });
+}
+
+/// The JOIN compares the bytes, while `Set` converts a key to a `Bool` member type, turning every nonzero byte into 1.
+DataTypePtr setTypeComparingBytes(const DataTypePtr & type)
+{
+    if (!isBool(removeLowCardinalityAndNullable(type)))
+        return type;
+    return rewriteTypeTree(
+        type,
+        [](const DataTypePtr & nested) -> DataTypePtr { return isBool(nested) ? make_intrusive<DataTypeUInt8>() : nested; },
+        CustomizationPolicy::Keep);
 }
 
 /// A runtime filter key comes from an `=` predicate, which never matches NULL, so a `Nullable` integer key keeps
@@ -307,24 +335,114 @@ bool canDropNullKeys(const DataTypePtr & type)
     return nested->isValueRepresentedByInteger() && nested->getSizeOfValueInMemory() <= 16;
 }
 
-void hashFixedSizeColumn(const char * raw_data, size_t value_size, size_t row_count, UInt64 seed, BloomFilterHashPair * out_hashes)
+/// The hashes of `BloomFilter`.
+struct HashPairPolicy
 {
-    const char * position = raw_data;
-    for (size_t row = 0; row < row_count; ++row)
+    using Hash = BloomFilterHashPair;
+
+    static Hash hash(const char * data, size_t size) { return BloomFilter::computeHashPair(data, size, CLASSIC_BLOOM_FILTER_SEED); }
+
+    static void hashFixedSize(const char * raw_data, size_t value_size, size_t row_count, Hash * out_hashes)
     {
-        out_hashes[row] = BloomFilter::computeHashPair(position, value_size, seed);
-        position += value_size;
+        const char * position = raw_data;
+        for (size_t row = 0; row < row_count; ++row)
+        {
+            out_hashes[row] = hash(position, value_size);
+            position += value_size;
+        }
     }
+};
+
+struct SingleHashPolicy
+{
+    using Hash = UInt64;
+
+    static Hash hash(const char * data, size_t size) { return RuntimeBloomFilterHash::ofBytes(data, size); }
+
+    static void hashFixedSize(const char * raw_data, size_t value_size, size_t row_count, Hash * out_hashes)
+    {
+        const auto hash_integers = [&]<typename T>()
+        {
+            for (size_t row = 0; row < row_count; ++row)
+                out_hashes[row] = RuntimeBloomFilterHash::ofInteger<T>(raw_data + row * sizeof(T));
+        };
+
+        switch (value_size)
+        {
+            case 1: hash_integers.template operator()<UInt8>(); return;
+            case 2: hash_integers.template operator()<UInt16>(); return;
+            case 4: hash_integers.template operator()<UInt32>(); return;
+            case 8: hash_integers.template operator()<UInt64>(); return;
+            default:
+                for (size_t row = 0; row < row_count; ++row)
+                    out_hashes[row] = RuntimeBloomFilterHash::cityHash(raw_data + row * value_size, value_size);
+        }
+    }
+};
+
+/// The column whose values a Bloom filter hashes or a dense bitset keeps, and the NULL map of its rows (null if it has none).
+struct ColumnInternals
+{
+    ColumnPtr column;
+    ColumnPtr null_map_holder;
+    const IColumn * keys = nullptr;
+    std::optional<NullMapView> null_map;
+};
+
+ColumnInternals getColumnInternals(const ColumnPtr & column)
+{
+    ColumnInternals result;
+    result.column = column->convertToFullIfWrapped();
+    if (isColumnLowCardinalityNullable(*result.column))
+        result.column = result.column->convertToFullColumnIfLowCardinality();
+    ColumnRawPtrs key_columns{result.column.get()};
+    result.null_map_holder = extractNestedColumnsAndNullMap(key_columns, result.null_map);
+    result.keys = key_columns[0];
+    return result;
 }
 
-template <typename ProcessBatch>
-void forEachColumnHashBatch(const IColumn & column, UInt64 seed, ProcessBatch && process_batch, size_t first_row = 0)
+template <typename Hash>
+size_t keepHashesOfNonNullRows(Hash * hashes, size_t count, size_t start_row, const std::optional<NullMapView> & null_map)
 {
+    if (!null_map || memoryIsZero(null_map->data(), start_row, start_row + count))
+        return count;
+    size_t kept = 0;
+    for (size_t i = 0; i < count; ++i)
+    {
+        hashes[kept] = hashes[i];
+        kept += !(*null_map)[start_row + i];
+    }
+    return kept;
+}
+
+/// Clears the `mask` bits of the NULL rows and returns how many of them were set.
+size_t rejectNullRows(UInt8 * mask, const std::optional<NullMapView> & null_map)
+{
+    if (!null_map || memoryIsZero(null_map->data(), 0, null_map->size()))
+        return 0;
+    size_t rejected = 0;
+    for (size_t row = 0; row < null_map->size(); ++row)
+    {
+        const UInt8 is_null = !!(*null_map)[row];
+        rejected += mask[row] & is_null;
+        mask[row] &= !is_null;
+    }
+    return rejected;
+}
+
+template <typename HashPolicy, typename ProcessBatch>
+void forEachColumnHashBatch(const IColumn & original_column, ProcessBatch && process_batch, size_t first_row = 0)
+{
+    /// The join matches `-0.` and `0.` as equal keys, so the Bloom filter has to hash them identically,
+    /// both when inserting and when probing.
+    const ColumnPtr normalized_column = replaceNegativeZeros(original_column);
+    const IColumn & column = normalized_column ? *normalized_column : original_column;
+
     const size_t row_count = column.size();
     if (row_count <= first_row)
         return;
 
-    VectorWithMemoryTracking<BloomFilterHashPair> hash_pairs(std::min(HASH_BATCH_SIZE, row_count - first_row));
+    VectorWithMemoryTracking<typename HashPolicy::Hash> hashes(std::min(HASH_BATCH_SIZE, row_count - first_row));
 
     if (!isColumnConst(column) && column.isFixedAndContiguous())
     {
@@ -336,10 +454,10 @@ void forEachColumnHashBatch(const IColumn & column, UInt64 seed, ProcessBatch &&
         size_t start_row = first_row;
         while (start_row < row_count)
         {
-            const size_t batch_size = std::min(hash_pairs.size(), row_count - start_row);
+            const size_t batch_size = std::min(hashes.size(), row_count - start_row);
             const char * batch_data = raw_data.data() + start_row * value_size;
-            hashFixedSizeColumn(batch_data, value_size, batch_size, seed, hash_pairs.data());
-            process_batch(hash_pairs.data(), batch_size, start_row);
+            HashPolicy::hashFixedSize(batch_data, value_size, batch_size, hashes.data());
+            process_batch(hashes.data(), batch_size, start_row);
             start_row += batch_size;
         }
         return;
@@ -348,30 +466,32 @@ void forEachColumnHashBatch(const IColumn & column, UInt64 seed, ProcessBatch &&
     size_t start_row = first_row;
     while (start_row < row_count)
     {
-        const size_t batch_size = std::min(hash_pairs.size(), row_count - start_row);
+        const size_t batch_size = std::min(hashes.size(), row_count - start_row);
         for (size_t index = 0; index < batch_size; ++index)
         {
             const auto value = column.getDataAt(start_row + index);
-            hash_pairs[index] = BloomFilter::computeHashPair(value.data(), value.size(), seed);
+            hashes[index] = HashPolicy::hash(value.data(), value.size());
         }
-        process_batch(hash_pairs.data(), batch_size, start_row);
+        process_batch(hashes.data(), batch_size, start_row);
         start_row += batch_size;
     }
 }
 
 using DenseBitsetKeyDataTypes = TypeList<DataTypeUInt8, DataTypeUInt16, DataTypeInt8, DataTypeInt16>;
 
-/// Calls `op` with the keys of `column`, which must be a column of `type`.
+/// Calls `op` with the keys of `column`, which must be a column of `type`, and with their NULL map (null if they have none).
 template <typename Op>
 void visitDenseBitsetKeys(const DataTypePtr & type, const ColumnPtr & column, Op && op)
 {
     const ColumnPtr full_column = column->convertToFullIfWrapped()->convertToFullColumnIfLowCardinality();
-    const bool visited = castTypeToEither(DenseBitsetKeyDataTypes{}, type.get(), [&](const auto & data_type)
+    const auto internals = getColumnInternals(full_column);
+    const auto key_type = removeNullable(type);
+    const bool visited = castTypeToEither(DenseBitsetKeyDataTypes{}, key_type.get(), [&](const auto & data_type)
     {
-        const auto * typed_column = typeid_cast<const typename std::decay_t<decltype(data_type)>::ColumnType *>(full_column.get());
+        const auto * typed_column = typeid_cast<const typename std::decay_t<decltype(data_type)>::ColumnType *>(internals.keys);
         if (!typed_column)
             return false;
-        op(typed_column->getData());
+        op(typed_column->getData(), internals.null_map);
         return true;
     });
     if (!visited)
@@ -409,7 +529,7 @@ ExactSetRuntimeFilter<negate>::ExactSetRuntimeFilter(
     , exact_values_limit(exact_values_limit_)
     , lookup_state(Many{std::make_shared<Set>(SizeLimits{}, -1, argument_can_have_nulls && !drop_null_keys)})
 {
-    ColumnsWithTypeAndName set_header = {ColumnWithTypeAndName(filter_column_target_type_, String())};
+    ColumnsWithTypeAndName set_header = {ColumnWithTypeAndName(setTypeComparingBytes(filter_column_target_type_), String())};
     getExactValues().setHeader(set_header);
     getExactValues().fillSetElements(); /// Save the values, not just hashes.
 }
@@ -615,16 +735,19 @@ RuntimeFilterDescription ExactSetRuntimeFilter<negate>::describe() const
 
 bool ApproximateSetRuntimeFilter::isDataTypeSupported(const DataTypePtr & data_type)
 {
-    /// Runtime BloomFilter hashing uses byte representation from either fixed contiguous column storage or getDataAt().
-    /// LowCardinality reports a contiguous representation unconditionally, but its getDataAt() delegates to the
-    /// dictionary column; for LowCardinality(Nullable(...)) that is ColumnNullable::getDataAt(), which throws on a NULL.
-    /// Strip LowCardinality and test the inner type so LC(Nullable(...)) falls back to the exact (NULL-safe) Set path,
-    /// exactly like a plain Nullable(...) key already does.
-    return removeLowCardinality(data_type)->isValueUnambiguouslyRepresentedInContiguousMemoryRegion();
+    /// A `Nullable` key is hashed by its nested value, see `getColumnInternals`.
+    /// `LowCardinality` is stripped first because it reports a contiguous value unconditionally.
+    const auto without_low_cardinality = removeLowCardinality(data_type);
+    const auto key_type = removeNullable(without_low_cardinality);
+    return key_type->isValueUnambiguouslyRepresentedInContiguousMemoryRegion();
 }
 
-ApproximateSetRuntimeFilter::ApproximateSetRuntimeFilter(UInt64 bytes_limit_, UInt64 bloom_filter_hash_functions_)
-    : bloom_filter(bytes_limit_, bloom_filter_hash_functions_, BLOOM_FILTER_SEED)
+ApproximateSetRuntimeFilter::ApproximateSetRuntimeFilter(UInt64 bytes_limit_, UInt64 bloom_filter_hash_functions_, Layout layout)
+    : bloom_filter(
+          layout == Layout::SplitBlock
+              ? decltype(bloom_filter)(std::in_place_type<SplitBlockBloomFilter>, bytes_limit_)
+              : decltype(bloom_filter)(
+                    std::in_place_type<BloomFilter>, bytes_limit_, bloom_filter_hash_functions_, CLASSIC_BLOOM_FILTER_SEED))
 {
 }
 
@@ -635,28 +758,65 @@ void ApproximateSetRuntimeFilter::insert(ColumnPtr values, size_t first_row)
 
 void ApproximateSetRuntimeFilter::insertIntoBloomFilter(const ColumnPtr & values, size_t first_row)
 {
-    forEachColumnHashBatch(
-        *values,
-        bloom_filter.getSeed(),
-        [&](const BloomFilterHashPair * hash_pairs, size_t count, size_t /* start_row */)
-        { bloom_filter.addHashPairs(hash_pairs, count); },
-        first_row);
+    const auto keys = getColumnInternals(values);
+    std::visit(
+        Overloaded{
+            [&](SplitBlockBloomFilter & filter)
+            {
+                forEachColumnHashBatch<SingleHashPolicy>(
+                    *keys.keys,
+                    [&](UInt64 * hashes, size_t count, size_t start_row)
+                    {
+                        const size_t kept = keepHashesOfNonNullRows(hashes, count, start_row, keys.null_map);
+                        filter.insertHashes(hashes, kept);
+                    },
+                    first_row);
+            },
+            [&](BloomFilter & filter)
+            {
+                forEachColumnHashBatch<HashPairPolicy>(
+                    *keys.keys,
+                    [&](BloomFilterHashPair * hash_pairs, size_t count, size_t start_row)
+                    {
+                        const size_t kept = keepHashesOfNonNullRows(hash_pairs, count, start_row, keys.null_map);
+                        filter.addHashPairs(hash_pairs, kept);
+                    },
+                    first_row);
+            },
+        },
+        bloom_filter);
 }
 
 ColumnPtr ApproximateSetRuntimeFilter::find(const ColumnWithTypeAndName & values, std::optional<size_t> & rows_passed) const
 {
+    const auto keys = getColumnInternals(values.column);
     auto dst = ColumnVector<UInt8>::create();
     auto & dst_data = dst->getData();
     dst_data.resize(values.column->size());
 
-    /// `findHashPairs` counts the matches while filling the mask; report that count through
+    /// The probe counts the matches while filling the mask; report that count through
     /// `rows_passed` so the caller does not rescan the mask to collect stats.
     size_t found_count = 0;
-    forEachColumnHashBatch(
-        *values.column,
-        bloom_filter.getSeed(),
-        [&](const BloomFilterHashPair * hash_pairs, size_t count, size_t start_row)
-        { found_count += bloom_filter.findHashPairs(hash_pairs, count, dst_data.data() + start_row); });
+    std::visit(
+        Overloaded{
+            [&](const SplitBlockBloomFilter & filter)
+            {
+                forEachColumnHashBatch<SingleHashPolicy>(
+                    *keys.keys,
+                    [&](const UInt64 * hashes, size_t count, size_t start_row)
+                    { found_count += filter.findHashes(hashes, count, dst_data.data() + start_row); });
+            },
+            [&](const BloomFilter & filter)
+            {
+                forEachColumnHashBatch<HashPairPolicy>(
+                    *keys.keys,
+                    [&](const BloomFilterHashPair * hash_pairs, size_t count, size_t start_row)
+                    { found_count += filter.findHashPairs(hash_pairs, count, dst_data.data() + start_row); });
+            },
+        },
+        bloom_filter);
+
+    found_count -= rejectNullRows(dst_data.data(), keys.null_map);
 
     rows_passed = found_count;
     return dst;
@@ -664,7 +824,16 @@ ColumnPtr ApproximateSetRuntimeFilter::find(const ColumnWithTypeAndName & values
 
 void ApproximateSetRuntimeFilter::mergeFrom(const ApproximateSetRuntimeFilter & source)
 {
-    mergeBloomFilters(bloom_filter, source.bloom_filter);
+    std::visit(
+        Overloaded{
+            [](SplitBlockBloomFilter & destination, const SplitBlockBloomFilter & source_filter) { destination.mergeFrom(source_filter); },
+            [](BloomFilter & destination, const BloomFilter & source_filter) { mergeBloomFilters(destination, source_filter); },
+            /// Unreachable: the partials of one filter are either all transported or all local.
+            [](auto &, const auto &)
+            { throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot merge runtime Bloom filters of different layouts"); },
+        },
+        bloom_filter,
+        source.bloom_filter);
 }
 
 struct BloomFilterBitCounts
@@ -683,6 +852,16 @@ static BloomFilterBitCounts countBloomFilterBits(const BloomFilter & bloom_filte
     return {set_bits, total_bits};
 }
 
+static BloomFilterBitCounts countBloomFilterBits(const SplitBlockBloomFilter & bloom_filter)
+{
+    return {bloom_filter.countSetBits(), bloom_filter.getFilterSizeBytes() * 8};
+}
+
+static BloomFilterBitCounts countBloomFilterBits(const std::variant<SplitBlockBloomFilter, BloomFilter> & bloom_filter)
+{
+    return std::visit([](const auto & filter) { return countBloomFilterBits(filter); }, bloom_filter);
+}
+
 bool ApproximateSetRuntimeFilter::isWorthUsing(Float64 max_ratio_of_set_bits_in_bloom_filter) const
 {
     const auto [set_bits, total_bits] = countBloomFilterBits(bloom_filter);
@@ -697,7 +876,7 @@ RuntimeFilterDescription ApproximateSetRuntimeFilter::describe() const
 
     RuntimeFilterDescription description;
     description.kind = RuntimeFilterKind::BloomFilter;
-    description.bytes = bloom_filter.getFilterSizeBytes();
+    description.bytes = std::visit([](const auto & filter) -> UInt64 { return filter.getFilterSizeBytes(); }, bloom_filter);
     if (total_bits != 0)
         description.set_bits_ratio = static_cast<Float64>(set_bits) / static_cast<Float64>(total_bits);
     return description;
@@ -705,10 +884,15 @@ RuntimeFilterDescription ApproximateSetRuntimeFilter::describe() const
 
 void ApproximateSetRuntimeFilter::serialize(WriteBuffer & out) const
 {
-    writeVarUInt(bloom_filter.getFilterSizeBytes(), out);
-    writeVarUInt(bloom_filter.getHashes(), out);
-    writeVarUInt(bloom_filter.getSeed(), out);
-    const auto & words = bloom_filter.getFilter();
+    /// Unreachable: a transported partial keeps the classic layout, see `AdaptiveSetRuntimeFilter::boundExactSetByKeyBytes`.
+    const auto * classic_filter = std::get_if<BloomFilter>(&bloom_filter);
+    if (!classic_filter)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Trying to serialize a runtime filter with a split block Bloom filter");
+
+    writeVarUInt(classic_filter->getFilterSizeBytes(), out);
+    writeVarUInt(classic_filter->getHashes(), out);
+    writeVarUInt(classic_filter->getSeed(), out);
+    const auto & words = classic_filter->getFilter();
     out.write(reinterpret_cast<const char *>(words.data()), words.size() * sizeof(words[0]));
 }
 
@@ -724,7 +908,7 @@ ApproximateSetRuntimeFilter ApproximateSetRuntimeFilter::deserialize(ReadBuffer 
     /// sender may have been allowed a bigger exact set than the plain settings geometry, but every
     /// receiver of the same exchange has to allocate the same bits or the merged bits are garbage.
     if (size_bytes != geometry.bloom_filter_bytes || hash_functions != geometry.bloom_filter_hash_functions
-        || seed != BLOOM_FILTER_SEED)
+        || seed != CLASSIC_BLOOM_FILTER_SEED)
         throw Exception(
             ErrorCodes::INCORRECT_DATA,
             "Runtime filter bloom parameters ({}, {}, {}) do not match the expected ({}, {}, {})",
@@ -733,32 +917,37 @@ ApproximateSetRuntimeFilter ApproximateSetRuntimeFilter::deserialize(ReadBuffer 
             seed,
             geometry.bloom_filter_bytes,
             geometry.bloom_filter_hash_functions,
-            BLOOM_FILTER_SEED);
+            CLASSIC_BLOOM_FILTER_SEED);
 
-    ApproximateSetRuntimeFilter filter(size_bytes, hash_functions);
-    auto & words = filter.bloom_filter.getFilter();
+    ApproximateSetRuntimeFilter filter(size_bytes, hash_functions, Layout::Classic);
+    auto & words = std::get<BloomFilter>(filter.bloom_filter).getFilter();
     in.readStrict(reinterpret_cast<char *>(words.data()), words.size() * sizeof(words[0]));
     return filter;
 }
 
 bool DenseBitsetRuntimeFilter::isDataTypeSupported(const DataTypePtr & data_type)
 {
-    return castTypeToEither(DenseBitsetKeyDataTypes{}, data_type.get(), [](const auto &) { return true; });
+    /// A `Nullable` key keeps the bits of its non-NULL values, see `getColumnInternals`.
+    const auto key_type = removeNullable(data_type);
+    return castTypeToEither(DenseBitsetKeyDataTypes{}, key_type.get(), [](const auto &) { return true; });
 }
 
 DenseBitsetRuntimeFilter::DenseBitsetRuntimeFilter(const DataTypePtr & filter_column_target_type_)
     : filter_column_target_type(filter_column_target_type_)
-    , words((1ULL << (8 * filter_column_target_type_->getSizeOfValueInMemory())) / 64, 0)
 {
     chassert(isDataTypeSupported(filter_column_target_type));
+    const auto key_type = removeNullable(filter_column_target_type);
+    words.assign((1ULL << (8 * key_type->getSizeOfValueInMemory())) / 64, 0);
 }
 
 void DenseBitsetRuntimeFilter::insert(const ColumnPtr & values, size_t first_row)
 {
-    visitDenseBitsetKeys(filter_column_target_type, values, [&](const auto & keys)
+    visitDenseBitsetKeys(filter_column_target_type, values, [&](const auto & keys, const std::optional<NullMapView> & null_map)
     {
         for (size_t row = first_row; row < keys.size(); ++row)
         {
+            if (null_map && (*null_map)[row])
+                continue;
             const size_t index = denseBitsetIndex(keys[row]);
             words[index / 64] |= 1ULL << (index % 64);
         }
@@ -777,12 +966,13 @@ ColumnPtr DenseBitsetRuntimeFilter::find(const ColumnWithTypeAndName & values, s
     auto result = ColumnUInt8::create(values.column->size());
     auto & result_data = result->getData();
     size_t passed = 0;
-    visitDenseBitsetKeys(filter_column_target_type, values.column, [&](const auto & keys)
+    visitDenseBitsetKeys(filter_column_target_type, values.column, [&](const auto & keys, const std::optional<NullMapView> & null_map)
     {
         for (size_t row = 0; row < keys.size(); ++row)
         {
             const size_t index = denseBitsetIndex(keys[row]);
-            const UInt8 found = (words[index / 64] >> (index % 64)) & 1;
+            /// A NULL key never matches, whatever the bit of the default value under it says.
+            const UInt8 found = ((words[index / 64] >> (index % 64)) & 1) & !(null_map && (*null_map)[row]);
             result_data[row] = found;
             passed += found;
         }
@@ -794,7 +984,8 @@ ColumnPtr DenseBitsetRuntimeFilter::find(const ColumnWithTypeAndName & values, s
 ColumnPtr DenseBitsetRuntimeFilter::getValuesColumn() const
 {
     ColumnPtr result;
-    castTypeToEither(DenseBitsetKeyDataTypes{}, filter_column_target_type.get(), [&](const auto & data_type)
+    const auto key_type = removeNullable(filter_column_target_type);
+    castTypeToEither(DenseBitsetKeyDataTypes{}, key_type.get(), [&](const auto & data_type)
     {
         using DataType = std::decay_t<decltype(data_type)>;
         auto keys = DataType::ColumnType::create();
@@ -804,6 +995,9 @@ ColumnPtr DenseBitsetRuntimeFilter::getValuesColumn() const
         result = std::move(keys);
         return true;
     });
+    /// The values have the type of the filter, as the exact set that a merge builds from them expects.
+    if (filter_column_target_type->isNullable())
+        result = makeNullable(result);
     return result;
 }
 
@@ -845,6 +1039,7 @@ AdaptiveSetRuntimeFilter::AdaptiveSetRuntimeFilter(
 void AdaptiveSetRuntimeFilter::boundExactSetByKeyBytes()
 {
     dense_bitset_allowed = false;
+    split_block_bloom_allowed = false;
     if (auto * exact_filter = std::get_if<ExactFilter>(&filter))
         exact_filter->boundKeyBytes();
 }
@@ -970,6 +1165,12 @@ ColumnPtr AdaptiveSetRuntimeFilter::find(const ColumnWithTypeAndName & values, s
         filter);
 }
 
+bool AdaptiveSetRuntimeFilter::waitsForJoinBloomFilter() const
+{
+    const auto * dropped = std::get_if<KeySetDropped>(&filter);
+    return dropped && dropped->reason == RuntimeFilterDisabledReason::LeftToJoinBloomFilter;
+}
+
 ColumnPtr AdaptiveSetRuntimeFilter::getRecordedKeyValues() const
 {
     if (const auto * exact_filter = std::get_if<ExactFilter>(&filter))
@@ -981,6 +1182,9 @@ void AdaptiveSetRuntimeFilter::mergeFrom(const AdaptiveSetRuntimeFilter & source
 {
     if (state_serialized)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Trying to merge into runtime filter after its state was serialized");
+
+    /// An empty destination stream must inherit `leave_bloom_filter_to_join` before merging keys that may overflow its exact set.
+    leave_bloom_filter_to_join |= source.leave_bloom_filter_to_join;
 
     /// Without a range from the source, the merged range would miss its keys.
     if (source.key_range.isEnabled())
@@ -1020,6 +1224,13 @@ ApproximateSetRuntimeFilter * AdaptiveSetRuntimeFilter::switchToApproximateFilte
     if (std::holds_alternative<KeySetDropped>(filter_))
         return nullptr;
 
+    if (leave_bloom_filter_to_join)
+    {
+        ProfileEvents::increment(ProfileEvents::RuntimeFiltersLeftToJoinBloomFilter);
+        dropKeySet(filter_, RuntimeFilterDisabledReason::LeftToJoinBloomFilter);
+        return nullptr;
+    }
+
     ColumnPtr values;
     if (const auto * exact_filter = std::get_if<ExactFilter>(&filter_))
         values = exact_filter->getValuesColumn();
@@ -1032,11 +1243,15 @@ ApproximateSetRuntimeFilter * AdaptiveSetRuntimeFilter::switchToApproximateFilte
     /// partial carries no hint: its bloom must match the plan geometry on every receiver and must
     /// not cost more on the wire than the settings-sized bloom.
     UInt64 grown_bloom_filter_bytes = bloom_filter_bytes;
+    const auto layout
+        = split_block_bloom_allowed ? ApproximateSetRuntimeFilter::Layout::SplitBlock : ApproximateSetRuntimeFilter::Layout::Classic;
+    const UInt64 bits_set_per_key = bitsSetPerKey();
+    const Float64 max_ratio_of_set_bits = maxRatioOfSetBits();
 
     if (distinct_keys_hint)
     {
         grown_bloom_filter_bytes = growRuntimeBloomFilterBytesFromStats(
-            *distinct_keys_hint, bloom_filter_hash_functions, bloom_filter_bytes, max_ratio_of_set_bits_in_bloom_filter);
+            *distinct_keys_hint, bits_set_per_key, bloom_filter_bytes, max_ratio_of_set_bits);
 
         /// The filter size is capped, so a build side with more distinct keys would produce a Bloom filter
         /// that `checkApproximateFilterWorthiness` discards. Predict that fill rate before constructing it.
@@ -1045,8 +1260,8 @@ ApproximateSetRuntimeFilter * AdaptiveSetRuntimeFilter::switchToApproximateFilte
             const double least_distinct_keys
                 = static_cast<double>(*distinct_keys_hint) / HashJoinEntry::MAX_OVERESTIMATION_FACTOR;
             const double predicted_fill_rate = estimateRuntimeBloomFilterSetBitsRatio(
-                least_distinct_keys, RuntimeBloomFilterParameters{grown_bloom_filter_bytes, bloom_filter_hash_functions});
-            if (predicted_fill_rate > max_ratio_of_set_bits_in_bloom_filter)
+                least_distinct_keys, RuntimeBloomFilterParameters{grown_bloom_filter_bytes, bits_set_per_key});
+            if (predicted_fill_rate > max_ratio_of_set_bits)
             {
                 ProfileEvents::increment(ProfileEvents::RuntimeFilterBloomFilterBuildsSkipped);
                 dropKeySet(filter_, RuntimeFilterDisabledReason::BloomFilterPredictedSaturated);
@@ -1056,7 +1271,7 @@ ApproximateSetRuntimeFilter * AdaptiveSetRuntimeFilter::switchToApproximateFilte
     }
 
     /// Filled before it replaces the keys, so a refused allocation leaves the filter as it was.
-    ApproximateSetRuntimeFilter approximate_filter(grown_bloom_filter_bytes, bloom_filter_hash_functions);
+    ApproximateSetRuntimeFilter approximate_filter(grown_bloom_filter_bytes, bloom_filter_hash_functions, layout);
     approximate_filter.insert(values);
     if (block)
         approximate_filter.insert(block, first_row);
@@ -1067,8 +1282,18 @@ ApproximateSetRuntimeFilter * AdaptiveSetRuntimeFilter::switchToApproximateFilte
 void AdaptiveSetRuntimeFilter::checkApproximateFilterWorthiness(
     RuntimeFilterEvaluationState & evaluation_state, const ApproximateSetRuntimeFilter & approximate_filter) const
 {
-    if (!approximate_filter.isWorthUsing(max_ratio_of_set_bits_in_bloom_filter))
+    if (!approximate_filter.isWorthUsing(maxRatioOfSetBits()))
         evaluation_state.markKeySetDropped();
+}
+
+UInt64 AdaptiveSetRuntimeFilter::bitsSetPerKey() const
+{
+    return split_block_bloom_allowed ? SplitBlockBloomFilter::BITS_PER_KEY : bloom_filter_hash_functions;
+}
+
+Float64 AdaptiveSetRuntimeFilter::maxRatioOfSetBits() const
+{
+    return maxRatioOfSetBitsAtBitsPerKey(max_ratio_of_set_bits_in_bloom_filter, bloom_filter_hash_functions, bitsSetPerKey());
 }
 
 static constexpr UInt64 RUNTIME_FILTER_STATE_VERSION = 1;
@@ -1099,9 +1324,7 @@ void AdaptiveSetRuntimeFilter::serialize(WriteBuffer & out)
         return;
     }
 
-    /// A filter that gave up its key set passes all rows; there is no partial state to transport
-    /// and the wire format has no way to say so. It is unreachable: the key set is only dropped
-    /// from the statistics hint, which a transported partial never carries.
+    /// Transported partials receive neither distinct-key hints nor the mark of a join Bloom filter, so they keep their key set.
     const auto * exact_filter = std::get_if<ExactFilter>(&filter);
     if (!exact_filter)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Trying to serialize a runtime filter that gave up its key set");
@@ -1113,7 +1336,7 @@ void AdaptiveSetRuntimeFilter::serialize(WriteBuffer & out)
     auto values = exact_filter->getValuesColumn();
     writeVarUInt(values->size(), out);
     Block block({ColumnWithTypeAndName(values, recursiveRemoveLowCardinality(filter_column_target_type), "values")});
-    NativeWriter writer(out, DBMS_TCP_PROTOCOL_VERSION, std::make_shared<const Block>(block.cloneEmpty()));
+    NativeWriter writer(out, DBMS_DISTRIBUTED_PLAN_NATIVE_REVISION, std::make_shared<const Block>(block.cloneEmpty()));
     writer.write(block);
 }
 
@@ -1186,7 +1409,7 @@ AdaptiveSetRuntimeFilter AdaptiveSetRuntimeFilter::deserialize(
         Block block;
         {
             LimitReadBuffer limited(in, {.read_no_more = max_state_bytes});
-            block = NativeReader(limited, DBMS_TCP_PROTOCOL_VERSION).read();
+            block = NativeReader(limited, DBMS_DISTRIBUTED_PLAN_NATIVE_REVISION).read();
         }
         if (block.columns() != 1 || block.rows() != rows || !block.getByPosition(0).type->equals(*element_type))
             throw Exception(ErrorCodes::INCORRECT_DATA, "Runtime filter values have unexpected structure: {}", block.dumpStructure());
@@ -1218,6 +1441,79 @@ RuntimeFilterDescription SharedFixedHashTableRuntimeFilter::describe() const
 ColumnPtr SharedFixedHashTableRuntimeFilter::find(const ColumnWithTypeAndName & values, std::optional<size_t> & /*rows_passed*/) const
 {
     return probe_fn(values);
+}
+
+JoinBloomFilter::JoinBloomFilter(
+    DataTypePtr filter_column_target_type_,
+    KeyHashing key_hashing_,
+    std::shared_ptr<const SplitBlockBloomFilter> bloom_filter_,
+    std::optional<Range> key_range_)
+    : filter_column_target_type(std::move(filter_column_target_type_))
+    , key_hashing(key_hashing_)
+    , bloom_filter(std::move(bloom_filter_))
+    , key_range(std::move(key_range_))
+{
+}
+
+ColumnPtr JoinBloomFilter::find(const ColumnWithTypeAndName & values, std::optional<size_t> & rows_passed) const
+{
+    const auto keys = getColumnInternals(values.column->convertToFullIfWrapped()->convertToFullColumnIfLowCardinality());
+    const size_t rows = keys.keys->size();
+    auto result = ColumnUInt8::create(rows);
+    UInt8 * mask = result->getData().data();
+    size_t found_count = 0;
+
+    if (key_hashing == KeyHashing::Bytes)
+    {
+        forEachColumnHashBatch<SingleHashPolicy>(
+            *keys.keys,
+            [&](const UInt64 * hashes, size_t count, size_t start_row)
+            { found_count += bloom_filter->findHashes(hashes, count, mask + start_row); });
+    }
+    else
+    {
+        const auto & strings = assert_cast<const ColumnString &>(*keys.keys);
+        /// Each batch writes the first `count` hashes before reading them.
+        std::array<UInt64, RuntimeBloomFilterHash::max_packed_strings> hashes; // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init)
+        for (size_t begin = 0; begin < rows; begin += hashes.size())
+        {
+            const size_t count = std::min(hashes.size(), rows - begin);
+            RuntimeBloomFilterHash::ofPackedStrings(strings, begin, count, hashes.data());
+            found_count += bloom_filter->findHashes(hashes.data(), count, mask + begin);
+        }
+    }
+    found_count -= rejectNullRows(mask, keys.null_map);
+
+    rows_passed = found_count;
+    return result;
+}
+
+PaddedPODArray<UInt64> JoinBloomFilter::hashKeys(const IColumn & keys)
+{
+    const auto internals = getColumnInternals(keys.convertToFullIfWrapped()->convertToFullColumnIfLowCardinality());
+    PaddedPODArray<UInt64> hashes;
+    hashes.reserve(internals.keys->size());
+    forEachColumnHashBatch<SingleHashPolicy>(
+        *internals.keys,
+        [&](UInt64 * batch, size_t count, size_t start_row)
+        {
+            const size_t kept = keepHashesOfNonNullRows(batch, count, start_row, internals.null_map);
+            hashes.insert(batch, batch + kept);
+        });
+    return hashes;
+}
+
+RuntimeFilterDescription JoinBloomFilter::describe() const
+{
+    const auto [set_bits, total_bits] = countBloomFilterBits(*bloom_filter);
+
+    RuntimeFilterDescription description;
+    description.kind = RuntimeFilterKind::JoinBloomFilter;
+    /// No `keys`: a hash join knows the distinct key tuples, not the values of this column, and `grace_hash` only an estimate.
+    description.bytes = bloom_filter->getFilterSizeBytes();
+    if (total_bits != 0)
+        description.set_bits_ratio = static_cast<Float64>(set_bits) / static_cast<Float64>(total_bits);
+    return description;
 }
 
 RuntimeFilter::RuntimeFilter(RuntimeFilterConfig config_, Data data_)
@@ -1308,6 +1604,32 @@ void RuntimeFilter::merge(const RuntimeFilter & source)
         source.data.filter);
     data.index_analysis.mergeFrom(source.data.index_analysis);
     data.build_state.finishMerge();
+}
+
+void RuntimeFilter::leaveBloomFilterToJoin()
+{
+    std::lock_guard lock(mutex);
+    data.build_state.assertCanInsert();
+    auto * adaptive = std::get_if<Adaptive>(&data.filter);
+    if (!adaptive)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Runtime filter that leaves its bloom filter to the join is not adaptive");
+    adaptive->leaveBloomFilterToJoin();
+}
+
+bool RuntimeFilter::waitsForJoinBloomFilter() const
+{
+    SharedLockGuard lock(mutex);
+    const auto * adaptive = std::get_if<Adaptive>(&data.filter);
+    return data.build_state.isFinished() && adaptive && adaptive->waitsForJoinBloomFilter();
+}
+
+Float64 RuntimeFilter::maxRatioOfSetBitsInBloomFilter() const
+{
+    SharedLockGuard lock(mutex);
+    const auto * adaptive = std::get_if<Adaptive>(&data.filter);
+    if (!adaptive)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Runtime filter that left its bloom filter to the join is not adaptive");
+    return adaptive->maxRatioOfSetBits();
 }
 
 void RuntimeFilter::enableIndexAnalysis()
@@ -1406,6 +1728,18 @@ public:
         return it->second;
     }
 
+    void leaveBloomFilterToJoin(const String & key) override
+    {
+        std::lock_guard lock(mutex);
+        keys_left_to_join.insert(key);
+    }
+
+    bool isLeftToJoinBloomFilter(const String & key) const override
+    {
+        SharedLockGuard lock(mutex);
+        return keys_left_to_join.contains(key);
+    }
+
     void logStats() const override
     {
         SharedLockGuard lock(mutex);
@@ -1434,6 +1768,7 @@ private:
     /// Readable structural name per rendezvous key, for logging. Kept under the same lock and
     /// preserved across `replace` because the replacement keeps the original registration's name.
     UnorderedMapWithMemoryTracking<String, String> display_names TSA_GUARDED_BY(mutex);
+    UnorderedSetWithMemoryTracking<String> keys_left_to_join TSA_GUARDED_BY(mutex);
 };
 
 RuntimeFilterLookupPtr createRuntimeFilterLookup()
@@ -1451,6 +1786,98 @@ static const ActionsDAG::Node & findOrAddInput(ActionsDAG & dag, const String & 
     return dag.addInput(name, type);
 }
 
+/// Whether `CAST` returns the values unchanged, as `FunctionCast::prepareImpl` decides: the types are `equals` and have the
+/// same custom name, and it is not a cast from `UInt8` to `Bool`, which converts 2 to 1.
+static bool isIdentityCast(const DataTypePtr & from, const DataTypePtr & to)
+{
+    const auto from_nested = removeLowCardinalityAndNullable(from);
+    const auto to_nested = removeLowCardinalityAndNullable(to);
+    if (isUInt8(from_nested) && (isBool(to_nested) || isSimpleAggregateFunctionOfBool(*to_nested)))
+        return false;
+    const auto * from_name = from_nested->getCustomName();
+    const auto * to_name = to_nested->getCustomName();
+    const bool same_custom_name = from_name ? to_name && from_name->getName() == to_name->getName() : !to_name;
+    return same_custom_name && from->equals(*to);
+}
+
+static bool isCast(const ActionsDAG::Node & node)
+{
+    return node.type == ActionsDAG::ActionType::FUNCTION && node.function_base
+        && (node.function_base->getName() == "CAST" || node.function_base->getName() == "_CAST");
+}
+
+/// The key without the cast to the type of the filter.
+static const ActionsDAG::Node * withoutCast(const ActionsDAG::Node * node)
+{
+    return isCast(*node) ? node->children.front() : node;
+}
+
+bool isRuntimeFilterGlobalRowIndex(const ActionsDAG::Node & node)
+{
+    if (node.type != ActionsDAG::ActionType::FUNCTION || !node.function_base || node.function_base->getName() != "plus")
+        return false;
+
+    /// the name of a column of the read, empty for another expression
+    auto column_name = [](const ActionsDAG::Node * argument) -> std::string_view
+    {
+        while (argument->type == ActionsDAG::ActionType::ALIAS)
+            argument = argument->children.front();
+        return argument->type == ActionsDAG::ActionType::INPUT ? argument->result_name : std::string_view{};
+    };
+    static constexpr std::array<std::string_view, 2> columns{"_part_offset", "_part_starting_offset"};
+    return std::ranges::is_permutation(node.children | std::views::transform(column_name), columns);
+}
+
+RuntimeFilterIndexAnalysisDescriptor::RuntimeFilterIndexAnalysisDescriptor(String filter_id_, ActionsDAG key_)
+    : filter_id(std::move(filter_id_))
+    , key(std::make_shared<const ActionsDAG>(std::move(key_)))
+{
+    if (key->getOutputs().size() != 1)
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "The key of runtime filter {} must have one output, it has {}", filter_id, key->getOutputs().size());
+}
+
+bool RuntimeFilterIndexAnalysisDescriptor::readsAnyOf(const Names & columns) const
+{
+    return std::ranges::any_of(
+        getKeyInputs(), [&](const String & name) { return std::ranges::contains(columns, name); }, &ActionsDAG::Node::result_name);
+}
+
+const ActionsDAG::Node * RuntimeFilterIndexAnalysisDescriptor::tryGetKeyColumn() const
+{
+    const auto * node = withoutCast(&getKeyNode());
+    return node->type == ActionsDAG::ActionType::INPUT ? node : nullptr;
+}
+
+bool RuntimeFilterIndexAnalysisDescriptor::isGlobalRowIndex() const
+{
+    return isRuntimeFilterGlobalRowIndex(*withoutCast(&getKeyNode()));
+}
+
+/// Adds the key of a descriptor to the DAG with the same names. The functions are reused, so that a cast converts with the
+/// settings it was resolved with, e.g. `date_time_overflow_behavior`.
+static const ActionsDAG::Node & addKeyExpression(ActionsDAG & dag, const ActionsDAG::Node & node)
+{
+    using enum ActionsDAG::ActionType;
+
+    switch (node.type)
+    {
+        case INPUT:
+            return findOrAddInput(dag, node.result_name, node.result_type);
+        case COLUMN:
+            return dag.addColumn(node.column, node.result_type, node.result_name);
+        case FUNCTION:
+        {
+            auto children = node.children
+                | std::views::transform([&](const auto * child) { return &addKeyExpression(dag, *child); })
+                | std::ranges::to<ActionsDAG::NodeRawConstPtrs>();
+            return dag.addFunction(node.function_base, std::move(children), node.result_name);
+        }
+        default:
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected node {} in the key of a runtime filter", node.result_name);
+    }
+}
+
 static const ActionsDAG::Node * convertRuntimeFilterToKeyConditionDAG(
     const RuntimeFilter & filter,
     const RuntimeFilterIndexAnalysisDescriptor & descriptor,
@@ -1462,42 +1889,29 @@ static const ActionsDAG::Node * convertRuntimeFilterToKeyConditionDAG(
     if (!exact_values && !range)
         return nullptr;
 
-    const String & column_name = descriptor.key_column_name;
-    const DataTypePtr & column_type = descriptor.key_column_type;
     const auto target_type = filter.getFilterColumnTargetType();
 
-    /// The key of a global row index descriptor is the same `_part_offset + _part_starting_offset` expression the probe side
-    /// filters by, under the name `MergeTreeSkipIndexReader::read` gives its key.
-    const ActionsDAG::Node * key_node_ptr = nullptr;
-    if (descriptor.is_global_row_index)
-    {
-        auto uint64_type = std::make_shared<DataTypeUInt64>();
-        const auto & part_offset = findOrAddInput(dag, "_part_offset", uint64_type);
-        const auto & part_starting_offset = findOrAddInput(dag, "_part_starting_offset", uint64_type);
-        key_node_ptr = &dag.addFunction(FunctionFactory::instance().get("plus", context), {&part_offset, &part_starting_offset}, {});
-        if (key_node_ptr->result_name != runtime_filter_global_row_index_node_name)
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected name {} of the global row index key, expected {}",
-                key_node_ptr->result_name, runtime_filter_global_row_index_node_name);
-    }
-    else
-        key_node_ptr = &dag.addInput(column_name, column_type);
-    const auto & key_node = *key_node_ptr;
-    const auto & key_casted = key_node.result_type->equals(*target_type)
-        ? key_node
-        : dag.addCast(key_node, target_type, {}, context);
+    /// A cast that keeps the values (e.g. a `DateTime` time zone change) is left out, so the indexes can use the key.
+    const auto * key = &descriptor.getKeyNode();
+    if (isCast(*key) && isIdentityCast(key->children.front()->result_type, key->result_type))
+        key = key->children.front();
+    const auto & key_casted = addKeyExpression(dag, *key);
+    const String & key_name = key_casted.result_name;
+    chassert(key_casted.result_type->equals(*target_type));
 
     if (exact_values)
     {
-        ColumnWithTypeAndName set_values(exact_values, target_type, "__runtime_filter_in_values_" + column_name);
+        ColumnWithTypeAndName set_values(
+            exact_values, setTypeComparingBytes(key_casted.result_type), "__runtime_filter_in_values_" + key_name);
         auto future_set = std::make_shared<FutureSetFromTuple>(
             CityHash_v1_0_2::uint128{}, ASTPtr{}, ColumnsWithTypeAndName{set_values}, false, SizeLimits{});
         auto set_column = ColumnConst::create(ColumnSet::create(1, std::move(future_set)), 0);
         const auto & set_node
-            = dag.addColumn(std::move(set_column), std::make_shared<DataTypeSet>(), "__runtime_filter_in_set_" + column_name);
+            = dag.addColumn(std::move(set_column), make_intrusive<DataTypeSet>(), "__runtime_filter_in_set_" + key_name);
         LOG_DEBUG(
             getLogger("JoinRuntimeFilterIndexAnalysis"),
             "Index analysis engaged on join key '{}': pruning by exact IN-set of {} value(s)",
-            column_name,
+            key_name,
             exact_values->size());
         return &dag.addFunction(FunctionFactory::instance().get("in", context), {&key_casted, &set_node}, {});
     }
@@ -1505,15 +1919,15 @@ static const ActionsDAG::Node * convertRuntimeFilterToKeyConditionDAG(
     if (range)
     {
         const auto & min_node
-            = dag.addColumn(target_type->createColumnConst(1, range->left), target_type, "__runtime_filter_min_" + column_name);
+            = dag.addColumn(target_type->createColumnConst(1, range->left), target_type, "__runtime_filter_min_" + key_name);
         const auto & max_node
-            = dag.addColumn(target_type->createColumnConst(1, range->right), target_type, "__runtime_filter_max_" + column_name);
+            = dag.addColumn(target_type->createColumnConst(1, range->right), target_type, "__runtime_filter_max_" + key_name);
         const auto & ge_node = dag.addFunction(FunctionFactory::instance().get("greaterOrEquals", context), {&key_casted, &min_node}, {});
         const auto & le_node = dag.addFunction(FunctionFactory::instance().get("lessOrEquals", context), {&key_casted, &max_node}, {});
         LOG_DEBUG(
             getLogger("JoinRuntimeFilterIndexAnalysis"),
             "Index analysis engaged on join key '{}': pruning by range {}",
-            column_name,
+            key_name,
             range->toString());
         FunctionOverloadResolverPtr and_func = std::make_unique<FunctionToOverloadResolverAdaptor>(std::make_shared<FunctionAnd>());
         return &dag.addFunction(and_func, {&ge_node, &le_node}, {});

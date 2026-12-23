@@ -16,9 +16,6 @@ namespace DB
 class DiskSelector;
 using DiskSelectorPtr = std::shared_ptr<const DiskSelector>;
 
-/// The metadata storage below the `encrypted` and `cache` layers of `disk`, or nullptr if `disk` is not over an object storage disk.
-MetadataStoragePtr unwrapEncryptedAndCacheLayers(DiskPtr disk);
-
 /// Parse .xml configuration and store information about disks
 /// Mostly used for introspection.
 class DiskSelector
@@ -26,7 +23,7 @@ class DiskSelector
 public:
     static constexpr auto TMP_INTERNAL_DISK_PREFIX = "__tmp_internal_";
 
-    explicit DiskSelector(std::unordered_set<String> skip_types_ = {}) : skip_types(skip_types_) { }
+    explicit DiskSelector(std::unordered_set<String> skip_types_ = {}) : skip_types(std::move(skip_types_)) { }
     DiskSelector(const DiskSelector & from) = default;
 
     using DiskValidator = std::function<bool(const Poco::Util::AbstractConfiguration & config, const String & disk_config_prefix, const String & disk_name)>;

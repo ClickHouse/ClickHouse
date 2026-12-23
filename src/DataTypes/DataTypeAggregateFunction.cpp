@@ -13,9 +13,9 @@
 #include <Core/ProtocolDefines.h>
 
 #include <Common/SipHash.h>
+#include <Common/checkStackSize.h>
 #include <Common/AlignedBuffer.h>
 #include <Common/assert_cast.h>
-#include <Common/checkStackSize.h>
 
 #include <Formats/FormatSettings.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
@@ -24,7 +24,7 @@
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/TypeTree.h>
 #include <Common/FieldVisitorToCastedLiteral.h>
-#include <Parsers/parseFieldFromCastedLiteral.h>
+#include <DataTypes/parseFieldFromCastedLiteral.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/Operators.h>
@@ -167,15 +167,12 @@ Field DataTypeAggregateFunction::getDefault() const
     return field;
 }
 
-bool DataTypeAggregateFunction::strictEquals(const DataTypePtr & lhs_state_type, const DataTypePtr & rhs_state_type, bool ignore_variant)
+bool DataTypeAggregateFunction::strictEquals(const DataTypePtr & lhs_state_type, const DataTypePtr & rhs_state_type)
 {
     const auto * lhs_state = typeid_cast<const DataTypeAggregateFunction *>(lhs_state_type.get());
     const auto * rhs_state = typeid_cast<const DataTypeAggregateFunction *>(rhs_state_type.get());
 
     if (!lhs_state || !rhs_state)
-        return false;
-
-    if (!ignore_variant && lhs_state->function->getStateVariant() != rhs_state->function->getStateVariant())
         return false;
 
     if (lhs_state->function->getName() != rhs_state->function->getName())
@@ -197,18 +194,8 @@ bool DataTypeAggregateFunction::strictEquals(const DataTypePtr & lhs_state_type,
         return false;
 
     for (size_t i = 0; i < lhs_state->argument_types.size(); ++i)
-    {
-        const auto & lhs_argument = lhs_state->argument_types[i];
-        const auto & rhs_argument = rhs_state->argument_types[i];
-        /// An argument can be a state itself (for example the element states of `-Tuple`), whose layout must be ignored too.
-        if (ignore_variant && typeid_cast<const DataTypeAggregateFunction *>(lhs_argument.get()))
-        {
-            if (!strictEquals(lhs_argument, rhs_argument, /*ignore_variant=*/ true))
-                return false;
-        }
-        else if (!lhs_argument->equals(*rhs_argument))
+        if (!lhs_state->argument_types[i]->equals(*rhs_state->argument_types[i]))
             return false;
-    }
 
     return true;
 }
@@ -226,14 +213,6 @@ bool DataTypeAggregateFunction::nameMatchesState(const String & state_type_name,
     return strictEquals(aggregate_state_type->function->getNormalizedStateType(), function->getNormalizedStateType());
 }
 
-void DataTypeAggregateFunction::checkSupportedFunctions(const AggregateFunctionPtr & function)
-{
-    if (function->isOnlyWindowFunction())
-        throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                        "The function '{}' can only be used as a window function, not as an aggregate function, "
-                        "so its state cannot be used as a data type", function->getName());
-}
-
 void DataTypeAggregateFunction::updateHashImpl(SipHash & hash) const
 {
     hash.update(getFunctionName());
@@ -245,23 +224,11 @@ void DataTypeAggregateFunction::updateHashImpl(SipHash & hash) const
         arg_type->updateHash(hash);
     if (version)
         hash.update(*version);
-    hash.update(static_cast<UInt8>(function->getStateVariant()));
-}
-
-bool DataTypeAggregateFunction::equalsIgnoringVariant(const IDataType & rhs) const
-{
-    if (typeid(rhs) != typeid(*this))
-        return false;
-
-    auto lhs_state_type = function->getNormalizedStateType();
-    auto rhs_state_type = typeid_cast<const DataTypeAggregateFunction &>(rhs).function->getNormalizedStateType();
-
-    return strictEquals(lhs_state_type, rhs_state_type, /*ignore_variant=*/ true);
 }
 
 bool DataTypeAggregateFunction::equals(const IDataType & rhs) const
 {
-    if (typeid(rhs) != typeid(*this))
+    if (!typeidEquals(typeid(rhs), typeid(*this)))
         return false;
 
     auto lhs_state_type = function->getNormalizedStateType();
@@ -366,9 +333,8 @@ static DataTypePtr create(const ASTPtr & arguments)
 
     AggregateFunctionProperties properties;
     AggregateFunctionPtr function = AggregateFunctionFactory::instance().get(function_name, action, argument_types, params_row, properties);
-    DataTypeAggregateFunction::checkSupportedFunctions(function);
 
-    return std::make_shared<DataTypeAggregateFunction>(function, argument_types, params_row, version);
+    return make_intrusive<DataTypeAggregateFunction>(function, argument_types, params_row, version);
 }
 
 /// `choose_version` returns the version to pin on a versioned aggregate function type, or nothing
@@ -394,7 +360,7 @@ static void setVersionToAggregateFunctionsImpl(
         if (aggregate_function_type->hasExplicitVersion() && aggregate_function_type->getVersion() == new_version)
             return column_type;
 
-        auto new_type = std::make_shared<DataTypeAggregateFunction>(
+        auto new_type = make_intrusive<DataTypeAggregateFunction>(
             function, aggregate_function_type->getArgumentsDataTypes(), aggregate_function_type->getParameters(), new_version);
 
         /// A custom name is part of the observable type and must survive the replacement. The only
@@ -552,6 +518,18 @@ SELECT uniq(UserID) FROM table
 SELECT uniqMerge(state) FROM (SELECT uniqState(UserID) AS state FROM table GROUP BY RegionID)
 ```
 
+The name of the aggregate function does not have to be repeated with the `-Merge` combinator.
+The aggregate function [`merge`](/reference/functions/aggregate-functions/merge) takes the function and its parameters from the type of the state.
+An aggregate function also merges the states of itself if a state is passed as its only argument
+(see the [`implicit_merge_of_aggregate_function_states`](/reference/settings/session-settings#implicit_merge_of_aggregate_function_states) setting).
+So the following two queries return the same result as well:
+
+```sql
+SELECT merge(state) FROM (SELECT uniqState(UserID) AS state FROM table GROUP BY RegionID)
+
+SELECT uniq(state) FROM (SELECT uniqState(UserID) AS state FROM table GROUP BY RegionID)
+```
+
 ## Usage Example {#usage-example}
 
 See [AggregatingMergeTree](/reference/engines/table-engines/mergetree-family/aggregatingmergetree) engine description.
@@ -576,18 +554,6 @@ bool hasAggregateFunctionType(const DataTypePtr & type)
 
 namespace
 {
-
-/// The state versions of all `AggregateFunction` types in `type` (including nested ones), in a fixed traversal order.
-std::vector<size_t> getAggregateStateVersions(const IDataType & type)
-{
-    std::vector<size_t> versions;
-    forEachInTypeTree(type, [&](const IDataType & child)
-    {
-        if (const auto * aggregate_type = typeid_cast<const DataTypeAggregateFunction *>(&child))
-            versions.push_back(aggregate_type->getVersion());
-    });
-    return versions;
-}
 
 /// Of the argument types, only the aggregate functions nested in them are added; the rest is left to `equals`:
 /// one state can be spelled with different argument types, e.g. with `LowCardinality`.
@@ -696,7 +662,24 @@ bool haveDifferentStatesAt(const IColumn & lhs, size_t lhs_row, const IColumn & 
 
 bool haveSameAggregateStateVersions(const IDataType & lhs, const IDataType & rhs)
 {
-    return getAggregateStateVersions(lhs) == getAggregateStateVersions(rhs);
+    checkStackSize();
+
+    const auto * lhs_aggregate = typeid_cast<const DataTypeAggregateFunction *>(&lhs);
+    const auto * rhs_aggregate = typeid_cast<const DataTypeAggregateFunction *>(&rhs);
+    if (!lhs_aggregate != !rhs_aggregate)
+        return false;
+    if (lhs_aggregate && lhs_aggregate->getVersion() != rhs_aggregate->getVersion())
+        return false;
+
+    const size_t num_children = lhs.getNumberOfChildren();
+    if (num_children != rhs.getNumberOfChildren())
+        return false;
+    for (size_t i = 0; i < num_children; ++i)
+    {
+        if (!haveSameAggregateStateVersions(*lhs.getChild(i), *rhs.getChild(i)))
+            return false;
+    }
+    return true;
 }
 
 bool haveDifferentAggregateFunctionStates(const IDataType & lhs_type, const IColumn & lhs, const IDataType & rhs_type, const IColumn & rhs)
