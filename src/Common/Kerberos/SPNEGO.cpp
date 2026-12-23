@@ -276,7 +276,7 @@ String SPNEGOAcceptor::processNegTokenInit(std::string_view negotiation_token)
             "SPNEGO: none of the mechanisms the initiator offers is supported, only Kerberos 5 is (offered: {})", offered);
     }
 
-    /// reqFlags [1] ContextFlags OPTIONAL: a BIT STRING, ignored like MIT does.
+    /// reqFlags [1] ContextFlags OPTIONAL: a BIT STRING, ignored as MIT krb5 does.
     if (fields.nextIs(ASN1::TagClass::Context, 1, "SPNEGO NegTokenInit"))
     {
         ASN1::Reader field = fields.readContext(1, "SPNEGO reqFlags");
@@ -330,7 +330,7 @@ String SPNEGOAcceptor::processNegTokenInit(std::string_view negotiation_token)
         mic_required = true;
     }
 
-    /// A MIC that comes before the mechanism is established cannot be checked and is ignored, as MIT does.
+    /// A MIC that comes before the mechanism is established cannot be checked and is ignored, as MIT krb5 does.
     std::optional<String> mic_to_send;
     if (mechanism.isEstablished() && mechanism.integrityAvailable())
         mic_to_send = processMIC(mic, !response_token.empty());
@@ -343,7 +343,7 @@ String SPNEGOAcceptor::processNegTokenInit(std::string_view negotiation_token)
 
 String SPNEGOAcceptor::processNegTokenResp(std::string_view token)
 {
-    /// Old Sun initiators put the RFC 2743 framing around later tokens too. MIT accepts that.
+    /// Old Sun initiators put the RFC 2743 framing around later tokens too, as MIT krb5 accepts.
     std::string_view negotiation_token = token;
     if (!token.empty() && static_cast<UInt8>(token[0]) == 0x60)
     {
@@ -414,7 +414,7 @@ String SPNEGOAcceptor::processNegTokenResp(std::string_view token)
     if (mechanism.isEstablished() && mechanism.integrityAvailable())
     {
         mic_to_send = processMIC(mic, !reply_token.empty());
-        /// Both MICs are exchanged and ours went out earlier: nothing is left to say (MIT sends no token).
+        /// Both MICs are exchanged and ours went out earlier: nothing is left to say (MIT krb5 sends no token).
         if (mic_sent && mic_received && !mic_to_send && reply_token.empty())
             send_reply = false;
     }

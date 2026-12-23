@@ -39,20 +39,17 @@ namespace DB::Kerberos
 namespace
 {
 
-/// The limit of the C library (`SYMLOOP_MAX` on Linux).
+/// As `SYMLOOP_MAX` of the C library.
 constexpr size_t MAX_SYMBOLIC_LINKS = 40;
 
-/// The timeout of lock waits in milliseconds, changed only by tests.
 std::atomic<Int64> file_lock_timeout_milliseconds{DEFAULT_FILE_LOCK_TIMEOUT.count()};
 
-/// The pauses between two attempts to take a lock that is held: short at first, so that a lock held for a moment is
-/// taken soon, and longer later, so that a lock held for long costs little.
+/// The pauses between two attempts to take a held lock: short at first, longer later.
 constexpr std::chrono::milliseconds FIRST_LOCK_RETRY_PAUSE{1};
 constexpr std::chrono::milliseconds MAX_LOCK_RETRY_PAUSE{20};
 
-/// Linux: `O_PATH` needs only the search permission of the directory, as `stat` of a path does; `O_SEARCH` (macOS,
-/// FreeBSD) the same. Without either, opening needs the read permission, and a directory that is only searchable
-/// is looked into by path instead (`DIRECTORY_OPEN_NEEDS_READ`).
+/// `O_PATH` and `O_SEARCH` need only the search permission of the directory, as `stat` does. Without them opening needs
+/// the read permission (`DIRECTORY_OPEN_NEEDS_READ`).
 #if defined(O_PATH)
 constexpr int DIRECTORY_OPEN_FLAGS = O_PATH | O_DIRECTORY | O_CLOEXEC;
 constexpr bool DIRECTORY_OPEN_NEEDS_READ = false;
@@ -78,7 +75,7 @@ void closeDescriptor(int & fd)
 struct InProcessFileLock::Entry
 {
     std::timed_mutex mutex;
-    /// Holders and waiters, under the mutex of the map.
+    /// Holders and waiters, guarded by the mutex of the registry.
     size_t users = 0;
 };
 
@@ -126,15 +123,13 @@ void lockWholeFile(int fd, short type, const String & path, std::string_view wha
     lock.l_start = 0;
     lock.l_len = 0;
 #if defined(F_OFD_SETLK)
-    /// Linux: a lock of the open file description. It conflicts with the POSIX locks of MIT on other systems too.
+    /// Linux: a lock of the open file description. It conflicts with the POSIX locks that MIT krb5 programs take on the same file.
     constexpr int lock_command = F_OFD_SETLK;
 #else
-    /// macOS and FreeBSD have no open file description locks; MIT takes POSIX record locks there.
+    /// macOS and FreeBSD have no open file description locks; MIT krb5 takes POSIX record locks there.
     constexpr int lock_command = F_SETLK;
 #endif
-    /// The kernel has no waiting lock command with a timeout, so the command that does not wait is repeated with pauses
-    /// until the deadline. A lock is not granted in the order of the requests then, which does not matter for the
-    /// short critical sections of Kerberos tools.
+    /// The kernel has no lock command that waits with a timeout, so the command that does not wait is repeated until the deadline.
     auto pause = FIRST_LOCK_RETRY_PAUSE;
     while (::fcntl(fd, lock_command, &lock) != 0)
     {
@@ -160,9 +155,8 @@ void lockWholeFile(int fd, short type, const String & path, std::string_view wha
 namespace
 {
 
-/// The same key for every spelling of one path (`/c/cc`, `/c/./cc`, a link to the directory `/c`): the device and inode
-/// of the directory, and the last component. Not the inode of the file itself, which changes when a writer renames
-/// a new file over it. A directory that cannot be read gives the path as it is: opening the file fails then anyway.
+/// The same key for every spelling of one path: the device and inode of the directory, and the last component.
+/// Not the inode of the file, which changes when a writer renames a new file over it.
 String fileLockKey(const String & path)
 {
     std::filesystem::path file(path);
@@ -211,8 +205,8 @@ InProcessFileLock::~InProcessFileLock()
 String resolveSymbolicLinks(const String & path)
 {
     String current = path;
-    /// The directory of the previous link, which its relative target is resolved against, so that a rename of a
-    /// directory on the path between two hops does not mix two generations of the tree. -1 if it is not held.
+    /// The directory of the previous link, against which its relative target is resolved, so that a rename between two
+    /// hops does not mix two generations of the tree.
     int previous_directory_fd = -1;
     SCOPE_EXIT({ closeDescriptor(previous_directory_fd); });
     /// The directory of `current` relative to `previous_directory_fd`.
@@ -225,15 +219,14 @@ String resolveSymbolicLinks(const String & path)
             link_directory = ".";
         const String name = current_path.filename().string();
 
-        /// The directory is opened once, and the link is examined and read through the descriptor, so that the check
-        /// of the directory below and the read of the link refer to the same directory even if its path is changed.
+        /// The check of the directory and the read of the link go through one descriptor, so they see the same directory.
         int directory_fd = previous_directory_fd >= 0
             ? ::openat(previous_directory_fd, directory_from_previous.c_str(), DIRECTORY_OPEN_FLAGS)
             : ::open(link_directory.c_str(), DIRECTORY_OPEN_FLAGS);
         const int open_error = errno;
         closeDescriptor(previous_directory_fd);
         SCOPE_EXIT({ closeDescriptor(directory_fd); });
-        /// A directory that we may search but not read: the link is looked up by its path, as `stat` does.
+        /// A directory that we may search but not read: look up by path.
         const bool by_path = directory_fd < 0 && DIRECTORY_OPEN_NEEDS_READ && open_error == EACCES;
         if (directory_fd < 0 && !by_path)
         {
@@ -255,9 +248,8 @@ String resolveSymbolicLinks(const String & path)
         if (!S_ISLNK(link_stat.st_mode))
             return current;
 
-        /// Anybody can create a link in `/tmp`, where the default cache is: a link planted there by another user would
-        /// make us write our tickets into a file that user chose. The kernel (`protected_symlinks`) does not stop it
-        /// because the target is opened directly, so links in world writable sticky directories are not followed.
+        /// A link planted by another user in `/tmp` would make us write our tickets into a file that user chose;
+        /// `protected_symlinks` does not stop it because the target is opened directly.
         struct stat directory_stat;
         if ((by_path ? ::stat(link_directory.c_str(), &directory_stat) : ::fstat(directory_fd, &directory_stat)) != 0)
             ErrnoException::throwFromPath(ErrorCodes::CANNOT_STAT, link_directory, "Cannot stat {}", link_directory);
@@ -275,7 +267,6 @@ String resolveSymbolicLinks(const String & path)
         std::filesystem::path target(std::string_view(buffer, static_cast<size_t>(size)));
         if (target.is_relative())
         {
-            /// The next hop starts from the descriptor of this directory, if there is one.
             directory_from_previous = target.parent_path().empty() ? "." : target.parent_path().string();
             if (directory_fd >= 0)
                 std::swap(previous_directory_fd, directory_fd);

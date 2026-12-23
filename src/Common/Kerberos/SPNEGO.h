@@ -16,8 +16,7 @@ class SPNEGOMechanism
 public:
     virtual ~SPNEGOMechanism() = default;
 
-    /// Processes one token of the initiator (with its RFC 2743 framing, as the initiator sent it).
-    /// Returns the reply token, which may be empty. Throws on any failure.
+    /// Processes one token of the initiator, with its RFC 2743 framing. Returns the reply token, which may be empty.
     virtual String acceptToken(std::string_view token) = 0;
 
     /// True once the context is complete.
@@ -33,22 +32,19 @@ public:
     virtual void verifyMIC(std::string_view message, std::string_view mic) = 0;
 };
 
-/// The checks of the first token of an initiator that need no keytab: it is not empty, not NTLM, and has the framing of
-/// RFC 2743 with the OID of SPNEGO or Kerberos 5. Throws `KERBEROS_ERROR`. For callers that load the keytab only after.
+/// The checks of the first token that need no keytab: not empty, not NTLM, RFC 2743 framing with the OID of SPNEGO or Kerberos 5.
 void checkInitialNegotiateToken(std::string_view token);
 
-/// Negotiates with one initiator, one token per call. Accepts an initial SPNEGO token (`NegTokenInit`, also the
-/// `NegTokenInit2` form of MS-SPNG), the `NegTokenResp` tokens that follow it, and a plain Kerberos token without SPNEGO.
-/// Every failure is an exception with `ErrorCodes::KERBEROS_ERROR`; after one the acceptor refuses all calls.
-/// It never sends a `reject` token: the caller treats an exception as an authentication failure.
+/// Negotiates with one initiator, one token per call. Accepts `NegTokenInit` (also `NegTokenInit2` of MS-SPNG), the
+/// `NegTokenResp` tokens after it, and a plain Kerberos token without SPNEGO.
+/// Every failure throws `KERBEROS_ERROR`, after which the acceptor refuses all calls. It never sends a `reject` token.
 class SPNEGOAcceptor
 {
 public:
     /// `mechanism` must outlive the acceptor.
     explicit SPNEGOAcceptor(SPNEGOMechanism & mechanism_) : mechanism(mechanism_) {}
 
-    /// Processes one token of the initiator (already base64 decoded) and returns the reply token.
-    /// An empty reply means there is nothing to send. After an established result, more tokens are refused.
+    /// Processes one base64 decoded token and returns the reply token; empty means nothing to send.
     String processToken(std::string_view token);
 
     /// True when the negotiation is complete and the mechanism context is established.

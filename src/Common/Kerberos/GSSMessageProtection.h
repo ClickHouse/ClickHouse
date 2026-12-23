@@ -8,7 +8,7 @@
 namespace DB::Kerberos
 {
 
-/// Checks the sequence numbers of received tokens like MIT `g_seqstate.c`, but every irregular token is an error.
+/// Checks the sequence numbers of received tokens like `g_seqstate.c` of MIT krb5, but every irregular token is an error.
 /// With `sequence` a token must have the next number. With only `replay` a number may be skipped or come late
 /// within a window of 64, but never twice. Without both flags nothing is checked.
 class GSSSequenceState
@@ -53,7 +53,7 @@ public:
     GSSMessageProtection(const GSSMessageProtection &) = delete;
     GSSMessageProtection & operator=(const GSSMessageProtection &) = delete;
 
-    /// A Wrap token with `RRC` 0 and `EC` 0 for confidentiality, as MIT and Java send them.
+    /// A Wrap token with `RRC` 0 and `EC` 0 for confidentiality, as MIT krb5 and Java send them.
     String wrap(std::string_view message, bool confidential);
 
     struct Unwrapped

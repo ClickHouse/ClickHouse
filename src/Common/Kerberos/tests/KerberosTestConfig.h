@@ -13,9 +13,7 @@
 namespace DB::Kerberos
 {
 
-/// Builds a `Config` for tests from the children of `<kerberos_settings>`, for example
-/// `makeKerberosConfig("<default_realm>R</default_realm><realms><realm><name>R</name><kdc>127.0.0.1:88</kdc></realm></realms>")`.
-/// An empty string gives the configuration of a server without the section.
+/// Builds a `Config` from the children of `<kerberos_settings>`; an empty string means no section.
 inline std::shared_ptr<const Config> makeKerberosConfig(std::string_view xml)
 {
     String document_text = "<clickhouse><kerberos_settings>";
@@ -27,8 +25,7 @@ inline std::shared_ptr<const Config> makeKerberosConfig(std::string_view xml)
     return Config::fromConfiguration(*configuration);
 }
 
-/// Makes `config` the process-wide `Config::getCurrent` for the life of the object, for the code that reads it
-/// (`kerberosInit`, the HTTP acceptor, Kafka and HDFS), and restores the previous one.
+/// Makes `config` the process-wide `Config::getCurrent` for the life of the object.
 class ScopedCurrentKerberosConfig
 {
 public:

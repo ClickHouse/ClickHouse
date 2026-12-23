@@ -30,7 +30,6 @@ using namespace DB::Kerberos;
 namespace
 {
 
-/// The MIC the stub makes and accepts: `mic` and the size of the message.
 String stubMIC(std::string_view message)
 {
     return "mic" + std::to_string(message.size());
@@ -44,7 +43,6 @@ public:
     String acceptToken(std::string_view token) override
     {
         ++calls;
-        /// The stub refuses tokens that are not one DER element, like a real mechanism refuses bad tokens.
         if (behaviour & 0x80)
         {
             ASN1::Reader reader(token);
@@ -52,7 +50,6 @@ public:
         }
         if (calls >= (behaviour & 0x03) + 1)
             established = true;
-        /// Echo a part of the token so the replies vary.
         return (behaviour & 0x04) ? String(token.substr(0, 8)) : String();
     }
 
@@ -80,7 +77,6 @@ private:
     bool established = false;
 };
 
-/// Splits the input into tokens, each with a length prefix of two bytes.
 VectorWithMemoryTracking<std::string_view> readTokens(Fuzzing::Input & input)
 {
     VectorWithMemoryTracking<std::string_view> tokens;
@@ -114,7 +110,6 @@ void fuzzStub(Fuzzing::Input & input)
         });
         if (failed)
         {
-            /// After an exception every call is refused.
             bool accepted = false;
             Fuzzing::runCatchingExpected([&]
             {
@@ -147,7 +142,6 @@ EncryptionKey serviceKey(Int32 type)
     return Fuzzing::fixedKey(type, static_cast<char>('A' + type));
 }
 
-/// A valid service ticket for the keytab.
 Credential makeCredential(Int32 type)
 {
     EncTicketPart part;

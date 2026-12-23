@@ -15,22 +15,9 @@
 namespace DB::Kerberos
 {
 
-/// The replay cache of acceptors (RFC 4120, section 3.2.3), in the memory of the process only: no file is read or
-/// written. An entry is the SHA-256 of the authenticator ciphertext: every authenticator has a fresh random confounder,
-/// so two authenticators never have the same ciphertext, and a replay always has. The ciphertext was already decrypted
-/// and its integrity checked, so a modified copy never gets this far.
-///
-/// An entry lives until its authenticator time plus the clock skew, after which the time check refuses the
-/// authenticator anyway. Expired entries are removed in the order of their expiry, each once, so a call costs amortized
-/// O(log n), also when the cache is full. When the cache is full of live entries, every new authenticator is refused.
-///
-/// Nothing survives a restart, so the cache refuses every authenticator stamped at or before the start of the process
-/// (`getStartTime`): one captured and used before a restart or an upgrade is not accepted again after it. A client
-/// whose clock is behind the server's by N seconds is then refused for the first N seconds after a start (at most the
-/// clock skew). An authenticator stamped after the start but used by the previous process (a client clock ahead of the
-/// server's) is not refused. Other processes, on this host or on other hosts, do not see the authenticators of this one.
-///
-/// Thread safe.
+/// The replay cache of acceptors (RFC 4120 3.2.3), in memory only, keyed by the SHA-256 of the authenticator ciphertext.
+/// An entry lives until its authenticator time plus the clock skew. Nothing survives a restart, so authenticators
+/// stamped at or before the start of the process are refused. Thread safe.
 class GSSReplayCache
 {
 public:
@@ -43,14 +30,11 @@ public:
     /// The instance shared by all acceptors of the process. Its start time is the wall clock at the first call.
     static std::shared_ptr<GSSReplayCache> getProcessWide();
 
-    /// Creates the process-wide instance, so that its start time is taken at the start of the server, before it accepts
-    /// connections. Idempotent.
+    /// Creates the process-wide instance at server start, so that its start time precedes every connection.
     static void initializeProcessWide();
 
-    /// Records the authenticator. Refuses it (throws) if it is stamped at or before the start time, if it is already
-    /// there (`Request is a replay`), if a replay of it could no longer be found because an entry as old was already
-    /// removed (a caller that checked the clock skew with `now` and then stalled while others moved on), or if the
-    /// cache is full of live entries. `now` is the time that the caller compared with the authenticator time.
+    /// Throws if the authenticator is a replay, is stamped at or before the start time, could be a replay of an entry
+    /// already removed, or the cache is full. `now` is the time the caller compared with the authenticator time.
     void record(std::string_view authenticator_ciphertext, Time authenticator_time, UInt32 clock_skew, Time now);
 
     Time getStartTime() const { return start_time; }

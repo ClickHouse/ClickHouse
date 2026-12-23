@@ -34,7 +34,7 @@ namespace DB::Kerberos
 namespace
 {
 
-/// The time left until `deadline_ns` of `clock_gettime_ns`, at least one millisecond so that Poco does not wait forever.
+/// The time left until `deadline_ns`, at least one millisecond: Poco treats zero as no timeout.
 Poco::Timespan remainingTime(UInt64 deadline_ns, const Poco::Net::SocketAddress & address)
 {
     UInt64 now_ns = clock_gettime_ns();
@@ -44,8 +44,6 @@ Poco::Timespan remainingTime(UInt64 deadline_ns, const Poco::Net::SocketAddress 
     return Poco::Timespan(static_cast<Poco::Timespan::TimeDiff>(std::max<UInt64>(remaining_us, 1000)));
 }
 
-/// Poco may split one `sendBytes` into several sends, each waiting up to the remaining time, so the deadline can be
-/// passed by a little. Requests are a few kilobytes and fit the socket buffer, so the send almost never waits.
 void sendAll(Poco::Net::StreamSocket & socket, std::string_view data, UInt64 deadline_ns, const Poco::Net::SocketAddress & address)
 {
     size_t sent = 0;
@@ -79,8 +77,7 @@ UInt64 deadlineAfter(const Poco::Timespan & timeout)
     return clock_gettime_ns() + static_cast<UInt64>(std::max<Int64>(timeout.totalMicroseconds(), 0)) * 1000;
 }
 
-/// A `KRB-ERROR` with `KDC_ERR_SVC_UNAVAILABLE` is the answer of a KDC that cannot serve now; MIT tries the next one.
-/// Other replies, also malformed ones, are for the caller to check.
+/// A `KRB-ERROR` with `KDC_ERR_SVC_UNAVAILABLE` makes us try the next KDC, as MIT krb5 does.
 bool isServiceUnavailableError(std::string_view reply)
 {
     return peekMessageType(reply) == MessageType::KRB_ERROR && decodeKRBError(reply).error_code == ErrorCode::KDC_ERR_SVC_UNAVAILABLE;
@@ -134,8 +131,6 @@ String exchangeWithKDC(
     }
     catch (const Poco::IOException & e)
     {
-        /// Also the errors that are not `Poco::Net::NetException`, such as `EACCES` or `EMFILE` of `connect`: this address
-        /// failed, the next one is tried.
         throw NetException(ErrorCodes::NETWORK_ERROR, "Cannot talk to the KDC {}: {}", address.toString(), e.displayText());
     }
 }
@@ -152,8 +147,7 @@ String KDCTCPTransport::exchange(std::string_view realm, std::string_view reques
 
 String KDCTCPTransport::exchangeBefore(std::string_view realm, std::string_view request, UInt64 deadline_ns)
 {
-    /// As MIT `k5_sendto`: `request_timeout` bounds this one request over every KDC and address that is tried. It only
-    /// shortens our limits, which are an upper bound also for a larger value.
+    /// As `k5_sendto` of MIT krb5: `request_timeout` bounds the request over all KDCs and addresses. It only shortens our limits.
     const Int64 request_timeout = config->getRequestTimeout();
     if (request_timeout > 0)
         deadline_ns = std::min(deadline_ns, deadlineAfter(Poco::Timespan(std::min(request_timeout, KDC_OPERATION_TIMEOUT_SECONDS), 0)));
@@ -189,9 +183,8 @@ String KDCTCPTransport::exchangeBefore(std::string_view realm, std::string_view 
             const auto & address = addresses[address_index];
             if (deadline_passed())
                 break;
-            /// MIT starts the next attempt a second after the previous one and waits for all of them until `request_timeout`.
-            /// We try one after the other, so with `request_timeout` an attempt that is not the last gets an equal share
-            /// of the time left, at least a second: a KDC that does not answer leaves time for the next ones.
+            /// We try the addresses one after the other, so with `request_timeout` an attempt that is not the last gets
+            /// an equal share of the time left, at least a second.
             UInt64 attempt_deadline_ns = deadline_ns;
             const size_t attempts_left = (addresses.size() - address_index) + (kdcs.size() - kdc_index - 1);
             if (request_timeout > 0 && attempts_left > 1)
@@ -215,7 +208,6 @@ String KDCTCPTransport::exchangeBefore(std::string_view realm, std::string_view 
             }
         }
     }
-    /// One code for every way of not getting a reply, see `isKDCUnreachableError`.
     if (deadline_passed())
         throw NetException(ErrorCodes::NETWORK_ERROR, "Cannot contact any KDC for realm '{}': timeout exceeded while talking to the KDCs{}",
             realm, errors);

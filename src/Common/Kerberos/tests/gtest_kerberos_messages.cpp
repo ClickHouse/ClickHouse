@@ -151,7 +151,7 @@ constexpr std::string_view MIT_ENC_DATA_MSB_SET_KVNO =
 constexpr std::string_view MIT_ENC_DATA_KVNO_MINUS_1 =
     "3023A003020100A1030201FFA21704156B726241534E2E312074657374206D657373616765";
 
-/// Captured from the local MIT KDC 1.19.2 test bed: `kinit` of `alice` with a password, then `kvno HTTP/localhost`,
+/// Captured from the MIT krb5 KDC 1.19.2 test bed: `kinit` of `alice` with a password, then `kvno HTTP/localhost`,
 /// and errors for an unknown client and an unknown server. Raw messages without the TCP length prefix.
 /// `exchange_alice_password_tgs_cross_realm/001_TEST_request.bin`, 216 bytes.
 constexpr std::string_view KDC_AS_REQ =
@@ -367,7 +367,7 @@ void expectSampleKey(const EncryptionKey & key)
     EXPECT_EQ(key.value, "12345678");
 }
 
-/// A test-only decoder of KDC requests, to compare our encoder with requests of MIT clients.
+/// A test-only decoder of KDC requests, to compare our encoder with requests of MIT krb5 clients.
 KDCRequest decodeKDCRequestForTest(std::string_view der, Int32 message_type, String & body_der)
 {
     Reader top(der);
@@ -490,18 +490,15 @@ TEST(KerberosMessages, Ticket)
     expectTruncationsThrow(MIT_TICKET, [](std::string_view der) { decodeTicket(der); });
     expectCorruptionsHandled(MIT_TICKET, [](std::string_view der) { decodeTicket(der); });
 
-    /// Unknown trailing fields are skipped, unknown fields in the middle and wrong versions are refused.
     EXPECT_EQ(decodeTicket(TicketBuilder{.extra_fields_hex = "A4020500 BF6403020101"}.build()).server.realm, "ATHENA.MIT.EDU");
     expectKerberosError([] { decodeTicket(TicketBuilder{.extra_fields_hex = "A303020101"}.build()); });
     expectKerberosError([] { decodeTicket(TicketBuilder{.extra_fields_hex = "020101"}.build()); });
     expectKerberosError([] { decodeTicket(TicketBuilder{.version = 4}.build()); });
     expectKerberosError([] { decodeTicket(TicketBuilder{.version = 0x105}.build()); });
-    /// A principal name without components, with a NUL byte, with a wrong string type.
     expectKerberosError([] { decodeTicket(TicketBuilder{.name_hex = "3009A003020101A1023000"}.build()); });
     expectKerberosError([] { decodeTicket(TicketBuilder{.name_hex = "300CA003020101A1053003" "1B0100"}.build()); });
     expectKerberosError([] { decodeTicket(TicketBuilder{.name_hex = "300CA003020101A1053003" "0C0161"}.build()); });
     EXPECT_EQ(decodeTicket(TicketBuilder{.name_hex = "300CA003020102A1053003" "1B0161"}.build()).server.toString(), "a@ATHENA.MIT.EDU");
-    /// Wrong outer tag and garbage.
     expectKerberosError([] { decodeTicket(fromHex("625C" + String(MIT_TICKET.substr(4)))); });
     expectKerberosError([] { decodeTicket(fromHex("305A" + String(MIT_TICKET.substr(8)))); });
     expectKerberosError([] { decodeTicket(""); });
@@ -517,13 +514,11 @@ TEST(KerberosMessages, EncryptedData)
     expectSampleEncryptedData(decode(MIT_ENC_DATA));
     EXPECT_EQ(decode(MIT_ENC_DATA_MSB_SET_KVNO).key_version, 0xFF000000U);
     EXPECT_EQ(decode(MIT_ENC_DATA_KVNO_MINUS_1).key_version, 0xFFFFFFFFU);
-    /// The key version as an unsigned integer, as RFC 4120 says.
     EXPECT_EQ(decode("3027A003020100A107020500FF000000A21704156B726241534E2E312074657374206D657373616765").key_version, 0xFF000000U);
     EXPECT_FALSE(decode("301EA003020111A21704156B726241534E2E312074657374206D657373616765").key_version.has_value());
     expectKerberosError([&] { decode("3019A103020105A21704156B726241534E2E312074657374206D657373616765"); });
     expectKerberosError([&] { decode("3008A003020100A103020105"); });
 
-    /// Key versions are written as `Int32` like MIT does, so MIT decodes them.
     Ticket ticket{.server = samplePrincipal(), .encrypted_part = sampleEncryptedData()};
     ticket.encrypted_part.key_version = 0xFF000000;
     EXPECT_EQ(encodeTicket(ticket), TicketBuilder{.encrypted_data_hex = MIT_ENC_DATA_MSB_SET_KVNO}.build());
@@ -569,7 +564,6 @@ TEST(KerberosMessages, AuthorizationDataCheck)
     checkAuthorizationDataIsIgnorable({}, "ticket");
     checkAuthorizationDataIsIgnorable({{AuthorizationDataType::IF_RELEVANT, "anything"}}, "ticket");
 
-    /// Every other top-level type is critical, also the known containers we do not interpret.
     for (Int32 type : {AuthorizationDataType::KDC_ISSUED, AuthorizationDataType::AND_OR, AuthorizationDataType::MANDATORY_FOR_KDC,
              128, 0, -1})
     {
@@ -577,7 +571,6 @@ TEST(KerberosMessages, AuthorizationDataCheck)
         expectKerberosError([&] { checkAuthorizationDataIsIgnorable(data, "ticket"); });
     }
 
-    /// The type of the second element of the sample changed to `AD-AND-OR` is decoded, then refused by the check.
     String der = fromHex(MIT_ENC_TICKET_PART);
     size_t position = der.rfind(fromHex("A003020101A1080406666F6F626172"));
     ASSERT_NE(position, String::npos);
@@ -590,7 +583,6 @@ TEST(KerberosMessages, AuthorizationDataCheck)
 
 TEST(KerberosMessages, DecodedListsAreBounded)
 {
-    /// A `HostAddresses` of `count` empty addresses inside an `EncKDCRepPart` with the other fields of the sample.
     auto build = [](size_t count)
     {
         EncKDCReplyPart sample = decodeEncKDCReplyPart(fromHex(MIT_ENC_KDC_REP_PART_OPTIONALS_NULL));
@@ -643,7 +635,6 @@ TEST(KerberosMessages, DecodedListsAreBounded)
     EXPECT_EQ(decodeEncKDCReplyPart(build(MAX_DECODED_LIST_SIZE)).addresses.size(), MAX_DECODED_LIST_SIZE);
     expectKerberosError([&] { decodeEncKDCReplyPart(build(MAX_DECODED_LIST_SIZE + 1)); });
 
-    /// Principal names with too many components.
     auto principal = [](size_t count)
     {
         Ticket ticket = decodeTicket(fromHex(MIT_TICKET));
@@ -678,7 +669,6 @@ TEST(KerberosMessages, EncKDCReplyPart)
     }
     expectCorruptionsHandled(MIT_ENC_KDC_REP_PART, [](std::string_view der) { decodeEncKDCReplyPart(der); });
 
-    /// `EncASRepPart` has tag 25, `EncTGSRepPart` 26; both are accepted. Others are not.
     String as_part = fromHex(MIT_ENC_KDC_REP_PART);
     as_part[0] = '\x79';
     EXPECT_EQ(decodeEncKDCReplyPart(as_part).nonce, 42U);
@@ -717,7 +707,6 @@ TEST(KerberosMessages, KDCReply)
     }
     expectCorruptionsHandled(MIT_AS_REP, [](std::string_view der) { decodeKDCReply(der, MessageType::AS_REP); });
 
-    /// The `msg-type` field must agree with the tag.
     String wrong_type = fromHex(MIT_AS_REP);
     size_t position = wrong_type.find(fromHex("A10302010B"));
     ASSERT_NE(position, String::npos);
@@ -759,7 +748,6 @@ TEST(KerberosMessages, Authenticator)
     EXPECT_EQ(authenticator.authorization_data[1].type, AuthorizationDataType::IF_RELEVANT);
     EXPECT_EQ(authenticator.authorization_data[1].data, "foobar");
 
-    /// Authorization data is written when present, so the full sample encodes back to itself.
     EXPECT_EQ(toHex(encodeAuthenticator(authenticator)), MIT_AUTHENTICATOR);
     Authenticator without_authorization_data = authenticator;
     without_authorization_data.authorization_data.clear();
@@ -778,7 +766,6 @@ TEST(KerberosMessages, Authenticator)
     EXPECT_EQ(toHex(encodeAuthenticator(Authenticator{
         .client = samplePrincipal(), .microseconds = SAMPLE_MICROSECONDS, .time = SAMPLE_TIME})), MIT_AUTHENTICATOR_OPTIONALS_EMPTY);
 
-    /// Microseconds out of range are refused in both directions.
     expectKerberosError([] { encodeAuthenticator(Authenticator{.client = samplePrincipal(), .microseconds = 1000000}); });
     expectKerberosError([] { encodeAuthenticator(Authenticator{.client = samplePrincipal(), .microseconds = -1}); });
     String bad_microseconds = fromHex(MIT_AUTHENTICATOR_OPTIONALS_EMPTY);
@@ -787,7 +774,6 @@ TEST(KerberosMessages, Authenticator)
     bad_microseconds.replace(position, 7, fromHex("A4050203 0F4240"));
     expectKerberosError([&] { decodeAuthenticator(bad_microseconds); });
 
-    /// Sequence numbers above 2^31 are written unsigned; negative ones are accepted.
     Authenticator large{.client = samplePrincipal(), .microseconds = 0, .time = 0, .sequence_number = 0xFFFFFFFF};
     String large_encoded = encodeAuthenticator(large);
     EXPECT_NE(large_encoded.find(fromHex("A707020500FFFFFFFF")), String::npos);
@@ -833,7 +819,6 @@ TEST(KerberosMessages, KDCRequest)
     EXPECT_EQ(toHex(encodeASRequest(KDCRequest{.body = body})), MIT_AS_REQ_ONLY_SERVER);
     EXPECT_EQ(toHex(encodeTGSRequest(KDCRequest{.body = body})), MIT_TGS_REQ_ONLY_SERVER);
 
-    /// All optional fields, and the body inside the request is exactly the separately encoded body.
     body.client = samplePrincipal();
     body.from = SAMPLE_TIME;
     body.renew_till = SAMPLE_TIME + 1;
@@ -844,12 +829,10 @@ TEST(KerberosMessages, KDCRequest)
     EXPECT_EQ(body_der, encodeKDCRequestBody(body));
     ASSERT_EQ(decoded.preauthentication_data.size(), 2);
     EXPECT_EQ(decoded.preauthentication_data[1].type, 149);
-    /// The realm of the client is not encoded, only `realm`.
     EXPECT_EQ(decoded.body.client->components, body.client->components);
     EXPECT_EQ(decoded.body.from, SAMPLE_TIME);
     EXPECT_EQ(decoded.body.renew_till, SAMPLE_TIME + 1);
 
-    /// The largest nonce that fits into `Int32`, MIT KDCs refuse larger ones.
     body.nonce = 0x7FFFFFFF;
     EXPECT_NO_THROW(encodeKDCRequestBody(body));
     body.realm = String("A\0B", 3);
@@ -902,7 +885,6 @@ TEST(KerberosMessages, Preauthentication)
     EXPECT_EQ(list[1].value, "pa-data");
     EXPECT_TRUE(decodeMethodData(fromHex(MIT_PADATA_SEQUENCE_EMPTY)).empty());
     expectTruncationsThrow(MIT_PADATA_SEQUENCE, [](std::string_view der) { decodeMethodData(der); });
-    /// The first tag of `PA-DATA` is 1.
     expectKerberosError([] { decodeMethodData(fromHex("30123010A00302010DA209040770612D64617461")); });
 
     auto entries = decodeETypeInfo2(fromHex(MIT_ETYPE_INFO2));
@@ -925,7 +907,6 @@ TEST(KerberosMessages, Preauthentication)
 
 TEST(KerberosMessages, RealASExchange)
 {
-    /// Our encoder produces exactly what MIT `kinit` sent.
     String body_der;
     KDCRequest request = decodeKDCRequestForTest(fromHex(KDC_AS_REQ), MessageType::AS_REQ, body_der);
     EXPECT_EQ(request.body.client->toStringWithoutRealm(), "alice");
@@ -968,7 +949,6 @@ TEST(KerberosMessages, RealTGSExchange)
     EXPECT_EQ(request.body.server->toStringWithoutRealm(), "HTTP/localhost");
     EXPECT_EQ(request.body.options, KDCOption::FORWARDABLE | KDCOption::RENEWABLE | KDCOption::CANONICALIZE);
 
-    /// The AP-REQ in `PA-TGS-REQ` carries the TGT of the AS reply verbatim.
     ASSERT_GE(request.preauthentication_data.size(), 1);
     EXPECT_EQ(request.preauthentication_data[0].type, PreauthenticationType::TGS_REQ);
     APRequest ap_request = decodeAPRequest(request.preauthentication_data[0].value);

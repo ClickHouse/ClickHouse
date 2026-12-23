@@ -327,7 +327,6 @@ TEST_F(KerberosGSS, InterfaceAndFlags)
     interface.verifyMIC("abc", initiator.getMIC("abc"));
     initiator.verifyMIC("abc", interface.getMIC("abc"));
 
-    /// The flags without replay and sequence: tokens may come in any order, any number of times.
     String first = initiator.wrap("1", false);
     String second = initiator.wrap("2", false);
     EXPECT_EQ(acceptor->unwrap(second).message, "2");
@@ -344,7 +343,6 @@ TEST_F(KerberosGSS, SequenceAndReplayOfMessages)
 {
     TestKDC kdc(static_cast<Int32>(EncryptionType::AES128_CTS_HMAC_SHA256_128));
     {
-        /// Sequence: only the next token is accepted.
         GSSKerberosInitiator initiator(kdc.issue(), GSSFlag::MUTUAL | GSSFlag::SEQUENCE);
         auto acceptor = makeAcceptor(kdc);
         establish(initiator, *acceptor);
@@ -359,7 +357,6 @@ TEST_F(KerberosGSS, SequenceAndReplayOfMessages)
         EXPECT_KERBEROS_ERROR(acceptor->verifyMIC("3", third), "out of order or a replay");
     }
     {
-        /// Replay only: late and skipped tokens are fine, duplicates are not.
         GSSKerberosInitiator initiator(kdc.issue(), GSSFlag::MUTUAL | GSSFlag::REPLAY);
         auto acceptor = makeAcceptor(kdc);
         establish(initiator, *acceptor);
@@ -391,7 +388,6 @@ TEST_F(KerberosGSS, SequenceStateWrapsAround)
     replay.accept(137);
     EXPECT_ANY_THROW(replay.accept(136));
     EXPECT_ANY_THROW(replay.accept(137));
-    /// 9 is before the initial number 10, not far in the future of 200 (MIT takes it as the future).
     EXPECT_ANY_THROW(replay.accept(9));
     replay.accept(201);
 
@@ -403,8 +399,6 @@ TEST_F(KerberosGSS, SequenceStateWrapsAround)
 
 TEST_F(KerberosGSS, SequenceStateWindowRelativeToBase)
 {
-    /// A number just below the initial one does not move the window: before, `next` wrapped to zero and every
-    /// number seen before was accepted again.
     {
         GSSSequenceState state(1000, true, false);
         state.accept(1000);
@@ -417,7 +411,6 @@ TEST_F(KerberosGSS, SequenceStateWindowRelativeToBase)
         state.accept(1003);
     }
 
-    /// The same at the start of the session and across the wrap of the 64 bit numbers.
     {
         GSSSequenceState state(0, true, false);
         EXPECT_KERBEROS_ERROR(state.accept(0xFFFFFFFFFFFFFFFFULL), "before the initial sequence number");
@@ -434,7 +427,6 @@ TEST_F(KerberosGSS, SequenceStateWindowRelativeToBase)
         EXPECT_KERBEROS_ERROR(state.accept(0), "is a replay");
     }
 
-    /// Far above: up to half the range ahead is the future, with only replay detection.
     {
         GSSSequenceState state(5, true, false);
         state.accept(5);
@@ -444,12 +436,10 @@ TEST_F(KerberosGSS, SequenceStateWindowRelativeToBase)
         EXPECT_KERBEROS_ERROR(state.accept(5), "too old");
         state.accept(far - 3);
         EXPECT_KERBEROS_ERROR(state.accept(far - 3), "is a replay");
-        /// More than half the range ahead of the expected number counts as before the initial one.
         EXPECT_KERBEROS_ERROR(state.accept(far + 1 + (UInt64(1) << 63)), "before the initial sequence number");
         state.accept(far + 1);
     }
 
-    /// Old numbers outside the window of 64.
     {
         GSSSequenceState state(0, true, false);
         for (UInt64 i = 0; i < 100; ++i)
@@ -459,7 +449,6 @@ TEST_F(KerberosGSS, SequenceStateWindowRelativeToBase)
         EXPECT_KERBEROS_ERROR(state.accept(99), "is a replay");
     }
 
-    /// With sequence detection a number below the initial one is refused too.
     {
         GSSSequenceState state(1000, false, true);
         state.accept(1000);
@@ -476,11 +465,9 @@ TEST_F(KerberosGSS, AuthenticatorReplayRefused)
     makeAcceptor(kdc)->step(request);
     EXPECT_KERBEROS_ERROR(makeAcceptor(kdc)->step(request), "Request is a replay");
 
-    /// A new authenticator for the same ticket at the same microsecond is not a replay.
     GSSKerberosInitiator another(kdc.issue(), GSSFlag::MUTUAL);
     makeAcceptor(kdc)->step(another.step(""));
 
-    /// Without a shared cache the replay is not seen: the cache is what refuses it.
     GSSKerberosAcceptor fresh(kdc.keytab(), {}, 300, temporary_replay_cache.fresh());
     fresh.step(request);
 }
@@ -530,7 +517,6 @@ TEST_F(KerberosGSS, TicketTimes)
     TestKDC kdc(static_cast<Int32>(EncryptionType::AES256_CTS_HMAC_SHA384_192));
     auto request_with = [&](const Credential & credential)
     {
-        /// The initiator refuses expired credentials itself, so present it as valid to the initiator.
         Credential copy = credential;
         copy.end_time = 0;
         return GSSKerberosInitiator(copy, GSSFlag::MUTUAL).step("");
@@ -539,11 +525,9 @@ TEST_F(KerberosGSS, TicketTimes)
     EXPECT_KERBEROS_ERROR(makeAcceptor(kdc)->step(request_with(kdc.issue(NOW + 301, NOW + 7200))), "Ticket not yet valid");
     EXPECT_KERBEROS_ERROR(
         makeAcceptor(kdc)->step(request_with(kdc.issue(NOW - 10, NOW + 10, TicketFlag::INVALID))), "the ticket has the `INVALID` flag");
-    /// Within the skew both are fine.
     makeAcceptor(kdc)->step(request_with(kdc.issue(NOW - 7200, NOW - 300)));
     makeAcceptor(kdc)->step(request_with(kdc.issue(NOW + 300, NOW + 7200)));
 
-    /// The initiator does not use an expired credential.
     EXPECT_KERBEROS_ERROR(GSSKerberosInitiator(kdc.issue(NOW - 7200, NOW), GSSFlag::MUTUAL).step(""), "Ticket expired");
 }
 
@@ -552,27 +536,22 @@ TEST_F(KerberosGSS, WrongKeyAndPrincipals)
     TestKDC kdc(static_cast<Int32>(EncryptionType::AES256_CTS_HMAC_SHA1_96));
     const String request = GSSKerberosInitiator(kdc.issue(), GSSFlag::MUTUAL).step("");
 
-    /// Same principal, another key.
     TestKDC other = kdc;
     other.service_key = generateRandomKey(kdc.ticket_type);
     EXPECT_ANY_THROW(makeAcceptor(other)->step(request));
 
-    /// Another key version.
     other = kdc;
     other.kvno = 3;
     EXPECT_KERBEROS_ERROR(makeAcceptor(other)->step(request), "No key table entry found matching HTTP/host.test@TEST.REALM");
 
-    /// Another principal in the keytab.
     other = kdc;
     other.server = PrincipalName::parse("HTTP/other.test@TEST.REALM");
     EXPECT_KERBEROS_ERROR(makeAcceptor(other)->step(request), "No key table entry found");
 
-    /// Only an aes128 key in the keytab.
     other = kdc;
     other.service_key = generateRandomKey(static_cast<Int32>(EncryptionType::AES128_CTS_HMAC_SHA1_96));
     EXPECT_KERBEROS_ERROR(makeAcceptor(other)->step(request), "keys of the principal: aes128-cts-hmac-sha1-96");
 
-    /// The acceptor principal must match the ticket, with or without realm.
     EXPECT_KERBEROS_ERROR(
         makeAcceptor(kdc, PrincipalName::parse("HTTP/other.test@TEST.REALM"))->step(request), "The ticket isn't for us");
     EXPECT_KERBEROS_ERROR(
@@ -607,12 +586,10 @@ TEST_F(KerberosGSS, UnsupportedEncryptionTypes)
         credential.ticket = encodeTicket(ticket);
         EXPECT_KERBEROS_ERROR(GSSKerberosInitiator(credential, 0).step(""), "unsupported encryption type " + encryptionTypeName(type));
 
-        /// The acceptor sees the same ticket in an AP-REQ.
         EncryptedData authenticator{static_cast<Int32>(EncryptionType::AES128_CTS_HMAC_SHA1_96), {}, String(64, 'y')};
         String token = frameKerberosToken(ASN1::ObjectIdentifier::KERBEROS_5, GSSTokenId::AP_REQ, encodeAPRequest(0, credential.ticket, authenticator));
         EXPECT_KERBEROS_ERROR(makeAcceptor(kdc)->step(token), "is encrypted with the unsupported encryption type " + encryptionTypeName(type));
 
-        /// A session key of that type.
         credential = kdc.issue();
         credential.session_key.type = type;
         EXPECT_KERBEROS_ERROR(GSSKerberosInitiator(credential, 0).step(""), "unsupported encryption type " + encryptionTypeName(type));
@@ -650,7 +627,6 @@ TEST_F(KerberosGSS, MutualAuthenticationChecks)
     TestKDC kdc(static_cast<Int32>(EncryptionType::AES128_CTS_HMAC_SHA1_96));
     Credential credential = kdc.issue();
 
-    /// An AP-REP that does not echo our time.
     {
         GSSKerberosInitiator initiator(credential, GSSFlag::MUTUAL);
         initiator.step("");
@@ -663,10 +639,8 @@ TEST_F(KerberosGSS, MutualAuthenticationChecks)
             initiator.step(frameKerberosToken(ASN1::ObjectIdentifier::KERBEROS_5, GSSTokenId::AP_REP, encodeAPReply(data))),
             "Mutual authentication failed");
     }
-    /// An AP-REP without a sequence number, and one with an unsupported subkey.
     for (bool bad_subkey : {false, true})
     {
-        /// Resets the uniqueness of the authenticator time, so that the authenticator has exactly the time of the clock.
         setTime(NOW, NOW_MICROSECONDS);
         GSSKerberosInitiator initiator(credential, GSSFlag::MUTUAL);
         initiator.step("");
@@ -683,7 +657,6 @@ TEST_F(KerberosGSS, MutualAuthenticationChecks)
             initiator.step(frameKerberosToken(ASN1::ObjectIdentifier::KERBEROS_5, GSSTokenId::AP_REP, encodeAPReply(data))),
             bad_subkey ? "acceptor subkey has the unsupported encryption type arcfour-hmac" : "no sequence number");
     }
-    /// The AP-REP of an acceptor that was given another authenticator.
     {
         setTime(NOW, NOW_MICROSECONDS);
         GSSKerberosInitiator first(credential, GSSFlag::MUTUAL);
@@ -702,21 +675,18 @@ TEST_F(KerberosGSS, AcceptorTokenChecks)
     const KerberosToken parsed = parseKerberosToken(request);
     EXPECT_EQ(parsed.token_id, GSSTokenId::AP_REQ);
 
-    /// The Microsoft OID is accepted, and the reply uses it too.
     {
         auto acceptor = makeAcceptor(kdc);
         String reply = acceptor->step(frameKerberosToken(ASN1::ObjectIdentifier::KERBEROS_5_MICROSOFT, GSSTokenId::AP_REQ, parsed.message));
         EXPECT_EQ(acceptor->getMechanism(), ASN1::ObjectIdentifier::KERBEROS_5_MICROSOFT);
         EXPECT_EQ(parseKerberosToken(reply).mechanism, ASN1::ObjectIdentifier::KERBEROS_5_MICROSOFT);
     }
-    /// Other mechanisms, token identifiers and an unframed AP-REQ are refused.
     EXPECT_KERBEROS_ERROR(makeAcceptor(kdc)->step(frameKerberosToken(ASN1::ObjectIdentifier::SPNEGO, GSSTokenId::AP_REQ, parsed.message)), "1.3.6.1.5.5.2");
     EXPECT_KERBEROS_ERROR(makeAcceptor(kdc)->step(frameKerberosToken(ASN1::ObjectIdentifier::KERBEROS_5, GSSTokenId::AP_REP, parsed.message)), "Expected an AP-REQ");
     EXPECT_ANY_THROW(makeAcceptor(kdc)->step(parsed.message));
     EXPECT_ANY_THROW(makeAcceptor(kdc)->step(""));
     EXPECT_ANY_THROW(makeAcceptor(kdc)->step(request + "x"));
 
-    /// A failed acceptor stays failed.
     auto acceptor = makeAcceptor(kdc);
     EXPECT_ANY_THROW(acceptor->step("garbage"));
     EXPECT_KERBEROS_ERROR(acceptor->step(request), "failed before");
@@ -728,9 +698,7 @@ TEST_F(KerberosGSS, AuthenticatorChecksum)
     EXPECT_ANY_THROW(makeAuthenticatorChecksum(GSSFlag::DELEGATION));
     const String base = unhex("10000000" "00000000000000000000000000000000");
     EXPECT_EQ(parseAuthenticatorChecksum(base + unhex("3e000000")), 0x3e);
-    /// Channel bindings of the initiator are not checked, as MIT does without acceptor bindings.
     EXPECT_EQ(parseAuthenticatorChecksum(unhex("10000000" "0102030405060708090a0b0c0d0e0f10" "02000000")), 2);
-    /// A delegated credential is skipped, and so are extensions.
     EXPECT_EQ(parseAuthenticatorChecksum(base + unhex("03000000" "0100" "0300" "aabbcc")), 3);
     EXPECT_EQ(parseAuthenticatorChecksum(base + unhex("03000000" "0100" "0000" "00000002" "00000001" "ff")), 3);
     EXPECT_EQ(parseAuthenticatorChecksum(base + unhex("02000000" "00000002" "00000000")), 2);
@@ -755,9 +723,7 @@ TEST_F(KerberosGSS, Framing)
     EXPECT_EQ(parsed.token_id, GSSTokenId::AP_REQ);
     for (size_t size = 0; size < token.size(); ++size)
         EXPECT_ANY_THROW(parseKerberosToken(token.substr(0, size))) << size;
-    /// Non-minimal DER length.
     EXPECT_ANY_THROW(parseKerberosToken(unhex("608110" "06092a864886f712010202" "0200") + "abc"));
-    /// No token identifier.
     EXPECT_ANY_THROW(parseKerberosToken(unhex("600c" "06092a864886f712010202" "02")));
     EXPECT_ANY_THROW(parseKerberosToken(unhex("6110" "06092a864886f712010202" "0200") + "abc"));
 }
@@ -770,8 +736,6 @@ TEST_F(KerberosGSS, TamperedContextTokens)
         TestKDC kdc(type);
         const Credential credential = kdc.issue();
 
-        /// Every change of the AP-REQ is refused, except in the AP options and the name type of the service in the ticket,
-        /// which Kerberos does not protect and which do not change the result.
         const String request = GSSKerberosInitiator(credential, GSSFlag::MUTUAL).step("");
         const size_t options_position = request.find(unhex("a20703050020000000"));
         ASSERT_NE(options_position, String::npos);
@@ -791,7 +755,6 @@ TEST_F(KerberosGSS, TamperedContextTokens)
         for (size_t size = 0; size < request.size(); ++size)
             EXPECT_ANY_THROW(makeAcceptor(kdc)->step(request.substr(0, size))) << size;
 
-        /// Every change of the AP-REP is refused.
         size_t reply_size = 0;
         for (size_t i = 0;; ++i)
         {
@@ -807,7 +770,6 @@ TEST_F(KerberosGSS, TamperedContextTokens)
         {
             GSSKerberosInitiator initiator(credential, GSSFlag::MUTUAL);
             String reply = makeAcceptor(kdc)->step(initiator.step(""));
-            /// The length varies with the random sequence number.
             if (size >= reply.size())
                 continue;
             EXPECT_ANY_THROW(initiator.step(reply.substr(0, size))) << size;
@@ -840,7 +802,6 @@ TEST_F(KerberosGSS, TamperedMessageTokens)
             for (size_t size = 0; size < token.size(); ++size)
                 EXPECT_ANY_THROW(acceptor->unwrap(token.substr(0, size))) << size;
             EXPECT_ANY_THROW(acceptor->unwrap(token + "x"));
-            /// Our own token back to us has the wrong direction.
             EXPECT_KERBEROS_ERROR(initiator.unwrap(token), "wrong direction");
             EXPECT_EQ(acceptor->unwrap(token).message, "some message");
         }
@@ -859,7 +820,6 @@ TEST_F(KerberosGSS, TamperedMessageTokens)
         EXPECT_KERBEROS_ERROR(initiator.verifyMIC("some message", mic), "wrong direction");
         acceptor->verifyMIC("some message", mic);
 
-        /// A Wrap token is not a MIC token and the reverse.
         EXPECT_ANY_THROW(acceptor->verifyMIC("x", initiator.wrap("x", false)));
         EXPECT_ANY_THROW(acceptor->unwrap(initiator.getMIC("x")));
     }
@@ -905,7 +865,6 @@ TEST_F(KerberosGSS, MessageTokenVariants)
             }
         }
 
-        /// A sealed token with filler bytes, as Heimdal may send. The filler is in the plaintext before the header copy.
         for (UInt16 filler : std::initializer_list<UInt16>{1, 15, 300})
         {
             String header = unhex("050407ff0000000000000000000003e8");
@@ -916,7 +875,6 @@ TEST_F(KerberosGSS, MessageTokenVariants)
             EXPECT_EQ(receiver.unwrap(token).message, "padded");
             ++sequence_number;
 
-            /// A filler count larger than the plaintext.
             String bad = header;
             unalignedStoreBigEndian<UInt16>(bad.data() + 4, 60000);
             unalignedStoreBigEndian<UInt64>(bad.data() + 8, sequence_number);
@@ -924,7 +882,6 @@ TEST_F(KerberosGSS, MessageTokenVariants)
             EXPECT_ANY_THROW(receiver.unwrap(bad + encrypt(key, KeyUsage::GSS_ACCEPTOR_SEAL, bad_plaintext)));
         }
 
-        /// The receiver expects the acceptor subkey flag: a token without it is refused, as is one with the wrong usage.
         GSSMessageProtection::Parameters no_subkey = sender_parameters;
         no_subkey.key = key;
         no_subkey.key_is_acceptor_subkey = false;
@@ -965,9 +922,8 @@ TEST_F(KerberosGSS, MessageTokenLayout)
 namespace
 {
 
-/// A session between an MIT initiator and an MIT acceptor (krb5 1.19.2) of the test bed, with mutual authentication,
-/// replay and sequence detection, made by `tmp/own-kerberos/gss/capture.py`. Client `alice@TEST.CLICKHOUSE.LOCAL`,
-/// service `HTTP-<type>/localhost`, whose throwaway keytab is included. The session key has the type of the ticket.
+/// A session between an MIT krb5 initiator and acceptor (1.19.2) of the test bed, made by `tmp/own-kerberos/gss/capture.py`.
+/// Client `alice@TEST.CLICKHOUSE.LOCAL`, service `HTTP-<type>/localhost`, whose throwaway keytab is included.
 struct MITSession
 {
     std::string_view type;
@@ -1120,7 +1076,7 @@ const MITSession MIT_SESSIONS[] = {
     },
 };
 
-/// MIT initiator tokens (no mutual authentication) for services whose only key is `arcfour-hmac` and `camellia256-cts-cmac`.
+/// MIT krb5 initiator tokens (no mutual authentication) for services whose only key is `arcfour-hmac` or `camellia256-cts-cmac`.
 const std::string_view MIT_REFUSED_REQUESTS[] = {
     /// HTTP-rc4/localhost
     "6082026d06092a864886f71201020201006e82025c30820258a003020105a10302010ea20703050020000000a38201666182"
@@ -1190,9 +1146,8 @@ MITSessionKeys decryptSession(const MITSession & session)
     result.initiator_sequence_number = authenticator.sequence_number.value();
     result.acceptor_sequence_number = reply.sequence_number.value();
 
-    /// What MIT does: an initiator subkey of the type of the session key, and the flags in the checksum.
-    /// Its acceptor subkey is `aes256-cts-hmac-sha1-96`, the first type of the RFC 4537 list of the initiator,
-    /// while ours has the type of the initiator subkey, which RFC 4537 allows.
+    /// MIT krb5 sends an initiator subkey of the type of the session key and the flags in the checksum.
+    /// Its acceptor subkey is the first type of the RFC 4537 list; ours has the type of the initiator subkey, which RFC 4537 allows.
     EXPECT_EQ(authenticator.subkey->type, ticket.key.type);
     EXPECT_EQ(reply.subkey->type, static_cast<Int32>(EncryptionType::AES256_CTS_HMAC_SHA1_96));
     EXPECT_EQ(authenticator.checksum->type, GSS_CHECKSUM_TYPE);
@@ -1220,7 +1175,7 @@ GSSMessageProtection makeProtection(const MITSessionKeys & keys, bool is_initiat
 
 }
 
-/// Our acceptor accepts the AP-REQ of the MIT initiator with the real keytab.
+/// Our acceptor accepts the AP-REQ of the MIT krb5 initiator with the real keytab.
 TEST_F(KerberosGSS, MITInitiatorRequest)
 {
     for (const auto & session : MIT_SESSIONS)
@@ -1242,7 +1197,6 @@ TEST_F(KerberosGSS, MITInitiatorRequest)
                 | GSSFlag::PROTECTION_READY);
         EXPECT_EQ(parseKerberosToken(reply).token_id, GSSTokenId::AP_REP);
 
-        /// With the acceptor principal, with a host based name without realm, and with a wrong one.
         GSSKerberosAcceptor named(keytab, PrincipalName::parse(fmt::format("HTTP-{}/localhost@TEST.CLICKHOUSE.LOCAL", session.type)), 300, temporary_replay_cache.fresh());
         named.step(request);
         GSSKerberosAcceptor without_realm(keytab, PrincipalName::parse(fmt::format("HTTP-{}/localhost", session.type), ""), 300, temporary_replay_cache.fresh());
@@ -1259,7 +1213,7 @@ TEST_F(KerberosGSS, MITInitiatorRequest)
     }
 }
 
-/// Our initiator, replaying the time of the MIT initiator, takes the AP-REP of the MIT acceptor and then reads its messages.
+/// Our initiator, replaying the time of the MIT krb5 initiator, takes the AP-REP of the MIT krb5 acceptor and reads its messages.
 TEST_F(KerberosGSS, MITAcceptorReply)
 {
     for (const auto & session : MIT_SESSIONS)
@@ -1281,7 +1235,6 @@ TEST_F(KerberosGSS, MITAcceptorReply)
         initiator.verifyMIC("MIC of the MIT acceptor", unhex(session.acceptor_mic));
         EXPECT_ANY_THROW(initiator.verifyMIC("MIC of the MIT acceptor", unhex(session.acceptor_mic)));
 
-        /// Another time than the one of the authenticator: the AP-REP is not for us.
         setTime(keys.authenticator_time.seconds, keys.authenticator_time.microseconds + 1);
         GSSKerberosInitiator other(keys.credential, GSSFlag::MUTUAL);
         other.step("");
@@ -1289,7 +1242,7 @@ TEST_F(KerberosGSS, MITAcceptorReply)
     }
 }
 
-/// The per-message tokens of both MIT sides, read by us; our tokens without confidentiality are the same bytes as MIT's.
+/// The per-message tokens of both MIT krb5 sides, read by us; our tokens without confidentiality are the same bytes.
 TEST_F(KerberosGSS, MITMessageTokens)
 {
     for (const auto & session : MIT_SESSIONS)
@@ -1309,17 +1262,14 @@ TEST_F(KerberosGSS, MITMessageTokens)
         EXPECT_EQ(initiator.unwrap(unhex(session.acceptor_signed)).message, "signed by the MIT acceptor");
         initiator.verifyMIC("MIC of the MIT acceptor", unhex(session.acceptor_mic));
 
-        /// Integrity tokens are deterministic: with the same sequence numbers we produce exactly what MIT produced.
         EXPECT_EQ(makeProtection(keys, true, 1).wrap("signed by the MIT initiator", false), unhex(session.initiator_signed));
         EXPECT_EQ(makeProtection(keys, true, 2).getMIC("MIC of the MIT initiator"), unhex(session.initiator_mic));
         EXPECT_EQ(makeProtection(keys, false, 1).wrap("signed by the MIT acceptor", false), unhex(session.acceptor_signed));
         EXPECT_EQ(makeProtection(keys, false, 2).getMIC("MIC of the MIT acceptor"), unhex(session.acceptor_mic));
-        /// Sealed tokens have a random confounder, but the same header and length.
         String ours = makeProtection(keys, true, 0).wrap("sealed by the MIT initiator", true);
         EXPECT_EQ(ours.size(), unhex(session.initiator_sealed).size());
         EXPECT_EQ(ours.substr(0, 16), unhex(session.initiator_sealed).substr(0, 16));
 
-        /// Out of order and replayed MIT tokens are refused.
         GSSMessageProtection strict = makeProtection(keys, false);
         EXPECT_KERBEROS_ERROR(strict.unwrap(unhex(session.initiator_signed)), "a token is missing");
         strict.unwrap(unhex(session.initiator_sealed));
@@ -1349,28 +1299,24 @@ TEST_F(KerberosGSS, PermittedEncryptionTypes)
         return GSSKerberosAcceptor(kdc.keytab(), {}, GSSKerberosAcceptor::DEFAULT_CLOCK_SKEW, replay_cache, permitted);
     };
 
-    /// A ticket of a type that is not permitted.
     {
         TestKDC kdc(aes128);
         String request = GSSKerberosInitiator(kdc.issue(), GSSFlag::MUTUAL).step("");
         auto acceptor = acceptor_permitting(kdc, only_sha384);
         EXPECT_KERBEROS_ERROR(acceptor.step(request), "is encrypted with aes128-cts-hmac-sha1-96, which `kerberos_settings.permitted_encryption_types` does not permit");
     }
-    /// A permitted ticket with a session key of a type that is not permitted.
     {
         TestKDC kdc(aes256_sha384, aes128);
         String request = GSSKerberosInitiator(kdc.issue(), GSSFlag::MUTUAL).step("");
         auto acceptor = acceptor_permitting(kdc, only_sha384);
         EXPECT_KERBEROS_ERROR(acceptor.step(request), "session key of the ticket for HTTP/host.test@TEST.REALM has the encryption type aes128");
     }
-    /// The same for the initiator: the session key, and the ticket.
     {
         TestKDC kdc(aes256_sha384, aes128);
         EXPECT_KERBEROS_ERROR(GSSKerberosInitiator(kdc.issue(), GSSFlag::MUTUAL, only_sha384).step(""), "`kerberos_settings.permitted_encryption_types` does not permit");
         TestKDC other(aes128, aes256_sha384);
         EXPECT_KERBEROS_ERROR(GSSKerberosInitiator(other.issue(), GSSFlag::MUTUAL, only_sha384).step(""), "`kerberos_settings.permitted_encryption_types` does not permit");
     }
-    /// All of the same permitted type works.
     {
         TestKDC kdc(aes256_sha384);
         GSSKerberosInitiator initiator(kdc.issue(), GSSFlag::MUTUAL, only_sha384);
@@ -1389,7 +1335,6 @@ TEST_F(KerberosGSS, UserToUserTicketRefusedByInitiator)
 
 TEST_F(KerberosGSS, ContextsOfOneTicketDoNotShareReplies)
 {
-    /// The clock does not move: the authenticators still get different times.
     TestKDC kdc(static_cast<Int32>(EncryptionType::AES256_CTS_HMAC_SHA1_96));
     Credential credential = kdc.issue();
     GSSKerberosInitiator first(credential, GSSFlag::MUTUAL);
@@ -1406,7 +1351,6 @@ TEST_F(KerberosGSS, TicketEndingBeforeItStarts)
 {
     TestKDC kdc(static_cast<Int32>(EncryptionType::AES128_CTS_HMAC_SHA1_96));
     Credential credential = kdc.issue(NOW + 200, NOW - 200);
-    /// The initiator refuses an ended credential itself, so present it as valid to the initiator.
     credential.end_time = 0;
     String request = GSSKerberosInitiator(credential, GSSFlag::MUTUAL).step("");
     EXPECT_KERBEROS_ERROR(makeAcceptor(kdc)->step(request), "before it starts");

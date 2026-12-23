@@ -69,7 +69,7 @@ std::optional<CredentialCacheContents> loadCredentialCache(const String & name);
 /// It runs under the lock of the cache: no access to caches and no network calls.
 using CredentialCacheUpdate = std::function<bool(std::optional<CredentialCacheContents> & contents)>;
 
-/// Reads, modifies and writes a cache under its exclusive lock, with the semantics of MIT:
+/// Reads, modifies and writes a cache under its exclusive lock, as MIT krb5 does:
 /// - a new cache, another default principal or a new ticket granting ticket of the home realm is an initialization:
 ///   a new file with the mode `0600` replaces the old one, and only the entries the update added are written;
 /// - anything else is a store: the new credentials are appended to the file, which keeps its owner, mode and ACL.

@@ -20,8 +20,7 @@
 
 #include <stdlib.h>
 
-/// The timeouts of the KDC exchange: `kerberos_settings.request_timeout_seconds`, and that a login waiting for a silent KDC
-/// does not delay the logins of other principals.
+/// The timeouts of the KDC exchange (`request_timeout_seconds`).
 
 using namespace DB;
 using namespace DB::Kerberos;
@@ -60,7 +59,6 @@ struct SilentKDC
 
 TEST(KerberosKDCTimeout, RequestTimeoutBoundsTheExchangeWithASilentKDC)
 {
-    /// The exchange timeout of one KDC is 10 seconds; `request_timeout_seconds` of 1 gives up after one second.
     SilentKDC kdc;
     const PrincipalName alice = PrincipalName::parse("alice@TEST.LOCAL");
     const Keytab keytab = Keytab::parse(makeKeytab({{alice, {generateRandomKey(AES256), 1}}}));
@@ -84,8 +82,6 @@ TEST(KerberosKDCTimeout, RequestTimeoutBoundsTheExchangeWithASilentKDC)
 
 TEST(KerberosKDCTimeout, LoginWaitingForASilentKDCDoesNotDelayOtherPrincipals)
 {
-    /// The KDC of `SLOW.REALM` never answers, that of `FAST.REALM` answers at once. While the login of the first principal
-    /// waits for its KDC, the login of the second one must not wait for it.
     SilentKDC slow_kdc;
     FakeRealm fast_realm("FAST.REALM");
     const PrincipalName fast = PrincipalName::parse("kdc-timeout-fast@FAST.REALM");
@@ -125,8 +121,6 @@ TEST(KerberosKDCTimeout, LoginWaitingForASilentKDCDoesNotDelayOtherPrincipals)
 
 TEST(KerberosKDCTimeout, RequestTimeoutLeavesTimeForTheNextKDC)
 {
-    /// The first KDC of the realm never answers. MIT tries the second one after a second and gets the reply there, well
-    /// within `request_timeout`; the first attempt must not use the whole budget.
     SilentKDC silent_kdc;
     FakeRealm realm("TEST.LOCAL");
     const PrincipalName alice = PrincipalName::parse("alice@TEST.LOCAL");
@@ -137,7 +131,6 @@ TEST(KerberosKDCTimeout, RequestTimeoutLeavesTimeForTheNextKDC)
     const auto config = makeKerberosConfig(makeConfig(
         {{"TEST.LOCAL", {silent_kdc.server.getPort(), kdc.getPort()}}}, "<request_timeout_seconds>3</request_timeout_seconds>"));
 
-    /// Two requests (the first one is answered with `PREAUTH_REQUIRED`), each within its own `request_timeout`.
     Stopwatch watch;
     const Credential credential = KDCClient(config).getInitialCredential(keytab, alice);
     EXPECT_EQ(credential.client, alice);

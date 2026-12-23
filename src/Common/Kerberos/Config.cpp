@@ -214,7 +214,7 @@ HostAndPort parseKDCAddress(const String & key, std::string_view address)
 }
 
 /// A comma or blank separated list of encryption type names. Unknown or unsupported names are errors.
-/// `aes` stands for the four supported types in the order of MIT `DEFAULT`.
+/// `aes` stands for the four supported types in the order of `DEFAULT` of MIT krb5.
 VectorWithMemoryTracking<Int32> parseEncryptionTypes(const String & key, std::string_view text)
 {
     VectorWithMemoryTracking<Int32> result;
@@ -260,7 +260,7 @@ VectorWithMemoryTracking<Int32> parseEncryptionTypes(const String & key, std::st
     return result;
 }
 
-/// Lowercases, and removes one trailing dot, as `clean_hostname` of MIT does.
+/// Lowercases, and removes one trailing dot, as `clean_hostname` of MIT krb5 does.
 String cleanHostname(std::string_view host)
 {
     String result(host);
@@ -271,7 +271,7 @@ String cleanHostname(std::string_view host)
     return result;
 }
 
-/// The test of MIT: an IPv4 address (digits and exactly three dots), or anything with a colon.
+/// The test of MIT krb5: an IPv4 address (digits and exactly three dots), or anything with a colon.
 bool isNumericAddress(std::string_view name)
 {
     if (name.contains(':'))

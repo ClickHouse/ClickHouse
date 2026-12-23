@@ -3,9 +3,8 @@
 
 #include <cstdlib>
 
-/// The decoders of Kerberos messages. The first byte of the input selects the decoder, the rest is the DER.
-/// When a message decodes and an encoder exists, the encoding of the decoded message must decode again and encode to
-/// the same bytes. Principal names must survive printing and parsing.
+/// The first byte of the input selects the decoder, the rest is the DER.
+/// A decoded message must encode, decode and encode again to the same bytes.
 
 using namespace DB;
 using namespace DB::Kerberos;

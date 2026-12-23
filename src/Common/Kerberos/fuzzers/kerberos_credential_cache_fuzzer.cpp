@@ -4,8 +4,7 @@
 #include <algorithm>
 #include <cstdlib>
 
-/// Parses a credential cache file. On success, the serialized contents must parse again to the same contents,
-/// and the lookups and updates of the contents must work.
+/// On success, the serialized contents must parse again to the same contents.
 
 using namespace DB;
 using namespace DB::Kerberos;
@@ -18,7 +17,6 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size)
     if (!contents)
         return 0;
 
-    /// Exceptions from here on are findings: what was read must be written and read back.
     const String serialized = serializeCredentialCache(*contents);
     const CredentialCacheContents reparsed = parseCredentialCache(serialized);
     if (reparsed.credentials.size() != contents->credentials.size() || !(reparsed.default_principal == contents->default_principal))

@@ -24,13 +24,11 @@ namespace DB::Kerberos
 
 class Config;
 
-/// Whether `e` says that no KDC of the realm gave a reply: a connection failure, a timeout, the deadline of the
-/// operation, malformed framing, or `KDC_ERR_SVC_UNAVAILABLE` of all of them. Callers that go on with cached tickets
-/// while the KDC is down check this. An answer of a KDC (also an error) is never such an error.
+/// Whether `e` says that no KDC of the realm gave a reply (network failure, timeout, deadline, malformed framing).
+/// An answer of a KDC, also an error, is never such an error.
 bool isKDCUnreachableError(const Exception & e);
 
-/// The time for one high level operation of `KDCClient` (an AS exchange with its pre-authentication retry, or a TGS
-/// exchange with its referral hops), over all KDCs and addresses tried. DNS lookups are bounded only by the resolver.
+/// The time for one operation of `KDCClient` (an AS exchange with its retry, or a TGS exchange with its referral hops).
 constexpr Int64 KDC_OPERATION_TIMEOUT_SECONDS = 30;
 
 /// A deadline of `clock_gettime_ns` (monotonic) that never comes.
@@ -42,32 +40,29 @@ struct KDCTransportSettings
     Poco::Timespan connect_timeout{5, 0};
     /// For sending the request and receiving the whole reply from one KDC.
     Poco::Timespan exchange_timeout{10, 0};
-    /// Longer replies are refused before anything is allocated.
+    /// Longer replies are refused before they are allocated.
     size_t max_reply_size = 1 << 20;
 };
 
-/// Sends one request to a KDC of a realm and returns the reply, without the TCP length prefix.
-/// The reply is untrusted bytes: it may be a `KRB-ERROR` or garbage.
+/// Sends one request to a KDC of a realm and returns the reply without the TCP length prefix. The reply is untrusted.
 class IKDCTransport
 {
 public:
     virtual ~IKDCTransport() = default;
     virtual String exchange(std::string_view realm, std::string_view request) = 0;
 
-    /// The same, but gives up at `deadline_ns` (`clock_gettime_ns`). The default ignores the deadline: for transports
-    /// that do not wait, as in tests.
+    /// The same, but gives up at `deadline_ns` (`clock_gettime_ns`). The default ignores the deadline.
     virtual String exchangeBefore(std::string_view realm, std::string_view request, UInt64 /*deadline_ns*/)
     {
         return exchange(realm, request);
     }
 };
 
-/// Tries the `kdc` entries of the realm in the configured order, and each resolved address of each entry in the order
-/// of the resolver. The first reply ends the exchange, unless it is a `KRB-ERROR` with `KDC_ERR_SVC_UNAVAILABLE`.
-/// Network errors, malformed framing and that error make it try the next address; if all fail or the deadline passes,
-/// throws `NETWORK_ERROR` naming every attempt (`isKDCUnreachableError`). A realm without `kdc` entries is a `KERBEROS_ERROR`.
-/// `exchange` has a deadline of `KDC_OPERATION_TIMEOUT_SECONDS`. `kerberos_settings.request_timeout_seconds` shortens
-/// the deadline of each request, as `request_timeout` in MIT (`Config::getRequestTimeout`).
+/// Tries the `kdc` entries of the realm in the configured order, and each address of an entry in the resolver order.
+/// The first reply ends the exchange, unless it is a `KRB-ERROR` with `KDC_ERR_SVC_UNAVAILABLE`. If all addresses fail
+/// or the deadline passes, throws `NETWORK_ERROR` (`isKDCUnreachableError`).
+/// `exchange` has a deadline of `KDC_OPERATION_TIMEOUT_SECONDS`, which `Config::getRequestTimeout` can shorten,
+/// as `request_timeout` does in MIT krb5.
 class KDCTCPTransport final : public IKDCTransport
 {
 public:
@@ -81,8 +76,8 @@ private:
     KDCTransportSettings settings;
 };
 
-/// One request and one reply over a new TCP connection. Throws `NetException` (`NETWORK_ERROR` or `SOCKET_TIMEOUT`)
-/// for network failures, timeouts and malformed framing. The timeouts of `settings` end at `operation_deadline_ns` at the latest.
+/// One request and one reply over a new TCP connection. Throws `NetException` on network failures, timeouts and
+/// malformed framing. The timeouts of `settings` end at `operation_deadline_ns` at the latest.
 String exchangeWithKDC(
     const Poco::Net::SocketAddress & address,
     std::string_view request,

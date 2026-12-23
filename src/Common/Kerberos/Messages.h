@@ -6,9 +6,7 @@
 #include <string_view>
 
 /// Kerberos messages of RFC 4120 section 5, the subset a client, a KDC client and a GSS-API acceptor need.
-/// Decoders check `pvno`, the message type, mandatory fields and canonical DER, refuse trailing bytes,
-/// and skip unknown fields with higher context tags. All errors throw `ErrorCodes::KERBEROS_ERROR`.
-/// Principal names in requests and replies: the realm is carried in `PrincipalName::realm`.
+/// Decoders check canonical DER and refuse trailing bytes. All errors throw `KERBEROS_ERROR`.
 namespace DB::Kerberos
 {
 
@@ -137,8 +135,7 @@ struct PreauthenticationData
 
 using PreauthenticationDataList = VectorWithMemoryTracking<PreauthenticationData>;
 
-/// Decoders refuse lists with more elements than this: principal name components, `PA-DATA`, `ETYPE-INFO2`,
-/// `LastReq`, host addresses and authorization data. Real messages have a few elements.
+/// Decoders refuse lists with more elements than this.
 constexpr size_t MAX_DECODED_LIST_SIZE = 256;
 
 /// Authorization data types (RFC 4120, section 7.5.4).
@@ -159,9 +156,7 @@ struct AuthorizationDataEntry
 
 using AuthorizationData = VectorWithMemoryTracking<AuthorizationDataEntry>;
 
-/// Throws `KERBEROS_ERROR` unless every top-level element may be ignored by a server that understands none of them.
-/// By RFC 4120, section 5.2.6, only the contents of `AD-IF-RELEVANT` may be ignored; any other type is critical.
-/// `what` names the message for the error, for example `ticket` or `authenticator`.
+/// Throws unless every element may be ignored: by RFC 4120 section 5.2.6 only `AD-IF-RELEVANT` may. `what` names the message.
 void checkAuthorizationDataIsIgnorable(const AuthorizationData & authorization_data, std::string_view what);
 
 /// `HostAddress ::= SEQUENCE { addr-type [0] Int32, address [1] OCTET STRING }`.
@@ -174,7 +169,6 @@ struct HostAddress
 using HostAddresses = VectorWithMemoryTracking<HostAddress>;
 
 /// `TransitedEncoding ::= SEQUENCE { tr-type [0] Int32, contents [1] OCTET STRING }`.
-/// Empty `contents` means the ticket was issued by the realm of the client without intermediate realms.
 struct TransitedEncoding
 {
     Int32 type = 0;
@@ -192,7 +186,6 @@ Ticket decodeTicket(std::string_view der);
 String encodeTicket(const Ticket & ticket);
 
 /// `EncTicketPart` (`APPLICATION 3`), decrypted from `Ticket::encrypted_part`.
-/// Transited, client addresses and authorization data are decoded but not interpreted: the acceptor decides.
 struct EncTicketPart
 {
     UInt32 flags = 0;
@@ -224,7 +217,7 @@ struct KDCRequestBody
     std::optional<Int64> from;
     Int64 till = 0;
     std::optional<Int64> renew_till;
-    /// At most 2^31 - 1: MIT KDCs decode the nonce as `Int32`. Larger values throw.
+    /// At most 2^31 - 1: MIT krb5 KDCs decode the nonce as `Int32`. Larger values throw.
     UInt32 nonce = 0;
     /// In order of preference.
     VectorWithMemoryTracking<Int32> encryption_types;
@@ -236,8 +229,7 @@ struct KDCRequest
     KDCRequestBody body;
 };
 
-/// The encoding is deterministic: the body inside a request is exactly `encodeKDCRequestBody(request.body)`,
-/// which is what the checksum of a TGS request authenticator covers.
+/// The body inside a request is exactly `encodeKDCRequestBody`, which the checksum of a TGS authenticator covers.
 String encodeKDCRequestBody(const KDCRequestBody & body);
 String encodeASRequest(const KDCRequest & request);
 String encodeTGSRequest(const KDCRequest & request);
@@ -257,7 +249,6 @@ struct KDCReply
 KDCReply decodeKDCReply(std::string_view der, Int32 expected_message_type);
 
 /// `EncASRepPart` or `EncTGSRepPart`: both tags are accepted for both replies, because some KDCs use 26 in AS replies.
-/// Last request, key expiration and encrypted pre-authentication data are checked, then ignored.
 struct EncKDCReplyPart
 {
     EncryptionKey key;

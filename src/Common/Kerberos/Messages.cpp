@@ -169,7 +169,7 @@ void writeEncryptedData(Writer & writer, const EncryptedData & data)
         sequence.writeContext(0, [&](Writer & field) { field.writeInteger(data.encryption_type); });
         if (data.key_version)
         {
-            /// Written as `Int32` like MIT does, because MIT decodes the key version as `Int32`.
+            /// Written as `Int32`, because MIT krb5 decodes the key version as `Int32`.
             Int32 key_version = static_cast<Int32>(*data.key_version);
             sequence.writeContext(1, [&](Writer & field) { field.writeInteger(key_version); });
         }

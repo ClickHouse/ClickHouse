@@ -43,7 +43,7 @@ using namespace DB::Kerberos;
 namespace
 {
 
-/// Files of MIT `kinit` (the version 4 one has a configuration entry `fast_avail`, which is not a credential).
+/// Files of MIT krb5 `kinit`; the version 4 one has a configuration entry `fast_avail`.
 constexpr std::string_view MIT_CACHE_V4_HEX =
     "0504000c000100080000000000000000000000010000000100000015544553542e434c49434b484f5553452e4c4f43414c00"
     "000005616c696365000000010000000100000015544553542e434c49434b484f5553452e4c4f43414c00000005616c696365"
@@ -241,7 +241,6 @@ Credential makeCredential(const String & client, const String & server, Int64 en
     return credential;
 }
 
-/// A new directory with an unpredictable name.
 std::filesystem::path makeTestDirectory()
 {
     String pattern = (std::filesystem::temp_directory_path() / "kerberos_ccache_test_XXXXXX").string();
@@ -256,7 +255,6 @@ void writeFile(const std::filesystem::path & path, std::string_view data, mode_t
         std::ofstream out(path, std::ios::binary);
         out.write(data.data(), static_cast<std::streamsize>(data.size()));
     }
-    /// Independent of the umask.
     std::filesystem::permissions(path, static_cast<std::filesystem::perms>(mode));
 }
 
@@ -267,7 +265,6 @@ TEST(KerberosCredentialCache, ParseMitVersion4)
     auto contents = parseCredentialCache(fromHex(MIT_CACHE_V4_HEX));
     EXPECT_EQ(contents.default_principal.toString(), "alice@TEST.CLICKHOUSE.LOCAL");
 
-    /// The configuration entry is not a credential.
     ASSERT_EQ(contents.credentials.size(), 5u);
     for (const auto & credential : contents.credentials)
         EXPECT_NE(credential.server.realm, "X-CACHECONF:");
@@ -311,10 +308,8 @@ TEST(KerberosCredentialCache, RoundTrip)
 {
     auto contents = parseCredentialCache(fromHex(MIT_CACHE_V4_HEX));
     String bytes = serializeCredentialCache(contents);
-    /// The header field of MIT (the KDC time offset) is kept.
     EXPECT_EQ(bytes.substr(0, 4), String("\x05\x04\x00\x0c", 4));
     expectEqual(parseCredentialCache(bytes), contents);
-    /// A second round gives the same bytes.
     EXPECT_EQ(serializeCredentialCache(parseCredentialCache(bytes)), bytes);
 
     CredentialCacheContents empty;
@@ -333,10 +328,8 @@ TEST(KerberosCredentialCache, RewriteKeepsHeaderFieldsAndConfigurationEntriesOfM
     const String & entry = contents.configuration_entries[0];
     EXPECT_NE(entry.find("X-CACHECONF:"), String::npos);
     EXPECT_NE(entry.find("fast_avail"), String::npos);
-    /// The raw entry is a substring of the file of MIT.
     EXPECT_NE(original.find(entry), String::npos);
 
-    /// Through an update of a file, as when a service ticket is stored.
     std::filesystem::path directory = makeTestDirectory();
     String path = (directory / "cc").string();
     writeFile(path, original, 0600);
@@ -357,7 +350,6 @@ TEST(KerberosCredentialCache, RewriteKeepsHeaderFieldsAndConfigurationEntriesOfM
     EXPECT_EQ(reread.credentials.size(), contents.credentials.size() + 1);
     std::filesystem::remove_all(directory);
 
-    /// A cache of the version 3 has no header fields, and its configuration entries are not kept.
     auto version3 = parseCredentialCache(fromHex(MIT_CACHE_V3_HEX));
     EXPECT_TRUE(version3.header_fields.empty());
     EXPECT_TRUE(version3.configuration_entries.empty());
@@ -375,7 +367,6 @@ TEST(KerberosCredentialCache, RejectsTimesThatDoNotFit)
 
 TEST(KerberosCredentialCache, HeaderFieldsAreSkipped)
 {
-    /// Version 4 with a header of a time offset field and an unknown field, then an empty cache.
     String bytes("\x05\x04", 2);
     bytes += String("\x00\x14", 2);
     bytes += String("\x00\x01\x00\x08\x00\x00\x00\x05\x00\x00\x00\x07", 12);
@@ -384,11 +375,9 @@ TEST(KerberosCredentialCache, HeaderFieldsAreSkipped)
     auto contents = parseCredentialCache(bytes);
     EXPECT_EQ(contents.default_principal.toString(), "u@R");
 
-    /// A field longer than the header.
     String bad("\x05\x04\x00\x08\x00\x01\x00\x09", 8);
     bad += String(20, '\0');
     EXPECT_THROW(parseCredentialCache(bad), Exception);
-    /// A header size that is not a multiple of fields.
     EXPECT_THROW(parseCredentialCache(String("\x05\x04\x00\x03\x00\x01\x00", 7)), Exception);
 }
 
@@ -403,21 +392,17 @@ TEST(KerberosCredentialCache, WrongVersionsAndGarbage)
 
 TEST(KerberosCredentialCache, HugeCountsAndLengths)
 {
-    /// Default principal with a huge number of components.
     String bytes("\x05\x04\x00\x00\x00\x00\x00\x01\xff\xff\xff\xff\x00\x00\x00\x01R", 17);
     EXPECT_THROW(parseCredentialCache(bytes), Exception);
 
-    /// A huge length of the realm.
     EXPECT_THROW(parseCredentialCache(String("\x05\x04\x00\x00\x00\x00\x00\x01\x00\x00\x00\x00\xff\xff\xff\xff", 16)), Exception);
 
-    /// A valid cache, then the count of addresses and the length of the ticket made huge.
     CredentialCacheContents contents;
     contents.default_principal = PrincipalName::parse("u@R");
     contents.credentials.push_back(makeCredential("u@R", "krbtgt/R@R", 5000));
     String good = serializeCredentialCache(contents);
     ASSERT_NO_THROW(parseCredentialCache(good));
 
-    /// The addresses count follows `is_skey` and the flags; find it from the end: addresses, authdata, ticket, second ticket.
     size_t tail = 4 + 4 + (4 + 5) + 4;
     String huge_addresses = good;
     for (size_t i = 0; i < 4; ++i)
@@ -438,13 +423,12 @@ TEST(KerberosCredentialCache, EveryTruncationIsSafe)
         auto full = parseCredentialCache(data);
         for (size_t size = 0; size < data.size(); ++size)
         {
-            /// An allocation of the exact size, so that a read past the end is seen by AddressSanitizer.
+            /// Exact size, so that AddressSanitizer sees a read past the end.
             std::unique_ptr<char[]> prefix(new char[size]);
             std::copy_n(data.data(), size, prefix.get());
             try
             {
                 auto contents = parseCredentialCache(std::string_view(prefix.get(), size));
-                /// A cut between credentials is a valid shorter cache.
                 ASSERT_LE(contents.credentials.size(), full.credentials.size()) << size;
                 for (size_t i = 0; i < contents.credentials.size(); ++i)
                     expectEqual(contents.credentials[i], full.credentials[i]);
@@ -473,7 +457,6 @@ TEST(KerberosCredentialCache, Helpers)
     contents.addOrReplace(makeCredential("bob@EXAMPLE.COM", "HTTP/host@EXAMPLE.COM", 6000));
     ASSERT_EQ(contents.credentials.size(), 4u);
 
-    /// Replace with the same client and server.
     contents.addOrReplace(makeCredential("alice@EXAMPLE.COM", "HTTP/host@EXAMPLE.COM", 3500));
     ASSERT_EQ(contents.credentials.size(), 4u);
     EXPECT_EQ(contents.credentials[1].end_time, 3500);
@@ -499,11 +482,9 @@ TEST(KerberosCredentialCache, Helpers)
 
 TEST(KerberosCredentialCache, NameResolution)
 {
-    /// Names are used literally; a name without a type is a file path, as before.
     EXPECT_EQ(resolveCredentialCacheName("KCM:", "`setting`"), "KCM:");
     EXPECT_EQ(resolveCredentialCacheName("FILE:/explicit", "`setting`"), "FILE:/explicit");
     EXPECT_EQ(resolveCredentialCacheName("FILE:/x/%{uid}", "`setting`"), "FILE:/x/%{uid}");
-    /// There is no default cache: an empty name names the setting to set.
     try
     {
         resolveCredentialCacheName("", "`some_setting`");
@@ -537,7 +518,6 @@ TEST(KerberosCredentialCache, FileStoreAndLoad)
     ASSERT_TRUE(loaded.has_value());
     expectEqual(*loaded, contents);
 
-    /// Replacing leaves no temporary files.
     contents.credentials.pop_back();
     storeCredentialCache(path, contents);
     expectEqual(*loadCredentialCache(path), contents);
@@ -546,7 +526,6 @@ TEST(KerberosCredentialCache, FileStoreAndLoad)
         ++files;
     EXPECT_EQ(files, 1u);
 
-    /// A whole replacement is an initialization: a new file readable only by its owner, whatever the old mode.
     for (mode_t mode : {0640, 0644, 0604, 0600})
     {
         ASSERT_EQ(::chmod(path.c_str(), mode), 0);
@@ -555,16 +534,13 @@ TEST(KerberosCredentialCache, FileStoreAndLoad)
         EXPECT_EQ(file_stat.st_mode & 0777, 0600u) << mode;
     }
 
-    /// A file of MIT is read as well.
     writeFile(directory / "mit", fromHex(MIT_CACHE_V3_HEX), 0600);
     EXPECT_EQ(loadCredentialCache((directory / "mit").string())->credentials.size(), 5u);
 
-    /// A malformed file is an exception, not an empty cache.
     writeFile(directory / "bad", "not a cache", 0600);
     EXPECT_THROW(loadCredentialCache((directory / "bad").string()), Exception);
     EXPECT_THROW(loadCredentialCache(directory.string()), Exception);
 
-    /// A directory that does not exist is not a missing file.
     EXPECT_THROW(storeCredentialCache((directory / "missing" / "cc").string(), contents), Exception);
 
     fs::remove_all(directory);
@@ -595,7 +571,6 @@ TEST(KerberosCredentialCache, UserToUserCredentials)
     contents.credentials.push_back(user_to_user);
     contents.credentials.push_back(makeCredential("u@R", "HTTP/host@R", 5000));
 
-    /// The flag survives a round trip, and the lookup never returns such a credential even if it lasts longer.
     auto parsed = parseCredentialCache(serializeCredentialCache(contents));
     expectEqual(parsed, contents);
     EXPECT_TRUE(parsed.credentials[0].is_user_to_user);
@@ -614,12 +589,10 @@ TEST(KerberosCredentialCache, ComponentCountLimit)
     contents.default_principal.components.assign(256, "c");
     EXPECT_EQ(parseCredentialCache(serializeCredentialCache(contents)).default_principal.components.size(), 256u);
 
-    /// The writer refuses more, and so does the reader when the count is patched.
     contents.default_principal.components.push_back("c");
     EXPECT_THROW(serializeCredentialCache(contents), Exception);
     contents.default_principal.components.assign(1, "c");
     String bytes = serializeCredentialCache(contents);
-    /// Header, then the name type, then the count of components.
     ASSERT_EQ(bytes.substr(8, 4), String("\x00\x00\x00\x01", 4));
     bytes[10] = '\x01';
     bytes[11] = '\x01';
@@ -634,7 +607,6 @@ TEST(KerberosCredentialCache, FileChecks)
     String path = (directory / "cc").string();
     String data = fromHex(MIT_CACHE_V4_HEX);
 
-    /// Readable by the group or by others is accepted, as in MIT; writable is refused.
     for (mode_t mode : {0600, 0400, 0640, 0644})
     {
         writeFile(path, data, mode);
@@ -646,29 +618,24 @@ TEST(KerberosCredentialCache, FileChecks)
         EXPECT_THROW(loadCredentialCache(path), Exception) << mode;
     }
 
-    /// A FIFO without a writer is refused at once, the open does not wait for a writer.
     String fifo = (directory / "fifo").string();
     ASSERT_EQ(::mkfifo(fifo.c_str(), 0600), 0);
     EXPECT_THROW(loadCredentialCache("FILE:" + fifo), Exception);
 
-    /// A symbolic link is followed, the checks apply to its target.
     writeFile(path, data, 0600);
     fs::create_symlink(path, directory / "link");
     EXPECT_TRUE(loadCredentialCache((directory / "link").string()).has_value());
 
-    /// A NUL byte would cut the name: the existing cache must stay untouched.
     auto contents = parseCredentialCache(data);
     EXPECT_THROW(loadCredentialCache(path + String(1, '\0') + "x"), Exception);
     EXPECT_THROW(storeCredentialCache(path + String(1, '\0') + "x", contents), Exception);
     EXPECT_TRUE(loadCredentialCache(path).has_value());
 
-    /// A cache larger than the reader accepts is not written, and the old one stays.
     CredentialCacheContents huge = contents;
     huge.credentials[0].ticket = String(16 * 1024 * 1024, 'x');
     EXPECT_THROW(storeCredentialCache(path, huge), Exception);
     EXPECT_EQ(loadCredentialCache(path)->credentials.size(), contents.credentials.size());
 
-    /// A failed store removes nothing.
     size_t files = 0;
     for ([[maybe_unused]] const auto & item : fs::directory_iterator(directory))
         ++files;
@@ -688,7 +655,6 @@ size_t countFiles(const std::filesystem::path & directory)
     return files;
 }
 
-/// Each thread adds its own credentials through `updateCredentialCache`; a lost update would drop some of them.
 void checkConcurrentUpdates(const String & name)
 {
     constexpr size_t threads_count = 8;
@@ -749,7 +715,6 @@ void checkConcurrentUpdates(const String & name)
     }
 }
 
-/// While one update is inside its callback, a second one waits and then sees the first one's change.
 void checkUpdatesAreSerialized(const String & name)
 {
     std::promise<void> first_entered;
@@ -805,7 +770,6 @@ TEST(KerberosCredentialCache, ConcurrentUpdatesFile)
     std::filesystem::path directory = makeTestDirectory();
     checkConcurrentUpdates("FILE:" + (directory / "cc").string());
     checkUpdatesAreSerialized((directory / "serialized").string());
-    /// No temporary files or placeholders are left.
     EXPECT_EQ(countFiles(directory), 2u);
     std::filesystem::remove_all(directory);
 }
@@ -828,7 +792,6 @@ TEST(KerberosCredentialCache, StaleWriterKeepsNewerTicket)
         initial.addOrReplace(old_ticket_granting_ticket);
         storeCredentialCache(name, initial);
 
-        /// The handshake reads the cache, then `kerberosInit` stores a renewed TGT.
         auto snapshot = loadCredentialCache(name);
         ASSERT_TRUE(snapshot.has_value());
         Credential renewed = makeCredential("u@R", "krbtgt/R@R", 9000);
@@ -840,7 +803,6 @@ TEST(KerberosCredentialCache, StaleWriterKeepsNewerTicket)
                 return contents->addOrReplaceIfNotOlder(renewed);
             });
 
-        /// The handshake stores its service ticket, and a stale writer the TGT it had read.
         updateCredentialCache(
             name,
             [&](std::optional<CredentialCacheContents> & contents)
@@ -869,7 +831,6 @@ TEST(KerberosCredentialCache, FailedUpdateLeavesOldCache)
     auto contents = parseCredentialCache(fromHex(MIT_CACHE_V4_HEX));
     storeCredentialCache(path, contents);
 
-    /// The callback throws.
     EXPECT_THROW(
         updateCredentialCache(
             path,
@@ -881,7 +842,6 @@ TEST(KerberosCredentialCache, FailedUpdateLeavesOldCache)
         Exception);
     expectEqual(*loadCredentialCache(path), contents);
 
-    /// The write fails: too large.
     EXPECT_THROW(
         updateCredentialCache(
             path,
@@ -893,11 +853,9 @@ TEST(KerberosCredentialCache, FailedUpdateLeavesOldCache)
         Exception);
     expectEqual(*loadCredentialCache(path), contents);
 
-    /// Nothing to write keeps the file.
     updateCredentialCache(path, [](std::optional<CredentialCacheContents> &) { return false; });
     expectEqual(*loadCredentialCache(path), contents);
 
-    /// A file that is not writable is not changed (root could still write it).
     if (::geteuid() != 0)
     {
         fs::permissions(path, fs::perms::owner_read);
@@ -907,7 +865,6 @@ TEST(KerberosCredentialCache, FailedUpdateLeavesOldCache)
     }
     EXPECT_EQ(countFiles(directory), 1u);
 
-    /// A store appends to the file, so a read only directory does not matter, as for a single file mounted in a container.
     if (::geteuid() != 0)
     {
         auto changed = contents;
@@ -923,7 +880,6 @@ TEST(KerberosCredentialCache, FailedUpdateLeavesOldCache)
         storeCredentialCache(path, contents);
     }
 
-    /// A failed first write leaves no file, and neither does an update that writes nothing.
     String missing = (directory / "missing").string();
     EXPECT_THROW(
         updateCredentialCache(
@@ -938,7 +894,6 @@ TEST(KerberosCredentialCache, FailedUpdateLeavesOldCache)
     EXPECT_FALSE(loadCredentialCache(missing).has_value());
     EXPECT_EQ(countFiles(directory), 1u);
 
-    /// An empty file left by a writer that died is a missing cache for the next writer.
     writeFile(missing, "", 0600);
     updateCredentialCache(
         missing,
@@ -957,7 +912,6 @@ TEST(KerberosCredentialCache, EmptyFileIsMissing)
 {
     std::filesystem::path directory = makeTestDirectory();
     String path = (directory / "cc").string();
-    /// The placeholder of a writer that died before it wrote anything.
     writeFile(path, "", 0600);
     EXPECT_FALSE(loadCredentialCache(path).has_value());
     std::filesystem::remove_all(directory);
@@ -971,7 +925,6 @@ TEST(KerberosCredentialCache, UpdateThroughSymbolicLink)
     String target = (directory / "real" / "cc").string();
     String data = fromHex(MIT_CACHE_V4_HEX);
     writeFile(target, data, 0600);
-    /// A relative link, as `ln -s real/cc link` makes it.
     fs::create_symlink("real/cc", directory / "link");
     String link = (directory / "link").string();
 
@@ -985,7 +938,6 @@ TEST(KerberosCredentialCache, UpdateThroughSymbolicLink)
             return true;
         });
 
-    /// The link stays a link, and the target got the update, so both names see it.
     EXPECT_TRUE(fs::is_symlink(directory / "link"));
     auto through_target = loadCredentialCache(target);
     ASSERT_TRUE(through_target);
@@ -994,13 +946,11 @@ TEST(KerberosCredentialCache, UpdateThroughSymbolicLink)
     ASSERT_TRUE(through_link);
     expectEqual(*through_link, *through_target);
 
-    /// A dangling link creates its target.
     fs::create_symlink("real/new", directory / "dangling");
     storeCredentialCache((directory / "dangling").string(), *through_target);
     EXPECT_TRUE(fs::is_symlink(directory / "dangling"));
     EXPECT_TRUE(fs::is_regular_file(directory / "real" / "new"));
 
-    /// A loop of links is an error, not an endless resolution.
     fs::create_symlink("loop_b", directory / "loop_a");
     fs::create_symlink("loop_a", directory / "loop_b");
     EXPECT_THROW(loadCredentialCache((directory / "loop_a").string()), Exception);
@@ -1015,7 +965,6 @@ TEST(KerberosCredentialCache, LinkInWorldWritableStickyDirectoryIsRefused)
     fs::create_directories(directory / "shared");
     String target = (directory / "real" / "cc").string();
     writeFile(target, fromHex(MIT_CACHE_V4_HEX), 0600);
-    /// As `/tmp`: anybody can create the link `krb5cc_<uid>` there.
     fs::permissions(directory / "shared", fs::perms::all | fs::perms::sticky_bit);
     fs::create_symlink(target, directory / "shared" / "krb5cc");
     String link = "FILE:" + (directory / "shared" / "krb5cc").string();
@@ -1033,7 +982,6 @@ TEST(KerberosCredentialCache, LinkInWorldWritableStickyDirectoryIsRefused)
             EXPECT_NE(e.message().find("refusing to follow it"), String::npos) << e.message();
         }
     }
-    /// A regular file there is used, and a link in a directory that is not world writable is followed.
     fs::remove(directory / "shared" / "krb5cc");
     fs::copy_file(target, directory / "shared" / "krb5cc");
     EXPECT_TRUE(loadCredentialCache(link).has_value());
@@ -1087,8 +1035,6 @@ void appendPrincipal(String & out, std::string_view realm, const std::vector<std
 
 TEST(KerberosCredentialCache, RewriteKeepsEntriesByteForByte)
 {
-    /// A version 4 cache with a user to user credential as MIT writes it: two addresses, authorization data and
-    /// the second ticket, which we do not use.
     String file("\x05\x04\x00\x00", 4);
     appendPrincipal(file, "R", {"u"});
     appendPrincipal(file, "R", {"u"});
@@ -1116,7 +1062,6 @@ TEST(KerberosCredentialCache, RewriteKeepsEntriesByteForByte)
     EXPECT_EQ(contents.credentials[0].cache_second_ticket, "the second ticket");
     EXPECT_EQ(serializeCredentialCache(contents), file);
 
-    /// A credential we add does not change the entries that were there.
     contents.addOrReplace(makeCredential("u@R", "svc/other@R", 2000000000));
     const String rewritten = serializeCredentialCache(contents);
     EXPECT_EQ(rewritten.substr(0, file.size()), file);
@@ -1125,7 +1070,6 @@ TEST(KerberosCredentialCache, RewriteKeepsEntriesByteForByte)
 
 TEST(KerberosCredentialCache, AddOrReplaceRemovesDuplicates)
 {
-    /// MIT appends, so a cache may have several credentials with the same names.
     CredentialCacheContents contents;
     contents.default_principal = PrincipalName::parse("u@R");
     contents.credentials.push_back(makeCredential("u@R", "HTTP/host@R", 9000));
@@ -1139,15 +1083,13 @@ TEST(KerberosCredentialCache, AddOrReplaceRemovesDuplicates)
 
 TEST(KerberosCredentialCache, IsSkeyByteIsKeptAsRead)
 {
-    /// MIT keeps any nonzero `is_skey` byte, so a rewrite must not turn `0x02` into `0x01`.
+    /// MIT krb5 keeps any nonzero `is_skey` byte, so a rewrite must not turn `0x02` into `0x01`.
     CredentialCacheContents contents;
     contents.default_principal = PrincipalName::parse("u@R");
     Credential user_to_user = makeCredential("u@R", "HTTP/host@R", 9000);
     user_to_user.is_user_to_user = true;
     contents.credentials.push_back(user_to_user);
     String file = serializeCredentialCache(contents);
-    /// The last credential ends with the flags, the address and authorization data counts, the ticket and the empty
-    /// second ticket, each with its length; `is_skey` is the byte before them.
     const size_t is_skey_offset = file.size() - (4 + 4 + 4 + 4 + user_to_user.ticket.size() + 4) - 1;
     ASSERT_EQ(file[is_skey_offset], '\x01');
     file[is_skey_offset] = '\x02';
@@ -1165,7 +1107,6 @@ TEST(KerberosCredentialCache, OrdinaryTicketDoesNotTouchUserToUserEntry)
     user_to_user.start_time = 8000;
     contents.credentials.push_back(user_to_user);
 
-    /// An ordinary ticket issued earlier than the user to user one is stored next to it, not refused or replacing it.
     Credential ordinary = makeCredential("u@R", "HTTP/host@R", 7000);
     ordinary.start_time = 1000;
     EXPECT_TRUE(contents.addOrReplaceIfNotOlder(ordinary));
@@ -1175,7 +1116,6 @@ TEST(KerberosCredentialCache, OrdinaryTicketDoesNotTouchUserToUserEntry)
     EXPECT_EQ(contents.credentials[0].end_time, 9000);
     EXPECT_FALSE(contents.credentials[1].is_user_to_user);
 
-    /// An expired user to user ticket is not ours to remove either.
     contents.removeExpired(9500);
     ASSERT_EQ(contents.credentials.size(), 1u);
     EXPECT_TRUE(contents.credentials[0].is_user_to_user);
@@ -1188,7 +1128,6 @@ TEST(KerberosCredentialCache, RelativeLinksThroughDirectories)
     fs::create_directories(directory / "real");
     fs::create_directories(directory / "hop");
     writeFile(directory / "real" / "cc", fromHex(MIT_CACHE_V4_HEX), 0600);
-    /// Each relative target is resolved from the directory of its link: `link` to `hop/one`, which goes to `../real/cc`.
     fs::create_symlink("hop/one", directory / "link");
     fs::create_symlink("../real/cc", directory / "hop" / "one");
     String resolved = resolveSymbolicLinks((directory / "link").string());
@@ -1221,7 +1160,6 @@ FileIdentity identityOf(const String & path)
     return {file_stat.st_mode & 07777, file_stat.st_ino};
 }
 
-/// The update of a service ticket store: one credential is added to the cache of the same principal.
 void addServiceTicket(const String & path, const String & server)
 {
     updateCredentialCache(
@@ -1236,7 +1174,7 @@ void addServiceTicket(const String & path, const String & server)
 
 constexpr const char * ACCESS_ACL = "system.posix_acl_access";
 
-/// The raw value of `system.posix_acl_access`: version 2, then tag, permissions and id of each entry, little endian.
+/// The raw value of `system.posix_acl_access`.
 String makeAccessAcl(UInt16 group_permissions, UInt32 named_user, UInt16 named_user_permissions, UInt16 mask_permissions)
 {
     String value;
@@ -1258,7 +1196,6 @@ String makeAccessAcl(UInt16 group_permissions, UInt32 named_user, UInt16 named_u
     return value;
 }
 
-/// The access ACL of the file, `nullopt` if it has none.
 std::optional<String> getAccessAcl(const String & path)
 {
     char buffer[1024];
@@ -1285,14 +1222,10 @@ bool setNobodyAcl(const String & path)
 
 }
 
-/// A service ticket store writes into the same file, as MIT `kvno` does: the inode, the mode and the ACL stay, and the
-/// old bytes stay the prefix of the file.
 TEST(KerberosCredentialCache, ServiceTicketStoreKeepsFile)
 {
     std::filesystem::path directory = makeTestDirectory();
     const String path = (directory / "cc").string();
-    /// Written by us: MIT puts the configuration entry between credentials, we write it first, so the first update
-    /// of a file of MIT is a rewrite.
     const String original = serializeCredentialCache(parseCredentialCache(fromHex(MIT_CACHE_V4_HEX)));
     for (mode_t mode : {0640, 0600, 0644})
     {
@@ -1314,7 +1247,6 @@ TEST(KerberosCredentialCache, ServiceTicketStoreKeepsFile)
     {
         const std::optional<String> acl = getAccessAcl(path);
         ASSERT_TRUE(acl.has_value());
-        /// The group bits of the mode are the mask of the ACL.
         EXPECT_EQ(identityOf(path).mode, 0640u);
         addServiceTicket(path, "svc/added@TEST.CLICKHOUSE.LOCAL");
         EXPECT_EQ(getAccessAcl(path), acl);
@@ -1324,8 +1256,6 @@ TEST(KerberosCredentialCache, ServiceTicketStoreKeepsFile)
     std::filesystem::remove_all(directory);
 }
 
-/// A cache initialized for another principal is readable only by its owner, as after MIT `kinit`, which removes the file
-/// and creates it with the mode `0600`, so that the ACL is gone too.
 TEST(KerberosCredentialCache, ReinitializationForAnotherPrincipalResetsPermissions)
 {
     std::filesystem::path directory = makeTestDirectory();
@@ -1350,7 +1280,6 @@ TEST(KerberosCredentialCache, ReinitializationForAnotherPrincipalResetsPermissio
     }
 #endif
 
-    /// A store of a service ticket is not a re-initialization: the mode stays.
     ASSERT_EQ(::chmod(path.c_str(), 0640), 0);
     updateCredentialCache(path, [](std::optional<CredentialCacheContents> & current)
     {
@@ -1361,7 +1290,6 @@ TEST(KerberosCredentialCache, ReinitializationForAnotherPrincipalResetsPermissio
     std::filesystem::remove_all(directory);
 }
 
-/// A new cache is readable only by its owner, whatever the umask.
 TEST(KerberosCredentialCache, NewCacheIsReadableOnlyByItsOwner)
 {
     std::filesystem::path directory = makeTestDirectory();
@@ -1373,7 +1301,6 @@ TEST(KerberosCredentialCache, NewCacheIsReadableOnlyByItsOwner)
     std::filesystem::remove_all(directory);
 }
 
-/// A write that fails in the middle (here at the file size limit) puts the old bytes back.
 TEST(KerberosCredentialCache, FailedInPlaceWriteRestoresTheOldBytes)
 {
     std::filesystem::path directory = makeTestDirectory();
@@ -1382,7 +1309,6 @@ TEST(KerberosCredentialCache, FailedInPlaceWriteRestoresTheOldBytes)
     writeFile(path, original, 0640);
     const FileIdentity before = identityOf(path);
 
-    /// A write beyond `RLIMIT_FSIZE` fails with `EFBIG` instead of raising `SIGXFSZ`.
     struct rlimit old_limit;
     ASSERT_EQ(::getrlimit(RLIMIT_FSIZE, &old_limit), 0);
     auto * old_handler = ::signal(SIGXFSZ, SIG_IGN);
@@ -1397,8 +1323,6 @@ TEST(KerberosCredentialCache, FailedInPlaceWriteRestoresTheOldBytes)
         limit.rlim_cur = original.size() + 10;
         if (0 == ::setrlimit(RLIMIT_FSIZE, &limit))
         {
-            /// Appended: a new ticket. Rewritten: the second ticket gets longer, so the bytes after it move. It is a
-            /// service ticket: a changed ticket granting ticket (the first one) would initialize a new file instead.
             try
             {
                 addServiceTicket(path, "svc/added@TEST.CLICKHOUSE.LOCAL");
@@ -1431,8 +1355,6 @@ TEST(KerberosCredentialCache, FailedInPlaceWriteRestoresTheOldBytes)
     std::filesystem::remove_all(directory);
 }
 
-/// A reader that opened the cache of one principal and keeps the descriptor never sees the tickets of the principal
-/// that the cache is initialized for next: the new cache is a new file, as after MIT `kinit`.
 TEST(KerberosCredentialCache, ReinitializationDoesNotWriteIntoTheOldFile)
 {
     std::filesystem::path directory = makeTestDirectory();
@@ -1473,10 +1395,8 @@ TEST(KerberosCredentialCache, ReinitializationDoesNotWriteIntoTheOldFile)
         EXPECT_FALSE(getAccessAcl(path).has_value());
 #endif
     EXPECT_EQ(loadCredentialCache(path)->default_principal.toString(), bob);
-    /// Nothing but the cache is left in the directory.
     EXPECT_EQ(countFiles(directory), 1u);
 
-    /// A later update of the same principal writes into the new file.
     addServiceTicket(path, "svc/added@TEST.CLICKHOUSE.LOCAL");
     EXPECT_EQ(identityOf(path).inode, after.inode);
     std::filesystem::remove_all(directory);
@@ -1488,8 +1408,6 @@ namespace
 constexpr const char * ALICE = "alice@TEST.CLICKHOUSE.LOCAL";
 constexpr const char * HOME_TICKET_GRANTING_SERVICE = "krbtgt/TEST.CLICKHOUSE.LOCAL@TEST.CLICKHOUSE.LOCAL";
 
-/// The update of a keytab login of `kerberosInit`: the new ticket granting ticket replaces the old one, the other
-/// entries are passed on.
 void storeNewTicketGrantingTicket(const String & name, const Credential & ticket_granting_ticket)
 {
     updateCredentialCache(
@@ -1518,9 +1436,6 @@ String readThroughDescriptor(int fd)
 
 }
 
-/// A process that opened the cache when it held only a service ticket and was readable keeps its descriptor after the
-/// mode is tightened. A keytab login initializes the cache, as `kinit` of MIT does: a new file with the mode `0600`, so
-/// the old descriptor never sees the new ticket granting ticket, and nothing of the old cache is kept.
 TEST(KerberosCredentialCache, LoginWritesANewFileThatOldReadersDoNotSee)
 {
     std::filesystem::path directory = makeTestDirectory();
@@ -1550,14 +1465,11 @@ TEST(KerberosCredentialCache, LoginWritesANewFileThatOldReadersDoNotSee)
     expectEqual(*loadCredentialCache(path), expected);
     EXPECT_EQ(countFiles(directory), 1u);
 
-    /// A service ticket stored next is appended to the new file.
     addServiceTicket(path, "svc/added@TEST.CLICKHOUSE.LOCAL");
     EXPECT_EQ(identityOf(path).inode, after.inode);
     std::filesystem::remove_all(directory);
 }
 
-/// A renewal of MIT `kinit -R` initializes the cache as well: the header fields, the configuration entries and the
-/// service tickets of the old cache are gone, the new file has only the new ticket granting ticket.
 TEST(KerberosCredentialCache, RenewalInitializesTheCache)
 {
     std::filesystem::path directory = makeTestDirectory();
@@ -1591,7 +1503,6 @@ TEST(KerberosCredentialCache, RenewalInitializesTheCache)
     ASSERT_EQ(loaded->credentials.size(), 1u);
     expectEqual(loaded->credentials[0], renewed);
 
-    /// The same ticket granting ticket again is not an initialization: the file and its mode stay.
     ASSERT_EQ(::chmod(path.c_str(), 0640), 0);
     const FileIdentity renewed_file = identityOf(path);
     updateCredentialCache(path, [&](std::optional<CredentialCacheContents> & current) { return current->addOrReplaceIfNotOlder(renewed); });
@@ -1600,8 +1511,6 @@ TEST(KerberosCredentialCache, RenewalInitializesTheCache)
     std::filesystem::remove_all(directory);
 }
 
-/// The rule is the same for caches in memory: a login keeps nothing of the old cache. `storeCredentialCache` writes all
-/// the contents it is given.
 TEST(KerberosCredentialCache, InitializationInMemoryAndWholeReplacement)
 {
     CredentialCacheContents service_only;
@@ -1631,8 +1540,6 @@ TEST(KerberosCredentialCache, InitializationInMemoryAndWholeReplacement)
     std::filesystem::remove_all(directory);
 }
 
-/// A local user who may read a group readable cache and keeps a shared lock on it, or a stuck `kinit` that keeps the
-/// exclusive lock, makes our writer or reader fail at the deadline with `KERBEROS_ERROR` instead of blocking it.
 TEST(KerberosCredentialCache, LockWaitEndsAtTheDeadline)
 {
     if (!hasOpenFileDescriptionLocks())
@@ -1665,7 +1572,6 @@ TEST(KerberosCredentialCache, LockWaitEndsAtTheDeadline)
 
     for (short held : {static_cast<short>(F_RDLCK), static_cast<short>(F_WRLCK)})
     {
-        /// Another open file description, so its lock conflicts with ours as the lock of another process would.
         const int holder = ::open(path.c_str(), held == F_RDLCK ? O_RDONLY | O_CLOEXEC : O_RDWR | O_CLOEXEC);
         ASSERT_GE(holder, 0);
         SCOPE_EXIT({ ::close(holder); });
@@ -1682,8 +1588,6 @@ TEST(KerberosCredentialCache, LockWaitEndsAtTheDeadline)
     std::filesystem::remove_all(directory);
 }
 
-/// The mutex of this process for a file is waited for until the deadline too, and a waiter that gives up leaves the
-/// mutex usable.
 TEST(KerberosCredentialCache, InProcessLockWaitEndsAtTheDeadline)
 {
     std::filesystem::path directory = makeTestDirectory();
@@ -1713,8 +1617,6 @@ TEST(KerberosCredentialCache, InProcessLockWaitEndsAtTheDeadline)
     std::filesystem::remove_all(directory);
 }
 
-/// An existing file without a cache (empty after a rewrite that crashed) may be readable by others: the cache is
-/// initialized on a new file with the mode `0600`, as for another principal.
 TEST(KerberosCredentialCache, EmptyFileIsInitializedOnANewFile)
 {
     std::filesystem::path directory = makeTestDirectory();
@@ -1745,8 +1647,6 @@ TEST(KerberosCredentialCache, EmptyFileIsInitializedOnANewFile)
     std::filesystem::remove_all(directory);
 }
 
-/// The directory is opened for its sync before the new file is published: in a directory that can be written and
-/// searched but not read, the re-initialization fails and the old cache stays.
 TEST(KerberosCredentialCache, ReinitializationFailsBeforePublishingInAnUnreadableDirectory)
 {
     if (::geteuid() == 0)
@@ -1778,8 +1678,6 @@ TEST(KerberosCredentialCache, ReinitializationFailsBeforePublishingInAnUnreadabl
     fs::remove_all(directory);
 }
 
-/// The private caches of keytab logins are reachable only through names that the code made, never through a name of
-/// the configuration.
 TEST(KerberosCredentialCache, KeytabLoginCacheIsNotReachableFromUserFacingNames)
 {
     const String login_cache = String(KEYTAB_LOGIN_CACHE_PREFIX) + "616c696365";
@@ -1789,8 +1687,6 @@ TEST(KerberosCredentialCache, KeytabLoginCacheIsNotReachableFromUserFacingNames)
     EXPECT_EQ(resolveCredentialCacheName(login_cache, "`setting`", KeytabLoginCache::ALLOW), login_cache);
 }
 
-/// A store only appends, as MIT `fcc_store` does: the old bytes stay as they are, also the configuration entries of
-/// MIT, the version 3 layout and expired tickets, so that a kill in the middle can never destroy the cache.
 TEST(KerberosCredentialCache, StoreOnlyAppendsInTheVersionOfTheFile)
 {
     std::filesystem::path directory = makeTestDirectory();
@@ -1803,7 +1699,6 @@ TEST(KerberosCredentialCache, StoreOnlyAppendsInTheVersionOfTheFile)
         const auto old_contents = parseCredentialCache(original);
         const String client = old_contents.default_principal.toString();
         Credential added = makeCredential(client, "svc/added@TEST.CLICKHOUSE.LOCAL", 2000000000);
-        /// The update also removes and replaces entries, which a store does not write.
         updateCredentialCache(path, [&](std::optional<CredentialCacheContents> & current)
         {
             current->credentials.erase(current->credentials.begin() + 1);
@@ -1823,7 +1718,6 @@ TEST(KerberosCredentialCache, StoreOnlyAppendsInTheVersionOfTheFile)
         expectEqual(loaded.credentials.back(), added);
         EXPECT_EQ(loaded.configuration_entries.size(), old_contents.configuration_entries.size());
 
-        /// Nothing added: nothing written.
         updateCredentialCache(path, [&](std::optional<CredentialCacheContents> & current)
         {
             current->credentials.clear();
@@ -1835,8 +1729,6 @@ TEST(KerberosCredentialCache, StoreOnlyAppendsInTheVersionOfTheFile)
     std::filesystem::remove_all(directory);
 }
 
-/// A store of a service ticket into a cache that is gone or empty touches nothing: no placeholder is created, so it
-/// can never remove a cache that MIT `kinit` publishes at the path meanwhile.
 TEST(KerberosCredentialCache, AppendToAMissingCacheTouchesNothing)
 {
     std::filesystem::path directory = makeTestDirectory();
@@ -1859,7 +1751,6 @@ TEST(KerberosCredentialCache, AppendToAMissingCacheTouchesNothing)
     EXPECT_FALSE(appendToCredentialCache("MEMORY:append_to_missing_test", append_one));
     EXPECT_FALSE(loadCredentialCache("MEMORY:append_to_missing_test").has_value());
 
-    /// An existing cache gets the ticket appended.
     const String original = fromHex(MIT_CACHE_V4_HEX);
     writeFile(path, original, 0640);
     auto append_for_principal = [](const CredentialCacheContents & contents)
@@ -1873,8 +1764,6 @@ TEST(KerberosCredentialCache, AppendToAMissingCacheTouchesNothing)
     std::filesystem::remove_all(directory);
 }
 
-/// The entry limit of an append counts the entries of the file as the reader does, also the configuration entries of
-/// the version 3 that the parser drops: else the append would make the cache unreadable.
 TEST(KerberosCredentialCache, AppendCountsTheEntriesOfTheFile)
 {
     constexpr size_t max_entries = 65536;
@@ -1883,7 +1772,6 @@ TEST(KerberosCredentialCache, AppendCountsTheEntriesOfTheFile)
     const String original = fromHex(MIT_CACHE_V3_HEX);
     writeFile(path, original, 0600);
     const auto parsed = parseCredentialCache(original);
-    /// The sample has one configuration entry, which the parser of the version 3 drops.
     const size_t entries_in_file = parsed.credentials.size() + 1;
     const String client = parsed.default_principal.toString();
     auto append = [&](size_t count)
@@ -1905,7 +1793,6 @@ TEST(KerberosCredentialCache, AppendCountsTheEntriesOfTheFile)
     std::filesystem::remove_all(directory);
 }
 
-/// A cache in memory does not grow with every store: expired tickets and older entries of the same names go.
 TEST(KerberosCredentialCache, AppendInMemoryDropsExpiredAndOlderEntries)
 {
     const String name = "MEMORY:append_in_memory_test";
@@ -1934,8 +1821,6 @@ TEST(KerberosCredentialCache, AppendInMemoryDropsExpiredAndOlderEntries)
 namespace
 {
 
-/// What MIT `kinit` does to the path without waiting for our lock: a new cache of alice with one service ticket, renamed
-/// over the path. Returns the bytes it published.
 String publishLikeKinit(const std::filesystem::path & directory, const String & path, const String & service)
 {
     CredentialCacheContents fresh;
@@ -1959,9 +1844,6 @@ CredentialCacheContents makeCacheOfAlice()
 
 }
 
-/// The callback of an append runs under the lock, between the read and the write, where MIT `kinit` can replace or
-/// remove the file without waiting for the lock. The append then goes to the new file, judged on its contents, and a
-/// removed cache is not created again.
 TEST(KerberosCredentialCache, AppendFollowsTheCacheThatKinitPublishedMeanwhile)
 {
     std::filesystem::path directory = makeTestDirectory();
@@ -1991,7 +1873,6 @@ TEST(KerberosCredentialCache, AppendFollowsTheCacheThatKinitPublishedMeanwhile)
     expectEqual(loaded.credentials.back(), added);
     EXPECT_EQ(countFiles(directory), 1u);
 
-    /// `kdestroy` in the same window: nothing is appended anywhere and the path stays missing.
     calls = 0;
     EXPECT_FALSE(appendToCredentialCache(path, [&](const CredentialCacheContents &)
     {
@@ -2005,8 +1886,6 @@ TEST(KerberosCredentialCache, AppendFollowsTheCacheThatKinitPublishedMeanwhile)
     std::filesystem::remove_all(directory);
 }
 
-/// The same window for an initialization: the new file is not renamed over a cache that `kinit` published meanwhile
-/// without our update having seen it; the update runs again on the published cache.
 TEST(KerberosCredentialCache, InitializationRunsAgainOnTheCacheThatKinitPublishedMeanwhile)
 {
     std::filesystem::path directory = makeTestDirectory();
@@ -2039,8 +1918,6 @@ TEST(KerberosCredentialCache, InitializationRunsAgainOnTheCacheThatKinitPublishe
     std::filesystem::remove_all(directory);
 }
 
-/// An append to a cache in memory that the entry limit refuses leaves the cache as it was: the older ticket that the
-/// new one would have replaced stays.
 TEST(KerberosCredentialCache, RefusedAppendInMemoryKeepsTheCache)
 {
     constexpr size_t max_entries = 65536;
@@ -2063,8 +1940,6 @@ TEST(KerberosCredentialCache, RefusedAppendInMemoryKeepsTheCache)
     EXPECT_NE(loaded->findCredential(PrincipalName::parse("svc/host@TEST.CLICKHOUSE.LOCAL")), nullptr);
 }
 
-/// A renewal of a full cache compares its entries with the old ones once each, not with every old entry: 65536 entries
-/// took 11 seconds (release build) under the mutex of the cache, which every connection of the principal waits for.
 TEST(KerberosCredentialCache, InitializationOfAFullCacheIsNotQuadratic)
 {
     constexpr size_t max_entries = 65536;

@@ -8,7 +8,7 @@
 #include <utility>
 
 /// A strict DER reader and a canonical DER writer for the ASN.1 types of Kerberos, GSS token framing and SPNEGO.
-/// Every error is an exception with `ErrorCodes::KERBEROS_ERROR` that names what was being parsed.
+/// Every error is a `KERBEROS_ERROR` exception that names what was being parsed.
 namespace DB::Kerberos::ASN1
 {
 
@@ -70,7 +70,6 @@ namespace ObjectIdentifier
 }
 
 /// Dotted form of encoded object identifier contents, for messages. Throws if the encoding is invalid.
-/// Contents longer than 64 bytes are not formatted: only their size is named.
 String objectIdentifierToString(std::string_view encoded);
 
 /// `YYYYMMDDHHMMSSZ` to seconds since the epoch and back. Years 0000 to 9999 of the proleptic Gregorian calendar.
@@ -118,12 +117,12 @@ public:
     Int64 readEnumerated(std::string_view what);
 
     /// BIT STRING as Kerberos flags, bit 0 is the most significant bit of the result.
-    /// Like MIT, shorter strings are padded with zero bits and bits after the 32nd are ignored.
+    /// Like MIT krb5, shorter strings are padded with zero bits and bits after the 32nd are ignored.
     UInt32 readFlags(std::string_view what);
 
     String readOctetString(std::string_view what);
 
-    /// `GeneralString` (`KerberosString`, `Realm`) as bytes. Like MIT, no character set check, but NUL bytes are refused.
+    /// `GeneralString` (`KerberosString`, `Realm`) as bytes. Like MIT krb5, no character set check, but NUL bytes are refused.
     String readGeneralString(std::string_view what);
 
     /// `GeneralizedTime` in the form `YYYYMMDDHHMMSSZ` (`KerberosTime`), as seconds since the epoch.
@@ -148,9 +147,8 @@ private:
 };
 
 /// Reads the components of a SEQUENCE in which every component has an explicit context tag `[n]`,
-/// as all Kerberos messages do. Components must come in increasing order of `n`.
-/// Ask for the fields in increasing order; a field that comes before the one asked for is an error.
-/// After the last known field call `finish`: it skips the unknown fields with higher numbers (RFC 4120 extensibility).
+/// as all Kerberos messages do. Fields must be asked for in increasing order of `n`.
+/// `finish` skips the unknown fields with higher numbers (RFC 4120 extensibility).
 class FieldReader
 {
 public:
@@ -161,8 +159,6 @@ public:
     Reader requiredField(UInt32 number);
 
     /// Reads field `[number]` with `read`, then checks that the field held exactly one element.
-    /// `read` is a member function of `Reader` taking the name of the field, as `&Reader::readInt32`,
-    /// or a callable taking `Reader &` and optionally the name of the field.
     template <typename Read>
     auto required(UInt32 number, std::string_view field_name, Read && read)
     {

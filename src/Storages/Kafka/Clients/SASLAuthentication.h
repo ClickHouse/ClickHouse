@@ -54,19 +54,16 @@ void checkSASLMechanismSupported(const SASLConfig & config);
 /// Test hook: a fixed client nonce makes the SCRAM exchange deterministic.
 std::unique_ptr<SASLMechanism> createSCRAMMechanism(const SASLSCRAMConfig & config, String client_nonce);
 
-/// The service ticket of `<service>/<broker_host>` for a GSSAPI exchange, and the encryption types that
-/// `kerberos_settings.permitted_encryption_types` allows for the ticket and the subkey of the broker.
+/// The service ticket of `<service>/<broker_host>` and the permitted encryption types of the context.
 struct GSSAPITicket
 {
     Kerberos::Credential credential;
     VectorWithMemoryTracking<Int32> permitted_encryption_types;
 };
 
-/// Called by `firstMessage`.
 using GSSAPITicketProvider = std::function<GSSAPITicket()>;
 
 /// Test hook: GSSAPI with the ticket of `get_ticket` instead of the one of the credential cache.
-/// Only in builds with SSL.
 std::unique_ptr<SASLMechanism> createGSSAPIMechanism(const SASLGSSAPIConfig & config, String broker_host, GSSAPITicketProvider get_ticket);
 
 }

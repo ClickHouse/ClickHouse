@@ -133,9 +133,7 @@ TEST(KerberosASN1, IntegerMalformed)
     expectKerberosError([] { decodeInteger("0202FF80"); });
     expectKerberosError([] { decodeInteger("0209008000000000000000"); });
     expectKerberosError([] { decodeInteger("0209010000000000000000"); });
-    /// Constructed INTEGER.
     expectKerberosError([] { decodeInteger("2203020101"); });
-    /// Wrong tag.
     expectKerberosError([] { decodeInteger("0A0101"); });
     expectKerberosError([] { decodeInteger("02"); });
     expectKerberosError([] { decodeInteger(""); });
@@ -162,7 +160,6 @@ TEST(KerberosASN1, IntegerRanges)
     expectKerberosError([&] { read("0201FF", &Reader::readUInt32); });
     expectKerberosError([&] { read("02050100000000", &Reader::readUInt32); });
 
-    /// Sequence numbers and nonces of some implementations are negative.
     EXPECT_EQ(read("0201FF", &Reader::readUInt32AllowingNegative), 0xFFFFFFFFU);
     EXPECT_EQ(read("0204FF000000", &Reader::readUInt32AllowingNegative), 0xFF000000U);
     EXPECT_EQ(read("020500FF000000", &Reader::readUInt32AllowingNegative), 0xFF000000U);
@@ -210,27 +207,21 @@ TEST(KerberosASN1, Lengths)
     };
     read("0400");
     read("048180" + String(256, 'A'));
-    /// Indefinite length.
     expectKerberosError([&] { read("0480000000"); });
     expectKerberosError([&] { read("3080020101 0000"); });
-    /// Non-minimal lengths.
     expectKerberosError([&] { read("04810141"); });
     expectKerberosError([&] { read("0481" "7F" + String(254, 'A')); });
     expectKerberosError([&] { read("0482000141"); });
     expectKerberosError([&] { read("048200" "80" + String(256, 'A')); });
-    /// Length beyond the input, including huge lengths.
     expectKerberosError([&] { read("040241"); });
     expectKerberosError([&] { read("0484FFFFFFFF41"); });
     expectKerberosError([&] { read("04847FFFFFFF41"); });
     expectKerberosError([&] { read("0485010000000041"); });
     expectKerberosError([&] { read("0488FFFFFFFFFFFFFFFF41"); });
-    /// The reserved length octet.
     expectKerberosError([&] { read("04FF"); });
-    /// Truncated length.
     expectKerberosError([&] { read("0482"); });
     expectKerberosError([&] { read("0482 01"); });
     expectKerberosError([&] { read("04"); });
-    /// Trailing bytes.
     expectKerberosError([&] { read("040141 00"); });
 }
 
@@ -263,17 +254,14 @@ TEST(KerberosASN1, Tags)
         element_reader.expectEnd("test");
     };
     read("BF1F00");
-    /// Non-minimal high tag numbers.
     expectKerberosError([&] { read("BF1E00"); });
     expectKerberosError([&] { read("BF801F00"); });
     expectKerberosError([&] { read("BF0000"); });
-    /// Truncated and too large tag numbers.
     expectKerberosError([&] { read("BF"); });
     expectKerberosError([&] { read("BF81"); });
     expectKerberosError([&] { read("BF8080808001 00"); });
     expectKerberosError([&] { read("BFFFFFFF7F00"); });
 
-    /// The tag must match exactly, including the constructed bit.
     String bytes = fromHex("A0 03 020101");
     Reader context(bytes);
     expectKerberosError([&] { Reader copy = context; copy.readContext(1, "test"); });
@@ -301,7 +289,6 @@ TEST(KerberosASN1, Flags)
         flags_reader.expectEnd("test");
         return value;
     };
-    /// Shorter and longer bit strings, as MIT accepts them.
     EXPECT_EQ(read("030100"), 0U);
     EXPECT_EQ(read("03020080"), 0x80000000U);
     EXPECT_EQ(read("03020780"), 0x80000000U);
@@ -311,7 +298,6 @@ TEST(KerberosASN1, Flags)
     expectKerberosError([&] { read("0300"); });
     expectKerberosError([&] { read("030101"); });
     expectKerberosError([&] { read("03020881"); });
-    /// Unused bits must be zero in DER.
     expectKerberosError([&] { read("03020181"); });
     expectKerberosError([&] { read("030507FEDCBA98"); });
     expectKerberosError([&] { read("2307030500FEDCBA98"); });
@@ -331,13 +317,11 @@ TEST(KerberosASN1, Strings)
     EXPECT_EQ(reader.readGeneralString("test"), "");
     reader.expectEnd("test");
 
-    /// Non-ASCII bytes are kept, NUL bytes are refused.
     String utf8 = fromHex("1B04C3A9C3A9");
     EXPECT_EQ(Reader(utf8).readGeneralString("test"), "\xC3\xA9\xC3\xA9");
     String with_nul = fromHex("1B03610062");
     expectKerberosError([&] { Reader(with_nul).readGeneralString("test"); });
     expectKerberosError([] { Writer().writeGeneralString(std::string_view("a\0b", 3)); });
-    /// Other string types and constructed strings are refused.
     String utf8_string = fromHex("0C0161");
     expectKerberosError([&] { Reader(utf8_string).readGeneralString("test"); });
     String constructed = fromHex("2403040161");
@@ -364,7 +348,6 @@ TEST(KerberosASN1, GeneralizedTime)
     expectKerberosError([] { formatGeneralizedTime(-62167219201); });
     expectKerberosError([] { formatGeneralizedTime(std::numeric_limits<Int64>::min()); });
 
-    /// Cross check against `std::chrono` calendar arithmetic.
     for (Int64 seconds = -62167219200; seconds < 253402300799; seconds += 987654321 + seconds % 7777)
     {
         String text = formatGeneralizedTime(seconds);
@@ -420,7 +403,6 @@ TEST(KerberosASN1, ObjectIdentifier)
 
 TEST(KerberosASN1, Remaining)
 {
-    /// RFC 2743 framing: `[APPLICATION 0]` with the mechanism OID followed by a token that is not DER.
     Writer writer;
     writer.writeApplication(0, [](Writer & token)
     {
@@ -507,29 +489,23 @@ TEST(KerberosASN1, FieldReader)
     auto without_optional = parse(make("A003020107 A303020109"));
     EXPECT_FALSE(std::get<1>(without_optional).has_value());
 
-    /// Unknown trailing fields with higher numbers are skipped, also when they are not DER we understand.
     auto extended = parse(make("A003020107 A303020109 A4020500 BF1F03040100 BF2000"));
     EXPECT_EQ(std::get<2>(extended), 9);
 
-    /// Missing mandatory fields.
     expectKerberosError([&] { parse(make("A10404026869 A303020109")); });
     expectKerberosError([&] { parse(make("A003020107")); });
     expectKerberosError([&] { parse(make("")); });
-    /// Unknown field between known ones, out of order, repeated.
     expectKerberosError([&] { parse(make("A003020107 A20100 A303020109")); });
     expectKerberosError([&] { parse(make("A10404026869 A003020107 A303020109")); });
     expectKerberosError([&] { parse(make("A003020107 A003020107 A303020109")); });
     expectKerberosError([&] { parse(make("A003020107 A303020109 A303020109")); });
     expectKerberosError([&] { parse(make("A003020107 A303020109 A5020500 A4020500")); });
-    /// Trailing elements that are not context tagged, or primitive.
     expectKerberosError([&] { parse(make("A003020107 A303020109 020101")); });
     expectKerberosError([&] { parse(make("A003020107 A303020109 840100")); });
     expectKerberosError([&] { parse(make("A003020107 A303020109 00")); });
-    /// A field with two elements, an empty field, a primitive field.
     expectKerberosError([&] { parse(make("A006020107020107 A303020109")); });
     expectKerberosError([&] { parse(make("A000 A303020109")); });
     expectKerberosError([&] { parse(make("800107 A303020109")); });
-    /// Wrong type inside a field.
     expectKerberosError([&] { parse(make("A0030401FF A303020109")); });
 }
 
@@ -573,7 +549,6 @@ TEST(KerberosASN1, TruncationAndCorruption)
     }
     expectKerberosError([&] { parse(encoded + '\0'); });
 
-    /// Flipping a byte must either throw or give a valid parse, never anything else.
     for (size_t position = 0; position < encoded.size(); ++position)
     {
         for (UInt8 value : {UInt8(0x00), UInt8(0x80), UInt8(0xFF), UInt8(0x1F), UInt8(0x30)})

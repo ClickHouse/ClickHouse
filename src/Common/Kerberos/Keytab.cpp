@@ -37,10 +37,10 @@ namespace DB::Kerberos
 namespace
 {
 
-/// Keytabs are small, the limit only protects against a wrong file.
+/// Keytabs are small, the limit protects against a wrong file.
 constexpr size_t MAX_KEYTAB_SIZE = 16 * 1024 * 1024;
 
-/// Real principals have a few components; the bound keeps a small file from expanding into many strings.
+/// Real principals have a few components.
 constexpr UInt16 MAX_PRINCIPAL_COMPONENTS = 256;
 
 /// Bounds checked reader of big-endian integers and byte strings.
@@ -73,7 +73,7 @@ public:
         return static_cast<UInt8>(data[position++]);
     }
 
-    /// Reads the bytes after checking them against what remains, so nothing is allocated for a lying length.
+    /// Checks the length against what remains before allocating.
     String readString(size_t size)
     {
         require(size);
@@ -93,9 +93,8 @@ private:
     size_t position = 0;
 };
 
-/// Waits for a shared lock until the deadline, as MIT `krb5_ktfileint_openr` does (without a deadline): its keytab
-/// writers change the file in place under an exclusive lock. A writer that keeps the lock gives an exception instead of
-/// blocking every HTTP `Negotiate` thread.
+/// Like `krb5_ktfileint_openr` of MIT krb5, but with a deadline, so that a writer that keeps the lock
+/// gives an exception instead of blocking every HTTP `Negotiate` thread.
 void lockForReading(int fd, const String & path, FileLockDeadline deadline)
 {
     lockWholeFile(fd, F_RDLCK, path, "keytab file", deadline);
@@ -108,15 +107,12 @@ String readFileWithLimit(const String & path)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Keytab file name contains a NUL byte");
 
     /// Without open file description locks, another thread that closes the same file would release our POSIX lock.
-    /// Two names of one file (links) are not serialised; then only an in-place writer could change the bytes we read.
     const FileLockDeadline deadline = getFileLockDeadline();
     std::optional<InProcessFileLock> process_lock;
     if (!hasOpenFileDescriptionLocks())
         process_lock.emplace(path, deadline);
 
-    /// Without `O_NONBLOCK` the open of a FIFO would wait for a writer; the file type is checked right after.
-    /// Symbolic links are followed, as in MIT: keytabs are often mounted as links, for example Kubernetes secrets.
-    /// There is no owner or mode check, as in MIT: the keytab is configured by the administrator.
+    /// `O_NONBLOCK`: the open of a FIFO would wait for a writer. Symbolic links are followed, as in MIT krb5.
     ReadBufferFromFile in(path, 4096, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
 
     struct stat file_stat;
@@ -134,7 +130,6 @@ String readFileWithLimit(const String & path)
 
     String content;
     content.resize(static_cast<size_t>(file_stat.st_size));
-    /// A file that shrank since `fstat` gives a clean exception from `readStrict`; one that grew is read only up to its old size.
     try
     {
         in.readStrict(content.data(), content.size());
@@ -160,7 +155,7 @@ KeytabEntry parseEntry(std::string_view record)
         throw Exception(ErrorCodes::INCORRECT_DATA, "Malformed keytab: {} principal components, at most {} are supported",
             component_count, MAX_PRINCIPAL_COMPONENTS);
 
-    /// Every component needs at least 3 bytes (length and one byte), so the count cannot exceed the record.
+    /// Every component needs at least 3 bytes, so the count cannot exceed the record.
     if (static_cast<size_t>(component_count) * 3 > reader.remaining())
         throw Exception(ErrorCodes::INCORRECT_DATA, "Malformed keytab: too many principal components");
 
@@ -187,8 +182,7 @@ KeytabEntry parseEntry(std::string_view record)
         throw Exception(ErrorCodes::INCORRECT_DATA, "Malformed keytab: empty key");
     entry.key.value = reader.readString(key_size);
 
-    /// The 32-bit key version overrides the 8-bit one if four bytes remain and the value is not zero.
-    /// A zero is zero fill of a record that replaced a hole.
+    /// The 32-bit key version overrides the 8-bit one if four bytes remain and it is not zero (zero is fill).
     if (reader.remaining() >= 4)
     {
         UInt32 full_kvno = reader.readUInt32();
@@ -203,14 +197,12 @@ bool isNameOfFileType(std::string_view type)
     return type == "FILE" || type == "WRFILE";
 }
 
-/// How well an entry matches a requested key version, best first, as in `krb5_ktfile_get_entry` of MIT.
+/// How well an entry matches a requested key version, best first, as in `krb5_ktfile_get_entry` of MIT krb5.
 enum class KeyVersionMatch
 {
-    /// The versions are equal, or any version was requested.
     Exact,
-    /// The entry has the low 8 bits of the requested version: keytabs of old MIT versions stored only them.
+    /// The low 8 bits of the requested version: old keytabs stored only them.
     Truncated,
-    /// The entry has the version 0, which matches every request.
     Wildcard,
     None,
 };
@@ -226,8 +218,7 @@ KeyVersionMatch matchKeyVersion(const KeytabEntry & entry, UInt32 kvno)
     return KeyVersionMatch::None;
 }
 
-/// The entries of the best kind of match that exists, or with `all_kinds` the entries of every kind, better kinds first.
-/// Within a kind the highest key version comes first.
+/// The entries of the best kind of match that exists, or of every kind with `all_kinds`. The highest key version first.
 template <typename Accept>
 VectorWithMemoryTracking<const KeytabEntry *> findMatches(
     const VectorWithMemoryTracking<KeytabEntry> & entries, Int32 enctype, UInt32 kvno, bool all_kinds, Accept && accept)
@@ -259,7 +250,7 @@ VectorWithMemoryTracking<const KeytabEntry *> findMatches(
     return exact;
 }
 
-/// A byte string that is equal for two principals exactly when they compare equal: the name type is not part of it.
+/// A byte string that is equal for two principals exactly when they compare equal, ignoring the name type.
 String principalKey(const PrincipalName & principal)
 {
     String key;
@@ -287,7 +278,7 @@ Keytab Keytab::loadFromFile(const String & name)
 {
     std::string_view path = name;
     size_t colon = path.find(':');
-    /// A name starting with a slash is always a path, as in MIT.
+    /// A name starting with a slash is always a path, as in MIT krb5.
     if (colon != std::string_view::npos && !path.starts_with('/'))
     {
         std::string_view type = path.substr(0, colon);
@@ -339,11 +330,11 @@ Keytab Keytab::parse(std::string_view bytes)
         Int32 length = static_cast<Int32>(length_reader.readUInt32());
         position += 4;
 
-        /// A zero length is the end of the entries, as in MIT; anything after it is ignored.
+        /// A zero length is the end of the entries, as in MIT krb5.
         if (length == 0)
             break;
 
-        /// A negative length is a hole of that many bytes.
+        /// A negative length is a hole.
         if (length == INT_MIN)
             throw Exception(ErrorCodes::INCORRECT_DATA, "Malformed keytab: invalid record length");
         size_t record_size = length < 0 ? static_cast<size_t>(-static_cast<Int64>(length)) : static_cast<size_t>(length);

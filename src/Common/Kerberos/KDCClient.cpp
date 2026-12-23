@@ -53,7 +53,7 @@ VectorWithMemoryTracking<Int32> filterPermitted(const VectorWithMemoryTracking<I
     return result;
 }
 
-/// A random nonce below 2^31, because MIT KDCs decode the nonce as `Int32`.
+/// A random nonce below 2^31: MIT krb5 KDCs decode the nonce as `Int32`.
 UInt32 generateNonce()
 {
     String bytes = randomBytes(sizeof(UInt32));
@@ -112,7 +112,7 @@ EncKDCReplyPart decryptAndVerifyReply(
     }
     catch (const Exception &)
     {
-        /// The same text as MIT; `decrypt` says the same for every kind of bad ciphertext.
+        /// The same text as MIT krb5.
         throw Exception(ErrorCodes::KERBEROS_ERROR,
             "{}: the reply of the KDC of realm {} for {} does not decrypt with our key (wrong key or key version in the keytab?)",
             errorCodeText(ErrorCode::KRB_AP_ERR_BAD_INTEGRITY), expected.realm, expected.client->toString());
@@ -134,7 +134,7 @@ EncKDCReplyPart decryptAndVerifyReply(
 
     if (part.flags & TicketFlag::INVALID)
         throwInvalidReply(expected.realm, "the ticket is marked invalid (postdated tickets are not supported)");
-    /// Requests carry no addresses, so a ticket bound to addresses was not asked for, and acceptors refuse it.
+    /// Requests carry no addresses, so acceptors refuse a ticket bound to addresses.
     if (!part.addresses.empty())
         throwInvalidReply(expected.realm, "the ticket is bound to client addresses, which were not requested");
 
@@ -177,7 +177,7 @@ const String & getTicketGrantingServiceRealm(const Credential & ticket_granting_
     return ticket_granting_ticket.server.components[1];
 }
 
-/// `krbtgt/HOME@HOME`, where `HOME` is the realm of the client (MIT `tgt_is_local_realm`).
+/// `krbtgt/HOME@HOME`, where `HOME` is the realm of the client (`tgt_is_local_realm` of MIT krb5).
 bool isLocalTicketGrantingTicket(const Credential & ticket)
 {
     const PrincipalName & server = ticket.server;
@@ -224,11 +224,10 @@ Credential exchangeTGS(
     request.body.realm = parameters.realm;
     request.body.server = parameters.server;
     request.body.till = parameters.till;
-    /// As MIT (`FLAGS2OPTS`): the new ticket is asked to inherit these flags of the ticket used for the request.
-    /// The bits of these ticket flags and KDC options are the same.
+    /// As `FLAGS2OPTS` of MIT krb5: the new ticket inherits these flags of the ticket used for the request.
     constexpr UInt32 inherited_options = KDCOption::FORWARDABLE | KDCOption::PROXIABLE | KDCOption::ALLOW_POSTDATE;
     request.body.options |= ticket.ticket_flags & inherited_options;
-    /// Like MIT, a renewable ticket granting ticket gives renewable tickets, until the same time.
+    /// As MIT krb5, a renewable ticket granting ticket gives renewable tickets, until the same time.
     if ((ticket.ticket_flags & TicketFlag::RENEWABLE) && ticket.renew_till)
     {
         request.body.options |= KDCOption::RENEWABLE;
@@ -268,9 +267,8 @@ Credential exchangeTGS(
         expected.renew_till = ticket.renew_till;
     EncKDCReplyPart part = decryptAndVerifyReply(
         reply, ticket.session_key, KeyUsage::TGS_REP_ENCRYPTED_PART_SESSION_KEY, expected, config.getClockSkew());
-    /// As MIT: `OK-AS-DELEGATE` from the KDC of another realm counts only if the cross-realm ticket granting ticket had
-    /// it too (RFC 5896, section 5), so on a path it stays only if every cross-realm ticket had it. Other readers of the
-    /// cache (MIT GSS-API initiators) delegate credentials by this flag.
+    /// As MIT krb5: `OK-AS-DELEGATE` from another realm counts only if the cross-realm ticket granting ticket had it too
+    /// (RFC 5896, section 5).
     if (!isLocalTicketGrantingTicket(ticket) && !(ticket.ticket_flags & TicketFlag::OK_AS_DELEGATE))
         part.flags &= ~TicketFlag::OK_AS_DELEGATE;
     return makeCredential(reply, std::move(part));
@@ -304,9 +302,7 @@ Credential KDCClient::getInitialCredential(const Keytab & keytab, const Principa
     if (lifetime <= 0)
         throw Exception(ErrorCodes::KERBEROS_ERROR, "The ticket lifetime must be positive, got {}", lifetime);
 
-    /// Like MIT, the types of the keys with the highest key version of the client come first, so the KDC picks one of
-    /// them for the reply; a key of an older version is not asked for first, the KDC may have a newer key of its type.
-    /// Only the keys of requested types count. The types without a key come last.
+    /// As MIT krb5, the types of the keys with the highest key version of the client come first, the types without a key last.
     auto permitted = config->getPermittedEncryptionTypes();
     auto wanted = filterPermitted(config->getDefaultTicketEncryptionTypes(), permitted);
     UInt32 highest_key_version = 0;
@@ -384,7 +380,7 @@ Credential KDCClient::getInitialCredential(const Keytab & keytab, const Principa
             KRBError error = decodeKRBError(reply_bytes);
             if (error.error_code != ErrorCode::KDC_ERR_PREAUTH_REQUIRED || attempt > 0)
                 throwKDCError(error, realm, client, server);
-            /// As MIT: the configuration forbids the only mechanism we have, so the login fails without a timestamp.
+            /// As MIT krb5: if the configuration forbids encrypted timestamps, the login fails without one.
             if (!encrypted_timestamp_disabled_by.empty())
                 throw Exception(ErrorCodes::KERBEROS_ERROR,
                     "The KDC of realm {} requires pre-authentication of {}, but encrypted timestamp, the only pre-authentication "
@@ -431,7 +427,7 @@ Credential KDCClient::getInitialCredential(const Keytab & keytab, const Principa
             Time timestamp = currentTime();
             String cipher = encrypt(key->key, KeyUsage::AS_REQ_PA_ENC_TIMESTAMP, encodePAEncTimestamp(timestamp.seconds, timestamp.microseconds));
             preauthentication_data.clear();
-            /// As MIT: the cookie of the KDC goes back unchanged, so that a KDC that keeps state can find it.
+            /// As MIT krb5: the cookie of the KDC goes back unchanged.
             if (cookie)
                 preauthentication_data.push_back(PreauthenticationData{PreauthenticationType::FX_COOKIE, std::move(*cookie)});
             preauthentication_data.push_back(PreauthenticationData{
@@ -563,7 +559,7 @@ PrincipalName makeHostBasedServicePrincipal(const Config & config, std::string_v
     PrincipalName name;
     name.type = NameType::SRV_HST;
     name.components.emplace_back(service);
-    /// As MIT: `host.example.com.` is the same host as `host.example.com`.
+    /// As MIT krb5: `host.example.com.` is the same host as `host.example.com`.
     if (host.size() > 1 && host.ends_with('.'))
         host.remove_suffix(1);
     String lowercase_host(host);
@@ -576,32 +572,15 @@ PrincipalName makeHostBasedServicePrincipal(const Config & config, std::string_v
 
 /// The invariants of the ticket selection of `getServiceTicketUsingCache`, `getServiceTicketForRetry` and
 /// `findUsableTicketGrantingTicket`:
-/// 1. Usable means `isCredentialUsable` with the session key types of `getUsableSessionKeyTypes` (not ended, started
-///    within the clock skew, not postdated, a session key of a permitted type of `default_tgs_encryption_types`,
-///    not user to user), as MIT selects cached tickets. Every selection, of service tickets and of ticket granting
-///    tickets alike, is `selectUsable`: it keeps the usable tickets of the full name first, then takes the one issued
-///    last (start time, else authentication time), on a tie the later entry of the cache, so an unusable ticket never
-///    hides a usable one, and a replacement that was appended wins over the old ticket of the same name even if that
-///    one lasts longer (MIT `krb5_cc_retrieve_cred` returns the first match instead; our stores append and never
-///    replace, see 5). A service ticket must also be encrypted with a permitted type and have no authorization data
-///    (MIT `KRB5_TC_MATCH_AUTHDATA`: our requests have none). All of it is `findRefusal`.
-/// 2. Every ticket that is selected or stored is one of the client principal of the request: the configured principal,
-///    which must be the default principal of the cache. Tickets of other clients are never returned, and a cache that
-///    was initialized for another principal meanwhile gets none of ours.
-/// 3. The candidates are only the tickets of the cache as read for the request. The process keeps no tickets of its
-///    own, so no ticket outlives the cache it came from: a cache that was replaced or emptied gives only what it has.
-/// 4. A usable service ticket is returned without asking the KDC and without a write. Otherwise a usable ticket granting
-///    ticket of the realm of the service, else of the home realm, gets a new one from the KDC.
-/// 5. A new ticket that `findRefusal` refuses is an error before anything is stored or returned (`checkNewTickets`),
-///    so a failing request never grows the cache. A new ticket is checked with the time after the reply, and again with
-///    the time under the lock of the store. Only then is the cache written, under its lock on contents read again, and
-///    only if it still has the ticket granting ticket the request used: the new tickets are appended, as MIT `krb5_cc_store_cred` does, unless a ticket
-///    of the same name issued later is there. Nothing is removed; expired tickets go at the next initialization.
-/// 6. Nothing that a server sends before it authenticated itself has a lasting effect. A ticket that a server refused is
-///    skipped only by the retries of the same connection (`getServiceTicketForRetry`), and a new ticket obtained for
-///    such a retry is stored only after a server accepted it (`storeServiceTicket`), so it replaces the old one only then.
-/// 7. As MIT, a cache that cannot be written (`isCacheNotWritable`) still gives the new ticket to the caller, which is
-///    not kept anywhere, so each request with such a cache asks the KDC again.
+/// 1. Every selection is `selectUsable`: of the usable tickets (`isCredentialUsable`) it takes the one issued last, on a tie the later entry.
+/// 2. A service ticket must also pass `findRefusal` (permitted encryption type, no authorization data).
+/// 3. Only tickets of the client principal of the request, which is the default principal of the cache, are selected or stored.
+/// 4. The candidates are only the tickets of the cache as read for the request.
+/// 5. A usable service ticket is returned without asking the KDC and without a write.
+/// 6. A new ticket that `findRefusal` refuses is an error before anything is stored or returned (`checkNewTickets`).
+/// 7. A new ticket is stored only if the cache still has the ticket granting ticket of the request, and is appended, as `krb5_cc_store_cred` of MIT krb5 does.
+/// 8. A ticket obtained for a retry after a refusal by a server is stored only after a server accepted it.
+/// 9. As MIT krb5, a cache that cannot be written (`isCacheNotWritable`) still gives the new ticket, which is not kept.
 namespace
 {
 
@@ -640,15 +619,13 @@ VectorWithMemoryTracking<Int32> getUsableSessionKeyTypes(const Config & config)
 namespace
 {
 
-/// The errors of a cache that is read only for us, for example a file of another process mode `0400`, a directory
-/// we cannot create files in, or a read-only mount. Other errors, also malformed data, propagate.
+/// The errors of a cache that is read only for us (permissions, read-only mount). Other errors propagate.
 bool isCacheNotWritable(const ErrnoException & e)
 {
     return e.getErrno() == EACCES || e.getErrno() == EPERM || e.getErrno() == EROFS;
 }
 
-/// A ticket of `client` cached under exactly the name `server`: the components and the realm, not the name type, as MIT
-/// `princs_match` compares. A user to user ticket never matches, it is not ours to use or replace.
+/// A ticket of `client` cached under exactly the name `server`, not comparing the name type, as `princs_match` of MIT krb5. User to user tickets never match.
 bool isCachedTicketNamed(const Credential & credential, const PrincipalName & client, const PrincipalName & server)
 {
     return !credential.is_user_to_user && credential.client == client && credential.server.components == server.components
@@ -685,8 +662,8 @@ struct Usability
     }
 };
 
-/// Why a usable service ticket cannot be selected, null if it can: authorization data, which our requests never have
-/// (MIT `KRB5_TC_MATCH_AUTHDATA`), or a ticket encryption type that the initiator refuses. A malformed ticket is an error.
+/// Why a usable service ticket cannot be selected, null if it can: authorization data (`KRB5_TC_MATCH_AUTHDATA` of MIT krb5)
+/// or a ticket encryption type that the initiator refuses. A malformed ticket is an error.
 const char * findServiceTicketRefusal(const Credential & credential, const Usability & usability)
 {
     if (credential.has_authorization_data)
@@ -704,9 +681,8 @@ const char * findRefusal(const Credential & credential, const Usability & usabil
     return is_service_ticket ? findServiceTicketRefusal(credential, usability) : nullptr;
 }
 
-/// The one selection of a ticket, see the invariants above: of the tickets in `contents` that `matches` accepts and
-/// `findRefusal` does not refuse, the one issued last, on a tie the later entry, which was stored last. A malformed
-/// service ticket is an error only if it would be selected.
+/// The one selection of a ticket, see the invariants above: of the tickets that `matches` accepts and `findRefusal` does not refuse,
+/// the one issued last, on a tie the later entry. A malformed service ticket is an error only if it would be selected.
 template <typename Matches>
 const Credential * selectUsable(const CredentialCacheContents & contents, Matches && matches, const Usability & usability, bool is_service_ticket)
 {
@@ -730,9 +706,7 @@ const Credential * selectUsable(const CredentialCacheContents & contents, Matche
 }
 
 /// Whether the cache has a usable entry of the same names as `credential` that was issued later, which a store keeps
-/// selected instead of appending an older ticket. An entry that `findRefusal` refuses, such as the tombstone of MIT
-/// `krb5_cc_remove_cred` (no start time, end time 0, authentication time -1), a service ticket of a type that is not
-/// permitted or one with authorization data, never stops the store of a usable ticket.
+/// selected. An entry that `findRefusal` refuses, such as the tombstone of `krb5_cc_remove_cred` of MIT krb5, never stops the store.
 bool hasLaterTicket(const CredentialCacheContents & contents, const Credential & credential, const Usability & usability)
 {
     auto issued = [](const Credential & entry) { return entry.start_time ? entry.start_time : entry.auth_time; };
@@ -771,11 +745,9 @@ CredentialCacheContents loadCacheOfClient(const String & cache_name, const Princ
 }
 
 /// A usable cached service ticket of the default principal of `contents` that is not one of `skipped`, or nullopt.
-/// As MIT `check_cache` and `krb5_cc_retrieve_cred`: the requested name first, which for a service without a realm is
-/// `service@` (the empty realm), under which a ticket that came through referrals is stored. Only if no usable ticket
-/// has that name, also none that is skipped, `service@CLIENT_REALM` is looked up, so a ticket of the home realm never
-/// wins over the referral alias. MIT also stops at an alias whose session key type is not permitted; we do not, because
-/// our referral-free tickets of the home realm are stored without the alias, and the KDC would be asked every time.
+/// As `check_cache` of MIT krb5: the requested name first, for a service without a realm `service@`, under which referral
+/// tickets are stored; only if there is none, `service@CLIENT_REALM`. MIT krb5 also stops at an alias of a type that is not
+/// permitted; we do not, because our tickets of the home realm are stored without the alias.
 std::optional<Credential> findCachedServiceTicket(
     const CredentialCacheContents & contents, const PrincipalName & service, const Usability & usability,
     const VectorWithMemoryTracking<String> & skipped)
@@ -803,9 +775,8 @@ std::optional<Credential> findCachedServiceTicket(
     return *selected;
 }
 
-/// Refuses new tickets that the selection would refuse, before anything is stored or returned, so that unusable tickets
-/// never fill the cache: every ticket must be of `principal`, the cross-realm ticket granting tickets usable, and the
-/// service ticket for `service` (in any realm if `service` has none) and not refused by `findRefusal`.
+/// Refuses new tickets that the selection would refuse, before anything is stored or returned:
+/// every ticket must be of `principal` and the cross-realm ticket granting tickets usable.
 void checkNewTickets(const ServiceTicket & tickets, const PrincipalName & principal, const PrincipalName & service, const Usability & usability)
 {
     auto check = [&](const Credential & credential, bool is_service_ticket)
@@ -857,8 +828,7 @@ ServiceTicket getServiceTicketFromKDC(
             principal.toString(), cache_name);
     }
     ServiceTicket result = kdc_client.getServiceTicket(*ticket_granting_ticket, service);
-    /// The time after the reply, as its validation uses: a ticket that the KDC started when it answered is not refused
-    /// as starting later than the clock skew allows.
+    /// The time after the reply, so that a ticket started by the KDC when it answered is not refused.
     Usability after_reply = usability;
     after_reply.now = currentTime().seconds;
     checkNewTickets(result, principal, service, after_reply);
@@ -891,21 +861,18 @@ void storeServiceTicket(const Config & config, const String & cache_name, const 
 
     const Usability usability(config);
     checkNewTickets(tickets, principal, service, usability);
-    /// The cache is read again under its lock, so that a cache initialized meanwhile (by `kerberosInit` or `kinit`)
-    /// is recognized and nothing that others stored is lost. A cache that is gone is not created again.
+    /// The cache is read again under its lock, so that a cache initialized meanwhile is recognized. A gone cache is not created.
     try
     {
         appendToCredentialCache(
             cache_name,
             [&](const CredentialCacheContents & current)
             {
-                /// The wait for the lock may have taken long enough for the new tickets to end: checked again with the
-                /// time under the lock, and an exception leaves the cache as it was.
+                /// The wait for the lock may have taken long enough for the new tickets to end.
                 const Usability under_lock(config);
                 checkNewTickets(tickets, principal, service, under_lock);
                 VectorWithMemoryTracking<Credential> appended;
-                /// A cache that was initialized meanwhile, also for the same principal, does not get our tickets: they
-                /// came from a ticket granting ticket that it does not have.
+                /// A cache initialized meanwhile does not get our tickets, also for the same principal.
                 if (!(current.default_principal == principal) || !current.containsExactly(*tickets.ticket_granting_ticket))
                     return appended;
                 /// A ticket of the same names that was issued later stays the one selected.
@@ -921,7 +888,7 @@ void storeServiceTicket(const Config & config, const String & cache_name, const 
     {
         if (!isCacheNotWritable(e))
             throw;
-        /// As MIT: the ticket is used once, the next request asks the KDC again.
+        /// As MIT krb5: the ticket is used once, the next request asks the KDC again.
         LOG_DEBUG(getKerberosLogger(), "Cannot store service tickets in the credential cache {}, the KDC is asked again next time: {}",
             cache_name, e.message());
     }

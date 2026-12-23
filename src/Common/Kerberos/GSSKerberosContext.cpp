@@ -27,7 +27,7 @@ namespace Kerberos
 namespace
 {
 
-/// Flags of the authenticator checksum that become context flags of the acceptor, like `INITIATOR_FLAGS` of MIT
+/// Flags of the authenticator checksum that become context flags of the acceptor, like `INITIATOR_FLAGS` of MIT krb5
 /// without `DCE_STYLE`, which is refused.
 constexpr UInt32 ACCEPTED_INITIATOR_FLAGS = GSSFlag::MUTUAL | GSSFlag::REPLAY | GSSFlag::SEQUENCE | GSSFlag::INTEGRITY
     | GSSFlag::CONFIDENTIALITY | GSSFlag::IDENTIFY | GSSFlag::EXTENDED_ERROR;
@@ -37,7 +37,7 @@ void wipe(String & data)
     OPENSSL_cleanse(data.data(), data.size());
 }
 
-/// A random initial sequence number. MIT keeps the top two bits zero, for implementations that treat the number as signed.
+/// A random initial sequence number. MIT krb5 keeps the top two bits zero, for peers that treat it as signed.
 UInt32 randomSequenceNumber()
 {
     String bytes = randomBytes(4);
@@ -197,7 +197,7 @@ String GSSKerberosInitiator::makeRequest(std::string_view input_token)
             server_name,
             ASN1::formatGeneralizedTime(credential.end_time));
 
-    /// MIT always sends a subkey of the type of the session key, and so do we.
+    /// MIT krb5 always sends a subkey of the type of the session key, and so do we.
     subkey = generateRandomKey(credential.session_key.type);
     initial_sequence_number = randomSequenceNumber();
 
@@ -238,7 +238,7 @@ String GSSKerberosInitiator::makeRequest(std::string_view input_token)
 void GSSKerberosInitiator::processReply(std::string_view input_token)
 {
     const KerberosToken token = parseKerberosToken(input_token);
-    /// As MIT: the reply has the OID of our request.
+    /// As MIT krb5 does: the reply has the OID of our request.
     if (token.mechanism != mechanism)
         throw Exception(ErrorCodes::KERBEROS_ERROR, "The reply of the Kerberos acceptor has another mechanism OID than the request");
     if (token.token_id == GSSTokenId::KRB_ERROR)
@@ -333,7 +333,7 @@ Int64 GSSKerberosAcceptor::getTicketEndTime() const
     return ticket_end_time;
 }
 
-/// The order of checks follows RFC 4120 section 3.2.3 and MIT `rd_req_decoded_opt`. The replay cache is written last,
+/// The order of checks follows RFC 4120 section 3.2.3 and `rd_req_decoded_opt` of MIT krb5. The replay cache is written last,
 /// after every check passed, so that refused authenticators do not fill it.
 String GSSKerberosAcceptor::stepImpl(std::string_view input_token)
 {
@@ -378,7 +378,7 @@ String GSSKerberosAcceptor::stepImpl(std::string_view input_token)
             key_version,
             types.empty() ? String("none") : types);
     }
-    /// The newest version first; MIT also takes the first match.
+    /// The newest version first; MIT krb5 also takes the first match.
     const KeytabEntry & service_key = *keys.front();
 
     String ticket_plaintext = decrypt(service_key.key, KeyUsage::TICKET, request.ticket.encrypted_part.cipher);
@@ -421,7 +421,7 @@ String GSSKerberosAcceptor::stepImpl(std::string_view input_token)
             authenticator.client.toString(),
             ticket.client.toString());
 
-    /// Times are decoded `KerberosTime` values (years 0 to 9999), so the arithmetic below cannot overflow.
+    /// `KerberosTime` values are years 0 to 9999, so this arithmetic cannot overflow.
     const Time now = currentTime();
     const Int64 skew = clock_skew;
     const Int64 start_time = ticket.start_time.value_or(ticket.auth_time);
@@ -456,7 +456,7 @@ String GSSKerberosAcceptor::stepImpl(std::string_view input_token)
             ASN1::formatGeneralizedTime(now.seconds),
             clock_skew);
 
-    /// MIT also accepts a missing checksum and regular checksums (Samba); every GSS-API initiator we know sends this one.
+    /// MIT krb5 also accepts a missing checksum and regular checksums (Samba); every GSS-API initiator we know sends this one.
     if (!authenticator.checksum)
         throw Exception(ErrorCodes::KERBEROS_ERROR, "The authenticator has no GSS-API checksum");
     if (authenticator.checksum->type != GSS_CHECKSUM_TYPE)
@@ -488,7 +488,7 @@ String GSSKerberosAcceptor::stepImpl(std::string_view input_token)
     String output;
     if (initiator_flags & GSSFlag::MUTUAL)
     {
-        /// Like MIT for these encryption types: a new acceptor subkey of the type of the initiator key, a new sequence number.
+        /// Like MIT krb5 for these encryption types: a new acceptor subkey of the type of the initiator key, a new sequence number.
         EncAPReplyPart reply;
         reply.time = authenticator.time;
         reply.microseconds = authenticator.microseconds;

@@ -45,7 +45,7 @@ String fromBase64Header(std::string_view header)
 
 /// Samples made with MIT krb5 1.19.2 against the test bed of `tmp/own-kerberos/kdc` (`HTTP/localhost`, client `alice`).
 /// Nothing here decrypts the tickets in them, so their expiry does not matter.
-/// `gss_tool.py init --spnego` and the reply of `gss_tool.py accept` (MIT acceptor) to it.
+/// `gss_tool.py init --spnego` and the reply of `gss_tool.py accept` (MIT krb5 acceptor) to it.
 /// 668 bytes
 const std::string MIT_INIT_TOKEN = unhexString(
     "6082029806062b0601050502a082028c30820288a00d300b06092a864886f712010202a2820275048202716082026d06092a"
@@ -72,7 +72,7 @@ const std::string MIT_INIT_REPLY = unhexString(
     "825e9ce60849613b71f93581f188ad52f2b4821646852d0a48b481bc146697b93ecd8c61")
 ;
 
-/// `Authorization: Negotiate` header of `curl --negotiate` 7.81.0 and the `WWW-Authenticate` answer of the MIT acceptor
+/// `Authorization: Negotiate` header of `curl --negotiate` 7.81.0 and the `WWW-Authenticate` answer of the MIT krb5 acceptor
 const std::string CURL_AUTHORIZATION = "Negotiate "
     "YIICmAYGKwYBBQUCoIICjDCCAoigDTALBgkqhkiG9xIBAgKiggJ1BIICcWCCAm0GCSqGSIb3EgECAgEAboICXDCCAligAwIBBaED"
     "AgEOogcDBQAgAAAAo4IBZmGCAWIwggFeoAMCAQWhFxsVVEVTVC5DTElDS0hPVVNFLkxPQ0FMohwwGqADAgEBoRMwERsESFRUUBsJ"
@@ -88,8 +88,8 @@ const std::string CURL_WWW_AUTHENTICATE = "Negotiate "
     "/sLedRYFo4YIF8nkErrmWMgPEVwLkNo3bWww3wo0IA0KtHorafulg6OQL2Y/tgW8G9WKK4M+GxX7LWlS6AfcuflwsPTwzqiXegjE"
     "W2TxdcQfiCYXkJagY3isyzRUGPZzXhP3tM2OQByv7N76l9R7";
 
-/// `RAW_AP_REQ` from `gss_tool.py init --krb5`. `MIT_REPLY_<case>`: the replies of the MIT acceptor to the SPNEGO tokens
-/// that `tmp/own-kerberos/spnego/make_samples.py` built around it (the same as the tests build). `MIT_RAW_AP_REP`: to the raw token.
+/// `RAW_AP_REQ` from `gss_tool.py init --krb5`. `MIT_REPLY_<case>`: the replies of the MIT krb5 acceptor to the SPNEGO tokens
+/// built around it by `tmp/own-kerberos/spnego/make_samples.py`. `MIT_RAW_AP_REP`: the reply to the raw token.
 /// 625 bytes
 const std::string RAW_AP_REQ = unhexString(
     "6082026d06092a864886f71201020201006e82025c30820258a003020105a10302010ea20703050020000000a38201666182"
@@ -392,7 +392,6 @@ TEST(KerberosSPNEGO, MITInitiatorTokenDecoded)
     ASSERT_EQ(init.mechanisms.size(), 1);
     EXPECT_EQ(hex(init.mechanisms[0]), hex(OID::KRB5));
     ASSERT_TRUE(init.mech_token);
-    /// The optimistic token is a framed Kerberos AP-REQ (`TOK_ID` 01 00, then `0x6e`).
     EXPECT_EQ(hex(init.mech_token->substr(0, 18)), "6082026d06092a864886f71201020201006e");
 
     Reply mit = decodeReply(MIT_INIT_REPLY);
@@ -401,7 +400,6 @@ TEST(KerberosSPNEGO, MITInitiatorTokenDecoded)
     ASSERT_TRUE(mit.response_token);
     EXPECT_FALSE(mit.mic);
 
-    /// The same mechanism reply as MIT's gives the same bytes as MIT's reply.
     FakeMechanism mechanism({*mit.response_token});
     SPNEGOAcceptor acceptor(mechanism);
     String reply = acceptor.processToken(MIT_INIT_TOKEN);
@@ -437,7 +435,6 @@ TEST(KerberosSPNEGO, MicrosoftOIDFirst)
 {
     String token = negTokenInit({.mechanisms = {OID::KRB5_MS, OID::KRB5}, .mech_token = RAW_AP_REQ});
     Reply mit = decodeReply(MIT_REPLY_MS_FIRST);
-    /// MIT answers with the Microsoft OID, as listed.
     EXPECT_EQ(hex(mit.supported_mechanism.value_or("")), hex(OID::KRB5_MS));
     EXPECT_EQ(mit.negotiation_state, ACCEPT_COMPLETED);
 
@@ -461,7 +458,6 @@ TEST(KerberosSPNEGO, RequestFlagsIgnored)
 
 TEST(KerberosSPNEGO, PreferredMechanismNotOursThenSecondRound)
 {
-    /// NTLM first with an optimistic NTLM token: MIT answers `request-mic` with Kerberos and no token.
     std::vector<String> mechanisms{OID::NTLM, OID::KRB5};
     String token = negTokenInit({.mechanisms = mechanisms, .mech_token = NTLM_NEGOTIATE});
     FakeMechanism mechanism({FAKE_AP_REP});
@@ -470,7 +466,6 @@ TEST(KerberosSPNEGO, PreferredMechanismNotOursThenSecondRound)
     EXPECT_TRUE(mechanism.tokens.empty());
     EXPECT_FALSE(acceptor.isEstablished());
 
-    /// The Kerberos token comes now. The mechanism completes, our MIC goes with its reply.
     String list = mechTypeList(mechanisms);
     String reply = acceptor.processToken(negTokenResp({}, FAKE_AP_REQ, {}));
     EXPECT_EQ(mechanism.tokens.at(0), FAKE_AP_REQ);
@@ -481,7 +476,6 @@ TEST(KerberosSPNEGO, PreferredMechanismNotOursThenSecondRound)
     EXPECT_EQ(decoded.mic, acceptorMIC(list));
     EXPECT_FALSE(acceptor.isEstablished());
 
-    /// The initiator's MIC over the list as it sent it completes the negotiation; nothing is left to send.
     EXPECT_EQ(acceptor.processToken(negTokenResp(ACCEPT_INCOMPLETE, {}, initiatorMIC(list))), "");
     EXPECT_TRUE(acceptor.isEstablished());
     ASSERT_EQ(mechanism.verified_messages.size(), 1);
@@ -490,7 +484,6 @@ TEST(KerberosSPNEGO, PreferredMechanismNotOursThenSecondRound)
 
 TEST(KerberosSPNEGO, PreferredMechanismNotOursWithoutMutualAuthentication)
 {
-    /// The mechanism completes without a reply, so the initiator must send its MIC with the token.
     std::vector<String> mechanisms{OID::NEGOEX, OID::KRB5_MS, OID::KRB5};
     String list = mechTypeList(mechanisms);
     FakeMechanism mechanism({""});
@@ -519,7 +512,6 @@ TEST(KerberosSPNEGO, RequiredMICMissing)
 
 TEST(KerberosSPNEGO, WrongMIC)
 {
-    /// A MIC over another list (as if an attacker had removed a mechanism) is refused.
     std::vector<String> mechanisms{OID::NTLM, OID::KRB5};
     FakeMechanism mechanism({FAKE_AP_REP});
     SPNEGOAcceptor acceptor(mechanism);
@@ -541,7 +533,6 @@ TEST(KerberosSPNEGO, WrongMICInOptimisticToken)
 
 TEST(KerberosSPNEGO, InitiatorMICInOptimisticToken)
 {
-    /// The MIC is optional here, but when the initiator sends one we check it and answer with ours.
     std::vector<String> mechanisms{OID::KRB5, OID::NTLM};
     String list = mechTypeList(mechanisms);
     FakeMechanism mechanism({FAKE_AP_REP});
@@ -556,7 +547,6 @@ TEST(KerberosSPNEGO, InitiatorMICInOptimisticToken)
 
 TEST(KerberosSPNEGO, MICBeforeMechanismIsIgnored)
 {
-    /// MIT ignores a MIC that comes before the mechanism context exists; the exchange still happens later.
     std::vector<String> mechanisms{OID::NTLM, OID::KRB5};
     String list = mechTypeList(mechanisms);
     FakeMechanism mechanism({FAKE_AP_REP});
@@ -572,7 +562,6 @@ TEST(KerberosSPNEGO, MICBeforeMechanismIsIgnored)
 
 TEST(KerberosSPNEGO, NoIntegrityNoMIC)
 {
-    /// Like MIT: without integrity there is no MIC exchange, even when it would be required.
     FakeMechanism mechanism({FAKE_AP_REP}, /*integrity_=*/ false);
     SPNEGOAcceptor acceptor(mechanism);
     acceptor.processToken(negTokenInit({.mechanisms = {OID::NTLM, OID::KRB5}}));
@@ -622,7 +611,6 @@ TEST(KerberosSPNEGO, TokenAfterMechanismEstablished)
 
 TEST(KerberosSPNEGO, NegTokenInit2)
 {
-    /// MIT refuses this form; we accept it and ignore the hints.
     String hints = sequence(context(0, encode(ASN1::TagClass::Universal, false, ASN1::UniversalTag::GENERAL_STRING,
         "not_defined_in_RFC4178@please_ignore")));
     std::vector<String> mechanisms{OID::KRB5};
@@ -634,7 +622,6 @@ TEST(KerberosSPNEGO, NegTokenInit2)
     EXPECT_EQ(reply.negotiation_state, ACCEPT_COMPLETED);
     EXPECT_EQ(reply.mic, acceptorMIC(list));
 
-    /// Empty hints, and hints with an address.
     for (const String & other_hints : {sequence(""), sequence(context(1, octetString("address")))})
     {
         FakeMechanism other_mechanism({FAKE_AP_REP});
@@ -657,7 +644,6 @@ TEST(KerberosSPNEGO, Windows2000DuplicateResponseToken)
 
 TEST(KerberosSPNEGO, FramedNegTokenResp)
 {
-    /// Old Sun initiators frame later tokens too.
     FakeMechanism mechanism({FAKE_AP_REP});
     SPNEGOAcceptor acceptor(mechanism);
     acceptor.processToken(negTokenInit({.mechanisms = {OID::KRB5}}));
@@ -680,7 +666,6 @@ TEST(KerberosSPNEGO, RawKerberos)
     EXPECT_FALSE(acceptor.usesSPNEGO());
     EXPECT_EQ(hex(acceptor.negotiatedMechanism()), hex(OID::KRB5));
 
-    /// Framed with the Microsoft OID, and a mechanism that needs two rounds.
     FakeMechanism two_rounds({"one", "two"});
     SPNEGOAcceptor other(two_rounds);
     String token = framed(OID::KRB5_MS, "inner");
@@ -698,7 +683,6 @@ TEST(KerberosSPNEGO, NTLM)
     expectKerberosError(
         [&] { SPNEGOAcceptor(mechanism).processToken(negTokenInit({.mechanisms = {OID::NTLM}, .mech_token = NTLM_NEGOTIATE})); },
         "NTLM (1.3.6.1.4.1.311.2.2.10)");
-    /// Kerberos listed first, but the token is NTLM.
     expectKerberosError(
         [&] { SPNEGOAcceptor(mechanism).processToken(negTokenInit({.mechanisms = {OID::KRB5}, .mech_token = NTLM_NEGOTIATE})); },
         "NTLM is not supported");
@@ -712,7 +696,6 @@ TEST(KerberosSPNEGO, UnknownMechanisms)
         [&] { SPNEGOAcceptor(mechanism).processToken(negTokenInit({.mechanisms = {OID::UNKNOWN, OID::NEGOEX}})); },
         "offered: 1.2.3.4, NegoEx (1.3.6.1.4.1.311.2.2.30)");
     expectKerberosError([&] { SPNEGOAcceptor(mechanism).processToken(framed(OID::UNKNOWN, "x")); }, "for the mechanism 1.2.3.4");
-    /// The token is framed for another mechanism than the negotiated one.
     expectKerberosError(
         [&] { SPNEGOAcceptor(mechanism).processToken(negTokenInit({.mechanisms = {OID::KRB5}, .mech_token = framed(OID::UNKNOWN, "x")})); },
         "the mechanism token is for 1.2.3.4");
@@ -780,22 +763,18 @@ TEST(KerberosSPNEGO, WrongTags)
         EXPECT_FALSE(acceptor.isEstablished());
     };
 
-    /// `[APPLICATION 1]` framing, a primitive framing, `[2]` instead of `[0]`, `SET` instead of `SEQUENCE`.
     expect_malformed(encode(ASN1::TagClass::Application, true, 1, oid(OID::SPNEGO) + body));
     expect_malformed(encode(ASN1::TagClass::Application, false, 0, oid(OID::SPNEGO) + body));
     String fields = context(0, mechTypeList({OID::KRB5})) + context(2, octetString(FAKE_AP_REQ));
     expect_malformed(framed(OID::SPNEGO, context(2, sequence(fields))));
     expect_malformed(framed(OID::SPNEGO, context(0, encode(ASN1::TagClass::Universal, true, 17, fields))));
-    /// mechTypes not a SEQUENCE, a non-OID inside it, mechToken not an OCTET STRING, fields out of order, unknown field.
     expect_malformed(framed(OID::SPNEGO, context(0, sequence(context(0, oid(OID::KRB5))))));
     expect_malformed(framed(OID::SPNEGO, context(0, sequence(context(0, sequence(octetString(OID::KRB5)))))));
     expect_malformed(framed(OID::SPNEGO, context(0, sequence(context(0, mechTypeList({OID::KRB5})) + context(2, oid(OID::KRB5))))));
     expect_malformed(framed(OID::SPNEGO, context(0, sequence(context(2, octetString(FAKE_AP_REQ)) + context(0, mechTypeList({OID::KRB5}))))));
     expect_malformed(framed(OID::SPNEGO, context(0, sequence(fields + context(5, octetString("x"))))));
-    /// Two elements inside a field, and the MIC as `[4]` without `negHints`.
     expect_malformed(framed(OID::SPNEGO, context(0, sequence(context(0, mechTypeList({OID::KRB5}) + mechTypeList({OID::KRB5}))))));
     expect_malformed(framed(OID::SPNEGO, context(0, sequence(fields + context(4, octetString("mic"))))));
-    /// reqFlags not a BIT STRING, invalid OID encodings.
     expect_malformed(framed(OID::SPNEGO, context(0, sequence(context(0, mechTypeList({OID::KRB5})) + context(1, octetString("x"))))));
     expect_malformed(framed(OID::SPNEGO, context(0, sequence(context(0, sequence(oid("")))))));
     expect_malformed(framed(OID::SPNEGO, context(0, sequence(context(0, sequence(oid("\x2a\x86")))))));
@@ -820,7 +799,6 @@ TEST(KerberosSPNEGO, TrailingBytes)
     expect_malformed(framed(OID::SPNEGO, context(0, sequence(context(0, mechTypeList({OID::KRB5}) + String("\x00\x00", 2))))));
     expect_malformed(RAW_AP_REQ + "x");
 
-    /// The same in a later token.
     SPNEGOAcceptor acceptor(mechanism);
     acceptor.processToken(negTokenInit({.mechanisms = {OID::KRB5}}));
     expectKerberosError([&] { acceptor.processToken(negTokenResp({}, FAKE_AP_REQ, {}) + "x"); }, "trailing bytes");
@@ -829,7 +807,6 @@ TEST(KerberosSPNEGO, TrailingBytes)
 
 TEST(KerberosSPNEGO, NonMinimalLength)
 {
-    /// The framing length in the long form for a short value is not DER.
     String body = negTokenInitBody({.mechanisms = {OID::KRB5}});
     String contents = oid(OID::SPNEGO) + body;
     ASSERT_LT(contents.size(), 0x80);
@@ -840,7 +817,6 @@ TEST(KerberosSPNEGO, NonMinimalLength)
 
 TEST(KerberosSPNEGO, Truncation)
 {
-    /// Every prefix of real and synthetic tokens is refused, and the mechanism never sees a token.
     std::vector<String> tokens{
         MIT_INIT_TOKEN,
         fromBase64Header(CURL_AUTHORIZATION),
@@ -872,8 +848,6 @@ TEST(KerberosSPNEGO, Truncation)
 
 TEST(KerberosSPNEGO, ByteFlips)
 {
-    /// Each single byte change gives an exception or a result, never anything else (sanitizers check the rest).
-    /// The mechanism accepts any token here, so a change inside the optimistic token may succeed.
     String token = negTokenInit({.mechanisms = {OID::NTLM, OID::KRB5}, .mech_token = FAKE_AP_REQ, .mic = "mic"});
     size_t failures = 0;
     for (size_t position = 0; position < token.size(); ++position)
@@ -913,7 +887,6 @@ TEST(KerberosSPNEGO, HugeLists)
     expectKerberosError(
         [&] { SPNEGOAcceptor(mechanism).processToken(negTokenInit({.mechanisms = many})); }, "offers more than 32 mechanisms");
 
-    /// Few, but long, object identifiers.
     String long_oid = "\x2a" + String(300, '\x81') + "\x01";
     std::vector<String> long_list(15, long_oid);
     long_list.push_back(OID::KRB5);
@@ -922,7 +895,6 @@ TEST(KerberosSPNEGO, HugeLists)
 
 TEST(KerberosSPNEGO, DeepNesting)
 {
-    /// Nested constructed elements where the mechanism list should be.
     String nested = mechTypeList({OID::KRB5});
     for (size_t i = 0; i < 2000; ++i)
         nested = context(0, nested);
@@ -949,7 +921,6 @@ TEST(KerberosSPNEGO, RoundLimit)
 
 TEST(KerberosSPNEGO, MechanismFailure)
 {
-    /// An exception of the mechanism fails the negotiation.
     FakeMechanism mechanism(std::vector<String>{});
     SPNEGOAcceptor acceptor(mechanism);
     expectKerberosError(
@@ -959,16 +930,13 @@ TEST(KerberosSPNEGO, MechanismFailure)
 
 TEST(KerberosSPNEGO, InitialTokenCheckWithoutKeytab)
 {
-    /// The tokens of real initiators pass: SPNEGO and plain Kerberos.
     checkInitialNegotiateToken(MIT_INIT_TOKEN);
     checkInitialNegotiateToken(RAW_AP_REQ);
     expectKerberosError([] { checkInitialNegotiateToken(""); }, "the initial token is empty");
     expectKerberosError([] { checkInitialNegotiateToken(NTLM_NEGOTIATE); }, "NTLM is not supported");
     expectKerberosError([] { checkInitialNegotiateToken("garbage"); }, "");
-    /// Another mechanism, and a long OID that is not copied into the message.
     expectKerberosError([] { checkInitialNegotiateToken(framed(unhexString("2b06010401823702020a"), "x")); }, "NTLM");
     expectKerberosError([] { checkInitialNegotiateToken(framed(String(100, '\x01'), "x")); }, "an object identifier of 100 bytes");
-    /// A supported mechanism without a token after the OID.
     expectKerberosError([] { checkInitialNegotiateToken(framed(OID::SPNEGO, "")); }, "no mechanism token");
     expectKerberosError([] { checkInitialNegotiateToken(framed(OID::KRB5, "")); }, "no mechanism token");
 }

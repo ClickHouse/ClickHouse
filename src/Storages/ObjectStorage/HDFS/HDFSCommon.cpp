@@ -98,9 +98,7 @@ void loadFromConfig(
 }
 
 #if USE_SSL
-/// The login goes into the cache of the principal in memory, which only the connections configured with this principal
-/// use: it never creates or changes a cache that other connections or other processes read, also not the
-/// `hadoop_security_kerberos_ticket_cache_path` of the same section.
+/// The login goes into the in-memory cache of the principal, which only the connections with this principal use.
 void runKinit(const KerberosParameters & kerberos, const String & login_cache)
 {
     try
@@ -225,19 +223,16 @@ HDFS::ClientPtr createHDFSClient(const HDFSClientParameters & parameters)
     #if USE_SSL
     if (kerberos.need_kinit)
     {
-        /// Resolved once from one snapshot of `default_realm`: the login, its cache, the refreshes and the connections of
-        /// this client all use the same full name, also after a reload of the settings.
+        /// Resolved once, so that the login, the refreshes and the connections use the same name.
         KerberosParameters login = kerberos;
         login.principal = resolveKeytabLoginPrincipal(kerberos.principal);
         kerberos_principal = login.principal;
-        /// The connections with a principal and a keytab use only the cache of its login, connections without them use
-        /// only the configured cache, as they find it (there is no default cache).
+        /// Connections with a principal and a keytab use only the cache of its login, the others only the configured cache.
         const String login_cache = getKeytabLoginCacheName(login.principal);
         runKinit(login, login_cache);
         credentials.kerberos_ticket_cache_path = login_cache;
         credentials.kerberos_ticket_cache_is_login = true;
-        /// A failed authentication renews the ticket granting ticket if it is due, so that a ticket that expired since
-        /// the client was created is replaced. A fresh one is kept: the refusal may come from anybody on the network.
+        /// A fresh ticket granting ticket is kept: the refusal may come from anybody on the network.
         credentials.refresh_kerberos_ticket = [login, login_cache] { runKinit(login, login_cache); };
     }
     #endif // USE_SSL

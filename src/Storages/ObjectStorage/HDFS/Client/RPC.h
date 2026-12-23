@@ -82,8 +82,7 @@ struct Credentials
     /// The Kerberos principal of the client, or empty for the default one of the ticket cache.
     String kerberos_principal;
     String kerberos_ticket_cache_path;
-    /// Whether `kerberos_ticket_cache_path` is the keytab login cache of `kerberos_principal`, which `createHDFSClient`
-    /// set. A path from the configuration never names such a cache.
+    /// Whether `kerberos_ticket_cache_path` is the keytab login cache of `kerberos_principal`, set by `createHDFSClient`.
     bool kerberos_ticket_cache_is_login = false;
     /// Obtains a new Kerberos ticket, after the server refused the current one. Can be empty.
     std::function<void()> refresh_kerberos_ticket;

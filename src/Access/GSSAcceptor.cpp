@@ -52,7 +52,7 @@ namespace
 /// The acceptor name of the `principal` setting. Three forms are accepted:
 /// - a Kerberos principal `HTTP/host.example.com@EXAMPLE.COM`, also without the realm (then any realm matches);
 /// - a GSS-API host based service name `HTTP@host.example.com`, which is the principal `HTTP/host.example.com` of any realm;
-/// - a service name `HTTP`, which accepts `HTTP/<any host>` of any realm, as MIT does for a host based name without a host.
+/// - a service name `HTTP`, which accepts `HTTP/<any host>` of any realm, as MIT krb5 does for a host based name without a host.
 /// A name with `/` is a Kerberos principal, else a name with `@` is a host based service name.
 struct AcceptorName
 {
@@ -109,7 +109,6 @@ void GSSAcceptorContext::reset()
 
     const auto config = Kerberos::Config::getCurrent();
 
-    /// There is no default keytab: `parseKerberosParams` already refuses a section without one.
     if (params.keytab.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "The keytab of HTTP Kerberos authentication is not configured: set `kerberos.keytab`");
     if (!std::filesystem::exists(params.keytab))
@@ -144,8 +143,7 @@ String GSSAcceptorContext::processToken(const String & input_token, LoggerPtr lo
     {
         if (is_ready || is_failed || !acceptor)
         {
-            /// The configuration and the keytab are read for every new authentication: a malformed token of an
-            /// unauthenticated client is refused before that work.
+            /// `reset` reads the configuration and the keytab, so a malformed token is refused first.
             Kerberos::checkInitialNegotiateToken(input_token);
             reset();
         }
@@ -182,7 +180,7 @@ String GSSAcceptorContext::processToken(const String & input_token, LoggerPtr lo
                                 "the initiator realm is not what was expected (expected: {}, actual: {})",
                                 params.realm, client.realm);
 
-            /// The user name is the first component of the client principal, as before.
+            /// The user name is the first component of the client principal.
             user_name = client.components.front();
             realm = client.realm;
             output_token = std::move(reply);

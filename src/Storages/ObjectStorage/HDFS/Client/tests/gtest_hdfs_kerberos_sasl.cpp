@@ -75,7 +75,6 @@ void putCounted(String & out, std::string_view value)
     out.append(value);
 }
 
-/// A keytab file of format `0x0502` with one key.
 std::shared_ptr<const Keytab> makeKeytab(const PrincipalName & principal, const EncryptionKey & key, UInt32 kvno)
 {
     String entry;
@@ -112,7 +111,6 @@ void writePrincipalName(ASN1::Writer & writer, const PrincipalName & name)
     });
 }
 
-/// The KDC side of `EncTicketPart`, for tests only.
 String encodeEncTicketPart(const EncTicketPart & part)
 {
     ASN1::Writer writer;
@@ -148,7 +146,6 @@ String encodeEncTicketPart(const EncTicketPart & part)
     return writer.release();
 }
 
-/// The KDC of a test: the key of the namenode and service tickets of `alice` for it.
 struct TestKDC
 {
     PrincipalName client = PrincipalName::parse("alice@TEST.REALM");
@@ -223,7 +220,6 @@ String offer(UInt8 layers, UInt32 max_size = 0x10000)
     return result;
 }
 
-/// The steps of `GssKrb5Server` of Java up to the offer: returns the client and the acceptor, ready for the offer.
 struct Session
 {
     std::unique_ptr<GSSKerberosAcceptor> acceptor;
@@ -244,7 +240,6 @@ Session establish(const TestKDC & kdc)
     return session;
 }
 
-/// The Kerberos settings with the default realm `TEST.REALM`, and a directory with a credential cache of `alice`.
 class KerberosEnvironment
 {
 public:
@@ -286,7 +281,6 @@ private:
 TEST(HDFSKerberosSASL, SecurityLayerNone)
 {
     TestKDC kdc;
-    /// What Hadoop offers with `hadoop.rpc.protection` `authentication`, and with all three values.
     for (UInt8 layers : {UInt8{0x01}, UInt8{0x07}, UInt8{0x03}, UInt8{0x05}})
     {
         Session session = establish(kdc);
@@ -295,7 +289,6 @@ TEST(HDFSKerberosSASL, SecurityLayerNone)
         const auto unwrapped = session.acceptor->unwrap(selection);
         EXPECT_EQ(unwrapped.message, String("\x01\x00\x00\x00", 4));
         EXPECT_FALSE(unwrapped.confidential);
-        /// `SUCCESS` without a token, or with an empty one.
         EXPECT_EQ(session.client->evaluate(""), "");
         expectError([&] { session.client->evaluate("x"); }, ErrorCodes::INCORRECT_DATA, "after the security layer negotiation");
     }
@@ -329,7 +322,6 @@ TEST(HDFSKerberosSASL, EmptyChallengeBeforeOffer)
 TEST(HDFSKerberosSASL, ProtectionRequired)
 {
     TestKDC kdc;
-    /// `hadoop.rpc.protection` `integrity` or `privacy`: the layer "none" is not offered.
     for (UInt8 layers : {UInt8{0x00}, UInt8{0x02}, UInt8{0x04}, UInt8{0x06}})
     {
         Session session = establish(kdc);
@@ -349,7 +341,6 @@ TEST(HDFSKerberosSASL, MalformedOffer)
             ErrorCodes::KERBEROS_ERROR, fmt::format("Invalid security layer offer of size {} from HDFS", bad.size()));
     }
 
-    /// A modified token, and a token that is not wrapped at all.
     {
         Session session = establish(kdc);
         String token = session.acceptor->wrap(offer(0x01), false);
@@ -387,7 +378,6 @@ TEST(HDFSKerberosSASL, InitiatorFromCache)
     HDFS::Credentials credentials;
     credentials.kerberos_ticket_cache_path = environment.getCacheName();
 
-    /// The configured principal with and without the realm, and the client principal with and without it.
     for (const String & expected : {"nn/localhost@TEST.REALM", "nn/localhost"})
     {
         for (const String & client_principal : {"", "alice", "alice@TEST.REALM"})
@@ -402,7 +392,6 @@ TEST(HDFSKerberosSASL, InitiatorFromCache)
     }
 
     credentials.kerberos_principal = "";
-    /// The same as `SaslRpcClient.getServerPrincipal`: the advertised principal must be the configured one.
     expectError([&] { HDFS::createGSSAPIInitiator("nn", "otherhost", credentials, "nn/localhost@TEST.REALM"); },
         ErrorCodes::ACCESS_DENIED, "HDFS has the Kerberos principal nn/otherhost, expected nn/localhost@TEST.REALM");
     expectError([&] { HDFS::createGSSAPIInitiator("hdfs", "localhost", credentials, "nn/localhost@TEST.REALM"); },
@@ -414,7 +403,6 @@ TEST(HDFSKerberosSASL, InitiatorFromCache)
     expectError([&] { HDFS::createGSSAPIInitiator("nn", "localhost", credentials, "nn/localhost@TEST.REALM"); },
         ErrorCodes::KERBEROS_ERROR, "Principal in credential cache does not match desired name");
 
-    /// No ticket for the server and no ticket granting ticket: the KDC is not asked.
     credentials.kerberos_principal = "";
     expectError([&] { HDFS::createGSSAPIInitiator("dn", "localhost", credentials, "dn/localhost@TEST.REALM"); },
         ErrorCodes::KERBEROS_ERROR, "has no ticket granting ticket");
@@ -423,8 +411,7 @@ TEST(HDFSKerberosSASL, InitiatorFromCache)
     expectError([&] { HDFS::createGSSAPIInitiator("nn", "localhost", credentials, "nn/localhost@TEST.REALM"); },
         ErrorCodes::KERBEROS_ERROR, "No credentials cache found");
 
-    /// The server principal is in a concrete realm: an empty realm, or none without `default_realm`, would make the
-    /// client follow referrals to any realm.
+    /// An empty realm, or none without `default_realm`, would make the client follow referrals to any realm.
     credentials.kerberos_ticket_cache_path = environment.getCacheName();
     expectError([&] { HDFS::createGSSAPIInitiator("nn", "localhost", credentials, "nn/localhost@"); },
         ErrorCodes::KERBEROS_ERROR, "has an empty realm");
@@ -450,8 +437,7 @@ TEST(HDFSKerberosSASL, PrincipalFromCache)
 namespace
 {
 
-/// A namenode of Hadoop RPC on a loopback port that serves one connection with the SASL `GSSAPI` handshake of
-/// `Server.Connection` and `SaslRpcServer` in Hadoop, then one call.
+/// A namenode of Hadoop RPC on a loopback port that serves the SASL `GSSAPI` handshake and one call.
 class FakeNamenode
 {
 public:
@@ -460,9 +446,7 @@ public:
         String protocol = "nn";
         String server_id = "localhost";
         UInt8 layers = 0x01;
-        /// Connections served until one succeeds. A ticket the acceptor refuses gets a SASL error, as in Hadoop.
         size_t connections = 1;
-        /// How the first connection fails after the acceptor accepted the ticket.
         enum class FailureAfterAcceptance : UInt8
         {
             None,
@@ -470,7 +454,6 @@ public:
             RemoteError,
         };
         FailureAfterAcceptance failure_after_acceptance = FailureAfterAcceptance::None;
-        /// A peer that is not the server: every ticket gets this error before any reply, as "Server busy".
         std::optional<String> refuse_with = {};
     };
 
@@ -491,11 +474,9 @@ public:
 
     UInt16 getPort() const { return port; }
 
-    /// Waits for the end of the connection.
     void join() { thread.join(); }
 
     String error;
-    /// The client principal of the last ticket the acceptor accepted.
     String authenticated_client;
     size_t refused = 0;
     size_t failed_after_acceptance = 0;
@@ -509,7 +490,6 @@ private:
     void run()
     {
         serveConnections();
-        /// Another connection is refused at once instead of waiting in the backlog until the read timeout of the client.
         socket.close();
     }
 
@@ -526,7 +506,6 @@ private:
                 }
                 Poco::Net::StreamSocket connection = socket.acceptConnection();
                 connection.setReceiveTimeout(Poco::Timespan(30, 0));
-                /// A context that failed cannot be used again, each connection has its own.
                 acceptor = kdc.makeAcceptor();
                 serve(connection, connection_number);
                 error.clear();
@@ -555,7 +534,6 @@ private:
         return result;
     }
 
-    /// The call id of the request header and the first message after the header. `rest` is the next message, if any.
     static std::pair<Int32, String> receiveFrame(Poco::Net::StreamSocket & connection, String & rest)
     {
         const String size = receive(connection, 4);
@@ -748,7 +726,6 @@ HDFS::RPCClient makeRPCClient(UInt16 port, const String & cache, const String & 
 
 TEST(HDFSKerberosSASL, RPCHandshake)
 {
-    /// `_HOST` is the name of the address of the server.
     const String host = []
     {
         KerberosEnvironment environment({});
@@ -793,14 +770,12 @@ TEST(HDFSKerberosSASL, RPCHandshakeFailures)
 
 TEST(HDFSKerberosSASL, RPCRetriesDoNotReuseARefusedTicket)
 {
-    /// The namenode has a new key. The cache has one ticket of the new key and, stored after it, two of the old key,
-    /// which are selected first (issued at the same time, the entry stored last wins).
+    /// The cache has a ticket of the new key and, stored after it, two of the old key.
     TestKDC old_kdc;
     TestKDC kdc;
     KerberosEnvironment environment({kdc.issue(3600), old_kdc.issue(3 * 3600), old_kdc.issue(2 * 3600)});
     FakeNamenode namenode(kdc, {.protocol = "nn", .server_id = "localhost", .layers = 0x01, .connections = 6});
     auto rpc = makeRPCClient(namenode.getPort(), environment.getCacheName(), "nn/localhost@TEST.REALM");
-    /// Every retry presents a ticket that was not refused yet, so the third connection succeeds.
     EXPECT_EQ(rpc.call("getServerDefaults", "ping", /* idempotent= */ false), "pong");
     namenode.join();
     EXPECT_EQ(namenode.error, "");
@@ -809,8 +784,6 @@ TEST(HDFSKerberosSASL, RPCRetriesDoNotReuseARefusedTicket)
 
 TEST(HDFSKerberosSASL, RPCFailureAfterAcceptanceKeepsTheTicket)
 {
-    /// The cache has only the service ticket, no ticket granting ticket: a retry that did not present it again would fail.
-    /// A ticket that the server rejects is not presented again: see `RPCRetriesDoNotReuseARefusedTicket`.
     for (const auto failure : {FakeNamenode::Options::FailureAfterAcceptance::MalformedOffer, FakeNamenode::Options::FailureAfterAcceptance::RemoteError})
     {
         TestKDC kdc;
@@ -827,8 +800,7 @@ TEST(HDFSKerberosSASL, RPCFailureAfterAcceptanceKeepsTheTicket)
 
 TEST(HDFSKerberosSASL, RefusalOfAnUnauthenticatedPeerHasNoLastingEffect)
 {
-    /// The cache has only the service ticket. A peer that answers it with an error before it authenticated itself
-    /// (anybody who can intercept the connection) must not make it unusable for the real server.
+    /// A peer that rejects the ticket before it authenticated itself must not make the ticket unusable for the real server.
     TestKDC kdc;
     KerberosEnvironment environment({kdc.issue()});
     {
@@ -850,9 +822,7 @@ TEST(HDFSKerberosSASL, RefusalOfAnUnauthenticatedPeerHasNoLastingEffect)
 namespace
 {
 
-/// A realm with `alice` and `bob`, a namenode with its key, and `libhdfs3_conf` naming the shared cache `cache`, which
-/// does not exist. The principals have names of their own, so that the caches of keytab logins in memory, which live
-/// as long as the process, are not shared with other tests.
+/// The principals have names of their own: the caches of keytab logins live as long as the process.
 class HDFSIdentityTest
 {
 public:
@@ -872,7 +842,6 @@ public:
             "<property><name>dfs.namenode.kerberos.principal</name><value>nn/localhost@TEST.REALM</value></property>"
             "</configuration>";
 
-        /// `libhdfs3_conf` is read from the configuration of the server.
         Poco::AutoPtr<Poco::Util::MapConfiguration> server_config = new Poco::Util::MapConfiguration;
         server_config->setString("hdfs.libhdfs3_conf", (directory / "libhdfs3.xml").string());
         getMutableContext().context->setConfig(server_config);
@@ -885,7 +854,6 @@ public:
         std::filesystem::remove_all(directory, error);
     }
 
-    /// The external `kinit` of alice into the shared cache.
     void storeAliceInSharedCache() const
     {
         const auto config = Kerberos::Config::getCurrent();
@@ -896,8 +864,7 @@ public:
         storeCredentialCache("FILE:" + cache, contents);
     }
 
-    /// A configuration with the principal and the keytab of `name` in `section`. An XML one: a section of a user is
-    /// found with `has`, which `MapConfiguration` answers only for leaves.
+    /// A configuration with the principal and the keytab of `name` in `section`, as XML: `has` finds a section of a user.
     Poco::AutoPtr<Poco::Util::XMLConfiguration> makeLoginConfig(const String & section, const PrincipalName & principal, const String & name) const
     {
         const auto path = directory / (section + ".xml");
@@ -908,7 +875,6 @@ public:
         return new Poco::Util::XMLConfiguration(path.string());
     }
 
-    /// Returns the principal that the namenode authenticated for a query of `user` with `config`.
     String query(const Poco::Util::AbstractConfiguration & config, const String & user = "") const
     {
         FakeNamenode namenode(kdc, {.protocol = "nn", .server_id = "localhost", .layers = 0x01});
@@ -920,7 +886,6 @@ public:
         }
         catch (...)
         {
-            /// The client connects at the first request: one connection ends the wait of the namenode.
             Poco::Net::StreamSocket(Poco::Net::SocketAddress("127.0.0.1", namenode.getPort())).close();
             namenode.join();
             throw;
@@ -931,7 +896,6 @@ public:
         }
         catch (const DB::Exception &) // NOLINT(bugprone-empty-catch)
         {
-            /// The namenode answers the call with junk; only the authentication matters here.
         }
         namenode.join();
         return namenode.authenticated_client;
@@ -966,9 +930,7 @@ private:
 
 TEST(HDFSKerberosSASL, LoginOfAnotherPrincipalDoesNotChangeTheIdentityOfOtherQueries)
 {
-    /// The cache of `libhdfs3_conf` belongs to alice (an external `kinit`), and the tables have no principal of their own.
-    /// A query of the administrator with the principal and keytab of bob authenticates as bob, from a cache of bob's
-    /// own, and never changes the shared cache, so the next query of the reader still authenticates as alice.
+    /// A login with the principal and keytab of bob never changes the shared cache of alice.
     HDFSIdentityTest test;
     test.storeAliceInSharedCache();
 
@@ -979,7 +941,6 @@ TEST(HDFSKerberosSASL, LoginOfAnotherPrincipalDoesNotChangeTheIdentityOfOtherQue
     EXPECT_EQ(test.query(*administrator_config), test.bob.toString());
     EXPECT_EQ(test.query(*reader_config), test.alice.toString());
 
-    /// Also with a cache path in the same section as the principal: the login does not write that file either.
     administrator_config->setString("hdfs.hadoop_security_kerberos_ticket_cache_path", test.getSharedCachePath());
     EXPECT_EQ(test.query(*administrator_config), test.bob.toString());
     EXPECT_EQ(test.query(*reader_config), test.alice.toString());
@@ -988,13 +949,11 @@ TEST(HDFSKerberosSASL, LoginOfAnotherPrincipalDoesNotChangeTheIdentityOfOtherQue
 
 TEST(HDFSKerberosSASL, CachePathCannotNameTheCacheOfAKeytabLogin)
 {
-    /// Alice logs in with her keytab; a connection without a principal that names the cache of her login in
-    /// `hadoop_security_kerberos_ticket_cache_path` is refused instead of authenticating as alice.
+    /// A connection without a principal that names the cache of the login of alice is refused.
     HDFSIdentityTest test;
     auto config = test.makeLoginConfig("hdfs_alice", test.alice, "alice");
     EXPECT_EQ(test.query(*config, "alice"), test.alice.toString());
     const String login_cache = getKeytabLoginCacheName(test.alice.toString());
-    /// The login cache lives in the process: empty it for the next tests, which use other KDC keys.
     SCOPE_EXIT({
         CredentialCacheContents empty;
         empty.default_principal = test.alice;
@@ -1004,16 +963,13 @@ TEST(HDFSKerberosSASL, CachePathCannotNameTheCacheOfAKeytabLogin)
     expectError([&] { test.query(*config, "reader"); }, ErrorCodes::KERBEROS_ERROR, "is reserved for the keytab logins");
     expectError([&] { HDFS::getKerberosPrincipalFromCache("", login_cache); }, ErrorCodes::KERBEROS_ERROR,
         "is reserved for the keytab logins");
-    /// The connection of alice still uses her login.
     EXPECT_EQ(test.query(*config, "alice"), test.alice.toString());
     EXPECT_EQ(HDFS::getKerberosPrincipalFromCache(test.alice.toString(), login_cache, /* is_login_cache= */ true), test.alice.toString());
 }
 
 TEST(HDFSKerberosSASL, KeytabLoginDoesNotCreateTheSharedCache)
 {
-    /// The sequence of the second review: the cache of `libhdfs3_conf` does not exist, alice has a keytab in her user
-    /// section, the reader has no credentials. The login of alice must not create the shared cache, or the reader
-    /// would authenticate as alice. Under MIT the reader had no credentials either.
+    /// The login of alice must not create the shared cache, or the reader would authenticate as alice.
     HDFSIdentityTest test;
     auto config = test.makeLoginConfig("hdfs_alice", test.alice, "alice");
 
@@ -1022,12 +978,10 @@ TEST(HDFSKerberosSASL, KeytabLoginDoesNotCreateTheSharedCache)
     expectError([&] { test.query(*config, "reader"); }, ErrorCodes::KERBEROS_ERROR, "no credentials cache found");
     EXPECT_FALSE(test.sharedCacheExists());
 
-    /// The next query of alice uses the ticket in her cache in memory.
     EXPECT_EQ(test.query(*config, "alice"), test.alice.toString());
     EXPECT_FALSE(test.sharedCacheExists());
 }
 
-/// An empty cache path is an error: there is no default cache.
 TEST(HDFSKerberosSASL, EmptyTicketCachePathIsAnError)
 {
     HDFS::Configuration configuration;
@@ -1036,11 +990,9 @@ TEST(HDFSKerberosSASL, EmptyTicketCachePathIsAnError)
     EXPECT_THROW(HDFS::ClientSettings{configuration}, Exception);
     configuration.set("hadoop.security.kerberos.ticket.cache.path", "/tmp/hdfs_empty_cache_path_test");
     EXPECT_EQ(HDFS::ClientSettings{configuration}.kerberos_ticket_cache_path, "/tmp/hdfs_empty_cache_path_test");
-    /// Without Kerberos the path is not used.
     configuration.set("hadoop.security.authentication", "simple");
     configuration.set("hadoop.security.kerberos.ticket.cache.path", "");
     EXPECT_NO_THROW(HDFS::ClientSettings{configuration});
-    /// Without a cache path and without a login there is no cache to use.
     expectError([] { HDFS::getKerberosPrincipalFromCache("", ""); }, ErrorCodes::KERBEROS_ERROR, "there is no default credential cache");
 }
 

@@ -28,8 +28,7 @@ struct HostAndPort
 /// that the Kerberos code needs. Nothing is read from `krb5.conf` or from the environment.
 ///
 /// Immutable after construction, so it can be shared between threads as `std::shared_ptr<const Config>`.
-/// The lookups keep the semantics of the MIT relations they replace (`[domain_realm]` suffix order, the realm guess,
-/// the enctype lists). Every value is validated when the section is read.
+/// The lookups keep the semantics of the `krb5.conf` relations of MIT krb5 that they replace. Every value is validated when the section is read.
 class Config
 {
 public:
@@ -54,7 +53,7 @@ public:
     /// suffix (`a.b.c`, `.b.c`, `b.c`, `.c`, `c`) is looked up in the exact spelling of the configuration.
     String getRealmForHost(std::string_view host) const;
 
-    /// The guess of MIT when `getRealmForHost` found nothing: the uppercased parent domain of the host, or the
+    /// The guess of MIT krb5 when `getRealmForHost` found nothing: the uppercased parent domain of the host, or the
     /// default realm if the host has no dot or is an IP address.
     String getFallbackRealmForHost(std::string_view host) const;
 

@@ -1,7 +1,6 @@
 #pragma once
 
-/// A fake KDC for offline tests, on a loopback TCP port, with test-only DER encoders and decoders of the KDC side
-/// (`Messages.h` has no KDC side encoders). Used by the Kerberos tests and the tests of its callers.
+/// A fake KDC for offline tests on a loopback TCP port, with test-only DER encoders and decoders of the KDC side.
 
 #include <Common/Exception.h>
 #include <Common/Kerberos/ASN1.h>
@@ -626,7 +625,7 @@ private:
         if (ticket.end_time <= currentTime().seconds)
             return encodeKRBError(ErrorCode::KRB_AP_ERR_TKT_EXPIRED, server);
 
-        /// As MIT KDCs: these flags of the ticket are inherited only if the request asks for them.
+        /// As the MIT krb5 KDC: these flags of the ticket are inherited only if the request asks for them.
         constexpr UInt32 on_request = TicketFlag::FORWARDABLE | TicketFlag::PROXIABLE | TicketFlag::MAY_POSTDATE;
         const UInt32 inherited = (ticket.flags & ~on_request) | (ticket.flags & request.body.options & on_request);
         if (request.body.options & KDCOption::RENEW)
@@ -703,9 +702,7 @@ inline String makeKeytab(const VectorWithMemoryTracking<std::pair<PrincipalName,
     return result;
 }
 
-/// The children of `kerberos_settings` for `makeKerberosConfig`: the first realm is the default one, with a ticket lifetime
-/// of 10 hours and a renew lifetime of 7 days. `extra` is more settings of the section, for example
-/// `<permitted_encryption_types>aes256-cts-hmac-sha1-96</permitted_encryption_types>`.
+/// The children of `kerberos_settings` for `makeKerberosConfig`; the first realm is the default one. `extra` is more settings.
 inline String makeConfig(const VectorWithMemoryTracking<std::pair<String, VectorWithMemoryTracking<UInt16>>> & realms, const String & extra = "")
 {
     String text = "<default_realm>" + realms.front().first + "</default_realm>"

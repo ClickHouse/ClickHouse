@@ -18,7 +18,6 @@
 /// 2. The input is the plaintext of the ticket, in a valid AP-REQ with a valid authenticator.
 /// 3. The input chooses the fields of the ticket and of the authenticator, which are encrypted with the right keys.
 /// 4. The initiator gets the input as the reply token, raw, as the plaintext of `EncAPRepPart`, or as its fields.
-/// With the keys known, the fuzzer reaches the checks behind the decryption.
 
 using namespace DB;
 using namespace DB::Kerberos;
@@ -40,7 +39,6 @@ PrincipalName clientPrincipal()
     return PrincipalName::parse("alice@TEST.REALM");
 }
 
-/// The service key of each supported type is in the keytab.
 EncryptionKey serviceKey(Int32 type)
 {
     return Fuzzing::fixedKey(type, static_cast<char>('A' + type));
@@ -154,7 +152,6 @@ void useEstablished(GSSKerberosContext & context, Fuzzing::Input & input)
 {
     context.getClientPrincipal().toString();
     gssFlagsToString(context.getFlags());
-    /// The initiator may not ask for confidentiality.
     context.wrap("message", input.flag() && (context.getFlags() & GSSFlag::CONFIDENTIALITY));
     context.getMIC("message");
     const String token = input.string();
@@ -170,7 +167,6 @@ void runAcceptor(std::string_view token, std::optional<PrincipalName> acceptor_p
     Fuzzing::runCatchingExpected([&] { reply = acceptor.step(token); });
     if (!acceptor.isComplete())
         return;
-    /// What the acceptor accepted must make sense.
     if (!(acceptor.getServerPrincipal() == servicePrincipal()))
         abort();
     acceptor.getTicketEndTime();

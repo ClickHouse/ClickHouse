@@ -51,7 +51,6 @@ TEST(KerberosReplayCache, ReplayRefused)
     recordAt(cache, "first", time);
     recordAt(cache, "second", time);
     EXPECT_ERROR(recordAt(cache, "first", time), "Request is a replay");
-    /// Also later, within the skew, and at its last second.
     EXPECT_ERROR(cache.record("first", time, SKEW, Time{NOW + 1 + SKEW, 999999}), "Request is a replay");
     EXPECT_EQ(cache.size(), 2);
 }
@@ -61,7 +60,6 @@ TEST(KerberosReplayCache, StampedBeforeStartRefused)
     GSSReplayCache cache(START);
     EXPECT_ERROR(recordAt(cache, "a", Time{NOW - 1, 999999}), "predates the start of this server");
     EXPECT_ERROR(recordAt(cache, "b", Time{NOW, 499999}), "predates the start of this server");
-    /// The message names both times and the client clock lag.
     EXPECT_ERROR(recordAt(cache, "c", Time{NOW - 10, 7}), "20270115075950Z and 7 microseconds");
     EXPECT_ERROR(recordAt(cache, "c", Time{NOW - 10, 7}), "20270115080000Z and 500000 microseconds");
     EXPECT_ERROR(recordAt(cache, "c", Time{NOW - 10, 7}), "A client clock that is behind the server's");
@@ -73,7 +71,6 @@ TEST(KerberosReplayCache, StampedAfterStartAccepted)
     GSSReplayCache cache(START);
     recordAt(cache, "a", Time{NOW, 500001});
     recordAt(cache, "b", Time{NOW + 1, 0});
-    /// A client clock ahead of the server's.
     cache.record("c", Time{NOW + SKEW, 0}, SKEW, Time{NOW, 600000});
     EXPECT_EQ(cache.size(), 3);
 }
@@ -101,7 +98,6 @@ TEST(KerberosReplayCache, ProcessWideInstance)
     GSSReplayCache::initializeProcessWide();
     const auto cache = GSSReplayCache::getProcessWide();
     EXPECT_EQ(cache, GSSReplayCache::getProcessWide());
-    /// Created by this test or by an earlier one of the same process, never later than now.
     const Time start = cache->getStartTime();
     const Time after = currentTime();
     EXPECT_TRUE(start.seconds < after.seconds || (start.seconds == after.seconds && start.microseconds <= after.microseconds));
@@ -115,13 +111,10 @@ TEST(KerberosReplayCache, FullRefusesAndExpiryFreesRoom)
     recordAt(cache, "a", time);
     recordAt(cache, "b", Time{NOW + 2, 0});
     EXPECT_ERROR(recordAt(cache, "c", Time{NOW + 3, 0}), "The Kerberos replay cache is full");
-    /// At the last second of the skew of `a` it still lives.
     EXPECT_ERROR(cache.record("c", Time{NOW + 3, 0}, SKEW, Time{NOW + 1 + SKEW, 0}), "is full");
-    /// One second later `a` expired, so there is room for one.
     cache.record("c", Time{NOW + 3, 0}, SKEW, Time{NOW + 2 + SKEW, 0});
     EXPECT_EQ(cache.size(), 2);
     EXPECT_ERROR(cache.record("d", Time{NOW + 3, 0}, SKEW, Time{NOW + 2 + SKEW, 0}), "is full");
-    /// After everything expired, the cache is empty but for the new entry.
     cache.record("e", Time{NOW + 1000, 0}, SKEW, Time{NOW + 1000, 0});
     EXPECT_EQ(cache.size(), 1);
 }
@@ -132,14 +125,10 @@ TEST(KerberosReplayCache, StalledCallerRefused)
     GSSReplayCache cache(START);
     const Time original{NOW + 10, 250};
     recordAt(cache, "a", original);
-    /// Another caller later removes the entry of `a`.
     recordAt(cache, "b", Time{NOW + 10 + SKEW + 1, 0});
     EXPECT_EQ(cache.size(), 1);
-    /// The replay of `a`, checked at the time of `a`, cannot be found any more, so it is refused.
     EXPECT_ERROR(cache.record("a", original, SKEW, original), "too old to check for a replay");
-    /// So is anything stamped at or before it, also with a larger skew after a reload.
     EXPECT_ERROR(cache.record("x", Time{NOW + 10, 0}, 3 * SKEW, Time{NOW + 10 + SKEW + 1, 0}), "too old to check for a replay");
-    /// An authenticator stamped after the removed one is checked as usual.
     recordAt(cache, "y", Time{NOW + 10, 251});
     EXPECT_ERROR(recordAt(cache, "y", Time{NOW + 10, 251}), "Request is a replay");
 }

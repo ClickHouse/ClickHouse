@@ -62,7 +62,6 @@ void putCounted(String & out, std::string_view value)
     out.append(value);
 }
 
-/// A keytab file of format `0x0502` with one key.
 std::shared_ptr<const Keytab> makeKeytab(const PrincipalName & principal, const EncryptionKey & key)
 {
     String entry;
@@ -99,7 +98,6 @@ void writePrincipalName(ASN1::Writer & writer, const PrincipalName & name)
     });
 }
 
-/// The KDC side of `decodeEncTicketPart`, with the fields a ticket needs.
 String encodeEncTicketPart(const EncTicketPart & part)
 {
     ASN1::Writer writer;
@@ -172,7 +170,6 @@ struct TestBroker
         return credential;
     }
 
-    /// The acceptor of the broker, as the Java `SaslServer` of Kafka has it.
     std::unique_ptr<GSSKerberosAcceptor> makeAcceptor() const
     {
         return std::make_unique<GSSKerberosAcceptor>(
@@ -195,14 +192,12 @@ protected:
         return DB::Kafka::createGSSAPIMechanism(SASLGSSAPIConfig{}, host, [this] { return DB::Kafka::GSSAPITicket{broker.issue(), supportedEncryptionTypes()}; });
     }
 
-    /// Runs the context establishment between the client and the broker.
     static void establish(SASLMechanism & mechanism, GSSKerberosAcceptor & acceptor)
     {
         const Bytes request = mechanism.firstMessage();
         const String reply = acceptor.step(request);
         EXPECT_TRUE(acceptor.isComplete());
         EXPECT_FALSE(reply.empty());
-        /// The context is complete after the AP-REP: an empty message asks the broker for its offer.
         const std::optional<Bytes> empty = mechanism.nextMessage(reply);
         EXPECT_TRUE(empty.has_value() && empty->empty());
     }
@@ -239,7 +234,6 @@ TEST_F(KafkaClientSASLGSSAPI, FullExchange)
         EXPECT_TRUE(acceptor->getFlags() & GSSFlag::MUTUAL);
         EXPECT_TRUE(acceptor->getFlags() & GSSFlag::SEQUENCE);
 
-        /// Kafka offers every layer, up to 64 KiB messages.
         const String offer = acceptor->wrap(String("\x07\x01\x00\x00", 4), confidential_offer);
         const std::optional<Bytes> choice = mechanism->nextMessage(offer);
         ASSERT_TRUE(choice.has_value());
@@ -247,7 +241,6 @@ TEST_F(KafkaClientSASLGSSAPI, FullExchange)
         EXPECT_EQ(unwrapped.message, String("\x01\x00\x00\x00", 4));
         EXPECT_FALSE(unwrapped.confidential);
 
-        /// The broker ends the exchange with an empty message.
         EXPECT_EQ(mechanism->nextMessage(""), std::nullopt);
         EXPECT_KAFKA_ERROR(mechanism->nextMessage("x"), ErrorKind::Protocol, "after the security-layer exchange");
     }
@@ -289,7 +282,6 @@ TEST_F(KafkaClientSASLGSSAPI, OfferOfAnotherContextIsRefused)
 
 TEST_F(KafkaClientSASLGSSAPI, HandshakeErrors)
 {
-    /// The errors of the ticket acquisition name the broker and keep the Kerberos text.
     auto expired = DB::Kafka::createGSSAPIMechanism(
         SASLGSSAPIConfig{}, "broker.test", []() -> DB::Kafka::GSSAPITicket { throw DB::Exception(DB::ErrorCodes::KERBEROS_ERROR, "Ticket expired (test)"); });
     EXPECT_KAFKA_ERROR(expired->firstMessage(), ErrorKind::Connection, "GSSAPI handshake for kafka@broker.test failed: Ticket expired (test)");
@@ -306,13 +298,11 @@ TEST_F(KafkaClientSASLGSSAPI, HandshakeErrors)
     EXPECT_KAFKA_ERROR(mechanism->nextMessage(reply), ErrorKind::Connection, "GSSAPI handshake for kafka@broker.test failed");
 }
 
-/// The default way of getting the ticket: from the credential cache of the login, with the service principal of the host.
 TEST_F(KafkaClientSASLGSSAPI, TicketFromCredentialCache)
 {
     const ScopedCurrentKerberosConfig current_config("");
     const String cache_name = "MEMORY:gtest_kafka_client_sasl_gssapi";
 
-    /// No `domain_realm` in the configuration: the service principal has no realm, and a ticket of any realm matches.
     CredentialCacheContents contents;
     contents.default_principal = broker.client;
     contents.credentials.push_back(broker.issue());
@@ -321,7 +311,7 @@ TEST_F(KafkaClientSASLGSSAPI, TicketFromCredentialCache)
     for (const String principal : {"", "alice@TEST.REALM"})
     {
         auto acceptor = broker.makeAcceptor();
-        /// The host is lowercased, as MIT does.
+        /// The host is lowercased, as MIT krb5 does.
         auto mechanism = DB::Kafka::createSASLMechanism(SASLConfig{SASLGSSAPIConfig{.service_name = "kafka", .principal = principal, .cache_name = cache_name}}, "Broker.TEST");
         establish(*mechanism, *acceptor);
         EXPECT_EQ(acceptor->getClientPrincipal().toString(), "alice@TEST.REALM");
@@ -331,11 +321,9 @@ TEST_F(KafkaClientSASLGSSAPI, TicketFromCredentialCache)
         SASLConfig{SASLGSSAPIConfig{.service_name = "kafka", .principal = "bob@TEST.REALM", .cache_name = cache_name}}, "broker.test");
     EXPECT_KAFKA_ERROR(other_principal->firstMessage(), ErrorKind::Connection, "does not match desired name");
 
-    /// No ticket for another service and no ticket granting ticket in the cache: the KDC is never asked.
     auto other_service = DB::Kafka::createSASLMechanism(SASLConfig{SASLGSSAPIConfig{.service_name = "other", .principal = {}, .cache_name = cache_name}}, "broker.test");
     EXPECT_KAFKA_ERROR(other_service->firstMessage(), ErrorKind::Connection, "GSSAPI handshake for other@broker.test failed: Matching credential not found");
 
-    /// There is no default credential cache.
     auto without_cache = DB::Kafka::createSASLMechanism(
         SASLConfig{SASLGSSAPIConfig{.service_name = "kafka", .principal = {}, .cache_name = {}}}, "broker.test");
     EXPECT_KAFKA_ERROR(without_cache->firstMessage(), ErrorKind::Connection, "there is no default credential cache");

@@ -40,48 +40,38 @@ namespace ChecksumType
 /// Throws if the type of `key` is unsupported or its length is wrong.
 void checkKey(const EncryptionKey & key);
 
-/// Length of the key in bytes: 16 or 32.
 size_t keySize(Int32 enctype);
 
-/// Length of the random prefix of every ciphertext: 16 for all supported types.
 size_t confounderSize(Int32 enctype);
 
-/// Length of the keyed checksum and of the integrity tag of a ciphertext: 12, 16 or 24.
 size_t checksumSize(Int32 enctype);
 
-/// The mandatory checksum type of the encryption type (15, 16, 19 or 20).
 Int32 checksumType(Int32 enctype);
 
-/// Length of the ciphertext for a plaintext of `plaintext_size` bytes (there is no padding).
 size_t ciphertextSize(Int32 enctype, size_t plaintext_size);
 
 /// Bytes that `encrypt` adds to the plaintext: the confounder and the integrity tag.
 size_t encryptionOverhead(Int32 enctype);
 
-/// The largest plaintext that `encrypt` and `decrypt` accept, to bound their scratch memory (about three times the size).
+/// The largest plaintext that `encrypt` and `decrypt` accept, to bound their scratch memory.
 constexpr size_t MAX_CRYPTO_MESSAGE_SIZE = 256 * 1024 * 1024;
 
-/// `usage` is a key usage number of `KeyUsage`. Any value is accepted, 0 too: the test vectors of RFC 3961 use it.
-/// Encrypts with a random confounder from the OpenSSL random generator.
+/// `usage` is a number of `KeyUsage`, but any value is accepted.
 String encrypt(const EncryptionKey & key, Int32 usage, std::string_view plaintext);
 
-/// Encrypts with the given confounder of `confounderSize` bytes. Only for known answer tests.
+/// Only for known answer tests.
 String encryptWithConfounder(const EncryptionKey & key, Int32 usage, std::string_view plaintext, std::string_view confounder);
 
-/// Checks the integrity tag in constant time before anything else is done with the plaintext.
-/// Throws `KERBEROS_ERROR` with the same message for every kind of bad ciphertext.
+/// Checks the integrity tag in constant time first. Throws `KERBEROS_ERROR` with the same message for every bad ciphertext.
 String decrypt(const EncryptionKey & key, Int32 usage, std::string_view ciphertext);
 
-/// The mandatory keyed checksum of the type of `key`.
 String checksum(const EncryptionKey & key, Int32 usage, std::string_view data);
 
-/// Compares in constant time. A checksum of a wrong length is not valid.
+/// Compares in constant time.
 bool verifyChecksum(const EncryptionKey & key, Int32 usage, std::string_view data, std::string_view expected_checksum);
 
-/// A new random key, for session subkeys.
 EncryptionKey generateRandomKey(Int32 enctype);
 
-/// Bytes from the OpenSSL random generator.
 String randomBytes(size_t size);
 
 }

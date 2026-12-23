@@ -3,8 +3,7 @@
 
 #include <cstdlib>
 
-/// Walks any DER structure with the strict reader. Each primitive element is read with every typed reader,
-/// and what a reader accepts must encode back to the same bytes, because the reader refuses non-canonical DER.
+/// Reads each primitive element of any DER structure with every typed reader. What a reader accepts must encode back to the same bytes.
 
 using namespace DB;
 using namespace DB::Kerberos;
@@ -40,7 +39,6 @@ void walk(Reader & reader)
             continue;
         }
 
-        /// Only the readers of the tag of the element, so that most inputs do not throw thousands of exceptions.
         if (element.tag.tag_class != TagClass::Universal)
             continue;
         switch (element.tag.number)
@@ -87,7 +85,6 @@ void walk(Reader & reader)
                     });
                 break;
             case UniversalTag::BIT_STRING:
-                /// Flags are always written with 32 bits, so only check that the reader accepts the result.
                 Fuzzing::runCatchingExpected([&]
                 {
                     Reader flags_reader(element.encoding);
@@ -115,7 +112,6 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size)
         Reader reader(input);
         walk(reader);
     });
-    /// Any element accepted at the top must also encode back as is.
     Fuzzing::runCatchingExpected([&]
     {
         Reader reader(input);

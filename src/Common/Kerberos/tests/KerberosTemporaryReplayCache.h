@@ -8,8 +8,7 @@
 namespace DB::Kerberos
 {
 
-/// In-memory replay caches for tests. Their start time is the earliest time, so that the fixed authenticator times of
-/// the tests are not refused as stamped before the start.
+/// In-memory replay caches for tests, with the earliest start time so that fixed authenticator times are accepted.
 class TemporaryReplayCache
 {
 public:

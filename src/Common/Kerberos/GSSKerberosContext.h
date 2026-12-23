@@ -34,7 +34,7 @@ public:
     String getMIC(std::string_view message) final;
     void verifyMIC(std::string_view message, std::string_view token) final;
 
-    /// A Wrap token. `confidential` needs the `CONFIDENTIALITY` flag, which MIT and we always set.
+    /// A Wrap token. `confidential` needs the `CONFIDENTIALITY` flag, which MIT krb5 and we always set.
     String wrap(std::string_view message, bool confidential);
     GSSMessageProtection::Unwrapped unwrap(std::string_view token);
 
@@ -62,15 +62,13 @@ private:
 class GSSKerberosInitiator final : public GSSKerberosContext
 {
 public:
-    /// Flags that may be requested. `INTEGRITY` and `CONFIDENTIALITY` are always set, as MIT does.
+    /// Flags that may be requested. `INTEGRITY` and `CONFIDENTIALITY` are always set, as MIT krb5 does.
     static constexpr UInt32 ALLOWED_REQUEST_FLAGS
         = GSSFlag::MUTUAL | GSSFlag::REPLAY | GSSFlag::SEQUENCE | GSSFlag::INTEGRITY | GSSFlag::CONFIDENTIALITY;
 
-    /// `credential` is the service ticket of the target with its session key. Throws for other flags than the allowed ones.
-    /// The first `step` (with an empty token) returns the AP-REQ token. With `MUTUAL` the second `step` takes the AP-REP
-    /// token and returns nothing; without it the context is complete after the first step.
-    /// The ticket, its session key and the subkey of the acceptor must have a type of `permitted_encryption_types_`
-    /// (`kerberos_settings.permitted_encryption_types`). User to user tickets are refused.
+    /// `credential` is the service ticket of the target with its session key. The first `step` returns the AP-REQ token.
+    /// With `MUTUAL` the second `step` takes the AP-REP token, else the context is complete after the first.
+    /// The ticket, its session key and the acceptor subkey must have a type of `permitted_encryption_types_`.
     GSSKerberosInitiator(
         Credential credential_, UInt32 requested_flags, VectorWithMemoryTracking<Int32> permitted_encryption_types_ = supportedEncryptionTypes());
     ~GSSKerberosInitiator() override;
@@ -100,11 +98,8 @@ public:
     /// The default of `kerberos_settings.clock_skew_seconds`.
     static constexpr UInt32 DEFAULT_CLOCK_SKEW = 300;
 
-    /// Without `acceptor_principal_`, a ticket for any principal that has a key in the keytab is accepted (as MIT does
-    /// without acceptor credentials). An acceptor principal without realm matches tickets of every realm.
-    /// `replay_cache_` is usually `GSSReplayCache::getProcessWide`, shared by all acceptors of the process.
-    /// The ticket, its session key and the subkey of the initiator must have a type of `permitted_encryption_types_`
-    /// (`kerberos_settings.permitted_encryption_types`), as MIT checks.
+    /// Without `acceptor_principal_`, a ticket for any principal with a key in the keytab is accepted, as in MIT krb5.
+    /// An acceptor principal without realm matches every realm.
     GSSKerberosAcceptor(
         std::shared_ptr<const Keytab> keytab_,
         std::optional<PrincipalName> acceptor_principal_,

@@ -19,8 +19,7 @@
 using namespace DB;
 using namespace DB::Kerberos;
 
-/// `NegotiateAcceptor` (SPNEGO over our Kerberos acceptor through `GSSSPNEGOMechanism`) with our initiator on the other
-/// side, and the checks of the acceptor on what the ticket carries: addresses, transited realms, authorization data.
+/// `NegotiateAcceptor` with our initiator, and the checks of the acceptor on the contents of the ticket.
 
 namespace
 {
@@ -170,7 +169,6 @@ struct TestKDC
 
     std::shared_ptr<const Keytab> keytab() const { return makeKeytab(server, service_key, KVNO); }
 
-    /// `change` may set the fields of the ticket that the policy checks.
     Credential issue(const std::function<void(EncTicketPart &)> & change = {}) const
     {
         EncTicketPart part;
@@ -326,7 +324,6 @@ TEST_F(KerberosNegotiate, MechanismAdapter)
     const String reply = mechanism.acceptToken(initiator.step(""));
     EXPECT_FALSE(reply.empty());
     EXPECT_TRUE(mechanism.isEstablished());
-    /// `INTEGRITY` is always set by our initiator, as by MIT.
     EXPECT_TRUE(mechanism.integrityAvailable());
     EXPECT_EQ(initiator.step(reply), "");
 
@@ -367,7 +364,6 @@ TEST_F(KerberosNegotiate, SPNEGOOneRound)
             const Reply reply = decodeReply(acceptor->processToken(negTokenInit(mech_types, initiator.step(""))));
             ASSERT_TRUE(acceptor->isEstablished());
             EXPECT_TRUE(acceptor->usesSPNEGO());
-            /// The answer names the entry of the list that was chosen, as MIT does.
             EXPECT_EQ(acceptor->getMechanism(), first);
             EXPECT_EQ(reply.mechanism, String(first));
             EXPECT_EQ(reply.state, ACCEPT_COMPLETED);
@@ -385,7 +381,6 @@ TEST_F(KerberosNegotiate, SPNEGOOneRound)
 
 TEST_F(KerberosNegotiate, SPNEGOWithMechanismListMIC)
 {
-    /// Kerberos is not the first mechanism of the initiator, so the mechanism list is protected by MICs both ways.
     GSSKerberosInitiator initiator(kdc.issue(), GSSFlag::MUTUAL | GSSFlag::SEQUENCE);
     auto acceptor = makeAcceptor();
     const String mech_types = mechTypeList({NTLM_OID, ASN1::ObjectIdentifier::KERBEROS_5});
@@ -420,7 +415,6 @@ TEST_F(KerberosNegotiate, SPNEGOWrongMechanismListMIC)
     const Reply second = decodeReply(acceptor->processToken(negTokenResp(initiator.step(""), {})));
     ASSERT_TRUE(second.response_token);
     initiator.step(*second.response_token);
-    /// A MIC over another list: a downgrade attempt.
     EXPECT_ANY_THROW(acceptor->processToken(negTokenResp({}, initiator.getMIC(mechTypeList({ASN1::ObjectIdentifier::KERBEROS_5})))));
     EXPECT_FALSE(acceptor->isEstablished());
     EXPECT_ANY_THROW(acceptor->processToken(negTokenResp({}, initiator.getMIC(mech_types))));
@@ -461,18 +455,15 @@ TEST_F(KerberosNegotiate, TicketTransitedRealms)
         };
     };
 
-    /// A path that no KDC has checked is refused, as we do not evaluate it.
     const Credential unchecked = kdc.issue(with_path(0));
     EXPECT_KERBEROS_ERROR(makeAcceptor()->processToken(GSSKerberosInitiator(unchecked, 0).step("")), "transited");
 
-    /// A path checked by the KDC (`TRANSITED-POLICY-CHECKED`) is accepted, as MIT does.
     const Credential checked = kdc.issue(with_path(TRANSITED_POLICY_CHECKED));
     auto acceptor = makeAcceptor();
     acceptor->processToken(GSSKerberosInitiator(checked, 0).step(""));
     ASSERT_TRUE(acceptor->isEstablished());
     EXPECT_EQ(acceptor->getClientPrincipal().toString(), "bob@FAR.REALM");
 
-    /// A direct cross-realm trust has an empty path.
     const Credential direct = kdc.issue([](EncTicketPart & part) { part.client = PrincipalName::parse("carol@NEAR.REALM"); });
     acceptor = makeAcceptor();
     acceptor->processToken(GSSKerberosInitiator(direct, 0).step(""));
@@ -482,7 +473,6 @@ TEST_F(KerberosNegotiate, TicketTransitedRealms)
 
 TEST_F(KerberosNegotiate, TicketAuthorizationData)
 {
-    /// A PAC (type 128) wrapped in `AD-IF-RELEVANT`, as Active Directory sends it, may be ignored.
     ASN1::Writer wrapped;
     wrapped.writeSequence([](ASN1::Writer & elements)
     {
@@ -502,7 +492,6 @@ TEST_F(KerberosNegotiate, TicketAuthorizationData)
     acceptor->processToken(GSSKerberosInitiator(ignorable, 0).step(""));
     EXPECT_TRUE(acceptor->isEstablished());
 
-    /// Any other top-level element is critical.
     for (Int32 type : {128, AuthorizationDataType::KDC_ISSUED})
     {
         SCOPED_TRACE(type);

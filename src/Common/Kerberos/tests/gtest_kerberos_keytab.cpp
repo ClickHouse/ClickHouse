@@ -206,7 +206,6 @@ TEST(KerberosKeytab, HolesAndEmptyKeytab)
 
 TEST(KerberosKeytab, EntryShorterThanItsRecord)
 {
-    /// An entry that replaced a larger hole is followed by zero fill; the zero 32-bit key version changes nothing.
     String entry = makeEntry("EXAMPLE.COM", {"a"}, 5, 18, String(32, 'x')) + String(9, '\0');
     Keytab keytab = Keytab::parse(keytabOf({record(entry), record(makeEntry("EXAMPLE.COM", {"b"}, 6, 18, String(32, 'y')))}));
     ASSERT_EQ(keytab.getEntries().size(), 2u);
@@ -219,12 +218,10 @@ TEST(KerberosKeytab, FullKeyVersionOverrides)
     Keytab keytab = Keytab::parse(keytabOf({record(makeEntry("EXAMPLE.COM", {"a"}, 44, 18, String(32, 'x'), 300))}));
     EXPECT_EQ(keytab.getEntries().at(0).kvno, 300u);
 
-    /// A request for the version 300 finds it, a request for 44 does not, as the version is 300.
     PrincipalName principal = PrincipalName::parse("a@EXAMPLE.COM");
     EXPECT_EQ(keytab.findKeys(principal, 0, 300).size(), 1u);
     EXPECT_TRUE(keytab.findKeys(principal, 0, 44).empty());
 
-    /// The truncated 8-bit version of a long key version is accepted when no exact match exists.
     Keytab truncated = Keytab::parse(keytabOf({record(makeEntry("EXAMPLE.COM", {"a"}, 44, 18, String(32, 'x')))}));
     EXPECT_EQ(truncated.findKeys(principal, 0, 300).size(), 1u);
 }
@@ -259,7 +256,6 @@ TEST(KerberosKeytab, MalformedRecords)
 {
     String valid = makeEntry("EXAMPLE.COM", {"a"}, 1, 18, String(32, 'x'));
 
-    /// Length beyond the file.
     String too_long;
     put32(too_long, 1000);
     EXPECT_THROW(Keytab::parse(keytabOf({too_long + valid})), Exception);
@@ -267,7 +263,6 @@ TEST(KerberosKeytab, MalformedRecords)
     put32(huge, INT_MAX);
     EXPECT_THROW(Keytab::parse(keytabOf({huge + valid})), Exception);
 
-    /// Negative lengths beyond the file and the minimal one.
     String negative;
     put32(negative, static_cast<UInt32>(-1000));
     EXPECT_THROW(Keytab::parse(keytabOf({negative + valid})), Exception);
@@ -275,15 +270,12 @@ TEST(KerberosKeytab, MalformedRecords)
     put32(minimal, static_cast<UInt32>(INT_MIN));
     EXPECT_THROW(Keytab::parse(keytabOf({minimal + valid})), Exception);
 
-    /// A partial length at the end.
     EXPECT_THROW(Keytab::parse(keytabOf({record(valid), String("\x00\x00", 2)})), Exception);
 
-    /// The record is shorter than its content: the content must not be read from the next record.
     String cut = record(valid);
     cut[3] = static_cast<char>(valid.size() - 5);
     EXPECT_THROW(Keytab::parse(keytabOf({cut, record(valid)})), Exception);
 
-    /// A component count that does not fit the record.
     String many;
     put16(many, 65535);
     many += valid.substr(2);
@@ -293,7 +285,6 @@ TEST(KerberosKeytab, MalformedRecords)
     no_components[1] = 0;
     EXPECT_THROW(Keytab::parse(keytabOf({record(no_components)})), Exception);
 
-    /// A key longer than the record, and an empty key.
     String long_key = makeEntry("EXAMPLE.COM", {"a"}, 1, 18, String(32, 'x'));
     long_key[long_key.size() - 33] = 0x7f;
     EXPECT_THROW(Keytab::parse(keytabOf({record(long_key)})), Exception);
@@ -313,7 +304,6 @@ TEST(KerberosKeytab, EveryTruncationIsSafe)
         try
         {
             Keytab keytab = Keytab::parse(std::string_view(prefix.get(), size));
-            /// A cut on a record boundary is a valid shorter keytab.
             EXPECT_LT(keytab.getEntries().size(), full) << size;
         }
         catch (const Exception &)
@@ -358,11 +348,10 @@ TEST(KerberosKeytab, LoadFromFile)
     ASSERT_EQ(::mkfifo(fifo.c_str(), 0600), 0);
     EXPECT_THROW(Keytab::loadFromFile(fifo), Exception);
 
-    /// A keytab readable by the group, as some setups have, is accepted: there is no mode check, as in MIT.
+    /// A keytab readable by the group, as some setups have, is accepted: there is no mode check, as in MIT krb5.
     ASSERT_EQ(::chmod(path.c_str(), 0640), 0);
     EXPECT_EQ(Keytab::loadFromFile(path).getEntries().size(), 5u);
 
-    /// A symbolic link is followed.
     fs::create_symlink(path, directory / "link.keytab");
     EXPECT_EQ(Keytab::loadFromFile((directory / "link.keytab").string()).getEntries().size(), 5u);
     try
@@ -378,8 +367,7 @@ TEST(KerberosKeytab, LoadFromFile)
     fs::remove_all(directory);
 }
 
-/// A writer such as `ktutil` that keeps the exclusive lock makes the read fail at the deadline instead of blocking the
-/// thread; a reader with a shared lock does not stop us, as in MIT.
+/// A writer such as `ktutil` that keeps the exclusive lock makes the read fail at the deadline; a shared lock does not.
 TEST(KerberosKeytab, LockWaitEndsAtTheDeadline)
 {
     if (!hasOpenFileDescriptionLocks())
@@ -396,7 +384,7 @@ TEST(KerberosKeytab, LockWaitEndsAtTheDeadline)
     SCOPE_EXIT({ setFileLockTimeoutForTesting(DEFAULT_FILE_LOCK_TIMEOUT); });
 
     {
-        /// Another open file description, so its lock conflicts with ours as the lock of another process would.
+        /// Another open file description, so its lock conflicts as the lock of another process would.
         const int holder = ::open(path.c_str(), O_RDWR | O_CLOEXEC);
         ASSERT_GE(holder, 0);
         SCOPE_EXIT({ ::close(holder); });
@@ -423,7 +411,6 @@ TEST(KerberosKeytab, LockWaitEndsAtTheDeadline)
         lockWholeFile(reader, F_RDLCK, path, "keytab file");
         EXPECT_EQ(Keytab::loadFromFile(path).getEntries().size(), 5u);
     }
-    /// The lock is released with its descriptor.
     EXPECT_EQ(Keytab::loadFromFile(path).getEntries().size(), 5u);
     fs::remove_all(directory);
 }
@@ -445,8 +432,6 @@ TEST(KerberosKeytab, KeyVersionMatchOrder)
     String wildcard = record(makeEntry("EXAMPLE.COM", {"a"}, 0, 18, String(32, 'w')));
     String other = record(makeEntry("EXAMPLE.COM", {"a"}, 9, 18, String(32, 'o')));
 
-    /// An exact match wins over a truncated one, which wins over the version 0, in any order of the entries.
-    /// The pointers are valid while the keytab lives.
     for (const auto & entries : {std::vector{wildcard, truncated, exact, other}, std::vector{exact, truncated, wildcard}})
     {
         Keytab keytab = Keytab::parse(keytabOf(entries));
@@ -467,10 +452,8 @@ TEST(KerberosKeytab, KeyVersionMatchOrder)
     EXPECT_EQ(keys[0]->key.value, String(32, 'w'));
     EXPECT_TRUE(Keytab::parse(keytabOf({other})).findKeys(principal, 0, 300).empty());
 
-    /// Without a requested version every entry matches.
     EXPECT_EQ(Keytab::parse(keytabOf({wildcard, truncated, exact, other})).findKeys(principal).size(), 4u);
 
-    /// `findAllKeys` returns every kind of match, the best kind first; truncated matches are not ignored.
     Keytab every_kind = Keytab::parse(keytabOf({wildcard, truncated, exact, other}));
     auto all = every_kind.findAllKeys(0, 300);
     ASSERT_EQ(all.size(), 3u);
@@ -485,7 +468,6 @@ TEST(KerberosKeytab, DistinctPrincipalsAndTypes)
     for (size_t i = 0; i < 2000; ++i)
     {
         records.push_back(record(makeEntry("EXAMPLE.COM", {"p" + std::to_string(i % 100)}, 1, static_cast<Int16>(17 + i % 2), String(16, 'x'))));
-        /// The same components in another realm, and a split that gives the same concatenation, are other principals.
         records.push_back(record(makeEntry("EXAMPLE.CO", {"Mp" + std::to_string(i % 100)}, 1, 23, String(16, 'x'))));
     }
     Keytab keytab = Keytab::parse(keytabOf(records));

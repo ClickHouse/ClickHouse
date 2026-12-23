@@ -37,7 +37,6 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size)
         const KeytabEntry & entry = keytab->getEntries()[i];
         for (const KeytabEntry * found : keytab->findKeys(entry.principal, entry.key.type, entry.kvno))
         {
-            /// Type 0 means any type.
             if (entry.key.type != 0 && found->key.type != entry.key.type)
                 abort();
         }

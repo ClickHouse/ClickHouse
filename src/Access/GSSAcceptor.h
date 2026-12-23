@@ -32,7 +32,7 @@ public:
     /// The `kerberos` section of the server configuration.
     struct Params
     {
-        /// The service principal that clients must use, see `GSSAcceptor.cpp`. Empty: any principal of the keytab.
+        /// The service principal that clients must use. Empty: any principal of the keytab.
         String principal;
         /// If not empty, only clients of this realm are accepted.
         String realm;

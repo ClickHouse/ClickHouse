@@ -50,10 +50,10 @@ namespace
 
 constexpr size_t MAX_CACHE_SIZE = 16 * 1024 * 1024;
 
-/// Real principals have a few components; the bound keeps a small file from expanding into many strings.
+/// Bounds against a small file that expands into many strings.
 constexpr UInt32 MAX_PRINCIPAL_COMPONENTS = 256;
 
-/// Entries of one cache, configuration entries included. Real caches hold a few dozen.
+/// Bound on the entries of one cache, configuration entries included.
 constexpr size_t MAX_CACHE_ENTRIES = 65536;
 
 constexpr std::string_view CONFIGURATION_REALM = "X-CACHECONF:";
@@ -66,7 +66,6 @@ public:
     size_t remaining() const { return data.size() - position; }
     bool atEnd() const { return position == data.size(); }
     size_t getPosition() const { return position; }
-    /// The bytes read since the position `begin`.
     std::string_view readSince(size_t begin) const { return data.substr(begin, position - begin); }
 
     UInt8 readUInt8()
@@ -91,7 +90,7 @@ public:
         return value;
     }
 
-    /// Length (32 bits) and the bytes, the length checked against what remains before anything is allocated.
+    /// Length (32 bits) and bytes; the length is checked before anything is allocated.
     String readData()
     {
         UInt32 size = readUInt32();
@@ -163,7 +162,7 @@ bool readCredential(Reader & reader, UInt16 version, Credential & credential)
     credential.is_user_to_user = credential.cache_is_skey != 0;
     credential.ticket_flags = reader.readUInt32();
 
-    /// Addresses: count, then type (16 bits) and data for each. Every address takes at least 6 bytes.
+    /// Addresses: count, then type (16 bits) and data. Each takes at least 6 bytes.
     const size_t unused_fields_begin = reader.getPosition();
     UInt32 address_count = reader.readUInt32();
     if (static_cast<UInt64>(address_count) * 6 > reader.remaining())
@@ -183,13 +182,12 @@ bool readCredential(Reader & reader, UInt16 version, Credential & credential)
         reader.skip(2);
         reader.skipData();
     }
-    /// Not used, but written back as they were. Both counts zero, the common case, is written so without the copy.
+    /// Not used, written back as they were.
     if (address_count || authdata_count)
         credential.cache_addresses_and_authorization_data = reader.readSince(unused_fields_begin);
     credential.has_authorization_data = authdata_count != 0;
 
     credential.ticket = reader.readData();
-    /// The second ticket is not used either.
     credential.cache_second_ticket = reader.readData();
 
     return credential.server.realm != CONFIGURATION_REALM;
@@ -220,7 +218,6 @@ void writeData(String & out, std::string_view data)
 void writePrincipal(String & out, const PrincipalName & principal)
 {
     writeUInt32(out, static_cast<UInt32>(principal.type));
-    /// The reader refuses more.
     if (principal.components.size() > MAX_PRINCIPAL_COMPONENTS)
         throw Exception(ErrorCodes::INCORRECT_DATA, "Too many principal components: {}", principal.components.size());
     writeUInt32(out, static_cast<UInt32>(principal.components.size()));
@@ -236,7 +233,8 @@ void writeTime(String & out, Int64 seconds)
     writeUInt32(out, static_cast<UInt32>(seconds));
 }
 
-/// One credential in the layout of the format `version`, 3 or 4: the version 3 writes the key type twice, as MIT does.
+/// One credential in the layout of the format `version`, 3 or 4: version 3 writes the key type twice, as MIT krb5
+/// does.
 void writeCredential(String & out, const Credential & credential, UInt8 version = 4)
 {
     writePrincipal(out, credential.client);
@@ -254,7 +252,6 @@ void writeCredential(String & out, const Credential & credential, UInt8 version 
     else
         out.push_back(static_cast<char>(credential.cache_is_skey ? credential.cache_is_skey : 1));
     writeUInt32(out, credential.ticket_flags);
-    /// The addresses and the authorization data as they were read, else none.
     if (credential.cache_addresses_and_authorization_data.empty())
     {
         writeUInt32(out, 0);
@@ -266,13 +263,11 @@ void writeCredential(String & out, const Credential & credential, UInt8 version 
     writeData(out, credential.cache_second_ticket);
 }
 
-/// What an update that is not an initialization means.
 enum class UpdateKind
 {
-    /// An initialization, or a store of the credentials that the update added, appended as MIT `krb5_cc_store_cred`
-    /// does. Removals and replacements made by the update take effect only at an initialization.
+    /// An initialization, or a store of the credentials that the update added (`krb5_cc_store_cred` of MIT krb5).
     INITIALIZE_OR_STORE,
-    /// The contents as the update set them, always as an initialization: the caller gave the whole cache.
+    /// The contents as the update set them, as an initialization.
     REPLACE,
 };
 
@@ -284,7 +279,6 @@ public:
     {
         if (!contents)
             return;
-        /// Reserved, so that the views of `index` stay valid.
         credentials.reserve(contents->credentials.size());
         index.reserve(contents->credentials.size());
         for (const auto & credential : contents->credentials)
@@ -313,14 +307,11 @@ public:
 
 private:
     VectorWithMemoryTracking<String> credentials;
-    /// The same bytes, so that a lookup does not scan a cache of 65536 entries for each of its entries.
     UnorderedSetWithMemoryTracking<std::string_view> index;
 };
 
-/// Whether writing `contents` over `old_contents` initializes the cache, as `krb5_cc_initialize` of MIT does for `kinit`,
-/// a keytab login and a renewal: there was no cache, the default principal changes, or a ticket granting ticket of the
-/// home realm of the default principal is stored that the cache did not have. Anything else, such as a new service
-/// ticket, is a store into the existing cache, as `krb5_cc_store_cred` of MIT does.
+/// Whether writing `contents` over `old_contents` is an initialization (`krb5_cc_initialize` of MIT krb5) and not a
+/// store (`krb5_cc_store_cred`). See `updateCredentialCache`.
 bool isInitialization(
     const std::optional<CredentialCacheContents> & old_contents, const SerializedCredentials & old_credentials,
     const CredentialCacheContents & contents)
@@ -336,19 +327,15 @@ bool isInitialization(
     });
 }
 
-/// How the result of an update is written.
 struct PreparedUpdate
 {
     bool initialization = false;
-    /// For a store: the credentials to append, those of the update that the old cache does not have byte for byte.
+    /// For a store: the credentials to append.
     VectorWithMemoryTracking<Credential> appended;
 };
 
-/// Decides between an initialization and a store. Nothing of the old cache survives an initialization, as in MIT,
-/// where the new cache holds only the credentials and configuration entries stored after `krb5_cc_initialize`: the old
-/// credentials (also those of other services, which the next request gets from the KDC again), configuration entries
-/// and header fields are dropped from `contents`. A store keeps every old entry, and duplicates of a name too: the
-/// selection of a ticket prefers the one issued later.
+/// Decides between an initialization and a store. An initialization keeps nothing of the old cache but what the
+/// update added, as in MIT krb5; a store keeps every old entry.
 PreparedUpdate prepareUpdate(
     const std::optional<CredentialCacheContents> & old_contents, CredentialCacheContents & contents, UpdateKind kind)
 {
@@ -410,8 +397,7 @@ struct InMemoryCache
 
 struct InMemoryStore
 {
-    /// Only for the lookup: a cache, once created, stays for the life of the process (the names come from the
-    /// configuration and the configured principals).
+    /// Only for the lookup: a cache stays for the life of the process.
     std::mutex mutex;
     UnorderedMapWithMemoryTracking<String, std::shared_ptr<InMemoryCache>> caches;
 };
@@ -438,13 +424,12 @@ void checkFileName(const String & path)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Credential cache file name contains a NUL byte");
 }
 
-/// Waits for the lock until the deadline; MIT takes the same locks: `kvno` appends to the file under an exclusive lock.
+/// Waits for the lock until the deadline; MIT krb5 takes the same locks (`kvno` appends under an exclusive lock).
 void lockFile(int fd, short type, const String & path, FileLockDeadline deadline)
 {
     lockWholeFile(fd, type, path, "credential cache file", deadline);
 }
 
-/// Closes the descriptor, which releases its lock.
 class FileDescriptor
 {
 public:
@@ -477,7 +462,7 @@ private:
 /// How many times a file replaced while waiting for its lock is opened again before giving up.
 constexpr size_t MAX_OPEN_ATTEMPTS = 100;
 
-/// Anybody can create files in `/tmp`, so a cache of another user would give them control over our identity.
+/// A cache of another user in `/tmp` would give them control over our identity.
 void checkOpenedFile(int fd, const String & path)
 {
     struct stat file_stat;
@@ -487,8 +472,8 @@ void checkOpenedFile(int fd, const String & path)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Credential cache {} is not a regular file", path);
     if (file_stat.st_uid != ::geteuid() && file_stat.st_uid != 0)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Credential cache {} is owned by the user {}, refusing to use it", path, file_stat.st_uid);
-    /// Others could put their tickets into it. Group or world readable caches are accepted, as in MIT. With an ACL the
-    /// group bits are its mask, so a named user or group that may write is refused too.
+    /// Others could put their tickets into it. Group or world readable is accepted, as in MIT krb5. With an ACL the
+    /// group bits are its mask.
     if ((file_stat.st_mode & (S_IWGRP | S_IWOTH)) != 0)
         throw Exception(
             ErrorCodes::BAD_ARGUMENTS,
@@ -497,8 +482,8 @@ void checkOpenedFile(int fd, const String & path)
             static_cast<UInt32>(file_stat.st_mode & 07777));
 }
 
-/// Whether the locked file is still the one at the path: `kinit` of MIT removes the file and creates a new one without
-/// waiting for our lock.
+/// Whether the locked file is still the one at the path: `kinit` of MIT krb5 replaces the file without waiting for
+/// our lock.
 bool isStillAtPath(int fd, const String & path)
 {
     struct stat opened;
@@ -514,8 +499,7 @@ bool isStillAtPath(int fd, const String & path)
     return opened.st_dev == current.st_dev && opened.st_ino == current.st_ino;
 }
 
-/// Reads the whole locked file. The size is taken after the lock, because a writer can change the file before it.
-/// The caller wipes the result.
+/// Reads the whole locked file; the size is taken after the lock. The caller wipes the result.
 String readLockedFile(int fd, const String & path)
 {
     struct stat file_stat;
@@ -548,12 +532,10 @@ String readLockedFile(int fd, const String & path)
     return content;
 }
 
-/// An empty file is the placeholder of a writer that died before it wrote the cache, or of a writer that crashed after it
-/// truncated the file for a rewrite: it is a missing cache, which `kerberosInit` creates again.
+/// An empty file is a missing cache: the placeholder of a writer that died or crashed during a rewrite.
 CredentialCacheContents parseWithEntryCount(std::string_view bytes, size_t & entry_count);
 
-/// `entry_count`: the entries of the file as the reader counts them, also the dropped configuration entries of the
-/// version 3, for the limit of an append.
+/// `entry_count`: the entries as the reader counts them, for the limit of an append.
 std::optional<CredentialCacheContents> parseFile(const String & content, const String & path, size_t * entry_count = nullptr)
 {
     if (content.empty())
@@ -576,22 +558,21 @@ std::optional<CredentialCacheContents> parseFile(const String & content, const S
 std::optional<CredentialCacheContents> loadFromFile(const String & name)
 {
     checkFileName(name);
-    /// Symbolic links are followed as in MIT, here explicitly, so that readers and writers lock the same path.
-    /// The owner and mode checks apply to the target.
+    /// Symbolic links are followed as in MIT krb5, explicitly, so that readers and writers lock the same path.
     const String path = resolveSymbolicLinks(name);
 
     /// Without open file description locks, a reader in another thread would replace or release the lock of a writer.
-    /// One deadline for all the waits of this read.
     const FileLockDeadline deadline = getFileLockDeadline();
     std::optional<InProcessFileLock> process_lock;
     if (!hasOpenFileDescriptionLocks())
         process_lock.emplace(path, deadline);
 
-    /// Writers, ours and MIT's, change the file in place under an exclusive lock, so the shared lock gives a whole file.
+    /// Writers, ours and those of MIT krb5, change the file in place under an exclusive lock, so the shared lock
+    /// gives a whole file.
     for (size_t attempt = 0; attempt < MAX_OPEN_ATTEMPTS; ++attempt)
     {
         /// Without `O_NONBLOCK` the open of a FIFO would wait for a writer; the file type is checked right after.
-        /// `O_NOFOLLOW`: the path was resolved above, a link that appeared since is an error.
+        /// `O_NOFOLLOW`: the path was resolved above.
         FileDescriptor file(::open(path.c_str(), O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC));
         if (file.get() < 0)
         {
@@ -632,9 +613,8 @@ bool writeAt(int fd, std::string_view data, size_t offset)
     return true;
 }
 
-/// Appends `tail` to the locked file of `old_size` bytes, as MIT `fcc_store` does, so that the file keeps its inode,
-/// owner, mode and ACL, and the old bytes are not touched. A crash in the middle leaves a partial last entry, which the
-/// reader refuses; if the write fails, the tail is cut off again.
+/// Appends `tail` to the locked file as `fcc_store` of MIT krb5 does, so that the inode, owner, mode and ACL stay. If
+/// the write fails, the tail is cut off again.
 void appendTail(int fd, const String & path, size_t old_size, std::string_view tail)
 {
     try
@@ -656,8 +636,7 @@ void appendTail(int fd, const String & path, size_t old_size, std::string_view t
     }
 }
 
-/// The directory of `path`, opened to sync its entries. A directory that can be searched but not read cannot be
-/// opened so, which is found before anything is changed.
+/// The directory of `path`, opened to sync its entries. It is opened first, so that a failure changes nothing.
 int openDirectoryOf(const String & path)
 {
     String directory = std::filesystem::path(path).parent_path().string();
@@ -676,14 +655,11 @@ void syncDirectory(int directory_fd, const String & path)
         ErrnoException::throwFromPath(ErrorCodes::CANNOT_FSYNC, path, "Cannot sync the directory of the credential cache {}", path);
 }
 
-/// The cache initialized for another principal, or in an existing empty file, is a new file with the mode `0600` and no
-/// ACL, renamed over the path
-/// while the old file is locked, as `kinit` of MIT makes a new file: readers that keep a descriptor of the old file do
-/// not see the new tickets. Returns false if the path no longer refers to the locked file, then nothing is changed.
+/// An initialization writes a new file with the mode `0600` and no ACL and renames it over the path while the old
+/// file is locked, as `kinit` of MIT krb5 does. Returns false if the path no longer refers to the locked file.
 bool replaceFile(int locked_fd, const String & path, std::string_view data)
 {
     FileDescriptor directory(openDirectoryOf(path));
-    /// A temporary file left by a crash is not reused: every attempt has a new name.
     const String temporary_path = path + ".tmp." + getRandomASCIIString(16);
     FileDescriptor file(::open(temporary_path.c_str(), O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600));
     if (file.get() < 0)
@@ -697,7 +673,7 @@ bool replaceFile(int locked_fd, const String & path, std::string_view data)
         }
     });
 
-    /// Against a umask such as `0277`, as MIT does.
+    /// Against a umask such as `0277`, as MIT krb5 does.
     if (::fchmod(file.get(), S_IRUSR | S_IWUSR) != 0)
         ErrnoException::throwFromPath(
             ErrorCodes::CANNOT_WRITE_TO_FILE_DESCRIPTOR, temporary_path, "Cannot set the mode of the file {}", temporary_path);
@@ -707,7 +683,7 @@ bool replaceFile(int locked_fd, const String & path, std::string_view data)
     if (::fsync(file.get()) != 0)
         ErrnoException::throwFromPath(ErrorCodes::CANNOT_FSYNC, temporary_path, "Cannot sync the file {}", temporary_path);
 
-    /// `kinit` of MIT does not wait for our lock. The check and the rename are not atomic, a window of a system call.
+    /// `kinit` of MIT krb5 does not wait for our lock, so the check and the rename are not atomic.
     if (!isStillAtPath(locked_fd, path))
         return false;
     if (::rename(temporary_path.c_str(), path.c_str()) != 0)
@@ -718,8 +694,8 @@ bool replaceFile(int locked_fd, const String & path, std::string_view data)
     return true;
 }
 
-/// Removes the placeholder this process created if it is still at the path. Errors are ignored: this runs while
-/// another exception propagates, and an empty file left behind is read as a missing cache by the next writer.
+/// Removes the placeholder this process created if it is still at the path. Errors are ignored: this runs during
+/// unwinding.
 void removePlaceholder(int fd, const String & path) noexcept
 {
     struct stat opened;
@@ -731,8 +707,8 @@ void removePlaceholder(int fd, const String & path) noexcept
     }
 }
 
-/// Creates an empty file with the mode `0600` at the path that is locked before anybody can open it: it is locked under
-/// a temporary name and then linked to the path. Returns -1 if the path exists by then.
+/// Creates an empty file with the mode `0600`, locked before anybody can open it: locked under a temporary name, then
+/// linked to the path. Returns -1 if the path exists by then.
 int createLockedPlaceholder(const String & path, FileLockDeadline deadline)
 {
     String temporary_path = path + ".lock." + getRandomASCIIString(16);
@@ -743,7 +719,7 @@ int createLockedPlaceholder(const String & path, FileLockDeadline deadline)
     FileDescriptor file(fd);
     SCOPE_EXIT({ [[maybe_unused]] int removed = ::unlink(temporary_path.c_str()); });
 
-    /// A umask such as `0277` would leave a file that the next writer cannot open, as MIT does.
+    /// Against a umask such as `0277`, as MIT krb5 does.
     if (::fchmod(file.get(), S_IRUSR | S_IWUSR) != 0)
         ErrnoException::throwFromPath(
             ErrorCodes::CANNOT_WRITE_TO_FILE_DESCRIPTOR, temporary_path, "Cannot set the mode of the file {}", temporary_path);
@@ -764,7 +740,6 @@ int createLockedPlaceholder(const String & path, FileLockDeadline deadline)
         removePlaceholder(file.get(), path);
         throw;
     }
-    /// The descriptor and its lock now belong to the caller.
     return file.release();
 }
 
@@ -787,9 +762,8 @@ void checkCacheLimits(size_t bytes, size_t entries)
             MAX_CACHE_ENTRIES);
 }
 
-/// Appends `credentials` to the locked file that holds `old_data` (`old_entry_count` entries), in the layout of its
-/// version, which `parseFile` accepted only for the versions 3 and 4 (the second byte). Returns false if there is
-/// nothing to append.
+/// Appends `credentials` to the locked file that holds `old_data`, in the layout of its version (3 or 4). Returns
+/// false if there is nothing to append.
 bool appendCredentials(
     int fd, const String & path, const String & old_data, size_t old_entry_count, const VectorWithMemoryTracking<Credential> & credentials)
 {
@@ -828,7 +802,7 @@ UpdateResult updateLockedFile(int fd, const String & path, bool created, const C
     {
         if (!appendCredentials(fd, path, old_data, old_entry_count, prepared.appended))
             return UpdateResult::NOTHING_WRITTEN;
-        /// `kinit` of MIT may have removed the file while we wrote it, then the update was lost.
+        /// `kinit` of MIT krb5 may have removed the file while we wrote it.
         return isStillAtPath(fd, path) ? UpdateResult::WRITTEN : UpdateResult::FILE_REPLACED;
     }
 
@@ -836,9 +810,8 @@ UpdateResult updateLockedFile(int fd, const String & path, bool created, const C
     SCOPE_EXIT(OPENSSL_cleanse(data.data(), data.size()));
     checkCacheLimits(data.size(), 0);
 
-    /// An initialization is a new file, readable only by its owner, as after MIT `kinit`: descriptors of the old file,
-    /// opened when its mode allowed it, never see the new tickets. Only the placeholder this call created is written
-    /// directly: nobody could open it before.
+    /// An initialization is a new file, readable only by its owner; only the placeholder this call created is written
+    /// directly.
     if (!created)
         return replaceFile(fd, path, data) ? UpdateResult::WRITTEN : UpdateResult::FILE_REPLACED;
     appendTail(fd, path, 0, data);
@@ -848,12 +821,11 @@ UpdateResult updateLockedFile(int fd, const String & path, bool created, const C
 void updateFile(const String & name, const CredentialCacheUpdate & update, UpdateKind kind)
 {
     checkFileName(name);
-    /// The lock, the read and the write refer to the target of a symbolic link, as in MIT.
+    /// As in MIT krb5, the lock, the read and the write refer to the target of a symbolic link.
     const String path = resolveSymbolicLinks(name);
 
-    /// The writers of this process wait here first, per cache. With open file description locks they would exclude
-    /// each other anyway, but a POSIX lock (macOS, FreeBSD) is owned by the process and does not exclude its threads.
-    /// One deadline for all the waits of this update.
+    /// The writers of this process wait here first: a POSIX lock (macOS, FreeBSD) does not exclude threads of one
+    /// process.
     const FileLockDeadline deadline = getFileLockDeadline();
     InProcessFileLock process_lock(path, deadline);
 
@@ -895,7 +867,6 @@ void updateFile(const String & name, const CredentialCacheUpdate & update, Updat
         }
         if (result == UpdateResult::FILE_REPLACED)
             continue;
-        /// A placeholder that got no contents is not left behind.
         if (created && result == UpdateResult::NOTHING_WRITTEN)
             removePlaceholder(file.get(), path);
         return;
@@ -913,7 +884,7 @@ bool appendToExistingFile(const String & name, const CredentialCacheAppend & sel
 
     for (size_t attempt = 0; attempt < MAX_OPEN_ATTEMPTS; ++attempt)
     {
-        /// A missing cache is not created and the path is not touched: `kinit` of MIT may publish a new cache there.
+        /// A missing cache is not created: `kinit` of MIT krb5 may publish a new one there.
         FileDescriptor file(::open(path.c_str(), O_RDWR | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC));
         if (file.get() < 0)
         {
@@ -1068,7 +1039,6 @@ CredentialCacheContents parseWithEntryCount(std::string_view bytes, size_t & ent
 
     contents.default_principal = readPrincipal(reader);
 
-    /// There is no count of credentials, they last until the end of the data.
     size_t entries = 0;
     for (; !reader.atEnd(); ++entries)
     {
@@ -1079,8 +1049,8 @@ CredentialCacheContents parseWithEntryCount(std::string_view bytes, size_t & ent
         if (readCredential(reader, version, credential))
             contents.credentials.push_back(std::move(credential));
         else if (version == 4)
-            /// A configuration entry is kept as it is, for MIT tools that share the cache. The version 3 entries
-            /// have another layout and are dropped, because the cache is written in the version 4.
+            /// Kept as they are, for MIT krb5 tools that share the cache. Version 3 entries have another layout and
+            /// are dropped.
             contents.configuration_entries.emplace_back(bytes.substr(begin, reader.getPosition() - begin));
     }
     entry_count = entries;
@@ -1097,7 +1067,6 @@ CredentialCacheContents parseCredentialCache(std::string_view bytes)
 
 String serializeCredentialCache(const CredentialCacheContents & contents)
 {
-    /// The reader refuses more.
     const size_t entries = contents.credentials.size() + contents.configuration_entries.size();
     if (entries > MAX_CACHE_ENTRIES)
         throw Exception(
@@ -1115,7 +1084,6 @@ String serializeCredentialCache(const CredentialCacheContents & contents)
     });
     out.push_back(5);
     out.push_back(4);
-    /// The header fields as they were read.
     writeUInt16(out, static_cast<UInt16>(contents.header_fields.size()));
     out.append(contents.header_fields);
     writePrincipal(out, contents.default_principal);
@@ -1136,8 +1104,7 @@ bool isKeytabLoginCacheName(std::string_view name)
 namespace
 {
 
-/// A name from a source that users or administrators set must not reach the private caches of keytab logins, so that
-/// a connection without a principal never uses the tickets of a login.
+/// A name from users or administrators must not reach the private caches of keytab logins.
 String checkUserFacingName(String name, std::string_view source, KeytabLoginCache keytab_login_cache)
 {
     if (isKeytabLoginCacheName(name) && keytab_login_cache == KeytabLoginCache::REFUSE)
@@ -1223,8 +1190,7 @@ bool appendToCredentialCache(const String & name, const CredentialCacheAppend & 
     VectorWithMemoryTracking<Credential> appended = select(*cache->contents);
     if (appended.empty())
         return false;
-    /// Nobody else reads a cache in memory and no format has to be kept, so it does not grow: expired tickets go, and
-    /// so do the entries of the same names that were not issued after the new ones.
+    /// Nobody else reads a cache in memory: expired tickets and entries not issued after the new ones are dropped.
     const Int64 now = currentTime().seconds;
     auto issued = [](const Credential & credential) { return credential.start_time ? credential.start_time : credential.auth_time; };
     auto & credentials = cache->contents->credentials;

@@ -47,9 +47,8 @@ struct Profile
     Int32 enctype;
     size_t key_size;
     Int32 checksum_type;
-    /// Also the size of the integrity tag of a ciphertext.
     size_t checksum_size;
-    /// RFC 8009 (encrypt then MAC, `KDF-HMAC-SHA2`) rather than RFC 3962 (MAC of the plaintext, `DK`).
+    /// RFC 8009 (encrypt then MAC) rather than RFC 3962 (MAC of the plaintext).
     bool is_rfc8009;
     const char * digest_name;
     size_t checksum_key_size;
@@ -170,7 +169,7 @@ void runCipher(CipherMode mode, bool encrypt, std::string_view key, const unsign
         throw Exception(ErrorCodes::OPENSSL_ERROR, "AES produced {} bytes instead of {}", output_size + final_size, size);
 }
 
-/// HMAC of the concatenation of `parts`, the full output of the digest.
+/// HMAC of the concatenation of `parts`.
 void hmac(const char * digest_name, std::string_view key, std::initializer_list<std::string_view> parts, SecretBuffer & output)
 {
     EVP_MAC_ptr mac(EVP_MAC_fetch(nullptr, "HMAC", nullptr), &EVP_MAC_free);
@@ -197,7 +196,7 @@ void hmac(const char * digest_name, std::string_view key, std::initializer_list<
     output.resize(output_size);
 }
 
-/// `usage` as four big-endian bytes followed by the purpose byte (RFC 3961, section 5.3, and RFC 8009, section 5).
+/// `usage` as four big-endian bytes followed by the purpose byte (RFC 3961 5.3, RFC 8009 5).
 std::array<char, 5> usageConstant(Int32 usage, UInt8 purpose)
 {
     std::array<char, 5> constant{};
@@ -206,7 +205,7 @@ std::array<char, 5> usageConstant(Int32 usage, UInt8 purpose)
     return constant;
 }
 
-/// `DK(key, constant)` of RFC 3961 with AES: `DR` iterates the encryption of the folded constant. `random-to-key` is the identity.
+/// `DK(key, constant)` of RFC 3961 with AES.
 void deriveRFC3961(std::string_view key, std::string_view constant, size_t output_size, SecretBuffer & output)
 {
     output.resize(output_size);
@@ -217,13 +216,12 @@ void deriveRFC3961(std::string_view key, std::string_view constant, size_t outpu
 
     for (size_t produced = 0; produced < output_size; produced += BLOCK_SIZE)
     {
-        /// The encryption of one block with a zero initial vector is the plain block cipher.
         runCipher(CipherMode::ECB, true, key, block.data(), BLOCK_SIZE, block.data());
         std::memcpy(output.data() + produced, block.data(), std::min(BLOCK_SIZE, output_size - produced));
     }
 }
 
-/// `KDF-HMAC-SHA2(key, label, k)` of RFC 8009, section 3: one round of the counter mode KDF of SP 800-108.
+/// `KDF-HMAC-SHA2(key, label, k)` of RFC 8009 3, one round of the counter mode KDF of SP 800-108.
 void deriveRFC8009(const char * digest_name, std::string_view key, std::string_view label, size_t output_size, SecretBuffer & output)
 {
     std::array<char, 4> counter{};
@@ -278,7 +276,7 @@ namespace CryptoInternal
 
 String nfold(std::string_view input, size_t output_size)
 {
-    /// Callers fold constants of 5 bytes to one block; the bounds keep `std::lcm` and the loop small.
+    /// The bounds keep `std::lcm` and the loop small.
     constexpr size_t max_nfold_size = 64;
     if (input.empty() || output_size == 0 || input.size() > max_nfold_size || output_size > max_nfold_size)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "n-fold of {} bytes to {} bytes is not supported", input.size(), output_size);
@@ -287,8 +285,6 @@ String nfold(std::string_view input, size_t output_size)
     const size_t input_bits = input_size * 8;
     const size_t total_size = std::lcm(input_size, output_size);
 
-    /// The input repeated to `total_size` bytes, copy number `k` rotated right by `13 * k` bits,
-    /// cut into pieces of `output_size` bytes that are added up with ones' complement addition.
     VectorWithMemoryTracking<UInt32> sums(output_size, 0);
     for (size_t position = 0; position < total_size; ++position)
     {
@@ -304,7 +300,7 @@ String nfold(std::string_view input, size_t output_size)
         sums[position % output_size] += byte;
     }
 
-    /// The carry out of the most significant byte is added to the least significant one.
+    /// Ones' complement addition: the carry out of the most significant byte goes to the least significant one.
     UInt32 carry = 0;
     do
     {
@@ -330,8 +326,7 @@ String deriveKey(const EncryptionKey & key, Int32 usage, UInt8 purpose)
     return String(derived.view());
 }
 
-/// CBC with ciphertext stealing, the variant that always swaps the last two blocks. With a zero padded last block
-/// the last block of CBC is the encryption of the stolen bytes, so plain CBC followed by a swap and a cut is enough.
+/// CBC with ciphertext stealing, the variant that always swaps the last two blocks: plain CBC, a swap and a cut.
 String encryptCTS(std::string_view key, std::string_view plaintext)
 {
     const size_t size = plaintext.size();
@@ -378,8 +373,7 @@ String decryptCTS(std::string_view key, std::string_view ciphertext)
     const size_t penultimate_offset = (blocks - 2) * BLOCK_SIZE;
     const size_t last_offset = (blocks - 1) * BLOCK_SIZE;
 
-    /// The full block before the cut one is the CBC encryption of the last plaintext block. Decrypted, it is the last
-    /// plaintext block, zero padded, xor the CBC block before it, whose tail was cut and is recovered from here.
+    /// Recovers the cut tail of the CBC block before the last one.
     std::array<unsigned char, BLOCK_SIZE> last_decrypted{};
     SCOPE_EXIT(OPENSSL_cleanse(last_decrypted.data(), last_decrypted.size()));
     runCipher(CipherMode::ECB, false, key, bytesOf(ciphertext) + penultimate_offset, BLOCK_SIZE, last_decrypted.data());
@@ -463,13 +457,11 @@ String encryptWithConfounder(const EncryptionKey & key, Int32 usage, std::string
     SecretBuffer tag;
     if (profile.is_rfc8009)
     {
-        /// Encrypt then MAC over the initial vector (always zero here) and the ciphertext.
         const std::array<char, BLOCK_SIZE> zero_iv{};
         hmac(profile.digest_name, integrity_key.view(), {{zero_iv.data(), zero_iv.size()}, result}, tag);
     }
     else
     {
-        /// MAC of the confounder and the plaintext.
         hmac(profile.digest_name, integrity_key.view(), {data}, tag);
     }
     tag.resize(profile.checksum_size);
@@ -511,12 +503,10 @@ String decrypt(const EncryptionKey & key, Int32 usage, std::string_view cipherte
             throwBadCiphertext();
     }
 
-    /// Initialized directly from the returned value, so no temporary with a copy of the plaintext is left behind.
     String data = CryptoInternal::decryptCTS(encryption_key.view(), encrypted);
     SCOPE_EXIT(wipe(data));
     if (!profile.is_rfc8009)
     {
-        /// The MAC covers the plaintext, so decrypt first, but release nothing before the check.
         hmac(profile.digest_name, integrity_key.view(), {data}, tag);
         if (CRYPTO_memcmp(tag.data(), expected_tag.data(), profile.checksum_size) != 0)
             throwBadCiphertext();

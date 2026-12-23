@@ -355,21 +355,18 @@ private:
 
 #if USE_SSL
 
-/// The service ticket for `service/broker_host` from the credential cache, as a GSS-API initiator gets it.
-/// The cache is the one of the keytab login of the principal (`kerberosInit`). There is no default cache.
+/// The service ticket for `service/broker_host` from the cache of the keytab login (`kerberosInit`).
 GSSAPITicket getServiceTicketFromCache(const SASLGSSAPIConfig & config, const String & broker_host)
 {
     const auto kerberos_config = Kerberos::Config::getCurrent();
-    /// `cache_name` is set only to the keytab login cache of the configured principal, never from the configuration.
+    /// `cache_name` is made by the code, never taken from the configuration.
     const String cache = Kerberos::resolveCredentialCacheName(
         config.cache_name, "`sasl_kerberos_keytab` and `sasl_kerberos_principal`", Kerberos::KeytabLoginCache::ALLOW);
-    /// The realm of the host comes from `kerberos_settings.domain_realm`; without a mapping the KDC of the client's
-    /// realm is asked and its referrals are followed.
+    /// The realm of the host comes from `kerberos_settings.domain_realm`.
     const Kerberos::PrincipalName service = Kerberos::makeHostBasedServicePrincipal(*kerberos_config, config.service_name, broker_host);
     std::optional<Kerberos::PrincipalName> client;
     if (!config.principal.empty())
     {
-        /// The default realm is needed only for a principal without one.
         client = Kerberos::parseConfiguredPrincipal(*kerberos_config, config.principal);
     }
     const Kerberos::KDCClient kdc_client(kerberos_config);
@@ -437,8 +434,7 @@ private:
         Done,
     };
 
-    /// Kerberos errors (`KERBEROS_ERROR`, `NETWORK_ERROR` of the KDC, cache files) become connection errors of the
-    /// broker that name the service; the errors of this class keep their kind.
+    /// Kerberos errors become connection errors of the broker that name the service.
     template <typename F>
     Bytes translateErrors(const char * action, F && function)
     {
@@ -478,7 +474,6 @@ private:
         if (server_response.empty())
             throw Exception(ErrorKind::Protocol, "Expected the GSSAPI security-layer offer, got an empty message");
 
-        /// The offer may be integrity protected only or also encrypted; both are fine.
         const String offer = context->unwrap(server_response).message;
 
         /// Byte 0: bitmask of offered layers (0x01 = none, 0x02 = integrity,
@@ -490,7 +485,7 @@ private:
                 ErrorKind::NotSupported,
                 "The broker requires a SASL security layer (integrity or confidentiality), which is not supported");
 
-        /// Choose no security layer, max message size 0, no authorization identity. Integrity protected, as MIT does.
+        /// Choose no security layer, max message size 0, no authorization identity. The message is integrity protected, as MIT krb5 does.
         Bytes choice = context->wrap(std::string_view("\x01\x00\x00\x00", 4), /* confidential = */ false);
         state = State::Done;
         return choice;
@@ -534,7 +529,7 @@ std::unique_ptr<SASLMechanism> createSCRAMMechanism(const SASLSCRAMConfig & conf
 std::unique_ptr<SASLMechanism> createSASLMechanism(const SASLConfig & config, [[maybe_unused]] const String & broker_host)
 {
     return std::visit(
-        /// The host name is used only by GSSAPI, which is absent from a build without SSL.
+        /// The host name is used only by GSSAPI.
         [&](const auto & mechanism_config) -> std::unique_ptr<SASLMechanism>
         {
             using T = std::decay_t<decltype(mechanism_config)>;

@@ -24,7 +24,7 @@
 
 #include <unistd.h>
 
-/// How cached service tickets are selected and new ones stored, compared with MIT `krb5_get_credentials`
+/// How cached service tickets are selected and new ones stored, compared with `krb5_get_credentials` of MIT krb5
 /// (`check_cache`, `k5_get_cached_cred`, `krb5_cc_retrieve_cred`), on synthetic caches and fake KDCs.
 
 using namespace DB;
@@ -210,7 +210,7 @@ protected:
 
 }
 
-/// MIT `check_cache` looks up the requested name `svc/host@` first, and `krb5_cc_retrieve_cred` tries
+/// `check_cache` of MIT krb5 looks up the requested name `svc/host@` first, and `krb5_cc_retrieve_cred` tries
 /// `svc/host@R0` only if nothing matched it, whatever was issued later.
 TEST_F(KerberosTicketSelectionTest, ReferralAliasIsSelectedBeforeTheTicketOfTheHomeRealm)
 {
@@ -223,7 +223,6 @@ TEST_F(KerberosTicketSelectionTest, ReferralAliasIsSelectedBeforeTheTicketOfTheH
     EXPECT_EQ(selected.ticket, alias.ticket);
     EXPECT_TRUE(home.requests.empty());
 
-    /// The same for the retry of a connection.
     auto retry = getServiceTicketForRetry(client(), cache_name, makeService(""), nullptr, {});
     EXPECT_EQ(retry.ticket.ticket, alias.ticket);
     EXPECT_FALSE(retry.new_tickets);
@@ -242,8 +241,8 @@ TEST_F(KerberosTicketSelectionTest, TicketOfTheHomeRealmIsTheFallbackForTheRefer
     EXPECT_TRUE(home.requests.empty());
 }
 
-/// MIT `construct_matching_creds` sets `KRB5_TC_MATCH_AUTHDATA` with the authorization data of the request, which we
-/// never have, so a cached ticket with authorization data is not selected, and does not stop a new ticket from being stored.
+/// `construct_matching_creds` of MIT krb5 sets `KRB5_TC_MATCH_AUTHDATA` with the authorization data of the request, which we
+/// never have, so a cached ticket with authorization data is not selected.
 TEST_F(KerberosTicketSelectionTest, TicketWithAuthorizationDataIsNotSelected)
 {
     Credential with_authorization_data = makeCachedTicket(makeService("R0"), 60);
@@ -255,12 +254,10 @@ TEST_F(KerberosTicketSelectionTest, TicketWithAuthorizationDataIsNotSelected)
     EXPECT_NE(first.ticket, with_authorization_data.ticket);
     EXPECT_EQ(home.requests.size(), 1);
 
-    /// The new ticket was stored although an entry of the same name with a later start time is there.
     Credential second = getServiceTicketUsingCache(client(), cache_name, makeService("R0"));
     EXPECT_EQ(second.ticket, first.ticket);
     EXPECT_EQ(home.requests.size(), 1);
 
-    /// Kept byte for byte.
     auto contents = loadCredentialCache(cache_name);
     size_t kept = 0;
     for (const auto & credential : contents->credentials)
@@ -286,7 +283,6 @@ TEST_F(KerberosTicketSelectionTest, PlainTicketIsSelectedOverOneWithAuthorizatio
     EXPECT_EQ(selected.ticket, plain.ticket);
     EXPECT_TRUE(home.requests.empty());
 
-    /// Addresses alone do not matter: MIT does not match them.
     Credential with_address = makeCachedTicket(makeService("R0"), -5);
     with_address.cache_addresses_and_authorization_data = String("\0\0\0\1" "\0\2" "\0\0\0\4" "\x7f\0\0\1" "\0\0\0\0", 18);
     appendToCache({with_address});
@@ -294,7 +290,7 @@ TEST_F(KerberosTicketSelectionTest, PlainTicketIsSelectedOverOneWithAuthorizatio
 }
 
 /// A new service ticket that the selection would refuse (here encrypted with a type that is not permitted) is an error,
-/// and neither it nor the cross-realm ticket granting ticket of the way is stored: the cache file stays byte for byte.
+/// and nothing is stored: the cache file stays byte for byte.
 TEST_F(KerberosTicketSelectionTest, RefusedNewTicketLeavesTheCacheUnchanged)
 {
     foreign.addServiceKey(makeService("R1"), generateRandomKey(AES128_SHA2));
@@ -315,7 +311,6 @@ TEST_F(KerberosTicketSelectionTest, RefusedNewTicketLeavesTheCacheUnchanged)
         EXPECT_EQ(readFile(cache_path), before) << "attempt " << attempt;
     }
 
-    /// The same for the retry of a connection, and for an explicit realm.
     EXPECT_THROW(getServiceTicketForRetry(client(), cache_name, makeService(""), nullptr, {}), Exception);
     EXPECT_THROW(getServiceTicketUsingCache(client(), cache_name, makeService("R1")), Exception);
     EXPECT_EQ(readFile(cache_path), before);
@@ -336,7 +331,7 @@ TEST_F(KerberosTicketSelectionTest, AcceptedNewTicketIsStoredOnce)
 }
 
 /// A KDC that answers one second after the request was sent starts the ticket at that second. With a clock skew of 0
-/// the new ticket is accepted, as the validation of the reply accepts it, by the normal acquisition and by the retry.
+/// the new ticket is accepted, as the validation of the reply accepts it.
 TEST_F(KerberosTicketSelectionTest, TicketStartedWhenTheKDCAnswersIsAccepted)
 {
     home.addServiceKey(makeService("R0"), generateRandomKey(AES256));
@@ -355,8 +350,7 @@ TEST_F(KerberosTicketSelectionTest, TicketStartedWhenTheKDCAnswersIsAccepted)
     before_home_reply = {};
 }
 
-/// A new ticket that ends while its store waits for the lock of the cache is not appended: the store fails, and the
-/// cache file stays byte for byte. The lock is held by this thread until the store has checked the ticket once.
+/// A new ticket that ends while its store waits for the lock of the cache is not appended: the store fails.
 TEST_F(KerberosTicketSelectionTest, TicketThatEndsWhileTheStoreWaitsForTheLockIsNotStored)
 {
     home.addServiceKey(makeService("R0"), generateRandomKey(AES256));
@@ -382,7 +376,6 @@ TEST_F(KerberosTicketSelectionTest, TicketThatEndsWhileTheStoreWaitsForTheLockIs
                 error = e.message();
             }
         });
-        /// The store read the clock for its first check and now waits for the lock.
         EXPECT_EQ(first_read.wait_for(std::chrono::seconds(10)), std::future_status::ready);
         clock.advance(3);
         lock.reset();

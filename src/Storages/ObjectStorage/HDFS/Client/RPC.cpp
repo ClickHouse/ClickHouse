@@ -313,7 +313,7 @@ private:
 class GSSAPIMechanism : public SaslMechanism
 {
 public:
-    /// `context` is from `createGSSAPIInitiator`, for the configured `expected_principal`, so Kerberos authenticates exactly it.
+    /// `context` is from `createGSSAPIInitiator`, for the configured principal of the server.
     explicit GSSAPIMechanism(std::unique_ptr<Kerberos::GSSKerberosInitiator> context)
         : client(std::move(context))
     {
@@ -381,10 +381,8 @@ RPCResponse parseRPCResponseFrame(std::string_view frame)
 class RPCClient::Connection
 {
 public:
-    /// `refused_tickets`: the service tickets that servers refused in the earlier attempts of this connection, which
-    /// are not presented again. `rejected_ticket` gets the service ticket that the server rejected: it answered the
-    /// ticket with an error before the client authenticated the server. Errors of the later steps do not concern the
-    /// ticket and do not set it.
+    /// `refused_tickets` are not presented again. `rejected_ticket` gets the ticket that the server answered with an
+    /// error before it was authenticated.
     Connection(
         const Poco::Net::SocketAddress & address_,
         const RPCClient & client_,
@@ -523,7 +521,6 @@ private:
 
     /// Returns the method of the authentication: `TOKEN`, `KERBEROS`, or `SIMPLE` if the server allows it.
     /// The same as `SaslRpcClient.saslConnect` in Hadoop.
-    /// The tickets are only used by Kerberos, which needs SSL.
     String authenticate([[maybe_unused]] const VectorWithMemoryTracking<String> & refused_tickets, [[maybe_unused]] String * rejected_ticket)
     {
         const bool has_token = client.token && !client.token->identifier.empty();
@@ -532,10 +529,9 @@ private:
         std::unique_ptr<SaslMechanism> mechanism;
         String chosen_method;
 #if USE_SSL
-        /// The mechanism and the ticket of the Kerberos authentication, once the ticket is presented.
         const GSSAPIMechanism * kerberos_mechanism = nullptr;
         String presented_ticket;
-        /// A new ticket for a retry is stored once the reply of the server authenticated it, not before.
+        /// A new ticket for a retry is stored only after the reply of the server authenticated it.
         std::function<void()> store_after_acceptance;
 #endif
         auto store_if_accepted = [&]
@@ -551,7 +547,7 @@ private:
             if (response.error)
             {
 #if USE_SSL
-                /// The server rejected the ticket only if it fails before its reply authenticated it to the client.
+                /// A failure after the server authenticated itself does not concern the ticket.
                 if (kerberos_mechanism && !kerberos_mechanism->isServerAuthenticated() && rejected_ticket)
                     *rejected_ticket = presented_ticket;
 #endif
@@ -564,7 +560,7 @@ private:
             {
                 case SaslState::Negotiate:
                 {
-                    /// A second negotiation would replace the mechanism that `kerberos_mechanism` and the presented ticket belong to.
+                    /// A second negotiation would replace the mechanism of `kerberos_mechanism`.
                     if (mechanism)
                         throw Exception(ErrorCodes::INCORRECT_DATA, "HDFS {} sent the SASL negotiation twice", client.getAddress());
                     /// The first method offered by the server that the client can use, the same as in Hadoop.
@@ -833,8 +829,7 @@ RPCClient::ConnectionPtr RPCClient::connect()
             continue;
         }
 
-        /// The service tickets that servers refused in this connection, also at another address: they are not presented
-        /// again here, but nothing else changes, because the refusal is not authenticated (see `Kerberos::getServiceTicketForRetry`).
+        /// The tickets that servers refused in this connection, also at another address (`Kerberos::getServiceTicketForRetry`).
         VectorWithMemoryTracking<String> refused_tickets;
         for (const auto & address : addresses)
         {
@@ -843,9 +838,6 @@ RPCClient::ConnectionPtr RPCClient::connect()
                 String rejected_ticket;
                 try
                 {
-                    /// A retry after a refused authentication does not use the ticket that was refused: the server may have
-                    /// refused it after a change of its key. A ticket that a concurrent retry got meanwhile, or a new one,
-                    /// is used instead.
                     return std::make_unique<Connection>(address, *this, refused_tickets, &rejected_ticket);
                 }
                 catch (const Exception & e)
@@ -857,9 +849,7 @@ RPCClient::ConnectionPtr RPCClient::connect()
                     if (authentication_error && credentials.use_kerberos && authentication_attempt < MAX_AUTHENTICATION_RETRIES)
                     {
                         LOG_DEBUG(log, "Authentication to HDFS {} failed, retrying: {}", getAddress(), e.message());
-                        /// A ticket the server answered with an error is skipped by the next attempt, which may ask the KDC
-                        /// for a new one. An attempt that failed before a server saw a ticket (the KDC cannot be reached,
-                        /// no ticket granting ticket) presents the cached tickets again.
+                        /// A failure before a server saw a ticket presents the cached tickets again.
                         if (!rejected_ticket.empty())
                             refused_tickets.push_back(std::move(rejected_ticket));
                         else

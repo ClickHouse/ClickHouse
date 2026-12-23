@@ -269,8 +269,7 @@ TEST(KafkaClientSASL, GSSAPISupportMatchesTheBuild)
     auto mechanism = createSASLMechanism(SASLConfig{DB::Kafka::SASLGSSAPIConfig{}}, "broker.test");
     EXPECT_STREQ(mechanism->name(), "GSSAPI");
     DB::Kafka::checkSASLMechanismSupported(SASLConfig{DB::Kafka::SASLGSSAPIConfig{}});
-    /// There is no KDC and no ticket in this credential cache, so the first
-    /// handshake step must fail with a Kafka exception.
+    /// There is no ticket in this cache.
     auto with_cache = createSASLMechanism(
         SASLConfig{DB::Kafka::SASLGSSAPIConfig{.service_name = "kafka", .principal = {}, .cache_name = "MEMORY:gtest_kafka_client_sasl_nothing"}},
         "broker.test");

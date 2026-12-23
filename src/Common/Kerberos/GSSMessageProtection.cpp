@@ -99,8 +99,8 @@ void GSSSequenceState::accept(UInt64 sequence_number)
     if (relative >= next)
     {
         const UInt64 gap = relative - next;
-        /// A distance of half the range or more is a number before `base`, not one far in the future. MIT takes it as the
-        /// future, and its `next` can then wrap to zero, which makes every number seen before look new again.
+        /// A distance of half the range or more is a number before `base`. MIT krb5 takes it as the future, where `next`
+        /// can wrap to zero and make every number seen before look new again.
         if (gap >= HALF_SEQUENCE_RANGE)
             throw Exception(
                 ErrorCodes::KERBEROS_ERROR,
@@ -170,7 +170,7 @@ void GSSMessageProtection::checkReceivedFlags(UInt8 flags) const
     /// Tokens from the peer: the initiator receives tokens sent by the acceptor and the reverse.
     if (static_cast<bool>(flags & FLAG_SENT_BY_ACCEPTOR) != is_initiator)
         throw Exception(ErrorCodes::KERBEROS_ERROR, "GSS-API token has the wrong direction: it was sent by this side of the context");
-    /// MIT falls back to the other key when the flag is missing; we refuse instead, every implementation sets it right.
+    /// MIT krb5 falls back to the other key when the flag is missing; we refuse instead, every implementation sets it right.
     const bool has_acceptor_subkey_flag = flags & FLAG_ACCEPTOR_SUBKEY;
     if (key_is_acceptor_subkey && !has_acceptor_subkey_flag)
         throw Exception(ErrorCodes::KERBEROS_ERROR, "GSS-API token is not protected with the acceptor subkey");
@@ -237,7 +237,7 @@ GSSMessageProtection::Unwrapped GSSMessageProtection::unwrap(std::string_view to
     if (flags & FLAG_SEALED)
     {
         String plaintext = decrypt(key, usage, payload);
-        /// The plaintext ends with `EC` filler bytes and a copy of the header. `RRC` is not compared, as MIT does.
+        /// The plaintext ends with `EC` filler bytes and a copy of the header. `RRC` is not compared, as MIT krb5 does.
         if (plaintext.size() < HEADER_SIZE + size_t(extra_count))
         {
             wipe(plaintext);

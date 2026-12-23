@@ -21,16 +21,16 @@ enum class EncryptionType : Int32
 
 bool isSupportedEncryptionType(Int32 type);
 
-/// All supported types, in the order of `DEFAULT` of MIT: 18, 17, 20, 19. The permitted types when nothing restricts them.
+/// All supported types, in the order of `DEFAULT` of MIT krb5: 18, 17, 20, 19. The permitted types when nothing restricts them.
 VectorWithMemoryTracking<Int32> supportedEncryptionTypes();
 
 /// Whether `type` is supported and in `permitted` (`kerberos_settings.permitted_encryption_types`).
 bool isPermittedEncryptionType(Int32 type, const VectorWithMemoryTracking<Int32> & permitted);
 
-/// The MIT name, also for the types we refuse; `etype N` for unknown ones.
+/// The MIT krb5 name, also for the types we refuse; `etype N` for unknown ones.
 String encryptionTypeName(Int32 type);
 
-/// Parses an MIT name or alias (`aes256-cts`, `aes256-cts-hmac-sha1-96`, `rc4-hmac`, ...). Returns 0 if unknown.
+/// Parses an MIT krb5 name or alias (`aes256-cts`, `aes256-cts-hmac-sha1-96`, `rc4-hmac`, ...). Returns 0 if unknown.
 Int32 encryptionTypeFromName(std::string_view name);
 
 /// Principal name types (RFC 4120, section 6.2).
@@ -108,18 +108,14 @@ struct Credential
     String ticket;
 
     /// `is_skey` of the `FILE:` cache: a user-to-user ticket encrypted in the session key of another ticket.
-    /// Such credentials are kept on rewrite but never returned by `CredentialCacheContents::findCredential`.
     bool is_user_to_user = false;
-    /// The `is_skey` byte as it was read, which MIT keeps as any nonzero value; written back while `is_user_to_user` is set.
+    /// The `is_skey` byte as it was read, which MIT krb5 keeps as any nonzero value; written back while `is_user_to_user` is set.
     UInt8 cache_is_skey = 0;
 
-    /// Fields of a `FILE:` cache entry that are not used, as they were read, so that a rewrite keeps them byte for byte:
-    /// the addresses and the authorization data, each with its count, and the second ticket with its length.
-    /// Empty for a credential that did not come from a cache file, which is written without them.
+    /// Unused fields of a `FILE:` cache entry as they were read, written back unchanged.
     String cache_addresses_and_authorization_data;
     String cache_second_ticket;
-    /// The cache entry has authorization data that its client asked for. We never ask for any, so such a service ticket
-    /// is never selected (MIT `KRB5_TC_MATCH_AUTHDATA` with the empty authorization data of the request).
+    /// Such a service ticket is never selected, as with `KRB5_TC_MATCH_AUTHDATA` of MIT krb5: we ask for no authorization data.
     bool has_authorization_data = false;
 };
 
@@ -132,9 +128,9 @@ struct Time
 /// The time all Kerberos code uses for clock skew and lifetime checks.
 Time currentTime();
 
-/// `currentTime`, but later than every result before it, as MIT makes the time of authenticators: when the clock gives the
-/// same or a slightly earlier time (less than a second), one microsecond after the last result. A larger step back is
-/// taken as it is. Two contexts with the same ticket then never accept each other's AP-REP, which echoes only the time.
+/// `currentTime`, but later than every result before it, as MIT krb5 does for authenticators: on the same or a slightly
+/// earlier clock time, one microsecond after the last result. Two contexts with the same ticket then never accept each
+/// other's AP-REP, which echoes only the time.
 Time uniqueCurrentTime();
 
 /// For tests: replaces the time source. An empty function restores the system clock. Resets `uniqueCurrentTime`.

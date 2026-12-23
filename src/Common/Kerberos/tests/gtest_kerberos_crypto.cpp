@@ -55,7 +55,7 @@ String expectKerberosError(const std::function<void()> & function)
 
 }
 
-/// RFC 3961, appendix A.1, and `t_nfold.c` of MIT.
+/// RFC 3961, appendix A.1, and `t_nfold.c` of MIT krb5.
 TEST(KerberosCrypto, NFold)
 {
     struct Vector
@@ -112,10 +112,8 @@ TEST(KerberosCrypto, CiphertextStealing)
         EXPECT_EQ(CryptoInternal::decryptCTS(key, ciphertext), plaintext) << vector.size;
     }
 
-    /// A single block is plain CBC, which is the first block of the longer vectors.
     EXPECT_EQ(hex(CryptoInternal::encryptCTS(key, input.substr(0, 16))), "97687268D6ECCCC0C07B25E25ECFE584");
 
-    /// Every length from one block to five, with both key sizes.
     const String key256 = "chicken teriyaki chicken teriyak";
     for (size_t size = 16; size <= 80; ++size)
     {
@@ -128,7 +126,7 @@ TEST(KerberosCrypto, CiphertextStealing)
     }
 }
 
-/// `t_derive.c` of MIT and RFC 8009, appendix A (`Kc`, `Ke`, `Ki` for usage 2).
+/// `t_derive.c` of MIT krb5 and RFC 8009, appendix A (`Kc`, `Ke`, `Ki` for usage 2).
 TEST(KerberosCrypto, DeriveKey)
 {
     struct Vector
@@ -178,7 +176,7 @@ struct EncryptionVector
     std::string_view ciphertext;
 };
 
-/// `t_decrypt.c` of MIT; the vectors of 19 and 20 are those of RFC 8009, appendix A.
+/// `t_decrypt.c` of MIT krb5; the vectors of 19 and 20 are those of RFC 8009, appendix A.
 const EncryptionVector encryption_vectors[] = {
     {17, 0, "", "5A5C0F0BA54F3828B2195E66CA24A289", "49FF8E11C173D9583A3254FBE7B1F1DF36C538E8416784A1672E6676"},
     {17, 1, "31", "98450E3F3BAA13F5C99BEB936981B06F", "F86742F537B35DC2174A4DBAA920FAF9042090B065E1EBB1CAD9A65394"},
@@ -216,9 +214,7 @@ const EncryptionVector encryption_vectors[] = {
      "40013E2DF58E8751957D2878BCD2D6FE101CCFD556CB1EAE79DB3C3EE86429F2B2A602AC86FEF6ECB647D6295FAE077A1FEB517508D2C16B4192E01F62"},
 };
 
-/// Ciphertexts made by `krb5_c_encrypt` of the installed MIT krb5 1.19.2 (`libk5crypto`), each one decrypted back by
-/// `krb5_c_decrypt` there. They cover the plaintext sizes missing in `t_decrypt.c`: exactly one block (16), one block
-/// and one byte (17), two blocks (32) for the SHA-1 types, and one byte and two blocks for the SHA-2 types.
+/// Ciphertexts made by `krb5_c_encrypt` of MIT krb5 1.19.2 for the plaintext sizes missing in `t_decrypt.c`.
 const EncryptionVector mit_generated_vectors[] = {
     {17, 7, "01060B10151A1F24292E33383D42474C", "8B7F2A5B9C1D4E6F00112233445566A7",
      "AD4319F3C981BC56F8D2701CB4F6559E41C85E297FAE74C4B8995ACEAE6056676D8727E9229B00DDD2E33EEA"},
@@ -256,7 +252,6 @@ void checkKnownAnswer(const EncryptionVector & vector)
     const String confounder = CryptoInternal::decryptCTS(encryption_key, encrypted).substr(0, 16);
     EXPECT_EQ(hex(encryptWithConfounder(key, vector.usage, unhex(vector.plaintext), confounder)), vector.ciphertext);
 
-    /// Another key usage does not decrypt.
     expectKerberosError([&] { decrypt(key, vector.usage + 1, ciphertext); });
 }
 
@@ -284,7 +279,6 @@ TEST(KerberosCrypto, KnownAnswerNegativeCases)
         const String reference_message = expectKerberosError([&] { decrypt(key, vector.usage, ""); });
         const size_t checksum_offset = ciphertext.size() - checksumSize(vector.type);
 
-        /// Flip one bit in the encrypted part: first byte, middle and last byte before the HMAC.
         for (size_t position : {size_t(0), checksum_offset / 2, checksum_offset - 1})
         {
             String tampered = ciphertext;
@@ -292,7 +286,6 @@ TEST(KerberosCrypto, KnownAnswerNegativeCases)
             EXPECT_EQ(expectKerberosError([&] { decrypt(key, vector.usage, tampered); }), reference_message);
         }
 
-        /// Flip one bit in the HMAC: first and last byte.
         for (size_t position : {checksum_offset, ciphertext.size() - 1})
         {
             String tampered = ciphertext;
@@ -300,14 +293,12 @@ TEST(KerberosCrypto, KnownAnswerNegativeCases)
             EXPECT_EQ(expectKerberosError([&] { decrypt(key, vector.usage, tampered); }), reference_message);
         }
 
-        /// Shorter than the confounder plus the HMAC, and exactly that size with zeroes.
         const size_t overhead = encryptionOverhead(vector.type);
         EXPECT_EQ(expectKerberosError([&] { decrypt(key, vector.usage, std::string_view(ciphertext).substr(0, overhead - 1)); }),
                   reference_message);
         EXPECT_EQ(expectKerberosError([&] { decrypt(key, vector.usage, String(overhead - 1, '\0')); }), reference_message);
         expectKerberosError([&] { decrypt(key, vector.usage, String(overhead, '\0')); });
 
-        /// Wrong key usage and wrong key.
         EXPECT_EQ(expectKerberosError([&] { decrypt(key, vector.usage + 1, ciphertext); }), reference_message);
         EXPECT_EQ(expectKerberosError([&] { decrypt(key, vector.usage ^ 0x100, ciphertext); }), reference_message);
         String other_key_value = key.value;
@@ -347,7 +338,7 @@ TEST(KerberosCrypto, EncryptRFC8009)
     EXPECT_EQ(index, std::size(confounders));
 }
 
-/// `t_cksums.c` of MIT; the vectors of 19 and 20 are those of RFC 8009, appendix A.
+/// `t_cksums.c` of MIT krb5; the vectors of 19 and 20 are those of RFC 8009, appendix A.
 TEST(KerberosCrypto, ChecksumKnownAnswers)
 {
     struct Vector
@@ -416,7 +407,6 @@ TEST(KerberosCrypto, RoundTrip)
             const String ciphertext = encrypt(key, KeyUsage::AP_REQ_AUTHENTICATOR, plaintext);
             EXPECT_EQ(ciphertext.size(), ciphertextSize(type, size));
             EXPECT_EQ(decrypt(key, KeyUsage::AP_REQ_AUTHENTICATOR, ciphertext), plaintext) << type << " " << size;
-            /// The confounder is random.
             EXPECT_NE(encrypt(key, KeyUsage::AP_REQ_AUTHENTICATOR, plaintext), ciphertext);
 
             const String sum = checksum(key, KeyUsage::GSS_INITIATOR_SIGN, plaintext);
@@ -449,7 +439,6 @@ TEST(KerberosCrypto, TamperingIsDetected)
                 }
             }
 
-            /// Every truncation and an appended byte.
             for (size_t length = 0; length < ciphertext.size(); ++length)
             {
                 const std::string_view truncated = std::string_view(ciphertext).substr(0, length);
@@ -459,7 +448,6 @@ TEST(KerberosCrypto, TamperingIsDetected)
             expectKerberosError([&] { decrypt(key, KeyUsage::GSS_ACCEPTOR_SEAL, ciphertext + "x"); });
             expectKerberosError([&] { decrypt(key, KeyUsage::GSS_ACCEPTOR_SEAL, std::string_view(ciphertext).substr(1)); });
 
-            /// Another key of the same type.
             expectKerberosError([&] { decrypt(generateRandomKey(type), KeyUsage::GSS_ACCEPTOR_SEAL, ciphertext); });
 
             const String sum = checksum(key, KeyUsage::GSS_ACCEPTOR_SIGN, plaintext);
@@ -546,7 +534,6 @@ TEST(KerberosCrypto, MessageSizeLimit)
     {
         const EncryptionKey key = generateRandomKey(type);
         const size_t overhead = encryptionOverhead(type);
-        /// A ciphertext one byte over the limit is refused before anything is allocated for it.
         const String too_large(MAX_CRYPTO_MESSAGE_SIZE + overhead + 1, '\0');
         String message = expectKerberosError([&] { decrypt(key, KeyUsage::GSS_ACCEPTOR_SEAL, too_large); });
         EXPECT_NE(message.find("larger than the limit"), String::npos) << message;

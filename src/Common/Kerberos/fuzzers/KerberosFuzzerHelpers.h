@@ -18,12 +18,11 @@ namespace DB::ErrorCodes
     extern const int LOGICAL_ERROR;
 }
 
-/// Shared code of the Kerberos fuzzers: an input reader, the KDC side encoders that `Messages.h` does not have,
-/// and the check that tells an expected exception from a finding.
+/// Shared code of the Kerberos fuzzers: an input reader, KDC side encoders, and the check for expected exceptions.
 namespace DB::Kerberos::Fuzzing
 {
 
-/// The time every fuzzer runs at, so that results do not depend on the clock.
+/// The fixed time every fuzzer runs at.
 constexpr Int64 NOW = 1800000000;
 
 inline void fixTime()
@@ -36,7 +35,7 @@ inline void fixTime()
     (void)done;
 }
 
-/// Runs `function`; a `DB::Exception` other than `LOGICAL_ERROR` is an expected way to refuse bad input.
+/// A `DB::Exception` other than `LOGICAL_ERROR` is an expected refusal of bad input.
 template <typename Function>
 void runCatchingExpected(Function && function)
 {
@@ -46,13 +45,12 @@ void runCatchingExpected(Function && function)
     }
     catch (const DB::Exception & e)
     {
-        /// A bug, not a refusal of the input.
         if (e.code() == ErrorCodes::LOGICAL_ERROR)
             abort();
     }
 }
 
-/// Reads the input of a fuzzer as a sequence of values. Past the end it returns zeros and empty strings.
+/// Past the end it returns zeros and empty strings.
 class Input
 {
 public:
@@ -83,7 +81,6 @@ public:
         return (value << 16) | uint16();
     }
 
-    /// `size` bytes or what is left.
     std::string_view bytes(size_t size)
     {
         std::string_view result = data.substr(0, size);
@@ -91,10 +88,8 @@ public:
         return result;
     }
 
-    /// A string with a length prefix of one byte.
     String shortString() { return String(bytes(byte())); }
 
-    /// A string with a length prefix of two bytes.
     String string() { return String(bytes(uint16())); }
 
     std::string_view remaining()
@@ -310,7 +305,6 @@ inline String encodeETypeInfo2(const VectorWithMemoryTracking<Int32> & types)
     return writer.release();
 }
 
-/// What the fake KDC needs from a request: the nonce, the realm, the server and the requested encryption types.
 struct RequestSummary
 {
     Int32 message_type = 0;
@@ -320,7 +314,6 @@ struct RequestSummary
     std::optional<Int64> renew_till;
     UInt32 nonce = 0;
     VectorWithMemoryTracking<Int32> encryption_types;
-    /// The encryption type of the authenticator in `PA-TGS-REQ`, which is that of the session key of the ticket.
     std::optional<Int32> authenticator_type;
 };
 
@@ -341,7 +334,6 @@ inline PrincipalName readPrincipalName(ASN1::Reader & reader)
     return name;
 }
 
-/// Decodes a request that our client made, so it is well formed.
 inline RequestSummary decodeRequestSummary(std::string_view der)
 {
     RequestSummary result;
@@ -431,14 +423,13 @@ inline String makeKeytabBytes(const VectorWithMemoryTracking<std::pair<Principal
     return out;
 }
 
-/// One of the four supported encryption types.
 inline Int32 supportedType(UInt8 selector)
 {
     static constexpr Int32 types[] = {17, 18, 19, 20};
     return types[selector % 4];
 }
 
-/// A fixed key of the type, so that a corpus stays valid between runs.
+/// A fixed key, so that a corpus stays valid between runs.
 inline EncryptionKey fixedKey(Int32 type, char fill)
 {
     return EncryptionKey{type, String(type == 17 || type == 19 ? 16 : 32, fill)};

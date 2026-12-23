@@ -104,15 +104,13 @@ struct SASLOAuthBearerConfig
 
 /// GSSAPI/Kerberos (RFC 4752). Usable only in builds with SSL support.
 /// Obtaining the ticket is the caller's job (ClickHouse runs `kerberosInit`
-/// with the configured keytab/principal); the mechanism reads the cache of
-/// that login.
+/// with the configured keytab/principal); the mechanism reads the cache of that login.
 struct SASLGSSAPIConfig
 {
     /// The service part of the broker principal `<service>/<broker host>`
     /// (librdkafka's `sasl.kerberos.service.name`).
     String service_name = "kafka";
-    /// Client principal, which must be the default principal of the credential
-    /// cache; empty = any default principal of the cache.
+    /// Client principal, which must be the default principal of the cache; empty = any.
     String principal;
     /// The credential cache of the keytab login, required: there is no default cache.
     String cache_name = {};

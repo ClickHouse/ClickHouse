@@ -99,14 +99,12 @@ TEST(KerberosConfig, AllSettings)
     EXPECT_EQ(config->getKDCs("OTHER.COM"), (VectorWithMemoryTracking<HostAndPort>{{"10.0.0.1", 88}}));
     EXPECT_TRUE(config->getKDCs("example.com").empty());
 
-    /// The setting of the realm has priority.
     EXPECT_EQ(config->getTicketLifetime("EXAMPLE.COM"), 600);
     EXPECT_EQ(config->getTicketLifetime("OTHER.COM"), 3600);
     EXPECT_EQ(config->getTicketLifetime(), 3600);
     EXPECT_EQ(config->getRenewLifetime("EXAMPLE.COM"), 7200);
     EXPECT_EQ(config->getRenewLifetime("OTHER.COM"), 0);
 
-    /// Duplicates are dropped, aliases accepted, the defaults of the other lists are the permitted ones.
     EXPECT_EQ(config->getPermittedEncryptionTypes(), (VectorWithMemoryTracking<Int32>{18, 17}));
     EXPECT_EQ(config->getDefaultTicketEncryptionTypes(), (VectorWithMemoryTracking<Int32>{17}));
     EXPECT_EQ(config->getDefaultTGSEncryptionTypes(), (VectorWithMemoryTracking<Int32>{18, 17}));
@@ -210,25 +208,21 @@ TEST(KerberosConfig, ContainersGivenMoreThanOnce)
     expectError([] { makeKerberosConfig("<domain_realm><mapping><domain>a</domain><realm>R</realm><kdc>x</kdc></mapping></domain_realm>"); },
         "Unknown setting");
 
-    /// A nested `kerberos_settings` elsewhere is not the section, and a single section is accepted.
     EXPECT_EQ(configFromDocument("<clickhouse><kerberos_settings><clock_skew_seconds>7</clock_skew_seconds></kerberos_settings>"
                                  "<other><kerberos_settings/></other></clickhouse>")->getClockSkew(), 7);
 }
 
 TEST(KerberosConfig, TextInsteadOfContainers)
 {
-    /// A container given as a value would otherwise be read as empty, so a reload would drop every realm.
     expectError([] { configFromDocument("<clickhouse><kerberos_settings>R</kerberos_settings></clickhouse>"); },
         "must contain settings, not the text");
     expectError([] { makeKerberosConfig("<realms>kdc.example.com</realms>"); }, "must contain settings, not the text");
     expectError([] { makeKerberosConfig("<domain_realm>.example.com</domain_realm>"); }, "must contain settings, not the text");
-    /// Empty containers and blanks around elements are fine.
     EXPECT_TRUE(makeKerberosConfig("<realms/><domain_realm> </domain_realm>")->getKDCs("R").empty());
 }
 
 TEST(KerberosConfig, KDCOrderUnderAnOverride)
 {
-    /// The layer of the command line is enumerated before the file, but the KDCs keep the order of their indexes.
     Poco::XML::DOMParser parser;
     Poco::AutoPtr<Poco::XML::Document> document = parser.parseString(
         "<clickhouse><kerberos_settings><realms><realm><name>R</name><kdc>primary</kdc><kdc>old-backup</kdc>"
@@ -293,7 +287,6 @@ TEST(KerberosConfig, RealmForHost)
         "<mapping><domain>host.example.com</domain><realm>HOST</realm></mapping>"
         "<mapping><domain>.com</domain><realm>COM</realm></mapping>"
         "</domain_realm>");
-    /// The host first, then each suffix with and without the dot, in the order of MIT.
     EXPECT_EQ(config->getRealmForHost("HOST.Example.com."), "HOST");
     EXPECT_EQ(config->getRealmForHost("other.example.com"), "DOT.EXAMPLE");
     EXPECT_EQ(config->getRealmForHost("example.com"), "EXAMPLE");

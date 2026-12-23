@@ -14,7 +14,7 @@
 /// The KDC client with a fake transport: the replies of the KDC come from the input.
 /// The first byte selects the exchange: an initial ticket from a keytab, a renewal, or a service ticket with referrals.
 /// For each request the input then chooses a reply: raw bytes, a `KRB-ERROR`, a reply whose encrypted part has
-/// fuzzer-chosen plaintext, or a reply with fuzzer-chosen fields. The harness knows the keys, so the replies decrypt.
+/// fuzzer-chosen plaintext, or a reply with fuzzer-chosen fields.
 
 using namespace DB;
 using namespace DB::Kerberos;
@@ -27,7 +27,6 @@ constexpr UInt32 CLIENT_KEY_VERSION = 3;
 const char * const CONFIG = "<default_realm>TEST.REALM</default_realm><renew_lifetime_seconds>604800</renew_lifetime_seconds>"
     "<realms><realm><name>TEST.REALM</name><kdc>kdc.test.realm</kdc></realm></realms>";
 
-/// Realms of referrals and cross-realm paths.
 constexpr std::string_view REALMS[] = {"TEST.REALM", "A.REALM", "B.REALM", "C.REALM"};
 
 PrincipalName clientPrincipal()
@@ -63,7 +62,6 @@ std::shared_ptr<const Config> getConfig()
     return config;
 }
 
-/// A ticket the client does not look into: it cannot decrypt it.
 String opaqueTicket(const PrincipalName & server)
 {
     Ticket ticket;
@@ -87,7 +85,6 @@ PrincipalName readServer(Fuzzing::Input & input, const PrincipalName & requested
         case 1:
             return requested;
         case 2:
-            /// A ticket granting ticket of another realm: a referral or the next hop of a cross-realm path.
             return PrincipalName::ticketGrantingService(REALMS[input.byte() % std::size(REALMS)], realm);
         default:
         {
@@ -114,7 +111,6 @@ public:
         if (++exchanges > 10)
             abort();
 
-        /// The requests are ours, so they must decode.
         Fuzzing::RequestSummary summary;
         try
         {
@@ -141,8 +137,7 @@ public:
         }
 
         const Int32 key_type = summary.encryption_types[input.byte() % summary.encryption_types.size()];
-        /// TGS replies are encrypted in the session key of the ticket granting ticket. The harness gives every ticket
-        /// granting ticket the fixed key of its type, so the type of the authenticator tells the key.
+        /// TGS replies are encrypted in the session key of the ticket granting ticket, a fixed key of its type.
         const EncryptionKey key = is_as ? clientKey(key_type) : ticketGrantingTicketKey(*summary.authenticator_type);
 
         String plaintext;

@@ -31,25 +31,23 @@ namespace HDFS
 namespace
 {
 
-/// The security layers of RFC 4752, section 3.3: the bits of the first byte of the offer and of the selection.
+/// RFC 4752 3.3: the bit of the layer "none" in the offer and in the selection.
 constexpr UInt8 SECURITY_LAYER_NONE = 1;
 
-/// A principal of the configuration. Without a realm it is in the default realm, as `krb5_parse_name` does.
+/// Without a realm the principal is in the default realm, as `krb5_parse_name` of MIT krb5 does.
 Kerberos::PrincipalName parseClientPrincipal(const Kerberos::Config & config, const String & text)
 {
     return Kerberos::parseConfiguredPrincipal(config, text);
 }
 
-/// The configured principal of a namenode or datanode, in a concrete realm as MIT `krb5_parse_name` gives it: without
-/// `@` the default realm, which must be configured, and an empty realm after `@` is an error. An empty realm would make
-/// the KDC client follow referrals, so that any realm could answer for the server.
+/// The principal of a namenode or datanode, always in a concrete realm: an empty realm would let any realm answer for
+/// the server through referrals.
 Kerberos::PrincipalName parseServerPrincipal(const Kerberos::Config & config, const String & text)
 {
     return Kerberos::parseConfiguredPrincipal(config, text);
 }
 
-/// The login cache that `createHDFSClient` made, else `hadoop.security.kerberos.ticket.cache.path`. There is no default
-/// cache. Only the login cache may be a keytab login cache.
+/// The login cache that `createHDFSClient` made, else `hadoop.security.kerberos.ticket.cache.path`. There is no default cache.
 String resolveCacheName(const String & ticket_cache_path, bool is_login_cache)
 {
     return Kerberos::resolveCredentialCacheName(
@@ -90,14 +88,12 @@ String GSSAPIClient::evaluate(std::string_view challenge)
     if (!context->isComplete())
     {
         String response = context->step(challenge);
-        /// The server is authenticated by the mutual authentication of the context.
         if (context->isComplete() && !(context->getFlags() & Kerberos::GSSFlag::MUTUAL))
             throw Exception(ErrorCodes::KERBEROS_ERROR, "The Kerberos context with HDFS has no mutual authentication");
         return response;
     }
 
-    /// The last step: the server offers the security layers and the maximum size of a message,
-    /// and the client selects the layer "none", as only the `auth` quality of protection is supported.
+    /// The server offers the security layers; the client selects "none".
     if (challenge.empty())
         return {};
 
@@ -108,7 +104,6 @@ String GSSAPIClient::evaluate(std::string_view challenge)
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
             "The HDFS server requires a signed or encrypted connection (hadoop.rpc.protection), which is not supported");
 
-    /// The maximum size of a message that the client receives must be 0 without a security layer.
     const String selection{static_cast<char>(SECURITY_LAYER_NONE), '\0', '\0', '\0'};
     String response = context->wrap(selection, /* confidential= */ false);
     complete = true;
@@ -126,13 +121,12 @@ GSSAPIInitiator createGSSAPIInitiator(
 
     const Kerberos::PrincipalName target = parseServerPrincipal(*config, expected_principal);
 
-    /// The same as `SaslRpcClient.getServerPrincipal` in Hadoop: the principal that the server advertises must be the configured one.
+    /// As `SaslRpcClient.getServerPrincipal` in Hadoop.
     if (target.components.size() != 2 || target.components[0] != protocol || target.components[1] != server_id)
         throw Exception(ErrorCodes::ACCESS_DENIED, "HDFS has the Kerberos principal {}/{}, expected {}", protocol, server_id, expected_principal);
 
-    /// The client is the configured principal, else the user of the connection, which is the default principal of the
-    /// cache when the client was created: if the cache changes hands later, the connection fails instead of
-    /// authenticating as somebody else.
+    /// The user of the connection is the default principal of the cache when the client was created: if the cache
+    /// changes hands later, the connection fails instead of authenticating as somebody else.
     std::optional<Kerberos::PrincipalName> client;
     if (!credentials.kerberos_principal.empty())
         client = parseClientPrincipal(*config, credentials.kerberos_principal);

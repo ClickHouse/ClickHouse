@@ -58,11 +58,7 @@ void GSSReplayCache::initializeProcessWide()
 
 void GSSReplayCache::record(std::string_view authenticator_ciphertext, Time authenticator_time, UInt32 clock_skew, Time now)
 {
-    /// Nothing is known about the authenticators of the previous process, which may have accepted one stamped up to the
-    /// start time. An equal time is refused too: the start time is a wall clock reading taken after the previous
-    /// process stopped, and an authenticator stamped in that same microsecond may have been used by it. Refusing it
-    /// costs one microsecond of stamps. After a wall clock step back the start time stays as it was read, so an
-    /// authenticator stamped before it is refused: fail closed.
+    /// The previous process may have accepted an authenticator stamped up to the start time, an equal one included.
     if (isAtOrBefore(authenticator_time, start_time))
         throw Exception(
             ErrorCodes::KERBEROS_ERROR,
@@ -88,10 +84,8 @@ void GSSReplayCache::record(std::string_view authenticator_ciphertext, Time auth
         throw Exception(ErrorCodes::KERBEROS_ERROR, "{}: the authenticator was already used", errorCodeText(ErrorCode::KRB_AP_ERR_REPEAT));
 
     removeExpired(now.seconds);
-    /// A copy of this authenticator recorded before may have been removed already, so it cannot be checked any more.
-    /// This happens to a caller that checked the time with an earlier `now` and then waited, while other callers removed
-    /// entries with a later one. The rule is on the authenticator time, not on the expiry, so that a larger clock skew
-    /// after a reload does not let through a replay of an entry removed with the smaller one.
+    /// An earlier copy may have been removed already, so a replay cannot be checked. The rule is on the authenticator
+    /// time, not on the expiry, so that a larger clock skew after a reload lets no replay through.
     if (latest_removed_time && isAtOrBefore(authenticator_time, *latest_removed_time))
         throw Exception(
             ErrorCodes::KERBEROS_ERROR,
@@ -104,8 +98,7 @@ void GSSReplayCache::record(std::string_view authenticator_ciphertext, Time auth
             "The Kerberos replay cache is full ({} authenticators within the clock skew), the authenticator is refused",
             entries.size());
 
-    /// The heap is grown first, so that a failed allocation leaves both containers consistent. The growth is geometric
-    /// (`reserve` allocates exactly what it is asked for) and bounded by `max_entries`.
+    /// Grow the heap first, so that a failed allocation leaves both containers consistent.
     if (expiry_heap.size() == expiry_heap.capacity())
         expiry_heap.reserve(std::min(max_entries, std::max<size_t>(16, expiry_heap.capacity() * 2)));
     entries.insert(key);

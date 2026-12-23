@@ -31,7 +31,7 @@ struct KerberosToken
 };
 
 /// Parses the framing. Throws if the token is malformed, has trailing bytes, or has another mechanism OID
-/// than the two Kerberos 5 OIDs (MIT accepts both for acceptors).
+/// than the two Kerberos 5 OIDs (MIT krb5 accepts both for acceptors).
 KerberosToken parseKerberosToken(std::string_view token);
 
 /// The checksum type of the authenticator checksum of RFC 4121, section 4.1.1.
@@ -41,8 +41,7 @@ constexpr Int32 GSS_CHECKSUM_TYPE = 0x8003;
 String makeAuthenticatorChecksum(UInt32 flags);
 
 /// Parses the authenticator checksum value and returns the flags in it. The channel bindings are not checked,
-/// as MIT does when the acceptor passes no channel bindings. A delegated credential and extensions are checked to be
-/// well formed and are ignored.
+/// as MIT krb5 does when the acceptor passes none. A delegated credential and extensions must be well formed and are ignored.
 UInt32 parseAuthenticatorChecksum(std::string_view value);
 
 }

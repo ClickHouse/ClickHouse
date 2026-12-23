@@ -15,10 +15,9 @@
 
 /// Per-message tokens (Wrap and MIC of RFC 4121) on both sides of a context.
 /// The first byte selects the context: an established pair of our initiator and acceptor, or a pair of
-/// `GSSMessageProtection` with a known key, for which the fuzzer can also forge tokens: the harness encrypts or signs
-/// fuzzer-chosen plaintext and headers, so the checks after the integrity check are reached.
-/// Then a sequence of operations follows, each on the side chosen by its first byte. A token that the receiver accepts
-/// must give back what the sender wrapped, and must not be accepted twice when replays are detected.
+/// `GSSMessageProtection` with a known key, for which the harness forges tokens with fuzzer-chosen plaintext and headers.
+/// Then a sequence of operations follows. A token that the receiver accepts must give back what the sender wrapped,
+/// and must not be accepted twice when replays are detected.
 
 using namespace DB;
 using namespace DB::Kerberos;
@@ -86,7 +85,6 @@ ForgedToken forgeToken(Fuzzing::Input & input, const EncryptionKey & key, bool i
     {
         case 0:
         {
-            /// Sealed Wrap: header, then the encrypted message, filler and inner header, rotated.
             String header = readHeader(input, 0x0504);
             header[2] = static_cast<char>(header[2] | 0x02);
             unalignedStoreBigEndian<UInt16>(header.data() + 4, input.byte() % 32);
@@ -106,7 +104,6 @@ ForgedToken forgeToken(Fuzzing::Input & input, const EncryptionKey & key, bool i
         }
         case 1:
         {
-            /// Wrap without confidentiality: header with `EC` the checksum length, the message, the checksum, rotated.
             String header = readHeader(input, 0x0504);
             header[2] = static_cast<char>(header[2] & ~0x02);
             const UInt16 extra_count = input.flag() ? static_cast<UInt16>(checksumSize(key.type)) : input.uint16();
@@ -161,7 +158,6 @@ void run(Side & initiator, Side & acceptor, const EncryptionKey * known_key, boo
             }
             case 2:
             {
-                /// A valid token, possibly changed at one place, possibly delivered twice.
                 const String message = input.shortString();
                 const bool confidential = input.flag();
                 String token = sender.wrap(message, confidential);
@@ -222,7 +218,6 @@ void run(Side & initiator, Side & acceptor, const EncryptionKey * known_key, boo
             }
             case 4:
             {
-                /// Tokens that are sent but never delivered, to move the sequence numbers.
                 for (size_t i = input.byte() % 80; i > 0; --i)
                     sender.get_mic("");
                 break;
