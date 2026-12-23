@@ -45,7 +45,7 @@ If you have data populated on a target topic, you can adapt the following for us
 </Step>
 <Step title="Configure ClickHouse" id="2-configure-clickhouse">
 
-This step is required if you're connecting to a secure Kafka. These settings can't be passed through the SQL DDL commands and must be configured in the ClickHouse config.xml. We assume you're connecting to a SASL secured instance. This is the simplest method when interacting with Confluent Cloud.
+This step is required if you're connecting to a secure Kafka. We assume you're connecting to a SASL secured instance. This is the simplest method when interacting with Confluent Cloud.
 
 ```xml
 <clickhouse>
@@ -54,9 +54,12 @@ This step is required if you're connecting to a secure Kafka. These settings can
        <sasl_password>password</sasl_password>
        <security_protocol>sasl_ssl</security_protocol>
        <sasl_mechanisms>PLAIN</sasl_mechanisms>
+       <bootstrap_servers>kafka_host:9092</bootstrap_servers>
    </kafka>
 </clickhouse>
 ```
+
+Since version 27.1, the SASL username and password of the `<kafka>` section are used only with the brokers that this section sets in `<bootstrap_servers>`. These brokers replace the broker list of every Kafka table that does not use a named collection. To connect a table to other brokers, use a named collection. Without `<bootstrap_servers>` in `<kafka>`, a table that sets its own brokers must also set `kafka_sasl_username` and `kafka_sasl_password` in its `SETTINGS`.
 
 Either place the above snippet inside a new file under your conf.d/ directory or merge it into existing configuration files. For settings that can be configured, see [here](/reference/engines/table-engines/integrations/kafka#configuration).
 
@@ -302,13 +305,7 @@ We recommend dropping the Kafka engine table and recreating it with the new sett
 
 ##### Debugging Issues {#debugging-issues}
 
-Errors such as authentication issues aren't reported in responses to Kafka engine DDL. For diagnosing issues, we recommend using the main ClickHouse log file clickhouse-server.err.log. Further trace logging for the underlying Kafka client library [librdkafka](https://github.com/edenhill/librdkafka) can be enabled through configuration.
-
-```xml
-<kafka>
-   <debug>all</debug>
-</kafka>
-```
+Errors such as authentication issues aren't reported in responses to Kafka engine DDL. For diagnosing issues, we recommend using the main ClickHouse log file clickhouse-server.err.log. The Kafka client of ClickHouse writes the details about the connections, the consumer groups and the requests to the main server log at the `debug` and `trace` levels, and the latest errors of every consumer are in the `exceptions` column of the [`system.kafka_consumers`](/reference/system-tables/kafka_consumers) table.
 
 ##### Handling malformed messages {#handling-malformed-messages}
 
@@ -512,7 +509,7 @@ Consider the following when looking to increase Kafka Engine table throughput pe
 * Increasing consumers isn't a free operation. Each consumer maintains its own buffers and threads, increasing the overhead on the server. Be conscious of the overhead of consumers and scale linearly across your cluster first and if possible.
 * If the throughput of Kafka messages is variable and delays are acceptable, consider increasing the stream_flush_interval_ms to ensure larger blocks are flushed.
 * [background_message_broker_schedule_pool_size](/reference/settings/server-settings/settings/background#background_message_broker_schedule_pool_size) sets the number of threads performing background tasks. These threads are used for Kafka streaming. This setting is applied at the ClickHouse server start and can't be changed in a user session, defaulting to 16. If you see timeouts in the logs, it may be appropriate to increase this.
-* For communication with Kafka, the librdkafka library is used, which itself creates threads. Large numbers of Kafka tables, or consumers, can thus result in large numbers of context switches. Either distribute this load across the cluster, only replicating the target tables if possible, or consider using a table engine to read from multiple topics - a list of values is supported. Multiple materialized views can be read from a single table, each filtering to the data from a specific topic.
+* Every Kafka table does its work on the threads of the background pool for message brokers. Large numbers of Kafka tables, or consumers, compete for these threads. Either distribute this load across the cluster, only replicating the target tables if possible, or consider using a table engine to read from multiple topics - a list of values is supported. Multiple materialized views can be read from a single table, each filtering to the data from a specific topic.
 
 Any settings changes should be tested. We recommend monitoring Kafka consumer lags to ensure you're properly scaled.
 
@@ -522,7 +519,7 @@ Aside from the settings discussed above, the following may be of interest:
 
 * [kafka_max_wait_ms](/reference/settings/session-settings/kafka#kafka_max_wait_ms) - The wait time in milliseconds for reading messages from Kafka before retry. Set at a user profile level and defaults to 5000.
 
-[All settings ](https://github.com/edenhill/librdkafka/blob/master/CONFIGURATION.md)from the underlying librdkafka can also be placed in the ClickHouse configuration files inside a _kafka_ element - setting names should be XML elements with periods replaced with underscores e.g.
+The [properties of the Kafka client](/reference/engines/table-engines/integrations/kafka#configuration) can also be placed in the ClickHouse configuration files inside a _kafka_ element - setting names should be XML elements with periods replaced with underscores e.g.
 
 ```xml
 <clickhouse>

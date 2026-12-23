@@ -12,6 +12,7 @@
 #include <Analyzer/TableNode.h>
 #include <Common/ErrorCodes.h>
 #include <Common/Exception.h>
+#include <Common/checkStackSize.h>
 #include <Common/logger_useful.h>
 #include <Common/maskURIPassword.h>
 #include <Common/quoteString.h>
@@ -162,8 +163,8 @@ StorageMongoDB::StorageMongoDB(
 VirtualColumnsDescription StorageMongoDB::createVirtuals()
 {
     VirtualColumnsDescription desc;
-    desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    desc.addEphemeral("_database", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_database", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
     return desc;
 }
 
@@ -242,7 +243,7 @@ MongoDBConfiguration StorageMongoDB::getConfigurationFromCollection(MutableNamed
 
 static MongoDBConfiguration getConfigurationImpl(const StorageID * table_id, ASTs engine_args, ContextPtr context, bool allow_excessive_path_in_host)
 {
-    if (auto named_collection = tryGetNamedCollectionWithOverrides(engine_args, context, /* throw_unknown_collection */ true, /* complex_args */ nullptr, table_id))
+    if (auto named_collection = tryGetNamedCollectionWithOverrides(engine_args, context, mongoDBSecretArguments(), /* throw_unknown_collection */ true, /* complex_args */ nullptr, table_id))
         return StorageMongoDB::getConfigurationFromCollection(named_collection, context);
 
     MongoDBConfiguration configuration;
@@ -598,7 +599,7 @@ std::optional<BSON::Document> StorageMongoDB::visitWhereFunctionArguments(
         }
 
         const_value = std::move(converted_elements);
-        column_type = std::make_shared<DataTypeArray>(column_type);
+        column_type = make_intrusive<DataTypeArray>(column_type);
         const_type = column_type;
     }
 
@@ -710,6 +711,8 @@ std::optional<BSON::Document> StorageMongoDB::visitWhereNode(
     const QueryTreeNodePtr & where_node,
     const JoinNode * join_node)
 {
+    checkStackSize();
+
     if (const auto * func = where_node->as<FunctionNode>())
         return visitWhereFunction(context, func, join_node);
 
@@ -1019,7 +1022,7 @@ SecretArgumentsSpec mongoDBSecretArguments()
         }
 
         findMongoDBConnectionStringSecretArguments(finder);
-    }};
+    }, .destination_keys = {"uri", "host", "port"}};
 }
 
 void registerStorageMongoDB(StorageFactory & factory);
@@ -1030,7 +1033,7 @@ void registerStorageMongoDB(StorageFactory & factory)
         /// Allow loading tables with excessive path in host parameter created on older ClickHouse versions
         /// (that used the previous Poco-based MongoDB implementation which allowed it).
         /// TODO: we can remove it after ClickHouse 27.5, it should be enough time for users to migrate.
-        bool allow_excessive_path_in_host = args.mode > LoadingStrictnessLevel::CREATE;
+        bool allow_excessive_path_in_host = !isFreshDefinition(args.mode);
         return std::make_shared<StorageMongoDB>(
             args.table_id,
             getConfigurationImpl(&args.table_id, args.engine_args, args.getLocalContext(), allow_excessive_path_in_host),
@@ -1041,6 +1044,7 @@ void registerStorageMongoDB(StorageFactory & factory)
     mongoDBSecretArguments(),
     {
         .source_access_type = AccessTypeObjects::Source::MONGO,
+        .named_collection_argument = true,
     },
     Documentation{
         .description = R"DOCS_MD(
