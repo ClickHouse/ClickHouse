@@ -215,6 +215,15 @@ PrometheusHTTPProtocolAPI::PrometheusHTTPProtocolAPI(ConstStoragePtr time_series
 
 PrometheusHTTPProtocolAPI::~PrometheusHTTPProtocolAPI() = default;
 
+void PrometheusHTTPProtocolAPI::writeError(WriteBuffer & out, std::string_view error_type, std::string_view message)
+{
+    writeString(R"({"status":"error","errorType":")", out);
+    writeString(error_type, out);
+    writeString(R"(","error":)", out);
+    writeUTF8JSONString(message, out, getDefaultFormatSettings());
+    writeChar('}', out);
+}
+
 void PrometheusHTTPProtocolAPI::executePromQLQuery(
     WriteBuffer & response,
     const Params & params,

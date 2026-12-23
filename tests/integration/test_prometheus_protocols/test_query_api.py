@@ -123,6 +123,24 @@ def test_invalid_utf8_in_json_responses():
     assert metadata["unit"] == "\ufffdC"
 
 
+def test_invalid_utf8_in_query_error():
+    node.query(
+        "INSERT INTO prometheus (metric_name, tags, samples) "
+        "SELECT name, map('temperature', unhex('B043')), [(toDateTime64(1000, 3), 1)] "
+        "FROM (SELECT arrayJoin(['utf8_error_a', 'utf8_error_b']) AS name)"
+    )
+
+    # Adding a scalar drops the metric names, leaving two identical label sets.
+    response = requests.get(
+        f"http://{node.ip_address}:9093/combined/api/v1/query",
+        params={"query": '{__name__=~"utf8_error_.*"} + 1', "time": 1000},
+    )
+    assert response.status_code == 400
+    error = json.loads(response.content.decode("utf-8"))
+    assert error["status"] == "error"
+    assert "\ufffdC" in error["error"]
+
+
 # `/api/v1/query` must accept params via a POST `application/x-www-form-urlencoded`
 # body just as it does via the URL query string. Run the same instant query both
 # ways and assert the response data is identical.

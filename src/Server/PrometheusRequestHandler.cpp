@@ -85,21 +85,6 @@ namespace ErrorCodes
     extern const int ZSTD_DECODER_FAILED;
 }
 
-namespace
-{
-
-/// Writes an error of the Prometheus HTTP API in its JSON format.
-void writePrometheusError(WriteBuffer & out, std::string_view error_type, std::string_view message)
-{
-    writeString(R"({"status":"error","errorType":")", out);
-    writeString(error_type, out);
-    writeString(R"(","error":)", out);
-    writeJSONString(message, out, getDefaultFormatSettings());
-    writeChar('}', out);
-}
-
-}
-
 /// Base implementation of a prometheus protocol.
 class PrometheusRequestHandler::Impl
 {
@@ -783,7 +768,7 @@ public:
                 server_side_error ? Poco::Net::HTTPResponse::HTTP_INTERNAL_SERVER_ERROR : Poco::Net::HTTPResponse::HTTP_BAD_REQUEST);
             String error_str;
             WriteBufferFromString error_buf(error_str);
-            writePrometheusError(error_buf, server_side_error ? "internal" : "bad_data", e.message());
+            PrometheusHTTPProtocolAPI::writeError(error_buf, server_side_error ? "internal" : "bad_data", e.message());
             error_buf.finalize();
             writeString(error_str, out);
 
@@ -1133,7 +1118,7 @@ void PrometheusRequestHandler::handleRequest(HTTPServerRequest & request, HTTPSe
             else if (http_status >= Poco::Net::HTTPResponse::HTTP_INTERNAL_SERVER_ERROR)
                 error_type = "internal";
             WriteBufferFromOwnString json;
-            writePrometheusError(json, error_type, status.message);
+            PrometheusHTTPProtocolAPI::writeError(json, error_type, status.message);
             message = json.str();
         }
 
