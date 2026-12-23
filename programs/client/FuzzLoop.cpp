@@ -434,8 +434,7 @@ bool Client::processWithASTFuzzer(std::string_view full_query)
             // uniformity.
             // Surprisingly, this is a client exception, because we get the
             // server exception w/o throwing (see onReceiveException()).
-            client_exception
-                = getCurrentExceptionForClient();
+            client_exception = getCurrentExceptionForClient();
             have_error = true;
 
             // The exception may mean that the connection to the server was lost (e.g. the server
@@ -533,8 +532,7 @@ bool Client::processWithASTFuzzer(std::string_view full_query)
         {
             fmt::print(stderr, "Client-side exception on processing query '{}': {}\n", query_to_execute, getCurrentExceptionMessage(false));
 
-            client_exception
-                = getCurrentExceptionForClient();
+            client_exception = getCurrentExceptionForClient();
             have_error = true;
 
             // See the comment on the same check in the main fuzzing loop above.

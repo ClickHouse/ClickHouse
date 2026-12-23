@@ -59,5 +59,7 @@ output, status = runClientWithFakeServer(
 )
 # --ignore-error reports every error and exits with success.
 assert status == 0, (status, output)
+assert "Code: 49." in output, output
+assert "(LOGICAL_ERROR)" in output, output
 assert "A logical error of the fake server on reconnection" in output, output
 print("remote LOGICAL_ERROR in the Hello of a reconnection: reported")

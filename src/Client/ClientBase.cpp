@@ -1175,20 +1175,20 @@ void ClientBase::resynchronizeConnectionAfterError()
 
 std::unique_ptr<Exception> ClientBase::getCurrentExceptionForClient() const
 {
-    bool remote = false;
     try
     {
         throw;
     }
     catch (const Exception & e)
     {
-        remote = e.isRemoteException();
+        if (e.isRemoteException())
+            return std::make_unique<Exception>(Exception::createDeprecated(
+                getCurrentExceptionMessage(print_stack_trace), e.code(), /*remote_=*/ true));
     }
     catch (...) // NOLINT(bugprone-empty-catch) Ok: only a DB::Exception can be remote
     {
     }
-    return std::make_unique<Exception>(Exception::createDeprecated(
-        getCurrentExceptionMessage(print_stack_trace), getCurrentExceptionCode(), remote));
+    return std::make_unique<Exception>(getCurrentExceptionMessageAndPattern(print_stack_trace), getCurrentExceptionCode());
 }
 
 
@@ -2747,8 +2747,7 @@ void ClientBase::resetOutput()
     {
         if (!have_error)
         {
-            client_exception
-                = getCurrentExceptionForClient();
+            client_exception = getCurrentExceptionForClient();
             have_error = true;
         }
     };
