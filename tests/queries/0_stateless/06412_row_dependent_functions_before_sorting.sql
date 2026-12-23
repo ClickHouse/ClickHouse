@@ -15,6 +15,11 @@ SELECT number, a FROM (SELECT number, arrayMap(x -> runningDifference(x), range(
 -- In a branch of `if`, calculated only on the rows of that branch.
 SELECT number, if(number % 2 = 0, runningDifference(number), 0) AS d FROM numbers(6) ORDER BY number DESC SETTINGS short_circuit_function_evaluation = 'force_enable';
 SELECT number, if(number = 1, runningDifference(intDiv(1, number)), 0) AS d FROM numbers(2) ORDER BY number DESC;
+-- Another `if` that uses the same lazily calculated argument.
+SELECT number, if(number = 1, runningDifference(intDiv(1, number)), 0) AS d, if(number = 1, intDiv(1, number), 0) AS v
+FROM numbers(2) ORDER BY number DESC SETTINGS short_circuit_function_evaluation = 'enable';
+SELECT number, if(number = 1, runningDifference(intDiv(1, number)), 0) AS d, if(number = 1, intDiv(1, number) + 1, 0) AS v
+FROM numbers(2) ORDER BY number DESC SETTINGS short_circuit_function_evaluation = 'force_enable';
 
 -- https://github.com/ClickHouse/ClickHouse/issues/145735: the same result with any number of threads.
 -- Blocks are numbered in the order they come, so only the number of the row in its block is shown.

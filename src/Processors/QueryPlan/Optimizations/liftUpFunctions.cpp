@@ -1,5 +1,6 @@
 #include <Functions/IFunction.h>
 #include <Interpreters/ActionsDAG.h>
+#include <Interpreters/ExpressionActions.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -115,6 +116,7 @@ size_t tryExecuteFunctionsAfterSorting(QueryPlan::Node * parent_node, QueryPlan:
                 parents[child].push_back(&node);
 
         UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> visited;
+        VectorWithMemoryTracking<const ActionsDAG::Node *> kept;
         while (!stack.empty())
         {
             const auto * node = stack.back();
@@ -126,10 +128,34 @@ size_t tryExecuteFunctionsAfterSorting(QueryPlan::Node * parent_node, QueryPlan:
             if (hasRowDependentFunctions(*node)
                 || (node->type == ActionsDAG::ActionType::FUNCTION
                     && node->function_base->isShortCircuit(short_circuit_settings, node->children.size())))
+            {
                 functions_to_keep_below.insert(node);
+                kept.push_back(node);
+            }
 
             if (auto it = parents.find(node); it != parents.end())
                 stack.insert(stack.end(), it->second.begin(), it->second.end());
+        }
+
+        /// The lower part calculates on all rows a node that the lifted part uses too. So a function that uses a lazily calculated
+        /// argument of the kept ones, such as `intDiv(1, number)` in two branches of `if`, stays below as well.
+        const auto lazy_executed_nodes
+            = ExpressionActions::findLazyExecutedNodesThatCannotBeExecutedOnMoreRows(expression, settings.actions_settings);
+        UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> below;
+        stack = std::move(kept);
+        while (!lazy_executed_nodes.empty() && !stack.empty())
+        {
+            const auto * node = stack.back();
+            stack.pop_back();
+            if (!below.insert(node).second)
+                continue;
+
+            stack.insert(stack.end(), node->children.begin(), node->children.end());
+            if (lazy_executed_nodes.contains(node))
+                if (auto it = parents.find(node); it != parents.end())
+                    for (const auto * parent : it->second)
+                        if (functions_to_keep_below.insert(parent).second)
+                            stack.push_back(parent);
         }
     }
 
