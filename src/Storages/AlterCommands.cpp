@@ -2480,6 +2480,7 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
     NameSet cleared_columns;
     NameSet renamed_columns;
     NameSet new_default_columns;
+    NameSet columns_with_new_ttl;
     const CodecValidationSettings codec_validation_settings(context->getSettingsRef());
     for (size_t i = 0; i < size(); ++i)
     {
@@ -2954,15 +2955,8 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
         /// Collect default expressions for MODIFY and ADD commands
         if (command.type == AlterCommand::MODIFY_COLUMN || command.type == AlterCommand::ADD_COLUMN)
         {
-            /// A column TTL resets the column to its existing default in merges.
-            if (command.ttl && !command.default_expression && all_columns.has(column_name))
-            {
-                const auto & default_desc = all_columns.get(column_name).default_desc;
-                if (default_desc.expression
-                    && (default_desc.kind == ColumnDefaultKind::Default || default_desc.kind == ColumnDefaultKind::Materialized))
-                    background_default_expr_list->children.emplace_back(
-                        setAlias(default_desc.expression->clone(), column_name + "_tmp_ttl_default"));
-            }
+            if (command.ttl)
+                columns_with_new_ttl.insert(column_name);
 
             if (command.default_expression)
             {
@@ -3020,6 +3014,19 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
             background_default_expr_list->children.emplace_back(setAlias(default_to_check.expression->clone(), tmp_column_name));
         if (defaults_evaluated_at_insert_time && computed_at_insert)
             insert_time_default_columns.insert(default_to_check.column_name);
+    }
+
+    /// A column TTL resets the column to its final default in merges.
+    for (const auto & column_name : columns_with_new_ttl)
+    {
+        if (!all_columns.has(column_name))
+            continue;
+
+        const auto & default_desc = all_columns.get(column_name).default_desc;
+        if (default_desc.expression
+            && (default_desc.kind == ColumnDefaultKind::Default || default_desc.kind == ColumnDefaultKind::Materialized))
+            background_default_expr_list->children.emplace_back(
+                setAlias(default_desc.expression->clone(), column_name + "_tmp_ttl_default"));
     }
 
     /// Parameterized views do not have 'columns' in their metadata

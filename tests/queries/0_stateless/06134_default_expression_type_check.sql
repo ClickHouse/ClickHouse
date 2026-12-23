@@ -14,6 +14,7 @@ DROP TABLE IF EXISTS t_44150_later;
 DROP TABLE IF EXISTS t_44150_twice;
 DROP TABLE IF EXISTS t_44150_drop;
 DROP TABLE IF EXISTS t_44150_drop_new;
+DROP TABLE IF EXISTS t_44150_ttl;
 DROP TABLE IF EXISTS t_44150_drop_later;
 DROP TABLE IF EXISTS t_44150_alias_later;
 DROP TABLE IF EXISTS t_44150_nested;
@@ -130,6 +131,18 @@ SELECT groupArray(name) FROM (SELECT name FROM system.columns WHERE database = c
 CREATE TABLE t_44150_drop_new (k UInt8, v UInt8, w UInt8, b UInt16) ENGINE = MergeTree ORDER BY k;
 ALTER TABLE t_44150_drop_new MODIFY COLUMN b DEFAULT v + 1, MODIFY COLUMN b DEFAULT 7, DROP COLUMN v;
 ALTER TABLE t_44150_drop_new MODIFY COLUMN b DEFAULT w + 1, MODIFY COLUMN b REMOVE DEFAULT, DROP COLUMN w;
+-- A column `TTL` computes the default that the column has after the last command in merges.
+CREATE TABLE t_44150_ttl (k UInt8, ts DateTime, v UInt8, w UInt8, b UInt16 DEFAULT v + 1, c UInt16 DEFAULT w + 1, s String DEFAULT aiGenerate(toString(k)), n Nested(x UInt8, y UInt8)) ENGINE = MergeTree ORDER BY k;
+ALTER TABLE t_44150_ttl MODIFY COLUMN b TTL ts + INTERVAL 1 DAY, MODIFY COLUMN b DEFAULT 7, DROP COLUMN v;
+ALTER TABLE t_44150_ttl MODIFY COLUMN c TTL ts + INTERVAL 1 DAY, MODIFY COLUMN c REMOVE DEFAULT, DROP COLUMN w;
+ALTER TABLE t_44150_ttl MODIFY COLUMN s TTL ts + INTERVAL 1 DAY, MODIFY COLUMN s String; -- { serverError NOT_IMPLEMENTED }
+ALTER TABLE t_44150_ttl MODIFY COLUMN s TTL ts + INTERVAL 1 DAY, MODIFY COLUMN s DEFAULT 'a';
+INSERT INTO t_44150_ttl (k, ts) VALUES (1, now());
+SELECT b, c, s FROM t_44150_ttl;
+-- A column that a later command drops, also through its `Nested` parent, has no default left to compute.
+ALTER TABLE t_44150_ttl ADD COLUMN e UInt8 DEFAULT 5 TTL ts + INTERVAL 1 DAY, DROP COLUMN e;
+ALTER TABLE t_44150_ttl MODIFY COLUMN n.x TTL ts + INTERVAL 1 DAY, DROP COLUMN n;
+ALTER TABLE t_44150_ttl MODIFY COLUMN b TTL ts + INTERVAL 2 DAY, DROP COLUMN b;
 
 -- A new default can read a column that a later command adds, also across a `DROP COLUMN`.
 CREATE TABLE t_44150_drop_later (k UInt8, v1 UInt8, v2 UInt8, v3 UInt8, v4 UInt8, v5 UInt8, v6 UInt8, b UInt16) ENGINE = MergeTree ORDER BY k;
@@ -317,6 +330,7 @@ DROP TABLE t_44150_later_add;
 DROP TABLE t_44150_later;
 DROP TABLE t_44150_drop;
 DROP TABLE t_44150_drop_new;
+DROP TABLE t_44150_ttl;
 DROP TABLE t_44150_drop_later;
 DROP TABLE t_44150_alias_later;
 DROP TABLE t_44150_nested;
