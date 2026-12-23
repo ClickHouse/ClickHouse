@@ -785,7 +785,7 @@ struct ContextSharedPart : boost::noncopyable
     mutable std::mutex background_context_mutex;
     ContextMutablePtr background_context TSA_GUARDED_BY(background_context_mutex);
     bool background_context_rebuild_pending TSA_GUARDED_BY(background_context_mutex) = false;
-    /// A copy of the global context made at startup, each background context is built from it.
+    /// The global context as of startup: fields set on it later (e.g. the current database) stay out of background contexts.
     ContextPtr background_context_base;
     scope_guard background_profile_subscription;
     mutable OnceFlag resource_manager_initialized;
@@ -4938,7 +4938,6 @@ void Context::makeBackgroundContext(const Poco::Util::AbstractConfiguration & co
     if (config.has(background_profile_name_setting))
         shared->background_profile_name = config.getString(background_profile_name_setting);
 
-    /// Fields that the server sets on the global context later (e.g. the current database) stay out of background operations.
     shared->background_context_base = Context::createCopy(shared_from_this());
 
     String profile_name;

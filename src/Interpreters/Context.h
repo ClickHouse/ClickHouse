@@ -2563,7 +2563,6 @@ private:
 
     std::shared_ptr<const SettingsConstraintsAndProfileIDs> getSettingsConstraintsAndCurrentProfilesWithLock() const;
 
-    /// Builds a new context of background operations from the background profile, `profile_name` is set to the name of that profile.
     ContextMutablePtr buildBackgroundContext(String & profile_name) const;
 
     void setCurrentProfileWithLock(const String & profile_name, bool check_constraints, const std::lock_guard<ContextSharedMutex> & lock);
