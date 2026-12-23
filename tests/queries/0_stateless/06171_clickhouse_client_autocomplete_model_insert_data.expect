@@ -19,7 +19,7 @@ set user "user_06171_$env(CLICKHOUSE_DATABASE)"
 
 log_user 0
 set timeout 60
-match_max 100000
+match_max -d 100000
 expect_after {
     # Do not ignore eof from expect
     -i $any_spawn_id eof { exp_continue }
@@ -81,14 +81,15 @@ send -- "\003"
 expect ":) "
 
 # If the model learned the data of the query of the history, the value would be the only token that has followed
-# `CSV`, and so the hint here.
-type_line_without_hint "EXPLAIN AST INSERT INTO t FORMAT CSV " {data_of_the_history}
+# `CSV`, and so the hint here, where `CSV` is the name of a column, and the value would be its alias. It is not
+# looked for after the `INSERT` itself: the model predicts only what the parser reads, and it does not read the data.
+type_line_without_hint "SELECT CSV " {data_of_the_history}
 
 # The data of a query that has finished in this session is not learned either.
 send -- "EXPLAIN AST INSERT INTO t FORMAT CSV data_of_the_session\r"
 expect "InsertQuery"
 expect ":) "
-type_line_without_hint "EXPLAIN AST INSERT INTO t FORMAT CSV " {data_of_the}
+type_line_without_hint "SELECT CSV " {data_of_the}
 
 send -- "\004"
 expect eof

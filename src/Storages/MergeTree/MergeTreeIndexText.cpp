@@ -54,7 +54,6 @@
 #include <base/arithmeticOverflow.h>
 #include <base/range.h>
 #include <base/types.h>
-#include <base/unit.h>
 #include <base/PackedStringRef.h>
 #include <fmt/ranges.h>
 
@@ -64,6 +63,7 @@
 namespace ProfileEvents
 {
     extern const Event TextIndexReadDictionaryBlocks;
+    extern const Event TextIndexDictionaryBytesRead;
     extern const Event TextIndexPatternScanSkippedByCost;
     extern const Event TextIndexReadSparseIndexBlocks;
     extern const Event TextIndexReadGranulesMicroseconds;
@@ -335,25 +335,39 @@ static void readVarUInts(ReadBuffer & istr, size_t count, Container & values)
         readVarUInt(values[i], istr);
 }
 
-/// A segment holds distinct row ids of its closed row range and no more row ids than the token has.
-static UInt64 getMaxSegmentCardinality(const TokenPostingsInfo & info, size_t segment_idx)
+/// Row ids are offsets of rows in the part. The row ranges of a token strictly increase (see `deserializeTokenInfo`),
+/// and the readers keep every row id inside the range of its segment, so the last range bounds all row ids of the token.
+static void checkTokenRowsInPart(const TokenPostingsInfo & info, size_t part_rows)
 {
-    const auto & range = info.ranges[segment_idx];
+    if (!info.ranges.empty() && info.ranges.back().end >= part_rows)
+    {
+        throw Exception(ErrorCodes::CORRUPTED_DATA,
+            "Corrupted data in text index: posting list ends at row id {} while the part has {} rows",
+            info.ranges.back().end, part_rows);
+    }
+}
+
+UInt64 TokenPostingsInfo::getMaxSegmentCardinality(size_t segment_idx) const
+{
+    /// `deserializeTokenInfo` checked that the range is not inverted.
+    const auto & range = ranges[segment_idx];
     chassert(range.begin <= range.end);
-    return std::min<UInt64>(info.cardinality, range.end - range.begin + 1);
+    return std::min<UInt64>(cardinality, range.end - range.begin + 1);
 }
 
 /// The row range of a segment is written as its first and its last row id, so a decoded segment must start and end at them.
-/// The order of the row ids inside the segment is verified only for raw postings (see `checkRawRowIdsOrder`).
-static void checkSegmentRowRange(const TokenPostingsInfo & info, size_t segment_idx, UInt64 cardinality, UInt64 first_row_id, UInt64 last_row_id)
+/// Together with the order of the row ids, which the decoders verify, this keeps every row id inside the range.
+/// The count matters for the lazy cursor, which takes it from the segment header, while the eager readers count the distinct
+/// row ids they decode.
+void TokenPostingsInfo::checkSegmentRowRange(size_t segment_idx, UInt64 segment_cardinality, UInt64 first_row_id, UInt64 last_row_id) const
 {
-    const auto & range = info.ranges[segment_idx];
+    const auto & range = ranges[segment_idx];
 
-    if (cardinality == 0 || first_row_id != range.begin || last_row_id != range.end)
+    if (segment_cardinality == 0 || first_row_id != range.begin || last_row_id != range.end || segment_cardinality > getMaxSegmentCardinality(segment_idx))
     {
         throw Exception(ErrorCodes::CORRUPTED_DATA,
             "Corrupted data in text index: posting list segment {} has {} row ids from {} to {} while its row range is [{}, {}]",
-            segment_idx, cardinality, first_row_id, last_row_id, range.begin, range.end);
+            segment_idx, segment_cardinality, first_row_id, last_row_id, range.begin, range.end);
     }
 }
 
@@ -442,10 +456,10 @@ PostingListPtr PostingsSerialization::deserializeToBitmap(ReadBuffer & istr, con
     }
     else
     {
-        resolveCodec(info.header).decode(istr, getMaxSegmentCardinality(info, segment_idx), *postings, postings_scoring, raw_data_buffer);
+        resolveCodec(info.header).decode(istr, info.getMaxSegmentCardinality(segment_idx), *postings, postings_scoring, raw_data_buffer);
     }
 
-    checkSegmentRowRange(info, segment_idx, postings->cardinality(), postings->minimum(), postings->maximum());
+    info.checkSegmentRowRange(segment_idx, postings->cardinality(), postings->minimum(), postings->maximum());
     return postings;
 }
 
@@ -462,7 +476,7 @@ void PostingsSerialization::deserializeToArray(ReadBuffer & istr, const TokenPos
     else
     {
         const auto & codec = resolveCodec(info.header);
-        const UInt64 max_cardinality = getMaxSegmentCardinality(info, segment_idx);
+        const UInt64 max_cardinality = info.getMaxSegmentCardinality(segment_idx);
 
         if (weights && postings_scoring != TextIndexScoringKind::None)
         {
@@ -480,7 +494,7 @@ void PostingsSerialization::deserializeToArray(ReadBuffer & istr, const TokenPos
     }
 
     size_t cardinality = row_ids.size() - old_size;
-    checkSegmentRowRange(info, segment_idx, cardinality, cardinality ? row_ids[old_size] : 0, cardinality ? row_ids.back() : 0);
+    info.checkSegmentRowRange(segment_idx, cardinality, cardinality ? row_ids[old_size] : 0, cardinality ? row_ids.back() : 0);
 }
 
 
@@ -550,18 +564,40 @@ MergeTreeIndexSubstream getSubstream(const IMergeTreeIndex & index, MergeTreeInd
     return *it;
 }
 
-ColumnPtr deserializeTokensRaw(ReadBuffer & istr, size_t num_tokens)
+ColumnPtr deserializeTokensRaw(ReadBuffer & istr, size_t num_tokens, size_t max_decoded_bytes)
 {
     auto tokens_column = ColumnString::create();
     tokens_column->reserve(num_tokens);
 
-    auto serialization_string = SerializationString::create();
-    serialization_string->deserializeBinaryBulk(*tokens_column, istr, num_tokens, 0.0);
+    if (max_decoded_bytes == std::numeric_limits<size_t>::max())
+    {
+        auto serialization_string = SerializationString::create();
+        serialization_string->deserializeBinaryBulk(*tokens_column, istr, num_tokens, 0.0);
+        return tokens_column;
+    }
+
+    /// The same layout as `SerializationString::serializeBinaryBulk`: the size of each token followed by its bytes.
+    ColumnString::Chars & data = tokens_column->getChars();
+    ColumnString::Offsets & offsets = tokens_column->getOffsets();
+    size_t offset = 0;
+    for (size_t i = 0; i < num_tokens; ++i)
+    {
+        UInt64 token_size = 0;
+        readVarUInt(token_size, istr);
+        if (token_size > SerializationString::MAX_STRING_SIZE)
+            throw Exception(ErrorCodes::CORRUPTED_DATA, "Corrupted text index dictionary: token size ({}) exceeds the maximum ({})", token_size, SerializationString::MAX_STRING_SIZE);
+        if (token_size > max_decoded_bytes - offset)
+            return nullptr;
+        data.resize(offset + token_size);
+        istr.readStrict(reinterpret_cast<char *>(&data[offset]), token_size);
+        offset += token_size;
+        offsets.push_back(offset);
+    }
 
     return tokens_column;
 }
 
-ColumnPtr deserializeTokensFrontCoding(ReadBuffer & istr, size_t num_tokens)
+ColumnPtr deserializeTokensFrontCoding(ReadBuffer & istr, size_t num_tokens, size_t max_decoded_bytes)
 {
     auto tokens_column = ColumnString::create();
 
@@ -584,6 +620,8 @@ ColumnPtr deserializeTokensFrontCoding(ReadBuffer & istr, size_t num_tokens)
             /// Prevent a corrupt or malicious .dct file from allocating huge amounts of memory
             if (first_token_size > SerializationString::MAX_STRING_SIZE)
                 throw Exception(ErrorCodes::CORRUPTED_DATA, "Corrupted text index dictionary: first token size ({}) exceeds the maximum ({})", first_token_size, SerializationString::MAX_STRING_SIZE);
+            if (first_token_size > max_decoded_bytes)
+                return nullptr;
             offset += first_token_size;
             if (offset > data.size())
                 data.resize_exact(roundUpToPowerOfTwoOrZero(std::max(offset, data.size() * 2)));
@@ -619,6 +657,11 @@ ColumnPtr deserializeTokensFrontCoding(ReadBuffer & istr, size_t num_tokens)
 
             if (token_size > SerializationString::MAX_STRING_SIZE)
                 throw Exception(ErrorCodes::CORRUPTED_DATA, "Corrupted text index dictionary: front-coding token size ({}) exceeds the maximum ({})", token_size, SerializationString::MAX_STRING_SIZE);
+
+            /// Front coding makes the decoded bytes of a block unbounded by its bytes in the file:
+            /// a long token shared as a prefix takes two numbers to repeat.
+            if (next_offset > max_decoded_bytes)
+                return nullptr;
 
             offset = next_offset;
 
@@ -681,57 +724,117 @@ DictionaryBlockRanges blocksMatchingTokenKeyRanges(
     return merged_ranges;
 }
 
-/// Below this many compressed bytes the dictionary scan is cheap whatever the readable rows are,
-/// so the cost check below does not bypass it.
-constexpr size_t MIN_DICTIONARY_BYTES_TO_SKIP_PATTERN_SCAN = 1_MiB;
+/// Compressed bytes of a dictionary block. Each dictionary block starts a new compressed block, so a block
+/// ends where the next one starts, and the last block ends at the end of the dictionary file.
+UInt64 getDictionaryBlockBytes(const DictionarySparseIndex & sparse_index, size_t block_idx, size_t dictionary_file_size)
+{
+    UInt64 begin_offset = sparse_index.getOffsetInFile(block_idx);
+    UInt64 end_offset = block_idx + 1 < sparse_index.size() ? sparse_index.getOffsetInFile(block_idx + 1) : dictionary_file_size;
+    return end_offset > begin_offset ? end_offset - begin_offset : 0;
+}
 
-/// Whether the dictionary scan over `block_ranges` reads more compressed bytes than the rows that are still
-/// readable take in the columns the index is built on. Each dictionary block starts a new compressed block,
-/// so the scanned bytes are the differences of the blocks' offsets in the dictionary file. The readable bytes
-/// are estimated from the compressed sizes of the indexed columns, which are known only for wide parts.
-/// Returns false when the rows are not narrowed down or a size is unknown.
-bool isPatternScanCostlierThanReadableRows(
+/// Below this many dictionary tokens and dictionary bytes the scan is cheap whatever the readable rows are,
+/// so the cost check below does not bypass it. Both bounds are needed: with the `array` tokenizer a token is a whole
+/// value, so a few tokens may still take many bytes to read and match.
+constexpr size_t MIN_DICTIONARY_TOKENS_TO_SKIP_PATTERN_SCAN = 64 * 1024;
+constexpr size_t MIN_DICTIONARY_BYTES_TO_SKIP_PATTERN_SCAN = 1024 * 1024;
+
+/// How many uncompressed bytes of the indexed columns take as long to read and filter as one dictionary token takes
+/// to scan. Measured: a token costs 28..35 ns to decode and match, a byte of a `String` column 0.25..0.7 ns.
+constexpr size_t PATTERN_SCAN_TOKEN_COST_IN_COLUMN_BYTES = 100;
+
+/// How many times evaluating one more pattern on a byte, already read, is cheaper than reading and filtering it once.
+/// The same holds for the bytes of the rows and of the dictionary tokens. Measured: on a part of 1M distinct 19-byte
+/// values, each `position` pattern adds about 0.18 of the cost of reading the rows once to the filter, and about 0.2
+/// of the cost of reading the dictionary bytes to the scan.
+constexpr double PATTERN_MATCH_COST_RATIO = 5.0;
+
+/// The cost limit of the dictionary scan of the blocks of a part, see `getPatternScanBudget`.
+struct PatternScanBudget
+{
+    /// The scan costs more than the readable rows even with the least bytes it may decode: do not start it.
+    bool skip = false;
+    /// The scan costs more than the readable rows once it decodes more bytes of tokens than this.
+    size_t max_decoded_bytes = std::numeric_limits<size_t>::max();
+};
+
+/// Up to which bytes of decoded tokens the dictionary scan over `block_ranges` costs less than reading the rows that
+/// are still readable in the columns the index is built on. The scan decodes and matches every token of the blocks,
+/// so its cost has two parts: the per-token cost, estimated from the number of blocks times the dictionary block size
+/// of the index, and the per-byte cost of the decoded tokens, which the matcher reads. The cost of the rows is their
+/// uncompressed bytes, estimated from the sizes of the indexed columns, which are known only for wide parts; for other
+/// parts, the total size of all columns is the estimate. The scan decodes each token once for all `num_pattern_queries`
+/// queries, and the filter reads each row once for all of them, but both match the bytes separately for every pattern,
+/// so the per-byte costs of the tokens and of the rows grow with the number of queries by `PATTERN_MATCH_COST_RATIO`
+/// each.
+///
+/// The decoded bytes are known only once the blocks are decoded. Neither the compressed nor the serialized bytes bound
+/// them: front coding stores only the suffix of a token after the prefix it shares with the previous one, so long
+/// tokens with long common prefixes take few bytes in the file and many bytes once decoded. So the budget is checked
+/// before the scan with a lower estimate of the decoded bytes, and during the scan, which stops as soon as the decoded
+/// bytes exceed `max_decoded_bytes`, before matching them. The lower estimate is the compressed bytes of the blocks,
+/// which are the differences of the blocks' offsets in the dictionary file, because each dictionary block starts a new
+/// compressed block. The length of the first token of each block, kept in the sparse index, is not used: tokens are
+/// ordered by their bytes and not by their lengths, so a long first token says nothing about the others, and a block
+/// may hold far fewer tokens than the dictionary block size. Rejecting the scan by it would skip cheap scans of small
+/// dictionaries that start with a long token, so it is left to the check during the scan.
+/// The budget is unlimited when the readable rows or a size are unknown.
+PatternScanBudget getPatternScanBudget(
     const DictionarySparseIndex & sparse_index,
     const DictionaryBlockRanges & block_ranges,
-    const MergeTreeIndexDeserializationState & state)
+    const MergeTreeIndexDeserializationState & state,
+    size_t num_pattern_queries)
 {
+    const PatternScanBudget unlimited;
     if (!state.readable_ranges)
-        return false;
+        return unlimited;
 
     const auto & part_info = state.part_info;
     const size_t total_rows = part_info.getRowCount();
     if (total_rows == 0)
-        return false;
+        return unlimited;
 
     const auto dictionary_substream = getSubstream(state.index, MergeTreeIndexSubstream::Type::TextIndexDictionary);
     const size_t dictionary_file_size = getIndexStreamFileSize(
         part_info, state.index.getFileName() + dictionary_substream.suffix, dictionary_substream.extension);
     if (dictionary_file_size == 0)
-        return false;
-
-    size_t dictionary_bytes_to_scan = 0;
-    for (const auto & [range_begin, range_end] : block_ranges)
-    {
-        UInt64 begin_offset = sparse_index.getOffsetInFile(range_begin);
-        UInt64 end_offset = range_end < sparse_index.size() ? sparse_index.getOffsetInFile(range_end) : dictionary_file_size;
-        if (end_offset > begin_offset)
-            dictionary_bytes_to_scan += end_offset - begin_offset;
-    }
-
-    if (dictionary_bytes_to_scan < MIN_DICTIONARY_BYTES_TO_SKIP_PATTERN_SCAN)
-        return false;
+        return unlimited;
 
     size_t indexed_columns_bytes = 0;
-    for (const auto & column_name : state.index.index.expression->getRequiredColumns())
+    if (part_info.isWidePart())
     {
-        size_t column_bytes = part_info.getColumnSize(column_name).data_compressed;
-        if (column_bytes == 0)
-            return false;
-        indexed_columns_bytes += column_bytes;
+        for (const auto & column_name : state.index.index.expression->getRequiredColumns())
+        {
+            size_t column_bytes = part_info.getColumnSize(column_name).data_uncompressed;
+            if (column_bytes == 0)
+                return unlimited;
+            indexed_columns_bytes += column_bytes;
+        }
+    }
+    else
+    {
+        /// Other parts keep all columns in one file and record only its total size, not the sizes of the columns.
+        /// The total size is an upper estimate of the bytes of the indexed columns.
+        indexed_columns_bytes = part_info.getDataPart()->getTotalColumnsSize().data_uncompressed;
     }
 
     if (indexed_columns_bytes == 0)
-        return false;
+        return unlimited;
+
+    size_t blocks_to_scan = 0;
+    size_t compressed_bytes_to_scan = 0;
+    const size_t dictionary_block_size = typeid_cast<const MergeTreeIndexText &>(state.index).getParams().dictionary_block_size;
+    for (const auto & [range_begin, range_end] : block_ranges)
+    {
+        blocks_to_scan += range_end - range_begin;
+
+        UInt64 begin_offset = sparse_index.getOffsetInFile(range_begin);
+        UInt64 end_offset = range_end < sparse_index.size() ? sparse_index.getOffsetInFile(range_end) : dictionary_file_size;
+        if (end_offset > begin_offset)
+            compressed_bytes_to_scan += end_offset - begin_offset;
+    }
+
+    const size_t tokens_to_scan = blocks_to_scan * dictionary_block_size;
 
     const auto & index_granularity = part_info.getIndexGranularity();
     size_t readable_rows = 0;
@@ -739,7 +842,21 @@ bool isPatternScanCostlierThanReadableRows(
         readable_rows += index_granularity.getRowsCountInRange(range);
 
     const double readable_bytes = static_cast<double>(indexed_columns_bytes) * static_cast<double>(readable_rows) / static_cast<double>(total_rows);
-    return static_cast<double>(dictionary_bytes_to_scan) > readable_bytes;
+    const double cost_per_byte = 1.0 + static_cast<double>(std::max<size_t>(num_pattern_queries, 1)) / PATTERN_MATCH_COST_RATIO;
+    const double filter_cost = readable_bytes * cost_per_byte;
+    const double tokens_cost = static_cast<double>(tokens_to_scan) * PATTERN_SCAN_TOKEN_COST_IN_COLUMN_BYTES;
+
+    double max_decoded_bytes = (filter_cost - tokens_cost) / cost_per_byte;
+    if (tokens_to_scan < MIN_DICTIONARY_TOKENS_TO_SKIP_PATTERN_SCAN)
+        max_decoded_bytes = std::max(max_decoded_bytes, static_cast<double>(MIN_DICTIONARY_BYTES_TO_SKIP_PATTERN_SCAN));
+
+    if (max_decoded_bytes < static_cast<double>(compressed_bytes_to_scan))
+        return {.skip = true};
+
+    if (max_decoded_bytes >= static_cast<double>(std::numeric_limits<size_t>::max()))
+        return unlimited;
+
+    return {.skip = false, .max_decoded_bytes = static_cast<size_t>(max_decoded_bytes)};
 }
 
 /// Unique identifier of the text index of a data part in the text index caches.
@@ -823,11 +940,13 @@ void MergeTreeIndexGranuleText::deserializeBinaryWithMultipleStreams(MergeTreeIn
     analyzer = std::make_unique<TextIndexAnalyzer>(condition_text);
 
     /// Push the row ranges still readable after the analysis of the primary key and prior skip indexes into the analyzer.
+    /// When they cover the whole part, there is nothing to clip the postings to.
     if (state.readable_ranges)
     {
         const auto & index_granularity = state.part_info.getIndexGranularity();
         std::vector<RowsRange> readable_row_ranges;
         readable_row_ranges.reserve(state.readable_ranges->size());
+        size_t num_readable_rows = 0;
 
         for (const auto & range : *state.readable_ranges)
         {
@@ -835,10 +954,14 @@ void MergeTreeIndexGranuleText::deserializeBinaryWithMultipleStreams(MergeTreeIn
             size_t row_end = index_granularity.getMarkStartingRow(range.end);
 
             if (row_begin < row_end)
+            {
                 readable_row_ranges.emplace_back(row_begin, row_end - 1);
+                num_readable_rows += row_end - row_begin;
+            }
         }
 
-        analyzer->setReadableRows(std::move(readable_row_ranges));
+        if (num_readable_rows < state.part_info.getRowCount())
+            analyzer->setReadableRows(std::move(readable_row_ranges));
     }
 
     auto text_index_header = loadHeader(*index_stream, condition_text, index_id_for_caches);
@@ -951,6 +1074,7 @@ void MergeTreeIndexGranuleText::analyzeDictionaryForTokens(
         auto * data_buffer = dictionary_stream.getDataBuffer();
 
         ProfileEvents::increment(ProfileEvents::TextIndexReadDictionaryBlocks);
+        ProfileEvents::increment(ProfileEvents::TextIndexDictionaryBytesRead, getDictionaryBlockBytes(sparse_index, block_idx, dictionary_stream.getFileSize()));
         auto tokens_column = TextIndexSerialization::deserializeTokens(*data_buffer).first;
         const auto & block_tokens = assert_cast<const ColumnString &>(*tokens_column);
         auto [matched_indices, missing_tokens] = matchTokens(block_tokens, std::move(needed_tokens));
@@ -969,6 +1093,9 @@ void MergeTreeIndexGranuleText::analyzeDictionaryForTokens(
 
         for (size_t i = 0; i < matched_indices.size(); ++i)
         {
+            /// Checked before caching, so the token infos from the cache need no check.
+            checkTokenRowsInPart(*infos[i], state.part_info.getRowCount());
+
             String token(block_tokens.getDataAt(matched_indices[i]));
             auto token_hash = TextIndexTokensCache::hash(index_id_for_caches, token);
             tokens_cache->set(token_hash, infos[i]);
@@ -1016,16 +1143,23 @@ void MergeTreeIndexGranuleText::analyzeDictionaryForPatterns(
     const bool intersect_dictionary = analyzer->canIntersectDictionary();
 
     /// The scan reads every dictionary block in `block_ranges` however few rows are still readable.
-    /// When the readable rows of the indexed columns take fewer bytes than those blocks, the scan
-    /// cannot pay off: skip it and let the filter evaluate the patterns on the readable rows.
+    /// When the readable rows of the indexed columns are cheaper to filter than the tokens of those blocks
+    /// to match, the scan cannot pay off: skip it and let the filter evaluate the patterns on the readable rows.
     /// The automaton walk may skip blocks inside the ranges, so its cost is not estimated here.
     /// Not cached in the pattern bypass cache: the decision depends on the readable ranges of the query.
-    if (!intersect_dictionary && isPatternScanCostlierThanReadableRows(sparse_index, block_ranges, state))
+    /// The scan also stops, with the same result, as soon as the decoded tokens exceed this budget.
+    PatternScanBudget scan_budget;
+    if (!intersect_dictionary)
+        scan_budget = getPatternScanBudget(sparse_index, block_ranges, state, analyzer->getNumPatternQueries());
+
+    if (scan_budget.skip)
     {
         analyzer->bypassPatternQueries();
         ProfileEvents::increment(ProfileEvents::TextIndexPatternScanSkippedByCost);
         return;
     }
+
+    size_t decoded_bytes = 0;
 
     using AutomatonResult = TextIndexDictionaryDFA::Cursor::Result;
     String seek_token;
@@ -1064,9 +1198,20 @@ void MergeTreeIndexGranuleText::analyzeDictionaryForPatterns(
             auto * data_buffer = dictionary_stream.getDataBuffer();
 
             ProfileEvents::increment(ProfileEvents::TextIndexReadDictionaryBlocks);
-            auto tokens_column = TextIndexSerialization::deserializeTokens(*data_buffer).first;
+            ProfileEvents::increment(ProfileEvents::TextIndexDictionaryBytesRead, getDictionaryBlockBytes(sparse_index, block_idx, dictionary_stream.getFileSize()));
+            auto tokens_column = TextIndexSerialization::deserializeTokens(*data_buffer, scan_budget.max_decoded_bytes - decoded_bytes).first;
+            if (!tokens_column)
+            {
+                /// The decoded tokens exceed the budget: matching them costs more than filtering the readable rows.
+                /// Not all dictionary blocks were scanned, so the set of matched pattern tokens is incomplete.
+                analyzer->bypassPatternQueries();
+                ProfileEvents::increment(ProfileEvents::TextIndexPatternScanSkippedByCost);
+                return;
+            }
+
             const auto & block_tokens = assert_cast<const ColumnString &>(*tokens_column);
             size_t num_tokens = block_tokens.size();
+            decoded_bytes += block_tokens.getChars().size();
 
             matched_indices.clear();
 
@@ -1136,6 +1281,8 @@ void MergeTreeIndexGranuleText::analyzeDictionaryForPatterns(
 
             for (size_t i = 0; i < matched_indices.size(); ++i)
             {
+                checkTokenRowsInPart(*infos[i], state.part_info.getRowCount());
+
                 String token(block_tokens.getDataAt(matched_indices[i]));
                 postings_to_read += !(infos[i]->header & PostingsSerialization::Flags::EmbeddedPostings);
                 analyzer->addTokenInfo(token, infos[i]);
@@ -1226,7 +1373,11 @@ PostingListPtr MergeTreeIndexGranuleText::readPostingsBlock(
 
     auto hash = TextIndexPostingsCache::hash(index_id_for_caches, token_info.offsets[block_idx], static_cast<UInt8>(TextIndexPostingsCacheKind::Roaring));
     auto cell = condition_text.postingsCache()->getOrSet(hash, load_postings);
-    return std::get<PostingListPtr>(cell->value);
+    auto postings = std::get<PostingListPtr>(cell->value);
+
+    /// `deserializeToBitmap` checked the segment against the range of the token that built it, maybe another one.
+    token_info.checkSegmentRowRange(block_idx, postings->cardinality(), postings->minimum(), postings->maximum());
+    return postings;
 }
 
 void MergeTreeIndexGranuleText::analyzePostings(PostingsSerialization & postings_serialization, MergeTreeIndexDeserializationState & state)
@@ -1739,7 +1890,7 @@ TextIndexHeader TextIndexSerialization::deserializeHeader(ReadBuffer & istr)
     size_t num_sparse_index_tokens = 0;
     readVarUInt(num_sparse_index_tokens, istr);
 
-    auto tokens = deserializeTokensRaw(istr, num_sparse_index_tokens);
+    auto tokens = deserializeTokensRaw(istr, num_sparse_index_tokens, std::numeric_limits<size_t>::max());
     auto offsets = ColumnUInt64::create();
 
     auto serialization_number = SerializationNumber<UInt64>::create();
@@ -1755,6 +1906,10 @@ TokenPostingsInfo TextIndexSerialization::deserializeTokenInfo(ReadBuffer & istr
 
     readVarUInt(info.header, istr);
     readVarUInt(info.cardinality, istr);
+
+    /// The writer omits a token without row ids, and the readers expect at least one row range.
+    if (info.cardinality == 0)
+        throw Exception(ErrorCodes::CORRUPTED_DATA, "Corrupted data in text index: token without row ids");
 
     /// Position metadata is always right after (header, cardinality),
     /// before any posting data, to keep the layout consistent for all token types.
@@ -1789,7 +1944,7 @@ TokenPostingsInfo TextIndexSerialization::deserializeTokenInfo(ReadBuffer & istr
         {
             skipVarUInts(istr, info.cardinality);
         }
-        else if (info.cardinality != 0)
+        else
         {
             readVarUInts(istr, info.cardinality, info.embedded_postings);
             checkRawRowIdsOrder(info.embedded_postings);
@@ -1817,7 +1972,7 @@ TokenPostingsInfo TextIndexSerialization::deserializeTokenInfo(ReadBuffer & istr
         if (!(info.header & SingleBlock))
             readVarUInt(num_postings_blocks, istr);
 
-        if (num_postings_blocks == 0 && info.cardinality != 0)
+        if (num_postings_blocks == 0)
         {
             throw Exception(ErrorCodes::CORRUPTED_DATA,
                 "Corrupted data in text index: posting list with {} row ids has no blocks", info.cardinality);
@@ -1916,7 +2071,7 @@ std::optional<UInt64> TextIndexSerialization::skipTokenInfo(ReadBuffer & istr)
     return offset;
 }
 
-std::pair<ColumnPtr, UInt64> TextIndexSerialization::deserializeTokens(ReadBuffer & istr)
+std::pair<ColumnPtr, UInt64> TextIndexSerialization::deserializeTokens(ReadBuffer & istr, size_t max_decoded_bytes)
 {
     UInt64 tokens_format = 0;
     readVarUInt(tokens_format, istr);
@@ -1927,9 +2082,9 @@ std::pair<ColumnPtr, UInt64> TextIndexSerialization::deserializeTokens(ReadBuffe
     switch (tokens_format)
     {
         case static_cast<UInt64>(TokensFormat::RawStrings):
-            return {deserializeTokensRaw(istr, num_tokens), tokens_format};
+            return {deserializeTokensRaw(istr, num_tokens, max_decoded_bytes), tokens_format};
         case static_cast<UInt64>(TokensFormat::FrontCodedStrings):
-            return {deserializeTokensFrontCoding(istr, num_tokens), tokens_format};
+            return {deserializeTokensFrontCoding(istr, num_tokens, max_decoded_bytes), tokens_format};
         default:
             throw Exception(ErrorCodes::CORRUPTED_DATA, "Unknown tokens serialization format ({}) in dictionary block", tokens_format);
     }
@@ -2828,7 +2983,7 @@ void MergeTreeIndexAggregatorText::addDocumentsFromMap(ColumnPtr column, size_t 
     /// buffer must be padded: PaddedPODArray is, std::string is not.
     PaddedPODArray<UInt8> token;
     /// Keys already seen in this row; drives `is_duplicate`. See ITokenizer.h.
-    absl::flat_hash_set<std::string_view> keys_in_row;
+    AbslFlatHashSet<std::string_view> keys_in_row;
 
     for (size_t i = start_row; i < start_row + rows_read; ++i)
     {
