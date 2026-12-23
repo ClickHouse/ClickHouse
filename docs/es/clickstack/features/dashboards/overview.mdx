@@ -7,21 +7,17 @@ doc_type: 'guide'
 keywords: ['clickstack', 'dashboards', 'visualización', 'monitorización', 'observabilidad']
 ---
 
-import { Image } from "/snippets/es/components/Image.jsx";
-
 import Tagging from '/snippets/es/_clickstack_tagging.mdx';
 
-ClickStack permite visualizar eventos y ofrece compatibilidad nativa para crear gráficos en la interfaz de usuario de ClickStack (HyperDX). Estos gráficos pueden añadirse a dashboards para compartirlos con otros usuarios.
+ClickStack permite visualizar eventos y ofrece compatibilidad nativa para crear gráficos en la UI de ClickStack. Estos gráficos pueden añadirse a dashboards para compartirlos con otros usuarios.
 
 Las visualizaciones se pueden crear a partir de traza, métricas, logs o cualquier esquema de eventos wide definido por el usuario.
 
-<div id="creating-visualizations">
-  ## Creación de visualizaciones
-</div>
+## Creación de visualizaciones {#creating-visualizations}
 
-La interfaz **Chart Explorer** de HyperDX permite visualizar métricas, traza y logs a lo largo del tiempo, lo que facilita la creación rápida de visualizaciones para analizar datos. Esta interfaz también se reutiliza al crear dashboards. En la siguiente sección se describe el proceso de creación de una visualización con Chart Explorer.
+La interfaz **Explorador de Gráficos** de la UI de ClickStack permite visualizar métricas, traza y logs a lo largo del tiempo, lo que facilita la creación rápida de visualizaciones para analizar datos. Esta interfaz también se reutiliza al crear dashboards. En la siguiente sección se describe el proceso de creación de una visualización con Explorador de Gráficos.
 
-Cada visualización comienza seleccionando una **fuente de datos**, seguida de una **métrica**, con **expresiones de filtro** y campos de **group by** opcionales. Conceptualmente, las visualizaciones en HyperDX se corresponden internamente con una consulta SQL `GROUP BY`: se definen métricas para agregarlas en las dimensiones seleccionadas.
+Cada visualización comienza seleccionando un **origen de datos**, seguida de una **métrica**, con **expresiones de filtrado** y campos de **group by** opcionales. Conceptualmente, las visualizaciones en la UI de ClickStack se corresponden internamente con una consulta SQL `GROUP BY`: se definen métricas para agregarlas en las dimensiones seleccionadas.
 
 <Tip>
   **Generación de gráficos con IA**
@@ -37,13 +33,17 @@ Para los ejemplos siguientes, usamos el conjunto de datos remoto disponible en [
   <Step title="Ir a Chart Explorer" id="navigate-chart-explorer">
     Selecciona `Chart Explorer` en el menú de la izquierda.
 
-    <Image img="/images/use-cases/observability/clickstack-visualization-1.webp" alt="Chart Explorer" size="lg" />
+    <div className="ch-image-lg">
+      <Frame>
+        ![Explorador de Gráficos](/images/use-cases/observability/clickstack-visualization-1.webp)
+      </Frame>
+    </div>
   </Step>
 
   <Step title="Crear visualización" id="create-visualization">
     En el ejemplo siguiente, creamos un gráfico de la duración media de las solicitudes a lo largo del tiempo por nombre de servicio. Para ello, el usuario debe especificar una métrica, una columna (que puede ser una expresión SQL) y un campo de agregación.
 
-    Selecciona el tipo de visualización `Line/Bar` en el menú superior y, a continuación, el conjunto de datos `Traces` (o `Demo Traces` si usas [play-clickstack.clickhouse.com](https://play-clickstack.clickhouse.com)). Completa los siguientes valores:
+    Selecciona el tipo de visualización `Time Series` en el menú superior y, a continuación, el conjunto de datos `Traces` (o `Demo Traces` si usas [play-clickstack.clickhouse.com](https://play-clickstack.clickhouse.com)). Completa los siguientes valores:
 
     * Metric: `Average`
     * Column: `Duration/1000`
@@ -51,20 +51,32 @@ Para los ejemplos siguientes, usamos el conjunto de datos remoto disponible en [
     * Group By: `ServiceName`
     * Alias: `Average Time`
 
-    <Image img="/images/use-cases/observability/clickstack-visualization-2.webp" alt="Visualización simple" size="lg" />
+    <div className="ch-image-lg">
+      <Frame>
+        ![Visualización simple](/images/use-cases/observability/clickstack-visualization-2.webp)
+      </Frame>
+    </div>
 
     Ten en cuenta que puedes filtrar eventos usando una cláusula SQL `WHERE` o sintaxis Lucene, y establecer el intervalo de tiempo en el que deben visualizarse. También se admiten varias series.
 
     Por ejemplo, filtra por el servicio `frontend` añadiendo el filtro `ServiceName:"frontend"`. Agrega una segunda serie para el recuento de eventos a lo largo del tiempo con el alias `Count` haciendo clic en `Add Series`.
 
-    <Image img="/images/use-cases/observability/clickstack-visualization-3.webp" alt="Visualización simple 2" size="lg" />
+    <div className="ch-image-lg">
+      <Frame>
+        ![Visualización simple 2](/images/use-cases/observability/clickstack-visualization-3.webp)
+      </Frame>
+    </div>
 
     Para crear una serie similar a una existente, puedes duplicarla en lugar de empezar desde cero. Haz clic en el icono de copia (`Duplicate series`) en una fila de serie para insertar una copia directamente debajo. La copia conserva la configuración de la serie de origen, como la métrica, la columna y el filtro. Después, solo tienes que cambiar los campos que sean distintos (por ejemplo, la agregación) y asignarle a la copia su propio alias. La duplicación está disponible siempre que se admitan varias series. Está oculta en los tipos de visualización que solo permiten una serie, como `Number`, `Pie` y `Heatmap`.
 
-    <Image img="/images/use-cases/observability/clickstack-duplicate-series.webp" alt="El icono de copia Duplicate series y su descripción emergente en una fila de serie de un gráfico" size="lg" />
+    <div className="ch-image-lg">
+      <Frame>
+        ![El icono de copia Duplicate series y su tooltip en una fila de serie de un gráfico](/images/use-cases/observability/clickstack-duplicate-series.webp)
+      </Frame>
+    </div>
 
     <Note>
-      Las visualizaciones pueden crearse a partir de cualquier fuente de datos: métricas, traza o logs. ClickStack trata todos estos datos como eventos wide. Cualquier **columna numérica** puede representarse en un gráfico a lo largo del tiempo, y las columnas de tipo **cadena**, **fecha** o **numérico** pueden usarse para agrupaciones.
+      Las visualizaciones pueden crearse a partir de cualquier origen de datos: métricas, traza o logs. ClickStack trata todos estos datos como eventos wide. Cualquier **columna numérica** puede representarse en un gráfico a lo largo del tiempo, y las columnas de tipo **cadena**, **fecha** o **numérico** pueden usarse para agrupaciones.
 
       Este enfoque unificado permite crear dashboards en distintos tipos de telemetría utilizando un modelo coherente y flexible.
     </Note>
@@ -72,26 +84,30 @@ Para los ejemplos siguientes, usamos el conjunto de datos remoto disponible en [
 </Steps>
 
 <div id="creating-dashboards">
-  ## Creación de dashboards
+  ## Creación de paneles de control {#creating-dashboards}
 </div>
 
-Los dashboards permiten agrupar visualizaciones relacionadas para comparar métricas y explorar patrones en paralelo, con el fin de identificar posibles causas raíz en sus sistemas. Estos dashboards pueden usarse para investigaciones ad hoc o guardarse para el monitoreo continuo.
+Los paneles de control permiten agrupar visualizaciones relacionadas para comparar métricas y explorar patrones en paralelo, con el fin de identificar posibles causas raíz en sus sistemas. Estos paneles de control pueden usarse para investigaciones ad hoc o guardarse para la monitorización continua.
 
-Los filtros globales pueden aplicarse a nivel de dashboard y se propagan automáticamente a todas las visualizaciones dentro de ese dashboard. Esto permite hacer drill-down de forma coherente entre gráficos y simplifica la correlación de eventos entre servicios y tipos de telemetría.
+Los filtros globales pueden aplicarse a nivel de panel de control y se propagan automáticamente a las visualizaciones del creador de gráficos dentro de ese panel de control. Esto permite hacer drill-down de forma coherente entre gráficos y simplifica la correlación de eventos entre servicios y tipos de telemetría.
 
-A continuación, creamos un dashboard con dos visualizaciones usando las fuentes de datos de logs y trazas. Estos pasos pueden reproducirse en [play-clickstack.clickhouse.com](https://play-clickstack.clickhouse.com) o localmente, conectándose al conjunto de datos alojado en [sql.clickhouse.com](https://sql.clickhouse.com), como se describe en la guía [&quot;Conjunto de datos de demostración remoto&quot;](/es/clickstack/example-datasets/remote-demo-data).
+A continuación, creamos un panel de control con dos visualizaciones usando las fuentes de datos de logs y trazas. Estos pasos pueden reproducirse en [play-clickstack.clickhouse.com](https://play-clickstack.clickhouse.com) o localmente, conectándose al conjunto de datos alojado en [sql.clickhouse.com](https://sql.clickhouse.com), como se describe en la guía [&quot;Conjunto de datos de demostración remoto&quot;](/es/clickstack/example-datasets/remote-demo-data).
 
 <Steps>
   <Step title="Vaya a Dashboards" id="navigate-dashboards">
     Seleccione `Dashboards` en el menú de la izquierda. Luego, haga clic en `New Dashboard` para crear un dashboard temporal o guardado.
 
-    <Image img="/images/use-cases/observability/hyperdx-dashboard-1.webp" alt="Crear dashboard" size="lg" />
+    <div className="ch-image-lg">
+      <Frame>
+        ![Crear dashboard](/images/use-cases/observability/hyperdx-dashboard-1.webp)
+      </Frame>
+    </div>
   </Step>
 
   <Step title="Crear una visualización: tiempo promedio de solicitud por servicio" id="create-a-tile">
     Selecciona `Add New Tile` para abrir el panel de creación de visualizaciones.
 
-    Selecciona el tipo de visualización `Line/Bar` en el menú superior y, a continuación, el dataset `Traces` (o `Demo Traces` si usas [play-clickstack.clickhouse.com](https://play-clickstack.clickhouse.com)). Completa los siguientes valores para crear un gráfico que muestre la duración promedio de las solicitudes a lo largo del tiempo para cada nombre de servicio:
+    Selecciona el tipo de visualización `Time Series` en el menú superior y, a continuación, el dataset `Traces` (o `Demo Traces` si usas [play-clickstack.clickhouse.com](https://play-clickstack.clickhouse.com)). Completa los siguientes valores para crear un gráfico que muestre la duración promedio de las solicitudes a lo largo del tiempo para cada nombre de servicio:
 
     * Nombre del gráfico: `Average duration by service`
     * Métrica: `Average`
@@ -102,17 +118,25 @@ A continuación, creamos un dashboard con dos visualizaciones usando las fuentes
 
     Haz clic en el botón **play** antes de hacer clic en `Save`.
 
-    <Image img="/images/use-cases/observability/hyperdx-dashboard-2.webp" alt="Crear una visualización en el dashboard" size="lg" />
+    <div className="ch-image-lg">
+      <Frame>
+        ![Crear una visualización en el dashboard](/images/use-cases/observability/hyperdx-dashboard-2.webp)
+      </Frame>
+    </div>
 
     Cambia el tamaño de la visualización para que ocupe todo el ancho del dashboard.
 
-    <Image img="/images/use-cases/observability/hyperdx-dashboard-3.webp" alt="Dashboard con visualizaciones" size="lg" />
+    <div className="ch-image-lg">
+      <Frame>
+        ![Dashboard con visualizaciones](/images/use-cases/observability/hyperdx-dashboard-3.webp)
+      </Frame>
+    </div>
   </Step>
 
   <Step title="Crear una visualización: eventos a lo largo del tiempo por servicio" id="create-a-tile-2">
     Seleccione `Add New Tile` para abrir el panel de creación de visualizaciones.
 
-    Seleccione el tipo de visualización `Line/Bar` en el menú superior y, a continuación, el conjunto de datos `Logs` (o `Demo Logs` si usa [play-clickstack.clickhouse.com](https://play-clickstack.clickhouse.com)). Complete los siguientes valores para crear un gráfico que muestre el recuento de eventos a lo largo del tiempo por nombre de servicio:
+    Seleccione el tipo de visualización `Time Series` en el menú superior y, a continuación, el conjunto de datos `Logs` (o `Demo Logs` si usa [play-clickstack.clickhouse.com](https://play-clickstack.clickhouse.com)). Complete los siguientes valores para crear un gráfico que muestre el recuento de eventos a lo largo del tiempo por nombre de servicio:
 
     * Nombre del gráfico: `Event count by service`
     * Métrica: `Count of Events`
@@ -122,188 +146,576 @@ A continuación, creamos un dashboard con dos visualizaciones usando las fuentes
 
     Haga clic en el botón **play** antes de hacer clic en `Save`.
 
-    <Image img="/images/use-cases/observability/hyperdx-dashboard-4.webp" alt="Visualización del dashboard 2" size="lg" />
+    <div className="ch-image-lg">
+      <Frame>
+        ![Visualización del dashboard 2](/images/use-cases/observability/hyperdx-dashboard-4.webp)
+      </Frame>
+    </div>
 
     Cambie el tamaño de la visualización para que ocupe todo el ancho del dashboard.
 
-    <Image img="/images/use-cases/observability/hyperdx-dashboard-5.webp" alt="Dashboard con visualizaciones 2" size="lg" />
+    <div className="ch-image-lg">
+      <Frame>
+        ![Dashboard con visualizaciones 2](/images/use-cases/observability/hyperdx-dashboard-5.webp)
+      </Frame>
+    </div>
   </Step>
 
   <Step title="Agrega un tile de heatmap para la duración de spans" id="create-a-tile-heatmap">
-    Los tiles de heatmap muestran el recuento de eventos que caen en cada bucket de (tiempo, valor) como una cuadrícula coloreada. Usa un heatmap cuando quieras ver la **forma** de una distribución a lo largo del tiempo, no solo el promedio o un único percentil. Un heatmap de latencia revela patrones de duración bimodales, agrupaciones en la cola lenta o dispersiones repentinas que un gráfico de líneas promediaría y ocultaría.
+    Los bloques de mapa de calor representan el recuento de eventos que caen en cada bucket (tiempo, valor) como una cuadrícula coloreada. Utilice un mapa de calor cuando quiera ver la **forma** de una distribución a lo largo del tiempo, y no solo el promedio o un único percentil. Un mapa de calor de latencia revela patrones de duración bimodales, agrupaciones en la cola lenta o dispersiones repentinas que un gráfico de líneas ocultaría al promediar.
 
-    Para agregar un tile de heatmap:
+    Un nuevo mapa de calor comienza en modo **Distribution**, que es el que se utiliza en los pasos siguientes. Para crear un mapa de calor sobre logs o métricas, consulte [modo Series](#heatmap-series-mode).
 
-    1. Selecciona `Add New Tile`.
-    2. Elige el tipo de visualización `Heatmap` en el menú superior. El menú desplegable de fuentes de datos solo muestra fuentes cuyo [tipo de source es `Traces`](/es/clickstack/managing/config#traces). Las fuentes de logs, metrics y session se excluyen, ya que los heatmaps necesitan una columna de duración de span que solo proporcionan las fuentes de traces.
-    3. Elige cualquiera de tus fuentes de traces por nombre. El nombre en sí es arbitrario; solo importa el tipo.
+    Para añadir un bloque de mapa de calor:
 
-    Una vez seleccionada una fuente, el heatmap completa automáticamente:
+    1. Seleccione `Add New Tile`.
+    2. Elija el tipo de visualización `Heatmap` en el menú superior. El desplegable de origen de datos solo muestra las fuentes cuyo [tipo de fuente es `Traces`](/es/clickstack/managing/config#traces), ya que un mapa de calor de distribución necesita una columna de duración de span que solo proporcionan las fuentes de trazas.
+    3. Elija cualquiera de sus fuentes de trazas por nombre. El nombre en sí es arbitrario; solo importa el tipo.
 
-    * **Value**: la `Duration Expression` de la fuente, ajustada a la unidad de visualización actual (por ejemplo, `(Duration)/1e6` para convertir la duración de span de cada evento de nanosegundos a milisegundos)
-    * **Count**: `count()`
+    Una vez seleccionada una fuente, el mapa de calor rellena automáticamente dos campos en el editor:
 
-    4. Define un nombre para el gráfico y usa `Where` para limitar el heatmap a un servicio específico o a un conjunto de operaciones cuyo rendimiento quieras observar.
-    5. Ajusta el intervalo de tiempo para que coincida con el período de interés. Los intervalos más amplios muestran cambios en la distribución y patrones de latencia bimodales que las ventanas más cortas pueden ocultar.
+    * **Value** (el eje y): la `Duration Expression` de la fuente, escalada a la unidad de visualización actual (por ejemplo, `(Duration)/1e6` para convertir la duración del span de cada evento de nanosegundos a milisegundos)
+    * **Count** (la intensidad del color): `count()`
 
-    El siguiente ejemplo muestra un único servicio durante una ventana de 24 horas, con las rutas rápida y lenta de la duración de sus spans claramente separadas en dos bandas horizontales.
+    4. Asigne un nombre al gráfico y utilice `Where` para limitar el mapa de calor a un servicio específico o a un conjunto de operaciones cuyo rendimiento desee observar.
+    5. Ajuste el intervalo de tiempo al periodo de interés. Los rangos más amplios ponen de manifiesto cambios en la distribución y patrones de latencia bimodales que las ventanas más cortas pueden ocultar.
 
-    Para personalizar aún más el heatmap, haz clic en **Display Settings** para abrir un panel con la expresión de **Scale** (Log o Linear), **Value** y **Count**. La lista completa de opciones está documentada en [Personaliza el heatmap](/es/clickstack/features/event-deltas#customize), en la página de Event Deltas. Se reutiliza el mismo panel.
+    El ejemplo siguiente muestra un único servicio en una ventana de 24 horas, con las rutas rápida y lenta de la duración de sus spans claramente separadas en dos bandas horizontales.
 
-    Haz clic en `Run` para obtener una vista previa del gráfico y luego en `Save`.
+    Para cambiar la escala del eje y, haga clic en **Display Settings** y establezca **Y axis scale** en **Log** o **Linear**.
 
-    <Image img="/images/clickstack/dashboards/heatmap-tile-editor.webp" alt="Editor de tile de heatmap con valores predeterminados de duración de span ya completados, filtro ServiceName payment y botón Display Settings" size="lg" />
+    Haga clic en `Run` para previsualizar el gráfico y, a continuación, en `Save`.
 
-    El tile guardado se muestra como un heatmap en el dashboard. Pasa el cursor sobre cualquier celda para ver los límites del bucket y el recuento de eventos.
+    <div className="ch-image-lg">
+      <Frame>
+        ![Editor de bloque de mapa de calor con los valores predeterminados de duración de span rellenados, filtro ServiceName payment y botón Display Settings](/images/clickstack/dashboards/heatmap-tile-editor.webp)
+      </Frame>
+    </div>
 
-    <Image img="/images/clickstack/dashboards/heatmap-tile-rendered.webp" alt="Tile de dashboard de heatmap que muestra la distribución de duración de spans del servicio payment durante 24 horas" size="lg" />
+    El bloque guardado se muestra como un mapa de calor en el panel de control. Pase el cursor sobre cualquier celda para ver los límites del bucket y el recuento de eventos.
+
+    <div className="ch-image-lg">
+      <Frame>
+        ![Bloque de mapa de calor en el panel de control que muestra la distribución de la duración de los spans del servicio payment durante 24 horas](/images/clickstack/dashboards/heatmap-tile-rendered.webp)
+      </Frame>
+    </div>
 
     <Tip>
-      **Dos consultas de ClickHouse por heatmap**
+      **Dos consultas de ClickHouse por cada mapa de calor de distribución**
 
-      El heatmap se ejecuta como dos consultas secuenciales: una pequeña **consulta de límites** que resuelve el rango de valores y luego una **consulta de heatmap** que cuenta los eventos por bucket. Ambas consultas están visibles en el editor, en **Generated SQL**, si quieres inspeccionarlas o copiarlas.
+      Un mapa de calor de distribución se ejecuta como dos consultas secuenciales: una pequeña **consulta de límites** que determina el rango de valores y, a continuación, una **consulta de mapa de calor** que cuenta los eventos por bucket. Ambas consultas pueden verse en el editor, en **Generated SQL**, si desea inspeccionarlas o copiarlas.
     </Tip>
 
-    #### Profundiza en Event Deltas
+#### Profundizar con Deltas de eventos {#heatmap-tile-drilldown}
 
-    Haz clic en cualquier celda de un tile de heatmap ya renderizado para abrir la acción **View in Event Deltas**.
+    Haga clic en cualquier celda de un bloque de mapa de calor de distribución para abrir la acción **View in Event Deltas**.
 
-    <Image img="/images/clickstack/dashboards/heatmap-tile-drilldown.webp" alt="Clic en una celda de heatmap que revela la acción View in Event Deltas" size="lg" />
+    <div className="ch-image-lg">
+      <Frame>
+        ![Clic en una celda del mapa de calor que muestra la acción View in Event Deltas](/images/clickstack/dashboards/heatmap-tile-drilldown.webp)
+      </Frame>
+    </div>
 
-    Al seleccionarla, se abre la vista de [Event Deltas](/es/clickstack/features/event-deltas) con la fuente de datos del tile, la cláusula `Where` y el intervalo de tiempo transferidos. Desde allí puedes examinar la misma distribución de forma interactiva, segmentar por attribute para ver qué hace que los spans lentos sean distintos de los rápidos e inspeccionar los spans individuales detrás de cualquier celda, sin tener que reconstruir manualmente la consulta.
+    Al seleccionarla, se abre la vista [Deltas de eventos](/es/clickstack/features/event-deltas) con el origen de datos, la cláusula `Where` y el intervalo de tiempo del bloque ya aplicados. Desde allí puede examinar la misma distribución de forma interactiva, segmentar por atributo para ver qué diferencia a los spans lentos de los rápidos e inspeccionar los spans individuales de cualquier celda, sin tener que reconstruir la consulta manualmente.
+
+#### Modo Series {#heatmap-series-mode}
+
+    Cambie el mapa de calor del modo **Distribution** al modo **Series** para dibujar una fila por grupo: elija una agregación, como `Count of Events`, y una expresión **Group By**, como `ServiceName`. El modo Series funciona con fuentes de trazas, logs y métricas.
+
+    Cuando la agrupación devuelve demasiadas series, el mapa de calor muestra solo las principales según su valor máximo, y un icono de advertencia en la barra de herramientas del bloque indica cuántas se han ocultado.
   </Step>
 
   <Step title="Filtrar el dashboard" id="filter-dashboards">
-    Se pueden aplicar filtros de Lucene o SQL, junto con el intervalo de tiempo, a nivel del dashboard, y se propagarán automáticamente a todas las visualizaciones.
+    Se pueden aplicar filtros de Lucene o SQL, junto con el intervalo de tiempo, a nivel del dashboard, y se propagarán automáticamente a todas las visualizaciones del creador de gráficos. Las visualizaciones de SQL directo solo los aplican cuando su consulta utiliza [parámetros de consulta](/es/clickstack/features/dashboards/sql-visualizations#query-parameters) y [macros](/es/clickstack/features/dashboards/sql-visualizations#macros).
 
-    <Image img="/images/use-cases/observability/hyperdx-dashboard-filter.webp" alt="Dashboard con filtrado" size="lg" />
+    <div className="ch-image-lg">
+      <Frame>
+        ![Dashboard con filtrado](/images/use-cases/observability/hyperdx-dashboard-filter.webp)
+      </Frame>
+    </div>
 
     Para demostrarlo, aplique el filtro de Lucene `ServiceName:"frontend"` al dashboard y ajuste el intervalo de tiempo para que abarque las últimas 3 horas. Observe cómo las visualizaciones ahora reflejan únicamente datos del servicio `frontend`.
 
     El dashboard se guardará automáticamente. Para definir el nombre del dashboard, seleccione el título y modifíquelo antes de hacer clic en `Save Name`.
 
-    <Image img="/images/use-cases/observability/hyperdx-dashboard-save.webp" alt="Guardado del dashboard" size="lg" />
+    <div className="ch-image-lg">
+      <Frame>
+        ![Guardado del dashboard](/images/use-cases/observability/hyperdx-dashboard-save.webp)
+      </Frame>
+    </div>
   </Step>
 </Steps>
 
-<div id="dashboards-editing-visualizations">
-  ## Dashboards - edición de visualizaciones
-</div>
+## Dashboards - edición de visualizaciones {#dashboards-editing-visualizations}
 
 Para eliminar, editar o duplicar una visualización, pase el cursor sobre ella y utilice los botones de acción correspondientes.
 
-<Image img="/images/use-cases/observability/hyperdx-dashboard-edit.webp" alt="Edición de dashboards" size="lg" />
+<div className="ch-image-lg">
+  <Frame>
+    ![Edición del dashboard](/images/use-cases/observability/hyperdx-dashboard-edit.webp)
+  </Frame>
+</div>
+
+### Descripciones de los bloques {#tile-descriptions}
+
+Para explicar qué muestra un bloque, introduzca una **Descripción** junto a **Chart Name** en el editor del panel del cuadro de mando (no en el Explorador de Gráficos). En el panel de control, la descripción aparece como un tooltip en un icono de información situado junto al título del bloque. Las descripciones también se pueden definir mediante la [API](/es/clickstack/api-reference).
 
 <div id="tile-display-settings">
-  ### Configuración de visualización del tile
+  ### Configuración de visualización del tile {#tile-display-settings}
 </div>
 
 Cada tile tiene un panel **Configuración de visualización** con opciones que controlan cómo se muestra su valor. Ábrelo desde el editor del tile haciendo clic en **Configuración de visualización**. Las opciones disponibles dependen del tipo de visualización.
 
-Los tiles de **Number** pueden mostrar un **gráfico de fondo**: una minigráfica de tendencia dibujada detrás del valor, para que su evolución en el intervalo de tiempo seleccionado pueda verse de un vistazo. Esto resulta útil en los tiles de SLO y de presupuesto de errores, donde la tendencia de un valor importa tanto como su lectura actual.
+#### Líneas apiladas e interpolación de líneas {#line-interpolation}
 
-Con un tile de **Number** seleccionado, abre **Configuración de visualización** y establece **Gráfico de fondo** en **Línea** o **Área** (o **Ninguno** para desactivarlo). La minigráfica se deriva de una versión de la consulta del tile agrupada en intervalos de tiempo, por lo que no se necesita ninguna configuración adicional. Hereda el color del tile de forma predeterminada; establece un **Color de fondo** para sustituirlo por un color concreto de la paleta.
+Un bloque `Time Series` puede representarse como un gráfico de líneas, de barras apiladas o de líneas apiladas, que se elige con el selector de visualización situado encima de la vista previa del gráfico. Un gráfico de líneas apiladas muestra tanto el total como la contribución de cada serie. Esta opción no está disponible cuando el gráfico se compara con el período anterior.
 
-<Image img="/images/clickstack/dashboards/number-tile-background-chart.webp" alt="Panel Configuración de visualización de un tile Number, con Gráfico de fondo establecido en Área" size="lg" />
+En los gráficos de líneas y de líneas apiladas, la opción **Line interpolation** de **Configuración De Visualización** define cómo la línea une los puntos de datos: **Smooth**, **Linear** o **Step**. **Step** resulta útil para valores que cambian a saltos discretos, como el número de réplicas en ejecución.
 
-Los gráficos de fondo se aplican a los tiles de **Number** del constructor de consultas. Los tiles de **Number** de Raw SQL devuelven un único valor sin dimensión temporal que pueda agruparse en intervalos, por lo que la opción aparece, pero está deshabilitada para ellos.
+La visualización de líneas apiladas y la interpolación de líneas también pueden configurarse mediante la [API](/es/clickstack/api-reference).
+
+<div id="number-tile-color">
+  #### Color del tile numérico {#number-tile-color}
+</div>
+
+Los tiles numéricos admiten una selección estática de **Color** de la paleta de gráficos seleccionada. Con un tile numérico seleccionado, abra **Configuración de visualización** y use el control **Color** (etiquetado como **Color del tile numérico** para fines de accesibilidad) para elegir una muestra de color o borrar la selección y usar el color de texto predeterminado.
+
+Los colores se almacenan como tokens de paleta, no como valores hexadecimales sin procesar, por lo que el mismo tile se adapta correctamente a los temas claro, oscuro e IDE.
+
+**Tokens categóricos** (tonos para varias series):
+
+| Token              | Etiqueta   |
+| ------------------ | ---------- |
+| `chart-blue`       | Azul       |
+| `chart-orange`     | Naranja    |
+| `chart-red`        | Rojo       |
+| `chart-cyan`       | Cian       |
+| `chart-green`      | Verde      |
+| `chart-pink`       | Rosa       |
+| `chart-purple`     | Morado     |
+| `chart-light-blue` | Azul claro |
+| `chart-brown`      | Marrón     |
+| `chart-gray`       | Gris       |
+
+**Tokens semánticos** (orientados al estado):
+
+| Token           | Etiqueta    |
+| --------------- | ----------- |
+| `chart-success` | Correcto    |
+| `chart-warning` | Advertencia |
+| `chart-error`   | Error       |
+
+Use tokens semánticos cuando el número represente un estado (por ejemplo, un recuento de errores con `chart-error` o una tasa saludable con `chart-success`). Use tokens categóricos cuando desee distinguir visualmente entre tiles de KPI relacionados sin implicar un estado.
+
+Las configuraciones antiguas pueden seguir almacenando tokens numéricos heredados (de `chart-1` a `chart-10`). ClickStack los asigna a los tokens con nombres de tonos indicados anteriormente al cargar un dashboard.
+
+La misma paleta también permite definir **reglas de color** opcionales en el mismo panel lateral: condiciones ordenadas que se evalúan con respecto al valor mostrado (prevalece la última coincidencia). Cuando ninguna regla coincide, se aplica el color estático y, después, el color de texto predeterminado.
+
+#### Gráfico de fondo del tile numérico {#number-tile-background-chart}
+
+Los tiles numéricos pueden mostrar un **gráfico de fondo**: una minigráfica de tendencia dibujada detrás del valor, para que su evolución en el intervalo de tiempo seleccionado pueda verse de un vistazo. Esto resulta útil en los tiles de SLO y de presupuesto de errores, donde la tendencia de un valor importa tanto como su lectura actual.
+
+Con un tile numérico seleccionado, abre **Configuración de visualización** y establece **Gráfico de fondo** en **Línea** o **Área** (o **Ninguno** para desactivarlo). La minigráfica se deriva de una versión de la consulta del tile agrupada en intervalos de tiempo, por lo que no se necesita ninguna configuración adicional. Hereda el color del tile de forma predeterminada; establece un **Color de fondo** para sustituirlo por un color concreto de la paleta.
+
+<div className="ch-image-lg">
+  <Frame>
+    ![Panel Configuración de visualización de un tile numérico, con Gráfico de fondo establecido en Área](/images/clickstack/dashboards/number-tile-background-chart.webp)
+  </Frame>
+</div>
+
+Los gráficos de fondo se aplican a los tiles numéricos del constructor de consultas. Los tiles numéricos de Raw SQL devuelven un único valor sin dimensión temporal que pueda agruparse en intervalos, por lo que la opción aparece, pero está deshabilitada para ellos.
 
 Los tiles de tabla pueden alternar el fondo de sus filas con **Fondo alterno de fila**, que colorea una de cada dos filas para que las tablas anchas sean más fáciles de examinar. Está desactivado de forma predeterminada.
 
 Con un tile de tabla seleccionado, abre **Configuración de visualización** y activa **Fondo alterno de fila**. El bandeado es puramente visual, por lo que funciona tanto en los tiles de tabla del constructor de consultas como en los de tabla de Raw SQL.
 
-<Image img="/images/clickstack/dashboards/table-tile-display-settings.webp" alt="Panel Configuración de visualización de un tile de tabla, con Fondo alterno de fila activado" size="lg" />
+<div className="ch-image-lg">
+  <Frame>
+    ![Panel Configuración de visualización de un tile de tabla, con Fondo alterno de fila activado](/images/clickstack/dashboards/table-tile-display-settings.webp)
+  </Frame>
+</div>
 
 Los tiles de tabla también mantienen un separador entre la fila de encabezado y los datos mientras te desplazas, para que los encabezados de columna sigan distinguiéndose con claridad.
 
-<div id="dashboard-listing-search">
-  ## Dashboards: listado y búsqueda
+<div id="api-number-tile-color">
+  #### API de Dashboards: color de un tile numérico {#api-number-tile-color}
 </div>
+
+Al crear o actualizar dashboards mediante la API externa (`POST` / `PUT` `/api/v2/dashboards`), establezca `color` en la configuración de un tile numérico del constructor con un token de paleta. No se admiten valores hex sin procesar.
+
+```json
+{
+  "name": "Error rate KPIs",
+  "tiles": [
+    {
+      "id": "65f5e4a3b9e77c001a222222",
+      "name": "Errors",
+      "x": 0,
+      "y": 0,
+      "w": 6,
+      "h": 4,
+      "config": {
+        "displayType": "number",
+        "sourceId": "<SOURCE_ID>",
+        "select": [
+          {
+            "aggFn": "count",
+            "where": "SeverityText:error",
+            "whereLanguage": "lucene",
+            "alias": "Errors"
+          }
+        ],
+        "color": "chart-error",
+        "backgroundChart": {
+          "type": "area"
+        }
+      }
+    }
+  ]
+}
+```
+
+`color` acepta cualquier token de las listas categóricas y semánticas anteriores (por ejemplo, `chart-blue` o `chart-success`). De forma opcional, `backgroundChart.color` sobrescribe el color de la minigráfica con el mismo token de la enumeración. Consulta la [referencia de la API de ClickStack](/es/clickstack/api-reference) para obtener información sobre la autenticación y las URL base.
+
+## Dashboards: listado y búsqueda {#dashboard-listing-search}
 
 Los dashboards están disponibles en la página de dashboards. Están organizados por etiquetas y cuentan con búsqueda y filtrado integrados para localizar rápidamente dashboards específicos.
 
 Los dashboards se pueden marcar como favoritos para acceder fácilmente a ellos desde la barra lateral y desde la parte superior de la página de listado. Los favoritos son individuales para cada usuario.
 
-<Image img="/images/use-cases/observability/hyperdx-dashboard-search.webp" alt="Búsqueda de dashboards" size="lg" />
+<div className="ch-image-lg">
+  <Frame>
+    ![Búsqueda de dashboards](/images/use-cases/observability/hyperdx-dashboard-search.webp)
+  </Frame>
+</div>
 
 <div id="tagging">
-  ## Dashboards - etiquetado
+  ## Dashboards - etiquetado {#tagging}
 </div>
 
 <Tagging />
 
-<div id="custom-filters">
-  ## Filtros personalizados
+## Filtros personalizados y variables {#custom-filters}
+
+Además de los [filtros de texto libre](#filter-dashboards) disponibles en todos los paneles de control, los paneles de control guardados admiten filtros personalizados y variables. Estos proporcionan controles reutilizables de apuntar y hacer clic, para que quienes consultan el panel de control puedan filtrar sin tener que escribir expresiones manualmente. Sus valores pueden provenir de una columna consultada desde una fuente, de una lista escrita a mano, de una consulta SQL, de valores de etiquetas de Prometheus o de condiciones clave-valor elegidas libremente. Las variables también pueden determinar qué origen de datos o conexión consulta un bloque. Consulte [Tipos de filtro](#filter-types) para ver la lista completa.
+
+<div className="ch-image-lg">
+  <Frame>
+    ![Filtro desplegable de servicios que muestra los nombres de servicio disponibles](/images/clickstack/dashboards/filter-dropdown.webp)
+  </Frame>
 </div>
 
-Además de los [filtros de texto libre](#filter-dashboards) disponibles en todos los dashboard, los dashboard guardados admiten filtros personalizados en listas desplegables que se rellenan con datos consultados desde ClickHouse. Estos proporcionan controles de filtro reutilizables de apuntar y hacer clic, para que quienes consultan el dashboard puedan filtrar sin tener que escribir expresiones manualmente.
+Cada filtro permite al usuario elegir uno o más valores y realizar una o ambas de las siguientes acciones con ellos:
 
-<Image img="/images/clickstack/dashboards/filter-dropdown.webp" alt="Filtro desplegable de servicios que muestra los nombres de servicio disponibles" size="lg" />
+* **Difusión**: aplica la selección como condición de filtro en los bloques coincidentes. No es necesario actualizar los bloques para que hagan referencia al filtro.
+* **Variable**: expone la selección a las consultas de los bloques como `$variableName`, de modo que cada bloque decide dónde y cómo se usa el valor.
 
-Los siguientes pasos muestran cómo añadir un filtro personalizado al dashboard creado en la sección [&quot;Creación de dashboard&quot;](#creating-dashboards).
+Cuál de las dos acciones admite un filtro depende de su [tipo](#filter-types). Un filtro **valores de expresión SQL** debe realizar al menos una de las dos y aplica difusión de forma predeterminada.
+
+Los siguientes pasos muestran cómo añadir un filtro al panel de control creado en la sección [&quot;Creación de paneles de control&quot;](#creating-dashboards).
 
 <Steps>
   <Step title="Abrir el cuadro de diálogo Edit Filters" id="open-edit-filters">
-    Abra un dashboard guardado y seleccione **Edit Filters** en la barra de herramientas.
+    Abra un panel de control guardado y seleccione **Edit filters and variables** en la barra de herramientas.
 
-    <Image img="/images/clickstack/dashboards/edit-filters.webp" alt="Botón Edit Filters en la barra de herramientas del dashboard" size="lg" />
+    <div className="ch-image-lg">
+      <Frame>
+        ![Botón Edit Filters en la barra de herramientas del panel de control](/images/clickstack/dashboards/edit-filters.webp)
+      </Frame>
+    </div>
   </Step>
 
   <Step title="Añadir un filtro nuevo" id="add-new-filter">
-    Haga clic en **Add new filter**. Configure el filtro indicando un **Name**, seleccionando una **Data source** e introduciendo una **Filter expression**: una columna o expresión SQL cuyos valores distintos rellenarán la lista desplegable. Haga clic en **Save filter**.
+    Haga clic en **Add new filter**. Elija un **tipo** (este ejemplo usa el predeterminado, **valores de expresión SQL**) y, a continuación, configure el filtro indicando un **Display name**, seleccionando un **Origen de datos** e introduciendo una **Expresión de filtrado**: una columna o expresión SQL cuyos valores distintos rellenarán la lista desplegable. Haga clic en **Save filter**.
 
-    Por ejemplo, para añadir un filtro de servicio a datos de traza, use `ServiceName` como expresión de filtro con la fuente de datos `Traces`. El &quot;Dropdown values filter&quot; es opcional y permite restringir qué valores aparecen en la lista desplegable.
+    Por ejemplo, para añadir un filtro de servicio a datos de traza, use `ServiceName` como expresión de filtrado con el origen de datos `Traces`. El &quot;Filtro de valores de la lista desplegable&quot; es opcional y permite restringir qué valores aparecen en la lista desplegable.
 
-    <Image img="/images/clickstack/dashboards/add-filter.webp" alt="Cuadro de diálogo Add filter con campos Name, Data source y Filter expression" size="md" />
+    <div className="ch-image-md">
+      <Frame>
+        ![Cuadro de diálogo Add filter con campos Display Name, Origen de datos y Expresión de filtrado](/images/clickstack/dashboards/add-filter.webp)
+      </Frame>
+    </div>
 
-    El modal Filters muestra todos los filtros configurados para el dashboard. Desde aquí puede editar o eliminar filtros existentes, o añadir más.
+    El mismo cuadro de diálogo también controla si el filtro [difunde](#broadcast-filters) su valor y si está [disponible como variable](#dashboard-variables), ambas opciones se describen a continuación.
 
-    <Image img="/images/clickstack/dashboards/saved-filters.webp" alt="Modal Filters que muestra un filtro Services configurado" size="md" />
+    El modal Filters muestra todos los filtros configurados para el panel de control. Desde aquí puede editar o eliminar filtros existentes, o añadir más.
+
+    <div className="ch-image-md">
+      <Frame>
+        ![Modal Filters que muestra un filtro Services configurado](/images/clickstack/dashboards/saved-filters.webp)
+      </Frame>
+    </div>
   </Step>
 
   <Step title="Usar el filtro" id="use-filter">
-    Cierre el modal Filters. El nuevo filtro desplegable aparece debajo de la barra de búsqueda. Haga clic en él para ver los valores disponibles y, a continuación, seleccione uno para filtrar todas las visualizaciones del dashboard.
+    Cierre el modal Filters. El nuevo filtro desplegable aparece debajo de la barra de búsqueda. Haga clic en él para ver los valores disponibles y, a continuación, seleccione uno para filtrar todas las visualizaciones del panel de control.
 
-    <Image img="/images/clickstack/dashboards/filtered-dashboard.webp" alt="Dashboard filtrado al servicio frontend" size="lg" />
+    <div className="ch-image-lg">
+      <Frame>
+        ![Panel de control filtrado al servicio frontend](/images/clickstack/dashboards/filtered-dashboard.webp)
+      </Frame>
+    </div>
   </Step>
 
   <Step title="(Opcional) Guardar los valores del filtro como predeterminados" id="save-default-filters">
-    Para conservar una selección de filtro como valor predeterminado del dashboard, elija **Save Query &amp; Filters as Default** en el menú del dashboard. El dashboard siempre se abrirá con los filtros seleccionados aplicados. Para restablecerlo, seleccione **Remove Default Query &amp; Filters** en el mismo menú.
+    Para conservar una selección de filtro como valor predeterminado del panel de control, elija **Save Query &amp; Filters as Default** en el menú del panel de control. El panel de control siempre se abrirá con los filtros seleccionados aplicados. Para restablecerlo, seleccione **Remove Default Query &amp; Filters** en el mismo menú.
 
-    <Image img="/images/clickstack/dashboards/save-filter-values.webp" alt="Menú del dashboard que muestra la opción Save Query and Filters as Default" size="lg" />
+    El intervalo de tiempo también se guarda, siempre como rango relativo: el panel de control se abre con un rango de la misma duración (por ejemplo, las últimas 6 horas) que termina en el momento actual.
+
+    <div className="ch-image-lg">
+      <Frame>
+        ![Menú del panel de control que muestra la opción Save Query and Filters as Default](/images/clickstack/dashboards/save-filter-values.webp)
+      </Frame>
+    </div>
   </Step>
 </Steps>
 
 <Note>
-  Los filtros personalizados en listas desplegables están disponibles en los dashboard guardados. Para ver un ejemplo de este patrón en uso, consulte el [dashboard de Kubernetes](#kubernetes-dashboard), que proporciona filtros desplegables integrados para pod de Kubernetes, Implementación, nombre del nodo, Espacio de nombres y clúster.
+  Los filtros personalizados en listas desplegables están disponibles en los paneles de control guardados. Para ver un ejemplo de este patrón en uso, consulte el [panel de control de Kubernetes](#kubernetes-dashboard), que proporciona filtros desplegables integrados para pod de Kubernetes, Implementación, nombre del nodo, Espacio de nombres y clúster.
 </Note>
 
-<div id="drilldown-to-search">
-  ## Desglosar en Search
+### Tipos de filtro {#filter-types}
+
+El selector **Tipo** del cuadro de diálogo de filtros determina de dónde proceden los valores de un filtro y cómo llegan a los bloques.
+
+| Tipo                                                       | Origen de los valores                                                                                 | Difusión                                     | Variable                                                             |
+| ---------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- | -------------------------------------------- | -------------------------------------------------------------------- |
+| [Valores de expresión SQL](#sql-expression-values-filters) | Los valores distintos de una expresión, consultados desde una fuente                                  | Opcional, habilitada de forma predeterminada | Opcional                                                             |
+| [Valores estáticos](#static-values-filters)                | Una lista escrita manualmente                                                                         | No                                           | Siempre                                                              |
+| [Valores de consulta SQL](#sql-query-filters)              | La primera columna de una consulta SQL                                                                | No                                           | Siempre                                                              |
+| [Valores de etiqueta de PromQL](#promql-label-filters)     | Los valores de una etiqueta de Prometheus                                                             | No                                           | Siempre                                                              |
+| [Claves y valores ad hoc](#adhoc-filters)                  | Condiciones `key operator value` creadas a partir de las claves y los valores de una o varias fuentes | Siempre                                      | No                                                                   |
+| [Origen de datos](#data-source-variables)                  | Las fuentes del equipo                                                                                | No                                           | Siempre, como [referencia de fuente](#source-connection-variables)   |
+| [Conexión](#connection-variables)                          | Las conexiones de ClickHouse del equipo                                                               | No                                           | Siempre, como [referencia de conexión](#source-connection-variables) |
+
+#### Valores de expresión SQL {#sql-expression-values-filters}
+
+Su lista desplegable muestra los valores distintos de la **Expresión de filtrado** en el **Origen de datos** seleccionado, que pueden acotarse opcionalmente mediante un **Filtro de valores de la lista desplegable**. Para las fuentes de métricas, elija también un **Tipo de métrica**. Un filtro de valores de expresión SQL puede [difundir](#broadcast-filters) su selección, estar [disponible como variable](#dashboard-variables) o ambas cosas.
+
+#### Valores estáticos {#static-values-filters}
+
+Su lista desplegable ofrece una lista de valores introducida manualmente. Escriba cada valor en **Options** y pulse Intro. Un filtro puede contener hasta 1000 opciones.
+
+Un filtro de valores estáticos es siempre una variable y nunca se aplica por difusión, por lo que los bloques lo usan haciendo referencia a su variable, por ejemplo, `$__filter(SeverityText, $severity)`. Resulta útil para valores que no están almacenados en una columna o para una lista fija y seleccionada.
+
+#### Valores de consulta SQL {#sql-query-filters}
+
+Su lista desplegable muestra la primera columna devuelta por una consulta de SQL de ClickHouse, en el orden en que la consulta devuelve las filas, hasta un máximo de 10,000 valores. Configure:
+
+* **Conexión**: la conexión de ClickHouse en la que se ejecuta la consulta, o una [variable de conexión](#connection-variables).
+* **Fuente**: opcional. Una fuente de la misma conexión, o una [variable de origen de datos](#data-source-variables). Si se selecciona una fuente, la consulta puede usar `$__sourceTable` y `$__filters`, que aplica las selecciones de los filtros de difusión del dashboard para esa fuente, del mismo modo que lo hacen los [bloques de SQL directo](/es/clickstack/features/dashboards/sql-visualizations#dashboard-filter-macro).
+* **Consulta SQL**: la propia consulta. Puede usar las [macros de tiempo](/es/clickstack/features/dashboards/sql-visualizations#time-filter-macros) y hacer referencia a las demás variables del dashboard. El editor muestra una vista previa de los valores que devuelve la consulta para el intervalo de tiempo actual del dashboard.
+
+Por ejemplo, la siguiente consulta lista los servicios que han registrado eventos en el intervalo de tiempo del dashboard, limitados a los entornos seleccionados en un filtro `environment`:
+
+```sql
+SELECT DISTINCT ServiceName
+FROM otel_logs
+WHERE $__timeFilter(TimestampTime)
+  AND $__filter(ResourceAttributes['deployment.environment'], $environment)
+ORDER BY ServiceName
+```
+
+Un filtro de valores de consulta SQL siempre es una variable y nunca se aplica por difusión.
+
+#### Valores de etiquetas de PromQL {#promql-label-filters}
+
+<Note>
+  La compatibilidad con PromQL está en versión preliminar. En las implementaciones open source, actívela configurando `ENABLE_PROMQL=true` para la API y `NEXT_PUBLIC_ENABLE_PROMQL=true` para la aplicación (consulte [funcionalidades opcionales](/es/clickstack/managing/config#optional-features-and-deployment-modes)), y active el esquema de PromQL en el recolector (consulte [métricas compatibles con Prometheus](/es/clickstack/managing/config#collector-prometheus-metrics)). Para crear una fuente PromQL, consulte [configuración de la fuente PromQL](/es/clickstack/managing/config#promql-source-settings).
+</Note>
+
+Su lista desplegable muestra los valores de una etiqueta de Prometheus. Seleccione un **Origen de datos** PromQL e introduzca la **Etiqueta** cuyos valores poblarán la lista desplegable, por ejemplo `job`, `instance` o `__name__`. De forma opcional, introduzca **Comparadores de series**: un selector de series de Prometheus, como `up{job="api"}`, que limita las series de las que se leen los valores. Los comparadores de series pueden hacer referencia a las demás variables del panel de control.
+
+Un filtro de valores de etiquetas de PromQL es siempre una variable y nunca se aplica por difusión. En los bloques de PromQL, haga referencia a él dentro de un comparador de etiquetas, por ejemplo `rate(http_requests_total{job=~"$job"}[$__rate_interval])`. Consulte [Hacer referencia a una variable](#referencing-variables) para saber cómo se generan los valores.
+
+#### Claves y valores ad hoc {#adhoc-filters}
+
+<Note>
+  En las versiones de ClickStack de la 2.42 a la 2.46, active los filtros ad hoc con `NEXT_PUBLIC_ENABLE_ADHOC_FILTERS=true` (consulte [funcionalidades opcionales](/es/clickstack/managing/config#optional-features-and-deployment-modes)). A partir de la versión 2.47, están siempre disponibles.
+</Note>
+
+En lugar de ofrecer una única lista desplegable, un filtro ad hoc permite al usuario crear una lista de condiciones `key operator value` a partir de las claves de sus fuentes: columnas y claves de mapas para fuentes SQL, o etiquetas para fuentes de Prometheus. Las claves y los valores se sugieren a medida que el usuario escribe. Configure lo siguiente:
+
+* **Tipo de fuente** — SQL (fuentes de logs, trazas o sesiones) o Prometheus.
+* **Fuentes de datos** — las fuentes cuyas claves y valores sugiere el filtro.
+* **Filtro de claves y valores** — opcional, solo para fuentes SQL. Una condición SQL o Lucene que acota las filas a partir de las cuales se sugieren claves y valores. Puede hacer referencia a las demás variables del panel de control.
+* **Se aplica a las fuentes** — las fuentes a las que se difunden las condiciones. Déjelo vacío para difundirlas a todos los bloques que usen alguna de las fuentes de datos del filtro.
+* **Nombre único** — identifica las condiciones del filtro en la [URL del panel de control](/es/clickstack/url-parameters#dashboard-filter-values).
+
+Las condiciones sobre fuentes SQL admiten los siguientes operadores: `=`, `!=`, `=~` (expresión regular), `!~` (expresión regular), `LIKE`, `NOT LIKE`, `IN`. Las condiciones sobre fuentes de Prometheus admiten `=`, `!=`, `=~` (expresión regular), `!~` (expresión regular) e `IN`; `LIKE` y `NOT LIKE` son exclusivos de SQL.
+
+Los usuarios también pueden añadir una condición haciendo clic en un valor de un bloque de tabla, de serie temporal o de búsqueda del panel de control.
+
+Las condiciones ad hoc siempre se difunden y no pueden referenciarse como variables. Los bloques del creador de gráficos y los bloques PromQL de las fuentes correspondientes las incorporan automáticamente, y los bloques de SQL directo las aplican mediante la [macro `$__filters`](/es/clickstack/features/dashboards/sql-visualizations#dashboard-filter-macro).
+
+#### Origen de datos {#data-source-variables}
+
+Una variable de origen de datos permite al usuario elegir qué fuente consulta un bloque. Seleccione los **Source kinds** que se ofrecerán en su lista desplegable (por ejemplo, solo fuentes de logs) y, opcionalmente, restrínjalos a una única **Connection**, que a su vez puede ser una variable de conexión. Consulte [Variables de origen de datos y de conexión](#source-connection-variables) para ver cómo la utilizan los bloques y los filtros.
+
+#### Conexión {#connection-variables}
+
+Una variable de conexión permite al usuario elegir qué conexión de ClickHouse utilizan los bloques de SQL directo, los filtros de valores de consulta SQL y las variables de origen de datos. No tiene más ajustes que su nombre.
+
+### Variables de origen de datos y de conexión {#source-connection-variables}
+
+Las variables de origen de datos y de conexión sustituyen a una fuente o a un ID de conexión, en lugar de a un valor del texto de la consulta. Allí donde un selector de fuente o de conexión las admita, las variables del panel de control aparecen bajo un grupo **Variables**. Al elegir una, se almacena una referencia `$name` que se resuelve con la selección actual del usuario. Esto permite crear un único panel de control que alterne, por ejemplo, entre los logs de varios entornos o entre varios clústeres de ClickHouse.
+
+| Se usa en                                | Admite una variable de origen de datos | Admite una variable de conexión |
+| ---------------------------------------- | -------------------------------------- | ------------------------------- |
+| Bloques del creador de gráficos          | Source                                 | —                               |
+| Bloques de SQL directo                   | Source                                 | Connection                      |
+| Bloques de PromQL                        | Source                                 | —                               |
+| Filtros de valores de expresión SQL      | Data source, Applies to sources        | —                               |
+| Filtros de valores de etiqueta de PromQL | Data source                            | —                               |
+| Filtros ad hoc                           | Data sources, Applies to sources       | —                               |
+| Filtros de valores de consulta SQL       | Source                                 | Connection                      |
+| Variables de origen de datos             | —                                      | Connection                      |
+
+Una variable de origen de datos solo se ofrece cuando al menos uno de sus tipos de fuente es compatible. Por ejemplo, un bloque de PromQL solo ofrece variables de origen de datos que admitan fuentes de PromQL.
+
+Las variables de origen de datos y de conexión son siempre de selección única y obligatorias, ya que un bloque no puede ejecutar consultas sin una fuente o una conexión. Hasta que se seleccione un valor, los bloques y filtros que hacen referencia a la variable quedan a la espera. Si prefiere bloquear todo el panel de control, active **Block every tile**. Un [enlace al panel de control](/es/clickstack/url-parameters#dashboard-filter-values) puede seleccionar una fuente o una conexión tanto por nombre como por ID.
+
+<Note>
+  Las alertas no están disponibles en los bloques que usan una variable de origen de datos o de conexión. Al guardar un bloque de este tipo, se elimina su alerta.
+</Note>
+
+### Opciones de selección {#filter-selection-options}
+
+Los filtros de valores de expresión SQL, valores estáticos, valores de consulta SQL y valores de etiquetas de PromQL ofrecen estas opciones adicionales:
+
+* **Selección única** — solo se puede seleccionar un valor a la vez.
+* **Obligatorio** — los bloques que usan el filtro, ya sea a través de su variable o mediante difusión, no se cargan hasta que el filtro tenga una selección.
+  * **Retener todos los bloques** — retiene todos los bloques del panel de control hasta que el filtro tenga una selección, no solo los que lo usan.
+
+### Filtros encadenados {#chained-filters}
+
+La configuración de un filtro puede hacer referencia a otras variables del panel de control, de modo que sus valores dependan de la selección de otro filtro. Por ejemplo, un filtro de servicios puede listar únicamente los servicios del entorno seleccionado en un filtro `environment`. Se puede hacer referencia a variables en:
+
+* El **Filtro de valores del desplegable** de un filtro de valores de expresión SQL, por ejemplo `$__filter(ResourceAttributes['deployment.environment'], $environment)`.
+* La **Consulta SQL** de un filtro de valores de consulta SQL.
+* Los **Selectores de series** de un filtro de valores de etiquetas de PromQL, por ejemplo `up{env="$env"}`.
+* El **Filtro de claves y valores** de un filtro ad hoc.
+* Los campos de fuente y conexión, mediante [variables de origen de datos y de conexión](#source-connection-variables).
+
+Cuando cambia la selección del filtro referenciado, los valores del filtro dependiente se vuelven a consultar. Mientras un filtro obligatorio referenciado no tenga ningún valor seleccionado, un filtro ad hoc que dependa de él no podrá añadir ni editar condiciones e indicará el nombre del filtro del que depende.
+
+<div id="broadcast-filters">
+  ### Difusión {#broadcast-filters}
 </div>
+
+Los filtros de valores de expresión SQL pueden difundir su selección, y los filtros ad hoc siempre difunden sus condiciones. Cuando se habilita **Condición de filtro de difusión** en un filtro de valores de expresión SQL, los valores seleccionados se aplican como condición de filtro a los tiles del dashboard, sin que ninguno de ellos haga referencia explícita al filtro. De forma predeterminada, la condición se aplica a todos los tiles. Use **Se aplica a las fuentes** para limitarla a los tiles que usan un conjunto determinado de fuentes; esto resulta útil cuando la expresión del filtro solo tiene sentido para parte de los datos del dashboard.
+
+Los tiles del constructor de gráficos aplican automáticamente los filtros de difusión. Los tiles de Raw SQL deben incluir la [macro `$__filters`](/es/clickstack/features/dashboards/sql-visualizations#dashboard-filter-macro) y tener una fuente seleccionada, ya que ClickStack no puede inferir dónde debe aplicarse la condición en una consulta escrita manualmente.
+
+<div id="dashboard-variables">
+  ### Variables {#dashboard-variables}
+</div>
+
+Los filtros de valores estáticos, de valores de consulta SQL y de valores de etiquetas de PromQL son siempre variables. Un filtro de valores de expresión SQL se convierte en variable cuando **Disponible como variable** está habilitado. Una variable expone la selección del filtro a las consultas de los tiles como `$variableName`. El **Nombre de variable** usa de forma predeterminada el nombre visible del filtro, sin los caracteres no permitidos, pero se puede sobrescribir. Los nombres deben comenzar con una letra y solo pueden contener letras, dígitos y guiones bajos.
+
+Los filtros ad hoc nunca son variables, y las variables de origen de datos y de conexión son [referencias a una fuente o conexión](#source-connection-variables), no valores en el texto de la consulta.
+
+Use una variable cuando no quiera aplicar una condición `WHERE` a todas las consultas; por ejemplo, para incluir el valor en una expresión `SELECT`, una cláusula `HAVING` o una clave de join, o para filtrar un tile por una columna distinta de la expresión del propio filtro.
+
+<div id="referencing-variables">
+  #### Referencia a una variable {#referencing-variables}
+</div>
+
+Una variable se expande a los valores seleccionados actualmente en su lista desplegable. La forma de referencia controla cómo se representa:
+
+| Referencia          | Se expande a                                                                                                                                                                                                                                                                   | Selección vacía                        |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------- |
+| `$name`, `${name}`  | Los valores seleccionados, en el formato predeterminado de la entrada: `sqlstring` en SQL, `lucene` en Lucene, `promql` en PromQL y `markdown` en los paneles de Markdown. Las llaves delimitan el nombre cuando va seguido de caracteres de palabra, como en `${name}_total`. | Según ese formato (`NULL` en SQL)      |
+| `${name:sqlstring}` | Los valores seleccionados, entre comillas simples, separados por comas y escapados como valores SQL; por ejemplo, `'a', 'b'`                                                                                                                                                   | `NULL`                                 |
+| `${name:csv}`       | Sin comillas y separados por comas: `a,b`. No se escapan para SQL.                                                                                                                                                                                                             | cadena vacía                           |
+| `${name:regex}`     | Una alternancia de expresión regular, con caracteres escapados para expresión regular: `(a\|b)`.                                                                                                                                                                                                       | `.*`                                   |
+| `${name:lucene}`    | Un `OR` de términos entre comillas, para entradas de Lucene: `("a" OR "b")`.                                                                                                                                                                                                   | `("")`                                 |
+| `${name:promql}`    | Para un filtro de selección única, el valor seleccionado, para usarlo en `label="$name"`. En caso contrario, una alternancia de expresión regular, para usarla en `label=~"$name"`.                                                                                                        | `.*` (cadena vacía en selección única) |
+| `${name:markdown}`  | Para [paneles de Markdown](#variables-in-markdown-tiles). Separados por comas, con la puntuación de Markdown escapada: `a, b`.                                                                                                                                                 | cadena vacía                           |
+
+Como `$name` se representa como `NULL` antes de seleccionar algún valor, use las siguientes macros siempre que se espere un predicado SQL. Ambas macros se expanden a `1=1` mientras la variable no tenga ninguna selección, por lo que la consulta sigue siendo válida:
+
+| Macro                                         | Descripción                                                                                                                             |
+| --------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `$__filter($<variable>)`                      | Se expande a `toString(<filter expression>) IN ($variable)` cuando se seleccionan valores para `variable`, y a `1=1` en caso contrario. |
+| `$__filter(<expression>, $<variable>)`        | Se expande a `<expression> IN ($variable)` cuando se seleccionan valores para `variable`, y a `1=1` en caso contrario.                  |
+| `$__conditionalAll(<condition>, $<variable>)` | Se expande a `<condition>` cuando la variable tiene una selección y a `1=1` en caso contrario.                                          |
+
+<div id="variables-in-builder-tiles">
+  #### Uso de variables en tiles del constructor de gráficos {#variables-in-builder-tiles}
+</div>
+
+Cada campo de entrada de expresiones SQL del constructor de gráficos admite referencias a variables: columnas de `SELECT` y expresiones por serie, `WHERE`, `GROUP BY` y `HAVING`. El editor autocompleta las variables del dashboard y muestra en qué se expande cada referencia para la selección actual.
+
+Se recomienda usar las macros `$__filter` y `$__conditionalAll` en el modo SQL para que las consultas sigan siendo válidas cuando no se seleccionen valores de variables. Las macros no están disponibles en las entradas de Lucene; en su lugar, haga referencia directamente a las variables (p. ej., `ServiceName:$service`).
+
+En una entrada de Lucene, poner o no entre comillas la propia referencia de variable determina cómo se aplica la coincidencia cuando se seleccionan varios valores. Si se selecciona `$service` como `a,b`:
+
+| Referencia               | Se expande a                           | Comportamiento de coincidencia                                                                        |
+| ------------------------ | -------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `ServiceName:$service`   | `ServiceName:("a" OR "b")`             | Coincidencia de subcadena: se traduce a SQL como `ServiceName ILIKE '%a%' OR ServiceName ILIKE '%b%'` |
+| `ServiceName:"$service"` | `(ServiceName:"a" OR ServiceName:"b")` | Coincidencia exacta con cada valor seleccionado                                                       |
+
+Ponga la referencia de variable entre comillas — `Field:"$var"` — cuando los valores seleccionados deban coincidir exactamente con `Field`, en lugar de como subcadenas.
+
+#### Uso de variables en bloques de SQL directo {#variables-in-sql-tiles}
+
+Los bloques de SQL directo hacen referencia a las variables de la misma forma, en cualquier parte de la consulta:
+
+```sql
+SELECT
+  $__timeInterval(TimestampTime) AS ts,
+  count() AS count
+FROM otel_logs
+WHERE $__timeFilter(TimestampTime)
+  AND $__filter(ServiceName, $service)
+  AND $__conditionalAll(SeverityText NOT IN ($severity), $severity)
+GROUP BY ts
+ORDER BY ts ASC
+```
+
+Consulta [visualizaciones basadas en SQL](/es/clickstack/features/dashboards/sql-visualizations#dashboard-variables) para obtener la lista completa de macros disponibles para los bloques SQL.
+
+<Note>
+  Las alertas de un bloque que hace referencia a una variable del panel de control se evalúan con todas las variables en su estado vacío, no con los valores seleccionados en el panel de control.
+
+  Para previsualizar un bloque tal como lo evalúa una alerta, desactiva **Aplicar filtros** encima de la vista previa del gráfico en el editor del bloque; el interruptor siempre está desactivado en los bloques que tienen una alerta.
+</Note>
+
+#### Uso de variables en paneles de Markdown {#variables-in-markdown-tiles}
+
+Los paneles de Markdown admiten referencias a variables tanto en su texto como en los destinos de los enlaces; por ejemplo, `[Open the runbook](https://runbooks.example.com/$service)` con un filtro `service` de selección única. Para insertar valores sin escapar, por ejemplo dentro de un bloque de código, use `${name:csv}`.
+
+## Desglosar en Search {#drilldown-to-search}
 
 Los tiles del dashboard permiten desglosar hasta la página Search. Haz clic en un punto de datos de una visualización para abrir un menú contextual con las siguientes opciones:
 
 * **Ver todos los eventos** — navega a la página Search y muestra todos los eventos de la ventana de tiempo seleccionada.
 * **Filtrar por grupo** — navega a la página Search filtrada por una serie específica.
 
-<Image img="/images/clickstack/dashboards/drilldown.webp" alt="Menú contextual de desglose que muestra las opciones Ver todos los eventos y Filtrar por grupo" size="lg" />
+<div className="ch-image-lg">
+  <Frame>
+    ![Menú contextual de desglose que muestra las opciones Ver todos los eventos y Filtrar por grupo](/images/clickstack/dashboards/drilldown.webp)
+  </Frame>
+</div>
 
 Esto resulta útil para investigar picos o anomalías concretos detectados en un dashboard: puedes pasar rápidamente de una vista agregada a los eventos individuales subyacentes.
 
 <div id="presets">
-  ## Preconfiguraciones
+  ## Preconfiguraciones {#presets}
 </div>
 
-HyperDX se despliega con dashboards listos para usar.
+La UI de ClickStack se despliega con dashboards listos para usar.
 
-<div id="clickhouse-dashboard">
-  ### Dashboard de ClickHouse
-</div>
+### Dashboard de ClickHouse {#clickhouse-dashboard}
 
 Este dashboard ofrece visualizaciones para monitorizar ClickHouse. Para acceder a él, selecciónelo en el menú de la izquierda.
 
-<Image img="/images/use-cases/observability/hyperdx-dashboard-clickhouse.webp" alt="Dashboard de ClickHouse" size="lg" />
+<div className="ch-image-lg">
+  <Frame>
+    ![Dashboard de ClickHouse](/images/use-cases/observability/hyperdx-dashboard-clickhouse.webp)
+  </Frame>
+</div>
 
 Este dashboard usa pestañas para separar la monitorización de **Selects**, **Inserts** e **Infraestructura de ClickHouse**.
 
@@ -322,23 +734,29 @@ Este dashboard usa pestañas para separar la monitorización de **Selects**, **I
 </Info>
 
 <div id="services-dashboard">
-  ### Dashboard de servicios
+  ### Dashboard de servicios {#services-dashboard}
 </div>
 
-El dashboard de servicios muestra los servicios activos actualmente en función de los datos de trazas. Para ello, debes haber recopilado trazas y configurado una fuente de datos de trazas válida.
+El dashboard de servicios muestra los servicios activos actualmente en función de los datos de trazas. Para ello, debes haber recopilado trazas y configurado un origen de datos de trazas válido.
 
 Los nombres de los servicios se detectan automáticamente a partir de los datos de trazas, y se presentan en una serie de visualizaciones predefinidas organizadas en tres pestañas: Servicios HTTP, Base de datos y Errores.
 
-Las visualizaciones se pueden filtrar mediante la sintaxis de Lucene o SQL, y el intervalo de tiempo puede ajustarse para un análisis más preciso.
+Las visualizaciones se pueden filtrar mediante la sintaxis de Lucene o SQL, y la ventana de tiempo puede ajustarse para un análisis más preciso.
 
-<Image img="/images/use-cases/observability/hyperdx-dashboard-services.webp" alt="Servicios de ClickHouse" size="lg" />
-
-<div id="kubernetes-dashboard">
-  ### Dashboard de Kubernetes
+<div className="ch-image-lg">
+  <Frame>
+    ![Servicios de ClickHouse](/images/use-cases/observability/hyperdx-dashboard-services.webp)
+  </Frame>
 </div>
+
+### Dashboard de Kubernetes {#kubernetes-dashboard}
 
 Este dashboard permite explorar los eventos de Kubernetes recopilados mediante OpenTelemetry. Incluye opciones avanzadas de filtrado, por lo que puede filtrar por pod de Kubernetes, implementación, nombre del nodo, espacio de nombres y clúster, además de realizar búsquedas de texto libre.
 
 Los datos de Kubernetes se organizan en tres pestañas para facilitar la navegación: Pods, Nodos y Espacios de nombres.
 
-<Image img="/images/use-cases/observability/hyperdx-dashboard-kubernetes.webp" alt="ClickHouse Kubernetes" size="lg" />
+<div className="ch-image-lg">
+  <Frame>
+    ![ClickHouse Kubernetes](/images/use-cases/observability/hyperdx-dashboard-kubernetes.webp)
+  </Frame>
+</div>

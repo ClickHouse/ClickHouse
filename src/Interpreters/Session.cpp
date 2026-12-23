@@ -2,21 +2,22 @@
 
 #include <base/isSharedPtrUnique.h>
 #include <Access/AccessControl.h>
+#include <Access/Common/AccessRightsElement.h>
 #include <Access/Credentials.h>
 #include <Access/ContextAccess.h>
 #include <Access/User.h>
 #include <Access/Role.h>
 #include <Common/logger_useful.h>
 #include <Common/Exception.h>
+#include <Common/OpenSSLHelpers.h>
 #include <Common/ThreadPool.h>
 #include <Common/setThreadName.h>
 #include <Common/SipHash.h>
+#include <Common/scope_guard_safe.h>
 #include <Common/Crypto/X509Certificate.h>
 #include <IO/WriteHelpers.h>
-#include <Core/ProtocolDefines.h>
 #include <Core/Settings.h>
 #include <Core/UUID.h>
-#include <Common/config_version.h>
 #include <Interpreters/SessionTracker.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/SessionLog.h>
@@ -25,6 +26,7 @@
 
 #include <condition_variable>
 #include <mutex>
+#include <optional>
 #include <unordered_map>
 #include <vector>
 
@@ -51,8 +53,22 @@ namespace ErrorCodes
 
 class NamedSessionsStorage;
 
-/// User ID and session identifier. Named sessions are local to users.
-using NamedSessionKey = std::pair<UUID, String>;
+/// Named sessions are local to users and to the `GRANTS` limit of the authentication method,
+/// because the retained state, e.g. temporary tables, is not checked against that limit.
+struct NamedSessionKey
+{
+    UUID user_id;
+    String session_id;
+    std::optional<String> authentication_grants;
+
+    bool operator==(const NamedSessionKey &) const = default;
+};
+
+static NamedSessionKey makeNamedSessionKey(
+    const UUID & user_id, const String & session_id, const std::shared_ptr<const AccessRightsElements> & authentication_grants)
+{
+    return {user_id, session_id, authentication_grants ? std::optional<String>(authentication_grants->toStringPrecise()) : std::nullopt};
+}
 
 /// Named sessions. The user could specify session identifier to reuse settings and temporary tables in subsequent requests.
 struct NamedSessionData
@@ -110,20 +126,17 @@ public:
     /// Find existing session or create a new.
     std::pair<std::shared_ptr<NamedSessionData>, bool> acquireSession(
         const ContextPtr & global_context,
-        const UUID & user_id,
-        const String & session_id,
+        const Key & key,
         std::chrono::steady_clock::duration timeout,
         bool throw_if_not_found)
     {
         std::unique_lock lock(mutex);
 
-        Key key{user_id, session_id};
-
         auto it = sessions.find(key);
         if (it == sessions.end())
         {
             if (throw_if_not_found)
-                throw Exception(ErrorCodes::SESSION_NOT_FOUND, "Session {} not found", session_id);
+                throw Exception(ErrorCodes::SESSION_NOT_FOUND, "Session {} not found", key.session_id);
 
             /// Create a new session from current context.
             it = sessions.insert(std::make_pair(key, std::make_shared<NamedSessionData>(key, global_context, timeout, *this))).first;
@@ -132,7 +145,7 @@ public:
             if (!thread.joinable())
                 thread = ThreadFromGlobalPool{&NamedSessionsStorage::cleanThread, this};
 
-            LOG_TRACE(log, "Create new session with session_id: {}, user_id: {}", key.second, key.first);
+            LOG_TRACE(log, "Create new session with session_id: {}, user_id: {}", key.session_id, key.user_id);
 
             return {session, true};
         }
@@ -140,10 +153,10 @@ public:
         /// Use existing session.
         const auto & session = it->second;
 
-        LOG_TRACE(log, "Reuse session from storage with session_id: {}, user_id: {}", key.second, key.first);
+        LOG_TRACE(log, "Reuse session from storage with session_id: {}, user_id: {}", key.session_id, key.user_id);
 
         if (!isSharedPtrUnique(session))
-            throw Exception(ErrorCodes::SESSION_IS_LOCKED, "Session {} is locked by a concurrent client", session_id);
+            throw Exception(ErrorCodes::SESSION_IS_LOCKED, "Session {} is locked by a concurrent client", key.session_id);
 
         if (session->close_time_bucket != std::chrono::steady_clock::time_point{})
         {
@@ -165,21 +178,20 @@ public:
         scheduleCloseSession(session, lock);
     }
 
-    void releaseAndCloseSession(const UUID & user_id, const String & session_id, std::shared_ptr<NamedSessionData> & session_data)
+    void releaseAndCloseSession(const Key & key, std::shared_ptr<NamedSessionData> & session_data)
     {
         std::unique_lock lock(mutex);
         session_data = nullptr;
 
-        Key key{user_id, session_id};
         auto it = sessions.find(key);
         if (it == sessions.end())
         {
-            LOG_INFO(log, "Session {} not found for user {}, probably it's already closed", session_id, user_id);
+            LOG_INFO(log, "Session {} not found for user {}, probably it's already closed", key.session_id, key.user_id);
             return;
         }
 
         if (!isSharedPtrUnique(it->second))
-            throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot close session {} with refcount {}", session_id, it->second.use_count());
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot close session {} with refcount {}", key.session_id, it->second.use_count());
 
         sessions.erase(it);
     }
@@ -191,8 +203,15 @@ private:
         size_t operator()(const Key & key) const
         {
             SipHash hash;
-            hash.update(key.first);
-            hash.update(key.second);
+            hash.update(key.user_id);
+            hash.update(key.session_id.size());
+            hash.update(key.session_id);
+            hash.update(key.authentication_grants.has_value());
+            if (key.authentication_grants)
+            {
+                hash.update(key.authentication_grants->size());
+                hash.update(*key.authentication_grants);
+            }
             return hash.get64();
         }
     };
@@ -221,7 +240,7 @@ private:
         bucket_sessions.insert(session.key);
 
         LOG_TEST(log, "Schedule closing session with session_id: {}, user_id: {}",
-            session.key.second, session.key.first);
+            session.key.session_id, session.key.user_id);
     }
 
     void cleanThread()
@@ -269,7 +288,7 @@ private:
                     /// have a session timeout less than close_interval, and also be able to reach this code before
                     /// resetting a pointer.
                     LOG_TEST(log, "Delay closing session with session_id: {}, user_id: {}, refcount: {}",
-                        key.second, key.first, session.use_count());
+                        key.session_id, key.user_id, session.use_count());
 
                     session->timeout = std::chrono::steady_clock::duration{0};
                     session->close_time_bucket = std::chrono::steady_clock::time_point{};
@@ -277,7 +296,7 @@ private:
                     continue;
                 }
 
-                LOG_TRACE(log, "Close session with session_id: {}, user_id: {}", key.second, key.first);
+                LOG_TRACE(log, "Close session with session_id: {}, user_id: {}", key.session_id, key.user_id);
                 closed_sessions.push_back(session);
                 sessions.erase(session_it);
             }
@@ -413,7 +432,7 @@ void Session::authenticate(const Credentials & credentials_, const Poco::Net::So
     prepared_client_info->connection_address = Poco::Net::SocketAddress(connection_address ? *connection_address : address);
 }
 
-void Session::checkIfUserIsStillValid()
+void Session::checkIfUserIsStillValid() const
 {
     if (const auto valid_until = user_authenticated_with.getValidUntil())
     {
@@ -422,6 +441,19 @@ void Session::checkIfUserIsStillValid()
         if (now > valid_until)
             throw Exception(ErrorCodes::USER_EXPIRED, "Authentication method used has expired");
     }
+}
+
+std::shared_ptr<const AccessRightsElements> Session::getAuthenticationGrants() const
+{
+    const auto & grants = user_authenticated_with.getGrants();
+    if (grants.structurallyEmpty())
+        return nullptr;
+    return std::make_shared<const AccessRightsElements>(grants);
+}
+
+time_t Session::getAuthenticationValidUntil() const
+{
+    return user_authenticated_with.getValidUntil();
 }
 
 void Session::onAuthenticationFailure(const std::optional<String> & user_name, const Poco::Net::SocketAddress & address_, const Exception & e)
@@ -517,6 +549,28 @@ void Session::setHTTPClientInfo(const Poco::Net::HTTPRequest & request)
         prepared_client_info->setFromHTTPRequest(request);
 }
 
+void Session::setTLSServerNameIndication(const String & tls_sni)
+{
+    if (session_context)
+        session_context->setTLSServerNameIndication(tls_sni);
+    else
+        prepared_client_info->tls_sni = tls_sni;
+}
+
+void Session::setTLSConnectionParameters(const TLSConnectionParameters & tls)
+{
+    if (session_context)
+    {
+        session_context->setTLSConnectionParameters(tls);
+    }
+    else
+    {
+        prepared_client_info->tls_version = tls.version;
+        prepared_client_info->tls_cipher = tls.cipher;
+        prepared_client_info->tls_group = tls.group;
+    }
+}
+
 void Session::setForwardedFor(const String & forwarded_for)
 {
     if (session_context)
@@ -585,7 +639,7 @@ ContextMutablePtr Session::makeSessionContext()
     prepared_client_info.reset();
 
     /// Set user information for the new context: current profiles, roles, access rights.
-    new_session_context->setUser(*user_id, external_roles);
+    new_session_context->setUser(*user_id, external_roles, getAuthenticationGrants(), getAuthenticationValidUntil());
 
     /// Session context is ready.
     session_context = new_session_context;
@@ -620,11 +674,18 @@ ContextMutablePtr Session::makeSessionContext(const String & session_name_, std:
             session_name_, toString(*user_id));
 
     /// Make a new session context OR
-    /// if the `session_id` and `user_id` were used before then just get a previously created session context.
+    /// if the same key was used before then just get a previously created session context.
+    const auto key = makeNamedSessionKey(*user_id, session_name_, getAuthenticationGrants());
     std::shared_ptr<NamedSessionData> new_named_session;
     bool new_named_session_created = false;
     std::tie(new_named_session, new_named_session_created)
-        = NamedSessionsStorage::instance().acquireSession(global_context, *user_id, session_name_, timeout_, session_check_);
+        = NamedSessionsStorage::instance().acquireSession(global_context, key, timeout_, session_check_);
+
+    /// `acquireSession` unschedules the expiry of the session and only `release` schedules it again.
+    SCOPE_EXIT_SAFE({
+        if (!named_session)
+            new_named_session->release();
+    });
 
     auto new_session_context = new_named_session->context;
     new_session_context->makeSessionContext();
@@ -638,13 +699,29 @@ ContextMutablePtr Session::makeSessionContext(const String & session_name_, std:
     auto access = new_session_context->getAccess();
     UInt64 max_sessions_for_user = 0;
     /// Set user information for the new context: current profiles, roles, access rights.
+    /// A reused context keeps its own user, which `EXECUTE AS` may have switched.
     if (!access->tryGetUser())
     {
-        new_session_context->setUser(*user_id, external_roles);
+        const UUID session_user_id = new_session_context->getUserID().value_or(*user_id);
+        /// External roles belong to the credential, so the user switched to by `EXECUTE AS` does not get them.
+        new_session_context->setUser(
+            session_user_id,
+            session_user_id == *user_id ? external_roles : std::vector<UUID>{},
+            getAuthenticationGrants(),
+            getAuthenticationValidUntil());
         max_sessions_for_user = new_session_context->getSettingsRef()[Setting::max_sessions_for_user];
     }
     else
     {
+        /// The session context is reused, but the current connection could be authenticated with
+        /// a different authentication method than the one which created the session. The access rights
+        /// limit must correspond to the method used by this connection: otherwise reattaching to a named session
+        /// would allow a credential with the GRANTS clause to use the full access rights of the user.
+        new_session_context->setAuthenticationGrants(getAuthenticationGrants());
+        /// The per-method expiry follows the same reasoning: the reused context must fail closed on the
+        /// expiry of the method used by this connection, not the one that originally created the session.
+        new_session_context->setAuthenticationValidUntil(getAuthenticationValidUntil());
+
         // Always get setting from profile
         // profile can be changed by ALTER PROFILE during single session
         auto settings = access->getDefaultSettings();
@@ -696,6 +773,13 @@ ContextMutablePtr Session::makeQueryContextImpl(const ClientInfo * client_info_t
     if (!user_id && getClientInfo().interface != ClientInfo::Interface::TCP_INTERSERVER)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Query context must be created after authentication");
 
+    /// The authentication method's `VALID UNTIL` must be enforced per query, not only at login:
+    /// stateful protocols (MySQL, PostgreSQL, native TCP, gRPC, Arrow Flight) authenticate once and
+    /// then create a query context per command, so an expired credential must stop working here.
+    /// Interserver connections replay an already-checked initiator identity, so they are exempt.
+    if (getClientInfo().interface != ClientInfo::Interface::TCP_INTERSERVER)
+        checkIfUserIsStillValid();
+
     /// We can create a query context either from a session context or from a global context.
     const bool from_session_context = static_cast<bool>(session_context) && !detached;
 
@@ -727,6 +811,21 @@ ContextMutablePtr Session::makeQueryContextImpl(const ClientInfo * client_info_t
         query_context->setCurrentAddress(*prepared_client_info->current_address);
     }
 
+    /// The session's client info has the names from the login, and the user may have been renamed since.
+    if (session_context && user_id)
+    {
+        if (auto user_name = global_context->getAccessControl().tryReadName(*user_id))
+        {
+            query_context->setCurrentUserName(*user_name);
+            query_context->setAuthenticatedUserName(*user_name);
+        }
+    }
+
+    /// The client info names the authenticated user, while `EXECUTE AS` may have switched the session context's user.
+    if (const auto session_user_id = session_context ? session_context->getUserID() : std::nullopt;
+        session_user_id && session_user_id != user_id)
+        query_context->setCurrentUserName(global_context->getAccessControl().read<User>(*session_user_id)->getName());
+
     /// Set parameters of initial query.
     if (query_context->getClientInfo().query_kind == ClientInfo::QueryKind::NO_QUERY)
     {
@@ -734,19 +833,15 @@ ContextMutablePtr Session::makeQueryContextImpl(const ClientInfo * client_info_t
 
         /// A query initiated at this server through an interface that does not report a client
         /// version (e.g. a raw HTTP request via `curl`, or a MySQL/PostgreSQL client) leaves the
-        /// version at 0.0.0. This server is the real initiator of the query and of any distributed
-        /// sub-query it spawns, so fill the version with this server's version; otherwise remote
-        /// shards treat the initiator as a pre-23.3 server and apply legacy compatibility
-        /// downgrades - in particular disabling the analyzer (see `TCPHandler`) - diverging from the
-        /// initiator, and `RemoteQueryExecutor` now rejects such a zero version outright.
-        const auto & new_client_info = query_context->getClientInfo();
-        if (new_client_info.client_version_major == 0
-            && new_client_info.client_version_minor == 0
-            && new_client_info.client_version_patch == 0)
-            query_context->setClientVersion(VERSION_MAJOR, VERSION_MINOR, VERSION_PATCH, DBMS_TCP_PROTOCOL_VERSION);
+        /// version at 0.0.0.
+        query_context->setInitiatorVersionIfUnset();
     }
 
-    if (query_context->getClientInfo().query_kind == ClientInfo::QueryKind::INITIAL_QUERY)
+    if (query_context->getClientInfo().query_kind == ClientInfo::QueryKind::INITIAL_QUERY ||
+        /// Some places can send SECONDARY_QUERY with initial_user empty (e.g. dictionaries), and this is OK,
+        /// it should not block subsequent queries over TCP_INTERSERVER in this session
+        /// (Connection::sendQuery() forbids forwarding if initial_user != current_user)
+        (query_context->getClientInfo().initial_user.empty() && !query_context->getClientInfo().current_user.empty()))
     {
         query_context->setInitialUserName(query_context->getClientInfo().current_user);
         query_context->setInitialAddress(*query_context->getClientInfo().current_address);
@@ -770,7 +865,15 @@ ContextMutablePtr Session::makeQueryContextImpl(const ClientInfo * client_info_t
 
     /// Set user information for the new context: current profiles, roles, access rights.
     if (user_id && !query_context->getAccess()->tryGetUser())
-        query_context->setUser(*user_id, effective_external_roles);
+    {
+        const UUID context_user_id = session_context ? session_context->getUserID().value_or(*user_id) : *user_id;
+        /// External roles belong to the credential, so the user switched to by `EXECUTE AS` does not get them.
+        query_context->setUser(
+            context_user_id,
+            context_user_id == *user_id ? effective_external_roles : std::vector<UUID>{},
+            getAuthenticationGrants(),
+            getAuthenticationValidUntil());
+    }
 
     if (apply_initiator_roles && user_id)
         query_context->setCurrentRoles(std::vector<UUID>{}, /* check_grants= */ false);
@@ -782,7 +885,7 @@ ContextMutablePtr Session::makeQueryContextImpl(const ClientInfo * client_info_t
         query_context->setSettings(session_context->getSettingsRef());
         if (const String database = session_context->getCurrentDatabase(); !database.empty())
             query_context->setCurrentDatabase(database);
-        query_context->addQueryParameters(session_context->getQueryParameters());
+        query_context->addQueryParameters(session_context->getQueryParametersCopy());
     }
 
     /// Query context is ready.
@@ -811,7 +914,7 @@ void Session::recordLoginSuccess(ContextPtr login_context) const
         const auto access       = login_context->getAccess();
 
         session_log->addLoginSuccess(auth_id,
-                                     named_session ? named_session->key.second : "",
+                                     named_session ? named_session->key.session_id : "",
                                      settings,
                                      access->getAccess(),
                                      getClientInfo(),
@@ -845,7 +948,8 @@ void Session::closeSession(const String & session_id)
     if (!named_session)
         return;
 
-    NamedSessionsStorage::instance().releaseAndCloseSession(*user_id, session_id, named_session);
+    NamedSessionsStorage::instance().releaseAndCloseSession(
+        makeNamedSessionKey(*user_id, session_id, getAuthenticationGrants()), named_session);
 }
 
 }

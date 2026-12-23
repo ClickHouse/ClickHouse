@@ -63,9 +63,7 @@ def kafka_setup_teardown():
 def test_kafka_formats_with_broken_message(kafka_cluster, create_query_generator):
     # data was dumped from clickhouse itself in a following manner
     # clickhouse-client --format=Native --query='SELECT toInt64(number) as id, toUInt16( intDiv( id, 65536 ) ) as blockNo, reinterpretAsString(19777) as val1, toFloat32(0.5) as val2, toUInt8(1) as val3 from numbers(100) ORDER BY id' | xxd -ps | tr -d '\n' | sed 's/\(..\)/\\x\1/g'
-    admin_client = k.KafkaAdminClient(
-        bootstrap_servers="localhost:{}".format(kafka_cluster.kafka_port)
-    )
+    admin_client = k.get_admin_client(kafka_cluster)
 
     all_formats = {
         ## Text formats ##
@@ -319,7 +317,7 @@ def test_kafka_formats_with_broken_message(kafka_cluster, create_query_generator
                 SELECT {raw_message} as raw_message, _error as error, _topic as topic, _partition as partition, _offset as offset FROM test.kafka_{format_name}
                 WHERE length(_error) > 0;
 
-            DETACH TABLE test.kafka_{format_name};
+            DETACH TABLE test.kafka_{format_name} SYNC;
             ATTACH TABLE test.kafka_{format_name};
             """
         )
@@ -347,13 +345,6 @@ def test_kafka_formats_with_broken_message(kafka_cluster, create_query_generator
 
     expected_rows_count = raw_expected.count("\n")
     result_checker = lambda res: res.count("\n") == expected_rows_count
-    res = instance.query_with_retry(
-        f"SELECT * FROM test.kafka_data_{list(all_formats.keys())[-1]}_mv;",
-        retry_count=30,
-        sleep_time=1,
-        check_callback=result_checker,
-    )
-    assert result_checker(res)
 
     for format_name, format_opts in list(all_formats.items()):
         logging.debug(f"Checking {format_name}")
@@ -362,10 +353,13 @@ def test_kafka_formats_with_broken_message(kafka_cluster, create_query_generator
         offsets = (
             [1, 2, 3] if format_opts.get("supports_empty_value", False) else [0, 1, 2]
         )
-        result = instance.query(
+        result = instance.query_with_retry(
             "SELECT * FROM test.kafka_data_{format_name}_mv;".format(
                 format_name=format_name
-            )
+            ),
+            retry_count=30,
+            sleep_time=1,
+            check_callback=result_checker,
         )
         expected = raw_expected.format(
             topic_name=topic_name,

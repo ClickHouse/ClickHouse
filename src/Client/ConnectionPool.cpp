@@ -12,8 +12,8 @@ namespace Setting
     extern const SettingsMilliseconds connection_pool_max_wait_ms;
 }
 
-IConnectionPool::IConnectionPool(String host_, UInt16 port_, Priority config_priority_)
-    : host(host_), port(port_), address(host + ":" + toString(port_)), config_priority(config_priority_)
+IConnectionPool::IConnectionPool(String host_, UInt16 port_, String default_database_, Priority config_priority_)
+    : host(std::move(host_)), port(port_), address(host + ":" + toString(port_)), default_database(std::move(default_database_)), config_priority(config_priority_)
 {
 }
 
@@ -23,20 +23,20 @@ ConnectionPool::ConnectionPool(
     UInt16 port_,
     const String & default_database_,
     const String & user_,
-    const String & password_,
+    std::string_view password_,
     const String & proto_send_chunked_,
     const String & proto_recv_chunked_,
     const String & quota_key_,
     const String & cluster_,
-    const String & cluster_secret_,
+    std::string_view cluster_secret_,
     const String & client_name_,
     Protocol::Compression compression_,
     Protocol::Secure secure_,
     const String & bind_host_,
-    Priority config_priority_)
-    : IConnectionPool(host_, port_, config_priority_)
-    , Base(max_connections_, getLogger("ConnectionPool (" + host_ + ":" + toString(port_) + ")"))
-    , default_database(default_database_)
+    Priority config_priority_,
+    Connection::SocketFactory socket_factory_)
+    : IConnectionPool(host_, port_, default_database_, config_priority_)
+    , Base(max_connections_, getLogger("ConnectionPool (" + host_ + ":" + toString(port_) + ")"), /* pool_outlives_query_ = */ true)
     , user(user_)
     , password(password_)
     , proto_send_chunked(proto_send_chunked_)
@@ -48,6 +48,7 @@ ConnectionPool::ConnectionPool(
     , compression(compression_)
     , secure(secure_)
     , bind_host(bind_host_)
+    , socket_factory(std::move(socket_factory_))
 {
 }
 
@@ -59,24 +60,24 @@ std::string ConnectionPool::getDescription() const
 
 ConnectionPoolPtr ConnectionPoolFactory::get(
     unsigned max_connections,
-    String host,
+    const String & host,
     UInt16 port,
-    String default_database,
-    String user,
-    String password,
-    String proto_send_chunked,
-    String proto_recv_chunked,
-    String quota_key,
-    String cluster,
-    String cluster_secret,
-    String client_name,
+    const String & default_database,
+    const String & user,
+    std::string_view password,
+    const String & proto_send_chunked,
+    const String & proto_recv_chunked,
+    const String & quota_key,
+    const String & cluster,
+    std::string_view cluster_secret,
+    const String & client_name,
     Protocol::Compression compression,
     Protocol::Secure secure,
-    String bind_host,
+    const String & bind_host,
     Priority priority)
 {
     Key key{
-        max_connections, host, port, default_database, user, password, proto_send_chunked, proto_recv_chunked, quota_key, cluster, cluster_secret, client_name, compression, secure, bind_host, priority};
+        max_connections, host, port, default_database, user, SecretString(password), proto_send_chunked, proto_recv_chunked, quota_key, cluster, SecretString(cluster_secret), client_name, compression, secure, bind_host, priority};
 
     std::lock_guard lock(mutex);
     auto [it, inserted] = pools.emplace(key, ConnectionPoolPtr{});
@@ -126,9 +127,9 @@ size_t ConnectionPoolFactory::KeyHash::operator()(const ConnectionPoolFactory::K
     hash_combine(seed, hash_value(k.port));
     hash_combine(seed, hash_value(k.default_database));
     hash_combine(seed, hash_value(k.user));
-    hash_combine(seed, hash_value(k.password));
+    hash_combine(seed, hash_value(std::string_view(k.password)));
     hash_combine(seed, hash_value(k.cluster));
-    hash_combine(seed, hash_value(k.cluster_secret));
+    hash_combine(seed, hash_value(std::string_view(k.cluster_secret)));
     hash_combine(seed, hash_value(k.client_name));
     hash_combine(seed, hash_value(k.compression));
     hash_combine(seed, hash_value(k.secure));

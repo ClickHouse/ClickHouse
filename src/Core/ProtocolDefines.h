@@ -22,7 +22,16 @@ static constexpr auto DBMS_MIN_REVISION_WITH_SERVER_LOGS = 54406;
 /// 54489: the method for a single `String` key follows `enable_packed_string_keys_in_aggregation`.
 /// A peer below this revision always uses the packed method and does not know the setting, so it
 /// cannot follow a query that disables it.
-static constexpr auto DBMS_MIN_REVISION_WITH_CURRENT_AGGREGATION_VARIANT_SELECTION_METHOD = 54489;
+/// 54497: fixed-width keys and one `String` key get the `keys32_packed_string`, `keys64_packed_string`
+/// and `keys128_packed_string` methods, which follow `enable_fixed_and_packed_string_keys_in_aggregation`.
+/// A peer below this revision always uses the serialized method for such keys.
+/// 54500: the `String` values inside the keys of the serialized methods have no zero byte at the end.
+/// A peer below this revision serializes them with the byte unless its `serialize_string_in_memory_with_zero_byte`
+/// setting is off, and the hash of the serialized key numbers the two-level buckets.
+/// 54512: these methods also take nullable keys. A peer below this revision uses
+/// `nullable_prealloc_serialized` for them. A serialized plan is fenced by its setting
+/// `enable_nullable_fixed_and_packed_string_keys_in_aggregation` instead.
+static constexpr auto DBMS_MIN_REVISION_WITH_CURRENT_AGGREGATION_VARIANT_SELECTION_METHOD = 54512;
 static constexpr auto DBMS_MIN_REVISION_WITH_COLUMN_DEFAULTS_METADATA = 54410;
 
 static constexpr auto DBMS_MIN_REVISION_WITH_LOW_CARDINALITY_TYPE = 54405;
@@ -48,71 +57,54 @@ static constexpr auto DBMS_CLUSTER_PROCESSING_PROTOCOL_VERSION_WITH_ICEBERG_FILE
 /// between the open-source and the private repositories and a given number never has two meanings.
 static constexpr auto DBMS_CLUSTER_PROCESSING_PROTOCOL_VERSION_WITH_ICEBERG_COMPACTION = 7;
 static constexpr auto DBMS_CLUSTER_PROCESSING_PROTOCOL_VERSION_WITH_READ_SOURCE_INDEX = 8;
-static constexpr auto DBMS_CLUSTER_PROCESSING_PROTOCOL_VERSION = DBMS_CLUSTER_PROCESSING_PROTOCOL_VERSION_WITH_READ_SOURCE_INDEX;
+static constexpr auto DBMS_CLUSTER_PROCESSING_PROTOCOL_VERSION_WITH_ICEBERG_IDENTITY_PARTITION_COLUMNS = 9;
+static constexpr auto DBMS_CLUSTER_PROCESSING_PROTOCOL_VERSION_WITH_ICEBERG_CDC_READING = 10;
+static constexpr auto DBMS_CLUSTER_PROCESSING_PROTOCOL_VERSION_WITH_ICEBERG_DELETION_VECTORS = 11;
+static constexpr auto DBMS_CLUSTER_PROCESSING_PROTOCOL_VERSION_WITH_ARCHIVE_ENTRY_INDEX = 12;
+/// No new field: a worker of this version reads the table named in the forwarded query from the initiator's read tasks.
+static constexpr auto DBMS_CLUSTER_PROCESSING_PROTOCOL_VERSION_WITH_TABLE_READS = 13;
+/// The number of rows of a data lake object recorded in the table metadata, to report `total_rows_approx` from the workers.
+static constexpr auto DBMS_CLUSTER_PROCESSING_PROTOCOL_VERSION_WITH_DATA_LAKE_NUM_ROWS = 14;
+static constexpr auto DBMS_CLUSTER_PROCESSING_PROTOCOL_VERSION_WITH_FILE_BUCKET_BYTE_RANGE = 15;
+/// The size of a data lake object recorded in the table metadata, so that the workers do not request it from the object storage.
+static constexpr auto DBMS_CLUSTER_PROCESSING_PROTOCOL_VERSION_WITH_DATA_LAKE_FILE_SIZE = 16;
+static constexpr auto DBMS_CLUSTER_PROCESSING_PROTOCOL_VERSION = DBMS_CLUSTER_PROCESSING_PROTOCOL_VERSION_WITH_DATA_LAKE_FILE_SIZE;
 
 static constexpr auto DATA_LAKE_TABLE_STATE_SNAPSHOT_PROTOCOL_VERSION = 1;
 
-static constexpr auto DBMS_MIN_SUPPORTED_PARALLEL_REPLICAS_PROTOCOL_VERSION = 3;
-static constexpr auto DBMS_PARALLEL_REPLICAS_MIN_VERSION_WITH_MARK_SEGMENT_SIZE_FIELD = 4;
-static constexpr auto DBMS_PARALLEL_REPLICAS_MIN_VERSION_WITH_PROJECTION = 5;
-static constexpr auto DBMS_PARALLEL_REPLICAS_MIN_VERSION_WITH_MIN_MARKS_PER_TASK = 6;
-static constexpr auto DBMS_PARALLEL_REPLICAS_MIN_VERSION_WITH_STREAM_ID = 7;
-static constexpr auto DBMS_PARALLEL_REPLICAS_MIN_VERSION_WITH_ANNOUNCEMENT_RESPONSE = 8;
-static constexpr auto DBMS_PARALLEL_REPLICAS_PROTOCOL_VERSION = 8;
 static constexpr auto DBMS_MIN_REVISION_WITH_PARALLEL_REPLICAS = 54453;
 static constexpr auto DBMS_MIN_REVISION_WITH_QUERY_AND_LINE_NUMBERS = 54475;
 
 static constexpr auto DBMS_MERGE_TREE_PART_INFO_VERSION = 1;
 
-/// Version 2 serializes a bucketed `ReadFromMergeTree` leaf read as just its bucket count; the per-bucket
-/// marks travel in the `read_bucket` task parameter. The deserializer rejects a version-1 bucketed step (its
-/// trailing part-name payload would desync the plan), so all `make_distributed_plan` nodes need one version.
-/// Version 3 adds the parallel-replicas flag (bit 32) on a serialized `ReadFromMergeTree`, telling the
-/// replica to rebuild the read in parallel-reading mode. An older replica would ignore the bit and do a
-/// full non-parallel read, so the serializer fails closed when this flag is set below version 3.
-/// Version 4 adds `WindowStep` to the set of serializable steps. An older worker does not register a
-/// "Window" step at all (`QueryPlanStepRegistry::createStep` would throw `UNKNOWN_IDENTIFIER` on it), so
-/// the serializer fails closed instead when talking to a peer below version 4.
-/// Version 5 registers the `enable_packed_string_keys_in_aggregation` plan setting. A peer at this version
-/// receives it on every aggregation step whenever the legacy method is requested. An older peer rejects the
-/// unknown name (`QueryPlanSerializationSettings::readBinary` throws), so towards such a peer the name is
-/// written only when omitting it could corrupt two-level distributed merging - failing closed on an explicit
-/// error instead of silently mixing the two hash methods, whose two-level bucket numbering differs.
-/// Version 6 lets a `PARTITION BY` window's feeding sort be shipped under `make_distributed_plan`:
-/// `SortingStep` now serializes a non-empty `partition_by_description` plus a trailing flags byte that
-/// carries a `FinishSorting` conversion, and `GatherSendStep` now serializes `maintain_sort_description`
-/// and merge-sorts its input streams instead of an unordered `resize(1)` when set. Both steps check the
-/// version in their serialize and deserialize, since an older peer would misparse the stream, not merely
-/// reject an unknown step name as with version 4.
-/// Version 7 registers the `enable_adaptive_aggregator` and `adaptive_aggregator_freeze_threshold` plan
-/// settings. As with version 5, an older peer rejects the unknown names, so they are written only towards a
-/// peer at this version or above; a peer below it has no adaptive aggregation to drive anyway.
-/// Version 8 adds the distributed-plan payloads: the bounded-sort limit on `SortingStep`, the
-/// narrowing flag on `UnionStep`, the bucketed-read task parameter name on `ReadFromMergeTree`,
-/// and the in-order aggregation payload on `AggregatingStep`. Only the sort limit has a
-/// per-field version gate; the rest rely on the whole stream being rejected by its leading version.
-/// Version 9 registers the `Rollup` and `Cube` steps, so a plan with `GROUP BY ... WITH ROLLUP`
-/// or `WITH CUBE` can be shipped under `make_distributed_plan`.
-static constexpr auto DBMS_QUERY_PLAN_SERIALIZATION_VERSION = 9;
-/// The parallel-replicas remote plan is serialized once (at DBMS_QUERY_PLAN_SERIALIZATION_VERSION) and
-/// that one blob is reused for every replica, so a replica below this version must be excluded up front
-/// rather than sent a blob it cannot parse. Tied to DBMS_QUERY_PLAN_SERIALIZATION_VERSION itself so a
-/// future bump can't silently leave this gate behind.
-static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_PARALLEL_REPLICAS = DBMS_QUERY_PLAN_SERIALIZATION_VERSION;
-/// First query-plan serialization version that registers a "Window" step. Used to gate serializing a
-/// `WindowStep` for `make_distributed_plan`.
-static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_WINDOW_STEP = 4;
-/// First query-plan serialization version that knows the `enable_packed_string_keys_in_aggregation`
-/// plan setting name. Gates writing it in `AggregatingStep::serializeSettings` /
-/// `MergingAggregatedStep::serializeSettings`.
-static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_PACKED_STRING_KEYS_SETTING = 5;
-/// First query-plan serialization version that knows the `enable_adaptive_aggregator` and
-/// `adaptive_aggregator_freeze_threshold` plan setting names. Gates writing them in
-/// `AggregatingStep::serializeSettings`.
-static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ADAPTIVE_AGGREGATOR = 7;
+/// The version of `ActionsDAG::serialize`. A container of a DAG chooses it from its own version, e.g. a query plan in
+/// `QueryPlanSerializationVersion::actionsDAGVersion`. Version 0 means unversioned: the version is not written.
+/// Version 1 writes the version at the start of a top-level DAG. A lambda DAG inside it has the version of the outer DAG
+/// and writes no version.
+static constexpr auto DBMS_ACTIONS_DAG_SERIALIZATION_VERSION = 1;
+/// The version of the binary encoding of data types (`encodeDataType`). The reader needs no version: a type identifier and
+/// the inline versions of some types (`JSON`, `AggregateFunction`) describe the bytes. So the version is only for a
+/// writer, which must not write what the reader cannot decode, such as a new type identifier. A container chooses it from
+/// its own version, e.g. a query plan in `QueryPlanSerializationVersion::dataTypeEncodingVersion`.
+/// Version 0 is the encoding that every release writes.
+static constexpr auto DBMS_DATA_TYPE_BINARY_ENCODING_VERSION = 0;
+
 /// Version 1 added the initiator's settings changes to the task.
 /// Version 2 added per-stream streaming-exchange ports to exchange_stream_sources.
-static constexpr auto DBMS_DISTRIBUTED_TASK_SERIALIZATION_VERSION = 2;
+/// Version 3 added the error code of a failed task to its status reply.
+/// Version 4 added runtime filter receive descriptors to the task.
+/// Version 5 added the batched start of a query's tasks on one worker (`start_tasks`).
+/// Version 6 added the data that the tasks of a stage share on the worker (`WorkerPayload`), after the tasks of the stage.
+/// Version 6 is also the version of release 26.12, with the backport of the payloads
+/// (https://github.com/ClickHouse/ClickHouse/pull/142125). So the bytes of version 6 do not change anymore, and a later
+/// change of the task takes version 7.
+static constexpr auto DBMS_DISTRIBUTED_TASK_SERIALIZATION_VERSION = 6;
+/// First distributed-task serialization version that carries the runtime filter receive descriptors.
+static constexpr auto DBMS_MIN_DISTRIBUTED_TASK_SERIALIZATION_VERSION_WITH_RUNTIME_FILTERS = 4;
+/// First distributed-task serialization version of a `start_tasks` batch.
+static constexpr auto DBMS_MIN_DISTRIBUTED_TASK_SERIALIZATION_VERSION_WITH_TASK_BATCHES = 5;
+/// First distributed-task serialization version whose batch stages carry the payloads of the worker.
+static constexpr auto DBMS_MIN_DISTRIBUTED_TASK_SERIALIZATION_VERSION_WITH_WORKER_PAYLOADS = 6;
 
 static constexpr auto DBMS_MIN_REVISION_WITH_INTERSERVER_SECRET = 54441;
 
@@ -223,6 +215,43 @@ static constexpr auto DBMS_MIN_REVISION_WITH_QUANTILE_DETERMINISTIC_SKIP_DEGREE 
 /// Send String columns in the native protocol with a separate stream of cumulative byte offsets.
 static constexpr auto DBMS_MIN_REVISION_WITH_STRING_WITH_SIZE_STREAM_SERIALIZATION = 54492;
 
+/// Version 1 of the `uniq` aggregate function state (64-bit hashes instead of 32-bit ones).
+static constexpr auto DBMS_MIN_REVISION_WITH_UNIQ_STATE_VERSION_1 = 54493;
+
+/// A `-Merge` aggregate function state takes the state version of the function it merges, instead of always 0.
+static constexpr auto DBMS_MIN_REVISION_WITH_MERGE_COMBINATOR_STATE_VERSION = 54494;
+
+/// The client accepts the result of `INSERT ... RETURNING` (`Data`, `Totals`, `Extremes`, `ProfileInfo`, `Progress` packets)
+/// while it sends the data of the INSERT, and before `EndOfStream`.
+static constexpr auto DBMS_MIN_REVISION_WITH_INSERT_RETURNING = 54495;
+
+/// The server sends the final `ProfileEvents` report of a secondary `INSERT` (to the initiator of a distributed
+/// `INSERT`) after it has received all the data. Older initiators do not expect it.
+static constexpr auto DBMS_MIN_PROTOCOL_VERSION_WITH_PROFILE_EVENTS_IN_SECONDARY_INSERT = 54496;
+
+/// Send the number of rows of a block that has no columns. Such a block is not empty: its rows carry
+/// no values, which is what a shard produces for a query whose intermediate result needs nothing from
+/// it, e.g. `SELECT count() OVER () FROM distributed_table WHERE x > 0`. The count cannot be derived
+/// from the columns, and an older receiver rejects a column-less block that declares rows.
+static constexpr auto DBMS_MIN_REVISION_WITH_COLUMN_LESS_BLOCK_ROW_COUNT = 54498;
+
+/// Forward the `Host` header of the HTTP request and the server name of the TLS SNI extension
+/// of the connection that the initial query came through, in `ClientInfo`.
+static constexpr auto DBMS_MIN_REVISION_WITH_HTTP_HOST_AND_TLS_SNI_IN_CLIENT_INFO = 54499;
+
+/// Preserve empty strings in unlimited `groupConcat` states with a non-empty separator.
+static constexpr auto DBMS_MIN_REVISION_WITH_GROUP_CONCAT_EMPTY_STRING = 54501;
+
+/// Both sides send the whole range of query-plan serialization versions that they support
+/// (`DBMS_MIN_SUPPORTED_QUERY_PLAN_SERIALIZATION_VERSION`, `DBMS_QUERY_PLAN_SERIALIZATION_VERSION`) and the bitmap of
+/// the plan formats (`DBMS_QUERY_PLAN_SERIALIZATION_FORMATS`): the server in `Hello`, the client in the addendum.
+/// Before it, only the server sent its maximum version, so the writer of a plan did not know if the reader had removed
+/// the support of an old version.
+static constexpr auto DBMS_MIN_REVISION_WITH_QUERY_PLAN_SERIALIZATION_RANGE = 54502;
+
+/// The interserver secret hash of a `Query` packet length-prefixes each of its fields, and the salt of the
+/// initiator starts with `INTERSERVER_SALT_MARKER_V3`.
+static constexpr auto DBMS_MIN_REVISION_WITH_INTERSERVER_SECRET_V3 = 54503;
 
 /// Version of ClickHouse TCP protocol.
 ///
@@ -231,5 +260,11 @@ static constexpr auto DBMS_MIN_REVISION_WITH_STRING_WITH_SIZE_STREAM_SERIALIZATI
 /// NOTE: DBMS_TCP_PROTOCOL_VERSION has nothing common with VERSION_REVISION,
 /// later is just a number for server version (one number instead of commit SHA)
 /// for simplicity (sometimes it may be more convenient in some use cases).
-static constexpr auto DBMS_TCP_PROTOCOL_VERSION = 54492;
+static constexpr auto DBMS_TCP_PROTOCOL_VERSION = 54512;
+
+/// The `Native` revision of exchange data, its temporary files and runtime filter sets in a distributed plan. Fixed, so a bump of
+/// `DBMS_TCP_PROTOCOL_VERSION` does not change them. Before raising it, see the rules of
+/// `DBMS_QUERY_PLAN_SERIALIZATION_VERSION` in `Core/QueryPlanProtocolDefines.h`.
+static constexpr auto DBMS_DISTRIBUTED_PLAN_NATIVE_REVISION = 54498;
+static_assert(DBMS_DISTRIBUTED_PLAN_NATIVE_REVISION <= DBMS_TCP_PROTOCOL_VERSION);
 }

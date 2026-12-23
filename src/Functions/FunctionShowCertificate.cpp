@@ -74,18 +74,22 @@ public:
     explicit FunctionShowCertificate(const std::string & certificate_ = "") : certificate(certificate_) {}
 #endif
 
-    String getName() const override { return name; }
+    [[nodiscard]] String getName() const override { return name; }
 
-    size_t getNumberOfArguments() const override { return 0; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
 
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo &) const override { return true; }
+    /// The connection's client certificate, or the executing node's own server certificate.
+    [[nodiscard]] bool isDeterministic() const override { return false; }
+    [[nodiscard]] bool isServerConstant() const override { return true; }
 
-    DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName &) const override
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo &) const override { return true; }
+
+    [[nodiscard]] String getSignatureString() const override
     {
-        return std::make_shared<DataTypeMap>(std::make_shared<DataTypeString>(), std::make_shared<DataTypeString>());
+        return "() -> Map(String, String)";
     }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName &, const DataTypePtr &, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName &, const DataTypePtr &, size_t input_rows_count) const override
     {
         MutableColumnPtr keys = DataTypeString().createColumn();
         MutableColumnPtr values = DataTypeString().createColumn();

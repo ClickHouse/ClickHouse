@@ -64,15 +64,11 @@ This approach has a number of advantages:
 </Step>
 <Step title="Importing data into ClickHouse from GCS" id="2-importing-data-into-clickhouse-from-gcs">
 
-Once the export is complete, we can import this data into a ClickHouse table. You can use the [ClickHouse SQL console](/integrations/connectors/sql-clients/sql-console) or [`clickhouse-client`](/concepts/features/interfaces/cli) to execute the commands below.
+Once the export is complete, we can import this data into a ClickHouse table. You can use the [ClickHouse SQL console](/integrations/connectors/sql-clients/sql-console) or [`clickhouse-client`](/concepts/features/interfaces/client) to execute the commands below.
 
 You must first [create your table](/reference/statements/create/table) in ClickHouse:
 
 ```sql
--- If your BigQuery table contains a column of type STRUCT, you must enable this setting
--- to map that column to a ClickHouse column of type Nested
-SET input_format_parquet_import_nested = 1;
-
 CREATE TABLE default.mytable
 (
         `timestamp` DateTime64(6),
@@ -81,6 +77,10 @@ CREATE TABLE default.mytable
 ENGINE = MergeTree
 ORDER BY (timestamp);
 ```
+
+<Note>
+In versions 21.9 to 23.7, enable loading arrays of structs, such as a BigQuery `ARRAY<STRUCT>` column, into a `Nested` column with `SET input_format_parquet_import_nested = 1;` before the insert.
+</Note>
 
 After creating the table, enable the setting `parallel_distributed_insert_select` if you have multiple ClickHouse replicas in your cluster to speed up our export. If you only have one ClickHouse node, you can skip this step:
 

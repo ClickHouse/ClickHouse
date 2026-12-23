@@ -10,7 +10,7 @@
 
 namespace DB
 {
-NullDictionarySource::NullDictionarySource(SharedHeader sample_block_) : sample_block(sample_block_)
+NullDictionarySource::NullDictionarySource(SharedHeader sample_block_) : sample_block(std::move(sample_block_))
 {
 }
 
@@ -22,7 +22,7 @@ BlockIO NullDictionarySource::loadAll()
 {
     LOG_TRACE(getLogger("NullDictionarySource"), "loadAll {}", toString());
     BlockIO io;
-    io.pipeline = QueryPipeline(std::make_shared<NullSource>(sample_block));
+    io.pipeline = QueryPipeline(std::make_shared<NullSource>(std::make_shared<const Block>(sample_block->cloneEmpty())));
     return io;
 }
 
@@ -46,7 +46,7 @@ void registerDictionarySourceNull(DictionarySourceFactory & factory)
               const std::string & /* default_database */,
               bool /* created_from_ddl*/) -> DictionarySourcePtr { return std::make_unique<NullDictionarySource>(std::make_shared<const Block>(sample_block)); };
 
-    factory.registerSource("null", create_table_source, Documentation{
+    factory.registerSource("null", create_table_source, SecretArgumentsSpec{}, Documentation{
         .description = R"DOCS_MD(
 # Null dictionary source
 

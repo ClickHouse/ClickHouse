@@ -5,7 +5,6 @@
 -- Before the fix, ALTER validation re-resolved the implicit index against physical columns only,
 -- so _block_number could not be resolved and the ALTER threw UNKNOWN_IDENTIFIER.
 
-SET enable_analyzer = 1;
 SET use_skip_indexes = 1;
 
 DROP TABLE IF EXISTS t_imv_alter;
@@ -13,6 +12,7 @@ CREATE TABLE t_imv_alter (id UInt64, s String)
 ENGINE = MergeTree ORDER BY id
 SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1,
          add_minmax_index_for_block_number_column = 1, add_minmax_index_for_block_offset_column = 1,
+         add_minmax_index_for_numeric_columns = 0,
          index_granularity = 1;
 
 SYSTEM STOP MERGES t_imv_alter;
