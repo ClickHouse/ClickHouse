@@ -4,7 +4,8 @@
 
 #include <Common/CurrentThread.h>
 #include <Core/Settings.h>
-#include <Planner/AnalyzeExpression.h>
+#include <Interpreters/ExpressionAnalyzer.h>
+#include <Interpreters/TreeRewriter.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTTablesInSelectQuery.h>
@@ -80,7 +81,8 @@ void readFinalFromNestedStorage(
     if (!expressions->children.empty())
     {
         const auto & header = query_plan.getCurrentHeader();
-        auto actions = analyzeExpressionToActionsDAG(expressions, header->getNamesAndTypesList(), context, true, false);
+        auto syntax = TreeRewriter(context).analyze(expressions, header->getNamesAndTypesList());
+        auto actions = ExpressionAnalyzer(expressions, syntax, context).getActionsDAG(true /* add_aliases */, false /* project_result */);
 
         auto step = std::make_unique<FilterStep>(
             query_plan.getCurrentHeader(),

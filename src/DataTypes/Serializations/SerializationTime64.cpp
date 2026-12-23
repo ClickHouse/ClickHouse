@@ -1,5 +1,4 @@
 #include <Common/SipHash.h>
-#include <DataTypes/DataTypeTime64.h>
 #include <DataTypes/Serializations/SerializationTime64.h>
 
 #include <Columns/ColumnVector.h>
@@ -21,25 +20,6 @@ extern const int CANNOT_PARSE_DATETIME;
 extern const int CANNOT_PARSE_NUMBER;
 extern const int UNEXPECTED_DATA_AFTER_PARSED_VALUE;
 extern const int NOT_IMPLEMENTED;
-}
-
-namespace
-{
-
-/// An integer token is a number of ticks; out-of-range values saturate to the `Time64` range.
-template <typename ReturnType>
-ReturnType readTime64TicksText(Time64 & x, UInt32 scale, ReadBuffer & istr)
-{
-    Int128 ticks = 0;
-    if constexpr (std::is_same_v<ReturnType, void>)
-        readIntText128Saturating(ticks, istr);
-    else if (!readIntText128Saturating<bool>(ticks, istr))
-        return false;
-    const Int128 max_ticks = maxTicksForTime64(DecimalUtils::scaleMultiplier<Time64::NativeType>(scale));
-    x = static_cast<Int64>(std::clamp(ticks, -max_ticks, max_ticks));
-    return ReturnType(true);
-}
-
 }
 
 
@@ -191,7 +171,7 @@ void SerializationTime64::deserializeTextQuoted(IColumn & column, ReadBuffer & i
     {
         try
         {
-            readTime64TicksText<void>(x, scale, istr);
+            readIntText(x, istr);
         }
         catch (const Exception &)
         {
@@ -215,7 +195,7 @@ bool SerializationTime64::tryDeserializeTextQuoted(IColumn & column, ReadBuffer 
     }
     else
     {
-        if (!readTime64TicksText<bool>(x, scale, istr))
+        if (!tryReadIntText(x, istr))
             return false;
     }
     assert_cast<ColumnType &>(column).getData().push_back(x); /// It's important to do this at the end - for exception safety.
@@ -240,7 +220,7 @@ void SerializationTime64::deserializeTextJSON(IColumn & column, ReadBuffer & ist
     }
     else
     {
-        readTime64TicksText<void>(x, scale, istr);
+        readIntText(x, istr);
     }
     assert_cast<ColumnType &>(column).getData().push_back(x);
 }
@@ -255,7 +235,7 @@ bool SerializationTime64::tryDeserializeTextJSON(IColumn & column, ReadBuffer & 
     }
     else
     {
-        if (!readTime64TicksText<bool>(x, scale, istr))
+        if (!tryReadIntText(x, istr))
             return false;
     }
     assert_cast<ColumnType &>(column).getData().push_back(x);

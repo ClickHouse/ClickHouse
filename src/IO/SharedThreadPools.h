@@ -62,7 +62,6 @@ private:
     M(BackupsIO, "BackupsIOThreadPool", BackupsIO) \
     M(FetchPartition, "MergeTreeFetchPartitionThreadPool", MergeTreeFetchPartition) \
     M(ActivePartsLoading, "MergeTreePartsLoaderThreadPool", MergeTreePartsLoader) \
-    M(SharedMergeTreeCacheHints, "SharedMergeTreeCacheHintsThreadPool", SharedMergeTreeCacheHints) \
     M(SnapshotCommit, "MergeTreeSnapshotCommitThreadPool", MergeTreeSnapshotCommit) \
     M(PartsCleaning, "MergeTreePartsCleanerThreadPool", MergeTreePartsCleaner) \
     M(OutdatedPartsLoading, "MergeTreeOutdatedPartsLoaderThreadPool", MergeTreeOutdatedPartsLoader) \
@@ -71,7 +70,6 @@ private:
     M(DatabaseCatalogDropTables, "DropTablesThreadPool", DatabaseCatalog) \
     M(DatabaseCatalogShutdownTables, "ShutdownTablesThreadPool", DatabaseCatalog) \
     M(MergeTreePrefixesDeserialization, "MergeTreePrefixesDeserializationThreadPool", MergeTreeSubcolumnsReader) \
-    M(MergeTreeIndexAnalysis, "MergeTreeIndexAnalysisThreadPool", MergeTreeIndexAnalysis) \
     M(DropDistributedCache, "DropDistributedCacheThreadPool", DropDistributedCache) \
     M(FormatParsing, "FormatParsingThreadPool", FormatParsing) \
     M(ParquetEncoder, "ParquetEncoderThreadPool", ParquetEncoder) \

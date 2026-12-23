@@ -134,12 +134,11 @@ struct KeyGuard : private boost::noncopyable
 {
     struct Lock : public ProfiledExclusiveLock<std::mutex>
     {
-        using Base = ProfiledExclusiveLock<std::mutex>;
-        using Base::Base;
+        explicit Lock(std::mutex & mutex_)
+            : ProfiledExclusiveLock<std::mutex>(mutex_, ProfileEvents::FilesystemCacheLockKeyMicroseconds) {}
     };
 
-    Lock lock() TSA_NO_THREAD_SAFETY_ANALYSIS { return Lock(mutex, ProfileEvents::FilesystemCacheLockKeyMicroseconds); }
-    Lock tryLock() TSA_NO_THREAD_SAFETY_ANALYSIS { return Lock(mutex, ProfileEvents::FilesystemCacheLockKeyMicroseconds, std::try_to_lock); }
+    Lock lock() { return Lock(mutex); }
     std::mutex mutex;
 };
 

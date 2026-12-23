@@ -9,15 +9,12 @@
 #include <Databases/DatabaseOrdinary.h>
 
 #include <Common/SecretString.h>
-#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
 
 class Context;
 class IBackup;
-class ASTStorage;
-class ASTCreateQuery;
 
 /// DatabaseBackup provides access to backup tables for specified database.
 class DatabaseBackup final : public DatabaseOrdinary
@@ -27,26 +24,15 @@ public:
     {
         std::string database_name;
         SecretString backup_info;
-        /// The SHA-256 of the metadata of the backup and of its base backups, the backup first, as they were authorized
-        /// when the definition was introduced (setting `backup_metadata_sha256`). Empty for a definition stored before
-        /// the pin existed.
-        VectorWithMemoryTracking<String> pinned_backup_chain;
     };
 
     DatabaseBackup(const String & name, const String & metadata_path, const Configuration & config, ContextPtr context);
 
-    /// Opens the backup and its base backups as the user of `query_context`, which checks the rights on their locators,
-    /// and refuses a definition that pins another chain. A preflight before an `ON CLUSTER` query is distributed or a
-    /// definition found in a backup is created. Returns the authorized chain.
-    [[nodiscard]] static VectorWithMemoryTracking<String> parseAndAuthorizeLocator(const ASTStorage & storage, ContextPtr query_context);
-    /// Opens the backup and its base backups with the context of the query, which checks the rights on their locators,
-    /// and refuses them if `config` pins other ones. Returns the SHA-256 of their metadata, the backup first.
-    [[nodiscard]] static VectorWithMemoryTracking<String> authorizeBackup(const Configuration & config, ContextPtr query_context);
-    /// Writes `chain` into the definition, so that every later open of the database reads only that chain.
-    static void pinBackupChain(ASTStorage & storage, const VectorWithMemoryTracking<String> & chain);
-    /// Removes the pin from the definition of a `Backup` database; returns whether there was one.
-    [[nodiscard]] static bool tryRemovePinnedBackupChain(ASTCreateQuery & create);
-    [[nodiscard]] static bool hasBuiltinSetting(std::string_view name);
+    /// Authorizes reading this engine's backup destination against `context`'s SOURCES grants, and
+    /// does nothing for a destination that cannot decode (creation rejects it anyway). Performs no
+    /// I/O, so it also serves as a preflight before an `ON CLUSTER` query is distributed or a
+    /// definition found in a backup is created.
+    static void parseAndAuthorizeLocator(const ASTs & engine_args, ContextPtr query_context);
 
     String getEngineName() const override { return "Backup"; }
 

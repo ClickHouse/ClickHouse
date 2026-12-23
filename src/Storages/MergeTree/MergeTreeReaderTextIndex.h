@@ -8,7 +8,6 @@
 #include <Storages/MergeTree/TextIndexPositionCodec.h>
 #include <Storages/MergeTree/TextIndexBlockedPositionsCodec.h>
 #include <Storages/MergeTree/TextIndexCache.h>
-#include <Storages/MergeTree/TextIndexPhraseSearch.h>
 #include <Interpreters/ExpressionActions.h>
 
 #include <absl/container/flat_hash_map.h>
@@ -72,8 +71,7 @@ public:
 
 private:
     void setIndexGranule(MergeTreeIndexGranulePtr index_granule);
-    /// Builds the fallback path on the first call, when a virtual column first needs it.
-    void initializeFallbackReader();
+    void initializeFallbackReader(const IMergeTreeReader * main_reader);
     void createEmptyColumns(MutableColumns & columns, size_t max_rows_to_read) const;
     /// Opens the postings stream of one token, with the buffer sized to the token's largest segment.
     [[nodiscard]] std::unique_ptr<MergeTreeReaderStream> makePostingsStream(const TokenPostingsInfo & token_info) const;
@@ -132,10 +130,17 @@ private:
 
     /// Fills a phrase virtual column from positional data (.pos), matching only the rows of the window.
     void applyPostingsPhrase(IColumn & column, size_t column_idx, size_t row_offset, size_t num_rows);
-    void initializePositionsFile();
+    void initializePositionsStream();
 
+    struct PhraseTokens;
+
+    struct PhraseStream;
+
+    std::shared_ptr<PhraseStream> makePhraseStream(const TextSearchQuery & search_query);
     /// The column's phrase stream, able to match rows from `begin` on.
-    TextIndexPhraseStream & getPhraseStream(size_t column_idx, size_t begin);
+    PhraseStream & getPhraseStream(size_t column_idx, size_t begin);
+    /// One cursor per unique token.
+    std::vector<PostingListCursorPtr> makePhraseCursors(const PhraseTokens & phrase);
 
     using TextIndexGranulePtr = std::shared_ptr<const MergeTreeIndexGranuleText>;
 
@@ -149,11 +154,6 @@ private:
     /// Fallback reader for the physical columns required by the fallback expressions.
     /// Used when the pattern dictionary scan is cut short.
     MergeTreeReaderPtr fallback_reader;
-    bool fallback_initialized = false;
-    /// Caches of the main reader, which `fallback_reader` reads through.
-    UncompressedCache * main_uncompressed_cache = nullptr;
-    ColumnsCache * main_columns_cache = nullptr;
-    MarkCache * main_mark_cache = nullptr;
     /// Physical columns that fallback_reader reads (union across all fallback expressions).
     NamesAndTypesList fallback_columns_list;
     /// Per-virtual-column compiled expression of the original search predicate.
@@ -165,8 +165,8 @@ private:
     /// A separate stream is created for each token to read postings blocks continuously without additional seeks.
     absl::flat_hash_map<std::string_view, std::unique_ptr<MergeTreeReaderStream>> postings_streams;
 
-    /// The position data (.pos file), of which a stream is opened for each token of a phrase query. Empty if the part has no positions.
-    std::optional<TextIndexPositionsFile> positions_file;
+    /// Stream for position data (.pos file) used for phrase queries.
+    std::unique_ptr<MergeTreeReaderStream> positions_stream;
 
     /// Current row position used when continuing reads across multiple calls.
     size_t current_row = 0;
@@ -194,15 +194,7 @@ private:
     std::vector<std::optional<ResolvedSearch>> resolved_searches;
 
     /// Per-column phrase search, built on the first window. Dropped together with `lazy_cursors`.
-    std::vector<std::shared_ptr<TextIndexPhraseStream>> phrase_streams;
-
-    /// Per-column phrase result of the last chunk, so the postings cache is looked up once per chunk.
-    struct PhraseChunk
-    {
-        size_t begin = 0;
-        PODArrayPtr matching;
-    };
-    std::vector<PhraseChunk> phrase_chunks;
+    std::vector<std::shared_ptr<PhraseStream>> phrase_streams;
 
     /// Counters of the lazy intersections, added to the profile events when the reader is destroyed.
     LazyPostingsStats lazy_postings_stats;

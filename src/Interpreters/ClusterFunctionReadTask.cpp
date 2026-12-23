@@ -33,15 +33,7 @@ ClusterFunctionReadTaskResponse::ClusterFunctionReadTaskResponse(ObjectInfoPtr o
         throw Exception(ErrorCodes::LOGICAL_ERROR, "`object` cannot be null");
 
     if (object->data_lake_metadata.has_value())
-    {
         data_lake_metadata = object->data_lake_metadata.value();
-        /// These fields are not sent to replicas, so the objects that have them must be read locally.
-        if (data_lake_metadata.selected_rows || data_lake_metadata.additional_file_columns)
-            throw Exception(
-                ErrorCodes::LOGICAL_ERROR,
-                "Object {} has selected rows or additional file columns, which cannot be sent to a replica",
-                object->getPath());
-    }
 
 #if USE_AVRO
     if (std::dynamic_pointer_cast<IcebergDataObjectInfo>(object))
@@ -109,9 +101,9 @@ void ClusterFunctionReadTaskResponse::serialize(WriteBuffer & out, size_t worker
     {
         SerializedSetsRegistry registry;
         if (data_lake_metadata.schema_transform)
-            data_lake_metadata.schema_transform->serialize(out, ActionsDAGSerializationVersion(0), registry);
+            data_lake_metadata.schema_transform->serialize(out, registry);
         else
-            ActionsDAG().serialize(out, ActionsDAGSerializationVersion(0), registry);
+            ActionsDAG().serialize(out, registry);
 
         if (protocol_version >= DBMS_CLUSTER_PROCESSING_PROTOCOL_VERSION_WITH_EXCLUDED_ROWS)
         {
@@ -221,7 +213,7 @@ void ClusterFunctionReadTaskResponse::deserialize(ReadBuffer & in, const Context
     {
         DeserializedSetsRegistry registry;
         auto transform = std::make_shared<ActionsDAG>(
-            ActionsDAG::deserialize(in, ActionsDAGSerializationVersion(0), registry, context, getBinaryTypeDecodingComplexityLimit(context)));
+            ActionsDAG::deserialize(in, registry, context, getBinaryTypeDecodingComplexityLimit(context)));
 
         if (!path.empty() && !transform->getInputs().empty())
         {

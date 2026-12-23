@@ -15,7 +15,6 @@
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/StorageID.h>
 #include <Interpreters/executeDDLQueryOnCluster.h>
-#include <Interpreters/getNamedCollectionsOfQuery.h>
 #include <Parsers/ASTAlterQuery.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTFunction.h>
@@ -295,9 +294,6 @@ BlockIO executeDDLQueryOnCluster(const ASTPtr & query_ptr_, ContextPtr context, 
 
     AddDefaultDatabaseVisitor visitor(context, current_database, !use_local_default_database);
     visitor.visitDDL(query_ptr);
-
-    /// The hosts have only these rights on named collections, see `DDLWorker::processTask`.
-    access_to_check.append_range(getNamedCollectionsOfQuery(query_ptr).getRights());
 
     /// Check access rights, assume that all servers have the same users config
     context->checkAccess(access_to_check);

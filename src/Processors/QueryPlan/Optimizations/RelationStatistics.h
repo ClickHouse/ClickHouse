@@ -30,7 +30,7 @@ struct RelationStats
     /// the chain on its own instead of appending one more estimate to it.
     bool composite = false;
 
-    /// Where `estimated_rows` came from; see `RowEstimateSource`. A hash join reads it to tell an upper bound from a guess.
+    /// Diagnostic annotation of where `estimated_rows` came from; see `RowEstimateSource`.
     /// `NoSource` means the producer of the estimate did not track it; set it wherever it is known.
     RowEstimateSource source = RowEstimateSource::NoSource;
 

@@ -25,14 +25,14 @@ import { PrivatePreviewBadge } from "/snippets/zh/components/PrivatePreviewBadge
 
 <PrivatePreviewBadge />
 
-在 Datadog 中提供 ClickHouse Cloud 的服务级指标。
+这是在 Datadog 中提供 ClickHouse Cloud 服务级指标的推荐方式。
 
 你可以通过 OAuth 握手将 Datadog 账户连接到 ClickHouse Cloud (在 Datadog 集成卡片中点击 **Connect Accounts**) 。随后，ClickHouse Cloud 会将服务级指标推送到 Datadog，而不是由 Datadog 直接轮询该服务。
 
 * **仅限 Cloud** — 不适用于 OSS ClickHouse
 * Datadog **不会** 将这些指标视为自定义指标
 * **不会** 阻止该服务进入空闲状态
-* 附带一组预配置的仪表盘和监视器
+* 附带一组预先配置的仪表盘和监视器
 
 有关引导设置步骤，请参阅 [Datadog 的 ClickHouse Cloud 集成指南](https://docs.datadoghq.com/integrations/clickhouse-cloud/)。
 

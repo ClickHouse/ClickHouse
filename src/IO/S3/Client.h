@@ -256,13 +256,8 @@ public:
 
     const PocoHTTPClientConfiguration & getClientConfiguration() const { return client_configuration; }
 
-    std::shared_ptr<Aws::Auth::AWSCredentialsProvider> getCredentialsProvider() const { return credentials_provider; }
-
     /// For testing purposes only
     ClientCache * getRawCache() const { return cache.get(); }
-
-    /// For testing purposes only
-    std::shared_ptr<Aws::Auth::AWSCredentialsProvider> getCredentialsProviderForTesting() const { return credentials_provider; }
 
 protected:
     // visible for testing

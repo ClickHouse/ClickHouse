@@ -10,7 +10,6 @@
 #    include <DataTypes/DataTypeNullable.h>
 #    include <DataTypes/IDataType.h>
 #    include <DataTypes/Serializations/ISerialization.h>
-#    include <Databases/SQLite/SQLiteUtils.h>
 #    include <Formats/FormatSettings.h>
 #    include <IO/ReadBuffer.h>
 #    include <IO/ReadBufferFromFileBase.h>
@@ -64,11 +63,10 @@ inline void checkSQLiteStatus(sqlite3 * db, int status, std::string_view message
     }
 }
 
-/// Opens a connection without `hardenSQLiteConnection`. Only for a connection that is hardened right after it is set up.
-inline SQLitePtr openSQLiteDatabaseWithFlagsNotHardened(const String & path, int flags, std::string_view message)
+inline SQLitePtr openSQLiteDatabaseWithFlags(const String & path, int flags, std::string_view message)
 {
     sqlite3 * db = nullptr;
-    int status = openSQLiteHandle(path, flags, &db);
+    int status = sqlite3_open_v2(path.c_str(), &db, flags, nullptr);
     if (status != SQLITE_OK)
     {
         String sqlite_message = db ? sqlite3_errmsg(db) : sqlite3_errstr(status);
@@ -80,13 +78,6 @@ inline SQLitePtr openSQLiteDatabaseWithFlagsNotHardened(const String & path, int
     /// Keep SQLite's default DQS behavior because stored schema SQL (for example a view) may rely on it.
     /// ClickHouse-generated identifiers use strict backquotes and cannot fall back to string literals.
     return SQLitePtr(db, sqlite3_close);
-}
-
-inline SQLitePtr openSQLiteDatabaseWithFlags(const String & path, int flags, std::string_view message)
-{
-    auto db = openSQLiteDatabaseWithFlagsNotHardened(path, flags, message);
-    hardenSQLiteConnection(db.get(), flags);
-    return db;
 }
 
 inline SQLitePtr openSQLiteDatabase(const String & path)
@@ -107,8 +98,7 @@ inline SQLiteDatabase openSQLiteDatabaseFromMemory(ReadBuffer & in)
         copyData(in, memory_out);
     }
 
-    /// Hardened after `sqlite3_deserialize`, which attaches the database internally and so would be refused.
-    result.db = openSQLiteDatabaseWithFlagsNotHardened(":memory:", SQLITE_OPEN_READONLY, "Cannot open read-only SQLite database");
+    result.db = openSQLiteDatabase(":memory:");
     int status = sqlite3_deserialize(
         result.db.get(),
         "main",
@@ -117,7 +107,6 @@ inline SQLiteDatabase openSQLiteDatabaseFromMemory(ReadBuffer & in)
         static_cast<sqlite3_int64>(result.serialized_database.size()),
         SQLITE_DESERIALIZE_READONLY);
     checkSQLiteStatus(result.db.get(), status, "Cannot deserialize SQLite database from memory");
-    hardenSQLiteConnection(result.db.get(), SQLITE_OPEN_READONLY);
 
     return result;
 }

@@ -236,12 +236,12 @@ void DatabaseRemote::throwIfLocalChainRefersBack() const
 }
 
 
-Strings DatabaseRemote::fetchTablesList(ContextPtr local_context, const String * only_table, bool ignore_visibility, bool wait_for_local_tables) const
+Strings DatabaseRemote::fetchTablesList(ContextPtr local_context, const String * only_table, bool ignore_visibility) const
 {
     const ProxyClusters clusters = getProxyClusters();
 
     auto sample_block = std::make_shared<const Block>(Block{
-        {ColumnString::create(), make_intrusive<DataTypeString>(), "name"},
+        {ColumnString::create(), std::make_shared<DataTypeString>(), "name"},
     });
 
     String query = fmt::format("SELECT name FROM system.tables WHERE database = {}", quoteString(remote_database));
@@ -407,16 +407,7 @@ Strings DatabaseRemote::fetchTablesList(ContextPtr local_context, const String *
                         && !access->isGranted(AccessType::SHOW_TABLES, remote_database);
                     Strings tables;
                     NameSet local_names;
-                    std::vector<LightWeightTableDetails> local_tables;
-                    if (wait_for_local_tables)
-                        local_tables = local_database->getLightweightTablesIterator(query_context);
-                    else
-                    {
-                        /// Name hints can run inside the load job of a table, so do not wait for tables to load here.
-                        for (auto & table_name : local_database->getAllTableNames(query_context))
-                            local_tables.emplace_back(LightWeightTableDetails{std::move(table_name)});
-                    }
-                    for (const auto & table : local_tables)
+                    for (const auto & table : local_database->getLightweightTablesIterator(query_context))
                     {
                         local_names.insert(table.name);
                         if (check_access_for_tables && !access->isGranted(AccessType::SHOW_TABLES, remote_database, table.name))
@@ -786,7 +777,7 @@ StoragePtr DatabaseRemote::fetchTable(
         /* is_fresh_definition = */ false,
         table_cluster,
         /* remote_table_function_ptr_ = */ nullptr,
-        /* is_remote_function_ = */ hasOwnCredentials(),
+        /* is_remote_function_ = */ true,
         /* is_remote_database_proxy_ = */ true);
 }
 
@@ -900,11 +891,7 @@ VectorWithMemoryTracking<String> DatabaseRemote::getAllTableNames(ContextPtr loc
     /// Do not allow to throw here for the same reason as in `getTablesIterator`.
     try
     {
-        for (auto & table_name : fetchTablesList(
-                 local_context ? local_context : getContext(),
-                 /* only_table = */ nullptr,
-                 /* ignore_visibility = */ false,
-                 /* wait_for_local_tables = */ false))
+        for (auto & table_name : fetchTablesList(local_context ? local_context : getContext()))
             result.emplace_back(std::move(table_name));
     }
     catch (...)
@@ -1136,31 +1123,19 @@ struct DatabaseRemoteClusters
 /// self-connection; this matches the well-tested behavior of the `remote` table function and the
 /// `Remote` storage engine and, as for them, means the stored credentials are honored only for
 /// genuinely remote shards.
-/// `limit_total_addresses` is unset when the server loads a definition it stored itself: it has to load
-/// even if it was accepted by an older version, see `parseRemoteDescriptionWithFailover`.
-static DatabaseRemoteClusters buildClusters(
-    const String & cluster_description,
-    const String & username,
-    std::string_view password,
-    bool secure,
-    bool limit_total_addresses,
-    ContextPtr context)
+static DatabaseRemoteClusters buildClusters(const String & cluster_description, const String & username, std::string_view password, bool secure, ContextPtr context)
 {
     size_t max_addresses = context->getSettingsRef()[Setting::table_function_remote_max_addresses];
-    const RemoteDescriptionCaller caller{
-        secure ? "Database engine 'RemoteSecure'" : "Database engine 'Remote'",
-        TABLE_FUNCTION_REMOTE_MAX_ADDRESSES_SETTING,
-        /*listing_alternative=*/ {}};
-    /// The limit applies to the total number of addresses, over both the shards and their replicas.
-    auto shards = parseRemoteDescriptionWithFailover(cluster_description, max_addresses, caller, limit_total_addresses);
+    Strings shards = parseRemoteDescription(cluster_description, 0, cluster_description.size(), ',', max_addresses);
 
     HostsByShard names;
     names.reserve(shards.size());
-    for (auto & shard : shards)
+    for (const auto & shard : shards)
     {
-        if (shard.replicas.empty())
+        auto replicas = parseRemoteDescription(shard, 0, shard.size(), '|', max_addresses);
+        if (replicas.empty())
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Shard contains zero number of replicas");
-        names.push_back(std::move(shard.replicas));
+        names.push_back(std::move(replicas));
     }
 
     if (names.empty())
@@ -1272,10 +1247,7 @@ void registerDatabaseRemote(DatabaseFactory & factory)
                 password = safeGetLiteralValue<String>(engine_args[3], engine_name);
         }
 
-        /// A short `ATTACH DATABASE` reads the definition the server stored itself, like loading on startup.
-        const bool is_stored_definition = args.isLoadingFromExistingMetadata() || args.create_query.attach_short_syntax;
-        auto clusters = buildClusters(
-            addresses_expr, username, password, secure, /* limit_total_addresses = */ !is_stored_definition, args.context);
+        auto clusters = buildClusters(addresses_expr, username, password, secure, args.context);
 
         auto database = std::make_shared<DatabaseRemote>(
             args.context,
@@ -1296,7 +1268,7 @@ void registerDatabaseRemote(DatabaseFactory & factory)
         /// is validated like `CREATE DATABASE`, so the invariant cannot be bypassed by attaching. The loader
         /// flag, not `internal`, is the discriminator: wrappers such as `PARALLEL WITH` run user statements
         /// as internal ones.
-        if (!(args.is_metadata_replay && expectsExistingState(args.mode)))
+        if (!(args.is_metadata_replay && args.mode >= LoadingStrictnessLevel::ATTACH))
             database->throwIfLocalChainRefersBack();
 
         return database;
@@ -1307,7 +1279,6 @@ void registerDatabaseRemote(DatabaseFactory & factory)
         .supports_settings = false,
         .is_external = true,
         .source_access_type = AccessTypeObjects::Source::REMOTE,
-        .named_collection_argument = true,
     };
 
     const String common_description = R"DOCS_MD(
