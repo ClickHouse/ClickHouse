@@ -402,18 +402,23 @@ HashJoinPtr StorageJoin::getJoinLocked(
     clause.left_condition = clause_spec.left_condition;
     const auto & key_names_left = analyzed_join->getOnlyClause().key_names_left;
     Names left_key_names_resorted;
+    VectorWithMemoryTracking<bool> is_used_equality(clause_spec.keys.size(), false);
     for (const auto & key_name : key_names)
     {
-        /// The first equality of the clause that uses the key of the table.
-        const auto it = std::ranges::find_if(
-            clause_spec.keys, [&](const auto & key) { return query_columns.at(key.right).first == key_name; });
-        if (it == clause_spec.keys.end())
+        /// The first equality of the clause that uses the key of the table and that no earlier key took.
+        /// So each equality on a key that the engine lists twice is checked.
+        size_t equality = 0;
+        while (equality < clause_spec.keys.size()
+            && (is_used_equality[equality] || query_columns.at(clause_spec.keys[equality].right).first != key_name))
+            ++equality;
+        if (equality == clause_spec.keys.size())
             throw Exception(ErrorCodes::INCOMPATIBLE_TYPE_OF_JOIN,
                 "Key '{}' not found in JOIN ON section. Join engine key{} '{}' have to be used",
                 key_name, key_names.size() > 1 ? "s" : "", fmt::join(key_names, ", "));
-        clause.left_keys.push_back(it->left);
-        clause.right_keys.push_back(it->right);
-        left_key_names_resorted.push_back(key_names_left[it - clause_spec.keys.begin()]);
+        is_used_equality[equality] = true;
+        clause.left_keys.push_back(clause_spec.keys[equality].left);
+        clause.right_keys.push_back(clause_spec.keys[equality].right);
+        left_key_names_resorted.push_back(key_names_left[equality]);
     }
     analyzed_join->setRightKeys(key_names);
     analyzed_join->setLeftKeys(left_key_names_resorted);

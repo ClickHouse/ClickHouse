@@ -1010,11 +1010,12 @@ void HashJoin::initRightBlockStructure(Block & saved_block_sample, VectorWithMem
         saved_block_sample = right_table_keys.cloneEmpty();
         saved_columns_positions = right_table_keys_positions;
     }
-    else if (strictness == JoinStrictness::Asof)
+    else if (const auto asof_key = rightAsofKey())
     {
-        /// Save ASOF key
-        saved_block_sample.insert(right_table_keys.safeGetByPosition(right_table_keys.columns() - 1));
-        saved_columns_positions.push_back(right_table_keys_positions.back());
+        /// Save the ASOF key. It is not the last column of `right_table_keys` when an equality reads it too.
+        const size_t key = std::ranges::find(right_table_keys_positions, *asof_key) - right_table_keys_positions.begin();
+        saved_block_sample.insert(right_table_keys.safeGetByPosition(key));
+        saved_columns_positions.push_back(*asof_key);
     }
 
     /// Save non key columns
