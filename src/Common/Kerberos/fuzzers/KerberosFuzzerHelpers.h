@@ -2,38 +2,31 @@
 
 #include <Common/Exception.h>
 #include <Common/Kerberos/ASN1.h>
+#include <Common/Kerberos/Crypto.h>
+#include <Common/Kerberos/GSSReplayCache.h>
+#include <Common/Kerberos/Keytab.h>
 #include <Common/Kerberos/Messages.h>
 #include <Common/Kerberos/Types.h>
 #include <base/unaligned.h>
 
 #include <cstdlib>
+#include <limits>
+#include <memory>
 #include <optional>
 #include <string_view>
 #include <utility>
-
-extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size);
 
 namespace DB::ErrorCodes
 {
     extern const int LOGICAL_ERROR;
 }
 
-/// Shared code of the Kerberos fuzzers: an input reader, KDC side encoders, and the check for expected exceptions.
+/// Shared code of the entry points of `kerberos_fuzzer`.
 namespace DB::Kerberos::Fuzzing
 {
 
-/// The fixed time every fuzzer runs at.
-constexpr Int64 NOW = 1800000000;
-
-inline void fixTime()
-{
-    static const bool done = []
-    {
-        setTimeSourceForTests([] { return Time{NOW, 123456}; });
-        return true;
-    }();
-    (void)done;
-}
+/// The fixed time of every run.
+inline constexpr Int64 NOW = 1800000000;
 
 /// A `DB::Exception` other than `LOGICAL_ERROR` is an expected refusal of bad input.
 template <typename Function>
@@ -92,12 +85,7 @@ public:
 
     String string() { return String(bytes(uint16())); }
 
-    std::string_view remaining()
-    {
-        std::string_view result = data;
-        data = {};
-        return result;
-    }
+    std::string_view remaining() { return bytes(data.size()); }
 
 private:
     std::string_view data;
@@ -128,45 +116,26 @@ inline void writeEncryptionKey(ASN1::Writer & writer, const EncryptionKey & key)
     });
 }
 
-inline void writeEncryptedData(ASN1::Writer & writer, const EncryptedData & data)
+/// `HostAddresses` or `AuthorizationData`: a sequence of `{type [0], bytes [1]}`.
+template <typename List, typename Bytes>
+void writeTypedList(ASN1::Writer & writer, const List & list, Bytes && bytes)
 {
     writer.writeSequence([&](ASN1::Writer & sequence)
     {
-        sequence.writeContext(0, [&](ASN1::Writer & field) { field.writeInteger(data.encryption_type); });
-        if (data.key_version)
-            sequence.writeContext(1, [&](ASN1::Writer & field) { field.writeUInt32(*data.key_version); });
-        sequence.writeContext(2, [&](ASN1::Writer & field) { field.writeOctetString(data.cipher); });
+        for (const auto & item : list)
+        {
+            sequence.writeSequence([&](ASN1::Writer & element)
+            {
+                element.writeContext(0, [&](ASN1::Writer & value) { value.writeInteger(item.type); });
+                element.writeContext(1, [&](ASN1::Writer & value) { value.writeOctetString(bytes(item)); });
+            });
+        }
     });
 }
 
 inline void writeHostAddresses(ASN1::Writer & writer, const HostAddresses & addresses)
 {
-    writer.writeSequence([&](ASN1::Writer & list)
-    {
-        for (const auto & address : addresses)
-        {
-            list.writeSequence([&](ASN1::Writer & item)
-            {
-                item.writeContext(0, [&](ASN1::Writer & value) { value.writeInteger(address.type); });
-                item.writeContext(1, [&](ASN1::Writer & value) { value.writeOctetString(address.address); });
-            });
-        }
-    });
-}
-
-inline void writeAuthorizationData(ASN1::Writer & writer, const AuthorizationData & authorization_data)
-{
-    writer.writeSequence([&](ASN1::Writer & list)
-    {
-        for (const auto & entry : authorization_data)
-        {
-            list.writeSequence([&](ASN1::Writer & item)
-            {
-                item.writeContext(0, [&](ASN1::Writer & value) { value.writeInteger(entry.type); });
-                item.writeContext(1, [&](ASN1::Writer & value) { value.writeOctetString(entry.data); });
-            });
-        }
-    });
+    writeTypedList(writer, addresses, [](const HostAddress & address) { return address.address; });
 }
 
 /// The KDC side of `decodeEncTicketPart`.
@@ -198,7 +167,12 @@ inline String encodeEncTicketPart(const EncTicketPart & part)
             if (!part.addresses.empty())
                 sequence.writeContext(9, [&](ASN1::Writer & field) { writeHostAddresses(field, part.addresses); });
             if (!part.authorization_data.empty())
-                sequence.writeContext(10, [&](ASN1::Writer & field) { writeAuthorizationData(field, part.authorization_data); });
+            {
+                sequence.writeContext(10, [&](ASN1::Writer & field)
+                {
+                    writeTypedList(field, part.authorization_data, [](const AuthorizationDataEntry & entry) { return entry.data; });
+                });
+            }
         });
     });
     return writer.release();
@@ -244,28 +218,16 @@ inline String encodeKDCReply(Int32 message_type, const PrincipalName & client, s
             sequence.writeContext(3, [&](ASN1::Writer & field) { field.writeGeneralString(client.realm); });
             sequence.writeContext(4, [&](ASN1::Writer & field) { writePrincipalName(field, client); });
             sequence.writeContext(5, [&](ASN1::Writer & field) { field.writeEncoded(ticket_der); });
-            sequence.writeContext(6, [&](ASN1::Writer & field) { writeEncryptedData(field, encrypted_part); });
-        });
-    });
-    return writer.release();
-}
-
-inline String encodeKRBError(Int32 error_code, const PrincipalName & server, const std::optional<String> & data)
-{
-    ASN1::Writer writer;
-    writer.writeApplication(MessageType::KRB_ERROR, [&](ASN1::Writer & application)
-    {
-        application.writeSequence([&](ASN1::Writer & sequence)
-        {
-            sequence.writeContext(0, [&](ASN1::Writer & field) { field.writeInteger(5); });
-            sequence.writeContext(1, [&](ASN1::Writer & field) { field.writeInteger(MessageType::KRB_ERROR); });
-            sequence.writeContext(4, [&](ASN1::Writer & field) { field.writeGeneralizedTime(NOW); });
-            sequence.writeContext(5, [&](ASN1::Writer & field) { field.writeInteger(0); });
-            sequence.writeContext(6, [&](ASN1::Writer & field) { field.writeInteger(error_code); });
-            sequence.writeContext(9, [&](ASN1::Writer & field) { field.writeGeneralString(server.realm); });
-            sequence.writeContext(10, [&](ASN1::Writer & field) { writePrincipalName(field, server); });
-            if (data)
-                sequence.writeContext(12, [&](ASN1::Writer & field) { field.writeOctetString(*data); });
+            sequence.writeContext(6, [&](ASN1::Writer & field)
+            {
+                field.writeSequence([&](ASN1::Writer & data)
+                {
+                    data.writeContext(0, [&](ASN1::Writer & inner) { inner.writeInteger(encrypted_part.encryption_type); });
+                    if (encrypted_part.key_version)
+                        data.writeContext(1, [&](ASN1::Writer & inner) { inner.writeUInt32(*encrypted_part.key_version); });
+                    data.writeContext(2, [&](ASN1::Writer & inner) { inner.writeOctetString(encrypted_part.cipher); });
+                });
+            });
         });
     });
     return writer.release();
@@ -286,100 +248,6 @@ inline String encodeMethodData(const PreauthenticationDataList & methods)
         }
     });
     return writer.release();
-}
-
-inline String encodeETypeInfo2(const VectorWithMemoryTracking<Int32> & types)
-{
-    ASN1::Writer writer;
-    writer.writeSequence([&](ASN1::Writer & list)
-    {
-        for (Int32 type : types)
-        {
-            list.writeSequence([&](ASN1::Writer & entry)
-            {
-                entry.writeContext(0, [&](ASN1::Writer & field) { field.writeInteger(type); });
-                entry.writeContext(1, [&](ASN1::Writer & field) { field.writeGeneralString("SALT"); });
-            });
-        }
-    });
-    return writer.release();
-}
-
-struct RequestSummary
-{
-    Int32 message_type = 0;
-    String realm;
-    std::optional<PrincipalName> server;
-    Int64 till = 0;
-    std::optional<Int64> renew_till;
-    UInt32 nonce = 0;
-    VectorWithMemoryTracking<Int32> encryption_types;
-    std::optional<Int32> authenticator_type;
-};
-
-inline PrincipalName readPrincipalName(ASN1::Reader & reader)
-{
-    ASN1::FieldReader fields(reader.readSequence("PrincipalName"), "PrincipalName");
-    PrincipalName name;
-    name.type = fields.required(0, "name-type", &ASN1::Reader::readInt32);
-    name.components = fields.required(1, "name-string", [](ASN1::Reader & field)
-    {
-        ASN1::Reader list = field.readSequence("name-string");
-        VectorWithMemoryTracking<String> result;
-        while (!list.empty())
-            result.push_back(list.readGeneralString("name-string"));
-        return result;
-    });
-    fields.finish();
-    return name;
-}
-
-inline RequestSummary decodeRequestSummary(std::string_view der)
-{
-    RequestSummary result;
-    result.message_type = peekMessageType(der);
-    ASN1::Reader top(der);
-    ASN1::Reader application = top.readApplication(static_cast<UInt32>(result.message_type), "KDC-REQ");
-    ASN1::FieldReader fields(application.readSequence("KDC-REQ"), "KDC-REQ");
-    fields.required(1, "pvno", &ASN1::Reader::readInt32);
-    fields.required(2, "msg-type", &ASN1::Reader::readInt32);
-    if (auto padata = fields.optionalField(3))
-    {
-        ASN1::Reader list = padata->readSequence("padata");
-        while (!list.empty())
-        {
-            ASN1::FieldReader element(list.readSequence("PA-DATA"), "PA-DATA");
-            Int32 type = element.required(1, "padata-type", &ASN1::Reader::readInt32);
-            String value = element.required(2, "padata-value", &ASN1::Reader::readOctetString);
-            element.finish();
-            if (type == PreauthenticationType::TGS_REQ)
-                result.authenticator_type = decodeAPRequest(value).authenticator.encryption_type;
-        }
-    }
-    ASN1::Reader body_field = fields.requiredField(4);
-    fields.finish();
-
-    ASN1::FieldReader body(body_field.readSequence("KDC-REQ-BODY"), "KDC-REQ-BODY");
-    body.required(0, "kdc-options", &ASN1::Reader::readFlags);
-    body.optional(1, "cname", readPrincipalName);
-    result.realm = body.required(2, "realm", &ASN1::Reader::readGeneralString);
-    result.server = body.optional(3, "sname", readPrincipalName);
-    body.optional(4, "from", &ASN1::Reader::readGeneralizedTime);
-    result.till = body.required(5, "till", &ASN1::Reader::readGeneralizedTime);
-    result.renew_till = body.optional(6, "rtime", &ASN1::Reader::readGeneralizedTime);
-    result.nonce = body.required(7, "nonce", &ASN1::Reader::readUInt32);
-    result.encryption_types = body.required(8, "etype", [](ASN1::Reader & field)
-    {
-        ASN1::Reader list = field.readSequence("etype");
-        VectorWithMemoryTracking<Int32> types;
-        while (!list.empty())
-            types.push_back(list.readInt32("etype"));
-        return types;
-    });
-    body.finish();
-    if (result.server)
-        result.server->realm = result.realm;
-    return result;
 }
 
 /// A keytab file of format `0x0502` with one entry per key.
@@ -433,6 +301,96 @@ inline Int32 supportedType(UInt8 selector)
 inline EncryptionKey fixedKey(Int32 type, char fill)
 {
     return EncryptionKey{type, String(type == 17 || type == 19 ? 16 : 32, fill)};
+}
+
+/// The keytab of a key of every supported type for `principal`.
+inline Keytab makeKeytab(const PrincipalName & principal, char (*fill)(Int32), UInt32 kvno)
+{
+    VectorWithMemoryTracking<std::pair<PrincipalName, EncryptionKey>> keys;
+    for (Int32 type : {17, 18, 19, 20})
+        keys.emplace_back(principal, fixedKey(type, fill(type)));
+    return Keytab::parse(makeKeytabBytes(keys, kvno));
+}
+
+/// The fixtures of the GSS-API and SPNEGO entry points: a service with a keytab and a client with a ticket for it.
+inline constexpr UInt32 SERVICE_KEY_VERSION = 2;
+
+inline PrincipalName clientPrincipal()
+{
+    return PrincipalName::parse("alice@TEST.REALM");
+}
+
+inline PrincipalName servicePrincipal()
+{
+    PrincipalName name = PrincipalName::parse("HTTP/host.test@TEST.REALM");
+    name.type = NameType::SRV_HST;
+    return name;
+}
+
+inline char serviceKeyFill(Int32 type)
+{
+    return static_cast<char>('A' + type);
+}
+
+inline EncryptionKey serviceKey(Int32 type)
+{
+    return fixedKey(type, serviceKeyFill(type));
+}
+
+inline EncryptionKey sessionKey(Int32 type)
+{
+    return fixedKey(type, 's');
+}
+
+inline std::shared_ptr<const Keytab> serviceKeytab()
+{
+    static const auto keytab = std::make_shared<const Keytab>(makeKeytab(servicePrincipal(), serviceKeyFill, SERVICE_KEY_VERSION));
+    return keytab;
+}
+
+inline EncTicketPart validTicketPart(Int32 session_type)
+{
+    EncTicketPart part;
+    part.flags = TicketFlag::INITIAL | TicketFlag::PRE_AUTHENT;
+    part.key = sessionKey(session_type);
+    part.client = clientPrincipal();
+    part.transited.type = 1;
+    part.auth_time = NOW - 3600;
+    part.start_time = NOW - 3600;
+    part.end_time = NOW + 3600;
+    return part;
+}
+
+/// The DER of a ticket for the service with this plaintext.
+inline String makeServiceTicket(Int32 ticket_type, std::optional<UInt32> key_version, std::string_view plaintext)
+{
+    Ticket ticket;
+    ticket.server = servicePrincipal();
+    ticket.encrypted_part.encryption_type = ticket_type;
+    ticket.encrypted_part.key_version = key_version;
+    ticket.encrypted_part.cipher = encrypt(serviceKey(ticket_type), KeyUsage::TICKET, plaintext);
+    return encodeTicket(ticket);
+}
+
+/// A valid service ticket of the client, for `GSSKerberosInitiator`.
+inline Credential serviceCredential(Int32 ticket_type, Int32 session_type)
+{
+    const EncTicketPart part = validTicketPart(session_type);
+    Credential credential;
+    credential.client = part.client;
+    credential.server = servicePrincipal();
+    credential.session_key = part.key;
+    credential.auth_time = part.auth_time;
+    credential.start_time = *part.start_time;
+    credential.end_time = part.end_time;
+    credential.ticket = makeServiceTicket(ticket_type, SERVICE_KEY_VERSION, encodeEncTicketPart(part));
+    return credential;
+}
+
+/// A new replay cache for every input. Its start time is the earliest, so no authenticator is refused as stamped before it.
+inline std::shared_ptr<GSSReplayCache> makeEmptyReplayCache()
+{
+    return std::make_shared<GSSReplayCache>(Time{std::numeric_limits<Int64>::min(), 0});
 }
 
 }

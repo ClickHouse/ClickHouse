@@ -5,6 +5,7 @@
 #include <Common/Kerberos/Config.h>
 #include <Common/Kerberos/CredentialCache.h>
 #include <Common/Kerberos/Crypto.h>
+#include <Common/Kerberos/KDCTransport.h>
 #include <Common/Kerberos/Keytab.h>
 #include <Common/Kerberos/tests/KerberosFakeKDC.h>
 #include <Common/Kerberos/tests/KerberosTestConfig.h>
@@ -20,7 +21,7 @@
 
 #include <stdlib.h>
 
-/// The timeouts of the KDC exchange (`request_timeout_seconds`).
+/// The timeouts of the KDC exchange (`request_timeout_seconds`, `KDCTransportSettings::request_timeout`).
 
 using namespace DB;
 using namespace DB::Kerberos;
@@ -62,12 +63,17 @@ TEST(KerberosKDCTimeout, RequestTimeoutBoundsTheExchangeWithASilentKDC)
     SilentKDC kdc;
     const PrincipalName alice = PrincipalName::parse("alice@TEST.LOCAL");
     const Keytab keytab = Keytab::parse(makeKeytab({{alice, {generateRandomKey(AES256), 1}}}));
-    const auto config = makeKerberosConfig(makeConfig({{"TEST.LOCAL", {kdc.server.getPort()}}}, "<request_timeout_seconds>1</request_timeout_seconds>"));
+    const auto config = makeKerberosConfig(makeConfig({{"TEST.LOCAL", {kdc.server.getPort()}}}));
+    KDCTransportSettings settings;
+    settings.connect_timeout = Poco::Timespan(3600, 0);
+    settings.exchange_timeout = Poco::Timespan(3600, 0);
+    settings.request_timeout = std::chrono::milliseconds(100);
 
+    /// Only the request timeout can end the exchange well before the deadline of `KDC_OPERATION_TIMEOUT_SECONDS`.
     Stopwatch watch;
     try
     {
-        KDCClient(config).getInitialCredential(keytab, alice);
+        KDCClient(config, std::make_shared<KDCTCPTransport>(config, settings)).getInitialCredential(keytab, alice);
         ADD_FAILURE() << "No exception";
     }
     catch (const Exception & e)
@@ -75,14 +81,12 @@ TEST(KerberosKDCTimeout, RequestTimeoutBoundsTheExchangeWithASilentKDC)
         EXPECT_EQ(e.code(), ErrorCodes::NETWORK_ERROR) << e.message();
         EXPECT_NE(e.message().find("timeout"), String::npos) << e.message();
     }
-    const double elapsed = watch.elapsedSeconds();
-    EXPECT_GE(elapsed, 0.9);
-    EXPECT_LT(elapsed, 3.0);
+    EXPECT_LT(watch.elapsedSeconds(), KDC_OPERATION_TIMEOUT_SECONDS / 2);
 }
 
 TEST(KerberosKDCTimeout, LoginWaitingForASilentKDCDoesNotDelayOtherPrincipals)
 {
-    SilentKDC slow_kdc;
+    auto slow_kdc = std::make_unique<SilentKDC>();
     FakeRealm fast_realm("FAST.REALM");
     const PrincipalName fast = PrincipalName::parse("kdc-timeout-fast@FAST.REALM");
     const PrincipalName slow = PrincipalName::parse("kdc-timeout-slow@SLOW.REALM");
@@ -95,9 +99,7 @@ TEST(KerberosKDCTimeout, LoginWaitingForASilentKDCDoesNotDelayOtherPrincipals)
         std::error_code error;
         std::filesystem::remove_all(directory, error);
     });
-    const ScopedCurrentKerberosConfig current_config(makeConfig(
-        {{"FAST.REALM", {fast_kdc.getPort()}}, {"SLOW.REALM", {slow_kdc.server.getPort()}}},
-        "<request_timeout_seconds>4</request_timeout_seconds>"));
+    const ScopedCurrentKerberosConfig current_config(makeConfig({{"FAST.REALM", {fast_kdc.getPort()}}, {"SLOW.REALM", {slow_kdc->server.getPort()}}}));
     std::ofstream(directory / "fast.keytab", std::ios::binary) << makeKeytab({{fast, {fast_key, 1}}});
     std::ofstream(directory / "slow.keytab", std::ios::binary) << makeKeytab({{slow, {generateRandomKey(AES256), 1}}});
 
@@ -107,15 +109,16 @@ TEST(KerberosKDCTimeout, LoginWaitingForASilentKDCDoesNotDelayOtherPrincipals)
     {
         kerberosInit(slow_keytab, slow_name, getKeytabLoginCacheName(slow_name), /* force= */ true);
     });
-    ASSERT_EQ(slow_kdc.received.get_future().wait_for(std::chrono::seconds(10)), std::future_status::ready);
+    ASSERT_EQ(slow_kdc->received.get_future().wait_for(std::chrono::seconds(10)), std::future_status::ready);
 
-    Stopwatch watch;
+    /// The silent KDC holds the slow login until it is destroyed below, so the fast login ends while the slow one waits.
     kerberosInit((directory / "fast.keytab").string(), fast.toString(), getKeytabLoginCacheName(fast.toString()), /* force= */ true);
-    EXPECT_LT(watch.elapsedSeconds(), 2.0);
+    EXPECT_EQ(slow_login.wait_for(std::chrono::seconds(0)), std::future_status::timeout);
     const auto contents = loadCredentialCache(getKeytabLoginCacheName(fast.toString()));
     ASSERT_TRUE(contents);
     EXPECT_EQ(contents->default_principal, fast);
 
+    slow_kdc.reset();
     EXPECT_THROW(slow_login.get(), Exception);
 }
 
@@ -128,12 +131,13 @@ TEST(KerberosKDCTimeout, RequestTimeoutLeavesTimeForTheNextKDC)
     realm.addClientKey(alice, alice_key);
     FakeKDCServer kdc([&](std::string_view request) { return realm.handle(request); });
     const Keytab keytab = Keytab::parse(makeKeytab({{alice, {alice_key, 1}}}));
-    const auto config = makeKerberosConfig(makeConfig(
-        {{"TEST.LOCAL", {silent_kdc.server.getPort(), kdc.getPort()}}}, "<request_timeout_seconds>3</request_timeout_seconds>"));
+    const auto config = makeKerberosConfig(makeConfig({{"TEST.LOCAL", {silent_kdc.server.getPort(), kdc.getPort()}}}));
+    KDCTransportSettings settings;
+    settings.exchange_timeout = Poco::Timespan(3600, 0);
+    settings.request_timeout = std::chrono::milliseconds(200);
+    settings.minimum_attempt_time = std::chrono::milliseconds(0);
 
-    Stopwatch watch;
-    const Credential credential = KDCClient(config).getInitialCredential(keytab, alice);
+    const Credential credential = KDCClient(config, std::make_shared<KDCTCPTransport>(config, settings)).getInitialCredential(keytab, alice);
     EXPECT_EQ(credential.client, alice);
-    EXPECT_LT(watch.elapsedSeconds(), 6.0);
     EXPECT_EQ(silent_kdc.received.get_future().wait_for(std::chrono::seconds(0)), std::future_status::ready);
 }

@@ -4,7 +4,9 @@
 
 #include <Poco/Timespan.h>
 
+#include <chrono>
 #include <limits>
+#include <optional>
 #include <memory>
 #include <string_view>
 
@@ -42,6 +44,10 @@ struct KDCTransportSettings
     Poco::Timespan exchange_timeout{10, 0};
     /// Longer replies are refused before they are allocated.
     size_t max_reply_size = 1 << 20;
+    /// The time of one request over all KDCs of the realm. Unset is `Config::getRequestTimeout`, zero is no limit.
+    std::optional<std::chrono::milliseconds> request_timeout;
+    /// With a request timeout, an attempt that is not the last gets an equal share of the time left, at least this.
+    std::chrono::milliseconds minimum_attempt_time{1000};
 };
 
 /// Sends one request to a KDC of a realm and returns the reply without the TCP length prefix. The reply is untrusted.
@@ -61,7 +67,7 @@ public:
 /// Tries the `kdc` entries of the realm in the configured order, and each address of an entry in the resolver order.
 /// The first reply ends the exchange, unless it is a `KRB-ERROR` with `KDC_ERR_SVC_UNAVAILABLE`. If all addresses fail
 /// or the deadline passes, throws `NETWORK_ERROR` (`isKDCUnreachableError`).
-/// `exchange` has a deadline of `KDC_OPERATION_TIMEOUT_SECONDS`, which `Config::getRequestTimeout` can shorten,
+/// `exchange` has a deadline of `KDC_OPERATION_TIMEOUT_SECONDS`, which the request timeout of the settings can shorten,
 /// as `request_timeout` does in MIT krb5.
 class KDCTCPTransport final : public IKDCTransport
 {

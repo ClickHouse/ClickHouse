@@ -318,7 +318,7 @@ std::shared_ptr<const Config> Config::fromConfiguration(const Poco::Util::Abstra
         if (auto value = readSeconds(configuration, key_prefix + "clock_skew_seconds", true))
             config->clock_skew = *value;
         if (auto value = readSeconds(configuration, key_prefix + "request_timeout_seconds", true))
-            config->request_timeout = *value;
+            config->request_timeout = std::chrono::seconds(*value);
         if (auto value = readSeconds(configuration, key_prefix + "ticket_lifetime_seconds", false))
             config->ticket_lifetime = *value;
         if (auto value = readSeconds(configuration, key_prefix + "renew_lifetime_seconds", true))
@@ -507,7 +507,7 @@ Int64 Config::getClockSkew() const
     return clock_skew;
 }
 
-Int64 Config::getRequestTimeout() const
+std::chrono::milliseconds Config::getRequestTimeout() const
 {
     return request_timeout;
 }

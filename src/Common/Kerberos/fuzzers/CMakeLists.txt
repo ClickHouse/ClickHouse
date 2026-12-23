@@ -1,5 +1,3 @@
-# The Kerberos code is in `clickhouse_common_io`, so the fuzzers link only with it.
-foreach (name asn1 messages keytab credential_cache gss_acceptor gss_message spnego kdc_reply)
-    clickhouse_add_executable (kerberos_${name}_fuzzer kerberos_${name}_fuzzer.cpp)
-    target_link_libraries (kerberos_${name}_fuzzer PRIVATE clickhouse_common_io)
-endforeach ()
+# The Kerberos code is in `clickhouse_common_io`, so the fuzzer links only with it.
+clickhouse_add_executable (kerberos_fuzzer kerberos_fuzzer.cpp)
+target_link_libraries (kerberos_fuzzer PRIVATE clickhouse_common_io)

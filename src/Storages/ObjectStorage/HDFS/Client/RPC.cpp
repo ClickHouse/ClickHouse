@@ -861,7 +861,8 @@ RPCClient::ConnectionPtr RPCClient::connect()
                         }
                         else
                         {
-                            sleepForMilliseconds(std::uniform_int_distribution<UInt64>(1, 5000)(thread_local_rng));
+                            const UInt64 max_pause_ms = settings->kerberos_authentication_retry_max_pause_ms;
+                            sleepForMilliseconds(std::uniform_int_distribution<UInt64>(1, max_pause_ms)(thread_local_rng));
                         }
                         continue;
                     }

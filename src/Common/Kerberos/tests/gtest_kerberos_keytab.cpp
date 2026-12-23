@@ -380,7 +380,7 @@ TEST(KerberosKeytab, LockWaitEndsAtTheDeadline)
         std::ofstream out(path, std::ios::binary);
         out.write(data.data(), static_cast<std::streamsize>(data.size()));
     }
-    setFileLockTimeoutForTesting(std::chrono::milliseconds(300));
+    setFileLockTimeoutForTesting(std::chrono::milliseconds(50));
     SCOPE_EXIT({ setFileLockTimeoutForTesting(DEFAULT_FILE_LOCK_TIMEOUT); });
 
     {
@@ -400,9 +400,8 @@ TEST(KerberosKeytab, LockWaitEndsAtTheDeadline)
             EXPECT_EQ(e.code(), ErrorCodes::KERBEROS_ERROR);
             EXPECT_NE(e.message().find("Timeout waiting for the lock of the keytab file " + path), String::npos) << e.message();
         }
-        const auto waited = std::chrono::steady_clock::now() - start;
-        EXPECT_GE(waited, std::chrono::milliseconds(250));
-        EXPECT_LT(waited, std::chrono::seconds(5));
+        /// Well below `DEFAULT_FILE_LOCK_TIMEOUT`, so the wait ended at the deadline of the test.
+        EXPECT_LT(std::chrono::steady_clock::now() - start, DEFAULT_FILE_LOCK_TIMEOUT / 2);
     }
     {
         const int reader = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);

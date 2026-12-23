@@ -65,7 +65,7 @@ TEST(KerberosConfig, WithoutTheSection)
         expectError([&] { config->getDefaultRealm(); }, "set `kerberos_settings.default_realm`");
         EXPECT_TRUE(config->getKDCs("R").empty());
         EXPECT_EQ(config->getClockSkew(), 300);
-        EXPECT_EQ(config->getRequestTimeout(), 0);
+        EXPECT_EQ(config->getRequestTimeout(), std::chrono::milliseconds(0));
         EXPECT_EQ(config->getTicketLifetime("R"), 24 * 3600);
         EXPECT_EQ(config->getRenewLifetime("R"), 0);
         EXPECT_EQ(config->getPermittedEncryptionTypes(), supportedEncryptionTypes());
@@ -93,7 +93,7 @@ TEST(KerberosConfig, AllSettings)
         "</realms>");
     EXPECT_EQ(config->getDefaultRealm(), "EXAMPLE.COM");
     EXPECT_EQ(config->getClockSkew(), 60);
-    EXPECT_EQ(config->getRequestTimeout(), 5);
+    EXPECT_EQ(config->getRequestTimeout(), std::chrono::seconds(5));
     EXPECT_EQ(config->getKDCs("EXAMPLE.COM"),
         (VectorWithMemoryTracking<HostAndPort>{{"kdc1.example.com", 88}, {"kdc2.example.com", 750}, {"::1", 89}, {"fe80::1", 88}}));
     EXPECT_EQ(config->getKDCs("OTHER.COM"), (VectorWithMemoryTracking<HostAndPort>{{"10.0.0.1", 88}}));

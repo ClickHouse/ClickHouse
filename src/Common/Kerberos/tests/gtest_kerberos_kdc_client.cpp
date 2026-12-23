@@ -334,7 +334,7 @@ TEST_F(KerberosKDCClientTest, Timeout)
 {
     realm.raw_response = [](std::string_view) { return Response{{}, true}; };
     KDCTransportSettings settings;
-    settings.exchange_timeout = Poco::Timespan(0, 300000);
+    settings.exchange_timeout = Poco::Timespan(0, 50000);
     Stopwatch watch;
     String message = expectKerberosError([&] { makeClient(settings).getInitialCredential(keytab, alice); }, ErrorCodes::NETWORK_ERROR);
     EXPECT_NE(message.find("Timeout"), String::npos) << message;

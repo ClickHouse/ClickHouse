@@ -1,36 +1,19 @@
-#include <Common/Kerberos/ASN1.h>
-#include <Common/Kerberos/Crypto.h>
+#pragma once
+
 #include <Common/Kerberos/GSSKerberosContext.h>
-#include <Common/Kerberos/Messages.h>
-#include <Common/Kerberos/GSSReplayCache.h>
-#include <Common/Kerberos/fuzzers/KerberosFuzzerReplayCache.h>
 #include <Common/Kerberos/GSSSPNEGOAdapter.h>
-#include <Common/Kerberos/Keytab.h>
 #include <Common/Kerberos/SPNEGO.h>
 #include <Common/Kerberos/fuzzers/KerberosFuzzerHelpers.h>
-
-#include <cstdlib>
-
-/// The SPNEGO acceptor, one negotiation per input. The first byte selects the mode:
-/// 0. A stub mechanism, whose behaviour the second byte chooses; then the tokens of the initiator, each with
-///    a length prefix of two bytes.
-/// 1. The real Kerberos acceptor of HTTP `Negotiate` with a fixed keytab, and tokens as in mode 0.
-/// 2. The same acceptor, and a real Kerberos initiator with a valid ticket. The input chooses the SPNEGO tokens around
-///    the Kerberos tokens: the mechanism list, the optional fields, correct or wrong MICs, and changed bytes.
-/// Every reply must be one DER element when SPNEGO is used, and the result must agree with the mechanism.
 
 namespace DB::ErrorCodes
 {
     extern const int KERBEROS_ERROR;
 }
 
-using namespace DB;
-using namespace DB::Kerberos;
-
-namespace
+namespace DB::Kerberos::Fuzzing
 {
 
-String stubMIC(std::string_view message)
+inline String stubMIC(std::string_view message)
 {
     return "mic" + std::to_string(message.size());
 }
@@ -77,7 +60,8 @@ private:
     bool established = false;
 };
 
-VectorWithMemoryTracking<std::string_view> readTokens(Fuzzing::Input & input)
+/// Up to 12 tokens of the initiator, each with a length prefix of two bytes.
+inline VectorWithMemoryTracking<std::string_view> readTokens(Input & input)
 {
     VectorWithMemoryTracking<std::string_view> tokens;
     while (!input.empty() && tokens.size() < 12)
@@ -85,7 +69,8 @@ VectorWithMemoryTracking<std::string_view> readTokens(Fuzzing::Input & input)
     return tokens;
 }
 
-void checkReply(const String & reply, bool uses_spnego)
+/// Every reply must be one DER element when SPNEGO is used.
+inline void checkReply(const String & reply, bool uses_spnego)
 {
     if (reply.empty() || !uses_spnego)
         return;
@@ -94,16 +79,16 @@ void checkReply(const String & reply, bool uses_spnego)
     reader.expectEnd("reply");
 }
 
-void fuzzStub(Fuzzing::Input & input)
+/// A stub mechanism whose behaviour the input chooses. After an exception every call must be refused.
+inline void fuzzSPNEGOStub(Input & input)
 {
-    const UInt8 behaviour = input.byte();
-    StubMechanism mechanism(behaviour);
+    StubMechanism mechanism(input.byte());
     SPNEGOAcceptor acceptor(mechanism);
     for (std::string_view token : readTokens(input))
     {
         String reply;
         bool failed = true;
-        Fuzzing::runCatchingExpected([&]
+        runCatchingExpected([&]
         {
             reply = acceptor.processToken(token);
             failed = false;
@@ -111,7 +96,7 @@ void fuzzStub(Fuzzing::Input & input)
         if (failed)
         {
             bool accepted = false;
-            Fuzzing::runCatchingExpected([&]
+            runCatchingExpected([&]
             {
                 acceptor.processToken(token);
                 accepted = true;
@@ -130,63 +115,15 @@ void fuzzStub(Fuzzing::Input & input)
     }
 }
 
-PrincipalName servicePrincipal()
+/// The real Kerberos acceptor of HTTP `Negotiate` with the tokens of the input.
+inline void fuzzNegotiateTokens(Input & input)
 {
-    PrincipalName server = PrincipalName::parse("HTTP/host.test@TEST.REALM");
-    server.type = NameType::SRV_HST;
-    return server;
-}
-
-EncryptionKey serviceKey(Int32 type)
-{
-    return Fuzzing::fixedKey(type, static_cast<char>('A' + type));
-}
-
-Credential makeCredential(Int32 type)
-{
-    EncTicketPart part;
-    part.flags = TicketFlag::INITIAL;
-    part.key = Fuzzing::fixedKey(type, 's');
-    part.client = PrincipalName::parse("alice@TEST.REALM");
-    part.transited.type = 1;
-    part.auth_time = Fuzzing::NOW - 60;
-    part.end_time = Fuzzing::NOW + 3600;
-    Ticket ticket;
-    ticket.server = servicePrincipal();
-    ticket.encrypted_part.encryption_type = type;
-    ticket.encrypted_part.key_version = 2;
-    ticket.encrypted_part.cipher = encrypt(serviceKey(type), KeyUsage::TICKET, Fuzzing::encodeEncTicketPart(part));
-
-    Credential credential;
-    credential.client = part.client;
-    credential.server = ticket.server;
-    credential.session_key = part.key;
-    credential.end_time = part.end_time;
-    credential.ticket = encodeTicket(ticket);
-    return credential;
-}
-
-
-std::shared_ptr<const Keytab> getKeytab()
-{
-    static const std::shared_ptr<const Keytab> keytab = []
-    {
-        VectorWithMemoryTracking<std::pair<PrincipalName, EncryptionKey>> keys;
-        for (Int32 type : {17, 18, 19, 20})
-            keys.emplace_back(servicePrincipal(), serviceKey(type));
-        return std::make_shared<const Keytab>(Keytab::parse(Fuzzing::makeKeytabBytes(keys, 2)));
-    }();
-    return keytab;
-}
-
-void fuzzNegotiate(Fuzzing::Input & input)
-{
-    NegotiateAcceptor acceptor(getKeytab(), std::nullopt, 300, Fuzzing::makeEmptyReplayCache());
+    NegotiateAcceptor acceptor(serviceKeytab(), std::nullopt, 300, makeEmptyReplayCache());
     for (std::string_view token : readTokens(input))
     {
         String reply;
         bool failed = true;
-        Fuzzing::runCatchingExpected([&]
+        runCatchingExpected([&]
         {
             reply = acceptor.processToken(token);
             failed = false;
@@ -205,7 +142,7 @@ void fuzzNegotiate(Fuzzing::Input & input)
     }
 }
 
-String readMechanism(Fuzzing::Input & input)
+inline String readMechanism(Input & input)
 {
     switch (input.byte() % 6)
     {
@@ -219,7 +156,7 @@ String readMechanism(Fuzzing::Input & input)
 }
 
 /// What the initiator sends in a field: nothing, the right value, or bytes from the input.
-std::optional<String> readField(Fuzzing::Input & input, const std::optional<String> & right)
+inline std::optional<String> readField(Input & input, const std::optional<String> & right)
 {
     switch (input.byte() % 4)
     {
@@ -229,7 +166,7 @@ std::optional<String> readField(Fuzzing::Input & input, const std::optional<Stri
     }
 }
 
-void changeByte(Fuzzing::Input & input, String & token)
+inline void changeByte(Input & input, String & token)
 {
     if (!input.flag() || token.empty())
         return;
@@ -237,16 +174,9 @@ void changeByte(Fuzzing::Input & input, String & token)
     token[position] = static_cast<char>(input.byte());
 }
 
-struct Reply
+/// Our acceptor must always send a well formed `NegTokenResp`. Returns its `responseToken`.
+inline std::optional<String> parseResponseToken(std::string_view reply)
 {
-    std::optional<String> response_token;
-    std::optional<String> mic;
-};
-
-/// Our acceptor must always send a well formed `NegTokenResp`.
-Reply parseReply(std::string_view reply)
-{
-    Reply result;
     ASN1::Reader reader(reply);
     ASN1::Reader choice = reader.readContext(1, "NegotiationToken");
     reader.expectEnd("NegotiationToken");
@@ -254,18 +184,24 @@ Reply parseReply(std::string_view reply)
     choice.expectEnd("NegTokenResp");
     fields.optional(0, "negState", &ASN1::Reader::readEnumerated);
     fields.optional(1, "supportedMech", &ASN1::Reader::readObjectIdentifier);
-    result.response_token = fields.optional(2, "responseToken", &ASN1::Reader::readOctetString);
-    result.mic = fields.optional(3, "mechListMIC", &ASN1::Reader::readOctetString);
+    std::optional<String> response_token = fields.optional(2, "responseToken", &ASN1::Reader::readOctetString);
+    fields.optional(3, "mechListMIC", &ASN1::Reader::readOctetString);
     fields.finish();
-    return result;
+    return response_token;
 }
 
-void fuzzExchange(Fuzzing::Input & input)
+/// The same acceptor and a real Kerberos initiator with a valid ticket. The input chooses the SPNEGO tokens around the
+/// Kerberos tokens: the mechanism list, the optional fields, correct or wrong MICs, and changed bytes.
+inline void fuzzSPNEGOExchange(Input & input)
 {
-    const Int32 type = Fuzzing::supportedType(input.byte());
+    const Int32 type = supportedType(input.byte());
     const UInt32 requested = input.byte() & (GSSFlag::MUTUAL | GSSFlag::REPLAY | GSSFlag::SEQUENCE);
-    GSSKerberosInitiator initiator(makeCredential(type), requested);
+    GSSKerberosInitiator initiator(serviceCredential(type, type), requested);
     const String ap_request = initiator.step("");
+    auto initiator_mic = [&](const String & message)
+    {
+        return initiator.isComplete() ? std::optional<String>(initiator.getMIC(message)) : std::nullopt;
+    };
 
     VectorWithMemoryTracking<String> mechanisms;
     for (size_t count = input.byte() % 4 + 1; count > 0; --count)
@@ -273,7 +209,7 @@ void fuzzExchange(Fuzzing::Input & input)
 
     String token;
     String mech_types;
-    Fuzzing::runCatchingExpected([&]
+    runCatchingExpected([&]
     {
         ASN1::Writer list;
         list.writeSequence([&](ASN1::Writer & sequence)
@@ -284,8 +220,7 @@ void fuzzExchange(Fuzzing::Input & input)
         mech_types = list.release();
 
         const std::optional<String> mech_token = readField(input, ap_request);
-        const std::optional<String> mic
-            = readField(input, initiator.isComplete() ? std::optional<String>(initiator.getMIC(mech_types)) : std::nullopt);
+        const std::optional<String> mic = readField(input, initiator_mic(mech_types));
         const bool with_flags = input.flag();
         const bool init2 = input.flag();
 
@@ -311,13 +246,9 @@ void fuzzExchange(Fuzzing::Input & input)
                                 hints.writeContext(0, [&](ASN1::Writer & name) { name.writeGeneralString("not_defined_in_RFC4178@please_ignore"); });
                             });
                         });
-                        if (mic)
-                            fields.writeContext(4, [&](ASN1::Writer & field) { field.writeOctetString(*mic); });
                     }
-                    else if (mic)
-                    {
-                        fields.writeContext(3, [&](ASN1::Writer & field) { field.writeOctetString(*mic); });
-                    }
+                    if (mic)
+                        fields.writeContext(init2 ? 4 : 3, [&](ASN1::Writer & field) { field.writeOctetString(*mic); });
                 });
             });
         });
@@ -327,12 +258,12 @@ void fuzzExchange(Fuzzing::Input & input)
         return;
     changeByte(input, token);
 
-    NegotiateAcceptor acceptor(getKeytab(), std::nullopt, 300, Fuzzing::makeEmptyReplayCache());
+    NegotiateAcceptor acceptor(serviceKeytab(), std::nullopt, 300, makeEmptyReplayCache());
     for (size_t round = 0; round < 6; ++round)
     {
         String reply;
         bool failed = true;
-        Fuzzing::runCatchingExpected([&]
+        runCatchingExpected([&]
         {
             reply = acceptor.processToken(token);
             failed = false;
@@ -341,7 +272,7 @@ void fuzzExchange(Fuzzing::Input & input)
             return;
         if (acceptor.isEstablished())
         {
-            if (!(acceptor.getClientPrincipal() == PrincipalName::parse("alice@TEST.REALM")) || !(acceptor.getServerPrincipal() == servicePrincipal()))
+            if (!(acceptor.getClientPrincipal() == clientPrincipal()) || !(acceptor.getServerPrincipal() == servicePrincipal()))
                 abort();
             acceptor.getFlags();
             acceptor.getMechanism();
@@ -350,16 +281,15 @@ void fuzzExchange(Fuzzing::Input & input)
         if (!acceptor.usesSPNEGO())
             return;
 
-        const Reply parsed = reply.empty() ? Reply{} : parseReply(reply);
-        if (parsed.response_token && !initiator.isComplete())
-            Fuzzing::runCatchingExpected([&] { initiator.step(*parsed.response_token); });
+        const std::optional<String> response_token = reply.empty() ? std::nullopt : parseResponseToken(reply);
+        if (response_token && !initiator.isComplete())
+            runCatchingExpected([&] { initiator.step(*response_token); });
 
         token.clear();
-        Fuzzing::runCatchingExpected([&]
+        runCatchingExpected([&]
         {
-            const std::optional<String> response_token = readField(input, std::nullopt);
-            const std::optional<String> mic
-                = readField(input, initiator.isComplete() ? std::optional<String>(initiator.getMIC(mech_types)) : std::nullopt);
+            const std::optional<String> next_token = readField(input, std::nullopt);
+            const std::optional<String> mic = readField(input, initiator_mic(mech_types));
             const bool with_state = input.flag();
             ASN1::Writer writer;
             writer.writeContext(1, [&](ASN1::Writer & choice)
@@ -368,8 +298,8 @@ void fuzzExchange(Fuzzing::Input & input)
                 {
                     if (with_state)
                         fields.writeContext(0, [&](ASN1::Writer & field) { field.writeEnumerated(input.byte() % 5); });
-                    if (response_token)
-                        fields.writeContext(2, [&](ASN1::Writer & field) { field.writeOctetString(*response_token); });
+                    if (next_token)
+                        fields.writeContext(2, [&](ASN1::Writer & field) { field.writeOctetString(*next_token); });
                     if (mic)
                         fields.writeContext(3, [&](ASN1::Writer & field) { field.writeOctetString(*mic); });
                 });
@@ -380,19 +310,17 @@ void fuzzExchange(Fuzzing::Input & input)
     }
 }
 
+/// The SPNEGO acceptor, one negotiation per input. The first byte selects the mode: a stub mechanism, the `Negotiate`
+/// acceptor on raw tokens, or a full exchange with our initiator.
+inline void fuzzSPNEGO(std::string_view data)
+{
+    Input input(data);
+    switch (input.byte() % 3)
+    {
+        case 0: fuzzSPNEGOStub(input); break;
+        case 1: fuzzNegotiateTokens(input); break;
+        default: fuzzSPNEGOExchange(input); break;
+    }
 }
 
-extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size)
-{
-    Fuzzing::fixTime();
-    if (size == 0)
-        return 0;
-    Fuzzing::Input input(std::string_view(reinterpret_cast<const char *>(data) + 1, size - 1));
-    switch (data[0] % 3)
-    {
-        case 0: fuzzStub(input); break;
-        case 1: fuzzNegotiate(input); break;
-        default: fuzzExchange(input); break;
-    }
-    return 0;
 }

@@ -35,6 +35,7 @@
 #include <Poco/Util/MapConfiguration.h>
 #include <Poco/Util/XMLConfiguration.h>
 
+#include <atomic>
 #include <filesystem>
 #include <fstream>
 #include <optional>
@@ -718,8 +719,10 @@ HDFS::RPCClient makeRPCClient(UInt16 port, const String & cache, const String & 
     credentials.use_kerberos = true;
     credentials.kerberos_ticket_cache_path = cache;
     credentials.user = "alice@TEST.REALM";
+    auto settings = std::make_shared<HDFS::ClientSettings>(configuration);
+    settings->kerberos_authentication_retry_max_pause_ms = 1;
     return HDFS::RPCClient("127.0.0.1", port, "org.apache.hadoop.hdfs.protocol.ClientProtocol", std::move(credentials),
-        std::make_shared<const HDFS::ClientSettings>(configuration), {}, /* connect_attempts_= */ 1);
+        std::move(settings), {}, /* connect_attempts_= */ 1);
 }
 
 }
@@ -822,7 +825,7 @@ TEST(HDFSKerberosSASL, RefusalOfAnUnauthenticatedPeerHasNoLastingEffect)
 namespace
 {
 
-/// The principals have names of their own: the caches of keytab logins live as long as the process.
+/// Each instance has principals of its own: the caches of keytab logins live as long as the process.
 class HDFSIdentityTest
 {
 public:
@@ -904,11 +907,14 @@ public:
     bool sharedCacheExists() const { return std::filesystem::exists(cache); }
     const String & getSharedCachePath() const { return cache; }
 
-    const PrincipalName alice = PrincipalName::parse("hdfs-identity-alice@TEST.REALM");
-    const PrincipalName bob = PrincipalName::parse("hdfs-identity-bob@TEST.REALM");
+    const String instance = std::to_string(next_instance++);
+    const PrincipalName alice = PrincipalName::parse("hdfs-identity-alice-" + instance + "@TEST.REALM");
+    const PrincipalName bob = PrincipalName::parse("hdfs-identity-bob-" + instance + "@TEST.REALM");
     FakeKDC::FakeRealm realm{"TEST.REALM"};
 
 private:
+    static inline std::atomic<size_t> next_instance{0};
+
     static std::filesystem::path makeDirectory()
     {
         String pattern = (std::filesystem::temp_directory_path() / "hdfs_kerberos_identity_XXXXXX").string();

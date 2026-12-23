@@ -3,6 +3,7 @@
 #include <base/types.h>
 #include <Common/VectorWithMemoryTracking.h>
 
+#include <chrono>
 #include <memory>
 #include <optional>
 #include <string_view>
@@ -62,7 +63,7 @@ public:
 
     /// `request_timeout_seconds`: the longest time of one request to the KDCs of a realm over all of them.
     /// Zero (the default) is no limit beyond ours, see `KDCTCPTransport`.
-    Int64 getRequestTimeout() const;
+    std::chrono::milliseconds getRequestTimeout() const;
 
     /// `ticket_lifetime_seconds` (default 24 hours) and `renew_lifetime_seconds` (default 0, not renewable).
     /// The setting of the realm has priority over the global one.
@@ -103,7 +104,7 @@ private:
     String prefix = "kerberos_settings";
     String default_realm;
     Int64 clock_skew = 300;
-    Int64 request_timeout = 0;
+    std::chrono::milliseconds request_timeout{0};
     Int64 ticket_lifetime = 24 * 3600;
     Int64 renew_lifetime = 0;
     bool disable_encrypted_timestamp = false;

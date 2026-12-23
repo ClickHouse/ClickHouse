@@ -73,6 +73,8 @@ struct ClientSettings
     /// `_HOST` is replaced with the canonical name of the host. Required with Kerberos.
     String namenode_kerberos_principal;
     String datanode_kerberos_principal;
+    /// The longest random pause before a retry after a refused Kerberos authentication, as in Hadoop. Not configurable.
+    UInt64 kerberos_authentication_retry_max_pause_ms = 5000;
 
     /// Hadoop IPC to the namenodes and the datanodes.
     Poco::Timespan rpc_connect_timeout;

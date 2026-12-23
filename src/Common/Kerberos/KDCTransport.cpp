@@ -148,9 +148,13 @@ String KDCTCPTransport::exchange(std::string_view realm, std::string_view reques
 String KDCTCPTransport::exchangeBefore(std::string_view realm, std::string_view request, UInt64 deadline_ns)
 {
     /// As `k5_sendto` of MIT krb5: `request_timeout` bounds the request over all KDCs and addresses. It only shortens our limits.
-    const Int64 request_timeout = config->getRequestTimeout();
-    if (request_timeout > 0)
-        deadline_ns = std::min(deadline_ns, deadlineAfter(Poco::Timespan(std::min(request_timeout, KDC_OPERATION_TIMEOUT_SECONDS), 0)));
+    const std::chrono::milliseconds request_timeout = settings.request_timeout.value_or(config->getRequestTimeout());
+    const bool has_request_timeout = request_timeout.count() > 0;
+    if (has_request_timeout)
+    {
+        const auto limit = std::min<std::chrono::milliseconds>(request_timeout, std::chrono::seconds(KDC_OPERATION_TIMEOUT_SECONDS));
+        deadline_ns = std::min(deadline_ns, deadlineAfter(Poco::Timespan(limit.count() * 1000)));
+    }
 
     auto kdcs = config->getKDCs(realm);
     if (kdcs.empty())
@@ -184,14 +188,15 @@ String KDCTCPTransport::exchangeBefore(std::string_view realm, std::string_view 
             if (deadline_passed())
                 break;
             /// We try the addresses one after the other, so with `request_timeout` an attempt that is not the last gets
-            /// an equal share of the time left, at least a second.
+            /// an equal share of the time left, at least `minimum_attempt_time`.
             UInt64 attempt_deadline_ns = deadline_ns;
             const size_t attempts_left = (addresses.size() - address_index) + (kdcs.size() - kdc_index - 1);
-            if (request_timeout > 0 && attempts_left > 1)
+            if (has_request_timeout && attempts_left > 1)
             {
                 const UInt64 now_ns = clock_gettime_ns();
                 const UInt64 left_ns = deadline_ns > now_ns ? deadline_ns - now_ns : 0;
-                attempt_deadline_ns = std::min(deadline_ns, now_ns + std::max<UInt64>(left_ns / attempts_left, 1'000'000'000));
+                const UInt64 minimum_ns = static_cast<UInt64>(std::chrono::nanoseconds(settings.minimum_attempt_time).count());
+                attempt_deadline_ns = std::min(deadline_ns, now_ns + std::max<UInt64>(left_ns / attempts_left, minimum_ns));
             }
             try
             {
