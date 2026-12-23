@@ -121,7 +121,10 @@ BlockIO createHypotheticalIndex(
     /// SELECT — otherwise a user with table-level access could infer a restricted
     /// column's distribution from the reported skip ratio.
     if (index_desc.expression)
-        context->checkAccess(AccessType::SELECT, table_id, index_desc.expression->getRequiredColumns());
+        context->checkAccess(
+            AccessType::SELECT,
+            table_id,
+            metadata->getColumns().getColumnNamesForSelectAccessCheck(index_desc.expression->getRequiredColumns(), context, table_id));
 
     /// fail closed before the validation, which analyzes the arguments: a new index type is rejected until someone checks it
     static constexpr std::string_view supported_types[]
