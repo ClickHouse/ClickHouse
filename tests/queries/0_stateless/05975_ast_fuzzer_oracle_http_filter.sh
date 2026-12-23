@@ -51,8 +51,17 @@ do
 done
 rm -f "${CLICKHOUSE_TMP}/05975_responses.txt"
 
+# The query_log entries of a request are written after its HTTP response (https://github.com/ClickHouse/ClickHouse/issues/84364):
+# wait for them for up to 30 seconds.
+for _ in $(seq 1 30)
+do
+    probes_result=$(probes)
+    [[ $probes_result == "1	1	1" ]] && break
+    sleep 1
+done
+
 echo "oracle mismatches: $mismatches"
-echo "probes read rows: $(probes)"
+echo "probes read rows: $probes_result"
 $CLICKHOUSE_CLIENT --query "
     SELECT 'fixture tables left', count() FROM system.tables
     WHERE database = currentDatabase() AND name LIKE '\\\\_\\\\_oracle\\\\_fx\\\\_%';
