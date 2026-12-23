@@ -3,7 +3,7 @@
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
-#include <Parsers/Prometheus/stepsInTimeSeriesRange.h>
+#include <Storages/TimeSeries/PrometheusQueryToSQL/stepsInTimeSeriesRange.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/ConverterContext.h>
 #include <Storages/TimeSeries/PrometheusQueryToSQL/SelectQueryBuilder.h>
 #include <Storages/TimeSeries/timeSeriesTypesToAST.h>
@@ -74,7 +74,6 @@ SQLQueryPiece toVectorGrid(SQLQueryPiece && query_piece, ConverterContext & cont
             query_piece.select_query = builder.getSelectQuery();
             query_piece.store_method = StoreMethod::VECTOR_GRID;
             query_piece.scalar_value = {};
-            query_piece.metric_name_dropped = true;
 
             return std::move(query_piece);
         }
@@ -95,7 +94,6 @@ SQLQueryPiece toVectorGrid(SQLQueryPiece && query_piece, ConverterContext & cont
 
             query_piece.select_query = builder.getSelectQuery();
             query_piece.store_method = StoreMethod::VECTOR_GRID;
-            query_piece.metric_name_dropped = true;
 
             return std::move(query_piece);
         }

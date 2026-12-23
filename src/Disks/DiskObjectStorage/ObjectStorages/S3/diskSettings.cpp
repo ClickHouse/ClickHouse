@@ -28,7 +28,7 @@
 #include <IO/S3Settings.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/S3/S3ObjectStorage.h>
 #include <Disks/DiskLocal.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Common/Logger.h>
 
 namespace DB
@@ -109,7 +109,7 @@ std::unique_ptr<S3::Client> getClient(
     auto url = S3::URI(endpoint, false, true, settings.auth_settings[S3AuthSetting::uri_style]);
     if (!url.key.ends_with('/'))
         url.key.push_back('/');
-    return getClient(url, settings, context, for_disk_s3, opt_disk_name, refresh_credentials_callback, is_loading_from_existing_metadata, force_anonymous_load_fallback);
+    return getClient(url, settings, context, for_disk_s3, std::move(opt_disk_name), std::move(refresh_credentials_callback), is_loading_from_existing_metadata, force_anonymous_load_fallback);
 }
 
 std::unique_ptr<S3::Client>
@@ -161,7 +161,7 @@ getClient(const S3::URI & url, const S3Settings & settings, ContextPtr context, 
         /* s3_slow_all_threads_after_retryable_error = */ false,
         enable_s3_requests_logging,
         for_disk_s3 ? HTTPConnectionGroupType::DISK : HTTPConnectionGroupType::STORAGE,
-        opt_disk_name,
+        std::move(opt_disk_name),
         request_settings.request_throttler,
         url.uri.getScheme());
 
@@ -212,6 +212,7 @@ getClient(const S3::URI & url, const S3Settings & settings, ContextPtr context, 
     /// Non-disk S3 access (table functions, S3/S3Queue engines, DataLake reads) is user SQL and must not use
     /// server credentials. Server disks may; user dynamic S3 disks are handled earlier in getDiskConfigurationFromAST.
     credentials_configuration.forbid_implicit_credentials = !for_disk_s3 && context->shouldRestrictUserQueryS3Credentials();
+    credentials_configuration.use_server_web_identity = auth_settings.use_server_web_identity;
 
     /// A Google credential counts as explicit below only when the query, a named collection or a BigLake catalog supplied
     /// it (see `S3AuthSettings::google_credentials_explicit`). One merged from the server `<s3>`/endpoint config, e.g.

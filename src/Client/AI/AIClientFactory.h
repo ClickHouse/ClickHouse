@@ -75,6 +75,14 @@ public:
     /// path for the provider: the Gemini API of the `google` provider is under `/v1beta`.
     static std::string normalizeBaseURL(std::string base_url, std::string_view version = "/v1");
 
+    /// The base URL that the official SDK of the provider would take from the environment: of
+    /// the `name` variable (`OPENAI_BASE_URL`, `ANTHROPIC_BASE_URL`), normalized. Empty if there
+    /// is none. It is used together with a credential from the environment, and for a key that
+    /// is typed in `? login`, which says where the key goes and keeps the address with the key
+    /// (see `AIProviderSetup`). A key that is written in the configuration is sent where the
+    /// configuration says.
+    static std::string getBaseURLFromEnvironment(const char * name);
+
     /// Whether the base URL of the `openai` provider (normalized; empty by default) is the API of
     /// OpenAI itself, and not of a compatible service, a model server or a gateway.
     static bool isOpenAIItself(const std::string & base_url);

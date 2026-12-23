@@ -1,3 +1,4 @@
+#include <DataTypes/DataTypeLowCardinality.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionUnaryArithmetic.h>
 #include <DataTypes/NumberTraits.h>
@@ -45,6 +46,13 @@ struct BitNotImpl
 struct NameBitNot { static constexpr auto name = "bitNot"; };
 using FunctionBitNot = FunctionUnaryArithmetic<BitNotImpl, NameBitNot, true>;
 
+}
+
+template <>
+bool FunctionBitNot::isInjective(const ColumnsWithTypeAndName & sample_columns) const
+{
+    /// Floating-point arguments are converted to integers before flipping the bits.
+    return !sample_columns.empty() && !isFloat(removeLowCardinalityAndNullable(sample_columns.front().type));
 }
 
 template <> struct FunctionUnaryArithmeticMonotonicity<NameBitNot>
