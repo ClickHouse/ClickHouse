@@ -4966,7 +4966,7 @@ private:
 /// follows it can trade bytes and two different objects hash alike.
 static bool fieldHoldsObject(const Field & field)
 {
-    std::vector<const Field *> pending{&field};
+    VectorWithMemoryTracking<const Field *> pending{&field};
     auto push_elements = [&pending](const FieldVector & elements)
     {
         for (const auto & element : elements)
