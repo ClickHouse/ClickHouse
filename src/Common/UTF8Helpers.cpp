@@ -5,8 +5,14 @@
 #include "config.h"
 
 #if USE_ICU
+#    include <Common/Exception.h>
 #    include <Common/ICUBreakIterator.h>
+#    include <Common/ServerOwnedMemory.h>
+#    include <Common/VectorWithMemoryTracking.h>
 #    include <unicode/uchar.h>
+#    include <unicode/ucptrie.h>
+#    include <unicode/umutablecptrie.h>
+#    include <unicode/uset.h>
 #    include <unicode/utf8.h>
 #endif
 
@@ -19,6 +25,14 @@
 
 namespace DB
 {
+
+#if USE_ICU
+namespace ErrorCodes
+{
+    extern const int CANNOT_ALLOCATE_MEMORY;
+    extern const int LOGICAL_ERROR;
+}
+#endif
 
 namespace UTF8
 {
@@ -98,44 +112,109 @@ bool isKeycapBase(UInt32 code_point)
 
 #if USE_ICU
 
-/// The columns of a code point as `widechar_wcwidth` of https://github.com/ridiculousfish/widecharwidth counts them with
-/// Unicode 9 widths (most emoji take two columns), except that a regional indicator takes one, as a half of a flag.
-size_t widthOfCodePoint(UInt32 code_point)
+/// The properties of a code point, one byte of a table built from ICU at the first use.
+constexpr UInt8 WIDTH = 3;
+constexpr UInt8 JOINS_NOTHING = 4;      /// `Grapheme_Cluster_Break=Other`: joins no code point before or after it.
+constexpr UInt8 BREAKS_BEFORE = 8;      /// `Grapheme_Cluster_Break=Control`, `CR` or `LF`: a character always ends before it.
+constexpr UInt8 PICTOGRAPHIC = 16;
+constexpr UInt8 REGIONAL_INDICATOR = 32;
+constexpr UInt8 PRIVATE_USE = 64;
+
+/// The width is that of `widechar_wcwidth` of https://github.com/ridiculousfish/widecharwidth with Unicode 9 widths
+/// (most emoji take two columns), except that a regional indicator takes one, as a half of a flag.
+UInt8 computeProperties(UChar32 code_point)
 {
+    UInt8 width = 1;
     const auto category = u_charType(code_point);
-    if (category == U_PRIVATE_USE_CHAR)
-        return 1;
-    if (category == U_CONTROL_CHAR || category == U_FORMAT_CHAR || category == U_LINE_SEPARATOR || category == U_PARAGRAPH_SEPARATOR
-        || category == U_SURROGATE || category == U_NON_SPACING_MARK || category == U_ENCLOSING_MARK
-        || category == U_COMBINING_SPACING_MARK || u_hasBinaryProperty(code_point, UCHAR_NONCHARACTER_CODE_POINT))
-        return 0;
     const auto hangul = u_getIntPropertyValue(code_point, UCHAR_HANGUL_SYLLABLE_TYPE);
-    if (hangul == U_HST_VOWEL_JAMO || hangul == U_HST_TRAILING_JAMO)
-        return 0;
     const auto east_asian_width = u_getIntPropertyValue(code_point, UCHAR_EAST_ASIAN_WIDTH);
-    if (east_asian_width == U_EA_WIDE || east_asian_width == U_EA_FULLWIDTH)
-        return 2;
-    if (category == U_UNASSIGNED)
-        return 0;
-    if (u_hasBinaryProperty(code_point, UCHAR_EMOJI_PRESENTATION) && !u_hasBinaryProperty(code_point, UCHAR_REGIONAL_INDICATOR))
-        return 2;
-    return 1;
+    if (category == U_PRIVATE_USE_CHAR)
+        width = 1;
+    else if (category == U_CONTROL_CHAR || category == U_FORMAT_CHAR || category == U_LINE_SEPARATOR || category == U_PARAGRAPH_SEPARATOR
+        || category == U_SURROGATE || category == U_NON_SPACING_MARK || category == U_ENCLOSING_MARK
+        || category == U_COMBINING_SPACING_MARK || u_hasBinaryProperty(code_point, UCHAR_NONCHARACTER_CODE_POINT)
+        || hangul == U_HST_VOWEL_JAMO || hangul == U_HST_TRAILING_JAMO)
+        width = 0;
+    else if (east_asian_width == U_EA_WIDE || east_asian_width == U_EA_FULLWIDTH)
+        width = 2;
+    else if (category == U_UNASSIGNED)
+        width = 0;
+    else if (u_hasBinaryProperty(code_point, UCHAR_EMOJI_PRESENTATION) && !u_hasBinaryProperty(code_point, UCHAR_REGIONAL_INDICATOR))
+        width = 2;
+
+    const auto grapheme = u_getIntPropertyValue(code_point, UCHAR_GRAPHEME_CLUSTER_BREAK);
+    UInt8 bits = width;
+    if (grapheme == U_GCB_OTHER)
+        bits |= JOINS_NOTHING;
+    if (grapheme == U_GCB_CONTROL || grapheme == U_GCB_CR || grapheme == U_GCB_LF)
+        bits |= BREAKS_BEFORE;
+    if (u_hasBinaryProperty(code_point, UCHAR_EXTENDED_PICTOGRAPHIC))
+        bits |= PICTOGRAPHIC;
+    if (u_hasBinaryProperty(code_point, UCHAR_REGIONAL_INDICATOR))
+        bits |= REGIONAL_INDICATOR;
+    if (category == U_PRIVATE_USE_CHAR)
+        bits |= PRIVATE_USE;
+    return bits;
 }
 
-bool isPrivateUse(UInt32 code_point)
+/// `computeProperties` of every code point, computed once per range where all the properties that it reads are the same.
+const UCPTrie * buildPropertiesTrie()
 {
-    return u_charType(code_point) == U_PRIVATE_USE_CHAR;
+    static constexpr UProperty enumerated_properties[]
+        = {UCHAR_GENERAL_CATEGORY, UCHAR_EAST_ASIAN_WIDTH, UCHAR_HANGUL_SYLLABLE_TYPE, UCHAR_GRAPHEME_CLUSTER_BREAK};
+    static constexpr UProperty binary_properties[]
+        = {UCHAR_NONCHARACTER_CODE_POINT, UCHAR_EMOJI_PRESENTATION, UCHAR_REGIONAL_INDICATOR, UCHAR_EXTENDED_PICTOGRAPHIC};
+
+    UErrorCode status = U_ZERO_ERROR;
+    VectorWithMemoryTracking<UChar32> boundaries{0};
+    for (const UProperty property : enumerated_properties)
+    {
+        const UCPMap * map = u_getIntPropertyMap(property, &status);
+        for (UChar32 start = 0; U_SUCCESS(status) && start <= UCHAR_MAX_VALUE;)
+            boundaries.push_back(start = ucpmap_getRange(map, start, UCPMAP_RANGE_NORMAL, 0, nullptr, nullptr, nullptr) + 1);
+    }
+    for (const UProperty property : binary_properties)
+    {
+        const USet * set = u_getBinaryPropertySet(property, &status);
+        for (int32_t i = 0; U_SUCCESS(status) && i < uset_getRangeCount(set); ++i)
+        {
+            UChar32 first = 0;
+            UChar32 last = 0;
+            uset_getItem(set, i, &first, &last, nullptr, 0, &status);
+            boundaries.push_back(first);
+            boundaries.push_back(last + 1);
+        }
+    }
+    std::ranges::sort(boundaries);
+    boundaries.erase(std::unique(boundaries.begin(), boundaries.end()), boundaries.end());
+
+    UMutableCPTrie * builder = umutablecptrie_open(0, 0, &status);
+    for (size_t i = 0; U_SUCCESS(status) && i + 1 < boundaries.size(); ++i)
+        umutablecptrie_setRange(builder, boundaries[i], boundaries[i + 1] - 1, computeProperties(boundaries[i]), &status);
+    const UCPTrie * trie = umutablecptrie_buildImmutable(builder, UCPTRIE_TYPE_FAST, UCPTRIE_VALUE_BITS_8, &status);
+    umutablecptrie_close(builder);
+    if (U_FAILURE(status))
+        throw Exception(
+            status == U_MEMORY_ALLOCATION_ERROR ? ErrorCodes::CANNOT_ALLOCATE_MEMORY : ErrorCodes::LOGICAL_ERROR,
+            "Cannot build the table of the properties of code points: {}", u_errorName(status));
+    return trie;
 }
 
-bool isPictographic(UInt32 code_point)
+ALWAYS_INLINE UInt8 getProperties(UInt32 code_point)
 {
-    return u_hasBinaryProperty(code_point, UCHAR_EXTENDED_PICTOGRAPHIC);
+    static const UCPTrie * const trie = []
+    {
+        /// Lives as long as the process, not the query that first needs it.
+        ServerOwnedMemoryScope not_charged_to_the_query;
+        return buildPropertiesTrie();
+    }();
+    return UCPTRIE_FAST_GET(trie, UCPTRIE_8, static_cast<UChar32>(code_point));
 }
 
-bool isRegionalIndicator(UInt32 code_point)
-{
-    return u_hasBinaryProperty(code_point, UCHAR_REGIONAL_INDICATOR);
-}
+size_t widthOfCodePoint(UInt32 code_point) { return getProperties(code_point) & WIDTH; }
+bool isPrivateUse(UInt32 code_point) { return getProperties(code_point) & PRIVATE_USE; }
+bool isPictographic(UInt32 code_point) { return getProperties(code_point) & PICTOGRAPHIC; }
+bool isRegionalIndicator(UInt32 code_point) { return getProperties(code_point) & REGIONAL_INDICATOR; }
 
 size_t widthOfCharacter(const UInt8 * begin, const UInt8 * end);
 
@@ -146,19 +225,17 @@ public:
     CharacterBreaks(const UInt8 * data_, size_t size_) : data(data_), size(size_) {}
 
     /// The end of the character that starts at `pos`, and its columns.
-    size_t next(size_t pos, size_t & width)
+    ALWAYS_INLINE size_t next(size_t pos, size_t & width)
     {
         /// Most text is of code points that join no other, so a character ends without ICU. The code point after it is
         /// kept for the next call.
         const CodePoint current = pos == lookahead.begin ? lookahead : decode(pos);
-        if (current.break_property == U_GCB_OTHER)
+        if (current.properties & JOINS_NOTHING)
         {
             lookahead = current.end < size ? decode(current.end) : CodePoint{};
-            const auto next_property = lookahead.break_property;
-            if (current.end == size || next_property == U_GCB_OTHER || next_property == U_GCB_CONTROL
-                || next_property == U_GCB_CR || next_property == U_GCB_LF)
+            if (current.end == size || (lookahead.properties & (JOINS_NOTHING | BREAKS_BEFORE)))
             {
-                width = widthOfCodePoint(current.code_point);
+                width = current.properties & WIDTH;
                 return current.end;
             }
         }
@@ -179,17 +256,17 @@ private:
         size_t begin = std::numeric_limits<size_t>::max();
         size_t end = 0;
         UChar32 code_point = -1;
-        int32_t break_property = -1;
+        UInt8 properties = 0;
     };
 
-    CodePoint decode(size_t pos) const
+    ALWAYS_INLINE CodePoint decode(size_t pos) const
     {
         CodePoint result{.begin = pos};
         int32_t length = 0;
         U8_NEXT(data + pos, length, static_cast<int32_t>(std::min<size_t>(size - pos, 4)), result.code_point);
         result.end = pos + length;
         if (result.code_point >= 0)
-            result.break_property = u_getIntPropertyValue(result.code_point, UCHAR_GRAPHEME_CLUSTER_BREAK);
+            result.properties = getProperties(result.code_point);
         return result;
     }
 
