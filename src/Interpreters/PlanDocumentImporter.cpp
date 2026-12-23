@@ -855,7 +855,7 @@ private:
         const auto & node = document.nodes[index];
 
         static const NameSet kinds{"inner", "left", "right", "full", "cross"};
-        static const NameSet strictnesses{"all", "any", "semi", "anti"};
+        static const NameSet strictnesses{"all", "any", "semi", "anti", "asof"};
         if (!kinds.contains(node.join_kind))
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "Plan document: unknown kind '{}' of the join node '{}', expected one of: inner, left, right, full, cross",
@@ -866,7 +866,7 @@ private:
                 "Plan document: the cross join node '{}' cannot have a strictness or make runtime filters", node.id);
         if (!strictnesses.contains(node.join_strictness))
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                "Plan document: unknown strictness '{}' of the join node '{}', expected one of: all, any, semi, anti",
+                "Plan document: unknown strictness '{}' of the join node '{}', expected one of: all, any, semi, anti, asof",
                 node.join_strictness, node.id);
 
         join_path.push_back(JoinInput{.join = index, .input = 0});

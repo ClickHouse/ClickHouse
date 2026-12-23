@@ -64,6 +64,10 @@ bool returnsSameRowsWithoutDropped(const Node & join, size_t side)
     const bool returns_rows_of_side = (join.join_kind == "left" && side == 0) || (join.join_kind == "right" && side == 1);
     if (join.join_strictness == "all")
         return join.join_kind == "inner" || returns_rows_of_side;
+    /// An `asof` join makes at most one row for each row of its input 0. The rows of its input 1 are different:
+    /// without one of them, a row of the input 0 can get another match.
+    if (join.join_strictness == "asof")
+        return side == 0;
     return returns_rows_of_side;
 }
 

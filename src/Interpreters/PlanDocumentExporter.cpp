@@ -1576,8 +1576,8 @@ private:
             case JoinStrictness::Any: return "any";
             case JoinStrictness::Semi: return "semi";
             case JoinStrictness::Anti: return "anti";
+            case JoinStrictness::Asof: return "asof";
             case JoinStrictness::RightAny:
-            case JoinStrictness::Asof:
                 throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Plan document: a join with the strictness {} has no form in a plan document",
                     toString(strictness));
         }
