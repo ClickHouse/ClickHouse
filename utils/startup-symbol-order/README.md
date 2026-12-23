@@ -40,8 +40,9 @@ functions, and other builds name and inline functions differently:
 `clickhouse server` with the packaged configuration from `programs/server` up to accepting connections, one
 query over HTTP, a few common queries over a small MergeTree table (`TRAINING_QUERIES`, over HTTP and the
 native protocol), the same query shapes over a Parquet and a Vortex file (`TRAINING_FORMATS`, over the native
-protocol), and the shutdown, and `clickhouse keeper` with one node under a short load of reads, writes, lists and
-multi requests from `keeper-bench` (`KEEPER_BENCH`) over plain and compressed sessions. The part of the table is
+protocol), selective queries over a second MergeTree table of two parts with a skewed key and a sparse column
+(`TRAINING_EVENTS`, over the native protocol), and the shutdown, and `clickhouse keeper` with one node under a short load of reads, writes, lists and
+multi requests from `keeper-bench` (`KEEPER_BENCH`) over plain and compressed sessions. The part of the first table is
 smaller than the parts that get the default codec `ZSTD(3)`, so it is `LZ4`, except for three columns that name
 `ZSTD(3)`: the queries read both. The functions of these queries follow the startup functions in the list, so that
 the first queries after a cold start do not read their code from all over the executable. The functions that only

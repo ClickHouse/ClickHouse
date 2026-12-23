@@ -89,6 +89,23 @@ TRAINING_FORMAT_QUERIES = TRAINING_QUERIES + [
 ]
 
 
+# A skewed tenant key and sparse flags exercise pruning and filtering in multiple parts.
+TRAINING_EVENTS = [
+    "CREATE TABLE events (tenant Int32, day Date CODEC(T64, LZ4), ts DateTime, kind Int16 CODEC(T64, LZ4), "
+    "ok Bool, retry Int16, path String CODEC(ZSTD(1))) ENGINE = MergeTree ORDER BY (tenant, day, ts)",
+    *[f"INSERT INTO events SELECT toInt32(if(number % 4, 1, number % 251)), toDate(t), "
+      f"toDateTime('2025-01-01') + cityHash64(number + 1) % 7776000 AS t, number % 1024, "
+      f"number % 101 != 0, number % 71 = 0, concat('/items/', toString(cityHash64(number) % 400000), '/overview') "
+      f"FROM numbers({start}, 524288)" for start in (0, 524288)],
+    "SELECT path, count(*) AS n FROM events WHERE tenant = 1 AND day BETWEEN '2025-01-07' AND '2025-03-18' "
+    "AND ok != 0 AND retry = 0 AND path != '' GROUP BY path ORDER BY n DESC LIMIT 20",
+    "SELECT kind, tenant, count(*) AS n FROM events WHERE tenant = 1 AND day BETWEEN '2025-01-02' AND '2025-01-23' "
+    "AND retry != 0 AND ok != 0 GROUP BY kind, tenant ORDER BY n DESC LIMIT 20 OFFSET 100 SETTINGS log_comment = 'event summary'",
+    "SELECT dateTrunc('hour', ts) AS h, count(*) FROM events WHERE tenant = 1 AND day BETWEEN '2025-02-01' AND '2025-02-20' "
+    "AND retry = 0 AND ok != 0 GROUP BY h ORDER BY h LIMIT 20 OFFSET 200",
+]
+
+
 def write_format_files(binary, workdir, user_files):
     """Writes the files of the formats of `TRAINING_FORMATS` that the binary supports (a build can leave some out) with
     an untraced `clickhouse local`, and returns these formats."""
@@ -235,7 +252,7 @@ def trace_server(binary, workdir, config_source, ports):
                                     "--port", str(tcp), "--query", text],
                                    check=True, stdout=subprocess.DEVNULL, timeout=600,
                                    env=clean_environment(HOME=root), cwd=root)
-                for text in format_training_queries(formats):
+                for text in format_training_queries(formats) + TRAINING_EVENTS:
                     subprocess.run([binary, "client", "--config-file", client_config, "--host", "127.0.0.1",
                                     "--port", str(tcp), "--query", text],
                                    check=True, stdout=subprocess.DEVNULL, timeout=600,
