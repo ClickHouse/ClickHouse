@@ -18,8 +18,10 @@ AdaptiveTopKPruning::ProducerBins AdaptiveTopKPruning::finalizeProducerCounts(Ad
     return producer;
 }
 
-void AdaptiveTopKPruning::orderBuckets()
+void AdaptiveTopKPruning::orderBuckets(size_t producers, UInt64 null_key_bound)
 {
+    chassert(producer_bins.size() + merge_counted_tables.size() == producers);
+    count_bound_per_bucket[0] = std::max(count_bound_per_bucket[0], null_key_bound);
     iota(bucket_order.data(), bucket_order.size(), UInt8{0});
     std::ranges::stable_sort(bucket_order, [&](UInt8 lhs, UInt8 rhs) { return count_bound_per_bucket[lhs] > count_bound_per_bucket[rhs]; });
 }
@@ -41,19 +43,28 @@ AdaptiveTopKPruning::BucketBounds AdaptiveTopKPruning::boundsForBucket(size_t bu
     return bounds;
 }
 
-AdaptiveTopKPruning::UnitSelection
-AdaptiveTopKPruning::selectUnit(const BucketBounds & bounds, size_t unit, size_t units, UInt64 threshold, AliveBins & alive) const
+AdaptiveTopKPruning::BinSelection AdaptiveTopKPruning::selectBins(
+    const BucketBounds & bounds,
+    const AdaptivePartitionLayout & layout,
+    size_t first_partition,
+    size_t end_partition,
+    UInt64 threshold,
+    AliveBins & alive)
 {
-    const size_t bins_per_unit = adaptive_count_bins_per_bucket / units;
+    chassert(first_partition < end_partition && layout.bucketOf(first_partition) == layout.bucketOf(end_partition - 1));
+    chassert(adaptive_count_bins_per_bucket % layout.partitionsPerBucket() == 0);
+    const size_t bins_per_partition = adaptive_count_bins_per_bucket / layout.partitionsPerBucket();
+    const size_t first_bin = layout.subOf(first_partition) * bins_per_partition;
+    const size_t bin_count = (end_partition - first_partition) * bins_per_partition;
     size_t alive_count = 0;
-    for (size_t bin = unit * bins_per_unit; bin < (unit + 1) * bins_per_unit; ++bin)
+    for (size_t bin = first_bin; bin < first_bin + bin_count; ++bin)
     {
         alive[bin] = bounds[bin] >= threshold;
         alive_count += alive[bin];
     }
     if (!alive_count)
-        return UnitSelection::Skip;
-    return alive_count == bins_per_unit ? UnitSelection::KeepAll : UnitSelection::Filter;
+        return BinSelection::Skip;
+    return alive_count == bin_count ? BinSelection::KeepAll : BinSelection::Filter;
 }
 
 }

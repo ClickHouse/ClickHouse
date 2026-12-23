@@ -183,7 +183,7 @@ TEST_P(AggregatorAdaptiveMerge, SourceStateLifetimes)
             for (size_t i = 0; i < 3; ++i)
             {
                 auto source = std::make_shared<AggregatedDataVariants>();
-                AdaptiveAggregationProducer producer(session);
+                AdaptiveAggregationProducer producer(session, /*index_=*/i);
                 ColumnRawPtrs key_columns(1);
                 Aggregator::AggregateColumns aggregate_columns(aggregates.size());
                 auto key = ColumnUInt64::create();
@@ -201,7 +201,7 @@ TEST_P(AggregatorAdaptiveMerge, SourceStateLifetimes)
             auto & table = sources.front()->key64->data;
             const auto bucket = static_cast<Int32>(
                 AggregatedDataWithUInt64KeyTwoLevel::getBucketFromHash(table.hash(UInt64{1})));
-            aggregator.prepareAdaptiveTopK(*session, sources.size(), /*external_merge=*/false, /*collects_statistics=*/false);
+            aggregator.prepareAdaptiveMerge(*session, /*collects_statistics=*/false);
             auto prepared = aggregator.prepareVariantsToMerge(std::move(sources), session.get());
             AdaptiveMergeTask task;
             std::atomic<bool> cancelled{false};
@@ -266,7 +266,7 @@ TEST(AggregatorAdaptiveStaging, ConstantSerializedKey)
     for (size_t i = 0; i < 2; ++i)
     {
         auto source = std::make_shared<AggregatedDataVariants>();
-        AdaptiveAggregationProducer producer(session);
+        AdaptiveAggregationProducer producer(session, /*index_=*/i);
         ColumnRawPtrs key_columns(2);
         Aggregator::AggregateColumns aggregate_columns(aggregates.size());
         bool no_more_keys = false;
@@ -280,7 +280,7 @@ TEST(AggregatorAdaptiveStaging, ConstantSerializedKey)
         sources.push_back(std::move(source));
     }
 
-    aggregator.prepareAdaptiveTopK(*session, sources.size(), /*external_merge=*/false, /*collects_statistics=*/false);
+    aggregator.prepareAdaptiveMerge(*session, /*collects_statistics=*/false);
     auto prepared = aggregator.prepareVariantsToMerge(std::move(sources), session.get());
     AdaptiveMergeTask task;
     std::atomic<bool> cancelled{false};

@@ -522,27 +522,36 @@ void Aggregator::finishAdaptiveProducer(AggregatedDataVariants & local_variants,
         shared.top_k_pruning->addMergeCountedTable(local_variants, max_count_per_bucket);
 }
 
-void Aggregator::prepareAdaptiveTopK(
-    AdaptiveAggregationSession & shared, size_t producers, bool external_merge, bool collects_statistics) const
+void Aggregator::prepareAdaptiveMerge(AdaptiveAggregationSession & shared, bool collects_statistics) const
 {
-    shared.top_k_pruning_prepared = true;
+    /// Waits for a spill in progress. All producers have finished, so no one can make the buffers
+    /// spillable again. The merge can read them without the lock.
+    {
+        std::lock_guard lock(shared.producer_buffers_mutex);
+        shared.spillable_handed_over_bytes.store(0, std::memory_order_relaxed);
+    }
+
+    /// Only the bucket merge can read staged records and spilled groups. With just in-memory tables,
+    /// pruning can still justify it when it saves the merge of heavy states and the top keeps few groups.
+    /// The tables must hold at least one merge unit and an average of `bucket_top_k` cells per bucket.
+    const bool needs_bucket_merge = shared.frozen_producers || shared.has_spilled_tables;
     auto & pruning = shared.top_k_pruning;
     if (pruning)
     {
-        if (mergePrunesByTopK(shared, *pruning, producers, external_merge, collects_statistics))
-        {
-            /// Bucket 0 holds the NULL key outside the bins. Every producer counted, so its upper bound
-            /// holds.
-            pruning->raiseBucketBound(0, shared.top_k_null_key.upperBound());
-            pruning->orderBuckets();
-        }
-        else
+        const size_t min_cells = std::max(adaptive_merge_unit_records, params.bucket_top_k * ADAPTIVE_AGGREGATION_NUM_BUCKETS);
+        const bool prune_tables = adaptiveTopKPrunesHeavyStates() && shared.table_cells >= min_cells;
+
+        /// Runtime dataflow statistics need every group converted.
+        if (collects_statistics || (!needs_bucket_merge && !prune_tables))
             pruning.reset();
+        else
+            pruning->orderBuckets(shared.producers, shared.top_k_null_key.rankSum());
     }
 
-    /// Only the bucket merge reads the threshold. A top-K without the pruning, such as an ascending one, needs
-    /// it all the same.
-    if (!params.bucket_top_k || external_merge || !shared.mergesByBuckets())
+    shared.merge_by_buckets = needs_bucket_merge || pruning;
+
+    /// Every bucket merge feeding a top-K shares a threshold, even without pruning by count bins.
+    if (!shared.merge_by_buckets || !params.bucket_top_k)
         return;
 
     /// Settling skips units unread, whose groups the statistics need. A throw-mode group limit allows it,
@@ -557,41 +566,8 @@ void Aggregator::prepareAdaptiveTopK(
     shared.top_k_threshold = std::make_unique<AdaptiveTopKThreshold>(
         params.bucket_top_k, params.bucket_top_k_ascending, best_possible_rank, shared.top_k_floor);
 
-    /// The producers' tables bound the NULL key's rank, so the threshold takes it before the merge.
     shared.top_k_null_key.offerBeforeMerge(
-        *shared.top_k_threshold,
-        params.bucket_top_k_ascending,
-        /*exact_ranks=*/bucket_top_k_rank != BucketTopKRank::FinalizedResult,
-        /*every_producer_finished=*/shared.finished_producers == producers);
-}
-
-bool Aggregator::mergePrunesByTopK(
-    const AdaptiveAggregationSession & shared,
-    const AdaptiveTopKPruning & pruning,
-    size_t producers,
-    bool external_merge,
-    bool collects_statistics) const
-{
-    /// An external merge reads back rows that nothing counted, and a merge that collects the runtime dataflow
-    /// statistics needs every group converted.
-    if (external_merge || collects_statistics)
-        return false;
-
-    /// The bounds need the rows of every producer, in its count bins or in its table. A producer without the
-    /// adaptive context, another aggregator of a mixed projection pipeline, handed over neither.
-    if (!pruning.countsEveryProducer(producers))
-        return false;
-
-    /// Only the bucket merge prunes, and it runs anyway once some producer froze.
-    if (shared.engaged())
-        return true;
-
-    /// Without a freeze, the bucket merge has to pay for itself. It does where it skips the merge of heavy
-    /// states (see `adaptiveTopKPrunesWithoutFreeze`), and where the top keeps a small part of the groups:
-    /// the tables hold at least as many cells per bucket as the top keeps groups, and a merge unit's worth in
-    /// all.
-    const size_t min_table_cells = std::max(adaptive_merge_unit_records, params.bucket_top_k * ADAPTIVE_AGGREGATION_NUM_BUCKETS);
-    return adaptiveTopKPrunesWithoutFreeze() && shared.table_cells >= min_table_cells;
+        *shared.top_k_threshold, params.bucket_top_k_ascending, /*exact_ranks=*/bucket_top_k_rank != BucketTopKRank::FinalizedResult);
 }
 
 UInt32 AdaptiveAggregationSession::bucketToMerge(UInt32 claim, UInt32 buckets_per_claim) const
@@ -653,12 +629,6 @@ size_t Aggregator::spillHandedOverStagedRecords(AdaptiveAggregationSession & sha
     chassert(released == spillable_bytes);
     shared.spillable_handed_over_bytes.store(0, std::memory_order_relaxed);
     return released;
-}
-
-void AdaptiveAggregationSession::endHandedOverSpills()
-{
-    std::lock_guard lock(producer_buffers_mutex);
-    spillable_handed_over_bytes.store(0, std::memory_order_relaxed);
 }
 
 void Aggregator::spillAdaptiveStagedRecords(AdaptiveAggregationProducer & adaptive) const

@@ -3579,16 +3579,6 @@ bool Aggregator::executeOnBlock(Columns columns,
     return true;
 }
 
-Block Aggregator::getSpilledStatesHeader() const
-{
-    Block header;
-    for (size_t i = 0; i < params.keys_size; ++i)
-        header.insert({key_types[i]->createColumn(), key_types[i], params.keys[i]});
-    for (size_t i = 0; i < params.aggregates_size; ++i)
-        header.insert({aggregate_state_types[i]->createColumn(), aggregate_state_types[i], params.aggregates[i].column_name});
-    return header;
-}
-
 MemoryTracker * Aggregator::aggregatorTracker() const
 {
     if (params.only_merge || !CurrentThread::getMemoryTracker())
@@ -3625,7 +3615,12 @@ void Aggregator::writeToTemporaryFile(AggregatedDataVariants & data_variants, si
     auto & out_stream = [this, max_temp_file_size]() -> TemporaryBlockStreamHolder &
     {
         std::lock_guard lk(tmp_files_mutex);
-        return tmp_files.emplace_back(std::make_shared<const Block>(getSpilledStatesHeader()), tmp_data, max_temp_file_size);
+        Block header;
+        for (size_t i = 0; i < params.keys_size; ++i)
+            header.insert({key_types[i]->createColumn(), key_types[i], params.keys[i]});
+        for (size_t i = 0; i < params.aggregates_size; ++i)
+            header.insert({aggregate_state_types[i]->createColumn(), aggregate_state_types[i], params.aggregates[i].column_name});
+        return tmp_files.emplace_back(std::make_shared<const Block>(std::move(header)), tmp_data, max_temp_file_size);
     }();
 
     LOG_DEBUG(log, "Writing part of aggregation data into temporary file {}", out_stream.getHolder()->describeFilePath());
@@ -7012,7 +7007,7 @@ ManyAggregatedDataVariants Aggregator::prepareVariantsToMerge(
     /// The adaptive bucket merge reads every source by bucket: a two-level table through its buckets, a
     /// single-level one through its cell index. So it converts the single-level tables without an index, also
     /// when no table is two-level.
-    const bool bucket_merge = adaptive_session && adaptive_session->mergesByBuckets();
+    const bool bucket_merge = adaptive_session && adaptive_session->merge_by_buckets;
 
     bool has_at_least_one_two_level = false;
     for (const auto & variant : non_empty_data)

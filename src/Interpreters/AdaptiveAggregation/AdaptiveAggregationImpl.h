@@ -215,26 +215,16 @@ struct AdaptiveAggregationSession
     /// claim `n` takes the `n`-th bucket of the order of the pruning bounds.
     UInt32 bucketToMerge(UInt32 claim, UInt32 buckets_per_claim) const;
 
-    /// Whether some producer froze. Read after the finish barrier.
-    bool engaged() const { return frozen_producers > 0; }
-
     /// Whether the aggregation has one producer. Nothing merges the table of a lone producer on the ordinary
     /// path, so its thaw weighs the state cost once (see
     /// `adaptive_thaw_lone_producer_state_cost_multiplier`), and the verdict of its run holds only for the
     /// runs with one producer (see `Aggregator::adaptiveStagingVerdict`).
     bool hasLoneProducer() const { return producers == 1; }
 
-    /// Whether the tables take the adaptive bucket merge (see `Aggregator::mergeAndConvertAdaptiveBucket`):
-    /// when some producer froze, because only that merge drains the staged records, or when the merge prunes
-    /// by the top-K, which only that merge does (see `Aggregator::prepareAdaptiveTopK`). Otherwise the
-    /// tables take the ordinary merge, which merges single-level tables by partitions through their cell
-    /// indexes when every table has one. Before the preparation `top_k_pruning` is set for every top-K
-    /// query, so the answer is only valid after it.
-    bool mergesByBuckets() const
-    {
-        chassert(top_k_pruning_prepared);
-        return engaged() || top_k_pruning;
-    }
+    /// `Aggregator::prepareAdaptiveMerge` selects the bucket merge after the finish barrier if a producer
+    /// froze or spilled a table, or the merge prunes by a top-K. Otherwise the ordinary merge can use
+    /// the cell indexes to merge single-level tables by partition.
+    bool merge_by_buckets = false;
 
     /// The number of producers: the pipeline's aggregation streams.
     const size_t producers;
@@ -334,6 +324,23 @@ struct AdaptiveMergeTask
     AdaptiveRecordRanges ranges;
     std::vector<std::pair<UInt64, UInt64>> best_counts_and_hashes;
     PaddedPODArray<UInt64> best_hashes;
+
+    /// Where the states of a spilled group are read back before they merge into those of its key, and the
+    /// arena of the memory that they allocate (see `Aggregator::mergeSpilledStates`).
+    AlignedBuffer spilled_states;
+    ArenaPtr spilled_states_arena;
+
+    /// The partition reader reuses its buffer, so the batch owns the states until the pool joins.
+    struct PendingLargeStates
+    {
+        AggregateDataPtr place;
+        PODArray<char> bytes;
+        /// A group larger than the batch is deserialized alone before the block callback returns.
+        ReadBuffer * stream = nullptr;
+    };
+    VectorWithMemoryTracking<PendingLargeStates> large_states;
+    size_t large_state_bytes = 0;
+    size_t large_state_batch_bytes = 0;
 };
 
 /// Whether `Method` keeps the NULL key in a slot of its own outside the cells of its table (see

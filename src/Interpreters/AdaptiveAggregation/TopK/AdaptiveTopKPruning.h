@@ -35,10 +35,10 @@ inline size_t ALWAYS_INLINE bucketCountBin(UInt64 hash)
     return adaptiveCountBin(hash) & (adaptive_count_bins_per_bucket - 1);
 }
 
-/// A producer's count bins of the top-K pruning (see `AdaptiveTopKPruning`), allocated by its first freeze and kept
-/// through the freezes that follow a write of its table to disk. The counters are narrow, to keep the bins of a producer
-/// in its cache, and saturate: a saturated bin bounds nothing, but it holds that many rows of one producer, so it is
-/// among the heaviest anyway.
+/// A producer's count bins of the top-K pruning (see `AdaptiveTopKPruning`), allocated by its first freeze or
+/// its first write of a table to disk, or at its finish if it started thawed, and kept until it finishes. The
+/// counters are narrow, to keep the bins of a producer in its cache, and saturate: a saturated bin bounds
+/// nothing, but it holds that many rows of one producer, so it is among the heaviest anyway.
 class AdaptiveTopKCountBins
 {
 public:
@@ -93,19 +93,20 @@ private:
 };
 
 /// The bin-bound top-K pruning of an aggregation that feeds `ORDER BY count() DESC LIMIT n`, or the same by `uniqExact`
-/// or `uniqExactIf` (`Aggregator::Params::bucket_top_k`). Every producer that froze counts the rows of its staged
-/// records, and at its finish the counts of the groups of its own table, into its bins. A producer that never froze
-/// staged nothing, so its table is its whole contribution: it hands the table over without bins, with the largest count
-/// of each bucket where the pruning can run without a freeze, and the merge of each bucket adds the table's groups in
-/// the bucket to the bucket's bounds. An aggregation in which no producer froze takes the adaptive merge for the pruning
-/// too when the pruning pays for its buckets (see `Aggregator::mergePrunesByTopK`), and the merge reads the
-/// tables through their cell indexes. Summed over the producers, a bin bounds the count of every group in it from
-/// above: a row adds one to a group's count at most, and merging adds the counts of the merged groups for `count`, or at
-/// most adds them for the distinct count of `uniqExact`, as a union has no more elements than its parts together. A
-/// group whose bin is bounded below the merge's threshold, the worst of the `n` best exact counts converted so far (see
-/// `AdaptiveTopKThreshold`), has `n` groups ahead of it, so the merge skips the units, staged records and source cells
-/// of such bins without draining them. The merge takes the buckets with the largest bounds first, so the threshold
-/// rises early, and it skips a bucket whole once the threshold is above the bound of the bucket (see `bucketBound`).
+/// or `uniqExactIf` (`Aggregator::Params::bucket_top_k`). A producer counts the rows of its staged records into its
+/// bins, and the counts of the groups of its table when the table goes to disk or the producer finishes. A producer
+/// without bins, such as one that finishes while its first table still learns, hands its table over instead, with the
+/// largest count of each bucket where the pruning can run without a freeze, and the merge of each bucket adds the
+/// table's groups in the bucket to the bucket's bounds. An aggregation in which no producer froze or wrote a table to
+/// disk takes the adaptive merge for the pruning too when the pruning pays for its buckets (see
+/// `Aggregator::prepareAdaptiveMerge`), and the merge reads the tables through their cell indexes. Summed over the
+/// producers, a bin bounds the count of every group in it from above: a row adds one to a group's count at most, and
+/// merging adds the counts of the merged groups for `count`, or at most adds them for the distinct count of
+/// `uniqExact`, as a union has no more elements than its parts together. A group whose bin is bounded below the merge's
+/// threshold, the worst of the `n` best exact counts converted so far (see `AdaptiveTopKThreshold`), has `n` groups
+/// ahead of it, so the merge skips the units, staged records and source cells of such bins without draining them. The
+/// merge takes the buckets with the largest bounds first, so the threshold rises early, and it skips a bucket whole
+/// once the threshold is above the bound of the bucket (see `bucketBound`).
 class AdaptiveTopKPruning
 {
 public:
@@ -119,17 +120,14 @@ public:
     /// The bounds of the bins of a bucket.
     using BucketBounds = std::array<UInt64, adaptive_count_bins_per_bucket>;
 
-    /// The bins of a bucket that can still hold a group of the top (see `selectUnit`).
+    /// The bins of a bucket that can still hold a group of the top (see `selectBins`).
     using AliveBins = std::array<bool, adaptive_count_bins_per_bucket>;
 
-    /// What the merge does with a merge unit at the threshold of the moment (see `selectUnit`).
-    enum class UnitSelection : UInt8
+    /// Which bins can hold a group of the top. The separate NULL key has no bin.
+    enum class BinSelection : UInt8
     {
-        /// No bin of the unit can hold a group of the top: the merge skips the unit.
         Skip,
-        /// Every bin of the unit can: the merge drains all of it.
         KeepAll,
-        /// Some bins can: the merge drains only the records and source cells of the bins marked alive.
         Filter,
     };
 
@@ -151,10 +149,10 @@ public:
         producer_bins.push_back(std::move(bins.counts));
     }
 
-    /// Hands over the table of a producer that never froze, under the session's `producer_buffers_mutex`. The
+    /// Hands over the table of a producer without bins, under the session's `producer_buffers_mutex`. The
     /// merge adds its groups to the bounds (see `addToBounds`). `max_count_per_bucket`, unless null, holds
     /// the largest count of a group of each bucket in the table, which the producer measures where the
-    /// pruning can run without a freeze (see `Aggregator::adaptiveTopKPrunesWithoutFreeze`). A table without
+    /// pruning can run without a freeze (see `Aggregator::adaptiveTopKPrunesHeavyStates`). A table without
     /// it takes no part in the order of the buckets.
     void addMergeCountedTable(
         const AggregatedDataVariants & table, const std::array<UInt64, ADAPTIVE_AGGREGATION_NUM_BUCKETS> * max_count_per_bucket)
@@ -167,29 +165,16 @@ public:
             bucket_is_unbounded.fill(true);
     }
 
-    /// Whether `table` is the table of a producer that never froze, whose groups the merge adds to the bounds.
+    /// Whether `table` is the table of a producer without bins, whose groups the merge adds to the bounds.
     [[nodiscard]] bool isMergeCounted(const AggregatedDataVariants & table) const
     {
         return std::ranges::find(merge_counted_tables, &table) != merge_counted_tables.end();
     }
 
-    /// Whether all `producers` handed their bins or their tables over, which the bounds rely on: if some
-    /// producer handed over neither, the pruning cannot be used. Called after the finish barrier, before the
-    /// merge starts.
-    [[nodiscard]] bool countsEveryProducer(size_t producers) const { return producer_bins.size() + merge_counted_tables.size() == producers; }
-
-    /// Raises the bound of `bucket` to `bound`, a rank that a group of the bucket outside the bins does not
-    /// exceed, such as the NULL key that bucket 0 holds for a method that keeps it in a slot of its own (see
-    /// `AdaptiveTopKNullKey`). Called after the finish barrier, before `orderBuckets`.
-    void raiseBucketBound(size_t bucket, UInt64 bound)
-    {
-        count_bound_per_bucket[bucket] = std::max(count_bound_per_bucket[bucket], bound);
-    }
-
-    /// Orders the buckets for the merge by their bounds, `count_bound_per_bucket`. A table without the
-    /// largest counts of its buckets is not in this order, which only lets the threshold rise later. Called
-    /// once, after the finish barrier and before the merge starts.
-    void orderBuckets();
+    /// Orders the buckets by their bounds after all producers have handed over their bins or tables.
+    /// The NULL group belongs to bucket 0 but has no count bin, so its bound also contributes there.
+    /// A table without per-bucket maxima cannot help the ordering, so the threshold may rise later.
+    void orderBuckets(size_t producers, UInt64 null_key_bound);
 
     /// The bucket that the merge claim `claim` takes: the buckets with the largest bounds come first.
     [[nodiscard]] UInt32 bucketToMerge(UInt32 claim) const { return bucket_order[claim]; }
@@ -219,21 +204,25 @@ public:
     /// Takes the producers' finished bins out, to be freed once the merge has bounded its last bucket.
     std::vector<AdaptiveTopKCountBins> takeProducerBins() { return std::exchange(producer_bins, {}); }
 
-    /// Selects what the merge does with unit `unit` of the `units` that split the bucket, each a run of its partitions
-    /// and so of its bins, at the merge's threshold of the moment, `threshold`: a bin can hold a group of the
-    /// top while its bound in `bounds` reaches the threshold. Marks the unit's bins that can in `alive`,
-    /// which the merge reads for `Filter`.
-    UnitSelection selectUnit(const BucketBounds & bounds, size_t unit, size_t units, UInt64 threshold, AliveBins & alive) const;
+    /// Marks the bins whose bounds reach the threshold in `[first_partition, end_partition)`.
+    /// The caller guarantees a nonempty range within one bucket. Only `Filter` needs a lookup
+    /// in `alive`, and only the entries for the given range are valid.
+    [[nodiscard]] static BinSelection selectBins(
+        const BucketBounds & bounds,
+        const AdaptivePartitionLayout & layout,
+        size_t first_partition,
+        size_t end_partition,
+        UInt64 threshold,
+        AliveBins & alive);
 
 private:
-    /// The finished bins of the producers that froze, which the bounds of the bins sum (see
-    /// `boundsForBucket`).
+    /// The finished bins of the producers, which the bounds of the bins sum (see `boundsForBucket`).
     std::vector<AdaptiveTopKCountBins> producer_bins;
     std::vector<const AggregatedDataVariants *> merge_counted_tables;
-    /// The sum of every producer's largest bin in each bucket and of the bucket's largest count in every
-    /// table that the merge counts and that brought it, raised by `raiseBucketBound`. It orders the buckets
-    /// for the merge (see `orderBuckets`), and it bounds the ranks of the groups of every bucket but those of
-    /// `bucket_is_unbounded` (see `bucketBound`).
+
+    /// Sums the largest bin or group count from each producer for each bucket. `orderBuckets` includes
+    /// the separate NULL group in bucket 0. The result bounds the ranks in every bucket except those
+    /// marked in `bucket_is_unbounded` (see `bucketBound`).
     std::array<UInt64, ADAPTIVE_AGGREGATION_NUM_BUCKETS> count_bound_per_bucket{};
     std::array<bool, ADAPTIVE_AGGREGATION_NUM_BUCKETS> bucket_is_unbounded{};
     std::array<UInt8, ADAPTIVE_AGGREGATION_NUM_BUCKETS> bucket_order{};
