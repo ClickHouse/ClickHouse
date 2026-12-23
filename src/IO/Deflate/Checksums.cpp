@@ -114,11 +114,74 @@ constexpr UInt32 checkValue()
 static_assert(checkValue<CRC32IEEE>() == 0xCBF43926);
 static_assert(checkValue<CRC32C>() == 0xE3069283);
 
+/** For long inputs, four independent registers take the four words of each 16 bytes, the technique of Google's
+  * `crc32c`: one chain of slicing-by-8 waits for its lookups, while four chains keep the loads busy.
+  * The table `k` gives the contribution of the byte `k` of a word, followed by the other 15 - k bytes of the 16.
+  */
+template <UInt32 POLYNOMIAL>
+constexpr auto CRC32_STRIDE_TABLES = []
+{
+    const auto & slicing = CRC32_SLICING_TABLES<POLYNOMIAL>;
+    std::array<std::array<UInt32, 256>, 16> all{};
+    all[0] = slicing[0];
+    for (size_t k = 1; k < 16; ++k)
+        for (size_t byte = 0; byte < 256; ++byte)
+            all[k][byte] = (all[k - 1][byte] >> 8) ^ slicing[0][all[k - 1][byte] & 0xFF];
+
+    std::array<std::array<UInt32, 256>, 4> tables{};
+    for (size_t k = 0; k < 4; ++k)
+        tables[k] = all[15 - k];
+    return tables;
+}();
+
+/// The size from which the four registers are faster than one, with the cost of joining them.
+constexpr size_t MIN_SIZE_FOR_STRIDES = 64;
+
 /// Single bytes are loaded with `memcpy` everywhere: `UInt8` is `char8_t`, which may not alias the objects of the caller.
 template <typename C>
 [[maybe_unused]] UInt32 crc32Portable(UInt32 crc, const UInt8 * p, size_t size)
 {
     const auto & tables = CRC32_SLICING_TABLES<C::POLYNOMIAL>;
+
+    if (size >= MIN_SIZE_FOR_STRIDES)
+    {
+        const auto & strides = CRC32_STRIDE_TABLES<C::POLYNOMIAL>;
+        const auto stride = [&](UInt32 s)
+        {
+            return strides[0][s & 0xFF] ^ strides[1][(s >> 8) & 0xFF] ^ strides[2][(s >> 16) & 0xFF] ^ strides[3][s >> 24];
+        };
+
+        /// Each register holds its next four bytes of the message, with the contributions of the earlier bytes.
+        UInt32 s0 = unalignedLoadLittleEndian<UInt32>(p) ^ crc;
+        UInt32 s1 = unalignedLoadLittleEndian<UInt32>(p + 4);
+        UInt32 s2 = unalignedLoadLittleEndian<UInt32>(p + 8);
+        UInt32 s3 = unalignedLoadLittleEndian<UInt32>(p + 12);
+        p += 16;
+        size -= 16;
+        for (; size >= 16; p += 16, size -= 16)
+        {
+            s0 = unalignedLoadLittleEndian<UInt32>(p) ^ stride(s0);
+            s1 = unalignedLoadLittleEndian<UInt32>(p + 4) ^ stride(s1);
+            s2 = unalignedLoadLittleEndian<UInt32>(p + 8) ^ stride(s2);
+            s3 = unalignedLoadLittleEndian<UInt32>(p + 12) ^ stride(s3);
+        }
+
+        /// What is left is the register of 16 bytes, which are the four registers, after a register of zero.
+        crc = 0;
+        for (const UInt64 word : {s0 | (static_cast<UInt64>(s1) << 32), s2 | (static_cast<UInt64>(s3) << 32)})
+        {
+            const UInt64 value = word ^ crc;
+            crc = tables[7][value & 0xFF]
+                ^ tables[6][(value >> 8) & 0xFF]
+                ^ tables[5][(value >> 16) & 0xFF]
+                ^ tables[4][(value >> 24) & 0xFF]
+                ^ tables[3][(value >> 32) & 0xFF]
+                ^ tables[2][(value >> 40) & 0xFF]
+                ^ tables[1][(value >> 48) & 0xFF]
+                ^ tables[0][value >> 56];
+        }
+    }
+
     for (; size >= 8; p += 8, size -= 8)
     {
         const UInt64 word = unalignedLoadLittleEndian<UInt64>(p) ^ crc;
