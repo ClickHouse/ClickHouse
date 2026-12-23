@@ -1,6 +1,4 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
-# no-fasttest: Parquet support is not built in fast-test images
 
 # https://github.com/ClickHouse/ClickHouse/issues/143714
 # A zero-width Parquet Decimal (an empty `BYTE_ARRAY` value or statistic, or `FIXED_LEN_BYTE_ARRAY` of length 0) is rejected.
