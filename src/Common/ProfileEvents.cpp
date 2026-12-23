@@ -226,6 +226,8 @@
     M(TextIndexDictionaryDFABuilds, "Number of times a DFA was built from a LIKE pattern to skip dictionary blocks of a text index. Reusing an already built DFA is not counted.", ValueType::Number) \
     M(TextIndexDiscardPatternScan, "Number of times pattern-based dictionary scan in a text index was discarded because the number of posting lists to read exceeded the threshold.", ValueType::Number) \
     M(TextIndexPatternScanSkippedByCost, "Number of times a text index pattern dictionary scan of a part was skipped, or stopped once the decoded tokens exceeded the budget, because matching the tokens of the dictionary blocks to scan costs more than filtering the rows of the indexed columns still readable after the primary key and prior skip indexes.", ValueType::Number) \
+    M(TextIndexPatternScannedTokens, "Number of dictionary tokens tested against LIKE/ILIKE patterns during the pattern-based dictionary scan of a text index.", ValueType::Number) \
+    M(TextIndexPatternMatchedTokens, "Number of dictionary tokens matching LIKE/ILIKE patterns during the pattern-based dictionary scan of a text index.", ValueType::Number) \
     M(TextIndexPatternBypassCacheHits, "Number of times a text index pattern dictionary scan was skipped because an earlier scan of the same part exceeded the posting-list threshold.", ValueType::Number) \
     M(TextIndexGenericExclusionSearchAlgorithm, "Number of times the generic exclusion search algorithm is used over the text index.", ValueType::Number) \
     M(TextIndexGenericExclusionSearchStepLimitReached, "Number of times the generic exclusion search over the text index reached merge_tree_generic_exclusion_search_max_steps and accepted the remaining mark ranges without further splitting.", ValueType::Number) \
