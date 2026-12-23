@@ -104,6 +104,14 @@ cmp -s "$S/$N.capnp" "$S/${N}_orig.capnp" && echo 'unchanged'
 query "$UB" "$B_CAPNP SETTINGS output_format_schema = '$N.capnp'" | error
 cmp -s "$S/$N.capnp" "$S/${N}_orig.capnp" && echo 'unchanged'
 
+echo "-- a schema that does not compile is not published, the name stays free"
+query default "SELECT count() FROM numbers(1) FORMAT Protobuf SETTINGS output_format_schema = '${N}_bad.proto'" | grep -q 'Exception' && echo 'error'
+test -e "$S/${N}_bad.proto" && echo 'created' || echo 'not created'
+query default "SELECT count() AS cnt FROM numbers(1) FORMAT Protobuf SETTINGS output_format_schema = '${N}_bad.proto'" | hex
+query default "SELECT count() FROM numbers(1) FORMAT CapnProto SETTINGS output_format_schema = '${N}_bad.capnp'" | grep -q 'Exception' && echo 'error'
+test -e "$S/${N}_bad.capnp" && echo 'created' || echo 'not created'
+ls "$S" | grep -c '\.tmp$'
+
 echo "-- clickhouse-local writes its own file and replaces it"
 $CLICKHOUSE_LOCAL -q "SELECT toUInt64(1) AS a FORMAT Protobuf SETTINGS output_format_schema = '$CLICKHOUSE_TMP/${N}_local.proto'" > /dev/null
 $CLICKHOUSE_LOCAL -q "SELECT toUInt64(1) AS b FORMAT Protobuf SETTINGS output_format_schema = '$CLICKHOUSE_TMP/${N}_local.proto'" > /dev/null
