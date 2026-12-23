@@ -2,6 +2,7 @@
 -- into the scan, for `match` and for conditions that reject the result of `extract`, `extractAll`, `extractGroups` and
 -- `extractAllGroupsVertical` on a string without a match. Every query runs with the setting disabled and enabled, and
 -- both results must be equal; `sum(length(s))` changes if a substituted empty string leaks into the result.
+-- With the setting enabled, a recognized condition must check and replace values.
 
 DROP TABLE IF EXISTS t_string_filter_regexp;
 
@@ -82,7 +83,10 @@ SELECT 'WHERE notEmpty extractAll', count() FROM t_string_filter_regexp WHERE no
 SETTINGS apply_string_filters_during_scan = 1, optimize_move_to_prewhere = 1, query_plan_optimize_prewhere = 1, log_comment = '06412_regexp_where_not_empty_extract_all';
 
 SYSTEM FLUSH LOGS query_log;
-SELECT log_comment, sum(ProfileEvents['StringValueFilterValuesChecked']) > 0
+SELECT log_comment,
+    sum(ProfileEvents['StringValueFilterValuesChecked']) > 0,
+    sum(ProfileEvents['StringValueFilterValuesReplaced']) > 0,
+    sum(ProfileEvents['StringValueFilterBytesSkipped']) > 0
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND startsWith(log_comment, '06412_regexp_')
 GROUP BY log_comment ORDER BY log_comment;

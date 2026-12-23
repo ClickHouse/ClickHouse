@@ -3,7 +3,7 @@
 -- no-fasttest: the fast-test build does not have the Parquet format.
 -- `apply_string_filters_during_scan` with regular expressions when reading Parquet: the substring that every match
 -- contains is checked while decoding the values. Every query must return the same result with the setting disabled
--- and enabled.
+-- and enabled. With the setting enabled, a recognized condition must check and replace values.
 
 -- The string filters are not applied when the read columns may be written to the columns cache (randomized in tests).
 -- With parallel replicas another replica may do the read, and its `ProfileEvents` never reach this query's `query_log` row.
@@ -30,7 +30,10 @@ SELECT 'notEmpty extractAllGroupsHorizontal', count(), sum(length(s)) FROM file(
 SELECT 'notEmpty extractAllGroupsHorizontal', count(), sum(length(s)) FROM file(currentDatabase() || '_06413.parquet', Parquet) PREWHERE notEmpty(extractAllGroupsHorizontal(s, 'needle([0-9]+)')) SETTINGS apply_string_filters_during_scan = 1, log_comment = '06413_regexp_not_applied_not_empty_extract_all_groups_horizontal';
 
 SYSTEM FLUSH LOGS query_log;
-SELECT log_comment, sum(ProfileEvents['StringValueFilterValuesChecked']) > 0
+SELECT log_comment,
+    sum(ProfileEvents['StringValueFilterValuesChecked']) > 0,
+    sum(ProfileEvents['StringValueFilterValuesReplaced']) > 0,
+    sum(ProfileEvents['StringValueFilterBytesSkipped']) > 0
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND startsWith(log_comment, '06413_regexp_')
 GROUP BY log_comment ORDER BY log_comment;
