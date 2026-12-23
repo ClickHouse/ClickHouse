@@ -32,7 +32,7 @@
 #include <Common/tests/gtest_global_context.h>
 #include <Common/tests/gtest_global_register.h>
 #include <Core/Block.h>
-#include <Core/DistributedPlanFormats.h>
+#include <Core/DistributedExecutionFormats.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeString.h>
@@ -217,13 +217,13 @@ QueryPipeline makeSendingPipeline(
     builder.addSimpleTransform([&](const SharedHeader & stream_header)
     {
         return std::make_shared<StreamingExchangeSerializingTransform>(
-            stream_header, codec, DBMS_DISTRIBUTED_PLAN_FORMATS, max_held_state_packet_bytes,
+            stream_header, codec, DistributedExecutionFormatsVersion{}, max_held_state_packet_bytes,
             StreamingExchangeProtocol::DEFAULT_MAX_DATA_PACKET_BODY_BYTES, advisory, packet_target_bytes);
     });
     builder.resize(1);
     builder.setSinks([&](const SharedHeader & stream_header, Pipe::StreamType)
     {
-        return std::make_shared<StreamingExchangeSink>(stream_header, connection, "stream", DBMS_DISTRIBUTED_PLAN_FORMATS, advisory);
+        return std::make_shared<StreamingExchangeSink>(stream_header, connection, "stream", DistributedExecutionFormatsVersion{}, advisory);
     });
     return QueryPipelineBuilder::getPipeline(std::move(builder));
 }
@@ -251,7 +251,7 @@ QueryPipeline makeReceivingPipeline(
         "127.0.0.1",
         port,
         /*cancellation_=*/ nullptr,
-        DBMS_DISTRIBUTED_PLAN_FORMATS,
+        DistributedExecutionFormatsVersion{},
         /*auth_token_=*/ String{},
         source_hands_packets,
         advisory);
@@ -261,7 +261,7 @@ QueryPipeline makeReceivingPipeline(
     if (source_hands_packets)
         builder.addSimpleTransform([&](const SharedHeader &)
         {
-            return std::make_shared<StreamingExchangeDeserializingTransform>(header, "exchange", DBMS_DISTRIBUTED_PLAN_FORMATS);
+            return std::make_shared<StreamingExchangeDeserializingTransform>(header, "exchange", DistributedExecutionFormatsVersion{});
         });
     if (limit_rows)
         builder.addTransform(std::make_shared<LimitTransform>(header, *limit_rows, /*offset_=*/ 0));
@@ -552,11 +552,11 @@ TEST(StreamingExchangeTransport, EmptyChunkIsDataOnAColumnlessStream)
         QueryPipelineBuilder builder;
         builder.init(Pipe(std::make_shared<SourceFromChunks>(header, std::move(chunks))));
         builder.addSimpleTransform([](const SharedHeader & stream_header) { return std::make_shared<EmptyOneRowChunks>(stream_header); });
-        builder.addSimpleTransform([](const SharedHeader & stream_header) { return std::make_shared<StreamingExchangeSerializingTransform>(stream_header, CompressionCodecFactory::instance().getDefaultCodec(), DBMS_DISTRIBUTED_PLAN_FORMATS, /*max_held_state_packet_bytes_=*/ 0); });
+        builder.addSimpleTransform([](const SharedHeader & stream_header) { return std::make_shared<StreamingExchangeSerializingTransform>(stream_header, CompressionCodecFactory::instance().getDefaultCodec(), DistributedExecutionFormatsVersion{}, /*max_held_state_packet_bytes_=*/ 0); });
         auto future_connection = exchange.connections->getConnection("query", "stream");
         builder.setSinks([&](const SharedHeader & stream_header, Pipe::StreamType)
         {
-            return std::make_shared<StreamingExchangeSink>(stream_header, future_connection, "stream", DBMS_DISTRIBUTED_PLAN_FORMATS, /*advisory*/ false);
+            return std::make_shared<StreamingExchangeSink>(stream_header, future_connection, "stream", DistributedExecutionFormatsVersion{}, /*advisory*/ false);
         });
         auto sending = QueryPipelineBuilder::getPipeline(std::move(builder));
 
@@ -598,11 +598,11 @@ TEST(StreamingExchangeTransport, SenderStallsAtThePendingCapAndResumes)
 
     QueryPipelineBuilder builder;
     builder.init(Pipe(std::make_shared<SourceFromChunks>(header, std::move(input))));
-    builder.addSimpleTransform([](const SharedHeader & stream_header) { return std::make_shared<StreamingExchangeSerializingTransform>(stream_header, CompressionCodecFactory::instance().getDefaultCodec(), DBMS_DISTRIBUTED_PLAN_FORMATS, /*max_held_state_packet_bytes_=*/ 0); });
+    builder.addSimpleTransform([](const SharedHeader & stream_header) { return std::make_shared<StreamingExchangeSerializingTransform>(stream_header, CompressionCodecFactory::instance().getDefaultCodec(), DistributedExecutionFormatsVersion{}, /*max_held_state_packet_bytes_=*/ 0); });
     auto future_connection = exchange.connections->getConnection("query", "stream");
     builder.setSinks([&](const SharedHeader & stream_header, Pipe::StreamType)
     {
-        return std::make_shared<StreamingExchangeSink>(stream_header, future_connection, "stream", DBMS_DISTRIBUTED_PLAN_FORMATS, /*advisory*/ false);
+        return std::make_shared<StreamingExchangeSink>(stream_header, future_connection, "stream", DistributedExecutionFormatsVersion{}, /*advisory*/ false);
     });
     auto sending = QueryPipelineBuilder::getPipeline(std::move(builder));
 
@@ -694,7 +694,7 @@ TEST(StreamingExchangeTransport, SinkSurvivesALostPeerOnlyWhenAdvisory)
         Poco::Net::StreamSocket peer_socket;
         peer_socket.connect(listener.address());
         auto connection = std::make_shared<FutureConnection>();
-        connection->setSocket(listener.acceptConnection(), DBMS_DISTRIBUTED_PLAN_FORMATS.exchange_protocol_version);
+        connection->setSocket(listener.acceptConnection(), DistributedExecutionFormatsVersion{}.exchangeProtocolVersion());
 
         /// The peer reads a little and disconnects without `NoMoreDataNeeded`, as a task torn down
         /// in the middle of the delivery does.
@@ -737,7 +737,7 @@ TEST(StreamingExchangeTransport, AdvisorySinkCountsNoErrorWhenThePeerClosesFirst
         Poco::Net::StreamSocket peer_socket;
         peer_socket.connect(listener.address());
         auto connection = std::make_shared<FutureConnection>();
-        connection->setSocket(listener.acceptConnection(), DBMS_DISTRIBUTED_PLAN_FORMATS.exchange_protocol_version);
+        connection->setSocket(listener.acceptConnection(), DistributedExecutionFormatsVersion{}.exchangeProtocolVersion());
         peer_socket.shutdown();
         peer_socket.close();
 
@@ -824,7 +824,7 @@ ExchangeLookupPtr makeLookup(ExchangeConnectionsPtr connections, const ExchangeS
         /*cancellation=*/ nullptr,
         /*auth_token=*/ String{},
         CompressionCodecFactory::instance().getDefaultCodec(),
-        DBMS_DISTRIBUTED_PLAN_FORMATS,
+        DistributedExecutionFormatsVersion{},
         StreamingExchangeProtocol::DEFAULT_MAX_DATA_PACKET_BODY_BYTES,
         /*max_held_state_packet_bytes=*/ 0);
 }
@@ -895,8 +895,8 @@ TEST(StreamingExchangeTransport, SourceRejectsMalformedPackets)
             WriteBufferFromOwnString packets;
             const auto header = makeHeader();
             const size_t first = StreamingExchangeProtocol::writeDataPacket(
-                makeChunk(0, 3), header, packets, CompressionCodecFactory::instance().getDefaultCodec(), DBMS_DISTRIBUTED_PLAN_FORMATS);
-            const size_t marker = StreamingExchangeProtocol::writeEndOfStreamPacket(packets, DBMS_DISTRIBUTED_PLAN_FORMATS);
+                makeChunk(0, 3), header, packets, CompressionCodecFactory::instance().getDefaultCodec(), DistributedExecutionFormatsVersion{});
+            const size_t marker = StreamingExchangeProtocol::writeEndOfStreamPacket(packets, DistributedExecutionFormatsVersion{});
             packets.finalize();
             std::string bytes = packets.str();
             StreamingExchangeProtocol::finishDataPacket(bytes.data() + first, marker - first);
@@ -978,7 +978,7 @@ SerializedOutput serializeChunks(const SharedHeader & header, Chunks chunks, siz
     builder.addSimpleTransform([&](const SharedHeader & stream_header)
     {
         return std::make_shared<StreamingExchangeSerializingTransform>(
-            stream_header, CompressionCodecFactory::instance().getDefaultCodec(), DBMS_DISTRIBUTED_PLAN_FORMATS,
+            stream_header, CompressionCodecFactory::instance().getDefaultCodec(), DistributedExecutionFormatsVersion{},
             max_held_state_packet_bytes);
     });
     std::shared_ptr<CollectingSink> sink;
@@ -1213,12 +1213,12 @@ TEST(StreamingExchangeTransport, OnlyTheEmptyEndOfStreamMarkerIsAccepted)
     };
     auto prefix_of = [](const String & body)
     {
-        return StreamingExchangeProtocol::readDataPacketPrefix(body.data(), body.size(), "test stream", DBMS_DISTRIBUTED_PLAN_FORMATS);
+        return StreamingExchangeProtocol::readDataPacketPrefix(body.data(), body.size(), "test stream", DistributedExecutionFormatsVersion{});
     };
     auto packet_of = [](const String & body)
     {
         ReadBufferFromMemory in(body.data(), body.size());
-        return StreamingExchangeProtocol::readDataPacketBody(in, Block{}, "test stream", DBMS_DISTRIBUTED_PLAN_FORMATS);
+        return StreamingExchangeProtocol::readDataPacketBody(in, Block{}, "test stream", DistributedExecutionFormatsVersion{});
     };
     auto expect_rejected = [](auto && read, const char * what, const char * reader)
     {
@@ -1429,7 +1429,7 @@ std::vector<SocketBufferOptions> exchangeSocketBuffers()
     builder.addSimpleTransform([](const SharedHeader & stream_header)
     {
         return std::make_shared<StreamingExchangeSerializingTransform>(
-            stream_header, CompressionCodecFactory::instance().getDefaultCodec(), DBMS_DISTRIBUTED_PLAN_FORMATS, /*max_held_state_packet_bytes_=*/ 0);
+            stream_header, CompressionCodecFactory::instance().getDefaultCodec(), DistributedExecutionFormatsVersion{}, /*max_held_state_packet_bytes_=*/ 0);
     });
     if (!hold)
     {
@@ -1440,7 +1440,7 @@ std::vector<SocketBufferOptions> exchangeSocketBuffers()
     auto future_connection = exchange.connections->getConnection("query", "stream");
     builder.setSinks([&](const SharedHeader & stream_header, Pipe::StreamType)
     {
-        return std::make_shared<StreamingExchangeSink>(stream_header, future_connection, "stream", DBMS_DISTRIBUTED_PLAN_FORMATS, /*advisory*/ false);
+        return std::make_shared<StreamingExchangeSink>(stream_header, future_connection, "stream", DistributedExecutionFormatsVersion{}, /*advisory*/ false);
     });
     auto sending = QueryPipelineBuilder::getPipeline(std::move(builder));
     auto receiving = makeReceivingPipeline(
@@ -1648,7 +1648,7 @@ Chunk makePartialChunk(size_t keys)
     filter.boundExactSetByKeyBytes();
     filter.insert(makeChunk(0, keys).getColumns().front());
     WriteBufferFromOwnString out;
-    filter.serialize(out, DBMS_DISTRIBUTED_PLAN_FORMATS.native_revision);
+    filter.serialize(out, DistributedExecutionFormatsVersion{}.nativeRevision());
     auto column = ColumnString::create();
     column->insertData(out.str().data(), out.str().size());
     return Chunk(Columns{std::move(column)}, 1);
@@ -1944,7 +1944,7 @@ TEST(StreamingExchangeTransport, SinkRefusesAConsumerOfAnotherProtocolVersion)
     MainThreadStatus::getInstance();
     (void)std::signal(SIGPIPE, SIG_IGN);
 
-    for (const UInt64 consumer_version : {DBMS_DISTRIBUTED_PLAN_FORMATS.exchange_protocol_version - 1, DBMS_DISTRIBUTED_PLAN_FORMATS.exchange_protocol_version})
+    for (const UInt64 consumer_version : {DistributedExecutionFormatsVersion{}.exchangeProtocolVersion() - 1, DistributedExecutionFormatsVersion{}.exchangeProtocolVersion()})
     {
         SCOPED_TRACE(fmt::format("consumer_version={}", consumer_version));
 
@@ -1959,7 +1959,7 @@ TEST(StreamingExchangeTransport, SinkRefusesAConsumerOfAnotherProtocolVersion)
         auto sending = makeSendingPipeline(makeHeader(), std::move(chunks_per_stream_list), connection);
         const auto code = run(sending, 1);
 
-        if (consumer_version == DBMS_DISTRIBUTED_PLAN_FORMATS.exchange_protocol_version)
+        if (consumer_version == DistributedExecutionFormatsVersion{}.exchangeProtocolVersion())
             EXPECT_EQ(code, std::nullopt);
         else
             EXPECT_EQ(code, ErrorCodes::PROTOCOL_VERSION_MISMATCH);

@@ -9,7 +9,7 @@
 #include <algorithm>
 #include <Columns/ColumnConst.h>
 #include <Core/Block.h>
-#include <Core/DistributedPlanFormats.h>
+#include <Core/DistributedExecutionFormats.h>
 #include <Core/Settings.h>
 #include <DataTypes/getLeastSupertype.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
@@ -1643,8 +1643,8 @@ DistributedQueryPlan makeDistributedPlan(QueryPlan::Nodes /*nodes*/, QueryPlan::
     size_t exchange_id = 0;
 
     DistributedQueryPlan distributed_plan;
-    distributed_plan.formats_version = resolveDistributedPlanFormatsVersion(optimization_settings.distributed_plan_formats_version);
-    const DistributedPlanFormats formats = getDistributedPlanFormats(distributed_plan.formats_version);
+    distributed_plan.formats_version = resolveDistributedExecutionFormatsVersion(optimization_settings.distributed_execution_formats_version);
+    const DistributedExecutionFormatsVersion formats = getDistributedExecutionFormats(distributed_plan.formats_version);
     DistributedQueryTask main_task;
 
     QueryPlan plan_fragment;

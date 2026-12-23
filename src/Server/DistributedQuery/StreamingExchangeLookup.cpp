@@ -75,7 +75,7 @@ public:
         DistributedQueryCancellationPtr cancellation_,
         const String & auth_token_,
         CompressionCodecPtr codec_,
-        const DistributedPlanFormats & formats_,
+        const DistributedExecutionFormatsVersion & formats_,
         UInt64 max_packet_body_bytes_,
         size_t max_held_state_packet_bytes_)
         : query_id(query_id_)
@@ -139,7 +139,7 @@ private:
     const DistributedQueryCancellationPtr cancellation;
     const String auth_token;
     const CompressionCodecPtr codec;
-    const DistributedPlanFormats formats;
+    const DistributedExecutionFormatsVersion formats;
     const UInt64 max_packet_body_bytes;
     const size_t max_held_state_packet_bytes;
 };
@@ -151,7 +151,7 @@ ExchangeLookupPtr createStreamingExchangeLookup(
     DistributedQueryCancellationPtr cancellation,
     const String & auth_token,
     CompressionCodecPtr codec,
-    const DistributedPlanFormats & formats,
+    const DistributedExecutionFormatsVersion & formats,
     UInt64 max_packet_body_bytes,
     size_t max_held_state_packet_bytes)
 {

@@ -1,7 +1,7 @@
 #pragma once
 
 #include <Columns/ColumnString.h>
-#include <Core/DistributedPlanFormats.h>
+#include <Core/DistributedExecutionFormats.h>
 #include <Formats/NativeWriterTypeCache.h>
 #include <Processors/IInflatingTransform.h>
 #include <Server/DistributedQuery/StreamingExchangeProtocol.h>
@@ -47,7 +47,7 @@ public:
     StreamingExchangeSerializingTransform(
         SharedHeader input_header,
         CompressionCodecPtr codec_,
-        const DistributedPlanFormats & formats_,
+        const DistributedExecutionFormatsVersion & formats_,
         size_t max_held_state_packet_bytes_,
         size_t max_packet_body_bytes_ = StreamingExchangeProtocol::DEFAULT_MAX_DATA_PACKET_BODY_BYTES,
         bool advisory_ = false,
@@ -101,7 +101,7 @@ private:
     bool hasReadyPackets() const { return !released_packets.empty() || !single_packet.empty(); }
 
     const CompressionCodecPtr codec;
-    const DistributedPlanFormats formats;
+    const DistributedExecutionFormatsVersion formats;
     const size_t max_held_state_packet_bytes;
     const size_t max_packet_body_bytes;
     const bool advisory;

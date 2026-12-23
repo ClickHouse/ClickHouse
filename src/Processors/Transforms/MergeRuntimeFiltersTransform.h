@@ -72,7 +72,7 @@ private:
     const DataTypePtr filter_column_target_type;
     const RuntimeFilterGeometry geometry;
     RuntimeFilterLookupPtr filter_lookup;
-    /// The revision of the exact sets in the states it reads and sends (see `DistributedPlanFormats`).
+    /// The revision of the exact sets in the states it reads and sends (see `DistributedExecutionFormatsVersion`).
     const UInt64 native_revision;
     /// How many destination streams the forwarded union feeds (after the CopyTransform outside);
     /// used only for the sent-state counters.

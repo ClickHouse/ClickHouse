@@ -12,7 +12,7 @@
 #include <Common/logger_useful.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <QueryPipeline/DistributedPlanExecutor.h>
-#include <Core/DistributedPlanFormats.h>
+#include <Core/DistributedExecutionFormats.h>
 #include <Core/ProtocolDefines.h>
 #include <unordered_set>
 
@@ -430,7 +430,7 @@ void StatelessWorkerEndpoint::processQuery(const String &, const HTMLForm & para
     const UInt64 initiator_formats_version = params.has("formats_version")
         ? parse<UInt64>(params.get("formats_version"))
         : STATELESS_WORKER_FORMATS_VERSION_OF_INITIATOR_WITHOUT_ONE;
-    getDistributedPlanFormats(initiator_formats_version);
+    getDistributedExecutionFormats(initiator_formats_version);
 
     if (operation == "open_query")
     {

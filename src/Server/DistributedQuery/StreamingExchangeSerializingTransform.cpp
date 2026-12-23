@@ -108,7 +108,7 @@ bool hasStateColumns(const Block & header)
 StreamingExchangeSerializingTransform::StreamingExchangeSerializingTransform(
     SharedHeader input_header,
     CompressionCodecPtr codec_,
-    const DistributedPlanFormats & formats_,
+    const DistributedExecutionFormatsVersion & formats_,
     size_t max_held_state_packet_bytes_,
     size_t max_packet_body_bytes_,
     bool advisory_,

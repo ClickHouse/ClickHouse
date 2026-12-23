@@ -1,6 +1,6 @@
 #include <gtest/gtest.h>
 
-#include <Core/DistributedPlanFormats.h>
+#include <Core/DistributedExecutionFormats.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnsCommon.h>
@@ -1238,7 +1238,7 @@ TEST(RuntimeFilterLookup, OnlyAFilterThatIsNotTransportedUsesTheSplitBlockLayout
     EXPECT_EQ(transported_description.kind, RuntimeFilterKind::BloomFilter);
     EXPECT_EQ(transported_description.bytes, 1000);
     WriteBufferFromOwnString out;
-    EXPECT_NO_THROW(transported.serialize(out, DBMS_DISTRIBUTED_PLAN_FORMATS.native_revision));
+    EXPECT_NO_THROW(transported.serialize(out, DistributedExecutionFormatsVersion{}.nativeRevision()));
 }
 
 }

@@ -12715,7 +12715,7 @@ The largest body of one packet of the streaming exchange between the tasks of a 
 Versions without this setting accept at most the default, so use a larger value only when all servers that run the tasks of the query have this setting.
 )", EXPERIMENTAL, \
         {"27.1", 268435456, 268435456, "New setting for the largest packet of the streaming exchange of a distributed query plan; it was a fixed limit before."}) \
-    DECLARE(UInt64, distributed_plan_formats_version, 0, R"(
+    DECLARE(UInt64, distributed_execution_formats_version, 0, R"(
 The version of the formats of the data that the tasks of a distributed query plan exchange: the `Native` revision of the exchanged blocks, of their temporary files and of runtime filter sets, and the version of the marks of the read buckets. The initiator sends the version with every task, and its workers write and read the data in its formats.
 
 Possible values:

@@ -15,10 +15,10 @@ namespace DB
 ///   `DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_<name>` below. A change to the bytes a step writes in
 ///   `IQueryPlanStep::serialize` is a new version of the step, with its gate as `since_plan_version`
 ///   (see `QueryPlanStepRegistry::StepVersions`).
-/// - The data of the tasks follows the formats version that the initiator sends with every task (`DistributedPlanFormats.h`):
+/// - The data of the tasks follows the formats version that the initiator sends with every task (`DistributedExecutionFormats.h`):
 ///   the `Native` revision and the version of the read-bucket marks. A change of a format is a new formats version,
 ///   allocated on master. Its entry never changes, and a version backported to a release branch goes to every newer
-///   release branch too. Setting `distributed_plan_formats_version` to an older version turns the formats back.
+///   release branch too. Setting `distributed_execution_formats_version` to an older version turns the formats back.
 /// - The workers of a query run one version, so a hash that they rely on (the row split between workers in
 ///   `ScatterByPartitionTransform`, the two-level aggregation bucket, the hash of a runtime filter Bloom filter) may change
 ///   between releases, but never on a release branch.

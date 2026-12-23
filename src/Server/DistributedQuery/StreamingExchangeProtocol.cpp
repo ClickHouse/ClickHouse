@@ -7,7 +7,7 @@
 #include <Compression/CompressedReadBuffer.h>
 #include <Compression/CompressedWriteBuffer.h>
 #include <Core/Block.h>
-#include <Core/DistributedPlanFormats.h>
+#include <Core/DistributedExecutionFormats.h>
 #include <Core/ProtocolDefines.h>
 #include <DataTypes/DataTypeString.h>
 #include <Formats/FormatSettings.h>
@@ -49,9 +49,9 @@ namespace ErrorCodes
 /// Every formats version stays reachable, so the exchange protocol of each must be one this server speaks.
 static consteval bool exchangeProtocolVersionsAreSupported()
 {
-    for (size_t version = 1; version < std::size(DISTRIBUTED_PLAN_FORMATS_BY_VERSION); ++version)
+    for (UInt64 version = DistributedExecutionFormatsVersion::min; version <= DistributedExecutionFormatsVersion::max; ++version)
     {
-        const UInt64 protocol_version = DISTRIBUTED_PLAN_FORMATS_BY_VERSION[version].exchange_protocol_version;
+        const UInt64 protocol_version = DistributedExecutionFormatsVersion(version).exchangeProtocolVersion();
         if (protocol_version < StreamingExchangeProtocol::MIN_SUPPORTED_PROTOCOL_VERSION || protocol_version > StreamingExchangeProtocol::PROTOCOL_VERSION)
             return false;
     }
@@ -121,9 +121,9 @@ namespace
 
 size_t writeDataPacket(
     const Chunk & chunk, const SharedHeader & header, WriteBuffer & out, const CompressionCodecPtr & codec,
-    const DistributedPlanFormats & formats, NativeWriterTypeCache * type_cache)
+    const DistributedExecutionFormatsVersion & formats, NativeWriterTypeCache * type_cache)
 {
-    checkProtocolVersion(formats.exchange_protocol_version);
+    checkProtocolVersion(formats.exchangeProtocolVersion());
     Stopwatch watch;
     const size_t packet_offset = out.count();
     PacketHeader packet_header{.packet_type = PacketType::Data, .bytes_size = 0};
@@ -154,7 +154,7 @@ size_t writeDataPacket(
             out, codec, DBMS_DEFAULT_BUFFER_SIZE, /*use_adaptive_buffer_size_=*/ true, initial_buffer_size);
         try
         {
-            NativeWriter writer(compressed_buf, formats.native_revision, header, /*format_settings_=*/ std::nullopt,
+            NativeWriter writer(compressed_buf, formats.nativeRevision(), header, /*format_settings_=*/ std::nullopt,
                 /*remove_low_cardinality_=*/ false, /*index_=*/ nullptr, /*initial_size_of_file_=*/ 0, type_cache);
             Block block = header->cloneWithColumns(chunk.getColumns());
             /// Carry the remaining aggregation metadata in block.info, the same way partial-aggregation
@@ -181,9 +181,9 @@ size_t writeDataPacket(
     return packet_offset;
 }
 
-size_t writeEndOfStreamPacket(WriteBuffer & out, const DistributedPlanFormats & formats)
+size_t writeEndOfStreamPacket(WriteBuffer & out, const DistributedExecutionFormatsVersion & formats)
 {
-    checkProtocolVersion(formats.exchange_protocol_version);
+    checkProtocolVersion(formats.exchangeProtocolVersion());
     /// The body is three one-byte varints: the end-of-stream flag, no rows, no columns.
     constexpr UInt64 body_bytes = 3;
     const size_t packet_offset = out.count();
@@ -213,9 +213,9 @@ const SharedHeader & packetStreamHeader()
 }
 
 DataPacketPrefix readDataPacketPrefix(
-    const char * body, size_t body_size, const String & stream_name, const DistributedPlanFormats & formats)
+    const char * body, size_t body_size, const String & stream_name, const DistributedExecutionFormatsVersion & formats)
 {
-    checkProtocolVersion(formats.exchange_protocol_version);
+    checkProtocolVersion(formats.exchangeProtocolVersion());
     ReadBufferFromMemory in(body, body_size);
     UInt64 flags = 0;
     readVarUInt(flags, in);
@@ -238,10 +238,10 @@ DataPacketPrefix readDataPacketPrefix(
 }
 
 DataPacket readDataPacketBody(
-    ReadBuffer & body, const Block & header, const String & stream_name, const DistributedPlanFormats & formats,
+    ReadBuffer & body, const Block & header, const String & stream_name, const DistributedExecutionFormatsVersion & formats,
     NativeReaderTypeCache * type_cache)
 {
-    checkProtocolVersion(formats.exchange_protocol_version);
+    checkProtocolVersion(formats.exchangeProtocolVersion());
     UInt64 flags = 0;
     readVarUInt(flags, body);
     const bool end_of_stream = flags & 1;
@@ -277,7 +277,7 @@ DataPacket readDataPacketBody(
         CompressedReadBuffer compressed_buf(body);
         /// The packet is received from another server, which compresses it with a general codec, see `streamingExchangeCompressionCodec`.
         compressed_buf.refuseGatedCodecs();
-        NativeReader reader(compressed_buf, header, formats.native_revision, /*format_settings_=*/ std::nullopt,
+        NativeReader reader(compressed_buf, header, formats.nativeRevision(), /*format_settings_=*/ std::nullopt,
             /*block_missing_values_=*/ nullptr, type_cache);
         Block block = reader.read();
         ProfileEvents::increment(ProfileEvents::StreamingExchangeDeserializeMicroseconds, watch.elapsedMicroseconds());

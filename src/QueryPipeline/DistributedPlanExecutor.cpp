@@ -46,7 +46,7 @@
 #include <Processors/Sources/NativeCompressedSource.h>
 #include <Planner/Utils.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/ObjectStorageFactory.h>
-#include <Core/DistributedPlanFormats.h>
+#include <Core/DistributedExecutionFormats.h>
 #include <Core/ProtocolDefines.h>
 #include <Common/ClickHouseVersion.h>
 #include <Common/config_version.h>
@@ -726,7 +726,7 @@ ExchangeLookupPtr createExchangeLookup(
     const ExchangeDescriptions & exchanges_,
     const ExchangeStreamSources & exchange_stream_sources,
     TemporaryFileLookupPtr temporary_files_,
-    const DistributedPlanFormats & formats,
+    const DistributedExecutionFormatsVersion & formats,
     ContextPtr context,
     bool execute_locally,
     DistributedQueryCancellationPtr cancellation)
@@ -737,7 +737,7 @@ ExchangeLookupPtr createExchangeLookup(
         return std::make_shared<ExchangeViaChunks>(query_id);
     }
 
-    auto persisted_exchanges = std::make_shared<ExchangeViaTemporaryFiles>(temporary_files_, formats.native_revision);
+    auto persisted_exchanges = std::make_shared<ExchangeViaTemporaryFiles>(temporary_files_, formats.nativeRevision());
 
     bool has_streaming_exchange = false;
     for (const auto & [exchange_id, exchange] : exchanges_)
@@ -817,9 +817,9 @@ static UInt64 readQueryPlanVersion(const String & serialized_query_plan)
 static UInt64 getTaskFormatsVersion(const DistributedQueryTaskDescription & task_description)
 {
     for (const auto & change : task_description.settings_changes)
-        if (change.name == "distributed_plan_formats_version")
+        if (change.name == "distributed_execution_formats_version")
             return change.value.safeGet<UInt64>();
-    return distributedPlanFormatsVersionOfPlanVersion(readQueryPlanVersion(*task_description.serialized_query_plan));
+    return distributedExecutionFormatsVersionOfPlanVersion(readQueryPlanVersion(*task_description.serialized_query_plan));
 }
 
 static QueryPlan deserializeQueryPlan(const String & serialized_query_plan, ContextPtr context)
@@ -984,14 +984,14 @@ void doExecuteTask(const DistributedQueryTaskDescription & task_description, Obj
     pipeline_settings.parameter_lookup = std::make_shared<TaskParameters>(task.parameters);
     const UInt64 formats_version = getTaskFormatsVersion(task_description);
     LOG_DEBUG(logger, "Task '{}' reads and writes the exchanged data in formats version {}", task.task_id, formats_version);
-    pipeline_settings.distributed_plan_formats = getDistributedPlanFormats(formats_version);
+    pipeline_settings.distributed_execution_formats = getDistributedExecutionFormats(formats_version);
     pipeline_settings.worker_payloads = task_description.worker_payloads;
     pipeline_settings.exchange_lookup = createExchangeLookup(
         distributed_query_id,
         task_description.exchanges,
         task_description.exchange_stream_sources,
         temporary_files,
-        pipeline_settings.distributed_plan_formats,
+        pipeline_settings.distributed_execution_formats,
         context,
         execute_locally,
         /*cancellation=*/ nullptr);
@@ -1059,7 +1059,7 @@ void doExecuteTask(const DistributedQueryTaskDescription & task_description, Obj
             descriptor.key_column_type,
             descriptor.geometry,
             context->getRuntimeFilterLookup(),
-            pipeline_settings.distributed_plan_formats.native_revision);
+            pipeline_settings.distributed_execution_formats.nativeRevision());
         if (context->getSettingsRef()[Setting::enable_join_runtime_filters_index_analysis])
             merge->enableIndexAnalysis();
         partials.addTransform(std::move(merge));
@@ -1210,8 +1210,8 @@ static SettingsChanges getTaskSettingsChanges(const ContextPtr & context, UInt64
     }
 
     /// Every task carries the formats version, so the workers write and read the data in the initiator's formats.
-    std::erase_if(changes, [](const SettingChange & change) { return change.name == "distributed_plan_formats_version"; });
-    changes.emplace_back("distributed_plan_formats_version", formats_version);
+    std::erase_if(changes, [](const SettingChange & change) { return change.name == "distributed_execution_formats_version"; });
+    changes.emplace_back("distributed_execution_formats_version", formats_version);
     return changes;
 }
 
@@ -1346,7 +1346,7 @@ protected:
         task_description.serialized_query_plan = std::make_shared<const String>(serializeQueryPlan(stage.query_plan_fragment, context));
         task_description.exchanges = distributed_query_plan.exchange_descriptions; /// TODO: add only exchanges for this stage
         /// The tasks take the formats of their data from the task, as on a worker.
-        task_description.settings_changes = {SettingChange("distributed_plan_formats_version", distributed_query_plan.formats_version)};
+        task_description.settings_changes = {SettingChange("distributed_execution_formats_version", distributed_query_plan.formats_version)};
 
         /// All tasks run in this process, as on one worker, so they share one set of payloads.
         if (!stage.worker_payload_builders.empty())

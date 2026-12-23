@@ -33,7 +33,7 @@ ExchangeLookupPtr createStreamingExchangeLookup(
     const String & auth_token,
     CompressionCodecPtr codec,
     /// The formats of all its streams.
-    const DistributedPlanFormats & formats,
+    const DistributedExecutionFormatsVersion & formats,
     /// See `distributed_plan_exchange_max_packet_bytes`.
     UInt64 max_packet_body_bytes,
     /// See the `distributed_plan_exchange_max_held_state_packet_bytes` setting.

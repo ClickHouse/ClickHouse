@@ -2,7 +2,7 @@
 -- no-fasttest: needs the stateless worker endpoint of the test configuration.
 
 -- Every task of a distributed plan carries the formats version of its data: the newest one by default, or the one of
--- `distributed_plan_formats_version`. An unknown version fails the query. Tasks that run in the initiator
+-- `distributed_execution_formats_version`. An unknown version fails the query. Tasks that run in the initiator
 -- (`distributed_plan_execute_locally`) take it from the task too.
 
 CREATE TABLE t (k UInt64) ENGINE = MergeTree ORDER BY k;
@@ -14,9 +14,9 @@ SET make_distributed_plan = 1, enable_parallel_replicas = 0, automatic_parallel_
 SET ast_fuzzer_runs = 0;
 
 SELECT sum(k) FROM t SETTINGS log_comment = '06057_default';
-SELECT sum(k) FROM t SETTINGS distributed_plan_formats_version = 1, log_comment = '06057_version_1';
-SELECT sum(k) FROM t SETTINGS distributed_plan_formats_version = 1000; -- { serverError BAD_ARGUMENTS }
-SELECT sum(k) FROM t SETTINGS distributed_plan_execute_locally = 1, distributed_plan_formats_version = 1, log_comment = '06057_local_version_1';
+SELECT sum(k) FROM t SETTINGS distributed_execution_formats_version = 1, log_comment = '06057_version_1';
+SELECT sum(k) FROM t SETTINGS distributed_execution_formats_version = 1000; -- { serverError BAD_ARGUMENTS }
+SELECT sum(k) FROM t SETTINGS distributed_plan_execute_locally = 1, distributed_execution_formats_version = 1, log_comment = '06057_local_version_1';
 
 SYSTEM FLUSH LOGS query_log, text_log;
 -- Read `system.query_log` locally: a merge of it can remove a part that the coordinator gave to a worker.
@@ -27,7 +27,7 @@ SELECT '-- version_1: the tasks ran and carry version 1.';
 SELECT
     q.log_comment,
     count() > 0 AS tasks_ran,
-    arrayStringConcat(groupUniqArray(f.Settings['distributed_plan_formats_version']), ',') AS sent_version
+    arrayStringConcat(groupUniqArray(f.Settings['distributed_execution_formats_version']), ',') AS sent_version
 FROM
 (
     SELECT log_comment, argMax(query_id, event_time_microseconds) AS initiator_id

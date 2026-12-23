@@ -9,7 +9,7 @@
 #include <IO/ReadBufferFromPocoSocket.h>
 #include <Processors/ISource.h>
 #include <Columns/ColumnString.h>
-#include <Core/DistributedPlanFormats.h>
+#include <Core/DistributedExecutionFormats.h>
 #include <Server/DistributedQuery/StreamingExchangeProtocol.h>
 #include <Poco/Net/StreamSocket.h>
 #include <IO/ReadBufferFromMemory.h>
@@ -46,7 +46,7 @@ public:
         String host_,
         UInt16 port_,
         DistributedQueryCancellationPtr cancellation_,
-        const DistributedPlanFormats & formats_,
+        const DistributedExecutionFormatsVersion & formats_,
         String auth_token_ = {},
         bool output_is_serialized_ = false,
         bool advisory_ = false,
@@ -111,8 +111,8 @@ private:
 
     const bool output_is_serialized;
     const bool advisory;
-    /// The revision of the blocks it reads and the protocol version it speaks (see `DistributedPlanFormats`).
-    const DistributedPlanFormats formats;
+    /// The revision of the blocks it reads and the protocol version it speaks (see `DistributedExecutionFormatsVersion`).
+    const DistributedExecutionFormatsVersion formats;
     const UInt64 max_packet_body_bytes;
     const String host;
     const UInt16 port;
