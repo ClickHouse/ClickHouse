@@ -747,7 +747,8 @@ private:
                 result_metadata->getColumns(),
                 local_context,
                 insert_null_as_default,
-                inner_share_nested_offsets);
+                inner_share_nested_offsets,
+                /*nested_sizes_from_defaults=*/ true);
 
             auto extracting_subcolumns_dag = createSubcolumnsExtractionActions(
                 Block(to_convert),
@@ -2118,7 +2119,8 @@ Chain InsertDependenciesBuilder::createPreSink(const StorageIDMaybeEmpty & view_
         inner_metadata->getColumns(),
         insert_context,
         insert_null_as_default,
-        inner_share_nested_offsets);
+        inner_share_nested_offsets,
+        /*nested_sizes_from_defaults=*/ true);
 
     auto extracting_subcolumns_dag = createSubcolumnsExtractionActions(
         Block(to_convert),

@@ -39,7 +39,7 @@ QueryTreeNodePtr resolveMissingDefaults(
 
 /// Create actions which adds missing defaults to block according to required_columns using columns description
 /// or substitute NULL into DEFAULT value in case of INSERT SELECT query (null_as_default) if according setting is 1.
-/// With `share_nested_offsets`, a missing member of a `Nested` structure takes the sizes from `getNestedSizesSource`.
+/// A missing member of a `Nested` structure in `nested_sizes_sources` takes the sizes from its source.
 /// Return nullptr if no actions required.
 std::optional<ActionsDAG> evaluateMissingDefaults(
     const Block & header,
@@ -48,17 +48,18 @@ std::optional<ActionsDAG> evaluateMissingDefaults(
     ContextPtr context,
     bool save_unneeded_columns = true,
     bool null_as_default = false,
-    bool share_nested_offsets = false);
+    const NameToNameMap & nested_sizes_sources = {});
 
 /// Columns that the default of `column_name` reads: directly, through a subcolumn, or through columns absent from
 /// `available_columns`, whose defaults are inlined into the evaluation.
 NameSet getColumnsReadByDefault(
     const String & column_name, const ColumnsDescription & columns, const ColumnDefaults & column_defaults, const Block & available_columns);
 
-/// For an `Array` member `column_name` of a `Nested` structure that has no default, the member with a `DEFAULT` or
-/// `MATERIALIZED` expression whose array sizes it takes when no member of the structure is in `block`. The source must
-/// not read the missing members without a default. Empty if there is none.
-String getNestedSizesSource(const String & column_name, const ColumnsDescription & columns, const Block & block);
+/// For each `Nested` structure with no member in `block`, the member of `required_columns` with a `DEFAULT` or
+/// `MATERIALIZED` expression whose array sizes its members without a default take. The source must not read the
+/// missing members without a default. Empty if a default reads such a member by an unquoted compound name or the
+/// structure by name.
+NameToNameMap getNestedSizesSources(const Block & block, const NamesAndTypesList & required_columns, const ColumnsDescription & columns);
 
 /// Tries to convert columns in block to required_columns
 void performRequiredConversions(Block & block, const NamesAndTypesList & required_columns, ContextPtr context,
