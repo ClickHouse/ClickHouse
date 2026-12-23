@@ -251,6 +251,17 @@ def wait_for_more_reductions(seen, timeout=180):
     return sizes
 
 
+def wait_for_block_size(size, timeout=60):
+    """Reduced-size cycles once a cycle at `size` has been logged. A failure raises the level when
+    its cycle ends, but the size it halves to only reaches the log when the next cycle starts."""
+    deadline = time.monotonic() + timeout
+    sizes = reduced_block_sizes()
+    while size not in sizes and time.monotonic() < deadline:
+        time.sleep(1)
+        sizes = reduced_block_sizes()
+    return sizes
+
+
 def wait_for_delivery_at_reduced_size(after, timeout=180):
     """Row counts of the cycles that delivered rows after the first reduction. Read from the log
     because the memory is still pinned while this waits."""
@@ -688,7 +699,12 @@ def test_concurrent_failures_reduce_one_step_at_a_time(kafka_cluster):
         # Two cycles have to observe the same level for that to be visible at all, which is why the
         # fixture drives four consumers from one pinned tracker rather than one.
         reductions = reductions_event() - events_before
-        assert reductions == len(distinct), (reductions, distinct)
+        # A cycle can still fail between the reading above and the release, so the sizes are read
+        # again once a cycle has run at the size of the final level.
+        sizes = wait_for_block_size(BLOCK_SIZE >> reductions)
+        distinct = sorted(set(sizes), reverse=True)
+        expected = [BLOCK_SIZE >> i for i in range(1, reductions + 1)]
+        assert distinct == expected, (reductions, distinct)
 
 
 def test_memory_error_on_select_names_the_message(kafka_cluster):
