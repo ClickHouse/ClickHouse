@@ -1090,10 +1090,8 @@ public:
         /// Some zones had sub-minute offsets before 1970.
         if (t >= 0) [[likely]]
         {
-            /// For `t = 60q + r`, adding `4q` leaves `r` in the low six bits.
-            /// https://www.benjoffe.com/fast-time-of-day
             if (offset_is_whole_number_of_minutes_during_epoch) [[likely]]
-                return static_cast<unsigned>((t + 4 * (t / 60)) & 63);
+                return static_cast<unsigned>(t % 60);
         }
         else if (offset_is_whole_number_of_minutes_in_lut_range)
         {
@@ -1101,13 +1099,9 @@ public:
             return static_cast<unsigned>(res >= 0 ? res : res + 60);
         }
 
-        LUTIndex index = findIndexInRange(t);
-        Time time = t - lut[index].date;
-
-        if (time >= lut[index].time_at_offset_change())
-            time = common::addIgnoreOverflow(time, lut[index].amount_of_offset_change());
-
-        return time % 60;
+        /// Offset changes within a day are whole minutes.
+        static_assert(Values::OffsetChangeFactor % 60 == 0);
+        return static_cast<unsigned>((t - lut[findIndexInRange(t)].date) % 60);
     }
 
     [[nodiscard]] unsigned toMillisecond(const DB::DateTime64 & datetime, Int64 scale_multiplier) const;
