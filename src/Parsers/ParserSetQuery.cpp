@@ -186,7 +186,7 @@ static bool parseParameterValueIntoString(IParser::Pos & pos, String & value, Ex
 {
     ASTPtr node;
 
-    /// 1. Identifier, and the keyword NULL
+    /// 1. Identifier
     ParserCompoundIdentifier identifier_p;
     IParser::Pos begin = pos;
 

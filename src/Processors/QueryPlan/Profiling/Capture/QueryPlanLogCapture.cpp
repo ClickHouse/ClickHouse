@@ -151,7 +151,6 @@ bool QueryPlanLogCapture::canCapturePlan(const ContextPtr & context, const ASTPt
 
         for (const auto & [name, value] : context->getQueryParameters())
         {
-            /// The value as `{name:String}` reads it, whose escapes no longer hide a match.
             const auto as_string = tryReadQueryParameterString(name, value);
             if (!as_string)
                 return declined("a query parameter cannot be read as `String` to check it against `query_masking_rules`, and the plan could show its value");

@@ -386,8 +386,7 @@ void forEachChild(const ASTPtr & ast, F && f)
 }
 
 /// A `{name:Identifier}` placeholder is an empty name part with an `ASTQueryParameter` child, substituted only
-/// when the query text is executed. Returns the name parts after substitution, or nothing if a value is missing
-/// or cannot be read as `{name:String}`.
+/// when the query text is executed. Returns the name parts after substitution, or nothing if a value is missing or cannot be read.
 std::optional<Strings> substitutedNameParts(const ASTPtr & ast, const NameToNameMap & query_parameters)
 {
     Strings parts = ast->as<ASTIdentifier &>().name_parts;

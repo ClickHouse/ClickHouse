@@ -28,8 +28,7 @@ std::optional<String> tryUnescapeQueryParameterString(std::string_view value);
 /// of `value`. A broken escape at the end, which `{name:String}` rejects, is dropped.
 std::optional<String> tryReadQueryParameterString(std::string_view name, std::string_view value);
 
-/// The SQL text of the value of query parameter `name` in `query_parameters`, which `ParserSetQuery` reads back
-/// as the same value, or `nullopt` if there is none. A limit of 0 is no limit.
+/// The SQL text that `ParserSetQuery` reads back as `value` of query parameter `name`, or `nullopt`. A limit of 0 is no limit.
 std::optional<String> tryFormatQueryParameterValue(
     std::string_view name, std::string_view value, uint32_t max_parser_depth, uint32_t max_parser_backtracks);
 

@@ -292,8 +292,7 @@ void ASTSetQuery::formatImpl(WriteBuffer & ostr, const FormatSettings & format, 
 
         formatSettingName(QUERY_PARAMETER_NAME_PREFIX + name, ostr);
         /// The binding of a placeholder that the query hides, which is formatted before its settings.
-        /// The query holds the values it binds, so the binding is compared by the value `{name:String}` reads, and by its text
-        /// for a value that is not in the escaped format (`_request_body`).
+        /// The query holds the values it binds, so the binding is compared as `{name:String}` reads it, and as written.
         const String decoded = tryReadQueryParameterString(name, value).value_or(value);
         if (!format.show_secrets && format.hidden_secrets
             && (format.hidden_secrets->hidesBinding(name, decoded) || (decoded != value && format.hidden_secrets->hidesBinding(name, value))))
@@ -448,8 +447,7 @@ void ASTSetQuery::readJSON(const Poco::JSON::Object & json)
             JSONObjectReader param_reader(*param_obj);
             String name = param_reader.getString("name");
             String value = param_reader.getString("value");
-            /// `formatImpl` writes the value back as the SQL text that is read as it. A collection is parsed
-            /// for that, under the depth bound of the JSON input.
+            /// `formatImpl` writes the value back as the SQL text that is read as it.
             const auto max_depth = static_cast<uint32_t>(
                 std::min<size_t>(getJSONDeserializationMaxDepth(), std::numeric_limits<uint32_t>::max()));
             if (!tryFormatQueryParameterValue(name, value, max_depth, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS))
