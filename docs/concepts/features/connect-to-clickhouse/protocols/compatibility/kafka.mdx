@@ -97,6 +97,10 @@ Then add an endpoint to the configuration of every server. Only `broker_id` diff
 - As for every table, a confirmed record can still be in the page cache of the operating system. A server that loses power can lose it, unless the table has `fsync_after_insert = 1`. With `acks=all` this takes a power loss of a majority of the replicas at the same time.
 - A batch of an idempotent producer (`enable.idempotence=true`) is stored once, also if the producer repeats it on another server. This covers the last five batches of a producer in each partition, until its state expires.
 
+## Write small batches fast {#small-batches}
+
+All batches that wait at the same time share an insert, so throughput grows with the number of batches that are in flight, not with the number of Kafka partitions. Keep several requests in flight on each connection. `max.in.flight.requests.per.connection=5` is the most that idempotent producers can use, and the default of the Java client. A server handles up to 100 for each connection.
+
 ## Operate the interface {#operate}
 
 ### Session timeout of Keeper {#session-timeout}

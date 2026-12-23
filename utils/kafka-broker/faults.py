@@ -27,7 +27,7 @@ class Load:
     def __init__(self, cluster, slow=1, **options):
         self.cluster, self.slow = cluster, slow
         options = {"producers": 8, "consumers": 32, "batch": 5, "rate": 20, "seconds": 100000, "drain": 90 * slow,
-                   "idempotent": IDEMPOTENT, "faults": True, "timeout": 10 * slow, **options}
+                   "idempotent": IDEMPOTENT, "faults": True, "in_flight": 5, "timeout": 10 * slow, **options}
         self.process = cluster.start_load(**options)
         self.output = {}
         self.reader = threading.Thread(target=self._read)
@@ -153,6 +153,10 @@ def writer_loses_its_session(make, slow):
             time.sleep(15)
             c.a.signal(signal.SIGCONT)
             load.progress("the next freeze")
+            # It still stores what was in its sockets. The next freeze would delay these records once more.
+            deadline = time.monotonic() + 30 * slow
+            while c.a.query("SELECT count() FROM system.processes WHERE query_kind = 'Insert'") != "0":
+                assert time.monotonic() < deadline, "The inserts do not end"
             c.b.query("SYSTEM SYNC REPLICA kafka_log LIGHTWEIGHT")
         result = load.stop(max_delay=25)
         assert result["reconnects"] >= 8

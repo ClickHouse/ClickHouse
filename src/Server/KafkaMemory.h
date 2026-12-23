@@ -6,6 +6,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <mutex>
+#include <optional>
 #include <utility>
 
 namespace DB
@@ -64,6 +65,16 @@ public:
         std::unique_lock lock(mutex);
         if (!released.wait_for(lock, timeout, [&] { return used == 0 || used + size <= limit; }))
             throw Exception(ErrorCodes::TOO_MANY_SIMULTANEOUS_QUERIES, "Kafka clients have {} bytes in requests, the limit is {}", used, limit);
+        used += size;
+        return Lease(*this, size);
+    }
+
+    /// Does not wait. For those who already hold memory: if they waited for each other, nobody would release any.
+    std::optional<Lease> tryReserve(size_t size)
+    {
+        std::lock_guard lock(mutex);
+        if (used + size > limit)
+            return {};
         used += size;
         return Lease(*this, size);
     }

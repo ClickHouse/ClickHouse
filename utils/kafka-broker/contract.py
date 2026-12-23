@@ -4,6 +4,7 @@ Every function gets a running cluster with its tables empty. Most share one clus
 """
 import glob
 import os
+import struct
 import time
 
 from cluster import BLOCK, OFFSET
@@ -989,3 +990,64 @@ def start_of_an_empty_partition_stays_valid(c):
             client = Client(r.host)
             eventually(lambda: client.offsets()[0] == 0, "the replica")
             assert client.fetch(0)[0] == OUT_OF_RANGE
+
+
+# --- several requests in flight on one connection ---
+
+def send_all(client, requests):
+    """Sends all (key, version, body) at once. Returns the bodies of the responses."""
+    client.socket.sendall(b"".join(client.frame(*request, i) for i, request in enumerate(requests)))
+    responses = []
+    for i in range(len(requests)):
+        number, body = client.response()
+        assert number == i, f"Response {number} instead of {i}"
+        responses.append(body)
+    return responses
+
+
+@test(partitions=2)
+def requests_in_flight_share_inserts(c):
+    """More than the limit of one connection. The order is kept, and the inserts are much fewer than the requests."""
+    client, count = Client(c.a.host), 250
+    batches = [encode_batch([b"%d" % i]) for i in range(count)]
+    answers = [client.produced(body, 1) for body in send_all(client, [(0, 3, client.produce_body({i % 2: b})) for i, b in enumerate(batches)])]
+    for p in range(2):
+        log = [(answers[i][p][1], b"%d" % i) for i in range(p, count, 2)]
+        assert all(answers[i][p][0] == 0 for i in range(p, count, 2)) and log == sorted(log)
+        assert Client(c.b.host).read(log[0][0], len(log), p) == log
+    inserts = int(c.a.query("SELECT uniqExact(batch_id) FROM kafka_log"))
+    assert inserts <= count / 10, f"{inserts} inserts"
+
+
+@test()
+def answers_stay_in_order(c):
+    """Requests with an error, without an answer, and of other kinds do not overtake those that wait for their insert."""
+    client = Client(c.a.host)
+    p = Idempotent(client)
+    client.read(put(client, values("before", 1))[0][0], 1)
+    def batch(sequence, name):
+        return client.produce_body({0: encode_batch([name], p.id, p.epoch, sequence)})
+    offsets = struct.pack(">iih", -1, 1, 6) + b"orders" + struct.pack(">iiq", 1, 0, -1)
+    first, gap, second, bad, latest, third, repeated = send_all(client, [
+        (0, 3, batch(0, b"first")), (0, 3, batch(7, b"gap")), (0, 3, batch(1, b"second")),
+        (0, 3, client.produce_body({5: encode_batch([b"no such partition"])})), (2, 1, offsets), (0, 3, batch(2, b"third")), (0, 3, batch(1, b"second"))])
+    first, gap, second, bad, third, repeated = [client.produced(x, 1) for x in (first, gap, second, bad, third, repeated)]
+    assert [x[0][0] for x in (first, gap, second, third)] == [0, 45, 0, 0] and bad[5][0] == 3
+    assert repeated[0] == second[0], (repeated, second)
+    assert struct.unpack_from(">hqq", latest, 4 + 2 + 6 + 4 + 4)[0] == 0
+    log = [(first[0][1], b"first"), (second[0][1], b"second"), (third[0][1], b"third")]
+    assert client.read(log[0][0], 3) == log
+
+
+@test()
+def requests_without_acknowledgement_are_stored(c):
+    client = Client(c.a.host)
+    first = put(client, values("first", 1))
+    client.socket.sendall(b"".join(client.frame(0, 3, client.produce_body({0: encode_batch([b"%d" % i])}, acks=0)) for i in range(150)))
+    last = put(client, values("last", 1))  # Its response is the first one.
+    found = client.read(first[0][0], 152)
+    assert found[0] == first[0] and found[-1] == last[0] and [v for _, v in found[1:-1]] == [b"%d" % i for i in range(150)]
+    # Also if the producer leaves at once.
+    client.socket.sendall(b"".join(client.frame(0, 3, client.produce_body({0: encode_batch([b"%d" % i])}, acks=0)) for i in range(20)))
+    client.close()
+    assert [v for _, v in Client(c.b.host).read(last[0][0] + 1, 20)] == [b"%d" % i for i in range(20)]

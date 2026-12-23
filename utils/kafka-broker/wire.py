@@ -104,14 +104,22 @@ class Client:
         self.file.close()
         self.socket.close()
 
-    def request(self, key, version, body):
-        frame = struct.pack(">hhih", key, version, 7, 4) + b"wire" + body
-        self.socket.sendall(struct.pack(">i", len(frame)) + frame)
+    @staticmethod
+    def frame(key, version, body, correlation_id=7):
+        frame = struct.pack(">hhih", key, version, correlation_id, 4) + b"wire" + body
+        return struct.pack(">i", len(frame)) + frame
+
+    def response(self):
+        """correlation id, body"""
         size = self.file.read(4)
         if len(size) < 4:
             raise ConnectionError("The broker closed the connection")
         data = self.file.read(struct.unpack(">i", size)[0])
-        return data[4:]
+        return struct.unpack_from(">i", data)[0], data[4:]
+
+    def request(self, key, version, body):
+        self.socket.sendall(self.frame(key, version, body))
+        return self.response()[1]
 
     def init_producer_id(self):
         """error, producer id, epoch"""
@@ -119,12 +127,19 @@ class Client:
 
     def produce(self, batches, topic="orders", acks=1, timeout_ms=10000):
         """`batches`: {partition: bytes}. Returns {partition: (error, base offset)}."""
+        return self.produced(self.request(0, 3, self.produce_body(batches, topic, acks, timeout_ms)), len(batches), topic)
+
+    @staticmethod
+    def produce_body(batches, topic="orders", acks=1, timeout_ms=10000):
         body = struct.pack(">hhiih", -1, acks, timeout_ms, 1, len(topic)) + topic.encode() + struct.pack(">i", len(batches))
         for partition, batch in batches.items():
             body += struct.pack(">ii", partition, len(batch)) + batch
-        data = self.request(0, 3, body)
+        return body
+
+    @staticmethod
+    def produced(data, count, topic="orders"):
         at = 4 + 2 + len(topic) + 4
-        return {p: (e, o) for p, e, o, _ in (struct.unpack_from(">ihqq", data, at + 22 * i) for i in range(len(batches)))}
+        return {p: (e, o) for p, e, o, _ in (struct.unpack_from(">ihqq", data, at + 22 * i) for i in range(count))}
 
     def offsets(self, partition=0, topic="orders", timestamp=-1):
         """error, offset"""

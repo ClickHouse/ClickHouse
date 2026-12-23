@@ -6,8 +6,9 @@
 /// Consumers verify the CRC of every batch and compare what they received with that log: every acknowledged record at its
 /// offset, in order, once. A record that was never acknowledged is legal only if its producer saw an error for it (`--faults`).
 /// With `--idempotent`, producers behave like stock clients: they retry a batch with the same sequence until it is confirmed, on the
-/// next host of `--produce-to` after a lost connection or `--timeout`, with one request in flight per connection (stock clients
-/// have up to five, see the integration test). Then each record must be consumed exactly once, in order.
+/// next host of `--produce-to` after a lost connection or `--timeout`. Then each record must be consumed exactly once, in order.
+/// Producers have up to `--in-flight` requests on their connection. After an error they wait for the other answers, then they repeat
+/// everything that is not confirmed, in order.
 /// Prints one JSON object. Exits with 1 on any violation.
 #include <algorithm>
 #include <arpa/inet.h>
@@ -19,6 +20,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <fcntl.h>
 #include <map>
 #include <memory>
@@ -45,7 +47,7 @@ struct Options
     std::vector<Str> produce_to, consume_from;
     Str topic = "orders", log, mode = "tail";
     int port = 19092, producers = 0, consumers = 0, partitions = 1, threads = 16, batch = 10, value = 128, per_request = 1, per_fetch = 1;
-    int max_wait = 500, fetch_bytes = 1 << 20, http_port = 0;
+    int in_flight = 1, max_wait = 500, fetch_bytes = 1 << 20, http_port = 0;
     double seconds = 3, rate = 0, drain = 20;
     i64 records = 0;
     bool faults = false, idempotent = false;
@@ -131,13 +133,17 @@ static volatile sig_atomic_t interrupted = 0; /// `SIGINT` ends production early
 
 struct Segment { i32 partition; i64 begin, last = -1; u64 hash = 0, count = 0; std::vector<Record> records; };
 struct Cursor { i32 partition; i64 offset; Segment segment; };
+/// A request that is not confirmed yet, in these partitions.
+struct Flight { u64 first; i64 sent; std::vector<i32> parts; };
 struct Connection
 {
     int fd = -1; bool producer = false; int id = 0; Str host;
     Str out; size_t written = 0; std::vector<char> in; size_t have = 0;
     bool busy = false, done = false; i64 sent = 0, wake = 0, next = 0; int phase = 0;
-    std::vector<i32> parts; std::vector<Cursor> cursors; u64 sequence = 0; u64 pending_first = 0;
-    i64 producer_id = -1; i16 epoch = -1; std::vector<i32> unconfirmed; size_t host_index = 0;
+    std::vector<i32> parts; std::vector<Cursor> cursors; u64 sequence = 0;
+    i64 producer_id = -1; i16 epoch = -1; size_t host_index = 0;
+    /// Oldest first. The first `on_wire` are sent, and the first `answered` of these have failed or wait for one that has.
+    std::deque<Flight> flights; size_t on_wire = 0, answered = 0; bool failed = false;
 };
 struct Stats { Histogram ack, fetch, e2e; u64 produced = 0, consumed = 0, bytes = 0, fetches = 0, empty = 0, errors = 0, reconnects = 0, duplicates = 0; std::map<int, u64> codes; };
 
@@ -162,16 +168,22 @@ struct Worker
     void lost(Connection & c, const char * why)
     {
         if (!opt.faults) die(Str("Connection lost: ") + why);
-        if (c.producer && c.busy && !opt.idempotent) unknown(c);
+        if (c.producer) rewind(c);
         nextHost(c);
         close(c.fd); c.fd = -1; c.busy = false; c.wake = now() + 20'000'000; ++stats.reconnects;
     }
-    /// The batch may or may not be stored. A real producer retries it, with the same sequence.
-    void unknown(Connection & c) { for (i32 p : c.parts) maybe.push_back({p, 0, opt.batch, run_id << 32 | u64(c.id), c.pending_first}); }
+    /// The next request is the oldest one that is not confirmed. Without sequences a batch is not repeated: it may be stored already.
+    void rewind(Connection & c)
+    {
+        if (!opt.idempotent) for (auto & f : c.flights) { if (!f.parts.empty()) unknown(c, f, f.parts); f.parts.clear(); }
+        std::erase_if(c.flights, [](auto & f) { return f.parts.empty(); });
+        c.on_wire = c.answered = 0; c.failed = false;
+    }
+    void unknown(Connection & c, const Flight & f, const std::vector<i32> & parts) { for (i32 p : parts) maybe.push_back({p, 0, opt.batch, run_id << 32 | u64(c.id), f.first}); }
 
     void send(Connection & c, Out & body)
     {
-        Out frame; frame.be<i32>(body.s.size()); c.out = frame.s + body.s; c.written = 0; c.busy = true; c.sent = now(); flush(c);
+        Out frame; frame.be<i32>(body.s.size()); c.out.erase(0, c.written); c.out += frame.s; c.out += body.s; c.written = 0; c.busy = true; c.sent = now(); flush(c);
     }
     void flush(Connection & c)
     {
@@ -184,25 +196,26 @@ struct Worker
         }
         epoll_event e{EPOLLIN, {.ptr = &c}}; epoll_ctl(ep, EPOLL_CTL_MOD, c.fd, &e);
     }
-    Out header(i16 key, i16 version) { Out o; o.be<i16>(key); o.be<i16>(version); o.be<i32>(1); o.str("load"); return o; }
+    Out header(i16 key, i16 version, i32 id = 1) { Out o; o.be<i16>(key); o.be<i16>(version); o.be<i32>(id); o.str("load"); return o; }
 
     void produce(Connection & c)
     {
         if (opt.idempotent && c.producer_id < 0) { Out init = header(22, 0); init.be<i16>(-1); init.be<i32>(30000); send(c, init); return; }
-        if (c.unconfirmed.empty()) c.unconfirmed = c.parts;
-        Out o = header(0, 3); o.be<i16>(-1); o.be<i16>(opt.acks); o.be<i32>(i32(opt.timeout * 1000)); o.be<i32>(1); o.str(opt.topic); o.be<i32>(c.unconfirmed.size());
-        const i64 t = now(); c.pending_first = c.sequence;
-        for (i32 p : c.unconfirmed)
+        if (c.on_wire == c.flights.size()) { c.flights.push_back({c.sequence, 0, c.parts}); c.sequence += opt.batch; }
+        auto & f = c.flights[c.on_wire++];
+        Out o = header(0, 3, i32(f.first)); o.be<i16>(-1); o.be<i16>(opt.acks); o.be<i32>(i32(opt.timeout * 1000)); o.be<i32>(1); o.str(opt.topic); o.be<i32>(f.parts.size());
+        const i64 t = f.sent = now();
+        for (i32 p : f.parts)
         {
             o.be<i32>(p); size_t size_at = o.s.size(); o.be<i32>(0); size_t start = o.s.size();
             o.be<i64>(0); o.be<i32>(0); o.be<i32>(-1); o.s.push_back(2); size_t crc_at = o.s.size(); o.be<u32>(0); size_t body = o.s.size();
             o.be<i16>(0); o.be<i32>(opt.batch - 1); timespec w; clock_gettime(CLOCK_REALTIME, &w); i64 ms = w.tv_sec * 1000 + w.tv_nsec / 1000000;
-            o.be<i64>(ms); o.be<i64>(ms); o.be<i64>(opt.hide_ids ? -1 : c.producer_id); o.be<i16>(opt.hide_ids ? -1 : c.epoch); o.be<i32>(opt.idempotent && !opt.hide_ids ? i32(c.pending_first) : -1); o.be<i32>(opt.batch);
+            o.be<i64>(ms); o.be<i64>(ms); o.be<i64>(opt.hide_ids ? -1 : c.producer_id); o.be<i16>(opt.hide_ids ? -1 : c.epoch); o.be<i32>(opt.idempotent && !opt.hide_ids ? i32(f.first) : -1); o.be<i32>(opt.batch);
             for (int i = 0; i < opt.batch; ++i)
             {
                 Out r; r.s.push_back(0); r.varint(0); r.varint(i); r.varint(-1); r.varint(opt.value);
-                r.be<u64>(run_id << 32 | u64(c.id)); r.be<u64>(c.pending_first + i); r.be<i64>(t);
-                r.s.append(pool, mix(c.pending_first + i) % (pool.size() - opt.value), opt.value - 24); r.varint(0);
+                r.be<u64>(run_id << 32 | u64(c.id)); r.be<u64>(f.first + i); r.be<i64>(t);
+                r.s.append(pool, mix(f.first + i) % (pool.size() - opt.value), opt.value - 24); r.varint(0);
                 o.varint(r.s.size()); o.s += r.s;
             }
             o.put<i32>(start + 8, o.s.size() - start - 12); o.put<u32>(crc_at, crc32c(o.s.data() + body, o.s.size() - body));
@@ -217,7 +230,10 @@ struct Worker
             in.skip(8); i16 error = in.be<i16>(); if (error) { ++stats.errors; ++stats.codes[error]; if (!opt.faults) violation("InitProducerId error " + std::to_string(error)); c.wake = now() + 20'000'000; return; }
             c.producer_id = in.be<i64>(); c.epoch = in.be<i16>(); return;
         }
-        in.skip(4); bool failed = false; in.be<i32>(); in.skip(in.be<i16>()); std::vector<i32> retry;
+        if (!c.on_wire) die("An answer without a request");
+        auto & f = c.flights[c.answered++]; const bool is_behind = c.failed;
+        if (in.be<i32>() != i32(f.first)) violation("answers are not in the order of the requests");
+        bool failed = false; in.be<i32>(); in.skip(in.be<i16>()); std::vector<i32> retry;
         for (i32 n = in.be<i32>(); n; --n)
         {
             i32 p = in.be<i32>(); i16 error = in.be<i16>(); i64 base = in.be<i64>(); in.be<i64>();
@@ -225,22 +241,23 @@ struct Worker
             {
                 *confirmed[p] += opt.batch; stats.produced += opt.batch;
                 /// The broker knows that the batch is stored, but not where.
-                if (error || base < 0) { ++stats.duplicates; maybe.push_back({p, 0, opt.batch, run_id << 32 | u64(c.id), c.pending_first}); continue; }
+                if (error || base < 0) { ++stats.duplicates; maybe.push_back({p, 0, opt.batch, run_id << 32 | u64(c.id), f.first}); continue; }
             }
             if (error)
             {
                 ++stats.errors; ++stats.codes[error]; failed = true;
-                if (opt.idempotent) { retry.push_back(p); if (error != 56 && error != 20 && error != 19 && error != 7 && error != 6) violation("fatal produce error " + std::to_string(error)); continue; }
+                if (opt.idempotent) { retry.push_back(p); /* The ones after a failed batch are out of order. */ if (error == 45 && is_behind) continue; if (error != 56 && error != 20 && error != 19 && error != 7 && error != 6) violation("fatal produce error " + std::to_string(error)); continue; }
                 if (!opt.faults) violation("produce error " + std::to_string(error));
-                maybe.push_back({p, 0, opt.batch, run_id << 32 | u64(c.id), c.pending_first});
+                maybe.push_back({p, 0, opt.batch, run_id << 32 | u64(c.id), f.first});
                 continue;
             }
-            acks.push_back({p, base, opt.batch, run_id << 32 | u64(c.id), c.pending_first}); if (!opt.idempotent) stats.produced += opt.batch;
+            acks.push_back({p, base, opt.batch, run_id << 32 | u64(c.id), f.first}); if (!opt.idempotent) stats.produced += opt.batch;
             auto & end = *acked_end[p]; i64 e = base + opt.batch, old = end.load(); while (old < e && !end.compare_exchange_weak(old, e)) {}
         }
-        stats.ack.add((now() - c.sent) / 1e3);
-        if (failed) c.wake = now() + 20'000'000;
-        c.unconfirmed = std::move(retry); if (c.unconfirmed.empty()) c.sequence += opt.batch;
+        stats.ack.add((now() - f.sent) / 1e3);
+        f.parts = std::move(retry); if (failed) { c.wake = now() + 20'000'000; c.failed |= opt.idempotent; }
+        if (!c.failed) { c.flights.pop_front(); --c.on_wire; --c.answered; }
+        else if (c.answered == c.on_wire) rewind(c);
     }
 
     void listOffsets(Connection & c)
@@ -305,14 +322,20 @@ struct Worker
     {
         if (c.done) return;
         const i64 t = now();
+        if (c.on_wire && t - c.flights[c.answered].sent > i64(opt.timeout * 1e9)) { lost(c, "timeout"); return; }
         if (c.busy) { if (t - c.sent > i64((opt.timeout + (c.producer ? 0 : 10)) * 1e9)) lost(c, "timeout"); return; }
         if (c.wake > t) return;
-        if (c.fd < 0) { if (!c.producer && stop_consuming) { finish(c); return; } if (c.producer && stop_producing && c.unconfirmed.empty()) { c.done = true; --producers_left; return; } if (!open(c)) { nextHost(c); c.wake = t + 20'000'000; return; } }
+        if (c.fd < 0) { if (!c.producer && stop_consuming) { finish(c); return; } if (c.producer && stop_producing && c.flights.empty()) { c.done = true; --producers_left; return; } if (!open(c)) { nextHost(c); c.wake = t + 20'000'000; return; } }
         if (c.producer)
         {
-            if (c.unconfirmed.empty() && (stop_producing || (opt.records && c.sequence >= u64(opt.records)))) { c.done = true; --producers_left; return; }
-            if (opt.rate > 0 && c.unconfirmed.empty()) { if (c.next > t) { c.wake = c.next; return; } c.next = std::max(c.next + i64(1e9 / opt.rate), t - 1'000'000'000); }
-            produce(c); return;
+            if (c.flights.empty() && (stop_producing || (opt.records && c.sequence >= u64(opt.records)))) { c.done = true; --producers_left; return; }
+            if (c.failed || c.on_wire == size_t(opt.in_flight) || c.written < c.out.size()) return;
+            const bool is_new = c.on_wire == c.flights.size();
+            if (is_new && (stop_producing || (opt.records && c.sequence >= u64(opt.records)))) return;
+            if (opt.rate > 0 && is_new) { if (c.next > t) { c.wake = c.next; return; } c.next = std::max(c.next + i64(1e9 / opt.rate), t - 1'000'000'000); }
+            produce(c); if (c.fd >= 0 && c.producer_id >= 0 == opt.idempotent) c.busy = false;
+            if (c.on_wire < size_t(opt.in_flight) && !c.busy) step(c);
+            return;
         }
         if (stop_consuming) { finish(c); return; }
         if (c.phase == 0) listOffsets(c); else fetch(c);
@@ -398,7 +421,7 @@ int main(int argc, char ** argv)
     {
         Str a = argv[i]; if (a == "--faults") { opt.faults = true; continue; } if (a == "--idempotent") { opt.idempotent = true; continue; } if (a == "--hide-ids") { opt.hide_ids = true; continue; } if (i + 1 >= argc) die("No value for " + a); Str v = argv[++i];
         if (a == "--produce-to") opt.produce_to = split(v); else if (a == "--consume-from") opt.consume_from = split(v); else if (a == "--topic") opt.topic = v; else if (a == "--log") opt.log = v; else if (a == "--mode") opt.mode = v;
-        else if (a == "--producers") opt.producers = stoi(v); else if (a == "--consumers") opt.consumers = stoi(v); else if (a == "--partitions") opt.partitions = stoi(v); else if (a == "--threads") opt.threads = stoi(v);
+        else if (a == "--producers") opt.producers = stoi(v); else if (a == "--consumers") opt.consumers = stoi(v); else if (a == "--partitions") opt.partitions = stoi(v); else if (a == "--in-flight") opt.in_flight = stoi(v); else if (a == "--threads") opt.threads = stoi(v);
         else if (a == "--batch") opt.batch = stoi(v); else if (a == "--value") opt.value = stoi(v); else if (a == "--per-request") opt.per_request = stoi(v); else if (a == "--per-fetch") opt.per_fetch = stoi(v); else if (a == "--max-wait") opt.max_wait = stoi(v);
         else if (a == "--fetch-bytes") opt.fetch_bytes = stoi(v); else if (a == "--http-port") opt.http_port = stoi(v); else if (a == "--seconds") opt.seconds = stod(v); else if (a == "--rate") opt.rate = stod(v); else if (a == "--drain") opt.drain = stod(v); else if (a == "--records") opt.records = stoll(v); else if (a == "--acks") opt.acks = stoi(v); else if (a == "--timeout") opt.timeout = stod(v); else if (a == "--port") opt.port = stoi(v); else die("Unknown option " + a);
     }

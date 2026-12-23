@@ -4,6 +4,11 @@
 #include <Server/KafkaLog.h>
 #include <Server/KafkaWriter.h>
 
+#include <Storages/Kafka/Clients/Protocol/Messages/Produce.h>
+#include <Storages/Kafka/Clients/Protocol/RequestHeader.h>
+
+#include <boost/noncopyable.hpp>
+
 #include <optional>
 
 namespace DB
@@ -23,7 +28,42 @@ struct KafkaBroker
     /// Until the response is sent.
     std::optional<KafkaMemory::Lease> response_memory = {};
 
-    /// An empty result suppresses the response. A fetch waits here for new records.
+    static bool isProduce(std::string_view frame);
+
+    /// Everything except for `Produce`. A fetch waits here for new records.
     String handle(std::string_view frame);
+};
+
+/// Its batches are on their way to the table from the construction on. So a connection can have several of these at a time, and they
+/// share inserts. The writer stores the batches of a connection in the order of the construction.
+class KafkaProduce : boost::noncopyable
+{
+public:
+    KafkaProduce(KafkaBroker & broker, String frame_, std::optional<KafkaMemory::Lease> memory_);
+    /// Waits for the batches.
+    ~KafkaProduce();
+
+    /// Whether `finish` returns at once.
+    bool isReady() const;
+    /// Returns the response. An empty one is not sent.
+    String finish();
+
+private:
+    struct Pending
+    {
+        size_t topic;
+        size_t partition;
+        Kafka::Protocol::RecordBatch batch;
+        std::future<KafkaWriter::Result> result;
+    };
+
+    /// The batches refer to it.
+    const String frame;
+    const std::optional<KafkaMemory::Lease> memory;
+    Kafka::Protocol::RequestHeader header;
+    Int16 acks;
+    Kafka::Protocol::ProduceResponse response;
+    /// The writer refers to them.
+    DequeWithMemoryTracking<Pending> pending;
 };
 }

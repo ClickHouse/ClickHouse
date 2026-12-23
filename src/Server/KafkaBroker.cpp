@@ -195,6 +195,21 @@ MetadataTopic makeMetadataTopic(const KafkaBroker & broker, const String & name,
     return topic;
 }
 
+void checkSupported(const RequestHeader & header)
+{
+    const auto * api = std::ranges::find(supported_apis, header.api_key, &APIVersionRange::api_key);
+    if (api == std::end(supported_apis))
+        throwProtocol(fmt::format("Unsupported Kafka API {}", header.api_key));
+    checkVersionSupported(header.api_version, api->min_version, api->max_version, "Kafka broker");
+}
+
+RequestHeader decodeHeader(Reader & reader)
+{
+    auto header = RequestHeader::decode(reader, /*flexible=*/false);
+    checkSupported(header);
+    return header;
+}
+
 String handleMetadata(KafkaBroker & broker, Reader & r, const RequestHeader & header)
 {
     const auto request = decodeRequest<MetadataRequest>(r, header.api_version);
@@ -219,94 +234,6 @@ String handleMetadata(KafkaBroker & broker, Reader & r, const RequestHeader & he
             throwProtocol(fmt::format("Too many topics in Metadata: {}", request.topics->size()));
         for (const auto & t : *request.topics)
             response.topics.push_back(makeMetadataTopic(broker, t.name.value_or(""), leader));
-    }
-    return encodeResponse(header, response);
-}
-
-String handleProduce(KafkaBroker & broker, Reader & r, const RequestHeader & header)
-{
-    const auto request = decodeRequest<ProduceRequest>(r, header.api_version);
-    checkFanout(broker, request.topic_data, [](const ProduceTopicData & t) { return t.partition_data.size(); });
-
-    struct Pending
-    {
-        size_t topic;
-        size_t partition;
-        RecordBatch batch;
-        std::future<KafkaWriter::Result> result;
-    };
-    /// Submit everything before waiting, so that it can share inserts. The writer keeps references to the batches,
-    /// so every future must be ready before this goes away.
-    DequeWithMemoryTracking<Pending> pending;
-    SCOPE_EXIT({
-        for (auto & item : pending)
-            if (item.result.valid())
-                item.result.wait();
-    });
-
-    ProduceResponse response;
-    for (const auto & topic : request.topic_data)
-    {
-        auto & topic_response = response.responses.emplace_back();
-        topic_response.name = topic.name;
-        const bool known_topic = validTopic(broker, topic.name);
-        for (const auto & part : topic.partition_data)
-        {
-            auto & partition_response = topic_response.partition_responses.emplace_back();
-            partition_response.index = part.index;
-            if (request.acks < -1 || request.acks > 1)
-                partition_response.error_code = BrokerError::INVALID_REQUIRED_ACKS;
-            else if (request.transactional_id.has_value())
-                partition_response.error_code = BrokerError::INVALID_CONFIG;
-            else if (!known_topic || !validPartition(broker, part.index))
-                partition_response.error_code = BrokerError::UNKNOWN_TOPIC_OR_PARTITION;
-            else
-            {
-                auto & item = pending.emplace_back(
-                    Pending{response.responses.size() - 1, topic_response.partition_responses.size() - 1, {}, {}});
-                partition_response.error_code = decodeBatch(part, item.batch);
-                if (partition_response.error_code)
-                    continue;
-                try
-                {
-                    item.result = broker.writer.append(
-                        broker.session, {topic.name, part.index}, item.batch, /*quorum=*/request.acks == -1, request.timeout_ms);
-                }
-                catch (...)
-                {
-                    tryLogCurrentException(logger(), "Kafka produce failed");
-                    partition_response.error_code = currentErrorCode();
-                }
-            }
-        }
-    }
-    for (auto & item : pending)
-    {
-        if (!item.result.valid())
-            continue;
-        auto & partition_response = response.responses[item.topic].partition_responses[item.partition];
-        try
-        {
-            const auto result = item.result.get();
-            partition_response.error_code = result.error;
-            partition_response.base_offset = result.offset;
-            /// Without it the Java client repeats the request instead of starting over with new sequence numbers.
-            if (result.error == BrokerError::UNKNOWN_PRODUCER_ID)
-                partition_response.log_start_offset = 0;
-        }
-        catch (...)
-        {
-            tryLogCurrentException(logger(), "Kafka produce failed");
-            partition_response.error_code = currentErrorCode();
-        }
-    }
-    if (request.acks == 0)
-    {
-        for (const auto & topic_response : response.responses)
-            for (const auto & partition_response : topic_response.partition_responses)
-                if (partition_response.error_code)
-                    throwProtocol("Unacknowledged Kafka produce failed");
-        return {};
     }
     return encodeResponse(header, response);
 }
@@ -471,6 +398,106 @@ String handleListOffsets(KafkaBroker & broker, Reader & r, const RequestHeader &
 }
 }
 
+bool KafkaBroker::isProduce(std::string_view frame)
+{
+    return Reader(frame).readInt16() == toWire(APIKey::Produce);
+}
+
+KafkaProduce::KafkaProduce(KafkaBroker & broker, String frame_, std::optional<KafkaMemory::Lease> memory_)
+    : frame(std::move(frame_))
+    , memory(std::move(memory_))
+{
+    Reader reader(frame);
+    header = decodeHeader(reader);
+    const auto request = decodeRequest<ProduceRequest>(reader, header.api_version);
+    acks = request.acks;
+    checkFanout(broker, request.topic_data, [](const ProduceTopicData & t) { return t.partition_data.size(); });
+
+    for (const auto & topic : request.topic_data)
+    {
+        auto & topic_response = response.responses.emplace_back();
+        topic_response.name = topic.name;
+        const bool known_topic = validTopic(broker, topic.name);
+        for (const auto & part : topic.partition_data)
+        {
+            auto & partition_response = topic_response.partition_responses.emplace_back();
+            partition_response.index = part.index;
+            if (request.acks < -1 || request.acks > 1)
+                partition_response.error_code = BrokerError::INVALID_REQUIRED_ACKS;
+            else if (request.transactional_id.has_value())
+                partition_response.error_code = BrokerError::INVALID_CONFIG;
+            else if (!known_topic || !validPartition(broker, part.index))
+                partition_response.error_code = BrokerError::UNKNOWN_TOPIC_OR_PARTITION;
+            else
+            {
+                auto & item = pending.emplace_back(
+                    Pending{response.responses.size() - 1, topic_response.partition_responses.size() - 1, {}, {}});
+                partition_response.error_code = decodeBatch(part, item.batch);
+                if (partition_response.error_code)
+                    continue;
+                try
+                {
+                    item.result = broker.writer.append(
+                        broker.session, {topic.name, part.index}, item.batch, /*quorum=*/request.acks == -1, request.timeout_ms);
+                }
+                catch (...)
+                {
+                    tryLogCurrentException(logger(), "Kafka produce failed");
+                    partition_response.error_code = currentErrorCode();
+                }
+            }
+        }
+    }
+}
+
+KafkaProduce::~KafkaProduce()
+{
+    for (auto & item : pending)
+        if (item.result.valid())
+            item.result.wait();
+}
+
+bool KafkaProduce::isReady() const
+{
+    return std::ranges::all_of(pending, [](const auto & item)
+    {
+        return !item.result.valid() || item.result.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
+    });
+}
+
+String KafkaProduce::finish()
+{
+    for (auto & item : pending)
+    {
+        if (!item.result.valid())
+            continue;
+        auto & partition_response = response.responses[item.topic].partition_responses[item.partition];
+        try
+        {
+            const auto result = item.result.get();
+            partition_response.error_code = result.error;
+            partition_response.base_offset = result.offset;
+            /// Without it the Java client repeats the request instead of starting over with new sequence numbers.
+            if (result.error == BrokerError::UNKNOWN_PRODUCER_ID)
+                partition_response.log_start_offset = 0;
+        }
+        catch (...)
+        {
+            tryLogCurrentException(logger(), "Kafka produce failed");
+            partition_response.error_code = currentErrorCode();
+        }
+    }
+    if (acks == 0)
+    {
+        for (const auto & topic_response : response.responses)
+            for (const auto & partition_response : topic_response.partition_responses)
+                if (partition_response.error_code)
+                    throwProtocol("Unacknowledged Kafka produce failed");
+        return {};
+    }
+    return encodeResponse(header, response);
+}
+
 String KafkaBroker::handle(std::string_view frame)
 {
     Reader peek(frame);
@@ -492,14 +519,10 @@ String KafkaBroker::handle(std::string_view frame)
         return encodeResponse(header, response);
     }
 
-    const auto * api = std::ranges::find(supported_apis, key, &APIVersionRange::api_key);
-    if (api == std::end(supported_apis))
-        throwProtocol(fmt::format("Unsupported Kafka API {}", key));
-    checkVersionSupported(version, api->min_version, api->max_version, "Kafka broker");
+    checkSupported(header);
     switch (static_cast<APIKey>(key))
     {
         case APIKey::Metadata: return handleMetadata(*this, reader, header);
-        case APIKey::Produce: return handleProduce(*this, reader, header);
         case APIKey::Fetch: return handleFetch(*this, reader, header);
         case APIKey::ListOffsets: return handleListOffsets(*this, reader, header);
         case APIKey::InitProducerId: return handleInitProducerId(reader, header);

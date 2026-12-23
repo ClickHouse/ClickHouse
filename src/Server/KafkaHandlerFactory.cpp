@@ -14,6 +14,7 @@
 #include <Poco/Net/TCPServerConnection.h>
 #include <Poco/StringTokenizer.h>
 #include <Poco/Util/LayeredConfiguration.h>
+#include <Common/DequeWithMemoryTracking.h>
 #include <Common/Exception.h>
 #include <Common/Stopwatch.h>
 #include <Common/parseAddress.h>
@@ -34,6 +35,8 @@ namespace
 /// Requests and responses of all connections, each. Smaller requests are not counted.
 constexpr size_t max_memory_bytes = 512 << 20;
 constexpr size_t small_frame_bytes = 64 << 10;
+/// Of one connection. Clients have 5 by default.
+constexpr size_t max_requests_in_flight = 100;
 constexpr std::chrono::milliseconds max_wait_for_memory{10000};
 constexpr std::chrono::seconds max_wait_for_client{30};
 /// The default of Kafka. Clients connect again when they need to.
@@ -80,9 +83,47 @@ public:
             ReadBufferFromPocoSocket in(socket());
             AutoCanceledWriteBuffer<WriteBufferFromPocoSocket> out(socket());
             Stopwatch idle;
+
+            /// Clients send the next batches before the previous ones are confirmed. Start them all, so that they share inserts.
+            /// The answers have to be in the order of the requests.
+            DequeWithMemoryTracking<KafkaProduce> in_flight;
+            const auto send = [&](const String & response)
+            {
+                out.write(response.data(), response.size());
+                idle.restart();
+            };
+            const auto finish_first = [&]
+            {
+                send(in_flight.front().finish());
+                in_flight.pop_front();
+            };
+            const auto finish_ready = [&]
+            {
+                while (!in_flight.empty() && in_flight.front().isReady())
+                    finish_first();
+                out.next();
+            };
+            const auto finish_all = [&]
+            {
+                while (!in_flight.empty())
+                    finish_first();
+                out.next();
+            };
+
             while (tcp.isOpen())
             {
-                if (!in.available() && !in.poll(1'000'000))
+                if (!in_flight.empty())
+                {
+                    finish_ready();
+                    if (in_flight.size() >= max_requests_in_flight || (!in_flight.empty() && !in.available() && !in.poll(0)))
+                    {
+                        /// Others that share its insert are ready too then.
+                        finish_first();
+                        finish_ready();
+                        continue;
+                    }
+                }
+                if (in_flight.empty() && !in.available() && !in.poll(1'000'000))
                 {
                     if (idle.elapsedSeconds() > max_idle_seconds)
                         break;
@@ -95,24 +136,30 @@ public:
                 readBinaryBigEndian(size, in);
                 if (size < 8 || size > (8 << 20))
                     throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid Kafka frame size {}", size);
-                String response;
+                /// The announced size, before any of it has arrived.
+                std::optional<KafkaMemory::Lease> lease;
+                if (!in_flight.empty())
                 {
-                    /// The announced size, before any of it has arrived.
-                    std::optional<KafkaMemory::Lease> lease;
-                    if (static_cast<size_t>(size) > small_frame_bytes)
-                        lease.emplace(requests.reserve(size, max_wait_for_memory));
-                    String frame(size, '\0');
-                    in.readStrict(frame.data(), frame.size());
-                    response = broker.handle(frame);
+                    if (auto reserved = requests.tryReserve(size))
+                        lease.emplace(std::move(*reserved));
+                    else
+                        finish_all();
                 }
-                if (!response.empty())
+                if (!lease && static_cast<size_t>(size) > small_frame_bytes)
+                    lease.emplace(requests.reserve(size, max_wait_for_memory));
+                String frame(size, '\0');
+                in.readStrict(frame.data(), frame.size());
+                if (KafkaBroker::isProduce(frame))
                 {
-                    out.write(response.data(), response.size());
-                    out.next();
+                    in_flight.emplace_back(broker, std::move(frame), std::move(lease));
+                    continue;
                 }
+                finish_all();
+                send(broker.handle(frame));
+                out.next();
                 broker.response_memory.reset();
-                idle.restart();
             }
+            finish_all();
             out.finalize();
         }
         catch (...)
