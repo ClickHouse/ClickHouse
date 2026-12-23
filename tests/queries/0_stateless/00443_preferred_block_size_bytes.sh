@@ -13,9 +13,14 @@ for version in with_size_stream adaptive; do
     $CLICKHOUSE_CLIENT -q "CREATE TABLE preferred_block_size_bytes (p Date, s String) ENGINE = MergeTree PARTITION BY p ORDER BY p SETTINGS string_serialization_version = '$version', index_granularity=1, index_granularity_bytes=0, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, ratio_of_defaults_for_sparse_serialization = 1"
     $CLICKHOUSE_CLIENT -q "INSERT INTO preferred_block_size_bytes (s) SELECT '16_bytes_-_-_-_' AS s FROM system.numbers LIMIT 10, 90"
     $CLICKHOUSE_CLIENT -q "OPTIMIZE TABLE preferred_block_size_bytes"
-    # `blockSize()` depends on how parallel replicas split the ranges between replicas.
-    $CLICKHOUSE_CLIENT --preferred_block_size_bytes=26 --enable_parallel_replicas=0 --max_threads=1 --use_columns_cache=0 -q "SELECT DISTINCT blockSize(), ignore(p, s) FROM preferred_block_size_bytes ORDER BY blockSize()"
-    $CLICKHOUSE_CLIENT --preferred_block_size_bytes=52 --enable_parallel_replicas=0 --max_threads=1 --use_columns_cache=0 -q "SELECT DISTINCT blockSize(), ignore(p, s) FROM preferred_block_size_bytes ORDER BY blockSize()"
+
+    # Use one reader so parallel replicas cannot split the ranges. The adaptive reader returns a
+    # `ColumnConst` here, but the predictor must still budget for `s` in later blocks. The 260-byte
+    # target lets both formats read more than one row even with one mark per row.
+    for bytes in 26 52 260; do
+        $CLICKHOUSE_CLIENT --preferred_block_size_bytes="$bytes" --enable_parallel_replicas=0 --max_threads=1 --use_columns_cache=0 -q "SELECT DISTINCT blockSize(), ignore(p, s) FROM preferred_block_size_bytes ORDER BY blockSize()"
+    done
+
     $CLICKHOUSE_CLIENT --preferred_block_size_bytes=90 --enable_parallel_replicas=0 --max_threads=1 --use_columns_cache=0 -q "SELECT DISTINCT blockSize(), ignore(p) FROM preferred_block_size_bytes ORDER BY blockSize()"
     $CLICKHOUSE_CLIENT -q "DROP TABLE IF EXISTS preferred_block_size_bytes"
 done
