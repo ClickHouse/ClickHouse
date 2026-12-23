@@ -766,7 +766,7 @@ static bool isLogicalOperator(const String & func_name)
 ///   - An "atom" (relational operator, constant, expression)
 ///   - A logical constant expression
 ///   - Any other function
-static ASTPtr cloneASTWithInversionPushDown(const ASTPtr node, const bool need_inversion = false)
+static ASTPtr cloneASTWithInversionPushDown(const ASTPtr & node, const bool need_inversion = false)
 {
     const ASTFunction * func = node->as<ASTFunction>();
 
@@ -6398,6 +6398,11 @@ void KeyCondition::extractBinaryComparisonAtoms(
             return;
         }
 
+        /// The native `Variant` comparison (`use_variant_default_implementation_for_comparisons = 0`)
+        /// compares NULL as a value, and its result cannot be NULL.
+        if (!canContainNull(*func.getDAGNode()->result_type))
+            return;
+
         group.atoms.emplace_back(RPNElement::ALWAYS_FALSE);
         return;
     }
@@ -6996,7 +7001,7 @@ std::optional<KeyCondition::RPNElement> KeyCondition::tryBuildComparisonAtom(
                         return std::nullopt;
 
                     auto common_type_maybe_nullable = (key_expr_type_is_nullable && !common_type->isNullable())
-                        ? DataTypePtr(make_intrusive<DataTypeNullable>(common_type))
+                        ? DataTypePtr(make_intrusive<DataTypeNullable>(removeSimpleAggregateFunction(common_type, chain_result_type)))
                         : common_type;
 
                     /// Declared against the type this cast is actually given, not the stripped

@@ -2,6 +2,7 @@
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeNothing.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypesDecimal.h>
@@ -330,7 +331,7 @@ FunctionArrayIntersect::CastArgumentsResult FunctionArrayIntersect::castColumns(
 
     if (is_numeric_or_string)
     {
-        auto type_nullable_nested = makeNullable(type_nested);
+        auto type_nullable_nested = makeNullable(removeSimpleAggregateFunction(type_nested));
         nullable_return_type = make_intrusive<DataTypeArray>(type_nullable_nested);
     }
 
@@ -389,7 +390,7 @@ FunctionArrayIntersect::CastArgumentsResult FunctionArrayIntersect::castColumns(
 
 static ColumnPtr callFunctionNotEquals(ColumnWithTypeAndName first, ColumnWithTypeAndName second, const FunctionOverloadResolverPtr & not_equals_func)
 {
-    ColumnsWithTypeAndName args{first, second};
+    ColumnsWithTypeAndName args{std::move(first), std::move(second)};
     auto eq_func = not_equals_func->build(args);
     return eq_func->execute(args, eq_func->getResultType(), args.front().column->size(), /* dry_run = */ false);
 }
