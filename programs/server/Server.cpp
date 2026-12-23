@@ -361,6 +361,7 @@ namespace ServerSetting
     extern const ServerSettingsBool jemalloc_enable_background_threads;
     extern const ServerSettingsUInt64 jemalloc_max_background_threads_num;
     extern const ServerSettingsUInt64 jemalloc_profiler_sampling_rate;
+    extern const ServerSettingsSeconds http_shutdown_poll_interval;
     extern const ServerSettingsSeconds keep_alive_timeout;
     extern const ServerSettingsString mark_cache_policy;
     extern const ServerSettingsUInt64 mark_cache_size;
@@ -3529,6 +3530,7 @@ try
                     Poco::Net::HTTPServerParams::Ptr http_params = new Poco::Net::HTTPServerParams;
                     http_params->setTimeout(http_context->getReceiveTimeout());
                     http_params->setKeepAliveTimeout(keep_alive_timeout);
+                    http_params->setShutdownPollInterval(server_settings[ServerSetting::http_shutdown_poll_interval]);
                     http_params->setMaxQueued(server_settings[ServerSetting::listen_backlog]);
 
                     Poco::Net::ServerSocket socket;
@@ -3568,6 +3570,7 @@ try
                     Poco::Net::HTTPServerParams::Ptr http_params = new Poco::Net::HTTPServerParams;
                     http_params->setTimeout(http_context->getReceiveTimeout());
                     http_params->setKeepAliveTimeout(keep_alive_timeout);
+                    http_params->setShutdownPollInterval(server_settings[ServerSetting::http_shutdown_poll_interval]);
                     http_params->setMaxQueued(server_settings[ServerSetting::listen_backlog]);
 
                     Poco::Net::SecureServerSocket socket;
@@ -4819,6 +4822,7 @@ void Server::createServers(
     Poco::Net::HTTPServerParams::Ptr http_params = new Poco::Net::HTTPServerParams;
     http_params->setTimeout(settings[Setting::http_receive_timeout]);
     http_params->setKeepAliveTimeout(global_context->getServerSettings()[ServerSetting::keep_alive_timeout]);
+    http_params->setShutdownPollInterval(server_settings[ServerSetting::http_shutdown_poll_interval]);
     http_params->setMaxKeepAliveRequests(static_cast<int>(global_context->getServerSettings()[ServerSetting::max_keep_alive_requests]));
     http_params->setMaxQueued(server_settings[ServerSetting::listen_backlog]);
 
@@ -5291,6 +5295,7 @@ void Server::createInterserverServers(
     Poco::Net::HTTPServerParams::Ptr http_params = new Poco::Net::HTTPServerParams;
     http_params->setTimeout(settings[Setting::http_receive_timeout]);
     http_params->setKeepAliveTimeout(global_context->getServerSettings()[ServerSetting::keep_alive_timeout]);
+    http_params->setShutdownPollInterval(server_settings[ServerSetting::http_shutdown_poll_interval]);
     http_params->setMaxQueued(server_settings[ServerSetting::listen_backlog]);
 
     /// Now iterate over interserver_listen_hosts

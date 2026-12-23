@@ -19,6 +19,8 @@ namespace DB
 {
 
 struct TokenPostingsInfo;
+struct PostingListSegment;
+class PostingsBlockFilter;
 struct PostingListBuildContext;
 class WriteBuffer;
 class ReadBuffer;
@@ -220,6 +222,11 @@ public:
     /// Every decoded weight is appended to `weights`, parallel to the decoded row ids.
     void decodeWithWeights(ReadBuffer & in, UInt64 max_cardinality, PaddedPODArray<UInt32> & row_ids, PaddedPODArray<UInt32> & weights, PaddedPODArray<char> & buffer);
 
+    /// Decodes into `postings` only the packed blocks of `segment` that `filter` selects.
+    static void decodeSelectedBlocks(const PostingListSegment & segment, PostingsBlockFilter & filter, PostingList & postings);
+    /// Decodes all packed blocks of `segment` into `postings`. As `decode`, it does not compare them with the Index Section.
+    void decodeAllBlocks(const PostingListSegment & segment, PostingList & postings);
+
 private:
     /// Encodes one block of up to BLOCK_SIZE row ids as deltas and appends it to `compressed_data`.
     /// With scoring the block of its weights is appended to `compressed_weights`.
@@ -244,8 +251,12 @@ private:
     /// - Updates prev_row_id to the last decoded row id
     void decodeBlock(std::span<const std::byte> & in, std::span<uint32_t> out, bool is_first_block);
 
+    /// Decodes the row id blocks of a segment with `cardinality` row ids from `payload` into `postings`.
+    /// `block_codec` and `prev_row_id` must be set for the segment.
+    void decodeRowIdsToBitmap(std::span<const std::byte> payload, size_t cardinality, PostingList & postings);
+
     /// Decodes all row id blocks of `segment_data` and appends the row ids to `row_ids`.
-    void decodeRowIds(SegmentData & segment_data, PaddedPODArray<UInt32> & row_ids);
+    void decodeRowIdsToArray(SegmentData & segment_data, PaddedPODArray<UInt32> & row_ids);
 
     /// Reads a segment header and returns it together with the row id blocks of the segment.
     /// Throws CORRUPTED_DATA if the header claims more than `max_cardinality` row ids or more payload bytes than they can take.
