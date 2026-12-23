@@ -26,6 +26,7 @@ node_1 = cluster.add_instance(
         "configs/clusters.xml",
         "configs/enable_uuids_for_columns_is_true.xml",
         "configs/backups_disk.xml",
+        "configs/allow_default_disk.xml",
     ],
     with_zookeeper=True,
     stay_alive=True,
@@ -38,6 +39,7 @@ node_2 = cluster.add_instance(
         "configs/clusters.xml",
         "configs/enable_uuids_for_columns_is_true.xml",
         "configs/backups_disk.xml",
+        "configs/allow_default_disk.xml",
     ],
     with_zookeeper=True,
     stay_alive=True,
@@ -52,6 +54,7 @@ node_3 = cluster.add_instance(
         "configs/clusters.xml",
         "configs/enable_uuids_for_columns_is_true.xml",
         "configs/backups_disk.xml",
+        "configs/allow_default_disk.xml",
     ],
     with_zookeeper=True,
     stay_alive=True,
@@ -100,6 +103,20 @@ def table_uuids(node, table_names, database="default"):
         f"ORDER BY table, name"
     ).strip().splitlines()
     return [tuple(row.split("\t")) for row in rows]
+
+
+def materialized_view_timeseries_uuids(node, view, database="default"):
+    view_uuid = node.query(
+        f"SELECT uuid FROM system.tables WHERE database = '{database}' AND table = '{view}'"
+    ).strip()
+    target_tables = node.query(
+        f"SELECT name FROM system.tables WHERE database = '{database}' AND engine = 'TimeSeries' "
+        f"AND name LIKE '.inner_id.%{view_uuid}' ORDER BY name"
+    ).strip().splitlines()
+    all_tables = set()
+    for target in target_tables:
+        all_tables.update(time_series_table_names(node, target, database))
+    return target_tables, table_uuids(node, sorted(all_tables), database)
 
 
 @pytest.mark.parametrize(
@@ -1689,6 +1706,93 @@ def test_on_cluster_alter_replay_does_not_mint_uuids(started_cluster):
     ))
 
 
+def test_materialized_view_timeseries_on_cluster_has_shared_uuids(started_cluster):
+    """
+    The generated outer columns of a TimeSeries target of a materialized view must receive
+    shared nonzero UUIDs on every host of an ON CLUSTER create and keep them across a reload.
+    """
+    view = "uuid_mv_ts_enabled"
+    node_1.query(f"DROP TABLE IF EXISTS {view} ON CLUSTER 'cluster'")
+    try:
+        node_1.query(
+            f"CREATE MATERIALIZED VIEW {view} ON CLUSTER 'cluster' ENGINE = TimeSeries "
+            "AS SELECT 'x' AS metric_name, map() AS tags, [(now64(), toFloat64(1))] AS samples",
+            settings={"enable_time_series_table": 1},
+        )
+
+        target_1, rows_1 = materialized_view_timeseries_uuids(node_1, view)
+        target_2, rows_2 = materialized_view_timeseries_uuids(node_2, view)
+        assert target_1 and target_2
+        assert rows_1 and rows_2
+        non_zero_uuids("\n".join(uuid for _, _, uuid in rows_1))
+        non_zero_uuids("\n".join(uuid for _, _, uuid in rows_2))
+        assert rows_1 == rows_2
+
+        outer_columns = table_column_uuids(node_2, target_2[0])
+        assert {"help", "histograms", "metric_family", "type", "unit"} <= set(outer_columns)
+        assert all(uuid != "00000000-0000-0000-0000-000000000000" for uuid in outer_columns.values())
+
+        node_2.restart_clickhouse()
+        _, rows_after_restart = materialized_view_timeseries_uuids(node_2, view)
+        assert rows_after_restart == rows_2
+    finally:
+        node_1.query(f"DROP TABLE IF EXISTS {view} ON CLUSTER 'cluster'")
+
+
+def test_materialized_view_timeseries_on_cluster_follows_initiator(started_cluster):
+    """
+    A materialized view backed by TimeSeries must follow the initiator's column UUID setting on
+    every host, including the hidden inner tables, in both mixed-setting directions.
+    """
+    config = "/etc/clickhouse-server/config.d/enable_uuids_for_columns_is_true.xml"
+    disabled_view = "uuid_mv_ts_disabled"
+    enabled_view = "uuid_mv_ts_enabled_mixed"
+    node_1.query(f"DROP TABLE IF EXISTS {disabled_view}, {enabled_view} ON CLUSTER 'cluster'")
+    try:
+        try:
+            node_1.exec_in_container(["bash", "-c", f"sed -i 's|true|false|' {config}"])
+            node_1.restart_clickhouse()
+
+            node_1.query(
+                f"CREATE MATERIALIZED VIEW {disabled_view} ON CLUSTER 'cluster' ENGINE = TimeSeries "
+                "AS SELECT 'x' AS metric_name, map() AS tags, [(now64(), toFloat64(1))] AS samples",
+                settings={"enable_time_series_table": 1},
+            )
+            # node_1 hides system.columns.uuid while its feature is disabled; node_2 has it enabled.
+            targets_2, rows_2 = materialized_view_timeseries_uuids(node_2, disabled_view)
+            assert targets_2 and rows_2
+            zero_uuids("\n".join(uuid for _, _, uuid in rows_2))
+
+            # node_2 is still enabled; its host is the initiator of the second query while node_1 is disabled.
+            node_2.query(
+                f"CREATE MATERIALIZED VIEW {enabled_view} ON CLUSTER 'cluster' ENGINE = TimeSeries "
+                "AS SELECT 'x' AS metric_name, map() AS tags, [(now64(), toFloat64(1))] AS samples",
+                settings={"enable_time_series_table": 1},
+            )
+            rows_2 = materialized_view_timeseries_uuids(node_2, enabled_view)[1]
+            assert rows_2
+            non_zero_uuids("\n".join(uuid for _, _, uuid in rows_2))
+        finally:
+            node_1.exec_in_container(["bash", "-c", f"sed -i 's|false|true|' {config}"])
+            node_1.restart_clickhouse()
+
+        # The disabled batch must still have nil UUIDs on both hosts; the enabled batch must have
+        # matching nonzero UUIDs on both hosts after node_1 re-enabled the feature.
+        rows_1 = materialized_view_timeseries_uuids(node_1, disabled_view)[1]
+        rows_2 = materialized_view_timeseries_uuids(node_2, disabled_view)[1]
+        assert rows_1 and rows_2
+        zero_uuids("\n".join(uuid for _, _, uuid in rows_1))
+        zero_uuids("\n".join(uuid for _, _, uuid in rows_2))
+
+        rows_1 = materialized_view_timeseries_uuids(node_1, enabled_view)[1]
+        rows_2 = materialized_view_timeseries_uuids(node_2, enabled_view)[1]
+        assert rows_1 and rows_2
+        non_zero_uuids("\n".join(uuid for _, _, uuid in rows_1))
+        assert rows_1 == rows_2
+    finally:
+        node_1.query(f"DROP TABLE IF EXISTS {disabled_view}, {enabled_view} ON CLUSTER 'cluster'")
+
+
 def test_on_cluster_uuid_generation_follows_initiator(started_cluster):
     """
     `ON CLUSTER` workers must follow the submitting host's `enable_uuids_for_columns` value for
@@ -1846,12 +1950,23 @@ def test_create_as_table_after_disabling(started_cluster):
         object_storage_source_uuid = column_uuid(node_1, "uuid_tf_object_storage_source", "x")
         assert object_storage_source_uuid != "00000000-0000-0000-0000-000000000000"
 
+        node_1.query("DROP TABLE IF EXISTS uuid_tf_disk_source")
+        node_1.query(
+            "CREATE TABLE uuid_tf_disk_source (x UInt16) AS icebergLocal("
+            "'somepath', "
+            "'x UInt8 COLUMN_UUID ''66666666-6666-4666-8666-666666666666''', "
+            "SETTINGS disk = 'default')"
+        )
+        disk_source_uuid = column_uuid(node_1, "uuid_tf_disk_source", "x")
+        assert disk_source_uuid != "00000000-0000-0000-0000-000000000000"
+
         for table in (
             "uuid_tf_function_source",
             "uuid_tf_format_source",
             "uuid_tf_concat_source",
             "uuid_tf_url_source",
             "uuid_tf_object_storage_source",
+            "uuid_tf_disk_source",
         ):
             assert "COLUMN_UUID" not in node_1.query(f"SHOW CREATE TABLE {table}")
             assert (
@@ -1894,6 +2009,7 @@ def test_create_as_table_after_disabling(started_cluster):
             ("uuid_tf_concat_source", "uuid_tf_concat_rendered_copy"),
             ("uuid_tf_url_source", "uuid_tf_url_rendered_copy"),
             ("uuid_tf_object_storage_source", "uuid_tf_object_storage_rendered_copy"),
+            ("uuid_tf_disk_source", "uuid_tf_disk_rendered_copy"),
         ):
             rendered = node_1.query(f"SHOW CREATE TABLE {table} FORMAT TSVRaw")
             assert "COLUMN_UUID" not in rendered
@@ -1948,11 +2064,15 @@ def test_create_as_table_after_disabling(started_cluster):
     zero_uuids(node_1.query("SELECT uuid FROM system.columns WHERE table = 'uuid_tf_url_rendered_copy'"))
     assert column_uuid(node_1, "uuid_tf_object_storage_source", "x") == object_storage_source_uuid
     zero_uuids(node_1.query("SELECT uuid FROM system.columns WHERE table = 'uuid_tf_object_storage_rendered_copy'"))
+    assert column_uuid(node_1, "uuid_tf_disk_source", "x") == disk_source_uuid
+    zero_uuids(node_1.query("SELECT uuid FROM system.columns WHERE table = 'uuid_tf_disk_rendered_copy'"))
     node_1.query("DROP TABLE IF EXISTS uuid_tf_url_rendered_copy")
     node_1.query("DROP TABLE IF EXISTS uuid_tf_url_source")
     node_1.query("DROP NAMED COLLECTION IF EXISTS uuid_tf_url_collection")
     node_1.query("DROP TABLE IF EXISTS uuid_tf_object_storage_rendered_copy")
     node_1.query("DROP TABLE IF EXISTS uuid_tf_object_storage_source")
+    node_1.query("DROP TABLE IF EXISTS uuid_tf_disk_rendered_copy")
+    node_1.query("DROP TABLE IF EXISTS uuid_tf_disk_source")
     copy_table_uuid = node_1.query(
         "SELECT uuid FROM system.tables WHERE database = currentDatabase() AND table = 'uuid_timeseries_copy'"
     ).strip()
@@ -2050,6 +2170,81 @@ def test_values_data_argument_is_not_rewritten(started_cluster):
     finally:
         node_1.query("DROP TABLE IF EXISTS uuid_values_payload_atomic_copy")
         node_1.query("DROP TABLE IF EXISTS uuid_values_payload_atomic")
+
+
+def test_values_layout_is_independent_of_validation_settings(started_cluster):
+    """
+    `values` decides at creation whether its first argument is a schema or row data. Changing
+    `allow_suspicious_low_cardinality_types` afterwards must not reclassify that stored argument
+    during rendering or recreate different rows.
+    """
+    db = "uuid_values_layout_review"
+    payload = "x LowCardinality(UInt8) COLUMN_UUID '11111111-1111-4111-8111-111111111111'"
+    payload_sql = payload.replace("'", "''")
+    node_1.query(f"DROP DATABASE IF EXISTS {db}")
+    node_1.query(f"CREATE DATABASE {db} ENGINE = Atomic")
+    try:
+        node_1.query(
+            f"CREATE TABLE {db}.t AS values('{payload_sql}', 'second')",
+            settings={"allow_suspicious_low_cardinality_types": 0},
+        )
+        assert (
+            node_1.query(
+                f"SELECT count(), countIf(c1 = '{payload_sql}'), countIf(c1 = 'second') FROM {db}.t"
+            ).strip()
+            == "2\t1\t1"
+        )
+
+        rendered = node_1.query(
+            f"SHOW CREATE TABLE {db}.t FORMAT TSVRaw",
+            settings={"allow_suspicious_low_cardinality_types": 1},
+        )
+        assert "LowCardinality(UInt8) COLUMN_UUID" in rendered
+        system_query = node_1.query(
+            "SELECT create_table_query FROM system.tables "
+            f"WHERE database = '{db}' AND name = 't' FORMAT TSVRaw",
+            settings={"allow_suspicious_low_cardinality_types": 1},
+        )
+        assert "LowCardinality(UInt8) COLUMN_UUID" in system_query
+
+        node_1.query(f"DROP TABLE IF EXISTS {db}.copy")
+        node_1.query(
+            rendered.replace(f"{db}.t", f"{db}.copy"),
+            settings={"allow_suspicious_low_cardinality_types": 0},
+        )
+        assert (
+            node_1.query(
+                f"SELECT count(), countIf(c1 = '{payload_sql}'), countIf(c1 = 'second') FROM {db}.copy"
+            ).strip()
+            == "2\t1\t1"
+        )
+
+        node_1.query(
+            f"CREATE TABLE {db}.schema AS values('{payload_sql}', '1')",
+            settings={"allow_suspicious_low_cardinality_types": 1},
+        )
+        assert column_uuid(node_1, "schema", "x", database=db) == "11111111-1111-4111-8111-111111111111"
+        rendered_schema = node_1.query(
+            f"SHOW CREATE TABLE {db}.schema FORMAT TSVRaw",
+            settings={"allow_suspicious_low_cardinality_types": 0},
+        )
+        assert "COLUMN_UUID" not in rendered_schema
+        assert (
+            node_1.query(
+                "SELECT position(create_table_query, 'COLUMN_UUID') = 0 FROM system.tables "
+                f"WHERE database = '{db}' AND name = 'schema'",
+                settings={"allow_suspicious_low_cardinality_types": 0},
+            ).strip()
+            == "1"
+        )
+        node_1.query(f"DROP TABLE IF EXISTS {db}.schema_copy")
+        node_1.query(
+            rendered_schema.replace(f"{db}.schema", f"{db}.schema_copy"),
+            settings={"allow_suspicious_low_cardinality_types": 1},
+        )
+        assert node_1.query(f"SELECT x FROM {db}.schema_copy").strip() == "1"
+    finally:
+        node_1.query(f"DROP DATABASE IF EXISTS {db}")
 
 
 def test_url_headers_without_structure_renders(started_cluster):
