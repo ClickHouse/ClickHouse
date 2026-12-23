@@ -496,19 +496,17 @@ function check_server_start()
 
 function check_logs_for_critical_errors()
 {
+    # Only reads through an S3 disk are matched: the S3 client of a disk adds "This error happened for S3 disk".
     # ignore:
-    #  - a.myext which is used in 02724_database_s3.sh and does not exist
     #  - "DistributedCacheTCPHandler" and "caller id: None:DistribCache" because they happen inside distributed cache server
     #  - "ReadBuffer is canceled by the exception" -- this is a normal situation when the buffer is canceled, the message neded for debug purposes
     #  - "ReadBufferFromDistributedCache", "AsynchronousBoundedReadBuffer", "ReadBufferFromS3", "ReadBufferFromAzureBlobStorage"
     #    exceptions printed internally by a buffer, exception will be rethrown and handled correctly
     #  - "Error during background download" printed by the filesystem cache background download worker (CacheMetadata):
     #    the prefetched object may be concurrently removed (DROP/mutation/part removal), the download is just marked failed and the data is re-read directly
-    #  - "Fuzzed query failed" of the server-side AST fuzzer reading a user object, which can be deleted (S3Queue, a merge, another test)
-    #    before the fuzzed copy reads it. An S3 disk read has "This error happened for S3 disk" after "does not exist": still reported
     # The matched keys' upload and delete lines are appended to the artifact. The status of the
     # group is the trailing echo's, so a failed collection cannot turn a real failure into "No lost s3 keys".
-    rg --text "Code: 499.*The specified key does not exist" /var/log/clickhouse-server/clickhouse-server*.log | grep -v -e "a.myext" -e "ReadBuffer is canceled by the exception" -e "DistributedCacheTCPHandler" -e "ReadBufferFromDistributedCache" -e "ReadBufferFromS3" -e "ReadBufferFromAzureBlobStorage" -e "AsynchronousBoundedReadBuffer" -e "Error during background download" -e "caller id: None:DistribCache" -e "ASTFuzzer: Fuzzed query failed: Code: 499. DB::Exception: The specified key does not exist: while reading key:" > /test_output/no_such_key_errors.txt \
+    rg --text "Code: 499.*The specified key does not exist. This error happened for S3 disk" /var/log/clickhouse-server/clickhouse-server*.log | grep -v -e "ReadBuffer is canceled by the exception" -e "DistributedCacheTCPHandler" -e "ReadBufferFromDistributedCache" -e "ReadBufferFromS3" -e "ReadBufferFromAzureBlobStorage" -e "AsynchronousBoundedReadBuffer" -e "Error during background download" -e "caller id: None:DistribCache" > /test_output/no_such_key_errors.txt \
         && { python3 /repo/ci/jobs/scripts/s3_key_lifecycle.py /test_output/no_such_key_errors.txt /var/log/clickhouse-server >> /test_output/no_such_key_errors.txt \
                  || echo "--- lifecycle collection FAILED, see the runner log for the traceback ---" >> /test_output/no_such_key_errors.txt ; \
              printf "S3_ERROR No such key thrown (see clickhouse-server.log or no_such_key_errors.txt)$FAIL%s\n" "$(trim_server_logs no_such_key_errors.txt)" >> /test_output/test_results.tsv ; } \
