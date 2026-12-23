@@ -42,10 +42,11 @@ namespace
 class CollectSourceColumnsVisitor : public InDepthQueryTreeVisitorWithContext<CollectSourceColumnsVisitor>
 {
 public:
-    explicit CollectSourceColumnsVisitor(PlannerContextPtr & planner_context_, bool keep_alias_columns_ = true)
+    explicit CollectSourceColumnsVisitor(PlannerContextPtr & planner_context_, bool keep_alias_columns_ = true, bool select_added_columns_ = true)
         : InDepthQueryTreeVisitorWithContext(planner_context_->getQueryContext())
         , planner_context(planner_context_)
         , keep_alias_columns(keep_alias_columns_)
+        , select_added_columns(select_added_columns_)
     {
     }
 
@@ -108,11 +109,9 @@ public:
             bool column_already_exists = table_expression_data.hasColumn(column_node->getColumnName());
             if (!column_already_exists)
             {
-                CollectSourceColumnsVisitor visitor_for_alias_column(planner_context);
+                CollectSourceColumnsVisitor visitor_for_alias_column(planner_context, keep_alias_columns, /*select_added_columns=*/ false);
                 /// While we are processing expression of ALIAS columns we should not add source columns to selected.
                 /// See also comment for `select_added_columns`
-                visitor_for_alias_column.select_added_columns = false;
-                visitor_for_alias_column.keep_alias_columns = keep_alias_columns;
                 visitor_for_alias_column.visit(column_node->getExpression());
 
                 if (!keep_alias_columns)
@@ -156,7 +155,7 @@ public:
                 alias_column_actions_dag.getOutputs() = std::move(outputs);
                 table_expression_data.addAliasColumn(column_node->getColumn(), column_identifier, std::move(alias_column_actions_dag), select_added_columns);
             }
-            else
+            else if (select_added_columns)
                 table_expression_data.markSelectedColumn(column_node->getColumn().name);
 
             return;
@@ -427,24 +426,26 @@ void collectTableExpressionData(QueryTreeNodePtr & query_node, PlannerContextPtr
     auto & query_node_typed = query_node->as<QueryNode &>();
     auto table_expressions_nodes = extractTableExpressions(query_node_typed.getJoinTreeNodeTyped());
 
+    const auto query_context = planner_context->getQueryContext();
+
     for (auto & table_expression_node : table_expressions_nodes)
     {
         auto & table_expression_data = planner_context->getOrCreateTableExpressionData(table_expression_node);
 
+        StoragePtr storage;
         if (auto * table_node = table_expression_node->as<TableNode>())
         {
-            bool storage_is_remote = table_node->getStorage()->isRemote();
-            bool storage_is_merge_tree = table_node->getStorage()->isMergeTree();
-            table_expression_data.setIsRemote(storage_is_remote);
-            table_expression_data.setIsMergeTree(storage_is_merge_tree);
-            markWatermarkColumnsForAccessCheck(*table_node, table_expression_data, planner_context->getQueryContext());
+            storage = table_node->getStorage();
+            markWatermarkColumnsForAccessCheck(*table_node, table_expression_data, query_context);
         }
         else if (auto * table_function_node = table_expression_node->as<TableFunctionNode>())
+            storage = table_function_node->getStorage();
+
+        if (storage)
         {
-            bool storage_is_remote = table_function_node->getStorage()->isRemote();
-            bool storage_is_merge_tree = table_function_node->getStorage()->isMergeTree();
-            table_expression_data.setIsRemote(storage_is_remote);
-            table_expression_data.setIsMergeTree(storage_is_merge_tree);
+            table_expression_data.setIsRemote(storage->isRemote());
+            table_expression_data.setIsMergeTree(storage->isMergeTree());
+            table_expression_data.setProducesMergeableState(storage->producesMergeableState(query_context));
         }
     }
 
@@ -519,9 +520,9 @@ void collectTableExpressionData(QueryTreeNodePtr & query_node, PlannerContextPtr
     }
 }
 
-void collectSourceColumns(QueryTreeNodePtr & expression_node, PlannerContextPtr & planner_context, bool keep_alias_columns)
+void collectSourceColumns(QueryTreeNodePtr & expression_node, PlannerContextPtr & planner_context, bool keep_alias_columns, bool select_added_columns)
 {
-    CollectSourceColumnsVisitor collect_source_columns_visitor(planner_context, keep_alias_columns);
+    CollectSourceColumnsVisitor collect_source_columns_visitor(planner_context, keep_alias_columns, select_added_columns);
     collect_source_columns_visitor.visit(expression_node);
 }
 

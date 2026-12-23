@@ -298,11 +298,6 @@ void MergedBlockOutputStream::finalizePart(
     finalizePartAsync(new_part, gathered_data, sync, total_columns_list).finish();
 }
 
-void MergedBlockOutputStream::finalizeIndexGranularity()
-{
-    writer->finalizeIndexGranularity();
-}
-
 const MergedBlockOutputStream::FinishedColumns & MergedBlockOutputStream::finalizeDataFiles(const MergeTreeMutableDataPartPtr & part, bool sync)
 {
     if (const auto * finished = dynamic_cast<const FinishedColumnsWriter *>(writer.get()))

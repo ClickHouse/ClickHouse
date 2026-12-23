@@ -129,6 +129,9 @@ protected:
                                    const String & statement, ContextPtr query_context);
 
     virtual void removeDetachedPermanentlyFlag(ContextPtr context, const String & table_name, const String & table_metadata_path, bool attach);
+
+    /// Whether the database keeps a stand-in for a table instead of loading it at startup (the `lazy_load_tables` setting).
+    [[nodiscard]] virtual bool loadsTablesLazily() const { return false; }
     virtual void setDetachedTableNotInUseForce(const UUID & /*uuid*/) {}
 
     void createDirectories();

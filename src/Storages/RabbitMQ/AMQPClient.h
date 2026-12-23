@@ -40,6 +40,7 @@ struct Address
 
     /// The login is everything up to the first '@' after the scheme (`guest:guest` if there is no '@'),
     /// the vhost is everything after the first '/' following the host, up to an optional '?'.
+    /// The user, the password and the vhost are taken literally, not percent-decoded (stored tables rely on it).
     static Address parse(std::string_view uri);
 };
 
@@ -127,6 +128,10 @@ struct ConnectionSettings
     Poco::Timespan request_timeout{30, 0};
 };
 
+/// The reply code of the broker for a request that conflicts with the current state,
+/// e.g. declaring a queue that exists with other arguments.
+constexpr UInt16 PRECONDITION_FAILED = 406;
+
 class Connection
 {
 public:
@@ -146,6 +151,8 @@ public:
 
     /// The broker has closed the channel, but not the connection. Then this is the reason, otherwise empty.
     [[nodiscard]] const String & getChannelCloseReason() const { return channel_close_reason; }
+    /// The reply code of that closing, otherwise 0.
+    [[nodiscard]] UInt16 getChannelCloseCode() const { return channel_close_code; }
 
 
     void declareExchange(const String & name, ExchangeType type, bool durable, bool auto_delete, const FieldTable & arguments = {});
@@ -257,6 +264,7 @@ private:
     /// Set when anything fails or the broker closes the connection: the connection can not be used anymore.
     String error;
     String channel_close_reason;
+    UInt16 channel_close_code = 0;
 
     DequeWithMemoryTracking<Delivery> deliveries;
     VectorWithMemoryTracking<Confirm> confirms;
