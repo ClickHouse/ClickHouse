@@ -1427,6 +1427,17 @@ static void sortPipe(Pipe & pipe, const SortDescription & sort_description, cons
             .spilled_to_disk_operator = "sort"},
             sort_settings.temporary_files_buffer_size, sort_settings.temporary_files_codec);
 
+    /// The same limits as in `SortingStep::mergeSorting`.
+    const size_t max_bytes_in_block_before_external_sort
+        = tmp_data_on_disk ? sort_settings.max_bytes_in_block_before_external_sort / num_streams : 0;
+    const size_t max_bytes_in_query_before_external_sort = tmp_data_on_disk ? sort_settings.max_bytes_in_query_before_external_sort : 0;
+    size_t min_bytes_in_block_before_external_sort = tmp_data_on_disk ? sort_settings.min_bytes_in_block_before_external_sort : 0;
+    if (max_bytes_in_block_before_external_sort)
+        min_bytes_in_block_before_external_sort = std::min(min_bytes_in_block_before_external_sort, max_bytes_in_block_before_external_sort);
+    if (max_bytes_in_query_before_external_sort)
+        min_bytes_in_block_before_external_sort
+            = std::min(min_bytes_in_block_before_external_sort, max_bytes_in_query_before_external_sort / num_streams);
+
     pipe.addSimpleTransform([&](const SharedHeader & header)
     {
         return std::make_shared<PartialSortingTransform>(header, sort_description, limit);
@@ -1443,8 +1454,9 @@ static void sortPipe(Pipe & pipe, const SortDescription & sort_description, cons
             /*increase_sort_description_compile_attempts=*/ false,
             sort_settings.max_bytes_before_remerge / num_streams,
             sort_settings.remerge_lowered_memory_bytes_ratio,
-            tmp_data_on_disk ? sort_settings.max_bytes_in_block_before_external_sort / num_streams : 0,
-            tmp_data_on_disk ? sort_settings.max_bytes_in_query_before_external_sort : 0,
+            max_bytes_in_block_before_external_sort,
+            max_bytes_in_query_before_external_sort,
+            min_bytes_in_block_before_external_sort,
             tmp_data_on_disk,
             sort_settings.min_free_disk_space,
             sort_settings.max_external_merge_fan_in);
@@ -2835,7 +2847,6 @@ Pipe ReadFromMergeTree::spreadMarkRangesAmongStreamsWithOrder(
     /// that the read uses, unless the read is coordinated with other replicas (see `requestReadingInOrder`) or the order
     /// was set without that request (the old analyzer, the `Merge` table engine). The rows of such parts are sorted in `readInOrder`.
     const size_t sorted_prefix_size = getSortedPrefixSizeOfSortingKeyOf(parts_with_ranges, storage_snapshot->metadata);
-    const bool some_parts_are_not_sorted = sorted_prefix_size < storage_snapshot->metadata->getSortingKey().column_names.size();
     const bool some_parts_need_sorting = sorted_prefix_size < input_order_info->used_prefix_of_sorting_key_size;
     const InputOrderInfoPtr order_for_parts_with_previous_sorting_key = some_parts_need_sorting ? input_order_info : nullptr;
 
