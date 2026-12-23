@@ -55,6 +55,10 @@ public:
     Names key_columns;
     TemporaryTableHolderPtr settled_holder;
     StoragePtr settled_storage;
+
+    /// For each query of the UNION, whether it reads the working table (or `<cte_name>_settled`).
+    /// The other queries form the non-recursive term and are evaluated once.
+    std::vector<bool> is_recursive_query;
 };
 
 }

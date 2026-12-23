@@ -9158,6 +9158,11 @@ void QueryAnalyzer::resolveUnion(const QueryTreeNodePtr & union_node, Identifier
 
     auto & queries_nodes = union_node_typed.getQueries().getNodes();
 
+    auto reads_working_table = [](const QueryTreeNodePtr & query_node, const StoragePtr & storage, const StoragePtr & settled_storage)
+    {
+        return isStorageUsedInTree(storage, query_node.get()) || (settled_storage && isStorageUsedInTree(settled_storage, query_node.get()));
+    };
+
     std::optional<RecursiveCTETable> recursive_cte_table;
     TableNodePtr recursive_cte_table_node;
 
@@ -9220,9 +9225,8 @@ void QueryAnalyzer::resolveUnion(const QueryTreeNodePtr & union_node, Identifier
         const size_t max_widening_steps = non_recursive_query_mutable_context->getSettingsRef()[Setting::recursive_cte_max_steps_in_type_inference];
 
         std::vector<QueryTreeNodePtr> original_recursive_queries;
-        if (max_widening_steps > 0)
-            for (size_t i = 1; i < queries_nodes.size(); ++i)
-                original_recursive_queries.push_back(queries_nodes[i]->clone());
+        for (size_t i = 1; i < queries_nodes.size(); ++i)
+            original_recursive_queries.push_back(queries_nodes[i]->clone());
 
         TemporaryTableHolderPtr final_temporary_table_holder;
         StoragePtr final_temporary_table_storage;
@@ -9332,33 +9336,61 @@ void QueryAnalyzer::resolveUnion(const QueryTreeNodePtr & union_node, Identifier
             final_settled_table_storage = std::move(settled_table_storage);
         };
 
+        auto merge_into_working_table_types = [&](const QueryTreeNodePtr & query_node)
+        {
+            NamesAndTypes projection;
+            if (auto * qn = query_node->as<QueryNode>())
+                projection = qn->getProjectionColumns();
+            else if (auto * un = query_node->as<UnionNode>())
+                projection = un->computeProjectionColumns();
+
+            bool types_changed = false;
+            for (size_t col = 0; col < temporary_table_columns.size() && col < projection.size(); ++col)
+            {
+                DataTypes types_to_merge = {temporary_table_columns[col].type, projection[col].type};
+                auto merged_type = getLeastSupertype(types_to_merge);
+                if (!merged_type->equals(*temporary_table_columns[col].type))
+                {
+                    temporary_table_columns[col].type = merged_type;
+                    types_changed = true;
+                }
+            }
+            return types_changed;
+        };
+
         /// Initial resolve with column types from the non-recursive query.
         resolve_recursive_queries_with_current_types();
+
+        bool reads_itself = false;
+        for (size_t i = 1; i < queries_nodes.size() && !reads_itself; ++i)
+            reads_itself = reads_working_table(queries_nodes[i], final_temporary_table_storage, final_settled_table_storage);
+
+        /// In a union that reads the working table, the queries that do not read it are evaluated once with the first
+        /// one, so the working table takes their types too, also without widening.
+        bool seed_types_changed = false;
+        if (reads_itself)
+        {
+            for (size_t i = 1; i < queries_nodes.size(); ++i)
+                if (!reads_working_table(queries_nodes[i], final_temporary_table_storage, final_settled_table_storage)
+                    && merge_into_working_table_types(queries_nodes[i]))
+                    seed_types_changed = true;
+        }
+
+        if (seed_types_changed)
+        {
+            for (size_t i = 1; i < queries_nodes.size(); ++i)
+                queries_nodes[i] = original_recursive_queries[i - 1]->clone();
+
+            resolve_recursive_queries_with_current_types();
+        }
 
         /// Iteratively widen column types via getLeastSupertype, re-resolving the recursive queries each time.
         for (size_t step = 0; step < max_widening_steps; ++step)
         {
             bool types_changed = false;
             for (size_t i = 1; i < queries_nodes.size(); ++i)
-            {
-                auto & query_node = queries_nodes[i];
-                NamesAndTypes recursive_projection;
-                if (auto * qn = query_node->as<QueryNode>())
-                    recursive_projection = qn->getProjectionColumns();
-                else if (auto * un = query_node->as<UnionNode>())
-                    recursive_projection = un->computeProjectionColumns();
-
-                for (size_t col = 0; col < temporary_table_columns.size() && col < recursive_projection.size(); ++col)
-                {
-                    DataTypes types_to_merge = {temporary_table_columns[col].type, recursive_projection[col].type};
-                    auto merged_type = getLeastSupertype(types_to_merge);
-                    if (!merged_type->equals(*temporary_table_columns[col].type))
-                    {
-                        temporary_table_columns[col].type = merged_type;
-                        types_changed = true;
-                    }
-                }
-            }
+                if (merge_into_working_table_types(queries_nodes[i]))
+                    types_changed = true;
 
             if (!types_changed)
                 break;
@@ -9422,12 +9454,20 @@ void QueryAnalyzer::resolveUnion(const QueryTreeNodePtr & union_node, Identifier
                 union_node_typed.getCTEName(),
                 scope.scope_node->formatASTForErrorMessage());
 
+        auto & is_recursive_query = recursive_cte_table->is_recursive_query;
+        is_recursive_query.assign(queries_nodes_size, false);
+        for (size_t i = 1; i < queries_nodes_size; ++i)
+            is_recursive_query[i] = reads_working_table(queries_nodes[i], recursive_cte_table->storage, recursive_cte_table->settled_storage);
+
         /// Materialized CTEs referenced from the recursive members are read once per recursion step, so they
         /// must stay materialized even with a single reference site; otherwise `inlineMaterializedCTEIfNeeded`
-        /// would inline them and the subquery would be re-executed on every step. The non-recursive member
-        /// `queries_nodes[0]` is executed once, so a materialized CTE referenced only from it is not affected.
+        /// would inline them and the subquery would be re-executed on every step. The non-recursive term is
+        /// executed once, so a materialized CTE referenced only from it is not affected.
         for (size_t i = 1; i < queries_nodes_size; ++i)
         {
+            if (!is_recursive_query[i])
+                continue;
+
             traverseQueryTree(queries_nodes[i], Everything{}, [&](const QueryTreeNodePtr & node)
             {
                 auto * table_node = node->as<TableNode>();

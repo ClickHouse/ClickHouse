@@ -136,23 +136,29 @@ public:
         if (recursive_table_nodes.empty() && settled_table_nodes.empty())
             throw Exception(ErrorCodes::LOGICAL_ERROR, "UNION query {} is not recursive", recursive_cte_union_node->formatASTForErrorMessage());
 
-        size_t recursive_cte_union_node_queries_size = recursive_cte_union_node_typed.getQueries().getNodes().size();
-        chassert(recursive_cte_union_node_queries_size > 1);
+        const auto & queries = recursive_cte_union_node_typed.getQueries().getNodes();
+        chassert(queries.size() > 1);
+        const auto & is_recursive_query = recursive_cte_table->is_recursive_query;
+        if (is_recursive_query.size() != queries.size())
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Recursive CTE {} has {} queries, but {} were classified",
+                recursive_cte_union_node->formatASTForErrorMessage(), queries.size(), is_recursive_query.size());
 
-        non_recursive_query = recursive_cte_union_node_typed.getQueries().getNodes()[0];
-        recursive_query = recursive_cte_union_node_typed.getQueries().getNodes()[1];
+        QueryTreeNodes non_recursive_queries;
+        QueryTreeNodes recursive_queries;
+        for (size_t i = 0; i < queries.size(); ++i)
+            (is_recursive_query[i] ? recursive_queries : non_recursive_queries).push_back(queries[i]);
 
-        if (recursive_cte_union_node_queries_size > 2)
+        auto make_term = [&](QueryTreeNodes term_queries) -> QueryTreeNodePtr
         {
-            auto working_union_query = std::make_shared<UnionNode>(recursive_cte_union_node_typed.getMutableContext(),
+            if (term_queries.size() == 1)
+                return term_queries.front();
+            auto term = std::make_shared<UnionNode>(recursive_cte_union_node_typed.getMutableContext(),
                 recursive_cte_union_node_typed.getUnionMode());
-            auto & working_union_query_subqueries = working_union_query->getQueries().getNodes();
-
-            for (size_t i = 1; i < recursive_cte_union_node_queries_size; ++i)
-                working_union_query_subqueries.push_back(recursive_cte_union_node_typed.getQueries().getNodes()[i]);
-
-            recursive_query = std::move(working_union_query);
-        }
+            term->getQueries().getNodes() = std::move(term_queries);
+            return term;
+        };
+        non_recursive_query = make_term(std::move(non_recursive_queries));
+        recursive_query = make_term(std::move(recursive_queries));
 
         recursive_query_context = recursive_query->as<QueryNode>() ? recursive_query->as<QueryNode &>().getMutableContext() :
             recursive_query->as<UnionNode &>().getMutableContext();
