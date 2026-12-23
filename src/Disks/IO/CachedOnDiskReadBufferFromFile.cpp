@@ -525,14 +525,21 @@ std::shared_ptr<ReadBufferFromFileBase> getRemoteReadBuffer(
 
             auto remote_fs_segment_reader = file_segment.getRemoteFileReader();
 
+            if (remote_fs_segment_reader
+                && remote_fs_segment_reader->getFileOffsetOfBufferEnd() != file_segment.getCurrentWriteOffset())
+            {
+                /// The previous downloader left the reader past the segment's write offset
+                /// (it buffered more than was written to the cache). Continuing from it would
+                /// splice bytes from a wrong file offset into the segment, so start over with
+                /// a fresh reader positioned exactly at the write offset.
+                file_segment.resetRemoteFileReader();
+                remote_fs_segment_reader.reset();
+            }
+
             if (!remote_fs_segment_reader)
             {
                 remote_fs_segment_reader = create_remote_read_buffer();
                 file_segment.setRemoteFileReader(remote_fs_segment_reader);
-            }
-            else
-            {
-                chassert(remote_fs_segment_reader->getFileOffsetOfBufferEnd() == file_segment.getCurrentWriteOffset());
             }
 
             return remote_fs_segment_reader;
@@ -2108,6 +2115,7 @@ off_t CachedOnDiskReadBufferFromFile::seek(off_t offset, int whence)
         throw Exception(ErrorCodes::CANNOT_SEEK_THROUGH_FILE, "Only SEEK_SET allowed");
     }
 
+    resetWorkingBuffer();
     first_offset = file_offset_of_buffer_end = new_pos;
 
     info.reset();
@@ -2145,6 +2153,7 @@ void CachedOnDiskReadBufferFromFile::setReadUntilPosition(size_t position)
         return;
 
     file_offset_of_buffer_end = getPosition();
+    resetWorkingBuffer();
 
     info.reset();
     state.reset();
@@ -2168,6 +2177,7 @@ void CachedOnDiskReadBufferFromFile::setIOSchedulingSettings(const IOSchedulingS
 
     /// Completes the file segments and destroys the readers while the previous links are valid.
     file_offset_of_buffer_end = getPosition();
+    resetWorkingBuffer();
     info.reset();
     state.reset();
     initialized = false;

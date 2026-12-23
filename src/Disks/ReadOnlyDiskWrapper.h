@@ -86,6 +86,8 @@ public:
     }
 
     bool supportsCache() const override { return delegate->supportsCache(); }
+    const String & getCacheName() const override { return delegate->getCacheName(); }
+    void removeFromCacheIfExists(const String & path) const override { delegate->removeFromCacheIfExists(path); }
 
     StoredObjects getStorageObjects(const String & path) const override { return delegate->getStorageObjects(path); }
 

@@ -686,7 +686,8 @@ IMergeTreeDataPart::Checksums checkDataPart(
         const auto & data_part_storage = data_part->getDataPartStorage();
         auto cache_name = data_part_storage.getCacheName();
 
-        if (!cache_name)
+        /// Local checks already bypass the cache. Retrying with buffered I/O could mask a direct I/O failure.
+        if (!cache_name || data_part_storage.getDiskType() == "local")
             throw;
 
         LOG_DEBUG(
@@ -743,6 +744,9 @@ IMergeTreeDataPart::Checksums checkDataPart(
     try
     {
         ReadSettings read_settings;
+        /// Verify the original local files even if a healthy copy is in the filesystem cache.
+        if (data_part->getDataPartStorage().getDiskType() == "local")
+            read_settings.disableCaches();
         if (allow_direct_io && isCheckedWithDirectIO(*data_part))
         {
             read_settings.local_fs_settings.direct_io_threshold = 1;

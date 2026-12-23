@@ -49,6 +49,33 @@
                 <path>disks/test/local_plain_rewritable/</path>
                 <metadata_type>plain_rewritable</metadata_type>
             </local_plain_rewritable>
+            <!-- plain local disk with an embedded filesystem cache -->
+            <local_disk_cached>
+                <type>local</type>
+                <path>local_disk_cached/</path>
+                <filesystem_cache>
+                    <path>local_disk_cached_cache/</path>
+                    <max_size>104857600</max_size>
+                    <cache_on_write_operations>0</cache_on_write_operations>
+                </filesystem_cache>
+            </local_disk_cached>
+            <local_disk_cached_write_through>
+                <type>local</type>
+                <path>local_disk_cached_write_through/</path>
+                <filesystem_cache>
+                    <path>local_disk_cached_write_through_cache/</path>
+                    <max_size>104857600</max_size>
+                </filesystem_cache>
+            </local_disk_cached_write_through>
+            <!-- Keep replica fetches independent of tests that drop the other caches. -->
+            <local_disk_cached_fetch>
+                <type>local</type>
+                <path>local_disk_cached_fetch/</path>
+                <filesystem_cache>
+                    <path>local_disk_cached_fetch_cache/</path>
+                    <max_size>104857600</max_size>
+                </filesystem_cache>
+            </local_disk_cached_fetch>
             <!-- multi layer cache -->
             <local_cache_multi>
                 <type>cache</type>
