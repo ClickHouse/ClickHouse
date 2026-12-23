@@ -24,6 +24,6 @@ struct CRCKernel
 };
 
 /// The kernels that are compiled in and that the CPU can run, for both polynomials.
-std::vector<CRCKernel> crcKernels();
+std::vector<CRCKernel> crcKernels(); /// STYLE_CHECK_ALLOW_STD_CONTAINERS
 
 }

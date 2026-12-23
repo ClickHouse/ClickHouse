@@ -2384,7 +2384,7 @@ template <UInt32 (*KERNEL)(UInt32, const UInt8 *, size_t)>
 }
 
 template <typename C>
-void addKernels(std::vector<CRCKernel> & kernels)
+void addKernels(std::vector<CRCKernel> & kernels) /// STYLE_CHECK_ALLOW_STD_CONTAINERS
 {
     constexpr bool castagnoli = std::is_same_v<C, CRC32C>;
     constexpr size_t any = std::numeric_limits<size_t>::max();
@@ -2423,9 +2423,9 @@ void addKernels(std::vector<CRCKernel> & kernels)
 
 }
 
-std::vector<CRCKernel> crcKernels()
+std::vector<CRCKernel> crcKernels() /// STYLE_CHECK_ALLOW_STD_CONTAINERS
 {
-    std::vector<CRCKernel> kernels;
+    std::vector<CRCKernel> kernels; /// STYLE_CHECK_ALLOW_STD_CONTAINERS
     addKernels<CRC32IEEE>(kernels);
     addKernels<CRC32C>(kernels);
     return kernels;
