@@ -342,6 +342,18 @@ private:
     }
 };
 
+/// Whether the text starts with a text presentation selector, after color changes.
+bool startsWithTextPresentationSelector(const UInt8 * data, size_t size)
+{
+    size_t sgr_size = 0;
+    while (size && data[0] == '\x1b' && matchSGRSequence(data, size, sgr_size) == SGRSequence::Complete)
+    {
+        data += sgr_size;
+        size -= sgr_size;
+    }
+    return size >= 3 && data[0] == 0xEF && data[1] == 0xB8 && data[2] == 0x8E;
+}
+
 enum ComputeWidthMode
 {
     Width,              /// Calculate and return visible width
@@ -463,7 +475,7 @@ size_t computeWidthImpl(const UInt8 * data, size_t size, size_t prefix, size_t l
                     {
                         auto properties = getProperties(decoder.codepoint);
                         /// A pictograph in text presentation is not a part of an emoji sequence (UTS #51).
-                        if (size - i > 3 && data[i + 1] == 0xEF && data[i + 2] == 0xB8 && data[i + 3] == 0x8E)
+                        if (startsWithTextPresentationSelector(data + i + 1, size - i - 1))
                             properties.bits &= ~CodePointProperties::PICTOGRAPHIC;
                         added = joiner.join(decoder.codepoint, properties);
                         next_width += added ? *added : properties.width();

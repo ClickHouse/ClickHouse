@@ -200,38 +200,37 @@ bool PrettyBlockOutputFormat::cutInTheMiddle(size_t row_num, size_t num_rows, si
 namespace
 {
 
-/// Whether a value can be wider than `limit` columns: a byte takes at most one column, a tab 8, and a color change none.
-/// An escape that does not start a color change takes one column, as a Control Picture.
-bool canBeWiderThan(std::string_view value, size_t limit)
+/// The longest prefix of a value that is at most `limit` columns wide for sure: a byte takes at most one column, a tab 8,
+/// a color change none, and another escape one, as a Control Picture.
+size_t prefixOfMaxWidth(std::string_view value, size_t limit)
 {
     size_t max_width = 0;
-    const char * pos = value.data();
+    const char * begin = value.data();
+    const char * pos = begin;
     const char * end = pos + value.size();
     while (pos < end)
     {
-        /// No need to search beyond the byte that makes the value wider than the limit.
+        /// No need to search beyond the byte that makes the prefix wider than the limit.
         const size_t room = limit - max_width;
-        const char * search_end = static_cast<size_t>(end - pos) > room ? pos + room + 1 : end;
+        const char * search_end = static_cast<size_t>(end - pos) > room ? pos + room : end;
         const char * next = find_first_symbols<'\t', '\x1b'>(pos, search_end);
         max_width += next - pos;
-        if (next == search_end && next < end)
-            return true;
-        if (next < end)
+        if (next == end)
+            break;
+        size_t sgr_size = 0;
+        if (*next == '\x1b'
+            && UTF8::matchSGRSequence(reinterpret_cast<const UInt8 *>(next), end - next, sgr_size) == UTF8::SGRSequence::Complete)
         {
-            size_t sgr_size = 0;
-            if (*next == '\t')
-                max_width += 8;
-            else if (UTF8::matchSGRSequence(reinterpret_cast<const UInt8 *>(next), end - next, sgr_size) == UTF8::SGRSequence::Complete)
-                next += sgr_size - 1;
-            else
-                ++max_width;
-            ++next;
+            pos = next + sgr_size;
+            continue;
         }
-        if (max_width > limit)
-            return true;
-        pos = next;
+        const size_t width = *next == '\t' ? 8 : 1;
+        if (width > limit - max_width)
+            return next - begin;
+        max_width += width;
+        pos = next + 1;
     }
-    return false;
+    return value.size();
 }
 
 }
@@ -289,12 +288,15 @@ void PrettyBlockOutputFormat::calculateWidths(
             }
 
             /// Avoid calculating the width of too long strings: each line is measured to one column beyond the limit, until the
-            /// first line that reaches it, and on at most 32 bytes per column (`👩🏻‍❤️‍💋‍👩🏼` takes 35 bytes for 2 columns). A
-            /// string of many combining or non-printable characters can still be measured narrower. A single-line value is cut by
-            /// the width measured here, so it is measured beyond `max_value_width` too, unless it is too short to be cut.
+            /// first line that reaches it, and on at most 32 bytes outside color changes per column (`👩🏻‍❤️‍💋‍👩🏼` takes
+            /// 35 bytes for 2 columns). A string of many combining or non-printable characters can still be measured narrower.
+            /// A single-line value is cut by the width measured here, so it is measured beyond `max_value_width` too, unless it
+            /// is too short to be cut.
             if (effective_value_width_limit)
             {
-                const bool can_be_cut = !split_by_lines && value_width_limit && canBeWiderThan(serialized_value, value_width_limit);
+                /// Only a limit of the cut above the pad width measures more.
+                const bool can_be_cut = !split_by_lines && value_width_limit > effective_value_width_limit
+                    && prefixOfMaxWidth(serialized_value, value_width_limit) < serialized_value.size();
                 const size_t probe_width = can_be_cut
                     ? std::max<size_t>(value_width_limit, effective_value_width_limit)
                     : effective_value_width_limit;
@@ -304,21 +306,11 @@ void PrettyBlockOutputFormat::calculateWidths(
                     /// Clamp before multiplying: the limit comes from settings and can be large enough to wrap.
                     const size_t max_byte_size = (std::min<size_t>(probe_width, std::numeric_limits<size_t>::max() / 32 - 1) + 1) * 32;
                     const char * data = serialized_value.data();
-                    size_t measured_size = std::min(serialized_value.size(), max_byte_size);
+                    size_t measured_size = prefixOfMaxWidth(serialized_value, max_byte_size);
                     /// The cut does not split a code point, which would be measured as a replacement character.
                     for (size_t back = 0; back < 3 && measured_size < serialized_value.size()
                          && UTF8::isContinuationOctet(static_cast<UInt8>(data[measured_size])); ++back)
                         --measured_size;
-                    /// A color change that the cut splits is kept whole, as it takes no columns.
-                    const char * search_from = data + measured_size - std::min(measured_size, UTF8::max_sgr_sequence_size);
-                    if (const char * escape = find_last_symbols_or_null<'\x1b'>(search_from, data + measured_size))
-                    {
-                        size_t sgr_size = 0;
-                        const auto * escape_bytes = reinterpret_cast<const UInt8 *>(escape);
-                        if (UTF8::matchSGRSequence(escape_bytes, data + serialized_value.size() - escape, sgr_size)
-                            == UTF8::SGRSequence::Complete)
-                            measured_size = std::max<size_t>(measured_size, escape - data + sgr_size);
-                    }
 
                     const char * end = data + measured_size;
                     const char * line = data;

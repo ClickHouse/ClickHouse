@@ -86,6 +86,11 @@ SELECT concat(repeat('a', 65), '\nx') AS s, 1 AS n FORMAT PrettyCompactMonoBlock
 SELECT '👩‍⚕︎' AS s, 1 AS n FORMAT PrettyCompactMonoBlock SETTINGS output_format_pretty_max_value_width = 2, output_format_pretty_color = 0, output_format_pretty_row_numbers = 0, output_format_pretty_fallback_to_vertical = 0;
 -- An escape that does not start a color change is displayed as a Control Picture of one column, and the value is cut.
 SELECT concat('abcde', repeat('\x1b', 8)) AS s, 1 AS n FORMAT PrettyCompactMonoBlock SETTINGS output_format_pretty_max_column_pad_width = 3, output_format_pretty_max_value_width = 7, output_format_pretty_multiline_fields = 0, output_format_pretty_display_control_characters = 1, output_format_pretty_color = 0, output_format_pretty_row_numbers = 0, output_format_pretty_fallback_to_vertical = 0;
+-- Color changes do not count to the bytes that are measured, so a value after many of them is still cut.
+SELECT concat(repeat('\x1b[00m', 26), 'abc') AS s, 1 AS n FORMAT PrettyCompactMonoBlock SETTINGS output_format_pretty_max_value_width = 2, output_format_pretty_multiline_fields = 0, output_format_pretty_fallback_to_vertical = 0, output_format_pretty_row_numbers = 0, output_format_pretty_color = 0;
+-- A color change between a pictograph and its text presentation selector does not join the pictograph.
+SELECT visibleWidth(concat('👩‍⚕', '\x1b[31m', unhex('EFB88E'), '\x1b[0m'));
+SELECT concat('👩‍⚕', '\x1b[31m', unhex('EFB88E'), '\x1b[0m') AS s, 1 AS n FORMAT PrettyCompactMonoBlock SETTINGS output_format_pretty_max_value_width = 2, output_format_pretty_color = 0, output_format_pretty_row_numbers = 0, output_format_pretty_fallback_to_vertical = 0;
 -- Combining marks beyond the measured bytes are not cut, and the measured bytes end on a whole code point.
 SELECT concat('a', repeat('\xE2\x83\x9D', 2), repeat('\xCC\x81', 30)) AS s, 1 AS n FORMAT PrettyCompactMonoBlock SETTINGS output_format_pretty_color = 0, output_format_pretty_row_numbers = 0, output_format_pretty_display_control_characters = 1, output_format_pretty_max_value_width = 1, output_format_pretty_multiline_fields = 0;
 -- An escape that does not start a color change is text, and it is cut.
