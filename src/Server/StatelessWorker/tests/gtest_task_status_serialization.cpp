@@ -374,7 +374,7 @@ QueryLogElement makeQueryLogElement(QueryLogElementType type, const String & que
     elem.client_info.query_kind = ClientInfo::QueryKind::SECONDARY_QUERY;
     elem.query_settings.emplace();
     elem.query_settings->add("max_threads", "4");
-    elem.profile_counters = ProfileEvents::global_counters.getPartiallyAtomicSnapshot();
+    elem.profile_counters.emplace(ProfileEvents::global_counters.getPartiallyAtomicSnapshot());
     if (type == EXCEPTION_WHILE_PROCESSING)
     {
         elem.exception_code = 33;

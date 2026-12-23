@@ -123,7 +123,7 @@ public:
 
     /// Record the exception as the query's failure and cancel. Returns true while the driving source
     /// still runs and reports the failure; false once it is done and the caller has to report it.
-    bool recordException(std::exception_ptr exception);
+    bool recordException(const std::exception_ptr & exception);
     bool recordCurrentException() { return recordException(std::current_exception()); }
 
     bool isCancelled() const { return cancelled; }
@@ -249,6 +249,8 @@ struct DistributedQueryTaskDescription
     DistributedQueryTask task;
     /// Shared by the tasks of a stage, so the stage's plan is kept once.
     SerializedQueryPlanPtr serialized_query_plan;
+    /// The data that the tasks of the stage share on this worker, shared by them as the plan is. Null when the stage has none.
+    WorkerPayloadsPtr worker_payloads;
     ExchangeDescriptions exchanges;
     ExchangeStreamSources exchange_stream_sources;
     /// The initiator's changed settings, applied on the worker so query limits and execution-affecting
@@ -273,6 +275,10 @@ struct DistributedQueryTaskBatch
         String name;
         SerializedQueryPlanPtr serialized_query_plan;
         VectorWithMemoryTracking<Task> tasks;
+        /// What the `worker_payload_builders` of the stage built for this worker, written after the tasks of the stage from
+        /// task serialization version 6.
+        /// Null when the stage has none.
+        WorkerPayloadsPtr worker_payloads;
     };
 
     String initial_query_id;
