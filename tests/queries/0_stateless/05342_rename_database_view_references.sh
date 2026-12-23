@@ -163,3 +163,20 @@ ${CLICKHOUSE_CLIENT} -q "
     DROP DATABASE IF EXISTS ${FSDB} SYNC;
     DROP NAMED COLLECTION IF EXISTS ${NC};
 "
+
+echo "-- parser limits of the rename query below the depth of a view"
+${CLICKHOUSE_CLIENT} -q "
+    CREATE DATABASE ${SRC} ENGINE = Atomic;
+    CREATE DATABASE ${EXT} ENGINE = Atomic;
+    CREATE TABLE ${SRC}.t (x UInt64) ENGINE = MergeTree ORDER BY x;
+    INSERT INTO ${SRC}.t VALUES (1);
+    CREATE VIEW ${EXT}.deep_v AS SELECT abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(abs(x)))))))))))))))) AS y FROM ${SRC}.t;
+"
+${CLICKHOUSE_CLIENT} --max_parser_depth 10 --max_parser_backtracks 10 -q "RENAME DATABASE ${SRC} TO ${DST}"
+${CLICKHOUSE_CLIENT} -q "DETACH TABLE ${EXT}.deep_v; ATTACH TABLE ${EXT}.deep_v; SELECT * FROM ${EXT}.deep_v"
+
+${CLICKHOUSE_CLIENT} -q "
+    DROP DATABASE IF EXISTS ${SRC} SYNC;
+    DROP DATABASE IF EXISTS ${DST} SYNC;
+    DROP DATABASE IF EXISTS ${EXT} SYNC;
+"

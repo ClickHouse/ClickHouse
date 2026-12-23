@@ -1219,6 +1219,8 @@ void DatabaseOrdinary::alterTableImpl(
     String table_metadata_tmp_path = table_metadata_path + ".tmp";
     String statement = readMetadataFile(db_disk, table_metadata_path);
 
+    /// A definition rewrite is not a query on the table: the file is parsed as `getCreateTableQuery` parses it.
+    ContextPtr parser_context = rewrite_definition ? getContext() : local_context;
     ParserCreateQuery parser;
     ASTPtr ast = parseQuery(
         parser,
@@ -1226,8 +1228,8 @@ void DatabaseOrdinary::alterTableImpl(
         statement.data() + statement.size(),
         "in file " + table_metadata_path,
         0,
-        local_context->getSettingsRef()[Setting::max_parser_depth],
-        local_context->getSettingsRef()[Setting::max_parser_backtracks]);
+        parser_context->getSettingsRef()[Setting::max_parser_depth],
+        parser_context->getSettingsRef()[Setting::max_parser_backtracks]);
 
     auto & create_query = ast->as<ASTCreateQuery &>();
     if (table_id.uuid != UUIDHelpers::Nil && create_query.uuid != table_id.uuid)
