@@ -16,4 +16,6 @@ s_min	AggregateFunction(groupArrayInsertAt(\'-9223372036.854775808\'::Decimal64(
 [9223372036.854775807]	[-9223372036.854775808]	[170141183460469231731687303715.884105727]
 fractional digits beyond the scale are cut
 [1]	[-1]	[1]	[2]	[1]	[0.999999999]	[-0.999999999]	[1]
+the same in scientific notation
+[1]	[-1]	[2]	[0.1]	[0]	[1]	[-9]	[1]	[1]
 values that do not fit the native integer
