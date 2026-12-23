@@ -80,6 +80,9 @@
 #include <IO/S3/Client.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/S3/S3ObjectStorage.h>
 #endif
+#if USE_HDFS
+#include <Disks/DiskObjectStorage/ObjectStorages/HDFS/HDFSObjectStorage.h>
+#endif
 #if USE_AZURE_BLOB_STORAGE
 #include <Disks/DiskObjectStorage/ObjectStorages/AzureBlobStorage/AzureObjectStorage.h>
 #include <Storages/ObjectStorage/Azure/Configuration.h>
@@ -310,11 +313,11 @@ namespace
         return sipHash128String(description.substr(0, description.find('?')) + '\0' + object_storage.getObjectsNamespace());
     }
 
-    /// The identity of the credentials with which `object_storage` reads, for the key of the page cache: it serves bytes
-    /// without a request, so a reader must not get the bytes read with other credentials (e.g. a reader allowed to list
-    /// the objects but not to read them). `std::nullopt` if it is not known, then each read is authorized by a `HEAD`
-    /// request with its own credentials instead. Not used for `Web`, whose key includes the URLs and the headers.
-    std::optional<String> getCredentialsIdentityForPageCache(IObjectStorage & object_storage)
+    /// The identity of the credentials with which `object_storage` reads, for the keys of the caches that answer without a
+    /// request, the page cache and the Vortex metadata cache. A reader allowed to list objects but not to read them must
+    /// not get what was read with other credentials. `std::nullopt` if it is not known, then a read uses these caches
+    /// only after a request with its own credentials. Not used for the page cache of `Web`, whose key has the URLs.
+    std::optional<String> getCredentialsIdentity(IObjectStorage & object_storage)
     {
         switch (object_storage.getType())
         {
@@ -378,7 +381,8 @@ namespace
     /// Whether a read of a `Web` object can be served by any of several URLs (failover options of its URL shard, or all
     /// the URLs if the shard is not known). The metadata (`HEAD`) and the data (`GET`) are each taken from the first
     /// reachable URL, which is not recorded, and a strong ETag identifies the content only within one resource: two
-    /// hosts can serve different bytes under the same ETag. So such a read has no identity for the page cache.
+    /// hosts can serve different bytes under the same ETag. So such a read has no identity for the page cache and for
+    /// the caches of what is decoded from the object.
     bool webObjectHasSeveralURLs(const RelativePathWithMetadata & object_info, const WebObjectStorage & web_object_storage)
     {
         const auto & url_shards = web_object_storage.getURLShards();
@@ -431,16 +435,11 @@ namespace
     }
 #endif
 
-    String getPageCachePathForObjectStorage(
-        const RelativePathWithMetadata & object_info, const ObjectStoragePtr & object_storage, const String & credentials_identity)
+    /// The identity of a `Web` object for the caches. Its path is relative to the base URLs, and the response can depend on
+    /// the headers (e.g. credentials), so both are part of it: the same path with the same `ETag` from another origin or
+    /// for another user can have different contents.
+    String getWebObjectIdentity(const RelativePathWithMetadata & object_info, const WebObjectStorage & web_object_storage)
     {
-        if (object_storage->getType() != ObjectStorageType::Web)
-            return fmt::format("s3:{}:{}:{}", getObjectStorageHash(*object_storage), credentials_identity, object_info.getPath());
-
-        /// The path of a `Web` object is relative to the base URLs, and the response can depend on the headers
-        /// (e.g. credentials), so both are part of the key: the same path with the same `ETag` from another origin
-        /// or for another user can have different contents.
-        const auto & web_object_storage = assert_cast<const WebObjectStorage &>(*object_storage);
         const auto & url_shards = web_object_storage.getURLShards();
 
         SipHash hash;
@@ -486,6 +485,14 @@ namespace
         return fmt::format("web:{}:{}", toString(hash.get128()), object_info.getPath());
     }
 
+    String getPageCachePathForObjectStorage(
+        const RelativePathWithMetadata & object_info, const ObjectStoragePtr & object_storage, const String & credentials_identity)
+    {
+        if (object_storage->getType() != ObjectStorageType::Web)
+            return fmt::format("s3:{}:{}:{}", getObjectStorageHash(*object_storage), credentials_identity, object_info.getPath());
+        return getWebObjectIdentity(object_info, assert_cast<const WebObjectStorage &>(*object_storage));
+    }
+
     MarkRanges unmatchedRowGroupRanges(const std::unordered_set<size_t> & matched_row_groups, size_t total_row_groups)
     {
         MarkRanges unmatched_ranges;
@@ -524,6 +531,7 @@ namespace Setting
     extern const SettingsBoolAuto table_engine_read_through_distributed_cache;
     extern const SettingsUInt64 s3_path_filter_limit;
     extern const SettingsBool use_parquet_metadata_cache;
+    extern const SettingsBool use_vortex_metadata_cache;
     extern const SettingsBool use_columns_cache;
     extern const SettingsBool enable_reads_from_columns_cache;
     extern const SettingsBool log_queries;
@@ -1118,9 +1126,15 @@ std::string StorageObjectStorageSource::getUniqueStoragePathIdentifier(
 std::optional<ObjectMetadata> StorageObjectStorageSource::tryMakeObjectMetadataFromTableRecords(
     const StorageObjectStorageConfiguration & configuration, const ObjectInfo & object_info, const StorageID & storage_id)
 {
+    return tryMakeObjectMetadataFromTableRecords(
+        configuration, storage_id, object_info.getFileSizeHint(), object_info.getFileFormat().value_or(configuration.format));
+}
+
+std::optional<ObjectMetadata> StorageObjectStorageSource::tryMakeObjectMetadataFromTableRecords(
+    const StorageObjectStorageConfiguration & configuration, const StorageID & storage_id,
+    std::optional<size_t> size_from_table, const String & file_format)
+{
     /// Parquet and ORC locate their footer from the size, so a wrong size fails the read instead of dropping rows.
-    const auto size_from_table = object_info.getFileSizeHint();
-    const auto file_format = object_info.getFileFormat().value_or(configuration.format);
     if (!configuration.dataFilesAreImmutable()
         || storage_id.uuid == UUIDHelpers::Nil
         || !size_from_table
@@ -1131,6 +1145,29 @@ std::optional<ObjectMetadata> StorageObjectStorageSource::tryMakeObjectMetadataF
         size_from_table,
         fmt::format("immutable:{}:{}:{}:{}", toString(storage_id.uuid), storage_id.database_name,
                     configuration.getDataSourceDescription(), *size_from_table));
+}
+
+static void letPositionDeletesUseTableRecords(
+    ObjectInfo & object_info, const StorageObjectStorageConfigurationPtr & configuration, const StorageID & storage_id)
+{
+#if USE_AVRO
+    auto * iceberg_object = dynamic_cast<IcebergDataObjectInfo *>(&object_info);
+    if (!iceberg_object || iceberg_object->info.position_deletes_objects.empty())
+        return;
+
+    iceberg_object->position_delete_metadata_from_table = [configuration, storage_id](const Iceberg::PositionDeleteObject & position_delete)
+    {
+        std::optional<size_t> size_from_table;
+        if (position_delete.file_size_in_bytes > 0)
+            size_from_table = static_cast<size_t>(position_delete.file_size_in_bytes);
+        return StorageObjectStorageSource::tryMakeObjectMetadataFromTableRecords(
+            *configuration, storage_id, size_from_table, position_delete.file_format);
+    };
+#else
+    UNUSED(object_info);
+    UNUSED(configuration);
+    UNUSED(storage_id);
+#endif
 }
 
 /// The object identifier already uses the full path, so files that share a base name in
@@ -2315,6 +2352,7 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
             if (metadata_from_table)
             {
                 object_info->setObjectMetadata(*metadata_from_table);
+                letPositionDeletesUseTableRecords(*object_info, configuration, storage_id);
             }
             else if (query_settings.ignore_non_existent_file)
             {
@@ -2561,6 +2599,8 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
         row_lineage_columns = getMaterializedRowLineageColumns(*object_info, read_from_format_info, format_name);
 
         CompressionMethod compression_method = {};
+        /// Set by `createReadBuffer`, which does not read a file in an archive.
+        object_info->relative_path_with_metadata.read_pinned_to_etag = false;
         auto open_object = [&]
         {
             if (input_format_does_not_read_file)
@@ -2578,7 +2618,6 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
             else
             {
                 ProfileEvents::increment(ProfileEvents::ObjectStorageReadObjects);
-                compression_method = chooseCompressionMethod(object_info->getFileName(), configuration->compression_method);
                 ReadSettings read_settings = context_->getReadSettings();
                 /// A from-start read-ahead is wasted on a reader that seeks straight to a footer at the
                 /// tail, but it is exactly what a reader that cannot seek consumes.
@@ -2587,6 +2626,10 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
                 read_buf = createReadBuffer(
                     object_info->relative_path_with_metadata, object_storage, context_, log,
                     read_settings, !headers_requested, object_read_authorized);
+                /// After `createReadBuffer`, which may fetch the metadata of the object.
+                compression_method = chooseCompressionMethodForRead(
+                    object_info->relative_path_with_metadata, *object_storage, read_buf, object_info->getFileName(),
+                    configuration->compression_method);
             }
         };
 
@@ -2603,7 +2646,7 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
                  && (format_filter_info->prewhere_info || format_filter_info->row_level_filter || format_filter_info->top_k_filter
                      || format_filter_info->need_row_numbers))
             /// The caches do not know the credentials, so a read that `createReadBuffer` may authorize by a `HEAD` opens the object.
-            && getCredentialsIdentityForPageCache(*object_storage).has_value();
+            && getCredentialsIdentity(*object_storage).has_value();
         if (!may_read_from_caches_only)
             open_object();
 
@@ -3049,22 +3092,37 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
 #endif
         const auto & object_format_settings = ordered_format_settings ? ordered_format_settings : format_settings;
 
-        /// The metadata of the object identifies its version for the Parquet metadata cache and
-        /// for the columns cache.
+        /// The metadata of the object identifies its version for the metadata caches of Parquet
+        /// and Vortex files and for the columns cache.
         auto make_object_with_metadata = [&]() -> std::optional<RelativePathWithMetadata>
         {
-            if (!((context_->getSettingsRef()[Setting::use_parquet_metadata_cache] || context_->getSettingsRef()[Setting::use_columns_cache])
-                && (Poco::toLower(format_name) == "parquet")
-                && object_info->getObjectMetadata()->getContentCacheToken().has_value()))
+            const String format_name_lower = Poco::toLower(format_name);
+            const bool format_caches_by_version
+                = (format_name_lower == "parquet" && (settings[Setting::use_parquet_metadata_cache] || settings[Setting::use_columns_cache]))
+                || (format_name_lower == "vortex" && settings[Setting::use_vortex_metadata_cache]);
+            if (!format_caches_by_version || !object_info->getObjectMetadata()->getContentCacheToken().has_value())
                 return std::nullopt;
             std::optional<RelativePathWithMetadata> object_with_metadata = object_info->relative_path_with_metadata;
             if (object_info->isArchive())
                 object_with_metadata->relative_path = getArchiveEntryKey(object_info->getPath(), object_info->archive_entry_index);
             /// The relative path alone does not identify the object: another bucket, container or
-            /// endpoint can have an object with the same key and version token.
+            /// endpoint can have an object with the same key and version token. The path qualified by
+            /// the storage has only the host of the URL, so the description of the object storage
+            /// adds the scheme and the endpoint after the addressing style is resolved. An object that
+            /// any of several URLs can serve has no identity, see `webObjectHasSeveralURLs`.
+            if (object_storage->getType() != ObjectStorageType::Web)
+                object_with_metadata->path_for_content_cache
+                    = getObjectStorageHash(*object_storage) + ":" + getUniqueStoragePathIdentifier(*configuration, *object_info);
+            else if (const auto & web_object_storage = assert_cast<const WebObjectStorage &>(*object_storage);
+                     !webObjectHasSeveralURLs(*object_with_metadata, web_object_storage))
+                object_with_metadata->path_for_content_cache = getWebObjectIdentity(*object_with_metadata, web_object_storage);
+            /// The metadata from a listing proves only the permission to list the objects, not to read them.
+            auto credentials_identity = getCredentialsIdentity(*object_storage);
+            if (!credentials_identity && object_read_authorized)
+                credentials_identity = String{};
+            object_with_metadata->credentials_identity_for_content_cache = std::move(credentials_identity);
             if (auto table_uuid = getColumnsCacheTableUUIDOfExternalFile(storage_id))
             {
-                object_with_metadata->path_for_content_cache = getUniqueStoragePathIdentifier(*configuration, *object_info);
                 object_with_metadata->storage_type_for_content_cache = configuration->getType();
                 object_with_metadata->table_uuid_for_content_cache = *table_uuid;
             }
@@ -3491,14 +3549,15 @@ std::unique_ptr<ReadBufferFromFileBase> createReadBuffer(
     if (!use_distributed_cache)
     {
         filesystem_cache_name = settings[Setting::filesystem_cache_name].value;
-        /// The cache key is `hash(path, etag)`, so any backend with a strong etag can be cached.
-        /// The native GCS one is the object generation, which changes on every overwrite.
+        /// The cache key includes the path and content token. For HDFS, enabling the filesystem cache
+        /// requires immutable files whose paths are never reused; its `(mtime, size)` token is not strong.
         use_filesystem_cache = !reads_explicit_object_version
             && effective_read_settings.enable_filesystem_cache
             && !filesystem_cache_name.empty()
             && (object_storage->getType() == ObjectStorageType::Azure
                 || object_storage->getType() == ObjectStorageType::S3
-                || object_storage->getType() == ObjectStorageType::GCS);
+                || object_storage->getType() == ObjectStorageType::GCS
+                || object_storage->getType() == ObjectStorageType::HDFS);
     }
 
     /// The page cache goes on top of the distributed cache as for `MergeTree` (with `use_page_cache_with_distributed_cache`),
@@ -3537,7 +3596,8 @@ std::unique_ptr<ReadBufferFromFileBase> createReadBuffer(
         object_info.metadata = getObjectMetadataForRead(*object_storage, object_info, /*with_tags=*/ false);
         metadata_is_fetched_by_this_read = true;
     }
-    else if (!object_info.metadata->is_fetched && !object_info.metadata->is_from_table_records && validate_etag_on_read)
+    else if (!object_info.metadata->is_fetched && !object_info.metadata->is_from_table_records
+        && (validate_etag_on_read || (use_filesystem_cache && object_storage->getType() == ObjectStorageType::HDFS)))
     {
         /// Refresh the cluster function's skip_object_metadata placeholder to obtain its size + ETag for
         /// read-time validation (it carries no tags, so the with_tags=false HEAD drops nothing). A real fetch
@@ -3563,7 +3623,7 @@ std::unique_ptr<ReadBufferFromFileBase> createReadBuffer(
     String page_cache_credentials_identity;
     if (use_page_cache && object_storage->getType() != ObjectStorageType::Web)
     {
-        if (auto credentials_identity = getCredentialsIdentityForPageCache(*object_storage))
+        if (auto credentials_identity = getCredentialsIdentity(*object_storage))
         {
             page_cache_credentials_identity = std::move(*credentials_identity);
         }
@@ -3580,6 +3640,13 @@ std::unique_ptr<ReadBufferFromFileBase> createReadBuffer(
     /// columns caches) can answer without a request of this reader. See `authorizeObjectRead`.
     if (!read_is_authorized && !metadata_is_fetched_by_this_read)
         authorizeObjectRead(*object_storage, object_info, /* must_exist */ true);
+
+#if USE_HDFS
+    /// HDFS status/listing checks traversal permissions, not permission to read the file. Open it before
+    /// serving cached bytes, even when this read has fetched metadata, so a warm cache cannot bypass an ACL.
+    if (use_filesystem_cache && object_storage->getType() == ObjectStorageType::HDFS)
+        assert_cast<const HDFSObjectStorage &>(*object_storage).checkReadAccess(object_info.getPath());
+#endif
 
     if (use_page_cache && !object_info.metadata->getContentCacheToken())
     {
@@ -3689,6 +3756,10 @@ std::unique_ptr<ReadBufferFromFileBase> createReadBuffer(
     /// cross-generation data.
     if ((validate_etag_on_read || pin_read_to_etag_for_page_cache) && object_info.metadata.has_value())
         stored_object.etag = object_info.metadata->etag;
+    /// `ReadBufferFromS3` does not check the ETag of an explicit version, and the version `null` can be overwritten. The
+    /// cache server does not check the ETag of its download from `Azure`, see `distributedCacheCanServe`.
+    object_info.read_pinned_to_etag = !stored_object.etag.empty() && !reads_explicit_object_version
+        && !(use_distributed_cache && object_storage->getType() == ObjectStorageType::Azure);
     /// The distributed cache keys on the content cache token whether or not this read validates the etag. The cache
     /// server also checks the etag of its own `GET` against the token if it is an etag, so it needs to know the kind.
     if (use_distributed_cache)
@@ -3707,7 +3778,15 @@ std::unique_ptr<ReadBufferFromFileBase> createReadBuffer(
     if (use_filesystem_cache)
     {
         chassert(object_info.metadata.has_value());
-        const auto content_token = object_info.metadata->getContentCacheToken();
+        auto content_token = object_info.metadata->getContentCacheToken();
+        if (object_storage->getType() == ObjectStorageType::HDFS && !content_token
+            && object_info.metadata->is_fetched && object_info.metadata->is_last_modified_known)
+        {
+            /// Only the filesystem cache opts into the HDFS immutability contract. Do not mark the weak
+            /// `ETag` strong or expose this token to the page, Parquet metadata or distributed caches.
+            content_token = fmt::format("hdfs-immutable:{}:{}",
+                object_info.metadata->last_modified.epochTime(), object_info.metadata->size_bytes);
+        }
         if (!content_token)
         {
             LOG_WARNING(log, "Cannot use filesystem cache, etag is missing or not a strong content identifier");
@@ -4443,14 +4522,16 @@ static size_t getKnownArchiveSize(const ObjectInfoPtr & object_info)
 /// An `ObjectInfoInArchive` holds its archive reader and can outlive the iterator that made it (lazy
 /// materialization reads it again), so the read function must not refer to the iterator.
 static IArchiveReader::ReadArchiveFunction makeArchiveReadFunction(
-    ObjectInfoPtr archive_object_, ObjectStoragePtr object_storage_, ContextWeakPtr context_, LoggerPtr log_)
+    const RelativePathWithMetadata & archive_object_, ObjectStoragePtr object_storage_, ContextWeakPtr context_, LoggerPtr log_)
 {
-    return [archive_object = std::move(archive_object_),
+    return [archive_object = archive_object_,
             object_storage = std::move(object_storage_),
             context_holder = WithContext(std::move(context_)),
             log = std::move(log_)]
     {
-        return createReadBuffer(archive_object->relative_path_with_metadata, object_storage, context_holder.getContext(), log);
+        /// A copy, because `createReadBuffer` writes to its object, and several threads open the streams of one archive.
+        auto object = archive_object;
+        return createReadBuffer(object, object_storage, context_holder.getContext(), log);
     };
 }
 
@@ -4554,7 +4635,7 @@ ObjectInfoPtr StorageObjectStorageSource::ReadTaskIterator::createObjectInfoInAr
             const auto archive_size = getKnownArchiveSize(archive_object);
             archive_reader = DB::createArchiveReader(
                 path_to_archive,
-                makeArchiveReadFunction(archive_object, object_storage, context, log),
+                makeArchiveReadFunction(archive_object->relative_path_with_metadata, object_storage, context, log),
                 archive_size);
 
             archive_readers.emplace(archive_reader_key, archive_reader);
@@ -4626,7 +4707,7 @@ StorageObjectStorageSource::ArchiveIterator::createArchiveReader(ObjectInfoPtr o
     return DB::createArchiveReader(
         /* path_to_archive */
         object_info->getPath(),
-        /* archive_read_function */ makeArchiveReadFunction(object_info, object_storage, context, log),
+        /* archive_read_function */ makeArchiveReadFunction(object_info->relative_path_with_metadata, object_storage, context, log),
         /* archive_size */ size);
 }
 

@@ -174,7 +174,7 @@ void SerializationObjectDistinctPaths::deserializeBinaryBulkStatePrefix(
     if (settings.data_part_type == MergeTreeDataPartType::Wide)
     {
         /// Queries do not read the statistics of Wide parts, so a structure cached by another subcolumn may lack them.
-        const bool read_statistics = std::exchange(settings.read_statistics, true);
+        const auto read_statistics = std::exchange(settings.read_statistics, DeserializeBinaryBulkSettings::StatisticsMode::READ);
         object_distinct_paths_state->object_structure_state = SerializationObject::deserializeObjectStructureStatePrefix(settings, nullptr);
         settings.read_statistics = read_statistics;
     }

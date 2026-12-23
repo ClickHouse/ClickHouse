@@ -1,0 +1,7 @@
+wide	[]
+wide	['f1','f2','f3']
+compact	[]
+compact	['f1','f2','f3']
+overflow	['hot']
+compact limit	['z']
+compact insert select	['a','b','c']
