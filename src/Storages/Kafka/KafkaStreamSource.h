@@ -4,7 +4,7 @@
 #include <Core/StreamingHandleErrorMode.h>
 #include <Core/Streaming/Settings.h>
 #include <Interpreters/Context_fwd.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Processors/ISource.h>
 #include <Storages/StorageSnapshot.h>
 #include <Storages/Kafka/Clients/Client.h>

@@ -48,6 +48,9 @@ public:
 
     [[nodiscard]] bool containsDefault() const;
 
+    /// The number of runs of equal consecutive indexes, counted up to `max_runs`.
+    [[nodiscard]] size_t countRuns(size_t max_runs) const;
+
     /// Per-row hash of indexed data: gathers the precomputed per-dictionary-row hashes
     /// `dict_hash` by index and writes (or combines, when initial == false) into `hash_out`.
     /// `hash_out[i]` corresponds to row `row_begin + i`.
