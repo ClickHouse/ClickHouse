@@ -13,7 +13,7 @@
 
 #include <Core/Settings.h>
 #include <Core/ServerSettings.h>
-#include <DataTypes/DataTypeFactory.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/NestedUtils.h>
 #include <DataTypes/Serializations/SerializationInfo.h>
@@ -2035,7 +2035,7 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::prepareProjectionsToMergeAndRe
                 else if (projection.type != ProjectionDescription::Type::Aggregate || !part->getProjectionParts().contains(projection.name))
                     continue;
                 else if (const auto * missing = part->getSerializationInfos().getMissingColumnInfo(name); missing && !missing->type_name.empty())
-                    part_type = DataTypeFactory::instance().get(missing->type_name);
+                    part_type = getStoredDataType(missing->type_name);
 
                 if (!part_type || canContainNull(*part_type) != canContainNull(*merged_column->type))
                 {
