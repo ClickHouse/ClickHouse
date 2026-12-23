@@ -2601,7 +2601,15 @@
         let hasNewData = false;
 
         if (!runtimeCache.commits || sha === 'latest') {
-            const { data, updated, status } = await fetchJson(`${baseUrl}/${suffix}/commits.json`);
+            // Branch workflows have independent schedules. Reports written before
+            // the split only have the shared branch history.
+            const history = `${baseUrl}/${suffix}`;
+            const scoped = !PR && REF
+                ? await fetchJson(`${history}/${encodeURIComponent(normalizeTaskName(nameParams[0]))}/commits.json`)
+                : null;
+            const { data, updated, status } = scoped?.data?.length
+                ? scoped
+                : await fetchJson(`${history}/commits.json`);
             if (status === 403) {
                 return { error: 403, message: 'Report does not exist or expired' };
             }

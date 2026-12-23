@@ -72,7 +72,8 @@ class GitCommit:
             s3suffix = f"PRs/{env.PR_NUMBER}"
         else:
             assert env.BRANCH
-            s3suffix = f"REFs/{env.BRANCH}"
+            # Scheduled and per-push workflows on a branch do not run on the same commits.
+            s3suffix = f"REFs/{env.BRANCH}/{Utils.normalize_string(env.WORKFLOW_NAME)}"
         return f"{Settings.S3_REPORT_BUCKET}/{s3suffix}"
 
     @classmethod
