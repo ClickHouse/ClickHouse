@@ -119,7 +119,8 @@ static_assert(checkValue<CRC32C>() == 0xE3069283);
 
 /** For long inputs, four independent registers take the four words of each 16 bytes, the technique of Google's
   * `crc32c`: one chain of slicing-by-8 waits for its lookups, while four chains keep the loads busy.
-  * The table `k` gives the contribution of the byte `k` of a word, followed by the other 15 - k bytes of the 16.
+  * The table `k` gives the contribution of the byte `k` of 16, followed by the other 15 - k bytes. The first four
+  * move a register by 16 bytes, and all eight, with the slicing tables, join the four registers in one step.
   */
 template <UInt32 POLYNOMIAL>
 constexpr auto CRC32_STRIDE_TABLES = []
@@ -131,16 +132,15 @@ constexpr auto CRC32_STRIDE_TABLES = []
         for (size_t byte = 0; byte < 256; ++byte)
             all[k][byte] = (all[k - 1][byte] >> 8) ^ slicing[0][all[k - 1][byte] & 0xFF];
 
-    std::array<std::array<UInt32, 256>, 4> tables{};
-    for (size_t k = 0; k < 4; ++k)
+    std::array<std::array<UInt32, 256>, 8> tables{};
+    for (size_t k = 0; k < 8; ++k)
         tables[k] = all[15 - k];
     return tables;
 }();
 
-/** The size from which the four registers are used. Joining them is two steps of slicing-by-8, which is what one register
-  * takes for the first 16 bytes, and they are faster after that.
-  */
+/// The size from which the four registers are used: they are joined in one step, so they are not slower even for 16 bytes.
 constexpr size_t MIN_SIZE_FOR_STRIDES = 16;
+constexpr size_t MIN_SIZE_FOR_STRIDE_LOOPS = 32;
 
 /// The register after eight bytes, which are already added to it.
 template <typename C>
@@ -157,15 +157,7 @@ ALWAYS_INLINE UInt32 crc32Word(UInt64 value)
         ^ tables[0][value >> 56];
 }
 
-/// The register after the 4, 2 and 1 bytes at `p`.
-template <typename C>
-ALWAYS_INLINE UInt32 crc32Step4(UInt32 crc, const UInt8 * p)
-{
-    const auto & tables = CRC32_SLICING_TABLES<C::POLYNOMIAL>;
-    const UInt32 value = unalignedLoadLittleEndian<UInt32>(p) ^ crc;
-    return tables[3][value & 0xFF] ^ tables[2][(value >> 8) & 0xFF] ^ tables[1][(value >> 16) & 0xFF] ^ tables[0][value >> 24];
-}
-
+/// The register after the 2 and 1 bytes at `p`.
 template <typename C>
 ALWAYS_INLINE UInt32 crc32Step2(UInt32 crc, const UInt8 * p)
 {
@@ -182,40 +174,32 @@ ALWAYS_INLINE UInt32 crc32Step1(UInt32 crc, const UInt8 * p)
     return (crc >> 8) ^ tables[0][(crc ^ static_cast<UInt32>(unalignedLoad<UInt8>(p))) & 0xFF];
 }
 
-/** Slicing-by-8, with the bytes of the size that is not a multiple of 8 taken first, 4, 2 and 1 of them in one step each,
-  * so that a short input is a short chain of steps.
+/** The size is less than 16: a step of slicing-by-8, and the rest byte by byte. Steps of 4 and 2 bytes would make
+  * the chain of dependent calls shorter, but with their branches the independent calls on a few bytes become slower
+  * than with this loop.
   */
 template <typename C>
 ALWAYS_INLINE UInt32 crc32Slicing(UInt32 crc, const UInt8 * p, size_t size)
 {
-    if (size & 4)
+    if (size & 8)
     {
-        crc = crc32Step4<C>(crc, p);
-        p += 4;
-    }
-    if (size & 2)
-    {
-        crc = crc32Step2<C>(crc, p);
-        p += 2;
-    }
-    if (size & 1)
-    {
-        crc = crc32Step1<C>(crc, p);
-        p += 1;
-    }
-    for (size_t words = size / 8; words; --words, p += 8)
         crc = crc32Word<C>(unalignedLoadLittleEndian<UInt64>(p) ^ crc);
+        p += 8;
+    }
+    for (size_t i = 0; i < (size & 7); ++i, ++p)
+        crc = crc32Step1<C>(crc, p);
     return crc;
 }
 
-/// For the sizes from `MIN_SIZE_FOR_STRIDES`. It is not inlined, so that the code for short inputs stays small.
-template <typename C>
-NO_INLINE UInt32 crc32Strides(UInt32 crc, const UInt8 * p, size_t size)
+/// For the sizes from `MIN_SIZE_FOR_STRIDES`; without `LOOPS`, below `MIN_SIZE_FOR_STRIDE_LOOPS`.
+template <typename C, bool LOOPS>
+ALWAYS_INLINE UInt32 crc32StridesImpl(UInt32 crc, const UInt8 * p, size_t size)
 {
     const auto & strides = CRC32_STRIDE_TABLES<C::POLYNOMIAL>;
-    const auto stride = [&](UInt32 s)
+    const auto stride = [&](UInt32 s, size_t first)
     {
-        return strides[0][s & 0xFF] ^ strides[1][(s >> 8) & 0xFF] ^ strides[2][(s >> 16) & 0xFF] ^ strides[3][s >> 24];
+        return strides[first][s & 0xFF] ^ strides[first + 1][(s >> 8) & 0xFF] ^ strides[first + 2][(s >> 16) & 0xFF]
+            ^ strides[first + 3][s >> 24];
     };
 
     /// Each register holds its next four bytes of the message, with the contributions of the earlier bytes.
@@ -227,34 +211,72 @@ NO_INLINE UInt32 crc32Strides(UInt32 crc, const UInt8 * p, size_t size)
     size -= 16;
     const auto swath = [&](const UInt8 * q) ALWAYS_INLINE
     {
-        s0 = unalignedLoadLittleEndian<UInt32>(q) ^ stride(s0);
-        s1 = unalignedLoadLittleEndian<UInt32>(q + 4) ^ stride(s1);
-        s2 = unalignedLoadLittleEndian<UInt32>(q + 8) ^ stride(s2);
-        s3 = unalignedLoadLittleEndian<UInt32>(q + 12) ^ stride(s3);
+        s0 = unalignedLoadLittleEndian<UInt32>(q) ^ stride(s0, 0);
+        s1 = unalignedLoadLittleEndian<UInt32>(q + 4) ^ stride(s1, 0);
+        s2 = unalignedLoadLittleEndian<UInt32>(q + 8) ^ stride(s2, 0);
+        s3 = unalignedLoadLittleEndian<UInt32>(q + 12) ^ stride(s3, 0);
     };
-    /// Four swaths in an iteration, as in Google's code: the loop itself is a part of the time.
-    for (; size >= 64; p += 64, size -= 64)
+    if constexpr (LOOPS)
     {
-        swath(p);
-        swath(p + 16);
-        swath(p + 32);
-        swath(p + 48);
+        /// Four swaths in an iteration, as in Google's code: the loop itself is a part of the time.
+        for (; size >= 64; p += 64, size -= 64)
+        {
+            swath(p);
+            swath(p + 16);
+            swath(p + 32);
+            swath(p + 48);
+        }
+        for (; size >= 16; p += 16, size -= 16)
+            swath(p);
     }
-    for (; size >= 16; p += 16, size -= 16)
-        swath(p);
 
-    /// What is left is the register of 16 bytes, which are the four registers, after a register of zero.
-    crc = crc32Word<C>(s0 | (static_cast<UInt64>(s1) << 32));
-    crc = crc32Word<C>((s2 | (static_cast<UInt64>(s3) << 32)) ^ crc);
-    return crc32Slicing<C>(crc, p, size);
+    /** The remaining whole words go to the registers in turn, which are renamed after each, so that `s0` is always
+      * the earliest of them: the chains stay independent, and the one that the previous checksum is in is the last.
+      */
+    for (; size >= 4; p += 4, size -= 4)
+    {
+        const UInt32 next = unalignedLoadLittleEndian<UInt32>(p) ^ stride(s0, 0);
+        s0 = s1;
+        s1 = s2;
+        s2 = s3;
+        s3 = next;
+    }
+
+    /// The register of the 16 bytes in the registers, after a register of zero, in one step.
+    crc = stride(s0, 0) ^ stride(s1, 4) ^ crc32Word<C>(s2 | (static_cast<UInt64>(s3) << 32));
+    if (size & 2)
+    {
+        crc = crc32Step2<C>(crc, p);
+        p += 2;
+    }
+    if (size & 1)
+        crc = crc32Step1<C>(crc, p);
+    return crc;
+}
+
+/** The code for the sizes from `MIN_SIZE_FOR_STRIDES` is not inlined, so that the code for short inputs stays small.
+  * The sizes below `MIN_SIZE_FOR_STRIDE_LOOPS` have a function without the loops, which saves fewer registers.
+  */
+template <typename C>
+NO_INLINE UInt32 crc32Strides(UInt32 crc, const UInt8 * p, size_t size)
+{
+    return crc32StridesImpl<C, true>(crc, p, size);
+}
+
+template <typename C>
+NO_INLINE UInt32 crc32StridesShort(UInt32 crc, const UInt8 * p, size_t size)
+{
+    return crc32StridesImpl<C, false>(crc, p, size);
 }
 
 /// The table code. Takes and returns the register.
 template <typename C>
 [[maybe_unused]] ALWAYS_INLINE UInt32 crc32Portable(UInt32 crc, const UInt8 * p, size_t size)
 {
-    if (size >= MIN_SIZE_FOR_STRIDES)
+    if (size >= MIN_SIZE_FOR_STRIDE_LOOPS)
         return crc32Strides<C>(crc, p, size);
+    if (size >= MIN_SIZE_FOR_STRIDES)
+        return crc32StridesShort<C>(crc, p, size);
     return crc32Slicing<C>(crc, p, size);
 }
 
