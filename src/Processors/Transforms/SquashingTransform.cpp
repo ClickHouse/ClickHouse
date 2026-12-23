@@ -72,12 +72,12 @@ void SquashingTransform::work()
 
 SimpleSquashingChunksTransform::SimpleSquashingChunksTransform(
     SharedHeader header, size_t min_block_size_rows, size_t min_block_size_bytes,
-    size_t max_block_size_rows_, size_t max_block_size_bytes_, bool pass_first_rows_, bool pass_replicated_and_sparse_)
+    size_t max_block_size_rows_, size_t max_block_size_bytes_, bool pass_first_rows_, CompactColumns compact_columns_)
     : IInflatingTransform(header, header)
     , squashing(header, min_block_size_rows, min_block_size_bytes)
     , max_block_size_rows(max_block_size_rows_)
     , max_block_size_bytes(max_block_size_bytes_)
-    , pass_replicated_and_sparse(pass_replicated_and_sparse_)
+    , compact_columns(compact_columns_)
     , pass_first_rows(pass_first_rows_)
 {
 }
@@ -91,7 +91,7 @@ void SimpleSquashingChunksTransform::consume(Chunk chunk)
         return;
     }
 
-    if (pass_replicated_and_sparse && chunk.hasRows()
+    if (compact_columns == CompactColumns::PassThrough && chunk.hasRows()
         && std::ranges::any_of(chunk.getColumns(), [](const ColumnPtr & column) { return column->isReplicated() || recursiveHasSparse(column); }))
     {
         if (squashing.getRows())
@@ -100,7 +100,10 @@ void SimpleSquashingChunksTransform::consume(Chunk chunk)
         return;
     }
 
-    Squashing::Input input(std::move(chunk));
+    Squashing::Input input(std::move(chunk), {
+        .count_stored_bytes = compact_columns == CompactColumns::CountStoredBytes,
+        .need_output_bytes = max_block_size_bytes != 0,
+    });
     const size_t buffered_rows = squashing.getRows();
 
     /// A generation round always empties `squashing`, so the buffered bytes are those added since it was last empty.

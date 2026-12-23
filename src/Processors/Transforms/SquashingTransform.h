@@ -38,14 +38,22 @@ private:
 class SimpleSquashingChunksTransform final : public IInflatingTransform
 {
 public:
+    enum class CompactColumns
+    {
+        CountExpandedBytes,
+        CountStoredBytes,
+        PassThrough,
+    };
+
     /// Non-zero max bounds stop merging before the merged chunks' total rows or bytes would exceed them; a single chunk is never split.
     /// The byte bound is an estimate: it sums the input chunks, and concatenation can change a column's representation.
     /// With `pass_first_rows_` the first chunk with rows passes at once, for a consumer that waits for a row before it starts.
-    /// With `pass_replicated_and_sparse_` a chunk with a replicated or sparse column passes as it is: its compact size is not what is materialized.
+    /// `compact_columns_` chooses how to measure the minimum. `PassThrough` forwards chunks with replicated
+    /// or sparse columns unchanged because their stored size can differ from their materialized size.
     explicit SimpleSquashingChunksTransform(
         SharedHeader header, size_t min_block_size_rows, size_t min_block_size_bytes,
         size_t max_block_size_rows_ = 0, size_t max_block_size_bytes_ = 0, bool pass_first_rows_ = false,
-        bool pass_replicated_and_sparse_ = false);
+        CompactColumns compact_columns_ = CompactColumns::CountExpandedBytes);
 
     String getName() const override { return "SimpleSquashingTransform"; }
 
@@ -61,7 +69,7 @@ private:
 
     const size_t max_block_size_rows;
     const size_t max_block_size_bytes;
-    const bool pass_replicated_and_sparse;
+    const CompactColumns compact_columns;
 
     /// Estimated output bytes of the chunks held in `squashing` while it is non-empty.
     size_t buffered_bytes = 0;

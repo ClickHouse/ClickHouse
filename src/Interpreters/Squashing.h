@@ -60,23 +60,31 @@ public:
                         size_t max_block_size_rows_ = 0, size_t max_block_size_bytes_ = 0, bool squash_with_strict_limits_ = false);
     Squashing(Squashing && other) = default;
 
-    /// Estimate both sizes together so a transform can check its output limit before
-    /// adding the chunk without sampling replicated columns twice.
+    /// Measures the chunk before adding it, sampling replicated columns at most once.
     struct Input
     {
-        explicit Input(Chunk && chunk_);
+        struct Sizing
+        {
+            bool count_stored_bytes = false;
+            bool need_output_bytes = true;
+        };
+
+        explicit Input(Chunk && chunk_) : Input(std::move(chunk_), {}) {}
+        Input(Chunk && chunk_, Sizing sizing);
 
         Chunk chunk;
 
-        /// Count replicated rows at their expanded size for `INSERT` block sizing.
+        /// The minimum counts replicated rows at their expanded size for `INSERT`.
+        /// A join can count the stored values and indexes instead.
         size_t bytes = 0;
 
-        /// Concatenation also expands constants, which can affect output block limits.
+        /// When requested, the output estimate expands both replicated and constant columns.
+        /// Otherwise it stays zero.
         size_t output_bytes = 0;
     };
 
     void add(Input && input);
-    void add(Chunk && chunk) { add(Input(std::move(chunk))); }
+    void add(Chunk && chunk) { add(Input(std::move(chunk), {.need_output_bytes = false})); }
     bool canGenerate();
     Chunk generate(bool flush_if_enough_size = false);
     static Chunk squash(Chunk && input_chunk, SharedHeader header);

@@ -33,20 +33,32 @@ Squashing::Squashing(SharedHeader header_, size_t min_block_size_rows_, size_t m
 {
 }
 
-Squashing::Input::Input(Chunk && chunk_) : chunk(std::move(chunk_))
+Squashing::Input::Input(Chunk && chunk_, Sizing sizing) : chunk(std::move(chunk_))
 {
     if (!chunk.hasRows())
         return;
 
+    /// A selective `JOIN` can retain more data than its selected rows would occupy. On the probe
+    /// side there is no output byte limit, so counting stored bytes also avoids sampling the values.
+    if (sizing.count_stored_bytes && !sizing.need_output_bytes)
+    {
+        bytes = chunk.bytes();
+        return;
+    }
+
     for (const auto & column : chunk.getColumns())
     {
-        const auto size = column->estimateByteSizeOfFull();
+        const auto expanded_size = column->estimateByteSizeOfFull();
+        const auto size = sizing.count_stored_bytes ? column->byteSize() : expanded_size;
         if (common::addOverflow(bytes, size, bytes))
             bytes = std::numeric_limits<size_t>::max();
 
+        if (!sizing.need_output_bytes)
+            continue;
+
         /// Use the size of the one stored row because `byteSizeAt` walks every element of a constant array.
         const auto * column_const = typeid_cast<const ColumnConst *>(column.get());
-        size_t output_size = size;
+        size_t output_size = expanded_size;
         if ((column_const && common::mulOverflow(column_const->getDataColumn().byteSize(), column_const->size(), output_size))
             || common::addOverflow(output_bytes, output_size, output_bytes))
             output_bytes = std::numeric_limits<size_t>::max();
