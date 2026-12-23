@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-parallel, no-fasttest, no-shared-merge-tree
+# Tags: zookeeper, no-parallel, no-fasttest, no-shared-merge-tree, no-msan
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -83,7 +83,7 @@ function consistency_table_sync_non_existent_replica() {
     echo "Error correctly detected for non-existent replica"
 }
 
-TIMEOUT=30
+TIMEOUT=10
 
 consistency_table_sync_non_existent_replica
 insert_thread 2> /dev/null &

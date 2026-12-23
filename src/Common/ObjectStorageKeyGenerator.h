@@ -12,12 +12,12 @@ public:
 
     /// Generates an object storage key based on a path in the virtual filesystem.
     /// @returns Keys that should be used to save data.
-    virtual ObjectStorageKey generate() const = 0;
+    [[nodiscard]] virtual ObjectStorageKey generate() const = 0;
 };
 
 using ObjectStorageKeyGeneratorPtr = std::shared_ptr<IObjectStorageKeyGenerator>;
 
-ObjectStorageKeyGeneratorPtr createObjectStorageKeyGeneratorByPrefix(String key_prefix);
+ObjectStorageKeyGeneratorPtr createObjectStorageKeyGeneratorByPrefix(const String & key_prefix);
 ObjectStorageKeyGeneratorPtr createObjectStorageKeyGeneratorByTemplate(String key_template);
 
 }

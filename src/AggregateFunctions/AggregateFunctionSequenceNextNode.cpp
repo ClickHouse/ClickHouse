@@ -77,7 +77,7 @@ struct NodeBase
 
     char * data() { return reinterpret_cast<char *>(this) + sizeof(Node); }
 
-    const char * data() const { return reinterpret_cast<const char *>(this) + sizeof(Node); }
+    [[nodiscard]] const char * data() const { return reinterpret_cast<const char *>(this) + sizeof(Node); }
 
     Node * clone(Arena * arena) const
     {
@@ -90,9 +90,9 @@ struct NodeBase
         writeVarUInt(size, buf);
         buf.write(data(), size);
 
-        writeBinary(event_time, buf);
+        writeBinaryLittleEndian(event_time, buf);
         UInt64 ulong_bitset = events_bitset.to_ulong();
-        writeBinary(ulong_bitset, buf);
+        writeBinaryLittleEndian(ulong_bitset, buf);
         writeBinary(can_be_base, buf);
     }
 
@@ -107,9 +107,9 @@ struct NodeBase
         node->size = size;
         buf.readStrict(node->data(), size);
 
-        readBinary(node->event_time, buf);
+        readBinaryLittleEndian(node->event_time, buf);
         UInt64 ulong_bitset = 0;
-        readBinary(ulong_bitset, buf);
+        readBinaryLittleEndian(ulong_bitset, buf);
         node->events_bitset = ulong_bitset;
         readBinary(node->can_be_base, buf);
 
@@ -214,9 +214,9 @@ public:
     {
     }
 
-    String getName() const override { return "sequenceNextNode"; }
+    [[nodiscard]] String getName() const override { return "sequenceNextNode"; }
 
-    bool haveSameStateRepresentationImpl(const IAggregateFunction & rhs) const override
+    [[nodiscard]] bool haveSameStateRepresentationImpl(const IAggregateFunction & rhs) const override
     {
         return this->getName() == rhs.getName() && this->haveEqualArgumentTypes(rhs);
     }
@@ -253,6 +253,8 @@ public:
         node->can_be_base = assert_cast<const ColumnVector<UInt8> *>(columns[base_cond_column_idx])->getData()[row_num];
 
         data(place).value.push_back(node, arena);
+        /// The state may have been sorted by an earlier `merge` or `insertResultInto`, and the new event can break that order.
+        data(place).sorted = false;
     }
 
     void mergeImpl(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena * arena) const override
@@ -445,13 +447,13 @@ public:
         }
     }
 
-    bool allocatesMemoryInArena() const override { return true; }
+    [[nodiscard]] bool allocatesMemoryInArena() const override { return true; }
 };
 
 
 template <typename T>
 inline AggregateFunctionPtr createAggregateFunctionSequenceNodeImpl(
-    const DataTypePtr data_type, const DataTypes & argument_types, const Array & parameters, SequenceDirection direction, SequenceBase base)
+    const DataTypePtr & data_type, const DataTypes & argument_types, const Array & parameters, SequenceDirection direction, SequenceBase base)
 {
     return std::make_shared<SequenceNextNodeImpl<T, NodeString<max_events_size>>>(
         data_type, argument_types, parameters, base, direction, min_required_args);
@@ -512,14 +514,14 @@ createAggregateFunctionSequenceNode(const std::string & name, const DataTypes & 
             "Aggregate function '{}' requires at most {} (timestamp, value_column, ...{} events) arguments.",
                 name, max_events_size + min_required_args, max_events_size);
 
-    if (const auto * cond_arg = argument_types[2].get(); cond_arg && !isUInt8(cond_arg))
+    if (const auto * cond_arg = argument_types[2].get(); cond_arg && !isUInt8(*cond_arg))
         throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Illegal type {} of third argument of aggregate function {}, "
                         "must be UInt8", cond_arg->getName(), name);
 
     for (const auto i : collections::range(min_required_args, argument_types.size()))
     {
         const auto * cond_arg = argument_types[i].get();
-        if (!isUInt8(cond_arg))
+        if (!isUInt8(*cond_arg))
             throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
                 "Illegal type '{}' of {} argument of aggregate function '{}', must be UInt8", cond_arg->getName(), i + 1, name);
     }
@@ -527,7 +529,7 @@ createAggregateFunctionSequenceNode(const std::string & name, const DataTypes & 
     if (WhichDataType(argument_types[1].get()).idx != TypeIndex::String)
         throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
                         "Illegal type {} of second argument of aggregate function {}, must be String",
-                        argument_types[1].get()->getName(), name);
+                        argument_types[1]->getName(), name);
 
     DataTypePtr data_type = makeNullable(argument_types[1]);
 
@@ -547,7 +549,7 @@ createAggregateFunctionSequenceNode(const std::string & name, const DataTypes & 
 
     throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
                     "Illegal type {} of first argument of aggregate function {}, must "
-                    "be Unsigned Number, Date, DateTime", argument_types.front().get()->getName(), name);
+                    "be Unsigned Number, Date, DateTime", argument_types.front()->getName(), name);
 }
 
 }

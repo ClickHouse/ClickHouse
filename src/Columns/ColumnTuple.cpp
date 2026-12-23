@@ -13,6 +13,7 @@
 #include <Common/typeid_cast.h>
 #include <Columns/ColumnsCommon.h>
 #include <DataTypes/Serializations/SerializationInfoTuple.h>
+#include <base/arithmeticOverflow.h>
 #include <base/sort.h>
 
 
@@ -21,11 +22,18 @@ namespace DB
 
 namespace ErrorCodes
 {
-    extern const int ILLEGAL_COLUMN;
     extern const int NOT_IMPLEMENTED;
     extern const int CANNOT_INSERT_VALUE_OF_DIFFERENT_SIZE_INTO_TUPLE;
     extern const int LOGICAL_ERROR;
     extern const int SIZES_OF_COLUMNS_DOESNT_MATCH;
+    extern const int TOO_LARGE_ARRAY_SIZE;
+}
+
+void ColumnTuple::checkSizeCanGrow(size_t delta) const
+{
+    size_t new_length = 0;
+    if (columns.empty() && common::addOverflow(column_length, delta, new_length))
+        throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, "Too many rows in column {}: {} + {}", getName(), column_length, delta);
 }
 
 
@@ -54,7 +62,7 @@ ColumnTuple::ColumnTuple(MutableColumns && mutable_columns)
     for (auto & column : mutable_columns)
     {
         if (isColumnConst(*column))
-            throw Exception(ErrorCodes::ILLEGAL_COLUMN, "ColumnTuple cannot have ColumnConst as its element");
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "ColumnTuple cannot have ColumnConst as its element");
 
         columns.push_back(std::move(column));
     }
@@ -70,7 +78,7 @@ ColumnTuple::Ptr ColumnTuple::create(const Columns & columns)
 
     for (const auto & column : columns)
         if (isColumnConst(*column))
-            throw Exception(ErrorCodes::ILLEGAL_COLUMN, "ColumnTuple cannot have ColumnConst as its element");
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "ColumnTuple cannot have ColumnConst as its element");
 
     auto column_tuple = ColumnTuple::create(columns[0]->size());
     column_tuple->columns.assign(columns.begin(), columns.end());
@@ -85,7 +93,7 @@ ColumnTuple::Ptr ColumnTuple::create(const TupleColumns & columns)
 
     for (const auto & column : columns)
         if (isColumnConst(*column))
-            throw Exception(ErrorCodes::ILLEGAL_COLUMN, "ColumnTuple cannot have ColumnConst as its element");
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "ColumnTuple cannot have ColumnConst as its element");
 
     auto column_tuple = ColumnTuple::create(columns[0]->size());
     column_tuple->columns = columns;
@@ -253,6 +261,7 @@ void ColumnTuple::insert(const Field & x)
             tuple.size(),
             tuple_size);
 
+    checkSizeCanGrow(1);
     ++column_length;
 
     for (size_t i = 0; i < tuple_size; ++i)
@@ -269,6 +278,8 @@ bool ColumnTuple::tryInsert(const Field & x)
     const size_t tuple_size = columns.size();
     if (tuple.size() != tuple_size)
         return false;
+
+    checkSizeCanGrow(1);
 
     for (size_t i = 0; i < tuple_size; ++i)
     {
@@ -301,6 +312,7 @@ void ColumnTuple::doInsertFrom(const IColumn & src_, size_t n)
             src.columns.size(),
             tuple_size);
 
+    checkSizeCanGrow(1);
     ++column_length;
 
     for (size_t i = 0; i < tuple_size; ++i)
@@ -323,6 +335,8 @@ void ColumnTuple::doInsertManyFrom(const IColumn & src, size_t position, size_t 
             src_tuple.columns.size(),
             tuple_size);
 
+    checkSizeCanGrow(length);
+
     for (size_t i = 0; i < tuple_size; ++i)
         columns[i]->insertManyFrom(*src_tuple.columns[i], position, length);
 
@@ -335,6 +349,7 @@ void ColumnTuple::insertDefault()
     /// the already modified nested columns have to be rolled back, otherwise the tuple
     /// is left with nested columns of different sizes, which later leads to over-popping
     /// in popBack during rollback of a partially read row.
+    checkSizeCanGrow(1);
     size_t i = 0;
     try
     {
@@ -356,7 +371,7 @@ void ColumnTuple::popBack(size_t n)
     if (n > size())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot pop {} rows from {}: there are only {} rows", n, getName(), size());
 
-    column_length -= n;
+    column_length -= std::min(column_length, n);
     for (auto & column : columns)
         column->popBack(n);
 }
@@ -446,6 +461,7 @@ std::optional<size_t> ColumnTuple::getSerializedValueSize(size_t n, const IColum
 
 void ColumnTuple::deserializeAndInsertFromArena(ReadBuffer & in, const IColumn::SerializationSettings * settings)
 {
+    checkSizeCanGrow(1);
     ++column_length;
 
     if (columns.empty())
@@ -518,6 +534,7 @@ void ColumnTuple::insertRangeFrom(const IColumn & src, size_t start, size_t leng
 void ColumnTuple::doInsertRangeFrom(const IColumn & src, size_t start, size_t length)
 #endif
 {
+    checkSizeCanGrow(length);
     column_length += length;
     const size_t tuple_size = columns.size();
     for (size_t i = 0; i < tuple_size; ++i)
@@ -526,7 +543,7 @@ void ColumnTuple::doInsertRangeFrom(const IColumn & src, size_t start, size_t le
             start, length);
 }
 
-ColumnPtr ColumnTuple::filter(const Filter & filt, ssize_t result_size_hint) const
+ColumnPtr ColumnTuple::filter(FilterView filt, ssize_t result_size_hint) const
 {
     if (columns.empty())
     {
@@ -543,7 +560,7 @@ ColumnPtr ColumnTuple::filter(const Filter & filt, ssize_t result_size_hint) con
     return ColumnTuple::create(new_columns);
 }
 
-void ColumnTuple::filter(const Filter & filt)
+void ColumnTuple::filter(FilterView filt)
 {
     if (columns.empty())
     {
@@ -559,7 +576,7 @@ void ColumnTuple::filter(const Filter & filt)
     column_length = columns[0]->size();
 }
 
-void ColumnTuple::expand(const Filter & mask, bool inverted)
+void ColumnTuple::expand(FilterView mask, bool inverted)
 {
     if (columns.empty())
     {
@@ -571,7 +588,7 @@ void ColumnTuple::expand(const Filter & mask, bool inverted)
         column->expand(mask, inverted);
 }
 
-ColumnPtr ColumnTuple::permute(const Permutation & perm, size_t limit) const
+ColumnPtr ColumnTuple::permute(PermutationView perm, size_t limit) const
 {
     if (columns.empty())
     {
@@ -613,7 +630,7 @@ ColumnPtr ColumnTuple::index(const IColumn & indexes, size_t limit) const
     return ColumnTuple::create(new_columns);
 }
 
-ColumnPtr ColumnTuple::replicate(const Offsets & offsets) const
+ColumnPtr ColumnTuple::replicate(OffsetsView offsets) const
 {
     if (columns.empty())
     {
@@ -632,7 +649,7 @@ ColumnPtr ColumnTuple::replicate(const Offsets & offsets) const
     return ColumnTuple::create(new_columns);
 }
 
-VectorWithMemoryTracking<MutableColumnPtr> ColumnTuple::scatter(size_t num_columns, const Selector & selector) const
+VectorWithMemoryTracking<MutableColumnPtr> ColumnTuple::scatter(size_t num_columns, SelectorView selector) const
 {
     if (columns.empty())
     {
@@ -806,6 +823,13 @@ size_t ColumnTuple::capacity() const
 void ColumnTuple::prepareForSquashing(const VectorWithMemoryTracking<ColumnPtr> & source_columns, size_t factor)
 {
     const size_t tuple_size = columns.size();
+    for (const auto & source_column : source_columns)
+    {
+        const auto * source_tuple = typeid_cast<const ColumnTuple *>(source_column.get());
+        if (!source_tuple || source_tuple->tupleSize() != tuple_size)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Source column for squashing of {} is not a Tuple of the same size, but {}", getName(), source_column->getName());
+    }
+
     for (size_t i = 0; i < tuple_size; ++i)
     {
         VectorWithMemoryTracking<ColumnPtr> nested_columns;
@@ -818,9 +842,12 @@ void ColumnTuple::prepareForSquashing(const VectorWithMemoryTracking<ColumnPtr> 
 
 void ColumnTuple::shrinkToFit()
 {
+    /// `shrinkToFit` is best-effort. Skip subcolumns that are still shared
+    /// to avoid violating the `assumeMutableRef` deep ownership check.
     const size_t tuple_size = columns.size();
     for (size_t i = 0; i < tuple_size; ++i)
-        getColumn(i).shrinkToFit();
+        if (std::as_const(columns[i])->use_count() == 1)
+            getColumn(i).shrinkToFit();
 }
 
 void ColumnTuple::ensureOwnership()
@@ -971,7 +998,11 @@ void ColumnTuple::chooseDynamicStructureForMerge(const VectorWithMemoryTracking<
 
     for (const auto & source_column : source_columns)
     {
-        const auto & nsource_columns = assert_cast<const ColumnTuple &>(*source_column).getColumns();
+        const auto * source_tuple = typeid_cast<const ColumnTuple *>(source_column.get());
+        if (!source_tuple || source_tuple->tupleSize() != columns.size())
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Source column for merge of {} is not a Tuple of the same size, but {}", getName(), source_column->getName());
+
+        const auto & nsource_columns = source_tuple->getColumns();
         for (size_t i = 0; i != nsource_columns.size(); ++i)
             nested_source_columns[i].push_back(nsource_columns[i]);
     }
@@ -982,9 +1013,12 @@ void ColumnTuple::chooseDynamicStructureForMerge(const VectorWithMemoryTracking<
 
 void ColumnTuple::takeExactDynamicStructureFrom(const IColumn & source)
 {
-    const auto & source_tuple = assert_cast<const ColumnTuple &>(source);
+    const auto * source_tuple = typeid_cast<const ColumnTuple *>(&source);
+    if (!source_tuple || source_tuple->tupleSize() != columns.size())
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot take dynamic structure for {} from {}: it is not a Tuple of the same size", getName(), source.getName());
+
     for (size_t i = 0; i != columns.size(); ++i)
-        columns[i]->takeExactDynamicStructureFrom(*source_tuple.getColumnPtr(i));
+        columns[i]->takeExactDynamicStructureFrom(*source_tuple->getColumnPtr(i));
 }
 
 
@@ -1010,8 +1044,8 @@ void ColumnTuple::takeOrCalculateStatisticsFrom(const VectorWithMemoryTracking<C
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Source column is invalid");
 
             const auto * source_tuple = typeid_cast<const ColumnTuple *>(source_column.get());
-            if (!source_tuple)
-                throw Exception(ErrorCodes::LOGICAL_ERROR, "Source column is not Tuple, but {}", source_column->getName());
+            if (!source_tuple || source_tuple->tupleSize() != columns.size())
+                throw Exception(ErrorCodes::LOGICAL_ERROR, "Source column is not a Tuple of the same size, but {}", source_column->getName());
 
             elem_source_columns.push_back(source_tuple->columns[i]);
         }
@@ -1049,6 +1083,7 @@ ColumnPtr ColumnTuple::compress(bool force_compression) const
         byte_size += compressed_column->byteSize();
         compressed.emplace_back(std::move(compressed_column));
     }
+    Columns parts = compressed;
 
     return ColumnCompressed::create(size(), byte_size,
         [my_compressed = std::move(compressed)]() mutable
@@ -1058,13 +1093,21 @@ ColumnPtr ColumnTuple::compress(bool force_compression) const
             for (const auto & column : my_compressed)
                 decompressed.push_back(column->decompress());
             return ColumnTuple::create(decompressed);
-        });
+        },
+        std::move(parts));
 }
 
 void ColumnTuple::finalize()
 {
+    /// Each element of `columns` can be shared by a row-input format serializer that retains a
+    /// `ColumnPtr` to it between rows of the same chunk; the format then calls `finalize()` on the
+    /// owning column while the borrowed reference is still alive. Go through the const dereference
+    /// so that `WrappedPtr` does not trigger its `use_count() == 1` assertion in this safe case.
     for (auto & column : columns)
-        column->finalize();
+    {
+        const auto & element_ref = column;
+        const_cast<IColumn &>(*element_ref).finalize();
+    }
 }
 
 bool ColumnTuple::isFinalized() const
