@@ -671,7 +671,12 @@ DataTypePtr MsgPackSchemaReader::getDataType(const char *& pos, const char * end
             return nullptr;
         case MsgPack::ValueKind::Extension:
             if (header.extension_type == Int8(MsgPackExtensionTypes::UUIDType))
+            {
+                /// The same check as when the value is read.
+                if (header.length != sizeof(UUID))
+                    throw Exception(ErrorCodes::INCORRECT_DATA, "Unexpected size of the MessagePack UUID extension: {}", header.length);
                 return make_intrusive<DataTypeUUID>();
+            }
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Msgpack extension type {:x} is not supported", header.extension_type);
         case MsgPack::ValueKind::Array:
         {

@@ -28,9 +28,13 @@ read_file 'x Int64'
 echo '-- strings and arrays that cross the end of the read buffer'
 $CLICKHOUSE_LOCAL -q "SELECT repeat(toString(number), number % 50) AS s, range(number % 20) AS a, map(toString(number), number) AS m FROM numbers(300) FORMAT MsgPack" > "$DATA"
 for size in 1 7 100 4096; do
-    $CLICKHOUSE_LOCAL -q "SELECT count(), sum(length(s)), sum(length(a)), sum(arraySum(mapValues(m))) FROM file('$DATA', MsgPack, 's String, a Array(UInt64), m Map(String, UInt64)') SETTINGS input_format_parallel_parsing = 0, max_read_buffer_size = $size, optimize_count_from_files = 0"
-    $CLICKHOUSE_LOCAL -q "SELECT count() FROM file('$DATA', MsgPack, 's String, a Array(UInt64), m Map(String, UInt64)') SETTINGS max_read_buffer_size = $size, optimize_count_from_files = 1, use_cache_for_count_from_files = 0"
+    $CLICKHOUSE_LOCAL -q "SELECT count(), sum(length(s)), sum(length(a)), sum(arraySum(mapValues(m))) FROM file('$DATA', MsgPack, 's String, a Array(UInt64), m Map(String, UInt64)') SETTINGS input_format_parallel_parsing = 0, storage_file_read_method = 'pread', max_read_buffer_size = $size, optimize_count_from_files = 0"
+    $CLICKHOUSE_LOCAL -q "SELECT count() FROM file('$DATA', MsgPack, 's String, a Array(UInt64), m Map(String, UInt64)') SETTINGS storage_file_read_method = 'pread', max_read_buffer_size = $size, optimize_count_from_files = 1, use_cache_for_count_from_files = 0"
 done
+# An array of 16 elements for a `UInt8` column, with its header split between two buffers.
+printf '\x01\xdc\x00\x10\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01\x01' > "$DATA"
+$CLICKHOUSE_LOCAL -q "SELECT * FROM file('$DATA', MsgPack, 'x UInt8') SETTINGS input_format_parallel_parsing = 0, storage_file_read_method = 'pread', max_read_buffer_size = 2" 2>&1 | grep -o -m1 -E '\([A-Z_]+\)$|^[0-9]+$'
+
 
 echo '-- empty arrays and maps with 16 and 32-bit sizes, followed by more values'
 printf '\xdc\x00\x00\x92\x01\x02\xdd\x00\x00\x00\x00\x91\x03' > "$DATA"
@@ -48,6 +52,9 @@ printf '\xd7\x02\x61\xf0\xc4\x04\x5c\xb3\x11\xe7' > "$DATA"
 read_file 'x UUID'
 printf '\xd4\x05\x00' > "$DATA"
 read_file 'x UUID'
+$CLICKHOUSE_LOCAL -q "DESC file('$DATA', MsgPack) SETTINGS input_format_msgpack_number_of_columns = 1" 2>&1 | grep -o -m1 'BAD_ARGUMENTS'
+printf '\xd4\x02\x00' > "$DATA"
+$CLICKHOUSE_LOCAL -q "DESC file('$DATA', MsgPack) SETTINGS input_format_msgpack_number_of_columns = 1" 2>&1 | grep -o -m1 'INCORRECT_DATA'
 # Payloads longer than a UUID are refused.
 printf '\xc7\x11\x02\x61\xf0\xc4\x04\x5c\xb3\x11\xe7\x90\x7b\xa6\x00\x6a\xd3\xdb\xa0\xff' > "$DATA"
 read_file 'x UUID'
