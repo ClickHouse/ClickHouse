@@ -18,6 +18,8 @@ CREATE TABLE t_niladic_nested_comparison (x UInt8) ENGINE = URL(concat('http://1
 CREATE TABLE t_niladic_alias_cycle (x UInt8) ENGINE = URL(concat('http://127.0.0.1:1/', toString(((today AS a), (a AS today)))), CSV); -- { serverError BAD_ARGUMENTS }
 CREATE TABLE t_niladic_lambda_alias (x UInt8) ENGINE = URL(concat('http://127.0.0.1:1/', toString((arrayMap(x -> (toDate('2000-01-01') AS today), [1]), today))), CSV); -- { serverError BAD_ARGUMENTS }
 CREATE TABLE t_niladic_lambda_call (x UInt8) ENGINE = URL(concat('http://127.0.0.1:1/', toString((arrayMap((x -> x) AS g, [1]), g(today)))), CSV); -- { serverError BAD_ARGUMENTS }
+CREATE TABLE t_composition (x UInt8) ENGINE = URL(concat('http://127.0.0.1:1/', arrayElement(arrayMap((x -> 'max_threads') | getSetting | toString, [1]), 1)), CSV); -- { serverError BAD_ARGUMENTS }
+CREATE TABLE t_function_reference (x UInt8) ENGINE = URL(concat('http://127.0.0.1:1/', toString(arrayMap(randConstant, [1]))), CSV); -- { serverError BAD_ARGUMENTS }
 CREATE TABLE t_subquery (x UInt8) ENGINE = URL((SELECT 'http://127.0.0.1:1/a.csv'), CSV); -- { serverError BAD_ARGUMENTS }
 CREATE TABLE t_subquery_nested (x UInt8) ENGINE = URL(concat('http://127.0.0.1:1/', (SELECT 'a.csv')), CSV); -- { serverError BAD_ARGUMENTS }
 CREATE TABLE t_set (x UInt8) ENGINE = Set;
@@ -33,6 +35,7 @@ CREATE DATABASE {CLICKHOUSE_DATABASE_1:Identifier} ENGINE = S3(concat('http://12
 -- The arguments of a table function, before it replaces them with their values (#141003).
 CREATE TABLE t_tf_url AS url(concat('http://127.0.0.1:1/', toString(getSetting('max_threads'))), CSV, 'x UInt8'); -- { serverError BAD_ARGUMENTS }
 CREATE TABLE t_tf_columns (x UInt8) AS url(concat('http://127.0.0.1:1/', toString(today)), CSV); -- { serverError BAD_ARGUMENTS }
+CREATE TABLE t_tf_composition AS url(concat('http://127.0.0.1:1/', arrayElement(arrayMap((x -> 'max_threads') | getSetting | toString, [1]), 1)), CSV, 'x UInt8'); -- { serverError BAD_ARGUMENTS }
 CREATE TABLE t_tf_file AS file(concat('06134_', toString(getSetting('max_threads')), '.csv'), CSV, 'x UInt8'); -- { serverError BAD_ARGUMENTS }
 CREATE TABLE t_tf_values AS values('s String', (SELECT 'a')); -- { serverError BAD_ARGUMENTS }
 CREATE TABLE t_tf_remote_table (x UInt8) AS remote('127.0.0.1', currentDatabase(), getMacro('replica')); -- { serverError BAD_ARGUMENTS }
@@ -77,6 +80,8 @@ CREATE TABLE t_alias_chain (x UInt8) ENGINE = URL(concat('http://127.0.0.1:1/', 
 CREATE TABLE t_alias_lambda_argument (x UInt8) ENGINE = URL(concat('http://127.0.0.1:1/', toString(((arrayMap(today -> today, [1]) AS a), (a AS today), today))), CSV);
 CREATE TABLE t_alias_lambda (x UInt8) ENGINE = URL(concat('http://127.0.0.1:1/', toString(arrayMap(x -> ((toDate('2000-01-01') AS today) = today), [1]))), CSV);
 CREATE TABLE t_alias_outer (x UInt8) ENGINE = URL(concat('http://127.0.0.1:1/', toString(((toDate('2000-01-01') AS today), arrayMap(x -> today, [1])))), CSV);
+CREATE TABLE t_composition_alias (x UInt8) ENGINE = URL(concat('http://127.0.0.1:1/', toString((arrayMap((x -> 'a') AS getSetting, [1]), arrayMap((x -> 'max_threads') | getSetting, [1])))), CSV);
+CREATE TABLE t_composition_deterministic (x UInt8) ENGINE = URL(concat('http://127.0.0.1:1/', arrayElement(arrayMap((x -> x + 1) | toString, [1]), 1)), CSV);
 CREATE TABLE t_tf_view AS view(SELECT now() AS x);
 CREATE TABLE t_tf_remote (x UInt8) AS remote('127.0.0.{1,2}', currentDatabase(), t_set, rand());
 CREATE TABLE t_tf_remote_view (x UInt8) AS remote('127.0.0.1', view(SELECT toUInt8(rand()) AS x));
@@ -123,8 +128,8 @@ ATTACH DATABASE {CLICKHOUSE_DATABASE_2:Identifier} ENGINE = S3(concat('http://12
 DROP TABLE t_merge, t_distributed, t_remote, t_remote_quoted, t_remote_nc_key, t_executable, t_mysql, t_in_literal,
     t_join, t_summing, t_remote_nc_user, t_lambda, t_lambda_body, t_in_lambda, t_in_lambda_member, t_alias_in_member,
     t_alias, t_alias_in, t_alias_in_root, t_alias_in_chain, t_alias_in_lambda, t_alias_chain, t_alias_lambda_argument,
-    t_alias_lambda, t_alias_outer, t_tf_view, t_tf_remote, t_tf_remote_view, t_tf_executable_input, t_deprecated_syntax,
-    t_compatibility, t_kv_allowed, t_tf_allowed, t_local, t_set;
+    t_alias_lambda, t_alias_outer, t_composition_alias, t_composition_deterministic, t_tf_view, t_tf_remote,
+    t_tf_remote_view, t_tf_executable_input, t_deprecated_syntax, t_compatibility, t_kv_allowed, t_tf_allowed, t_local, t_set;
 DROP DICTIONARY d_06134;
 DROP DATABASE IF EXISTS {CLICKHOUSE_DATABASE_1:Identifier};
 DROP DATABASE IF EXISTS {CLICKHOUSE_DATABASE_2:Identifier};
