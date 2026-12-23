@@ -436,7 +436,7 @@ ASTPtr getCustomKeyFilterForParallelReplica(
 
 void checkCustomKeyFilterType(const DataTypePtr & filter_type, const String & custom_key)
 {
-    if (filter_type && filter_type->isNullableOrLowCardinalityNullable())
+    if (filter_type && isNullableOrLowCardinalityNullable(filter_type))
         throw Exception(
             ErrorCodes::ILLEGAL_TYPE_OF_COLUMN_FOR_FILTER,
             "Invalid custom key `{}`: its type is nullable, so the rows with `NULL` key would not be read by any replica",
