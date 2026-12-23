@@ -459,6 +459,14 @@ public:
         std::atomic<bool> & is_cancelled,
         Arena * arena) const = 0;
 
+    virtual void mergeBatch(
+        size_t row_begin,
+        size_t row_end,
+        AggregateDataPtr * places,
+        size_t place_offset,
+        const AggregateDataPtr * rhs,
+        Arena * arena) const = 0;
+
     /** The same for single place.
       */
     virtual void addBatchSinglePlace( /// NOLINT
@@ -887,6 +895,25 @@ public:
         }
     }
 
+    void mergeBatch(
+        size_t row_begin,
+        size_t row_end,
+        AggregateDataPtr * places,
+        size_t place_offset,
+        const AggregateDataPtr * rhs,
+        Arena * arena) const override
+    {
+        for (size_t i = row_begin; i < row_end; ++i)
+        {
+            if (places[i])
+            {
+                chassert(!this->isSelfMerge(places[i] + place_offset, rhs[i]),
+                         "IAggregateFunction::mergeBatch called with the same source and destination state");
+                static_cast<const Derived *>(this)->mergeImpl(places[i] + place_offset, rhs[i], arena);
+            }
+        }
+    }
+
     void mergeAndDestroyBatch(AggregateDataPtr * dst_places, AggregateDataPtr * rhs_places, size_t size, size_t offset, ThreadPool & thread_pool, std::atomic<bool> & is_cancelled, Arena * arena) const override
     {
         const auto & derived = static_cast<const Derived &>(*this);
@@ -1032,6 +1059,11 @@ public:
 
         for (size_t i = 0; i < size; ++i)
             derived.insertMergeResultInto(places[i], to, arena);
+    }
+
+    void destroyUpToState(AggregateDataPtr __restrict place) const noexcept override
+    {
+        static_cast<const Derived &>(*this).destroy(place);
     }
 
     void insertResultIntoBatchWithoutDestroying(

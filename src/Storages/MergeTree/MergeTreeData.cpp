@@ -173,6 +173,7 @@
 #include <Storages/MergeTree/UniqueKey/UniqueKeyTxn.h>
 #include <Storages/MergeTree/UniqueKey/DeleteBitmapStore.h>
 #include <Storages/MergeTree/UniqueKey/DeleteBitmapCache.h>
+#include <Storages/MergeTree/UniqueKey/DeleteBitmapSnapshot.h>
 #include <Storages/MergeTree/checkDataPart.h>
 #include <Storages/MergeTree/PartitionPruner.h>
 #include <Storages/MutationCommands.h>
@@ -1907,7 +1908,7 @@ void MergeTreeData::checkProperties(
                                 old_index = &candidate;
 
                     bloomFilterIndexTextCheckTotalSize(index, old_index);
-                    textIndexCheckScoringAllowed(index, old_index, effective_settings);
+                    textIndexCheckProperties(index, effective_settings, old_index, *getSettings());
                 }
 
                 /// An index the server generates from a setting is not the user's declaration, so it
@@ -6575,7 +6576,7 @@ void MergeTreeData::dropUniqueKeyBitmaps(const DataPartsVector & parts)
 
 void MergeTreeData::dropUniqueKeyBitmaps(const DataPartsVector & parts, const DataPartsAnyLock & lock)
 {
-    if (!unique_key_txn_manager)
+    if (parts.empty() || !unique_key_txn_manager)
         return;
 
     uniqueKeyTxnManager().deleteBitmapStore().dropParts(parts, lock);
@@ -6772,6 +6773,7 @@ void MergeTreeData::dropAllData()
 
         LOG_TRACE(log, "dropAllData: removing all data parts from memory.");
         data_parts_indexes.clear();
+        dropUniqueKeyBitmaps(all_parts, lock);
 
         /// Invalidate every deferred columns-cache write and reclaim part
         /// generation tombstones left by the per-part cleanup above. This is
@@ -6800,6 +6802,7 @@ void MergeTreeData::dropAllData()
                 removed_parts.push_back(part);
             }
         }
+        dropUniqueKeyBitmaps(all_parts, lock);
         writePartRemovalLog(removed_parts);
 
         throw;
