@@ -90,6 +90,7 @@ Limit
 │  WITH TIES
 └──Sorting
    │  Sort description: x ASC
+   │  Limit 10 with ties
    └──ArrayJoin
       │  ARRAY JOIN arr
       └──ReadFromMergeTree

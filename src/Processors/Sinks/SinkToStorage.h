@@ -25,6 +25,7 @@ public:
     void addInterpreterContext(std::shared_ptr<const Context> context) { interpreter_context.emplace_back(std::move(context)); }
 
     virtual void setHasDependentMaterializedViews(bool /*has_dependent_views*/) {}
+    virtual void setCheckPreconditionsOnStart(bool /*value*/) {}
 
     /// Registers the pre-write check of this sink in the gate (see `getPreWriteCheck`). With `isolate_check`
     /// (a materialized view branch whose errors are ignored) the failure of the check rejects only this sink,

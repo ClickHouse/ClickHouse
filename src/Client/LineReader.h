@@ -1,6 +1,7 @@
 #pragma once
 
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <span>
 #include <string_view>
@@ -187,6 +188,13 @@ private:
     /// while this is set: a SQL input would otherwise be sent to the AI agent, or a question run
     /// as SQL.
     bool reading_continuation_line = false;
+
+    /// The lines of the input that were entered before the line that is being typed (see
+    /// `readLine`), each with its line feed. The predictive model predicts the next token of the
+    /// query, not of its last line, and the parser checks its predictions as the continuation of
+    /// the whole query. The string is shared with the callback of the completions that `suggest`
+    /// keeps: `suggest` outlives this reader.
+    std::shared_ptr<String> previous_lines = std::make_shared<String>();
 
     const int in_fd;
 
