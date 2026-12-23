@@ -5,6 +5,7 @@
 -- With the setting enabled, a recognized condition must check and replace values.
 
 DROP TABLE IF EXISTS t_string_filter_regexp;
+DROP TABLE IF EXISTS t_string_filter_regexp_anchored;
 
 -- The string filters are not applied when the read columns may be written to the columns cache (randomized in tests).
 -- With parallel replicas another replica may do the read, and its `ProfileEvents` never reach this query's `query_log` row.
@@ -82,6 +83,32 @@ SETTINGS apply_string_filters_during_scan = 1, optimize_move_to_prewhere = 1, qu
 SELECT 'WHERE notEmpty extractAll', count() FROM t_string_filter_regexp WHERE notEmpty(extractAll(s, 'needle([0-9]+)'))
 SETTINGS apply_string_filters_during_scan = 1, optimize_move_to_prewhere = 1, query_plan_optimize_prewhere = 1, log_comment = '06412_regexp_where_not_empty_extract_all';
 
+-- An anchored literal (`^needle`, `needle$`, `^needle$`) is compared at its offset: every value contains 'needle',
+-- so the filter replaces values only if it checks the anchor rather than searching for the substring.
+CREATE TABLE t_string_filter_regexp_anchored (id UInt64, s String)
+ENGINE = MergeTree ORDER BY id
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, ratio_of_defaults_for_sparse_serialization = 1.0;
+
+INSERT INTO t_string_filter_regexp_anchored
+SELECT number, multiIf(
+    number % 100 = 0, 'needle',
+    number % 100 = 1, concat('needle', repeat('x', 256)),
+    number % 100 = 2, concat(repeat('x', 256), 'needle'),
+    concat(repeat('x', 128), 'needle', repeat('x', 128)))
+FROM numbers(100000);
+
+SELECT 'anchored';
+SELECT 'match prefix', count(), sum(length(s)) FROM t_string_filter_regexp_anchored PREWHERE match(s, '^needle') SETTINGS apply_string_filters_during_scan = 0;
+SELECT 'match prefix', count(), sum(length(s)) FROM t_string_filter_regexp_anchored PREWHERE match(s, '^needle') SETTINGS apply_string_filters_during_scan = 1, log_comment = '06412_regexp_anchored_match_prefix';
+SELECT 'match suffix', count(), sum(length(s)) FROM t_string_filter_regexp_anchored PREWHERE match(s, 'needle$') SETTINGS apply_string_filters_during_scan = 0;
+SELECT 'match suffix', count(), sum(length(s)) FROM t_string_filter_regexp_anchored PREWHERE match(s, 'needle$') SETTINGS apply_string_filters_during_scan = 1, log_comment = '06412_regexp_anchored_match_suffix';
+SELECT 'match exact', count(), sum(length(s)) FROM t_string_filter_regexp_anchored PREWHERE match(s, '^needle$') SETTINGS apply_string_filters_during_scan = 0;
+SELECT 'match exact', count(), sum(length(s)) FROM t_string_filter_regexp_anchored PREWHERE match(s, '^needle$') SETTINGS apply_string_filters_during_scan = 1, log_comment = '06412_regexp_anchored_match_exact';
+SELECT 'extract prefix equals', count(), sum(length(s)) FROM t_string_filter_regexp_anchored PREWHERE extract(s, '^needle') = 'needle' SETTINGS apply_string_filters_during_scan = 0;
+SELECT 'extract prefix equals', count(), sum(length(s)) FROM t_string_filter_regexp_anchored PREWHERE extract(s, '^needle') = 'needle' SETTINGS apply_string_filters_during_scan = 1, log_comment = '06412_regexp_anchored_extract_prefix_equals';
+SELECT 'notEmpty extractAll suffix', count(), sum(length(s)) FROM t_string_filter_regexp_anchored PREWHERE notEmpty(extractAll(s, 'needle$')) SETTINGS apply_string_filters_during_scan = 0;
+SELECT 'notEmpty extractAll suffix', count(), sum(length(s)) FROM t_string_filter_regexp_anchored PREWHERE notEmpty(extractAll(s, 'needle$')) SETTINGS apply_string_filters_during_scan = 1, log_comment = '06412_regexp_anchored_not_empty_extract_all_suffix';
+
 SYSTEM FLUSH LOGS query_log;
 SELECT log_comment,
     sum(ProfileEvents['StringValueFilterValuesChecked']) > 0,
@@ -92,3 +119,4 @@ WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND startsWi
 GROUP BY log_comment ORDER BY log_comment;
 
 DROP TABLE t_string_filter_regexp;
+DROP TABLE t_string_filter_regexp_anchored;

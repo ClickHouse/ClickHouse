@@ -249,7 +249,7 @@ namespace
 
 /// A function of a string column and a constant regular expression with a fixed result for a value without a match:
 /// `match` returns 0, `extract` returns '', `extractAll`, `extractGroups` and `extractAllGroupsVertical` return [].
-/// Every match contains `required_substring`, so it returns that result both for a value without it and for ''.
+/// Every value with a match satisfies `condition`, so it returns that result both for a value that does not and for ''.
 struct RegexpReader
 {
     enum class Kind : UInt8
@@ -262,7 +262,7 @@ struct RegexpReader
     const ActionsDAG::Node * node;
     const ActionsDAG::Node * input;
     Kind kind;
-    String required_substring;
+    Condition condition;
 };
 
 std::optional<RegexpReader> tryGetRegexpReader(const ActionsDAG::Node * node)
@@ -285,11 +285,29 @@ std::optional<RegexpReader> tryGetRegexpReader(const ActionsDAG::Node * node)
     if (!tryGetStringInputName(input) || !pattern)
         return {};
 
-    auto required_substring = OptimizedRegularExpression::analyze(*pattern).required_substring;
-    if (required_substring.empty())
+    auto analysis = OptimizedRegularExpression::analyze(*pattern);
+    if (analysis.required_substring.empty())
         return {};
 
-    return RegexpReader{node, input, kind, std::move(required_substring)};
+    /// An anchored literal matches at one offset only, which is cheaper to compare at than to search for.
+    auto type = Condition::Type::Substring;
+    switch (analysis.match_kind)
+    {
+        case RegexpMatchKind::Prefix:
+            type = Condition::Type::Prefix;
+            break;
+        case RegexpMatchKind::Suffix:
+            type = Condition::Type::Suffix;
+            break;
+        case RegexpMatchKind::Exact:
+            type = Condition::Type::Equals;
+            break;
+        case RegexpMatchKind::General:
+        case RegexpMatchKind::Substring:
+            break;
+    }
+
+    return RegexpReader{node, input, kind, Condition{type, std::move(analysis.required_substring)}};
 }
 
 /// The reader of a comparison `argument <op> other` (`other <op> argument` if `!argument_is_left`) that is false
@@ -376,7 +394,7 @@ const ActionsDAG::Node * tryExtractRegexpCondition(const ActionsDAG::Node * atom
         return nullptr;
 
     auto & candidate = res[reader->input->result_name];
-    candidate.conditions.push_back({Condition::Type::Substring, std::move(reader->required_substring)});
+    candidate.conditions.push_back(std::move(reader->condition));
     candidate.allowed_readers.insert(reader->node);
     candidate.conjuncts.insert(atom);
     if (length_node)

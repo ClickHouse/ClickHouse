@@ -47,6 +47,22 @@ another reader	1000	264000
 moved from WHERE
 WHERE match	1000
 WHERE notEmpty extractAll	1000
+anchored
+match prefix	2000	268000
+match prefix	2000	268000
+match suffix	2000	268000
+match suffix	2000	268000
+match exact	1000	6000
+match exact	1000	6000
+extract prefix equals	2000	268000
+extract prefix equals	2000	268000
+notEmpty extractAll suffix	2000	268000
+notEmpty extractAll suffix	2000	268000
+06412_regexp_anchored_extract_prefix_equals	1	1	1
+06412_regexp_anchored_match_exact	1	1	1
+06412_regexp_anchored_match_prefix	1	1	1
+06412_regexp_anchored_match_suffix	1	1	1
+06412_regexp_anchored_not_empty_extract_all_suffix	1	1	1
 06412_regexp_applied_equals_extract	1	1	1
 06412_regexp_applied_extract_all_and_like	1	1	1
 06412_regexp_applied_extract_equals	1	1	1
