@@ -39,3 +39,5 @@ FROM expected
 INNER JOIN system.query_log AS logged ON logged.log_comment = expected.test_case
 WHERE logged.current_database = currentDatabase() AND logged.event_date >= yesterday() AND query_kind = 'Insert'
 ORDER BY test_case, type;
+
+DROP TABLE expected;
