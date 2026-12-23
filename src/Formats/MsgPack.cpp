@@ -27,6 +27,56 @@ void throwUnusedFormatByte()
 
 bool ValueScanner::scan(const char * data, size_t size, size_t & offset)
 {
+    if (max_depth)
+        return scanWithDepthLimit(data, size, offset);
+
+    /// Without a depth limit, the number of all missing values is enough, and the memory is constant.
+    /// The state is kept in local variables in the loop: the data is `char`, which may alias the members.
+    const char * end = data + size;
+    size_t position = offset;
+    UInt64 missing = missing_values;
+    bool complete = false;
+    while (true)
+    {
+        const char * begin = data + position;
+        ValueHeader header;
+        if (!parseHeader(begin, end, header))
+            break;
+
+        size_t value_size = header.size;
+        UInt64 items = 0;
+        if (hasPayload(header.kind))
+        {
+            if (header.length > static_cast<size_t>(end - begin) - header.size)
+                break;
+            value_size += header.length;
+        }
+        else if (header.kind == ValueKind::Array)
+            items = header.length;
+        else if (header.kind == ValueKind::Map)
+            /// At most 2 * (2^32 - 1), no overflow.
+            items = header.length * 2;
+
+        /// Every value needs at least one byte, so this cannot overflow before the data ends, but check it anyway.
+        if (items > std::numeric_limits<UInt64>::max() - missing)
+            throw Exception(ErrorCodes::INCORRECT_DATA, "Too many values in a MsgPack array or map");
+
+        position += value_size;
+        missing = missing + items - 1;
+        if (missing == 0)
+        {
+            complete = true;
+            break;
+        }
+    }
+
+    offset = position;
+    missing_values = missing;
+    return complete;
+}
+
+bool ValueScanner::scanWithDepthLimit(const char * data, size_t size, size_t & offset)
+{
     const char * end = data + size;
     while (true)
     {
@@ -46,7 +96,7 @@ bool ValueScanner::scan(const char * data, size_t size, size_t & offset)
         else if (header.kind == ValueKind::Array || header.kind == ValueKind::Map)
         {
             /// The same limit as `max_parser_depth` for the nesting of arrays and maps in schema inference.
-            if (max_depth && missing_items.size() >= max_depth)
+            if (missing_items.size() >= max_depth)
                 throw Exception(
                     ErrorCodes::TOO_DEEP_RECURSION,
                     "Too deep recursion while inferring the MsgPack schema: the nesting depth exceeds the limit ({}). "
@@ -57,18 +107,6 @@ bool ValueScanner::scan(const char * data, size_t size, size_t & offset)
             items = header.kind == ValueKind::Map ? header.length * 2 : header.length;
         }
         offset += value_size;
-
-        if (!max_depth)
-        {
-            /// Without a depth limit, the number of all missing values is enough, and the memory is constant.
-            /// Every value needs at least one byte, so this cannot overflow before the data ends, but check it anyway.
-            if (items > std::numeric_limits<UInt64>::max() - missing_values)
-                throw Exception(ErrorCodes::INCORRECT_DATA, "Too many values in a MsgPack array or map");
-            missing_values = missing_values + items - 1;
-            if (missing_values == 0)
-                return true;
-            continue;
-        }
 
         if (items != 0)
         {

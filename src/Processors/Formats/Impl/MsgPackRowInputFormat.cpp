@@ -52,7 +52,7 @@ namespace
 
 /// Makes the next value contiguous in memory, calls `callback(begin, end)` with it and moves past it.
 /// Returns false at the end of the data. A value that the data ends in gives an exception.
-/// If the header of the value is in the buffer, `check_header` is called with it before the rest is read, so that
+/// `check_header` is called with the header of the value as soon as it is in memory, before the rest is read, so that
 /// a value of the wrong type is refused before it is buffered.
 /// The checkpoint is set only when a value crosses the end of the buffer.
 template <typename CheckHeader, typename Callback>
@@ -62,9 +62,11 @@ bool readValue(PeekableReadBuffer & buf, MsgPack::ValueScanner & scanner, bool s
         return false;
 
     MsgPack::ValueHeader header;
+    bool header_checked = false;
     if (MsgPack::parseHeader(buf.position(), buf.buffer().end(), header))
     {
         check_header(header);
+        header_checked = true;
 
         /// A value without nested values that is complete in the buffer.
         if (header.kind != MsgPack::ValueKind::Array && header.kind != MsgPack::ValueKind::Map
@@ -94,6 +96,13 @@ bool readValue(PeekableReadBuffer & buf, MsgPack::ValueScanner & scanner, bool s
         buf.position() = buf.buffer().end();
         buf.makeContinuousMemoryFromCheckpointToPos();
         buf.rollbackToCheckpoint();
+
+        /// The header was split between two buffers.
+        if (!header_checked && MsgPack::parseHeader(buf.position(), buf.buffer().end(), header))
+        {
+            check_header(header);
+            header_checked = true;
+        }
     }
 
     callback(buf.position(), buf.position() + size);

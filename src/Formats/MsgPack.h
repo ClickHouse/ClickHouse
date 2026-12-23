@@ -1,5 +1,6 @@
 #pragma once
 
+#include <base/defines.h>
 #include <base/types.h>
 #include <base/unaligned.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -60,7 +61,7 @@ struct ValueHeader
 
 /// Reads the header of the value at `begin`. Returns false if fewer than its bytes are before `end`.
 /// The payload of a string, binary or extension is not checked.
-inline bool parseHeader(const char * begin, const char * end, ValueHeader & header)
+ALWAYS_INLINE inline bool parseHeader(const char * begin, const char * end, ValueHeader & header)
 {
     if (begin == end)
         return false;
@@ -311,6 +312,8 @@ public:
     bool scan(const char * data, size_t size, size_t & offset);
 
 private:
+    bool scanWithDepthLimit(const char * data, size_t size, size_t & offset);
+
     size_t max_depth;
     /// Without a depth limit: the number of values that are not yet read, the value itself included.
     UInt64 missing_values = 1;
