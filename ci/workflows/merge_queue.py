@@ -21,14 +21,13 @@ REMOVE_MERGE_QUEUE_CULPRIT_HOOK = (
 
 
 def _with_culprit_removal(jobs):
-    """Append the culprit-removal post-hook to every job (keeping its own post-hooks) and
-    enable `gh` auth, which the hook needs to talk to the merge queue."""
-    out = []
-    for job in jobs:
-        job = job.set_post_hooks(job.post_hooks + [REMOVE_MERGE_QUEUE_CULPRIT_HOOK])
-        job.enable_gh_auth = True
-        out.append(job)
-    return out
+    """Append the culprit-removal post-hook to every job, keeping its own post-hooks.
+    The hook mints its own `gh` token (see `GHAuth.auth` there), so the jobs do not need
+    `enable_gh_auth`, which would also expose the token to the job's own code."""
+    return [
+        job.set_post_hooks(job.post_hooks + [REMOVE_MERGE_QUEUE_CULPRIT_HOOK])
+        for job in jobs
+    ]
 
 
 workflow = Workflow.Config(

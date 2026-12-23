@@ -415,10 +415,14 @@ def main():
         print(f"[{job_name}]: no job failed the merge group - nothing to do")
         return
 
-    # `enable_gh_auth` on the job (and the final job's own auth) sets up `gh`. Refresh the
-    # token for this subprocess as a best effort and carry on either way.
+    # Mint a token for the merge queue API calls from the workflow's lambda. The hook does
+    # this itself, so the jobs do not need `enable_gh_auth`. Without a token there is
+    # nothing to do here; the queue then removes the pull request itself, as before.
     if not GHAuth.auth(workflow, no_strict=True):
-        print("WARNING: GHAuth.auth returned false; relying on the job's gh auth")
+        error = "Failed to authenticate to GitHub to look at the merge queue"
+        print(f"ERROR: {error}")
+        env.add_workflow_error(error)
+        return
 
     # Tell GitHub the group is not mergeable now, with the required status that only the
     # final job sets otherwise, so the queue does not wait for it.
