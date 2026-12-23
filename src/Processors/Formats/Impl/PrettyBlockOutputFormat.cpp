@@ -259,7 +259,15 @@ void PrettyBlockOutputFormat::calculateWidths(
                 /// for `* 4` to wrap.
                 size_t max_byte_size = std::min<UInt64>(effective_value_width_limit, std::numeric_limits<size_t>::max() / 4) * 4;
                 if (serialized_value.size() > max_byte_size)
-                    serialized_value.resize(max_byte_size);
+                {
+                    /// A character can take more than 4 bytes per column (an emoji sequence), so the prefix also
+                    /// holds the first character beyond the limit: a value wider than the limit is measured wider.
+                    const auto * data = reinterpret_cast<const UInt8 *>(serialized_value.data());
+                    size_t keep = UTF8::computeBytesBeforeWidth(data, serialized_value.size(), prefix, effective_value_width_limit);
+                    if (keep < serialized_value.size())
+                        keep += UTF8::computeCharacterSize(data + keep, serialized_value.size() - keep);
+                    serialized_value.resize(std::max(max_byte_size, keep));
+                }
             }
 
             /// The widths have to be calculated on the same text that `writeValueWithPadding` prints,

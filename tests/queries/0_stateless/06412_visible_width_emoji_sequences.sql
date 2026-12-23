@@ -50,6 +50,10 @@ FROM strings;
 -- Alignment, and a value cut to 3 columns: `❤️1️⃣` keeps `❤️` whole and drops the keycap whole.
 SELECT * FROM values('s String', ('🤦🏼‍♂️🤦🏼‍♂️'), ('abcd'), ('❤️1️⃣')) FORMAT PrettyCompactMonoBlock;
 SELECT * FROM values('s String', ('🤦🏼‍♂️🤦🏼‍♂️'), ('abcd'), ('❤️1️⃣')) FORMAT PrettyCompactMonoBlock SETTINGS output_format_pretty_max_value_width = 3;
+-- A value is measured on its first bytes when it is long; a character of many bytes is still measured whole.
+SELECT * FROM values('s String', ('🤦🏼‍♂️🤦🏼‍♂️'), ('abcd'), ('❤️1️⃣')) FORMAT PrettyCompactMonoBlock SETTINGS output_format_pretty_max_value_width = 3, output_format_pretty_multiline_fields = 0;
+SELECT repeat('👨‍👩‍👧‍👦', 8) AS s, 1 AS x FORMAT PrettyCompactMonoBlock SETTINGS output_format_pretty_max_value_width = 10;
+SELECT repeat('👨‍👩‍👧‍👦', 8) AS s, 1 AS x FORMAT PrettyCompactMonoBlock SETTINGS output_format_pretty_max_value_width = 10, output_format_pretty_multiline_fields = 0;
 
 -- A long column name is cut in the middle between two characters.
 SELECT 1 AS `👍🏽👍🏽👍🏽👍🏽👍🏽👍🏽👍🏽👍🏽👍🏽👍🏽👍🏽👍🏽👍🏽👍🏽👍🏽👍🏽👍🏽👍🏽👍🏽👍🏽` FORMAT PrettyCompactMonoBlock;
