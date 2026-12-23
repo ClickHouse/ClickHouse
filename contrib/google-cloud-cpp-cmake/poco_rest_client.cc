@@ -1028,11 +1028,11 @@ class PocoRestClient : public RestClient {
     }
 
     // Map the unified credentials to an OAuth 2.0 credential so an
-    // `Authorization` header can be added to every request, matching the
-    // libcurl-based transport. This is required for token-exchange and
-    // impersonation flows (external-account and impersonated service-account
-    // credentials build their token-fetching REST clients via
-    // `MakeDefaultRestClient`), which would otherwise be sent unauthenticated.
+    // `Authorization` header can be added to requests that the SDK has not
+    // already authenticated. Most credential modes put a non-empty SDK
+    // `Authorization` value on the request, and `MakeRequest` then skips this
+    // transport credential to avoid a duplicate header and a second token
+    // acquisition. It remains a fallback for requests without one.
     if (options_.has<UnifiedCredentialsOption>()) {
       credentials_ = MapCredentials(*options_.get<UnifiedCredentialsOption>());
     }
@@ -1097,6 +1097,37 @@ class PocoRestClient : public RestClient {
     return s.find_first_of("\r\n") != std::string::npos;
   }
 
+  static bool IsAuthorizationHeader(std::string const& name)
+  {
+    static constexpr char kName[] = "authorization";
+    if (name.size() != sizeof(kName) - 1) return false;
+    for (std::size_t i = 0; i != name.size(); ++i)
+    {
+      if (std::tolower(static_cast<unsigned char>(name[i])) != kName[i])
+      {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  static bool HasNonEmptyAuthorization(RestContext const& context,
+                                       RestRequest const& request)
+  {
+    for (auto const* headers : {&context.headers(), &request.headers()})
+    {
+      for (auto const& header : *headers)
+      {
+        if (!IsAuthorizationHeader(header.first)) continue;
+        for (auto const& value : header.second)
+        {
+          if (!value.empty()) return true;
+        }
+      }
+    }
+    return false;
+  }
+
   static Status HeaderLineBreakStatus(std::string const& name) {
     // The value is not quoted: it may be a credential.
     return Status(StatusCode::kPermissionDenied,
@@ -1116,10 +1147,18 @@ class PocoRestClient : public RestClient {
     // are honored throughout building the URL, session and headers.
     auto options = internal::MergeOptions(context.options(), options_);
 
+    // The SDK authenticates most credential modes by putting a non-empty
+    // `Authorization` value into the request headers. Check that before asking
+    // the transport credential for a token: fetching one there would emit a
+    // second header and acquire a second token. Empty values (anonymous
+    // credentials) do not count, so explicit ADC credentials, which pair
+    // anonymous SDK credentials with the transport option, still authenticate.
+    bool const has_sdk_authorization = HasNonEmptyAuthorization(context, request);
+
     // Resolve the authentication header once per request, propagating a refresh
     // failure as a Status instead of sending an unauthenticated request.
     std::pair<std::string, std::string> auth_header;
-    if (credentials_) {
+    if (credentials_ && !has_sdk_authorization) {
       auto header =
           credentials_->AuthenticationHeader(std::chrono::system_clock::now());
       if (!header) return std::move(header).status();
@@ -1137,10 +1176,9 @@ class PocoRestClient : public RestClient {
       }
     }
     // The other headers `MakeSingleRequest` sends are checked the same way. The
-    // SDK puts its own `Authorization` header into `request.headers()` (the
-    // legacy `Oauth2CredentialsOption` carrier, whose token is fetched
-    // separately from the one above), and a custom or per-call header can carry
-    // a line break just as well.
+    // SDK puts its own `Authorization` value into `request.headers()` (which
+    // suppresses the transport header above), and a custom or per-call header
+    // can carry a line break just as well.
     if (options.has<CustomHeadersOption>()) {
       for (auto const& header : options.get<CustomHeadersOption>()) {
         if (HasLineBreak(header.first) || HasLineBreak(header.second)) {
@@ -1274,12 +1312,18 @@ class PocoRestClient : public RestClient {
       if (!authority.empty()) http_request.set("Host", authority);
     }
     http_request.set("User-Agent", UserAgent(options));
-    // Headers configured for every request of this client. They are added before
-    // the authorization header and before the per-request headers, so neither can
-    // be shadowed by a custom header.
+    // Headers configured for every request of this client. Generated
+    // authorization (transport or SDK) takes precedence: a custom `Authorization`
+    // is omitted when one is already present, and other custom headers are added
+    // before the authorization and per-request headers so neither can be
+    // shadowed by a custom header.
+    bool const generated_authorization =
+        !auth_header.first.empty() || HasNonEmptyAuthorization(context, request);
     if (options.has<CustomHeadersOption>()) {
       for (auto const& header : options.get<CustomHeadersOption>()) {
-        if (!header.second.empty()) http_request.add(header.first, header.second);
+        if (header.second.empty()) continue;
+        if (generated_authorization && IsAuthorizationHeader(header.first)) continue;
+        http_request.add(header.first, header.second);
       }
     }
     if (!auth_header.first.empty()) {

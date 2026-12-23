@@ -459,10 +459,11 @@ def test_dynamic_gcs_disk_rejects_a_line_break_in_a_service_account_token(starte
     """A request must not carry a header with a line break, whichever carrier the SDK uses for it.
 
     A service-account key whose `private_key_id` is the P12 marker makes the SDK exchange a signed
-    assertion at the key's `token_uri` instead of signing a JWT locally, and the SDK then sends the token
-    of its legacy `Oauth2CredentialsOption` in the request headers, next to the one the transport
-    resolves itself. The stub's first token contains CR LF: Poco would write it verbatim, adding a header
-    that never passed `http_forbid_headers`, so the request must be refused before it is sent.
+    assertion at the key's `token_uri` instead of signing a JWT locally, and the SDK puts that token in
+    the request's `Authorization` header. The transport does not acquire a token of its own for such a
+    request; it validates the SDK header before sending it. The stub's first token contains CR LF: Poco
+    would write it verbatim, adding a header that never passed `http_forbid_headers`, so the request must
+    be refused before it is sent.
     """
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric import rsa
