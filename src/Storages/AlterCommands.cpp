@@ -1404,6 +1404,8 @@ void AlterCommand::apply(
     {
         if (should_skip_column_operation(column_name))
             return;
+        const bool renames_ephemeral = metadata.columns.has(column_name)
+            && metadata.columns.get(column_name).default_desc.kind == ColumnDefaultKind::Ephemeral;
         metadata.columns.rename(column_name, rename_to);
         RenameColumnData rename_data{column_name, rename_to};
         RenameColumnData key_rename_data{column_name, rename_to, /*rename_subcolumns=*/true, &metadata.columns};
@@ -1419,7 +1421,9 @@ void AlterCommand::apply(
             else
                 renameColumnInStoredExpression(expression, data, is_ttl);
         };
-        renameColumnInColumnDefaults(metadata.columns, rename_data, /*check=*/ !is_secondary_replay);
+        /// An `ALIAS` is evaluated on read, where `EPHEMERAL` columns are not visible: a name of one in it means the stored
+        /// subcolumn of the same name, which the rename does not change.
+        renameColumnInColumnDefaults(metadata.columns, rename_data, /*check=*/ !is_secondary_replay, /*skip_aliases=*/ renames_ephemeral);
         for (const auto & column : metadata.columns)
         {
             metadata.columns.modify(column.name, [&](ColumnDescription & column_to_modify)
@@ -2692,12 +2696,18 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
                         /// They were checked against the settings of the query that defined them, the aggregates in them are not
                         /// checked against the settings of this query (`IAggregateFunction::checkAllowedBySettings`).
                         markContextForStoredDefinition(execution_context);
-                        auto dummy_storage = std::make_shared<StorageDummy>(StorageID{"dummy", "dummy"}, all_columns.withEphemeralColumnsAsOrdinary());
-                        auto fake_table_expression = std::make_shared<TableNode>(dummy_storage, execution_context);
+                        /// An expression evaluated on insert (`DEFAULT`, `MATERIALIZED`) can read `EPHEMERAL` columns. An `ALIAS` is
+                        /// evaluated on read, where a name of an `EPHEMERAL` column means the stored subcolumn of the same name.
+                        auto insert_storage = std::make_shared<StorageDummy>(StorageID{"dummy", "dummy"}, all_columns.withEphemeralColumnsAsOrdinary());
+                        auto insert_table_expression = std::make_shared<TableNode>(insert_storage, execution_context);
+                        auto read_storage = std::make_shared<StorageDummy>(StorageID{"dummy", "dummy"}, all_columns);
+                        auto read_table_expression = std::make_shared<TableNode>(read_storage, execution_context);
                         for (const ColumnDescription & column : all_columns)
                         {
                             if (const auto & default_expression = column.default_desc.expression)
                             {
+                                const bool is_alias = column.default_desc.kind == ColumnDefaultKind::Alias;
+                                const auto & fake_table_expression = is_alias ? read_table_expression : insert_table_expression;
                                 auto expression = buildQueryTree(default_expression->clone(), execution_context);
                                 QueryAnalyzer analyzer(true);
                                 analyzer.resolve(expression, fake_table_expression, execution_context);
@@ -2708,7 +2718,8 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
                                 {
                                     for (const auto & selected_column : table_expression->getSelectedColumnsNames())
                                     {
-                                        auto column_name_and_type = all_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, selected_column);
+                                        auto column_name_and_type = all_columns.tryGetColumnOrSubcolumn(
+                                            is_alias ? GetColumnsOptions::AllPhysicalAndAliases : GetColumnsOptions::All, selected_column);
                                         if (column_name_and_type && column_name_and_type->getNameInStorage() == command.column_name)
                                             throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Cannot drop column {}, because column {} depends on it", backQuote(command.column_name), backQuote(column.name));
                                     }

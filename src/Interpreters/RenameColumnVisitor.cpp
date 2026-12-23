@@ -253,7 +253,7 @@ void renameColumnInStoredExpression(ASTPtr & ast, RenameColumnData & data, bool 
         throwAliasOfRename(data, "an expression of the table", "The expression", *ast);
 }
 
-void renameColumnInColumnDefaults(ColumnsDescription & columns, RenameColumnData & data, bool check)
+void renameColumnInColumnDefaults(ColumnsDescription & columns, RenameColumnData & data, bool check, bool skip_aliases)
 {
     std::optional<String> column_with_alias;
     std::optional<String> column_with_renamed_default;
@@ -264,6 +264,8 @@ void renameColumnInColumnDefaults(ColumnsDescription & columns, RenameColumnData
         {
             auto & expression = column_to_modify.default_desc.expression;
             if (!expression)
+                return;
+            if (skip_aliases && column_to_modify.default_desc.kind == ColumnDefaultKind::Alias)
                 return;
             if (!check)
             {
