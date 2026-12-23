@@ -15,9 +15,6 @@ set (WINDOWS_UNPORTED_TARGETS
     # Needs its `src/win/` sources selected instead of `src/unix/`. Only reached through
     # nats-io, cassandra and amqp-cpp, none of which is part of the client or local.
     _uv
-    # Wants `iconv.h`, and its `off_t` use assumes LP64. Only reached through libhdfs3 and
-    # the Azure SDK.
-    _libxml2
     # Needs `BENCHMARK_STATIC_DEFINE`, otherwise its declarations stay `dllimport`. Only
     # built for `ENABLE_BENCHMARKS`.
     google_benchmark

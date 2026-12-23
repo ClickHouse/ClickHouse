@@ -2628,7 +2628,7 @@ const play_policy = (window.trustedTypes ?? { createPolicy: (name, rules) => rul
     createHTML: html => html,
     createScriptURL: url =>
     {
-        if (['uplot.js', 'viz-standalone.js'].some(name => url === QueryResultElement._assetURL(name)))
+        if (url === QueryResultElement._assetURL('viz-standalone.js'))
         {
             return url;
         }
@@ -3561,7 +3561,6 @@ class QueryResultElement extends HTMLElement
 {
     static _loadVizPromise = null;
     static _vizInstance = null;
-    static _loadUplotPromise = null;
 
     /// The glyph used to render SQL NULL values (superscript "NULL").
     static _NULL_TEXT = 'ᴺᵁᴸᴸ';
@@ -3723,6 +3722,7 @@ class QueryResultElement extends HTMLElement
                 #vector-image
                 {
                     display: none;
+                    position: relative; /* For the balloon of the picture, see makeSVGPictureInteractive. */
                     margin-top: 1rem;
                     background-color: var(--element-background-color);
                 }
@@ -4771,38 +4771,6 @@ class QueryResultElement extends HTMLElement
                    to black. */
                 #graph svg text:not([fill]) { fill: var(--text-color); }
 
-                #chart
-                {
-                    border: 1px solid var(--border-color);
-                    background-color: var(--element-background-color);
-                    filter: drop-shadow(.2rem .2rem .2rem var(--shadow-color));
-                    display: none;
-                    height: 70vh;
-                }
-
-                .u-wrap {position: relative;user-select: none;}
-                .u-over, .u-under, .u-axis {position: absolute;}
-                .u-under {overflow: hidden;}
-                .uplot canvas {display: block;position: relative;width: 100%;height: 100%;}
-                .u-legend {font-family: Liberation Mono, DejaVu Sans Mono, MonoLisa, Consolas, monospace; border-spacing: 0; border-collapse: collapse;}
-                .u-inline {display: block;}
-                .u-inline * {display: inline-block;}
-                .u-legend th {font-weight: 600;}
-                .u-legend th > * {vertical-align: middle;display: inline-block;}
-                .u-legend td { min-width: 13em; }
-                .u-legend .u-marker {width: 1em;height: 1em;margin-right: 4px;background-clip: padding-box !important;}
-                .u-inline.u-live th::after {content: ":";vertical-align: middle;}
-                .u-inline:not(.u-live) .u-value {display: none;}
-                .u-series > * {padding: 4px;}
-                .u-series th {cursor: pointer;}
-                .u-legend .u-off > * {opacity: 0.3;}
-                .u-select {background: rgba(0,0,0,0.07);position: absolute;pointer-events: none;}
-                .u-cursor-x, .u-cursor-y {position: absolute;left: 0;top: 0;pointer-events: none;will-change: transform;z-index: 100;}
-                .u-hz .u-cursor-x, .u-vt .u-cursor-y {height: 100%;border-right: 1px dashed #607D8B;}
-                .u-hz .u-cursor-y, .u-vt .u-cursor-x {width: 100%;border-bottom: 1px dashed #607D8B;}
-                .u-cursor-pt {position: absolute;top: 0;left: 0;border-radius: 50%;border: 0 solid;pointer-events: none;will-change: transform;z-index: 100;background-clip: padding-box !important;}
-                .u-axis.u-off, .u-select.u-off, .u-cursor-x.u-off, .u-cursor-y.u-off, .u-cursor-pt.u-off {display: none;}
-
                 /* Tab bar to switch between the result and the server logs streamed via the
                    framing format. Hidden until a framing query starts. */
                 #view-toggle
@@ -4965,7 +4933,6 @@ class QueryResultElement extends HTMLElement
                 </div>
                 <img id="image" class="shadow" alt="Query result image">
                 <div id="vector-image" class="shadow"></div>
-                <div id="chart"></div>
                 <div id="graph"></div>
                 <p id="error" class="monospace shadow"></p>
             </div>
@@ -5064,7 +5031,6 @@ class QueryResultElement extends HTMLElement
         /// rules like `text` and `.title`, which would otherwise apply to the whole result.
         this._vectorImage = this.shadowRoot.getElementById('vector-image');
         this._vectorImageRoot = this._vectorImage.attachShadow({ mode: 'open' });
-        this._chart = this.shadowRoot.getElementById('chart');
         this._graph = this.shadowRoot.getElementById('graph');
         this._error = this.shadowRoot.getElementById('error');
 
@@ -5116,7 +5082,6 @@ class QueryResultElement extends HTMLElement
         this._emphasized_active_cell = null;
         /// Debounce timer for the categorical emphasis, so rapid selection changes recompute once.
         this._emphasis_timer = null;
-        this._uplot = null;
         /// Per-column color coding modes for THIS result, keyed by column name. Each tab's
         /// result element holds its own object (shared by all statements of a multi-query run
         /// within the same tab), so toggling a color in one tab never repaints another tab's
@@ -5176,8 +5141,6 @@ class QueryResultElement extends HTMLElement
         /// compose out of the shadow root, so the global `document` scroll handler never sees
         /// it; catch it here in the capture phase (scroll events do not bubble).
         this.shadowRoot.addEventListener('scroll', () => hideImagePreview(), true);
-
-        new ResizeObserver(() => this._resizeChart()).observe(this._chart);
     }
 
     connectedCallback()
@@ -5231,7 +5194,6 @@ class QueryResultElement extends HTMLElement
 
         this._clearElement(this._dataTable);
         this._clearElement(this._graph);
-        this._clearElement(this._chart);
         this._clearElement(this._dataUnparsed);
         this._clearElement(this._error);
         this._clearImage();
@@ -8059,7 +8021,7 @@ class QueryResultElement extends HTMLElement
         {
             this._vectorImageStyleSheets = [picture.style_sheet, picture.dark_style_sheet];
             this.applyThemeToImage();
-            this._vectorImageRoot.replaceChildren(picture.svg);
+            this._vectorImageRoot.replaceChildren(picture.svg, makeSVGPictureInteractive(picture.svg, this._vectorImage));
             this._vectorImage.style.display = 'block';
             return;
         }
@@ -8076,7 +8038,10 @@ class QueryResultElement extends HTMLElement
     {
         if (!this._vectorImageStyleSheets) return;
         const is_dark = document.documentElement.getAttribute('data-theme') === 'dark';
-        this._vectorImageRoot.adoptedStyleSheets = is_dark ? this._vectorImageStyleSheets : this._vectorImageStyleSheets.slice(0, 1);
+        const [style_sheet, dark_style_sheet] = this._vectorImageStyleSheets;
+        this._vectorImageRoot.adoptedStyleSheets = is_dark
+            ? [style_sheet, dark_style_sheet, svgPictureInteractionStyleSheet()]
+            : [style_sheet, svgPictureInteractionStyleSheet()];
     }
 
     _clearImage()
@@ -8212,7 +8177,7 @@ class QueryResultElement extends HTMLElement
             script.src = play_policy.createScriptURL(src);
             script.addEventListener('load', function() { resolve(true); });
             /// Reject on a failed load (missing asset or network error)
-            /// so awaiting callers (the chart/graph renderers in the query lifecycle) fall into
+            /// so awaiting callers (the graph renderer in the query lifecycle) fall into
             /// their `catch` and report the error instead of hanging forever - the script `error`
             /// event otherwise leaves this promise pending and the run stuck in flight.
             script.addEventListener('error', function() { reject(new Error('Failed to load script: ' + src)); });
@@ -8253,16 +8218,6 @@ class QueryResultElement extends HTMLElement
         return QueryResultElement._vizInstance;
     }
 
-    _loadUplot()
-    {
-        if (QueryResultElement._loadUplotPromise) { return QueryResultElement._loadUplotPromise; }
-        QueryResultElement._loadUplotPromise = this._loadJS(QueryResultElement._assetURL('uplot.js'))
-            /// Drop the cached promise on failure so a later attempt can retry the load
-            /// instead of re-awaiting a permanently rejected promise.
-            .catch((e) => { QueryResultElement._loadUplotPromise = null; throw e; });
-        return QueryResultElement._loadUplotPromise;
-    }
-
     /// `isValid` (optional) is checked right after the async Viz load and before any DOM
     /// mutation, so a tab switch during the first (slow) load cannot let this stale render
     /// paint into the now-active tab's shared result element.
@@ -8289,416 +8244,6 @@ class QueryResultElement extends HTMLElement
         const svg = new DOMParser().parseFromString(trustedHTML(svg_text), 'image/svg+xml').documentElement;
         this._graph.replaceChildren(svg);
         this._graph.style.display = 'block';
-    }
-
-    _legendAsTooltipPlugin({ className, style = {} } = {})
-    {
-        let legendEl;
-        let multiline;
-
-        function init(u, opts)
-        {
-            legendEl = u.root.querySelector(".u-legend");
-            legendEl.classList.remove("u-inline");
-            className && legendEl.classList.add(className);
-
-            uPlot.assign(legendEl.style, {
-                textAlign: "right",
-                pointerEvents: "none",
-                display: "none",
-                position: "absolute",
-                left: 0,
-                top: 0,
-                zIndex: 100,
-                boxShadow: "2px 2px 10px rgba(0, 0, 0, 0.1)",
-                ...style
-            });
-
-            const nodes = legendEl.querySelectorAll("th");
-            for (let i = 0; i < nodes.length; i++)
-                nodes[i]._order = i;
-
-            if (opts.series.length == 2)
-            {
-                multiline = false;
-                for (let i = 0; i < nodes.length; i++)
-                    nodes[i].style.display = "none";
-            }
-            else
-            {
-                multiline = true;
-                legendEl.querySelector("th").remove();
-                legendEl.querySelector("td").setAttribute('colspan', '2');
-                legendEl.querySelector("td").style.textAlign = 'center';
-                let footer = legendEl.insertRow().insertCell();
-                footer.setAttribute('colspan', '2');
-                footer.style.textAlign = 'center';
-                footer.classList.add('u-value');
-                footer.parentNode.classList.add('u-series','footer');
-                footer.textContent = ". . .";
-            }
-
-            const overEl = u.over;
-            overEl.style.overflow = "visible";
-
-            overEl.appendChild(legendEl);
-
-            overEl.addEventListener("mouseenter", () => {legendEl.style.display = null;});
-            overEl.addEventListener("mouseleave", () => {legendEl.style.display = "none";});
-        }
-
-        function nodeListToArray(nodeList)
-        {
-            return Array.prototype.slice.call(nodeList);
-        }
-
-        function update(u)
-        {
-            let { left, top } = u.cursor;
-            left -= legendEl.clientWidth * (left / u.width);
-            if (top >= legendEl.clientHeight)
-            {
-                top -= legendEl.clientHeight;
-            }
-            legendEl.style.transform = "translate(" + left + "px, " + top + "px)";
-
-            if (multiline)
-            {
-                let nodes = nodeListToArray(legendEl.querySelectorAll("tr"));
-                let header = nodes.shift();
-                let footer = nodes.pop();
-                let showLimit = Math.floor(u.height / 30);
-                nodes.forEach(function (node) { node._sort_key = nodes.length > showLimit ? +node.querySelector("td").textContent.replace(/,/g,'') : node._order; });
-                nodes.sort((a, b) => b._sort_key - a._sort_key);
-                nodes.forEach(function (node) { node.parentNode.appendChild(node); });
-                for (let i = 0; i < nodes.length; i++)
-                {
-                    nodes[i].style.display = i < showLimit ? null : "none";
-                }
-                footer.parentNode.appendChild(footer);
-                footer.style.display = nodes.length > showLimit ? null : "none";
-            }
-        }
-
-        return {
-            hooks: {
-                init: init,
-                setCursor: update,
-            }
-        };
-    }
-
-    /// How much of an ISO 8601 timestamp, `2026-08-11T12:34:56.789123`, a chart shows: the date
-    /// alone, the time of day up to minutes, up to seconds, milliseconds or microseconds. The
-    /// values are the lengths of the corresponding prefixes, which is how `_formatChartTime` cuts
-    /// them. Microseconds are the end of the line: a `DateTime64` travels through uPlot as a
-    /// double, whose resolution at the present epoch is a fraction of a microsecond, so the digits
-    /// of a finer scale would be noise.
-    static _CHART_TIME_DATE = 10;
-    static _CHART_TIME_MINUTE = 16;
-    static _CHART_TIME_SECOND = 19;
-    static _CHART_TIME_SUBSECOND = 23;
-    static _CHART_TIME_MICROSECOND = 26;
-
-    /// The `JSONCompactColumns` spelling of `Date`, `Date32`, `DateTime` and `DateTime64`:
-    /// `2026-08-11`, `2026-08-11 12:34:56` and `2026-08-11 12:34:56.789`, as well as the
-    /// `date_time_output_format = 'iso'` variants, which use `T` and add a `Z` or a `+03:00` offset.
-    static _CHART_DATE_TIME_RE = /^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2}):(\d{2})(\.\d+)?(Z|[+-]\d{2}:?\d{2})?)?$/;
-
-    /// The `JSONCompactColumns` spelling of an `Int64`, a `UInt64` and their wider cousins, which
-    /// arrive quoted because JSON numbers cannot carry them: `_compareChartX` compares such strings
-    /// exactly, where a double would collapse the neighbouring values above 2^53.
-    static _CHART_INTEGER_RE = /^-?\d+$/;
-
-    /// Convert one such string to a Unix timestamp in seconds (fractional for `DateTime64`), which
-    /// is what uPlot's time scale plots. Returns null for anything that is not a date or a time.
-    ///
-    /// A value carrying no offset is taken as is, and, because charts are drawn in UTC, it is shown
-    /// back on the axis and in the balloon exactly as the server returned it - the timezone of a
-    /// `DateTime` is a property of the column that the JSON does not spell out. An explicit offset
-    /// (`date_time_output_format = 'iso'`) denotes an instant, and is converted to UTC.
-    static _parseChartDateTime(value)
-    {
-        if (typeof value != 'string') { return null; }
-
-        const match = QueryResultElement._CHART_DATE_TIME_RE.exec(value);
-        if (!match) { return null; }
-        const [, year, month, day, hour, minute, second, fraction, zone] = match;
-
-        const offset = zone === undefined || zone == 'Z'
-            ? 0
-            : (zone[0] == '-' ? -1 : 1) * (+zone.slice(1, 3) * 60 + +zone.slice(-2));
-
-        /// Set the fields instead of passing them to `Date.UTC`, which maps the years 0 to 99 into
-        /// the 20th century - wrong for a `Date32` such as `0001-01-01`. Subtracting the offset from
-        /// the minutes lets `Date` carry the overflow over to the hour, the day and the year.
-        const date = new Date(0);
-        date.setUTCFullYear(+year, +month - 1, +day);
-        date.setUTCHours(+(hour ?? 0), +(minute ?? 0) - offset, +(second ?? 0), 0);
-
-        return date.getTime() / 1000 + (fraction === undefined ? 0 : +fraction);
-    }
-
-    /// Convert a column of `Date`/`DateTime` strings to Unix timestamps in seconds, along with the
-    /// format to show them in. Returns null when this is not such a column: when it has no values
-    /// at all, or at least one non-null value that is not a date or a time, so that a `String`
-    /// column which merely happens to start with a date is left alone. Nulls are kept as is -
-    /// uPlot draws them as gaps.
-    static _convertChartDateTimeColumn(column)
-    {
-        const values = [];
-        let seen_value = false;
-        let has_time = false;
-        let subsecond_digits = 0;
-
-        for (const value of column)
-        {
-            if (value === null)
-            {
-                values.push(null);
-                continue;
-            }
-            const seconds = QueryResultElement._parseChartDateTime(value);
-            if (seconds === null) { return null; }
-            values.push(seconds);
-            seen_value = true;
-            /// The value has matched the pattern already, so a `:` means it carries a time of day,
-            /// and a `.` means it carries subseconds - as many digits as the scale of the
-            /// `DateTime64` writes.
-            has_time = has_time || value.includes(':');
-            const fraction = /\.(\d+)/.exec(value);
-            if (fraction) { subsecond_digits = Math.max(subsecond_digits, fraction[1].length); }
-        }
-
-        if (!seen_value) { return null; }
-
-        /// uPlot's own balloon format stops at whole minutes, which cannot tell apart the
-        /// neighbouring points of a per-second or a `DateTime64` chart, so show as much as the data
-        /// carries and no more: a `Date` needs no time of day, and a `DateTime64` gets its own
-        /// scale, up to the microseconds a double can carry.
-        const precision = !has_time
-            ? QueryResultElement._CHART_TIME_DATE
-            : subsecond_digits > 0
-                ? Math.min(QueryResultElement._CHART_TIME_SECOND + 1 + subsecond_digits,
-                    QueryResultElement._CHART_TIME_MICROSECOND)
-                : QueryResultElement._CHART_TIME_SECOND;
-
-        return { values, precision };
-    }
-
-    /// Render a Unix timestamp in ISO 8601, in UTC, as the rest of the interface does. `separator`
-    /// replaces the `T` between the date and the time of day: a space reads better, and a newline
-    /// makes uPlot put the time of day on a second line under the date.
-    static _formatChartTime(seconds, precision, separator = ' ')
-    {
-        /// `toISOString` stops at milliseconds; the extra digits of a finer `DateTime64` are
-        /// spelled out by hand. `toFixed` may round the fraction up to a whole `1.000...`,
-        /// in which case the second it carried over is put back.
-        if (precision > QueryResultElement._CHART_TIME_SUBSECOND)
-        {
-            let whole = Math.floor(seconds);
-            const fraction = (seconds - whole).toFixed(precision - QueryResultElement._CHART_TIME_SECOND - 1);
-            if (fraction[0] == '1') { ++whole; }
-            return new Date(whole * 1000).toISOString().slice(0, QueryResultElement._CHART_TIME_SECOND)
-                .replace('T', separator) + '.' + fraction.slice(2);
-        }
-        return new Date(seconds * 1000).toISOString().slice(0, precision).replace('T', separator);
-    }
-
-    /// Tick labels for a time axis: the date, and under it the time of day, as precise as the
-    /// spacing of the ticks (`found_incr`, in seconds) requires. The date is repeated only where it
-    /// changes, so that a chart of a single day is not a wall of identical dates.
-    static _chartTimeAxisValues(u, ticks, axis_idx, found_space, found_incr)
-    {
-        const precision = found_incr >= 86400
-            ? QueryResultElement._CHART_TIME_DATE
-            : found_incr >= 60
-                ? QueryResultElement._CHART_TIME_MINUTE
-                : found_incr >= 1
-                    ? QueryResultElement._CHART_TIME_SECOND
-                    : found_incr >= 0.001
-                        ? QueryResultElement._CHART_TIME_SUBSECOND
-                        : QueryResultElement._CHART_TIME_MICROSECOND;
-
-        return ticks.map((tick, i) =>
-        {
-            const label = QueryResultElement._formatChartTime(tick, precision, '\n');
-            const same_date = i > 0 && label.slice(0, QueryResultElement._CHART_TIME_DATE) ==
-                QueryResultElement._formatChartTime(ticks[i - 1], QueryResultElement._CHART_TIME_DATE);
-            /// `+ 1` skips the newline; a date-only label has nothing to cut in the first place.
-            return same_date && precision > QueryResultElement._CHART_TIME_DATE
-                ? label.slice(QueryResultElement._CHART_TIME_DATE + 1)
-                : label;
-        });
-    }
-
-    /// Tick labels for a quantity axis: a metric suffix instead of the long chain of zeroes, the
-    /// same way `dashboard.html` renders them.
-    static _formatChartQuantity(value)
-    {
-        const magnitude = Math.abs(value);
-        if (magnitude >= 1e15) { return (value / 1e15) + 'P'; }
-        if (magnitude >= 1e12) { return (value / 1e12) + 'T'; }
-        if (magnitude >= 1e9) { return (value / 1e9) + 'G'; }
-        if (magnitude >= 1e6) { return (value / 1e6) + 'M'; }
-        if (magnitude >= 1e3) { return (value / 1e3) + 'K'; }
-        if (magnitude > 0 && magnitude < 1e-3) { return (value * 1e6) + 'μ'; }
-        return value;
-    }
-
-    /// Compare two x values of a chart. They are numbers most of the time, but 64-bit integers and
-    /// decimals arrive as strings in `JSONCompactColumns`, hence the numeric comparison of anything
-    /// that looks like a number, with a lexicographic comparison as the last resort. Integers are
-    /// compared exactly: above 2^53 the neighbouring values of an `Int64` or a `UInt64` collapse
-    /// into the same double, which would pass a descending pair off as an ordered one.
-    static _compareChartX(a, b)
-    {
-        if (typeof a == 'string' && typeof b == 'string'
-            && QueryResultElement._CHART_INTEGER_RE.test(a) && QueryResultElement._CHART_INTEGER_RE.test(b))
-        {
-            const x = BigInt(a);
-            const y = BigInt(b);
-            return x < y ? -1 : x > y ? 1 : 0;
-        }
-        const x = Number(a);
-        const y = Number(b);
-        if (Number.isFinite(x) && Number.isFinite(y)) { return x < y ? -1 : x > y ? 1 : 0; }
-        return a < b ? -1 : a > b ? 1 : 0;
-    }
-
-    /// Order the data by the x column and drop the rows whose x is null.
-    ///
-    /// uPlot requires the x values to be sorted in ascending order: it derives the x scale range
-    /// from the first and the last value and locates the point under the cursor with a binary
-    /// search over them. A descending result (`ORDER BY ... DESC`, a common way to write a query)
-    /// still draws a plausible-looking line, but every hover balloon then shows a mirrored point.
-    /// The order of the result is the user's business, so reorder the data here instead.
-    ///
-    /// A null x leaves the scale range null and the whole chart unusable, and a point without an x
-    /// has nowhere to go on the axis anyway; a null y, in contrast, is kept and drawn as a gap.
-    ///
-    /// Returns the argument as is in the common case of an already ordered result.
-    static _orderChartDataByX(json)
-    {
-        const x = json[0];
-        let ordered = true;
-        for (let i = 0; i < x.length; ++i)
-        {
-            if (x[i] === null || (i > 0 && QueryResultElement._compareChartX(x[i - 1], x[i]) > 0))
-            {
-                ordered = false;
-                break;
-            }
-        }
-        if (ordered) { return json; }
-
-        /// The index is the tie-breaker, so that equal x values keep their relative order.
-        const order = Array.from(x.keys())
-            .filter((i) => x[i] !== null)
-            .sort((a, b) => QueryResultElement._compareChartX(x[a], x[b]) || a - b);
-        return json.map((column) => order.map((i) => column[i]));
-    }
-
-    /// Turn a `JSONCompactColumns` result into what `_drawChart` plots: the columns uPlot can chew
-    /// on, plus how to format the x axis. Kept apart from the drawing so that a redraw (a theme
-    /// switch) does not have to derive the format a second time - by then the dates are already
-    /// timestamps, and nothing would be left to tell them apart from plain numbers.
-    static _prepareChartData(json)
-    {
-        /// Date and time columns arrive as strings, which uPlot can neither scale nor plot, so
-        /// convert them to Unix timestamps and give the x axis a time scale when x is one of them.
-        /// Plain integer timestamps have no type information to go by, hence the range heuristic,
-        /// and no precision of their own to show, hence the seconds.
-        const time_columns = json.map((column) => QueryResultElement._convertChartDateTimeColumn(column));
-        const data = QueryResultElement._orderChartDataByX(json.map((column, i) => time_columns[i]?.values ?? column));
-
-        return {
-            data,
-            x_is_time: time_columns[0] !== null || (data[0][0] > 1000000000 && data[0][0] < 2000000000),
-            x_precision: time_columns[0]?.precision ?? QueryResultElement._CHART_TIME_SECOND,
-        };
-    }
-
-    /// `isValid` (optional) is checked right after the async uPlot load and before any DOM
-    /// mutation, so a tab switch during the first (slow) load cannot let this stale render
-    /// paint into the now-active tab's shared result element.
-    async renderChart(json, isValid)
-    {
-        await this._loadUplot();
-        if (isValid && !isValid()) return;
-
-        this._chart_data = QueryResultElement._prepareChartData(json);
-        this._drawChart();
-    }
-
-    /// Draw the chart prepared by the last `renderChart`, in the colours of the current theme.
-    _drawChart()
-    {
-        const { data, x_is_time, x_precision } = this._chart_data;
-
-        if (this._uplot)
-        {
-            this._uplot.destroy();
-            this._uplot = null;
-        }
-
-        let chart = this._chart;
-        chart.style.display = 'block';
-
-        let paths = data[0].length < chart.clientWidth / 5 ? uPlot.paths.bars() : uPlot.paths.linear();
-
-        const [line_color, fill_color, grid_color, axes_color] = theme == 'light'
-            ? ["rgba(255, 0, 200, 100%)", "rgba(255, 128, 200, 50%)", "#CCC", "#444"]
-            : ["rgba(255, 255, 0, 100%)", "rgba(255, 255, 100, 50%)", "#444", "#CCC"];
-
-        /// A quantity axis gets metric suffixes, a time axis gets ISO 8601 dates. Both keep the tick
-        /// labels short, so the left padding only has to cover the leftmost label of the x axis.
-        const quantity_values = (self, ticks) => ticks.map(QueryResultElement._formatChartQuantity);
-        const x_axis_values = x_is_time ? QueryResultElement._chartTimeAxisValues : quantity_values;
-        const x_series_value = x_is_time
-            ? (self, value) => QueryResultElement._formatChartTime(value, x_precision)
-            : undefined;
-
-        const opts = {
-            width: chart.clientWidth,
-            height: chart.clientHeight,
-            scales: { x: { time: x_is_time } },
-            /// Align the ticks of a time axis with UTC days and months, matching their ISO labels.
-            tzDate: (timestamp) => uPlot.tzDate(new Date(timestamp * 1000), 'Etc/UTC'),
-            axes: [ { stroke: axes_color,
-                        grid: { width: 1 / devicePixelRatio, stroke: grid_color },
-                        ticks: { width: 1 / devicePixelRatio, stroke: grid_color },
-                        values: x_axis_values,
-                        /// A date over a time of day needs more room than a bare number.
-                        space: x_is_time ? 80 : 50 },
-                    { stroke: axes_color,
-                        grid: { width: 1 / devicePixelRatio, stroke: grid_color },
-                        ticks: { width: 1 / devicePixelRatio, stroke: grid_color },
-                        values: quantity_values } ],
-            series: [ { label: "x", value: x_series_value },
-                        { label: "y", stroke: line_color, fill: fill_color, paths, points: { show: false } } ],
-            padding: [ null, null, null, 3 ],
-            plugins: [ this._legendAsTooltipPlugin() ],
-        };
-
-        this._uplot = new uPlot(opts, data, chart);
-    }
-
-    _resizeChart()
-    {
-        if (this._uplot)
-        {
-            let chart = this._chart;
-            this._uplot.setSize({ width: chart.clientWidth, height: chart.clientHeight });
-        }
-    }
-
-    redrawChart()
-    {
-        if (this._uplot && this._chart.style.display == 'block')
-        {
-            this._drawChart();
-        }
     }
 }
 customElements.define('query-result', QueryResultElement);
@@ -10881,14 +10426,14 @@ const default_format = 'JSONStringsEachRowWithProgress';
 const framed_default_format = 'JSONCompactStringsEachRowWithNamesAndTypes';
 
 /// Output format names are case-insensitive in ClickHouse: `FormatFactory` looks them up by their
-/// lowercased name (see `getCreators`), so `FORMAT jsoncompactcolumns` is the same format as
-/// `FORMAT JSONCompactColumns`. The `X-ClickHouse-Format` response header, on the other hand, echoes
-/// the identifier verbatim as the query spelled it (`result_details.format = format_name` in
-/// `executeQuery.cpp`, taken from the `FORMAT` clause's identifier). Therefore EVERY dispatch on the
-/// response format - the table and chart renderers, the image MIME, the in-band exception probes -
-/// must compare a lowercased copy, or a valid non-canonical spelling silently takes another path:
-/// a chart would render as raw text, and a late in-band exception would be missed entirely, letting
-/// "Run all" continue past a failed statement.
+/// lowercased name (see `getCreators`), so `FORMAT png` is the same format as `FORMAT PNG`. The
+/// `X-ClickHouse-Format` response header, on the other hand, echoes the identifier verbatim as the
+/// query spelled it (`result_details.format = format_name` in `executeQuery.cpp`, taken from the
+/// `FORMAT` clause's identifier). Therefore EVERY dispatch on the response format - the table
+/// renderer, the image MIME, the in-band exception probes - must compare a lowercased copy, or a
+/// valid non-canonical spelling silently takes another path: an image would render as raw text,
+/// and a late in-band exception would be missed entirely, letting "Run all" continue past a failed
+/// statement.
 function formatKey(format)
 {
     return typeof format === 'string' ? format.toLowerCase() : '';
@@ -11041,7 +10586,7 @@ const SVG_PICTURE_ELEMENTS = new Map(Object.entries({
     svg: ['width', 'height', 'viewBox', 'role', 'aria-label'],
     style: [],
     g: ['class'],
-    rect: ['class', 'x', 'y', 'width', 'height', 'rx'],
+    rect: ['class', 'x', 'y', 'width', 'height'],
     path: ['class', 'd', 'fill', 'fill-opacity'],
     polyline: ['class', 'points'],
     circle: ['class', 'cx', 'cy', 'r'],
@@ -11055,7 +10600,7 @@ const SVG_PICTURE_VALUE = /^[\w\s.,#%+-]*$/;
 const SVG_PICTURE_MAX_DEPTH = 8;
 /// The properties that a style rule of the picture can set: how its elements are painted, and the
 /// font of its texts. Nothing that places an element, so a picture cannot cover the page.
-const SVG_PICTURE_CSS_PROPERTY = /^(fill|stroke|stroke-width|stroke-linejoin|stroke-linecap|opacity|shape-rendering|line-height|font-[a-z-]+)$/;
+const SVG_PICTURE_CSS_PROPERTY = /^(fill|stroke|stroke-width|opacity|shape-rendering|line-height|font-[a-z-]+)$/;
 
 /// The style sheet of the picture is created again as well. Its text is parsed into a sheet that
 /// no document uses, and the rules are checked as the browser has understood them, so what is
@@ -11177,6 +10722,148 @@ function buildSVGPicture(text)
     svg.style.width = '100%';
     svg.style.height = 'auto';
     return { svg, ...style_sheets };
+}
+
+/// The style sheet of the interactions of the picture (see `makeSVGPictureInteractive`). It is of the
+/// page, not of the response, and it goes after the style sheets of the picture. The custom properties
+/// of the theme of the page are inherited into the shadow tree of the picture.
+let svg_picture_interaction_style_sheet = null;
+function svgPictureInteractionStyleSheet()
+{
+    if (!svg_picture_interaction_style_sheet)
+    {
+        svg_picture_interaction_style_sheet = new CSSStyleSheet();
+        svg_picture_interaction_style_sheet.replaceSync(`
+            .legend-item { cursor: pointer; user-select: none; }
+            .legend-off { opacity: 0.35; }
+            .series-hidden { display: none; }
+            .marker { pointer-events: none; }
+            .balloon
+            {
+                position: absolute;
+                display: none;
+                z-index: 1;
+                pointer-events: none;
+                white-space: pre;
+                padding: 0.25rem 0.5rem;
+                font: 12px system-ui, -apple-system, "Segoe UI", sans-serif;
+                font-variant-numeric: tabular-nums;
+                color: var(--text-color-active);
+                background-color: var(--element-background-color);
+                border: 1px solid var(--border-color);
+                border-radius: 0.25rem;
+                box-shadow: 0 0.125rem 0.5rem var(--shadow-color);
+            }`);
+    }
+    return svg_picture_interaction_style_sheet;
+}
+
+/// The interactions of the picture of the `Chart` format, which the picture cannot have by itself, as
+/// it has no scripts. `svg` is the picture built by `buildSVGPicture`, and `host` is the element
+/// whose shadow tree it will be in. Returns the balloon, which goes into the same shadow tree.
+///
+/// - The values of the mark under the mouse pointer are shown at once in a balloon, rather than in the
+///   tooltip of the browser, which appears after a delay and disappears by itself. The texts of the
+///   tooltips (the `<title>` elements) are moved into the balloon. A point of a line, which is an
+///   invisible circle around it (`hit`), is shown as well.
+/// - A click on a legend item hides the marks of its series, and the next click shows them again.
+///   The format gives every mark of a series the class `m<series>`, and the key and the name of its
+///   legend item the class `k<series>` (see `src/Formats/ChartSVG.cpp`). The axes stay as they are.
+///   A legend item without marks (of a heatmap, where the series are mixed in the tiles) is not clickable.
+function makeSVGPictureInteractive(svg, host)
+{
+    const tooltips = new Map();
+    for (const title of [...svg.querySelectorAll('title')])
+    {
+        tooltips.set(title.parentNode, title.textContent);
+        title.remove();
+    }
+
+    const balloon = document.createElement('div');
+    balloon.className = 'balloon';
+    const marker = document.createElementNS(SVG_PICTURE_NAMESPACE, 'circle');
+    marker.setAttribute('r', '4.5');
+    marker.style.display = 'none';
+    svg.append(marker);
+
+    /// The number of the series of a mark (`m`) or of a legend item (`k`), or null.
+    const seriesOf = (element, prefix) =>
+    {
+        for (const name of element.classList)
+            if (name.length > 1 && name[0] === prefix && /^\d+$/.test(name.slice(1)))
+                return name.slice(1);
+        return null;
+    };
+
+    const hide = () =>
+    {
+        balloon.style.display = 'none';
+        marker.style.display = 'none';
+    };
+
+    svg.addEventListener('pointermove', event =>
+    {
+        const text = tooltips.get(event.target);
+        if (text === undefined)
+        {
+            hide();
+            return;
+        }
+
+        if (event.target.classList.contains('hit'))
+        {
+            /// The marker is of the color of the line, which is in its class `l<color>`; the class `s<color>`
+            /// of the same color fills it, and `dot` gives it the ring of the color of the surface.
+            const series = seriesOf(event.target, 'm');
+            const line = series === null ? null : svg.querySelector('.line.m' + series);
+            const color = line ? [...line.classList].find(name => /^l\d+$/.test(name)) : null;
+            marker.setAttribute('class', color ? 'marker dot s' + color.slice(1) : 'marker dot');
+            marker.setAttribute('cx', event.target.getAttribute('cx'));
+            marker.setAttribute('cy', event.target.getAttribute('cy'));
+            marker.style.display = '';
+        }
+        else
+        {
+            marker.style.display = 'none';
+        }
+
+        balloon.textContent = text;
+        balloon.style.display = 'block';
+
+        /// Next to the pointer, below and to the right of it, unless it does not fit there.
+        const area = host.getBoundingClientRect();
+        const offset = 12;
+        let left = event.clientX - area.left + offset;
+        let top = event.clientY - area.top + offset;
+        if (left + balloon.offsetWidth > area.width)
+            left = event.clientX - area.left - offset - balloon.offsetWidth;
+        if (top + balloon.offsetHeight > area.height)
+            top = event.clientY - area.top - offset - balloon.offsetHeight;
+        balloon.style.left = Math.max(0, left) + 'px';
+        balloon.style.top = Math.max(0, top) + 'px';
+    });
+    svg.addEventListener('pointerleave', hide);
+
+    for (const element of svg.querySelectorAll('rect, text'))
+    {
+        const series = seriesOf(element, 'k');
+        if (series !== null && svg.querySelector('.m' + series))
+            element.classList.add('legend-item');
+    }
+
+    svg.addEventListener('click', event =>
+    {
+        if (!event.target.classList.contains('legend-item')) return;
+        const series = seriesOf(event.target, 'k');
+        const hidden = !event.target.classList.contains('legend-off');
+        for (const element of svg.querySelectorAll('.m' + series))
+            element.classList.toggle('series-hidden', hidden);
+        for (const element of svg.querySelectorAll('.k' + series))
+            element.classList.toggle('legend-off', hidden);
+        hide();
+    });
+
+    return balloon;
 }
 
 /// If the bytes begin with a known image signature, return the corresponding MIME type, else null.
@@ -12063,7 +11750,7 @@ function parseInbandExceptionFromTail(tail, format)
 }
 
 /// Execute a single query, rendering results into the given targetResultEl.
-/// Returns { format, reply, response_ok, is_table, is_raw, is_chart, is_image, is_error };
+/// Returns { format, reply, response_ok, is_table, is_raw, is_image, is_error };
 /// failed runs also carry `exception_tag` and `display_error` — the rendered error text, persisted
 /// with the snapshot so the failure still restores when the body is dropped by the history size cap
 /// (see `renderFailedSnapshot`).
@@ -12130,9 +11817,8 @@ async function postImpl(cell, posted_request_num, query, targetResultEl, abortCo
     /// The default JSON-based format applies only when the query has no explicit `FORMAT` clause.
     /// This is the same condition under which we request extremes. The clause is detected with the
     /// WASM lexer (`detectExplicitFormat`), not a text match, so a `FORMAT` mention inside a string
-    /// literal or a comment - e.g. `SELECT 'FORMAT JSONCompactColumns'` - is not mistaken for a real
-    /// clause; otherwise it would wrongly set `use_framing = false` below and silently drop the
-    /// page's own `EventStream` request (losing the streamed logs and metrics).
+    /// literal or a comment - e.g. `SELECT 'FORMAT JSONCompact'` - is not mistaken for a real
+    /// clause; otherwise the table would silently lose its extremes.
     const explicit_format = await detectExplicitFormat(query);
     const default_format_applies = !explicit_format;
     if (default_format_applies) url += '&extremes=1';
@@ -12150,8 +11836,7 @@ async function postImpl(cell, posted_request_num, query, targetResultEl, abortCo
     /// format, by multiplexing them with the formatted data in a single response stream (the
     /// `EventStream` framing format - server-sent events). This works for any output format; if the
     /// server rejects it (a format that cannot be framed, or a server without framing support), we
-    /// retry without framing (see below). `JSONCompactColumns` is excluded because charts are
-    /// rendered from the full response, not streamed. See `docs/en/interfaces/framing-formats.md`.
+    /// retry without framing (see below). See `docs/en/interfaces/framing-formats.md`.
     ///
     /// A query-level `SETTINGS framing_output_format = ...` overrides the URL parameter after the
     /// query is parsed, so the response could be a framing this page does not parse (the NDJSON
@@ -12179,7 +11864,7 @@ async function postImpl(cell, posted_request_num, query, targetResultEl, abortCo
     /// `SELECT 'framing_output_format = None'` - is not mistaken for a real setting and does not
     /// change how the request is framed.
     const { user_framing, user_disables_framing, user_sets_session_framing, has_ambiguous_post_format_settings } = await detectFramingSetting(query);
-    let use_framing = !user_framing && !(explicit_format && explicit_format.toLowerCase() === 'jsoncompactcolumns');
+    let use_framing = !user_framing;
     /// The framed and the plain request ask for different default formats: the server rejects the
     /// in-band-progress `default_format` under framing (progress arrives as separate `progress`
     /// packets instead), so the framed request uses `framed_default_format` and the table renderer
@@ -12189,8 +11874,8 @@ async function postImpl(cell, posted_request_num, query, targetResultEl, abortCo
     /// The plain request pins `framing_output_format=None` instead of merely omitting the setting:
     /// otherwise a framing already present in the connection URL (`server_address` can carry
     /// `?framing_output_format=...`) or in the HTTP session behind it would still frame the response,
-    /// and every branch that expects plain output - the chart path (`JSONCompactColumns`), the
-    /// compatibility retry after a framing rejection, and the raw rendering - would receive a packet
+    /// and every branch that expects plain output - the compatibility retry after a framing
+    /// rejection and the raw rendering - would receive a packet
     /// stream instead. A query-level `SETTINGS framing_output_format = ...` clause is applied after
     /// the URL parameters, so a query that intentionally chooses a framing still overrides this.
     url += '&framing_output_format=None&default_format=' + (user_framing ? framed_default_format : default_format);
@@ -12199,7 +11884,6 @@ async function postImpl(cell, posted_request_num, query, targetResultEl, abortCo
 
     let is_table = false;
     let is_raw = false;
-    let is_chart = false;
     let is_image = false;
     let is_error = false;
     /// Whether the `EventStream` payloads are base64-encoded, from `payload=base64` in the response
@@ -12220,7 +11904,7 @@ async function postImpl(cell, posted_request_num, query, targetResultEl, abortCo
     /// `SELECT 'event: data' FORMAT RawBLOB`) must not be replayed as a framing stream:
     ///   'event_stream'   - a framing `EventStream` (`event:`/`data:` server-sent events),
     ///   'ndjson_packets' - a query's own `JSONEachPacket*` framing (one JSON packet per line),
-    ///   ''               - an ordinary result (table / chart / raw text / plain-HTTP error).
+    ///   ''               - an ordinary result (table / raw text / image / plain-HTTP error).
     let framing_kind = '';
 
     /// The raw exception carrier of a failed run - the `event: exception` block of an `EventStream`,
@@ -12439,7 +12123,7 @@ async function postImpl(cell, posted_request_num, query, targetResultEl, abortCo
             /// `Run all` whose total size exceeds the budget drops the bodies (and the framing kind)
             /// of the failed statements too, and only `display_error` restores them as their error.
             display_error = framedFailureMessage(reply, framing_kind, exception_carrier) ?? undefined;
-            return { format, reply, display_error, response_ok: false, is_table, is_raw, is_chart, is_image, is_error, is_base64, image_mime, is_truncated, framing_kind, exception_carrier };
+            return { format, reply, display_error, response_ok: false, is_table, is_raw, is_image, is_error, is_base64, image_mime, is_truncated, framing_kind, exception_carrier };
         } else if (!response.ok && content_type.startsWith('application/x-ndjson') && ndjson_exception_prefix !== null) {
             /// A query carrying its own `JSONEachPacket*` framing can also fail before the response
             /// reaches `200 OK` - e.g. `SELECT 1 FORMAT JSONEachRowWithProgress SETTINGS
@@ -12480,7 +12164,7 @@ async function postImpl(cell, posted_request_num, query, targetResultEl, abortCo
             }
             /// See the `EventStream` branch above: persist the error text for the size-capped save.
             display_error = framedFailureMessage(reply, framing_kind, exception_carrier) ?? undefined;
-            return { format, reply, display_error, response_ok: false, is_table, is_raw, is_chart, is_image, is_error, is_base64, image_mime, framing_kind, exception_carrier };
+            return { format, reply, display_error, response_ok: false, is_table, is_raw, is_image, is_error, is_base64, image_mime, framing_kind, exception_carrier };
         } else if (!response.ok) {
             is_error = true;
             reply = await response.text();
@@ -12515,7 +12199,7 @@ async function postImpl(cell, posted_request_num, query, targetResultEl, abortCo
                 highlightQueryError(reply, query, queryStart, cell);
             }
 
-            return { format, exception_tag, reply, display_error, plain_http_each_row_error, response_ok: false, is_table, is_raw, is_chart, is_image, is_error, is_base64, image_mime, framing_kind, exception_carrier };
+            return { format, exception_tag, reply, display_error, plain_http_each_row_error, response_ok: false, is_table, is_raw, is_image, is_error, is_base64, image_mime, framing_kind, exception_carrier };
         } else if ((content_type.startsWith('image/') || image_mime) && !content_type.startsWith('text/event-stream')) {
             /// A non-framed image response: the whole body is the image. (A framed image response is
             /// an event stream and is handled below, where the base64 payload is decoded to bytes.)
@@ -12563,7 +12247,7 @@ async function postImpl(cell, posted_request_num, query, targetResultEl, abortCo
                 /// See the non-OK `EventStream` branch above: persist the error text, so a failed
                 /// statement whose body the `Run all` size cap drops still restores as its error.
                 display_error = framedFailureMessage(reply, framing_kind, exception_carrier) ?? undefined;
-                return { format, reply, display_error, response_ok: false, is_table, is_raw, is_chart, is_image, is_error, is_base64, image_mime, is_truncated, framing_kind, exception_carrier };
+                return { format, reply, display_error, response_ok: false, is_table, is_raw, is_image, is_error, is_base64, image_mime, is_truncated, framing_kind, exception_carrier };
             }
         } else if (formatIs(format, default_format)) {
             is_table = true;
@@ -12671,15 +12355,8 @@ async function postImpl(cell, posted_request_num, query, targetResultEl, abortCo
                 targetResultEl.finalizeFailedTable(tab.id === activeTabId);
                 targetResultEl.renderError(stream_exception);
                 display_error = stream_exception;
-                return { format, exception_tag, reply, display_error, response_ok: false, is_table: false, is_raw: false, is_chart: false, is_image: false, is_error: true, exception_carrier };
+                return { format, exception_tag, reply, display_error, response_ok: false, is_table: false, is_raw: false, is_image: false, is_error: true, exception_carrier };
             }
-        } else if (formatIs(format, 'JSONCompactColumns')) {
-            is_chart = true;
-            reply = await response.text();
-            if (posted_request_num != tab.reqNum) { return { cancelled: true }; }
-            /// Await the chart render and let it bail inside (after the uPlot load, before
-            /// touching the DOM) if a tab switch superseded this request meanwhile.
-            await targetResultEl.renderChart(JSON.parse(reply), () => posted_request_num === tab.reqNum);
         } else {
             is_raw = true;
             if (ndjson_exception_prefix !== null) {
@@ -12721,7 +12398,7 @@ async function postImpl(cell, posted_request_num, query, targetResultEl, abortCo
                         /// truncation error.
                         reply = appendCappedSnapshot(reply, (reply === '' || reply.endsWith('\n') ? '' : '\n') + exception_carrier + '\n');
                     }
-                    return { format, exception_tag, reply, display_error, response_ok: false, is_table, is_raw, is_chart, is_image, is_error, is_base64, image_mime, framing_kind, exception_carrier };
+                    return { format, exception_tag, reply, display_error, response_ok: false, is_table, is_raw, is_image, is_error, is_base64, image_mime, framing_kind, exception_carrier };
                 }
             } else {
             const reader = response.body.getReader();
@@ -12847,7 +12524,7 @@ async function postImpl(cell, posted_request_num, query, targetResultEl, abortCo
             if (stream_exception !== null) {
                     targetResultEl.renderError(stream_exception);
                     display_error = stream_exception;
-                    return { format, exception_tag, reply, display_error, response_ok: false, is_table: false, is_raw: false, is_chart: false, is_image: false, is_error: true };
+                    return { format, exception_tag, reply, display_error, response_ok: false, is_table: false, is_raw: false, is_image: false, is_error: true };
                 }
             }
         }
@@ -12855,7 +12532,7 @@ async function postImpl(cell, posted_request_num, query, targetResultEl, abortCo
         if (targetResultEl.isExplainGraph) {
             /// Bail inside renderGraph (after the Viz load, before mutating the DOM) if a tab
             /// switch superseded this request during the load. Kept inside the `try` so a Viz
-            /// loader failure (like the uPlot one for charts) is reported as a normal error.
+            /// loader failure is reported as a normal error.
             await targetResultEl.renderGraph(() => posted_request_num === tab.reqNum);
         } else {
             /// Render totals before coloring, so the totals row (which `_colorTargetRows`
@@ -12874,12 +12551,12 @@ async function postImpl(cell, posted_request_num, query, targetResultEl, abortCo
             }
         }
 
-        /// A tab switch during an awaited renderer (chart/graph loader) makes the render bail
+        /// A tab switch during an awaited renderer (the graph loader) makes the render bail
         /// without painting; report cancellation too, so the caller does not then update the
         /// now-active tab's shared progress/download/history state for this stale run.
         if (posted_request_num != tab.reqNum) { return { cancelled: true }; }
 
-        return { format, reply, response_ok: true, is_table, is_raw, is_chart, is_image, is_error, is_base64, image_mime, is_truncated, framing_kind };
+        return { format, reply, response_ok: true, is_table, is_raw, is_image, is_error, is_base64, image_mime, is_truncated, framing_kind };
     } catch (e) {
         if (posted_request_num != tab.reqNum) { return { cancelled: true }; }
 
@@ -12927,7 +12604,7 @@ async function postImpl(cell, posted_request_num, query, targetResultEl, abortCo
                 : JSON.stringify({ exception: display_error });
             reply = appendCappedSnapshot(reply, (reply === '' || reply.endsWith('\n') ? '' : '\n') + exception_carrier + '\n');
         }
-        return { format, exception_tag, reply, display_error, response_ok: false, is_table: false, is_raw: false, is_chart: false, is_image: false, is_error: true, is_base64, image_mime, is_truncated, framing_kind, exception_carrier };
+        return { format, exception_tag, reply, display_error, response_ok: false, is_table: false, is_raw: false, is_image: false, is_error: true, is_base64, image_mime, is_truncated, framing_kind, exception_carrier };
     }
 }
 
@@ -13483,7 +13160,7 @@ async function postMulti(cell, posted_request_num, parsed, paramValuesSnapshot, 
         for (let i = 0; i < parsed.length; ++i) {
             if (collected[i] !== null) continue;
             resultElements[i].updateRaw(reply);
-            collected[i] = { format: null, reply, response_ok: true, is_table: false, is_raw: true, is_chart: false, is_image: false, is_error: false };
+            collected[i] = { format: null, reply, response_ok: true, is_table: false, is_raw: true, is_image: false, is_error: false };
         }
     }
     cell.runElapsedBaseNs = null;
@@ -13809,10 +13486,10 @@ function snapshotFramingKind(snap) {
 }
 
 /// Render one saved multi-query statement snapshot into `el`, mirroring the live per-statement
-/// rendering in `postImpl` (table / chart / EXPLAIN graph / raw / error), minus the streaming.
-/// `matToken` (a snapshot of `tab.reqNum`) guards the awaited chart/graph loaders: a superseding
+/// rendering in `postImpl` (table / EXPLAIN graph / raw / error), minus the streaming.
+/// `matToken` (a snapshot of `tab.reqNum`) guards the awaited graph loader: a superseding
 /// run/re-materialization/close of the tab bails before touching the DOM, and a loader failure
-/// (e.g. a blocked CDN) is shown as an error for that statement rather than throwing out.
+/// (e.g. a missing asset) is shown as an error for that statement rather than throwing out.
 /// Returns false when such a restore-time failure turned a saved-successful statement into an
 /// error panel, so the caller can fold it into the tab outcome (a persisted failure is already
 /// accounted for by `snap.ok`); true otherwise, including when superseded (the caller re-checks
@@ -13881,7 +13558,7 @@ async function renderSnapshotIntoElement(el, snap, cell, matToken) {
     /// raw text the way the live run showed it (`updateRaw`), for both successful and failed runs and
     /// regardless of the underlying output format. Keyed off the persisted framing kind, not the
     /// payload's first bytes or the format: without this a successful stream whose format has its own
-    /// restore path (a `default_format` table or a `JSONCompactColumns` chart) would be reparsed as
+    /// restore path (a `default_format` table) would be reparsed as
     /// that format's JSON, and a failed one would be shown as one opaque error string instead of the
     /// partial output followed by the exception line.
     if (kind === 'ndjson_packets') {
@@ -13905,17 +13582,6 @@ async function renderSnapshotIntoElement(el, snap, cell, matToken) {
             if (!el.update(JSON.parse(line), fragment)) { break; }
         }
         el.flushFragment(fragment);
-    } else if (formatIs(format, 'JSONCompactColumns')) {
-        if (matToken !== tab.reqNum) return true;
-        try {
-            await el.renderChart(JSON.parse(snap.data), () => matToken === tab.reqNum);
-        } catch (e) {
-            if (matToken !== tab.reqNum) return true;
-            console.log(e);
-            el.renderError(e.toString());
-            return false;
-        }
-        if (matToken !== tab.reqNum) return true;
     } else {
         el.updateRaw(snap.data);
     }
@@ -14147,7 +13813,7 @@ async function restoreMultiQuery(snapshot, cell, matToken) {
 
     /// The logo returns only for a fully successful run, matching the live `postMulti` path.
     /// Recorded on the tab; `syncActiveTabChrome` applies it to the shared logo/progress bar.
-    /// A statement that failed to re-render (a chart/graph loader failure during restore) shows
+    /// A statement that failed to re-render (a graph loader failure during restore) shows
     /// an error panel, so it counts as failed too — matching the single-query restore path in
     /// `materializeResult`, which flips the tab to `'error'` for the same loader failures.
     /// A statement that failed in-band keeps `ok: true` (its rows replay through the table
@@ -14366,7 +14032,7 @@ async function materializeResult(cell) {
         /// as raw text the way the live run showed it (`updateRaw`), for both successful and failed
         /// runs and regardless of the underlying output format - keyed off the persisted framing kind,
         /// not the payload's first bytes or the format. Without this a successful stream whose format
-        /// has its own restore path (a `default_format` table or a `JSONCompactColumns` chart) would
+        /// has its own restore path (a `default_format` table) would
         /// be reparsed as that format's JSON on reload/tab switch, and a failed one would be shown as
         /// one opaque error string instead of the partial output followed by the exception line. A
         /// successful run falls through to the shared finish; a failed one restores as an error
@@ -14410,26 +14076,6 @@ async function materializeResult(cell) {
         }
 
         el.flushFragment(fragment);
-    } else if (formatIs(format, 'JSONCompactColumns')) {
-        if (matToken !== tab.reqNum) { return; }
-        /// renderChart awaits the uPlot loader on first use; the predicate makes it bail
-        /// inside (right after the load, before mutating the DOM) if this materialization was
-        /// superseded, and we re-check here too.
-        try {
-            await el.renderChart(JSON.parse(result.data), () => matToken === tab.reqNum);
-        } catch (e) {
-            /// The external chart library failed to load (e.g. CDN blocked). Show the error
-            /// for this saved snapshot instead of throwing out half-rendered.
-            if (matToken !== tab.reqNum) return;
-            console.log(e);
-            el.renderError(e.toString());
-            cell.logoVisible = false;
-            cell.progressPhase = 'error';
-            cell.failed = true;
-            updateCellStatus(cell);
-            return;
-        }
-        if (matToken !== tab.reqNum) { return; }
     } else {
         is_raw = true;
         el.updateRaw(result.data);
@@ -16321,7 +15967,7 @@ function makeRowCollector() {
 
 /// Replay one stored result snapshot into a row collector, or return null when the snapshot holds
 /// nothing that is a table: a failed run, a run whose body was not persisted (an image, or a result
-/// too large for the snapshot budget), a non-default output format (shown raw or as a chart), or a
+/// too large for the snapshot budget), a non-default output format (shown raw or as an image), or a
 /// stream of the `JSONEachPacket*` framings (shown raw as well). `ok === false` is tested rather
 /// than falsiness because a never-run snapshot has no `ok` at all, mirroring `materializeResult`.
 function collectSnapshotRows(snap) {
@@ -16615,7 +16261,7 @@ function postIntoOutfile(cell, posted_request_num, query, targetResultEl, url, p
     /// Only this message is kept as the result, so a history or tab restore never downloads again.
     const reply = 'The result of this query is sent to the browser as a download of the file named in INTO OUTFILE.';
     targetResultEl.updateRaw(reply);
-    return { format: null, reply, response_ok: true, is_table: false, is_raw: true, is_chart: false, is_image: false, is_error: false, is_download: true };
+    return { format: null, reply, response_ok: true, is_table: false, is_raw: true, is_image: false, is_error: false, is_download: true };
 }
 
 /// Replace the workspace with the tabs described by a saved Markdown document. The current tabs are
@@ -18126,7 +17772,7 @@ function beginFlight(tab, launchInteractionGen) {
     /// A run renders directly into this cell's live element, which is now authoritative: mark the
     /// cell materialized so switching away and back does NOT re-render it from the stored snapshot
     /// (that snapshot is lossy — images and results over 100 KB persist no data — and re-rendering
-    /// would wipe the live DOM, reset chart zoom/selection, and defeat the whole point of
+    /// would wipe the live DOM and defeat the whole point of
     /// persistent panels). Back/Forward still forces a re-render by resetting `materialized`.
     cell.materialized = true;
     /// The new run supersedes the cell's stored snapshot: the live panel is authoritative now, so
@@ -19517,8 +19163,8 @@ async function detectFramingSetting(query)
 /// inside a string literal or a comment and, crucially, a column named `format` in the query body:
 /// a plain regex is fooled by e.g. `SELECT 'FORMAT JSONCompactColumns'` or
 /// `SELECT format JSONCompactColumns FROM values('format UInt8', (1))` (a column aliased as
-/// `JSONCompactColumns`), either of which would make `use_framing` false and silently drop the page's
-/// own `EventStream` request, or (for the download) rewrite the query into a different statement.
+/// `JSONCompactColumns`), either of which would silently drop the extremes of the table, or (for the
+/// download) rewrite the query into a different statement.
 /// The clause span is derived by summing token lengths, which are JS-string offsets into `query`
 /// (the same contiguous token stream `getQueryUnderCursor` relies on). When the lexer cannot produce
 /// a token list - WebAssembly is unavailable, or tokenization failed - the same walk runs over
@@ -22015,12 +21661,11 @@ function setColorTheme(new_theme, update_preference) {
         window.localStorage.setItem('theme', theme);
     }
     document.documentElement.setAttribute('data-theme', theme);
-    /// Recolor every materialized tab's chart(s), not just the active one, so a background tab's
-    /// chart matches the theme when it is next opened. Runs before any panel exists at startup, so
+    /// Recolor every materialized tab's image(s), not just the active one, so a background tab's
+    /// image matches the theme when it is next opened. Runs before any panel exists at startup, so
     /// the query is safe (empty).
     for (const el of resultPanelsEl.querySelectorAll('query-result'))
     {
-        el.redrawChart();
         el.applyThemeToImage();
     }
 }

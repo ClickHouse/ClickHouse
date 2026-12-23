@@ -1,0 +1,7 @@
+-- results match local execution
+50
+50
+-- the initiator does not read the set source table
+1
+-- unsupported set source
+50

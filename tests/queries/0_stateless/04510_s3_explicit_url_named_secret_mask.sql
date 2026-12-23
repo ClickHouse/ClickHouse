@@ -114,10 +114,11 @@ SELECT * FROM s3('url_dup', 'ak', 'sk',
                  structure = 'x UInt8'); -- { serverError BAD_ARGUMENTS }
 
 -- A nested map with a malformed child (not `key = value`) must fail closed in formatting.
--- The analyzer rejects `extra_credentials` as an unknown function.
+-- The analyzer passes `extra_credentials(...)` to the table function as it is written, and the table function
+-- refuses the url.
 SELECT * FROM s3('url_badmap', 'ak', 'SEKRIT_SAK',
                  extra_credentials('SEKRIT_RAWCRED'),
-                 format = 'TSV', structure = 'x UInt8'); -- { serverError UNKNOWN_FUNCTION, BAD_ARGUMENTS }
+                 format = 'TSV', structure = 'x UInt8'); -- { serverError BAD_ARGUMENTS }
 
 -- The parser rejects a positional after the first key = value argument, but the query is logged
 -- first and the intended slot is unknowable, so the positional must be masked.

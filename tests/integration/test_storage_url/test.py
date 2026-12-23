@@ -1217,6 +1217,76 @@ def test_url_redirect_userinfo_is_not_sent_with_forbidden_authorization():
     assert "Authorization" not in stats
 
 
+@pytest.mark.parametrize(
+    "url, headers, secret",
+    [
+        pytest.param(
+            "http://resolver:8087/data/retry_503/part.tsv",
+            ", headers('Authorization'='Bearer probe')",
+            "Bearer probe",
+            id="headers",
+        ),
+        pytest.param("http://user:pass@resolver:8087/data/retry_503/part.tsv", "", "user:pass", id="userinfo"),
+    ],
+)
+def test_stored_url_retry_with_forbidden_authorization(url, headers, secret):
+    # The header is forbidden while the read waits to retry, so the retry must not be sent.
+    table_name = "url_retry_authorization"
+    failpoint = "storage_url_pause_before_retry_attempt"
+    node1.query(f"DROP TABLE IF EXISTS {table_name}")
+    node1.query(f"CREATE TABLE {table_name} (x UInt64) ENGINE = URL('{url}', 'TSV'{headers})")
+    try:
+        reset_index_page_server_stats()
+        node1.query(f"SYSTEM ENABLE FAILPOINT {failpoint}")
+        request = node1.get_query_request(
+            f"SELECT * FROM {table_name} "
+            "SETTINGS http_max_tries = 2, http_retry_initial_backoff_ms = 1, http_make_head_request = 0"
+        )
+        node1.query(f"SYSTEM WAIT FAILPOINT {failpoint} PAUSE", timeout=60)
+        assert authorization_requests() == 1
+
+        with forbidden_authorization():
+            node1.query(f"SYSTEM DISABLE FAILPOINT {failpoint}")
+            assert_authorization_forbidden(request.get_error(), secret)
+        assert authorization_requests() == 1
+    finally:
+        node1.query(f"SYSTEM DISABLE FAILPOINT {failpoint}")
+        node1.query(f"DROP TABLE IF EXISTS {table_name}")
+
+
+def test_stored_url_redirect_with_forbidden_authorization():
+    # The header is forbidden while the read waits for a redirect, so the redirect target must not be requested.
+    table_name = "url_redirect_authorization"
+    resolver_id = cluster.get_container_id("resolver")
+    markers = ["/tmp/redirect_hold.arrived", "/tmp/redirect_hold.release"]
+    node1.query(f"DROP TABLE IF EXISTS {table_name}")
+    node1.query(
+        f"CREATE TABLE {table_name} (x UInt64) ENGINE = URL("
+        "'http://resolver:8087/data/redirect_hold/part.tsv', 'TSV', headers('Authorization'='Bearer probe'))"
+    )
+    try:
+        cluster.exec_in_container(resolver_id, ["rm", "-f"] + markers)
+        reset_index_page_server_stats()
+        request = node1.get_query_request(
+            f"SELECT * FROM {table_name} "
+            "SETTINGS max_http_get_redirects = 1, http_max_tries = 1, http_make_head_request = 0"
+        )
+        # The mock serves nothing else, its stats included, until it is released.
+        cluster.exec_in_container(
+            resolver_id,
+            ["bash", "-c", f"for i in $(seq 600); do [ -f {markers[0]} ] && exit 0; sleep 0.1; done; exit 1"],
+        )
+
+        with forbidden_authorization():
+            cluster.exec_in_container(resolver_id, ["touch", markers[1]])
+            assert_authorization_forbidden(request.get_error(), "Bearer probe")
+        assert authorization_requests() == 1
+        assert "GET /data/2025/part1.tsv" not in get_index_page_server_stats()
+    finally:
+        cluster.exec_in_container(resolver_id, ["touch", markers[1]])
+        node1.query(f"DROP TABLE IF EXISTS {table_name}")
+
+
 def test_http_dictionary_credentials_with_forbidden_authorization():
     def create_dictionary(name):
         node1.query(
