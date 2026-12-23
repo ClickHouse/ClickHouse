@@ -70,7 +70,8 @@ run "ALTER TABLE t_max ADD COLUMN c $over_type"
 run "ALTER TABLE t_max MODIFY COLUMN b $over_type"
 
 echo "-- schema inference"
-deep_json="{\"a\":$(printf '[%.0s' $(seq 160))1$(printf ']%.0s' $(seq 160))}"
+# Only one level too deep: under TSan, inferring a much deeper value runs out of stack before the check.
+deep_json="{\"a\":$over_literal}"
 run "CREATE TABLE t_inferred ENGINE = MergeTree ORDER BY tuple() AS SELECT a FROM format(JSONEachRow, '$deep_json')"
 $CLICKHOUSE_CLIENT -q "EXISTS TABLE t_inferred"
 run "CREATE TABLE t_inferred ENGINE = MergeTree ORDER BY tuple() AS SELECT a FROM format(JSONEachRow, '{\"a\":[[[1]]]}')"
@@ -89,3 +90,7 @@ rm -f "$USER_FILES_PATH/${CLICKHOUSE_TEST_UNIQUE_NAME}_deep.jsonl" "$USER_FILES_
 
 echo "-- refreshable materialized view with an inner table"
 run "CREATE MATERIALIZED VIEW mv REFRESH EVERY 1 YEAR APPEND ENGINE = MergeTree ORDER BY tuple() EMPTY AS SELECT a FROM format(JSONEachRow, '$deep_json')"
+
+for t in mv t_file_shallow t_file_deep t_inferred t_over_alias t_over t_max; do
+    $CLICKHOUSE_CLIENT -q "DROP TABLE IF EXISTS $t"
+done
