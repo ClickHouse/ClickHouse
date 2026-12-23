@@ -4028,37 +4028,6 @@ static ASTInsertQuery * getInsertWithInlineData(const ASTPtr & parsed_query)
     return nullptr;
 }
 
-/// Finds where the inline data of an `INSERT` ends, without executing anything.
-/// - If the INSERT statement FORMAT is VALUES, we use the VALUES format parser to skip the inserted data until we reach the trailing single semicolon.
-/// - Other formats (e.g. FORMAT CSV) are arbitrarily more complex and tricky to parse. For example, we may be unable to distinguish if the semicolon
-///   is part of the data or ends the statement. In this case, we simply assume that the end of the INSERT statement is determined by \n\n (two newlines).
-static const char * findEndOfInlineInsertData(const ASTInsertQuery & insert_ast, const char * all_queries_end)
-{
-    if (insert_ast.format == "Values")
-    {
-        // Invoke the VALUES format parser to skip the inserted data.
-        // Skip SQL comments too (as ValuesBlockInputFormat::read does), not just
-        // whitespace: a trailing comment after the last row would otherwise be scanned
-        // as row data past the terminating ';', swallowing the following queries.
-        ReadBufferFromMemory data_in(insert_ast.data, all_queries_end - insert_ast.data);
-        skipBOMIfExists(data_in);
-        do
-        {
-            skipWhitespaceAndSQLComments(data_in);
-            if (data_in.eof() || *data_in.position() == ';')
-                break;
-        }
-        while (ValuesBlockInputFormat::skipToNextRow(&data_in, 1, 0));
-        return insert_ast.data + data_in.count();
-    }
-
-    // Handling of generic formats
-    auto pos_newline = std::string_view(insert_ast.data, all_queries_end - insert_ast.data).find("\n\n");
-    if (pos_newline != std::string_view::npos)
-        return insert_ast.data + pos_newline;
-    return all_queries_end;
-}
-
 MultiQueryProcessingStage ClientBase::analyzeMultiQueryText(
     const char *& this_query_begin, const char *& this_query_end, const char * all_queries_end,
     ASTPtr & parsed_query,
