@@ -1,0 +1,232 @@
+---
+sidebarTitle: 'dlt OSS'
+keywords: ['clickhouse', 'dlt', 'dltHub', 'connect', 'integrate', 'etl', 'data integration']
+description: 'تحميل البيانات إلى ClickHouse باستخدام تكامل dlt'
+title: 'ربط dlt بـ ClickHouse'
+slug: /integrations/dlt/dlt-oss
+doc_type: 'guide'
+---
+
+import { PartnerBadge } from "/snippets/ar/components/PartnerBadge/PartnerBadge.jsx";
+
+<PartnerBadge />
+
+<a href="https://dlthub.com/docs/intro" target="_blank">dlt</a> مكتبة مفتوحة المصدر يمكنك إضافتها إلى نصوص بايثون البرمجية لتحميل البيانات من مصادر بيانات متنوعة وغير منظمة في أغلب الأحيان إلى مجموعات بيانات حيّة جيدة الهيكلة.
+
+## تثبيت dlt مع دعم ClickHouse {#install-dlt-with-clickhouse}
+
+### تثبيت مكتبة `dlt` مع تبعيات ClickHouse {#to-install-the-dlt-library-with-clickhouse-dependencies}
+
+```bash
+pip install "dlt[clickhouse]"
+```
+
+## دليل الإعداد {#setup-guide}
+
+<Steps>
+  <Step title="تهيئة مشروع dlt" id="1-initialize-the-dlt-project">
+    ابدأ بتهيئة مشروع `dlt` جديد على النحو التالي:
+
+    ```bash
+    dlt init chess clickhouse
+    ```
+
+    <Note>
+      يهيّئ هذا الأمر مسار تنفيذ الاستعلام الخاص بك بحيث يكون chess هو المصدر وClickHouse هو الوجهة.
+    </Note>
+
+    ينشئ الأمر أعلاه عدة ملفات وأدلة، منها `.dlt/secrets.toml` وملف متطلبات خاص بـ ClickHouse. ويمكنك تثبيت التبعيات المدرجة في ملف المتطلبات على النحو التالي:
+
+    ```bash
+    pip install -r requirements.txt
+    ```
+
+    أو باستخدام `pip install "dlt[clickhouse]"`، الذي يثبّت مكتبة `dlt` والتبعيات اللازمة لاستخدام ClickHouse كوجهة.
+  </Step>
+
+  <Step title="إعداد قاعدة بيانات ClickHouse" id="2-setup-clickhouse-database">
+    لتحميل البيانات إلى ClickHouse، يلزمك إنشاء قاعدة بيانات ClickHouse. وفيما يلي الخطوط العريضة لما ينبغي فعله:
+
+    1. يمكنك استخدام قاعدة بيانات ClickHouse موجودة أو إنشاء قاعدة بيانات جديدة.
+
+    2. لإنشاء قاعدة بيانات جديدة، اتصل بخادم ClickHouse باستخدام أداة سطر الأوامر `clickhouse-client` أو أي عميل SQL تفضّله.
+
+    3. نفّذ أوامر SQL التالية لإنشاء قاعدة بيانات ومستخدم جديدين، ومنح الصلاحيات اللازمة:
+
+    ```sql
+    CREATE DATABASE IF NOT EXISTS dlt;
+    CREATE USER dlt IDENTIFIED WITH sha256_password BY 'Dlt*12345789234567';
+    GRANT CREATE, ALTER, SELECT, DELETE, DROP, TRUNCATE, OPTIMIZE, SHOW, INSERT, dictGet ON dlt.* TO dlt;
+    GRANT SELECT ON INFORMATION_SCHEMA.COLUMNS TO dlt;
+    GRANT CREATE TEMPORARY TABLE, S3 ON *.* TO dlt;
+    ```
+  </Step>
+
+  <Step title="إضافة بيانات الاعتماد" id="3-add-credentials">
+    بعد ذلك، اضبط بيانات اعتماد ClickHouse في الملف `.dlt/secrets.toml` كما هو موضح أدناه:
+
+    ```toml
+    [destination.clickhouse.credentials]
+    database = "dlt"                         # اسم قاعدة البيانات التي أنشأتها
+    username = "dlt"                         # اسم مستخدم ClickHouse، وعادةً ما تكون القيمة الافتراضية "default"
+    password = "Dlt*12345789234567"          # كلمة مرور ClickHouse إن وُجدت
+    host = "localhost"                       # مضيف خادم ClickHouse
+    port = 9000                              # منفذ TCP الأصلي لـ ClickHouse، والقيمة الافتراضية هي 9000
+    http_port = 8443                         # منفذ HTTP للاتصال بواجهة HTTP لخادم ClickHouse. القيمة الافتراضية هي 8443.
+    secure = 1                               # اضبطه على 1 عند استخدام HTTPS، وإلا فعلى 0.
+
+    [destination.clickhouse]
+    dataset_table_separator = "___"          # الفاصل بين اسم مجموعة البيانات وأسماء جداولها.
+    ```
+
+    <Info>
+      **HTTP&#95;PORT**
+
+      تحدد المعلمة `http_port` رقم المنفذ المستخدم عند الاتصال بواجهة HTTP لخادم ClickHouse. وهو يختلف عن المنفذ الافتراضي 9000 المستخدم لبروتوكول TCP الأصلي.
+
+      يجب ضبط `http_port` إذا كنت لا تستخدم تخزينًا مرحليًا خارجيًا (أي إذا لم تضبط معلمة staging في مسار تنفيذ الاستعلام). والسبب أن التخزين المرحلي المحلي المدمج في ClickHouse يستخدم مكتبة <a href="https://github.com/ClickHouse/clickhouse-connect">`clickhouse-connect`</a>، التي تتواصل مع ClickHouse عبر HTTP.
+
+      تأكد من أن خادم ClickHouse مهيأ لقبول اتصالات HTTP على المنفذ المحدد في `http_port`. فمثلًا، إذا ضبطت `http_port = 8443`، فيجب أن يستمع ClickHouse لطلبات HTTP على المنفذ 8443. أما إذا كنت تستخدم تخزينًا مرحليًا خارجيًا، فيمكنك الاستغناء عن المعلمة `http_port`، إذ لن يُستخدم clickhouse-connect في هذه الحالة.
+    </Info>
+
+    يمكنك أيضًا تمرير سلسلة اتصال بقاعدة البيانات مشابهة لتلك التي تستخدمها مكتبة `clickhouse-driver`. وبذلك تصبح بيانات الاعتماد أعلاه على النحو التالي:
+
+    ```toml
+    # احتفظ بها في أعلى ملف toml، قبل بدء أي قسم.
+    destination.clickhouse.credentials="clickhouse://dlt:Dlt*12345789234567@localhost:9000/dlt?secure=1"
+    ```
+  </Step>
+</Steps>
+
+## خيار الكتابة {#write-disposition}
+
+جميع [خيارات الكتابة](https://dlthub.com/docs/general-usage/incremental-loading#choosing-a-write-disposition) مدعومة.
+
+تحدد خيارات الكتابة في مكتبة dlt طريقة كتابة البيانات إلى الوجهة، وهي ثلاثة أنواع:
+
+**Replace**: يستبدل هذا الخيار البيانات الموجودة في الوجهة ببيانات المورد، إذ يحذف جميع الجداول الموجودة ويعيد إنشاء المخطط قبل تحميل البيانات. لمعرفة المزيد عنه، راجع <a href="https://dlthub.com/docs/general-usage/full-loading">هذه الصفحة</a>.
+
+**Merge**: يدمج هذا الخيار بيانات المورد مع البيانات الموجودة في الوجهة. ويتطلب خيار `merge` تحديد `primary_key` للمورد. لمعرفة المزيد عنه، راجع <a href="https://dlthub.com/docs/general-usage/incremental-loading">هذه الصفحة</a>.
+
+**Append**: هذا هو الخيار الافتراضي، ويُلحق البيانات الجديدة بالبيانات الموجودة في الوجهة مع تجاهل الحقل `primary_key`.
+
+## تحميل البيانات {#data-loading}
+
+تُحمَّل البيانات إلى ClickHouse بالطريقة الأكثر كفاءة وفقًا لمصدر البيانات:
+
+* في حالة الملفات المحلية، تُستخدم مكتبة `clickhouse-connect` لتحميل الملفات مباشرةً إلى جداول ClickHouse باستخدام الأمر `INSERT`.
+* أما الملفات الموجودة في وحدة تخزين بعيدة مثل `S3` أو `Google Cloud Storage` أو `Azure Blob Storage`، فتُستخدم دوال الجداول في ClickHouse مثل s3 وgcs وazureBlobStorage لقراءتها وإدراج بياناتها في الجداول.
+
+## مجموعات البيانات {#datasets}
+
+لا يدعم `ClickHouse` وجود عدة مجموعات بيانات في قاعدة بيانات واحدة، في حين يعتمد `dlt` على مجموعات البيانات لأسباب عدة. ولكي يعمل `ClickHouse` مع `dlt`، ستُسبق أسماء الجداول التي يُنشئها `dlt` في قاعدة بيانات `ClickHouse` باسم مجموعة البيانات، ويفصل بينهما الفاصل القابل للتهيئة `dataset_table_separator`. علاوة على ذلك، سيُنشأ جدول حارس (sentinel) خاص لا يحتوي على أي بيانات، ليتمكّن `dlt` من التعرّف على مجموعات البيانات الافتراضية الموجودة مسبقًا في الوجهة `ClickHouse`.
+
+## تنسيقات الملفات المدعومة {#supported-file-formats}
+
+* <a href="https://dlthub.com/docs/dlt-ecosystem/file-formats/jsonl">jsonl</a> هي الصيغة المفضّلة لكلٍّ من التحميل المباشر والتخزين المرحلي.
+* <a href="https://dlthub.com/docs/dlt-ecosystem/file-formats/parquet">parquet</a> مدعومة لكلٍّ من التحميل المباشر والتخزين المرحلي.
+
+تختلف الوجهة `clickhouse` عن وجهات SQL الافتراضية في بعض الجوانب المحددة:
+
+1. يوفّر `ClickHouse` نوع البيانات التجريبي `object`، لكننا وجدنا أن سلوكه لا يمكن التنبؤ به تمامًا، لذا ستحمّل وجهة ClickHouse في dlt نوع البيانات المركّب إلى عمود نصي. إذا كنت بحاجة إلى هذه الميزة، فتواصل معنا عبر مجتمع dlt على Slack، وسيدرس فريق dlt إمكانية إضافتها.
+2. لا يدعم `ClickHouse` نوع البيانات `time`، لذا ستُحمَّل قيم الوقت إلى عمود من النوع `text`.
+3. لا يدعم `ClickHouse` نوع البيانات `binary`، لذا ستُحمَّل البيانات الثنائية بدلًا من ذلك إلى عمود من النوع `text`. عند التحميل من `jsonl`، تكون البيانات الثنائية سلسلة base64، أما عند التحميل من parquet، فتُحوَّل البيانات الثنائية إلى `text`.
+4. يسمح `ClickHouse` بإضافة أعمدة لا تقبل القيم الفارغة إلى جدول يحتوي على بيانات.
+5. قد ينتج عن `ClickHouse` أخطاء تقريب في ظروف معينة عند استخدام نوع البيانات float أو double. إذا كانت أخطاء التقريب غير مقبولة لديك، فاحرص على استخدام نوع البيانات decimal. على سبيل المثال، يؤدي تحميل القيمة 12.7001 إلى عمود من النوع double مع ضبط صيغة ملف المُحمِّل على `jsonl` حتمًا إلى خطأ في التقريب.
+
+## تلميحات الأعمدة المدعومة {#supported-column-hints}
+
+يدعم ClickHouse <a href="https://dlthub.com/docs/general-usage/schema#tables-and-columns">تلميحات الأعمدة</a> التالية:
+
+* `primary_key` - يعيّن العمود جزءًا من المفتاح الأساسي. ويمكن تطبيق هذا التلميح على عدة أعمدة لإنشاء مفتاح أساسي مركّب.
+
+## محرك الجدول {#table-engine}
+
+تُنشأ الجداول افتراضيًا في ClickHouse باستخدام محرك الجدول `ReplicatedMergeTree`. ويمكنك تحديد محرك جدول بديل عبر الخيار `table_engine_type` في مهايئ ClickHouse:
+
+```python
+from dlt.destinations.adapters import clickhouse_adapter
+
+@dlt.resource()
+def my_resource():
+  ...
+
+clickhouse_adapter(my_resource, table_engine_type="merge_tree")
+```
+
+القيم المدعومة هي:
+
+* `merge_tree` - تُنشئ الجداول باستخدام المحرك `MergeTree`
+* `replicated_merge_tree` (القيمة الافتراضية) - تُنشئ الجداول باستخدام المحرك `ReplicatedMergeTree`
+
+## دعم التخزين المرحلي {#staging-support}
+
+يدعم ClickHouse كلاً من Amazon S3 وGoogle Cloud Storage وAzure Blob Storage كوجهات للتخزين المرحلي للملفات.
+
+يرفع `dlt` ملفات Parquet أو jsonl إلى موقع التخزين المرحلي، ثم يستخدم دوال الجداول في ClickHouse لتحميل البيانات مباشرةً من الملفات المُجهّزة.
+
+راجع توثيق filesystem لمعرفة كيفية تهيئة بيانات الاعتماد لوجهات التخزين المرحلي:
+
+* <a href="https://dlthub.com/docs/dlt-ecosystem/destinations/filesystem#aws-s3">Amazon S3</a>
+* <a href="https://dlthub.com/docs/dlt-ecosystem/destinations/filesystem#google-storage">Google Cloud Storage</a>
+* <a href="https://dlthub.com/docs/dlt-ecosystem/destinations/filesystem#azure-blob-storage">Azure Blob Storage</a>
+
+لتشغيل مسار تنفيذ الاستعلام مع تفعيل التخزين المرحلي:
+
+```python
+pipeline = dlt.pipeline(
+  pipeline_name='chess_pipeline',
+  destination='clickhouse',
+  staging='filesystem',  # add this to activate staging
+  dataset_name='chess_data'
+)
+```
+
+### استخدام Google Cloud Storage كمنطقة تخزين مرحلي {#using-google-cloud-storage-as-a-staging-area}
+
+يدعم dlt استخدام Google Cloud Storage (GCS) كمنطقة تخزين مرحلي عند تحميل البيانات إلى ClickHouse. ويتم ذلك تلقائيًا عبر <a href="/ar/reference/functions/table-functions/gcs">دالة الجدول GCS</a> في ClickHouse، التي يعتمد عليها dlt في الخلفية.
+
+لا تدعم دالة الجدول GCS في ClickHouse سوى المصادقة باستخدام مفاتيح رمز مصادقة الرسائل القائم على التجزئة (HMAC). ولإتاحة ذلك، يوفّر GCS وضع توافق مع S3 يحاكي واجهة برمجة تطبيقات Amazon S3، ويستفيد ClickHouse من هذا الوضع لإتاحة الوصول إلى حاويات GCS عبر تكامله مع S3.
+
+لإعداد التخزين المرحلي على GCS باستخدام مصادقة HMAC في dlt:
+
+1. أنشئ مفاتيح HMAC لحساب خدمة GCS الخاص بك باتباع <a href="https://cloud.google.com/storage/docs/authentication/managing-hmackeys#create">دليل Google Cloud</a>.
+
+2. هيّئ مفاتيح HMAC، إلى جانب `client_email` و`project_id` و`private_key` الخاصة بحساب الخدمة، ضمن إعدادات وجهة ClickHouse لمشروع dlt في الملف `secrets.toml`:
+
+```toml
+[destination.filesystem]
+bucket_url = "gs://dlt-ci"
+
+[destination.filesystem.credentials]
+project_id = "a-cool-project"
+client_email = "my-service-account@a-cool-project.iam.gserviceaccount.com"
+private_key = "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkaslkdjflasjnkdcopauihj...wEiEx7y+mx\nNffxQBqVVej2n/D93xY99pM=\n-----END PRIVATE KEY-----\n"
+
+[destination.clickhouse.credentials]
+database = "dlt"
+username = "dlt"
+password = "Dlt*12345789234567"
+host = "localhost"
+port = 9440
+secure = 1
+gcp_access_key_id = "JFJ$$*f2058024835jFffsadf"
+gcp_secret_access_key = "DFJdwslf2hf57)%$02jaflsedjfasoi"
+```
+
+ملاحظة: إلى جانب مفاتيح HMAC `gcp_access_key_id` و`gcp_secret_access_key`، يجب عليك توفير `client_email` و`project_id` و`private_key` الخاصة بحساب الخدمة لديك ضمن `[destination.filesystem.credentials]`. ويعود ذلك إلى أن دعم التخزين المرحلي في GCS مُنفَّذ كحل مؤقت ولم يُحسَّن بعد.
+
+سيمرّر dlt بيانات الاعتماد هذه إلى ClickHouse، الذي سيتولى المصادقة والوصول إلى GCS.
+
+يجري العمل حاليًا على تبسيط إعداد التخزين المرحلي في GCS وتحسينه لوجهة ClickHouse في dlt مستقبلًا. ويُتابَع العمل على الدعم الكامل للتخزين المرحلي في GCS في تذاكر GitHub التالية:
+
+* <a href="https://github.com/dlt-hub/dlt/issues/1272">جعل وجهة filesystem تعمل مع GCS في وضع التوافق مع S3</a>
+* <a href="https://github.com/dlt-hub/dlt/issues/1181">دعم منطقة التخزين المرحلي في Google Cloud Storage</a>
+
+## دعم dbt {#dbt-support}
+
+يُدعَم التكامل مع <a href="https://dlthub.com/docs/dlt-ecosystem/transformations/dbt/">dbt</a> بشكل عام عبر dbt-clickhouse.
+
+## مزامنة حالة `dlt` {#syncing-of-dlt-state}
+
+تدعم هذه الوجهة <a href="https://dlthub.com/docs/general-usage/state#syncing-state-with-destination">مزامنة حالة dlt</a> دعمًا كاملًا.

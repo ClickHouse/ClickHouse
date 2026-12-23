@@ -6,9 +6,8 @@
 
     <!--
         Benchmarks deserialization of timeSeries*ToGrid aggregate states. Each series receives timestamps in
-        ascending order, so every state is serialized with a sorted sample buffer and its first and last timestamps
-        prove that all samples belong to their bucket ranges. This isolates the endpoint fast path in
-        AggregateFunctionTimeseriesSamples::checkTimestampsInRange from the grid calculation itself.
+        ascending order, so every state is serialized with its samples in order, and they are read back
+        chunk by chunk with nothing to sort. This isolates reading the samples from the grid calculation itself.
     -->
 
     <create_query>

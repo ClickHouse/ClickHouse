@@ -12,7 +12,7 @@
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteBufferFromString.h>
-#include <Interpreters/InstrumentationManager.h>
+#include <Parsers/InstrumentationTypes.h>
 #include <Common/Exception.h>
 #include <Common/ZooKeeper/ZooKeeperPathUtils.h>
 
@@ -20,6 +20,8 @@
 
 #include <algorithm>
 #include <limits>
+#include <Common/MapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -204,7 +206,8 @@ enum class SystemQueryTargetType : uint8_t
         }
         else if (!database && ParserKeyword{Keyword::TABLE}.ignore(pos, expected))
         {
-            parseDatabaseAndTableAsAST(pos, expected, res->database, res->table);
+            if (!parseDatabaseAndTableAsAST(pos, expected, res->database, res->table))
+                return false;
         }
         else if (ParserKeyword{Keyword::ZKPATH}.ignore(pos, expected))
         {
@@ -295,7 +298,7 @@ bool ParserSystemQuery::parseImpl(IParser::Pos & pos, ASTPtr & node, Expected & 
     /// SYSTEM CLEAR [...] CACHE is the preferred syntax but we need to retain support for DROP.
     if (!found)
     {
-        static const std::vector<std::pair<std::string_view, Type>> system_aliases = {
+        static const VectorWithMemoryTracking<std::pair<std::string_view, Type>> system_aliases = {
             {"DROP DNS CACHE", Type::CLEAR_DNS_CACHE},
             {"DROP CONNECTIONS CACHE", Type::CLEAR_CONNECTIONS_CACHE},
             {"DROP MARK CACHE", Type::CLEAR_MARK_CACHE},
@@ -312,12 +315,14 @@ bool ParserSystemQuery::parseImpl(IParser::Pos & pos, ASTPtr & node, Expected & 
             {"DROP COLUMNS CACHE", Type::CLEAR_COLUMNS_CACHE},
             {"DROP MMAP CACHE", Type::CLEAR_MMAP_CACHE},
             {"DROP QUERY CONDITION CACHE", Type::CLEAR_QUERY_CONDITION_CACHE},
+            {"DROP AI CALL RESULT CACHE", Type::CLEAR_AI_CALL_RESULT_CACHE},
             {"DROP ENCRYPTION HEADERS CACHE", Type::CLEAR_ENCRYPTION_HEADERS_CACHE},
             {"DROP QUERY CACHE", Type::CLEAR_QUERY_CACHE},
             {"DROP COMPILED EXPRESSION CACHE", Type::CLEAR_COMPILED_EXPRESSION_CACHE},
             {"DROP ICEBERG METADATA CACHE", Type::CLEAR_ICEBERG_METADATA_CACHE},
             {"DROP PAIMON METADATA CACHE", Type::CLEAR_PAIMON_METADATA_CACHE},
             {"DROP PARQUET METADATA CACHE", Type::CLEAR_PARQUET_METADATA_CACHE},
+            {"DROP VORTEX METADATA CACHE", Type::CLEAR_VORTEX_METADATA_CACHE},
             {"DROP POINT IN POLYGON CACHE", Type::CLEAR_POINT_IN_POLYGON_CACHE},
             {"DROP FILESYSTEM CACHE", Type::CLEAR_FILESYSTEM_CACHE},
             {"DROP DISTRIBUTED CACHE", Type::CLEAR_DISTRIBUTED_CACHE},
@@ -818,25 +823,35 @@ bool ParserSystemQuery::parseImpl(IParser::Pos & pos, ASTPtr & node, Expected & 
         {
             ParserLiteral tag_parser;
             ASTPtr ast;
-            if (ParserKeyword{Keyword::TAG}.ignore(pos, expected) && tag_parser.parse(pos, ast, expected))
+            if (ParserKeyword{Keyword::TAG}.ignore(pos, expected))
+            {
+                if (!tag_parser.parse(pos, ast, expected))
+                    return false;
                 res->query_result_cache_tag = std::make_optional<String>(ast->as<ASTLiteral>()->value.safeGet<String>());
+            }
             if (!parseQueryWithOnCluster(res, pos, expected))
                 return false;
             break;
         }
+        case Type::PREWARM_VECTOR_SIMILARITY_INDEX_CACHE:
         case Type::CLEAR_VECTOR_SIMILARITY_INDEX_CACHE:
         {
-            /// SYSTEM CLEAR VECTOR SIMILARITY INDEX CACHE [ON CLUSTER cluster] [FOR TABLE [db.]table]
             if (!parseQueryWithOnCluster(res, pos, expected))
                 return false;
 
+            const bool prewarm = res->type == Type::PREWARM_VECTOR_SIMILARITY_INDEX_CACHE;
             if (ParserKeyword{Keyword::FOR}.ignore(pos, expected))
             {
-                if (!ParserKeyword{Keyword::TABLE}.ignore(pos, expected))
+                if (!ParserKeyword{Keyword::TABLE}.ignore(pos, expected)
+                    || !parseDatabaseAndTableAsAST(pos, expected, res->database, res->table))
                     return false;
-                if (!parseDatabaseAndTableAsAST(pos, expected, res->database, res->table))
+
+                if (prewarm && ParserKeyword{Keyword::INDEX}.ignore(pos, expected)
+                    && !ParserIdentifier{}.parse(pos, res->index, expected))
                     return false;
             }
+            else if (prewarm)
+                return false;
             break;
         }
         case Type::CLEAR_FILESYSTEM_CACHE:
@@ -846,11 +861,20 @@ bool ParserSystemQuery::parseImpl(IParser::Pos & pos, ASTPtr & node, Expected & 
             if (path_parser.parse(pos, ast, expected))
             {
                 res->filesystem_cache_name = ast->as<ASTLiteral>()->value.safeGet<String>();
-                if (ParserKeyword{Keyword::KEY}.ignore(pos, expected) && ParserIdentifier().parse(pos, ast, expected))
+                if (ParserKeyword{Keyword::KEY}.ignore(pos, expected))
                 {
+                    /// An empty cache name means "all caches", which would silently ignore `KEY` and `OFFSET`.
+                    if (res->filesystem_cache_name.empty())
+                        return false;
+                    if (!ParserIdentifier().parse(pos, ast, expected))
+                        return false;
                     res->key_to_drop = ast->as<ASTIdentifier>()->name();
-                    if (ParserKeyword{Keyword::OFFSET}.ignore(pos, expected) && ParserLiteral().parse(pos, ast, expected))
+                    if (ParserKeyword{Keyword::OFFSET}.ignore(pos, expected))
+                    {
+                        if (!ParserLiteral().parse(pos, ast, expected))
+                            return false;
                         res->offset_to_drop = ast->as<ASTLiteral>()->value.safeGet<UInt64>();
+                    }
                 }
             }
             if (!parseQueryWithOnCluster(res, pos, expected))
@@ -899,6 +923,10 @@ bool ParserSystemQuery::parseImpl(IParser::Pos & pos, ASTPtr & node, Expected & 
                     res->schema_cache_storage = toStringView(Keyword::URL);
                 else if (ParserKeyword{Keyword::AZURE}.ignore(pos, expected))
                     res->schema_cache_storage = toStringView(Keyword::AZURE);
+                else if (ParserKeyword{Keyword::GCS}.ignore(pos, expected))
+                    res->schema_cache_storage = toStringView(Keyword::GCS);
+                else if (ParserKeyword{Keyword::SFTP}.ignore(pos, expected))
+                    res->schema_cache_storage = toStringView(Keyword::SFTP);
                 else
                     return false;
             }
@@ -941,8 +969,10 @@ bool ParserSystemQuery::parseImpl(IParser::Pos & pos, ASTPtr & node, Expected & 
             else
                 return false;
 
-            if (ParserKeyword{Keyword::FROM}.ignore(pos, expected) && ParserIdentifierWithOptionalParameters{}.parse(pos, ast, expected))
+            if (ParserKeyword{Keyword::FROM}.ignore(pos, expected))
             {
+                if (!ParserIdentifierWithOptionalParameters{}.parse(pos, ast, expected))
+                    return false;
                 ast->as<ASTFunction &>().setKind(ASTFunction::Kind::BACKUP_NAME);
                 res->backup_source = ast;
                 res->children.push_back(res->backup_source);
@@ -1232,6 +1262,8 @@ bool ParserSystemQuery::parseImpl(IParser::Pos & pos, ASTPtr & node, Expected & 
         res->children.push_back(res->database);
     if (res->table)
         res->children.push_back(res->table);
+    if (res->index)
+        res->children.push_back(res->index);
     if (res->query_settings)
         res->children.push_back(res->query_settings);
 
@@ -1239,9 +1271,9 @@ bool ParserSystemQuery::parseImpl(IParser::Pos & pos, ASTPtr & node, Expected & 
     return true;
 }
 
-std::map<String, Documentation> ParserSystemQuery::getDocumentation() const
+MapWithMemoryTracking<String, Documentation> ParserSystemQuery::getDocumentation() const
 {
-    std::map<String, Documentation> documentation;
+    MapWithMemoryTracking<String, Documentation> documentation;
 
     documentation["SYSTEM"] =
     {
@@ -1364,6 +1396,10 @@ Clears the per-URL Confluent Schema Registry caches used by the `AvroConfluent` 
 
 Clears the parquet metadata cache.
 
+## SYSTEM CLEAR|DROP VORTEX METADATA CACHE {#drop-vortex-metadata-cache}
+
+Clears the cache of parsed footers of `Vortex` files, see the setting `use_vortex_metadata_cache`.
+
 ## SYSTEM CLEAR|DROP PAIMON METADATA CACHE {#drop-paimon-metadata-cache}
 
 Clears the in-memory cache of parsed Paimon metadata files (manifest lists and manifests).
@@ -1408,6 +1444,20 @@ SYSTEM CLEAR|DROP VECTOR SIMILARITY INDEX CACHE [ON CLUSTER cluster_name] [FOR T
 With `FOR TABLE`, only the cache entries of the given `MergeTree` table are removed.
 
 Requires the `SYSTEM DROP VECTOR SIMILARITY INDEX CACHE` privilege for all or a single table.
+
+## SYSTEM PREWARM VECTOR SIMILARITY INDEX CACHE {#prewarm-vector-similarity-index-cache}
+
+Loads HNSW granules of a `MergeTree` table into the [vector similarity index cache](#drop-vector-similarity-index-cache) before the first search.
+Use `INDEX` to preload a single index.
+
+Prewarming stops when the cache reaches `vector_similarity_index_cache_prewarm_ratio` of its capacity or its entry limit.
+Loads already in progress can exceed the threshold and evict cached granules.
+
+Requires the `SYSTEM PREWARM VECTOR SIMILARITY INDEX CACHE` privilege on the table.
+
+```sql
+SYSTEM PREWARM VECTOR SIMILARITY INDEX CACHE [ON CLUSTER cluster_name] FOR TABLE [db.]table [INDEX index_name]
+```
 
 ## SYSTEM CLEAR|DROP CONNECTIONS CACHE {#drop-connections-cache}
 
@@ -1455,7 +1505,7 @@ Requires the `SYSTEM RESTART DISK` privilege.
 
 ## SYSTEM CLEAR|DROP TIME SERIES CACHES {#drop-time-series-caches}
 
-Clears the caches of a `TimeSeries` table which let inserts skip the rows already present in its target tables. There are two such caches: the deduplication cache of the metric families table and the deduplication cache of the tags table, see the `metric_families_deduplication_cache_expiration_seconds` and `tags_deduplication_cache_expiration_seconds` settings of the table. The caches are local to the server and they don't notice changes made to the target tables directly. Such a difference disappears by itself when the entries expire; use the statement to make the next insert write all its rows without waiting (for example, after truncating the metric families table). `TRUNCATE TABLE` of a `TimeSeries` table clears the caches of the executing server only, so if the target tables are replicated, run the statement `ON CLUSTER` afterwards to clear the caches of the other replicas.
+Clears the caches of a `TimeSeries` table which let inserts skip the rows already present in its target tables. There are two such caches: the deduplication cache of the metric families table and the deduplication cache of the tags table, see the `metric_families_deduplication_cache_expiration_seconds` and `tags_deduplication_cache_expiration_seconds` settings of the table. The caches are local to the server. `TRUNCATE` of a `TimeSeries` table or of any of its target tables clears them, but they don't notice other changes made to the target tables directly (for example, rows removed by `ALTER TABLE ... DELETE` or `ALTER TABLE ... DROP PARTITION`). Such a difference disappears by itself when the entries expire; use the statement to make the next insert write all its rows without waiting. `TRUNCATE` clears the caches of the executing server only, so if the target tables are replicated, run the statement `ON CLUSTER` afterwards to clear the caches of the other replicas.
 
 ```sql
 SYSTEM DROP TIME SERIES CACHES [ON CLUSTER cluster_name] [db.]table
@@ -1534,6 +1584,11 @@ The compiled expression cache is enabled/disabled with the query/user/profile-le
 
 Clears the query condition cache.
 
+## SYSTEM CLEAR|DROP AI CALL RESULT CACHE {#drop-ai-call-result-cache}
+
+Clears the [AI call result cache](/reference/functions/regular-functions/ai-functions#ai-call-result-cache), the cache of the responses of AI providers.
+Its size is configured by the server setting `ai_call_result_cache_size`.
+
 ## SYSTEM CLEAR|DROP ENCRYPTION HEADERS CACHE {#drop-encryption-headers-cache}
 
 Clears the encryption headers cache. This cache holds the encryption headers read from the front of encrypted files to avoid re-reading them; its size is configured by the `encryption_header_cache_size` server setting.
@@ -1552,10 +1607,10 @@ If a tag is specified, only query cache entries with the specified tag are delet
 
 Introduced in: v22.8.0
 
-Clears the [schema inference cache](/concepts/features/interfaces/schema-inference#schema-inference-cache), which holds the table structures inferred from the data read by the `file`, `s3`, `url`, `hdfs` and `azureBlobStorage` table functions and table engines. The cached structures are shown in [`system.schema_inference_cache`](/reference/system-tables/schema_inference_cache). Without `FOR`, the caches of all these storages are cleared; with `FOR`, only the cache of the given storage.
+Clears the [schema inference cache](/concepts/features/interfaces/schema-inference#schema-inference-cache), which holds the table structures inferred from the data read by the `file`, `s3`, `url`, `hdfs`, `azureBlobStorage`, `gcs` and `sftp` table functions and table engines. The cached structures are shown in [`system.schema_inference_cache`](/reference/system-tables/schema_inference_cache). Without `FOR`, the caches of all these storages are cleared; with `FOR`, only the cache of the given storage.
 
 ```sql
-SYSTEM CLEAR|DROP SCHEMA CACHE [FOR File | S3 | URL | HDFS | Azure]
+SYSTEM CLEAR|DROP SCHEMA CACHE [FOR File | S3 | URL | HDFS | Azure | GCS | SFTP]
 ```
 
 Requires the `SYSTEM DROP SCHEMA CACHE` privilege.
@@ -2288,10 +2343,9 @@ The cleared caches include:
 - [page](#drop-page-cache)
 - [columns](#drop-columns-cache)
 - [query condition](#drop-query-condition-cache)
-- [encryption headers](#drop-encryption-headers-cache)
 - `UNIQUE KEY` delete bitmap caches
 
-The [query cache](#drop-query-cache) and the [filesystem cache](#drop-filesystem-cache) are kept.
+The [query cache](#drop-query-cache), the [filesystem cache](#drop-filesystem-cache) and the [encryption headers cache](#drop-encryption-headers-cache) are kept.
 
 ### SYSTEM RESTORE DATABASE REPLICA {#restore-database-replica}
 
@@ -2641,8 +2695,9 @@ SYSTEM RELOAD DELTA KERNEL TRACING level
 SYSTEM RELOAD [EMBEDDED] DICTIONARIES | DICTIONARY [db.]name
 SYSTEM UNLOAD DICTIONARIES | DICTIONARY [db.]name
 SYSTEM [CLEAR|DROP] ... CACHE [ON CLUSTER cluster_name]
-SYSTEM [CLEAR|DROP] SCHEMA CACHE [FOR File | S3 | URL | HDFS | Azure]
+SYSTEM [CLEAR|DROP] SCHEMA CACHE [FOR File | S3 | URL | HDFS | Azure | GCS | SFTP]
 SYSTEM PREWARM MARK CACHE | PRIMARY INDEX CACHE [ON CLUSTER cluster_name] [db.]table
+SYSTEM PREWARM VECTOR SIMILARITY INDEX CACHE [ON CLUSTER cluster_name] FOR TABLE [db.]table [INDEX index_name]
 SYSTEM DROP REPLICA 'replica_name' [FROM TABLE|DATABASE|ZKPATH ...]
 SYSTEM DROP DATABASE REPLICA 'replica_name' [FROM SHARD 'shard_name'] [FROM DATABASE|ZKPATH ...]
 SYSTEM FLUSH LOGS [table [, ...]]

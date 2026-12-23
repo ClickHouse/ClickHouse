@@ -1,0 +1,7 @@
+1
+1	1
+1	1
+1	1
+Nullable(UInt8), Nullable(size = 1, UInt8(size = 1), UInt8(size = 1))
+Nullable(UInt8), Nullable(size = 1, UInt8(size = 1))
+Nullable(UInt8), Nullable(size = 1, UInt8(size = 1))

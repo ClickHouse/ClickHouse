@@ -44,11 +44,11 @@ StorageXDBC::StorageXDBC(
     const StorageID & table_id_,
     const std::string & remote_database_name_,
     const std::string & remote_table_name_,
-    ColumnsDescription columns_,
-    ConstraintsDescription constraints_,
+    const ColumnsDescription & columns_,
+    const ConstraintsDescription & constraints_,
     const String & comment,
     ContextPtr context_,
-    const BridgeHelperPtr bridge_helper_)
+    const BridgeHelperPtr & bridge_helper_)
     : IStorageURLBase(
         "",
         context_,
@@ -129,6 +129,7 @@ std::function<void(WriteBuffer &)> StorageXDBC::getReadPOSTDataCallback(
         auto column_data = columns_description.getPhysical(name);
         cols.emplace_back(column_data.name, column_data.type);
     }
+    bridge_helper->checkColumnTypes(cols);
 
     auto write_body_callback = [query, cols](WriteBuffer & out)
     {
@@ -158,6 +159,7 @@ void StorageXDBC::read(
 
 SinkToStoragePtr StorageXDBC::write(const ASTPtr & /* query */, const StorageMetadataPtr & metadata_snapshot, ContextPtr local_context, bool /*async_insert*/)
 {
+    bridge_helper->checkColumnTypes(metadata_snapshot->getSampleBlock().getNamesAndTypesList());
     bridge_helper->startBridgeSync();
 
     auto request_uri = Poco::URI(uri);
@@ -258,7 +260,7 @@ void findXDBCSecretArguments(FunctionSecretArgumentsFinder & finder)
 SecretArgumentsSpec xdbcSecretArguments()
 {
     /// The DSN (connection string) may contain credentials.
-    return {.custom = findXDBCSecretArguments};
+    return {.custom = findXDBCSecretArguments, .destination_keys = {"datasource", "connection_settings"}};
 }
 
 namespace
@@ -514,7 +516,7 @@ SELECT * FROM odbc_t
             String database_or_schema;
             String table;
 
-            if (auto named_collection = tryGetNamedCollectionWithOverrides(engine_args, args.getLocalContext(), true, nullptr, &args.table_id))
+            if (auto named_collection = tryGetNamedCollectionWithOverrides(engine_args, args.getLocalContext(), xdbcSecretArguments(), true, nullptr, &args.table_id))
             {
                 if (Poco::toLower(name) == "jdbc")
                 {
@@ -585,6 +587,7 @@ SELECT * FROM odbc_t
         xdbcSecretArguments(),
         {
             .source_access_type = BridgeHelperMixin::getSourceAccessObject(),
+            .named_collection_argument = true,
         },
         documentation);
     }
