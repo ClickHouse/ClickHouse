@@ -8,6 +8,7 @@
 #include <Core/ProtocolDefines.h>
 
 #include <Common/SipHash.h>
+#include <Common/checkStackSize.h>
 #include <Common/AlignedBuffer.h>
 
 #include <Formats/FormatSettings.h>
@@ -598,26 +599,26 @@ bool hasAggregateFunctionType(const DataTypePtr & type)
     return anyInTypeTree(*type, [](const IDataType & t) { return WhichDataType(t).isAggregateFunction(); });
 }
 
-namespace
-{
-
-/// The state versions of all `AggregateFunction` types in `type` (including nested ones), in a fixed traversal order.
-std::vector<size_t> getAggregateStateVersions(const IDataType & type)
-{
-    std::vector<size_t> versions;
-    forEachInTypeTree(type, [&](const IDataType & child)
-    {
-        if (const auto * aggregate_type = typeid_cast<const DataTypeAggregateFunction *>(&child))
-            versions.push_back(aggregate_type->getVersion());
-    });
-    return versions;
-}
-
-}
-
 bool haveSameAggregateStateVersions(const IDataType & lhs, const IDataType & rhs)
 {
-    return getAggregateStateVersions(lhs) == getAggregateStateVersions(rhs);
+    checkStackSize();
+
+    const auto * lhs_aggregate = typeid_cast<const DataTypeAggregateFunction *>(&lhs);
+    const auto * rhs_aggregate = typeid_cast<const DataTypeAggregateFunction *>(&rhs);
+    if (!lhs_aggregate != !rhs_aggregate)
+        return false;
+    if (lhs_aggregate && lhs_aggregate->getVersion() != rhs_aggregate->getVersion())
+        return false;
+
+    const size_t num_children = lhs.getNumberOfChildren();
+    if (num_children != rhs.getNumberOfChildren())
+        return false;
+    for (size_t i = 0; i < num_children; ++i)
+    {
+        if (!haveSameAggregateStateVersions(*lhs.getChild(i), *rhs.getChild(i)))
+            return false;
+    }
+    return true;
 }
 
 ColumnPtr relabelAggregateStateVersions(const ColumnPtr & column, const DataTypePtr & type)
