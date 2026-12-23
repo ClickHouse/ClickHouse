@@ -306,6 +306,20 @@ PostgreSQLReplicationHandler::PostgreSQLReplicationHandler(
 }
 
 
+PostgreSQLReplicationHandler::~PostgreSQLReplicationHandler()
+{
+    /// The task holders are declared before the members their callbacks use, so their own destructors stop them too late.
+    try
+    {
+        shutdown();
+    }
+    catch (...)
+    {
+        tryLogCurrentException(log);
+    }
+}
+
+
 void PostgreSQLReplicationHandler::addStorage(const std::string & table_name, StorageMaterializedPostgreSQL * storage)
 {
     materialized_storages[table_name] = storage;
