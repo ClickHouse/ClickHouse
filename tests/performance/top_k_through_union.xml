@@ -1,0 +1,35 @@
+<test>
+    <!-- run each query with the setting off and on -->
+    <substitutions>
+        <substitution>
+            <name>top_k</name>
+            <values>
+                <value>0</value>
+                <value>1</value>
+            </values>
+        </substitution>
+    </substitutions>
+
+    <!-- each branch reads `URL` and `Title` lazily, only for its top-n rows -->
+    <query>
+        SELECT EventTime, URL, Title FROM
+        (
+            SELECT EventTime, URL, Title FROM hits_100m_single WHERE IsMobile = 1
+            UNION ALL
+            SELECT EventTime, URL, Title FROM hits_100m_single WHERE AdvEngineID != 0
+        )
+        ORDER BY EventTime DESC LIMIT 10
+        SETTINGS query_plan_top_k_through_union = {top_k} FORMAT Null
+    </query>
+
+    <query>
+        SELECT EventTime, URL, Title FROM
+        (
+            SELECT EventTime, URL, Title FROM hits_100m_single WHERE SearchPhrase != ''
+            UNION ALL
+            SELECT EventTime, URL, Title FROM hits_100m_single WHERE ResolutionWidth > 1900
+        )
+        ORDER BY EventTime LIMIT 100
+        SETTINGS query_plan_top_k_through_union = {top_k} FORMAT Null
+    </query>
+</test>
