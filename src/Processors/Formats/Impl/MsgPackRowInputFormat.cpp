@@ -181,23 +181,10 @@ void checkContainerType(const MsgPack::ValueHeader & header, const DataTypePtr &
     }
 }
 
-/// Moves past the payload of a string, binary or extension without keeping it.
-void skipPayload(ReadBuffer & in, size_t length)
-{
-    while (length)
-    {
-        if (in.eof())
-            throwUnexpectedEndOfRow();
-        const size_t part = std::min(in.available(), length);
-        in.position() += part;
-        length -= part;
-    }
-}
-
 /// Throws if a string, binary or extension cannot be inserted into a column of the type, with the same errors as
-/// on insertion. It is checked before the payload is read, so that a long payload that is refused is skipped instead
-/// of buffered. The payload is skipped before the error, so that a truncated value is reported as truncated.
-void checkPayloadType(const MsgPack::ValueHeader & header, const DataTypePtr & type, ReadBuffer & in)
+/// on insertion. It is checked by the header, before the payload is read: a payload that is refused is neither buffered
+/// nor read, also when the data ends inside it.
+void checkPayloadType(const MsgPack::ValueHeader & header, const DataTypePtr & type)
 {
     /// The type that the value is inserted as: without `Nullable` and `LowCardinality`. Raw pointers, so that no
     /// reference counter is touched for every value.
@@ -211,21 +198,10 @@ void checkPayloadType(const MsgPack::ValueHeader & header, const DataTypePtr & t
 
     if (header.kind == MsgPack::ValueKind::Extension)
     {
-        if (header.extension_type != Int8(MsgPackExtensionTypes::UUIDType))
-        {
-            skipPayload(in, header.length);
-            MsgPack::checkExtensionType(header.extension_type);
-        }
+        MsgPack::checkExtensionType(header.extension_type);
         if (!isUUID(*nested_type))
-        {
-            skipPayload(in, header.length);
             throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Cannot insert MessagePack UUID into column with type {}.", nested_type->getName());
-        }
-        if (header.length != 16)
-        {
-            skipPayload(in, header.length);
-            MsgPack::checkUUIDExtensionSize(header.length);
-        }
+        MsgPack::checkUUIDExtensionSize(header.length);
         return;
     }
 
@@ -236,26 +212,17 @@ void checkPayloadType(const MsgPack::ValueHeader & header, const DataTypePtr & t
     if (const auto * fixed_string_type = typeid_cast<const DataTypeFixedString *>(nested_type))
     {
         if (header.length > fixed_string_type->getN())
-        {
-            skipPayload(in, header.length);
             throw Exception(ErrorCodes::TOO_LARGE_STRING_SIZE, "Too large string for FixedString column");
-        }
         return;
     }
 
     if (isUUID(*nested_type))
     {
         if (header.kind == MsgPack::ValueKind::Binary && header.length != sizeof(UUID))
-        {
-            skipPayload(in, header.length);
             throw Exception(ErrorCodes::INCORRECT_DATA, "Unexpected size of {} value: {}", nested_type->getName(), header.length);
-        }
         /// The longest text of a UUID has 36 characters.
         if (header.kind == MsgPack::ValueKind::String && header.length > 36)
-        {
-            skipPayload(in, header.length);
             throw Exception(ErrorCodes::CANNOT_PARSE_UUID, "Cannot parse UUID from a MessagePack string of {} bytes", header.length);
-        }
         return;
     }
 
@@ -274,17 +241,13 @@ void checkPayloadType(const MsgPack::ValueHeader & header, const DataTypePtr & t
             case TypeIndex::Decimal256: [[fallthrough]];
             case TypeIndex::Decimal512:
                 if (header.length != nested_type->getSizeOfValueInMemory())
-                {
-                    skipPayload(in, header.length);
                     throw Exception(ErrorCodes::INCORRECT_DATA, "Unexpected size of {} value: {}", nested_type->getName(), header.length);
-                }
                 return;
             default:
                 break;
         }
     }
 
-    skipPayload(in, header.length);
     throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Cannot insert MessagePack string into column with type {}.", nested_type->getName());
 }
 
@@ -668,21 +631,21 @@ void MsgPackRowInputFormat::readValue(IColumn & top_column, const DataTypePtr & 
                 break;
             case MsgPack::ValueKind::String:
             {
-                checkPayloadType(header, *type, *buf);
+                checkPayloadType(header, *type);
                 const std::string_view payload = readPayload(*buf, header.length, payload_storage);
                 insertString(*column, *type, payload.data(), payload.size(), false);
                 break;
             }
             case MsgPack::ValueKind::Binary:
             {
-                checkPayloadType(header, *type, *buf);
+                checkPayloadType(header, *type);
                 const std::string_view payload = readPayload(*buf, header.length, payload_storage);
                 insertString(*column, *type, payload.data(), payload.size(), true);
                 break;
             }
             case MsgPack::ValueKind::Extension:
             {
-                checkPayloadType(header, *type, *buf);
+                checkPayloadType(header, *type);
                 const std::string_view payload = readPayload(*buf, header.length, payload_storage);
                 insertUUID(*column, *type, payload.data(), payload.size());
                 break;

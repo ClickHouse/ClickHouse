@@ -5,8 +5,8 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$CUR_DIR"/../shell_config.sh
 
 # The `MsgPack` input format checks each nested value against the type of the column as soon as its header is read,
-# so a wrong value deep in an endless stream is refused at once. A string that does not fit the column is skipped,
-# not buffered. Schema inference applies the same checks to the extensions as reading, also in values whose type
+# so a wrong value deep in an endless stream is refused at once. A string that does not fit the column is refused by
+# its header, not buffered. Schema inference applies the same checks to the extensions as reading, also in values whose type
 # it does not use.
 
 DATA="${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}.msgpack"
