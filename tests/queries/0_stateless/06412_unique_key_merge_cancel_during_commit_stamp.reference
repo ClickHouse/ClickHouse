@@ -1,0 +1,4 @@
+merge_left_the_wait
+server_alive
+parts	1
+rows	[(0,'a'),(1,'a'),(2,'a'),(3,'b'),(4,'b'),(5,'b'),(6,'b'),(7,'b')]
