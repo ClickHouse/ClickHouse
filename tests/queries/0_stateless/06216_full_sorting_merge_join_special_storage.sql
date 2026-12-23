@@ -4,10 +4,10 @@
 -- `join_algorithm` is a list of candidates, not a command: "Several algorithms can be specified,
 -- and an available one would be chosen for a particular query based on kind/strictness and table
 -- engine" (the `join_algorithm` declaration in src/Core/Settings.cpp, rendered at
--- /reference/settings/session-settings/join#join_algorithm). A key-value right table such as a
--- Dictionary is read by `direct` and by the hash-based algorithms; `full_sorting_merge` is not
--- available for it, so it has to be skipped. Listed alone it leaves no candidate and the query is
--- declined; listed before `hash` the join falls back to `hash` and returns the ordinary result.
+-- /reference/settings/session-settings/join#join_algorithm). Only `direct` looks up a key-value
+-- right table such as a Dictionary by key. Without `direct` in the list the Dictionary is read as
+-- an ordinary table, so `full_sorting_merge` joins it. With `direct` in the list the Dictionary
+-- stays a key-value storage: `full_sorting_merge` is not available for it and is skipped.
 
 DROP DICTIONARY IF EXISTS fsmj_dict;
 DROP TABLE IF EXISTS fsmj_dict_source;
@@ -25,16 +25,21 @@ SOURCE(CLICKHOUSE(DB currentDatabase() TABLE 'fsmj_dict_source'))
 LIFETIME(MIN 0 MAX 0)
 LAYOUT(FLAT());
 
-SELECT 'full_sorting_merge alone cannot read a Dictionary';
+SELECT 'full_sorting_merge alone reads a Dictionary as an ordinary table';
 SELECT l.v, d.w FROM fsmj_left AS l INNER JOIN fsmj_dict AS d ON l.key = d.key
-SETTINGS join_algorithm = 'full_sorting_merge'; -- { serverError NOT_IMPLEMENTED }
+ORDER BY ALL
+SETTINGS join_algorithm = 'full_sorting_merge';
 
-SELECT 'with hash listed after it the join falls back and returns the matching rows';
+SELECT 'direct cannot execute a RIGHT JOIN, and full_sorting_merge cannot read a key-value storage';
+SELECT l.v, d.w FROM fsmj_left AS l RIGHT JOIN fsmj_dict AS d ON l.key = d.key
+SETTINGS join_algorithm = 'direct,full_sorting_merge'; -- { serverError NOT_IMPLEMENTED }
+
+SELECT 'the same result with hash listed after full_sorting_merge';
 SELECT l.v, d.w FROM fsmj_left AS l INNER JOIN fsmj_dict AS d ON l.key = d.key
 ORDER BY ALL
 SETTINGS join_algorithm = 'full_sorting_merge,hash';
 
-SELECT 'the fallback keeps every left row of a LEFT JOIN';
+SELECT 'a LEFT JOIN keeps every left row';
 SELECT count() FROM fsmj_left AS l LEFT JOIN fsmj_dict AS d ON l.key = d.key
 SETTINGS join_algorithm = 'full_sorting_merge,hash';
 
