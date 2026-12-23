@@ -142,7 +142,7 @@ def test_function_named_as_other_letter_case_of_builtin(start_cluster):
     )
     row_number_count = "SELECT count() FROM system.functions WHERE name = 'ROW_NUMBER' AND origin = 'SQLUserDefined'"
     assert node.query(row_number_count) == "1\n"
-    assert "OVER clause" in node.query_and_get_error("SELECT ROW_NUMBER(1)")
+    assert "window function" in node.query_and_get_error("SELECT ROW_NUMBER(1)")
 
     node.query("DROP FUNCTION UPPER")
     assert node.query(count) == "0\n"

@@ -5,7 +5,6 @@
 
 #include <mysqlxx/Pool.h>
 
-#include <Common/SecretString.h>
 #include <Common/ThreadPool.h>
 #include <Core/LogsLevel.h>
 #include <Storages/ColumnsDescription.h>
@@ -53,7 +52,6 @@ public:
         std::unique_ptr<MySQLSettings> settings_,
         mysqlxx::PoolWithFailover && pool,
         bool attach,
-        bool is_metadata_replay,
         UUID uuid);
 
     String getEngineName() const override { return "MySQL"; }
@@ -101,7 +99,7 @@ protected:
 
 private:
     String metadata_path;
-    SecretString database_engine_define;
+    ASTPtr database_engine_define;
     String database_name_in_mysql;
     std::unique_ptr<MySQLSettings> mysql_settings;
 
@@ -119,8 +117,7 @@ private:
 
     void cleanOutdatedTables();
 
-    /// The cache is shared by all queries, so it is filled with the global context, not the query's.
-    void fetchTablesIntoLocalCache() const TSA_REQUIRES(mutex);
+    void fetchTablesIntoLocalCache(ContextPtr context) const TSA_REQUIRES(mutex);
 
     std::map<String, UInt64> fetchTablesWithModificationTime(ContextPtr local_context) const;
 

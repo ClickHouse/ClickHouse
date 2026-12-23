@@ -122,13 +122,9 @@ void RangesInDataPartsDescription::deserialize(ReadBuffer & in, UInt64 parallel_
     if (new_size > 100'000'000'000)
         throw DB::Exception(DB::ErrorCodes::TOO_LARGE_ARRAY_SIZE, "The size of serialized parts description is suspiciously large: {}", new_size);
 
-    /// The count comes from the peer: grow as the elements arrive.
-    this->clear();
-    for (size_t i = 0; i < new_size; ++i)
-    {
-        this->emplace_back();
-        this->back().deserialize(in, parallel_replicas_protocol_version);
-    }
+    this->resize(new_size);
+    for (auto & desc : *this)
+        desc.deserialize(in, parallel_replicas_protocol_version);
 }
 
 void RangesInDataPartsDescription::merge(const RangesInDataPartsDescription & other)

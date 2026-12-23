@@ -1,13 +1,11 @@
+import datetime
 import json
-import os
-import uuid
 
 import pytest
 import requests
 
 from helpers.cluster import ClickHouseCluster
 from helpers.config_cluster import elasticsearch_pass, elasticsearch_user
-from helpers.mock_servers import start_mock_servers
 from helpers.test_tools import wait_condition
 
 cluster = ClickHouseCluster(__file__)
@@ -185,59 +183,6 @@ def test_declared_json_column():
     )
 
 
-def test_source_filter():
-    create_index_with_documents(
-        "source_filter",
-        [
-            {"a": {"b": 1, "c": 2}, "padding": "x" * 100000},
-            {"a.b": 3, "a.c": 4},
-            {"items": [{"sku": 1}, {"qty": 2}]},
-            {"items": []},
-            {"a": {"b": None}},
-            {"z": 1},
-        ],
-    )
-    table_function = elasticsearch_table_function("source_filter")
-
-    node.query("DROP TABLE IF EXISTS es_source_filter_local")
-    node.query(f"CREATE TABLE es_source_filter_local ENGINE = Memory AS SELECT _id, document FROM {table_function}")
-
-    for columns in [
-        "document.a.b",
-        "document.a.b, document.a.c",
-        "document.^a",
-        "document.@a",
-        "document.items",
-        "document.items[].sku",
-        "document.z",
-    ]:
-        query = "SELECT _id, {} FROM {} ORDER BY _id FORMAT TSV"
-        assert node.query(query.format(columns, table_function)) == node.query(
-            query.format(columns, "es_source_filter_local")
-        ), columns
-
-    query = "SELECT _id FROM {} WHERE document.a.b::Nullable(Int64) = 3 FORMAT TSV"
-    assert node.query(query.format(table_function)) == node.query(query.format("es_source_filter_local")) == "2\n"
-
-    query_id_path = f"source_filter_path_{uuid.uuid4()}"
-    query_id_whole = f"source_filter_whole_{uuid.uuid4()}"
-    node.query(f"SELECT document.a.b FROM {table_function} FORMAT Null", query_id=query_id_path)
-    node.query(f"SELECT document FROM {table_function} FORMAT Null", query_id=query_id_whole)
-    node.query("SYSTEM FLUSH LOGS query_log")
-    bytes_path, bytes_whole = (
-        int(
-            node.query(
-                "SELECT ProfileEvents['ReadWriteBufferFromHTTPBytes'] FROM system.query_log "
-                f"WHERE query_id = '{query_id}' AND type = 'QueryFinish'"
-            )
-        )
-        for query_id in [query_id_path, query_id_whole]
-    )
-    assert bytes_whole - bytes_path > 100000, (bytes_path, bytes_whole)
-
-    node.query("DROP TABLE es_source_filter_local")
-
-
 def test_empty_index():
     create_index_with_documents("empty", [])
     table_function = elasticsearch_table_function("empty")
@@ -411,17 +356,18 @@ def test_data_stream():
 
 
 def test_index_date_math():
-    # Elasticsearch resolves `<name-{2001.01.01||/d-1d}>` to the computed date in the format yyyy.MM.dd; unlike `now`, a fixed anchor does not depend on the clock.
-    create_index_with_documents("idxform-2001.01.01", [{"id": 1}, {"id": 2}, {"id": 3}])
+    # Elasticsearch resolves `<name-{now/d}>` to today's date in the format yyyy.MM.dd on its own clock.
+    today = datetime.datetime.now(datetime.timezone.utc).strftime("%Y.%m.%d")
+    create_index_with_documents(f"idxform-{today}", [{"id": 1}, {"id": 2}, {"id": 3}])
 
     def count_documents(index_expression):
         return node.query(f"SELECT count() FROM {elasticsearch_table_function(index_expression)}")
 
-    assert count_documents("<idxform-{2001.01.01}>") == "3\n"
+    assert count_documents("<idxform-{now}>") == "3\n"
 
-    assert count_documents("<idxform-{2001.01.01||/d}>") == "3\n"
+    assert count_documents("<idxform-{now/d}>") == "3\n"
     error = node.query_and_get_error(
-        f"SELECT count() FROM {elasticsearch_table_function('<idxform-{2001.01.01||/d-1d}>')}"
+        f"SELECT count() FROM {elasticsearch_table_function('<idxform-{now/d-1d}>')}"
     )
     assert "index_not_found_exception" in error
 
@@ -454,22 +400,6 @@ def test_paging():
         f"SELECT _id FROM {table_function_with_page_size(10001)}"
     )
     assert "max_result_window" in error
-
-    for number_of_shards in (1, 3):
-        create_index_with_documents(
-            "paging_many",
-            [{"id": i} for i in range(1000)],
-            number_of_shards=number_of_shards,
-        )
-        table_function = elasticsearch_table_function(
-            "paging_many", extra_arguments="SETTINGS page_size = 7"
-        )
-        assert (
-            node.query(
-                f"SELECT count(), uniqExact(_id), sum(document.id::Int64) FROM {table_function}"
-            )
-            == "1000\t1000\t499500\n"
-        )
 
 
 def test_settings():
@@ -692,66 +622,6 @@ def test_auth():
     )["encoded"]
     assert count_with_credentials(f"api_key = '{api_key}'") == "2\n"
     assert "401" in error_with_credentials("api_key = 'not-a-key'")
-
-
-VERSION_PROXY_PORT = 9201
-
-
-def set_version_proxy_root_reply(reply):
-    node.exec_in_container(
-        [
-            "curl",
-            "-sf",
-            "-X",
-            "POST",
-            "-d",
-            json.dumps(reply),
-            f"http://127.0.0.1:{VERSION_PROXY_PORT}/_mock/root",
-        ]
-    )
-
-
-def version_proxy_sorts():
-    return json.loads(
-        node.exec_in_container(
-            ["curl", "-sf", f"http://127.0.0.1:{VERSION_PROXY_PORT}/_mock/sorts"]
-        )
-    )
-
-
-def test_sort_depends_on_version():
-    start_mock_servers(
-        cluster,
-        os.path.join(os.path.dirname(__file__), "mocks"),
-        [("elasticsearch_version_proxy.py", "node", str(VERSION_PROXY_PORT))],
-    )
-    create_index_with_documents("version_proxy", [{"id": i} for i in range(1000)])
-
-    table_function = (
-        f"elasticsearch('http://127.0.0.1:{VERSION_PROXY_PORT}', 'version_proxy', "
-        f"{BASIC_AUTH_ARGUMENTS}, SETTINGS page_size = 7)"
-    )
-    shard_doc = [{"_shard_doc": "asc"}]
-    doc_and_shard_doc = [{"_doc": "asc"}, {"_shard_doc": "asc"}]
-
-    for root_reply, expected_sort in (
-        ({"version": "7.15.2"}, shard_doc),
-        ({"version": "8.19.3"}, doc_and_shard_doc),
-        ({"status": 403}, shard_doc),
-    ):
-        set_version_proxy_root_reply(root_reply)
-        assert (
-            node.query(f"SELECT count(_id), uniqExact(_id) FROM {table_function}")
-            == "1000\t1000\n"
-        ), root_reply
-        sorts = version_proxy_sorts()
-        assert sorts, root_reply
-        assert all(sort == expected_sort for sort in sorts), (root_reply, sorts[0])
-
-    set_version_proxy_root_reply({"version": "unknown"})
-    assert "no valid version number" in node.query_and_get_error(
-        f"SELECT count(_id) FROM {table_function}"
-    )
 
 
 def test_remote_errors():

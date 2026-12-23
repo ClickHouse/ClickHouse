@@ -1,9 +1,7 @@
 #include <base/types.h>
-#include <Formats/FormatSettings.h>
 
 #include <IO/ReadBufferFromMemory.h>
 #include <IO/ReadHelpers.h>
-#include <DataTypes/Serializations/ISerialization.h>
 
 #include <DataTypes/IDataType.h>
 #include <DataTypes/DataTypeFactory.h>
@@ -22,7 +20,7 @@
 
 using namespace DB;
 
-static ContextMutablePtr context;
+ContextMutablePtr context;
 extern "C" int LLVMFuzzerInitialize(int *, char ***);
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size);
 
@@ -45,15 +43,12 @@ extern "C" int LLVMFuzzerInitialize(int *, char ***)
 ///   [1]    flags: bit 0 = native_format, bit 1 = use_specialized_prefixes,
 ///          bit 2 = read as a `Wide` part with uniform marks (the single-dictionary path)
 ///   [2..9] number of rows to read (uint64_t little-endian, capped at 65536)
-namespace
-{
 struct AuxiliaryRandomData
 {
     uint8_t type_selector;
     uint8_t native_format;
     uint64_t rows;
 };
-}
 
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size)
 {
@@ -75,11 +70,11 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size)
 
         DataTypePtr inner_type;
         if (aux->type_selector % 2 == 0)
-            inner_type = DB::make_intrusive<DataTypeString>();
+            inner_type = std::make_shared<DataTypeString>();
         else
-            inner_type = DB::make_intrusive<DataTypeNullable>(DB::make_intrusive<DataTypeUInt64>());
+            inner_type = std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt64>());
 
-        auto lc_type = DB::make_intrusive<DataTypeLowCardinality>(inner_type);
+        auto lc_type = std::make_shared<DataTypeLowCardinality>(inner_type);
         auto serialization = lc_type->getDefaultSerialization();
 
         size -= sizeof(AuxiliaryRandomData);

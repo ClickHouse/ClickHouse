@@ -8,6 +8,7 @@
 #include <DataTypes/DataTypeDateTime.h>
 #include <DataTypes/DataTypeEnum.h>
 #include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeMapHelpers.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/NestedUtils.h>
@@ -90,16 +91,17 @@ const NamesAndTypesList & IMergeTreeIndex::getColumnsWithTypesRequiredForIndexCa
     return index.expression->getRequiredColumnsWithTypes();
 }
 
-IsShadowingColumn IMergeTreeIndex::getMapSubcolumnShadowingCheck() const
+NameSet IMergeTreeIndex::getColumnsShadowingMapSubcolumns() const
 {
+    NameSet result;
     /// Subcolumn names are flat, so a Tuple element or a typed JSON path can claim `<map>.key_<k>`
     /// just as a top-level column can, and a predicate on that name reads the claimant. A genuine Map
-    /// key subcolumn is generated per key on demand, so it is not a regular subcolumn and stays parseable.
-    return [metadata = metadata_snapshot](const String & column_name)
-    {
-        auto options = GetColumnsOptions(GetColumnsOptions::All).withRegularSubcolumns();
-        return metadata->getColumns().tryGetColumn(options, column_name).has_value();
-    };
+    /// key subcolumn is generated per key on demand, so it is absent here and stays parseable.
+    auto options = GetColumnsOptions(GetColumnsOptions::All).withSubcolumns();
+    for (const auto & column : metadata_snapshot->getColumns().get(options))
+        if (looksLikeMapSubcolumnName(column.name))
+            result.insert(column.name);
+    return result;
 }
 
 IsShadowingJSONSubcolumn IMergeTreeIndex::getJSONSubcolumnShadowingCheck() const
@@ -126,6 +128,9 @@ IsShadowingJSONSubcolumn IMergeTreeIndex::getJSONSubcolumnShadowingCheck() const
         return false;
     };
 }
+
+namespace
+{
 
 /// Is a granule written with @from decoded identically when read back as @to?
 ///
@@ -209,9 +214,6 @@ bool isRepresentationPreservingConversion(const IDataType * from, const IDataTyp
         return false;
     }
 }
-
-namespace
-{
 
 /// Do two types that IDataType::equals() reports as equal still mean different things?
 ///
@@ -313,15 +315,8 @@ bool isSerializationDefinedSubcolumn(
     if (metadata_columns.tryGet(column))
         return false;
 
-    /// When the metadata resolves the name as a subcolumn, only the split through that parent counts: `a.x.y`
-    /// next to a column `a.x` is a subcolumn of `a.x`, and a serialization of `a` that also defines `x.y`
-    /// must not answer for it.
-    auto column_in_table = metadata_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, column);
-    const bool resolved_in_table = column_in_table && column_in_table->isSubcolumn();
-
     for (const auto & [name_in_storage, subcolumn_name] : Nested::getAllColumnAndSubcolumnPairs(column))
-        if ((!resolved_in_table || name_in_storage == column_in_table->getNameInStorage())
-            && hasSerializationDefinedSubcolumns(
+        if (hasSerializationDefinedSubcolumns(
                 metadata_columns, part_columns, String(name_in_storage), String(subcolumn_name)))
             return true;
 
@@ -340,8 +335,6 @@ const MergeTreeDataPartChecksums & getChecksums(const IMergeTreeDataPart & part)
 const MergeTreeDataPartChecksums & getChecksums(const IMergeTreeDataPartInfoForReader & part) { return part.getChecksums(); }
 const IDataPartStorage & getStorage(const IMergeTreeDataPart & part) { return part.getDataPartStorage(); }
 const IDataPartStorage & getStorage(const IMergeTreeDataPartInfoForReader & part) { return *part.getDataPartStorage(); }
-const SecondaryIndexColumnTypes & getSecondaryIndexColumnTypes(const IMergeTreeDataPart & part) { return part.getSecondaryIndexColumnTypes(); }
-const SecondaryIndexColumnTypes & getSecondaryIndexColumnTypes(const IMergeTreeDataPartInfoForReader & part) { return part.getSecondaryIndexColumnTypes(); }
 
 template <typename Part>
 bool isPartTypeCompatibleImpl(const IMergeTreeIndex & skip_index, const Part & part)
@@ -352,29 +345,7 @@ bool isPartTypeCompatibleImpl(const IMergeTreeIndex & skip_index, const Part & p
 
     for (const auto & [column, metadata_type] : skip_index.getColumnsWithTypesRequiredForIndexCalc())
     {
-        /// A name is resolved with the identity that the metadata gives it: a column in its own right is held
-        /// by the part only under that exact name, and a subcolumn only by the same subcolumn of the same
-        /// parent. For a column `a.size0` next to an `Array` column `a` (created by `CREATE TABLE` or added
-        /// by an older version), a granule written over the sizes of `a` in a part that does not hold the
-        /// column must not be taken for a granule of the column, and for a column `a.x` next to a `JSON`
-        /// column `a`, a granule over the path `x.y` of `a` must not be taken for one of the subcolumn `a.x.y`.
-        auto part_column = part.tryGetColumnForTable(column, metadata_columns);
-
-        /// When the granules were built against a type that differs from the part's own column (an
-        /// index materialized over a not-yet-materialized type hint), the part records that type. It
-        /// is authoritative for decodability: the granules are readable iff it equals the current type.
-        /// It certifies only the type, not which storage column supplied the values, so it is consulted
-        /// after the name has been resolved through the parent that the metadata gives it: after
-        /// `ADD COLUMN `j.a`` next to a `JSON` column `j`, a granule built over the path `a` of `j`
-        /// is not a granule of the new column, even if the recorded type matches.
-        if (auto built_type = getSecondaryIndexColumnTypes(part).tryGetBuiltType(skip_index.index.name, column))
-        {
-            if (!part_column && !isSerializationDefinedSubcolumn(metadata_columns, part_columns, column))
-                return false;
-            if (*built_type == metadata_type->getName())
-                continue;
-            return false;
-        }
+        auto part_column = part.tryGetColumn(column);
 
         /// The column is in the metadata but not in this part's column list, so there is no
         /// part-side type to compare against. That does NOT mean the part holds no granule: a part
@@ -520,7 +491,7 @@ MergeTreeIndexSubstreams IMergeTreeIndex::getAllSubstreamsInPart(
     /// reports nothing once a required system column is invalidated, while a file left on disk
     /// still has to be skipped/stripped here. Probes `getPotentialSubstreams`, not `getSubstreams`:
     /// a part may hold a substream that the current definition does not write (the legacy minmax
-    /// `.idx`, the text index `.pos` and `.dl` after the index was redefined without `support_phrase_search` or `scoring`).
+    /// `.idx`, the text index `.pos` after the index was redefined without `support_phrase_search`).
     MergeTreeIndexSubstreams substreams;
     for (const auto & substream : getPotentialSubstreams())
         if (indexFileExistsInChecksums(checksums, relative_path_prefix + substream.suffix, substream.extension, storage))
@@ -529,7 +500,7 @@ MergeTreeIndexSubstreams IMergeTreeIndex::getAllSubstreamsInPart(
     return substreams;
 }
 
-void IMergeTreeIndexGranule::serializeBinaryWithMultipleStreams(MergeTreeIndexOutputStreams & streams, const MergeTreeIndexSerializationState &) const
+void IMergeTreeIndexGranule::serializeBinaryWithMultipleStreams(MergeTreeIndexOutputStreams & streams) const
 {
     auto * stream = streams.at(MergeTreeIndexSubstream::Type::Regular);
     serializeBinary(stream->compressed_hashing);
@@ -614,11 +585,11 @@ MergeTreeIndices MergeTreeIndexFactory::getMany(StorageMetadataPtr metadata_snap
     return result;
 }
 
-void MergeTreeIndexFactory::validate(const IndexDescription & index, bool is_stored_definition, const MergeTreeSettings & settings) const
+void MergeTreeIndexFactory::validate(const IndexDescription & index, bool attach, const MergeTreeSettings & settings) const
 {
     /// Do not allow constant and non-deterministic expressions.
-    /// Do not throw on a stored definition for compatibility.
-    if (!is_stored_definition)
+    /// Do not throw on attach for compatibility.
+    if (!attach)
     {
         if (index.expression->hasArrayJoin())
             throw Exception(ErrorCodes::INCORRECT_QUERY, "Secondary index '{}' cannot contain array joins", index.name);
@@ -656,7 +627,7 @@ void MergeTreeIndexFactory::validate(const IndexDescription & index, bool is_sto
             );
     }
 
-    it->second(index, is_stored_definition, settings);
+    it->second(index, attach, settings);
 }
 
 MergeTreeIndexFactory::MergeTreeIndexFactory()

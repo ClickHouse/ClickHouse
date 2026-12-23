@@ -9,6 +9,7 @@
 #include <Interpreters/Context.h>
 #include <Processors/Executors/PullingPipelineExecutor.h>
 #include <Formats/FormatFactory.h>
+#include <Processors/Formats/Impl/CHColumnToArrowColumn.h>
 
 
 namespace DB
@@ -36,14 +37,22 @@ PollSession::PollSession(
     try
     {
         executor.emplace(block_io.pipeline);
-        auto schema_res = flightSchema(executor->getHeader(), query_context, schema_modifier);
-        if (!schema_res.ok())
-            throw Exception(ErrorCodes::UNKNOWN_EXCEPTION, "Failed to convert Arrow schema: {}", schema_res.status().ToString());
-        schema = std::move(schema_res).ValueUnsafe();
+        schema = CHColumnToArrowColumn::calculateArrowSchema(
+            executor->getHeader().getColumnsWithTypeAndName(),
+            "Arrow",
+            nullptr,
+            arrowConversionSettings(query_context));
+
+        if (schema_modifier)
+        {
+            auto result = schema_modifier(schema);
+            if (!result.ok())
+                throw Exception(ErrorCodes::UNKNOWN_EXCEPTION, "Failed to convert Arrow schema: {} (schema: {})", result.status().ToString(), schema->ToString());
+            schema = result.ValueUnsafe();
+        }
     }
     catch (...)
     {
-        executor.reset();
         try { block_io.onException(); }
         catch (...) { tryLogCurrentException("PollSession: block_io.onException() failed during constructor rollback"); }
         throw;
@@ -56,7 +65,7 @@ ContextPtr PollSession::queryContext() { return query_context; }
 
 ThreadGroupPtr PollSession::getThreadGroup() const { return thread_group; }
 
-const String & PollSession::getSchema() const { return schema; }
+std::shared_ptr<arrow::Schema> PollSession::getSchema() const { return schema; }
 
 bool PollSession::getNextBlock(Block & block)
 {
@@ -68,23 +77,11 @@ bool PollSession::getNextBlock(Block & block)
     return true;
 }
 
-void PollSession::onFinish()
-{
-    executor.reset();
-    block_io.onFinish();
-}
+void PollSession::onFinish() { block_io.onFinish(); }
 
-void PollSession::onException()
-{
-    executor.reset();
-    block_io.onException();
-}
+void PollSession::onException() { block_io.onException(); }
 
-void PollSession::onCancelOrConnectionLoss()
-{
-    executor.reset();
-    block_io.onCancelOrConnectionLoss();
-}
+void PollSession::onCancelOrConnectionLoss() { block_io.onCancelOrConnectionLoss(); }
 
 }
 }

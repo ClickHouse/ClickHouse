@@ -13,11 +13,9 @@
 #include <Interpreters/TransactionsInfoLog.h>
 #include <Storages/MergeTree/IMergeTreeDataPart.h>
 #include <Storages/MergeTree/MergeTreeData.h>
-#include <Storages/MergeTree/retryTransientStoreError.h>
 #if CLICKHOUSE_CLOUD
 #include <Storages/StorageSharedMergeTree.h>
 #endif
-#include <Common/CurrentThread.h>
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
 #include <Common/ThreadPool.h>
@@ -49,7 +47,6 @@ namespace ErrorCodes
 namespace FailPoints
 {
     extern const char transaction_after_commit_pause[];
-    extern const char transaction_pause_before_mutation_csn_store[];
     extern const char transaction_rollback_pause_after_mark[];
     extern const char transaction_rollback_reset_removal_tid_fail[];
 }
@@ -89,43 +86,17 @@ MergeTreeTransaction::State MergeTreeTransaction::getState() const
     return COMMITTED;
 }
 
-/// KILL QUERY and shutdown have no notifier, so poll for them.
-MergeTreeTransaction::StateWaitResult
-MergeTreeTransaction::waitStateChange(CSN current_state_csn) const
+/// Blocks until `csn` leaves `current_state_csn`. Every writer that changes `csn`
+/// must call `csn.notify_all`, otherwise `csn.wait` here is not guaranteed to wake.
+bool MergeTreeTransaction::waitStateChange(CSN current_state_csn) const
 {
-    static constexpr auto poll_interval = std::chrono::milliseconds(100);
-    const auto & manager = TransactionManager::instance();
-    const auto state_changed_or_shutting_down
-        = [&] { return csn.load() != current_state_csn || manager.isShuttingDown(); };
-
-    while (true)
+    CSN current_value = current_state_csn;
+    while (current_value == current_state_csn && !TransactionManager::instance().isShuttingDown())
     {
-        {
-            std::unique_lock lock{state_change_mutex};
-            state_change_cv.wait_for(lock, poll_interval, state_changed_or_shutting_down);
-        }
-        if (csn.load() != current_state_csn)
-            return StateWaitResult::Changed;
-        if (manager.isShuttingDown())
-            return StateWaitResult::ShuttingDown;
-        if (CurrentThread::isInitialized() && CurrentThread::get().isQueryCanceled())
-            return StateWaitResult::QueryCancelled;
+        csn.wait(current_value);
+        current_value = csn.load();
     }
-}
-
-MergeTreeTransaction::StateWaitResult MergeTreeTransaction::waitForCommitOutcome() const
-{
-    auto result = waitStateChange(Tx::CommittingCSN);
-    if (result == StateWaitResult::Changed && csn.load() == Tx::UnknownCSN)
-        result = waitStateChange(Tx::UnknownCSN);
-    return result;
-}
-
-void MergeTreeTransaction::notifyStateChange() const
-{
-    /// Under the mutex, so a waiter cannot miss the notify.
-    std::lock_guard lock{state_change_mutex};
-    state_change_cv.notify_all();
+    return current_value != current_state_csn;
 }
 
 void MergeTreeTransaction::checkIsNotCancelled() const
@@ -216,28 +187,23 @@ void NonTransactionalRemovalLocks::store()
 
 void MergeTreeTransaction::removeOldPart(
     const StoragePtr & storage, const DataPartPtr & part_to_remove, MergeTreeTransaction * txn,
-    LockKind kind, NonTransactionalRemovalLocks * removal_locks)
+    LockKind kind, NonTransactionalRemovalLocks & removal_locks)
 {
-    TransactionInfoContext transaction_context{storage->getStorageID(), part_to_remove->name};
-
     if (txn)
     {
         /// Lock part for removal and write current TID into version metadata file.
         /// If server crash just after committing transactions
         /// we will find this TID in version metadata and will finally remove part.
+        TransactionInfoContext transaction_context{storage->getStorageID(), part_to_remove->name};
         txn->removeOldPart(storage, part_to_remove, transaction_context, kind);
         return;
     }
-
-    if (removal_locks)
-        removal_locks->lock(storage, /*covering_part=*/ nullptr, {part_to_remove}, kind);
-    else
-        part_to_remove->version->setAndStoreNonTransactionalRemovalTID(kind, transaction_context);
+    removal_locks.lock(storage, /*covering_part=*/ nullptr, {part_to_remove}, kind);
 }
 
 void MergeTreeTransaction::addNewPartAndRemoveCovered(
     const StoragePtr & storage, const DataPartPtr & new_part, const DataPartsVector & covered_parts,
-    MergeTreeTransaction * txn, LockKind kind, NonTransactionalRemovalLocks * removal_locks)
+    MergeTreeTransaction * txn, LockKind kind, NonTransactionalRemovalLocks & removal_locks)
 {
     TransactionID tid = txn ? txn->tid : Tx::NonTransactionalTID;
     TransactionInfoContext transaction_context{storage->getStorageID(), new_part->name};
@@ -268,23 +234,7 @@ void MergeTreeTransaction::addNewPartAndRemoveCovered(
     }
     else
     {
-        /// Under `leader_election` a follower part refresh (`loadNewlyAppearedParts`, committed with
-        /// `is_refresh`) reaches this path when the leader merged parts. The removal TID is still set
-        /// in memory, so that the covered parts can be removed once this node takes over, but it is
-        /// not persisted: `VersionMetadataOnDisk::storeInfoUnlocked` does not write non-transactional
-        /// version metadata unless `mayMutateSharedStorage`, the leader owns the on-disk metadata.
-        if (removal_locks)
-        {
-            removal_locks->lock(storage, new_part, covered_parts, kind);
-        }
-        else
-        {
-            for (const auto & covered : covered_parts)
-            {
-                transaction_context.part_name = covered->name;
-                covered->version->setAndStoreNonTransactionalRemovalTID(kind, transaction_context);
-            }
-        }
+        removal_locks.lock(storage, new_part, covered_parts, kind);
     }
 }
 
@@ -325,15 +275,6 @@ void MergeTreeTransaction::removeOldPart(
                 storages.insert(storage);
                 removing_parts.push_back({storage, part_to_remove, kind, held_lock_fingerprint});
             });
-            return;
-        }
-
-        /// Already locked and registered by this transaction: a caller may register a part ahead of the commit that
-        /// removes it
-        if (part_to_remove->version->getRemovalTIDLockHash() == tid.getHash())
-        {
-            chassert(std::ranges::any_of(removing_parts, [&](const LockedPart & locked) { return locked.part == part_to_remove; }),
-                fmt::format("Part {} is locked for removal by {}, which has not registered it", part_to_remove->name, tid));
             return;
         }
 
@@ -507,14 +448,14 @@ scope_guard MergeTreeTransaction::beforeCommit()
         }
     }
 
-    notifyStateChange();
+    csn.notify_all(); /// Wake `waitStateChange`.
 
     /// We should set CSN back to Unknown if we will fail to commit transaction for some reason (connection loss, etc)
     return [this]()
     {
         CSN expected_value = Tx::CommittingCSN;
         if (csn.compare_exchange_strong(expected_value, Tx::UnknownCSN))
-            notifyStateChange();
+            csn.notify_all();
     };
 }
 
@@ -527,8 +468,6 @@ void MergeTreeTransaction::afterCommit(CSN assigned_csn) noexcept
 {
     auto blocker = CannotAllocateThreadFaultInjector::blockFaultInjections();
     LockMemoryExceptionInThread memory_tracker_lock(VariableContext::Global);
-    /// The metadata writes below retry a transient storage error: no caller is left to report it to.
-    TransientStoreRetryScope retry_scope;
     /// A cancelled query or merge must not interrupt this: an escaping exception terminates the server.
     ThreadStatus::QueryCancellationBlocker cancellation_blocker;
 
@@ -570,9 +509,6 @@ void MergeTreeTransaction::afterCommit(CSN assigned_csn) noexcept
         removed.part->version->setAndStoreRemovalCSN(assigned_csn);
     }
 
-    /// Test-only pause point: lets `KILL MUTATION` erase a committed mutation before its CSN is stored.
-    FailPointInjection::pauseFailPoint(FailPoints::transaction_pause_before_mutation_csn_store);
-
     for (const auto & storage_and_mutation : committed_mutations)
         storage_and_mutation.first->setMutationCSN(storage_and_mutation.second, assigned_csn);
 
@@ -593,15 +529,15 @@ void MergeTreeTransaction::afterCommit(CSN assigned_csn) noexcept
     /// Flip the atomic last so that `waitStateChange` only wakes up after all metadata is durable.
     [[maybe_unused]] CSN prev_value = csn.exchange(assigned_csn);
     chassert(prev_value == Tx::CommittingCSN);
-    notifyStateChange();
+    /// `std::atomic::wait` requires a matching `notify`; a bare store does not wake a waiter
+    /// (works on the Linux libc++ global-table fallback by luck, but hangs on the native wait used for 8-byte atomics on macOS).
+    csn.notify_all();
 }
 
 MergeTreeTransaction::RollbackResult MergeTreeTransaction::rollback() noexcept
 {
     auto blocker = CannotAllocateThreadFaultInjector::blockFaultInjections();
     LockMemoryExceptionInThread memory_tracker_lock(VariableContext::Global);
-    /// The metadata writes below retry a transient storage error: no caller is left to report it to.
-    TransientStoreRetryScope retry_scope;
     /// A cancelled query or merge must not interrupt this: an escaping exception terminates the server.
     ThreadStatus::QueryCancellationBlocker cancellation_blocker;
     /// Exclusive like `beforeCommit`: a background merge holds the gate across both its commit `multi`
@@ -617,7 +553,8 @@ MergeTreeTransaction::RollbackResult MergeTreeTransaction::rollback() noexcept
     if (!need_rollback)
         return RollbackResult::NotNeeded;
 
-    notifyStateChange();
+    /// Wake any `waitStateChange` waiter (see the `notify` note in `afterCommit`).
+    csn.notify_all();
 
     /// The transaction reads as rolled back, but no removal stamp is cleared yet.
     FailPointInjection::pauseFailPoint(FailPoints::transaction_rollback_pause_after_mark);
@@ -660,21 +597,6 @@ MergeTreeTransaction::RollbackResult MergeTreeTransaction::rollback() noexcept
 
     /// Discard changes in active parts set
     /// Remove parts that were created, restore parts that were removed (except parts that were created by this transaction too)
-
-    /// Before the parts read as rolled back: a UNIQUE KEY INSERT is refused while a part of its partition has no
-    /// creation csn, so its retry finds the entries already gone.
-    for (const auto & part : parts_to_remove)
-    {
-        try
-        {
-            const_cast<MergeTreeData &>(part->storage).dropDeduplicationOfRolledBackPart(*part);
-        }
-        catch (...)
-        {
-            tryLogCurrentException(part->version->getLogger(),
-                fmt::format("Failed to drop the deduplication entries of part {} during rollback", part->name));
-        }
-    }
 
     /// Any best-effort Keeper failure below sets `any_failed`; the caller invalidates the TID once
     /// so peers' `isTIDInvalid` can detect the rolled-back part without waiting for restart.

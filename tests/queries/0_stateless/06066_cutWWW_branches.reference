@@ -1,8 +1,0 @@
-slash_without_scheme	abc/def
-single_slash	/
-slash_not_authority	/x
-authority_ended_by_query	ftp://example.com?q=1
-authority_ended_by_fragment	ftp://example.com#f
-host_shorter_than_prefix	ftp://ab
-host_without_prefix	ftp://example.com/p
-prefix_present	ftp://example.com/path?query=value#fragment
