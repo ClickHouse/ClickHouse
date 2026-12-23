@@ -65,6 +65,7 @@
 namespace ProfileEvents
 {
     extern const Event TextIndexReadDictionaryBlocks;
+    extern const Event TextIndexDictionaryBytesRead;
     extern const Event TextIndexPatternScanSkippedByCost;
     extern const Event TextIndexReadSparseIndexBlocks;
     extern const Event TextIndexReadGranulesMicroseconds;
@@ -336,25 +337,39 @@ static void readVarUInts(ReadBuffer & istr, size_t count, Container & values)
         readVarUInt(values[i], istr);
 }
 
-/// A segment holds distinct row ids of its closed row range and no more row ids than the token has.
-static UInt64 getMaxSegmentCardinality(const TokenPostingsInfo & info, size_t segment_idx)
+/// Row ids are offsets of rows in the part. The row ranges of a token strictly increase (see `deserializeTokenInfo`),
+/// and the readers keep every row id inside the range of its segment, so the last range bounds all row ids of the token.
+static void checkTokenRowsInPart(const TokenPostingsInfo & info, size_t part_rows)
 {
-    const auto & range = info.ranges[segment_idx];
+    if (!info.ranges.empty() && info.ranges.back().end >= part_rows)
+    {
+        throw Exception(ErrorCodes::CORRUPTED_DATA,
+            "Corrupted data in text index: posting list ends at row id {} while the part has {} rows",
+            info.ranges.back().end, part_rows);
+    }
+}
+
+UInt64 TokenPostingsInfo::getMaxSegmentCardinality(size_t segment_idx) const
+{
+    /// `deserializeTokenInfo` checked that the range is not inverted.
+    const auto & range = ranges[segment_idx];
     chassert(range.begin <= range.end);
-    return std::min<UInt64>(info.cardinality, range.end - range.begin + 1);
+    return std::min<UInt64>(cardinality, range.end - range.begin + 1);
 }
 
 /// The row range of a segment is written as its first and its last row id, so a decoded segment must start and end at them.
-/// The order of the row ids inside the segment is verified only for raw postings (see `checkRawRowIdsOrder`).
-static void checkSegmentRowRange(const TokenPostingsInfo & info, size_t segment_idx, UInt64 cardinality, UInt64 first_row_id, UInt64 last_row_id)
+/// Together with the order of the row ids, which the decoders verify, this keeps every row id inside the range.
+/// The count matters for the lazy cursor, which takes it from the segment header, while the eager readers count the distinct
+/// row ids they decode.
+void TokenPostingsInfo::checkSegmentRowRange(size_t segment_idx, UInt64 segment_cardinality, UInt64 first_row_id, UInt64 last_row_id) const
 {
-    const auto & range = info.ranges[segment_idx];
+    const auto & range = ranges[segment_idx];
 
-    if (cardinality == 0 || first_row_id != range.begin || last_row_id != range.end)
+    if (segment_cardinality == 0 || first_row_id != range.begin || last_row_id != range.end || segment_cardinality > getMaxSegmentCardinality(segment_idx))
     {
         throw Exception(ErrorCodes::CORRUPTED_DATA,
             "Corrupted data in text index: posting list segment {} has {} row ids from {} to {} while its row range is [{}, {}]",
-            segment_idx, cardinality, first_row_id, last_row_id, range.begin, range.end);
+            segment_idx, segment_cardinality, first_row_id, last_row_id, range.begin, range.end);
     }
 }
 
@@ -443,10 +458,10 @@ PostingListPtr PostingsSerialization::deserializeToBitmap(ReadBuffer & istr, con
     }
     else
     {
-        resolveCodec(info.header).decode(istr, getMaxSegmentCardinality(info, segment_idx), *postings, postings_scoring, raw_data_buffer);
+        resolveCodec(info.header).decode(istr, info.getMaxSegmentCardinality(segment_idx), *postings, postings_scoring, raw_data_buffer);
     }
 
-    checkSegmentRowRange(info, segment_idx, postings->cardinality(), postings->minimum(), postings->maximum());
+    info.checkSegmentRowRange(segment_idx, postings->cardinality(), postings->minimum(), postings->maximum());
     return postings;
 }
 
@@ -463,7 +478,7 @@ void PostingsSerialization::deserializeToArray(ReadBuffer & istr, const TokenPos
     else
     {
         const auto & codec = resolveCodec(info.header);
-        const UInt64 max_cardinality = getMaxSegmentCardinality(info, segment_idx);
+        const UInt64 max_cardinality = info.getMaxSegmentCardinality(segment_idx);
 
         if (weights && postings_scoring != TextIndexScoringKind::None)
         {
@@ -481,7 +496,7 @@ void PostingsSerialization::deserializeToArray(ReadBuffer & istr, const TokenPos
     }
 
     size_t cardinality = row_ids.size() - old_size;
-    checkSegmentRowRange(info, segment_idx, cardinality, cardinality ? row_ids[old_size] : 0, cardinality ? row_ids.back() : 0);
+    info.checkSegmentRowRange(segment_idx, cardinality, cardinality ? row_ids[old_size] : 0, cardinality ? row_ids.back() : 0);
 }
 
 
@@ -709,6 +724,15 @@ DictionaryBlockRanges blocksMatchingTokenKeyRanges(
     }
 
     return merged_ranges;
+}
+
+/// Compressed bytes of a dictionary block. Each dictionary block starts a new compressed block, so a block
+/// ends where the next one starts, and the last block ends at the end of the dictionary file.
+UInt64 getDictionaryBlockBytes(const DictionarySparseIndex & sparse_index, size_t block_idx, size_t dictionary_file_size)
+{
+    UInt64 begin_offset = sparse_index.getOffsetInFile(block_idx);
+    UInt64 end_offset = block_idx + 1 < sparse_index.size() ? sparse_index.getOffsetInFile(block_idx + 1) : dictionary_file_size;
+    return end_offset > begin_offset ? end_offset - begin_offset : 0;
 }
 
 /// Below this many dictionary tokens and dictionary bytes the scan is cheap whatever the readable rows are,
@@ -1052,6 +1076,7 @@ void MergeTreeIndexGranuleText::analyzeDictionaryForTokens(
         auto * data_buffer = dictionary_stream.getDataBuffer();
 
         ProfileEvents::increment(ProfileEvents::TextIndexReadDictionaryBlocks);
+        ProfileEvents::increment(ProfileEvents::TextIndexDictionaryBytesRead, getDictionaryBlockBytes(sparse_index, block_idx, dictionary_stream.getFileSize()));
         auto tokens_column = TextIndexSerialization::deserializeTokens(*data_buffer).first;
         const auto & block_tokens = assert_cast<const ColumnString &>(*tokens_column);
         auto [matched_indices, missing_tokens] = matchTokens(block_tokens, std::move(needed_tokens));
@@ -1070,6 +1095,9 @@ void MergeTreeIndexGranuleText::analyzeDictionaryForTokens(
 
         for (size_t i = 0; i < matched_indices.size(); ++i)
         {
+            /// Checked before caching, so the token infos from the cache need no check.
+            checkTokenRowsInPart(*infos[i], state.part_info.getRowCount());
+
             String token(block_tokens.getDataAt(matched_indices[i]));
             auto token_hash = TextIndexTokensCache::hash(index_id_for_caches, token);
             tokens_cache->set(token_hash, infos[i]);
@@ -1172,6 +1200,7 @@ void MergeTreeIndexGranuleText::analyzeDictionaryForPatterns(
             auto * data_buffer = dictionary_stream.getDataBuffer();
 
             ProfileEvents::increment(ProfileEvents::TextIndexReadDictionaryBlocks);
+            ProfileEvents::increment(ProfileEvents::TextIndexDictionaryBytesRead, getDictionaryBlockBytes(sparse_index, block_idx, dictionary_stream.getFileSize()));
             auto tokens_column = TextIndexSerialization::deserializeTokens(*data_buffer, scan_budget.max_decoded_bytes - decoded_bytes).first;
             if (!tokens_column)
             {
@@ -1254,6 +1283,8 @@ void MergeTreeIndexGranuleText::analyzeDictionaryForPatterns(
 
             for (size_t i = 0; i < matched_indices.size(); ++i)
             {
+                checkTokenRowsInPart(*infos[i], state.part_info.getRowCount());
+
                 String token(block_tokens.getDataAt(matched_indices[i]));
                 postings_to_read += !(infos[i]->header & PostingsSerialization::Flags::EmbeddedPostings);
                 analyzer->addTokenInfo(token, infos[i]);
@@ -1344,7 +1375,11 @@ PostingListPtr MergeTreeIndexGranuleText::readPostingsBlock(
 
     auto hash = TextIndexPostingsCache::hash(index_id_for_caches, token_info.offsets[block_idx], static_cast<UInt8>(TextIndexPostingsCacheKind::Roaring));
     auto cell = condition_text.postingsCache()->getOrSet(hash, load_postings);
-    return std::get<PostingListPtr>(cell->value);
+    auto postings = std::get<PostingListPtr>(cell->value);
+
+    /// `deserializeToBitmap` checked the segment against the range of the token that built it, maybe another one.
+    token_info.checkSegmentRowRange(block_idx, postings->cardinality(), postings->minimum(), postings->maximum());
+    return postings;
 }
 
 void MergeTreeIndexGranuleText::analyzePostings(PostingsSerialization & postings_serialization, MergeTreeIndexDeserializationState & state)
@@ -2950,7 +2985,7 @@ void MergeTreeIndexAggregatorText::addDocumentsFromMap(ColumnPtr column, size_t 
     /// buffer must be padded: PaddedPODArray is, std::string is not.
     PaddedPODArray<UInt8> token;
     /// Keys already seen in this row; drives `is_duplicate`. See ITokenizer.h.
-    absl::flat_hash_set<std::string_view> keys_in_row;
+    AbslFlatHashSet<std::string_view> keys_in_row;
 
     for (size_t i = start_row; i < start_row + rows_read; ++i)
     {

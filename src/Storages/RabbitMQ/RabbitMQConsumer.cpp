@@ -58,6 +58,8 @@ void RabbitMQConsumer::updateChannel()
     last_skipped_delivery_tag = 0;
     last_received_delivery_tag = 0;
     last_consumed_delivery_tag = 0;
+    rejected_delivery_tags.clear();
+    num_rejected_delivery_tags = 0;
     /// A delivery of the old channel can no longer be acked and the broker redelivers it.
     pending.reset();
 
@@ -129,7 +131,8 @@ bool RabbitMQConsumer::receive(UInt64 timeout_ms)
 
 bool RabbitMQConsumer::isPrefetchWindowUsedUp() const
 {
-    return !pending && state == State::OK && last_received_delivery_tag >= last_commited_delivery_tag + PREFETCH_COUNT;
+    return !pending && state == State::OK
+        && last_received_delivery_tag >= last_commited_delivery_tag + num_rejected_delivery_tags + PREFETCH_COUNT;
 }
 
 bool RabbitMQConsumer::hasPendingMessages()
@@ -185,6 +188,33 @@ ReadBufferPtr RabbitMQConsumer::consume()
     return std::make_shared<ReadBufferFromMemory>(current.message);
 }
 
+void RabbitMQConsumer::rejectDelivery(UInt64 delivery_tag, bool requeue)
+{
+    /// Deliveries are rejected in the order of their tags. One that is settled already is not counted again.
+    if (delivery_tag > last_commited_delivery_tag
+        && (rejected_delivery_tags.empty() || delivery_tag > rejected_delivery_tags.back().second))
+    {
+        if (!rejected_delivery_tags.empty() && rejected_delivery_tags.back().second + 1 == delivery_tag)
+            rejected_delivery_tags.back().second = delivery_tag;
+        else
+            rejected_delivery_tags.emplace_back(delivery_tag, delivery_tag);
+        ++num_rejected_delivery_tags;
+    }
+    connection.get().reject(delivery_tag, requeue);
+}
+
+void RabbitMQConsumer::settleUpTo(UInt64 delivery_tag)
+{
+    last_commited_delivery_tag = delivery_tag;
+    while (!rejected_delivery_tags.empty() && rejected_delivery_tags.front().second <= delivery_tag)
+    {
+        num_rejected_delivery_tags -= rejected_delivery_tags.front().second - rejected_delivery_tags.front().first + 1;
+        rejected_delivery_tags.pop_front();
+    }
+    /// A delivery that is acknowledged or nacked with `multiple` is never one that was rejected.
+    chassert(rejected_delivery_tags.empty() || rejected_delivery_tags.front().first > delivery_tag);
+}
+
 bool RabbitMQConsumer::ackMessages(const CommitInfo & commit_info)
 {
     if (state != State::OK)
@@ -202,14 +232,19 @@ bool RabbitMQConsumer::ackMessages(const CommitInfo & commit_info)
         LOG_TEST(log, "Channel ID changed {} -> {}, will not ack messages", commit_info.channel_id, channel_id);
         return false;
     }
+    /// The broker closes the channel on an acknowledgement of a rejected delivery. The one right before the last range
+    /// of rejected deliveries is not rejected.
+    UInt64 last_consumed_to_ack = last_consumed_delivery_tag;
+    if (!rejected_delivery_tags.empty() && rejected_delivery_tags.back().second == last_consumed_to_ack)
+        last_consumed_to_ack = rejected_delivery_tags.back().first - 1;
     const UInt64 ack_delivery_tag = std::max(
-        commit_info.channel_id.empty() ? last_consumed_delivery_tag : commit_info.delivery_tag, last_skipped_delivery_tag);
+        commit_info.channel_id.empty() ? last_consumed_to_ack : commit_info.delivery_tag, last_skipped_delivery_tag);
 
     try
     {
         for (const auto & delivery_tag : commit_info.failed_delivery_tags)
         {
-            connection.get().reject(delivery_tag, /* requeue */ false);
+            rejectDelivery(delivery_tag, /* requeue */ false);
             LOG_TRACE(log, "Consumer rejected message with deliveryTag {} on channel {}", delivery_tag, channel_id);
         }
 
@@ -217,7 +252,7 @@ bool RabbitMQConsumer::ackMessages(const CommitInfo & commit_info)
         if (ack_delivery_tag > last_commited_delivery_tag)
         {
             connection.get().ack(ack_delivery_tag, /* multiple */ true);
-            last_commited_delivery_tag = ack_delivery_tag;
+            settleUpTo(ack_delivery_tag);
 
             LOG_TRACE(
                 log, "Consumer committed messages with deliveryTags up to {} on channel {}",
@@ -264,7 +299,7 @@ bool RabbitMQConsumer::nackMessages(const CommitInfo & commit_info, bool requeue
     {
         for (const auto & delivery_tag : commit_info.failed_delivery_tags)
         {
-            connection.get().reject(delivery_tag, requeue);
+            rejectDelivery(delivery_tag, requeue);
             LOG_TRACE(log, "Consumer did {} message with deliveryTag {} on channel {}", verb, delivery_tag, channel_id);
         }
 
@@ -278,7 +313,7 @@ bool RabbitMQConsumer::nackMessages(const CommitInfo & commit_info, bool requeue
 
         connection.get().nack(commit_info.delivery_tag, /* multiple */ true, requeue);
         /// Settled: a later commit must not acknowledge these tags again, which the broker refuses by closing the channel.
-        last_commited_delivery_tag = commit_info.delivery_tag;
+        settleUpTo(commit_info.delivery_tag);
     }
     catch (...) /// Ok: setError logs the exception
     {

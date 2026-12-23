@@ -366,7 +366,7 @@ VectorWithMemoryTracking<MutableColumnPtr> IColumnHelper<Derived, Parent>::scatt
     const auto counts = countColumnsSizeInSelector(num_columns, selector);
     for (size_t i = 0; i < num_columns; ++i)
     {
-        if (counts[i] > 1)
+        if (counts[i] != 0)
             columns[i]->reserve(counts[i]);
     }
 
@@ -1150,14 +1150,23 @@ template class IColumnHelper<ColumnBLOB, IColumn>;
 
 void intrusive_ptr_add_ref(const IColumn * c)
 {
-    BOOST_ASSERT(c != nullptr);
-    boost::sp_adl_block::intrusive_ptr_add_ref<IColumn, boost::thread_safe_counter>(c);
+    c->incrementRefCount();
+}
+
+namespace
+{
+
+NO_INLINE void deleteColumn(const IColumn * c) noexcept
+{
+    delete c;
+}
+
 }
 
 void intrusive_ptr_release(const IColumn * c)
 {
-    BOOST_ASSERT(c != nullptr);
-    boost::sp_adl_block::intrusive_ptr_release<IColumn, boost::thread_safe_counter>(c);
+    if (c->decrementRefCount())
+        deleteColumn(c);
 }
 
 ColumnPlanes IColumn::getPlanes() const
