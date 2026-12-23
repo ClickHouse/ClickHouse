@@ -6,6 +6,7 @@
 #include <Common/assert_cast.h>
 #include <Core/Field.h>
 #include <DataTypes/getLeastSupertype.h>
+#include <DataTypes/Utils.h>
 
 
 namespace DB
@@ -26,16 +27,13 @@ static bool containsAggregateStateColumn(const IColumn & column)
     return found;
 }
 
-static bool sameConstants(const IColumn & a, const IColumn & b)
+/// Not `Field` equality: it is true for `0.` and `-0.`, and for the values of other types in `Dynamic`, so one constant
+/// would replace the values of the other branches. `isSameValue` is false for aggregate states, so their constness is not
+/// saved: the aggregate function names can differ between `UNION` branches with the same state representation
+/// (e.g. `quantileState` and `quantilesState(0.9)`).
+static bool sameConstants(const ColumnWithTypeAndName & a, const ColumnWithTypeAndName & b)
 {
-    /// Aggregate-state values cannot be compared as `Field`: the comparison throws when the
-    /// aggregate function type names differ, and they may legitimately differ between `UNION`
-    /// branches when the functions have the same state representation (e.g. `quantileState`
-    /// and `quantilesState(0.9)`). Don't save constness for them.
-    if (containsAggregateStateColumn(assert_cast<const ColumnConst &>(a).getDataColumn()))
-        return false;
-
-    return assert_cast<const ColumnConst &>(a).getField() == assert_cast<const ColumnConst &>(b).getField();
+    return isSameValue(*a.column, *a.type, 0, *b.column, *b.type, 0);
 }
 
 ColumnsWithTypeAndName reconcileConstness(
@@ -59,13 +57,12 @@ ColumnsWithTypeAndName reconcileConstness(
             continue;
         }
 
-        const Field value = assert_cast<const ColumnConst &>(*common[col].column).getField();
         bool keep_const = true;
         for (size_t sibling = 0; sibling < num_siblings; ++sibling)
         {
             const auto * branch = lookup(sibling, col, common[col].name);
             if (!branch || !branch->column || !isColumnConst(*branch->column)
-                || assert_cast<const ColumnConst &>(*branch->column).getField() != value)
+                || !sameConstants(common[col], *branch))
             {
                 keep_const = false;
                 break;
@@ -114,7 +111,7 @@ ColumnWithTypeAndName getLeastSuperColumn(const VectorWithMemoryTracking<const C
             const ColumnWithTypeAndName & first = *columns[0];
             const ColumnWithTypeAndName & other = *columns[i];
 
-            if (!sameConstants(*first.column, *other.column))
+            if (!sameConstants(first, other))
             {
                 save_constness = false;
                 break;
