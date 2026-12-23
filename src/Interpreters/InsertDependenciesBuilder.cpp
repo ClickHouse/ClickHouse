@@ -2390,7 +2390,7 @@ void InsertDependenciesBuilder::logQueryView(StorageID view_id, std::exception_p
             element.written_bytes = profile_counters[ProfileEvents::InsertedBytes];
 
             if (settings[Setting::log_profile_events] != 0)
-                element.profile_counters = std::move(profile_counters);
+                element.profile_counters.emplace(profile_counters);
 
             element.status = event_status;
             element.exception_code = 0;

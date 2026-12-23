@@ -621,8 +621,9 @@ bool optimizeLazyMaterialization2(QueryPlan::Node & root, QueryPlan & query_plan
         return false;
 
     /// The row index is found by its name, so a column of the same name would be taken for it.
+    /// a numbered one is of lazy materialization over joins, which split this read already
     for (const auto * step : steps_to_update)
-        if (step->getOutputHeader()->has(global_row_index_name))
+        if (std::ranges::any_of(*step->getOutputHeader(), [](const auto & column) { return column.name.starts_with(global_row_index_name); }))
             return false;
 
     auto * merge_tree_reading_step = typeid_cast<ReadFromMergeTree *>(reading_step);

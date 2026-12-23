@@ -270,9 +270,8 @@ void PartLogElement::appendToBlock(MutableColumns & columns) const
 
     if (profile_counters)
     {
-        auto * column = columns[i].get();
+        ProfileEvents::dumpToMapColumn(*profile_counters, *columns[i]);
         ++i;
-        ProfileEvents::dumpToMapColumn(*profile_counters, column, true);
     }
     else
     {
@@ -345,7 +344,7 @@ bool PartLog::addNewPartsImpl(
                 element.exception = execution_status.message;
 
                 if (part_log_entry.profile_counters)
-                    element.profile_counters = *part_log_entry.profile_counters;
+                    element.profile_counters.emplace(*part_log_entry.profile_counters);
             });
         }
     }
