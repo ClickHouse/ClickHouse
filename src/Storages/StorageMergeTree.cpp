@@ -137,6 +137,7 @@ namespace FailPoints
     extern const char mt_move_partition_pause_before_commit[];
     extern const char mt_drop_partition_pause_after_merges_stopped[];
     extern const char mt_merge_selecting_task_pause_after_selection[];
+    extern const char mt_merge_selecting_task_pause_before_mutate_task[];
     extern const char mt_alter_readonly_throw_in_start_background_workers[];
     extern const char mt_alter_throw_after_mutation_registered[];
     extern const char mt_throw_after_mutation_commit[];
@@ -3733,6 +3734,7 @@ bool StorageMergeTree::scheduleDataProcessingJob(BackgroundJobsAssignee & assign
         /// which is equal or more fresh than commands themselves. In extremely rare case it can happen that we will have alter
         /// in between we took snapshot above and selected commands. That is why we take new snapshot here.
         const auto new_metadata_snapshot = getInMemoryMetadataPtr(getContext(), false);
+        FailPointInjection::pauseFailPoint(FailPoints::mt_merge_selecting_task_pause_before_mutate_task);
         auto task = std::make_shared<MutatePlainMergeTreeTask>(*this, new_metadata_snapshot, mutate_entry, shared_lock, common_assignee_trigger);
         return assignee.scheduleMergeMutateTask(task);
     }
@@ -3937,6 +3939,15 @@ UInt64 StorageMergeTree::getNextMutationVersion(UInt64 data_version, std::unique
     if (it == current_mutations_by_version.end())
         return 0;
     return it->first;
+}
+
+bool StorageMergeTree::areMutationsRegistered(const Strings & mutation_ids) const
+{
+    std::lock_guard lock(currently_processing_in_background_mutex);
+    return std::ranges::all_of(mutation_ids, [&](const String & mutation_id)
+    {
+        return current_mutations_by_version.contains(MergeTreeMutationEntry::parseFileName(mutation_id));
+    });
 }
 
 size_t StorageMergeTree::markFinishedMutations(UInt64 first_just_completed_version)
@@ -4680,6 +4691,11 @@ void StorageMergeTree::truncate(const ASTPtr &, const StorageMetadataPtr &, Cont
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "TRUNCATE is not supported under `leader_election`");
 
     assertNotReadonly();
+
+    /// A transaction removes the parts with no covering part to carry their delete bitmaps, so UNIQUE KEY refuses
+    /// TRUNCATE there.
+    if (hasUniqueKey())
+        throwIfInsideTransaction(query_context->getCurrentTransaction(), "TRUNCATE");
 
     {
         /// Asks to complete merges and does not allow them to start.

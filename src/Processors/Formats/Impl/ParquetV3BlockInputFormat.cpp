@@ -169,7 +169,7 @@ ParquetV3BlockInputFormat::ParquetV3BlockInputFormat(
     ParquetMetadataCachePtr metadata_cache_,
     const std::optional<RelativePathWithMetadata> & object_with_metadata_,
     bool is_remote_fs_)
-    : IInputFormat(header_, &buf)
+    : IInputFormat(std::move(header_), &buf)
     , format_settings(format_settings_)
     , read_options(convertReadOptions(format_settings))
     , parser_shared_resources(parser_shared_resources_)
@@ -494,6 +494,25 @@ void ParquetCachedStatisticsFilter::countSkippedFile(size_t num_pruned_row_group
     }
 }
 
+/// The rows that the reader reads: those of the row groups left after pruning by statistics, or with lazy materialization,
+/// the requested rows in them. Row groups and pages that are skipped only while reading (by Bloom filters, dictionaries,
+/// the page index or TopN) are included, so this is an upper bound.
+static size_t approxRowsToRead(const Parquet::Reader & reader)
+{
+    const bool lazy_materialization = reader.format_filter_info && reader.format_filter_info->rows_to_read;
+    size_t rows = 0;
+    for (const auto & row_group : reader.row_groups)
+    {
+        if (!row_group.need_to_process)
+            continue;
+        if (lazy_materialization)
+            rows += row_group.requested_rows_slice.second - row_group.requested_rows_slice.first;
+        else
+            rows += size_t(row_group.meta->num_rows);
+    }
+    return rows;
+}
+
 Chunk ParquetV3BlockInputFormat::read()
 {
     if (need_only_count)
@@ -564,10 +583,14 @@ Chunk ParquetV3BlockInputFormat::read()
             chunk.getChunkInfos().add(std::make_shared<ChunkInfoRowNumbers>(first_row));
 
         reported_count = true;
+        approx_total_rows_to_read = num_rows;
         return chunk;
     }
 
     initializeIfNeeded();
+    /// Not with min / max from statistics, which reads no rows.
+    if (!approx_total_rows_to_read && !min_max_from_statistics && !reader->reader.min_max_chunk.has_value())
+        approx_total_rows_to_read = approxRowsToRead(reader->reader);
     if (reader->reader.min_max_chunk.has_value())
     {
         Chunk chunk = std::move(*reader->reader.min_max_chunk);
@@ -735,6 +758,7 @@ void ParquetV3BlockInputFormat::resetParser()
     previous_block_missing_values.clear();
     previous_approx_rows_read_for_chunk = 0;
     approx_rows_and_bytes_read_after_last_chunk = {};
+    approx_total_rows_to_read.reset();
     IInputFormat::resetParser();
 }
 
@@ -849,6 +873,11 @@ Chunk ParquetFullyCachedInputFormat::read()
     return {};
 }
 
+std::optional<size_t> ParquetFullyCachedInputFormat::getApproxTotalRowsToRead() const
+{
+    return approxRowsToRead(reader);
+}
+
 std::optional<std::pair<VectorWithMemoryTracking<size_t>, size_t>> ParquetFullyCachedInputFormat::getMatchedBuckets() const
 {
     return getMatchedRowGroups(reader, /*top_k_skip_may_match=*/ false);
@@ -956,6 +985,16 @@ ParquetFileBucketInfo::ParquetFileBucketInfo(const RowGroupIndices & row_group_i
 ParquetFileBucketInfo::ParquetFileBucketInfo(UInt64 offset, UInt64 length)
     : byte_range(std::make_pair(offset, length))
 {
+}
+
+std::optional<size_t> ParquetFileBucketInfo::getNumRows() const
+{
+    if (!file_footer)
+        return std::nullopt;
+    size_t rows = 0;
+    for (size_t row_group : row_group_ids)
+        rows += size_t(file_footer->metadata.row_groups.at(row_group).num_rows);
+    return rows;
 }
 
 std::shared_ptr<FileBucketInfo> ParquetFileBucketInfo::filterByMatchingRowGroups(const RowGroupIndices & matching_row_groups) const
