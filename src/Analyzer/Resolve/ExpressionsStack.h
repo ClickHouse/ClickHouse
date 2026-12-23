@@ -51,12 +51,12 @@ public:
         expression_is_aggregate_or_grouping_function.pop_back();
     }
 
-    /** `push` decides by the name as written. `resolveFunction` corrects it, including for a lambda with the name
-      * of an aggregate function, such as:
+    /** `push` decides by the name as written. `resolveFunction` corrects it when it finds the function ignoring case,
+      * and when the name of an aggregate function is the name of a lambda, as in
       *
       * WITH (x -> x + 1) AS sum SELECT sum(number) FROM numbers(3) GROUP BY number WITH ROLLUP SETTINGS group_by_use_nulls = 1;
       *
-      * whose arguments are not the arguments of an aggregate function, and when it finds the function ignoring case.
+      * because the arguments of the lambda are not the arguments of an aggregate function.
       */
     void setTopIsAggregateOrGroupingFunction(bool value)
     {
