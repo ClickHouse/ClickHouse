@@ -72,6 +72,7 @@ namespace
         ObjectInfo object_info;
         object_info.size = result.content_length;
         object_info.is_size_known = result.has_content_length;
+        object_info.is_server_side_decompressed = result.is_server_side_decompressed;
         object_info.last_modification_time = std::chrono::system_clock::to_time_t(result.last_modified);
         object_info.etag = result.etag;
 

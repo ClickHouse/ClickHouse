@@ -252,6 +252,16 @@ std::optional<std::string> translateHeaderNameFromGCS(const std::string & name)
     return {};
 }
 
+bool isDecompressiveTranscodingResponse(
+    const std::optional<std::string> & stored_content_encoding, bool has_content_encoding, bool has_content_length)
+{
+    return stored_content_encoding
+        && !stored_content_encoding->empty()
+        && !equalsCaseInsensitive(*stored_content_encoding, "identity")
+        && !has_content_encoding
+        && !has_content_length;
+}
+
 void translateHeadersToGCS(AWS::HTTPRequest & request)
 {
     request.headers = translateHeadersToGCS(std::move(request.headers));
@@ -597,6 +607,11 @@ Outcome<HeadObjectResult> HeadObjectResult::parse(AWS::HTTPResponse & response)
 {
     HeadObjectResult result;
     result.ObjectHeaders::parse(response.headers);
+    const auto stored_content_encoding = response.headers.find("x-goog-stored-content-encoding");
+    result.is_server_side_decompressed = isDecompressiveTranscodingResponse(
+        stored_content_encoding != response.headers.end() ? std::make_optional(stored_content_encoding->second) : std::nullopt,
+        response.headers.contains("content-encoding"),
+        result.has_content_length);
     return result;
 }
 

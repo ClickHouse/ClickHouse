@@ -107,6 +107,13 @@ void translateHeadersToGCS(AWS::HTTPRequest & request);
 /// of `translateHeadersToGCS`; `PocoHTTPClient` applies it so that the results are parsed from one spelling.
 std::optional<std::string> translateHeaderNameFromGCS(const std::string & name);
 
+/// Whether the headers of a response to `HEAD` say that the object is decompressed by the server while serving
+/// (GCS decompressive transcoding): it is stored with an encoding (`x-goog-stored-content-encoding` is not
+/// `identity`), but the response has neither `Content-Encoding` nor `Content-Length`.
+/// https://docs.cloud.google.com/storage/docs/transcoding#decompressive_transcoding
+bool isDecompressiveTranscodingResponse(
+    const std::optional<std::string> & stored_content_encoding, bool has_content_encoding, bool has_content_length);
+
 /// Which digest of the body a request is sent with.
 enum class BodyChecksum : uint8_t
 {
@@ -222,6 +229,9 @@ struct HeadObjectRequest : Request
 
 struct HeadObjectResult : ObjectHeaders
 {
+    /// GCS decompressive transcoding, see `isDecompressiveTranscodingResponse`.
+    bool is_server_side_decompressed = false;
+
     static Outcome<HeadObjectResult> parse(AWS::HTTPResponse & response);
 };
 
