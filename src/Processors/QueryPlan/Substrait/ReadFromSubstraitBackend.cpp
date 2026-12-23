@@ -91,7 +91,14 @@ private:
                 ErrorCodes::INCORRECT_DATA, "The backend must send its answer with `Content-Length` or with chunked transfer encoding");
         response = std::make_unique<PeekableReadBuffer>(*backend);
 
-        /// The stream is read with the types that the backend gives and then converted.
+        pipeline = std::make_unique<QueryPipeline>(makeConvertingPipe(readBackendHeader()));
+        reader = std::make_unique<PullingPipelineExecutor>(*pipeline);
+    }
+
+    /// The columns of the answer with the types that the backend gives.
+    /// Reads the schema and goes back to the first byte of the answer, because the input format reads the schema too.
+    Block readBackendHeader()
+    {
         Block backend_header;
         {
             PeekableReadBufferCheckpoint checkpoint(*response, /*auto_rollback_=*/true);
@@ -106,6 +113,12 @@ private:
                 backend_header.dumpNames(),
                 getPort().getHeader().dumpNames());
 
+        return backend_header;
+    }
+
+    /// Reads the answer with the types that the backend gives and converts the rows to the types of the plan.
+    Pipe makeConvertingPipe(const Block & backend_header)
+    {
         auto input = FormatFactory::instance().getInput(
             "ArrowStream", *response, backend_header, context, context->getSettingsRef()[Setting::max_block_size]);
 
@@ -119,9 +132,7 @@ private:
         Pipe pipe(std::move(input));
         pipe.addSimpleTransform([&](const SharedHeader & stream_header)
                                 { return std::make_shared<ExpressionTransform>(stream_header, convert); });
-
-        pipeline = std::make_unique<QueryPipeline>(std::move(pipe));
-        reader = std::make_unique<PullingPipelineExecutor>(*pipeline);
+        return pipe;
     }
 
     ReadWriteBufferFromHTTPPtr requestBackend() const
