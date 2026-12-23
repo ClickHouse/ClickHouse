@@ -1,0 +1,82 @@
+#pragma once
+
+#include <Common/Kerberos/KDCTransport.h>
+#include <Common/Kerberos/Types.h>
+
+#include <memory>
+#include <optional>
+#include <string_view>
+
+/// The client side of the AS and TGS exchanges (RFC 4120, sections 3.1 and 3.3): initial tickets from a keytab with
+/// encrypted timestamp pre-authentication, service tickets, renewal and cross-realm referrals.
+/// Not supported: passwords, FAST, PKINIT, forwarding, S4U, user to user, postdated tickets, name canonicalization.
+namespace DB::Kerberos
+{
+
+class Config;
+class Keytab;
+
+struct InitialCredentialOptions
+{
+    /// Seconds. Unset means `ticket_lifetime` and `renew_lifetime` of `krb5.conf` for the realm of the client.
+    /// A renew lifetime above 0 asks for a renewable ticket.
+    std::optional<Int64> lifetime;
+    std::optional<Int64> renew_lifetime;
+};
+
+/// A service ticket and the cross-realm ticket granting tickets obtained on the way, in order.
+struct ServiceTicket
+{
+    Credential ticket;
+    VectorWithMemoryTracking<Credential> cross_realm_tickets;
+};
+
+/// Every reply is checked before it is used: it must decrypt with our key, its nonce, client and server must be the
+/// ones of the request, the session key must be of a requested and supported type, and its times must be sane.
+/// Thread safe: holds no mutable state.
+class KDCClient
+{
+public:
+    /// Referral and cross-realm path hops of one `getServiceTicket` call.
+    static constexpr size_t MAX_REALM_HOPS = 5;
+
+    /// Without a transport, `KDCTCPTransport` with the default settings is used.
+    explicit KDCClient(std::shared_ptr<const Config> config_, std::shared_ptr<IKDCTransport> transport_ = nullptr);
+
+    /// The AS exchange: a ticket granting ticket `krbtgt/REALM@REALM` for `client` with a key of the keytab.
+    /// The key is the one with the highest key version of the encryption type the KDC asks for.
+    Credential getInitialCredential(const Keytab & keytab, const PrincipalName & client, const InitialCredentialOptions & options = {}) const;
+
+    /// A TGS exchange with the `RENEW` option. Throws if the ticket is not renewable or its renew time has passed.
+    Credential renewCredential(const Credential & ticket) const;
+
+    /// Service ticket for `service` with the ticket granting ticket `ticket_granting_ticket` (`krbtgt/R@C` of the client).
+    /// If `service.realm` is empty, the request goes to the realm of the ticket granting ticket and referrals
+    /// (`krbtgt/OTHER@R` in the reply) are followed. Otherwise the ticket comes from that realm, through the
+    /// cross-realm path the KDCs give. Hops are limited by `MAX_REALM_HOPS`, a realm visited twice is an error.
+    ServiceTicket getServiceTicket(const Credential & ticket_granting_ticket, const PrincipalName & service) const;
+
+    const Config & getConfig() const { return *config; }
+
+private:
+    std::shared_ptr<const Config> config;
+    std::shared_ptr<IKDCTransport> transport;
+};
+
+/// `service/host`, the principal of a host based service name (`service@host` of GSS-API), with the realm of the host
+/// in `[domain_realm]`, or an empty realm (follow referrals) if there is none. The host is lowercased, not canonicalized.
+PrincipalName makeHostBasedServicePrincipal(const Config & config, std::string_view service, std::string_view host);
+
+/// A service ticket through a credential cache, as a GSS-API initiator gets it:
+/// a valid ticket for `service` in the cache is returned as is; otherwise the ticket granting ticket of the default
+/// principal of the cache is used for a TGS exchange, and the new tickets are stored in the cache.
+/// If `client` is given, it must be the default principal of the cache. An expired ticket granting ticket
+/// throws `Ticket expired` without contacting the KDC. Errors of reading or writing the cache propagate.
+Credential getServiceTicketUsingCache(
+    const KDCClient & kdc_client, const String & cache_name, const PrincipalName & service, const PrincipalName * client = nullptr);
+
+/// A credential that can be used now: it has started (within the clock skew) and has not ended,
+/// it is not marked invalid, and its session key is of a supported type.
+bool isCredentialUsable(const Credential & credential, Int64 now, Int64 clock_skew);
+
+}
