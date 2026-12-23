@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
 # A RESTORE into a Join table while a DELETE mutation of the table runs must not lose the restored rows:
 # the mutation replaces the data with what it read, so the restore has to wait for it.
 
