@@ -3,7 +3,7 @@ sidebarTitle: 'Timescale'
 description: 'Set up Postgres with the TimescaleDB extension as a source for ClickPipes'
 slug: /integrations/clickpipes/postgres/source/timescale
 title: 'Postgres with TimescaleDB source setup guide'
-keywords: ['TimescaleDB']
+keywords: ['TimescaleDB', 'Tiger Cloud', 'Timescale Cloud']
 doc_type: 'guide'
 integration:
   - support_level: 'core'
@@ -16,15 +16,15 @@ import { BetaBadge } from "/snippets/components/BetaBadge/BetaBadge.jsx";
 
 ## Background {#background}
 
-[TimescaleDB](https://github.com/timescale/timescaledb) is an open-source Postgres extension developed by Timescale Inc 
+[TimescaleDB](https://github.com/timescale/timescaledb) is an open-source Postgres extension developed by Tiger Data (formerly Timescale)
 that aims to boost the performance of analytics queries without having to move away from Postgres. This is achieved by 
 creating "hypertables" which are managed by the extension and support automatic partitioning into "chunks". 
 Hypertables also support transparent compression and hybrid row-columnar storage (known as "hypercore"), although these
 features require a version of the extension that has a proprietary license.
 
-Timescale Inc also offers two managed services for TimescaleDB: 
+Tiger Data also offers two managed services for TimescaleDB:
 - `Managed Service for Timescale`
-- `Timescale Cloud`. 
+- `Tiger Cloud` (formerly `Timescale Cloud`).
 
 There are third-party vendors offering managed services that allow you to use the TimescaleDB extension, but due to 
  licensing, these vendors only support the open-source version of the extension.
@@ -48,9 +48,15 @@ For other managed services, please raise a support ticket with your provider to 
 it isn't already.
 
 <Info>
-Timescale Cloud doesn't support enabling logical replication, which is needed for Postgres pipes in CDC mode.
-As a result, users of Timescale Cloud can only perform a one-time load of their data (`Initial Load Only`) with the
-Postgres ClickPipe.
+Postgres pipes in CDC mode need `wal_level` to be `logical`. On Tiger Cloud, this may already be set, but we can't
+guarantee it for every service. To check yours, run:
+
+```sql
+SHOW wal_level;
+```
+
+If the result isn't `logical`, contact Tiger Data support. Without logical replication, you can only perform a one-time
+load of your data (`Initial Load Only`) with the Postgres ClickPipe.
 </Info>
 
 ## Configuration {#configuration}
@@ -103,6 +109,48 @@ If you'd like to only perform a one-time load of your data (`Initial Load Only`)
 </Info>
 
 After these steps, you should be able to proceed with [creating a ClickPipe](/integrations/clickpipes/postgres/index).
+
+## Compressed hypertables {#compressed-hypertables}
+
+<Warning>
+In CDC mode, TimescaleDB compression can cause rows to be marked as deleted in ClickHouse while they still exist in Postgres.
+</Warning>
+
+When TimescaleDB recompresses a partially compressed chunk, it moves rows from the chunk table into compressed storage.
+Logical replication reports these moves as `DELETE` events on the chunk table. TimescaleDB 2.16 and later can mark these
+events in the WAL (`timescaledb.enable_compression_wal_markers`), but ClickPipes doesn't currently use the markers, so it
+replicates the events as regular deletes. Decompression moves rows back to the chunk table, which is replicated as extra
+inserts.
+
+If you replicate hypertables that have compression enabled, use one of these workarounds:
+
+- **Pause the compression policy.** Use this option if deletes in Postgres must reach ClickHouse. The hypertable uses more
+  disk space in Postgres while the policy is paused. Avoid compressing chunks manually during this time, as it can
+  have the same effect.
+
+    ```sql
+    -- Find the job ID of the compression policy
+    SELECT job_id, hypertable_schema, hypertable_name
+    FROM timescaledb_information.jobs
+    WHERE proc_name = 'policy_compression';
+
+    SELECT alter_job(<job_id>, scheduled => false);
+    ```
+
+- **Exclude `DELETE` from the publication.** Use this option if you don't need to replicate deletes. It applies to every
+  table in the publication, so genuine deletes are ignored as well. The change applies to all subsequent events, and you
+  don't need to restart the pipe.
+
+    Only do this if you [created the publication yourself](/integrations/clickpipes/postgres/faq#how-should-i-scope-my-publications-when-setting-up-replication),
+    as in the steps above, and selected it when creating the pipe. If ClickPipes manages the publication, a resync
+    recreates it without this setting, and deletes are replicated again.
+
+    ```sql
+    ALTER PUBLICATION clickpipes SET (publish = 'insert, update');
+    ```
+
+Neither option restores rows that are already marked as deleted in ClickHouse. To restore them, apply a workaround first
+and then [resync the pipe](/integrations/clickpipes/postgres/resync).
 
 ## Configure network access {#configure-network-access}
 
