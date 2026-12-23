@@ -78,7 +78,7 @@ VectorWithMemoryTracking<VectorWithMemoryTracking<size_t>> findArgumentPositions
 
 }
 
-StreamingAggregationParams StreamingAggregationParams::create(Block input_header, Names keys, AggregateDescriptions aggregates, const Settings & settings)
+StreamingAggregationParams StreamingAggregationParams::create(const Block & input_header, Names keys, AggregateDescriptions aggregates, const Settings & settings)
 {
     auto states_header = makeStatesHeader(input_header, keys, aggregates);
     auto finalized_header = makeFinalizedHeader(input_header, keys, aggregates);
@@ -90,7 +90,6 @@ StreamingAggregationParams StreamingAggregationParams::create(Block input_header
     auto max_block_size = settings[Setting::max_block_size];
 
     return StreamingAggregationParams{
-        std::move(input_header),
         std::move(states_header),
         std::move(finalized_header),
         std::move(max_rows_to_group_by),
