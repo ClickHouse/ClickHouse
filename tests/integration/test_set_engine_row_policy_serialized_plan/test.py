@@ -416,8 +416,8 @@ def test_on_cluster_mutation_checks_initiator_row_policy(started_cluster):
         worker.query("SELECT count(), sum(v) FROM remote_cluster_data_rp") == "2\t30\n"
     )
 
-    # The initiator does not have the table, so it cannot map a subcolumn to its column: `t.s` requires `SELECT`
-    # on the column `t`. A name that an alias of the expression defines is read as a column of that name too.
+    # The initiator does not have the table, so it cannot tell a subcolumn from a column: `t.s` requires `SELECT`
+    # on `t` and on `t.s`. A name that an alias of the expression defines is read as a column of that name too.
     worker.query(
         "CREATE TABLE remote_tuple_rp (k UInt64, v UInt64, t Tuple(s UInt64)) "
         "ENGINE = MergeTree ORDER BY k"
@@ -440,7 +440,7 @@ def test_on_cluster_mutation_checks_initiator_row_policy(started_cluster):
     )
     assert_privilege_error(alias_access_error, "SELECT", "default.remote_tuple_rp")
     initiator.query(
-        "GRANT SELECT(t) ON default.remote_tuple_rp TO cluster_mutator_role"
+        "GRANT SELECT(t, `t.s`) ON default.remote_tuple_rp TO cluster_mutator_role"
     )
     initiator.query(
         "ALTER TABLE default.remote_tuple_rp ON CLUSTER worker_only UPDATE v = t.s WHERE 1",
