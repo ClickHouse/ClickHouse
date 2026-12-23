@@ -3,9 +3,10 @@
 #include <Client/IConnections.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Core/QueryProcessingStage.h>
+#include <Core/SortDescription.h>
 #include <Core/UUID.h>
 #include <Interpreters/ClusterProxy/SelectStreamFactory.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Processors/QueryPlan/ISourceStep.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
 #include <Storages/IStorage_fwd.h>
@@ -23,7 +24,7 @@ class ReadFromParallelReplicasStep : public ISourceStep
 {
 public:
     ReadFromParallelReplicasStep(
-        std::shared_ptr<const QueryPlan> query_plan_,
+        std::shared_ptr<QueryPlan> query_plan_,
         ClusterPtr cluster_,
         ParallelReplicasReadingCoordinatorPtr coordinator_,
         ContextPtr context_,
@@ -44,6 +45,13 @@ public:
     /// See `distributed_group_by_top_k`.
     void enableGroupByTopK(size_t top_k_limit);
 
+    /// Memory-bound merging of the aggregation results on the initiator (see `enableMemoryBoundMerging` in
+    /// `enableMemoryBoundMerging.cpp`). They change the plan fragment, which is serialized when the read starts: the partial
+    /// aggregation sends its results in bucket order, and sorting by `sort_description` makes them come in the order the
+    /// merge expects, as for `ReadFromRemote`.
+    void enableMemoryBoundMerging();
+    void enforceAggregationInOrder(const SortDescription & sort_description);
+
 private:
     Pipes addPipes(const SharedHeader & out_header);
 
@@ -53,7 +61,7 @@ private:
         const SharedHeader & out_header,
         size_t parallel_marshalling_threads);
 
-    std::shared_ptr<const QueryPlan> query_plan;
+    std::shared_ptr<QueryPlan> query_plan;
     ClusterPtr cluster;
     ParallelReplicasReadingCoordinatorPtr coordinator;
     ContextPtr context;
