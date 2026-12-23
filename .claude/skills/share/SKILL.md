@@ -46,6 +46,10 @@ logic is not duplicated; it then inserts the `.claude.jsonl` extension before th
   and results. Codex exports include visible text, models and per-request token
   counts. They omit raw tool calls, tool results and reasoning. Empty assistant
   blocks account for requests with no visible text. Viewer costs are estimates.
+- For reverted Codex threads, use the thread ID to share the current version.
+  An explicit path selects that exact file, which may contain discarded turns.
+  Forks include visible history up to the fork point. Sharing stops if the
+  selected file or its required history cannot be identified or read.
 - Keep `codex_session.py` beside `share.py` when copying the skill.
 - `pastila.py` (the encryption + upload script from the pastila repo) is bundled
   next to `share.py` in this skill, so the skill is self-contained. It still needs

@@ -21,10 +21,12 @@ import re
 import sys
 import glob
 import shutil
+import sqlite3
 import subprocess
+from contextlib import closing
 from pathlib import Path
 
-from codex_session import convert
+from codex_session import codex_home, convert, rollout_rows
 
 PROJECTS = Path.home() / ".claude" / "projects"
 
@@ -54,18 +56,42 @@ def newest_in_dir(d):
 def codex_session(sid):
     if not re.fullmatch(r'[0-9a-fA-F-]{36}', sid):
         return None
-    root = Path(os.environ.get('CODEX_HOME') or Path.home() / '.codex')
-    matches = list((root / 'sessions').glob('**/rollout-*-' + sid + '.jsonl'))
-    if len(matches) > 1:
-        die('ambiguous Codex thread id')
-    return matches[0] if matches else None
+    root = codex_home()
+    sessions = root / 'sessions'
+    # A revert keeps the original file and switches the thread's SQLite
+    # pointer to a new rollout. Neither the filename nor mtime selects it.
+    state = Path(os.environ.get('CODEX_SQLITE_HOME') or root) / 'state_5.sqlite'
+    selected = None
+    if state.is_file():
+        try:
+            with closing(sqlite3.connect(state.resolve().as_uri() + '?mode=ro', uri=True)) as db:
+                selected = db.execute('SELECT rollout_path FROM threads WHERE id = ?', (sid,)).fetchone()
+        except sqlite3.Error as error:
+            die(f'cannot resolve Codex thread in {state}: {error}')
+    if selected:
+        path = Path(selected[0])
+        if not path.is_file() or path.suffix != '.jsonl' or not path.resolve().is_relative_to(sessions.resolve()):
+            die('selected Codex rollout is unavailable')
+    else:
+        matches = list(sessions.rglob(f'rollout-*-{sid}*.jsonl*'))
+        if not matches:
+            return None
+        if (len(matches) != 1 or not matches[0].name.endswith(f'-{sid}.jsonl')
+                or any((root / 'archived_sessions').rglob(f'rollout-*-{sid}_*.jsonl*'))):
+            die('cannot determine the current Codex rollout. Specify a transcript path.')
+        path = matches[0]
+    with path.open('rb') as stream:
+        first = json.loads(stream.readline())
+    if first.get('type') != 'session_meta' or first['payload'].get('id') != sid:
+        die('Codex rollout does not belong to the requested thread')
+    return path
 
 
 def transcript(path):
     with path.open('rb') as stream:
         first = json.loads(stream.readline())
         if first.get('type') == 'session_meta':
-            return convert(json.loads(line) for line in stream if line.strip())
+            return convert(rollout_rows(path, stream, first))
         # Never pass a partial Codex rollout through as raw Claude JSONL.
         stream.seek(0)
         raw = stream.read()
@@ -160,10 +186,12 @@ def to_view_url(url):
 
 def main():
     arg = sys.argv[1] if len(sys.argv) > 1 else None
-    session = resolve_session(arg)
+    try:
+        session = resolve_session(arg)
+        data = transcript(session)
+    except (OSError, ValueError) as error:
+        die(str(error))
     pastila = find_pastila()
-
-    data = transcript(session)
     proc = subprocess.run([sys.executable, str(pastila)], input=data,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     if proc.returncode != 0:

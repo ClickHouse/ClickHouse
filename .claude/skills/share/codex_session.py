@@ -1,7 +1,88 @@
 """Project a Codex rollout onto Pastila's Claude JSONL message format."""
 
 import json
+import os
+import re
 import uuid
+from pathlib import Path
+
+
+def codex_home():
+    return Path(os.environ.get('CODEX_HOME') or Path.home() / '.codex')
+
+
+def inherited_rollout(path, rollout_id):
+    # history_base.thread_id identifies an immutable file, even if its
+    # owner has since reverted the thread and selected a different file.
+    rollout_id = str(uuid.UUID(rollout_id))
+    pattern = f'rollout-*{rollout_id}.jsonl'
+    roots = [codex_home() / name for name in ('sessions', 'archived_sessions')]
+    if any(path.resolve().is_relative_to(root.resolve()) for root in roots):
+        candidates = [p for root in roots for p in root.rglob(pattern)]
+    else:
+        # An explicitly supplied copy can only reference sibling files.
+        candidates = list(path.parent.glob(pattern))
+    matches = []
+    for candidate in candidates:
+        ids = re.fullmatch(r'rollout-.*-([0-9a-f-]{36})(?:_([0-9a-f-]{36}))?\.jsonl', candidate.name)
+        if ids and (ids[2] or ids[1]) == rollout_id and not candidate.is_symlink():
+            matches.append((candidate, ids[1]))
+    if len(matches) != 1:
+        raise ValueError(f'Missing or ambiguous inherited Codex rollout {rollout_id}')
+    return matches[0]
+
+
+def rollout_rows(path, stream, first, end=None, visible_from=0):
+    """Read inherited prefixes oldest first. Ordinals span files, byte offsets do not."""
+    meta = first['payload']
+    base = meta.get('history_base')
+    if base is not None and not (
+        isinstance(base, dict) and isinstance(base.get('thread_id'), str)
+        and all(isinstance(base.get(k), int) and base[k] > 0 for k in ('end_ordinal_exclusive', 'end_byte_offset'))
+    ):
+        raise ValueError('Invalid Codex history reference')
+    start = base['end_ordinal_exclusive'] if base else 0
+    # A strictly decreasing cutoff also rules out cyclic references.
+    if (base or end) and first.get('ordinal', start) != start:
+        raise ValueError('Invalid Codex history ordinals')
+    if end and start >= end['end_ordinal_exclusive']:
+        raise ValueError('Invalid Codex history ordinals')
+
+    # Attached threads and subagents can inherit private context that isn't
+    # part of the child's visible conversation.
+    visible_from = max(visible_from, meta.get('subagent_history_start_ordinal') or 0)
+    if meta.get('attached_thread'):
+        visible_from = max(visible_from, meta.get('forked_from_ordinal_exclusive', start))
+    if base and visible_from < start:
+        parent, owner = inherited_rollout(path, base['thread_id'])
+        with parent.open('rb') as source:
+            header = json.loads(source.readline())
+            if (header.get('type') != 'session_meta' or header['payload'].get('id') != owner
+                    or header['payload'].get('history_mode') != 'paginated'):
+                raise ValueError('Inherited Codex rollout has the wrong session metadata')
+            yield from rollout_rows(parent, source, header, base, visible_from)
+
+    # Each file starts with a session_meta record at ordinal `start`.
+    ordinal = start + 1
+    while not end or ordinal < end['end_ordinal_exclusive']:
+        remaining = end['end_byte_offset'] - stream.tell() if end else -1
+        if end and remaining <= 0:
+            break
+        line = stream.readline(remaining)
+        if not line:
+            break
+        if end and not line.endswith(b'\n'):
+            raise ValueError('Codex history cutoff splits a record')
+        if not line.strip():
+            continue
+        row = json.loads(line)
+        if end and row.get('ordinal', ordinal) != ordinal:
+            raise ValueError('Invalid Codex history ordinals')
+        if ordinal >= visible_from:
+            yield row
+        ordinal += 1
+    if end and (stream.tell() != end['end_byte_offset'] or ordinal != end['end_ordinal_exclusive']):
+        raise ValueError('Incomplete or inconsistent inherited Codex history')
 
 
 def visible_text(item):
