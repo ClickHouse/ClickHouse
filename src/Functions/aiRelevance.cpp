@@ -77,7 +77,7 @@ public:
                 "Function '{}' is experimental. Set `allow_experimental_ai_relevance_function` setting to enable it",
                 name);
 
-        FunctionBaseAI::throwIfNotAllowed(context);
+        FunctionBaseAI::throwIfNotAllowed(context, name);
     }
 
     [[nodiscard]] bool isVariadic() const override { return true; }

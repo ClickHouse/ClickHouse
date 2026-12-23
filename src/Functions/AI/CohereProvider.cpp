@@ -11,8 +11,6 @@
 #include <Poco/Net/HTTPResponse.h>
 #include <Poco/URI.h>
 
-#include <sstream>
-
 namespace DB
 {
 
@@ -49,9 +47,7 @@ void CohereProvider::rerank(const AIRerankRequest & ai_rerank_request, const Con
         documents->add(document);
     root->set("documents", documents);
 
-    std::ostringstream body_stream; /// STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    root->stringify(body_stream);
-    String body = std::move(body_stream).str();
+    String body = root->stringify();
 
     auto session = makeHTTPSession(HTTPConnectionGroupType::HTTP, uri, timeouts, ProxyConfiguration{});
 
