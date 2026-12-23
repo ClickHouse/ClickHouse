@@ -90,6 +90,10 @@ ColumnWithTypeAndName columnGetNested(const ColumnWithTypeAndName & col)
             }
             return ColumnWithTypeAndName{nullable_res, nested_type, col.name};
         }
+        /// During overload resolution (e.g. inside the Dynamic adaptor) sparse
+        /// arguments may not have been expanded by the execution layer yet.
+        if (col.column->isSparse())
+            return columnGetNested({col.column->convertToFullColumnIfSparse(), col.type, col.name});
         throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Illegal column {} for DataTypeNullable", col.dumpStructure());
     }
     return col;
