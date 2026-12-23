@@ -600,14 +600,22 @@ void BSONEachRowRowInputFormat::readMap(IColumn & column, const DataTypePtr & da
     if (document_size < sizeof(BSONSizeT) + sizeof(BSON_DOCUMENT_END))
         throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid document size: {}", document_size);
 
+    SerializationPtr * key_serialization = nullptr;
+
     auto read_map = [&]()
     {
         while (in->count() - document_start + sizeof(BSON_DOCUMENT_END) != document_size)
         {
             auto nested_bson_type = getBSONType(readBSONType(*in));
             auto name = readBSONKeyName(*in, current_key_name, nestedNameMaxSize(document_start, document_size));
+            if (!key_serialization)
+            {
+                key_serialization = &map_key_serializations[key_data_type];
+                if (!*key_serialization)
+                    *key_serialization = key_data_type->getDefaultSerialization();
+            }
             ReadBufferFromMemory buf(name);
-            key_data_type->getDefaultSerialization()->deserializeWholeText(key_column, buf, format_settings);
+            (*key_serialization)->deserializeWholeText(key_column, buf, format_settings);
             readField(value_column, value_data_type, nested_bson_type);
         }
 
@@ -623,7 +631,7 @@ bool BSONEachRowRowInputFormat::readField(IColumn & column, const DataTypePtr & 
 {
     if (bson_type == BSONType::NULL_VALUE)
     {
-        if (data_type->isNullable())
+        if (isNullableOrLowCardinalityNullable(data_type))
         {
             column.insertDefault();
             return true;
@@ -1149,7 +1157,10 @@ DataTypePtr BSONEachRowSchemaReader::getDataTypeFromBSONField(BSONType type, boo
         {
             BSONSizeT size = 0;
             readBinaryLittleEndian(size, in);
-            auto subtype = getBSONBinarySubtype(readBSONType(in));
+            const auto subtype_byte = readBSONType(in);
+            const auto subtype = allow_to_skip_unsupported_types
+                ? static_cast<BSONBinarySubtype>(subtype_byte)
+                : getBSONBinarySubtype(subtype_byte);
             in.ignore(size);
             switch (subtype)
             {
@@ -1160,7 +1171,11 @@ DataTypePtr BSONEachRowSchemaReader::getDataTypeFromBSONField(BSONType type, boo
                 case BSONBinarySubtype::UUID:
                     return make_intrusive<DataTypeUUID>();
                 default:
-                    throw Exception(ErrorCodes::UNKNOWN_TYPE, "BSON binary subtype {} is not supported", getBSONBinarySubtypeName(subtype));
+                    if (!allow_to_skip_unsupported_types)
+                        throw Exception(ErrorCodes::UNKNOWN_TYPE, "BSON binary subtype {} is not supported", getBSONBinarySubtypeName(subtype));
+
+                    skip = true;
+                    return nullptr;
             }
         }
         case BSONType::NULL_VALUE:

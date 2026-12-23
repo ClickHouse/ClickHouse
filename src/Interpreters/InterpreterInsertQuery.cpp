@@ -161,7 +161,8 @@ namespace ErrorCodes
 
 InterpreterInsertQuery::InterpreterInsertQuery(
     const ASTPtr & query_ptr_, ContextMutablePtr context_, bool allow_materialized_, bool no_squash_, bool no_destination_, bool async_insert_,
-    bool is_initial_insert_, bool positional_arguments_already_resolved_, QuerySnapshotStorePtr query_snapshot_store_, QuerySnapshotParticipantPtr query_snapshot_participant_)
+    bool is_initial_insert_, bool positional_arguments_already_resolved_, QuerySnapshotStorePtr query_snapshot_store_, QuerySnapshotParticipantPtr query_snapshot_participant_,
+    bool is_secondary_query_root_)
     : WithMutableContext(context_)
     , logger(getLogger("InterpreterInsertQuery"))
     , query_ptr(query_ptr_)
@@ -173,6 +174,7 @@ InterpreterInsertQuery::InterpreterInsertQuery(
     , positional_arguments_already_resolved(positional_arguments_already_resolved_)
     , query_snapshot_store(std::move(query_snapshot_store_))
     , query_snapshot_participant(std::move(query_snapshot_participant_))
+    , is_secondary_query_root(is_secondary_query_root_)
 {
     checkStackSize();
     if (auto quota = getContext()->getQuota())
@@ -736,7 +738,11 @@ QueryPipeline InterpreterInsertQuery::addInsertToSelectPipeline(
     /// `INSERT ... SELECT` tail directly on the `SELECT` pipeline.
     pipeline.addSimpleTransform([&](const SharedHeader & in_header) -> ProcessorPtr
     {
-        auto counting = std::make_shared<CountingTransform>(in_header, context->getQuota(), context->getNormalizedQueryHash());
+        auto counting = std::make_shared<CountingTransform>(
+            in_header,
+            context->getInsertSource().value_or(InsertSource::Direct),
+            context->getQuota(),
+            context->getNormalizedQueryHash());
         counting->setProcessListElement(context->getProcessListElement());
         counting->setProgressCallback(context->getProgressCallback());
 
@@ -910,7 +916,8 @@ QueryPipeline InterpreterInsertQuery::buildInsertSelectPipeline(
     QueryPipelineBuilder pipeline = [&]()
     {
         auto select_query_options = SelectQueryOptions(QueryProcessingStage::Complete, 1)
-            .positionalArgumentsAlreadyResolved(positional_arguments_already_resolved);
+            .positionalArgumentsAlreadyResolved(positional_arguments_already_resolved)
+            .secondaryQueryRoot(is_secondary_query_root);
         InterpreterSelectQueryAnalyzer interpreter_select_analyzer(query.select, select_context, select_query_options);
 
         /// The rows of a single stream are written by a single thread in their order, so if they can be read in the order
@@ -1276,12 +1283,11 @@ QueryPipeline InterpreterInsertQuery::buildInsertPipeline(ASTInsertQuery & query
             || hidden_views_forward_to_separate_context);
 
     /// A non-parallel quorum insert (`insert_quorum >= 2` or `'auto'`, with `insert_quorum_parallel = 0`)
-    /// permits a single in-flight quorum part per table: every `ReplicatedMergeTreeSink` checks in
-    /// `onStart` that the quorum of all previous writes is already satisfied (`checkQuorumPrecondition`)
-    /// and throws `UNSATISFIED_QUORUM_FOR_PREVIOUS_WRITE` otherwise. With a write fan-out every branch
-    /// runs its own sink - including branches that receive no data - so sibling sinks of the same
-    /// `INSERT` race against the not-yet-satisfied quorum node of the part committed by the branch that
-    /// got the data. Keep such inserts single-stream.
+    /// permits a single in-flight quorum part per table: every `ReplicatedMergeTreeSink` checks before
+    /// it writes its first rows that the quorum of all previous writes is already satisfied
+    /// (`checkQuorumPrecondition`) and throws `UNSATISFIED_QUORUM_FOR_PREVIOUS_WRITE` otherwise. With a
+    /// write fan-out the blocks of one `INSERT` go to several sinks, so a sink races against the
+    /// not-yet-satisfied quorum node of the part committed by a sibling sink. Keep such inserts single-stream.
     const bool sequential_quorum_insert = !settings[Setting::insert_quorum_parallel]
         && (settings[Setting::insert_quorum].is_auto || settings[Setting::insert_quorum].valueOr(0) >= 2);
 
@@ -1383,7 +1389,11 @@ QueryPipeline InterpreterInsertQuery::buildPushPipelineFromDependencies(
             settings[Setting::shrink_over_allocated_columns_min_waste_bytes]));
 
     {
-        auto counting = std::make_shared<CountingTransform>(insert_header, context_->getQuota(), context_->getNormalizedQueryHash());
+        auto counting = std::make_shared<CountingTransform>(
+            insert_header,
+            context_->getInsertSource().value_or(InsertSource::Direct),
+            context_->getQuota(),
+            context_->getNormalizedQueryHash());
         counting->setProcessListElement(context_->getProcessListElement());
         counting->setProgressCallback(context_->getProgressCallback());
         add_head_transform(std::move(counting));
@@ -2045,7 +2055,10 @@ void registerInterpreterInsertQuery(InterpreterFactory & factory)
             /* no_destination */false,
             /* async_insert */false,
             is_initial_insert,
-            args.options.positional_arguments_already_resolved);
+            args.options.positional_arguments_already_resolved,
+            /* query_snapshot_store */nullptr,
+            /* query_snapshot_participant */nullptr,
+            args.options.is_secondary_query_root);
     };
     factory.registerInterpreter("InterpreterInsertQuery", create_fn);
 }

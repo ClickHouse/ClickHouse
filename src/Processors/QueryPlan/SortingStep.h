@@ -110,6 +110,7 @@ public:
     void describeActions(FormatSettings & settings) const override;
 
     [[nodiscard]] UInt64 getLimit() const { return limit; }
+    [[nodiscard]] UInt64 getLimitWithTies() const { return limit_with_ties; }
     /// Add limit or change it to lower value.
     void updateLimit(size_t limit_);
     /// the step above needs only the first rows and the rows equal to the last of them
@@ -121,6 +122,7 @@ public:
 
     [[nodiscard]] bool hasPartitions() const { return !partition_by_description.empty(); }
     [[nodiscard]] const SortDescription & getPartitionByDescription() const { return partition_by_description; }
+    void setPartitionByDescription(SortDescription partition_by_description_) { partition_by_description = std::move(partition_by_description_); }
     [[nodiscard]] Names getPartitionByColumnNames() const;
 
     [[nodiscard]] size_t getScatterPartitions() const { return scatter_partitions; }
