@@ -3508,6 +3508,9 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
         {
             auto & lambda_argument = function_arguments[function_lambda_argument_index];
             auto lambda_to_resolve = lambda_argument->clone();
+            /// See `expandMatchersInsideProjectionExpression`.
+            if (auto snapshots_it = lambda_call_window_snapshots.find(lambda_argument); snapshots_it != lambda_call_window_snapshots.end())
+                takeLambdaCallWindowSnapshots(lambda_to_resolve, snapshots_it->second);
             auto & lambda_to_resolve_typed = lambda_to_resolve->as<LambdaNode &>();
             validateLambdaArgumentNames(lambda_to_resolve_typed, scope);
 

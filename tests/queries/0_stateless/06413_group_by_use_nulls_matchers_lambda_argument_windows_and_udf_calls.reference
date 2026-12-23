@@ -1,0 +1,26 @@
+-- a window function in the body of a lambda argument does not see the REPLACE of a later matcher
+0	[1]	0
+1	[1]	0
+2	[1]	1
+3	[1]	1
+\N	[1]	1
+0	[1]	0
+1	[1]	0
+2	[1]	1
+3	[1]	1
+\N	[1]	1
+-- the same for a SQL user defined function
+0	1	0
+1	1	0
+2	1	1
+3	1	1
+\N	1	1
+-- a condition calling a SQL user defined function over a GROUP BY key is not folded before GROUP BY
+7
+8
+8
+8
+-- a lambda named untuple produces a single column for the positional arguments
+(1,1)	1	1
+(2,2)	2	0
+(3,3)	3	\N

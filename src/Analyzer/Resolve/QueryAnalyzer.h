@@ -222,6 +222,8 @@ private:
 
     void takeLambdaCallWindowSnapshots(const QueryTreeNodePtr & lambda_body, const std::shared_ptr<const NamedWindowSnapshotsByName> & snapshots);
 
+    std::shared_ptr<const NamedWindowSnapshotsByName> getNamedWindowSnapshots(IdentifierResolveScope & scope);
+
     NO_SANITIZE_UNSIGNED_OVERFLOW
     void replaceNodesWithPositionalArguments(QueryTreeNodePtr & node_list, const QueryTreeNodes & projection_nodes, IdentifierResolveScope & scope);
 
@@ -334,6 +336,8 @@ private:
     ProjectionNames resolveMatcher(QueryTreeNodePtr & matcher_node, IdentifierResolveScope & scope);
 
     bool isLambdaCall(const FunctionNode & function_node, IdentifierResolveScope & scope);
+
+    QueryTreeNodePtr tryGetCalledLambdaBeforeResolution(const std::string & function_name, IdentifierResolveScope & scope);
 
     std::optional<bool> tryExtractConstantConditionBeforeResolution(const QueryTreeNodePtr & condition, IdentifierResolveScope & scope);
 
@@ -492,6 +496,18 @@ private:
       * of the lambda take these definitions when the call is resolved, see `takeLambdaCallWindowSnapshots`.
       */
     std::unordered_map<QueryTreeNodePtr, std::shared_ptr<const NamedWindowSnapshotsByName>> lambda_call_window_snapshots;
+
+    /** The snapshots of all named windows of a query, shared by the calls that are passed while the definitions do not change,
+      * see `getNamedWindowSnapshots`. Any change of the definitions increments `named_windows_generation`.
+      */
+    struct NamedWindowSnapshotsCache
+    {
+        QueryTreeNodePtr query_node;
+        size_t generation = 0;
+        std::shared_ptr<const NamedWindowSnapshotsByName> snapshots;
+    };
+    NamedWindowSnapshotsCache named_window_snapshots_cache;
+    size_t named_windows_generation = 0;
 
     /** The results of the `APPLY` and `REPLACE` transformers of a matcher, resolved as the arguments of an aggregate function,
       * where the GROUP BY keys keep their types under `group_by_use_nulls`. The key is the result resolved in the usual way,

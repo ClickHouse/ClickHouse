@@ -1132,6 +1132,11 @@ void QueryAnalyzer::takeLambdaCallWindowSnapshots(const QueryTreeNodePtr & lambd
                 lambda_call_window_snapshots[node] = snapshots;
             }
         }
+        /// A lambda passed to a higher-order function is resolved from its copy, see `resolveFunction`.
+        else if (node_type == QueryTreeNodeType::LAMBDA && !lambda_call_window_snapshots.contains(node))
+        {
+            lambda_call_window_snapshots[node] = snapshots;
+        }
 
         for (const auto & child : node->getChildren())
         {
@@ -4604,6 +4609,7 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
                     auto window_node = query_node->getWindowNode();
                     replace_identifiers_in_node(window_node);
                     query_node->getWindowNode() = window_node;
+                    ++named_windows_generation;
 
                     /// The `WINDOW` clause will be restored before the second expansion of the projection matchers,
                     /// so the rewrite is replayed on it afterwards, see `resolveQuery`.
@@ -4833,6 +4839,28 @@ std::optional<std::pair<std::vector<size_t>, std::vector<bool>>> getConstantCond
 
 }
 
+/** The definitions of all named windows of the nearest query, by name, as of now, see `lambda_call_window_snapshots`.
+  * The snapshots are shared until the definitions change, so many calls of lambdas do not copy all windows each.
+  * Nothing if the query has no named windows.
+  */
+std::shared_ptr<const QueryAnalyzer::NamedWindowSnapshotsByName> QueryAnalyzer::getNamedWindowSnapshots(IdentifierResolveScope & scope)
+{
+    auto * query_scope = scope.getNearestQueryScope();
+    if (!query_scope || query_scope->window_name_to_window_node.empty())
+        return {};
+
+    auto & cache = named_window_snapshots_cache;
+    if (cache.snapshots && cache.query_node == query_scope->scope_node && cache.generation == named_windows_generation)
+        return cache.snapshots;
+
+    auto snapshots = std::make_shared<NamedWindowSnapshotsByName>();
+    for (const auto & [window_name, named_window_node] : query_scope->window_name_to_window_node)
+        snapshots->emplace(window_name, named_window_node->clone());
+
+    cache = {query_scope->scope_node, named_windows_generation, snapshots};
+    return snapshots;
+}
+
 /** Whether `resolveFunction` calls a lambda bound to the name of the function, instead of the function itself.
   * The name is looked up exactly as in `resolveFunction`: the provisional map of the lambda aliases holds the aliases
   * of short identifiers as well (`SELECT a AS count, count(*)`), and some aliases of the outer scopes are not visible.
@@ -4843,6 +4871,27 @@ bool QueryAnalyzer::isLambdaCall(const FunctionNode & function_node, IdentifierR
         return false;
 
     return tryResolveIdentifier({Identifier{function_node.getFunctionName()}, IdentifierLookupContext::FUNCTION}, scope).isResolved();
+}
+
+/** The lambda that `resolveFunction` calls instead of the function with the name `function_name`: a lambda bound to the name
+  * by an alias, or the body of a SQL user defined function, as `() -> getSubcolumn(number, 'null')` in `CREATE FUNCTION f AS ...`.
+  * Nothing if the name refers to an ordinary function. A non-lambda node is returned if the function is called in another way,
+  * so that the call is treated conservatively.
+  */
+QueryTreeNodePtr QueryAnalyzer::tryGetCalledLambdaBeforeResolution(const std::string & function_name, IdentifierResolveScope & scope)
+{
+    /// As in `resolveFunction`, a lambda alias shadows a SQL user defined function.
+    if (auto called = tryResolveIdentifier({Identifier{function_name}, IdentifierLookupContext::FUNCTION}, scope).resolved_identifier)
+        return called;
+
+    auto user_defined_function = UserDefinedSQLFunctionFactory::instance().tryGet(function_name);
+    if (!user_defined_function)
+        return {};
+
+    if (auto user_defined_lambda = tryGetLambdaFromUserDefinedSQLFunctions(user_defined_function, scope.context))
+        return user_defined_lambda;
+
+    return std::make_shared<IdentifierNode>(Identifier{function_name});
 }
 
 /** The value of a condition of `if` or `multiIf` that `resolveFunction` folds, obtained before the condition is resolved.
@@ -4857,7 +4906,7 @@ std::optional<bool> QueryAnalyzer::tryExtractConstantConditionBeforeResolution(c
     /// as `1 = 1` with `(x, y) -> x AS equals`, is folded as well if the lambda is self-contained.
     auto try_get_called_lambda = [&](const FunctionNode & condition_function) -> QueryTreeNodePtr
     {
-        return tryResolveIdentifier({Identifier{condition_function.getFunctionName()}, IdentifierLookupContext::FUNCTION}, scope).resolved_identifier;
+        return tryGetCalledLambdaBeforeResolution(condition_function.getFunctionName(), scope);
     };
     if (!isSelfContainedConstantExpression(condition, try_get_called_lambda, {}))
         return {};
@@ -5054,7 +5103,7 @@ bool QueryAnalyzer::lambdaBodyMayDependOnArgument(
                 return unknown_called_function;
             }
         }
-        return tryResolveIdentifier({Identifier{function_name}, IdentifierLookupContext::FUNCTION}, scope).resolved_identifier;
+        return tryGetCalledLambdaBeforeResolution(function_name, scope);
     };
 
     /** Whether the expression calls a function whose name is bound by the lambdas whose bodies are looked into,
@@ -5638,6 +5687,14 @@ bool QueryAnalyzer::expandMatchersInsideProjectionExpression(QueryTreeNodePtr & 
     {
         const auto * matcher_node = list_node->as<MatcherNode>();
 
+        /// The window functions and the calls of lambdas in the body of a lambda argument, as `x -> f()` in `arrayMap(x -> f(), arr)`,
+        /// are resolved later as well, and they get the definitions of the named windows as of now, as the calls above.
+        if (list_node->getNodeType() == QueryTreeNodeType::LAMBDA && !lambda_call_window_snapshots.contains(list_node))
+        {
+            if (auto snapshots = getNamedWindowSnapshots(scope))
+                lambda_call_window_snapshots[list_node] = std::move(snapshots);
+        }
+
         if (matcher_node && !(drops_unqualified && matcher_node->isUnqualified()))
         {
             auto matched_names = resolveExpressionNode(list_node, scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/);
@@ -5779,16 +5836,14 @@ bool QueryAnalyzer::expandMatchersInsideProjectionExpression(QueryTreeNodePtr & 
       * when it is resolved, which happens later here. As for a window function written in place, see below,
       * they get the definitions of the named windows as of now.
       */
-    if (is_lambda_call && !lambda_call_window_snapshots.contains(node))
+    /// The same for a call of a SQL user defined function, whose body is resolved in the same way.
+    const auto * nearest_query_scope_with_windows = scope.getNearestQueryScope();
+    if (nearest_query_scope_with_windows && !nearest_query_scope_with_windows->window_name_to_window_node.empty()
+        && !function_node->hasWindow() && !lambda_call_window_snapshots.contains(node)
+        && (is_lambda_call || UserDefinedSQLFunctionFactory::instance().tryGet(function_node->getFunctionName())))
     {
-        auto * query_scope = scope.getNearestQueryScope();
-        if (query_scope && !query_scope->window_name_to_window_node.empty())
-        {
-            auto snapshots = std::make_shared<NamedWindowSnapshotsByName>();
-            for (const auto & [window_name, named_window_node] : query_scope->window_name_to_window_node)
-                snapshots->emplace(window_name, named_window_node->clone());
+        if (auto snapshots = getNamedWindowSnapshots(scope))
             lambda_call_window_snapshots[node] = std::move(snapshots);
-        }
     }
 
     if (!function_node->hasWindow())
@@ -5852,6 +5907,10 @@ bool QueryAnalyzer::expandMatchersInsideWindowDefinition(QueryTreeNodePtr & node
         return false;
 
     bool expanded = false;
+
+    /// The definition may be a named window, see `named_window_snapshots_cache`.
+    ++named_windows_generation;
+    SCOPE_EXIT({ ++named_windows_generation; });
 
     /** As with the projection items, the entries of the definition are resolved in order, `PARTITION BY` before `ORDER BY`,
       * so the following matchers must not rewrite the entries already passed. The guard is scoped to this definition:
@@ -5999,6 +6058,9 @@ bool QueryAnalyzer::expandProjectionMatchers(
     IdentifierResolveScope & scope,
     const std::function<bool(size_t, bool)> & defer_transformer_expressions_at_position)
 {
+    /// The named windows may be changed or restored, see `named_window_snapshots_cache`.
+    ++named_windows_generation;
+
     /// A subquery resolved while expanding a matcher has its own projection.
     auto saved_projection_nodes_before_matcher = std::exchange(projection_nodes_before_matcher, {});
     auto saved_projection_nodes_before_matcher_insertions = std::exchange(projection_nodes_before_matcher_insertions, {});
@@ -8002,10 +8064,13 @@ QueryTreeNodes QueryAnalyzer::getProjectionNodesForPositionalArguments(
     if (!scope.group_by_use_nulls)
         return projection_nodes;
 
-    auto is_untuple = [](const QueryTreeNodePtr & node)
+    /// A lambda bound to the name `untuple` by an alias is called instead of the function, see `resolveFunction`,
+    /// and its result is a single column, as in `WITH (x -> x) AS untuple SELECT untuple(tuple(1, 2))`.
+    auto is_untuple = [&](const QueryTreeNodePtr & node)
     {
         const auto * function_node = node->as<FunctionNode>();
-        return function_node && !function_node->isResolved() && function_node->getFunctionName() == "untuple";
+        return function_node && !function_node->isResolved() && function_node->getFunctionName() == "untuple"
+            && !isLambdaCall(*function_node, scope);
     };
 
     if (!std::ranges::any_of(projection_nodes, is_untuple))
@@ -11963,6 +12028,7 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
 
         for (const auto & window_rewrite : window_rewrites)
             replaceIdentifiersWithTransformerMappings(query_node_typed.getWindowNode(), window_rewrite, {} /*nodes_to_skip*/);
+        ++named_windows_generation;
     }
 
     /** The scope aliases hold copies of the projection expressions made before the first expansion, which resolve
