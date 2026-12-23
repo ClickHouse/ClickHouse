@@ -12692,6 +12692,8 @@ Enable the experimental `EXPLAIN SUBSTRAIT` statement that serializes the query 
         {"27.1", false, false, "New setting to enable the experimental `EXPLAIN SUBSTRAIT` statement."}) \
     DECLARE(String, substrait_backend_url, "", R"(
 URL of a backend that runs Substrait plans. When it is set, the largest part of the query plan that has a Substrait form and reads only local Parquet files (the `File` table engine or the `file` table function) runs in that backend. The backend must see the files under the same paths as the server.
+
+The server sends the plan as a serialized `substrait.Plan` in the body of an HTTP `POST` request to this URL. The backend answers with an Arrow IPC stream, sent with `Content-Length` or with chunked transfer encoding, or with an HTTP error status and the text of the error.
 )", EXPERIMENTAL, \
         {"27.1", "", "", "New setting for the experimental offload of a part of the query plan to a Substrait backend."}) \
     DECLARE(Bool, allow_experimental_gpu_aggregation, false, R"(
