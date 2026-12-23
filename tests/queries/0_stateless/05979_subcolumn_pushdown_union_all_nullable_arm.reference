@@ -1,0 +1,13 @@
+nullable union
+1	1
+2	0
+3	0
+1	1
+2	0
+3	0
+nullable arm reads the subcolumn
+1	0
+subcolumn name in another arm
+1
+scalar subquery depth limit
+2
