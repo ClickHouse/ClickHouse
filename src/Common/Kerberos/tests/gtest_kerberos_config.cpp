@@ -968,8 +968,8 @@ TEST(KerberosConfig, LoadFromFilesFailsOnBrokenFile)
     String good = directory.write("good.conf", "[libdefaults]\n a = 1\n");
     String broken = directory.write("broken.conf", "[libdefaults]\n a = {\n");
     expectKerberosError([&] { Config::loadFromFiles({good, broken}); }, "broken.conf");
-    /// A directory in the list is an error, not a missing file.
-    expectKerberosError([&] { Config::loadFromFiles({directory.directory()}); }, "not a regular file");
+    /// A directory in the list reads its files, so the broken one fails it too.
+    expectKerberosError([&] { Config::loadFromFiles({directory.directory()}); }, "broken.conf");
 }
 
 TEST(KerberosConfig, LoadFromFilesFailsOnUnreadableFile)
@@ -1076,4 +1076,25 @@ TEST(KerberosConfig, IncludeDirectoryEntriesAreLimited)
     for (size_t i = 0; i + 1 < Config::max_directory_entries; ++i)
         small.write("conf.d/.skipped" + std::to_string(i), "");
     EXPECT_EQ(Config::parse("includedir " + small.file("conf.d") + "\n")->getString({"libdefaults", "a"}), "1");
+}
+
+TEST(KerberosConfig, DirectoryInTheListOfFiles)
+{
+    /// As MIT, a directory in `KRB5_CONFIG` reads its files as `includedir` does: sorted, other names and dotfiles skipped.
+    TemporaryDirectory directory;
+    directory.write("conf.d/b.conf", "[libdefaults]\n default_realm = SECOND.COM\n");
+    directory.write("conf.d/a.conf", "[libdefaults]\n default_realm = FIRST.COM\n");
+    directory.write("conf.d/.hidden", "[libdefaults]\n default_realm = HIDDEN.COM\n");
+    directory.write("conf.d/skipped.txt", "[libdefaults]\n default_realm = SKIPPED.COM\n");
+    String later = directory.write("later.conf", "[realms]\n FIRST.COM = {\n  kdc = kdc.first.com\n }\n");
+
+    auto config = Config::loadFromFiles({directory.file("conf.d"), later});
+    EXPECT_EQ(config->getValues({"libdefaults", "default_realm"}), (VectorWithMemoryTracking<String>{"FIRST.COM", "SECOND.COM"}));
+    EXPECT_EQ(config->getKDCs("FIRST.COM"), (VectorWithMemoryTracking<HostAndPort>{{"kdc.first.com", 88}}));
+
+    /// The limits of `includedir` apply, and a fragment that cannot be parsed is an error.
+    directory.write("conf.d/c.conf", "[libdefaults\n");
+    expectKerberosError([&] { Config::loadFromFiles({directory.file("conf.d")}); }, "`]` expected");
+    /// `include` of a directory is still not a file.
+    expectKerberosError([&] { Config::parse("include " + directory.file("conf.d") + "\n"); }, "not a regular file");
 }

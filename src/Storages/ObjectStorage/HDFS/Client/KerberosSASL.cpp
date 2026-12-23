@@ -106,7 +106,7 @@ std::unique_ptr<Kerberos::GSSKerberosInitiator> createGSSAPIInitiator(
     const String & server_id,
     const Credentials & credentials,
     const String & expected_principal,
-    bool replace_cached_ticket)
+    const String * refused_ticket)
 {
     const auto config = Kerberos::Config::load();
 
@@ -128,7 +128,8 @@ std::unique_ptr<Kerberos::GSSKerberosInitiator> createGSSAPIInitiator(
         resolveCacheName(*config, credentials.kerberos_ticket_cache_path),
         target,
         client ? &*client : nullptr,
-        replace_cached_ticket ? Kerberos::CachedServiceTicket::Replace : Kerberos::CachedServiceTicket::Reuse);
+        refused_ticket ? Kerberos::CachedServiceTicket::Replace : Kerberos::CachedServiceTicket::Reuse,
+        refused_ticket);
     return std::make_unique<Kerberos::GSSKerberosInitiator>(std::move(ticket), getGSSAPIRequestFlags(), config->getPermittedEncryptionTypes());
 }
 

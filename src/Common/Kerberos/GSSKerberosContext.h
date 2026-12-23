@@ -76,6 +76,8 @@ public:
     ~GSSKerberosInitiator() override;
 
     const PrincipalName & getServerPrincipal() const { return credential.server; }
+    /// The DER `Ticket` that the AP-REQ presents, to name it if the server refuses it.
+    const String & getTicket() const { return credential.ticket; }
 
 private:
     String stepImpl(std::string_view input_token) override;

@@ -330,6 +330,8 @@ enum class ReadResult
     Ok,
     Missing,
     NoAccess,
+    /// A directory, which is not read; only a directory of the list of files is loaded, as with `includedir`.
+    Directory,
 };
 
 /// What was read so far, to cap the total work of a load.
@@ -372,6 +374,8 @@ ReadResult readFile(const String & path, LoadContext & context, String & content
     struct stat file_stat;
     if (::fstat(fd, &file_stat) != 0)
         throw Exception(ErrorCodes::KERBEROS_ERROR, "Cannot stat Kerberos configuration file `{}`: {}", path, errnoToString(errno));
+    if (S_ISDIR(file_stat.st_mode))
+        return ReadResult::Directory;
     if (!S_ISREG(file_stat.st_mode) && !S_ISCHR(file_stat.st_mode))
         throw Exception(ErrorCodes::KERBEROS_ERROR, "Kerberos configuration `{}` is not a regular file", path);
 
@@ -444,6 +448,9 @@ public:
         if (state.group_level > 1)
             fail(source, line_number, "a subsection is not closed with `}`");
     }
+
+    /// A directory of the list of files, as MIT reads it: its files as `includedir` reads them, with the same limits.
+    void parseDirectory(const String & directory) { includeDirectory(directory, directory, 0, 0); }
 
 private:
     enum class Mode
@@ -528,6 +535,8 @@ private:
 
         String content;
         ReadResult result = readFile(path, context, content);
+        if (result == ReadResult::Directory)
+            throw Exception(ErrorCodes::KERBEROS_ERROR, "Kerberos configuration `{}` is not a regular file", path);
         if (result != ReadResult::Ok)
             fail(source, line_number, fmt::format("cannot read the included file `{}`", path));
         parseText(content, path, depth + 1);
@@ -997,7 +1006,10 @@ std::shared_ptr<const Config> Config::loadFromFiles(const VectorWithMemoryTracki
 
         auto root = std::make_unique<ConfigNode>();
         root->name = "(root)";
-        Parser(*root, context).parseText(content, path, 0);
+        if (result == ReadResult::Directory)
+            Parser(*root, context).parseDirectory(path);
+        else
+            Parser(*root, context).parseText(content, path, 0);
         roots.push_back(std::move(root));
         sources += sources.empty() ? path : ", " + path;
     }

@@ -51,13 +51,14 @@ UInt32 getGSSAPIRequestFlags();
 /// The service ticket for `expected_principal` comes from the ticket cache of `credentials`, or from the KDC with the
 /// ticket granting ticket of the cache. Without a realm, the principal is in the default realm of `krb5.conf`, or,
 /// if there is none, in the realm of the client with referrals (see `Kerberos::getServiceTicketUsingCache` for how a
-/// cached ticket then matches). With `replace_cached_ticket` a new ticket replaces the one of the cache.
+/// cached ticket then matches). `refused_ticket` is the ticket the server refused before (see
+/// `GSSKerberosInitiator::getTicket`): it is not used again (`Kerberos::CachedServiceTicket::Replace`).
 std::unique_ptr<Kerberos::GSSKerberosInitiator> createGSSAPIInitiator(
     const String & protocol,
     const String & server_id,
     const Credentials & credentials,
     const String & expected_principal,
-    bool replace_cached_ticket = false);
+    const String * refused_ticket = nullptr);
 
 }
 

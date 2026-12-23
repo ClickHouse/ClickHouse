@@ -65,7 +65,8 @@ public:
     static constexpr size_t max_directory_entries = 4096;
 
     /// Reads the files of the environment variable `KRB5_CONFIG` (a colon separated list), or `/etc/krb5.conf:/usr/local/etc/krb5.conf`.
-    /// Files that do not exist are skipped. If none exists, the configuration is empty.
+    /// Files that do not exist are skipped. If none exists, the configuration is empty. As MIT, an entry that is a directory
+    /// reads the files in it as `includedir` does.
     static std::shared_ptr<const Config> load();
 
     /// The same for an explicit list. Later files add to the earlier ones, they do not replace them.

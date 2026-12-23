@@ -38,13 +38,28 @@ namespace
 /// The limit of the C library (`SYMLOOP_MAX` on Linux).
 constexpr size_t MAX_SYMBOLIC_LINKS = 40;
 
-/// Linux: `O_PATH` needs only the search permission of the directory, as `stat` of a path does. Elsewhere there is none,
-/// and the directory of a link must be readable.
+/// Linux: `O_PATH` needs only the search permission of the directory, as `stat` of a path does; `O_SEARCH` (macOS,
+/// FreeBSD) the same. Without either, opening needs the read permission, and a directory that is only searchable
+/// is looked into by path instead (`DIRECTORY_OPEN_NEEDS_READ`).
 #if defined(O_PATH)
 constexpr int DIRECTORY_OPEN_FLAGS = O_PATH | O_DIRECTORY | O_CLOEXEC;
+constexpr bool DIRECTORY_OPEN_NEEDS_READ = false;
+#elif defined(O_SEARCH)
+constexpr int DIRECTORY_OPEN_FLAGS = O_SEARCH | O_DIRECTORY | O_CLOEXEC;
+constexpr bool DIRECTORY_OPEN_NEEDS_READ = false;
 #else
 constexpr int DIRECTORY_OPEN_FLAGS = O_RDONLY | O_DIRECTORY | O_CLOEXEC;
+constexpr bool DIRECTORY_OPEN_NEEDS_READ = true;
 #endif
+
+void closeDescriptor(int & fd)
+{
+    if (fd >= 0)
+    {
+        [[maybe_unused]] int closed = ::close(fd);
+        fd = -1;
+    }
+}
 
 }
 
@@ -149,6 +164,12 @@ InProcessFileLock::~InProcessFileLock()
 String resolveSymbolicLinks(const String & path)
 {
     String current = path;
+    /// The directory of the previous link, which its relative target is resolved against, so that a rename of a
+    /// directory on the path between two hops does not mix two generations of the tree. -1 if it is not held.
+    int previous_directory_fd = -1;
+    SCOPE_EXIT({ closeDescriptor(previous_directory_fd); });
+    /// The directory of `current` relative to `previous_directory_fd`.
+    String directory_from_previous;
     for (size_t hop = 0; hop <= MAX_SYMBOLIC_LINKS; ++hop)
     {
         const std::filesystem::path current_path(current);
@@ -159,17 +180,26 @@ String resolveSymbolicLinks(const String & path)
 
         /// The directory is opened once, and the link is examined and read through the descriptor, so that the check
         /// of the directory below and the read of the link refer to the same directory even if its path is changed.
-        const int directory_fd = ::open(link_directory.c_str(), DIRECTORY_OPEN_FLAGS);
-        if (directory_fd < 0)
+        int directory_fd = previous_directory_fd >= 0
+            ? ::openat(previous_directory_fd, directory_from_previous.c_str(), DIRECTORY_OPEN_FLAGS)
+            : ::open(link_directory.c_str(), DIRECTORY_OPEN_FLAGS);
+        const int open_error = errno;
+        closeDescriptor(previous_directory_fd);
+        SCOPE_EXIT({ closeDescriptor(directory_fd); });
+        /// A directory that we may search but not read: the link is looked up by its path, as `stat` does.
+        const bool by_path = directory_fd < 0 && DIRECTORY_OPEN_NEEDS_READ && open_error == EACCES;
+        if (directory_fd < 0 && !by_path)
         {
-            if (errno == ENOENT)
+            if (open_error == ENOENT)
                 return current;
+            errno = open_error;
             ErrnoException::throwFromPath(ErrorCodes::CANNOT_STAT, link_directory, "Cannot open the directory {}", link_directory);
         }
-        SCOPE_EXIT({ [[maybe_unused]] int closed = ::close(directory_fd); });
+        const int lookup_fd = by_path ? AT_FDCWD : directory_fd;
+        const String & lookup_name = by_path ? current : name;
 
         struct stat link_stat;
-        if (::fstatat(directory_fd, name.c_str(), &link_stat, AT_SYMLINK_NOFOLLOW) != 0)
+        if (::fstatat(lookup_fd, lookup_name.c_str(), &link_stat, AT_SYMLINK_NOFOLLOW) != 0)
         {
             if (errno == ENOENT)
                 return current;
@@ -182,14 +212,14 @@ String resolveSymbolicLinks(const String & path)
         /// make us write our tickets into a file that user chose. The kernel (`protected_symlinks`) does not stop it
         /// because the target is opened directly, so links in world writable sticky directories are not followed.
         struct stat directory_stat;
-        if (::fstat(directory_fd, &directory_stat) != 0)
+        if ((by_path ? ::stat(link_directory.c_str(), &directory_stat) : ::fstat(directory_fd, &directory_stat)) != 0)
             ErrnoException::throwFromPath(ErrorCodes::CANNOT_STAT, link_directory, "Cannot stat {}", link_directory);
         if ((directory_stat.st_mode & S_ISVTX) && (directory_stat.st_mode & S_IWOTH))
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "{} is a symbolic link in the world writable directory {}, refusing to follow it", current, link_directory);
 
         char buffer[PATH_MAX];
-        ssize_t size = ::readlinkat(directory_fd, name.c_str(), buffer, sizeof(buffer));
+        ssize_t size = ::readlinkat(lookup_fd, lookup_name.c_str(), buffer, sizeof(buffer));
         if (size < 0)
             ErrnoException::throwFromPath(ErrorCodes::CANNOT_STAT, current, "Cannot read the symbolic link {}", current);
         if (size == 0 || static_cast<size_t>(size) >= sizeof(buffer))
@@ -197,7 +227,13 @@ String resolveSymbolicLinks(const String & path)
 
         std::filesystem::path target(std::string_view(buffer, static_cast<size_t>(size)));
         if (target.is_relative())
+        {
+            /// The next hop starts from the descriptor of this directory, if there is one.
+            directory_from_previous = target.parent_path().empty() ? "." : target.parent_path().string();
+            if (directory_fd >= 0)
+                std::swap(previous_directory_fd, directory_fd);
             target = current_path.parent_path() / target;
+        }
         current = target.string();
     }
     throw Exception(ErrorCodes::BAD_ARGUMENTS, "Too many levels of symbolic links in {}", path);

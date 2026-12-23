@@ -1,6 +1,7 @@
 #include <base/clickhouseGetEnv.h>
 #include <Common/Kerberos/Config.h>
 #include <Common/Kerberos/CredentialCache.h>
+#include <Common/Kerberos/FileLock.h>
 
 #include <Common/Exception.h>
 
@@ -1133,4 +1134,65 @@ TEST(KerberosCredentialCache, AddOrReplaceRemovesDuplicates)
     ASSERT_EQ(contents.credentials.size(), 2u);
     EXPECT_EQ(contents.credentials[0].end_time, 5000);
     EXPECT_EQ(contents.findCredential(PrincipalName::parse("HTTP/host@R"))->end_time, 5000);
+}
+
+TEST(KerberosCredentialCache, IsSkeyByteIsKeptAsRead)
+{
+    /// MIT keeps any nonzero `is_skey` byte, so a rewrite must not turn `0x02` into `0x01`.
+    CredentialCacheContents contents;
+    contents.default_principal = PrincipalName::parse("u@R");
+    Credential user_to_user = makeCredential("u@R", "HTTP/host@R", 9000);
+    user_to_user.is_user_to_user = true;
+    contents.credentials.push_back(user_to_user);
+    String file = serializeCredentialCache(contents);
+    /// The last credential ends with the flags, the address and authorization data counts, the ticket and the empty
+    /// second ticket, each with its length; `is_skey` is the byte before them.
+    const size_t is_skey_offset = file.size() - (4 + 4 + 4 + 4 + user_to_user.ticket.size() + 4) - 1;
+    ASSERT_EQ(file[is_skey_offset], '\x01');
+    file[is_skey_offset] = '\x02';
+    CredentialCacheContents parsed = parseCredentialCache(file);
+    EXPECT_TRUE(parsed.credentials[0].is_user_to_user);
+    EXPECT_EQ(serializeCredentialCache(parsed), file);
+}
+
+TEST(KerberosCredentialCache, OrdinaryTicketDoesNotTouchUserToUserEntry)
+{
+    CredentialCacheContents contents;
+    contents.default_principal = PrincipalName::parse("u@R");
+    Credential user_to_user = makeCredential("u@R", "HTTP/host@R", 9000);
+    user_to_user.is_user_to_user = true;
+    user_to_user.start_time = 8000;
+    contents.credentials.push_back(user_to_user);
+
+    /// An ordinary ticket issued earlier than the user to user one is stored next to it, not refused or replacing it.
+    Credential ordinary = makeCredential("u@R", "HTTP/host@R", 7000);
+    ordinary.start_time = 1000;
+    EXPECT_TRUE(contents.addOrReplaceIfNotOlder(ordinary));
+    contents.addOrReplace(ordinary);
+    ASSERT_EQ(contents.credentials.size(), 2u);
+    EXPECT_TRUE(contents.credentials[0].is_user_to_user);
+    EXPECT_EQ(contents.credentials[0].end_time, 9000);
+    EXPECT_FALSE(contents.credentials[1].is_user_to_user);
+
+    /// An expired user to user ticket is not ours to remove either.
+    contents.removeExpired(9500);
+    ASSERT_EQ(contents.credentials.size(), 1u);
+    EXPECT_TRUE(contents.credentials[0].is_user_to_user);
+}
+
+TEST(KerberosCredentialCache, RelativeLinksThroughDirectories)
+{
+    namespace fs = std::filesystem;
+    fs::path directory = makeTestDirectory();
+    fs::create_directories(directory / "real");
+    fs::create_directories(directory / "hop");
+    writeFile(directory / "real" / "cc", fromHex(MIT_CACHE_V4_HEX), 0600);
+    /// Each relative target is resolved from the directory of its link: `link` to `hop/one`, which goes to `../real/cc`.
+    fs::create_symlink("hop/one", directory / "link");
+    fs::create_symlink("../real/cc", directory / "hop" / "one");
+    String resolved = resolveSymbolicLinks((directory / "link").string());
+    EXPECT_FALSE(fs::is_symlink(resolved));
+    EXPECT_TRUE(fs::equivalent(resolved, directory / "real" / "cc"));
+    ASSERT_TRUE(loadCredentialCache("FILE:" + (directory / "link").string()));
+    fs::remove_all(directory);
 }

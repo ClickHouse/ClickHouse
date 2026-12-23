@@ -120,7 +120,8 @@ void kerberosInitImpl(const String & keytab_file, const String & principal_name,
 
     /// The cache is read again under its lock, so that tickets stored by others since it was read above are kept.
     /// The other tickets of the same principal stay: service tickets remain valid after the renewal of the TGT.
-    /// A cache of another principal is replaced, as `kinit` does. A newer TGT stored meanwhile by another process wins.
+    /// A cache of another principal is replaced, as `kinit` does. A newer TGT stored meanwhile by another process wins,
+    /// but only if it can be used now: a postdated one (`kinit -s`) that has not started yet is replaced.
     Kerberos::updateCredentialCache(
         cache,
         [&](std::optional<Kerberos::CredentialCacheContents> & current)
@@ -131,7 +132,12 @@ void kerberosInitImpl(const String & keytab_file, const String & principal_name,
                 current->default_principal = principal;
             }
             current->removeExpired(now);
-            current->addOrReplaceIfNotOlder(*ticket_granting_ticket);
+            const Kerberos::Credential * competing = current->findTicketGrantingTicket();
+            if (competing
+                && Kerberos::isCredentialUsable(*competing, Kerberos::currentTime().seconds, config->getClockSkew(), config->getPermittedEncryptionTypes()))
+                current->addOrReplaceIfNotOlder(*ticket_granting_ticket);
+            else
+                current->addOrReplace(*ticket_granting_ticket);
             return true;
         });
     LOG_TRACE(log, "Stored credentials");

@@ -34,6 +34,7 @@ struct CredentialCacheContents
     const Credential * findTicketGrantingTicket(std::string_view realm = {}) const;
 
     /// Replaces the credentials with the same client and server (all of them, a cache may have duplicates), or appends.
+    /// A user to user credential only replaces user to user ones, and an ordinary one only ordinary ones.
     void addOrReplace(Credential credential);
 
     /// The same, but a credential with the same client and server that was issued later (by its start time, else its
@@ -41,7 +42,7 @@ struct CredentialCacheContents
     /// use it, so that a newer ticket stored by another writer meanwhile is not replaced by an older one.
     bool addOrReplaceIfNotOlder(Credential credential);
 
-    /// Removes the credentials whose end time is not after `now` (seconds since the epoch).
+    /// Removes the credentials whose end time is not after `now` (seconds since the epoch), but not user to user ones.
     void removeExpired(Int64 now);
 };
 

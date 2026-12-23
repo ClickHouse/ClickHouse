@@ -162,7 +162,8 @@ bool readCredential(Reader & reader, UInt16 version, Credential & credential)
     credential.start_time = reader.readUInt32();
     credential.end_time = reader.readUInt32();
     credential.renew_till = reader.readUInt32();
-    credential.is_user_to_user = reader.readUInt8() != 0;
+    credential.cache_is_skey = reader.readUInt8();
+    credential.is_user_to_user = credential.cache_is_skey != 0;
     credential.ticket_flags = reader.readUInt32();
 
     /// Addresses: count, then type (16 bits) and data for each. Every address takes at least 6 bytes.
@@ -681,7 +682,11 @@ const Credential * CredentialCacheContents::findTicketGrantingTicket(std::string
 
 void CredentialCacheContents::addOrReplace(Credential credential)
 {
-    auto same_name = [&](const Credential & existing) { return existing.client == credential.client && existing.server == credential.server; };
+    auto same_name = [&](const Credential & existing)
+    {
+        return existing.is_user_to_user == credential.is_user_to_user && existing.client == credential.client
+            && existing.server == credential.server;
+    };
     auto first = std::find_if(credentials.begin(), credentials.end(), same_name);
     if (first == credentials.end())
     {
@@ -698,7 +703,9 @@ bool CredentialCacheContents::addOrReplaceIfNotOlder(Credential credential)
     auto issued = [](const Credential & c) { return c.start_time ? c.start_time : c.auth_time; };
     for (auto & existing : credentials)
     {
-        if (existing.client == credential.client && existing.server == credential.server)
+        /// A user to user ticket and an ordinary one for the same server are different entries.
+        if (existing.is_user_to_user == credential.is_user_to_user && existing.client == credential.client
+            && existing.server == credential.server)
         {
             if (issued(credential) < issued(existing))
                 return false;
@@ -712,7 +719,8 @@ bool CredentialCacheContents::addOrReplaceIfNotOlder(Credential credential)
 
 void CredentialCacheContents::removeExpired(Int64 now)
 {
-    std::erase_if(credentials, [now](const Credential & credential) { return credential.end_time <= now; });
+    /// User to user tickets are not ours, other readers of the cache decide about them.
+    std::erase_if(credentials, [now](const Credential & credential) { return !credential.is_user_to_user && credential.end_time <= now; });
 }
 
 CredentialCacheContents parseCredentialCache(std::string_view bytes)
@@ -807,7 +815,10 @@ String serializeCredentialCache(const CredentialCacheContents & contents)
         writeTime(out, credential.start_time);
         writeTime(out, credential.end_time);
         writeTime(out, credential.renew_till);
-        out.push_back(credential.is_user_to_user ? 1 : 0);
+        if (!credential.is_user_to_user)
+            out.push_back(0);
+        else
+            out.push_back(static_cast<char>(credential.cache_is_skey ? credential.cache_is_skey : 1));
         writeUInt32(out, credential.ticket_flags);
         /// The addresses and the authorization data as they were read, else none.
         if (credential.cache_addresses_and_authorization_data.empty())

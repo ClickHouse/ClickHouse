@@ -107,6 +107,8 @@ struct Credential
     /// `is_skey` of the `FILE:` cache: a user-to-user ticket encrypted in the session key of another ticket.
     /// Such credentials are kept on rewrite but never returned by `CredentialCacheContents::findCredential`.
     bool is_user_to_user = false;
+    /// The `is_skey` byte as it was read, which MIT keeps as any nonzero value; written back while `is_user_to_user` is set.
+    UInt8 cache_is_skey = 0;
 
     /// Fields of a `FILE:` cache entry that are not used, as they were read, so that a rewrite keeps them byte for byte:
     /// the addresses and the authorization data, each with its count, and the second ticket with its length.

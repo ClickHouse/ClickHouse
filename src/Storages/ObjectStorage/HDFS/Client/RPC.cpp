@@ -321,14 +321,9 @@ private:
 class GSSAPIMechanism : public SaslMechanism
 {
 public:
-    /// The server is the configured `expected_principal`, so Kerberos authenticates exactly it.
-    GSSAPIMechanism(
-        const String & protocol,
-        const String & server_id,
-        const Credentials & client_credentials,
-        const String & expected_principal,
-        bool replace_cached_ticket)
-        : client(createGSSAPIInitiator(protocol, server_id, client_credentials, expected_principal, replace_cached_ticket))
+    /// `context` is from `createGSSAPIInitiator`, for the configured `expected_principal`, so Kerberos authenticates exactly it.
+    explicit GSSAPIMechanism(std::unique_ptr<Kerberos::GSSKerberosInitiator> context)
+        : client(std::move(context))
     {
     }
 
@@ -393,14 +388,18 @@ RPCResponse parseRPCResponseFrame(std::string_view frame)
 class RPCClient::Connection
 {
 public:
-    /// `replace_cached_ticket_`: get a new service ticket instead of the one in the cache, which the server refused.
-    Connection(const Poco::Net::SocketAddress & address_, const RPCClient & client_, bool replace_cached_ticket_ = false)
+    /// `refused_ticket`: the service ticket that the server refused before, which is not used again.
+    /// `presented_ticket` gets the service ticket that the Kerberos authentication presents, also if it then fails.
+    Connection(
+        const Poco::Net::SocketAddress & address_,
+        const RPCClient & client_,
+        const String * refused_ticket = nullptr,
+        String * presented_ticket = nullptr)
         : address(address_)
         , client(client_)
-        , replace_cached_ticket(replace_cached_ticket_)
     {
         open();
-        handshake();
+        handshake(refused_ticket, presented_ticket);
         last_used = std::chrono::steady_clock::now();
     }
 
@@ -467,12 +466,12 @@ private:
     }
 
     /// The same order as in `Client.Connection.setupIOstreams` in Hadoop.
-    void handshake()
+    void handshake(const String * refused_ticket, String * presented_ticket)
     {
         if (client.credentials.use_kerberos || (client.token && !client.token->identifier.empty()))
         {
             sendConnectionHeader(AUTH_PROTOCOL_SASL);
-            const String method = authenticate();
+            const String method = authenticate(refused_ticket, presented_ticket);
             if (method != "SIMPLE")
             {
                 /// With a token, the server takes the user from it.
@@ -529,7 +528,8 @@ private:
 
     /// Returns the method of the authentication: `TOKEN`, `KERBEROS`, or `SIMPLE` if the server allows it.
     /// The same as `SaslRpcClient.saslConnect` in Hadoop.
-    String authenticate()
+    /// The tickets are only used by Kerberos, which needs SSL.
+    String authenticate([[maybe_unused]] const String * refused_ticket, [[maybe_unused]] String * presented_ticket)
     {
         const bool has_token = client.token && !client.token->identifier.empty();
 
@@ -582,8 +582,11 @@ private:
                     else
                     {
 #if USE_SSL
-                        mechanism = std::make_unique<GSSAPIMechanism>(chosen->protocol.value_or(""), chosen->server_id.value_or(""), client.credentials,
-                            client.getExpectedServerPrincipal(address.host()), replace_cached_ticket);
+                        auto context = createGSSAPIInitiator(chosen->protocol.value_or(""), chosen->server_id.value_or(""),
+                            client.credentials, client.getExpectedServerPrincipal(address.host()), refused_ticket);
+                        if (presented_ticket)
+                            *presented_ticket = context->getTicket();
+                        mechanism = std::make_unique<GSSAPIMechanism>(std::move(context));
 #else
                         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Kerberos authentication to HDFS is disabled, because ClickHouse was built without SSL");
 #endif
@@ -638,7 +641,6 @@ private:
 
     Poco::Net::SocketAddress address;
     const RPCClient & client;
-    const bool replace_cached_ticket;
     Poco::Net::StreamSocket socket;
     std::unique_ptr<ReadBuffer> in;
     std::unique_ptr<WriteBuffer> out;
@@ -818,13 +820,18 @@ RPCClient::ConnectionPtr RPCClient::connect()
 
         for (const auto & address : addresses)
         {
+            /// The service ticket of the first attempt, if the server refused it.
+            String refused_ticket;
             for (size_t authentication_attempt = 0;; ++authentication_attempt)
             {
+                String presented_ticket;
                 try
                 {
-                    /// The first retry after a refused authentication gets a new service ticket: the server may have
-                    /// refused the cached one (for example after a change of its key). The later retries use that one.
-                    return std::make_unique<Connection>(address, *this, /* replace_cached_ticket_= */ authentication_attempt == 1);
+                    /// The first retry after a refused authentication does not use the ticket that was refused: the server
+                    /// may have refused it after a change of its key. A ticket that a concurrent retry got meanwhile, or a
+                    /// new one, is used instead. The later retries use that one.
+                    const bool replace = authentication_attempt == 1 && !refused_ticket.empty();
+                    return std::make_unique<Connection>(address, *this, replace ? &refused_ticket : nullptr, &presented_ticket);
                 }
                 catch (const Exception & e)
                 {
@@ -835,6 +842,8 @@ RPCClient::ConnectionPtr RPCClient::connect()
                     if (authentication_error && credentials.use_kerberos && authentication_attempt < MAX_AUTHENTICATION_RETRIES)
                     {
                         LOG_DEBUG(log, "Authentication to HDFS {} failed, retrying: {}", getAddress(), e.message());
+                        if (authentication_attempt == 0)
+                            refused_ticket = std::move(presented_ticket);
                         if (credentials.refresh_kerberos_ticket && !refreshed_ticket)
                         {
                             refreshed_ticket = true;

@@ -46,7 +46,8 @@ public:
     explicit KDCClient(std::shared_ptr<const Config> config_, std::shared_ptr<IKDCTransport> transport_ = nullptr);
 
     /// The AS exchange: a ticket granting ticket `krbtgt/REALM@REALM` for `client` with a key of the keytab.
-    /// The key is the one with the highest key version of the encryption type the KDC asks for.
+    /// The key is the one with the highest key version of the encryption type the KDC asks for. As MIT, the request
+    /// lists the types of the keys of the highest key version of the client first.
     Credential getInitialCredential(const Keytab & keytab, const PrincipalName & client, const InitialCredentialOptions & options = {}) const;
 
     /// A TGS exchange with the `RENEW` option. Throws if the ticket is not renewable or its renew time has passed.
@@ -74,7 +75,7 @@ enum class CachedServiceTicket : UInt8
 {
     /// A valid ticket of the cache is used.
     Reuse,
-    /// A new ticket is obtained and replaces the one of the cache, for example after the server refused it.
+    /// The server refused the given ticket: it is not returned again, another usable one or a new one is.
     Replace,
 };
 
@@ -89,9 +90,12 @@ enum class CachedServiceTicket : UInt8
 /// written (no permission, read-only file system), the ticket is used anyway: a warning is logged and the tickets are
 /// kept in this process until the cache can be written again, so that later calls find them. They win over tickets of
 /// the cache that are not newer, and match only while their client is the default principal of the cache. Other errors
-/// of writing the cache propagate. With `Replace`, the ticket that `Reuse` would return now (the one the server refused)
-/// is remembered by a hash until it expires and never returned again, and every ticket for `service` that could be
-/// returned instead of the new one is removed from the cache and from the tickets of the process.
+/// of writing the cache propagate; a successful write also stores the tickets the process kept for the principal.
+/// With `Replace`, `refused_ticket` (the DER `Ticket` the server refused, required exactly then) is remembered by a hash
+/// until it expires and never returned again, and refused tickets are removed from the cache when it is written. Other
+/// tickets stay: one that a concurrent retry obtained meanwhile is returned without asking the KDC.
+/// For a service of another realm, a usable ticket granting ticket of that realm in the cache is used without the one
+/// of the home realm. User to user tickets of the cache are never returned, replaced or removed.
 /// Of the usable tickets, the one with the latest end time is returned; only one encrypted with a permitted type is
 /// returned, and a malformed ticket that would be returned is an error.
 Credential getServiceTicketUsingCache(
@@ -99,7 +103,8 @@ Credential getServiceTicketUsingCache(
     const String & cache_name,
     const PrincipalName & service,
     const PrincipalName * client = nullptr,
-    CachedServiceTicket cached_service_ticket = CachedServiceTicket::Reuse);
+    CachedServiceTicket cached_service_ticket = CachedServiceTicket::Reuse,
+    const String * refused_ticket = nullptr);
 
 /// A credential that can be used now: it has started (within the clock skew) and has not ended, it is not marked
 /// invalid, it is not a user to user ticket, and its session key is of a type of `permitted` (`permitted_enctypes`).
