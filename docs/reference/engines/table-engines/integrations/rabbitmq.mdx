@@ -155,21 +155,38 @@ CREATE TABLE queue (
     value UInt64,
     date DateTime
   ) ENGINE = RabbitMQ SETTINGS rabbitmq_host_port = 'localhost:5672',
+                            rabbitmq_username = 'root',
+                            rabbitmq_password = 'clickhouse',
                             rabbitmq_exchange_name = 'exchange1',
                             rabbitmq_format = 'JSONEachRow',
                             rabbitmq_num_consumers = 5,
                             date_time_input_format = 'best_effort';
 ```
 
-The RabbitMQ server configuration should be added using the ClickHouse config file.
-
-Required configuration:
+The `<rabbitmq>` section of the server configuration can set a username and a password:
 
 ```xml
 <rabbitmq>
     <username>root</username>
     <password>clickhouse</password>
 </rabbitmq>
+```
+
+Since version 27.1, they are used only by a table whose `rabbitmq_host_port` comes from a [named collection](/concepts/features/configuration/server-config/named-collections) defined in the server configuration file.
+The query must not change `rabbitmq_host_port` or `rabbitmq_address` of that collection.
+A table that names its own host sets `rabbitmq_username` and `rabbitmq_password`.
+
+```xml
+<named_collections>
+    <rabbitmq_server>
+        <rabbitmq_host_port>localhost:5672</rabbitmq_host_port>
+    </rabbitmq_server>
+</named_collections>
+```
+
+```sql
+CREATE TABLE queue (key UInt64, value UInt64)
+ENGINE = RabbitMQ(rabbitmq_server, rabbitmq_exchange_name = 'exchange1', rabbitmq_format = 'JSONEachRow');
 ```
 
 Additional configuration:
@@ -227,6 +244,8 @@ CREATE TABLE queue (
     key UInt64,
     value UInt64
   ) ENGINE = RabbitMQ SETTINGS rabbitmq_host_port = 'localhost:5672',
+                            rabbitmq_username = 'root',
+                            rabbitmq_password = 'clickhouse',
                             rabbitmq_exchange_name = 'exchange1',
                             rabbitmq_exchange_type = 'headers',
                             rabbitmq_routing_key_list = 'format=logs,type=report,year=2020',
