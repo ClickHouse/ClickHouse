@@ -30,3 +30,13 @@ SELECT arrayStringConcat(arrayFilter(x -> x != '', groupArray(multiIf(
     explain ILIKE '%FUNCTION toString%', 'toString',
     explain ILIKE '%FUNCTION rowNumberInAllBlocks%', 'rowNumberInAllBlocks', ''))), ' ')
 FROM (EXPLAIN actions = 1 SELECT number, rowNumberInAllBlocks() AS r, toString(number) AS s FROM numbers(10) ORDER BY number DESC LIMIT 3);
+
+-- A top-N query over a skip index: the granules the index would skip are rows that `rowNumberInAllBlocks` must see.
+DROP TABLE IF EXISTS t_row_dependent_top_k;
+CREATE TABLE t_row_dependent_top_k (x UInt64, INDEX ix x TYPE minmax GRANULARITY 1)
+ENGINE = MergeTree ORDER BY tuple() SETTINGS index_granularity = 8, index_granularity_bytes = 10485760;
+INSERT INTO t_row_dependent_top_k SELECT number FROM numbers(100);
+SELECT x, rowNumberInAllBlocks() FROM t_row_dependent_top_k ORDER BY x DESC LIMIT 3 SETTINGS use_skip_indexes_for_top_k = 1, query_plan_max_limit_for_top_k_optimization = 1000;
+SELECT count() FROM (EXPLAIN indexes = 1 SELECT x, rowNumberInAllBlocks() FROM t_row_dependent_top_k ORDER BY x DESC LIMIT 3 SETTINGS use_skip_indexes_for_top_k = 1, query_plan_max_limit_for_top_k_optimization = 1000) WHERE explain ILIKE '%Filter TopK Granules%';
+SELECT count() FROM (EXPLAIN indexes = 1 SELECT x, toString(x) FROM t_row_dependent_top_k ORDER BY x DESC LIMIT 3 SETTINGS use_skip_indexes_for_top_k = 1, query_plan_max_limit_for_top_k_optimization = 1000) WHERE explain ILIKE '%Filter TopK Granules%';
+DROP TABLE t_row_dependent_top_k;

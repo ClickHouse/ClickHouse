@@ -202,7 +202,8 @@ static std::optional<TopKForRead> prepareTopKForMergeTreeRead(
         && !sort_col_desc.collator
         && (!hasTypeThatCanContainFloat(sort_column.type) || (sort_col_desc.direction == 1 && sort_col_desc.nulls_direction == 1));
 
-    const bool use_index = settings.use_skip_indexes_for_top_k && skip_index_type_eligible && facts.has_minmax_index;
+    /// The skipped granules are rows that a stateful function of the steps above the read, such as `rowNumberInAllBlocks`, must see.
+    const bool use_index = settings.use_skip_indexes_for_top_k && skip_index_type_eligible && facts.has_minmax_index && !steps_depend_on_block;
 
     /// A Field threshold loses the runtime type of a Dynamic, Variant or JSON value anywhere in the
     /// type, which their columns compare first. Comparison functions also reject zero-sized tuples

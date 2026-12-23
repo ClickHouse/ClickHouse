@@ -2,6 +2,7 @@
 #include <Interpreters/ActionsDAG.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FillingStep.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
@@ -101,16 +102,17 @@ size_t tryExecuteFunctionsAfterSorting(QueryPlan::Node * parent_node, QueryPlan:
 
     /// A function that depends on the other rows, such as `rowNumberInAllBlocks`, must see them in the order before the sort.
     /// A short-circuit function above it, such as `if`, stays below too: it may calculate it only on some of the rows.
+    VectorWithMemoryTracking<const ActionsDAG::Node *> stack;
+    for (const auto & node : expression.getNodes())
+        if (hasRowDependentFunctions(node))
+            stack.push_back(&node);
+
+    if (!stack.empty())
     {
-        UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, ActionsDAG::NodeRawConstPtrs> parents;
-        ActionsDAG::NodeRawConstPtrs stack;
+        UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, VectorWithMemoryTracking<const ActionsDAG::Node *>> parents;
         for (const auto & node : expression.getNodes())
-        {
             for (const auto * child : node.children)
                 parents[child].push_back(&node);
-            if (hasRowDependentFunctions(node))
-                stack.push_back(&node);
-        }
 
         UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> visited;
         while (!stack.empty())
