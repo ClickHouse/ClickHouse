@@ -1,10 +1,7 @@
 #include <Common/TransparentHugePages.h>
 
 #include <Common/ErrnoException.h>
-#include <Common/Exception.h>
 #include <Common/logger_useful.h>
-
-#include "config.h"
 
 #if defined(OS_LINUX)
 #    include <cerrno>
@@ -21,7 +18,6 @@ namespace DB
 
 namespace ErrorCodes
 {
-    extern const int NOT_IMPLEMENTED;
     extern const int SYSTEM_ERROR;
 }
 
@@ -46,7 +42,8 @@ void applyTransparentHugePagesMode(TransparentHugePagesMode mode, [[maybe_unused
 
     LOG_INFO(log, "Transparent huge pages are completely disabled for this process");
 #else
-    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Disabling transparent huge pages is supported only on Linux");
+    /// Other platforms have no equivalent of `prctl(PR_SET_THP_DISABLE)`, so the setting has no effect.
+    LOG_WARNING(log, "The `transparent_huge_pages` setting is ignored: it is supported only on Linux");
 #endif
 }
 

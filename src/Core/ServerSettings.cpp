@@ -164,11 +164,11 @@ The queries are checked with the ClickHouse parser, so a valid query that the Cl
 Controls transparent huge pages (THP) for the process. Applies to both ClickHouse server and ClickHouse Keeper.
 
 - `system`: leave THP as the system configures it in `/sys/kernel/mm/transparent_hugepage/enabled`.
-- `disabled`: disable THP for the process with `prctl(PR_SET_THP_DISABLE)`, even if the system-wide mode is `always`. The process fails to start if the call fails, and on platforms other than Linux.
+- `disabled`: disable THP for the process with `prctl(PR_SET_THP_DISABLE)`, even if the system-wide mode is `always`. The process fails to start if the call fails. Has no effect on platforms other than Linux, where a warning is logged.
 
 On Linux 6.18 and newer, explicit requests for huge pages with `madvise(MADV_HUGEPAGE)` are still honored when the setting is `disabled`. Such requests are made if the `remap_executable` setting is enabled, or by jemalloc if it is configured with `MALLOC_CONF=thp:always` and the system-wide mode is `madvise`. On older kernels, `disabled` overrides these requests.
 
-`disabled` stays in effect if the system-wide mode is changed after the process starts. It costs nothing if THP is off, so it is safe to set unconditionally.
+`disabled` stays in effect if the system-wide mode is changed after the process starts. On Linux it costs nothing if THP is off, so it is safe to set unconditionally.
 
 The setting is applied once at startup and requires a restart to change.
 
