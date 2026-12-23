@@ -12,6 +12,8 @@
 #include <IO/WriteBufferFromString.h>
 #include <IO/WriteHelpers.h>
 
+#include <limits>
+
 #include <google/protobuf/descriptor.h>
 #include <google/protobuf/descriptor.pb.h>
 #include <google/protobuf/dynamic_message.h>
@@ -35,6 +37,14 @@ using ProtobufMessage = google::protobuf::Message;
 
 constexpr size_t max_depth_of_prototypes = 1000;
 
+/// The library takes a size as an `int`.
+int getSizeForProtobuf(size_t size)
+{
+    if (size > static_cast<size_t>(std::numeric_limits<int>::max()))
+        throw Exception(ErrorCodes::INCORRECT_DATA, "{} bytes are too many for the Protobuf library", size);
+    return static_cast<int>(size);
+}
+
 class MCAPProtobufMessageDecoder final : public IMCAPMessageDecoder
 {
 public:
@@ -42,7 +52,7 @@ public:
         : max_array_size(max_array_size_)
     {
         google::protobuf::FileDescriptorSet files;
-        if (!files.ParseFromArray(schema.data.data(), static_cast<int>(schema.data.size())))
+        if (!files.ParseFromArray(schema.data.data(), getSizeForProtobuf(schema.data.size())))
             throw Exception(ErrorCodes::INCORRECT_DATA, "The schema '{}' is not a Protobuf FileDescriptorSet", schema.name);
 
         buildFiles(files, schema.name);
@@ -57,10 +67,11 @@ public:
 
     void decode(std::string_view data, WriteBuffer & out) override
     {
-        google::protobuf::io::CodedInputStream input(reinterpret_cast<const uint8_t *>(data.data()), static_cast<int>(data.size()));
+        google::protobuf::io::CodedInputStream input(reinterpret_cast<const uint8_t *>(data.data()), getSizeForProtobuf(data.size()));
         /// The parser finds the extensions of the schema in `pool`.
         input.SetExtensionRegistry(&pool, &factory);
-        if (!message->ParseFromCodedStream(&input) || !input.ConsumedEntireMessage())
+        /// A message without a required field of proto2 is decoded with the fields that it has, as other readers of MCAP do.
+        if (!message->ParsePartialFromCodedStream(&input) || !input.ConsumedEntireMessage())
             throw Exception(ErrorCodes::INCORRECT_DATA, "Damaged Protobuf message of the type '{}'", message->GetDescriptor()->full_name());
         writeMessage(*message, out);
     }

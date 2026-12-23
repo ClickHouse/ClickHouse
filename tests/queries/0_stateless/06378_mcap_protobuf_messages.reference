@@ -10,6 +10,8 @@
 0	0
 1	3
 2	5000
+=== a message of proto2 without its required field ===
+{"name":"x"}
 === a chain of message types of a schema that is too long ===
 TOO_DEEP_RECURSION
 === a chain of message types through maps that is too long ===

@@ -20,6 +20,24 @@ echo "=== the limit of the size of an array is also the limit of a bytes field =
 $CLICKHOUSE_LOCAL --input_format_mcap_max_array_size_in_message 5000 -q "
     SELECT sequence, length(base64Decode(message.data::String)) FROM file('$DATA_DIR/protobuf.mcap', MCAP) ORDER BY sequence FORMAT TSV"
 
+echo "=== a message of proto2 without its required field ==="
+# The schema is: message M { required int32 id = 1; optional string name = 2; }
+$CLICKHOUSE_LOCAL -q "
+    WITH
+        s -> concat(reinterpretAsFixedString(toUInt32(length(s))), s) AS mcapString,
+        (op, s) -> concat(char(op), reinterpretAsFixedString(toUInt64(length(s))), s) AS mcapRecord,
+        unhex('0a330a07722e70726f746f120172221d0a014d120a0a026964180120022805120c0a046e616d65180220012809620670726f746f32') AS schema,
+        unhex('894d434150300d0a') AS magic
+    SELECT message FROM format(MCAP, 'message String', concat(
+        magic,
+        mcapRecord(1, repeat(char(0), 8)),
+        mcapRecord(3, concat(unhex('0100'), mcapString('r.M'), mcapString('protobuf'), mcapString(schema))),
+        mcapRecord(4, concat(unhex('01000100'), mcapString('/x'), mcapString('protobuf'), mcapString(''))),
+        mcapRecord(5, concat(unhex('0100'), repeat(char(0), 20), unhex('120178'))),
+        mcapRecord(15, repeat(char(0), 4)),
+        mcapRecord(2, repeat(char(0), 20)),
+        magic)) FORMAT TSVRaw"
+
 echo "=== a chain of message types of a schema that is too long ==="
 # The schema has 30000 message types, and each of them is the type of a field of the previous one.
 $CLICKHOUSE_LOCAL -q "
