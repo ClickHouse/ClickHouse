@@ -1,4 +1,5 @@
-<test>
+<test iceberg="0">
+    <!-- Not on Iceberg tables: skip indexes, and an `ALIAS` column. -->
     <!-- A two-sided range over a wrapped key column produces two condition atoms whose monotonic
          function chains transform every granule identically. `z = number + 65536` keeps every
          granule endpoint above the `UInt16` maximum, so the cast is out of domain and cannot be
