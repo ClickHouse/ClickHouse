@@ -1710,6 +1710,8 @@ def test_nats_stream_cursor(nats_cluster):
     assert query("SELECT key FROM test.nats STREAM BOUNDED ORDER BY ALL") == everything
 
     assert query("SELECT key FROM test.nats STREAM BOUNDED CURSOR {'test_stream': 1} ORDER BY ALL") == "1\n2\n"
+    # `TAIL` skips the messages published before the start of the query.
+    assert query("SELECT count() FROM test.nats STREAM BOUNDED TAIL") == "0\n"
 
     # An unbounded stream waits for new messages.
     asyncio.run(publish_messages(nats_cluster, "test_stream", "test_subject", [json.dumps({"key": 3, "value": 3})]))

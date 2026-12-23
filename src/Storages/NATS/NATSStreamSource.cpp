@@ -192,6 +192,10 @@ void NATSStreamSource::start()
             "probably the stream was created again, and the cursor belongs to the previous stream",
             params.stream_name, last_sequence, stream_last_sequence);
 
+    /// `TAIL` (which excludes `CURSOR`) skips the messages published before the start of the query.
+    if (stream_settings.tail)
+        last_sequence = stream_last_sequence;
+
     if (!stream_settings.subscribe_for_updates)
     {
         /// A bounded read finishes at the last message of the stream at its start, even if publishing continues.
