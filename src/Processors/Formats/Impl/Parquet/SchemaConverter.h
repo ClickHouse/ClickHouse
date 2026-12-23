@@ -149,8 +149,13 @@ private:
         /// ColumnMapper's path of the node, if it differs from `name`: the mapper names a list element
         /// `l.element`, while `name` is `l`. The mapped names of the children are relative to it.
         std::optional<String> column_mapper_path;
+        /// The paths of the `ClickHouse` `VARIANT` metadata in the footer (`clickhouse_variant_wrapper_paths` and
+        /// `clickhouse_variant_type_hints`). Built only if the file has such metadata, see `track_schema_path` and
+        /// `track_type_hint_path`: copying them to every child would cost O(children x name length).
         String schema_path;
         String type_hint_path;
+        bool track_schema_path = false;
+        bool track_type_hint_path = false;
         DataTypePtr type_hint;
         bool requested = false;
         /// Index of the key_value tuple element not read, for a requested map read by one side. Not inherited by recursive calls.
@@ -220,12 +225,14 @@ private:
 
         void appendSchemaPathComponent(const String & parquet_field_name)
         {
-            schema_path = appendVariantMetadataPath(schema_path, parquet_field_name);
+            if (track_schema_path)
+                schema_path = appendVariantMetadataPath(schema_path, parquet_field_name);
         }
 
         void appendTypeHintPathComponent(std::string_view field_name)
         {
-            type_hint_path = appendVariantMetadataPath(type_hint_path, field_name);
+            if (track_type_hint_path)
+                type_hint_path = appendVariantMetadataPath(type_hint_path, field_name);
         }
 
         TraversalNode prepareToRecurse(SchemaContext schema_context_, DataTypePtr type_hint_, bool lend_path)
@@ -338,6 +345,7 @@ private:
     [[nodiscard]] bool hasRequestedDescendantColumn(const String & prefix, size_t case_insensitive_prefix_size = SIZE_MAX) const;
     [[nodiscard]] VectorWithMemoryTracking<std::pair<size_t, String>> collectRequestedSubcolumns(
         const String & prefix, size_t case_insensitive_prefix_size = SIZE_MAX) const;
+    void initVariantMetadataPathTracking(TraversalNode & node) const;
     void checkSchemaReadDepth(size_t depth) const;
     [[nodiscard]] size_t schemaIdxAfterSubtree(size_t idx, size_t depth) const;
     size_t collectSchemaElementPaths(size_t idx, const String & prefix, size_t depth);

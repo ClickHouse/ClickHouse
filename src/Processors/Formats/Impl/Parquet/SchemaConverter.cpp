@@ -237,6 +237,13 @@ SchemaConverter::SchemaConverter(
     }
 }
 
+void SchemaConverter::initVariantMetadataPathTracking(TraversalNode & node) const
+{
+    node.track_schema_path = has_clickhouse_variant_wrapper_paths_metadata;
+    /// The type hints are used only by schema inference.
+    node.track_type_hint_path = !sample_block && !clickhouse_variant_type_hints.empty();
+}
+
 void SchemaConverter::checkSchemaReadDepth(size_t depth) const
 {
     /// max_parser_depth == 0 means unlimited (matching the SQL parser), leaving only checkStackSize.
@@ -369,6 +376,7 @@ void SchemaConverter::prepareForReading()
     for (size_t i = 0; i < top_level_columns; ++i)
     {
         TraversalNode node;
+        initVariantMetadataPathTracking(node);
         processSubtree(node, 1);
         addFieldIdOfLevel(*node.element, top_level_field_ids);
     }
@@ -443,6 +451,7 @@ NamesAndTypesList SchemaConverter::inferSchema()
     {
         TraversalNode node;
         node.requested = true;
+        initVariantMetadataPathTracking(node);
         processSubtree(node, 1);
         if (node.output_idx.has_value())
         {
