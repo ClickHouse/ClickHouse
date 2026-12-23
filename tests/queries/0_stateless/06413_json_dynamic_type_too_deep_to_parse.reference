@@ -1,0 +1,21 @@
+-- the boundary of CAST to Dynamic is the boundary of the type parser
+cast boundary matches the type parser
+cast: accepted and refused seen
+-- accepted values are readable through remote and an external DISTINCT
+json: accepted and refused seen
+dynamic: accepted and refused seen
+t_json remote read	1
+t_json external DISTINCT	1
+t_dyn remote read	1
+t_dyn external DISTINCT	1
+-- a value deeper than the limit is refused on every path where its type is inferred or cast
+JSON, INSERT SELECT	INCORRECT_DATA	1
+JSON, JSONEachRow	INCORRECT_DATA	1
+JSON shared data, INSERT SELECT	INCORRECT_DATA	1
+Dynamic, VALUES	TOO_DEEP_AST	1
+Dynamic, JSONEachRow	TOO_DEEP_AST	1
+Dynamic, CAST	TOO_DEEP_AST	1
+Dynamic, CAST from String	TOO_DEEP_AST	1
+rows stored	0
+-- stored rows with such a type are read and merged
+2	321

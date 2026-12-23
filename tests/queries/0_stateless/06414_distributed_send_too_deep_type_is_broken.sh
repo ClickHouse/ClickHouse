@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# A queued file of a Distributed table whose Dynamic value has a type name the data type parser refuses
+# with TOO_DEEP_AST is a broken file: it goes to `broken/` and the files after it are still delivered.
+
+CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=../shell_config.sh
+. "$CUR_DIR"/../shell_config.sh
+
+# The parse depth limit of type names is 150 in debug and sanitizer builds and 300 in release builds;
+# pick a depth whose name fails with TOO_DEEP_AST (not with the parser's own TOO_DEEP_RECURSION).
+if $CLICKHOUSE_CLIENT -q "SELECT defaultValueOfTypeName(concat(repeat('Array(', 100), 'UInt8', repeat(')', 100))) FORMAT Null" 2>&1 | grep -q 'TOO_DEEP_AST'; then
+    N=100
+else
+    N=200
+fi
+
+function flush_code()
+{
+    local code
+    code=$($CLICKHOUSE_CLIENT -q "SYSTEM FLUSH DISTRIBUTED $1" 2>&1 | sed -n 's/^Code: \([0-9]*\)\..*/\1/p' | head -n 1)
+    if [ -z "$code" ]; then
+        echo "$1 ok"
+    else
+        $CLICKHOUSE_CLIENT -q "SELECT '$1', errorCodeToName($code)"
+    fi
+}
+
+function run_case()
+{
+    local dist=$1 dst=$2 settings=$3
+    $CLICKHOUSE_CLIENT -q "
+        CREATE TABLE $dst (d Dynamic) ENGINE = Memory;
+        CREATE TABLE $dist (d Dynamic) ENGINE = Distributed(test_shard_localhost, currentDatabase(), $dst) SETTINGS $settings;
+        SYSTEM STOP DISTRIBUTED SENDS $dist;
+        -- RowBinary with binary-encoded types: the value Array(...N...(UInt8)) [[...7...]] is stored without type inference.
+        INSERT INTO $dist SELECT d FROM format(RowBinary, 'd Dynamic', unhex(concat(repeat('1E', $N), '01', repeat('01', $N), '07')))
+            SETTINGS distributed_foreground_insert = 0, prefer_localhost_replica = 0;
+        INSERT INTO $dist SETTINGS distributed_foreground_insert = 0, prefer_localhost_replica = 0 VALUES (42);
+    "
+    flush_code "$dist"
+    flush_code "$dist"
+    $CLICKHOUSE_CLIENT -q "
+        SELECT d FROM $dst;
+        SELECT data_files, broken_data_files FROM system.distribution_queue WHERE database = currentDatabase() AND table = '$dist';
+    "
+}
+
+run_case dist dst "background_insert_batch = 0"
+# In batch mode the split setting sends the files of a failed batch one by one, so only the bad one is broken.
+run_case dist_batch dst_batch "background_insert_batch = 1, background_insert_split_batch_on_failure = 1"

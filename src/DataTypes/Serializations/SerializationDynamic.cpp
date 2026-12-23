@@ -6,6 +6,7 @@
 #include <DataTypes/Serializations/SerializationVariant.h>
 #include <DataTypes/Serializations/SerializationDynamicHelpers.h>
 #include <DataTypes/FieldToDataType.h>
+#include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeNothing.h>
@@ -53,6 +54,7 @@ namespace ErrorCodes
 {
     extern const int INCORRECT_DATA;
     extern const int LOGICAL_ERROR;
+    extern const int TOO_DEEP_AST;
 }
 
 namespace
@@ -1036,10 +1038,17 @@ static void deserializeTextImpl(
         }
     }
 
-    if (dynamic_column.addNewVariant(variant_type, variant_type->getName()))
+    auto variant_type_name = variant_type->getName();
+    if (!variant_info.variant_name_to_discriminator.contains(variant_type_name) && DataTypeFactory::isTypeNameTooDeep(variant_type_name))
+        throw Exception(
+            ErrorCodes::TOO_DEEP_AST,
+            "The type of a value inserted into a Dynamic column is nested too deep: the data type parser would not read its name back (maximum depth {})",
+            DataTypeFactory::data_type_max_parse_depth);
+
+    if (dynamic_column.addNewVariant(variant_type, variant_type_name))
     {
         auto field_buf = std::make_unique<ReadBufferFromString>(field);
-        auto discr = variant_info.variant_name_to_discriminator.at(variant_type->getName());
+        auto discr = variant_info.variant_name_to_discriminator.at(variant_type_name);
         deserializeVariant(dynamic_column.getVariantColumn(), dynamic_column.getVariantSerialization(variant_type), discr, *field_buf, deserialize_variant);
         return;
     }
@@ -1047,7 +1056,6 @@ static void deserializeTextImpl(
     /// We couldn't add new variant. Insert it into shared variant.
     auto tmp_variant_column = variant_type->createColumn();
     auto field_buf = std::make_unique<ReadBufferFromString>(field);
-    auto variant_type_name = variant_type->getName();
     deserialize_variant(*dynamic_column.getVariantSerialization(variant_type, variant_type_name), *tmp_variant_column, *field_buf);
     dynamic_column.insertValueIntoSharedVariant(*tmp_variant_column, variant_type, variant_type_name, 0);
 }
