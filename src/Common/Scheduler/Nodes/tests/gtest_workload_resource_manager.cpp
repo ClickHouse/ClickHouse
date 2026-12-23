@@ -77,6 +77,7 @@ namespace DB::ErrorCodes
     extern const int RESOURCE_LIMIT_EXCEEDED;
     extern const int INVALID_SCHEDULER_NODE;
     extern const int QUERY_SLOT_ACQUISITION_TIMEOUT;
+    extern const int QUERY_WAS_CANCELLED;
     extern const int SYNTAX_ERROR;
 }
 
@@ -5685,6 +5686,117 @@ TEST(SchedulerWorkloadResourceManager, QuerySlotAdmissionTimeout)
         EXPECT_EQ(e.code(), ErrorCodes::QUERY_SLOT_ACQUISITION_TIMEOUT);
     }
     EXPECT_EQ(static_cast<AllocationQueue *>(link.allocation_queue)->getQueueLengthAndSize().first, 0); // The timed out allocation is canceled
+}
+
+namespace
+{
+
+/// Runs `make_allocation` on a worker thread while the queue already has a running allocation, cancels the wait
+/// once the allocation is queued, and returns the error code the worker got (0 if it was admitted).
+template <typename MakeAllocation>
+int cancelQueuedAdmission(ResourceTest & t, ResourceLink link, MakeAllocation make_allocation)
+{
+    AdmissionCancellation cancellation;
+    std::atomic<int> code = -1;
+    t.async([&]
+    {
+        try
+        {
+            make_allocation(&cancellation);
+            code = 0;
+        }
+        catch (const Exception & e)
+        {
+            code = e.code();
+        }
+    });
+    while (static_cast<AllocationQueue *>(link.allocation_queue)->getQueueLengthAndSize().first == 0)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    cancellation.cancel(std::make_exception_ptr(Exception(ErrorCodes::QUERY_WAS_CANCELLED, "Query was cancelled")));
+    t.wait();
+    return code;
+}
+
+}
+
+TEST(SchedulerWorkloadResourceManager, QuerySlotAdmissionCancelled)
+{
+    ResourceTest t;
+
+    t.query("CREATE RESOURCE query (QUERY)");
+    t.query("CREATE WORKLOAD all SETTINGS max_concurrent_queries = 1");
+
+    ClassifierPtr c = t.manager->acquire("all");
+    ResourceLink link = c->get("query");
+
+    {
+        QuerySlot holder(link, std::chrono::steady_clock::time_point::max(), "holder");
+        int code = cancelQueuedAdmission(t, link, [&](AdmissionCancellation * cancellation)
+        {
+            QuerySlot waiter(link, std::chrono::steady_clock::time_point::max(), "waiter", cancellation);
+        });
+        EXPECT_EQ(code, ErrorCodes::QUERY_WAS_CANCELLED);
+        EXPECT_EQ(static_cast<AllocationQueue *>(link.allocation_queue)->getQueueLengthAndSize().first, 0);
+    }
+    // The cancelled allocation left nothing behind: the only slot is free again
+    QuerySlot next(link, std::chrono::steady_clock::now() + std::chrono::seconds(10), "next");
+}
+
+TEST(SchedulerWorkloadResourceManager, QuerySlotAdmissionCancelledByPeriodicCheck)
+{
+    ResourceTest t;
+
+    t.query("CREATE RESOURCE query (QUERY)");
+    t.query("CREATE WORKLOAD all SETTINGS max_concurrent_queries = 1");
+
+    ClassifierPtr c = t.manager->acquire("all");
+    ResourceLink link = c->get("query");
+
+    QuerySlot holder(link, std::chrono::steady_clock::time_point::max(), "holder");
+
+    // The waiting thread runs the check; the third run reports the client gone, which stops the wait with that error
+    AdmissionCancellation cancellation;
+    size_t checks = 0;
+    cancellation.setPeriodicCheck([&]
+    {
+        if (++checks == 3)
+            throw Exception(ErrorCodes::QUERY_WAS_CANCELLED, "Client is gone");
+    }, std::chrono::milliseconds(1));
+    try
+    {
+        QuerySlot waiter(link, std::chrono::steady_clock::time_point::max(), "waiter", &cancellation);
+        FAIL() << "QuerySlot must be cancelled";
+    }
+    catch (const Exception & e)
+    {
+        EXPECT_EQ(e.code(), ErrorCodes::QUERY_WAS_CANCELLED);
+        EXPECT_EQ(e.message(), "Client is gone");
+    }
+    EXPECT_EQ(checks, 3);
+    EXPECT_EQ(static_cast<AllocationQueue *>(link.allocation_queue)->getQueueLengthAndSize().first, 0);
+}
+
+TEST(SchedulerWorkloadResourceManager, MemoryReservationAdmissionCancelled)
+{
+    ResourceTest t;
+
+    t.query("CREATE RESOURCE memory (MEMORY RESERVATION)");
+    t.query("CREATE WORKLOAD all SETTINGS max_memory = 100");
+
+    ClassifierPtr c = t.manager->acquire("all");
+    ResourceLink link = c->get("memory");
+
+    {
+        MemoryReservation holder(link, "holder", 100, 0);
+        int code = cancelQueuedAdmission(t, link, [&](AdmissionCancellation * cancellation)
+        {
+            MemoryReservation waiter(link, "waiter", 50, 0, std::chrono::steady_clock::time_point::max(), cancellation);
+        });
+        EXPECT_EQ(code, ErrorCodes::QUERY_WAS_CANCELLED);
+        EXPECT_EQ(static_cast<AllocationQueue *>(link.allocation_queue)->getQueueLengthAndSize().first, 0);
+    }
+    // The cancelled reservation left nothing behind: the whole limit is free again
+    MemoryReservation next(link, "next", 100, 0, std::chrono::steady_clock::now() + std::chrono::seconds(10));
 }
 
 TEST(SchedulerWorkloadResourceManager, QuerySlotTimeoutRacingWithGrant)

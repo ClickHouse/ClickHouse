@@ -9965,7 +9965,8 @@ It bounds the combined wait for a query slot (from a `CREATE RESOURCE ... (QUERY
 the workload's `max_concurrent_queries`) and for a memory reservation (from a
 `CREATE RESOURCE ... (MEMORY RESERVATION)` resource together with the `reserve_memory` setting). Both are
 acquired before the query starts running, so this is the only way to bound that pre-execution wait:
-`max_execution_time` does not apply yet because the query has not started.
+`max_execution_time` does not apply yet because the query has not started. A waiting query is shown in
+`system.processes` (see its `admission_state` column) and can be cancelled with `KILL QUERY`.
 
 When the timeout expires the query fails with one of two distinct errors, depending on which resource it
 was waiting for: `QUERY_SLOT_ACQUISITION_TIMEOUT` for a query slot, or

@@ -79,6 +79,8 @@ namespace Setting
     extern const SettingsUInt64 reserve_memory;
     extern const SettingsUInt64 min_bytes_to_spill;
     extern const SettingsMilliseconds workload_admission_timeout_ms;
+    extern const SettingsString workload;
+    extern const SettingsUInt64 interactive_delay;
 }
 
 namespace ErrorCodes
@@ -87,6 +89,7 @@ namespace ErrorCodes
     extern const int QUERY_WITH_SAME_ID_IS_ALREADY_RUNNING;
     extern const int LOGICAL_ERROR;
     extern const int QUERY_WAS_CANCELLED;
+    extern const int QUERY_WAS_CANCELLED_BY_CLIENT;
     extern const int TIMEOUT_EXCEEDED;
 }
 
@@ -197,108 +200,15 @@ ProcessList::EntryPtr ProcessList::insert(
     bool is_unlimited_query = isUnlimitedQuery(ast) || is_internal || client_info.is_from_introspection_port;
     std::shared_ptr<QueryStatus> query;
 
-    // Acquire a query slot and a memory reservation from the resource scheduler if necessary.
-    // NOTE: There is a separate independent limit for the whole server `max_concurrent_queries`.
-    // NOTE: If that limit is exhausted, the query will be later blocked and wait while holding a query slot.
-    // NOTE: `MemoryReservation` admission may block here and evict other queries. The query may still be
-    // rejected below by reject-fast `ProcessList` checks (`max_concurrent_queries*`, duplicate query id,
-    // etc.), in which case the reservation was performed in vain. We accept this trade-off: the query slot
-    // is already acquired at this point, and the upcoming multi-resource scheduler will admit query slots
-    // and memory reservations together as a single allocation. Splitting their admission across the
-    // `ProcessList` mutex would prevent that unification and is a worse design overall.
-    QuerySlotPtr query_slot;
-    MemoryReservationPtr memory_reservation;
-    if (!is_unlimited_query)
-    {
-        // One deadline shared by the query slot and the memory reservation (acquired sequentially below),
-        // so the whole pre-execution admission wait is bounded by a single `workload_admission_timeout_ms`
-        // budget. `saturatedMilliseconds` caps the wait at ~1 year (the standard idiom — a longer timeout
-        // is effectively no timeout); 0 is the explicit "no timeout" and maps to an infinite deadline.
-        const UInt64 admission_timeout_ms = static_cast<UInt64>(settings[Setting::workload_admission_timeout_ms].totalMilliseconds());
-        const auto admission_deadline = admission_timeout_ms
-            ? std::chrono::steady_clock::now() + saturatedMilliseconds(admission_timeout_ms)
-            : std::chrono::steady_clock::time_point::max();
+    IAST::QueryKind query_kind = ast ? ast->getQueryKind() : IAST::QueryKind::Select;
 
-        /// Hold a shared_ptr to keep the storage alive for the duration of this call, in case of concurrent shutdown.
-        auto workload_entity_storage = query_context->getWorkloadEntityStoragePtr();
-        String query_resource_name = workload_entity_storage->getQueryResourceName();
-        if (!query_resource_name.empty())
-        {
-            // A link of another unit comes from a resource being recreated with another cost unit: run without a slot
-            if (ResourceLink link = query_context->getWorkloadClassifier()->get(query_resource_name); link.unit == CostUnit::QuerySlot)
-                query_slot = std::make_unique<QuerySlot>(link, admission_deadline, client_info.current_query_id);
-        }
-        String memory_reservation_resource_name = workload_entity_storage->getMemoryReservationResourceName();
-        if (!memory_reservation_resource_name.empty())
-        {
-            // The same for a resource being recreated: run without a reservation
-            if (ResourceLink link = query_context->getWorkloadClassifier()->get(memory_reservation_resource_name); link.unit == CostUnit::MemoryByte)
-            {
-                memory_reservation = std::make_unique<MemoryReservation>(
-                    link, client_info.current_query_id, settings[Setting::reserve_memory], settings[Setting::min_bytes_to_spill], admission_deadline);
-            }
-        }
-    }
-
+    /// A query is registered first, then it waits for workload admission (a query slot and a memory reservation) without
+    /// the lock, and then it is checked against the limits on the number of queries and counted in them. A waiting query is
+    /// seen in `system.processes` and can be cancelled, but it does not take a place under those limits: otherwise queries
+    /// queued in one workload would make the server reject the queries of every other workload.
     {
         LockAndOverCommitTrackerBlocker<std::unique_lock, Mutex> locker(mutex); /// To avoid deadlock in case of OOM
         auto & lock = locker.getUnderlyingLock();
-        IAST::QueryKind query_kind = ast ? ast->getQueryKind() : IAST::QueryKind::Select;
-
-        const auto queue_max_wait_ms = settings[Setting::queue_max_wait_ms].totalMilliseconds();
-        if (!is_unlimited_query && max_size && non_internal_processes >= max_size)
-        {
-            if (queue_max_wait_ms)
-                LOG_WARNING(getLogger("ProcessList"), "Too many simultaneous queries, will wait {} ms.", queue_max_wait_ms);
-            if (!queue_max_wait_ms || !have_space.wait_for(lock, saturatedMilliseconds(queue_max_wait_ms),
-                    [&]{ return non_internal_processes < max_size; }))
-                throw Exception(ErrorCodes::TOO_MANY_SIMULTANEOUS_QUERIES,
-                                "Too many simultaneous queries. Maximum: {}",
-                                max_size);
-        }
-
-        if (!is_unlimited_query)
-        {
-            QueryAmount amount = getQueryKindAmount(query_kind);
-            if (max_insert_queries_amount && query_kind == IAST::QueryKind::Insert && amount >= max_insert_queries_amount)
-                throw Exception(ErrorCodes::TOO_MANY_SIMULTANEOUS_QUERIES,
-                                "Too many simultaneous insert queries. Maximum: {}, current: {}",
-                                max_insert_queries_amount, amount);
-            if (max_select_queries_amount && query_kind == IAST::QueryKind::Select && amount >= max_select_queries_amount)
-                throw Exception(ErrorCodes::TOO_MANY_SIMULTANEOUS_QUERIES,
-                                "Too many simultaneous select queries. Maximum: {}, current: {}",
-                                max_select_queries_amount, amount);
-        }
-
-        {
-            /**
-             * `max_size` check above is controlled by `max_concurrent_queries` server setting and is a "hard" limit for how many
-             * queries the server can process concurrently. It is configured at startup. When the server is overloaded with queries and the
-             * hard limit is reached it is impossible to connect to the server to run queries for investigation.
-             *
-             * With `max_concurrent_queries_for_all_users` it is possible to configure an additional, runtime configurable, limit for query concurrency.
-             * Usually it should be configured just once for `default_profile` which is inherited by all users. DBAs can override
-             * this setting when connecting to ClickHouse, or it can be configured for a DBA profile to have a value greater than that of
-             * the default profile (or 0 for unlimited).
-             *
-             * One example is to set `max_size=X`, `max_concurrent_queries_for_all_users=X-10` for default profile,
-             * and `max_concurrent_queries_for_all_users=0` for DBAs or accounts that are vital for ClickHouse operations (like metrics
-             * exporters).
-             *
-             * Another creative example is to configure `max_concurrent_queries_for_all_users=50` for "analyst" profiles running adhoc queries
-             * and `max_concurrent_queries_for_all_users=100` for "customer facing" services. This way "analyst" queries will be rejected
-             * once is already processing 50+ concurrent queries (including analysts or any other users).
-             */
-
-            if (!is_unlimited_query && settings[Setting::max_concurrent_queries_for_all_users]
-                && non_internal_processes >= settings[Setting::max_concurrent_queries_for_all_users])
-                throw Exception(
-                    ErrorCodes::TOO_MANY_SIMULTANEOUS_QUERIES,
-                    "Too many simultaneous queries for all users. "
-                    "Current: {}, maximum: {}",
-                    non_internal_processes,
-                    settings[Setting::max_concurrent_queries_for_all_users].toString());
-        }
 
         /** Why we use current user?
           * Because initial one is passed by client and credentials for it is not verified,
@@ -315,17 +225,6 @@ ProcessList::EntryPtr ProcessList::insert(
 
             if (user_process_list != user_to_queries.end())
             {
-                /// A query of the DDL queue runs an entry of an already counted query, which may be waiting for it on this host.
-                if (!is_unlimited_query && !query_context->isDDLOrOnClusterInternal() && settings[Setting::max_concurrent_queries_for_user]
-                    && user_process_list->second.non_internal_queries >= settings[Setting::max_concurrent_queries_for_user])
-                    throw Exception(
-                        ErrorCodes::TOO_MANY_SIMULTANEOUS_QUERIES,
-                        "Too many simultaneous queries for user {}. "
-                        "Current: {}, maximum: {}",
-                        client_info.current_user,
-                        user_process_list->second.non_internal_queries,
-                        settings[Setting::max_concurrent_queries_for_user].toString());
-
                 auto running_query = user_process_list->second.queries.find(client_info.current_query_id);
 
                 if (running_query != user_process_list->second.queries.end())
@@ -333,8 +232,9 @@ ProcessList::EntryPtr ProcessList::insert(
                     if (!settings[Setting::replace_running_query])
                         throw Exception(ErrorCodes::QUERY_WITH_SAME_ID_IS_ALREADY_RUNNING, "Query with id = {} is already running.", client_info.current_query_id);
 
-                    /// Ask queries to cancel. They will check this flag.
+                    /// Ask queries to cancel. They will check this flag. A query waiting for admission is woken up.
                     running_query->second->is_killed.store(true, std::memory_order_relaxed);
+                    running_query->second->cancelAdmission(nullptr);
 
                     const auto replace_running_query_max_wait_ms = settings[Setting::replace_running_query_max_wait_ms].totalMilliseconds();
                     if (!replace_running_query_max_wait_ms || !have_space.wait_for(lock, saturatedMilliseconds(replace_running_query_max_wait_ms),
@@ -461,8 +361,8 @@ ProcessList::EntryPtr ProcessList::insert(
             priorities.insert(
                 settings[Setting::priority],
                 saturatedMilliseconds(settings[Setting::low_priority_query_wait_time_ms].totalMilliseconds())),
-            std::move(query_slot),
-            std::move(memory_reservation),
+            nullptr,
+            nullptr,
             std::move(thread_group),
             query_kind,
             settings,
@@ -473,26 +373,13 @@ ProcessList::EntryPtr ProcessList::insert(
             processes.end(),
             query);
 
-        /// We should not include internal queries for limiting the number of simultaneous queries.
-        if (!is_internal)
-        {
-            ++non_internal_processes;
-            increaseQueryKindAmount(query_kind);
-        }
-
-        bool registered_in_cancellation_checker = CancellationChecker::getInstance().appendTask(query, query_context->getSettingsRef()[Setting::max_execution_time].totalMicroseconds(), query_context->getSettingsRef()[Setting::timeout_overflow_mode]);
-
-        res = std::make_shared<Entry>(*this, process_it, registered_in_cancellation_checker);
+        res = std::make_shared<Entry>(*this, process_it, false);
 
         (*process_it)->setUserProcessList(&user_process_list);
         (*process_it)->setProcessListEntry(res);
 
         user_process_list.queries.emplace(client_info.current_query_id, res->getQueryStatus());
         queries_to_user.emplace(client_info.current_query_id, client_info.current_user);
-        if (!is_internal)
-        {
-            ++user_process_list.non_internal_queries;
-        }
 
         if (!total_network_throttler && settings[Setting::max_network_bandwidth_for_all_users])
         {
@@ -515,9 +402,175 @@ ProcessList::EntryPtr ProcessList::insert(
         }
     }
 
+    if (!is_unlimited_query)
+        admit(*query, query_context, settings);
+
+    {
+        LockAndOverCommitTrackerBlocker<std::unique_lock, Mutex> locker(mutex); /// To avoid deadlock in case of OOM
+        auto & lock = locker.getUnderlyingLock();
+        ProcessListForUser & user_process_list = *query->getUserProcessList();
+
+        /// An admitted query holds its query slot and memory reservation while it waits here for `max_concurrent_queries`.
+        const auto queue_max_wait_ms = settings[Setting::queue_max_wait_ms].totalMilliseconds();
+        if (!is_unlimited_query && max_size && non_internal_processes >= max_size)
+        {
+            if (queue_max_wait_ms)
+                LOG_WARNING(getLogger("ProcessList"), "Too many simultaneous queries, will wait {} ms.", queue_max_wait_ms);
+            if (!queue_max_wait_ms || !have_space.wait_for(lock, saturatedMilliseconds(queue_max_wait_ms),
+                    [&]{ return non_internal_processes < max_size; }))
+                throw Exception(ErrorCodes::TOO_MANY_SIMULTANEOUS_QUERIES,
+                                "Too many simultaneous queries. Maximum: {}",
+                                max_size);
+        }
+
+        if (!is_unlimited_query)
+        {
+            QueryAmount amount = getQueryKindAmount(query_kind);
+            if (max_insert_queries_amount && query_kind == IAST::QueryKind::Insert && amount >= max_insert_queries_amount)
+                throw Exception(ErrorCodes::TOO_MANY_SIMULTANEOUS_QUERIES,
+                                "Too many simultaneous insert queries. Maximum: {}, current: {}",
+                                max_insert_queries_amount, amount);
+            if (max_select_queries_amount && query_kind == IAST::QueryKind::Select && amount >= max_select_queries_amount)
+                throw Exception(ErrorCodes::TOO_MANY_SIMULTANEOUS_QUERIES,
+                                "Too many simultaneous select queries. Maximum: {}, current: {}",
+                                max_select_queries_amount, amount);
+        }
+
+        {
+            /**
+             * `max_size` check above is controlled by `max_concurrent_queries` server setting and is a "hard" limit for how many
+             * queries the server can process concurrently. It is configured at startup. When the server is overloaded with queries and the
+             * hard limit is reached it is impossible to connect to the server to run queries for investigation.
+             *
+             * With `max_concurrent_queries_for_all_users` it is possible to configure an additional, runtime configurable, limit for query concurrency.
+             * Usually it should be configured just once for `default_profile` which is inherited by all users. DBAs can override
+             * this setting when connecting to ClickHouse, or it can be configured for a DBA profile to have a value greater than that of
+             * the default profile (or 0 for unlimited).
+             *
+             * One example is to set `max_size=X`, `max_concurrent_queries_for_all_users=X-10` for default profile,
+             * and `max_concurrent_queries_for_all_users=0` for DBAs or accounts that are vital for ClickHouse operations (like metrics
+             * exporters).
+             *
+             * Another creative example is to configure `max_concurrent_queries_for_all_users=50` for "analyst" profiles running adhoc queries
+             * and `max_concurrent_queries_for_all_users=100` for "customer facing" services. This way "analyst" queries will be rejected
+             * once is already processing 50+ concurrent queries (including analysts or any other users).
+             */
+
+            if (!is_unlimited_query && settings[Setting::max_concurrent_queries_for_all_users]
+                && non_internal_processes >= settings[Setting::max_concurrent_queries_for_all_users])
+                throw Exception(
+                    ErrorCodes::TOO_MANY_SIMULTANEOUS_QUERIES,
+                    "Too many simultaneous queries for all users. "
+                    "Current: {}, maximum: {}",
+                    non_internal_processes,
+                    settings[Setting::max_concurrent_queries_for_all_users].toString());
+        }
+
+        /// A query of the DDL queue runs an entry of an already counted query, which may be waiting for it on this host.
+        if (!is_unlimited_query && !query_context->isDDLOrOnClusterInternal() && settings[Setting::max_concurrent_queries_for_user]
+            && user_process_list.non_internal_queries >= settings[Setting::max_concurrent_queries_for_user])
+            throw Exception(
+                ErrorCodes::TOO_MANY_SIMULTANEOUS_QUERIES,
+                "Too many simultaneous queries for user {}. "
+                "Current: {}, maximum: {}",
+                client_info.current_user,
+                user_process_list.non_internal_queries,
+                settings[Setting::max_concurrent_queries_for_user].toString());
+
+        /// We should not include internal queries for limiting the number of simultaneous queries.
+        if (!is_internal)
+        {
+            ++non_internal_processes;
+            increaseQueryKindAmount(query_kind);
+            ++user_process_list.non_internal_queries;
+        }
+        res->counted = true;
+        query->markAdmitted();
+
+        res->registered_in_cancellation_checker = CancellationChecker::getInstance().appendTask(
+            query, settings[Setting::max_execution_time].totalMicroseconds(), settings[Setting::timeout_overflow_mode]);
+    }
+
     return res;
 }
 
+
+void ProcessList::admit(QueryStatus & query, ContextMutablePtr query_context, const Settings & settings)
+{
+    /// One deadline shared by the query slot and the memory reservation (acquired sequentially below), so the whole admission
+    /// wait is bounded by a single `workload_admission_timeout_ms` budget. `saturatedMilliseconds` caps the wait at ~1 year (a
+    /// longer timeout is effectively no timeout); 0 is the explicit "no timeout" and maps to an infinite deadline.
+    const UInt64 admission_timeout_ms = static_cast<UInt64>(settings[Setting::workload_admission_timeout_ms].totalMilliseconds());
+    const auto admission_deadline = admission_timeout_ms
+        ? std::chrono::steady_clock::now() + saturatedMilliseconds(admission_timeout_ms)
+        : std::chrono::steady_clock::time_point::max();
+
+    /// Hold a shared_ptr to keep the storage alive for the duration of this call, in case of concurrent shutdown.
+    auto workload_entity_storage = query_context->getWorkloadEntityStoragePtr();
+    const String query_resource_name = workload_entity_storage->getQueryResourceName();
+    const String memory_reservation_resource_name = workload_entity_storage->getMemoryReservationResourceName();
+    if (query_resource_name.empty() && memory_reservation_resource_name.empty())
+        return;
+
+    /// The thread waiting for admission is the one serving the client, so nobody else reads the connection: check it here
+    /// as it is checked during execution. `TCPHandler` reports a `Cancel` packet or a closed connection by an exception;
+    /// `HTTPHandler` sets `client_connected` only for queries that `cancel_http_readonly_queries_on_client_close` applies to.
+    auto interactive_cancel = query_context->getInteractiveCancelCallback();
+    auto client_connected = query_context->getClientConnectedCallback();
+    const UInt64 interactive_delay_us = settings[Setting::interactive_delay];
+    if ((interactive_cancel || client_connected) && interactive_delay_us)
+    {
+        /// The client sends the external tables right after the query. Read them first, as they are read before any other
+        /// call of `interactive_cancel`: it takes every packet it finds for a `Cancel` packet.
+        if (interactive_cancel)
+            query_context->initializeExternalTablesIfSet();
+
+        query.admission_cancellation.setPeriodicCheck(
+            [interactive_cancel, client_connected, &query]
+            {
+                /// True when the client asked to stop and return a partial result: nothing has been read yet.
+                if (interactive_cancel && interactive_cancel())
+                    throw Exception(ErrorCodes::QUERY_WAS_CANCELLED_BY_CLIENT, "Received 'Cancel' packet from the client, canceling the query.");
+                if (client_connected && !client_connected())
+                    query.cancelQuery(CancelReason::CANCELLED_BY_USER);
+            },
+            std::chrono::microseconds(interactive_delay_us));
+    }
+
+    query.admission_wait_start_ns.store(clock_gettime_ns(CLOCK_MONOTONIC), std::memory_order_relaxed);
+
+    if (!query_resource_name.empty())
+    {
+        // A link of another unit comes from a resource being recreated with another cost unit: run without a slot
+        if (ResourceLink link = query_context->getWorkloadClassifier()->get(query_resource_name); link.unit == CostUnit::QuerySlot)
+        {
+            query.admission_state.store(AdmissionState::WaitingForQuerySlot, std::memory_order_relaxed);
+            query.query_slot = std::make_unique<QuerySlot>(
+                link, admission_deadline, query.client_info.current_query_id, &query.admission_cancellation);
+        }
+    }
+
+    if (!memory_reservation_resource_name.empty())
+    {
+        // The same for a resource being recreated: run without a reservation
+        if (ResourceLink link = query_context->getWorkloadClassifier()->get(memory_reservation_resource_name); link.unit == CostUnit::MemoryByte)
+        {
+            query.admission_state.store(AdmissionState::WaitingForMemoryReservation, std::memory_order_relaxed);
+            auto memory_reservation = std::make_unique<MemoryReservation>(
+                link, query.client_info.current_query_id, settings[Setting::reserve_memory], settings[Setting::min_bytes_to_spill],
+                admission_deadline, &query.admission_cancellation);
+            std::lock_guard lock(query.memory_reservation_mutex);
+            query.memory_reservation = std::move(memory_reservation);
+        }
+    }
+
+    query.admission_wait_ns.store(
+        clock_gettime_ns(CLOCK_MONOTONIC) - query.admission_wait_start_ns.load(std::memory_order_relaxed), std::memory_order_relaxed);
+    query.admission_state.store(AdmissionState::Admitted, std::memory_order_relaxed);
+
+    /// Cancelled when the wait was already over: do not count the query only to cancel it afterwards.
+    query.throwIfKilled();
+}
 
 ProcessListEntry::~ProcessListEntry()
 {
@@ -554,7 +607,7 @@ ProcessListEntry::~ProcessListEntry()
         if (running_query->second == process_list_element_ptr)
         {
             user_process_list.queries.erase(running_query->first);
-            if (!is_internal)
+            if (!is_internal && counted)
             {
                 --user_process_list.non_internal_queries;
             }
@@ -571,7 +624,7 @@ ProcessListEntry::~ProcessListEntry()
     /// This removes the memory_tracker of one request.
     parent.processes.erase(it);
 
-    if (!is_internal)
+    if (!is_internal && counted)
     {
         --parent.non_internal_processes;
         parent.decreaseQueryKindAmount(query_kind);
@@ -618,18 +671,31 @@ QueryStatus::QueryStatus(
     , priority_handle(std::move(priority_handle_))
     , global_overcommit_tracker(context_->getGlobalOvercommitTracker())
     , query_kind(query_kind_)
-    , num_queries_increment(CurrentMetrics::Query)
     , is_internal(is_internal_)
     , is_ddl_or_on_cluster_internal(context_->isDDLOrOnClusterInternal())
 {
-    if (!is_internal)
-        num_non_internal_queries_increment.emplace(CurrentMetrics::QueryNonInternal);
-
     /// We have to pass `query_settings_` to this constructor because we can't use `context_->getSettings().max_execution_time` here:
     /// a QueryStatus is created with `ProcessList::mutex` locked (see ProcessList::insert) and calling `context_->getSettings()`
     /// would lock the context's lock too, whereas holding two those locks simultaneously is not good.
     limits.max_execution_time = query_settings_[Setting::max_execution_time];
     overflow_mode = query_settings_[Setting::timeout_overflow_mode];
+    workload = query_settings_[Setting::workload].value;
+}
+
+void QueryStatus::markAdmitted()
+{
+    num_queries_increment.emplace(CurrentMetrics::Query);
+    if (!is_internal)
+        num_non_internal_queries_increment.emplace(CurrentMetrics::QueryNonInternal);
+    execution_watch.restart();
+}
+
+void QueryStatus::cancelAdmission(const std::exception_ptr & exception)
+{
+    /// A private copy: the caller may still decorate `exception` (e.g. rethrow it with a message added).
+    admission_cancellation.cancel(exception
+        ? copyMutableException(exception)
+        : std::make_exception_ptr(Exception(ErrorCodes::QUERY_WAS_CANCELLED, "Query was cancelled")));
 }
 
 void QueryStatus::releaseWorkloadResources()
@@ -697,6 +763,8 @@ CancellationCode QueryStatus::cancelQuery(CancelReason reason, const std::except
         /// Only ever read (copied) after this, so it must not alias an object a caller still decorates.
         cancellation_exception = exception ? copyMutableException(exception) : nullptr;
     }
+
+    cancelAdmission(exception);
 
     std::vector<ExecutorHolderPtr> executors_snapshot;
 
@@ -1181,6 +1249,12 @@ QueryStatusInfo QueryStatus::getInfo(bool get_thread_list, bool get_profile_even
     res.is_cancelled      = is_killed.load(std::memory_order_relaxed);
     res.is_all_data_sent  = is_all_data_sent.load(std::memory_order_relaxed);
     res.is_internal       = is_internal;
+    res.admission_state   = admission_state.load(std::memory_order_relaxed);
+    res.workload          = workload;
+    if (UInt64 wait_ns = admission_wait_ns.load(std::memory_order_relaxed))
+        res.admission_wait_microseconds = wait_ns / 1000;
+    else if (UInt64 start_ns = admission_wait_start_ns.load(std::memory_order_relaxed))
+        res.admission_wait_microseconds = (clock_gettime_ns(CLOCK_MONOTONIC) - start_ns) / 1000;
     res.read_rows         = progress_in.read_rows;
     res.read_bytes        = progress_in.read_bytes;
     res.total_rows        = progress_in.total_rows_to_read;

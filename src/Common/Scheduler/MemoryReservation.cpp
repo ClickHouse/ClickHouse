@@ -48,7 +48,7 @@ namespace
 }
 
 MemoryReservation::MemoryReservation(ResourceLink link, const String & id_, ResourceCost reserved_size_, ResourceCost min_bytes_to_spill_,
-                                     std::chrono::steady_clock::time_point admission_deadline_)
+                                     std::chrono::steady_clock::time_point admission_deadline_, AdmissionCancellation * cancellation)
     : ResourceAllocation(*link.allocation_queue, id_)
     , reserved_size(reserved_size_)
     , min_bytes_to_spill(min_bytes_to_spill_)
@@ -71,19 +71,18 @@ MemoryReservation::MemoryReservation(ResourceLink link, const String & id_, Reso
     if (reserved_size > 0)
     {
         bool admitted = false;
-        bool timed_out = false;
+        AdmissionCancellation::WaitResult result;
         {
-            std::unique_lock lock(mutex);
             auto admit_timer = CurrentThread::getProfileEvents().timer(ProfileEvents::MemoryReservationAdmitMicroseconds);
             auto admitted_pred = [this] { return kill_reason || fail_reason || actual_size <= allocated_size; };
-            // An infinite deadline (`time_point::max()`) means no timeout: wait_until never fires on time
-            // and blocks until the reservation is admitted, killed, or failed.
-            timed_out = !cv.wait_until(lock, admission_deadline_, admitted_pred);
+            result = AdmissionCancellation::wait(cancellation, mutex, cv, admission_deadline_, admitted_pred);
+            std::unique_lock lock(mutex);
             // Flush deferred profile-event counters before potentially throwing,
             // so failure metrics (e.g. MemoryReservationFailed) are not lost.
             metrics.apply();
             admitted = !kill_reason && !fail_reason && actual_size <= allocated_size;
         }
+        const bool timed_out = result == AdmissionCancellation::WaitResult::TimedOut;
 
         if (!admitted)
         {
@@ -93,6 +92,8 @@ MemoryReservation::MemoryReservation(ResourceLink link, const String & id_, Reso
             // (the base `~ResourceAllocation` only has debug-only checks). Unlink first, then report
             // the failure.
             detachFromQueue();
+            if (result == AdmissionCancellation::WaitResult::Cancelled)
+                std::rethrow_exception(copyMutableException(cancellation->getReason()));
             std::unique_lock lock(mutex);
             // A timeout takes precedence over the generic failure. Cancelling a still-pending
             // reservation in `detachFromQueue` routes through `AllocationQueue::processActivation`,

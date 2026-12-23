@@ -26,7 +26,8 @@ namespace ErrorCodes
     extern const int QUERY_SLOT_ACQUISITION_TIMEOUT;
 }
 
-QuerySlot::QuerySlot(ResourceLink link_, std::chrono::steady_clock::time_point admission_deadline_, const String & id_)
+QuerySlot::QuerySlot(
+    ResourceLink link_, std::chrono::steady_clock::time_point admission_deadline_, const String & id_, AdmissionCancellation * cancellation)
     : ResourceAllocation(*link_.allocation_queue, id_)
 {
     chassert(link_.allocation_queue);
@@ -35,16 +36,15 @@ QuerySlot::QuerySlot(ResourceLink link_, std::chrono::steady_clock::time_point a
     // In that case the allocation is not linked into the queue, so it is safe to throw from the constructor.
     queue.insertAllocation(*this, 1);
 
-    bool timed_out = false;
+    AdmissionCancellation::WaitResult result;
     bool admitted = false;
     std::exception_ptr reason;
     {
         CurrentMetrics::Increment scheduled(CurrentMetrics::ConcurrentQueryScheduled);
         auto timer = CurrentThread::getProfileEvents().timer(ProfileEvents::ConcurrentQueryWaitMicroseconds);
+        result = AdmissionCancellation::wait(cancellation, mutex, cv, admission_deadline_, [this] { return granted || fail_reason; });
         std::unique_lock lock{mutex};
-        // An infinite deadline (`time_point::max()`) means no timeout: wait_until never fires on time and
-        // blocks until the slot is granted or the allocation fails, exactly like an untimed wait.
-        if (!cv.wait_until(lock, admission_deadline_, [this] { return granted || fail_reason; }))
+        if (result != AdmissionCancellation::WaitResult::Done)
         {
             // Cancel the allocation only if it is still pending: the slot may be granted concurrently, and a
             // granted slot is kept. `cancelPendingAllocation` takes the queue mutex, so it must be called without
@@ -53,7 +53,6 @@ QuerySlot::QuerySlot(ResourceLink link_, std::chrono::steady_clock::time_point a
             queue.cancelPendingAllocation(*this);
             lock.lock();
             cv.wait(lock, [this] { return granted || fail_reason; });
-            timed_out = !granted;
         }
         admitted = granted;
         reason = fail_reason;
@@ -63,7 +62,9 @@ QuerySlot::QuerySlot(ResourceLink link_, std::chrono::steady_clock::time_point a
     if (!admitted)
     {
         // A failed allocation is already removed by the scheduler, so it is safe to throw from the constructor.
-        if (timed_out)
+        if (result == AdmissionCancellation::WaitResult::Cancelled)
+            std::rethrow_exception(copyMutableException(cancellation->getReason()));
+        if (result == AdmissionCancellation::WaitResult::TimedOut)
             throw Exception(ErrorCodes::QUERY_SLOT_ACQUISITION_TIMEOUT,
                 "Timed out waiting to acquire a query slot for workload scheduling (exceeded workload_admission_timeout_ms)");
         throw Exception(ErrorCodes::RESOURCE_ACCESS_DENIED, "Unable to obtain a query slot: {}",

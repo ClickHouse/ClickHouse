@@ -387,9 +387,7 @@ Query slots are a space-shared resource: every query holds an allocation of one 
 
 For backward compatibility, the server setting `query_slot_admission_uses_priority` is enabled by default, and then the `priority` workload setting is used for query slots instead of `precedence`. Set it to `false` to order query admission by `precedence`, the same way as memory reservations.
 
-<Note>
-Blocked queries will wait indefinitely and do not appear in `SHOW PROCESSLIST` until all constraints are satisfied.
-</Note>
+A query waiting for admission, for a query slot or for a memory reservation, is shown in `system.processes`: its `admission_state` is `WaitingForQuerySlot` or `WaitingForMemoryReservation`, and `admission_wait_microseconds` is how long it has waited. `KILL QUERY` stops the wait, and so does cancelling the query from the client. Until it is admitted, the query is not counted in the server-wide and per-user limits on the number of queries, such as `max_concurrent_queries`. By default it waits indefinitely: use the [`workload_admission_timeout_ms`](/reference/settings/session-settings/other#workload_admission_timeout_ms) setting to bound the wait.
 
 ## Server-wide limits {#server_wide_limits}
 

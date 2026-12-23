@@ -1,0 +1,22 @@
+--- KILL QUERY ASYNC
+1	WaitingForQuerySlot	1	0
+QUERY_WAS_CANCELLED
+--- KILL QUERY SYNC
+0
+QUERY_WAS_CANCELLED
+--- memory reservation
+QUERY_WAS_CANCELLED
+--- duplicate query id
+QUERY_WITH_SAME_ID_IS_ALREADY_RUNNING
+--- replace_running_query
+QUERY_WAS_CANCELLED
+QUERY_WAS_CANCELLED
+--- timeout
+QUERY_SLOT_ACQUISITION_TIMEOUT
+--- a waiting query is not counted in max_concurrent_queries_for_all_users
+passed
+--- client cancel over TCP
+QUERY_WAS_CANCELLED_BY_CLIENT
+--- client cancel over HTTP
+QUERY_WAS_CANCELLED
+--- holders

@@ -60,6 +60,14 @@ bool isMetadataQuery(const IAST & ast);
 struct MemoryReservation;
 using MemoryReservationPtr = std::unique_ptr<MemoryReservation>;
 
+/// Where a query is in workload admission (see `ProcessList::insert`). Shown in `system.processes`.
+enum class AdmissionState : uint8_t
+{
+    Admitted = 0,
+    WaitingForQuerySlot = 1,
+    WaitingForMemoryReservation = 2,
+};
+
 enum CancelReason
 {
     UNDEFINED,
@@ -94,6 +102,9 @@ struct QueryStatusInfo
     CancelReason cancel_reason;
     bool is_all_data_sent;
     bool is_internal;
+    AdmissionState admission_state;
+    String workload;
+    UInt64 admission_wait_microseconds;
 
     /// Optional fields, filled by query
     std::vector<UInt64> thread_ids;
@@ -122,6 +133,14 @@ protected:
     /// The principal this query runs as; empty when its context has no bound user, as for a query the
     /// server runs on its own behalf. The name in `client_info` is reusable, so it cannot decide identity.
     std::optional<UUID> user_id;
+
+    /// Workload admission. A query is registered before it waits for admission, so that it can be seen and cancelled.
+    String workload;
+    std::atomic<AdmissionState> admission_state{AdmissionState::Admitted};
+    /// When the wait started and how long it took, in `CLOCK_MONOTONIC` nanoseconds; 0 until known.
+    std::atomic<UInt64> admission_wait_start_ns{0};
+    std::atomic<UInt64> admission_wait_ns{0};
+    AdmissionCancellation admission_cancellation;
 
     /// Acquired workload resources
     QuerySlotPtr query_slot;
@@ -241,12 +260,19 @@ protected:
     /// This is used to control the maximum number of SELECT or INSERT queries.
     IAST::QueryKind query_kind{};
 
-    /// This field is unused in this class, but it
-    /// increments/decrements metric in constructor/destructor.
-    CurrentMetrics::Increment num_queries_increment;
+    /// This field is unused in this class, but it increments/decrements the metric once the query is admitted
+    /// (see `markAdmitted`) and in the destructor.
+    std::optional<CurrentMetrics::Increment> num_queries_increment;
 
     /// Same as above, but only for non-internal queries
     std::optional<CurrentMetrics::Increment> num_non_internal_queries_increment;
+
+    /// Called by `ProcessList::insert` once the query has passed admission and the `ProcessList` limits.
+    void markAdmitted();
+
+    /// Stops the wait for workload admission, if the query is waiting or is going to wait. The query fails with
+    /// `exception`, or with `QUERY_WAS_CANCELLED` if it is null.
+    void cancelAdmission(const std::exception_ptr & exception);
 
     bool is_internal;
     const bool is_ddl_or_on_cluster_internal;
@@ -443,11 +469,14 @@ class ProcessList;
 class ProcessListEntry
 {
 private:
+    friend class ProcessList;
     using Container = std::list<QueryStatusPtr>;
 
     ProcessList & parent;
     Container::iterator it;
     bool registered_in_cancellation_checker = false;
+    /// The query is counted in the limits on the number of queries. A query waiting for admission is not.
+    bool counted = false;
 
 public:
     ProcessListEntry(ProcessList & parent_, Container::iterator it_, bool registered_in_cancellation_checker_)
@@ -551,6 +580,9 @@ protected:
     void increaseQueryKindAmount(const IAST::QueryKind & query_kind);
     void decreaseQueryKindAmount(const IAST::QueryKind & query_kind);
     QueryAmount getQueryKindAmount(const IAST::QueryKind & query_kind) const;
+
+    /// Waits for the query slot and the memory reservation of `query`, if its workload needs them.
+    static void admit(QueryStatus & query, ContextMutablePtr query_context, const Settings & settings);
 
     /// WARNING: for non-internal queries only. The increase throws if `max_waiting_queries_amount`
     /// is reached, in which case the query does not become a waiter and must not be decreased.
