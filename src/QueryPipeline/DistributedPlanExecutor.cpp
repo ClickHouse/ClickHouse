@@ -281,7 +281,7 @@ public:
         std::lock_guard lock(mutex);
         cancelled = true;
         if (!reason)
-            reason = reason_;
+            reason = std::move(reason_);
         has_data.notify_all();
     }
 
@@ -446,7 +446,7 @@ private:
     {
     public:
         SinkFromInMemoryExchange(SharedHeader header_, InMemoryExchangePtr exchange_)
-            : ISink(header_)
+            : ISink(std::move(header_))
             , exchange(std::move(exchange_))
         {
         }
@@ -491,7 +491,7 @@ private:
     {
     public:
         SourceFromInMemoryExchange(SharedHeader header_, InMemoryExchangePtr exchange_)
-            : ISource(header_, /*enable_auto_progress=*/ false)
+            : ISource(std::move(header_), /*enable_auto_progress=*/ false)
             , exchange(std::move(exchange_))
         {
         }
@@ -1683,7 +1683,7 @@ void DistributedQueryCancellation::cancel()
     notifyStageWakeup(cancelled_wakeup);
 }
 
-bool DistributedQueryCancellation::recordException(std::exception_ptr exception)
+bool DistributedQueryCancellation::recordException(const std::exception_ptr & exception)
 {
     const FailureRank rank = rankOf(getExceptionErrorCode(exception));
     bool driving_source_reports = false;
@@ -1949,7 +1949,7 @@ void cancelDistributedQueryInMemoryExchanges(const UUID & unique_query_id, std::
 {
     /// Must not fail on the memory limit: it unblocks the task threads that are joined next.
     LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
-    InMemoryExchanges::instance()->cancelQuery(toString(unique_query_id), failure);
+    InMemoryExchanges::instance()->cancelQuery(toString(unique_query_id), std::move(failure));
 }
 
 }

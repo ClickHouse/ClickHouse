@@ -277,7 +277,7 @@ static void testServerSideEncryption(
     RequestFn do_request,
     String server_side_encryption_customer_key_base64,
     DB::S3::ServerSideEncryptionKMSConfig sse_kms_config,
-    String expected_headers,
+    const String & expected_headers,
     bool is_s3express_bucket = false)
 {
     TestPocoHTTPServer http;
@@ -1030,7 +1030,7 @@ void validateCredential(const std::string_view credential_string, const std::str
 }
 
 void validateAssumeRoleQueryParams(
-    const Poco::URI::QueryParameters query_params,
+    const Poco::URI::QueryParameters & query_params,
     const std::string_view expected_role_arn,
     const std::string_view expected_role_session_name,
     const std::string_view expected_external_id = "",
