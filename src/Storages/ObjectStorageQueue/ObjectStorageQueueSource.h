@@ -240,8 +240,8 @@ public:
     /// we received the response ("failed after operation").
     void setUncertainCommit();
 
-    /// Whether some file was taken from the iterator, but not read to the end.
-    bool hasUnprocessedFiles() const;
+    /// Whether some file was taken from the iterator, was not committed as processed and can be retried.
+    bool hasFilesForRetry(bool insert_succeeded) const;
 
     /// Do some work after Processed/Failed files were successfully committed to keeper.
     void finalizeCommit(
@@ -316,6 +316,8 @@ private:
         time_t last_modified = 0;
     };
     std::vector<ProcessedFile> processed_files;
+    /// Stays true if `createReader` throws: it could take a file which is not in `processed_files` yet.
+    bool creating_reader = false;
     Source::ReaderHolder reader;
 };
 

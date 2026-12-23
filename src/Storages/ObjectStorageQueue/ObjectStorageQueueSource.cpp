@@ -1263,6 +1263,7 @@ Chunk ObjectStorageQueueSource::generateImpl()
                 break;
 
             const auto context = getContext();
+            creating_reader = true;
             reader = StorageObjectStorageSource::createReader(
                 processor_id,
                 storage_id,
@@ -1279,6 +1280,7 @@ Chunk ObjectStorageQueueSource::generateImpl()
                 parser_shared_resources,
                 nullptr,
                 /* need_only_count */ false);
+            creating_reader = false;
 
             if (!reader)
             {
@@ -1720,9 +1722,17 @@ void ObjectStorageQueueSource::preparePartitionProcessedRequests(
     }
 }
 
-bool ObjectStorageQueueSource::hasUnprocessedFiles() const
+bool ObjectStorageQueueSource::hasFilesForRetry(bool insert_succeeded) const
 {
-    return std::ranges::any_of(processed_files, [](const auto & file) { return file.state != FileState::Processed; });
+    if (creating_reader)
+        return true;
+
+    return std::ranges::any_of(processed_files, [&](const auto & file)
+    {
+        if (insert_succeeded && file.state == FileState::Processed)
+            return false;
+        return !file.metadata->wasPermanentlyFailed();
+    });
 }
 
 void ObjectStorageQueueSource::setUncertainCommit()

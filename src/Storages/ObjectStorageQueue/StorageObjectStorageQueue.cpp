@@ -1308,9 +1308,9 @@ bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt
 
         /// In ordered mode a file which was not committed as processed must be retried before
         /// any newer file is committed, so do not continue with the files listed after it.
-        bool all_files_processed = false;
+        bool has_files_for_retry = true;
         SCOPE_EXIT({
-            if (!all_files_processed && metadata->getTableMetadata().getMode() == ObjectStorageQueueMode::ORDERED)
+            if (has_files_for_retry && metadata->getTableMetadata().getMode() == ObjectStorageQueueMode::ORDERED)
                 file_iterator->invalidate();
         });
 
@@ -1353,6 +1353,7 @@ bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt
                     message,
                     error_code);
 
+                has_files_for_retry = std::ranges::any_of(sources, [](const auto & source) { return source->hasFilesForRetry(/*insert_succeeded=*/ false); });
                 file_iterator->releaseFinishedBuckets(processor_ids);
                 file_iterator->refreshExpiringBucketLocks();
 
@@ -1388,7 +1389,7 @@ bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt
         });
 
         commit(/*insert_succeeded=*/ true, rows, sources, *metadata, transaction_start_time);
-        all_files_processed = std::ranges::none_of(sources, [](const auto & source) { return source->hasUnprocessedFiles(); });
+        has_files_for_retry = std::ranges::any_of(sources, [](const auto & source) { return source->hasFilesForRetry(/*insert_succeeded=*/ true); });
         file_iterator->releaseFinishedBuckets(processor_ids);
         file_iterator->refreshExpiringBucketLocks();
 
