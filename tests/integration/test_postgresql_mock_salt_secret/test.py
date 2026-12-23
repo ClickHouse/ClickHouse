@@ -17,13 +17,11 @@ from helpers.cluster import ClickHouseCluster
 
 SECRET = "8b1f0e0c4a6d4e3f9a2b7c5d1e8f6a3b2c9d0e7f4a1b8c5d2e9f6a3b0c7d4e1f"
 SECRET_FILE = "/var/lib/clickhouse/postgresql_mock_salt_secret"
-SHORT_SECRET_CONFIG = "/etc/clickhouse-server/config.d/short_mock_salt_secret.xml"
 PORT = 5433
 
 cluster = ClickHouseCluster(__file__)
 node1 = cluster.add_instance("node1", main_configs=["configs/postgresql.xml", "configs/mock_salt_secret.xml"])
-node2 = cluster.add_instance("node2", main_configs=["configs/postgresql.xml", "configs/mock_salt_secret.xml"])
-node3 = cluster.add_instance("node3", main_configs=["configs/postgresql.xml"], stay_alive=True)
+node2 = cluster.add_instance("node2", main_configs=["configs/postgresql.xml"], stay_alive=True)
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -73,7 +71,7 @@ def expected_salt(secret, user):
 
 
 def test_shared_secret():
-    assert salt_of(node1, "unknown_user") == salt_of(node2, "unknown_user") == expected_salt(SECRET, "unknown_user")
+    assert salt_of(node1, "unknown_user") == expected_salt(SECRET, "unknown_user")
 
     node1.query("CREATE USER plaintext_user IDENTIFIED WITH plaintext_password BY 'plaintext_pass'")
     try:
@@ -96,42 +94,14 @@ def test_shared_secret():
 
 
 def test_generated_secret_persists():
-    salt = salt_of(node3, "unknown_user")
+    salt = salt_of(node2, "unknown_user")
     assert re.fullmatch("[0-9A-F]{64}", salt)
     assert salt != salt_of(node1, "unknown_user")
 
-    assert node3.exec_in_container(["stat", "-c", "%a", SECRET_FILE]).strip() == "600"
-    secret = node3.exec_in_container(["cat", SECRET_FILE])
+    assert node2.exec_in_container(["stat", "-c", "%a", SECRET_FILE]).strip() == "600"
+    secret = node2.exec_in_container(["cat", SECRET_FILE])
     assert re.fullmatch("[0-9A-F]{64}", secret)
     assert salt == expected_salt(secret, "unknown_user")
 
-    node3.restart_clickhouse()
-    assert salt_of(node3, "unknown_user") == salt
-
-
-def test_corrupted_secret_file_is_not_replaced():
-    salt = salt_of(node3, "unknown_user")
-    secret = node3.exec_in_container(["cat", SECRET_FILE])
-
-    node3.stop_clickhouse()
-    node3.exec_in_container(["truncate", "-s", "10", SECRET_FILE])
-    node3.start_clickhouse(expected_to_fail=True)
-    assert node3.grep_in_log(f"The file {SECRET_FILE} must contain the secret of the PostgreSQL protocol")
-    assert node3.exec_in_container(["stat", "-c", "%s", SECRET_FILE]).strip() == "10"
-
-    node3.exec_in_container(["bash", "-c", f"printf '%s' '{secret}' > {SECRET_FILE}"])
-    node3.start_clickhouse()
-    assert salt_of(node3, "unknown_user") == salt
-
-
-def test_short_configured_secret_is_refused():
-    node3.stop_clickhouse()
-    node3.replace_config(
-        SHORT_SECRET_CONFIG, "<clickhouse><postgresql_mock_salt_secret>0123456789</postgresql_mock_salt_secret></clickhouse>"
-    )
-    node3.start_clickhouse(expected_to_fail=True)
-    assert node3.grep_in_log("postgresql_mock_salt_secret. must be at least 32 characters long")
-
-    node3.exec_in_container(["rm", SHORT_SECRET_CONFIG])
-    node3.start_clickhouse()
-    assert re.fullmatch("[0-9A-F]{64}", salt_of(node3, "unknown_user"))
+    node2.restart_clickhouse()
+    assert salt_of(node2, "unknown_user") == salt

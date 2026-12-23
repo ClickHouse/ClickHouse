@@ -3,7 +3,6 @@
 #include <Server/PostgreSQLHandler.h>
 #include <Core/PostgreSQLProtocol.h>
 #include <IO/ReadBufferFromFile.h>
-#include <IO/ReadHelpers.h>
 #include <IO/WriteBufferFromFile.h>
 #include <Interpreters/Context.h>
 #include <Common/Hex.h>
@@ -64,7 +63,8 @@ String loadMockSaltSecret(IServer & server)
         try
         {
             ReadBufferFromFile in(pathToGenericString(file));
-            readStringUntilEOF(secret, in);
+            secret.resize(generated_size * 2 + 2);
+            secret.resize(in.read(secret.data(), secret.size()));
         }
         catch (...)
         {
