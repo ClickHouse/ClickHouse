@@ -1,11 +1,11 @@
-DEALLOCATE
+DEALLOCATE ALL
 PREPARE
 PREPARE
 DEALLOCATE
 PREPARE
 DEALLOCATE
 42
-DEALLOCATE
+DEALLOCATE ALL
 PREPARE
 7
 DISCARD PLANS
@@ -30,11 +30,11 @@ extended -> DISCARD ALL | Unknown statement
 extended -> DISCARD ALL | Unknown statement
 'DISCARD -- pool\nALL' -> DISCARD ALL | Unknown statement
 extended -> DISCARD ALL | Unknown statement
-'/* pool */ DEALLOCATE /* pool */ ALL' -> DEALLOCATE | Unknown statement
-extended -> DEALLOCATE | Unknown statement
-DEALLOCATE ALL -> DEALLOCATE | DEALLOCATE
+'/* pool */ DEALLOCATE /* pool */ ALL' -> DEALLOCATE ALL | Unknown statement
+extended -> DEALLOCATE ALL | Unknown statement
+DEALLOCATE ALL -> DEALLOCATE ALL | DEALLOCATE ALL
 EXECUTE s -> Unknown statement
-DEALLOCATE PREPARE ALL -> DEALLOCATE | DEALLOCATE
+DEALLOCATE PREPARE ALL -> DEALLOCATE ALL | DEALLOCATE ALL
 EXECUTE s -> Unknown statement
 DISCARD ALL -> DISCARD ALL | DISCARD ALL
 EXECUTE s -> Unknown statement

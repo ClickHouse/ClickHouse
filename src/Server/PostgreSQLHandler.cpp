@@ -2537,7 +2537,9 @@ bool PostgreSQLHandler::processDeallocate(const String & query)
     else
         prepared_statements_manager.deleteStatement(statement.function_name);
 
-    message_transport->send(PostgreSQLProtocol::Messaging::CommandComplete(String("DEALLOCATE")), true);
+    /// Drivers such as psycopg and pgjdbc forget their prepared statements when they see the `DEALLOCATE ALL` tag.
+    message_transport->send(
+        PostgreSQLProtocol::Messaging::CommandComplete(String(statement.all ? "DEALLOCATE ALL" : "DEALLOCATE")), true);
     return true;
 }
 
