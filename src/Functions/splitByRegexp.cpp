@@ -82,7 +82,7 @@ public:
 
     /// The bytes after the last separator that its search may have read: a regexp search can read to the end of
     /// the value before it settles on a match. `FunctionTokens` charges them to the cancellation budget.
-    size_t bytesAfterLastSearch() const { return re && pos && pos < end ? end - pos : 0; }
+    [[nodiscard]] size_t bytesAfterLastSearch() const { return re && pos && pos < end ? end - pos : 0; }
 
     /// Get the next token, if any, or return false.
     bool get(Pos & token_begin, Pos & token_end)
