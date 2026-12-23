@@ -486,6 +486,7 @@ PrewhereExprSteps AlterConversions::getMutationSteps(
             .perform_alter_conversions = perform_alter_conversions,
             .columns_overwritten_by_chain = perform_alter_conversions ? NameSet{} : columns_overwritten_by_chain,
             .mutation_version = actions.mutation_version,
+            .project_inputs = actions.project_input,
             .is_mutation_step = true,
         };
 
