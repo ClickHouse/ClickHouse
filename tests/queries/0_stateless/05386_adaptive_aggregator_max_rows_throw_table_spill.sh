@@ -5,10 +5,10 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
-# Once a frozen table of the adaptive aggregator is written to disk, the merge goes external: it merges
-# the parts of the tables with the staged records, which sources feed into it as converted buckets. Each
-# producer holds a throw-mode `max_rows_to_group_by` against an estimate of its own keys, and the sources
-# hold it against the staged groups of the buckets they merged: a lower bound on the final group count.
+# Over the external-aggregation threshold the frozen tables of the adaptive aggregator go to disk, as the
+# staged records do, and the merge reads both back. Each producer holds a throw-mode `max_rows_to_group_by`
+# against an estimate of its own keys, and the merge holds it against the groups of the buckets merged so
+# far, which count a group once, wherever its rows were: in a table, in staged records or on disk.
 # The query reads four `UNION ALL` lanes, one per producer. A lane first repeats 250 hot keys, whose
 # growing `groupArray` states get its frozen tables written, and then brings 20000 cold keys of its own,
 # which its frozen table stages. A threshold of one byte keeps the query over it on every block. The
@@ -34,21 +34,18 @@ QUERY="SELECT count(), sum(length(a)) FROM (
         UNION ALL SELECT number FROM numbers(3000000000, 220000) UNION ALL SELECT number FROM numbers(4000000000, 220000))
     GROUP BY g)"
 
-# A limit of exactly the 80250 groups does not fire, because the staged groups never count past the final
-# group count. The counters show that the run merged externally.
+# A limit of exactly the 80250 groups does not fire. The counter shows that the tables went to disk.
 $CLICKHOUSE_LOCAL --query "
 $SETTINGS_COMMON
 SELECT 'A limit at the group count leaves the result exact';
 $QUERY SETTINGS max_rows_to_group_by = 80250;
-SELECT 'The frozen tables went to disk and the merge went external';
-SELECT
-    (SELECT coalesce(sum(value), 0) FROM system.events WHERE event = 'AdaptiveAggregationFrozenTableSpills') > 0,
-    (SELECT coalesce(sum(value), 0) FROM system.events WHERE event = 'ExternalAggregationMerge') > 0;
+SELECT 'The frozen tables went to disk';
+SELECT (SELECT coalesce(sum(value), 0) FROM system.events WHERE event = 'AdaptiveAggregationFrozenTableSpills') > 0;
 "
 
-# Nearly all of the 80000 cold keys are staged, over the limit of 50000, while each producer holds 20250
-# keys, too few for its own check, so the sources of the external merge throw.
-echo "A limit below the staged group count aborts the external merge"
+# The groups are over the limit of 50000, while each producer holds 20250 keys, too few for its own check,
+# so the merge throws.
+echo "A limit below the group count aborts the merge"
 $CLICKHOUSE_LOCAL --query "
 $SETTINGS_COMMON
 $QUERY SETTINGS max_rows_to_group_by = 50000;

@@ -25,5 +25,5 @@ SET max_bytes_before_external_group_by = 0, max_bytes_ratio_before_external_grou
 SELECT 'matches the baseline', (${off}) = (${on});
 SELECT 'tables frozen', (SELECT count() FROM system.events WHERE event = 'AdaptiveAggregationLocalFreezes') > 0;
 SELECT 'learning tables written to disk',
-    (SELECT count() FROM system.events WHERE event = 'ExternalAggregationWritePart') > 0;
+    (SELECT count() FROM system.events WHERE event = 'AdaptiveAggregationTableSpills') > 0;
 "

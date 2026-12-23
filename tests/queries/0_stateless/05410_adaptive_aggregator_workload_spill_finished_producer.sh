@@ -29,15 +29,16 @@ $CLICKHOUSE_CLIENT -q "CREATE WORKLOAD $workload SETTINGS max_memory = '1Gi', ma
 
 # A producer of the adaptive aggregator that finishes hands its staged records over to the session, which keeps them
 # spillable until the last producer finishes. Each lane of the `UNION ALL` feeds a producer of its own. The first four
-# lanes are one block of distinct keys each, whose producer stages its records in about 2 MiB of chunks, nearly all of
-# them the first chunks of its partitions, and finishes at once. The workload is over its spill limit from the start,
-# but it spills nothing below `min_bytes_to_spill`, so no producer spills its records itself. The last lane sleeps
-# before its few rows arrive, so its producer is still running when the records of the other four, about 8 MiB
-# together, are in the session. The query writes them to disk and reports the spill.
+# lanes are one block of distinct keys each. The table of their producer freezes at 1000 keys, and the producer stages
+# the other rows in about 2 MiB of chunks, nearly all of them the first chunks of its partitions, and finishes at once.
+# The workload is over its spill limit from the start, but it spills nothing below `min_bytes_to_spill`, so no producer
+# spills its records itself. The last lane sleeps before its few rows arrive, so its producer is still running when the
+# records of the other four, about 8 MiB together, are in the session. The query writes them to disk and reports the
+# spill. The last producer finishes after that. Its table of 10 keys is not worth a write, so it stays in memory.
 settings=(
     --workload "$workload"
     --enable_adaptive_aggregator 1
-    --adaptive_aggregator_freeze_threshold 0
+    --adaptive_aggregator_freeze_threshold 1000
     --adaptive_aggregator_freeze_threshold_bytes 0
     --adaptive_aggregator_disable_thaw 1
     --collect_hash_table_stats_during_aggregation 0
@@ -69,7 +70,8 @@ $CLICKHOUSE_CLIENT -q "SYSTEM FLUSH LOGS query_log"
 $CLICKHOUSE_CLIENT -q "
 SELECT ProfileEvents['AdaptiveAggregationStagedRecords'] > 0,
     ProfileEvents['AdaptiveAggregationSpilledRecords'] > 0,
-    ProfileEvents['MemoryReservationSpilledBytes'] > 0
+    ProfileEvents['MemoryReservationSpilledBytes'] > 0,
+    ProfileEvents['AdaptiveAggregationTableSpills']
 FROM system.query_log
 WHERE current_database = currentDatabase() AND event_date >= yesterday() AND log_comment = '$CLICKHOUSE_TEST_UNIQUE_NAME'
     AND type = 'QueryFinish' AND is_initial_query

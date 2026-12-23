@@ -10,13 +10,13 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # row misses the small frozen tables and is staged, so a bucket holds more than twice the records of a unit, and four
 # threads give two partitions per bucket. The shapes cover the ways a chunk relates to the arena of its unit: final
 # results copied out of it, from string and array states that keep their data in the arena; -State results, whose
-# columns capture it; and the non-final chunks of an external merge, which starts because the frozen tables of growing
-# states spill. The staged records of that shape spill as well, so its units stream them back a block at a time and
-# copy the string keys they keep into their arenas. Every shape compares its result with the same query with the
-# feature off, and prints whether the merge took more units than buckets, whether staged records spilled and whether
-# the merge went external. The thaw is off, so the rows stay staged, and the thresholds are pinned because the runner
-# randomizes them. Each shape runs in its own clickhouse-local process, so the counters in `system.events` belong to
-# it alone.
+# columns capture it; and final results of units that read their data back from disk. The staged records of the last
+# shape spill, and its frozen tables too, because their states grow. A unit then streams the records of its own
+# partitions back a block at a time, and copies the string keys it keeps into its arena. Every shape compares its
+# result with the same query with the feature off, and prints whether the merge took more units than buckets, whether
+# staged records spilled and whether tables spilled. The thaw is off, so the rows stay staged, and the thresholds are
+# pinned because the runner randomizes them. Each shape runs in its own clickhouse-local process, so the counters in
+# `system.events` belong to it alone.
 function run_shape()
 {
     local query=$1
@@ -29,10 +29,10 @@ function run_shape()
     SET collect_hash_table_stats_during_aggregation = 0, max_bytes_before_external_group_by = 0, max_bytes_ratio_before_external_group_by = 0;
 
     SELECT 'matches the baseline', (${off}) = (${on});
-    SELECT 'more units than buckets, staged records spilled, merge went external',
+    SELECT 'more units than buckets, staged records spilled, tables spilled',
         (SELECT coalesce(sum(value), 0) FROM system.events WHERE event = 'AdaptiveAggregationMergeUnits') > 256,
         (SELECT coalesce(sum(value), 0) FROM system.events WHERE event = 'AdaptiveAggregationSpills') > 0,
-        (SELECT coalesce(sum(value), 0) FROM system.events WHERE event = 'ExternalAggregationMerge') > 0;
+        (SELECT coalesce(sum(value), 0) FROM system.events WHERE event = 'AdaptiveAggregationTableSpills') > 0;
     "
 }
 
@@ -45,7 +45,7 @@ echo '-State results'
 run_shape "SELECT count(), sum(cityHash64(k, arraySort(finalizeAggregation(st)))) FROM (
     SELECT number % 4500000 AS k, groupArrayState(number) AS st FROM numbers_mt(9000000) GROUP BY k SETTINGS __SETTINGS__)"
 
-echo 'Non-final chunks of an external merge'
+echo 'Final results of units read back from disk'
 run_shape "SELECT count(), sum(cityHash64(g, arraySort(a))) FROM (
     SELECT if(number % 3 = 0, toString(number % 500), concat(toString(number % 4500000), repeat('c', number % 30))) AS g,
         groupArray(number) AS a

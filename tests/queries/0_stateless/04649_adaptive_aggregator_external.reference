@@ -8,7 +8,7 @@ Long string keys and a string argument under pressure
 1
 Partial pressure mixes spilled and in-memory records
 1
-Frozen tables of growing states spill as ordinary parts
+Frozen tables of growing states spill
 1
 Learning tables spill exactly
 1
