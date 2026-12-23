@@ -2343,6 +2343,8 @@ static QueryPlanNode buildPhysicalJoinImpl(
             used_expressions.push_back(rhs);
 
             table_join->setAsofInequality(*asof_inequality_op);
+            if (join_operator.asof_tolerance)
+                table_join->setAsofTolerance(join_operator.asof_tolerance->prepare(lhs.getType()));
             table_join_clauses.front().addKey(lhs.getColumnName(), rhs.getColumnName(), /* null_safe_comparison = */ false);
         }
         if (found_asof_predicate_it == join_expression.end())
@@ -3477,10 +3479,12 @@ void registerJoinStep(QueryPlanStepRegistry & registry);
 void registerJoinStep(QueryPlanStepRegistry & registry)
 {
     /// Version 1 adds the set operation of the join. Version 2 adds the side of every input of the join.
+    /// version 3 adds the tolerance of an asof join
     const QueryPlanStepRegistry::StepVersions versions{
         {0, 0},
         {1, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_SET_OPERATION_AS_JOIN},
-        {2, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_JOIN_INPUT_SIDES}};
+        {2, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_JOIN_INPUT_SIDES},
+        {3, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ASOF_TOLERANCE}};
     registry.registerStep("Join", JoinStepLogical::deserialize, versions);
 }
 

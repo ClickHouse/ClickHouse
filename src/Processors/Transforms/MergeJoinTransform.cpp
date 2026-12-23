@@ -442,7 +442,7 @@ bool JoinKeyRow::equals(const FullMergeJoinCursor & cursor) const
     return true;
 }
 
-bool JoinKeyRow::asofMatch(const FullMergeJoinCursor & cursor, ASOFJoinInequality asof_inequality) const
+bool JoinKeyRow::asofMatch(const FullMergeJoinCursor & cursor, ASOFJoinInequality asof_inequality, const std::optional<AsofToleranceLimit> & tolerance) const
 {
     if (!equals(cursor))
         return false;
@@ -452,6 +452,10 @@ bool JoinKeyRow::asofMatch(const FullMergeJoinCursor & cursor, ASOFJoinInequalit
 
     const auto & asof_row = row.back();
     int cmp = cursor.asof_column->compareAt(cursor.getRow(), 0, *asof_row, 1);
+
+    /// the saved row is never after the cursor
+    if (tolerance && !tolerance->contains(*cursor.asof_column, cursor.getRow(), *asof_row, 0))
+        return false;
 
     return (asof_inequality == ASOFJoinInequality::Less && cmp < 0)
         || (asof_inequality == ASOFJoinInequality::LessOrEquals && cmp <= 0)
@@ -624,7 +628,10 @@ MergeJoinAlgorithm::MergeJoinAlgorithm(
         null_direction_hint = smj_ptr->getNullDirection();
 
     if (strictness == JoinStrictness::Asof)
+    {
         setAsofInequality(join_ptr->getTableJoin().getAsofInequality());
+        asof_join_state.tolerance = join_ptr->getTableJoin().getAsofTolerance();
+    }
 }
 
 void MergeJoinAlgorithm::setAsofInequality(ASOFJoinInequality asof_inequality_)
@@ -1271,14 +1278,26 @@ MergeJoinAlgorithm::Status MergeJoinAlgorithm::asofJoin()
             {
                 /// First row in right table that is greater (or equal) than current row in left table
                 /// matches asof join condition the best
-                size_t i = 0;
-                for (const auto & col : left_columns)
-                    result_cols[i++]->insertFrom(*col, lpos);
-                for (const auto & col : right_columns)
-                    result_cols[i++]->insertFrom(*col, rpos);
-                chassert(i == result_cols.size());
-                ++stat.matched_rows.left;
+                const auto & tolerance = asof_join_state.tolerance;
+                const bool matched = !tolerance || tolerance->contains(*right_cursor.asof_column, rpos, *left_cursor.asof_column, lpos);
+                if (matched || isLeft(kind))
+                {
+                    size_t i = 0;
+                    for (const auto & col : left_columns)
+                        result_cols[i++]->insertFrom(*col, lpos);
+                    for (const auto & col : right_columns)
+                    {
+                        if (matched)
+                            result_cols[i]->insertFrom(*col, rpos);
+                        else
+                            output_types[i]->insertDefaultInto(*result_cols[i]);
+                        ++i;
+                    }
+                    chassert(i == result_cols.size());
+                    stat.matched_rows.left += matched;
+                }
 
+                /// a right row that is too far can still match the next left row
                 left_cursor.next();
                 continue;
             }

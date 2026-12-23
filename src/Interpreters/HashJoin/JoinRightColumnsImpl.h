@@ -200,7 +200,7 @@ public:
 
         if constexpr (Handling::on_match == OnMatch::AsofRow)
         {
-            const RowRef * row = reinterpret_cast<SortedLookupVectorBase *>(word_of_key())->findAsof(*asof_key, first_row + i);
+            const RowRef * row = reinterpret_cast<SortedLookupVectorBase *>(word_of_key())->findAsof(*asof_key, first_row + i, data.added_columns.asofTolerance());
             if (!row)
                 return addMiss(i);
             addMatch(i, row->encode());
@@ -425,7 +425,7 @@ public:
 
         if constexpr (Handling::on_match == OnMatch::AsofRow)
         {
-            const RowRef * row = result.getMapped()->findAsof(*asof_key, source_row);
+            const RowRef * row = result.getMapped()->findAsof(*asof_key, source_row, data.added_columns.asofTolerance());
             if (!row)
                 return addMiss(i);
             write<true>(i, row->encode());

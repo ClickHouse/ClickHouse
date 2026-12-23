@@ -86,6 +86,9 @@ struct ASTTableJoin : public IAST
     ASTPtr using_expression_list;
     ASTPtr on_expression;
 
+    /// max gap between the keys of an ASOF JOIN
+    ASTPtr tolerance;
+
     using IAST::IAST;
     String getID(char) const override { return "TableJoin"; }
     ASTPtr clone() const override;

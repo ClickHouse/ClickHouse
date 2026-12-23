@@ -265,6 +265,7 @@ static_assert(DBMS_QUERY_PLAN_SERIALIZATION_VERSION == DBMS_LAST_RELEASED_QUERY_
 /// version 23 to version 24 after the backport.
 /// Version 24 also adds the `IMPORTANT` plan setting `enable_nullable_fixed_and_packed_string_keys_in_aggregation`.
 /// A peer that does not know it rejects a plan that carries it.
+/// version 24 also adds version 3 of the Join step, with the TOLERANCE of an ASOF JOIN
 
 /// The oldest query-plan serialization version that can be written or read. Below it, the step settings were
 /// encoded in a binary form that is not supported anymore. A plan is not serialized for such a peer, and a plan
@@ -340,6 +341,8 @@ static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_SET_OPERATI
 /// First query-plan serialization version that writes version 2 of `Join`, which carries the side of every input of its
 /// actions DAG. Below it, a join whose two inputs share a column name is not sent.
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_JOIN_INPUT_SIDES = 22;
+/// first version that writes version 3 of Join, with the TOLERANCE of an ASOF JOIN
+static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ASOF_TOLERANCE = DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION;
 /// First query-plan serialization version that carries the `enable_amac_in_hash_join` plan setting. Older plans use
 /// ordinary hash join lookups.
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_HASH_JOIN_AMAC = DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION;

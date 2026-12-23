@@ -12,7 +12,9 @@
 #include <Core/Settings.h>
 #include <Core/SettingsQuirks.h>
 #include <DataTypes/IDataType.h>
+#include <IO/ReadHelpers.h>
 #include <IO/WriteBufferFromString.h>
+#include <IO/WriteHelpers.h>
 #include <IO/Operators.h>
 #include <Processors/QueryPlan/QueryPlanSerializationSettings.h>
 
@@ -437,6 +439,19 @@ void JoinOperator::serialize(WriteBuffer & out, const ActionsDAG * actions_dag, 
 
     if (step_version >= 1)
         serializeJoinSetOperation(set_operation, out);
+
+    if (step_version < 3 && asof_tolerance)
+        throw Exception(
+            ErrorCodes::SUPPORT_IS_DISABLED,
+            "Serializing an ASOF JOIN with TOLERANCE requires query plan serialization version >= {}",
+            DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ASOF_TOLERANCE);
+
+    if (step_version >= 3 && strictness == JoinStrictness::Asof)
+    {
+        writeIntBinary(static_cast<UInt8>(asof_tolerance.has_value()), out);
+        if (asof_tolerance)
+            asof_tolerance->serialize(out);
+    }
 }
 
 static VectorWithMemoryTracking<JoinActionRef> deserializeNodeList(ReadBuffer & in, const ActionsDAG::NodeRawConstPtrs & id_to_node, JoinExpressionActions & expression_actions)
@@ -478,6 +493,14 @@ JoinOperator JoinOperator::deserialize(ReadBuffer & in, JoinExpressionActions & 
     /// Version 1 of the `Join` step added the set operation.
     if (step_version >= 1)
         result.set_operation = deserializeJoinSetOperation(in);
+
+    if (step_version >= 3 && strictness == JoinStrictness::Asof)
+    {
+        UInt8 has_tolerance = 0;
+        readIntBinary(has_tolerance, in);
+        if (has_tolerance)
+            result.asof_tolerance = AsofTolerance::deserialize(in);
+    }
 
     return result;
 }

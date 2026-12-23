@@ -198,6 +198,7 @@ private:
     std::optional<JoinOperator> join_operator;
 
     ASOFJoinInequality asof_inequality = ASOFJoinInequality::GreaterOrEquals;
+    std::optional<AsofToleranceLimit> asof_tolerance;
 
     NamesAndTypesList columns_from_left_table;
     NamesAndTypesList result_columns_from_left_table;
@@ -488,6 +489,8 @@ public:
 
     void setAsofInequality(ASOFJoinInequality inequality) { asof_inequality = inequality; }
     ASOFJoinInequality getAsofInequality() const { return asof_inequality; }
+    void setAsofTolerance(const AsofToleranceLimit & limit) { asof_tolerance = limit; }
+    const std::optional<AsofToleranceLimit> & getAsofTolerance() const { return asof_tolerance; }
 
     ASTPtr leftKeysList() const;
     ASTPtr rightKeysList() const; /// For ON syntax only

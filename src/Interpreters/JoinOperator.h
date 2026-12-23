@@ -3,6 +3,7 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Core/Joins.h>
 #include <DataTypes/IDataType_fwd.h>
+#include <Interpreters/AsofTolerance.h>
 #include <Interpreters/JoinExpressionActions.h>
 
 #include <QueryPipeline/SizeLimits.h>
@@ -46,6 +47,8 @@ struct JoinOperator
     /// The set operation (`INTERSECT` or `EXCEPT`) this join executes on all columns of its inputs, compared with `<=>`.
     /// The join removes duplicate rows itself.
     JoinSetOperation set_operation = JoinSetOperation::None;
+
+    std::optional<AsofTolerance> asof_tolerance = {};
 
     /// An expression in ON/USING clause of a JOIN statement
     VectorWithMemoryTracking<JoinActionRef> expression = {};

@@ -9,6 +9,7 @@
 #include <IO/Operators.h>
 #include <IO/WriteBufferFromString.h>
 
+#include <DataTypes/DataTypeInterval.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
@@ -654,6 +655,14 @@ std::unique_ptr<JoinStepLogical> buildJoinStepLogical(
     {
         throw Exception(ErrorCodes::INVALID_JOIN_ON_EXPRESSION, "Wrong type {} of JOIN expression {}",
             join_on_expression->getResultType()->getName(), join_on_expression->formatASTForErrorMessage());
+    }
+
+    if (auto tolerance = join_node.getAsofTolerance())
+    {
+        const auto & constant = tolerance->as<ConstantNode &>();
+        auto & asof_tolerance = build_context.join_operator.asof_tolerance.emplace(constant.getValue());
+        if (const auto * interval_type = typeid_cast<const DataTypeInterval *>(removeNullable(constant.getResultType()).get()))
+            asof_tolerance.interval_kind = interval_type->getKind();
     }
 
     auto join_expression_node = getJoinExpressionFromNode(join_node);

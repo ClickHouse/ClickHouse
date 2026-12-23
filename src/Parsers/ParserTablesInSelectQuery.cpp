@@ -364,12 +364,19 @@ bool ParserTablesInSelectQueryElement::parseImpl(Pos & pos, ASTPtr & node, Expec
             {
                 return false;
             }
+
+            if (table_join->strictness == JoinStrictness::Asof
+                && ParserKeyword(Keyword::TOLERANCE).ignore(pos, expected)
+                && !ParserExpression().parse(pos, table_join->tolerance, expected))
+                return false;
         }
 
         if (table_join->using_expression_list)
             table_join->children.emplace_back(table_join->using_expression_list);
         if (table_join->on_expression)
             table_join->children.emplace_back(table_join->on_expression);
+        if (table_join->tolerance)
+            table_join->children.emplace_back(table_join->tolerance);
 
         res->table_join = table_join;
     }
@@ -963,6 +970,18 @@ For example, consider the following tables:
 ```
 
 `ASOF JOIN` can take the timestamp of a user event from `table_1` and find an event in `table_2` where the timestamp is closest to the timestamp of the event from `table_1` corresponding to the closest match condition. Equal timestamp values are the closest if available. Here, the `user_id` column can be used for joining on equality and the `ev_time` column can be used for joining on the closest match. In our example, `event_1_1` can be joined with `event_2_1` and `event_1_2` can be joined with `event_2_3`, but `event_2_2` can't be joined.
+
+An optional `TOLERANCE` after the `ON` or `USING` section sets the largest distance between the closest-match values of the two rows:
+
+```sql
+SELECT expressions_list
+FROM table_1
+ASOF LEFT JOIN table_2
+ON equi_cond AND closest_match_cond
+TOLERANCE INTERVAL 5 SECOND
+```
+
+A closest row that is farther than the tolerance is not a match: `ASOF LEFT JOIN` returns the row of `table_1` with default values or `NULL`, and `ASOF JOIN` skips it. A distance equal to the tolerance is a match. The tolerance is a non-negative constant. It is a number in the units of the closest-match column (milliseconds for `DateTime64(3)`), or, for a date or time column, an `INTERVAL` in weeks or smaller units.
 
 <Note>
 Of the JOIN algorithms, only [`hash`](/concepts/features/operations/select/join-algorithms#hash) and [`full_sorting_merge`](/concepts/features/operations/select/join-algorithms#full-sorting-merge) support `ASOF` strictness. See [Supported JOIN types per algorithm](/concepts/features/operations/select/join-algorithms#supported-join-types-per-algorithm).

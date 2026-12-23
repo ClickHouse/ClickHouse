@@ -138,6 +138,12 @@ ASTPtr JoinNode::toASTTableJoin() const
         }
     }
 
+    if (auto tolerance = getAsofTolerance())
+    {
+        join_ast->tolerance = tolerance->toAST();
+        join_ast->children.push_back(join_ast->tolerance);
+    }
+
     return join_ast;
 }
 
