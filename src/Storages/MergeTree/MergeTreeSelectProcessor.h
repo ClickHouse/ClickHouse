@@ -176,7 +176,8 @@ public:
         const ExpressionActionsSettings & actions_settings_,
         const MergeTreeReaderSettings & reader_settings_,
         MergeTreeIndexBuildContextPtr merge_tree_index_build_context_ = {},
-        LazyMaterializingRowsPtr lazy_materializing_rows_ = {});
+        LazyMaterializingRowsPtr lazy_materializing_rows_ = {},
+        std::shared_ptr<AdaptivePrewhereStepOrder> prewhere_step_order_ = {});
 
     String getName() const;
     std::span<ISpillable * const> getSpillables() const { return set_spillables.get(); }
@@ -260,6 +261,15 @@ private:
 
     /// The key above is the WHERE key of a runtime-filtered PREWHERE: record only the granules its query conjuncts empty.
     bool prewhere_query_condition_cache_records_dropped_marks = false;
+
+    /// Chooses the order of the PREWHERE steps of each read task, see `AdaptivePrewhereStepOrder`. Shared by the processors of the
+    /// read. Null if the processor runs the PREWHERE steps in the planned order.
+    std::shared_ptr<AdaptivePrewhereStepOrder> prewhere_step_order;
+    /// Its plan in the planned order: the steps of `prewhere_actions` after the row-level filter.
+    AdaptivePrewhereStepOrder::PlanPtr planned_prewhere_plan;
+
+    /// The PREWHERE steps a task of the part of `info` runs, in the order chosen for it. No plan if it runs `prewhere_actions` unmeasured.
+    TaskPrewherePlan choosePrewherePlan(const MergeTreeReadTaskInfo & info) const;
 
     /// Current task to read from.
     MergeTreeReadTaskPtr task;

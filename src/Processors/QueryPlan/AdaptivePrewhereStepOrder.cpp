@@ -7,6 +7,8 @@
 #include <Functions/logical.h>
 #include <Interpreters/ActionsDAGTraversal.h>
 #include <Storages/MergeTree/MergeTreeSplitPrewhereIntoReadSteps.h>
+#include <Common/CurrentThread.h>
+#include <Common/ProfileEvents.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/logger_useful.h>
 
@@ -15,12 +17,17 @@
 #include <algorithm>
 #include <ranges>
 
+namespace ProfileEvents
+{
+    extern const Event RuntimeFilterBlocksProcessed;
+    extern const Event RuntimeFilterBlocksSkipped;
+}
+
 namespace DB
 {
 
 namespace Setting
 {
-    extern const SettingsBool parquet_adaptive_prewhere_step_order;
     extern const SettingsBool allow_reorder_prewhere_conditions;
 }
 
@@ -104,17 +111,17 @@ size_t countRuntimeFilterLookups(const ActionsDAG & dag)
         std::ranges::count_if(dag.getNodes(), [](const ActionsDAG::Node & node) { return isFunctionNamed(&node, "__applyFilter"); }));
 }
 
-/// Splits `prewhere_info` into steps the way `Parquet::Reader::addSteps` does: with the default `ExpressionActionsSettings`. See
-/// `tryBuildPrewhereSteps` for `step_conditions` and `step_starts`.
+/// Splits `prewhere_info` into steps the way the reader does. See `tryBuildPrewhereSteps` for `step_conditions` and `step_starts`.
 bool splitIntoSteps(
     const PrewhereInfoPtr & prewhere_info,
+    const AdaptivePrewhereStepOrder::SplitArguments & split_arguments,
     PrewhereExprInfo & prewhere,
     VectorWithMemoryTracking<ActionsDAG::NodeRawConstPtrs> & step_conditions,
     const UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> * step_starts = nullptr)
 {
     return tryBuildPrewhereSteps(
-        prewhere_info, ExpressionActionsSettings{}, prewhere, /*force_short_circuit_execution=*/ false, /*read_ahead_columns=*/ false,
-        /*index_read_tasks=*/ nullptr, &step_conditions, step_starts);
+        prewhere_info, split_arguments.actions_settings, prewhere, split_arguments.force_short_circuit_execution,
+        split_arguments.read_ahead_columns, /*index_read_tasks=*/ nullptr, &step_conditions, step_starts);
 }
 
 }
@@ -127,6 +134,7 @@ std::optional<PrewhereExprInfo> AdaptivePrewhereStepOrder::splitInOrder(const Pr
     ActionsDAG::NodeMapping copies;
     const auto prewhere_info_in_order = std::make_shared<PrewhereInfo>(
         split_prewhere_info->prewhere_actions.clone(copies), split_prewhere_info->prewhere_column_name);
+    prewhere_info_in_order->remove_prewhere_column = split_prewhere_info->remove_prewhere_column;
     prewhere_info_in_order->need_filter = true;
 
     UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> starts;
@@ -150,7 +158,7 @@ std::optional<PrewhereExprInfo> AdaptivePrewhereStepOrder::splitInOrder(const Pr
 
     PrewhereExprInfo prewhere_in_order;
     VectorWithMemoryTracking<ActionsDAG::NodeRawConstPtrs> split_steps;
-    if (!splitIntoSteps(prewhere_info_in_order, prewhere_in_order, split_steps, &starts) || split_steps != steps_in_order)
+    if (!splitIntoSteps(prewhere_info_in_order, split_arguments, prewhere_in_order, split_steps, &starts) || split_steps != steps_in_order)
         return {};
     return prewhere_in_order;
 }
@@ -179,9 +187,9 @@ AdaptivePrewhereStepOrder::PlanPtr AdaptivePrewhereStepOrder::makePlan(PrewhereE
 }
 
 std::shared_ptr<AdaptivePrewhereStepOrder>
-AdaptivePrewhereStepOrder::create(const PrewhereInfoPtr & prewhere_info, const Settings & settings)
+AdaptivePrewhereStepOrder::create(const PrewhereInfoPtr & prewhere_info, const Settings & settings, const SplitArguments & split_arguments)
 {
-    if (!settings[Setting::parquet_adaptive_prewhere_step_order] || !settings[Setting::allow_reorder_prewhere_conditions])
+    if (!settings[Setting::allow_reorder_prewhere_conditions])
         return nullptr;
     /// Split the way `Parquet::Reader::addSteps` does: only a PREWHERE that filters, on a copy.
     if (!prewhere_info || !prewhere_info->need_filter)
@@ -193,22 +201,22 @@ AdaptivePrewhereStepOrder::create(const PrewhereInfoPtr & prewhere_info, const S
     };
     if (std::ranges::any_of(prewhere_info->prewhere_actions.getNodes(), is_alias_of_and))
         return nullptr;
-    auto split_prewhere_info
-        = std::make_shared<PrewhereInfo>(prewhere_info->prewhere_actions.clone(), prewhere_info->prewhere_column_name);
-    split_prewhere_info->need_filter = true;
+    auto split_prewhere_info = std::make_shared<PrewhereInfo>(prewhere_info->clone());
     PrewhereExprInfo planned_prewhere;
     VectorWithMemoryTracking<ActionsDAG::NodeRawConstPtrs> step_conditions;
-    if (!splitIntoSteps(split_prewhere_info, planned_prewhere, step_conditions))
+    if (!splitIntoSteps(split_prewhere_info, split_arguments, planned_prewhere, step_conditions))
         return nullptr;
-    return std::shared_ptr<AdaptivePrewhereStepOrder>(
-        new AdaptivePrewhereStepOrder(std::move(split_prewhere_info), std::move(planned_prewhere), std::move(step_conditions)));
+    return std::shared_ptr<AdaptivePrewhereStepOrder>(new AdaptivePrewhereStepOrder(
+        std::move(split_prewhere_info), split_arguments, std::move(planned_prewhere), std::move(step_conditions)));
 }
 
 AdaptivePrewhereStepOrder::AdaptivePrewhereStepOrder(
     PrewhereInfoPtr split_prewhere_info_,
+    SplitArguments split_arguments_,
     PrewhereExprInfo planned_prewhere_,
     VectorWithMemoryTracking<ActionsDAG::NodeRawConstPtrs> planned_steps_)
     : split_prewhere_info(std::move(split_prewhere_info_))
+    , split_arguments(std::move(split_arguments_))
     , planned_prewhere(std::move(planned_prewhere_))
     , planned_steps(std::move(planned_steps_))
 {
@@ -253,7 +261,7 @@ AdaptivePrewhereStepOrder::PlanPtr AdaptivePrewhereStepOrder::getPlannedPlan(con
 }
 
 /// The plan of a new order is made under the lock, so that row subgroups choosing it together don't each make it.
-AdaptivePrewhereStepOrder::PlanPtr AdaptivePrewhereStepOrder::choosePlan()
+AdaptivePrewhereStepOrder::PlanPtr AdaptivePrewhereStepOrder::choosePlan(PrewhereOrderTrial * trial)
 {
     auto segments = planned->segments;
     /// The order of the steps: each segment in the order `store` chooses, the others in place.
@@ -261,10 +269,11 @@ AdaptivePrewhereStepOrder::PlanPtr AdaptivePrewhereStepOrder::choosePlan()
     for (size_t i = 0; i < segments.size(); ++i)
     {
         auto & segment = segments[i];
-        segment.order = store.chooseOrder(i);
+        segment.order = store.chooseOrder(i, trial);
         for (size_t j = 0; j < segment.order.size(); ++j)
             order[segment.first_step + j] = segment.first_step + segment.order[j];
     }
+    /// With a trial held, the planned order is the proposal and the current order another: it runs, and the caller keeps the trial.
     if (std::ranges::is_sorted(order))
         return planned;
 
@@ -280,7 +289,37 @@ AdaptivePrewhereStepOrder::PlanPtr AdaptivePrewhereStepOrder::choosePlan()
             LOG_TRACE(log, "Cannot split the PREWHERE steps in the order {}, running the planned order", fmt::join(order, ", "));
         plan = prewhere_in_order ? makePlan(std::move(*prewhere_in_order), std::move(segments)) : planned;
     }
+    /// The split failed and the planned order runs in place of the proposal, so the caller leaves the trial to the next one.
+    if (trial && plan == planned)
+        trial->reset();
     return plan;
+}
+
+UInt64 countRuntimeFilterBlocks()
+{
+    const auto & events = CurrentThread::getProfileEvents();
+    return events[ProfileEvents::RuntimeFilterBlocksProcessed] + events[ProfileEvents::RuntimeFilterBlocksSkipped];
+}
+
+void PrewhereSegmentCall::finish(
+    PrewhereStepMeasurementStore & store, const AdaptivePrewhereStepOrder::Plan & plan,
+    const AdaptivePrewhereStepOrder::MeasuredStep & measured,
+    UInt64 granules_in, UInt64 granules_out, UInt64 rows_in, UInt64 rows_out, UInt64 read_ns, UInt64 evaluate_ns)
+{
+    const bool step_filters_ready = countRuntimeFilterBlocks() - runtime_filter_blocks_at_start == measured.runtime_filter_lookups;
+    filters_ready = (measured.first || filters_ready) && step_filters_ready;
+    if (!step_filters_ready)
+        return;
+    PrewhereStepMeasurement step_call;
+    step_call.addCall(granules_in, granules_out, rows_in, rows_out, read_ns, evaluate_ns);
+    if (measured.first)
+        call = {.granules_in = static_cast<Float64>(granules_in), .rows_in = static_cast<Float64>(rows_in)};
+    call.ns += static_cast<Float64>(read_ns + evaluate_ns);
+    store.add(measured.planned_step_idx, step_call);
+    /// The segment's call is added once, with the step that ends the segment for this block: its last step, or a step passing no
+    /// row. Added step by step, a `chooseOrder` in between would count the block's rows without its later steps' time.
+    if (filters_ready && (measured.last || rows_out == 0))
+        store.addSegmentCall(measured.segment_idx, plan.segments.at(measured.segment_idx).order, call);
 }
 
 }

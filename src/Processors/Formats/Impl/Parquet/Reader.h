@@ -508,11 +508,8 @@ struct Reader
         /// The time spent decoding the columns that the measured PREWHERE step now running is the first to read. Becomes the step's
         /// `read_ns`.
         std::atomic<UInt64> step_decode_ns {0};
-        /// Whether the runtime filters of every step of the current segment run so far were ready, see `applyPrewhereAndMeasure`. If
-        /// not, the segment's call isn't added for this row subgroup.
-        bool segment_filters_ready = true;
-        /// The current segment's call so far: what entered the segment, and the time of its steps run so far.
-        PrewhereOrderMeasurement segment_call;
+        /// The current segment's call so far.
+        PrewhereSegmentCall segment_call;
         /// The steps the row subgroup runs, chosen before its first step's columns are read, see `chooseFileSteps`.
         const FileSteps * file_steps = nullptr;
 

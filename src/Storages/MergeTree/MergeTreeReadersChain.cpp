@@ -5,6 +5,7 @@
 #include <Storages/StorageSnapshot.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Common/ProfileEvents.h>
+#include <Common/Stopwatch.h>
 #include <Common/logger_useful.h>
 #include <Common/typeid_cast.h>
 #include <Columns/ColumnConst.h>
@@ -39,12 +40,15 @@ LoggerPtr getMergeTreeReadersChainLogger()
 static NameSet collectColumnsConsumedByChainActions(const RangeReaders & range_readers);
 static NameSet collectColumnsComputedByMutationSteps(const RangeReaders & range_readers);
 
-MergeTreeReadersChain::MergeTreeReadersChain(RangeReaders range_readers_, MergeTreePatchReaders patch_readers_)
+MergeTreeReadersChain::MergeTreeReadersChain(
+    RangeReaders range_readers_, MergeTreePatchReaders patch_readers_, TaskPrewherePlan prewhere_plan_, size_t first_measured_reader_)
     : range_readers(std::move(range_readers_))
     , patch_readers(std::move(patch_readers_))
     , patches_results(patch_readers.size())
     , columns_consumed_by_chain_actions(collectColumnsConsumedByChainActions(range_readers))
     , columns_computed_by_mutation_steps(collectColumnsComputedByMutationSteps(range_readers))
+    , prewhere_plan(std::move(prewhere_plan_))
+    , first_measured_reader(first_measured_reader_)
     , is_initialized(true)
 {
     for (const auto & range_reader : range_readers)
@@ -355,6 +359,51 @@ MergeTreeReadersChain::ReadResult MergeTreeReadersChain::read(
 
     auto & first_reader = range_readers.front();
 
+    /// The granules that the next reader reads, not those with surviving rows: see `ReadResult::survivingRowsPerGranule`.
+    auto granules_left = [&]
+    {
+        return static_cast<UInt64>(std::ranges::count_if(read_result.rows_per_granule, [](size_t rows) { return rows != 0; }));
+    };
+    auto rows_left = [&]
+    {
+        return read_result.final_filter.present() ? read_result.final_filter.countBytesInFilter() : read_result.num_rows;
+    };
+    /// What to measure of the step of reader `reader_index`, null if its step isn't measured.
+    auto measured_step = [&](size_t reader_index) -> const AdaptivePrewhereStepOrder::MeasuredStep *
+    {
+        const auto & plan = prewhere_plan.plan;
+        if (!plan || reader_index < first_measured_reader || reader_index - first_measured_reader >= plan->measured_steps.size())
+            return nullptr;
+        const auto & measured = plan->measured_steps[reader_index - first_measured_reader];
+        return measured ? &*measured : nullptr;
+    };
+    auto start_watch = [&](size_t reader_index)
+    {
+        return measured_step(reader_index) ? std::optional<Stopwatch>(std::in_place) : std::nullopt;
+    };
+    PrewhereSegmentCall segment_call;
+    /// Runs `evaluate`, the PREWHERE actions of reader `reader_index`. If its step is measured, adds the call to the store, with
+    /// the time since `watch` started as read time.
+    auto evaluate_step = [&](size_t reader_index, const std::optional<Stopwatch> & watch, auto && evaluate)
+    {
+        if (!watch)
+        {
+            evaluate();
+            return;
+        }
+        const auto & measured = *measured_step(reader_index);
+        const UInt64 read_ns = watch->elapsedNanoseconds();
+        const UInt64 granules_in = granules_left();
+        const UInt64 rows_in = rows_left();
+        segment_call.start();
+        evaluate();
+        const UInt64 evaluate_ns = watch->elapsedNanoseconds() - read_ns;
+        segment_call.finish(
+            prewhere_plan.step_order->getStore(), *prewhere_plan.plan, measured,
+            granules_in, granules_left(), rows_in, rows_left(), read_ns, evaluate_ns);
+    };
+
+    const auto first_watch = start_watch(0);
     try
     {
         read_result = first_reader.startReadingChain(max_rows, ranges, max_stripe_block_rows, columns_cache_readers);
@@ -424,7 +473,10 @@ MergeTreeReadersChain::ReadResult MergeTreeReadersChain::read(
         readPatches(first_reader.getReadSampleBlock(), patch_ranges, read_result);
         executeActionsBeforePrewhere(read_result, read_result.columns, first_reader, {}, previous_steps_columns.front(), read_result.num_rows);
 
-        executePrewhereActions(first_reader, read_result, {}, range_readers.size() == 1, last_reader_evaluating_defaults > 0);
+        evaluate_step(0, first_watch, [&]
+        {
+            executePrewhereActions(first_reader, read_result, {}, range_readers.size() == 1, last_reader_evaluating_defaults > 0);
+        });
         addPatchVirtuals(read_result, first_reader.getSampleBlock());
 
         track_prewhere_granules(0);
@@ -435,6 +487,7 @@ MergeTreeReadersChain::ReadResult MergeTreeReadersChain::read(
         if (prewhere_granule_stats_enabled && i == first_query_prewhere_reader_index)
             rows_entering_prewhere = read_result.survivingRowsPerGranule();
 
+        const auto watch = start_watch(i);
         size_t num_read_rows = 0;
         auto columns = range_readers[i].continueReadingChain(read_result, num_read_rows);
         range_readers[i].getReader()->registerReadRanges();
@@ -458,7 +511,11 @@ MergeTreeReadersChain::ReadResult MergeTreeReadersChain::read(
             read_result.columns.insert(read_result.columns.end(), columns.begin(), columns.end());
         }
 
-        executePrewhereActions(range_readers[i], read_result, previous_header, i + 1 == range_readers.size(), i < last_reader_evaluating_defaults);
+        evaluate_step(i, watch, [&]
+        {
+            executePrewhereActions(
+                range_readers[i], read_result, previous_header, i + 1 == range_readers.size(), i < last_reader_evaluating_defaults);
+        });
 
         track_prewhere_granules(i);
     }

@@ -2,6 +2,7 @@
 
 #include <Core/Names.h>
 #include <Interpreters/ActionsDAG.h>
+#include <Interpreters/ExpressionActionsSettings.h>
 #include <Processors/QueryPlan/AdaptivePrewhereStepOrderMeasurements.h>
 #include <Storages/MergeTree/MergeTreeRangeReader.h>
 #include <Common/MapWithMemoryTracking.h>
@@ -32,6 +33,10 @@ using PrewhereInfoPtr = std::shared_ptr<PrewhereInfo>;
 /// - `store` holds the measurements of each step and picks the order of each segment: `PrewhereStepMeasurementStore::chooseOrder`.
 /// - `choosePlan` returns the `Plan` of the picked order. A plan is made once per order and shared by those files.
 /// - `Parquet::Reader::applyPrewhereAndMeasure` runs a plan's steps and adds what it measures to `store`.
+///
+/// A `MergeTree` read uses it the same way, per read task: one object per `ReadFromMergeTree`, shared by its
+/// `MergeTreeSelectProcessor`s, and `MergeTreeReadersChain::read` measures. There a step moves together with the reader of its
+/// columns, so the columns read as stored are those that only one step reads.
 class AdaptivePrewhereStepOrder
 {
 public:
@@ -67,10 +72,18 @@ public:
         VectorWithMemoryTracking<std::optional<MeasuredStep>> measured_steps;
     };
     using PlanPtr = std::shared_ptr<const Plan>;
+    /// What the reader's own split of the PREWHERE gives `tryBuildPrewhereSteps`, so that the planned steps are the reader's.
+    struct SplitArguments
+    {
+        ExpressionActionsSettings actions_settings;
+        bool force_short_circuit_execution = false;
+        bool read_ahead_columns = false;
+    };
 
-    /// Null if `parquet_adaptive_prewhere_step_order` or `allow_reorder_prewhere_conditions` is off, there is no PREWHERE, it doesn't filter,
+    /// Null if `allow_reorder_prewhere_conditions` is off, there is no PREWHERE, it doesn't filter,
     /// it holds an alias of an `and`, or it doesn't split into steps.
-    static std::shared_ptr<AdaptivePrewhereStepOrder> create(const PrewhereInfoPtr & prewhere_info, const Settings & settings);
+    static std::shared_ptr<AdaptivePrewhereStepOrder> create(
+        const PrewhereInfoPtr & prewhere_info, const Settings & settings, const SplitArguments & split_arguments);
 
     [[nodiscard]] PrewhereStepMeasurementStore & getStore() { return store; }
 
@@ -79,11 +92,13 @@ public:
     [[nodiscard]] PlanPtr getPlannedPlan(const NameSet & file_columns_read_as_stored);
 
     /// The plan for a row subgroup, in the order `store` chooses now. Thread-safe.
-    [[nodiscard]] PlanPtr choosePlan();
+    /// `trial` as in `PrewhereStepMeasurementStore::chooseOrder`, one for all the segments.
+    [[nodiscard]] PlanPtr choosePlan(PrewhereOrderTrial * trial = nullptr);
 
 private:
     AdaptivePrewhereStepOrder(
         PrewhereInfoPtr split_prewhere_info_,
+        SplitArguments split_arguments_,
         PrewhereExprInfo planned_prewhere_,
         VectorWithMemoryTracking<ActionsDAG::NodeRawConstPtrs> planned_steps_);
 
@@ -94,6 +109,7 @@ private:
 
     /// A copy of the `PrewhereInfo` given to `create`, which the planned steps were split from.
     const PrewhereInfoPtr split_prewhere_info;
+    const SplitArguments split_arguments;
     const PrewhereExprInfo planned_prewhere;
     /// For each planned step: its conditions, nodes of the DAG of `split_prewhere_info`. `a < 90 AND a >= 5 AND b < 10` gives two
     /// steps: {a < 90, a >= 5} and {b < 10}.
@@ -109,6 +125,27 @@ private:
     /// The plan of each other order chosen so far, keyed by the order of all the steps. `planned` for an order that `splitInOrder`
     /// can't make.
     MapWithMemoryTracking<PrewhereStepOrder, PlanPtr> plans TSA_GUARDED_BY(mutex);
+};
+
+/// The number of blocks this thread's runtime filter lookups have processed with their filter, or skipped because the filter is
+/// disabled. A lookup whose filter isn't ready counts neither.
+UInt64 countRuntimeFilterBlocks();
+
+/// Measures the steps of a segment of `plan` on one block, for `store`: `start` before a step is evaluated, `finish` after.
+struct PrewhereSegmentCall
+{
+    /// What entered the segment, and the time of its steps run so far.
+    PrewhereOrderMeasurement call;
+    /// Whether every runtime filter lookup of the segment's steps run so far processed or skipped the block. A lookup whose filter
+    /// isn't built yet does neither and passes every row: its step's call isn't added, nor is the segment's.
+    bool filters_ready = true;
+    UInt64 runtime_filter_blocks_at_start = 0;
+
+    void start() { runtime_filter_blocks_at_start = countRuntimeFilterBlocks(); }
+    void finish(
+        PrewhereStepMeasurementStore & store, const AdaptivePrewhereStepOrder::Plan & plan,
+        const AdaptivePrewhereStepOrder::MeasuredStep & measured,
+        UInt64 granules_in, UInt64 granules_out, UInt64 rows_in, UInt64 rows_out, UInt64 read_ns, UInt64 evaluate_ns);
 };
 
 }

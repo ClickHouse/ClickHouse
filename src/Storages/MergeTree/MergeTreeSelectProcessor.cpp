@@ -81,6 +81,7 @@ namespace ProfileEvents
 {
 extern const Event ParallelReplicasAnnouncementMicroseconds;
 extern const Event ParallelReplicasReadRequestMicroseconds;
+extern const Event MergeTreePrewhereConditionsReordered;
 }
 
 namespace DB
@@ -344,6 +345,51 @@ std::optional<std::pair<UInt64, String>> MergeTreeSelectProcessor::getPrewhereCo
     return result;
 }
 
+/// The columns that only one of `steps` uses: reads, or takes a column an earlier step computed from them. A reader reads the
+/// columns that no earlier step read, so a step on such columns alone has a reader that reads exactly its columns, in any order.
+static NameSet getColumnsUsedByOneStep(const PrewhereExprSteps & steps)
+{
+    UnorderedMapWithMemoryTracking<String, size_t> steps_using;
+    /// By the name of a column that a step computes: the columns the step uses.
+    UnorderedMapWithMemoryTracking<String, NameSet> columns_of_computed;
+    for (const auto & step : steps)
+    {
+        const auto & dag = step->actions->getActionsDAG();
+        NameSet columns;
+        for (const auto & name : dag.getRequiredColumnsNames())
+        {
+            if (const auto computed = columns_of_computed.find(name); computed != columns_of_computed.end())
+                columns.insert(computed->second.begin(), computed->second.end());
+            else
+                columns.insert(name);
+        }
+        for (const auto & column : columns)
+            ++steps_using[column];
+        for (const auto * output : dag.getOutputs())
+            if (output->type != ActionsDAG::ActionType::INPUT)
+                columns_of_computed.emplace(output->result_name, columns);
+    }
+
+    NameSet columns_used_by_one_step;
+    for (const auto & [column, count] : steps_using)
+        if (count == 1)
+            columns_used_by_one_step.insert(column);
+    return columns_used_by_one_step;
+}
+
+/// Whether the two are the same split of one PREWHERE. Not if the read changed the outputs of PREWHERE between them.
+static bool areSameSteps(std::span<const PrewhereExprStepPtr> steps, std::span<const PrewhereExprStepPtr> other_steps)
+{
+    return std::ranges::equal(steps, other_steps, [](const PrewhereExprStepPtr & step, const PrewhereExprStepPtr & other)
+    {
+        const auto & dag = step->actions->getActionsDAG();
+        const auto & other_dag = other->actions->getActionsDAG();
+        return step->filter_column_name == other->filter_column_name && step->remove_filter_column == other->remove_filter_column
+            && step->need_filter == other->need_filter && dag.getNames() == other_dag.getNames()
+            && dag.getRequiredColumnsNames() == other_dag.getRequiredColumnsNames();
+    });
+}
+
 MergeTreeSelectProcessor::MergeTreeSelectProcessor(
     MergeTreeReadPoolPtr pool_,
     MergeTreeSelectAlgorithmPtr algorithm_,
@@ -353,7 +399,8 @@ MergeTreeSelectProcessor::MergeTreeSelectProcessor(
     const ExpressionActionsSettings & actions_settings_,
     const MergeTreeReaderSettings & reader_settings_,
     MergeTreeIndexBuildContextPtr merge_tree_index_build_context_,
-    LazyMaterializingRowsPtr lazy_materializing_rows_)
+    LazyMaterializingRowsPtr lazy_materializing_rows_,
+    std::shared_ptr<AdaptivePrewhereStepOrder> prewhere_step_order_)
     : pool(std::move(pool_))
     , algorithm(std::move(algorithm_))
     , row_level_filter(row_level_filter_)
@@ -376,6 +423,16 @@ MergeTreeSelectProcessor::MergeTreeSelectProcessor(
     for (const auto & step : prewhere_actions.steps)
         if (step->actions)
             set_spillables.add(step->actions->getActionsDAG());
+
+    if (prewhere_step_order_)
+    {
+        /// Passed as the columns read as stored: a step moves only if no other step uses its columns. Whether a part stores them
+        /// as the step reads them is decided per part, in `partStoresStepColumns`.
+        planned_prewhere_plan = prewhere_step_order_->getPlannedPlan(getColumnsUsedByOneStep(prewhere_actions.steps));
+        if (planned_prewhere_plan && !planned_prewhere_plan->segments.empty()
+            && areSameSteps(std::span(prewhere_actions.steps).subspan(row_level_filter ? 1 : 0), planned_prewhere_plan->prewhere.steps))
+            prewhere_step_order = std::move(prewhere_step_order_);
+    }
 
     if (prewhere_info && reader_settings.use_query_condition_cache)
     {
@@ -533,13 +590,64 @@ PrewhereExprInfo MergeTreeSelectProcessor::getPrewhereActions(
     return prewhere_actions;
 }
 
+/// Whether the part's reader of each measured step of `plan` reads exactly the step's columns, as the part stores them: none
+/// converted, filled from a default, or read for another step. The plan's steps are the part's last PREWHERE steps.
+static bool partStoresStepColumns(const MergeTreeReadTaskInfo & info, const AdaptivePrewhereStepOrder::Plan & plan)
+{
+    /// A part with a pending update of any column, by a mutation or a patch part, keeps the planned order.
+    if (info.alter_conversions
+        && (!info.alter_conversions->getAllUpdatedColumns().empty() || !info.alter_conversions->getValueUpdatedColumns().empty()))
+        return false;
+
+    const size_t first_reader = info.task_columns.pre_columns.size() - plan.prewhere.steps.size();
+    for (size_t i = 0; i < plan.measured_steps.size(); ++i)
+    {
+        const auto & measured = plan.measured_steps[i];
+        if (!measured)
+            continue;
+        const auto & read = info.task_columns.pre_columns.at(first_reader + measured->planned_step_idx);
+        const auto columns = plan.prewhere.steps[i]->actions->getActionsDAG().getRequiredColumnsNames();
+        auto stored = [&](const NameAndTypePair & column)
+        {
+            const auto part_column = info.data_part_info->tryGetColumn(column.name);
+            return std::ranges::contains(columns, column.name) && part_column && part_column->type->equals(*column.type);
+        };
+        if (read.size() != columns.size() || !std::ranges::all_of(read, stored))
+            return false;
+    }
+    return true;
+}
+
+/// The order is chosen per task, whose readers chain is built once. A step keeps the part's reader of its planned position, so a
+/// part is measured only if `partStoresStepColumns` holds for the planned order, and runs another order only if it holds for
+/// that one too: the parts of the read share the measurements.
+TaskPrewherePlan MergeTreeSelectProcessor::choosePrewherePlan(const MergeTreeReadTaskInfo & info) const
+{
+    if (!prewhere_step_order || !partStoresStepColumns(info, *planned_prewhere_plan))
+        return {};
+    TaskPrewherePlan prewhere_plan{prewhere_step_order, planned_prewhere_plan, /*trial=*/ {}};
+    auto plan = prewhere_step_order->choosePlan(&prewhere_plan.trial);
+    if (plan == planned_prewhere_plan)
+        return prewhere_plan;
+    /// A step that the proposal moves to the end also takes the PREWHERE outputs that no condition computes. Its reader, of its
+    /// planned position, doesn't read their columns: no part can run such a proposal, and the task leaves the trial to the next one.
+    if (!partStoresStepColumns(info, *plan))
+    {
+        prewhere_plan.trial.reset();
+        return prewhere_plan;
+    }
+    ProfileEvents::increment(ProfileEvents::MergeTreePrewhereConditionsReordered);
+    prewhere_plan.plan = std::move(plan);
+    return prewhere_plan;
+}
+
 ChunkAndProgress
 MergeTreeSelectProcessor::readCurrentTask(MergeTreeReadTask & current_task, IMergeTreeSelectAlgorithm & task_algorithm) const
 {
     if (!current_task.getReadersChain().isInitialized())
         current_task.initializeReadersChain(
             prewhere_actions, merge_tree_index_build_context, lazy_materializing_rows,
-            read_steps_performance_counters, reader_settings.collect_predicate_statistics);
+            read_steps_performance_counters, reader_settings.collect_predicate_statistics, choosePrewherePlan(current_task.getInfo()));
 
     auto res = task_algorithm.readFromTask(current_task);
 

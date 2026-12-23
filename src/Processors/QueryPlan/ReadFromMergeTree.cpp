@@ -58,6 +58,7 @@
 #include <Interpreters/parseIdentifiersOrStringLiteralsWithSettings.h>
 #include <Processors/ConcatProcessor.h>
 #include <Processors/Merges/MergingSortedTransform.h>
+#include <Processors/QueryPlan/AdaptivePrewhereStepOrder.h>
 #include <Processors/QueryPlan/IParameterLookup.h>
 #include <Processors/QueryPlan/IQueryPlanStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
@@ -470,6 +471,7 @@ namespace Setting
     extern const SettingsUInt64 merge_tree_min_rows_for_concurrent_read;
     extern const SettingsFloat merge_tree_read_split_ranges_into_intersecting_and_non_intersecting_injection_probability;
     extern const SettingsBool merge_tree_use_const_size_tasks_for_remote_reading;
+    extern const SettingsBool merge_tree_adaptive_prewhere_step_order;
     extern const SettingsUInt64 min_count_to_compile_sort_description;
     extern const SettingsBool optimize_constant_columns_after_filter;
     extern const SettingsBool optimize_read_in_reverse_order_final;
@@ -983,6 +985,24 @@ static void boundTaskSizeForParallelReplicas(MergeTreeReadPoolBase::PoolSettings
         = std::min(pool_settings.min_marks_for_concurrent_read, pool_settings.max_min_marks_per_task);
 }
 
+const std::shared_ptr<AdaptivePrewhereStepOrder> & ReadFromMergeTree::getPrewhereStepOrder()
+{
+    /// Made for the first processor: before that the read may still add outputs to PREWHERE, see `restorePrewhereInputs`.
+    if (!prewhere_step_order)
+    {
+        prewhere_step_order.emplace();
+        const auto & settings = context->getSettingsRef();
+        /// The steps that read an index go before the first step that uses their columns, and the predicate statistics are counted
+        /// per step position: both need the planned order.
+        if (settings[Setting::merge_tree_adaptive_prewhere_step_order] && reader_settings.enable_multiple_prewhere_read_steps
+            && index_read_tasks.empty() && !reader_settings.collect_predicate_statistics)
+            *prewhere_step_order = AdaptivePrewhereStepOrder::create(
+                query_info.prewhere_info, settings,
+                {actions_settings, reader_settings.force_short_circuit_execution, reader_settings.read_ahead_prewhere_columns});
+    }
+    return *prewhere_step_order;
+}
+
 Pipe ReadFromMergeTree::readFromPoolParallelReplicas(
     RangesInDataParts parts_with_range,
     const MergeTreeIndexBuildContextPtr & index_build_context,
@@ -1061,7 +1081,8 @@ Pipe ReadFromMergeTree::readFromPoolParallelReplicas(
             actions_settings,
             reader_settings,
             index_build_context,
-            lazy_materializing_rows);
+            lazy_materializing_rows,
+            getPrewhereStepOrder());
 
         auto source = std::make_shared<MergeTreeSource>(std::move(processor), data.getLogName());
 
@@ -1248,7 +1269,8 @@ Pipe ReadFromMergeTree::readFromPool(
                 actions_settings,
                 reader_settings,
                 index_build_context,
-                lazy_materializing_rows);
+                lazy_materializing_rows,
+                getPrewhereStepOrder());
 
             auto header = std::make_shared<const Block>(processor->getHeader());
             auto transform = std::make_shared<SealGatedReadTransform>(header, std::move(processor), seal_gate_refiner, data.getLogName());
@@ -1283,7 +1305,8 @@ Pipe ReadFromMergeTree::readFromPool(
             actions_settings,
             reader_settings,
             index_build_context,
-            lazy_materializing_rows);
+            lazy_materializing_rows,
+            getPrewhereStepOrder());
 
         auto source = std::make_shared<MergeTreeSource>(std::move(processor), data.getLogName());
 
@@ -1586,7 +1609,8 @@ Pipe ReadFromMergeTree::readInOrder(
             actions_settings,
             reader_settings,
             index_build_context,
-            lazy_materializing_rows);
+            lazy_materializing_rows,
+            getPrewhereStepOrder());
 
         processor->addPartLevelToChunk(isQueryWithFinal());
 

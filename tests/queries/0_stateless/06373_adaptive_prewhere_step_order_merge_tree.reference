@@ -1,0 +1,30 @@
+pair
+15605	7161764466
+15605	7161764466
+threads
+15605	7161764466
+in_order_key
+9000	1340248891
+9000	1340248891
+row_policy
+13368	6133840242
+13368	6133840242
+deleted
+13373	6142886107
+13373	6142886107
+filter_column
+13373	561666
+13373	561666
+few_granules
+1942	64629738
+reordered tasks
+06373_off	0
+06373_pair	1
+06373_threads	1
+06373_in_order_key	1
+06373_row_policy	1
+06373_deleted	1
+06373_filter_column	1
+06373_few_granules	0
+fewer rows read for the conditions than in the planned order
+06373_pair	1

@@ -62,6 +62,7 @@ namespace Setting
     extern const SettingsBool input_format_parquet_detect_variant_by_structure;
     extern const SettingsBool type_json_use_partial_match_to_skip_paths_by_regexp;
     extern const SettingsBool precise_float_parsing;
+    extern const SettingsBool parquet_adaptive_prewhere_step_order;
 }
 
 /// The entries for files are written from the row groups the reader pruned, not from evaluating the
@@ -612,8 +613,8 @@ std::shared_ptr<AdaptivePrewhereStepOrder> FormatFilterInfo::getPrewhereStepOrde
     if (prewhere_step_order_built)
         return prewhere_step_order;
 
-    if (auto ctx = context.lock())
-        prewhere_step_order = AdaptivePrewhereStepOrder::create(prewhere_info, ctx->getSettingsRef());
+    if (auto ctx = context.lock(); ctx && ctx->getSettingsRef()[Setting::parquet_adaptive_prewhere_step_order])
+        prewhere_step_order = AdaptivePrewhereStepOrder::create(prewhere_info, ctx->getSettingsRef(), /*split_arguments=*/ {});
     prewhere_step_order_built = true;
     return prewhere_step_order;
 }

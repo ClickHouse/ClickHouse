@@ -5,6 +5,7 @@
 #include <base/defines.h>
 #include <base/types.h>
 
+#include <memory>
 #include <mutex>
 #include <span>
 
@@ -47,6 +48,9 @@ struct PrewhereOrderMeasurement
     PrewhereOrderMeasurement & operator+=(const PrewhereOrderMeasurement & other);
 };
 
+/// Held by the `MergeTree` read task that runs a proposal on trial, until the task is destroyed: see `chooseOrder`.
+using PrewhereOrderTrial = std::shared_ptr<void>;
+
 /// The order to run the steps of one segment in. `steps` are in the planned order.
 PrewhereStepOrder orderPrewhereSteps(std::span<const PrewhereStepMeasurement> steps);
 
@@ -65,7 +69,8 @@ public:
 
     /// The order to run the segment in on one row subgroup: the model's proposal while it is on trial, else the current order, which
     /// gives way to a clearly cheaper measured order.
-    PrewhereStepOrder chooseOrder(size_t segment_idx);
+    /// With `trial`, one caller at a time runs a proposal on trial: it gets `*trial` to hold, and the others get the current order.
+    PrewhereStepOrder chooseOrder(size_t segment_idx, PrewhereOrderTrial * trial = nullptr);
 
 private:
     struct Segment
@@ -82,6 +87,8 @@ private:
     std::mutex mutex;
     VectorWithMemoryTracking<PrewhereStepMeasurement> step_measurements TSA_GUARDED_BY(mutex);
     VectorWithMemoryTracking<Segment> segments TSA_GUARDED_BY(mutex);
+    /// The `PrewhereOrderTrial` of the caller that runs a proposal on trial now, in any segment. Expired if none does.
+    std::weak_ptr<void> trial_holder TSA_GUARDED_BY(mutex);
 };
 
 }

@@ -59,7 +59,6 @@
 #include <Storages/MergeTree/ColumnsCache.h>
 #include <Storages/MergeTree/MergeTreeRangeReader.h>
 #include <Storages/MergeTree/MergeTreeSplitPrewhereIntoReadSteps.h>
-#include <Processors/QueryPlan/AdaptivePrewhereStepOrderMeasurements.h>
 
 #include <algorithm>
 #include <bit>
@@ -105,8 +104,6 @@ namespace ProfileEvents
     extern const Event ParquetMetadataCacheOffsetIndexHits;
     extern const Event ParquetMetadataCacheColumnIndexHits;
     extern const Event ParquetPrewhereConditionsReordered;
-    extern const Event RuntimeFilterBlocksProcessed;
-    extern const Event RuntimeFilterBlocksSkipped;
 }
 
 namespace DB::Parquet
@@ -284,14 +281,6 @@ private:
     ZstdDCtxPtr ctx;
     ZstdDCtxPtr * outer;
 };
-
-/// The number of blocks this thread's runtime filter lookups have processed with their filter, or skipped because the filter is
-/// disabled. A lookup whose filter isn't ready counts neither.
-UInt64 countRuntimeFilterBlocks()
-{
-    const auto & events = CurrentThread::getProfileEvents();
-    return events[ProfileEvents::RuntimeFilterBlocksProcessed] + events[ProfileEvents::RuntimeFilterBlocksSkipped];
-}
 
 /// The step measurements count reads in granules. Parquet has none, so a row subgroup of `rows` rows counts as granules of 8192 rows
 /// (the default `index_granularity`). It passes all of them or none: the later steps skip a row subgroup only if a step empties it.
@@ -5699,42 +5688,19 @@ void Reader::applyPrewhereAndMeasure(RowSubgroup & row_subgroup, const RowGroup 
 
     const size_t rows_in = row_subgroup.filter.rows_pass;
     Stopwatch watch;
-    const UInt64 blocks_before = countRuntimeFilterBlocks();
+    row_subgroup.segment_call.start();
     applyPrewhere(row_subgroup, row_group, step_idx);
     const UInt64 evaluate_ns = watch.elapsedNanoseconds();
-    /// `filters_ready`: each runtime filter lookup of the step processed or skipped the block. A lookup whose filter isn't built yet
-    /// does neither, and passes every row.
-    const bool filters_ready = countRuntimeFilterBlocks() - blocks_before == measured->runtime_filter_lookups;
     const UInt64 decode_ns = row_subgroup.step_decode_ns.exchange(0, std::memory_order_relaxed);
 
-    /// Not measured: a row group no longer processed, whose rows are dropped, not rejected; and a call whose filters weren't ready,
-    /// which passed every row and says nothing of the step once its filter is built. A lookup that skipped the block because its filter
-    /// is disabled is measured: passing every row at almost no cost is what that filter does.
+    /// Not measured: a row group no longer processed, whose rows are dropped, not rejected.
     if (!row_group.need_to_process)
         return;
-    const bool first = measured->first;
-    row_subgroup.segment_filters_ready = (first || row_subgroup.segment_filters_ready) && filters_ready;
-    if (!filters_ready)
-        return;
-
-    /// The segment's call is added once, with the step that ends the segment for this row subgroup: its last step, or a step passing
-    /// no row. Added step by step, a `chooseOrder` in between would count the row subgroup's rows without its later steps' time.
     const size_t granules = countGranules(row_subgroup.filter.rows_total);
     const size_t rows_out = row_subgroup.filter.rows_pass;
-    PrewhereStepMeasurement step_call;
-    step_call.addCall(
-        /*granules_in_=*/ granules, /*granules_out_=*/ rows_out != 0 ? granules : 0, rows_in, rows_out,
-        /*read_ns_=*/ decode_ns, evaluate_ns);
-    auto & segment_call = row_subgroup.segment_call;
-    if (first)
-        segment_call = {.granules_in = static_cast<Float64>(granules), .rows_in = static_cast<Float64>(rows_in)};
-    segment_call.ns += static_cast<Float64>(decode_ns + evaluate_ns);
-    const bool segment_ends = row_subgroup.segment_filters_ready && (measured->last || rows_out == 0);
-    const auto & segment = row_subgroup.file_steps->plan->segments.at(measured->segment_idx);
-    auto & store = prewhere_step_order->getStore();
-    store.add(measured->planned_step_idx, step_call);
-    if (segment_ends)
-        store.addSegmentCall(measured->segment_idx, segment.order, segment_call);
+    row_subgroup.segment_call.finish(
+        prewhere_step_order->getStore(), *row_subgroup.file_steps->plan, *measured,
+        /*granules_in=*/ granules, /*granules_out=*/ rows_out != 0 ? granules : 0, rows_in, rows_out, /*read_ns=*/ decode_ns, evaluate_ns);
 }
 
 bool Reader::copiesOutputColumnFromColumnsCache(const RowGroup & row_group, const RowSubgroup & row_subgroup, size_t idx_in_output_block) const

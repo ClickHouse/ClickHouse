@@ -1,6 +1,7 @@
 #pragma once
 #include <Storages/MergeTree/MergeTreeRangeReader.h>
 #include <Storages/MergeTree/PatchParts/MergeTreePatchReader.h>
+#include <Processors/QueryPlan/AdaptivePrewhereStepOrder.h>
 
 #include <functional>
 
@@ -34,11 +35,26 @@ using ColumnsForPatches = std::vector<ColumnsForPatch>;
 /// read task, and `getLogger` would take a process-global mutex each time.
 LoggerPtr getMergeTreeReadersChainLogger();
 
+/// The plan of `step_order` that a read task runs: the last PREWHERE steps of its readers chain, which measures them for the
+/// store of `step_order`.
+struct TaskPrewherePlan
+{
+    std::shared_ptr<AdaptivePrewhereStepOrder> step_order;
+    /// Null if the chain has no such steps.
+    AdaptivePrewhereStepOrder::PlanPtr plan;
+    /// Set if `plan` runs a proposal on trial.
+    PrewhereOrderTrial trial;
+};
+
 class MergeTreeReadersChain
 {
 public:
     MergeTreeReadersChain() = default;
-    MergeTreeReadersChain(RangeReaders range_readers_, MergeTreePatchReaders patch_readers_);
+    /// `read` adds each call of the steps of `prewhere_plan_.plan` to the store. `first_measured_reader_` is the index among
+    /// `range_readers_` of the reader of the plan's first step.
+    MergeTreeReadersChain(
+        RangeReaders range_readers_, MergeTreePatchReaders patch_readers_,
+        TaskPrewherePlan prewhere_plan_ = {}, size_t first_measured_reader_ = 0);
     [[nodiscard]] bool isInitialized() const { return is_initialized; }
 
     using ReadResult = MergeTreeRangeReader::ReadResult;
@@ -160,6 +176,9 @@ private:
     bool prewhere_pending_contaminated = false;
     bool collect_prewhere_dropped_marks = false;
     MarkRanges prewhere_dropped_marks;
+
+    TaskPrewherePlan prewhere_plan;
+    size_t first_measured_reader = 0;
 
     bool is_initialized = false;
     LoggerPtr log = getMergeTreeReadersChainLogger();

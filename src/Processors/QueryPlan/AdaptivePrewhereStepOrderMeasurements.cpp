@@ -236,7 +236,7 @@ void PrewhereStepMeasurementStore::addSegmentCall(
     addAndDecay(segments[segment_idx].costs[order], segment_call);
 }
 
-PrewhereStepOrder PrewhereStepMeasurementStore::chooseOrder(size_t segment_idx)
+PrewhereStepOrder PrewhereStepMeasurementStore::chooseOrder(size_t segment_idx, PrewhereOrderTrial * trial)
 {
     std::lock_guard lock(mutex);
     auto & segment = segments[segment_idx];
@@ -247,8 +247,19 @@ PrewhereStepOrder PrewhereStepMeasurementStore::chooseOrder(size_t segment_idx)
     auto & costs = segment.costs;
     const auto proposed_cost = costs.try_emplace(proposed).first;
     /// A proposal on trial runs on every row subgroup, until `min_granules_to_compare` granules of it are measured.
+    /// With `trial` one caller at a time runs it, so that not every thread pays for a costly one before its first call is measured.
+    /// Running the current order takes no trial.
     if (isOnTrial(proposed_cost->second))
+    {
+        if (trial && !*trial && proposed != segment.current)
+        {
+            if (!trial_holder.expired())
+                return segment.current;
+            *trial = std::make_shared<bool>();
+            trial_holder = *trial;
+        }
         return proposed;
+    }
 
     auto cheapest = proposed_cost;
     for (auto it = costs.begin(); it != costs.end(); ++it)

@@ -36,6 +36,7 @@ using PartitionIdToMaxBlockPtr = std::shared_ptr<const PartitionIdToMaxBlock>;
 
 class LazilyReadFromMergeTree;
 class RuntimeFilterReadRangesRefiner;
+class AdaptivePrewhereStepOrder;
 struct QueryIdHolder;
 struct QueryConditionCacheReadRanges;
 using QueryConditionCacheReadRangesPtr = std::shared_ptr<const QueryConditionCacheReadRanges>;
@@ -948,6 +949,9 @@ private:
 
     MergeTreeSettingsPtr data_settings;
     MergeTreeReaderSettings reader_settings;
+    /// Chooses the order of the PREWHERE steps at run time, for the processors of the read. Null if they run in the planned order.
+    std::optional<std::shared_ptr<AdaptivePrewhereStepOrder>> prewhere_step_order;
+    const std::shared_ptr<AdaptivePrewhereStepOrder> & getPrewhereStepOrder();
 
     RangesInDataPartsPtr prepared_parts;
     MergeTreeData::MutationsSnapshotPtr mutations_snapshot;
