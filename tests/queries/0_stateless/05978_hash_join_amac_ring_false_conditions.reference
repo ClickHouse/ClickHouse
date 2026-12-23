@@ -1,8 +1,0 @@
-0
-left any	false conditions	48	1	1
-left all	false conditions	48	1	1
-asof	false conditions	48	1	1
-left anti	false conditions	48	1	1
-left any, no zero key in the right table	false conditions	48	1	1
-12	off	10	[0]
-12	on	10	[12]
