@@ -130,6 +130,15 @@ Int64 paneStart(const PaneGrid & grid, Int64 value)
         return rounded_to_zero;
 }
 
+Int64 firstWindowEnd(const PaneGrid & grid, Int64 pane)
+{
+    const Int64 rounded_to_zero = pane / grid.slide * grid.slide;
+    if (rounded_to_zero > pane)
+        return rounded_to_zero;
+    else
+        return addTimeUnits(rounded_to_zero, grid.slide);
+}
+
 Int64 addTimeUnits(Int64 value, Int64 delta)
 {
     Int64 sum = 0;

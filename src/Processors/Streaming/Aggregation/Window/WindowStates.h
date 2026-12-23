@@ -6,6 +6,8 @@
 
 #include <Core/Streaming/PaneGrid.h>
 
+#include <Common/MapWithMemoryTracking.h>
+
 #include <optional>
 
 namespace DB
@@ -26,7 +28,12 @@ public:
     std::optional<ClosedWindow> tryCloseOldestWindow(Int64 watermark);
 
 private:
+    const StreamingAggregationParams params;
+    const PaneGrid grid;
+
     PaneStates pane_states;
+    MapWithMemoryTracking<Int64, Chunks> closed_panes;
+    std::optional<Int64> next_window_end;
     std::optional<Int64> last_watermark;
 };
 
