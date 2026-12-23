@@ -19,9 +19,12 @@
 #include <IO/ReadHelpers.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/WriteHelpers.h>
-#include <DataTypes/Serializations/ISerialization.h>
+#include <DataTypes/Serializations/SerializationDecimal.h>
 #include <Common/assert_cast.h>
+#include <base/TypeName.h>
 #include <pqxx/pqxx>
+
+#include <cmath>
 
 
 namespace DB
@@ -31,6 +34,35 @@ namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
     extern const int NOT_IMPLEMENTED;
+}
+
+namespace
+{
+
+template <typename T>
+T parsePostgreSQLFloat(std::string_view value)
+{
+    T result = parse<T>(value.data(), value.size());
+    /// `parse` turns a value out of range of `T` (e.g. `1e39` for Float32) into an infinity,
+    /// while PostgreSQL sends a real infinity only as `Infinity` or `-Infinity`.
+    if (std::isinf(result) && value != "Infinity" && value != "-Infinity")
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Value '{}' is out of range of {}", value, TypeName<T>);
+    return result;
+}
+
+template <typename T>
+void insertPostgreSQLDecimal(IColumn & column, std::string_view value, const IDataType & data_type)
+{
+    /// Read the value directly instead of through `getDefaultSerialization`, which looks the
+    /// serialization up in a shared pool and is too slow to call for every value.
+    const auto & decimal_type = assert_cast<const DataTypeDecimal<T> &>(data_type);
+    ReadBufferFromString istr(value);
+    T decimal{};
+    SerializationDecimal<T>::readText(decimal, istr, decimal_type.getPrecision(), decimal_type.getScale());
+    assertEOF(istr);
+    assert_cast<ColumnDecimal<T> &>(column).insertValue(decimal);
+}
+
 }
 
 
@@ -92,10 +124,10 @@ try
             break;
         }
         case ExternalResultDescription::ValueType::vtFloat32:
-            assert_cast<ColumnFloat32 &>(column).insertValue(parse<Float32>(value.data(), value.size()));
+            assert_cast<ColumnFloat32 &>(column).insertValue(parsePostgreSQLFloat<Float32>(value));
             break;
         case ExternalResultDescription::ValueType::vtFloat64:
-            assert_cast<ColumnFloat64 &>(column).insertValue(parse<Float64>(value.data(), value.size()));
+            assert_cast<ColumnFloat64 &>(column).insertValue(parsePostgreSQLFloat<Float64>(value));
             break;
         case ExternalResultDescription::ValueType::vtEnum8:
             assert_cast<ColumnInt8 &>(column).insertValue(assert_cast<const DataTypeEnum8 &>(*data_type).getValue(value));
@@ -138,16 +170,21 @@ try
             assert_cast<DataTypeDateTime64::ColumnType &>(column).insertValue(time);
             break;
         }
-        case ExternalResultDescription::ValueType::vtDecimal32: [[fallthrough]];
-        case ExternalResultDescription::ValueType::vtDecimal64: [[fallthrough]];
-        case ExternalResultDescription::ValueType::vtDecimal128: [[fallthrough]];
-        case ExternalResultDescription::ValueType::vtDecimal256: [[fallthrough]];
-        case ExternalResultDescription::ValueType::vtDecimal512:
-        {
-            ReadBufferFromString istr(value);
-            data_type->getDefaultSerialization()->deserializeWholeText(column, istr, getDefaultFormatSettings());
+        case ExternalResultDescription::ValueType::vtDecimal32:
+            insertPostgreSQLDecimal<Decimal32>(column, value, *data_type);
             break;
-        }
+        case ExternalResultDescription::ValueType::vtDecimal64:
+            insertPostgreSQLDecimal<Decimal64>(column, value, *data_type);
+            break;
+        case ExternalResultDescription::ValueType::vtDecimal128:
+            insertPostgreSQLDecimal<Decimal128>(column, value, *data_type);
+            break;
+        case ExternalResultDescription::ValueType::vtDecimal256:
+            insertPostgreSQLDecimal<Decimal256>(column, value, *data_type);
+            break;
+        case ExternalResultDescription::ValueType::vtDecimal512:
+            insertPostgreSQLDecimal<Decimal512>(column, value, *data_type);
+            break;
         case ExternalResultDescription::ValueType::vtArray:
         {
             pqxx::array_parser parser{value};
@@ -204,7 +241,7 @@ try
 catch (const Exception & e)
 {
     /// ClickHouse text parsers used above (parse<UUID>, LocalDate, readDateTimeText,
-    /// readDateTime64Text, deserializeWholeText for Decimal, ...) throw DB::Exception with a
+    /// readDateTime64Text, readDecimalText, ...) throw DB::Exception with a
     /// CANNOT_PARSE_* / DECIMAL / INCORRECT_DATA code when a PostgreSQL text value does not fit
     /// the declared type. Report such a type mismatch as BAD_ARGUMENTS so every declared-type
     /// mismatch surfaces with a single, catchable error code (which the MaterializedPostgreSQL
@@ -279,9 +316,9 @@ void preparePostgreSQLArrayInfo(
             return v;
         };
     else if (which.isFloat32())
-        parser = [](std::string & field) -> Field { return parse<Float32>(field); };
+        parser = [](std::string & field) -> Field { return parsePostgreSQLFloat<Float32>(field); };
     else if (which.isFloat64())
-        parser = [](std::string & field) -> Field { return parse<Float64>(field); };
+        parser = [](std::string & field) -> Field { return parsePostgreSQLFloat<Float64>(field); };
     else if (which.isUUID())
         parser = [](std::string & field) -> Field { return parse<UUID>(field); };
     else if (which.isString() || which.isFixedString())
