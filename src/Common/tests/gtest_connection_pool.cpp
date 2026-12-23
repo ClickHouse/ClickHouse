@@ -34,6 +34,7 @@
 #include <Poco/Net/ServerSocket.h>
 #include <Poco/Net/SocketImpl.h>
 #include <Poco/Net/SocketAddress.h>
+#include <Poco/DOM/DOMParser.h>
 #include <Poco/Util/MapConfiguration.h>
 #include <Poco/Util/XMLConfiguration.h>
 
@@ -420,11 +421,13 @@ TEST_F(ConnectionPoolTest, CanReuse)
 /// must not be handed to a request that may not resolve the host.
 TEST_F(ConnectionPoolTest, NameResolutionFilterIsCheckedBeforeReuse)
 {
-    std::istringstream config_xml( // STYLE_CHECK_ALLOW_STD_STRING_STREAM
+    const std::string config_xml =
         "<clickhouse><remote_url_allow_hosts>"
         "<host>allowed.test</host><check_name_resolution>true</check_name_resolution>"
-        "</remote_url_allow_hosts></clickhouse>");
-    Poco::AutoPtr<Poco::Util::XMLConfiguration> config(new Poco::Util::XMLConfiguration(config_xml));
+        "</remote_url_allow_hosts></clickhouse>";
+    Poco::XML::DOMParser dom_parser;
+    Poco::AutoPtr<Poco::XML::Document> config_document = dom_parser.parseString(config_xml);
+    Poco::AutoPtr<Poco::Util::XMLConfiguration> config(new Poco::Util::XMLConfiguration(config_document));
     DB::NameResolutionFilter::setValuesFromConfig(*config);
     ASSERT_TRUE(DB::NameResolutionFilter::isEnabled());
     SCOPE_EXIT({
@@ -477,11 +480,13 @@ TEST_F(ConnectionPoolTest, NameResolutionFilterAppliesPortOfRegexp)
     }
     host_regexp += ":" + std::to_string(address.port()) + "$";
 
-    std::istringstream config_xml( // STYLE_CHECK_ALLOW_STD_STRING_STREAM
+    const std::string config_xml =
         "<clickhouse><remote_url_allow_hosts>"
         "<host_regexp>" + host_regexp + "</host_regexp><check_name_resolution>true</check_name_resolution>"
-        "</remote_url_allow_hosts></clickhouse>");
-    Poco::AutoPtr<Poco::Util::XMLConfiguration> config(new Poco::Util::XMLConfiguration(config_xml));
+        "</remote_url_allow_hosts></clickhouse>";
+    Poco::XML::DOMParser dom_parser;
+    Poco::AutoPtr<Poco::XML::Document> config_document = dom_parser.parseString(config_xml);
+    Poco::AutoPtr<Poco::Util::XMLConfiguration> config(new Poco::Util::XMLConfiguration(config_document));
     DB::NameResolutionFilter::setValuesFromConfig(*config);
     ASSERT_TRUE(DB::NameResolutionFilter::isEnabled());
     SCOPE_EXIT({
