@@ -24,10 +24,10 @@ inline constexpr size_t ADAPTIVE_AGGREGATION_NUM_BUCKETS = 256;
 /// bucket. A record carries the key's bytes, plus the number of its rows when the only aggregate is `count`,
 /// or the row's aggregate-argument values otherwise. A miss of the key of the last record in its partition
 /// combines into that record (see `AdaptivePartitionTails`): a count record counts it, a key-only record
-/// takes it for free, and when every aggregate selects one row by one ordering column, the record keeps the
-/// best row and the number of rows for a `count` (see `AdaptiveRowSelection`). Variable-length records also
-/// carry the hash; fixed-stride records omit it because rehashing a fixed-width key costs less than storing
-/// and reading the extra bytes. Records never point into the source block, so the block is released.
+/// takes it for free, and when every aggregate depends on only some rows of its group, the record keeps the
+/// rows they need and the number of rows for a `count` (see `AdaptiveRowSelection`). Variable-length records
+/// also carry the hash; fixed-stride records omit it because rehashing a fixed-width key costs less than
+/// storing and reading the extra bytes. Records never point into the source block, so the block is released.
 ///
 /// The byte bound of the freeze measures the table's hash-table buffer, the cells that every probe
 /// walks, so wide cells freeze the table before its key count would. The memory of the states is no
@@ -52,8 +52,8 @@ inline constexpr size_t ADAPTIVE_AGGREGATION_NUM_BUCKETS = 256;
 /// local table by the same partitions. The merge task owning bucket b then merges the bucket's partitions a few at a
 /// time: it drains every thread's records of those partitions and the locals' cells in them into one table sized for
 /// them, converts that table into a chunk and frees the partitions' memory, so the table stays in the cache and the
-/// staged memory shrinks as the merge proceeds. When the aggregation feeds a top-K by `count`, `uniqExact` or
-/// `uniqExactIf`, the merge tasks share the threshold that the converted units set (see `AdaptiveTopKThreshold`), and
+/// staged memory shrinks as the merge proceeds. When the aggregation feeds a top-K by `count`, `uniqExact`,
+/// `uniqExactIf`, `max` or `min`, the merge tasks share the threshold that the converted units set (see `AdaptiveTopKThreshold`), and
 /// every conversion drops the groups ranked worse. For a descending order the merge also skips the partitions, records
 /// and cells whose groups provably cannot reach the top (see `AdaptiveTopKPruning`); for an ascending one it skips the
 /// units left once the top is settled.
@@ -73,8 +73,8 @@ class AdaptiveDistinctKeyCounter;
 /// The record layout of the aggregate arguments that general payloads stage.
 struct AdaptiveArgumentLayout;
 
-/// The aggregates that select one row of their group by one ordering column, whose misses of a key combine
-/// into one record.
+/// The rows of their groups on which the aggregate functions of an aggregation depend, which let the misses
+/// of a key combine into one record.
 struct AdaptiveRowSelection;
 
 /// What the record writer staged beyond the fixed parts of a batch's records, for the accounting of the batch.
@@ -86,7 +86,7 @@ struct AdaptiveLocalProbes;
 /// An adaptive merge task: the bucket it merged last and the working memory it keeps across its buckets.
 struct AdaptiveMergeTask;
 
-/// The bin-bound pruning of an aggregation ranked by `count`, `uniqExact` or `uniqExactIf` in descending order, and a
+/// The bin-bound pruning of an aggregation ranked by `count`, `uniqExact`, `uniqExactIf` or `max` descending or `min` ascending, and a
 /// producer's count bins for it.
 class AdaptiveTopKPruning;
 class AdaptiveTopKCountBins;
@@ -94,7 +94,7 @@ class AdaptiveTopKCountBins;
 /// How a session divides the buckets into partitions, for its staged records and the producers' cell indexes.
 class AdaptivePartitionLayout;
 
-/// The threshold of a top-K by `count`, `uniqExact` or `uniqExactIf` that the merge threads share.
+/// The threshold of a top-K by `count`, `uniqExact`, `uniqExactIf`, `max` or `min` that the merge threads share.
 class AdaptiveTopKThreshold;
 
 /// The staged records of one partition as contiguous byte ranges of whole records: a producer's chunk, or a block
