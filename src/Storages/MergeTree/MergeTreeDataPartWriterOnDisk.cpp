@@ -20,6 +20,8 @@
 #include <Common/StringUtils.h>
 #include <Common/escapeForFileName.h>
 #include <Common/logger_useful.h>
+#include <Common/quoteString.h>
+#include <Columns/ColumnArray.h>
 #include <Columns/IColumn.h>
 #include <Compression/Adaptive/CompressionCodecAdaptive.h>
 #include <Compression/CompressionFactory.h>
@@ -725,6 +727,35 @@ void MergeTreeDataPartWriterOnDisk::prepareBlockForWriting(Block & block)
                 column.column = std::move(mutable_column);
             }
         }
+    }
+}
+
+void MergeTreeDataPartWriterOnDisk::assertEqualSharedNestedSizes(const Block & block) const
+{
+    ISerialization::SubstreamPath sizes_path;
+    sizes_path.push_back(ISerialization::Substream::ArraySizes);
+    const ISerialization::StreamFileNameSettings stream_settings(*storage_settings);
+
+    std::unordered_map<String, const ColumnWithTypeAndName *> first_column_by_stream;
+    for (const auto & name_and_type : columns_list)
+    {
+        const auto * column = block.findByName(name_and_type.name);
+        if (!column)
+            continue;
+
+        const auto * array = typeid_cast<const ColumnArray *>(column->column.get());
+        if (!array)
+            continue;
+
+        auto stream_name = ISerialization::getFileNameForStream(name_and_type, sizes_path, stream_settings);
+        auto [it, inserted] = first_column_by_stream.emplace(std::move(stream_name), column);
+        if (inserted)
+            continue;
+
+        const auto & first_array = assert_cast<const ColumnArray &>(*it->second->column);
+        chassert(first_array.hasEqualOffsets(*array), fmt::format(
+            "Columns {} and {} share the sizes stream {} but have different array sizes (part {})",
+            backQuoteIfNeed(it->second->name), backQuoteIfNeed(name_and_type.name), it->first, data_part_name));
     }
 }
 

@@ -264,6 +264,9 @@ void MergeTreeDataPartWriterCompact::write(const Block & block, const IColumnPer
     /// We must ensure that all blocks will be written in the same set of streams, so we have to make some
     /// preparations to achieve it.
     prepareBlockForWriting(result_block);
+#ifdef DEBUG_OR_SANITIZER_BUILD
+    assertEqualSharedNestedSizes(result_block);
+#endif
 
     initStreamsIfNeeded();
     initColumnsSubstreamsIfNeeded();

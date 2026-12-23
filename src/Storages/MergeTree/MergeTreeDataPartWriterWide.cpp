@@ -485,6 +485,9 @@ void MergeTreeDataPartWriterWide::write(const Block & block, const IColumnPermut
     /// We must ensure that all blocks will be written in the same set of streams, so we have to make some
     /// preparations to achieve it.
     prepareBlockForWriting(block_to_write);
+#ifdef DEBUG_OR_SANITIZER_BUILD
+    assertEqualSharedNestedSizes(block_to_write);
+#endif
 
     initStreamsAndSubstreamsIfNeeded();
 
