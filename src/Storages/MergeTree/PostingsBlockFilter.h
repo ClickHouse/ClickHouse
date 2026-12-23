@@ -1,6 +1,7 @@
 #pragma once
 #include <Storages/MergeTree/MergeTreeIndexText.h>
 #include <Common/PODArray.h>
+#include <algorithm>
 #include <optional>
 #include <span>
 
@@ -34,10 +35,43 @@ public:
         return need_block;
     }
 
+    /// Drops the row ids of a selected block that are not in `rows`, if it is set, and returns the rest.
+    /// A block with many of `rows` is returned whole: searching for them costs more than adding the block to a bitmap.
+    /// It must be called right after `needBlock` has returned true for the block. It does not check `ranges`.
+    std::span<UInt32> filterRowIds(std::span<UInt32> row_ids)
+    {
+        if (!rows)
+            return row_ids;
+
+        const UInt32 last_row_id = row_ids.back();
+        if (next_row + MAX_ROWS_TO_SEARCH < rows->size() && (*rows)[next_row + MAX_ROWS_TO_SEARCH] <= last_row_id)
+            return row_ids;
+
+        auto it = row_ids.begin();
+        size_t num_found = 0;
+
+        for (; next_row < rows->size() && (*rows)[next_row] <= last_row_id; ++next_row)
+        {
+            const UInt32 row = (*rows)[next_row];
+            it = std::lower_bound(it, row_ids.end(), row);
+
+            /// The found row ids are written before `it` or in its place, so the search does not see them.
+            if (*it == row)
+                row_ids[num_found++] = row;
+        }
+
+        return row_ids.first(num_found);
+    }
+
+    /// Whether the filter has left all row ids of all blocks.
+    [[nodiscard]] bool isWholeListSelected() const { return !rows && num_skipped_blocks == 0; }
     [[nodiscard]] size_t getNumSelectedBlocks() const { return num_selected_blocks; }
     [[nodiscard]] size_t getNumSkippedBlocks() const { return num_skipped_blocks; }
 
 private:
+    /// Adding a block to a bitmap costs about as much as this number of searches in it.
+    static constexpr size_t MAX_ROWS_TO_SEARCH = 8;
+
     bool intersectsRanges(UInt32 first_row_id, UInt32 last_row_id)
     {
         /// Blocks come in increasing order of row ids, so a range that ends before this block cannot hold rows of later blocks.
