@@ -13,6 +13,9 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
+# The expected counts are those of the planned order of the PREWHERE steps: a read that reorders them counts other values.
+CLICKHOUSE_CLIENT="${CLICKHOUSE_CLIENT} --merge_tree_adaptive_prewhere_step_order 0"
+
 dump_events() {
   local query_id=$1
   ${CLICKHOUSE_CLIENT} -q "
