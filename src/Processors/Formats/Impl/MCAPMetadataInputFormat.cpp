@@ -1,5 +1,11 @@
 #include <Processors/Formats/Impl/MCAPMetadataInputFormat.h>
 
+#include <Columns/ColumnArray.h>
+#include <Columns/ColumnDecimal.h>
+#include <Columns/ColumnString.h>
+#include <Columns/ColumnTuple.h>
+#include <Columns/ColumnsNumber.h>
+#include <Common/assert_cast.h>
 #include <Core/Field.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeDateTime64.h>
@@ -115,6 +121,39 @@ Field toTimeField(UInt64 nanoseconds)
     return DecimalField<DateTime64>(mcapTimeToDateTime64(nanoseconds), 9);
 }
 
+/// A long recording has many thousands of chunks, so their column is filled without a `Field` for each value.
+MutableColumnPtr createChunksColumn(const MCAPSummary & summary, const DataTypePtr & type)
+{
+    auto column = type->createColumn();
+    auto & chunks = assert_cast<ColumnArray &>(*column);
+    auto & chunk = assert_cast<ColumnTuple &>(chunks.getData());
+
+    auto & message_start_time = assert_cast<ColumnDecimal<DateTime64> &>(chunk.getColumn(0)).getData();
+    auto & message_end_time = assert_cast<ColumnDecimal<DateTime64> &>(chunk.getColumn(1)).getData();
+    auto & offset = assert_cast<ColumnUInt64 &>(chunk.getColumn(2)).getData();
+    auto & length = assert_cast<ColumnUInt64 &>(chunk.getColumn(3)).getData();
+    auto & compression = assert_cast<ColumnString &>(chunk.getColumn(4));
+    auto & compressed_size = assert_cast<ColumnUInt64 &>(chunk.getColumn(5)).getData();
+    auto & uncompressed_size = assert_cast<ColumnUInt64 &>(chunk.getColumn(6)).getData();
+    auto & channel_ids = assert_cast<ColumnArray &>(chunk.getColumn(7));
+    auto & channel_id = assert_cast<ColumnUInt16 &>(channel_ids.getData()).getData();
+
+    for (const auto & index : summary.chunks)
+    {
+        message_start_time.push_back(mcapTimeToDateTime64(index.message_start_time));
+        message_end_time.push_back(mcapTimeToDateTime64(index.message_end_time));
+        offset.push_back(index.offset);
+        length.push_back(index.length);
+        compression.insertData(index.compression.data(), index.compression.size());
+        compressed_size.push_back(index.compressed_size);
+        uncompressed_size.push_back(index.uncompressed_size);
+        channel_id.insert(index.channel_ids.begin(), index.channel_ids.end());
+        channel_ids.getOffsets().push_back(channel_id.size());
+    }
+    chunks.getOffsets().push_back(summary.chunks.size());
+    return column;
+}
+
 }
 
 MCAPMetadataInputFormat::MCAPMetadataInputFormat(ReadBuffer & in_, SharedHeader header_, const FormatSettings & format_settings_)
@@ -136,11 +175,11 @@ Chunk MCAPMetadataInputFormat::read()
     if (!seekable)
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The MCAPMetadata format needs an input of a known size that supports seek");
 
-    const MCAPSummary summary = readMCAPSummary(*seekable, file_size);
-
     std::array<bool, COL_COUNT> need{};
     for (size_t column : column_indexes)
         need[column] = true;
+
+    const MCAPSummary summary = readMCAPSummary(*seekable, file_size, need[COL_CHUNKS], format_settings.mcap.allow_truncated_file);
 
     /// The start of the file, where the Header record is.
     PaddedPODArray<char> head;
@@ -214,6 +253,8 @@ Chunk MCAPMetadataInputFormat::read()
     columns.reserve(column_indexes.size());
     for (size_t i = 0; i < column_indexes.size(); ++i)
     {
+        const auto & type = getMCAPMetadataColumns()[column_indexes[i]].type;
+        MutableColumnPtr column;
         Field value;
         switch (column_indexes[i])
         {
@@ -266,16 +307,8 @@ Chunk MCAPMetadataInputFormat::read()
                 break;
             }
             case COL_CHUNKS:
-            {
-                Array chunks;
-                for (const auto & chunk : summary.chunks)
-                    chunks.push_back(Tuple{
-                        toTimeField(chunk.message_start_time), toTimeField(chunk.message_end_time), chunk.offset, chunk.length,
-                        toField(chunk.compression), chunk.compressed_size, chunk.uncompressed_size,
-                        Array(chunk.channel_ids.begin(), chunk.channel_ids.end())});
-                value = std::move(chunks);
+                column = createChunksColumn(summary, type);
                 break;
-            }
             case COL_ATTACHMENTS:
             {
                 Array attachments;
@@ -294,9 +327,11 @@ Chunk MCAPMetadataInputFormat::read()
         }
 
         const auto & requested = header.getByPosition(i);
-        const auto & type = getMCAPMetadataColumns()[column_indexes[i]].type;
-        auto column = type->createColumn();
-        column->insert(value);
+        if (!column)
+        {
+            column = type->createColumn();
+            column->insert(value);
+        }
 
         ColumnWithTypeAndName res(std::move(column), type, requested.name);
         castColumnToRequestedType(res, requested.type, cast_settings, i);
@@ -359,11 +394,26 @@ This makes it possible to keep a catalog of the files of an object storage in
 a table and to find the files, and the chunks in them, that have the data of a
 topic for a time range.
 
+The index of the chunks is most of the summary section of a long recording:
+it takes tens of megabytes for a recording of tens of thousands of chunks. A
+query that does not use the `chunks` column does not read it, if the file has
+the offsets of the groups of its summary section, as the files of the common
+writers do. So a catalog of files can leave the chunks out, and a query can
+get them from a file when it needs them.
+
 <Note>
 The summary section and every part of it are optional. The format returns only
 what the summary section has. The counts and the times are `NULL` if it has no
 statistics, and an array is empty if it has no records of that kind. The format
 does not scan the file to find the rest.
+</Note>
+
+<Note>
+A file that ends before its Footer record, for example a recording that was
+interrupted, is an error. With the setting
+`input_format_mcap_allow_truncated_file` such a file gives a row with `NULL`
+counts and times and empty arrays. The [MCAP](/reference/formats/MCAP) format
+then reads its messages.
 </Note>
 
 <Note>
@@ -518,6 +568,31 @@ WHERE topic = '/log' AND num_messages > 0
 ┌─path─────────────────┐
 │ recordings/run1.mcap │
 └──────────────────────┘
+```
+
+Keep the catalog up to date. A table of the `S3Queue` engine finds the new
+files of a bucket, and a materialized view puts their metadata into the
+`recordings` table:
+
+```sql title="Query"
+CREATE TABLE recordings_queue
+(
+    message_start_time Nullable(DateTime64(9)),
+    message_end_time Nullable(DateTime64(9)),
+    channels Array(Tuple(topic String, num_messages Nullable(UInt64)))
+)
+ENGINE = S3Queue('https://bucket.s3.amazonaws.com/recordings/**/*.mcap', 'MCAPMetadata')
+SETTINGS mode = 'unordered';
+
+CREATE MATERIALIZED VIEW recordings_view TO recordings AS
+SELECT
+    _path AS path,
+    channel.topic AS topic,
+    message_start_time AS start_time,
+    message_end_time AS end_time,
+    channel.num_messages AS num_messages
+FROM recordings_queue
+ARRAY JOIN channels AS channel;
 ```
 )DOCS_MD"});
 }

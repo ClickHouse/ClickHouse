@@ -65,8 +65,9 @@ public:
         message.reset(factory.GetPrototype(descriptor)->New());
     }
 
-    void decode(std::string_view data, WriteBuffer & out) override
+    void decode(std::string_view data, WriteBuffer & out, MCAPOmittedPaths * omitted_) override
     {
+        omitted = omitted_;
         google::protobuf::io::CodedInputStream input(reinterpret_cast<const uint8_t *>(data.data()), getSizeForProtobuf(data.size()));
         /// The parser finds the extensions of the schema in `pool`.
         input.SetExtensionRegistry(&pool, &factory);
@@ -78,6 +79,8 @@ public:
 
 private:
     const UInt64 max_array_size;
+    /// The one of the message that `decode` works on.
+    MCAPOmittedPaths * omitted = nullptr;
     google::protobuf::DescriptorPool pool;
     google::protobuf::DynamicMessageFactory factory{&pool};
     std::unique_ptr<ProtobufMessage> message;
@@ -278,12 +281,18 @@ private:
         if (static_cast<UInt64>(size) > max_array_size)
         {
             writeCString("null", out);
+            if (omitted)
+                omitted->add(getPathName(field));
             return;
         }
 
         if (field.is_map())
         {
+            if (omitted)
+                omitted->enter(getPathName(field));
             writeMap(value, reflection, field, size, out);
+            if (omitted)
+                omitted->leave();
             return;
         }
 
@@ -402,15 +411,37 @@ private:
                 if (field.type() != ProtobufField::TYPE_BYTES)
                     writeMCAPJSONString(string, out);
                 else if (string.size() > max_array_size)
+                {
                     writeCString("null", out);
+                    if (omitted)
+                        omitted->add(isMapEntryField(field) ? std::string_view() : getPathName(field));
+                }
                 else
                     writeMCAPJSONString(base64Encode(string), out);
                 break;
             }
             case ProtobufField::CPPTYPE_MESSAGE:
+            {
+                const bool is_path_part = omitted && !isMapEntryField(field);
+                if (is_path_part)
+                    omitted->enter(getPathName(field));
                 writeMessage(is_repeated ? reflection.GetRepeatedMessage(value, &field, index) : reflection.GetMessage(value, &field), out);
+                if (is_path_part)
+                    omitted->leave();
                 break;
+            }
         }
+    }
+
+    /// The key and the value of a map have the path of the map, which `writeMap` enters.
+    static bool isMapEntryField(const ProtobufField & field)
+    {
+        return field.containing_type()->options().map_entry();
+    }
+
+    static std::string_view getPathName(const ProtobufField & field)
+    {
+        return field.is_extension() ? std::string_view(field.full_name()) : std::string_view(field.name());
     }
 };
 

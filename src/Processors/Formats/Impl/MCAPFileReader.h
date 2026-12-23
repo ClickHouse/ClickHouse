@@ -29,7 +29,8 @@ struct MCAPMessage
 class MCAPFileReader
 {
 public:
-    MCAPFileReader(ReadBuffer & in_, bool verify_checksums_);
+    /// With `allow_truncated_file_`, a file that ends before its Footer record ends at its last whole record outside of chunks.
+    MCAPFileReader(ReadBuffer & in_, bool verify_checksums_, bool allow_truncated_file_);
     ~MCAPFileReader();
 
     /// Makes `next` jump over the ranges of the file, which are sorted and start at records, and stop at the end of the data section.
@@ -60,6 +61,7 @@ private:
 
     ReadBuffer & in;
     const bool verify_checksums;
+    const bool allow_truncated_file;
     Section section = Section::Magic;
 
     VectorWithMemoryTracking<MCAPSchema> schemas;
@@ -99,6 +101,7 @@ private:
     void readMessage(std::string_view record, MCAPMessage & message) const;
     void readMessageIndexes(UInt64 end);
     void openChunk(std::string_view record);
+    bool endTruncatedFile();
 };
 
 }

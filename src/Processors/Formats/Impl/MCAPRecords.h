@@ -125,6 +125,12 @@ void skipMCAPRecord(ReadBuffer & in, UInt64 size);
 /// Returns the record in place if the working buffer of `in` has it all, otherwise in `buffer`.
 std::string_view readMCAPRecord(ReadBuffer & in, UInt64 size, PaddedPODArray<char> & buffer);
 
+/// Return false if the input ends before the end of the magic bytes or of the record.
+bool tryReadMCAPMagic(ReadBuffer & in, std::string_view place);
+bool tryReadMCAPRecordHeader(ReadBuffer & in, MCAPRecordHeader & header);
+bool trySkipMCAPRecord(ReadBuffer & in, UInt64 size);
+bool tryReadMCAPRecord(ReadBuffer & in, UInt64 size, PaddedPODArray<char> & buffer, std::string_view & record);
+
 /// The times of MCAP are unsigned nanoseconds, so the ones after the year 2262 are saturated.
 Int64 mcapTimeToDateTime64(UInt64 nanoseconds);
 

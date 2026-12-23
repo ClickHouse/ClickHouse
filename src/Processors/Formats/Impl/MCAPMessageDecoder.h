@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Common/VectorWithMemoryTracking.h>
 #include <Processors/Formats/Impl/MCAPRecords.h>
 
 #include <memory>
@@ -9,12 +10,32 @@ namespace DB
 
 class WriteBuffer;
 
+/// The paths of the arrays that a decoder writes as null because of their size, for one message.
+/// A path has the names of the fields of the schema, so the same field of all the elements of an array has one path.
+class MCAPOmittedPaths
+{
+public:
+    void clear();
+    /// The fields that follow are the ones of the message in `field`, until `leave`. The name must live as long as the decoder.
+    void enter(std::string_view field) { nesting.push_back(field); }
+    void leave() { nesting.pop_back(); }
+    /// Without `field`, the path is the one of the message that was entered last.
+    void add(std::string_view field);
+
+    [[nodiscard]] const VectorWithMemoryTracking<String> & get() const { return paths; }
+
+private:
+    VectorWithMemoryTracking<String> paths;
+    VectorWithMemoryTracking<std::string_view> nesting;
+};
+
 /// Writes the messages of one channel as JSON objects.
 class IMCAPMessageDecoder
 {
 public:
     virtual ~IMCAPMessageDecoder() = default;
-    virtual void decode(std::string_view data, WriteBuffer & out) = 0;
+    /// `omitted` can be null.
+    virtual void decode(std::string_view data, WriteBuffer & out, MCAPOmittedPaths * omitted) = 0;
 };
 
 using MCAPMessageDecoderPtr = std::unique_ptr<IMCAPMessageDecoder>;

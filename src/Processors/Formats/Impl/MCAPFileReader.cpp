@@ -25,6 +25,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int CHECKSUM_DOESNT_MATCH;
+    extern const int CANNOT_READ_ALL_DATA;
     extern const int INCORRECT_DATA;
     extern const int LZ4_DECODER_FAILED;
     extern const int UNKNOWN_COMPRESSION_METHOD;
@@ -119,9 +120,10 @@ private:
     LZ4F_dctx * lz4_context = nullptr;
 };
 
-MCAPFileReader::MCAPFileReader(ReadBuffer & in_, bool verify_checksums_)
+MCAPFileReader::MCAPFileReader(ReadBuffer & in_, bool verify_checksums_, bool allow_truncated_file_)
     : in(in_)
     , verify_checksums(verify_checksums_)
+    , allow_truncated_file(allow_truncated_file_)
     , decompressor(std::make_unique<Decompressor>())
 {
     /// The schema of the channels without a schema.
@@ -301,6 +303,17 @@ void MCAPFileReader::openChunk(std::string_view record)
     }
 }
 
+bool MCAPFileReader::endTruncatedFile()
+{
+    if (!allow_truncated_file)
+        throw Exception(ErrorCodes::CANNOT_READ_ALL_DATA,
+            "Unexpected end of the MCAP file: it ends before its Footer record. "
+            "The setting `input_format_mcap_allow_truncated_file` reads the messages before the place where the file ends");
+
+    section = Section::End;
+    return false;
+}
+
 bool MCAPFileReader::next(MCAPMessage & message)
 {
     while (true)
@@ -367,12 +380,13 @@ bool MCAPFileReader::next(MCAPMessage & message)
                 }
             }
 
-            header = readMCAPRecordHeader(in);
+            if (!tryReadMCAPRecordHeader(in, header))
+                return endTruncatedFile();
 
             if (header.opcode == MCAPOpcode::Footer)
             {
-                skipMCAPRecord(in, header.size);
-                readMCAPMagic(in, "end");
+                if (!trySkipMCAPRecord(in, header.size) || !tryReadMCAPMagic(in, "end"))
+                    return endTruncatedFile();
                 if (!in.eof())
                     throw Exception(ErrorCodes::INCORRECT_DATA, "MCAP file has data after its end");
                 section = Section::End;
@@ -389,11 +403,13 @@ bool MCAPFileReader::next(MCAPMessage & message)
             {
                 if (header.opcode == MCAPOpcode::DataEnd)
                     section = Section::Summary;
-                skipMCAPRecord(in, header.size);
+                if (!trySkipMCAPRecord(in, header.size))
+                    return endTruncatedFile();
                 continue;
             }
 
-            record = readMCAPRecord(in, header.size, record_buffer);
+            if (!tryReadMCAPRecord(in, header.size, record_buffer, record))
+                return endTruncatedFile();
         }
 
         switch (header.opcode)

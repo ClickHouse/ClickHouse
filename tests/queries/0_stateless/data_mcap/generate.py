@@ -117,6 +117,14 @@ data = (out / "uncompressed.mcap").read_bytes()
 assert data.count(b"step 2\"") == 1
 (out / "bad_crc.mcap").write_bytes(data.replace(b"step 2\"", b"step 7\""))
 
+# The first Summary Offset record, which has the place of the schemas, refers to the start of the file.
+data = bytearray((out / "uncompressed.mcap").read_bytes())
+summary_start, offsets_start = struct.unpack_from("<QQ", data, len(data) - 28)
+assert data[offsets_start] == 0x0E
+struct.pack_into("<Q", data, offsets_start + 10, 8)
+struct.pack_into("<I", data, len(data) - 12, zlib.crc32(data[summary_start : len(data) - 12]))
+(out / "bad_summary_offset.mcap").write_bytes(data)
+
 
 # The files for the `message` column. They need the reference encoders: pip install mcap-ros2-support mcap-protobuf-support
 from google.protobuf import descriptor_pb2, descriptor_pool, message_factory
@@ -185,6 +193,33 @@ with open(out / "ros2.mcap", "wb") as f:
             sequence=i,
         )
         writer.write_message("/text", text, {"data": f"line {i}"}, log_time=START + i * 1_000_000 + 1, publish_time=START, sequence=i)
+    writer.finish()
+
+# Arrays inside messages and inside arrays of messages, for the paths of the arrays that are left out.
+NESTED_SCHEMA = (
+    "Inner inner\n"
+    "Inner[] items\n"
+    "uint8[] bytes\n"
+    + SEPARATOR + "MSG: test_msgs/Inner\nint32[] values\nDeep deep\n"
+    + SEPARATOR + "MSG: test_msgs/Deep\nstring[] names\n"
+)
+
+
+def inner(values, names):
+    return {"values": list(range(values)), "deep": {"names": ["n"] * names}}
+
+
+with open(out / "nested_arrays.mcap", "wb") as f:
+    writer = ROS2Writer(f)
+    nested = writer.register_msgdef("test_msgs/msg/Nested", NESTED_SCHEMA)
+    for i, message in enumerate(
+        [
+            {"inner": inner(1, 1), "items": [inner(2, 0)], "bytes": bytes(2)},
+            {"inner": inner(5, 5), "items": [inner(1, 4), inner(4, 1), inner(4, 4)], "bytes": bytes(2)},
+            {"inner": inner(0, 0), "items": [inner(0, 0)] * 4, "bytes": bytes(9)},
+        ]
+    ):
+        writer.write_message("/nested", nested, message, log_time=START + i, publish_time=START + i, sequence=i)
     writer.finish()
 
 # Messages that the format does not decode, and a message in big endian.

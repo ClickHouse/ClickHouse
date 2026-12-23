@@ -63,6 +63,7 @@ struct MCAPSummary
     std::optional<MCAPStatistics> statistics;
     VectorWithMemoryTracking<MCAPSchema> schemas;
     VectorWithMemoryTracking<MCAPChannel> channels;
+    /// Empty if they were not asked for.
     VectorWithMemoryTracking<MCAPChunkIndex> chunks;
     VectorWithMemoryTracking<MCAPAttachmentIndex> attachments;
     VectorWithMemoryTracking<MCAPMetadataIndex> metadata;
@@ -76,6 +77,9 @@ struct MCAPSummary
 SeekableReadBuffer * tryGetSeekableMCAPInput(ReadBuffer & in, const FormatSettings & format_settings, size_t & file_size);
 
 /// Reads the Footer record and the summary section. It usually takes one read of the end of the file.
-MCAPSummary readMCAPSummary(SeekableReadBuffer & in, size_t file_size);
+/// The Chunk Index records are most of the summary section of a long recording. Without `with_chunk_indexes`
+/// they are not read from the storage, if the file has the offsets of the groups of its summary section.
+/// With `allow_truncated_file`, a file that ends before its Footer record gives a summary without parts.
+MCAPSummary readMCAPSummary(SeekableReadBuffer & in, size_t file_size, bool with_chunk_indexes, bool allow_truncated_file);
 
 }

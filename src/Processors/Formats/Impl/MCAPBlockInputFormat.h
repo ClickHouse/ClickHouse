@@ -69,7 +69,7 @@ private:
 
     void open();
     /// Writes the message as a JSON object.
-    void decodeMessage(const MCAPMessage & message, WriteBuffer & out);
+    void decodeMessage(const MCAPMessage & message, WriteBuffer & out, MCAPOmittedPaths * omitted);
     void initKeyCondition();
     /// The values of the channel are points, and the other columns are not limited.
     Hyperrectangle getRanges(const MCAPChannel & channel, const MCAPSchema & schema) const;

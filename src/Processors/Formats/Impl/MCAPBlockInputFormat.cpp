@@ -8,6 +8,7 @@
 #include <Columns/ColumnsNumber.h>
 #include <Common/assert_cast.h>
 #include <Common/typeid_cast.h>
+#include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeLowCardinality.h>
@@ -57,6 +58,7 @@ enum MCAPColumn : size_t
     COL_SEQUENCE,
     COL_DATA,
     COL_MESSAGE,
+    COL_MESSAGE_OMITTED_PATHS,
     COL_MESSAGE_ENCODING,
     COL_SCHEMA_NAME,
     COL_SCHEMA_ENCODING,
@@ -85,6 +87,7 @@ const NamesAndTypes & getMCAPColumns()
         res[COL_DATA] = {"data", string};
         /// The format writes a JSON object as text, and a column of the JSON type is made from it.
         res[COL_MESSAGE] = {"message", string};
+        res[COL_MESSAGE_OMITTED_PATHS] = {"message_omitted_paths", make_intrusive<DataTypeArray>(string)};
         res[COL_MESSAGE_ENCODING] = {"message_encoding", low_cardinality_string};
         res[COL_SCHEMA_NAME] = {"schema_name", low_cardinality_string};
         res[COL_SCHEMA_ENCODING] = {"schema_encoding", low_cardinality_string};
@@ -123,6 +126,7 @@ Source getSource(size_t column)
         case COL_SEQUENCE:
         case COL_DATA:
         case COL_MESSAGE:
+        case COL_MESSAGE_OMITTED_PATHS:
             return Source::Message;
         case COL_SCHEMA_NAME:
         case COL_SCHEMA_ENCODING:
@@ -219,8 +223,11 @@ MCAPBlockInputFormat::MCAPBlockInputFormat(
         column_indexes.push_back(getMCAPColumnIndex(name));
 }
 
-void MCAPBlockInputFormat::decodeMessage(const MCAPMessage & message, WriteBuffer & out)
+void MCAPBlockInputFormat::decodeMessage(const MCAPMessage & message, WriteBuffer & out, MCAPOmittedPaths * omitted)
 {
+    if (omitted)
+        omitted->clear();
+
     const auto & channels = reader->getChannels();
     if (decoders.size() < channels.size())
         decoders.resize(channels.size());
@@ -235,7 +242,7 @@ void MCAPBlockInputFormat::decodeMessage(const MCAPMessage & message, WriteBuffe
 
         /// The messages of an encoding that is not supported are empty objects.
         if (*decoder)
-            (*decoder)->decode(message.data, out);
+            (*decoder)->decode(message.data, out, omitted);
         else
             writeCString("{}", out);
     }
@@ -482,13 +489,14 @@ void MCAPBlockInputFormat::initKeyCondition()
 
 void MCAPBlockInputFormat::open()
 {
-    reader.emplace(*in, format_settings.mcap.verify_checksums);
+    reader.emplace(*in, format_settings.mcap.verify_checksums, format_settings.mcap.allow_truncated_file);
     if (need_only_count)
     {
         size_t file_size = 0;
         if (auto * seekable = tryGetSeekableMCAPInput(*in, format_settings, file_size))
         {
-            const MCAPSummary summary = readMCAPSummary(*seekable, file_size);
+            const MCAPSummary summary
+                = readMCAPSummary(*seekable, file_size, /* with_chunk_indexes = */ false, format_settings.mcap.allow_truncated_file);
             if (summary.statistics)
                 rows_to_count = summary.statistics->message_count;
             else
@@ -511,7 +519,8 @@ void MCAPBlockInputFormat::open()
     if (!seekable)
         return;
 
-    const MCAPSummary summary = readMCAPSummary(*seekable, file_size);
+    const MCAPSummary summary
+        = readMCAPSummary(*seekable, file_size, /* with_chunk_indexes = */ true, format_settings.mcap.allow_truncated_file);
     seekable->seek(0, SEEK_SET);
 
     if (!hasAllChunksAndChannels(summary))
@@ -559,10 +568,16 @@ Chunk MCAPBlockInputFormat::read()
     /// Blocks of one file have about the same size, and to grow a column of large messages is to copy them again.
     data->getChars().reserve(data_bytes_of_previous_block);
 
+    /// The paths are known only after a message is decoded.
+    const bool need_decoded = need[COL_MESSAGE] || need[COL_MESSAGE_OMITTED_PATHS];
     auto decoded = ColumnString::create();
     std::optional<WriteBufferFromVector<ColumnString::Chars>> decoded_out;
-    if (need[COL_MESSAGE])
+    if (need_decoded)
         decoded_out.emplace(decoded->getChars());
+
+    auto omitted_paths = ColumnArray::create(ColumnString::create());
+    auto & omitted_path = assert_cast<ColumnString &>(omitted_paths->getData());
+    MCAPOmittedPaths omitted;
 
     /// The values of the channels and schemas that the block uses are stored once, and a row has the position of its channel.
     MutableColumns values(column_indexes.size());
@@ -671,12 +686,19 @@ Chunk MCAPBlockInputFormat::read()
             data->insertData(message.data.data(), message.data.size());
             num_bytes += message.data.size();
         }
-        if (need[COL_MESSAGE])
+        if (need_decoded)
         {
             const size_t size_before = decoded_out->count();
-            decodeMessage(message, *decoded_out);
+            decodeMessage(message, *decoded_out, need[COL_MESSAGE_OMITTED_PATHS] ? &omitted : nullptr);
             decoded->getOffsets().push_back(decoded_out->count());
             num_bytes += decoded_out->count() - size_before;
+
+            if (need[COL_MESSAGE_OMITTED_PATHS])
+            {
+                for (const auto & path : omitted.get())
+                    omitted_path.insertData(path.data(), path.size());
+                omitted_paths->getOffsets().push_back(omitted_path.size());
+            }
         }
     }
 
@@ -703,6 +725,7 @@ Chunk MCAPBlockInputFormat::read()
     message_columns[COL_SEQUENCE] = std::move(sequence);
     message_columns[COL_DATA] = std::move(data);
     message_columns[COL_MESSAGE] = std::move(decoded);
+    message_columns[COL_MESSAGE_OMITTED_PATHS] = std::move(omitted_paths);
 
     const RequestedTypeCastSettings cast_settings{
         .check_conversion_from_numbers_to_enum = format_settings.check_conversion_from_numbers_to_enum};
@@ -805,7 +828,10 @@ records are skipped.
 
 <Note>
 A file that ends before its Footer record, for example a recording that was
-interrupted, is an error.
+interrupted, is an error. With the setting
+`input_format_mcap_allow_truncated_file` the format returns the messages
+before the place where the file ends. The messages of a chunk that is not
+whole are not returned.
 </Note>
 
 ## Columns {#columns}
@@ -820,6 +846,7 @@ The `MCAP` format produces the following columns:
 | `sequence` | `UInt32` | Sequence number of the message in its channel. `0` if the writer does not set it |
 | `data` | `String` | Bytes of the message |
 | `message` | `JSON` | The message decoded by the schema of its channel. An empty object if the format does not decode the encoding |
+| `message_omitted_paths` | `Array(String)` | Paths of the arrays that `message` does not have because of their size, see [Decoding of messages](#decoding-of-messages) |
 | `message_encoding` | `LowCardinality(String)` | Encoding of `data`, for example `json`, `protobuf`, `cdr` (ROS 2) or `ros1` |
 | `schema_name` | `LowCardinality(String)` | Name of the schema of the channel, for example `sensor_msgs/msg/Image`. Empty if the channel has no schema |
 | `schema_encoding` | `LowCardinality(String)` | Encoding of `schema_data`, for example `jsonschema`, `protobuf`, `ros2msg` or `ros1msg` |
@@ -862,15 +889,20 @@ a JSON message that is not an object.
 - An array with more than `input_format_mcap_max_array_size_in_message`
   elements is `NULL`, and so is a Protobuf `bytes` field with more bytes.
   Images and point clouds are such arrays, and they stay in the `data` column.
+  The `message_omitted_paths` column has the paths of these arrays, for
+  example `['data']` for an image. It tells an array that was left out from
+  a field that the message does not have. A path has the names of the fields
+  of the schema, so the same field of all the elements of an array has one
+  path, such as `status.values`.
 - A `NaN` or an infinity is `NULL`, because JSON has no such numbers.
 - A Protobuf `bytes` field is a string in base64, an enum is the name of its
   value, and a field has the name that it has in the `.proto` file. An
   extension has its full name in brackets, such as `[package.name]`.
 - A message that cannot be decoded by its schema is an error.
 
-The messages are decoded only if a query uses the `message` column. With the
-type `String` for the column in the structure of the table function, it has
-the JSON object as text.
+The messages are decoded only if a query uses the `message` or the
+`message_omitted_paths` column. With the type `String` for the `message`
+column in the structure of the table function, it has the JSON object as text.
 
 A field of a message is a path of the `JSON` type, such as
 `message.linear_acceleration.z`. A path has the type `Dynamic`, so a function
@@ -981,6 +1013,38 @@ LIMIT 3
 └───────────────────────────────┴─────┴────┘
 ```
 
+Read the time of a measurement, which a ROS 2 message has in its header, and
+join the messages of two topics by time. Each message of `/pose` gets the last
+message of `/imu` before it, if it is at most 5 milliseconds older:
+
+```sql title="Query"
+SELECT
+    log_time,
+    fromUnixTimestamp64Nano(message.header.stamp.sec::Int64 * 1000000000 + message.header.stamp.nanosec::Int64) AS stamp
+FROM file('recording.mcap', MCAP)
+WHERE topic = '/camera/image';
+
+SELECT
+    pose.log_time,
+    pose.message.z::Float64 AS z,
+    imu.message.x::Float64 AS x,
+    age('ms', imu.log_time, pose.log_time) AS lag_ms
+FROM (SELECT _file, log_time, message FROM file('recording.mcap', MCAP) WHERE topic = '/pose') AS pose
+ASOF JOIN (SELECT _file, log_time, message FROM file('recording.mcap', MCAP) WHERE topic = '/imu') AS imu
+    ON pose._file = imu._file AND imu.log_time <= pose.log_time
+WHERE lag_ms <= 5
+ORDER BY pose.log_time
+LIMIT 3
+```
+
+```text title="Response"
+┌──────────────────────log_time─┬──z─┬───x─┬─lag_ms─┐
+│ 2026-01-01 00:00:00.001000000 │ -1 │   0 │      1 │
+│ 2026-01-01 00:00:00.004000000 │ -1 │ 0.3 │      1 │
+│ 2026-01-01 00:00:00.007000000 │ -1 │ 0.6 │      1 │
+└───────────────────────────────┴────┴─────┴────────┘
+```
+
 Store the messages of many files in a table:
 
 ```sql title="Query"
@@ -1008,6 +1072,7 @@ FROM file('recordings/*.mcap', MCAP);
 | `input_format_mcap_verify_checksums` | Verify the checksums of the chunks. A chunk whose checksum does not match is an error. | `1` |
 | `input_format_mcap_filter_push_down` | Use the `WHERE` condition to skip chunks and messages, see [Filter pushdown](#filter-pushdown). | `1` |
 | `input_format_mcap_max_array_size_in_message` | The largest array that the `message` column has. A larger array is `NULL`, see [Decoding of messages](#decoding-of-messages). | `4096` |
+| `input_format_mcap_allow_truncated_file` | Read a file that ends before its Footer record up to the place where it ends. Without the setting such a file is an error. | `0` |
 | `input_format_mcap_use_message_index` | Read the message indexes of a local file instead of its chunks when a query needs only the time and the channel of the messages, see [Reading without the messages](#reading-without-the-messages). | `1` |
 )DOCS_MD"});
 }

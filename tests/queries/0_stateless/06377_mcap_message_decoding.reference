@@ -53,9 +53,9 @@ value	['Float64']
 === the structure of the format has the column ===
 data	String
 message	JSON
-topic:            /text
-message:          {
-schema_name:      std_msgs/msg/String
+topic:                 /text
+message:               {
+schema_name:           std_msgs/msg/String
 === a message that ends in the middle of a value ===
 Damaged CDR message: a value of 8 bytes is needed at 12, but the message has 17 bytes: While decoding a message of the topic '/damaged' with the schema 'test_msgs/msg/Plain'
 INCORRECT_DATA

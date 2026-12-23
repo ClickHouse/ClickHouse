@@ -69,10 +69,18 @@ static void readExact(ReadBuffer & in, char * to, size_t size, std::string_view 
 
 void readMCAPMagic(ReadBuffer & in, std::string_view place)
 {
+    if (!tryReadMCAPMagic(in, place))
+        throw Exception(ErrorCodes::CANNOT_READ_ALL_DATA, "Unexpected end of the MCAP file while reading the magic bytes");
+}
+
+bool tryReadMCAPMagic(ReadBuffer & in, std::string_view place)
+{
     std::array<char, mcap_magic.size()> bytes{};
-    readExact(in, bytes.data(), bytes.size(), "the magic bytes");
+    if (in.read(bytes.data(), bytes.size()) != bytes.size())
+        return false;
     if (std::string_view(bytes.data(), bytes.size()) != mcap_magic)
         throw Exception(ErrorCodes::INCORRECT_DATA, "Not an MCAP file: the magic bytes are wrong at the {} of the file", place);
+    return true;
 }
 
 MCAPRecordHeader parseMCAPRecordHeader(std::string_view bytes)
@@ -100,14 +108,40 @@ void skipMCAPRecord(ReadBuffer & in, UInt64 size)
 
 std::string_view readMCAPRecord(ReadBuffer & in, UInt64 size, PaddedPODArray<char> & buffer)
 {
+    std::string_view record;
+    if (!tryReadMCAPRecord(in, size, buffer, record))
+        throw Exception(ErrorCodes::CANNOT_READ_ALL_DATA,
+            "Unexpected end of the MCAP file while reading a record: {} bytes are needed, {} are left", size, buffer.size());
+    return record;
+}
+
+bool tryReadMCAPRecordHeader(ReadBuffer & in, MCAPRecordHeader & header)
+{
+    char bytes[mcap_record_header_size];
+    if (in.read(bytes, sizeof(bytes)) != sizeof(bytes))
+        return false;
+    header = parseMCAPRecordHeader({bytes, sizeof(bytes)});
+    return true;
+}
+
+bool trySkipMCAPRecord(ReadBuffer & in, UInt64 size)
+{
+    return in.tryIgnore(size) == size;
+}
+
+bool tryReadMCAPRecord(ReadBuffer & in, UInt64 size, PaddedPODArray<char> & buffer, std::string_view & record)
+{
     if (size == 0)
-        return {};
+    {
+        record = {};
+        return true;
+    }
 
     if (!in.eof() && in.available() >= size)
     {
-        const std::string_view record(in.position(), size);
+        record = {in.position(), size};
         in.position() += size;
-        return record;
+        return true;
     }
 
     /// The buffer grows as the bytes arrive, so a damaged size does not allocate more than the input has.
@@ -115,14 +149,14 @@ std::string_view readMCAPRecord(ReadBuffer & in, UInt64 size, PaddedPODArray<cha
     while (buffer.size() < size)
     {
         if (in.eof())
-            throw Exception(ErrorCodes::CANNOT_READ_ALL_DATA,
-                "Unexpected end of the MCAP file while reading a record: {} bytes are needed, {} are left", size, buffer.size());
+            return false;
 
         const size_t part_size = std::min<UInt64>(in.available(), size - buffer.size());
         buffer.insert(in.position(), in.position() + part_size);
         in.position() += part_size;
     }
-    return {buffer.data(), buffer.size()};
+    record = {buffer.data(), buffer.size()};
+    return true;
 }
 
 Int64 mcapTimeToDateTime64(UInt64 nanoseconds)

@@ -1,0 +1,38 @@
+=== a file that ends inside a chunk, after a chunk, inside the summary section and inside the last magic bytes ===
+uncompressed cut at 2000: 16 rows, the first rows of the file
+  count: 16
+  with a condition: 16
+  metadata: clickhouse-test	\N	\N	\N	0	0
+  without the setting: CANNOT_READ_ALL_DATA, INCORRECT_DATA, INCORRECT_DATA
+uncompressed cut at 2186: 21 rows, the first rows of the file
+  count: 21
+  with a condition: 21
+  metadata: clickhouse-test	\N	\N	\N	0	0
+  without the setting: CANNOT_READ_ALL_DATA, INCORRECT_DATA, INCORRECT_DATA
+uncompressed cut at 3200: 30 rows, the first rows of the file
+  count: 30
+  with a condition: 30
+  metadata: clickhouse-test	\N	\N	\N	0	0
+  without the setting: CANNOT_READ_ALL_DATA, INCORRECT_DATA, INCORRECT_DATA
+uncompressed cut at 4501: 30 rows, the first rows of the file
+  count: 30
+  with a condition: 30
+  metadata: clickhouse-test	\N	\N	\N	0	0
+  without the setting: CANNOT_READ_ALL_DATA, INCORRECT_DATA, INCORRECT_DATA
+=== compressed chunks and messages outside of chunks ===
+zstd cut at 1500: 16 rows, the first rows of the file
+  count: 16
+  with a condition: 16
+  metadata: clickhouse-test	\N	\N	\N	0	0
+  without the setting: CANNOT_READ_ALL_DATA, INCORRECT_DATA, INCORRECT_DATA
+unchunked cut at 1000: 10 rows, the first rows of the file
+  count: 10
+  with a condition: 10
+  metadata: clickhouse-test	\N	\N	\N	0	0
+  without the setting: CANNOT_READ_ALL_DATA, INCORRECT_DATA, INCORRECT_DATA
+=== an input without seek ===
+16	5
+CANNOT_READ_ALL_DATA
+=== a file that is not an MCAP file ===
+INCORRECT_DATA
+INCORRECT_DATA

@@ -77,7 +77,7 @@ namespace
 class MCAPJSONMessageDecoder final : public IMCAPMessageDecoder
 {
 public:
-    void decode(std::string_view data, WriteBuffer & out) override
+    void decode(std::string_view data, WriteBuffer & out, MCAPOmittedPaths *) override
     {
         /// The JSON type has only objects.
         const char * begin = find_first_not_symbols<' ', '\t', '\n', '\r'>(data.data(), data.data() + data.size());
@@ -107,6 +107,7 @@ enum class ROS2Kind : UInt8
 
 struct ROS2Field
 {
+    String name;
     /// The name of the field as a JSON string with a colon after it.
     String key;
     ROS2Kind kind = ROS2Kind::Message;
@@ -265,6 +266,7 @@ private:
         for (const auto & [type, field_name] : definition->second)
         {
             ROS2Field field;
+            field.name = field_name;
             WriteBufferFromOwnString key;
             writeMCAPJSONString(field_name, key);
             writeChar(':', key);
@@ -419,8 +421,9 @@ public:
     {
     }
 
-    void decode(std::string_view data, WriteBuffer & out) override
+    void decode(std::string_view data, WriteBuffer & out, MCAPOmittedPaths * omitted_) override
     {
+        omitted = omitted_;
         if (data.size() < CDRReader::encapsulation_size)
             throw Exception(ErrorCodes::INCORRECT_DATA, "Damaged CDR message: it has {} bytes", data.size());
 
@@ -439,6 +442,8 @@ public:
 private:
     const VectorWithMemoryTracking<ROS2Message> messages;
     const UInt64 max_array_size;
+    /// The one of the message that `decode` works on.
+    MCAPOmittedPaths * omitted = nullptr;
 
     void decodeMessage(const ROS2Message & message, CDRReader & reader, WriteBuffer & out) const
     {
@@ -470,6 +475,8 @@ private:
             {
                 skipValues(field, size, reader);
                 writeCString("null", out);
+                if (omitted)
+                    omitted->add(field.name);
                 continue;
             }
 
@@ -543,7 +550,11 @@ private:
                 writeMCAPJSONString(reader.readString(), out);
                 break;
             case ROS2Kind::Message:
+                if (omitted)
+                    omitted->enter(field.name);
                 decodeMessage(messages[field.message], reader, out);
+                if (omitted)
+                    omitted->leave();
                 break;
         }
     }
@@ -580,6 +591,32 @@ private:
     }
 };
 
+}
+
+void MCAPOmittedPaths::clear()
+{
+    paths.clear();
+    nesting.clear();
+}
+
+void MCAPOmittedPaths::add(std::string_view field)
+{
+    String path;
+    for (const auto & name : nesting)
+    {
+        if (!path.empty())
+            path += '.';
+        path += name;
+    }
+    if (!field.empty())
+    {
+        if (!path.empty())
+            path += '.';
+        path += field;
+    }
+
+    if (std::ranges::find(paths, path) == paths.end())
+        paths.push_back(std::move(path));
 }
 
 MCAPMessageDecoderPtr createMCAPMessageDecoder(const MCAPChannel & channel, const MCAPSchema & schema, UInt64 max_array_size)

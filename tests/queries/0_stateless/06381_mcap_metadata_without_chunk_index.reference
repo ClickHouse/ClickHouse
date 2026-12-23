@@ -1,0 +1,17 @@
+=== a read without the chunks column gives the same values of the other columns ===
+attachments: equal
+cli_zstd: equal
+padded: equal
+unchunked: equal
+no_summary: equal
+empty: equal
+unused_schema: equal
+repeated_channel: equal
+large_messages: equal
+ros2: equal
+=== the chunks of a file with many chunks ===
+6	1972	3	['zstd']
+=== a Summary Offset record that refers to a place outside of the summary section ===
+INCORRECT_DATA
+INCORRECT_DATA
+30	7

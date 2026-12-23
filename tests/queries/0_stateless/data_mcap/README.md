@@ -52,6 +52,10 @@ because the tests do not have that library.
 - `large_messages.mcap` — 20 messages of 64 KiB each.
 - `bad_crc.mcap` — `uncompressed.mcap` with one byte of a message changed, so
   the checksum of its chunk does not match.
+- `bad_summary_offset.mcap` — `uncompressed.mcap` whose Summary Offset record
+  of the schemas refers to the start of the file.
+- `nested_arrays.mcap` — three ROS 2 messages with arrays inside a message and
+  inside an array of messages.
 - `padded.mcap` — `TenMessages-ch-chx-mx-pad-rch-rsh-st-sum.mcap` of the
   [conformance tests](https://github.com/foxglove/mcap/tree/main/tests/conformance/data)
   of MCAP (MIT license): its records have extra bytes at the end, which a reader
