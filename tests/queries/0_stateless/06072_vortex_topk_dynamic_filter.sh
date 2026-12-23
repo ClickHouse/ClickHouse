@@ -62,6 +62,23 @@ for top_k in 1 0; do
         SELECT t FROM file('${WORKING_DIR}/{data,copy}.vortex', 'Vortex', 't DateTime(''UTC'')') ORDER BY t LIMIT 3 FORMAT Null
         SETTINGS use_top_k_dynamic_filtering = $top_k, max_threads = 1, input_format_vortex_preserve_order = 0, $SETTINGS"
 done
+# Both Binary and Utf8 use byte order, including embedded zeros. A collation cannot use that order.
+for utf8 in 0 1; do
+    file="${WORKING_DIR}/strings_$utf8.vortex"
+    $CLICKHOUSE_CLIENT -q "
+        INSERT INTO FUNCTION file('$file', 'Vortex')
+        SELECT unhex(arrayJoin(['C3A9', '6100', '41', '61', '00'])) AS s
+        SETTINGS output_format_vortex_string_as_string = $utf8, engine_file_truncate_on_insert = 1"
+    $CLICKHOUSE_CLIENT --query_id="${query_id}_string_$utf8" -q "
+        SELECT hex(s) FROM file('$file', 'Vortex') ORDER BY s LIMIT 3
+        SETTINGS use_top_k_dynamic_filtering = 1, use_top_k_dynamic_filtering_for_variable_length_types = 1, $SETTINGS"
+done
+$CLICKHOUSE_CLIENT --query_id="${query_id}_stats" -q "
+    SELECT s FROM file('$file', 'Vortex') ORDER BY s LIMIT 3 FORMAT Null
+    SETTINGS use_top_k_dynamic_filtering = 1, use_top_k_dynamic_filtering_for_variable_length_types = 0, $SETTINGS"
+$CLICKHOUSE_CLIENT --query_id="${query_id}_collate" -q "
+    SELECT s FROM file('$file', 'Vortex') ORDER BY s COLLATE 'en' LIMIT 3 FORMAT Null
+    SETTINGS use_top_k_dynamic_filtering = 1, use_top_k_dynamic_filtering_for_variable_length_types = 1, $SETTINGS"
 $CLICKHOUSE_CLIENT -q "SYSTEM FLUSH LOGS query_log"
 echo "Scans that compare the threshold, with the filter and without, and whether the second copy is skipped:"
 $CLICKHOUSE_CLIENT -q "
@@ -69,6 +86,16 @@ $CLICKHOUSE_CLIENT -q "
         sumIf(ProfileEvents['VortexTopKFilterPushdown'], query_id = '${query_id}_1'),
         sumIf(ProfileEvents['VortexTopKFilterPushdown'], query_id = '${query_id}_0'),
         1.5 * sumIf(ProfileEvents['VortexScanSplits'], query_id = '${query_id}_1') < sumIf(ProfileEvents['VortexScanSplits'], query_id = '${query_id}_0')
+    FROM system.query_log
+    WHERE event_date >= yesterday() AND query_id LIKE '${query_id}_%' AND type = 'QueryFinish' AND current_database = currentDatabase()"
+
+echo "String thresholds for Binary, Utf8, statistics only and a collated sort:"
+$CLICKHOUSE_CLIENT -q "
+    SELECT
+        sumIf(ProfileEvents['VortexTopKFilterPushdown'], query_id = '${query_id}_string_0'),
+        sumIf(ProfileEvents['VortexTopKFilterPushdown'], query_id = '${query_id}_string_1'),
+        sumIf(ProfileEvents['VortexTopKFilterPushdown'], query_id = '${query_id}_stats'),
+        sumIf(ProfileEvents['VortexTopKFilterPushdown'], query_id = '${query_id}_collate')
     FROM system.query_log
     WHERE event_date >= yesterday() AND query_id LIKE '${query_id}_%' AND type = 'QueryFinish' AND current_database = currentDatabase()"
 
