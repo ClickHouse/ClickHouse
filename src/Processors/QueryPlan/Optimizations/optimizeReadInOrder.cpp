@@ -388,7 +388,9 @@ bool isSingleElementSetForProbe(const ActionsDAG::Node & set_node, const Actions
     if (set_types.size() != 1)
         return false;
 
-    auto probe_type = removeLowCardinalityAndNullable(probe.result_type);
+    /// `Set::execute` removes `LowCardinality` from the probe at every level, and that does not change any value: only rows with
+    /// exactly the value of the set pass, so the probe is fixed. Compare the types without it.
+    auto probe_type = removeNullable(recursiveRemoveLowCardinality(probe.result_type));
     auto set_type = removeLowCardinalityAndNullable(set_types.front());
     return probe_type->equals(*set_type);
 }

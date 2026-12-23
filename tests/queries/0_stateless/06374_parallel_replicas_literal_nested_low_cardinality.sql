@@ -1,3 +1,4 @@
+-- Random settings limits: force_primary_key_reverse_order=(0, 0)
 DROP TABLE IF EXISTS t_literal_nested_lc;
 
 CREATE TABLE t_literal_nested_lc (k Array(LowCardinality(String)), v UInt64)
@@ -16,4 +17,16 @@ SELECT k, v FROM t_literal_nested_lc
 WHERE k IN (CAST(['a'], 'Array(LowCardinality(String))'))
 ORDER BY k DESC FORMAT Null;
 
+-- The column is still fixed by the set, so a single server keeps reading in order of the key.
+DROP TABLE IF EXISTS t_literal_nested_lc_two;
+CREATE TABLE t_literal_nested_lc_two (k Array(LowCardinality(String)), v UInt64)
+ENGINE = MergeTree ORDER BY (k, v) SETTINGS index_granularity = 64;
+INSERT INTO t_literal_nested_lc_two SELECT [toString(number % 3)], number FROM numbers(30000);
+
+SELECT trimBoth(explain) FROM (EXPLAIN actions = 1
+    SELECT v FROM t_literal_nested_lc_two WHERE k IN (CAST(['1'], 'Array(LowCardinality(String))')) ORDER BY v
+    SETTINGS enable_parallel_replicas = 0)
+WHERE explain LIKE '%Read type%';
+
+DROP TABLE t_literal_nested_lc_two;
 DROP TABLE t_literal_nested_lc;
