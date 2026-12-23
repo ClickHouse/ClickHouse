@@ -210,11 +210,15 @@ def test_data_manifest_decode_large_manifest(started_cluster_iceberg_with_spark)
         f"""
         CREATE TABLE {TABLE_NAME} (id bigint) USING iceberg
         PARTITIONED BY (id)
-        TBLPROPERTIES ('commit.manifest-merge.enabled' = 'false')
+        TBLPROPERTIES (
+            'commit.manifest-merge.enabled' = 'false',
+            'write.spark.fanout.enabled' = 'false'
+        )
         """
     )
     # One commit writes one data file per partition value, producing a single
-    # manifest with `entry_count` entries.
+    # manifest with `entry_count` entries. The default fanout writer would keep
+    # one open file, with a 1 MiB page buffer, per partition value.
     spark.sql(f"INSERT INTO {TABLE_NAME} SELECT id FROM range({entry_count})")
     default_upload_directory(
         started_cluster_iceberg_with_spark,
