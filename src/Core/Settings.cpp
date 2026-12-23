@@ -5420,7 +5420,7 @@ Possible values:
 Max retries for [Zoo]Keeper operations in the middle of a BACKUP or RESTORE operation.
 Should be big enough so the whole operation won't fail because of a temporary [Zoo]Keeper failure.
 )", 0, \
-        {"27.1", 1000, 1000, "Removed a duplicate 24.10 record: the setting first appeared in 24.11."}, \
+        {"27.1", 1000, 1000, "Removed a duplicate 24.10 record: the default changed from 20 to 1000 in 24.11."}, \
         {"24.11", 20, 1000, "Should be big enough so the whole operation BACKUP or RESTORE operation won't fail because of a temporary [Zoo]Keeper failure in the middle of it."}) \
     DECLARE(UInt64, backup_restore_keeper_retry_initial_backoff_ms, 100, R"(
 Initial backoff timeout for [Zoo]Keeper operations during backup or restore
