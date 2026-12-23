@@ -497,10 +497,18 @@ Smaller values reduce peak memory during merges of JSON columns with many unique
     DECLARE(MergeTreeObjectTypedSharedDataSerializationVersion, object_typed_shared_data_serialization_version, "v1", R"(
 Serialization version of the typed shared data inside JSON data type: the structure that stores the typed paths declared `SHARED` in a part together, in a constant number of files, instead of a separate set of files per path.
 
+Applies to Wide parts, and to Compact parts that do not store their `SHARED` paths separately (see `max_shared_typed_paths_to_store_separately_in_compact_parts`).
+
 Possible values:
 - `v1` - for each granule the data of every `SHARED` path in path order, with the start of every path's data recorded in a marks stream, so that a read of some paths decodes only them.
 )", 0, \
         {"26.11", "v1", "v1", "New setting"}) \
+    DECLARE(UInt64, max_shared_typed_paths_to_store_separately_in_compact_parts, 256, R"(
+In Compact parts, the typed paths declared `SHARED` in a JSON type are stored like ordinary typed paths, each in substreams of its own, if the type has at most this many of them; otherwise they are stored together as in Wide parts. A Compact part has a single data file, so separate substreams cost no files, but every substream adds marks and an entry to the list of the part's substreams. A narrow read then decompresses only its paths.
+
+`0` - the `SHARED` paths are always stored together. Parts that store them separately cannot be read by versions before 26.12.
+)", 0, \
+        {"27.1", 0, 256, "New setting. Compact parts store up to 256 SHARED typed paths of JSON separately; 0 keeps the previous layout, which older versions read"}) \
     DECLARE(MergeTreeDynamicSerializationVersion, dynamic_serialization_version, "v3", R"(
 Serialization version for Dynamic data type. Required for compatibility.
 
@@ -918,8 +926,49 @@ Set to `0` to disable this and select merges by `max_parts_to_merge_at_once` alo
         {"26.12", 0, 4096, "New setting. Lowers `max_parts_to_merge_at_once` when merging that many parts of a very wide table would not fit in memory, so that such merges stop failing with `MEMORY_LIMIT_EXCEEDED` on small servers. The previous value disables the estimate, preserving pre-26.12 behavior."}) \
     DECLARE(Bool, materialize_statistics_on_merge, true, R"(When enabled, merges will build and store statistics for new parts.
     Otherwise they can be created/stored by explicit [MATERIALIZE STATISTICS](/reference/statements/alter/statistics)
-    or [during INSERTs](/reference/settings/session-settings/materialize-statistics-on-insert#materialize_statistics_on_insert))", 0, \
+    or [during INSERTs](/reference/settings/session-settings/materialize-statistics-on-insert#materialize_statistics_on_insert).
+
+Mutations do not use this setting. A mutation that rewrites a column, such as `ALTER TABLE ... UPDATE`, builds statistics
+for it, and one that rewrites a whole part, such as `ALTER TABLE ... DELETE` or a mutation of a compact part, builds
+statistics for all columns.
+
+See also [exclude_materialize_statistics_on_merge](#exclude_materialize_statistics_on_merge) for more fine-grained control.
+)", 0, \
         {"26.1", true, true, "New setting"}) \
+    DECLARE(String, exclude_materialize_statistics_on_merge, "", R"(
+Excludes the listed columns from having their statistics built and stored during merges.
+
+The setting applies to explicitly declared statistics (`STATISTICS` clause) and implicitly created statistics (via setting
+[auto_statistics_types](#auto_statistics_types)).
+
+The value is a comma-separated list of column names. Spaces around the commas are optional: `'a,b'` and `'a, b'` are the same list.
+Write a column name containing a dot, comma, space, or other special character in backquotes or as a string literal.
+Unknown column names are ignored. The list is parsed only when the merge builds statistics.
+
+Example:
+
+```sql
+CREATE TABLE tab
+(
+    a UInt64,
+    b UInt64,
+    c String
+)
+ENGINE = MergeTree ORDER BY a
+SETTINGS auto_statistics_types = 'basic', exclude_materialize_statistics_on_merge = 'b';
+
+INSERT INTO tab SELECT number, number, toString(number) FROM numbers(100); -- setting has no effect on INSERTs
+
+-- statistics for column `b` will be excluded from update during background or explicit merge via OPTIMIZE TABLE FINAL
+
+-- can exclude multiple columns by providing a list
+ALTER TABLE tab MODIFY SETTING exclude_materialize_statistics_on_merge = 'b, c';
+
+-- default setting, no columns excluded from being updated during merge
+ALTER TABLE tab MODIFY SETTING exclude_materialize_statistics_on_merge = '';
+```
+)", 0, \
+        {"27.1", "", "", "New setting. Excludes provided columns from statistics materialization during merges"}) \
     DECLARE(Bool, serialize_statistics_bounds_with_column_type, false, R"(
 When enabled, the minimum and maximum of `minmax` and `basic` statistics are written with the serialization
 of the column type, in statistics file format `V5`, instead of the generic `Field` encoding of `V4`.
@@ -1011,6 +1060,11 @@ which stores token positions to support exact phrase matching.
 )", BETA, allow_experimental_text_index_phrase_search, \
         {"26.12", false, true, "Make phrase search Beta and enable it by default. Added an alias for setting `allow_experimental_text_index_phrase_search`."}, \
         {"26.7", false, false, "New setting"}) \
+    DECLARE(Bool, allow_experimental_text_index_scoring, false, R"(
+Allow creating text indexes with the experimental `scoring` argument
+which stores the per-row weights of the tokens (term frequencies) and document lengths to support BM25 relevance scoring.
+)", EXPERIMENTAL, \
+        {"27.1", false, false, "New setting to gate the experimental `scoring` text index argument that stores BM25 scoring data in the `v3_with_scoring` text index format."}) \
     DECLARE(MergeTreeTextIndexSerializationVersion, text_index_serialization_version, MergeTreeTextIndexSerializationVersion::V2_WithPositions, R"(
 The preferred on-disk serialization format version for writing text indexes.
 
@@ -1026,6 +1080,7 @@ Possible values:
 - `v0_initial` — The original format. Does not persist the posting list codec type.
 - `v1_with_codec` — Persists the posting list codec type in the text index header.
 - `v2_with_positions` — Persists token positions for indexes with `support_phrase_search`.
+- `v3_with_scoring` — Persists the per-row weights of the tokens (term frequencies) and document lengths for indexes with `scoring = 'bm25'`.
 )", 0, \
         {"26.8", "v1_with_codec", "v2_with_positions", "Allow the 'v2_with_positions' text index format that persists token positions for phrase search. Reverts to 'v1_with_codec' under older compatibility so that newer servers keep writing the format that older servers can read during a rolling upgrade."}, \
         {"26.6", "v0_initial", "v1_with_codec", "New setting. Controls the on-disk format version of text indexes. Reverts to 'v0_initial' under older compatibility so that newer servers keep writing the previous format that older servers can read during a rolling upgrade."}) \
@@ -2615,6 +2670,12 @@ at a query / session / profile level.
 Max number of concurrently executed queries related to the MergeTree table.
 Queries will still be limited by other `max_concurrent_queries` settings.
 
+All readers of one query on a server count as one query, for example the secondary queries
+and the distributed plan tasks of one distributed query. They are matched by the initial query ID.
+
+Queries that run at the same time with the same `query_id` also count as one query.
+Do not reuse a `query_id` for queries that can run at the same time.
+
 Possible values:
 - Positive integer.
 - `0` — No limit.
@@ -2988,7 +3049,8 @@ When enabled, merges and mutations choose a codec per block for columns that use
 The candidates are the table's default codec (see the `default_compression_codec` setting), `NONE`, and specialized codecs suited to the column type, each on its own and, when the default codec is a general-purpose compression such as `LZ4` or `ZSTD`, followed by it.
 The smallest output wins and incompressible blocks are stored raw. The choice is made on one block in every `adaptive_codec_selection_period` blocks and reused for the blocks in between.
 A column whose default codec includes encryption (e.g. `AES_128_GCM_SIV`) is never selected adaptively, so encryption is always applied.
-Per-block codecs are reported by the [`mergeTreeCodecBlockCounts`](/reference/functions/table-functions/index) table function.
+Per-block codecs are reported by the [`mergeTreeCodecBlockCounts`](/reference/functions/table-functions/mergeTreeCodecBlockCounts) table function.
+The [adaptive codec selection guide](/guides/clickhouse/data-modelling/compression/adaptive-codec-selection) has examples.
 )", 0, \
         {"26.12", false, true, "Adaptive codec selection is production-ready and enabled by default."}, \
         {"26.11", false, false, "Adaptive codec selection was moved to Beta."}, \
@@ -3221,6 +3283,50 @@ the whole duration of that `ALTER`: it accepts writes again only once the statem
 This setting is not supported for `ReplicatedMergeTree`.
 )", 0, \
         {"26.3", false, false, "New setting to mark table as read-only, preventing inserts and modifications"}) \
+    DECLARE(Bool, leader_election, false, R"(
+Enable leader election for non-replicated MergeTree tables on shared `S3` object storage.
+When enabled, the table uses conditional writes on the object storage to elect a single leader among
+multiple server instances sharing the same data. Only the leader can perform writes and merges.
+Mutations (`ALTER TABLE ... UPDATE`/`DELETE`) and lightweight updates are not supported: they are rejected on every node.
+Follower instances act as read-only replicas. The leader removes a part replaced by a merge
+from storage after `old_parts_lifetime` has passed, and it does not know which parts the queries on the followers
+still read: a query on a follower that still reads such a part can fail with an exception.
+Requires every disk in the storage policy to be an `S3`
+object storage disk with `metadata_type = plain_rewritable` — the only metadata layout currently
+accepted — so that after a failover the new leader sees the parts written by the previous leader.
+The storage policy must have exactly one disk: a policy with several disks is rejected at creation.
+The disks must also have the metadata snapshot disabled (`metadata_snapshot_enabled = false`, which is not the default),
+because every node that writes to the disk publishes the snapshot of the whole disk without coordination.
+The disks must also have hard links disabled (`enable_hard_links = false`, which is not the default),
+because the link counts of blobs shared between directories are not coordinated between nodes.
+Tables on disks with any other metadata layout, including the default per-replica
+`metadata_type = local`, are rejected at creation.
+(`Azure` object storage is implemented but not yet test-covered, so it is rejected for now.)
+This setting is not supported for `ReplicatedMergeTree`: such a table is rejected at create and attach whenever its
+effective value of the setting is on, including when it is only inherited from a server-wide default.
+The setting has to be stated in the `SETTINGS` clause of the table: a table of the `MergeTree` family whose definition
+does not state it is rejected at create and attach when the server-wide `merge_tree` section enables it, because the
+ownership of the data of a table must not change with the configuration of the server. So do not enable the setting
+in the server-wide `merge_tree` section: the tables of the server, the tables of the `system` database included,
+would fail to attach on the next restart.
+)", EXPERIMENTAL, \
+        {"27.1", false, false, "New setting to enable leader election for non-replicated MergeTree tables on shared object storage"}) \
+    DECLARE(Seconds, leader_election_heartbeat_interval, 10, R"(
+Interval in seconds between leader election heartbeats. The leader renews its lease at this interval,
+and followers check for an expired lease at this interval. Only takes effect when `leader_election` is enabled.
+)", EXPERIMENTAL, \
+        {"27.1", 10, 10, "New setting to control leader lease renewal interval"}) \
+    DECLARE(Seconds, leader_election_session_timeout, 30, R"(
+Session timeout in seconds for leader election. If the leader does not renew its lease within this period,
+a follower will assume that the leader is dead and try to claim leadership. Must be at least 3x
+`leader_election_heartbeat_interval`. Only takes effect when `leader_election` is enabled.
+Expiry is measured on each node's own monotonic clock, from the moment it first observed the
+current version of the lease, so the wall clocks of the participating nodes do not need to be
+synchronized. A node that has just started waits a full session timeout before it can take over
+an orphaned lease. The lease records the session timeout of the node that wrote it, and if the nodes
+sharing the table use different values, a node waits for the longer of its own and the writer's.
+)", EXPERIMENTAL, \
+        {"27.1", 30, 30, "New setting to control leader lease expiry threshold"}) \
     DECLARE(Bool, materialize_projections_on_insert, true, R"(
 When enabled, INSERTs create new parts with projections.
 Otherwise, they can be created by explicit [MATERIALIZE PROJECTION](/reference/statements/alter/projection#materialize-projection)
@@ -3361,6 +3467,21 @@ void MergeTreeSettingsImpl::loadFromQuery(
 
     APPLY_FOR_IMMUTABLE_MERGE_TREE_SETTINGS(ADD_IF_ABSENT)
 #undef ADD_IF_ABSENT
+
+    /// `leader_election` decides who owns the table's shared data: a node that loads the same table with
+    /// it disabled accepts unfenced writes and deletes the shared data on `DROP TABLE`, and the cleanup of a
+    /// dropped table whose storage cannot be loaded learns the setting from the stored definition
+    /// (`DatabaseCatalog::enqueueDroppedTableCleanup`). So the definition of the table is the only place that
+    /// enables it: a table does not take the enabled value from the server's `merge_tree` section.
+    if ((*this)[MergeTreeSetting::leader_election]
+        && std::find_if(changes.begin(), changes.end(), [](const SettingChange & c) { return c.name == "leader_election"; })
+            == changes.end())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "The definition of the table does not state the `leader_election` setting, while the server-wide "
+            "default (the `merge_tree` section of the configuration) enables it. A table does not take "
+            "this setting from the server-wide default, because the ownership of its data must not change with "
+            "the configuration of the server. Add `leader_election = 1` or `leader_election = 0` to the `SETTINGS` "
+            "of the table definition, or remove the setting from the server-wide default");
 }
 
 void MergeTreeSettingsImpl::sanityCheck(size_t background_pool_tasks, bool background_pool_auto_lowered) const
@@ -3553,6 +3674,43 @@ void MergeTreeSettingsImpl::sanityCheck(size_t background_pool_tasks, bool backg
 
         if (!(*this)[MergeTreeSetting::enable_block_offset_column])
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Setting 'part_minmax_index_columns = with_block_number_offset' requires 'enable_block_offset_column' to be enabled");
+    }
+
+    if ((*this)[MergeTreeSetting::leader_election])
+    {
+        /// In milliseconds: the setting can have a fraction of a second, and `0.5` must not be truncated to `0`.
+        if ((*this)[MergeTreeSetting::leader_election_heartbeat_interval].totalMilliseconds() <= 0)
+        {
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "The value of `leader_election_heartbeat_interval` must be a positive number of seconds, got {} s",
+                static_cast<double>((*this)[MergeTreeSetting::leader_election_heartbeat_interval].totalMilliseconds()) / 1000.0);
+        }
+
+        /// In milliseconds: the setting can have a fraction of a second, and `0.5` must not be truncated to `0`.
+        if ((*this)[MergeTreeSetting::leader_election_session_timeout].totalMilliseconds() <= 0)
+        {
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "The value of `leader_election_session_timeout` must be a positive number of seconds, got {} s",
+                static_cast<double>((*this)[MergeTreeSetting::leader_election_session_timeout].totalMilliseconds()) / 1000.0);
+        }
+
+        /// Compared in milliseconds, as the table uses them: a setting in seconds can have a fraction, and whole seconds
+        /// would accept `1.9` and `3`. The leader considers its lease valid for two heartbeat intervals after a renewal
+        /// (`MergeTreeLeaderElection::isLeader`), and the other servers take the lease over once it was not renewed for
+        /// the session timeout, so with these values two servers would accept writes at the same time.
+        const Int64 heartbeat_interval_ms = (*this)[MergeTreeSetting::leader_election_heartbeat_interval].totalMilliseconds();
+        const Int64 session_timeout_ms = (*this)[MergeTreeSetting::leader_election_session_timeout].totalMilliseconds();
+        if (session_timeout_ms < heartbeat_interval_ms * 3)
+        {
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "The value of `leader_election_session_timeout` ({} s) must be at least 3x"
+                " the value of `leader_election_heartbeat_interval` ({} s)",
+                static_cast<double>(session_timeout_ms) / 1000.0,
+                static_cast<double>(heartbeat_interval_ms) / 1000.0);
+        }
     }
 
     /// The marks, primary key and default compression codec settings are applied without a column data type, so
@@ -3979,6 +4137,9 @@ bool MergeTreeSettings::isReadonlySetting(const String & name)
         || name == "add_minmax_index_for_block_number_column"
         || name == "add_minmax_index_for_block_offset_column"
         || name == "table_disk"
+        || name == "leader_election"
+        || name == "leader_election_heartbeat_interval"
+        || name == "leader_election_session_timeout"
         || name == "allow_tuple_element_aggregation"
         || name == "share_nested_offsets"
         || name == "escape_index_filenames"

@@ -119,6 +119,8 @@ bool queryRequiresMutatingMethod(const IAST & query)
         [](const IAST * statement) { return statementRequiresMutatingMethod(*statement); });
 }
 
+}
+
 /// Whether the query itself reads the HTTP request body as its data.
 ///
 /// A plain `INSERT` takes the body as the data to insert. `INSERT ... SELECT` does not: it gets its data from the
@@ -143,6 +145,9 @@ bool queryConsumesRequestBody(const IAST & query)
     insert->tryFindInputFunction(input_function);
     return input_function != nullptr;
 }
+
+namespace
+{
 
 /// Whether the query wraps - inside `EXECUTE AS` or `PARALLEL WITH` - a statement that takes the HTTP request
 /// body as its data. Such a handler can never work: both wrappers re-format their statements and run them
