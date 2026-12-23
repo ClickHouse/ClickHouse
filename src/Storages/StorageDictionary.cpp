@@ -62,9 +62,12 @@ namespace ErrorCodes
 
 namespace
 {
-    void checkNamesAndTypesCompatibleWithDictionary(const String & dictionary_name, const ColumnsDescription & columns, const DictionaryStructure & dictionary_structure)
+    void checkNamesAndTypesCompatibleWithDictionary(const String & dictionary_name, const ColumnsDescription & columns, const IDictionary & dictionary)
     {
-        auto dictionary_names_and_types = StorageDictionary::getNamesAndTypes(dictionary_structure, false);
+        /// A layout with a read header of its own returns only its columns.
+        auto dictionary_names_and_types = dictionary.getReadHeader({}).getNamesAndTypesList();
+        if (dictionary_names_and_types.empty())
+            dictionary_names_and_types = StorageDictionary::getNamesAndTypes(dictionary.getStructure(), false);
         std::set<NameAndTypePair> names_and_types_set(dictionary_names_and_types.begin(), dictionary_names_and_types.end());
 
         for (const auto & column : columns.getOrdinary())
@@ -525,8 +528,7 @@ void registerStorageDictionary(StorageFactory & factory)
             auto resolved_dictionary = external_loader.resolveDictionary(dictionary_name, local_context);
             StorageDictionary::checkDictionaryAccess(resolved_dictionary.id, local_context);
             const auto & dictionary = external_loader.getDictionary(resolved_dictionary, local_context);
-            const DictionaryStructure & dictionary_structure = dictionary->getStructure();
-            checkNamesAndTypesCompatibleWithDictionary(dictionary_name, args.columns, dictionary_structure);
+            checkNamesAndTypesCompatibleWithDictionary(dictionary_name, args.columns, *dictionary);
         }
 
         return std::make_shared<StorageDictionary>(

@@ -49,8 +49,9 @@ $CLICKHOUSE_CLIENT --multiquery -q "
 "
 
 # A table made from a table function is a proxy of the storage that the table function gives.
+# With a column list, the table keeps the table function.
 $CLICKHOUSE_CLIENT --multiquery -q "
-    CREATE TABLE behind_null AS null('k UInt32, v UInt64');
+    CREATE TABLE behind_null (k UInt32, v UInt64) AS null('k UInt32, v UInt64');
     CREATE TABLE behind_alias_null ENGINE = Alias('behind_null');
 "
 echo "alias of a table made from a table function"
