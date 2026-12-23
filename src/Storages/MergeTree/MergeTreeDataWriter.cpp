@@ -102,6 +102,7 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsUInt64 max_bytes_to_buffer_for_packed_part;
     extern const MergeTreeSettingsBool fsync_after_insert;
     extern const MergeTreeSettingsBool fsync_part_directory;
+    extern const MergeTreeSettingsUniqueKeyConflictAction unique_key_conflict_action;
     extern const MergeTreeSettingsBool materialize_skip_indexes_on_merge;
     extern const MergeTreeSettingsString exclude_materialize_skip_indexes_on_merge;
     extern const MergeTreeSettingsUInt64 min_free_disk_bytes_to_perform_insert;
@@ -356,7 +357,7 @@ void updateTTLInfoConst(
 
 /// Computes ttls and updates ttl infos
 void updateTTL(
-    const ContextPtr context,
+    const ContextPtr & context,
     const TTLDescription & ttl_entry,
     IMergeTreeDataPart::TTLInfos & ttl_infos,
     MergeTreeDataPartTTLInfo & ttl_info,
@@ -998,6 +999,26 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeTempPartImpl(
         expr_after_merge->execute(block);
     }
 
+    /// A key the block repeats keeps one row here, so everything below sees only the rows the part keeps.
+    SSTIndexWriter::SortedKeys unique_keys;
+    if (metadata_snapshot->hasUniqueKey())
+    {
+        const size_t rows = block.rows();
+        temp_part->unique_key_conflict_action = (*data_settings)[MergeTreeSetting::unique_key_conflict_action];
+        unique_keys = SSTIndexWriter::sortKeysOnInsert(
+            block,
+            perm_ptr,
+            metadata_snapshot,
+            global_settings[Setting::unique_key_max_encoded_size],
+            temp_part->unique_key_conflict_action);
+        /// As after the merge above, the min/max index may hold values of a removed row.
+        if (block.rows() != rows)
+        {
+            minmax_idx = std::make_shared<IMergeTreeDataPart::MinMaxIndex>();
+            minmax_idx->update(block, minmax_columns, metadata_snapshot->getColumns());
+        }
+    }
+
     ColumnsStatistics statistics;
     if (global_settings[Setting::materialize_statistics_on_insert] && metadata_snapshot->hasStatistics())
     {
@@ -1053,7 +1074,7 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeTempPartImpl(
         part_name = new_part_info.getPartNameV1();
 
     std::string temp_prefix = "tmp_insert_";
-    const auto & temp_postfix = data.getPostfixForTempInsertName();
+    const auto & temp_postfix = data.getPostfixForTempPartName();
     if (!temp_postfix.empty())
         temp_prefix += temp_postfix + "_";
 
@@ -1250,10 +1271,7 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeTempPartImpl(
     {
         SSTIndexWriter::writeDenseIndexOnInsert(
             *data_part_storage,
-            metadata_snapshot,
-            block,
-            perm_ptr,
-            context->getSettingsRef()[Setting::unique_key_max_encoded_size],
+            unique_keys,
             gathered_data.checksums,
             (*data_settings)[MergeTreeSetting::fsync_after_insert] && !defer_fsync,
             context);
@@ -1271,7 +1289,13 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeTempPartImpl(
             Block projection_block;
             {
                 ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::MergeTreeDataWriterProjectionsCalculationMicroseconds);
-                projection_block = projection.calculate(block, 0, *metadata_snapshot, context, perm_ptr);
+                Block projection_input;
+                for (const auto & name : projection.required_columns)
+                    ProjectionDescription::insertRequiredColumn(projection_input, block, name, metadata_snapshot->getColumns());
+                /// Preserve the row count so `calculateByQuery` checks missing inputs even when none of them are in the block.
+                if (projection_input.columns() == 0)
+                    projection_input.setRowsWithoutColumns(block.rows());
+                projection_block = projection.calculate(projection_input, 0, *metadata_snapshot, context, perm_ptr);
                 LOG_DEBUG(
                     log, "Spent {} ms calculating projection {} for the part {}", watch.elapsed() / 1000, projection.name, new_data_part->name);
             }

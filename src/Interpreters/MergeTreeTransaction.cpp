@@ -268,6 +268,11 @@ void MergeTreeTransaction::addNewPartAndRemoveCovered(
     }
     else
     {
+        /// Under `leader_election` a follower part refresh (`loadNewlyAppearedParts`, committed with
+        /// `is_refresh`) reaches this path when the leader merged parts. The removal TID is still set
+        /// in memory, so that the covered parts can be removed once this node takes over, but it is
+        /// not persisted: `VersionMetadataOnDisk::storeInfoUnlocked` does not write non-transactional
+        /// version metadata unless `mayMutateSharedStorage`, the leader owns the on-disk metadata.
         if (removal_locks)
         {
             removal_locks->lock(storage, new_part, covered_parts, kind);
@@ -320,6 +325,15 @@ void MergeTreeTransaction::removeOldPart(
                 storages.insert(storage);
                 removing_parts.push_back({storage, part_to_remove, kind, held_lock_fingerprint});
             });
+            return;
+        }
+
+        /// Already locked and registered by this transaction: a caller may register a part ahead of the commit that
+        /// removes it
+        if (part_to_remove->version->getRemovalTIDLockHash() == tid.getHash())
+        {
+            chassert(std::ranges::any_of(removing_parts, [&](const LockedPart & locked) { return locked.part == part_to_remove; }),
+                fmt::format("Part {} is locked for removal by {}, which has not registered it", part_to_remove->name, tid));
             return;
         }
 
