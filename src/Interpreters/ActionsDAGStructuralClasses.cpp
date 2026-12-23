@@ -254,7 +254,7 @@ ActionsDAGStructuralClasses::ClassId ActionsDAGStructuralClasses::getConstantCla
     const UInt64 hash = hashConstant(*value_type, *value);
     if (auto it = constants_by_hash.find(hash); it != constants_by_hash.end())
         for (const auto & constant : it->second)
-            if (isSameType(*constant.type, *value_type) && isSameValue(*constant.column, *constant.type, 0, *value, *value_type, 0))
+            if (isSameTypeWithTimeZones(*constant.type, *value_type) && isSameValue(*constant.column, *constant.type, 0, *value, *value_type, 0))
                 return constant.class_id;
 
     if (!keep)
@@ -319,7 +319,7 @@ ActionsDAGStructuralClasses::ClassId ActionsDAGStructuralClasses::getFunctionCla
             /// compare them in `hasSameResultFor`.
             if (is_constant)
             {
-                if (!isSameType(*other.arguments[i].type, *call.arguments[i].type)
+                if (!isSameTypeWithTimeZones(*other.arguments[i].type, *call.arguments[i].type)
                     || !isSameValue(*other.arguments[i].column, *other.arguments[i].type, 0, *call.arguments[i].column, *call.arguments[i].type, 0))
                     same_types = false;
             }

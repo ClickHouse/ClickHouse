@@ -1458,9 +1458,11 @@ bool isConstantArgument(const ColumnWithTypeAndName & argument)
     return argument.column && isColumnConst(*argument.column);
 }
 
+/// A constant of a type with an implicit time zone, e.g. `toDateTime(0)`, has the time zone of the context that created it.
 bool isSameConstant(const ColumnWithTypeAndName & argument, const ColumnWithTypeAndName & other_argument)
 {
-    return isSameValue(*argument.column, *argument.type, 0, *other_argument.column, *other_argument.type, 0);
+    return isSameTypeWithTimeZones(*argument.type, *other_argument.type)
+        && isSameValue(*argument.column, *argument.type, 0, *other_argument.column, *other_argument.type, 0);
 }
 
 /// The same types and the same constants.

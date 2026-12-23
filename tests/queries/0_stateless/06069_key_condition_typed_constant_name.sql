@@ -7,6 +7,8 @@
 SET merge_tree_read_split_ranges_into_intersecting_and_non_intersecting_injection_probability = 0;
 -- A remote replica gets the query as text, which loses the payload of a NaN constant: a NaN is written as `nan`.
 SET enable_parallel_replicas = 0;
+-- The query without the index must not read the granules that the query with the index skipped from the query condition cache.
+SET use_query_condition_cache = 0;
 
 DROP TABLE IF EXISTS t_pk;
 DROP TABLE IF EXISTS t_skip;

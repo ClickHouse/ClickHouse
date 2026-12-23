@@ -1,6 +1,8 @@
 #include <DataTypes/Utils.h>
 #include <Core/DecimalFunctions.h>
 #include <DataTypes/DataTypesDecimal.h>
+#include <DataTypes/DataTypeDateTime.h>
+#include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeEnum.h>
 #include <DataTypes/DataTypeFixedString.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -10,6 +12,7 @@
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/DataTypesNumber.h>
+#include <DataTypes/TypeTree.h>
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnDynamic.h>
@@ -21,6 +24,7 @@
 #include <Columns/ColumnVariant.h>
 #include <Columns/ColumnVector.h>
 #include <Core/AccurateComparison.h>
+#include <Common/DateLUTImpl.h>
 #include <Functions/castTypeToEither.h>
 #include <base/TypeList.h>
 
@@ -479,6 +483,34 @@ std::optional<bool> isSameFloat(const IColumn & lhs, const IDataType & lhs_type,
 
 }
 
+namespace
+{
+
+/// The time zones of the `DateTime` and `DateTime64` types in `type` without an explicit time zone, in the order of the type tree.
+std::vector<std::string_view> getImplicitTimeZones(const IDataType & type)
+{
+    std::vector<std::string_view> result;
+    forEachInTypeTree(type, [&](const IDataType & element)
+    {
+        const TimezoneMixin * time_zone = nullptr;
+        if (const auto * date_time = typeid_cast<const DataTypeDateTime *>(&element))
+            time_zone = date_time;
+        else if (const auto * date_time64 = typeid_cast<const DataTypeDateTime64 *>(&element))
+            time_zone = date_time64;
+
+        if (time_zone && !time_zone->hasExplicitTimeZone())
+            result.push_back(time_zone->getTimeZone().getTimeZone());
+    });
+    return result;
+}
+
+}
+
+bool isSameTypeWithTimeZones(const IDataType & lhs, const IDataType & rhs)
+{
+    return isSameType(lhs, rhs) && getImplicitTimeZones(lhs) == getImplicitTimeZones(rhs);
+}
+
 bool isSameValue(const IColumn & lhs, const IDataType & lhs_type, size_t n, const IColumn & rhs, const IDataType & rhs_type, size_t m)
 {
     /// The wrappers of the columns. A constant has the value in row 0 of its data.
@@ -607,7 +639,8 @@ bool isSameValue(const IColumn & lhs, const IDataType & lhs_type, size_t n, cons
 
         const auto & lhs_value_type = *assert_cast<const DataTypeVariant &>(*lhs_dynamic.getVariantInfo().variant_type).getVariant(lhs_discriminator);
         const auto & rhs_value_type = *assert_cast<const DataTypeVariant &>(*rhs_dynamic.getVariantInfo().variant_type).getVariant(rhs_discriminator);
-        if (!isSameType(lhs_value_type, rhs_value_type))
+        /// The type of a value is a part of the value, so the caller cannot compare its time zone.
+        if (!isSameTypeWithTimeZones(lhs_value_type, rhs_value_type))
             return false;
 
         return isSameValue(
