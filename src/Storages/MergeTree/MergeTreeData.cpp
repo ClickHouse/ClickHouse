@@ -680,6 +680,31 @@ void MergeTreeData::checkLossyCodecOnLowCardinality(const ColumnsDescription & c
     }
 }
 
+bool MergeTreeData::hasLossyCodec(const ColumnsDescription & columns, const String & name)
+{
+    /// A key may use a subcolumn, whose streams are a part of the streams of its column.
+    const auto written_column = columns.tryGetColumn(GetColumnsOptions(GetColumnsOptions::AllPhysical).withRegularSubcolumns(), name);
+    const auto * column = written_column ? columns.tryGet(written_column->getNameInStorage()) : nullptr;
+    if (!column || (!column->codec && column->subcolumn_codecs.empty()))
+        return false;
+
+    /// A codec applies to `Array(Float64)` through its float substream, not through the outer type,
+    /// so lossiness is resolved per substream the way the part writer resolves it.
+    bool is_lossy = false;
+    ISerialization::StreamCallback callback = [&](const auto & substream_path)
+    {
+        if (!is_lossy)
+            is_lossy = isLossyStream(substream_path, *column);
+    };
+    /// The serialization of a subcolumn enumerates its streams with the full path from the column, as the writer does.
+    const auto & type_in_storage = written_column->getTypeInStorage();
+    auto serialization = written_column->isSubcolumn()
+        ? type_in_storage->getSubcolumnSerialization(written_column->getSubcolumnName(), type_in_storage->getDefaultSerialization())
+        : type_in_storage->getDefaultSerialization();
+    serialization->enumerateStreams(callback, written_column->type);
+    return is_lossy;
+}
+
 void MergeTreeData::checkVectorSimilarityIndexIsAllowed(const MergingParams & merging_params, const MergeTreeSettings & settings)
 {
     /// Vector similarity indexes must only be created on ordinary merge tree tables unless the user gives permission via a setting
@@ -1764,29 +1789,7 @@ void MergeTreeData::checkProperties(
 
         for (const auto & name : key_columns)
         {
-            /// A key may use a subcolumn, whose streams are a part of the streams of its column.
-            const auto written_column = new_metadata.columns.tryGetColumn(
-                GetColumnsOptions(GetColumnsOptions::AllPhysical).withRegularSubcolumns(), name);
-            const auto * column = written_column ? new_metadata.columns.tryGet(written_column->getNameInStorage()) : nullptr;
-            if (!column || (!column->codec && column->subcolumn_codecs.empty()))
-                continue;
-
-            /// A codec applies to `Array(Float64)` through its float substream, not through the outer type,
-            /// so lossiness is resolved per substream the way the part writer resolves it.
-            bool is_lossy = false;
-            ISerialization::StreamCallback callback = [&](const auto & substream_path)
-            {
-                if (!is_lossy)
-                    is_lossy = isLossyStream(substream_path, *column);
-            };
-            /// The serialization of a subcolumn enumerates its streams with the full path from the column, as the writer does.
-            const auto & type_in_storage = written_column->getTypeInStorage();
-            auto serialization = written_column->isSubcolumn()
-                ? type_in_storage->getSubcolumnSerialization(written_column->getSubcolumnName(), type_in_storage->getDefaultSerialization())
-                : type_in_storage->getDefaultSerialization();
-            serialization->enumerateStreams(callback, written_column->type);
-
-            if (is_lossy)
+            if (hasLossyCodec(new_metadata.columns, name))
                 throw Exception(ErrorCodes::BAD_ARGUMENTS,
                     "Column {} is used in the sorting key or the partition key, so it cannot be compressed "
                     "with a lossy codec",

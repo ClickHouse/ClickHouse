@@ -4075,9 +4075,15 @@ std::shared_ptr<const PrimaryKeyWithMaterializedExpressions> substituteMateriali
         RequiredSourceColumnsVisitor::Data sources;
         auto expression_copy = expression->clone();
         RequiredSourceColumnsVisitor(sources).visit(expression_copy);
+        const NameSet source_columns = sources.requiredColumns();
         /// An expression that reads no column cannot serve a condition.
-        if (sources.requiredColumns().empty()
-            || !std::ranges::all_of(sources.requiredColumns(), [&](const String & source) { return columns.tryGetPhysical(source).has_value(); }))
+        if (source_columns.empty()
+            || !std::ranges::all_of(source_columns, [&](const String & source) { return columns.tryGetPhysical(source).has_value(); }))
+            return true;
+
+        /// The key value is computed before a lossy codec changes the source. A projection's columns have no codecs of their own.
+        if (std::ranges::any_of(source_columns, [&](const String & source)
+            { return MergeTreeData::hasLossyCodec(columns, source) || MergeTreeData::hasLossyCodec(table_metadata->getColumns(), source); }))
             return true;
 
         if (callsNonDeterministicFunction(*expression, defaults_context))

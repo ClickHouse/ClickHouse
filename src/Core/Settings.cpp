@@ -2424,7 +2424,7 @@ Possible values:
     DECLARE(Bool, optimize_use_materialized_columns_in_primary_key, false, R"(
 Analyze a primary key column that is a `MATERIALIZED` column as its expression, as if the expression were written in `ORDER BY`. A condition on the expression, or on the columns it reads, can then use the primary key. For example, `WHERE length(name) < 5` can use `name_len UInt64 MATERIALIZED length(name)` in `ORDER BY (name_len, name)`, and `WHERE ts >= ...` can use `d Date MATERIALIZED toDate(ts)` in `ORDER BY (d, uid)`.
 
-A key column is analyzed as its expression only if the expression reads stored columns and only them (not their subcolumns), calls only deterministic functions and returns exactly the column's type. The sampling key column is not replaced.
+A key column is analyzed as its expression only if the expression reads stored columns and only them (not their subcolumns), none of them with a lossy codec such as `SZ3`, calls only deterministic functions and returns exactly the column's type. The sampling key column is not replaced.
 
 The expressions are analyzed as when a read fills a column from its default: with the settings of the server's `system_profile` (by default the `default_profile`) and experimental features enabled. A read with this setting fails if these settings disable a function that such an expression calls, for example `getClientHTTPHeader` with the default `allow_get_client_http_header = 0`.
 
@@ -2438,9 +2438,9 @@ The setting assumes that each stored value equals its expression. If a value dif
 
 - Rows inserted with explicit values (`insert_allow_materialized_columns`).
 - Rows inserted with settings that change the expression's value, for example `least_greatest_legacy_null_behavior`, or read by a query with such settings.
-- Rows written before `ALTER TABLE ... MODIFY COLUMN` changed the expression or the type of a column it reads.
+- Rows written before `ALTER TABLE ... MODIFY COLUMN` changed the expression or the type of a column it reads, or removed a lossy codec of such a column.
 - Rows that a column `TTL` or a `TTL ... GROUP BY` changed before it was removed.
-- Partitions attached, replaced or moved from a table with a different expression, table engine or `TTL`.
+- Partitions attached, replaced or moved from a table with a different expression, table engine or `TTL`, or with a lossy codec on a column the expression reads.
 )", 0, \
         {"27.1", false, false, "New setting to analyze `MATERIALIZED` primary key columns as their expressions."}) \
     DECLARE(Bool, optimize_mutations_with_partition_pruning, true, R"(
