@@ -1592,7 +1592,11 @@ std::pair<ContextPtr, ContextPtr> InsertDependenciesBuilder::createSelectInsertC
     /// The view query is stored SQL: read table names in it as written.
     select_context->setAllowCompoundTableIdentifierQualification(false);
     if (metadata->sql_security_type != SQLSecurityType::DEFINER && metadata->sql_security_type != SQLSecurityType::NONE)
+    {
         select_context->setQueryAccessInfo(parent_select_context->getQueryAccessInfoPtr());
+        /// An `INSERT` has no result to filter (a `DEFINER` or `NONE` view drops the caller's filter in `getSQLSecurityOverriddenContext`).
+        select_context->setSetting("additional_result_filter", Field{""});
+    }
     // Processing of blocks for MVs is done block by block, and there will
     // be no parallel reading after (plus it is not a costless operation)
     select_context->setSetting("parallelize_output_from_storages", Field{false});
