@@ -230,6 +230,12 @@ public:
         /// Most text is of code points that join no other, so a character ends without ICU. The code point after it is
         /// kept for the next call.
         const CodePoint current = pos == lookahead.begin ? lookahead : decode(pos);
+        /// A control is a character of its own, except CR LF.
+        if ((current.properties & BREAKS_BEFORE) && !(current.code_point == '\r' && current.end < size && data[current.end] == '\n'))
+        {
+            width = current.properties & WIDTH;
+            return current.end;
+        }
         if (current.properties & JOINS_NOTHING)
         {
             lookahead = current.end < size ? decode(current.end) : CodePoint{};
