@@ -164,9 +164,18 @@ SELECT 'convert a stored column to an array of other sizes';
 CREATE TABLE t14 (id UInt64, n Nested(a UInt64, c String), `n.x` String, `n.y` String) ENGINE = MergeTree ORDER BY id
 SETTINGS share_nested_offsets = 1, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, min_bytes_for_full_part_storage = 0;
 INSERT INTO t14 VALUES (0, [1, 2], ['p', 'q'], '[5, 6]', '[]'), (1, [3], ['r'], '[7]', '[]');
-ALTER TABLE t14 MODIFY COLUMN `n.x` Array(UInt64) SETTINGS mutations_sync = 2;
+-- The part keeps `n.x` and `n.y` as `String` while the table says `Array`: each one is converted alone by a killed
+-- `MODIFY COLUMN` that also drops the stored arrays, which are then added back with the part's data.
+SYSTEM STOP MERGES t14;
+ALTER TABLE t14 DROP COLUMN `n.a`, DROP COLUMN `n.c`, MODIFY COLUMN `n.x` Array(UInt64) SETTINGS alter_sync = 0;
+KILL MUTATION WHERE database = currentDatabase() AND table = 't14' SYNC FORMAT Null;
+ALTER TABLE t14 DROP COLUMN `n.x`, MODIFY COLUMN `n.y` Array(UInt64) SETTINGS alter_sync = 0;
+KILL MUTATION WHERE database = currentDatabase() AND table = 't14' SYNC FORMAT Null;
+ALTER TABLE t14 ADD COLUMN `n.a` Array(UInt64), ADD COLUMN `n.c` Array(String), ADD COLUMN `n.x` Array(UInt64);
+SYSTEM START MERGES t14;
+ALTER TABLE t14 MODIFY COLUMN `n.x` Array(UInt32) SETTINGS mutations_sync = 2;
 SELECT id, n.a, n.c, n.x FROM t14 ORDER BY id;
-ALTER TABLE t14 MODIFY COLUMN `n.y` Array(UInt64) SETTINGS mutations_sync = 2; -- { serverError UNFINISHED }
+ALTER TABLE t14 MODIFY COLUMN `n.y` Array(UInt32) SETTINGS mutations_sync = 2; -- { serverError UNFINISHED }
 SELECT position(latest_fail_reason, 'SIZES_OF_ARRAYS_DONT_MATCH') > 0 FROM system.mutations WHERE database = currentDatabase() AND table = 't14' AND NOT is_done;
 KILL MUTATION WHERE database = currentDatabase() AND table = 't14' SYNC FORMAT Null;
 SELECT id, n.a, n.c, n.x FROM t14 ORDER BY id;
@@ -186,7 +195,12 @@ SELECT 'convert a stored column of a compact part to an array of other sizes';
 CREATE TABLE t15 (id UInt64, n Nested(a UInt64, c String), `n.y` String) ENGINE = MergeTree ORDER BY id
 SETTINGS share_nested_offsets = 1, min_bytes_for_wide_part = '10G';
 INSERT INTO t15 VALUES (0, [1, 2], ['p', 'q'], '[]'), (1, [3], ['r'], '[]');
-ALTER TABLE t15 MODIFY COLUMN `n.y` Array(UInt64) SETTINGS mutations_sync = 2; -- { serverError UNFINISHED }
+SYSTEM STOP MERGES t15;
+ALTER TABLE t15 DROP COLUMN `n.a`, DROP COLUMN `n.c`, MODIFY COLUMN `n.y` Array(UInt64) SETTINGS alter_sync = 0;
+KILL MUTATION WHERE database = currentDatabase() AND table = 't15' SYNC FORMAT Null;
+ALTER TABLE t15 ADD COLUMN `n.a` Array(UInt64), ADD COLUMN `n.c` Array(String);
+SYSTEM START MERGES t15;
+ALTER TABLE t15 MODIFY COLUMN `n.y` Array(UInt32) SETTINGS mutations_sync = 2; -- { serverError UNFINISHED }
 SELECT position(latest_fail_reason, 'SIZES_OF_ARRAYS_DONT_MATCH') > 0 FROM system.mutations WHERE database = currentDatabase() AND table = 't15' AND NOT is_done;
 KILL MUTATION WHERE database = currentDatabase() AND table = 't15' SYNC FORMAT Null;
 ALTER TABLE t15 DELETE WHERE id = 1 SETTINGS mutations_sync = 2; -- { serverError UNFINISHED }
