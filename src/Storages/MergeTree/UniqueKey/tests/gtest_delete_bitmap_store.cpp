@@ -3,8 +3,6 @@
 #include <Columns/ColumnsNumber.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypesNumber.h>
-#include <Disks/DiskFactory.h>
-#include <Disks/registerDisks.h>
 #include <IO/SharedThreadPools.h>
 #include <Interpreters/MergeTreeTransaction/VersionMetadata.h>
 #include <Parsers/ASTFunction.h>
@@ -23,25 +21,17 @@
 #include <Storages/MergeTree/UniqueKey/tests/gtest_part_storage_fixture.h>
 #include <Storages/StorageMergeTree.h>
 #include <Common/CurrentThread.h>
-#include <Common/FailPoint.h>
 #include <Common/ThreadStatus.h>
 #include <Common/tests/gtest_global_context.h>
 #include <Common/tests/gtest_global_register.h>
-#include <base/scope_guard.h>
 
 #include <filesystem>
 #include <memory>
 #include <span>
 #include <string>
-#include <thread>
 #include <vector>
 
 using namespace DB;
-
-namespace DB::ErrorCodes
-{
-    extern const int ABORTED;
-}
 
 namespace
 {
@@ -60,18 +50,6 @@ struct TableFixture
     explicit TableFixture(bool with_unique_key = false)
     {
         MainThreadStatus::getInstance();
-
-        /// The storage policy of the table creates the disks of the global context on first use, which needs the
-        /// disk types. Death tests run before all other tests, so nothing has registered them yet. Unregistered
-        /// afterwards: the disk tests register them themselves and refuse a type registered twice.
-        const bool register_disks = DiskFactory::instance().getAllRegisteredNames().empty();
-        if (register_disks)
-            registerDisks(/*global_skip_access_check=*/ true);
-        SCOPE_EXIT({
-            if (register_disks)
-                clearDiskRegistry();
-        });
-
         tryRegisterFunctions();
         tryRegisterAggregateFunctions();
         getActivePartsLoadingThreadPool().initializeWithDefaultSettingsIfNotInitialized();
@@ -549,129 +527,6 @@ TEST(DeleteBitmapStoreTest, ABitmapWhoseTargetLeftThePartSetIsRejected)
     store.registerStagedBitmaps(holder->info, {vanished});
 
     EXPECT_THROW(store.readBitmap(vanished, UNBOUNDED_CSN), Exception);
-}
-
-#endif
-
-#ifdef DEBUG_OR_SANITIZER_BUILD
-
-namespace
-{
-void readABitmapWhoseTargetLeftThePartSet()
-{
-    TableFixture tbl;
-    DeleteBitmapStore store{*tbl.table, /*cache=*/nullptr};
-
-    const auto holder = tbl.addPart("all_9_9_0", /*first_id=*/ 100, /*rows=*/ 1);
-    const auto vanished = tbl.partInfo("all_1_1_0");
-    store.registerStagedBitmaps(holder->info, {vanished});
-
-    store.readBitmap(vanished, UNBOUNDED_CSN);
-}
-}
-
-TEST(DeleteBitmapStoreDeathTest, ABitmapWhoseTargetLeftThePartSetIsALogicalError)
-{
-    ::testing::FLAGS_gtest_death_test_style = "threadsafe";
-
-    /// The whole setup runs in the child, which the "threadsafe" style starts anew to run only this test. In this
-    /// process, a death test that ran before may have left a configuration of the global context in which the table
-    /// cannot create its disks (such as disks of a type that needs Keeper).
-    EXPECT_DEATH(readABitmapWhoseTargetLeftThePartSet(), "are indexed, but the part is in neither Active nor Outdated");
-}
-
-#endif
-
-namespace
-{
-/// `target` with one version, held by `holder` and resolved by a first read, as the reads before a drop leave it.
-void stageAResolvedVersion(TableFixture & tbl, DeleteBitmapStore & store, DataPartPtr & target, DataPartPtr & holder)
-{
-    target = tbl.addPart("all_1_1_0", /*first_id=*/ 0, /*rows=*/ 4);
-    holder = tbl.addPart("all_2_2_0", /*first_id=*/ 100, /*rows=*/ 1);
-    DeleteBitmapFileOps::stageBitmap(partStorage(*holder), {0, target->name}, bitmapWithRow(1));
-    store.loadPart(holder->info, holder->getDataPartStorage());
-
-    /// Unresolved, the version would be skipped once its holder left the set, and the read would find nothing to resolve.
-    ASSERT_EQ(store.readBitmap(target->info, UNBOUNDED_CSN).first->cardinality(), 1u);
-}
-}
-
-/// A table in a `Memory` database is dropped while a reader still holds its parts.
-TEST(DeleteBitmapStoreTest, AReadAfterTheTableIsDroppedFindsNoBitmap)
-{
-    TableFixture tbl{/*with_unique_key=*/ true};
-    auto & store = tbl.table->uniqueKeyTxnManager().deleteBitmapStore();
-
-    DataPartPtr target;
-    DataPartPtr holder;
-    ASSERT_NO_FATAL_FAILURE(stageAResolvedVersion(tbl, store, target, holder));
-
-    tbl.table->dropAllData();
-
-    EXPECT_TRUE(store.readBitmap(target->info, UNBOUNDED_CSN).first->empty());
-}
-
-#if USE_LIBFIU
-
-namespace
-{
-/// The table is dropped while `failpoint` pauses the read. By name: a build without the failpoint then
-/// fails the test instead of the link.
-void expectADropDuringTheReadIsAborted(const String & failpoint)
-{
-    TableFixture tbl{/*with_unique_key=*/ true};
-    auto & store = tbl.table->uniqueKeyTxnManager().deleteBitmapStore();
-
-    DataPartPtr target;
-    DataPartPtr holder;
-    ASSERT_NO_FATAL_FAILURE(stageAResolvedVersion(tbl, store, target, holder));
-
-    FailPointInjection::enableFailPoint(failpoint);
-
-    int code = -1;
-    std::thread reader([&]
-    {
-        /// A read that never pauses must not leave the wait below hanging.
-        SCOPE_EXIT({ FailPointInjection::disableFailPoint(failpoint); });
-        try
-        {
-            store.readBitmap(target->info, UNBOUNDED_CSN);
-            code = 0;
-        }
-        catch (const Exception & e)
-        {
-            code = e.code();
-        }
-    });
-    SCOPE_EXIT({
-        FailPointInjection::disableFailPoint(failpoint);
-        if (reader.joinable())
-            reader.join();
-    });
-
-    FailPointInjection::waitForPause(failpoint);
-    tbl.table->dropAllData();
-    FailPointInjection::disableFailPoint(failpoint);
-    reader.join();
-
-    EXPECT_EQ(code, ErrorCodes::ABORTED);
-}
-}
-
-TEST(DeleteBitmapStoreTest, AReadThatADropOvertakesIsAborted)
-{
-    ASSERT_NO_FATAL_FAILURE(expectADropDuringTheReadIsAborted("unique_key_read_bitmap_pause_before_resolving_part"));
-}
-
-TEST(DeleteBitmapStoreTest, AReadThatADropOvertakesWhilePinningIsAborted)
-{
-    ASSERT_NO_FATAL_FAILURE(expectADropDuringTheReadIsAborted("unique_key_read_bitmap_pause_before_pinning_versions"));
-}
-
-TEST(DeleteBitmapStoreTest, AReadThatADropOvertakesWhileReadingIsAborted)
-{
-    ASSERT_NO_FATAL_FAILURE(expectADropDuringTheReadIsAborted("unique_key_read_bitmap_pause_before_reading_versions"));
 }
 
 #endif

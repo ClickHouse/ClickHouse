@@ -6743,8 +6743,7 @@ void MergeTreeData::dropAllData()
 
         LOG_TRACE(log, "dropAllData: removing all data parts from memory.");
         data_parts_indexes.clear();
-        if (unique_key_txn_manager)
-            uniqueKeyTxnManager().deleteBitmapStore().dropAllParts(all_parts, lock);
+        dropUniqueKeyBitmaps(all_parts, lock);
 
         /// Invalidate every deferred columns-cache write and reclaim part
         /// generation tombstones left by the per-part cleanup above. This is
@@ -6773,8 +6772,7 @@ void MergeTreeData::dropAllData()
                 removed_parts.push_back(part);
             }
         }
-        if (unique_key_txn_manager)
-            uniqueKeyTxnManager().deleteBitmapStore().dropAllParts(all_parts, lock);
+        dropUniqueKeyBitmaps(all_parts, lock);
         writePartRemovalLog(removed_parts);
 
         throw;
