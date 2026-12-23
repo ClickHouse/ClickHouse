@@ -34,3 +34,8 @@
 1	2	5
 2	2	3
 2	4	3
+-- live rows with different nonzero masks
+1	1
+2	1
+3	2
+1	10

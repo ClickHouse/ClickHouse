@@ -90,8 +90,25 @@ SELECT k, id, v FROM t_set_key ORDER BY k, id;
 ALTER TABLE t_set_key UPDATE ts = ts + 1 WHERE 1;
 SELECT k, id, v FROM t_set_key ORDER BY k, id, v;
 
+SELECT '-- live rows with different nonzero masks';
+
+DROP TABLE IF EXISTS t_mask;
+CREATE TABLE t_mask (k UInt64, id UInt64, ts DateTime, v UInt64)
+ENGINE = MergeTree ORDER BY (k, id)
+TTL ts GROUP BY k SET v = avg(v);
+SYSTEM STOP TTL MERGES t_mask;
+
+INSERT INTO t_mask VALUES (1, 1, '2099-01-01 00:00:00', 0), (1, 2, '2099-01-01 00:00:00', 0), (1, 3, '2099-01-01 00:00:00', 30), (1, 4, '2099-01-01 00:00:00', 1000);
+DELETE FROM t_mask WHERE id = 4;
+ALTER TABLE t_mask UPDATE _row_exists = 2 WHERE id = 3;
+SELECT id, _row_exists FROM t_mask ORDER BY id;
+
+ALTER TABLE t_mask UPDATE ts = '2020-01-01 00:00:00' WHERE 1;
+SELECT k, v FROM t_mask ORDER BY k, v;
+
 DROP TABLE t_update;
 DROP TABLE t_materialize;
 DROP TABLE t_patch;
 DROP TABLE t_projection;
 DROP TABLE t_set_key;
+DROP TABLE t_mask;

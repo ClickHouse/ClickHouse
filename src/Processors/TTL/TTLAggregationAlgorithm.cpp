@@ -9,6 +9,8 @@
 
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 
+#include <Columns/ColumnsNumber.h>
+
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/NestedUtils.h>
 
@@ -393,6 +395,17 @@ void TTLAggregationAlgorithm::calculateAggregates(const MutableColumns & aggrega
         aggregate_chunk.emplace_back(std::move(chunk_column));
     }
 
+    /// A reader treats every nonzero `_row_exists` as an existing row, so the key is only whether it is nonzero.
+    if (header.has(RowExistsColumn::name))
+    {
+        auto & row_exists = aggregate_chunk[header.getPositionByName(RowExistsColumn::name)];
+        auto exists = ColumnUInt8::create(length);
+        auto & data = exists->getData();
+        for (size_t i = 0; i < length; ++i)
+            data[i] = row_exists->getBool(i);
+        row_exists = std::move(exists);
+    }
+
     for (const auto & [expression, names] : argument_expressions)
     {
         Block arguments;
@@ -471,8 +484,8 @@ void TTLAggregationAlgorithm::finalizeAggregates(MutableColumns & result_columns
             aggregated_blocks.push_back(std::move(aggregated_rows));
         }
 
-        /// One call aggregates one group, so it has at most a live and a deleted row. The live row is emitted first:
-        /// `restoreSortOrder` may then replace the sorting key columns of the deleted row, never of the live one.
+        /// One call aggregates one group, so it has at most a live and a deleted row. The live row is emitted first,
+        /// so `restoreSortOrder` never gives it the sorting key of the deleted one.
         for (const bool deleted : {false, true})
         {
             for (const auto & aggregated_rows : aggregated_blocks)
@@ -528,7 +541,7 @@ void TTLAggregationAlgorithm::restoreSortOrder(Block & block)
     Columns sort_key = calculateSortingKey(block);
 
     /// A `SET` of a sorting key column can give a row removed by a lightweight delete a key greater than a later live row.
-    /// Such a row is never the reference, so its values never reach a live row.
+    /// Such a row is the reference only when no block was emitted before and its own block has no live row.
     const IColumn * row_exists = nullptr;
     if (set_changes_sorting_key && block.has(RowExistsColumn::name))
         row_exists = block.getByName(RowExistsColumn::name).column.get();
