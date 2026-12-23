@@ -1,0 +1,40 @@
+<test>
+    <!-- GROUP BY over the external aggregation threshold, where the adaptive aggregator writes the hash tables of its
+         threads to disk. A write splits the groups of a table into partitions by the hash of the key and appends each
+         group, with the states of its aggregate functions, to the file of its partition. The thread goes on with an
+         empty table, and the merge reads the files partition by partition. The thresholds are far below the memory
+         that the queries need, so every thread writes its table many times. -->
+    <settings>
+        <max_bytes_ratio_before_external_group_by>0</max_bytes_ratio_before_external_group_by>
+    </settings>
+
+    <!-- The threshold is so low that a table goes to disk while its thread still learns which keys are frequent. Few
+         groups whose sets of distinct values grow large, many groups with a string or a set each, by a number and by a
+         string, and a key without an aggregate function. -->
+    <query>SELECT CounterID, uniqExact(UserID), uniqExact(URL) FROM hits_10m_single GROUP BY CounterID FORMAT Null SETTINGS max_bytes_before_external_group_by = 10000000</query>
+    <query>SELECT UserID, min(URL) FROM hits_10m_single GROUP BY UserID FORMAT Null SETTINGS max_bytes_before_external_group_by = 10000000</query>
+    <query>SELECT UserID, uniqExact(URL), count() FROM hits_10m_single GROUP BY UserID FORMAT Null SETTINGS max_bytes_before_external_group_by = 25000000</query>
+    <query>SELECT URL, uniqExact(UserID) FROM hits_10m_single GROUP BY URL FORMAT Null SETTINGS max_bytes_before_external_group_by = 25000000</query>
+    <query>SELECT URL FROM hits_10m_single GROUP BY URL FORMAT Null SETTINGS max_bytes_before_external_group_by = 10000000</query>
+
+    <!-- Most rows have no search phrase, so one group holds most of the data, the group of the empty string or that of
+         NULL. Each thread writes the large states of this group to a file of its own, and the merge reads them back on
+         several threads. -->
+    <query>SELECT SearchPhrase, uniqExact(UserID) FROM hits_10m_single GROUP BY SearchPhrase FORMAT Null SETTINGS max_bytes_before_external_group_by = 10000000</query>
+    <query>SELECT nullIf(SearchPhrase, '') AS k, uniqExact(UserID) FROM hits_10m_single GROUP BY k FORMAT Null SETTINGS max_bytes_before_external_group_by = 10000000</query>
+
+    <!-- Half of the rows belong to 1000 keys. A table freezes with these keys in it, and from then on only their arrays
+         grow in it, while the rows of all other keys are staged for the merge. -->
+    <query>SELECT if(number % 2 = 0, number % 1000, number) AS k, groupArray(number) FROM numbers_mt(20000000) GROUP BY k FORMAT Null SETTINGS max_bytes_before_external_group_by = 10000000</query>
+
+    <!-- The staged rows repeat their keys, which the first run finds out and the hash table statistics remember. The
+         threads of the later runs aggregate everything in their tables from the start, and these go to disk the same
+         way. -->
+    <query>SELECT ClientIP, min(URL), max(Title), count() FROM hits_10m_single GROUP BY ClientIP FORMAT Null SETTINGS max_bytes_before_external_group_by = 100000000</query>
+
+    <!-- The top 10 groups by a count, by a count next to another aggregate function, and by a number of distinct
+         values. The merge skips the partitions that cannot hold a group of the top, so it never reads their groups. -->
+    <query>SELECT URL, count() AS c FROM hits_10m_single GROUP BY URL ORDER BY c DESC LIMIT 10 FORMAT Null SETTINGS max_bytes_before_external_group_by = 10000000</query>
+    <query>SELECT UserID, min(URL), count() AS c FROM hits_10m_single GROUP BY UserID ORDER BY c DESC LIMIT 10 FORMAT Null SETTINGS max_bytes_before_external_group_by = 10000000</query>
+    <query>SELECT URL, uniqExact(UserID) AS u FROM hits_10m_single GROUP BY URL ORDER BY u DESC LIMIT 10 FORMAT Null SETTINGS max_bytes_before_external_group_by = 25000000</query>
+</test>
