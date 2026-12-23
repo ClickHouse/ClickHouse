@@ -1773,7 +1773,6 @@ class ScrambleSHA256Auth : public AuthenticationMethod
 {
     static constexpr int num_iterations = 4096;
 
-    /// The key of the salts shown for the names that have no salt of their own (`getMockSalt`).
     const String mock_salt_secret;
 
     /// Both SASL messages of the SCRAM exchange are sent with the `PasswordMessage` type byte.
@@ -1786,9 +1785,8 @@ class ScrambleSHA256Auth : public AuthenticationMethod
                     static_cast<Int32>(type));
     }
 
-    /// The salt of a name that has no SCRAM verifier this exchange can use. It is formatted as a salt generated for
-    /// `scram_sha256_password` (64 uppercase hex characters) and stays the same for the name, so that such a name cannot
-    /// be told from a user that has one.
+    /// The salt of a name without a SCRAM verifier this exchange can use: formatted as a generated `scram_sha256_password` salt
+    /// (64 uppercase hex) and stable per name, so that such a name cannot be told from a user that has one.
     String getMockSalt(const String & user_name) const
     {
 #if USE_SSL
@@ -1894,8 +1892,7 @@ class ScrambleSHA256Auth : public AuthenticationMethod
                 if (type != AuthenticationType::SCRAM_SHA256_PASSWORD && type != AuthenticationType::PLAINTEXT_PASSWORD)
                     continue;
 
-                /// PostgreSQL SCRAM cannot carry a second factor, so such a method can neither serve the exchange nor
-                /// match its proof. It can only make the configuration unsupported through the fail-close pass below.
+                /// PostgreSQL SCRAM cannot carry a second factor: such a method only counts in the fail-close pass below.
                 if (auth_method.getOneTimePassword())
                     continue;
 
@@ -1913,10 +1910,8 @@ class ScrambleSHA256Auth : public AuthenticationMethod
                     continue;
                 }
 
-                /// Several live verifiers are representable as long as they agree on the salt: the exchange sends a
-                /// single salt in `AuthenticationSASLContinue`, and the client proof derived from it is then checked
-                /// against every stored salted password of the user. Differing salts cannot be represented, because
-                /// only one of them can be sent on the wire.
+                /// Several live verifiers are representable only if they share the salt: `AuthenticationSASLContinue` sends
+                /// one salt, and the proof derived from it is checked against every stored salted password of the user.
                 if (live_scram_salt && *live_scram_salt != auth_method.getSalt())
                 {
                     several_live_scram_salts = true;
@@ -1958,14 +1953,9 @@ class ScrambleSHA256Auth : public AuthenticationMethod
             result.salt = getMockSalt(user_name);
         }
 
-        /// Second pass. `IAccessStorage::authenticateImpl` fails close for ambiguous credentials: when the same credential
-        /// is accepted by several methods, the session is limited to the intersection of their `GRANTS` and expires at the
-        /// earliest of their `VALID UNTIL`, even when that moment has already passed. That scan re-checks the credential
-        /// against the other methods, but a SCRAM client proof can only be checked against the methods for which
-        /// `Authentication::scramProofCanVerify` holds with the very salt sent in `AuthenticationSASLContinue`. A method that
-        /// could narrow the session but cannot be matched by the proof would silently drop out of the combination, so a
-        /// password shared with such a method would be accepted over PostgreSQL while the native protocol rejects it as
-        /// expired or grants it less. Refuse to run the exchange in that case instead of authenticating with weaker checks.
+        /// Second pass: `IAccessStorage::authenticateImpl` limits a password accepted by several methods to their common `GRANTS`
+        /// and earliest `VALID UNTIL`. A method that narrows the session but cannot be checked against the proof would drop out
+        /// of that combination (`Authentication::scramProofCannotEnforce`), so refuse the exchange instead.
         if (user && result.kind == ScramSaltKind::Live
             && std::ranges::any_of(user->authentication_methods, [&](const AuthenticationData & auth_method)
                 { return Authentication::scramProofCannotEnforce(auth_method, result.salt); }))
@@ -2089,8 +2079,7 @@ public:
             Authentication::computeScramServerFinalMessage(credentials, session.getUserAuthenticatedWith())));
     }
 
-    /// The exchange for a name that cannot log in with SCRAM, so that its messages are the same as for a user that can.
-    /// Never authenticates: the caller throws the reason why the login fails.
+    /// The exchange for a name that cannot log in with SCRAM, the same on the wire as for a user that can. Never authenticates.
     void mockExchange(const String & user_name, Messaging::MessageTransport & mt) const
     {
         exchange(getMockSalt(user_name), mt);
@@ -2107,8 +2096,7 @@ class AuthenticationManager
 private:
     LoggerPtr log = getLogger("AuthenticationManager");
     UnorderedMapWithMemoryTracking<AuthenticationType, std::shared_ptr<AuthenticationMethod>> type_to_method = {};
-    /// Every name that cannot log in without a password goes through a SCRAM exchange, so that the messages of the server
-    /// reveal neither whether the user exists nor how it authenticates.
+    /// Every name that cannot log in without a password gets a SCRAM exchange, so the replies reveal neither the user nor its method.
     std::shared_ptr<ScrambleSHA256Auth> scram_method;
 
 public:

@@ -145,9 +145,7 @@ namespace
             return salted_password;
 
 #if USE_LIBPQXX
-        /// A PostgreSQL client derives the proof from the password normalized with SASLprep when that succeeds
-        /// (libpq: `pg_fe_scram_init`), while the stored password is verbatim. `pg_saslprep` reads a zero-terminated
-        /// string, so a password with a NUL byte would be cut at it.
+        /// libpq derives the proof from the SASLprep form of the password (`pg_fe_scram_init`); `pg_saslprep` stops at a NUL.
         if (password.find('\0') == std::string_view::npos)
         {
             const String password_str(password);
@@ -166,23 +164,18 @@ namespace
         return std::nullopt;
     }
 
-    /// The salted password of `authentication_method` from which the client proof of `scram_sha256_credentials` was derived,
-    /// or nothing if the proof does not match the method.
+    /// The salted password the client proof was derived from, or nothing if the proof does not match `authentication_method`.
     std::optional<Digest> findScramSaltedPassword(
         const ScramSHA256Credentials & scram_sha256_credentials,
         const AuthenticationData & authentication_method)
     {
-        /// The SCRAM client proof is derived from the password alone, so it cannot carry or verify
-        /// a one-time password. Accepting it would let the client skip the second factor.
-        /// The PostgreSQL frontend never checks a SCRAM proof against such a method (see `getScramSalt`);
-        /// this check keeps the bypass closed for any other producer of SCRAM credentials.
+        /// A SCRAM client proof is derived from the password alone and cannot verify a one-time password: accepting it
+        /// would let the client skip the second factor.
         if (authentication_method.getOneTimePassword())
             return std::nullopt;
 
-        /// Only `scram_sha256_password` stores the salted password, and `plaintext_password` the password itself, which
-        /// the client proof can be verified against. Other methods (e.g. `ssh_key`) must not be checked against a SCRAM
-        /// client proof: their password hash is empty, and using it as an HMAC key would throw, aborting the whole
-        /// authentication instead of letting the next method of the user be tried.
+        /// Only these methods store what the proof can be checked against. For others (e.g. `ssh_key`) the hash is empty, and
+        /// using it as an HMAC key would throw and abort the authentication instead of trying the next method of the user.
         switch (authentication_method.getType())
         {
             case AuthenticationType::SCRAM_SHA256_PASSWORD:

@@ -39,9 +39,8 @@ namespace
 /// of every statement of its connection.
 std::atomic<Int32> last_connection_id = 0;
 
-/// The secret of the salts that the PostgreSQL protocol shows for names without a SCRAM verifier. It must stay the same
-/// across restarts and on every server that shares the users, because the salt of a real user does: a salt that changes
-/// would tell such a name from a user.
+/// The secret of the PostgreSQL mock salts. Like a real user's salt, it must survive restarts and be the same on every
+/// server that shares the users: a salt that changes would tell a name without a user from a user.
 String loadMockSaltSecret(IServer & server)
 {
     static constexpr size_t min_configured_size = 32;
@@ -75,8 +74,7 @@ String loadMockSaltSecret(IServer & server)
         if (!secret.empty() && secret.back() == '\n')
             secret.pop_back();
 
-        /// A new secret would change the salts of the names without a user while the salts of the users stay, so an existing
-        /// file is never replaced.
+        /// Never replace an existing file: a new secret would change the mock salts while the salts of the users stay.
         if (secret.size() != generated_size * 2 || !std::ranges::all_of(secret, isHexDigit))
             throw Exception(ErrorCodes::CORRUPTED_DATA,
                 "The file {} must contain the secret of the PostgreSQL protocol as {} hexadecimal characters. "

@@ -68,16 +68,11 @@ struct Authentication
     /// or a `scram_sha256_password` with this very salt, neither with a one-time password, which the proof cannot carry.
     static bool scramProofCanVerify(const AuthenticationData & authentication_method, const String & salt);
 
-    /** The same reasoning as `mysqlNative41CannotVerify` for a SCRAM-SHA-256 client proof derived with `salt`: a locally verified
-      * method that limits the session (`GRANTS`) or its lifetime (`VALID UNTIL`) takes part in the fail-close combination of
-      * `IAccessStorage::authenticateImpl` when it accepts the same password. If the proof cannot be checked against it, it would
-      * silently drop out of that combination, so a password shared with it would be accepted with the broader rights or the longer
-      * lifetime of another method.
-      */
+    /// Like `mysqlNative41CannotVerify` for a SCRAM-SHA-256 proof derived with `salt`: a locally verified method that narrows the
+    /// session (`GRANTS`, `VALID UNTIL`) but cannot be checked against the proof would drop out of the fail-close combination.
     static bool scramProofCannotEnforce(const AuthenticationData & authentication_method, const String & salt);
 
-    /// The SCRAM-SHA-256 server-final-message (`v=<ServerSignature>`) for `credentials`, which `authentication_method`
-    /// has accepted.
+    /// The SCRAM-SHA-256 server-final-message (`v=<ServerSignature>`) for `credentials` accepted by `authentication_method`.
     static String computeScramServerFinalMessage(const ScramSHA256Credentials & credentials, const AuthenticationData & authentication_method);
 
     /// Whether this authentication method accepts an empty password, judged by its password hash or by the absence of a password,
