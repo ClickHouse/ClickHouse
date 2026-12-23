@@ -1,0 +1,20 @@
+http://first.last@localhost									0	80
+http://first.last@localhost/path									0	80
+http://first.last@localhost:8080									0	80
+first.last@localhost									0	80
+//a.b@host									0	80
+http://a@b.c@localhost									0	80
+http://a.@localhost									0	80
+http://first@localhost									0	80
+http://localhost									0	80
+http://first.last@example.com	example.com	example.com	com	example	example.com	example.com	example	example.com	0	80
+http://paul@www.example.com:80/	www.example.com	example.com	com	example	example.com	example.com	example	example.com	80	80
+http://a@b@localhost.com	localhost.com	localhost.com	com	localhost	localhost.com	localhost.com	localhost	localhost.com	0	80
+http://first.last:secret@localhost									0	80
+http://first.last:secret@example.com									0	80
+http://paypal.com:80@evil.com/									0	80
+http://user@paypal.com:80@evil.com/									0	80
+http://user:secret@example.com									0	80
+http://example.com:8080/a@b	example.com	example.com	com	example	example.com	example.com	example	example.com	8080	8080
+http://example.com:8080?a@b	example.com	example.com	com	example	example.com	example.com	example	example.com	8080	8080
+http://example.com:8080#a@b	example.com	example.com	com	example	example.com	example.com	example	example.com	8080	8080

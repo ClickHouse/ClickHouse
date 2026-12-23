@@ -14,9 +14,45 @@ import { ExperimentalBadge } from "/snippets/ko/components/ExperimentalBadge/Exp
 
 이 설정은 [system.settings](/ko/reference/system-tables/settings)에서 확인할 수 있으며, [소스 코드](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp)를 기반으로 자동 생성됩니다.
 
-<div id="implicit_select">
-  ## implicit_select
-</div>
+## implicit_merge_of_aggregate_function_states {#implicit_merge_of_aggregate_function_states}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "새로운 설정: 집계 함수가 단일 인수로 전달된 동일한 집계 함수의 상태를 머지하므로 `sum(state)`는 `sumMerge(state)`와 같습니다. 이전에는 상태가 항상 일반 값으로 처리되었으며, `compatibility`를 26.12 미만으로 설정하면 이 동작이 복원됩니다."}]}]} />
+
+집계 함수가 동일한 집계 함수의 상태([`AggregateFunction`](/ko/reference/data-types/aggregatefunction) 타입의 값)를 단일 인수로 받아 호출되면, 해당 함수는 [`-Merge`](/ko/reference/functions/aggregate-functions/combinators#-merge) 조합자(Combinator)를 붙여 호출한 것처럼 상태를 머지합니다. 즉, `sum(state)`는 `sumMerge(state)`와 같습니다.
+
+이 동작은 다른 조합자와 함께 사용할 때도 적용됩니다. `sumIf(state, cond)`는 `sumMergeIf(state, cond)`와 같고, `sumState(state)`는 `sumMergeState(state)`와 같습니다. `-Tuple` 조합자를 사용하면 튜플의 모든 원소가 해당 함수의 상태일 때 상태가 머지됩니다. 예를 들어 `sumTuple((state1, state2))`는 `sumMergeTuple((state1, state2))`와 같습니다.
+
+`-Merge` 조합자와 마찬가지로 상태는 함수와 호환되어야 합니다. `quantile(0.9)(state)`는 `AggregateFunction(quantile(0.5), UInt64)` 타입의 상태를 머지하지만, `uniqCombined(12)(state)`는 `AggregateFunction(uniqCombined(17), String)` 타입의 상태에 대해 예외를 발생시킵니다.
+다른 집계 함수의 상태는 머지되지 않습니다. 이러한 상태는 이를 지원하는 함수에서 일반 값으로 처리되며, 그렇지 않으면 쿼리가 실패합니다.
+함수와 관계없이 상태를 머지하려면 집계 함수 [`merge`](/ko/reference/functions/aggregate-functions/merge)를 사용하십시오.
+
+이 설정은 윈도우 함수를 포함하여 쿼리 내의 모든 집계 함수 호출에 적용됩니다. `arrayReduce`, `initializeAggregation`처럼 집계 함수 이름을 인수로 받는 함수는 지정된 이름의 함수를 그대로 사용합니다. 상태를 머지하려면 이러한 함수에 `'sumMerge'` 또는 `'merge'`를 전달하십시오.
+또한 이 설정은 [프로젝션(projection)](/ko/reference/engines/table-engines/mergetree-family/mergetree#projections)의 쿼리에도 적용되지 않습니다. 파트에 이 쿼리의 결과가 저장되기 때문입니다. 프로젝션 쿼리에서는 `-Merge` 조합자를 사용하십시오. `sum(state)`가 포함된 쿼리는 `sumMerge(state)`가 포함된 프로젝션을 사용합니다.
+
+이 설정을 비활성화하면 26.12 이전 버전의 ClickHouse와 마찬가지로 상태가 항상 일반 값으로 처리됩니다.
+이 차이는 모든 타입의 값을 받는 함수에서 드러납니다. `AggregateFunction(count)` 타입의 상태에 대해 `count(state)`는 설정이 활성화된 경우 머지된 count를 반환하고, 비활성화된 경우 행 수를 반환합니다.
+
+**예시**
+
+```sql
+SELECT sum(s), uniq(u), quantileExact(0.9)(q)
+FROM
+(
+    SELECT sumState(number) AS s, uniqState(number % 7) AS u, quantileExactState(number) AS q
+    FROM numbers(100)
+    GROUP BY number % 10
+);
+```
+
+```text
+┌─sum(s)─┬─uniq(u)─┬─quantileExact(0.9)(q)─┐
+│   4950 │       7 │                    90 │
+└────────┴─────────┴───────────────────────┘
+```
+
+## implicit_select {#implicit_select}
 
 <SettingsInfoBlock type="Bool" default_value="0" />
 
@@ -26,9 +62,7 @@ import { ExperimentalBadge } from "/snippets/ko/components/ExperimentalBadge/Exp
 
 `clickhouse-local`에서는 기본적으로 활성화되어 있으며, 명시적으로 비활성화할 수 있습니다.
 
-<div id="implicit_table_at_top_level">
-  ## implicit_table_at_top_level
-</div>
+## implicit_table_at_top_level {#implicit_table_at_top_level}
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "25.5"},{"label": ""},{"label": "clickhouse-local에서 사용되는 새로운 설정"}]}]} />
 
@@ -44,9 +78,7 @@ UNION, INTERSECT, EXCEPT 체인에서 최상위 수준의 SELECT는 괄호로 �
 이 설정에는 테이블 이름을 지정할 수 있으며(이 경우 현재 데이터베이스에서 테이블을 확인함), 또는 &#39;database.table&#39; 형식의 정규화된 이름을 지정할 수 있습니다.
 데이터베이스 이름과 테이블 이름은 모두 따옴표 없이 작성해야 하며, 단순 식별자만 허용됩니다.
 
-<div id="implicit_transaction">
-  ## implicit_transaction
-</div>
+## implicit_transaction {#implicit_transaction}
 
 <ExperimentalBadge />
 

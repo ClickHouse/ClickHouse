@@ -4,30 +4,114 @@ sidebarTitle: '2026'
 title: 'クラウドの変更履歴 - 2026'
 description: '各 ClickHouse Cloud リリースの新機能について説明する ClickHouse Cloud の変更ログ'
 doc_type: 'changelog'
-keywords: ['変更ログ', 'リリースノート', '更新', '新機能', 'クラウドの変更']
+keywords: ['変更ログ', 'リリースノート', 'アップデート', '新機能', 'クラウドの変更']
 rss: true
 ---
 
-この ClickHouse Cloud の変更ログに加えて、[Cloud Compatibility](/ja/products/cloud/guides/cloud-compatibility) ページも参照してください。
+この ClickHouse Cloud の変更ログに加えて、[Cloud 互換性](/ja/products/cloud/guides/cloud-compatibility)ページも参照してください。
+
+<Update label="2026-12-07">
+  今週は、対象となる ClickHouse Cloud および BYOC デプロイメントでレプリカを考慮したルーティングの一般提供を開始したほか、ClickHouse Private と ClickHouse Government で Everpure FlashBlade をサポートしました。また、Postgres および MySQL の CDC ClickPipes がネイティブ JSON 型へのマッピングに対応しました。あわせて、ClickHouse で dbt を活用する新しいオンデマンドコースもご紹介します。
+
+  ## 新機能 {#2026-12-07-new-features}
+
+  ### レプリカを考慮したルーティングの一般提供を開始 {#replica-aware-routing-is-now-generally-available}
+
+  [レプリカを考慮したルーティング](/ja/products/cloud/features/infrastructure/replica-aware-routing)が、対象となる ClickHouse Cloud および BYOC デプロイメントで一般提供となりました。この機能は、HTTP/HTTPS またはネイティブプロトコル経由で、関連するリクエストを同じレプリカにルーティングします。これにより、セッション状態を維持し、レプリカローカルのキャッシュを再利用し、書き込み後の読み取り一貫性を確保できます。
+
+  ### ClickHouse Private と ClickHouse Government で Everpure FlashBlade をサポート {#everpure-flashblade-support-for-clickhouse-private-and-clickhouse-government}
+
+  Everpure FlashBlade が、MinIO AIStor に加えて、[ClickHouse Private](/ja/products/cloud/guides/infrastructure/deployment-options/clickhouse-private#supported-configurations) および [ClickHouse Government](/ja/products/cloud/guides/infrastructure/deployment-options/clickhouse-government#supported-configurations) のオブジェクトストアの選択肢として一般提供となりました。すでに FlashBlade を運用している組織は、別途ストレージプラットフォームを追加することなく、オンプレミスの ClickHouse デプロイメントで FlashBlade を利用できます。
+
+  ## ClickPipes {#2026-12-07-clickpipes}
+
+  ### Postgres および MySQL CDC ClickPipes でのネイティブ JSON マッピング {#native-json-mapping-for-postgres-and-mysql-cdc-clickpipes}
+
+  Postgres の `json` および `jsonb`、ならびに MySQL/MariaDB の `JSON` のソースカラムを、`String` ではなくネイティブな ClickHouse の `JSON` としてレプリケートできるようになりました。これにより、JSON 文字列から値を繰り返し抽出しなくても、型付きサブカラムを直接クエリできます。ネイティブ JSON マッピングは、ClickPipes UI、OpenAPI、または Terraform で新しいパイプを作成する際に有効化してください。既存のパイプには再作成が必要です。ClickHouse の `JSON` はトップレベルでオブジェクトを受け付けるため、スカラー値および配列値は `_value` 配下にラップされます。詳細は [Postgres](https://clickhouse.com/docs/integrations/clickpipes/postgres/faq#postgres-native-json) および [MySQL/MariaDB](https://clickhouse.com/docs/integrations/clickpipes/mysql/datatypes#native-json) のドキュメントを参照してください。
+
+  ## インテグレーション {#2026-12-07-integrations}
+
+  ### dbt Platform 上の ClickHouse がパブリックベータに {#clickhouse-on-dbt-platform-enters-public-beta}
+
+  dbt Platform におけるファーストパーティの ClickHouse サポートがパブリックベータとなりました。チームはアダプターを自ら管理することなく、ClickHouse Cloud に対して dbt の変換を構築・実行できます。このインテグレーションは新しい v2 アダプターと [ClickHouse ADBC ドライバー](https://clickhouse.com/blog/introducing-the-clickhouse-adbc-driver)をベースにしており、アカウントレベルのフィーチャーフラグを設定しなくても、dbt Platform で ClickHouse をアダプターとして選択できます。詳しくは [AWS re:Invent での発表](https://clickhouse.com/blog/aws-reinvent-2026)を参照してください。
+
+  ### 新しいオンデマンドコース: ClickHouse with dbt {#new-on-demand-course-clickhouse-with-dbt}
+
+  [ClickHouse with dbt](https://learn.clickhouse.com/clickhouse-with-dbt) オンデマンドコースでは、ClickHouse 上で多層構造の dbt プロジェクトを構築、テスト、ドキュメント化、デプロイする方法を学べます。メダリオンアーキテクチャ、マテリアライゼーション、インクリメンタル戦略、マテリアライズドビュー、データ品質テスト、スキーマ検証、デプロイメントなどのトピックを扱います。
+</Update>
+
+<Update label="2026-11-30">
+  今週は、ClickHouse から Power BI へのより高速な連携と、ClickHouse Agents の大幅な刷新をお届けします。Arrow Flight SQL 上に構築された新しい Power BI コネクタがパブリックプレビューとして利用可能になり、ClickHouse から Power BI に至るまでデータを列指向のまま扱えるようになりました。ClickHouse Agents には、ClickHouse ネイティブのインターフェイス、Cloud 製品間および組織間の切り替えの簡素化、エージェントからの質問へのインライン回答、並列で動作するエージェントの作業状況の可視化、日常的なチャット操作の快適性向上といった改善が加わりました。
+
+  ## インテグレーション {#2026-11-30-integrations}
+
+  ### Arrow Flight SQL ベースの Power BI コネクタ (パブリックプレビュー) {#power-bi-connector-on-arrow-flight-sql}
+
+  ADBC / Arrow Flight SQL 上に構築された新しい Power BI コネクタがパブリックプレビューとして利用可能になりました。従来の行ベースの ODBC 経路に代わるもので、大規模なインポートやリフレッシュをエンドツーエンドで列指向のまま処理できます。また、ゲートウェイが不要になり、生成される SQL をより細かく制御できるようになります。接続するには、事前に ClickHouse Cloud サービスで TLS ありの Arrow Flight SQL を有効にしておく必要があります。利用を開始するには、[ローンチブログ](https://clickhouse.com/blog/power-bi-arrow-flight-connector-public-preview)を参照してください。
+
+  ## コンソール / UI {#2026-11-30-console-ui}
+
+  ### ClickHouse Agents で Cloud 製品間・組織間の切り替えが容易に {#easier-switching-between-cloud-products-and-organizations-in-clickhouse-agents}
+
+  新しいアプリスイッチャーにより、ClickHouse Agents と ClickHouse Cloud のその他の機能がつながり、Agents と Databases の間を移動しても現在の組織が保持されるようになりました。組織の切り替えもよりスムーズかつ確実になりました。実行中のエージェントは開始時の組織に固定され、データベースのアクティビティにはより分かりやすいラベルが表示されます。
+
+  ## 新機能 {#2026-11-30-new-features}
+
+  ### 会話内でエージェントの質問に直接回答 {#answer-agent-questions-directly-in-the-conversation}
+
+  エージェントが確認を必要とする場合、その質問がチャット内にインラインで表示されるようになりました。選択肢カードまたは自由記述で回答できます。また、長時間実行されるエージェント作業中に、メッセージの停止、再開、軌道修正、キューへの追加をより確実に行えるようになりました。
+
+  ### 並列エージェントの作業を 1 か所で追跡 {#follow-parallel-agent-work-from-one-place}
+
+  サブエージェントの実行状況がリアルタイムでより分かりやすく表示されるようになり、各作業は個別にストリーミングされ、その会話も開きやすくなりました。新しい Session レールでは、現在のチャットのサブエージェントやその他のバックグラウンド作業を 1 つのビューにまとめて確認できます。
+
+  ## 改善 {#2026-11-30-improvements}
+
+  ### ClickHouse Agents の日常的なチャット操作がより快適に {#smoother-everyday-chat-experience-in-clickhouse-agents}
+
+  保存された下書きがより確実に復元されるようになり、Read Aloud のストリーミング開始も早くなりました。右から左に記述する言語のレイアウトがインターフェイスのより多くの箇所で正しく表示されるようになり、会話の読み込みと描画も効率化されました。
+</Update>
+
+<Update label="2026-11-23">
+  今週のリリースでは、本番環境のデータベースに対する保護機能の強化、セキュリティインシデント発生時の連絡体制の改善に加え、Claude の利用料金の新しい請求オプションが追加されました。
+
+  ## 新機能 {#2026-11-23-new-features}
+
+  ### Managed Postgres の削除保護 {#deletion-protection-for-managed-postgres}
+
+  [ClickHouse Managed Postgres](/ja/cloud/managed-postgres) サービスの **Settings** ページまたは OpenAPI から、削除保護を有効化できるようになりました。保護が有効な間は、コンソールまたは API からの削除リクエストが `409` で拒否されるため、本番環境のデータベースの誤削除を防止できます。削除保護はリードレプリカではまだ利用できません。
+
+  ## インテグレーション {#2026-11-23-integrations}
+
+  ### Anthropic の Claude Platform との請求の関連付け {#linked-billing-with-anthropics-claude-platform}
+
+  ClickHouse Cloud の組織は、**Organization settings → Claude organization** から Claude Platform の組織を関連付けられるようになりました。関連付けると、[ClickHouse Agents](/ja/agents/index) を含む対応 ClickHouse Cloud 製品全体での Claude の利用料金が Anthropic からその組織に直接請求され、既存の Anthropic のコミットメントから差し引かれます。関連付けは API キーを共有することなく Claude 上で承認できます。月間の支出上限を設定でき、上限は Claude Console からいつでも変更可能です。関連付けはどちら側からでも解除できます。関連付けられた組織では、Opus 5.5 や Haiku 5.5 など、ClickHouse のカタログにある Claude モデルを利用できます。このオプトイン機能は対象となるすべての組織で利用できます。詳細は [Claude Platform との請求の関連付け](/ja/products/cloud/features/ai-ml/linked-billing-claude-platform) を参照してください。
+
+  ## セキュリティ {#2026-11-23-security}
+
+  ### 組織のセキュリティ担当者の指定 {#designate-security-contacts-for-your-organization}
+
+  組織の管理者は、最大 3 名のセキュリティ担当者を指定できるようになりました。これにより、セキュリティインシデントの発生時に、ClickHouse が組織内の誰に連絡すべきかを正確に把握できます。この機能は一般提供されています。
+</Update>
 
 <Update label="2026-11-16">
-  今週の更新では、Cloud サービスとサポートセッションの保護機能が追加されたほか、より安全な認証情報管理がプレビューとして提供されます。また、ClickHouse オブザーバビリティと ClickHouse Managed Postgres も利用可能になりました。
+  今週の更新では、Cloud サービスとサポートセッション向けの保護機能が追加され、より安全な認証情報管理のプレビューが提供されます。また、ClickHouse オブザーバビリティと ClickHouse Managed Postgres も利用可能になりました。
 
   ### Cloud サービスの削除保護 {#deletion-protection-for-cloud-services}
 
-  サービスを誤って削除しないよう保護できるようになりました。削除保護が有効な間は、この設定がオフにされるまでサービスを削除できません。これにより、破壊的な操作の前に意図的な確認ステップが加わります。この設定は、すべての組織で Cloud コンソールおよび OpenAPI から利用できます。詳しくは[削除保護](/ja/products/cloud/guides/deletion-protection)を参照してください。
+  サービスを誤削除から保護できるようになりました。削除保護が有効な間は、この設定をオフにしない限りサービスを削除できません。これにより、破壊的な操作の前に意図的な確認ステップが加わります。この設定は、すべての組織でクラウドコンソールおよび OpenAPI から利用できます。詳しくは[削除保護](/ja/products/cloud/guides/deletion-protection)を参照してください。
 
   ### 監視ダッシュボードへのアクセス制限 {#restrict-access-to-monitoring-dashboards}
 
-  **View monitoring** 権限を Cloud コンソールのロールごとに設定できるようになりました。管理者がこの権限を無効にすると、そのロールが割り当てられたユーザーはコンソール内の監視ダッシュボードを閲覧できなくなります。デフォルトでは有効のままです。
+  **View monitoring** アクセス許可を、クラウドコンソールのロールごとに設定できるようになりました。管理者はこれを無効にすることで、そのロールが割り当てられたユーザーによるコンソール内の監視ダッシュボードの閲覧を禁止できます。デフォルトでは有効になっています。
 
-  ### サポートセッションにおけるクエリのマスキング {#query-masking-for-support-sessions}
+  ### サポートセッション向けのクエリマスキング {#query-masking-for-support-sessions}
 
-  サービスに対してクエリのマスキングをリクエストすることで、ClickHouse サポートが参照できるクエリテキストを制限できます。マスキングを有効にすると、サポート側では `system.query_log` に `[REDACTED]` と表示され、`system.text_log` 内の機密値もマスクされます。マスクされていないログにアクセスするには、調査ごとにお客様の明示的な承認が必要で、監査可能な専用のアカウントが使用されます。クエリのマスキングはデフォルトでオフになっており、ClickHouse `26.6.1-2397` 以降、`26.8.1-548` 以降、`26.10.2-15` 以降、および `26.11` で利用できます。サービスで有効化するには、サポートにお問い合わせください。
+  サービスに対してクエリマスキングをリクエストし、ClickHouse サポートが参照できるクエリテキストを制限できるようになりました。マスキングが有効な場合、サポート側では `system.query_log` に `[REDACTED]` と表示され、`system.text_log` 内の機密値はマスキングされます。マスキングされていないログにアクセスするには、調査ごとにお客様の明示的な承認が必要であり、監査可能な別のアカウントが使用されます。クエリマスキングはデフォルトでオフになっており、ClickHouse `26.6.1-2397` 以降、`26.8.1-548` 以降、`26.10.2-15` 以降、および `26.11` で利用できます。サービスで有効化するには、サポートにお問い合わせください。
 
   ### セキュアな名前付きコレクションがパブリックベータへ {#secure-named-collections-entering-public-beta}
 
-  セキュアな名前付きコレクションは、2026年11月に、すべての Cloud プロバイダーの fast-release チャネルで ClickHouse `26.10` とともにパブリックベータとして提供開始されます。S3 キーなどの認証情報を `CREATE NAMED COLLECTION` で一度だけ暗号化して保存しておけば、クエリに認証情報を直接記述せず、コレクション名で参照できます。詳しくは[名前付きコレクション](/ja/concepts/features/configuration/server-config/named-collections)を参照してください。
+  セキュアな名前付きコレクションは、2026年11月に、すべてのクラウドプロバイダーの fast-release チャネルで ClickHouse `26.10` とともにパブリックベータとして提供される予定です。S3 キーなどの認証情報を `CREATE NAMED COLLECTION` で一度暗号化して保存しておけば、クエリに認証情報を直接記述せず、コレクション名で参照できます。詳しくは[名前付きコレクション](/ja/concepts/features/configuration/server-config/named-collections)を参照してください。
 </Update>
 
 <Update label="Nov 11, 2026">
@@ -37,7 +121,7 @@ rss: true
   * **Observe:** [ClickHouse オブザーバビリティ](https://clickhouse.com/blog/announcing-clickhouse-observability)がパブリックベータとなりました。OpenTelemetry データをマネージドエンドポイントに送信し、ClickStack またはエージェントを使ってログ、メトリクス、トレースを調査できます。Observability Apps はプライベートプレビューとして提供され、ライブテレメトリを基に、プロンプトで作成できる共有可能なアプリケーションを実現します。
   * **Secure:** ClickHouse Security がプライベートプレビューとなりました。セキュリティデータの統合、マネージド検出、[RunReveal の技術](https://clickhouse.com/blog/announcing-clickhouse-platform-largest-expansion)を基盤とする AI 活用型の調査を組み合わせています。また、管理者はコンソール内の監視ダッシュボードへのアクセスをロールごとに設定できるようになりました。
   * **Connect:** [ClickPipes](/ja/integrations/clickpipes/mongodb) 向け MongoDB CDC コネクタが一般提供となり、並列スナップショット、構造化インジェスト、新しい監視メトリクスが追加されました。`remoteSecure` のプライベートプレビューサポートにより、同じ組織、リージョン、セル内のサービス同士が ClickHouse Cloud のプライベートネットワーク経由で相互にクエリを実行できます。承認済みドメインと新しい Previews ページにより、オンボーディングや対象機能の試用をセルフサービスで行えるようになりました。
-  * **Build with AI:** Langfuse AI Gateway がパブリックベータとなり、モデルの使用状況とコストをトレースできるようになりました。Langfuse にはバージョン管理されたエージェントスキルも追加されています。プロジェクトの API キーは、フルアクセス、閲覧者、インジェスト、スコアインジェストのいずれかの権限に制限できるようになりました。さらに Experiments では、候補実行のすべてのスコアをベースラインと比較し、改善点と劣化点を強調表示します。詳細は[プラットフォームの発表](https://clickhouse.com/blog/announcing-clickhouse-platform-largest-expansion)を参照してください。
+  * **Build with AI:** Langfuse AI Gateway がパブリックベータとなり、モデルの使用状況とコストをトレースできるようになりました。Langfuse にはバージョン管理されたエージェントスキルも追加されています。プロジェクトの API キーは、フルアクセス、閲覧者、インジェスト、スコアインジェストのいずれかのアクセス許可に制限できるようになりました。さらに Experiments では、候補実行のすべてのスコアをベースラインと比較し、改善点と劣化点を強調表示します。詳細は[プラットフォームの発表](https://clickhouse.com/blog/announcing-clickhouse-platform-largest-expansion)を参照してください。
 </Update>
 
 <Update label="2026年10月19日">
@@ -175,45 +259,29 @@ rss: true
 </Update>
 
 <Update label="Sep 22, 2026">
-  今週の更新では、ClickHouse Cloud のコンプライアンス対応範囲を新たな APAC リージョンへ拡大し、レプリカ対応ルーティングをパブリックベータとして追加、さらにメトリクス、コンピュート、dbt に関する新機能を導入しました。HIPAA および PCI 規制対応の cell が AWS ソウルおよびシドニーで利用可能になりました。対象のお客様は Prometheus 互換のメトリクスワークロードと On-Demand Compute を評価でき、ClickHouse は dbt Core v2 および dbt Platform から利用できます。
-
-  <a id="security" />
+  今週の更新では、ClickHouse Cloud のコンプライアンス対応範囲を新たな APAC リージョンへ拡大し、レプリカ対応ルーティングをパブリックベータとして追加、さらにメトリクス、コンピュート、dbt に関する新機能を導入しました。HIPAA および PCI 規制対応の セル が AWS ソウルおよびシドニーで利用可能になりました。対象のお客様は Prometheus 互換のメトリクスワークロードと On-Demand Compute を評価でき、ClickHouse は dbt Core v2 および dbt Platform から利用できます。
 
   ## セキュリティ {#security}
 
-  <a id="hipaa-and-pci-support-in-aws-seoul-and-sydney" />
-
   ### AWS ソウルおよびシドニーでの HIPAA および PCI サポート {#hipaa-and-pci-support-in-aws-seoul-and-sydney}
 
-  HIPAA および PCI 規制対応の cell が AWS ソウル (`ap-northeast-2`) および AWS シドニー (`ap-southeast-2`) リージョンで利用可能になりました。これらのリージョンでコンプライアンス準拠のワークロードを実行するには、サービス作成時に HIPAA または PCI を選択してください。詳細は[コンプライアンス概要](/ja/products/cloud/reference/security/compliance-overview#hipaa-since-2024)および[サポート対象リージョン](/ja/products/cloud/reference/supported-regions)を参照してください。
-
-  <a id="new-features" />
+  HIPAA および PCI 規制対応の セル が AWS ソウル (`ap-northeast-2`) および AWS シドニー (`ap-southeast-2`) リージョンで利用可能になりました。これらのリージョンでコンプライアンス準拠のワークロードを実行するには、サービス作成時に HIPAA または PCI を選択してください。詳細は[コンプライアンス概要](/ja/products/cloud/reference/security/compliance-overview#hipaa-since-2024)および[サポート対象リージョン](/ja/products/cloud/reference/supported-regions)を参照してください。
 
   ## 新機能 {#new-features}
-
-  <a id="replica-aware-routing-now-in-public-beta" />
 
   ### レプリカ対応ルーティングがパブリックベータに {#replica-aware-routing-now-in-public-beta}
 
   [レプリカ対応ルーティング](/ja/products/cloud/features/infrastructure/replica-aware-routing)が Enterprise のお客様向けにパブリックベータとして利用可能になり、ネイティブの ClickHouse Cloud および BYOC デプロイメントに対応しました。アカウントで有効化された後は、サービス設定から直接オンにできます。詳しくは[announcement](https://clickhouse.com/blog/replica-aware-routing-public-beta)を参照してください。
 
-  <a id="promql-support-in-private-preview" />
-
   ### PromQL サポートがプライベートプレビューに {#promql-support-in-private-preview}
 
-  Prometheus のメトリクスを `TimeSeries` テーブルエンジンに保存し、PromQL で ClickHouse サービスに対して直接クエリできるようになりました。トランスパイラやプロキシは不要なため、既存のコレクター、Grafana ダッシュボード、Prometheus ツールはそのまま動作し続けます。Prometheus remote-write v1 で書き込み、Prometheus HTTP API 経由で読み取るほか、`prometheusQuery` および `prometheusQueryRange` テーブル関数を使って SQL session から PromQL を実行することもできます。AWS、GCP、Azure 上の一部の ClickHouse Cloud および BYOC のお客様に、[プライベートプレビューの順番待ちリスト](https://clickhouse.com/cloud/promql-support-waitlist)経由で提供されます。[Prometheus インターフェイスのドキュメント](/ja/concepts/features/interfaces/prometheus)および[announcement](https://clickhouse.com/blog/introducing-promql)を参照してください。
-
-  <a id="on-demand-compute-now-in-private-preview" />
+  Prometheus のメトリクスを `TimeSeries` テーブルエンジンに保存し、PromQL で ClickHouse サービスに対して直接クエリできるようになりました。トランスパイラやプロキシは不要なため、既存のコレクター、Grafana ダッシュボード、Prometheus ツールはそのまま動作し続けます。Prometheus remote-write v1 で書き込み、Prometheus HTTP API 経由で読み取るほか、`prometheusQuery` および `prometheusQueryRange` テーブル関数を使って SQL session から PromQL を実行することもできます。AWS、GCP、Azure 上の一部の ClickHouse Cloud および BYOC のお客様に、[プライベートプレビューの順番待ちリスト](https://clickhouse.com/cloud/promql-support-waitlist)経由で提供されます。[Prometheus インターフェイスのドキュメント](/ja/concepts/features/connect-to-clickhouse/prometheus)および[announcement](https://clickhouse.com/blog/introducing-promql)を参照してください。
 
   ### On-Demand Compute がプライベートプレビューに {#on-demand-compute-now-in-private-preview}
 
   On-Demand Compute では、対象となるコンピュート負荷の高い `SELECT` クエリが、既存のサービスとエンドポイントを通じて追加の ClickHouse ワーカーを利用できます。リサイズや追加のプロビジョニングは不要です。オプトインはクエリ設定によりクエリ単位で行い、認証、プランニング、調整、結果の返却は引き続きサービスが担います。内部的には、オプティマイザと多段階クエリ実行を導入しています。頻度は高くないものの負荷の大きいアドホック読み取りや、大規模スキャン、`SharedMergeTree`、Apache Iceberg、Delta Lake データに対する結合や集計に適しています。[プライベートプレビューの順番待ちリスト](https://clickhouse.com/cloud/on-demand-compute-waitlist)経由で、一部のお客様にご利用いただけます。[On-Demand Compute のドキュメント](/ja/products/cloud/features/infrastructure/on-demand-compute)および[announcement](https://clickhouse.com/blog/on-demand-compute)を参照してください。
 
-  <a id="integrations" />
-
   ## インテグレーション {#integrations}
-
-  <a id="clickhouse-adapter-for-dbt-v2-and-clickhouse-in-dbt-platform" />
 
   ### dbt v2 向け ClickHouse アダプターと dbt Platform での ClickHouse {#clickhouse-adapter-for-dbt-v2-and-clickhouse-in-dbt-platform}
 

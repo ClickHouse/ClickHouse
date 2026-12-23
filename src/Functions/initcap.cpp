@@ -10,14 +10,14 @@ namespace
 struct InitcapImpl
 {
     static void vector(
-        const ColumnString::Chars & data,
-        const ColumnString::Offsets & offsets,
+        ColumnString::CharsView data,
+        ColumnString::OffsetsView offsets,
         ColumnString::Chars & res_data,
         ColumnString::Offsets & res_offsets,
         size_t input_rows_count)
     {
         res_data.resize(data.size());
-        res_offsets.assign(offsets);
+        res_offsets.assign(offsets.begin(), offsets.end());
 
         ColumnString::Offset prev_offset = 0;
         for (size_t i = 0; i < input_rows_count; ++i)
@@ -28,7 +28,7 @@ struct InitcapImpl
         }
     }
 
-    static void vectorFixed(const ColumnString::Chars & data, size_t n, ColumnString::Chars & res_data, size_t input_rows_count)
+    static void vectorFixed(ColumnString::CharsView data, size_t n, ColumnString::Chars & res_data, size_t input_rows_count)
     {
         res_data.resize(data.size());
 
