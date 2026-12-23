@@ -54,6 +54,8 @@ SELECT * FROM values('s String', ('🤦🏼‍♂️🤦🏼‍♂️'), ('abcd'
 SELECT * FROM values('s String', ('🤦🏼‍♂️🤦🏼‍♂️'), ('abcd'), ('❤️1️⃣')) FORMAT PrettyCompactMonoBlock SETTINGS output_format_pretty_max_value_width = 3, output_format_pretty_multiline_fields = 0;
 SELECT repeat('👨‍👩‍👧‍👦', 8) AS s, 1 AS x FORMAT PrettyCompactMonoBlock SETTINGS output_format_pretty_max_value_width = 10;
 SELECT repeat('👨‍👩‍👧‍👦', 8) AS s, 1 AS x FORMAT PrettyCompactMonoBlock SETTINGS output_format_pretty_max_value_width = 10, output_format_pretty_multiline_fields = 0;
+-- The same in a later line of a value with many lines: the lines are measured separately.
+SELECT concat('abcd\n', repeat('👨‍👩‍👧‍👦', 8)) AS s, 1 AS x FORMAT PrettyCompactMonoBlock SETTINGS output_format_pretty_max_value_width = 10;
 
 -- A long column name is cut in the middle between two characters.
 SELECT 1 AS `👍🏽👍🏽👍🏽👍🏽👍🏽👍🏽👍🏽👍🏽👍🏽👍🏽👍🏽👍🏽👍🏽👍🏽👍🏽👍🏽👍🏽👍🏽👍🏽👍🏽` FORMAT PrettyCompactMonoBlock;

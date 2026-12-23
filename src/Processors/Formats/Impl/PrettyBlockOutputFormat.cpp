@@ -260,12 +260,24 @@ void PrettyBlockOutputFormat::calculateWidths(
                 size_t max_byte_size = std::min<UInt64>(effective_value_width_limit, std::numeric_limits<size_t>::max() / 4) * 4;
                 if (serialized_value.size() > max_byte_size)
                 {
-                    /// An emoji sequence takes more than 4 bytes per column: keep the first character beyond the limit too.
-                    const auto * data = reinterpret_cast<const UInt8 *>(serialized_value.data());
-                    size_t keep = UTF8::computeBytesBeforeWidth(data, serialized_value.size(), prefix, effective_value_width_limit);
-                    if (keep < serialized_value.size())
-                        keep += UTF8::computeCharacterSize(data + keep, serialized_value.size() - keep);
-                    serialized_value.resize(std::max(max_byte_size, keep));
+                    /// An emoji sequence takes more than 4 bytes per column: keep the first character beyond the limit too,
+                    /// counting the columns of the line that the cut falls into, as each line is measured on its own.
+                    const char * begin = serialized_value.data();
+                    const char * end = begin + serialized_value.size();
+                    const char * line_begin = begin;
+                    const char * line_end = end;
+                    if (split_by_lines)
+                    {
+                        if (const char * last_nl = find_last_symbols_or_null<'\n'>(begin, begin + max_byte_size))
+                            line_begin = last_nl + 1;
+                        line_end = find_first_symbols<'\n'>(line_begin, end);
+                    }
+                    const auto * line = reinterpret_cast<const UInt8 *>(line_begin);
+                    const size_t line_size = line_end - line_begin;
+                    size_t keep = UTF8::computeBytesBeforeWidth(line, line_size, prefix, effective_value_width_limit);
+                    if (keep < line_size)
+                        keep += UTF8::computeCharacterSize(line + keep, line_size - keep);
+                    serialized_value.resize(std::max(max_byte_size, line_begin - begin + keep));
                 }
             }
 
