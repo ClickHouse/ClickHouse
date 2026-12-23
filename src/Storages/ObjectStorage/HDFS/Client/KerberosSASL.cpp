@@ -58,6 +58,11 @@ GSSAPIClient::GSSAPIClient(std::unique_ptr<Kerberos::GSSKerberosInitiator> conte
 
 GSSAPIClient::~GSSAPIClient() = default;
 
+bool GSSAPIClient::isServerAuthenticated() const
+{
+    return context->isComplete();
+}
+
 UInt32 getGSSAPIRequestFlags()
 {
     using namespace Kerberos;

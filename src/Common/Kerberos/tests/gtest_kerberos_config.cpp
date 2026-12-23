@@ -717,6 +717,7 @@ TEST(KerberosConfig, KDCs)
         "  kdc = udp/k5.a.com\n"
         "  kdc = https://proxy.a.com/KdcProxy\n"
         "  kdc = /var/run/kdc.sock\n"
+        "  kdc = k6.a.com # primary\n"
         "  admin_server = k1.a.com\n"
         " }\n"
         " B.COM = {\n"
@@ -731,6 +732,8 @@ TEST(KerberosConfig, KDCs)
         {"2001:db8::2", 750},
         {"k3.a.com", 88},
         {"k4.a.com", 89},
+        /// The text after a blank is ignored, as by MIT.
+        {"k6.a.com", 88},
     };
     EXPECT_EQ(config->getKDCs("A.COM"), expected);
     EXPECT_TRUE(config->getKDCs("B.COM").empty());
@@ -738,7 +741,7 @@ TEST(KerberosConfig, KDCs)
     /// The realm is case sensitive.
     EXPECT_TRUE(config->getKDCs("a.com").empty());
 
-    for (const char * bad : {"", "88", ":88", "host:", "host:0", "host:65536", "host:abc", "host:1:2", "fe80::1", "[::1", "[]", "[::1]x", "[::1]:", "a b"})
+    for (const char * bad : {"", "88", ":88", "host:", "host:0", "host:65536", "host:abc", "host:1:2", "fe80::1", "[::1", "[]", "[::1]x", "[::1]:", "host:88 # comment"})
     {
         String text = String("[realms]\n A.COM = {\n  kdc = \"") + bad + "\"\n }\n";
         expectKerberosError([&] { Config::parse(text)->getKDCs("A.COM"); }, "KDC address");

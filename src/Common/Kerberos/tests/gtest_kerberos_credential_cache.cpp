@@ -561,6 +561,15 @@ TEST(KerberosCredentialCache, FileStoreAndLoad)
         ++files;
     EXPECT_EQ(files, 1u);
 
+    /// A rewrite keeps the group read access of the old file, but never gives access to others.
+    for (const auto & [old_mode, new_mode] : {std::pair<mode_t, mode_t>{0640, 0640}, {0644, 0640}, {0604, 0600}, {0600, 0600}})
+    {
+        ASSERT_EQ(::chmod(path.c_str(), old_mode), 0);
+        storeCredentialCache(path, contents);
+        ASSERT_EQ(::stat(path.c_str(), &file_stat), 0);
+        EXPECT_EQ(file_stat.st_mode & 0777, new_mode) << old_mode;
+    }
+
     /// A file of MIT is read as well.
     writeFile(directory / "mit", fromHex(MIT_CACHE_V3_HEX), 0600);
     EXPECT_EQ(loadCredentialCache((directory / "mit").string())->credentials.size(), 5u);

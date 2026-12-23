@@ -492,12 +492,36 @@ bool storeToFile(const String & path, const CredentialCacheContents & contents, 
 
     String temporary_path = path + ".tmp." + getRandomASCIIString(16);
 
+    /// A rewrite keeps the group access of the existing file, as MIT did by writing into it. Other users get no access.
+    struct stat existing;
+    if (::fstat(locked_fd, &existing) != 0)
+        ErrnoException::throwFromPath(ErrorCodes::CANNOT_FSTAT, path, "Cannot stat the credential cache file {}", path);
+    const mode_t group_bits = existing.st_mode & S_IRGRP;
+
     /// Only a file this call created is removed on failure, never one that existed.
     bool created = false;
     try
     {
         WriteBufferFromFile out(temporary_path, 4096, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, /*throttler_=*/ {}, 0600);
         created = true;
+        if (group_bits)
+        {
+            struct stat temporary;
+            if (::fstat(out.getFD(), &temporary) != 0)
+                ErrnoException::throwFromPath(ErrorCodes::CANNOT_FSTAT, temporary_path, "Cannot stat the file {}", temporary_path);
+            /// The group bits are only given to the group of the existing file, never to another one.
+            if (temporary.st_gid == existing.st_gid || 0 == ::fchown(out.getFD(), static_cast<uid_t>(-1), existing.st_gid))
+            {
+                if (::fchmod(out.getFD(), S_IRUSR | S_IWUSR | group_bits) != 0)
+                    ErrnoException::throwFromPath(
+                        ErrorCodes::CANNOT_WRITE_TO_FILE_DESCRIPTOR, temporary_path, "Cannot set the mode of the file {}", temporary_path);
+            }
+            else
+            {
+                LOG_WARNING(getLogger("Kerberos"), "Cannot give the credential cache {} the group {} of the old file, it is only readable by its owner: {}",
+                    path, existing.st_gid, errnoToString(errno));
+            }
+        }
         out.write(data.data(), data.size());
         /// A rename of an unsynced file can leave an empty cache after a power loss.
         out.sync();

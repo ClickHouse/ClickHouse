@@ -38,6 +38,9 @@ public:
     /// Whether the exchange is finished: the server is authenticated and the security layer is selected.
     [[nodiscard]] bool isComplete() const { return complete; }
 
+    /// Whether the reply of the server was verified: the server accepted the ticket and is authenticated.
+    [[nodiscard]] bool isServerAuthenticated() const;
+
 private:
     std::unique_ptr<Kerberos::GSSKerberosInitiator> context;
     bool complete = false;

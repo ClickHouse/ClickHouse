@@ -872,7 +872,11 @@ Credential getServiceTicketUsingCache(
                     return credential.client == principal
                         && (credential.end_time <= now || isRejected(tickets, credential)
                             || std::any_of(moved_from_memory.begin(), moved_from_memory.end(),
-                                [&](const Credential & moved) { return moved.ticket == credential.ticket; }));
+                                [&](const Credential & moved)
+                                {
+                                    /// One ticket may be kept under two names (a referral alias), each moved on its own.
+                                    return moved.server == credential.server && moved.ticket == credential.ticket;
+                                }));
                 });
                 if (it->second.credentials.empty())
                     tickets.unstored.erase(it);

@@ -824,16 +824,21 @@ std::optional<HostAndPort> parseKDCEntry(std::string_view realm, std::string_vie
     }
     else
     {
-        size_t colon = spec.find(':');
-        std::string_view host = spec.substr(0, colon);
+        /// The host name ends at a blank or a colon. As in `k5_parse_host_string` of MIT, the text after a blank is ignored
+        /// (for example `kdc = host # comment`), but a port must be the rest of the value.
+        size_t end = spec.find_first_of(" \t:");
+        std::string_view host = spec.substr(0, end);
         if (host.empty() || std::all_of(host.begin(), host.end(), isDigit))
             throw Exception(ErrorCodes::KERBEROS_ERROR, "Invalid KDC address '{}' of realm {}: a host name is expected", entry, realm);
-        if (colon != std::string_view::npos && spec.find(':', colon + 1) != std::string_view::npos)
-            throw Exception(
-                ErrorCodes::KERBEROS_ERROR, "Invalid KDC address '{}' of realm {}: enclose an IPv6 address in square brackets", entry, realm);
         result.host = host;
-        if (colon != std::string_view::npos)
-            result.port = parsePort(spec.substr(colon + 1), entry);
+        if (end != std::string_view::npos && spec[end] == ':')
+        {
+            std::string_view port = spec.substr(end + 1);
+            if (port.contains(':'))
+                throw Exception(
+                    ErrorCodes::KERBEROS_ERROR, "Invalid KDC address '{}' of realm {}: enclose an IPv6 address in square brackets", entry, realm);
+            result.port = parsePort(port, entry);
+        }
     }
 
     if (result.host.find_first_of(" \t") != String::npos)

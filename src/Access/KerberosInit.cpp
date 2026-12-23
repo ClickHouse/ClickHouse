@@ -135,9 +135,16 @@ void kerberosInitImpl(const String & keytab_file, const String & principal_name,
             }
             current->removeExpired(now);
             auto issued = [](const Kerberos::Credential & credential) { return credential.start_time ? credential.start_time : credential.auth_time; };
-            const Kerberos::Credential * competing = Kerberos::findUsableTicketGrantingTicket(
-                *current, {}, Kerberos::currentTime().seconds, config->getClockSkew(), config->getPermittedEncryptionTypes());
-            if (!competing || issued(*competing) <= issued(*ticket_granting_ticket))
+            /// Every usable home TGT is compared, not only the selected one: a later one may end sooner.
+            const Kerberos::PrincipalName home_service = Kerberos::PrincipalName::ticketGrantingService(principal.realm, principal.realm);
+            const Int64 store_time = Kerberos::currentTime().seconds;
+            const bool has_later = std::ranges::any_of(current->credentials, [&](const Kerberos::Credential & credential)
+            {
+                return !credential.is_user_to_user && credential.client == principal && credential.server == home_service
+                    && issued(credential) > issued(*ticket_granting_ticket)
+                    && Kerberos::isCredentialUsable(credential, store_time, config->getClockSkew(), config->getPermittedEncryptionTypes());
+            });
+            if (!has_later)
                 current->addOrReplace(*ticket_granting_ticket);
             return true;
         });

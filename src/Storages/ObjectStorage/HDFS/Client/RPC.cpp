@@ -329,6 +329,7 @@ public:
 
     String evaluate(std::string_view challenge) override { return client.evaluate(challenge); }
     [[nodiscard]] bool isComplete() const override { return client.isComplete(); }
+    [[nodiscard]] bool isServerAuthenticated() const { return client.isServerAuthenticated(); }
 
 private:
     GSSAPIClient client;
@@ -389,17 +390,18 @@ class RPCClient::Connection
 {
 public:
     /// `refused_ticket`: the service ticket that the server refused before, which is not used again.
-    /// `presented_ticket` gets the service ticket that the Kerberos authentication presents, also if it then fails.
+    /// `rejected_ticket` gets the service ticket that the server rejected: it answered the ticket with an error before
+    /// the client authenticated the server. Errors of the later steps do not concern the ticket and do not set it.
     Connection(
         const Poco::Net::SocketAddress & address_,
         const RPCClient & client_,
         const String * refused_ticket = nullptr,
-        String * presented_ticket = nullptr)
+        String * rejected_ticket = nullptr)
         : address(address_)
         , client(client_)
     {
         open();
-        handshake(refused_ticket, presented_ticket);
+        handshake(refused_ticket, rejected_ticket);
         last_used = std::chrono::steady_clock::now();
     }
 
@@ -466,12 +468,12 @@ private:
     }
 
     /// The same order as in `Client.Connection.setupIOstreams` in Hadoop.
-    void handshake(const String * refused_ticket, String * presented_ticket)
+    void handshake(const String * refused_ticket, String * rejected_ticket)
     {
         if (client.credentials.use_kerberos || (client.token && !client.token->identifier.empty()))
         {
             sendConnectionHeader(AUTH_PROTOCOL_SASL);
-            const String method = authenticate(refused_ticket, presented_ticket);
+            const String method = authenticate(refused_ticket, rejected_ticket);
             if (method != "SIMPLE")
             {
                 /// With a token, the server takes the user from it.
@@ -529,13 +531,18 @@ private:
     /// Returns the method of the authentication: `TOKEN`, `KERBEROS`, or `SIMPLE` if the server allows it.
     /// The same as `SaslRpcClient.saslConnect` in Hadoop.
     /// The tickets are only used by Kerberos, which needs SSL.
-    String authenticate([[maybe_unused]] const String * refused_ticket, [[maybe_unused]] String * presented_ticket)
+    String authenticate([[maybe_unused]] const String * refused_ticket, [[maybe_unused]] String * rejected_ticket)
     {
         const bool has_token = client.token && !client.token->identifier.empty();
 
         sendSasl(SaslMessage{.state = SaslState::Negotiate, .token = {}, .auths = {}});
         std::unique_ptr<SaslMechanism> mechanism;
         String chosen_method;
+#if USE_SSL
+        /// The mechanism and the ticket of the Kerberos authentication, once the ticket is presented.
+        const GSSAPIMechanism * kerberos_mechanism = nullptr;
+        String presented_ticket;
+#endif
         /// A server that keeps talking without finishing is refused; `GSSAPI` and `DIGEST-MD5` need a few rounds.
         constexpr size_t max_rounds = 16;
         for (size_t round = 0;; ++round)
@@ -545,7 +552,14 @@ private:
                     client.getAddress(), max_rounds);
             Response response = receiveResponse();
             if (response.error)
+            {
+#if USE_SSL
+                /// The server rejected the ticket only if it fails before its reply authenticated it to the client.
+                if (kerberos_mechanism && !kerberos_mechanism->isServerAuthenticated() && rejected_ticket)
+                    *rejected_ticket = presented_ticket;
+#endif
                 throw RemoteException(response.exception_class, response.error_message, fmt::format("HDFS {} authentication", client.getAddress()));
+            }
             SaslMessage message;
             message.parse(response.body);
 
@@ -584,9 +598,9 @@ private:
 #if USE_SSL
                         auto context = createGSSAPIInitiator(chosen->protocol.value_or(""), chosen->server_id.value_or(""),
                             client.credentials, client.getExpectedServerPrincipal(address.host()), refused_ticket);
-                        if (presented_ticket)
-                            *presented_ticket = context->getTicket();
+                        presented_ticket = context->getTicket();
                         mechanism = std::make_unique<GSSAPIMechanism>(std::move(context));
+                        kerberos_mechanism = static_cast<const GSSAPIMechanism *>(mechanism.get());
 #else
                         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Kerberos authentication to HDFS is disabled, because ClickHouse was built without SSL");
 #endif
@@ -818,19 +832,19 @@ RPCClient::ConnectionPtr RPCClient::connect()
             continue;
         }
 
+        /// The service ticket that a server refused last, also at another address: it is not presented again.
+        String refused_ticket;
         for (const auto & address : addresses)
         {
-            /// The service ticket of the last attempt, if the server refused it.
-            String refused_ticket;
             for (size_t authentication_attempt = 0;; ++authentication_attempt)
             {
-                String presented_ticket;
+                String rejected_ticket;
                 try
                 {
                     /// A retry after a refused authentication does not use the ticket that was refused: the server may have
                     /// refused it after a change of its key. A ticket that a concurrent retry got meanwhile, or a new one,
                     /// is used instead.
-                    return std::make_unique<Connection>(address, *this, refused_ticket.empty() ? nullptr : &refused_ticket, &presented_ticket);
+                    return std::make_unique<Connection>(address, *this, refused_ticket.empty() ? nullptr : &refused_ticket, &rejected_ticket);
                 }
                 catch (const Exception & e)
                 {
@@ -841,8 +855,8 @@ RPCClient::ConnectionPtr RPCClient::connect()
                     if (authentication_error && credentials.use_kerberos && authentication_attempt < MAX_AUTHENTICATION_RETRIES)
                     {
                         LOG_DEBUG(log, "Authentication to HDFS {} failed, retrying: {}", getAddress(), e.message());
-                        if (!presented_ticket.empty())
-                            refused_ticket = std::move(presented_ticket);
+                        if (!rejected_ticket.empty())
+                            refused_ticket = std::move(rejected_ticket);
                         if (credentials.refresh_kerberos_ticket && !refreshed_ticket)
                         {
                             refreshed_ticket = true;

@@ -466,6 +466,14 @@ public:
         size_t empty_auths = 0;
         /// Connections served until one succeeds. A ticket the acceptor refuses gets a SASL error, as in Hadoop.
         size_t connections = 1;
+        /// How the first connection fails after the acceptor accepted the ticket.
+        enum class FailureAfterAcceptance : UInt8
+        {
+            None,
+            MalformedOffer,
+            RemoteError,
+        };
+        FailureAfterAcceptance failure_after_acceptance = FailureAfterAcceptance::None;
     };
 
     FakeNamenode(const TestKDC & kdc_, Options options_)
@@ -490,6 +498,7 @@ public:
 
     String error;
     size_t refused = 0;
+    size_t failed_after_acceptance = 0;
     String effective_user;
     String selection;
     String call_request;
@@ -498,6 +507,13 @@ private:
     static constexpr Int32 SASL_CALL_ID = -33;
 
     void run()
+    {
+        serveConnections();
+        /// Another connection is refused at once instead of waiting in the backlog until the read timeout of the client.
+        socket.close();
+    }
+
+    void serveConnections()
     {
         for (size_t connection_number = 0; connection_number < options.connections; ++connection_number)
         {
@@ -512,7 +528,7 @@ private:
                 connection.setReceiveTimeout(Poco::Timespan(30, 0));
                 /// A context that failed cannot be used again, each connection has its own.
                 acceptor = kdc.makeAcceptor();
-                serve(connection);
+                serve(connection, connection_number);
                 error.clear();
                 return;
             }
@@ -645,7 +661,7 @@ private:
         return result;
     }
 
-    void serve(Poco::Net::StreamSocket & connection)
+    void serve(Poco::Net::StreamSocket & connection, size_t connection_number)
     {
         if (receive(connection, 7) != String("hrpc\x09\x00\xDF", 7))
             throw std::runtime_error("unexpected connection header");
@@ -673,6 +689,15 @@ private:
         Sasl response = receiveSasl(connection);
         if (response.state != 4 || !response.token.empty())
             throw std::runtime_error("expected an empty RESPONSE");
+        if (0 == connection_number && options.failure_after_acceptance != Options::FailureAfterAcceptance::None)
+        {
+            ++failed_after_acceptance;
+            if (options.failure_after_acceptance == Options::FailureAfterAcceptance::MalformedOffer)
+                sendSasl(connection, 3, acceptor->wrap(String(2, '\x01'), false), false, options);
+            else
+                sendFatalError(connection, SASL_CALL_ID, "javax.security.sasl.SaslException", "Problem with callback handler");
+            throw std::runtime_error("failed after the acceptance");
+        }
         sendSasl(connection, 3, acceptor->wrap(offer(options.layers), false), false, options);
 
         response = receiveSasl(connection);
@@ -782,6 +807,24 @@ TEST(HDFSKerberosSASL, RPCRetriesDoNotReuseARefusedTicket)
     namenode.join();
     EXPECT_EQ(namenode.error, "");
     EXPECT_EQ(namenode.refused, 2);
+}
+
+TEST(HDFSKerberosSASL, RPCFailureAfterAcceptanceKeepsTheTicket)
+{
+    /// The cache has only the service ticket, no ticket granting ticket: a retry that did not present it again would fail.
+    /// A ticket that the server rejects is not presented again: see `RPCRetriesDoNotReuseARefusedTicket`.
+    for (const auto failure : {FakeNamenode::Options::FailureAfterAcceptance::MalformedOffer, FakeNamenode::Options::FailureAfterAcceptance::RemoteError})
+    {
+        TestKDC kdc;
+        KerberosEnvironment environment({kdc.issue()});
+        FakeNamenode namenode(kdc, {.protocol = "nn", .server_id = "localhost", .layers = 0x01, .connections = 2, .failure_after_acceptance = failure});
+        auto rpc = makeRPCClient(namenode.getPort(), environment.getCacheName(), "nn/localhost@TEST.REALM");
+        EXPECT_EQ(rpc.call("getServerDefaults", "ping", /* idempotent= */ false), "pong");
+        namenode.join();
+        EXPECT_EQ(namenode.error, "");
+        EXPECT_EQ(namenode.failed_after_acceptance, 1);
+        EXPECT_EQ(namenode.refused, 0);
+    }
 }
 
 #endif
