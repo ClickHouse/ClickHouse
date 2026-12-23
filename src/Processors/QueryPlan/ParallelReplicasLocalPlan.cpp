@@ -424,13 +424,6 @@ QueryPlanPtr createRemotePlanFragmentForParallelReplicas(
     if (contextAllowsBlocksMarshalling(*context))
         plan_fragment->addStep(std::make_unique<BlocksMarshallingStep>(plan_fragment->getCurrentHeader()));
 
-    /// Serialize the fragment now, while a referenced `FutureSetFromSubquery` (e.g. `WHERE x IN (SELECT ...)`)
-    /// still holds its query plan. This runs during `applyParallelReplicas`, before `addStepsToBuildSets`
-    /// moves that plan out (`QueryPlan::optimize`), so the shipped fragment captures the subquery plan; at
-    /// execution `Connection::sendQueryPlan` reuses these cached bytes. Mirrors the eager `ensureSerialized`
-    /// on the query-tree-based path in `ClusterProxy::executeQueryWithParallelReplicas`.
-    plan_fragment->ensureSerialized();
-
     /// The limits of all reads split across replicas, checked against the progress the remote replicas report.
     /// Not of a JOIN's broadcast side: without parallel replicas it is read first, so its limits miss the other side.
     auto storage_limits = std::make_shared<StorageLimitsList>();

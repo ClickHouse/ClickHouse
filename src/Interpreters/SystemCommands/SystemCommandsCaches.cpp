@@ -22,6 +22,7 @@
 #include <Storages/ObjectStorage/GCS/Configuration.h>
 #include <Storages/ObjectStorage/HDFS/Configuration.h>
 #include <Storages/ObjectStorage/S3/Configuration.h>
+#include <Storages/ObjectStorage/SFTP/Configuration.h>
 #include <Storages/ObjectStorage/StorageObjectStorage.h>
 #include <Storages/StorageFile.h>
 #include <Storages/StorageProxy.h>
@@ -264,6 +265,18 @@ void registerSystemCommandsCaches(SystemCommandFactory & factory)
     factory.registerCommand(Type::CLEAR_PARQUET_METADATA_CACHE, globalAccessOnCluster(AccessType::SYSTEM_DROP_PARQUET_METADATA_CACHE), [](ASTSystemQuery &, SystemCommandContext &) -> BlockIO
     {
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "The server was compiled without the support for Parquet");
+    });
+#endif
+
+#if USE_VORTEX
+    factory.registerSimpleCommand(Type::CLEAR_VORTEX_METADATA_CACHE, AccessType::SYSTEM_DROP_VORTEX_METADATA_CACHE, [](ASTSystemQuery &, SystemCommandContext & context)
+    {
+        context.system_context->clearVortexMetadataCache();
+    });
+#else
+    factory.registerCommand(Type::CLEAR_VORTEX_METADATA_CACHE, globalAccessOnCluster(AccessType::SYSTEM_DROP_VORTEX_METADATA_CACHE), [](ASTSystemQuery &, SystemCommandContext &) -> BlockIO
+    {
+        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "The server was compiled without the support for Vortex");
     });
 #endif
 
@@ -551,7 +564,7 @@ void registerSystemCommandsCaches(SystemCommandFactory & factory)
     {
         std::unordered_set<String> caches_to_drop;
         if (query.schema_cache_storage.empty())
-            caches_to_drop = {"FILE", "S3", "HDFS", "URL", "AZURE", "GCS"};
+            caches_to_drop = {"FILE", "S3", "HDFS", "URL", "AZURE", "GCS", "SFTP"};
         else
             caches_to_drop = {query.schema_cache_storage};
 
@@ -574,6 +587,10 @@ void registerSystemCommandsCaches(SystemCommandFactory & factory)
 #if USE_AWS_S3 && USE_GOOGLE_CLOUD
         if (caches_to_drop.contains("GCS"))
             StorageObjectStorage::getSchemaCache(context.getContext(), StorageGCSConfiguration::type_name).clear();
+#endif
+#if USE_SSH
+        if (caches_to_drop.contains("SFTP"))
+            StorageObjectStorage::getSchemaCache(context.getContext(), StorageSFTPConfiguration::type_name).clear();
 #endif
     });
 
