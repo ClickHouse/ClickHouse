@@ -42,10 +42,11 @@ namespace
 class CollectSourceColumnsVisitor : public InDepthQueryTreeVisitorWithContext<CollectSourceColumnsVisitor>
 {
 public:
-    explicit CollectSourceColumnsVisitor(PlannerContextPtr & planner_context_, bool keep_alias_columns_ = true)
+    explicit CollectSourceColumnsVisitor(PlannerContextPtr & planner_context_, bool keep_alias_columns_ = true, bool select_added_columns_ = true)
         : InDepthQueryTreeVisitorWithContext(planner_context_->getQueryContext())
         , planner_context(planner_context_)
         , keep_alias_columns(keep_alias_columns_)
+        , select_added_columns(select_added_columns_)
     {
     }
 
@@ -108,11 +109,9 @@ public:
             bool column_already_exists = table_expression_data.hasColumn(column_node->getColumnName());
             if (!column_already_exists)
             {
-                CollectSourceColumnsVisitor visitor_for_alias_column(planner_context);
+                CollectSourceColumnsVisitor visitor_for_alias_column(planner_context, keep_alias_columns, /*select_added_columns=*/ false);
                 /// While we are processing expression of ALIAS columns we should not add source columns to selected.
                 /// See also comment for `select_added_columns`
-                visitor_for_alias_column.select_added_columns = false;
-                visitor_for_alias_column.keep_alias_columns = keep_alias_columns;
                 visitor_for_alias_column.visit(column_node->getExpression());
 
                 if (!keep_alias_columns)
@@ -156,7 +155,7 @@ public:
                 alias_column_actions_dag.getOutputs() = std::move(outputs);
                 table_expression_data.addAliasColumn(column_node->getColumn(), column_identifier, std::move(alias_column_actions_dag), select_added_columns);
             }
-            else
+            else if (select_added_columns)
                 table_expression_data.markSelectedColumn(column_node->getColumn().name);
 
             return;
@@ -310,17 +309,15 @@ public:
             return;
 
         auto column_source = column_node->getColumnSourceOrNull();
-
-        /// Lambda bodies are visited too, so that a column captured by a lambda (e.g. a correlated column of
-        /// the outer query) is checked like any other column; the lambda's own arguments are not table columns.
-        if (column_source && column_source->getNodeType() == QueryTreeNodeType::LAMBDA_ARGS)
-            return;
-
         if (!column_source)
             throw Exception(ErrorCodes::ILLEGAL_PREWHERE,
                 "Invalid column {} in PREWHERE. In query {}",
                 column_node->formatASTForErrorMessage(),
                 query_node->formatASTForErrorMessage());
+
+        /// A lambda parameter is bound by the lambda, not read from a table expression.
+        if (column_source->getNodeType() == QueryTreeNodeType::LAMBDA_ARGS)
+            return;
 
         auto * table_column_source = column_source->as<TableNode>();
         auto * table_function_column_source = column_source->as<TableFunctionNode>();
@@ -538,9 +535,9 @@ void collectTableExpressionData(QueryTreeNodePtr & query_node, PlannerContextPtr
     }
 }
 
-void collectSourceColumns(QueryTreeNodePtr & expression_node, PlannerContextPtr & planner_context, bool keep_alias_columns)
+void collectSourceColumns(QueryTreeNodePtr & expression_node, PlannerContextPtr & planner_context, bool keep_alias_columns, bool select_added_columns)
 {
-    CollectSourceColumnsVisitor collect_source_columns_visitor(planner_context, keep_alias_columns);
+    CollectSourceColumnsVisitor collect_source_columns_visitor(planner_context, keep_alias_columns, select_added_columns);
     collect_source_columns_visitor.visit(expression_node);
 }
 

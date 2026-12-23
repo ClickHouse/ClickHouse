@@ -1272,7 +1272,7 @@ QueryAnalyzer::MaxOrdinaryExpressionsResult QueryAnalyzer::recursivelyCollectMax
 
     // We don't need to have GROUPING under GROUP BY ALL, so we treat GROUPING
     // as an aggregate function for GROUP BY ALL expansion
-    if (function->isAggregationCall() || function->isWindowCall() || Poco::icompare(function->getFunctionName(), "grouping") == 0)
+    if (function->isAggregationCall() || function->isWindowCall() || Poco::icompare(function->getFunctionName(), "grouping") == 0 || tryGetStreamColumnOfFunctionNode(node))
         return {true, {}, 0};
 
     UInt64 pushed_children = 0;
@@ -2504,8 +2504,9 @@ void QueryAnalyzer::updateMatchedColumnsFromJoinUsing(
 
                 matched_column_node->as<ColumnNode &>().setColumnType(using_column_type);
                 correctColumnExpressionType(matched_column_node->as<ColumnNode &>(), scope.context);
+                /// The PREWHERE rollback reads the query scope's map, while a lambda body resolves in a child scope.
                 if (!matched_column_node->isEqual(*join_using_column_nodes.at(0)))
-                    scope.join_columns_with_changed_types[matched_column_node] = join_using_column_nodes.at(0);
+                    nearest_query_scope->join_columns_with_changed_types[matched_column_node] = join_using_column_nodes.at(0);
             }
         }
     }
@@ -2951,7 +2952,8 @@ QueryAnalyzer::QueryTreeNodesWithNames QueryAnalyzer::resolveUnqualifiedMatcher(
               *
               * Example: SELECT id FROM test_table_1 AS t1 INNER JOIN test_table_2 AS t2 USING (id);
               */
-            if (scope.allow_resolve_from_using && !table_expression_in_resolve_process && join_node->isUsingJoinExpression())
+            /// A lambda body resolves in a child scope that does not inherit the flag, so read it from the query scope.
+            if (nearest_query_scope->allow_resolve_from_using && !table_expression_in_resolve_process && join_node->isUsingJoinExpression())
             {
                 auto & join_using_list = join_node->getJoinExpression()->as<ListNode &>();
 
@@ -2995,39 +2997,9 @@ QueryAnalyzer::QueryTreeNodesWithNames QueryAnalyzer::resolveUnqualifiedMatcher(
                         is_column_from_parent_scope(join_using_column_nodes.at(1)))
                         continue;
 
-                    /// `PREWHERE` is evaluated by reading a single table before the join, so there the `USING` column is
-                    /// the column of the left table expression with its own storage type, as for an identifier. A matcher
-                    /// reaches this point in `PREWHERE` only from inside a lambda, because `PREWHERE` itself is resolved with
-                    /// `allow_resolve_from_using` disabled. The column is taken from the columns already matched in the left
-                    /// table expression rather than from the arguments of the `USING` column: for a nested join, the first
-                    /// argument is the already resolved key of the inner join, which is the column of its right table for
-                    /// an inner `RIGHT JOIN`, and has the type of the inner `USING` key. The columns matched in the left table
-                    /// expression are resolved by this same rule, so the key is the column of the leftmost table that has it,
-                    /// and they keep the storage types, because the type of the `USING` key is not applied to them.
-                    /// The same applies when the right side of a `SEMI`/`ANTI` join is hidden. When the left side is hidden,
-                    /// the key is the column of the right table, as `createProjectionForUsing` returns it.
-                    /// The conversion to the common `USING` type is not applied: the `PREWHERE` rollback of the changed types
-                    /// does not descend into a lambda.
-                    auto preserved_side = semi_anti_star_checker.preservedSideOrNone();
-                    QueryTreeNodePtr matched_column_node;
-                    if (scope.in_prewhere && preserved_side != JoinTableSide::Right)
-                    {
-                        auto left_column_it = std::ranges::find_if(left_table_expression_columns,
-                            [&](const auto & left_column_with_name) { return left_column_with_name.second == join_using_column_name; });
-                        if (left_column_it != left_table_expression_columns.end())
-                        {
-                            matched_column_node = left_column_it->first->clone();
-                        }
-                    }
-
-                    /// The left table expression has no such column when the `USING` key is resolved from an alias of the
-                    /// projection (`analyzer_compatibility_join_using_top_level_identifier`).
-                    if (!matched_column_node)
-                    {
-                        /// `join_use_nulls` and the PREWHERE rollback map `join_columns_with_changed_types` live on the query scope.
-                        matched_column_node = createProjectionForUsing(
-                            join_using_column_node, join_node->getKind(), *nearest_query_scope, preserved_side);
-                    }
+                    /// `join_use_nulls` and the PREWHERE rollback map `join_columns_with_changed_types` live on the query scope.
+                    QueryTreeNodePtr matched_column_node = createProjectionForUsing(
+                        join_using_column_node, join_node->getKind(), *nearest_query_scope, semi_anti_star_checker.preservedSideOrNone());
                     matched_column_node->setAlias(join_using_column_name);
 
                     table_expression_column_names_to_skip.insert(join_using_column_name);
@@ -3099,11 +3071,7 @@ QueryAnalyzer::QueryTreeNodesWithNames QueryAnalyzer::resolveUnqualifiedMatcher(
             table_expression_columns,
             scope);
 
-        /// In a lambda in `PREWHERE` the columns of a table keep their storage types, see the handling of the `USING`
-        /// columns above. A matcher directly in `PREWHERE` is resolved with `allow_resolve_from_using` disabled, so it
-        /// keeps the columns of both tables, and their types are widened here and rolled back after `PREWHERE` is resolved.
-        if (!scope.in_prewhere || !scope.allow_resolve_from_using)
-            updateMatchedColumnsFromJoinUsing(matched_column_nodes_with_names, /*is_qualified_matcher=*/ false, {}, scope);
+        updateMatchedColumnsFromJoinUsing(matched_column_nodes_with_names, /*is_qualified_matcher=*/ false, {}, scope);
 
         table_expressions_column_nodes_with_names_stack.push_back(std::move(matched_column_nodes_with_names));
     }
@@ -7930,11 +7898,12 @@ void QueryAnalyzer::inlineViewSubqueryIfNeeded(QueryTreeNodePtr & join_tree_node
     /// Use getAll() rather than getOrdinary(): a view can expose ALIAS (and MATERIALIZED) columns,
     /// which the planner's per-column SELECT check treats as separate privileges, so they must be
     /// covered here too - otherwise a caller lacking SELECT on an ALIAS column would still inline.
+    const auto & columns = storage_snapshot->metadata->getColumns();
     if (!scope.context->getAccess()->isGranted(
             AccessType::SELECT,
             storage_id.getDatabaseName(),
             storage_id.getTableName(),
-            storage_snapshot->metadata->getColumns().getAll().getNames()))
+            columns.getColumnNamesForSelectAccessCheck(columns.getAll().getNames(), scope.context, storage_id)))
         return;
 
     auto view_context = StorageView::getViewSubqueryContext(scope.context, storage_snapshot);
@@ -8791,15 +8760,11 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
 
         bool allow_resolve_from_using = scope.allow_resolve_from_using;
         scope.allow_resolve_from_using = false;
-        bool in_prewhere = scope.in_prewhere;
-        scope.in_prewhere = true;
-        /// PREWHERE columns keep their pre-join types: the rollback below cannot descend into a
-        /// lambda body, so promoting here would leave types the storage cannot supply.
+        /// PREWHERE columns keep their pre-join types, so they are not promoted to Nullable here.
         bool join_use_nulls = scope.join_use_nulls;
         scope.join_use_nulls = false;
         resolveExpressionNode(prewhere_node, scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/);
         scope.join_use_nulls = join_use_nulls;
-        scope.in_prewhere = in_prewhere;
         scope.allow_resolve_from_using = allow_resolve_from_using;
 
         /** Expressions in PREWHERE with JOIN should not change their type.
