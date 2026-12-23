@@ -119,7 +119,7 @@ void GSSAcceptorContext::reset()
     }
     else
     {
-        keytab_name = Kerberos::resolveDefaultKeytabName(config->getDefaultKeytabName());
+        keytab_name = Kerberos::resolveDefaultKeytabName(*config);
     }
 
     if (!params.principal.empty() && !params.realm.empty())

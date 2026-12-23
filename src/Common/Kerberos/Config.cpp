@@ -957,8 +957,14 @@ std::shared_ptr<const Config> Config::load()
 {
     VectorWithMemoryTracking<String> paths;
     const char * environment = clickhouseGetEnv("KRB5_CONFIG");
-    /// The list of the bundled MIT build.
-    std::string_view list = environment ? environment : "/etc/krb5.conf:/usr/local/etc/krb5.conf";
+    /// The list of the bundled MIT build (on macOS without `~/Library/Preferences/edu.mit.Kerberos`). A set variable
+    /// replaces the list.
+#if defined(OS_DARWIN)
+    constexpr std::string_view default_list = "/Library/Preferences/edu.mit.Kerberos:/etc/krb5.conf:/usr/local/etc/krb5.conf";
+#else
+    constexpr std::string_view default_list = "/etc/krb5.conf:/usr/local/etc/krb5.conf";
+#endif
+    std::string_view list = environment ? environment : default_list;
     while (true)
     {
         size_t colon = list.find(':');

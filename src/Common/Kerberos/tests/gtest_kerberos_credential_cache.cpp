@@ -5,9 +5,11 @@
 #include <Common/Exception.h>
 
 #include <gtest/gtest.h>
+#include <Common/tests/gtest_unset_environment_variable.h>
 
 #include <cstdlib>
 #include <filesystem>
+#include <functional>
 #include <fstream>
 #include <future>
 #include <latch>
@@ -29,7 +31,7 @@ using namespace DB::Kerberos;
 namespace
 {
 
-/// Files of MIT `kinit` (the version 4 one has a configuration entry `fast_avail`, which must be skipped).
+/// Files of MIT `kinit` (the version 4 one has a configuration entry `fast_avail`, which is not a credential).
 constexpr std::string_view MIT_CACHE_V4_HEX =
     "0504000c000100080000000000000000000000010000000100000015544553542e434c49434b484f5553452e4c4f43414c00"
     "000005616c696365000000010000000100000015544553542e434c49434b484f5553452e4c4f43414c00000005616c696365"
@@ -188,11 +190,19 @@ struct EnvironmentGuard
     {
         if (const char * old = clickhouseGetEnv(name_))
             saved = old;
-        /// `unsetenv` is not available in this build; an empty value means the same for the code under test.
-        ::setenv(name_, value ? value : "", 1); // NOLINT(concurrency-mt-unsafe)
+        if (value)
+            ::setenv(name_, value, 1); // NOLINT(concurrency-mt-unsafe)
+        else
+            unsetEnvironmentVariable(name_);
     }
 
-    ~EnvironmentGuard() { ::setenv(name, saved ? saved->c_str() : "", 1); } // NOLINT(concurrency-mt-unsafe)
+    ~EnvironmentGuard()
+    {
+        if (saved)
+            ::setenv(name, saved->c_str(), 1); // NOLINT(concurrency-mt-unsafe)
+        else
+            unsetEnvironmentVariable(name);
+    }
 
     const char * name;
     std::optional<String> saved;
@@ -313,7 +323,8 @@ TEST(KerberosCredentialCache, RoundTrip)
 {
     auto contents = parseCredentialCache(fromHex(MIT_CACHE_V4_HEX));
     String bytes = serializeCredentialCache(contents);
-    EXPECT_EQ(bytes.substr(0, 4), String("\x05\x04\x00\x00", 4));
+    /// The header field of MIT (the KDC time offset) is kept.
+    EXPECT_EQ(bytes.substr(0, 4), String("\x05\x04\x00\x0c", 4));
     expectEqual(parseCredentialCache(bytes), contents);
     /// A second round gives the same bytes.
     EXPECT_EQ(serializeCredentialCache(parseCredentialCache(bytes)), bytes);
@@ -323,6 +334,45 @@ TEST(KerberosCredentialCache, RoundTrip)
     auto parsed = parseCredentialCache(serializeCredentialCache(empty));
     EXPECT_TRUE(parsed.credentials.empty());
     EXPECT_EQ(parsed.default_principal.toString(), "user@EXAMPLE.COM");
+}
+
+TEST(KerberosCredentialCache, RewriteKeepsHeaderFieldsAndConfigurationEntriesOfMIT)
+{
+    const String original = fromHex(MIT_CACHE_V4_HEX);
+    auto contents = parseCredentialCache(original);
+    ASSERT_EQ(contents.header_fields.size(), 12u);
+    ASSERT_EQ(contents.configuration_entries.size(), 1u);
+    const String & entry = contents.configuration_entries[0];
+    EXPECT_NE(entry.find("X-CACHECONF:"), String::npos);
+    EXPECT_NE(entry.find("fast_avail"), String::npos);
+    /// The raw entry is a substring of the file of MIT.
+    EXPECT_NE(original.find(entry), String::npos);
+
+    /// Through an update of a file, as when a service ticket is stored.
+    std::filesystem::path directory = makeTestDirectory();
+    String path = (directory / "cc").string();
+    writeFile(path, original, 0600);
+    Credential added = makeCredential("alice@TEST.CLICKHOUSE.LOCAL", "svc/added@TEST.CLICKHOUSE.LOCAL", 2000000000);
+    updateCredentialCache(
+        path,
+        [&](std::optional<CredentialCacheContents> & current)
+        {
+            current->addOrReplace(added);
+            return true;
+        });
+    std::ifstream file(path, std::ios::binary);
+    const String written((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    EXPECT_EQ(written.substr(0, 4 + 12), original.substr(0, 4 + 12));
+    EXPECT_NE(written.find(entry), String::npos);
+    auto reread = parseCredentialCache(written);
+    EXPECT_EQ(reread.configuration_entries, contents.configuration_entries);
+    EXPECT_EQ(reread.credentials.size(), contents.credentials.size() + 1);
+    std::filesystem::remove_all(directory);
+
+    /// A cache of the version 3 has no header fields, and its configuration entries are not kept.
+    auto version3 = parseCredentialCache(fromHex(MIT_CACHE_V3_HEX));
+    EXPECT_TRUE(version3.header_fields.empty());
+    EXPECT_TRUE(version3.configuration_entries.empty());
 }
 
 TEST(KerberosCredentialCache, RejectsTimesThatDoNotFit)
@@ -943,6 +993,41 @@ TEST(KerberosCredentialCache, UpdateThroughSymbolicLink)
     fs::create_symlink("loop_b", directory / "loop_a");
     fs::create_symlink("loop_a", directory / "loop_b");
     EXPECT_THROW(loadCredentialCache((directory / "loop_a").string()), Exception);
+    fs::remove_all(directory);
+}
+
+TEST(KerberosCredentialCache, LinkInWorldWritableStickyDirectoryIsRefused)
+{
+    namespace fs = std::filesystem;
+    fs::path directory = makeTestDirectory();
+    fs::create_directories(directory / "real");
+    fs::create_directories(directory / "shared");
+    String target = (directory / "real" / "cc").string();
+    writeFile(target, fromHex(MIT_CACHE_V4_HEX), 0600);
+    /// As `/tmp`: anybody can create the link `krb5cc_<uid>` there.
+    fs::permissions(directory / "shared", fs::perms::all | fs::perms::sticky_bit);
+    fs::create_symlink(target, directory / "shared" / "krb5cc");
+    String link = "FILE:" + (directory / "shared" / "krb5cc").string();
+    for (const auto & action : std::vector<std::function<void()>>{
+             [&] { loadCredentialCache(link); },
+             [&] { updateCredentialCache(link, [](std::optional<CredentialCacheContents> &) { return false; }); }})
+    {
+        try
+        {
+            action();
+            ADD_FAILURE() << "No exception";
+        }
+        catch (const Exception & e)
+        {
+            EXPECT_NE(e.message().find("refusing to follow it"), String::npos) << e.message();
+        }
+    }
+    /// A regular file there is used, and a link in a directory that is not world writable is followed.
+    fs::remove(directory / "shared" / "krb5cc");
+    fs::copy_file(target, directory / "shared" / "krb5cc");
+    EXPECT_TRUE(loadCredentialCache(link).has_value());
+    fs::create_symlink(target, directory / "link");
+    EXPECT_TRUE(loadCredentialCache((directory / "link").string()).has_value());
     fs::remove_all(directory);
 }
 

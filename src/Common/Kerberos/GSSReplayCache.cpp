@@ -61,8 +61,10 @@ void GSSReplayCache::record(std::string_view authenticator_ciphertext, Int64 aut
             "The Kerberos replay cache is full ({} authenticators within the clock skew), the authenticator is refused",
             entries.size());
 
-    /// Both containers are grown first, so that a failed allocation leaves them consistent.
-    expiry_heap.reserve(expiry_heap.size() + 1);
+    /// The heap is grown first, so that a failed allocation leaves both containers consistent.
+    /// The growth is geometric (`reserve` allocates exactly what it is asked for) and bounded by `max_entries`.
+    if (expiry_heap.size() == expiry_heap.capacity())
+        expiry_heap.reserve(std::min(max_entries, std::max<size_t>(16, expiry_heap.capacity() * 2)));
     entries.insert(key);
     expiry_heap.push_back(Expiry{expires, key});
     std::push_heap(expiry_heap.begin(), expiry_heap.end(), [](const Expiry & left, const Expiry & right) { return left.expires > right.expires; });
@@ -80,10 +82,11 @@ void GSSReplayCache::removeExpired(Int64 now)
     while (!expiry_heap.empty() && expiry_heap.front().expires < now)
     {
         std::pop_heap(expiry_heap.begin(), expiry_heap.end(), later);
+        /// Only an evicted entry moves the bound, so a clock stepped back does not refuse fresh authenticators.
+        removed_before = std::max(removed_before, expiry_heap.back().expires + 1);
         entries.erase(expiry_heap.back().key);
         expiry_heap.pop_back();
     }
-    removed_before = std::max(removed_before, now);
 }
 
 }

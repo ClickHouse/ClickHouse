@@ -12,12 +12,18 @@ namespace DB::Kerberos
 class Config;
 
 /// What a credential cache holds: the default principal and the credentials (tickets).
-/// Configuration entries (server realm `X-CACHECONF:`), header fields (such as the KDC time offset), addresses,
-/// authorization data and second tickets of the `FILE:` format are dropped when reading and written empty.
+/// Header fields (such as the KDC time offset) and configuration entries (server realm `X-CACHECONF:`, such as
+/// `fast_avail` of MIT) of the `FILE:` format version 4 are not used, but kept as raw bytes and written back unchanged,
+/// so that MIT tools sharing the cache keep them. Addresses, authorization data and second tickets of credentials are
+/// dropped when reading and written empty.
 struct CredentialCacheContents
 {
     PrincipalName default_principal;
     VectorWithMemoryTracking<Credential> credentials;
+    /// The tagged header fields, without their total length.
+    String header_fields;
+    /// Each configuration entry as it was in the file.
+    VectorWithMemoryTracking<String> configuration_entries;
 
     /// The credential with the latest end time for the server, and for the client if it is given.
     /// User-to-user credentials (`Credential::is_user_to_user`) are never returned.

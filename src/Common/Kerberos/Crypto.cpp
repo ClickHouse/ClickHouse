@@ -398,11 +398,6 @@ String decryptCTS(std::string_view key, std::string_view ciphertext)
 
 }
 
-void checkEncryptionType(Int32 enctype)
-{
-    getProfile(enctype);
-}
-
 void checkKey(const EncryptionKey & key)
 {
     getProfile(key);

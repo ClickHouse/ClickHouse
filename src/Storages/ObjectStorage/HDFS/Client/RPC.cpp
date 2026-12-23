@@ -96,6 +96,9 @@ constexpr UInt64 RPC_PROTOCOL_BUFFER = 2;
 /// The limit of `ipc.maximum.response.length` in Hadoop.
 constexpr size_t MAX_RESPONSE_SIZE = 128 * 1024 * 1024;
 
+/// The most SASL methods accepted in one negotiation message.
+constexpr size_t MAX_SASL_AUTHS = 16;
+
 /// `RpcSaslProto.SaslState` of `RpcHeader.proto`.
 enum class SaslState : UInt8
 {
@@ -169,7 +172,15 @@ struct SaslMessage
                     break;
                 }
                 case 3: token = reader.string(); break; /// token
-                case 4: auths.emplace_back().parse(reader.bytes()); break; /// auths: SaslAuth
+                case 4: /// auths: SaslAuth
+                {
+                    /// Hadoop offers a few methods (`TOKEN`, `KERBEROS`, `SIMPLE`); a frame of many tiny entries must
+                    /// not make millions of objects.
+                    if (auths.size() >= MAX_SASL_AUTHS)
+                        throw Exception(ErrorCodes::INCORRECT_DATA, "HDFS offered more than {} SASL authentication methods", MAX_SASL_AUTHS);
+                    auths.emplace_back().parse(reader.bytes());
+                    break;
+                }
                 default: reader.skip();
             }
         }

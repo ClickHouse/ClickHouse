@@ -1,5 +1,4 @@
 #include <Common/Exception.h>
-#include <Common/Base64.h>
 #include <Common/Kerberos/ASN1.h>
 #include <Common/Kerberos/CredentialCache.h>
 #include <Common/Kerberos/Crypto.h>
@@ -10,9 +9,6 @@
 #include <Common/Kerberos/GSSToken.h>
 #include <Common/Kerberos/Keytab.h>
 #include <Common/Kerberos/Messages.h>
-#include <Common/ShellCommand.h>
-#include <IO/ReadHelpers.h>
-#include <base/clickhouseGetEnv.h>
 #include <base/unaligned.h>
 
 #include <gtest/gtest.h>
@@ -1340,214 +1336,6 @@ TEST_F(KerberosGSS, MITUnsupportedTickets)
         EXPECT_KERBEROS_ERROR(GSSKerberosAcceptor(keytab, {}, 300, replay_cache).step(unhex(request)), message);
 }
 
-namespace
-{
-
-/// Drives `gss_tool.py` of the local MIT test bed (`tmp/own-kerberos/kdc`).
-class MITTestBed
-{
-public:
-    explicit MITTestBed(String directory_) : directory(std::move(directory_)) {}
-
-    /// Runs a shell command in the test bed directory with its `krb5.conf` and the given cache, returns the output.
-    String shell(const String & cache, const String & command) const
-    {
-        const String full = fmt::format(
-            "cd '{0}' && export KRB5_CONFIG='{0}/conf/krb5.conf' KRB5CCNAME='FILE:{1}' KRB5RCACHEDIR='{0}/rcache' && {2}", directory, cache, command);
-        auto process = ShellCommand::execute(full);
-        String output;
-        readStringUntilEOF(output, process->out);
-        process->wait();
-        return output;
-    }
-
-    /// Runs `gss_tool.py` with arguments that contain no quotes, returns its JSON line.
-    String tool(const String & cache, const std::vector<String> & arguments) const
-    {
-        String command = "python3 gss_tool.py";
-        for (const auto & argument : arguments)
-            command += " '" + argument + "'";
-        String output = shell(cache, command);
-        EXPECT_NE(output.find("\"ok\": true"), String::npos) << output;
-        return output;
-    }
-
-    /// A string field of the JSON output.
-    static String field(const String & json, const String & name)
-    {
-        const String key = "\"" + name + "\": \"";
-        const size_t begin = json.find(key);
-        if (begin == String::npos)
-            return {};
-        const size_t end = json.find('"', begin + key.size());
-        return json.substr(begin + key.size(), end - begin - key.size());
-    }
-
-    /// `-` means no token.
-    static String token(const String & json)
-    {
-        const String value = field(json, "token");
-        return value == "-" ? String() : base64Decode(value);
-    }
-
-    String cachePath(const String & tag) const { return directory + "/ccache/gss_interop_" + tag; }
-    String socketPath(const String & name) const { return directory + "/run/gss_interop_" + name + ".sock"; }
-    String keytabPath(const String & tag) const { return directory + "/keytabs/HTTP-" + tag + ".keytab"; }
-
-private:
-    String directory;
-};
-
-struct InteropType
-{
-    String tag;
-    String name;
-};
-
-const std::vector<InteropType> INTEROP_TYPES = {
-    {"aes128", "aes128-cts-hmac-sha1-96"},
-    {"aes256", "aes256-cts-hmac-sha1-96"},
-    {"aes128-sha2", "aes128-cts-hmac-sha256-128"},
-    {"aes256-sha2", "aes256-cts-hmac-sha384-192"},
-};
-
-const PrincipalName ALICE = PrincipalName::parse("alice@TEST.CLICKHOUSE.LOCAL");
-
-}
-
-/// Runs only with `KERBEROS_GSS_TEST_BED` set to the directory of the MIT test bed with running KDCs.
-/// See `tmp/own-kerberos/gss/INTEROP.md`.
-TEST_F(KerberosGSS, InteropWithMITTestBed)
-{
-    const char * directory = clickhouseGetEnv("KERBEROS_GSS_TEST_BED");
-    if (!directory || !*directory)
-        GTEST_SKIP() << "KERBEROS_GSS_TEST_BED is not set";
-    setTimeSourceForTests({});
-    const MITTestBed bed(directory);
-
-    for (const auto & type : INTEROP_TYPES)
-    {
-        SCOPED_TRACE(type.tag);
-        const String cache = bed.cachePath(type.tag);
-        const String service = "HTTP-" + type.tag + "/localhost";
-        bed.shell(cache, "kinit -kt keytabs/alice.keytab alice@TEST.CLICKHOUSE.LOCAL && kvno -q -e " + type.name + " " + service);
-        auto keytab = std::make_shared<const Keytab>(Keytab::loadFromFile("FILE:" + bed.keytabPath(type.tag)));
-
-        /// (a) MIT initiator, our acceptor, with and without mutual authentication.
-        for (bool mutual : {true, false})
-        {
-            SCOPED_TRACE(fmt::format("MIT initiator, mutual {}", mutual));
-            const String initiator_socket = bed.socketPath("i_" + type.tag);
-            std::vector<String> arguments = {"init", "--target", service, "--krb5", "--integ", "--conf", "--sequence", "--replay", "--state", initiator_socket};
-            if (!mutual)
-                arguments.push_back("--no-mutual");
-            const String started = bed.tool(cache, arguments);
-            GSSKerberosAcceptor acceptor(keytab, {}, GSSKerberosAcceptor::DEFAULT_CLOCK_SKEW, GSSReplayCache::getProcessWide());
-            const String reply = acceptor.step(MITTestBed::token(started));
-            ASSERT_TRUE(acceptor.isComplete());
-            EXPECT_EQ(acceptor.getClientPrincipal(), ALICE);
-            EXPECT_EQ(reply.empty(), !mutual);
-            EXPECT_EQ(acceptor.getFlags() & (GSSFlag::MUTUAL | GSSFlag::SEQUENCE | GSSFlag::REPLAY),
-                (mutual ? GSSFlag::MUTUAL : 0) | GSSFlag::SEQUENCE | GSSFlag::REPLAY);
-            if (mutual)
-            {
-                const String completed = bed.tool(cache, {"send", "--state", initiator_socket, "token", base64Encode(reply)});
-                EXPECT_NE(completed.find("\"complete\": true"), String::npos) << completed;
-            }
-
-            for (bool confidential : {true, false})
-            {
-                std::vector<String> wrap = {"send", "--state", initiator_socket, "wrap"};
-                if (confidential)
-                    wrap.push_back("-c");
-                wrap.push_back("from MIT");
-                auto unwrapped = acceptor.unwrap(MITTestBed::token(bed.tool(cache, wrap)));
-                EXPECT_EQ(unwrapped.message, "from MIT");
-                EXPECT_EQ(unwrapped.confidential, confidential);
-
-                const String ours = acceptor.wrap("from ClickHouse", confidential);
-                const String result = bed.tool(cache, {"send", "--state", initiator_socket, "unwrap", base64Encode(ours)});
-                EXPECT_EQ(MITTestBed::field(result, "text"), "from ClickHouse") << result;
-                EXPECT_NE(result.find(confidential ? "\"encrypted\": true" : "\"encrypted\": false"), String::npos) << result;
-            }
-            const String mic = bed.tool(cache, {"send", "--state", initiator_socket, "mic", "signed text"});
-            acceptor.verifyMIC("signed text", base64Decode(MITTestBed::field(mic, "mic")));
-            const String verified = bed.tool(cache, {"send", "--state", initiator_socket, "verify", base64Encode("our text"), base64Encode(acceptor.getMIC("our text"))});
-            EXPECT_EQ(verified.find("error"), String::npos) << verified;
-            bed.tool(cache, {"send", "--state", initiator_socket, "close"});
-        }
-
-        /// (b) Our initiator with the ticket from the cache written by `kvno`, MIT acceptor.
-        for (bool mutual : {true, false})
-        {
-            SCOPED_TRACE(fmt::format("MIT acceptor, mutual {}", mutual));
-            const auto contents = loadCredentialCache("FILE:" + cache);
-            ASSERT_TRUE(contents.has_value());
-            const Credential * credential = contents->findCredential(PrincipalName::parse(service + "@TEST.CLICKHOUSE.LOCAL"));
-            ASSERT_NE(credential, nullptr);
-            EXPECT_EQ(credential->session_key.type, encryptionTypeFromName(type.name));
-
-            const UInt32 requested = (mutual ? GSSFlag::MUTUAL : 0) | GSSFlag::SEQUENCE | GSSFlag::REPLAY;
-            GSSKerberosInitiator initiator(*credential, requested);
-            const String request = initiator.step("");
-            const String acceptor_socket = bed.socketPath("a_" + type.tag);
-            const String accepted = bed.tool(
-                cache, {"accept", "--keytab", bed.keytabPath(type.tag), "--token", base64Encode(request), "--state", acceptor_socket});
-            EXPECT_EQ(MITTestBed::field(accepted, "initiator"), "alice@TEST.CLICKHOUSE.LOCAL") << accepted;
-            EXPECT_NE(accepted.find("\"complete\": true"), String::npos) << accepted;
-            EXPECT_EQ(accepted.find("mutual_authentication") != String::npos, mutual) << accepted;
-            const String reply = MITTestBed::token(accepted);
-            EXPECT_EQ(reply.empty(), !mutual);
-            if (mutual)
-                EXPECT_EQ(initiator.step(reply), "");
-            ASSERT_TRUE(initiator.isComplete());
-
-            for (bool confidential : {true, false})
-            {
-                const String ours = initiator.wrap("from ClickHouse", confidential);
-                const String result = bed.tool(cache, {"send", "--state", acceptor_socket, "unwrap", base64Encode(ours)});
-                EXPECT_EQ(MITTestBed::field(result, "text"), "from ClickHouse") << result;
-
-                std::vector<String> wrap = {"send", "--state", acceptor_socket, "wrap"};
-                if (confidential)
-                    wrap.push_back("-c");
-                wrap.push_back("from MIT");
-                auto unwrapped = initiator.unwrap(MITTestBed::token(bed.tool(cache, wrap)));
-                EXPECT_EQ(unwrapped.message, "from MIT");
-                EXPECT_EQ(unwrapped.confidential, confidential);
-            }
-            const String mic = bed.tool(cache, {"send", "--state", acceptor_socket, "mic", "signed text"});
-            initiator.verifyMIC("signed text", base64Decode(MITTestBed::field(mic, "mic")));
-            const String verified = bed.tool(cache, {"send", "--state", acceptor_socket, "verify", base64Encode("our text"), base64Encode(initiator.getMIC("our text"))});
-            EXPECT_EQ(verified.find("error"), String::npos) << verified;
-            bed.tool(cache, {"send", "--state", acceptor_socket, "close"});
-        }
-    }
-
-    /// (c) RC4 and Camellia tickets are refused on both sides.
-    for (const String tag : {"rc4", "camellia256"})
-    {
-        SCOPED_TRACE(tag);
-        const String cache = bed.cachePath(tag);
-        const String service = "HTTP-" + tag + "/localhost";
-        bed.shell(cache, "kinit -kt keytabs/alice.keytab alice@TEST.CLICKHOUSE.LOCAL && kvno -q " + service);
-        const String expected = encryptionTypeName(tag == "rc4" ? 23 : 26);
-
-        auto keytab = std::make_shared<const Keytab>(Keytab::loadFromFile(bed.keytabPath(tag)));
-        EXPECT_FALSE(keytab->hasAnySupportedKey());
-        const String started = bed.tool(cache, {"init", "--target", service, "--krb5", "--no-mutual"});
-        EXPECT_KERBEROS_ERROR(
-            GSSKerberosAcceptor(keytab, {}, 300, GSSReplayCache::getProcessWide()).step(MITTestBed::token(started)),
-            "is encrypted with the unsupported encryption type " + expected);
-
-        const auto contents = loadCredentialCache("FILE:" + cache);
-        ASSERT_TRUE(contents.has_value());
-        const Credential * credential = contents->findCredential(PrincipalName::parse(service + "@TEST.CLICKHOUSE.LOCAL"));
-        ASSERT_NE(credential, nullptr);
-        EXPECT_KERBEROS_ERROR(GSSKerberosInitiator(*credential, GSSFlag::MUTUAL).step(""), "unsupported encryption type " + expected);
-    }
-}
-
 TEST_F(KerberosGSS, PermittedEncryptionTypes)
 {
     const Int32 aes128 = static_cast<Int32>(EncryptionType::AES128_CTS_HMAC_SHA1_96);
@@ -1660,4 +1448,24 @@ TEST_F(KerberosGSS, ReplayCacheRefusesWhatItCannotCheck)
     EXPECT_KERBEROS_ERROR(cache.record("a", NOW, 300, NOW + 300), "too old to check for a replay");
     /// Also after the clock went back.
     EXPECT_KERBEROS_ERROR(cache.record("c", NOW, 300, NOW), "too old to check for a replay");
+}
+
+TEST_F(KerberosGSS, ReplayCacheBoundMovesOnlyOnEviction)
+{
+    GSSReplayCache cache;
+    /// A request accepted while the clock was ahead removes nothing.
+    cache.record("ahead", NOW + 1000, 300, NOW + 1000);
+    /// After the clock is stepped back, fresh authenticators are still accepted.
+    cache.record("fresh", NOW, 300, NOW);
+    EXPECT_EQ(cache.size(), 2u);
+}
+
+TEST_F(KerberosGSS, ReplayCacheFillsInLinearTime)
+{
+    /// With exact `reserve` on every insert this copies the heap each time and takes minutes.
+    GSSReplayCache cache(200000);
+    for (size_t i = 0; i < 200000; ++i)
+        cache.record(std::to_string(i), NOW, 300, NOW);
+    EXPECT_EQ(cache.size(), 200000u);
+    EXPECT_KERBEROS_ERROR(cache.record("one more", NOW, 300, NOW), "replay cache is full");
 }

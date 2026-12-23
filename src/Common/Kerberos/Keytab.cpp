@@ -2,6 +2,7 @@
 
 #include <Common/ErrnoException.h>
 #include <Common/Exception.h>
+#include <Common/Kerberos/Config.h>
 #include <Common/Kerberos/FileLock.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 
@@ -406,12 +407,13 @@ bool Keytab::hasAnySupportedKey() const
     });
 }
 
-String resolveDefaultKeytabName(std::string_view configured_default)
+String resolveDefaultKeytabName(const Config & config)
 {
     if (const char * from_environment = clickhouseGetEnv("KRB5_KTNAME"); from_environment && *from_environment)
         return from_environment;
-    if (!configured_default.empty())
-        return String(configured_default);
+    /// Expanded only when it is used: an unsupported token in it must not break `KRB5_KTNAME`.
+    if (String configured_default = config.getDefaultKeytabName(); !configured_default.empty())
+        return configured_default;
     return "FILE:/etc/krb5.keytab";
 }
 

@@ -13,11 +13,21 @@ namespace Poco::Net
 class SocketAddress;
 }
 
+namespace DB
+{
+class Exception;
+}
+
 /// Transport of KDC messages: TCP only (RFC 4120, section 7.2.2), no UDP, no DNS SRV lookup.
 namespace DB::Kerberos
 {
 
 class Config;
+
+/// Whether `e` says that no KDC of the realm gave a reply: a connection failure, a timeout, the deadline of the
+/// operation, malformed framing, or `KDC_ERR_SVC_UNAVAILABLE` of all of them. Callers that go on with cached tickets
+/// while the KDC is down check this. An answer of a KDC (also an error) is never such an error.
+bool isKDCUnreachableError(const Exception & e);
 
 /// The time for one high level operation of `KDCClient` (an AS exchange with its pre-authentication retry, or a TGS
 /// exchange with its referral hops), over all KDCs and addresses tried. DNS lookups are bounded only by the resolver.
@@ -54,8 +64,8 @@ public:
 
 /// Tries the `kdc` entries of the realm in the configured order, and each resolved address of each entry in the order
 /// of the resolver. The first reply ends the exchange, unless it is a `KRB-ERROR` with `KDC_ERR_SVC_UNAVAILABLE`.
-/// Network errors, malformed framing and that error make it try the next address; if all fail, throws `NETWORK_ERROR`
-/// naming every attempt, or `SOCKET_TIMEOUT` if the deadline passed. A realm without `kdc` entries is a `KERBEROS_ERROR`.
+/// Network errors, malformed framing and that error make it try the next address; if all fail or the deadline passes,
+/// throws `NETWORK_ERROR` naming every attempt (`isKDCUnreachableError`). A realm without `kdc` entries is a `KERBEROS_ERROR`.
 /// `exchange` has a deadline of `KDC_OPERATION_TIMEOUT_SECONDS`.
 class KDCTCPTransport final : public IKDCTransport
 {

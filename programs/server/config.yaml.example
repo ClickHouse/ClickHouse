@@ -386,8 +386,9 @@ ldap_servers: ''
 # To enable Kerberos authentication support for HTTP requests (GSS-SPNEGO), for those users who are explicitly configured
 # to authenticate via Kerberos, define a single 'kerberos' section here.
 # Parameters:
-# principal - canonical service principal name, that will be acquired and used when accepting security contexts.
-# This parameter is optional, if omitted, the default principal will be used.
+# principal - the service principal that is accepted when accepting security contexts:
+# 'service/host@REALM', 'service/host' (any realm), 'service@host' (host-based name) or 'service' (any host).
+# This parameter is optional, if omitted, any service principal found in the keytab is accepted.
 # This parameter cannot be specified together with 'realm' parameter.
 # realm - a realm, that will be used to restrict authentication to only those requests whose initiator's realm matches it.
 # This parameter is optional, if omitted, no additional filtering by realm will be applied.

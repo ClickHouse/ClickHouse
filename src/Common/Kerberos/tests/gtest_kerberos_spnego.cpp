@@ -968,4 +968,7 @@ TEST(KerberosSPNEGO, InitialTokenCheckWithoutKeytab)
     /// Another mechanism, and a long OID that is not copied into the message.
     expectKerberosError([] { checkInitialNegotiateToken(framed(unhexString("2b06010401823702020a"), "x")); }, "NTLM");
     expectKerberosError([] { checkInitialNegotiateToken(framed(String(100, '\x01'), "x")); }, "an object identifier of 100 bytes");
+    /// A supported mechanism without a token after the OID.
+    expectKerberosError([] { checkInitialNegotiateToken(framed(OID::SPNEGO, "")); }, "no mechanism token");
+    expectKerberosError([] { checkInitialNegotiateToken(framed(OID::KRB5, "")); }, "no mechanism token");
 }

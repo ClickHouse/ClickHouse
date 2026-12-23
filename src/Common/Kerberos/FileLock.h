@@ -18,12 +18,13 @@ bool hasOpenFileDescriptionLocks();
 /// MIT processes and we exclude each other. Throws `CANNOT_FCNTL`. `what` names the file in the message.
 void lockWholeFile(int fd, short type, const String & path, std::string_view what);
 
-/// Serialises the users of one path inside this process, from construction to destruction.
-/// The mutexes are created on demand and removed when their last user is gone.
+/// Serialises the users of one file inside this process, from construction to destruction. Two spellings of a path in
+/// the same directory (`.` components, links to the directory) share the mutex; a link as the last component does not,
+/// so callers resolve it first. The mutexes are created on demand and removed when their last user is gone.
 class InProcessFileLock
 {
 public:
-    explicit InProcessFileLock(const String & path_);
+    explicit InProcessFileLock(const String & path);
     ~InProcessFileLock();
 
     InProcessFileLock(const InProcessFileLock &) = delete;
@@ -33,13 +34,15 @@ public:
     struct Entry;
 
 private:
-    String path;
+    String key;
     Entry * entry = nullptr;
 };
 
 /// Follows the symbolic links of the last component of `path` (at most 40), so that the lock, the read and the rename
 /// of a credential cache all refer to the target. A missing target ends the resolution: its path is returned.
-/// A relative link target is relative to the directory of the link. Throws for a loop or an unreadable link.
+/// A relative link target is relative to the directory of the link. Throws for a loop or an unreadable link, and for a
+/// link in a world writable sticky directory such as `/tmp` (another user may have planted it). Links elsewhere,
+/// for example a Kubernetes secret mounted as a link to a file in a hidden directory, are followed.
 String resolveSymbolicLinks(const String & path);
 
 }

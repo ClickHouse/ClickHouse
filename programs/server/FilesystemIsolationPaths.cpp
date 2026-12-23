@@ -898,9 +898,9 @@ private:
         {
             addKeyLocation(section + ".hadoop_kerberos_keytab", Access::ReadOnly, runtime_directory);
             std::string cache = config.getString(section + ".hadoop_security_kerberos_ticket_cache_path", "");
-            for (const std::string_view type : {"FILE:", "DIR:"})
-                if (cache.starts_with(type))
-                    cache = cache.substr(type.size());
+            /// Only `FILE:` caches are files; other types are kept in memory.
+            if (cache.starts_with("FILE:"))
+                cache = cache.substr(std::string_view("FILE:").size());
             if (!cache.empty() && !cache.contains(':'))
                 addLocation(absolute(cache, runtime_directory), Access::ReadWrite, fmt::format("`{}.hadoop_security_kerberos_ticket_cache_path`", section));
         }
@@ -1013,7 +1013,7 @@ private:
         return Poco::trim(home);
     }
 
-    /// The profiles of Kerberos at the default paths of the bundled MIT Kerberos (`DEFAULT_PROFILE_PATH`), with the
+    /// The profiles of Kerberos at the default paths that `Kerberos::Config::load` reads without `KRB5_CONFIG`, with the
     /// files and directories they name in `include` and `includedir`. They hold the default realm and the locations of
     /// the KDCs, which the clients of HDFS and Kafka with a keytab need, and these can be created at runtime by tables.
     void addKerberosProfiles()

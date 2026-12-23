@@ -5,7 +5,9 @@
 #include <Common/Exception.h>
 #include <base/clickhouseGetEnv.h>
 
+#include <base/scope_guard.h>
 #include <gtest/gtest.h>
+#include <Common/tests/gtest_unset_environment_variable.h>
 
 #include <filesystem>
 #include <fstream>
@@ -991,10 +993,17 @@ TEST(KerberosConfig, LoadUsesTheEnvironment)
     String first = directory.write("first.conf", "[libdefaults]\n default_realm = FIRST.COM\n");
     String second = directory.write("second.conf", "[realms]\n FIRST.COM = {\n  kdc = kdc.first.com\n }\n");
 
-    const char * saved = clickhouseGetEnv("KRB5_CONFIG");
-    std::optional<String> saved_copy;
-    if (saved)
-        saved_copy = String(saved);
+    std::optional<String> saved;
+    if (const char * old = clickhouseGetEnv("KRB5_CONFIG"))
+        saved = old;
+    /// Restores the variable also when an assertion returns early; an absent variable stays absent.
+    SCOPE_EXIT(
+    {
+        if (saved)
+            ::setenv("KRB5_CONFIG", saved->c_str(), 1); // NOLINT(concurrency-mt-unsafe)
+        else
+            unsetEnvironmentVariable("KRB5_CONFIG");
+    });
 
     ASSERT_EQ(::setenv("KRB5_CONFIG", (directory.file("nothing.conf") + ":" + first + "::" + second).c_str(), 1), 0);
     auto config = Config::load();
@@ -1007,8 +1016,6 @@ TEST(KerberosConfig, LoadUsesTheEnvironment)
     ASSERT_EQ(::setenv("KRB5_CONFIG", "", 1), 0);
     EXPECT_FALSE(Config::load()->getString({"libdefaults", "default_realm"}));
 
-    /// The libc has no `unsetenv`, an empty value is the closest to the original.
-    ASSERT_EQ(::setenv("KRB5_CONFIG", saved_copy ? saved_copy->c_str() : "", 1), 0);
 }
 
 TEST(KerberosConfig, ManyRelationsInOneSection)

@@ -513,9 +513,8 @@ TEST(KerberosCrypto, UnsupportedEncryptionTypes)
 {
     for (Int32 type : {1, 3, 16, 23, 25, 26, 0, -1})
     {
-        const String message = expectKerberosError([&] { checkEncryptionType(type); });
+        const String message = expectKerberosError([&] { keySize(type); });
         EXPECT_NE(message.find(encryptionTypeName(type)), String::npos) << message;
-        expectKerberosError([&] { keySize(type); });
         expectKerberosError([&] { confounderSize(type); });
         expectKerberosError([&] { checksumSize(type); });
         expectKerberosError([&] { checksumType(type); });

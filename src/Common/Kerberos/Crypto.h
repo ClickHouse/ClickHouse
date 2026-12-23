@@ -37,9 +37,6 @@ namespace ChecksumType
     constexpr Int32 HMAC_SHA384_192_AES256 = 20;
 }
 
-/// Throws if `enctype` is not one of the supported types.
-void checkEncryptionType(Int32 enctype);
-
 /// Throws if the type of `key` is unsupported or its length is wrong.
 void checkKey(const EncryptionKey & key);
 

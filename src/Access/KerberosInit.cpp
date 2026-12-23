@@ -51,10 +51,12 @@ bool hasFreshTicket(const Kerberos::Credential & ticket_granting_ticket, const K
     return start <= now && lifetime > 0 && remaining * 5 > lifetime;
 }
 
-bool canBeRenewed(const Kerberos::Credential & ticket_granting_ticket, Int64 now)
+/// A ticket whose session key is not permitted any more is not renewed: the renewal would keep its key type.
+bool canBeRenewed(const Kerberos::Credential & ticket_granting_ticket, const Kerberos::Config & config, Int64 now)
 {
     return (ticket_granting_ticket.ticket_flags & Kerberos::TicketFlag::RENEWABLE) && ticket_granting_ticket.end_time > now
-        && ticket_granting_ticket.renew_till > now;
+        && ticket_granting_ticket.renew_till > now
+        && Kerberos::isPermittedEncryptionType(ticket_granting_ticket.session_key.type, config.getPermittedEncryptionTypes());
 }
 
 void kerberosInitImpl(const String & keytab_file, const String & principal_name, const String & cache_name, bool force)
@@ -91,7 +93,7 @@ void kerberosInitImpl(const String & keytab_file, const String & principal_name,
     const Kerberos::KDCClient kdc_client(config);
     std::optional<Kerberos::Credential> ticket_granting_ticket;
 
-    if (cached_ticket_granting_ticket && canBeRenewed(*cached_ticket_granting_ticket, now))
+    if (cached_ticket_granting_ticket && canBeRenewed(*cached_ticket_granting_ticket, *config, now))
     {
         LOG_TRACE(log, "Trying to renew credentials");
         /// As `kinit` does: the KDC may refuse a renewal (for example after a policy change), a new ticket from the keytab is

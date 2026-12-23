@@ -36,7 +36,6 @@ namespace DB::ErrorCodes
 {
     extern const int KERBEROS_ERROR;
     extern const int NETWORK_ERROR;
-    extern const int SOCKET_TIMEOUT;
 }
 
 namespace
@@ -1356,6 +1355,40 @@ TEST_F(KerberosKDCCacheTest, NotWritableCacheKeepsTicketsInMemory)
     std::filesystem::permissions(directory / "sub", std::filesystem::perms::owner_all);
 }
 
+TEST_F(KerberosKDCCacheTest, NotWritableCacheRefusedTicketIsNotReturnedAgain)
+{
+    if (::geteuid() == 0)
+        GTEST_SKIP() << "root ignores directory permissions";
+    const auto read_only = std::filesystem::perms::owner_read | std::filesystem::perms::owner_exec;
+    String file_cache = "FILE:" + (directory / "sub" / "ccache").string();
+    std::filesystem::create_directories(directory / "sub");
+    storeCredentialCache(file_cache, *loadCredentialCache(cache_name));
+    Credential on_disk = getServiceTicketUsingCache(makeClient(), file_cache, service);
+    std::filesystem::permissions(directory / "sub", read_only);
+    realm.requests.clear();
+
+    /// The server refused the ticket of the cache: the new one stays in memory and wins from now on.
+    Credential replaced = getServiceTicketUsingCache(makeClient(), file_cache, service, nullptr, CachedServiceTicket::Replace);
+    EXPECT_NE(replaced.session_key.value, on_disk.session_key.value);
+    EXPECT_EQ(getServiceTicketUsingCache(makeClient(), file_cache, service).session_key.value, replaced.session_key.value);
+    EXPECT_EQ(realm.requests.size(), 1);
+
+    /// Another ticket granting ticket in the cache (an operator ran `kinit` again) drops the copy of the process.
+    std::filesystem::permissions(directory / "sub", std::filesystem::perms::owner_all);
+    CredentialCacheContents renewed;
+    renewed.default_principal = alice;
+    renewed.credentials.push_back(makeClient().getInitialCredential(keytab, alice));
+    storeCredentialCache(file_cache, renewed);
+    std::filesystem::permissions(directory / "sub", read_only);
+    realm.requests.clear();
+    Credential after = getServiceTicketUsingCache(makeClient(), file_cache, service);
+    EXPECT_EQ(realm.requests.size(), 1);
+    EXPECT_NE(after.session_key.value, replaced.session_key.value);
+    EXPECT_EQ(getServiceTicketUsingCache(makeClient(), file_cache, service).session_key.value, after.session_key.value);
+    EXPECT_EQ(realm.requests.size(), 1);
+    std::filesystem::permissions(directory / "sub", std::filesystem::perms::owner_all);
+}
+
 TEST_F(KerberosKDCCacheTest, TicketOfAnotherRealmDoesNotMatchUnknownRealm)
 {
     /// A ticket with the name of the service, but of another realm than that of the client.
@@ -1416,19 +1449,20 @@ TEST_F(KerberosKDCCacheTest, UnusableCachedTickets)
 
 TEST_F(KerberosKDCClientTest, FastCookieIsEchoed)
 {
-    String second_request;
-    realm.raw_response = [&](std::string_view request) -> Response
+    /// Shared with the thread of the fake KDC, which may outlive the locals of the test body.
+    auto second_request_holder = std::make_shared<String>();
+    realm.raw_response = [this, second_request_holder](std::string_view request) -> Response
     {
         if (realm.requests.size() == 1)
         {
             String methods = encodeMethodData({{PreauthenticationType::ENC_TIMESTAMP, ""}, {PreauthenticationType::FX_COOKIE, "kdc-state"}});
             return Response{frame(encodeKRBError(ErrorCode::KDC_ERR_PREAUTH_REQUIRED, PrincipalName::ticketGrantingService("TEST.LOCAL", "TEST.LOCAL"), methods)), false};
         }
-        second_request = String(request);
+        *second_request_holder = String(request);
         return Response{frame(encodeKRBError(ErrorCode::KDC_ERR_PREAUTH_FAILED, PrincipalName::ticketGrantingService("TEST.LOCAL", "TEST.LOCAL"))), false};
     };
     expectKerberosError([&] { makeClient().getInitialCredential(keytab, alice); });
-    DecodedRequest decoded = decodeKDCRequest(second_request);
+    DecodedRequest decoded = decodeKDCRequest(*second_request_holder);
     bool cookie_found = false;
     for (const auto & data : decoded.preauthentication_data)
         if (data.type == PreauthenticationType::FX_COOKIE && data.value == "kdc-state")
@@ -1454,8 +1488,18 @@ TEST_F(KerberosKDCClientTest, UnavailableKDCIsSkipped)
 TEST_F(KerberosKDCClientTest, PassedDeadline)
 {
     KDCTCPTransport transport(config);
-    String message = expectKerberosError([&] { transport.exchangeBefore("TEST.LOCAL", "request", clock_gettime_ns() - 1); }, ErrorCodes::SOCKET_TIMEOUT);
-    EXPECT_NE(message.find("Timeout exceeded"), String::npos) << message;
+    /// A passed deadline is an unreachable KDC, as a refused connection, so that callers tolerate both alike.
+    String message = expectKerberosError([&] { transport.exchangeBefore("TEST.LOCAL", "request", clock_gettime_ns() - 1); }, ErrorCodes::NETWORK_ERROR);
+    EXPECT_NE(message.find("timeout exceeded"), String::npos) << message;
+    try
+    {
+        transport.exchangeBefore("TEST.LOCAL", "request", clock_gettime_ns() - 1);
+        ADD_FAILURE() << "No exception";
+    }
+    catch (const DB::Exception & e)
+    {
+        EXPECT_TRUE(isKDCUnreachableError(e));
+    }
     EXPECT_TRUE(realm.requests.empty());
 }
 

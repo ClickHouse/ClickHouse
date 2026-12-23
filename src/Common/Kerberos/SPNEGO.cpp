@@ -192,6 +192,9 @@ void checkInitialNegotiateToken(std::string_view token)
         throw Exception(ErrorCodes::KERBEROS_ERROR,
             "The initial GSS-API token is for the mechanism {}, but only SPNEGO and Kerberos 5 are supported",
             describeMechanism(framing.mechanism));
+    /// Nothing can follow from an empty token of a supported mechanism, so the keytab is not loaded for it.
+    if (framing.inner_token.empty())
+        throw Exception(ErrorCodes::KERBEROS_ERROR, "SPNEGO: the initial GSS-API token has no mechanism token after the OID");
 }
 
 String SPNEGOAcceptor::processInitialToken(std::string_view token)

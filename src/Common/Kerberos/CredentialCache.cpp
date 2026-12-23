@@ -68,6 +68,7 @@ public:
 
     size_t remaining() const { return data.size() - position; }
     bool atEnd() const { return position == data.size(); }
+    size_t getPosition() const { return position; }
 
     UInt8 readUInt8()
     {
@@ -505,11 +506,15 @@ bool storeToFile(const String & path, const CredentialCacheContents & contents, 
         throw;
     }
 
-    auto remove_temporary = [&]
-    {
-        std::error_code ignored;
-        std::filesystem::remove(temporary_path, ignored);
-    };
+    /// From here on the temporary file is removed on every way out but the rename, also when a check throws.
+    bool renamed = false;
+    SCOPE_EXIT({
+        if (!renamed)
+        {
+            std::error_code ignored;
+            std::filesystem::remove(temporary_path, ignored);
+        }
+    });
 
     /// Opened before the rename, so that a failure here leaves the old cache in place.
     String directory = std::filesystem::path(path).parent_path().string();
@@ -517,29 +522,19 @@ bool storeToFile(const String & path, const CredentialCacheContents & contents, 
         directory = ".";
     FileDescriptor directory_file(::open(directory.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC));
     if (directory_file.get() < 0)
-    {
-        int error = errno;
-        remove_temporary();
-        ErrnoException::throwFromPathWithErrno(
-            ErrorCodes::CANNOT_OPEN_FILE, directory, error, "Cannot open the directory {} of the credential cache {}", directory, path);
-    }
+        ErrnoException::throwFromPath(
+            ErrorCodes::CANNOT_OPEN_FILE, directory, "Cannot open the directory {} of the credential cache {}", directory, path);
 
     /// `kinit` of MIT does not wait for our lock: it removes the file and creates a new one. Our rename would replace its
     /// new cache with contents read before, so the update is done again on the new file. The check and the rename
     /// are not atomic, which leaves a window of a few system calls.
     if (!isStillAtPath(locked_fd, path))
-    {
-        remove_temporary();
         return false;
-    }
 
     if (::rename(temporary_path.c_str(), path.c_str()) != 0)
-    {
-        int error = errno;
-        remove_temporary();
-        ErrnoException::throwFromPathWithErrno(
-            ErrorCodes::CANNOT_WRITE_TO_FILE_DESCRIPTOR, path, error, "Cannot replace the credential cache file {}", path);
-    }
+        ErrnoException::throwFromPath(
+            ErrorCodes::CANNOT_WRITE_TO_FILE_DESCRIPTOR, path, "Cannot replace the credential cache file {}", path);
+    renamed = true;
 
     /// The new cache is in place and used from now on, so a failed sync of the directory is not a failed update.
     if (::fsync(directory_file.get()) != 0)
@@ -730,10 +725,12 @@ CredentialCacheContents parseCredentialCache(std::string_view bytes)
     if (version != 3 && version != 4)
         throw Exception(ErrorCodes::UNKNOWN_FORMAT_VERSION, "Unsupported credential cache format version 0x05{:02x}", static_cast<UInt32>(version));
 
+    CredentialCacheContents contents;
     if (version == 4)
     {
-        /// Tagged header fields; all are ignored, including the time offset of the KDC.
+        /// Tagged header fields; all are ignored, including the time offset of the KDC, but kept for a rewrite.
         UInt16 fields_size = reader.readUInt16();
+        contents.header_fields = String(bytes.substr(reader.getPosition(), std::min<size_t>(fields_size, reader.remaining())));
         while (fields_size > 0)
         {
             if (fields_size < 4)
@@ -747,7 +744,6 @@ CredentialCacheContents parseCredentialCache(std::string_view bytes)
         }
     }
 
-    CredentialCacheContents contents;
     contents.default_principal = readPrincipal(reader);
 
     /// There is no count of credentials, they last until the end of the data.
@@ -756,8 +752,13 @@ CredentialCacheContents parseCredentialCache(std::string_view bytes)
         if (entries >= MAX_CACHE_ENTRIES)
             throw Exception(ErrorCodes::INCORRECT_DATA, "Malformed credential cache: more than {} entries", MAX_CACHE_ENTRIES);
         Credential credential;
+        const size_t begin = reader.getPosition();
         if (readCredential(reader, version, credential))
             contents.credentials.push_back(std::move(credential));
+        else if (version == 4)
+            /// A configuration entry is kept as it is, for MIT tools that share the cache. The version 3 entries
+            /// have another layout and are dropped, because the cache is written in the version 4.
+            contents.configuration_entries.emplace_back(bytes.substr(begin, reader.getPosition() - begin));
     }
     return contents;
 }
@@ -765,10 +766,13 @@ CredentialCacheContents parseCredentialCache(std::string_view bytes)
 String serializeCredentialCache(const CredentialCacheContents & contents)
 {
     /// The reader refuses more.
-    if (contents.credentials.size() > MAX_CACHE_ENTRIES)
+    const size_t entries = contents.credentials.size() + contents.configuration_entries.size();
+    if (entries > MAX_CACHE_ENTRIES)
         throw Exception(
             ErrorCodes::TOO_LARGE_SIZE_COMPRESSED, "Credential cache of {} entries would have more than {} entries",
-            contents.credentials.size(), MAX_CACHE_ENTRIES);
+            entries, MAX_CACHE_ENTRIES);
+    if (contents.header_fields.size() > std::numeric_limits<UInt16>::max())
+        throw Exception(ErrorCodes::INCORRECT_DATA, "Credential cache header fields of {} bytes do not fit", contents.header_fields.size());
 
     String out;
     /// The session keys written so far are wiped if a later entry throws.
@@ -779,9 +783,12 @@ String serializeCredentialCache(const CredentialCacheContents & contents)
     });
     out.push_back(5);
     out.push_back(4);
-    /// The header without fields.
-    writeUInt16(out, 0);
+    /// The header fields as they were read.
+    writeUInt16(out, static_cast<UInt16>(contents.header_fields.size()));
+    out.append(contents.header_fields);
     writePrincipal(out, contents.default_principal);
+    for (const auto & entry : contents.configuration_entries)
+        out.append(entry);
 
     for (const auto & credential : contents.credentials)
     {

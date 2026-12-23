@@ -3,6 +3,7 @@
 #if USE_HDFS && USE_SSL
 
 #include <gtest/gtest.h>
+#include <Common/tests/gtest_unset_environment_variable.h>
 
 #include <Storages/ObjectStorage/HDFS/Client/ClientConfig.h>
 #include <Storages/ObjectStorage/HDFS/Client/KerberosSASL.h>
@@ -241,8 +242,13 @@ struct EnvironmentGuard
         ::setenv(name_, value.c_str(), 1); // NOLINT(concurrency-mt-unsafe)
     }
 
-    /// `unsetenv` is not available in this build; an empty value means the same for the code under test.
-    ~EnvironmentGuard() { ::setenv(name, saved ? saved->c_str() : "", 1); } // NOLINT(concurrency-mt-unsafe)
+    ~EnvironmentGuard()
+    {
+        if (saved)
+            ::setenv(name, saved->c_str(), 1); // NOLINT(concurrency-mt-unsafe)
+        else
+            unsetEnvironmentVariable(name);
+    }
 
     const char * name;
     std::optional<String> saved;
@@ -456,6 +462,8 @@ public:
         String protocol = "nn";
         String server_id = "localhost";
         UInt8 layers = 0x01;
+        /// Empty methods offered before `KERBEROS`.
+        size_t empty_auths = 0;
     };
 
     FakeNamenode(const TestKDC & kdc, Options options_)
@@ -562,6 +570,8 @@ private:
             writer.writeBytes(3, *token); /// token
         if (with_auth)
         {
+            for (size_t i = 0; i < options.empty_auths; ++i)
+                HDFS::writeMessage(writer, 4, [](ProtobufWireWriter &) {}); /// auths
             HDFS::writeMessage(writer, 4, [&](ProtobufWireWriter & auth) /// auths
             {
                 auth.writeBytes(1, "KERBEROS");
@@ -705,6 +715,14 @@ TEST(HDFSKerberosSASL, RPCHandshakeFailures)
         auto rpc = makeRPCClient(namenode.getPort(), environment.getCacheName(), "nn/localhost@TEST.REALM");
         expectError([&] { rpc.call("getServerDefaults", "ping", false); }, ErrorCodes::SUPPORT_IS_DISABLED,
             "requires a signed or encrypted connection");
+        namenode.join();
+        EXPECT_NE(namenode.error, "");
+    }
+    {
+        FakeNamenode namenode(kdc, {.protocol = "nn", .server_id = "localhost", .layers = 0x01, .empty_auths = 16});
+        auto rpc = makeRPCClient(namenode.getPort(), environment.getCacheName(), "nn/localhost@TEST.REALM");
+        expectError([&] { rpc.call("getServerDefaults", "ping", false); }, ErrorCodes::INCORRECT_DATA,
+            "more than 16 SASL authentication methods");
         namenode.join();
         EXPECT_NE(namenode.error, "");
     }

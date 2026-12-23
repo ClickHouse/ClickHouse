@@ -73,7 +73,7 @@ You can define only one `kerberos` section. The presence of multiple `kerberos` 
 
 ## Limitations of the built-in Kerberos implementation {#kerberos-implementation-limitations}
 
-ClickHouse uses its own Kerberos implementation (no external Kerberos library is bundled). It is used by the HTTP `Negotiate` authenticator, the [Kafka](/reference/engines/table-engines/integrations/kafka#kafka-kerberos-support) engine (SASL `GSSAPI`) and the [HDFS](/reference/engines/table-engines/integrations/hdfs#kerberos-support) client. It reads `krb5.conf` (`KRB5_CONFIG`, then `/etc/krb5.conf`, `/usr/local/etc/krb5.conf`) and has these limits:
+ClickHouse uses its own Kerberos implementation (no external Kerberos library is bundled). It is used by the HTTP `Negotiate` authenticator, the [Kafka](/reference/engines/table-engines/integrations/kafka#kafka-kerberos-support) engine (SASL `GSSAPI`) and the [HDFS](/reference/engines/table-engines/integrations/hdfs#kerberos-support) client. It reads the files of `KRB5_CONFIG` (a colon separated list), or if it is not set `/etc/krb5.conf` and `/usr/local/etc/krb5.conf` (on macOS also `/Library/Preferences/edu.mit.Kerberos` first, but not the file of the same name in the home directory), and has these limits:
 
 - Only AES encryption types are supported: `aes128-cts-hmac-sha1-96`, `aes256-cts-hmac-sha1-96`, `aes128-cts-hmac-sha256-128` and `aes256-cts-hmac-sha384-192`. Keytabs and tickets that use only other types (for example RC4 or DES) are not supported.
 - The KDC is contacted over TCP only. It is found through the `kdc` entries of the `[realms]` section of `krb5.conf`; DNS SRV lookup is not used.

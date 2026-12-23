@@ -44,6 +44,8 @@ Poco::Timespan remainingTime(UInt64 deadline_ns, const Poco::Net::SocketAddress 
     return Poco::Timespan(static_cast<Poco::Timespan::TimeDiff>(std::max<UInt64>(remaining_us, 1000)));
 }
 
+/// Poco may split one `sendBytes` into several sends, each waiting up to the remaining time, so the deadline can be
+/// passed by a little. Requests are a few kilobytes and fit the socket buffer, so the send almost never waits.
 void sendAll(Poco::Net::StreamSocket & socket, std::string_view data, UInt64 deadline_ns, const Poco::Net::SocketAddress & address)
 {
     size_t sent = 0;
@@ -193,9 +195,16 @@ String KDCTCPTransport::exchangeBefore(std::string_view realm, std::string_view 
             }
         }
     }
+    /// One code for every way of not getting a reply, see `isKDCUnreachableError`.
     if (deadline_passed())
-        throw NetException(ErrorCodes::SOCKET_TIMEOUT, "Timeout exceeded while talking to the KDCs of realm '{}'{}", realm, errors);
+        throw NetException(ErrorCodes::NETWORK_ERROR, "Cannot contact any KDC for realm '{}': timeout exceeded while talking to the KDCs{}",
+            realm, errors);
     throw NetException(ErrorCodes::NETWORK_ERROR, "Cannot contact any KDC for realm '{}'{}", realm, errors);
+}
+
+bool isKDCUnreachableError(const Exception & e)
+{
+    return e.code() == ErrorCodes::NETWORK_ERROR;
 }
 
 }

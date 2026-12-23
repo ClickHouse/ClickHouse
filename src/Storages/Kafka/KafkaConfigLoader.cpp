@@ -4,6 +4,9 @@
 
 #include <Access/Common/SQLSecurityDefs.h>
 #include <Access/KerberosInit.h>
+#if USE_SSL
+#include <Common/Kerberos/KDCTransport.h>
+#endif
 #include <Storages/Kafka/AWSMSKIAMAuth.h>
 #include <Storages/Kafka/Clients/Error.h>
 #include <Storages/Kafka/Clients/Partitioner.h>
@@ -58,7 +61,6 @@ namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
     extern const int LOGICAL_ERROR;
-    extern const int NETWORK_ERROR;
     extern const int NOT_IMPLEMENTED;
     extern const int SUPPORT_IS_DISABLED;
 }
@@ -1406,7 +1408,7 @@ void initKerberos(const KafkaProperties & properties, const LoggerPtr & log)
         }
         catch (Exception & e)
         {
-            if (e.code() != ErrorCodes::NETWORK_ERROR)
+            if (!Kerberos::isKDCUnreachableError(e))
                 throw;
             LOG_ERROR(
                 log,

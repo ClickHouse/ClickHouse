@@ -18,6 +18,7 @@
 #include <base/unaligned.h>
 
 #include <gtest/gtest.h>
+#include <Common/tests/gtest_unset_environment_variable.h>
 
 #include <memory>
 #include <optional>
@@ -187,11 +188,16 @@ public:
     {
         if (const char * old = clickhouseGetEnv(name))
             saved = old;
-        /// `unsetenv` is not available in this build; an empty value means the same for the code under test.
         ::setenv(name, value, 1); // NOLINT(concurrency-mt-unsafe)
     }
 
-    ~EnvironmentGuard() { ::setenv(name, saved ? saved->c_str() : "", 1); } // NOLINT(concurrency-mt-unsafe)
+    ~EnvironmentGuard()
+    {
+        if (saved)
+            ::setenv(name, saved->c_str(), 1); // NOLINT(concurrency-mt-unsafe)
+        else
+            unsetEnvironmentVariable(name);
+    }
 
 private:
     const char * name;

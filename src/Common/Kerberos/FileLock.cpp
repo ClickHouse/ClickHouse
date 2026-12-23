@@ -4,6 +4,8 @@
 #include <Common/Exception.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 
+#include <fmt/format.h>
+
 #include <climits>
 #include <filesystem>
 #include <memory>
@@ -90,13 +92,33 @@ void lockWholeFile(int fd, short type, const String & path, std::string_view wha
     }
 }
 
-InProcessFileLock::InProcessFileLock(const String & path_)
-    : path(path_)
+namespace
+{
+
+/// The same key for every spelling of one path (`/c/cc`, `/c/./cc`, a link to the directory `/c`): the device and inode
+/// of the directory, and the last component. Not the inode of the file itself, which changes when a writer renames
+/// a new file over it. A directory that cannot be read gives the path as it is: opening the file fails then anyway.
+String fileLockKey(const String & path)
+{
+    std::filesystem::path file(path);
+    String directory = file.parent_path().string();
+    if (directory.empty())
+        directory = ".";
+    struct stat directory_stat;
+    if (::stat(directory.c_str(), &directory_stat) != 0)
+        return "path:" + path;
+    return fmt::format("{}:{}/{}", directory_stat.st_dev, directory_stat.st_ino, file.filename().string());
+}
+
+}
+
+InProcessFileLock::InProcessFileLock(const String & path)
+    : key(fileLockKey(path))
 {
     auto & registry = fileLockRegistry();
     {
         std::lock_guard lock(registry.mutex);
-        auto & slot = registry.entries[path];
+        auto & slot = registry.entries[key];
         if (!slot)
             slot = std::make_unique<Entry>();
         entry = slot.get();
@@ -111,7 +133,7 @@ InProcessFileLock::~InProcessFileLock()
     auto & registry = fileLockRegistry();
     std::lock_guard lock(registry.mutex);
     if (--entry->users == 0)
-        registry.entries.erase(path);
+        registry.entries.erase(key);
 }
 
 String resolveSymbolicLinks(const String & path)
@@ -128,6 +150,19 @@ String resolveSymbolicLinks(const String & path)
         }
         if (!S_ISLNK(link_stat.st_mode))
             return current;
+
+        /// Anybody can create a link in `/tmp`, where the default cache is: a link planted there by another user would
+        /// make us write our tickets into a file that user chose. The kernel (`protected_symlinks`) does not stop it
+        /// because the target is opened directly, so links in world writable sticky directories are not followed.
+        String link_directory = std::filesystem::path(current).parent_path().string();
+        if (link_directory.empty())
+            link_directory = ".";
+        struct stat directory_stat;
+        if (::stat(link_directory.c_str(), &directory_stat) != 0)
+            ErrnoException::throwFromPath(ErrorCodes::CANNOT_STAT, link_directory, "Cannot stat {}", link_directory);
+        if ((directory_stat.st_mode & S_ISVTX) && (directory_stat.st_mode & S_IWOTH))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "{} is a symbolic link in the world writable directory {}, refusing to follow it", current, link_directory);
 
         char buffer[PATH_MAX];
         ssize_t size = ::readlink(current.c_str(), buffer, sizeof(buffer));
