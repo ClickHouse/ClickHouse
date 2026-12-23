@@ -48,6 +48,15 @@ printf '\xd7\x02\x61\xf0\xc4\x04\x5c\xb3\x11\xe7' > "$DATA"
 read_file 'x UUID'
 printf '\xd4\x05\x00' > "$DATA"
 read_file 'x UUID'
+# Payloads longer than a UUID are refused.
+printf '\xc7\x11\x02\x61\xf0\xc4\x04\x5c\xb3\x11\xe7\x90\x7b\xa6\x00\x6a\xd3\xdb\xa0\xff' > "$DATA"
+read_file 'x UUID'
+printf '\xc4\x11\x61\xf0\xc4\x04\x5c\xb3\x11\xe7\x90\x7b\xa6\x00\x6a\xd3\xdb\xa0\xff' > "$DATA"
+read_file 'x UUID'
+printf '\xd9\x2561f0c404-5cb3-11e7-907b-a6006ad3dba0x' > "$DATA"
+read_file 'x UUID'
+printf '\xd9\x2461f0c404-5cb3-11e7-907b-a6006ad3dba0' > "$DATA"
+read_file 'x UUID'
 
 echo '-- malformed and truncated input'
 printf '\x92\x01\xc1' > "$DATA"
@@ -58,6 +67,9 @@ printf '\xdb\xff\xff\xff\xff' > "$DATA"
 read_file 'x String'
 printf '\x01\x02\x03' > "$DATA"
 read_file 'x UInt8, y UInt8'
+# A deeply nested value for a column that is not an array: the memory to find its end does not depend on the depth.
+python3 -c "import sys; sys.stdout.buffer.write(b'\x91' * 1000000 + b'\x01')" > "$DATA"
+read_file 'x UInt8'
 
 echo '-- schema inference'
 printf '\x92\x01\xc1' > "$DATA"

@@ -36,6 +36,7 @@ bool ValueScanner::scan(const char * data, size_t size, size_t & offset)
             return false;
 
         size_t value_size = header.size;
+        UInt64 items = 0;
         if (hasPayload(header.kind))
         {
             if (header.length > static_cast<size_t>(end - begin) - header.size)
@@ -53,15 +54,27 @@ bool ValueScanner::scan(const char * data, size_t size, size_t & offset)
                     max_depth);
 
             /// At most 2 * (2^32 - 1), no overflow.
-            const UInt64 items = header.kind == ValueKind::Map ? header.length * 2 : header.length;
-            if (items != 0)
-            {
-                missing_items.push_back(items);
-                offset += header.size;
-                continue;
-            }
+            items = header.kind == ValueKind::Map ? header.length * 2 : header.length;
         }
         offset += value_size;
+
+        if (!max_depth)
+        {
+            /// Without a depth limit, the number of all missing values is enough, and the memory is constant.
+            /// Every value needs at least one byte, so this cannot overflow before the data ends, but check it anyway.
+            if (items > std::numeric_limits<UInt64>::max() - missing_values)
+                throw Exception(ErrorCodes::INCORRECT_DATA, "Too many values in a MsgPack array or map");
+            missing_values = missing_values + items - 1;
+            if (missing_values == 0)
+                return true;
+            continue;
+        }
+
+        if (items != 0)
+        {
+            missing_items.push_back(items);
+            continue;
+        }
 
         /// A value is complete. It is an item of the innermost open array or map, which can be complete in turn.
         while (!missing_items.empty() && --missing_items.back() == 0)

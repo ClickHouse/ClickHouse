@@ -41,6 +41,7 @@ namespace ErrorCodes
     extern const int ILLEGAL_COLUMN;
     extern const int INCORRECT_DATA;
     extern const int BAD_ARGUMENTS;
+    extern const int CANNOT_PARSE_UUID;
     extern const int LOGICAL_ERROR;
     extern const int UNEXPECTED_END_OF_FILE;
     extern const int TOO_DEEP_RECURSION;
@@ -281,12 +282,17 @@ static void insertString(IColumn & column, const DataTypePtr & type, const char 
 
     if (isUUID(type))
     {
+        if (bin)
+        {
+            insertFromBinaryRepresentation<ColumnUUID>(column, type, value, size);
+            return;
+        }
+
         ReadBufferFromMemory buf(value, size);
         UUID uuid;
-        if (bin)
-            readBinary(uuid, buf);
-        else
-            readUUIDText(uuid, buf);
+        readUUIDText(uuid, buf);
+        if (!buf.eof())
+            throw Exception(ErrorCodes::CANNOT_PARSE_UUID, "Cannot parse UUID from a MessagePack string of {} bytes", size);
 
         assert_cast<ColumnUUID &>(column).insertValue(uuid);
         return;
@@ -410,6 +416,8 @@ static void insertUUID(IColumn & column, const DataTypePtr & type, const char * 
 
     if (!isUUID(type))
         throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Cannot insert MessagePack UUID into column with type {}.", type->getName());
+    if (size != sizeof(UUID))
+        throw Exception(ErrorCodes::INCORRECT_DATA, "Unexpected size of the MessagePack UUID extension: {}", size);
     ReadBufferFromMemory buf(value, size);
     UUID uuid;
     readBinaryBigEndian(UUIDHelpers::getHighBytes(uuid), buf);

@@ -291,7 +291,8 @@ inline bool hasPayload(ValueKind kind)
 }
 
 /// Finds the end of one value. The value may arrive in parts: `scan` can be called again with more data after it.
-/// It needs no recursion: it keeps the number of values that are still missing in every array and map that is open.
+/// It needs no recursion. Without a depth limit it keeps only the number of values that are still missing, with a limit
+/// it keeps that number for every array and map that is open.
 class ValueScanner
 {
 public:
@@ -299,7 +300,11 @@ public:
     explicit ValueScanner(size_t max_depth_ = 0) : max_depth(max_depth_) {}
 
     /// Starts a new value.
-    void reset() { missing_items.clear(); }
+    void reset()
+    {
+        missing_items.clear();
+        missing_values = 1;
+    }
 
     /// Continues at `data + offset`, where an earlier call stopped, with the same data or more (the data can move).
     /// Returns true when the value is complete: then `offset` is its end. Returns false if more data is needed.
@@ -307,7 +312,10 @@ public:
 
 private:
     size_t max_depth;
-    /// For every array and map that is open: the number of its keys, values and elements that are not yet read.
+    /// Without a depth limit: the number of values that are not yet read, the value itself included.
+    UInt64 missing_values = 1;
+    /// With a depth limit, for every array and map that is open: the number of its keys, values and elements that are not
+    /// yet read.
     VectorWithMemoryTracking<UInt64> missing_items;
 };
 
