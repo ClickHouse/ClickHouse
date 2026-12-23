@@ -8,6 +8,7 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/WriteBufferFromString.h>
+#include <IO/WriteBufferFromVector.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/executeQuery.h>
@@ -291,14 +292,16 @@ bool isKafkaTableWritable(const ContextPtr & context, const KafkaEndpoint & endp
     return table && !table->isTableReadOnly();
 }
 
-String executeKafkaQuery(ContextMutablePtr query_context, const String & sql)
+PODArray<char> executeKafkaQuery(ContextMutablePtr query_context, const String & sql)
 {
     query_context->setCurrentQueryId("");
     auto scope = QueryScope::create(query_context);
     ReadBufferFromString input(sql);
-    WriteBufferFromOwnString result;
-    executeQuery(input, result, query_context, {});
-    return std::move(result.str());
+    PODArray<char> result;
+    WriteBufferFromVector<PODArray<char>> out(result);
+    executeQuery(input, out, query_context, {});
+    out.finalize();
+    return result;
 }
 
 KafkaPin pinCompleteBlocks(
@@ -401,7 +404,7 @@ KafkaLogStart findKafkaLogStart(
                 next = it->last + 1;
                 continue;
             }
-            ReadBufferFromString in(result);
+            ReadBufferFromMemory in(result.data(), result.size());
             Int64 block;
             readBinaryLittleEndian(block, in);
             return {.block = std::clamp(block - info.min_block + it->first, next, last + 1), .part = part->name};

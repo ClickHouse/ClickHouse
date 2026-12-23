@@ -9,6 +9,8 @@
 #include <Interpreters/Session.h>
 #include <Server/KafkaBlocks.h>
 #include <Server/KafkaLog.h>
+
+#include <Common/CurrentMemoryTracker.h>
 #include <Storages/Kafka/Clients/Protocol/Records.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/StorageProxy.h>
@@ -625,7 +627,7 @@ KafkaLog::Bounds KafkaLog::bounds(Session & session, const KafkaKey & key, Clock
         return {empty_position, empty_position};
     }
 
-    String result;
+    PODArray<char> result;
     std::optional<Int64> hole;
     {
         /// Not held during the recursion below, or all permits could be taken by those who need another one.
@@ -654,7 +656,7 @@ KafkaLog::Bounds KafkaLog::bounds(Session & session, const KafkaKey & key, Clock
     Bounds stored;
     if (!result.empty())
     {
-        ReadBufferFromString in(result);
+        ReadBufferFromMemory in(result.data(), result.size());
         readBinaryLittleEndian(stored.first, in);
         readBinaryLittleEndian(stored.end, in);
     }
@@ -895,11 +897,13 @@ KafkaLog::KeyedBatches KafkaLog::readBatches(
             key, Batch{batch.base_offset, batch.base_offset + batch.last_offset_delta, std::make_shared<const String>(out.take())});
         batch = {};
         batch_bytes = 0;
+        /// The encoder allocates without looking at the limit.
+        CurrentMemoryTracker::check();
     };
 
     /// Batches of a grouped insert can be adjacent. Keep the unit that a consumer gets small.
     constexpr size_t max_batch_bytes = 256 << 10;
-    ReadBufferFromString in(rows);
+    ReadBufferFromMemory in(rows.data(), rows.size());
     KafkaKey row_key;
     while (!in.eof())
     {

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Common/StringWithMemoryTracking.h>
 #include <Server/KafkaMemory.h>
 #include <Server/KafkaLog.h>
 #include <Server/KafkaWriter.h>
@@ -39,7 +40,7 @@ struct KafkaBroker
 class KafkaProduce : boost::noncopyable
 {
 public:
-    KafkaProduce(KafkaBroker & broker, String frame_, std::optional<KafkaMemory::Lease> memory_);
+    KafkaProduce(KafkaBroker & broker, StringWithMemoryTracking frame_, std::optional<KafkaMemory::Lease> memory_);
     /// Waits for the batches.
     ~KafkaProduce();
 
@@ -58,7 +59,7 @@ private:
     };
 
     /// The batches refer to it.
-    const String frame;
+    const StringWithMemoryTracking frame;
     const std::optional<KafkaMemory::Lease> memory;
     Kafka::Protocol::RequestHeader header;
     Int16 acks;

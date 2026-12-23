@@ -2,6 +2,7 @@
 
 #include <Access/Common/AccessType.h>
 #include <Common/MapWithMemoryTracking.h>
+#include <Common/PODArray.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/ZooKeeper/ZooKeeper.h>
 #include <Core/NamesAndTypes.h>
@@ -108,7 +109,7 @@ std::optional<Int64> getEndOfRemovedBlocks(const ContextPtr & context, const Kaf
 ContextMutablePtr makeKafkaReadContext(const ContextPtr & global_context);
 
 /// Runs a query and returns its output.
-String executeKafkaQuery(ContextMutablePtr query_context, const String & sql);
+PODArray<char> executeKafkaQuery(ContextMutablePtr query_context, const String & sql);
 
 /// Where the first day of each bucket begins, no matter whether its records were removed since. Nothing was ever before that.
 /// It is 0 if Keeper does not have all days anymore (`FORGET PARTITION`).

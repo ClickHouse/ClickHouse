@@ -71,8 +71,10 @@ class Control:
             self.configure()
 
     def offsets(self, topic, partition):
-        return self.alive()[0].query(f"SELECT arrayStringConcat(arraySort(groupArray({cluster.OFFSET})), ',') FROM kafka_log "
-                                     f"WHERE topic = '{topic}' AND partition_id = {int(partition)}")
+        replica = self.alive()[0]
+        replica.query("SYSTEM SYNC REPLICA kafka_log LIGHTWEIGHT")
+        return replica.query(f"SELECT arrayStringConcat(arraySort(groupArray({cluster.OFFSET})), ',') FROM kafka_log "
+                             f"WHERE topic = '{topic}' AND partition_id = {int(partition)}")
 
     def stop(self, broker):
         self.c.replicas[int(broker) - 1].stop()

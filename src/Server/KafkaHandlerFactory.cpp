@@ -9,6 +9,7 @@
 #include <Interpreters/Session.h>
 #include <Server/IServer.h>
 #include <Server/KafkaBroker.h>
+#include <Common/StringWithMemoryTracking.h>
 #include <Server/KafkaMemory.h>
 #include <Server/TCPServer.h>
 #include <Poco/Net/TCPServerConnection.h>
@@ -147,7 +148,7 @@ public:
                 }
                 if (!lease && static_cast<size_t>(size) > small_frame_bytes)
                     lease.emplace(requests.reserve(size, max_wait_for_memory));
-                String frame(size, '\0');
+                StringWithMemoryTracking frame(size, '\0');
                 in.readStrict(frame.data(), frame.size());
                 if (KafkaBroker::isProduce(frame))
                 {

@@ -4,10 +4,11 @@ Every function gets a running cluster with its tables empty. Most share one clus
 """
 import glob
 import os
+import socket
 import struct
 import time
 
-from cluster import BLOCK, OFFSET
+from cluster import BLOCK, KAFKA, OFFSET
 from wire import OUT_OF_RANGE, STORAGE_ERROR, Client, encode_batch
 
 TESTS = []
@@ -630,7 +631,10 @@ def expired_records_are_out_of_range(c):
     new = put(clients[0], values("new", 2))
     c.sync()
     for client in clients:
-        assert client.offsets(timestamp=-2) == (0, old[0][0])
+        # 0 also means the beginning, until this replica has seen the first block.
+        error, earliest = client.offsets(timestamp=-2)
+        assert error == 0 and earliest in (0, old[0][0]), (error, earliest, old[0][0])
+        assert client.read(earliest, 5) == old + new
         assert client.read(quiet[0][0], 1, 1) == quiet
         assert client.read(old[0][0], 5) == old + new
     c.a.query("ALTER TABLE kafka_log MODIFY SETTING ttl_only_drop_parts = 1, merge_with_ttl_timeout = 0")
@@ -1091,3 +1095,37 @@ def latest_offset_covers_confirmed_records(c):
     assert error != 0, f"The end is {end}, but {base} is confirmed"
     c.b.query("SYSTEM START FETCHES kafka_log")
     eventually(lambda: b.offsets() == (0, base + 1), "the end")
+
+
+@test(replicas=1, server_config="<memory_worker_use_cgroup>0</memory_worker_use_cgroup>")
+def requests_respect_the_memory_limit(c):
+    """Requests of 8 MiB must not take the server far over its limit, or the operating system kills it."""
+    # Without `memory_worker_use_cgroup` it would also count the servers of other tests.
+    used = max(int(c.a.query("SELECT value FROM system.metrics WHERE metric = 'MemoryTracking'")), c.a.rss_mb() << 20)
+    text = c.a.config.read_text()
+    def limit(value):
+        c.a.config.write_text(text.replace("</macros>", f"</macros><max_server_memory_usage>{value}</max_server_memory_usage>"))
+        c.a.query("SYSTEM RELOAD CONFIG")
+    limit(used + (150 << 20))
+    size, waiting = 8 << 20, []
+    for _ in range(40):
+        s = socket.create_connection((c.a.host, KAFKA))
+        s.sendall(struct.pack(">ihhi", size, 0, 3, 1))
+        waiting.append(s)
+    def refused():
+        count = 0
+        for s in waiting:
+            s.setblocking(False)
+            try:
+                count += s.recv(1) == b""
+            except BlockingIOError:
+                pass
+            except ConnectionError:
+                count += 1
+        return count
+    eventually(lambda: refused() >= 10, "refused requests", timeout=10)
+    assert refused() < 40, "Nothing fits below the limit"
+    for s in waiting:
+        s.close()
+    client = Client(c.a.host)
+    assert eventually(lambda: client.produce({0: encode_batch([b"x"])})[0][0] == 0, "the memory to be free again")

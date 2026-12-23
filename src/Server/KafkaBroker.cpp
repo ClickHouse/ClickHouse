@@ -287,7 +287,7 @@ String handleFetch(KafkaBroker & broker, Reader & r, const RequestHeader & heade
             request.max_bytes > 0 ? std::min(static_cast<size_t>(request.max_bytes), max_fetch_bytes) : 0, min_fetch_bytes));
         size_t remaining = request.max_bytes > 0 ? std::min(static_cast<size_t>(request.max_bytes), broker.response_memory->size()) : 0;
         bool has_error = false;
-        VectorWithMemoryTracking<String> payloads;
+        VectorWithMemoryTracking<StringWithMemoryTracking> payloads;
         payloads.reserve(total_parts); /// Keep the views in `FetchPartitionResponse` valid until encoding.
         FetchResponse response;
         for (const auto & topic : request.topics)
@@ -407,7 +407,7 @@ bool KafkaBroker::isProduce(std::string_view frame)
     return Reader(frame).readInt16() == toWire(APIKey::Produce);
 }
 
-KafkaProduce::KafkaProduce(KafkaBroker & broker, String frame_, std::optional<KafkaMemory::Lease> memory_)
+KafkaProduce::KafkaProduce(KafkaBroker & broker, StringWithMemoryTracking frame_, std::optional<KafkaMemory::Lease> memory_)
     : frame(std::move(frame_))
     , memory(std::move(memory_))
 {

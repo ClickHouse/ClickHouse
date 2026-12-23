@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Common/DequeWithMemoryTracking.h>
+#include <Common/StringWithMemoryTracking.h>
 #include <Common/ThreadPool.h>
 #include <Server/KafkaTable.h>
 
@@ -43,7 +44,7 @@ public:
         /// The offset is below the first block or above the last one of all replicas.
         bool out_of_range = false;
         Bounds bounds;
-        String records;
+        StringWithMemoryTracking records;
     };
 
     /// Learns about records of the given keys that appear after its creation.
