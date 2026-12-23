@@ -5,7 +5,7 @@
 #include <Storages/MergeTree/TextIndexBlockedPositionsCodec.h>
 #include <Storages/MergeTree/TextIndexPostingsRankCursor.h>
 
-#include <absl/container/flat_hash_map.h>
+#include <Common/AbslFlatHashMap.h>
 
 #include <functional>
 #include <memory>
@@ -114,7 +114,7 @@ struct TextIndexPhraseTokens
 };
 
 /// The postings streams of the tokens of one part, opened on first use.
-using TextIndexPostingsStreams = absl::flat_hash_map<std::string_view, std::unique_ptr<MergeTreeReaderStream>>;
+using TextIndexPostingsStreams = AbslFlatHashMap<std::string_view, std::unique_ptr<MergeTreeReaderStream>>;
 
 /// The positions file of a part's text index, of which the phrase search opens a stream for each token with positions of its own.
 class TextIndexPositionsFile
@@ -128,7 +128,8 @@ public:
         const MergeTreeReaderSettings & settings);
 
     /// Opens a stream for the positions of one token, which are read forward: the page cache looks ahead within them.
-    [[nodiscard]] std::unique_ptr<MergeTreeReaderStream> openStream() const;
+    /// Its read buffer is sized by the token's `position_bytes`.
+    [[nodiscard]] std::unique_ptr<MergeTreeReaderStream> openStream(const TokenPostingsInfo & token_info) const;
 
 private:
     TextIndexPositionsFile(

@@ -151,8 +151,8 @@ private:
     [[nodiscard]] VortexExpressionPtr convertIsNull(const RPNBuilderFunctionTreeNode & node, bool allow_widening) const;
     [[nodiscard]] VortexExpressionPtr convertIsNotNull(const RPNBuilderFunctionTreeNode & node, bool allow_widening) const;
     [[nodiscard]] VortexExpressionPtr convertIn(const RPNBuilderFunctionTreeNode & node, bool allow_widening) const;
+    /// `LIKE` and `NOT LIKE` with a constant pattern.
     [[nodiscard]] VortexExpressionPtr convertLike(const RPNBuilderFunctionTreeNode & node, bool allow_widening) const;
-    [[nodiscard]] VortexExpressionPtr convertNotLike(const RPNBuilderFunctionTreeNode & node, bool allow_widening) const;
     [[nodiscard]] VortexExpressionPtr convertStartsWith(const RPNBuilderFunctionTreeNode & node, bool allow_widening) const;
 
     /// A column standing on its own as the predicate, `WHERE flag`. Only a boolean file column may
