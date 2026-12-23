@@ -7,10 +7,10 @@
 #include <Core/Settings.h>
 #include <Interpreters/ClientInfo.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/ReplaceQueryParameterVisitor.h>
 #include <Processors/QueryPlan/Profiling/Capture/QueryPlanLogCapture.h>
 #include <Processors/QueryPlan/QueryPlanShapeHash.h>
 #include <Parsers/ASTSelectQuery.h>
-#include <Parsers/ASTSetQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <IO/WriteBufferFromString.h>
 #include <Formats/FormatSettings.h>
@@ -151,8 +151,17 @@ bool QueryPlanLogCapture::canCapturePlan(const ContextPtr & context, const ASTPt
 
         for (const auto & [name, value] : context->getQueryParameters())
         {
-            const auto decoded = tryUnescapeQueryParameterString(value);
-            if (masker->hasSensitiveData(value) || (decoded && *decoded != value && masker->hasSensitiveData(*decoded)))
+            /// The value as `{name:String}` reads it, whose escapes no longer hide a match.
+            std::optional<String> as_string;
+            try
+            {
+                Exception::SuppressErrorCodesScope suppress_error_codes;
+                as_string = ReplaceQueryParameterVisitor::tryGetStringParameter(context->getQueryParameters(), name);
+            }
+            catch (const Exception &)  /// NOLINT(bugprone-empty-catch)
+            {
+            }
+            if (masker->hasSensitiveData(value) || (as_string && *as_string != value && masker->hasSensitiveData(*as_string)))
                 return declined("`query_masking_rules` matched a query parameter, and the plan could show its value");
         }
     }

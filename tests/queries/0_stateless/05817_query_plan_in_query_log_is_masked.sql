@@ -55,6 +55,13 @@ SELECT count() FROM numbers(10) WHERE toString(number) != {e:String}
 SETTINGS log_comment = 'mask_declined_parameter_escaped' FORMAT Null;
 SET param_e = '';
 
+-- No plan: a string of a collection is stored quoted, here with `\'`, which hides it from the rule as it is. It is
+-- reset after the query too.
+SET param_c = ['find_me_TOPSECRET''TOPSECRET'];
+SELECT count() FROM numbers(10) WHERE has({c:Array(String)}, toString(number))
+SETTINGS log_comment = 'mask_declined_parameter_collection' FORMAT Null;
+SET param_c = '';
+
 -- No plan: a rule matches a query parameter. Every parameter of the session is checked, so this
 -- comes last: the parameter stays set, and would decline the queries after it too.
 SET param_p = 'find_me_TOPSECRET=TOPSECRET';
