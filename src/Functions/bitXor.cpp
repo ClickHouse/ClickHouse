@@ -11,34 +11,12 @@ namespace ErrorCodes
 namespace
 {
 
-#if USE_EMBEDDED_COMPILER
-/// The code of the JIT of `BitXorImpl`. It is not in the method of the struct, which is a function for every pair of types
-/// of the arguments: the code does not depend on them, and the linker does not fold the copies of such a function.
-NO_INLINE llvm::Value * compileBitXor(llvm::IRBuilder<> & b, llvm::Value * left, llvm::Value * right, bool /*is_signed*/)
-{
-    if (!left->getType()->isIntegerTy())
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "BitXorImpl expected an integral type");
-    return b.CreateXor(left, right);
-}
-#endif
-
 template <typename A, typename B>
 struct BitXorImpl
 {
     using ResultType = typename NumberTraits::ResultOfBit<A, B>::Type;
-    /// `apply` converts both arguments to the result type and only then calculates, so the kernel of the result type
-    /// gives the same on the columns converted in advance (see `FunctionBinaryArithmetic::executeNumeric`).
-    static constexpr bool is_computed_in_result_type = true;
     static constexpr bool allow_fixed_string = true;
     static const constexpr bool allow_string_integer = false;
-    /// A constant argument is frequent, so there are loops for it: see `NumericKernels`.
-    static constexpr bool has_left_constant_loop = true;
-    static constexpr bool has_right_constant_loop = true;
-    /// Documentation-only: the legacy validator stays authoritative, including
-    /// the `IPv4`/`IPv6` casts the DSL can't express yet; see `bitAnd.cpp`.
-    static constexpr auto signature_documentation =
-        "(A : Integer, B : Integer) -> nativeNumber(maxBits(A, B), anySigned(A, B), 0)"
-        " OR (F : FixedString, FixedString) -> F";
 
     template <typename Result = ResultType>
     static Result apply(A a, B b)
@@ -49,9 +27,11 @@ struct BitXorImpl
 #if USE_EMBEDDED_COMPILER
     static constexpr bool compilable = true;
 
-    static llvm::Value * compile(llvm::IRBuilder<> & b, llvm::Value * left, llvm::Value * right, bool is_signed)
+    static llvm::Value * compile(llvm::IRBuilder<> & b, llvm::Value * left, llvm::Value * right, bool)
     {
-        return compileBitXor(b, left, right, is_signed);
+        if (!left->getType()->isIntegerTy())
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "BitXorImpl expected an integral type");
+        return b.CreateXor(left, right);
     }
 #endif
 };
@@ -100,7 +80,6 @@ FROM bits;
     FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
 
     factory.registerFunction<FunctionBitXor>(documentation);
-    factory.registerAlias("bitwise_xor", "bitXor", FunctionFactory::Case::Insensitive);
 }
 
 }

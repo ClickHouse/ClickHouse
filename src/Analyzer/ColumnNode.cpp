@@ -21,7 +21,7 @@ ColumnNode::ColumnNode(
     QueryTreeNodePtr expression_node_,
     TableExpressionNodeWeakPtr column_source_
 )
-    : IQueryTreeNode(QueryTreeNodeType::COLUMN, children_size)
+    : IQueryTreeNode(children_size)
     , column(std::move(column_))
 {
     children[expression_child_index] = std::move(expression_node_);

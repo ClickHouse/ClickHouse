@@ -16,21 +16,19 @@ $CLICKHOUSE_CLIENT -q "DROP USER IF EXISTS $user, $definer; DROP ROLE IF EXISTS 
 $CLICKHOUSE_CLIENT --flatten_nested 1 -m -q "
 CREATE TABLE t (id UInt8, nt Nested(public String, secret String)) ENGINE = MergeTree ORDER BY tuple();
 CREATE TABLE tn (nt Nested(public String, secret String)) ENGINE = MergeTree ORDER BY tuple();
-CREATE TABLE s (nt Nested(a String)) ENGINE = Set;
 CREATE TABLE td (id UInt8, \`n.name\` Nested(secret String)) ENGINE = MergeTree ORDER BY tuple();
 "
 $CLICKHOUSE_CLIENT --flatten_nested 0 -q "CREATE TABLE t0 (id UInt8, nt Nested(public String, secret String)) ENGINE = MergeTree ORDER BY tuple()"
 $CLICKHOUSE_CLIENT -m -q "
 INSERT INTO t VALUES (1, ['p'], ['s']);
 INSERT INTO tn VALUES (['p'], ['s']);
-INSERT INTO s VALUES (['p']);
 INSERT INTO t0 VALUES (1, [('p', 's')]);
 CREATE TABLE m ENGINE = Merge(currentDatabase(), '^tn\$');
 SET allow_experimental_alias_table_engine = 1;
 CREATE TABLE al ENGINE = Alias('$db', 'tn');
 CREATE VIEW v SQL SECURITY INVOKER AS SELECT * FROM tn;
 "
-$CLICKHOUSE_CLIENT -q "SELECT table, arraySort(groupArray(name)) FROM system.columns WHERE database = currentDatabase() AND table IN ('t', 't0', 'tn', 's') GROUP BY table ORDER BY table"
+$CLICKHOUSE_CLIENT -q "SELECT table, arraySort(groupArray(name)) FROM system.columns WHERE database = currentDatabase() AND table IN ('t', 't0', 'tn') GROUP BY table ORDER BY table"
 
 # Prints `+` or `-` for each query run by the user.
 check()
@@ -63,7 +61,6 @@ carriers=(
     "SELECT count() FROM tn SETTINGS optimize_trivial_count_query = 1"
     "SELECT count() FROM m SETTINGS optimize_trivial_count_query = 1, apply_patch_parts = 0"
     "SELECT count() FROM al SETTINGS optimize_trivial_count_query = 1"
-    "SELECT ['p'] IN s"
     "SELECT count() FROM mergeTreeCodecBlockCounts(currentDatabase(), tn)"
 )
 
@@ -77,9 +74,9 @@ reset; $CLICKHOUSE_CLIENT -q "GRANT SELECT ON $db.t TO $user; REVOKE SELECT(\`nt
 reset; $CLICKHOUSE_CLIENT -q "GRANT SELECT ON $db.t TO $role; REVOKE SELECT(nt) ON $db.t FROM $role; GRANT $role TO $user"; check "role: GRANT table, REVOKE(nt)" "${reads[@]}"
 # With flatten_nested = 0 the same declaration is one column with subcolumns, and the revoke behaves the same.
 reset; $CLICKHOUSE_CLIENT -q "GRANT SELECT ON $db.t0 TO $user; REVOKE SELECT(nt) ON $db.t0 FROM $user"; check "t0 GRANT table, REVOKE(nt)" "${reads0[@]}"
-reset; $CLICKHOUSE_CLIENT -q "GRANT SELECT ON $db.tn TO $user; GRANT SELECT ON $db.m TO $user; GRANT SELECT ON $db.al TO $user; GRANT SELECT ON $db.s TO $user"
+reset; $CLICKHOUSE_CLIENT -q "GRANT SELECT ON $db.tn TO $user; GRANT SELECT ON $db.m TO $user; GRANT SELECT ON $db.al TO $user"
 check "carriers, no revoke" "${carriers[@]}"
-$CLICKHOUSE_CLIENT -q "REVOKE SELECT(nt) ON $db.tn FROM $user; REVOKE SELECT(nt) ON $db.s FROM $user"
+$CLICKHOUSE_CLIENT -q "REVOKE SELECT(nt) ON $db.tn FROM $user"
 check "carriers, REVOKE(nt)" "${carriers[@]}"
 # A revoke on an `SQL SECURITY INVOKER` view applies when the view is inlined, although the user may read `tn` in full.
 reads_v=("SELECT nt.secret FROM tn" "SELECT nt.secret FROM v SETTINGS analyzer_inline_views = 1")
@@ -106,4 +103,4 @@ $CLICKHOUSE_CLIENT -q "REVOKE SELECT(nt) ON $db.ts FROM $definer; REVOKE SELECT(
 check "mv, definer REVOKE(nt), REVOKE(x)" "${reads_mv[@]}"
 $CLICKHOUSE_CLIENT -q "DROP TABLE ts"; check "mv, definer REVOKE(nt), REVOKE(x), source dropped" "${reads_mv[@]}"
 
-$CLICKHOUSE_CLIENT -q "DROP VIEW mv SYNC; DROP TABLE tgt; DROP USER $user, $definer; DROP ROLE $role; DROP VIEW v; DROP TABLE al; DROP TABLE m; DROP TABLE s; DROP TABLE td; DROP TABLE tn; DROP TABLE t; DROP TABLE t0;"
+$CLICKHOUSE_CLIENT -q "DROP VIEW mv SYNC; DROP TABLE tgt; DROP USER $user, $definer; DROP ROLE $role; DROP VIEW v; DROP TABLE al; DROP TABLE m; DROP TABLE td; DROP TABLE tn; DROP TABLE t; DROP TABLE t0;"

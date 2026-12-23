@@ -27,7 +27,6 @@
 #include <Storages/ObjectStorage/StorageObjectStorage.h>
 #include <Storages/StorageProxy.h>
 #include <Storages/VirtualColumnUtils.h>
-#include <Databases/IDatabase.h>
 
 
 namespace DB
@@ -65,21 +64,12 @@ public:
 
         auto all_databases = DatabaseCatalog::instance().getDatabases(GetDatabasesOptions{.with_datalake_catalogs = true, .with_remote_databases = true});
 
-        /// Names the user may not SHOW never reach the query's condition. The temporary database holds the
-        /// temporary tables of all sessions, and no Iceberg table can be temporary.
-        const bool need_to_check_access_for_databases = !access->isGranted(AccessType::SHOW_DATABASES);
-        std::erase_if(all_databases, [&](const auto & database)
-        {
-            return database.first == DatabaseCatalog::TEMPORARY_DATABASE
-                || (need_to_check_access_for_databases && !access->isGranted(AccessType::SHOW_DATABASES, database.first));
-        });
-
         if (database_filter_)
         {
             MutableColumnPtr db_col = ColumnString::create();
             for (const auto & [db_name, _] : all_databases)
                 db_col->insert(db_name);
-            Block check_block{{std::move(db_col), make_intrusive<DataTypeString>(), "database"}};
+            Block check_block{{std::move(db_col), std::make_shared<DataTypeString>(), "database"}};
             VirtualColumnUtils::filterBlockWithExpression(database_filter_, check_block);
 
             std::unordered_set<std::string_view> allowed;
@@ -134,14 +124,12 @@ protected:
         MutableColumnPtr col_column_sizes = make_int32_int64_map();
         MutableColumnPtr col_value_counts = make_int32_int64_map();
         MutableColumnPtr col_equality_ids = ColumnArray::create(ColumnInt32::create());
-        MutableColumnPtr col_first_row_id = ColumnNullable::create(ColumnUInt64::create(), ColumnUInt8::create());
 
         std::vector<IColumn *> col_ptrs{
             col_database.get(), col_table.get(), col_snapshot_id.get(), col_content.get(),
             col_file_path.get(), col_file_format.get(), col_record_count.get(), col_file_size_in_bytes.get(),
             col_partition.get(), col_schema_id.get(), col_sequence_number.get(), col_sort_order_id.get(),
-            col_null_value_counts.get(), col_column_sizes.get(), col_value_counts.get(), col_equality_ids.get(),
-            col_first_row_id.get()};
+            col_null_value_counts.get(), col_column_sizes.get(), col_value_counts.get(), col_equality_ids.get()};
 
         size_t num_rows = 0;
 
@@ -205,11 +193,6 @@ protected:
                         equality_ids_array.push_back(id);
                     col_equality_ids->insert(equality_ids_array);
 
-                    if (file.first_row_id.has_value())
-                        col_first_row_id->insert(*file.first_row_id);
-                    else
-                        col_first_row_id->insertDefault();
-
                     ++num_rows;
                 }
             }
@@ -227,6 +210,9 @@ protected:
 
         auto try_open_current_table = [&] -> bool
         {
+            if (check_access_for_tables && !access->isGranted(AccessType::SHOW_TABLES, current_table_iterator->databaseName(), current_table_iterator->name()))
+                return false;
+
             StoragePtr storage = current_table_iterator->table();
             if (!storage)
                 return false;
@@ -306,13 +292,6 @@ protected:
                 continue;
             }
 
-            /// Names the user may not SHOW never reach the query's condition.
-            if (check_access_for_tables && !access->isGranted(AccessType::SHOW_TABLES, current_table_iterator->databaseName(), current_table_iterator->name()))
-            {
-                current_table_iterator->next();
-                continue;
-            }
-
             if (virtual_columns_filter)
             {
                 MutableColumnPtr db_col = ColumnString::create();
@@ -321,8 +300,8 @@ protected:
                 tbl_col->insert(current_table_iterator->name());
                 Block check_block
                 {
-                    { std::move(db_col), make_intrusive<DataTypeString>(), "database" },
-                    { std::move(tbl_col), make_intrusive<DataTypeString>(), "table" },
+                    { std::move(db_col), std::make_shared<DataTypeString>(), "database" },
+                    { std::move(tbl_col), std::make_shared<DataTypeString>(), "table" },
                 };
                 VirtualColumnUtils::filterBlockWithExpression(virtual_columns_filter, check_block);
                 if (!check_block.rows())
@@ -349,8 +328,7 @@ protected:
             std::move(col_database), std::move(col_table), std::move(col_snapshot_id), std::move(col_content),
             std::move(col_file_path), std::move(col_file_format), std::move(col_record_count), std::move(col_file_size_in_bytes),
             std::move(col_partition), std::move(col_schema_id), std::move(col_sequence_number), std::move(col_sort_order_id),
-            std::move(col_null_value_counts), std::move(col_column_sizes), std::move(col_value_counts), std::move(col_equality_ids),
-            std::move(col_first_row_id)};
+            std::move(col_null_value_counts), std::move(col_column_sizes), std::move(col_value_counts), std::move(col_equality_ids)};
 
         return Chunk(std::move(columns), num_rows);
     }
@@ -407,7 +385,7 @@ public:
     {
     }
 
-    [[nodiscard]] String getName() const override { return "ReadFromSystemIcebergFiles"; }
+    String getName() const override { return "ReadFromSystemIcebergFiles"; }
 
     void applyFilters(ActionDAGNodes added_filter_nodes) override
     {
@@ -417,8 +395,8 @@ public:
         {
             Block block_to_filter
             {
-                { ColumnString::create(), make_intrusive<DataTypeString>(), "database" },
-                { ColumnString::create(), make_intrusive<DataTypeString>(), "table" },
+                { ColumnString::create(), std::make_shared<DataTypeString>(), "database" },
+                { ColumnString::create(), std::make_shared<DataTypeString>(), "table" },
             };
 
             auto dag = VirtualColumnUtils::splitFilterDagForAllowedInputs(filter_actions_dag->getOutputs().at(0), &block_to_filter, context);
@@ -426,7 +404,7 @@ public:
                 virtual_columns_filter = VirtualColumnUtils::buildFilterExpression(std::move(*dag), context);
 
             /// Database-only filter, used to skip whole databases before calling getTablesIterator on them.
-            Block database_block{{ColumnString::create(), make_intrusive<DataTypeString>(), "database"}};
+            Block database_block{{ColumnString::create(), std::make_shared<DataTypeString>(), "database"}};
             auto database_dag = VirtualColumnUtils::splitFilterDagForAllowedInputs(filter_actions_dag->getOutputs().at(0), &database_block, context);
             if (database_dag)
                 database_filter = VirtualColumnUtils::buildFilterExpression(std::move(*database_dag), context);
@@ -457,7 +435,7 @@ StorageSystemIcebergFiles::StorageSystemIcebergFiles(const StorageID & table_id_
 
     // Values match `Iceberg::FileContentType` in `Storages/ObjectStorage/DataLakes/Iceberg/ManifestFile.h`,
     // duplicated here because that header is only available when `USE_AVRO` is enabled.
-    auto content_enum = make_intrusive<DataTypeEnum8>(DataTypeEnum8::Values{
+    auto content_enum = std::make_shared<DataTypeEnum8>(DataTypeEnum8::Values{
         {"DATA", 0},
         {"POSITION_DELETE", 1},
         {"EQUALITY_DELETE", 2},
@@ -465,23 +443,22 @@ StorageSystemIcebergFiles::StorageSystemIcebergFiles(const StorageID & table_id_
 
     storage_metadata.setColumns(ColumnsDescription
     {
-        {"database", make_intrusive<DataTypeString>(), "Database name."},
-        {"table", make_intrusive<DataTypeString>(), "Table name."},
-        {"snapshot_id", make_intrusive<DataTypeInt64>(), "Snapshot ID at which the file was added."},
+        {"database", std::make_shared<DataTypeString>(), "Database name."},
+        {"table", std::make_shared<DataTypeString>(), "Table name."},
+        {"snapshot_id", std::make_shared<DataTypeInt64>(), "Snapshot ID at which the file was added."},
         {"content", content_enum, "File content kind."},
-        {"file_path", make_intrusive<DataTypeString>(), "Resolved storage path of the file."},
-        {"file_format", make_intrusive<DataTypeString>(), "File format, e.g. 'PARQUET'."},
-        {"record_count", make_intrusive<DataTypeInt64>(), "Number of records in the file."},
-        {"file_size_in_bytes", make_intrusive<DataTypeInt64>(), "Size of the file in bytes."},
-        {"partition", make_intrusive<DataTypeString>(), "Textual representation of the partition tuple."},
-        {"schema_id", make_intrusive<DataTypeInt32>(), "Schema ID resolved for this manifest entry."},
-        {"sequence_number", make_intrusive<DataTypeInt64>(), "Resolved sequence number of the manifest entry (always 0 for format v1)."},
-        {"sort_order_id", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeInt32>()), "Sort order ID of the file, if specified."},
-        {"null_value_counts", make_intrusive<DataTypeMap>(make_intrusive<DataTypeInt32>(), make_intrusive<DataTypeInt64>()), "Per-column null value count (column id -> count)."},
-        {"column_sizes", make_intrusive<DataTypeMap>(make_intrusive<DataTypeInt32>(), make_intrusive<DataTypeInt64>()), "Per-column on-disk size in bytes (column id -> bytes)."},
-        {"value_counts", make_intrusive<DataTypeMap>(make_intrusive<DataTypeInt32>(), make_intrusive<DataTypeInt64>()), "Per-column total value count (column id -> count)."},
-        {"equality_ids", make_intrusive<DataTypeArray>(make_intrusive<DataTypeInt32>()), "Equality field IDs for equality delete files (empty for non-equality-delete files)."},
-        {"first_row_id", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt64>()), "Row lineage `_row_id` assigned to the first row of the file, with inheritance from the manifest list resolved (NULL before format v3)."},
+        {"file_path", std::make_shared<DataTypeString>(), "Resolved storage path of the file."},
+        {"file_format", std::make_shared<DataTypeString>(), "File format, e.g. 'PARQUET'."},
+        {"record_count", std::make_shared<DataTypeInt64>(), "Number of records in the file."},
+        {"file_size_in_bytes", std::make_shared<DataTypeInt64>(), "Size of the file in bytes."},
+        {"partition", std::make_shared<DataTypeString>(), "Textual representation of the partition tuple."},
+        {"schema_id", std::make_shared<DataTypeInt32>(), "Schema ID resolved for this manifest entry."},
+        {"sequence_number", std::make_shared<DataTypeInt64>(), "Resolved sequence number of the manifest entry (always 0 for format v1)."},
+        {"sort_order_id", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeInt32>()), "Sort order ID of the file, if specified."},
+        {"null_value_counts", std::make_shared<DataTypeMap>(std::make_shared<DataTypeInt32>(), std::make_shared<DataTypeInt64>()), "Per-column null value count (column id -> count)."},
+        {"column_sizes", std::make_shared<DataTypeMap>(std::make_shared<DataTypeInt32>(), std::make_shared<DataTypeInt64>()), "Per-column on-disk size in bytes (column id -> bytes)."},
+        {"value_counts", std::make_shared<DataTypeMap>(std::make_shared<DataTypeInt32>(), std::make_shared<DataTypeInt64>()), "Per-column total value count (column id -> count)."},
+        {"equality_ids", std::make_shared<DataTypeArray>(std::make_shared<DataTypeInt32>()), "Equality field IDs for equality delete files (empty for non-equality-delete files)."},
     });
     setInMemoryMetadata(storage_metadata);
 }

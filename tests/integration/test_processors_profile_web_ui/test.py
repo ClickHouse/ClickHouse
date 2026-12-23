@@ -116,7 +116,7 @@ def test_processors_profile_web_ui(started_cluster, nodejs_container):
     node.query("CREATE DATABASE IF NOT EXISTS attacker_db")
     node.query(f"GRANT SELECT, CREATE VIEW, DROP VIEW ON attacker_db.* TO {attacker}")
     node.query(
-        f"CREATE OR REPLACE VIEW {view} AS SELECT number AS v FROM numbers(10)",
+        f"CREATE VIEW {view} AS SELECT number AS v FROM numbers(10)",
         user=attacker,
         password=attacker_password,
     )
