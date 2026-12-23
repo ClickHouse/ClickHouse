@@ -169,7 +169,7 @@ struct Reader
         /// ColumnNullable. See OutputColumnInfo::nullable_group.
         bool group_nullable = false;
         /// The decoded type cannot be Nullable, but the requested type holds NULL itself (`Geometry`,
-        /// `Dynamic`, `Variant`), so a null row is neither an error nor a missing value.
+        /// `Dynamic`, `Variant`), so a NULL of the leaf itself is neither an error nor a missing value.
         bool output_holds_null = false;
         /// TODO [parquet]: Consider also adding output_low_cardinality to allow producing LowCardinality
         ///       column directly from parquet dictionary+indices. This is not straightforward

@@ -5257,6 +5257,15 @@ void Reader::readRowsInPage(size_t end_row_idx, ColumnSubchunk & subchunk, Colum
         }
     }
 
+    /// The leaf keeps its own NULL (one definition level below the maximum); a NULL of an enclosing struct is still rejected.
+    if (column_info.output_holds_null && !options.format.null_as_default && !page.def.empty())
+    {
+        const UInt8 leaf_null_def = column_info.levels.back().def - 1;
+        for (size_t i = prev_value_idx; i < page.value_idx; ++i)
+            if (page.def[i] >= column_info.max_array_def && page.def[i] < leaf_null_def)
+                throw Exception(ErrorCodes::CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN, "Cannot convert NULL value to non-Nullable type for column {}", column_info.name);
+    }
+
     /// Populate null map and find how many encoded values to read.
     size_t encoded_values_to_read = 0;
     if (single_array_level)

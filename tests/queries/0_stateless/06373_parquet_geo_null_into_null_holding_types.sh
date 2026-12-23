@@ -16,6 +16,10 @@ X="${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}_x.parquet"
 N="${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}_n.parquet"
 T="${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}_t.parquet"
 U="${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}_u.parquet"
+V="${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}_v.parquet"
+W="${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}_w.parquet"
+A="${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}_a.parquet"
+AN="${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}_an.parquet"
 POINT="$CUR_DIR/data_parquet/03445_geoparquet_null_point.parquet"
 POLYGON="$CUR_DIR/data_parquet/03445_geoparquet_null_polygon.parquet"
 
@@ -28,6 +32,12 @@ $CLICKHOUSE_LOCAL -q "INSERT INTO FUNCTION file('$N', Parquet) WITH (SELECT g FR
 $CLICKHOUSE_LOCAL -q "INSERT INTO FUNCTION file('$T', Parquet) WITH (SELECT g FROM file('$G', Parquet, 'id Int32, g String') WHERE id = 2) AS w SELECT 1::Int32 AS id, CAST(NULL, 'Nullable(Tuple(g String))') AS t UNION ALL SELECT 2::Int32, CAST(tuple(w), 'Nullable(Tuple(g String))') SETTINGS engine_file_truncate_on_insert = 1, allow_experimental_nullable_tuple_type = 1"
 # An OPTIONAL struct with a REQUIRED WKB leaf and an OPTIONAL sibling: row 1 is a NULL struct.
 $CLICKHOUSE_LOCAL -q "INSERT INTO FUNCTION file('$U', Parquet) WITH (SELECT g FROM file('$G', Parquet, 'id Int32, g String') WHERE id = 2) AS w SELECT 1::Int32 AS id, CAST(NULL, 'Nullable(Tuple(g String, x Nullable(String)))') AS t UNION ALL SELECT 2::Int32, CAST(tuple(w, NULL), 'Nullable(Tuple(g String, x Nullable(String)))') SETTINGS engine_file_truncate_on_insert = 1, allow_experimental_nullable_tuple_type = 1"
+# An OPTIONAL struct with an OPTIONAL WKB leaf: row 1 is a NULL struct in $V and a NULL leaf in $W.
+$CLICKHOUSE_LOCAL -q "INSERT INTO FUNCTION file('$V', Parquet) WITH (SELECT g FROM file('$G', Parquet, 'id Int32, g String') WHERE id = 2) AS w SELECT 1::Int32 AS id, CAST(NULL, 'Nullable(Tuple(g Nullable(String)))') AS t UNION ALL SELECT 2::Int32, CAST(tuple(w), 'Nullable(Tuple(g Nullable(String)))') SETTINGS engine_file_truncate_on_insert = 1, allow_experimental_nullable_tuple_type = 1"
+$CLICKHOUSE_LOCAL -q "INSERT INTO FUNCTION file('$W', Parquet) WITH (SELECT g FROM file('$G', Parquet, 'id Int32, g String') WHERE id = 2) AS w SELECT 1::Int32 AS id, CAST(tuple(NULL), 'Nullable(Tuple(g Nullable(String)))') AS t UNION ALL SELECT 2::Int32, CAST(tuple(w), 'Nullable(Tuple(g Nullable(String)))') SETTINGS engine_file_truncate_on_insert = 1, allow_experimental_nullable_tuple_type = 1"
+# The same in arrays: an empty array and a NULL leaf in $A, a NULL struct element in $AN.
+$CLICKHOUSE_LOCAL -q "INSERT INTO FUNCTION file('$A', Parquet) WITH (SELECT g FROM file('$G', Parquet, 'id Int32, g String') WHERE id = 2) AS w SELECT 1::Int32 AS id, CAST([], 'Array(Nullable(Tuple(g Nullable(String))))') AS a UNION ALL SELECT 2::Int32, CAST([tuple(NULL), tuple(w)], 'Array(Nullable(Tuple(g Nullable(String))))') SETTINGS engine_file_truncate_on_insert = 1, allow_experimental_nullable_tuple_type = 1"
+$CLICKHOUSE_LOCAL -q "INSERT INTO FUNCTION file('$AN', Parquet) WITH (SELECT g FROM file('$G', Parquet, 'id Int32, g String') WHERE id = 2) AS w SELECT 1::Int32 AS id, CAST([NULL, tuple(w)], 'Array(Nullable(Tuple(g Nullable(String))))') AS a SETTINGS engine_file_truncate_on_insert = 1, allow_experimental_nullable_tuple_type = 1"
 
 for s in 1 0; do
     SETTINGS="input_format_null_as_default = $s, input_format_defaults_for_omitted_fields = 1"
@@ -73,6 +83,17 @@ for s in 1 0; do
     else
         $CLICKHOUSE_LOCAL -q "SELECT id, t FROM file('$U', Parquet, 'id Int32, t Tuple(g Geometry, x Nullable(String))') ORDER BY id SETTINGS $SETTINGS" 2>&1 | grep -o 'CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN' | head -1
     fi
+
+    echo "--- OPTIONAL WKB leaf: NULL struct and NULL leaf read as Tuple(g Geometry), also in arrays"
+    if [ "$s" = 1 ]; then
+        $CLICKHOUSE_LOCAL -q "SELECT id, t FROM file('$V', Parquet, 'id Int32, t Tuple(g Geometry)') ORDER BY id SETTINGS $SETTINGS"
+        $CLICKHOUSE_LOCAL -q "SELECT id, a FROM file('$AN', Parquet, 'id Int32, a Array(Tuple(g Geometry))') ORDER BY id SETTINGS $SETTINGS"
+    else
+        $CLICKHOUSE_LOCAL -q "SELECT id, t FROM file('$V', Parquet, 'id Int32, t Tuple(g Geometry)') ORDER BY id SETTINGS $SETTINGS" 2>&1 | grep -o 'CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN' | head -1
+        $CLICKHOUSE_LOCAL -q "SELECT id, a FROM file('$AN', Parquet, 'id Int32, a Array(Tuple(g Geometry))') ORDER BY id SETTINGS $SETTINGS" 2>&1 | grep -o 'CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN' | head -1
+    fi
+    $CLICKHOUSE_LOCAL -q "SELECT id, t, variantType(t.g) FROM file('$W', Parquet, 'id Int32, t Tuple(g Geometry)') ORDER BY id SETTINGS $SETTINGS"
+    $CLICKHOUSE_LOCAL -q "SELECT id, a FROM file('$A', Parquet, 'id Int32, a Array(Tuple(g Geometry))') ORDER BY id SETTINGS $SETTINGS"
 done
 
 echo "=== Point cannot hold NULL"
@@ -96,4 +117,4 @@ SETTINGS input_format_null_as_default = 1,
          input_format_defaults_for_omitted_fields = 1;
 "
 
-rm -f "$G" "$GL" "$X" "$N" "$T" "$U"
+rm -f "$G" "$GL" "$X" "$N" "$T" "$U" "$V" "$W" "$A" "$AN"

@@ -35,6 +35,14 @@ Polygon2	\N	None
 --- NULL struct with an OPTIONAL sibling read as Tuple(g Geometry, x Nullable(String))
 1	(NULL,NULL)
 2	((3,4),NULL)
+--- OPTIONAL WKB leaf: NULL struct and NULL leaf read as Tuple(g Geometry), also in arrays
+1	(NULL)
+2	((3,4))
+1	[(NULL),((3,4))]
+1	(NULL)	None
+2	((3,4))	Point
+1	[]
+2	[(NULL),((3,4))]
 === input_format_null_as_default = 0
 --- Geometry DEFAULT
 1	\N	None
@@ -70,6 +78,13 @@ Polygon2	\N	None
 CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN
 --- NULL struct with an OPTIONAL sibling read as Tuple(g Geometry, x Nullable(String))
 CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN
+--- OPTIONAL WKB leaf: NULL struct and NULL leaf read as Tuple(g Geometry), also in arrays
+CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN
+CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN
+1	(NULL)	None
+2	((3,4))	Point
+1	[]
+2	[(NULL),((3,4))]
 === Point cannot hold NULL
 Point1	(1,1)
 Point2	(7,7)
