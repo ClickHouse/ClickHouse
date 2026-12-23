@@ -22,6 +22,7 @@
 
 #include <fmt/ranges.h>
 
+#include <cerrno>
 #include <filesystem>
 #include <memory>
 #include <optional>
@@ -615,8 +616,19 @@ void addEnvironmentWarnings(ContextPtr context, const Poco::Logger & logger, con
         mntent fs_info{};
         constexpr size_t buf_size = 4096;
         std::vector<char> buf(buf_size);
-        while (mounts_file && getmntent_r(mounts_file.get(), &fs_info, buf.data(), buf_size))
+        while (mounts_file)
         {
+            /// musl's `getmntent_r` returns NULL with ERANGE for an entry that does not fit the buffer,
+            /// after it has already skipped the rest of that line. Skip this entry and keep scanning:
+            /// treating ERANGE as EOF hides every mount after one long Docker overlay option (the data
+            /// volume included), silently suppressing its filesystem warning.
+            errno = 0;
+            if (!getmntent_r(mounts_file.get(), &fs_info, buf.data(), buf_size))
+            {
+                if (errno == ERANGE)
+                    continue;
+                break;
+            }
             const String device = fs_info.mnt_fsname;
             const String mount_point = fs_info.mnt_dir;
             const String fs_type = fs_info.mnt_type;

@@ -265,8 +265,22 @@ String getFilesystemName([[maybe_unused]] const String & mount_point)
     mntent fs_info{};
     constexpr size_t buf_size = 4096;     /// The same as buffer used for getmntent in glibc. It can happen that it's not enough
     std::vector<char> buf(buf_size);
-    while (getmntent_r(mounted_filesystems, &fs_info, buf.data(), buf_size) && fs_info.mnt_dir != mount_point)
-        ;
+    for (;;)
+    {
+        /// musl's `getmntent_r` returns NULL with ERANGE for an entry that does not fit the buffer,
+        /// after it has already skipped the rest of that line. Skip this entry and keep searching:
+        /// treating ERANGE as "not found" makes a long entry preceding the target mount report the
+        /// mount point as missing even though it is present further down the table.
+        errno = 0;
+        if (!getmntent_r(mounted_filesystems, &fs_info, buf.data(), buf_size))
+        {
+            if (errno == ERANGE)
+                continue;
+            break;
+        }
+        if (fs_info.mnt_dir == mount_point)
+            break;
+    }
     endmntent(mounted_filesystems);
     if (fs_info.mnt_dir != mount_point)
         throw DB::Exception(ErrorCodes::SYSTEM_ERROR, "Cannot find name of filesystem by mount point {}", mount_point);
@@ -293,8 +307,19 @@ String getDirectoryFilesystemType([[maybe_unused]] const std::string & directory
     mntent fs_info{};
     constexpr size_t buf_size = 4096;
     std::vector<char> buf(buf_size);
-    while (getmntent_r(mounts_file, &fs_info, buf.data(), buf_size))
+    while (true)
     {
+        /// musl's `getmntent_r` returns NULL with ERANGE for an entry that does not fit the buffer,
+        /// after it has already skipped the rest of that line. Skip this entry and keep scanning:
+        /// treating ERANGE as EOF keeps the previously matched ancestor type, so an ext4 child mounted
+        /// after a long entry is misclassified as its xfs parent and the corruption warning is lost.
+        errno = 0;
+        if (!getmntent_r(mounts_file, &fs_info, buf.data(), buf_size))
+        {
+            if (errno == ERANGE)
+                continue;
+            break;
+        }
         const String mount_point = fs_info.mnt_dir;
         const bool contains_directory = canonical_directory == mount_point
             || (canonical_directory.starts_with(mount_point)
