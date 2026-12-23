@@ -441,8 +441,11 @@ bool maskURICredentials(String & url)
 namespace
 {
 
-/// Every URL in `text` masked with `maskURICredentials`, or nothing when none changed.
-std::optional<String> maskURLsInText(std::string_view text)
+using SecretRange = std::pair<size_t, size_t>;
+
+/// Every URL in `text` masked with `maskURICredentials`, or nothing when none changed. The URLs it masks are added to
+/// `regions`, if given.
+std::optional<String> maskURLsInText(std::string_view text, std::vector<SecretRange> * regions = nullptr)
 {
     String result;
     size_t copied = 0;
@@ -476,6 +479,8 @@ std::optional<String> maskURLsInText(std::string_view text)
 
         if (auto masked = maskURLsInToken(text.substr(begin, end - begin)))
         {
+            if (regions)
+                regions->emplace_back(begin, end);
             result.append(text, copied, begin - copied);
             result.append(*masked);
             copied = end;
@@ -488,8 +493,9 @@ std::optional<String> maskURLsInText(std::string_view text)
     return result;
 }
 
-/// The values of the secret keys of an Azure connection string in `text`, or nothing when there are none.
-std::optional<String> maskAzureSecretsInText(std::string_view text)
+/// The values of the secret keys of an Azure connection string in `text`, or nothing when there are none. The keys with
+/// the values it masks are added to `regions`, if given.
+std::optional<String> maskAzureSecretsInText(std::string_view text, std::vector<SecretRange> * regions = nullptr)
 {
     static constexpr std::array<std::string_view, 2> secret_keys = {"AccountKey=", "SharedAccessSignature="};
 
@@ -531,6 +537,8 @@ std::optional<String> maskAzureSecretsInText(std::string_view text)
 
         if (value_end > value_begin && text.substr(value_begin, value_end - value_begin) != HIDDEN_SECRET)
         {
+            if (regions)
+                regions->emplace_back(key_begin, value_end);
             result.append(text, copied, value_begin - copied);
             result.append(HIDDEN_SECRET);
             copied = value_end;
@@ -543,8 +551,6 @@ std::optional<String> maskAzureSecretsInText(std::string_view text)
     result.append(text, copied);
     return result;
 }
-
-using SecretRange = std::pair<size_t, size_t>;
 
 /// `text` with `ranges` replaced by `[HIDDEN]` and cut to `limit`, or nothing when there are no ranges.
 template <typename Ranges>
@@ -574,19 +580,44 @@ std::optional<String> maskRanges(std::string_view text, Ranges & ranges, size_t 
 }
 
 /// The values of the query of the current thread (`ThreadStatus::getQuerySecrets`) in `text`, where they are not
-/// part of a longer word, or nothing when there are none.
-std::optional<String> maskQuerySecretsInText(std::string_view text)
+/// part of a longer word.
+void findQuerySecrets(std::string_view text, std::vector<SecretRange> & ranges)
 {
     if (!CurrentThread::isInitialized())
-        return std::nullopt;
-    const auto & secrets = CurrentThread::get().getQuerySecrets();
-    if (!secrets)
-        return std::nullopt;
+        return;
+    if (const auto & secrets = CurrentThread::get().getQuerySecrets())
+        secrets->find(text, ranges);
+}
 
-    /// Not `VectorWithMemoryTracking`: this runs while an exception is constructed, which must not throw another one.
-    std::vector<SecretRange> ranges;
-    secrets->find(text, ranges);
-    return maskRanges(text, ranges, std::string_view::npos);
+/// The union of each group of overlapping ranges of `secrets` and `credentials` that has a range of `secrets`.
+std::vector<SecretRange> secretsWithOverlappingCredentials(const std::vector<SecretRange> & secrets, const std::vector<SecretRange> & credentials)
+{
+    std::vector<std::pair<SecretRange, bool>> all;
+    all.reserve(secrets.size() + credentials.size());
+    for (const auto & range : secrets)
+        all.emplace_back(range, true);
+    for (const auto & range : credentials)
+        all.emplace_back(range, false);
+    std::ranges::sort(all);
+
+    std::vector<SecretRange> result;
+    SecretRange group{0, 0};
+    bool group_has_secret = false;
+    for (const auto & [range, is_secret] : all)
+    {
+        if (range.first >= group.second)
+        {
+            if (group_has_secret)
+                result.push_back(group);
+            group = range;
+            group_has_secret = false;
+        }
+        group.second = std::max(group.second, range.second);
+        group_has_secret |= is_secret;
+    }
+    if (group_has_secret)
+        result.push_back(group);
+    return result;
 }
 
 }
@@ -594,7 +625,8 @@ std::optional<String> maskQuerySecretsInText(std::string_view text)
 namespace
 {
 
-/// The values of `values` in `text`, not as part of a longer word.
+/// The values of `values` in `text`, not as part of a longer word. A value that starts or ends with a non-word character,
+/// like `\t` escaped, cannot be a part of a longer word on that side.
 void findOneByOne(const Strings & values, std::string_view text, std::vector<SecretRange> & ranges)
 {
     for (std::string_view value : values)
@@ -604,7 +636,8 @@ void findOneByOne(const Strings & values, std::string_view text, std::vector<Sec
         for (size_t begin = text.find(value); begin != std::string_view::npos; begin = text.find(value, begin + 1))
         {
             const size_t end = begin + value.size();
-            if ((begin == 0 || !isWordCharASCII(text[begin - 1])) && (end == text.size() || !isWordCharASCII(text[end])))
+            if ((begin == 0 || !isWordCharASCII(value.front()) || !isWordCharASCII(text[begin - 1]))
+                && (end == text.size() || !isWordCharASCII(value.back()) || !isWordCharASCII(text[end])))
                 ranges.emplace_back(begin, end);
         }
     }
@@ -629,8 +662,8 @@ struct QuerySecrets::Automaton
     VectorWithMemoryTracking<UInt32> depth;
     /// The node of the longest proper suffix that is a node too.
     VectorWithMemoryTracking<UInt32> fail;
-    /// The size of the longest value that is a proper suffix of the node and follows a byte of it that is not a word
-    /// character, or 0.
+    /// The size of the longest value that is a proper suffix of the node and starts with or follows a byte that is not a
+    /// word character, or 0.
     VectorWithMemoryTracking<UInt32> word_suffix_value_size;
 
     [[nodiscard]] UInt32 child(UInt32 node, UInt8 byte) const
@@ -651,6 +684,7 @@ struct QuerySecrets::Automaton
     {
         VectorWithMemoryTracking<UInt32> parent{0};
         VectorWithMemoryTracking<UInt8> last_byte{0};
+        VectorWithMemoryTracking<UInt8> first_byte{0};
         flags.push_back(0);
         next_child_byte.push_back(0);
         depth.push_back(0);
@@ -682,6 +716,7 @@ struct QuerySecrets::Automaton
                 }
                 parent.push_back(node);
                 last_byte.push_back(byte);
+                first_byte.push_back(node == 0 ? byte : first_byte[node]);
                 flags.push_back(0);
                 next_child_byte.push_back(0);
                 depth.push_back(depth[node] + 1);
@@ -724,7 +759,8 @@ struct QuerySecrets::Automaton
             /// The suffix of the parent that `suffix` extends follows the byte that it follows in a node it is the `fail` of.
             const UInt8 before = link == 0 ? last_byte[node_parent] : byte_before_fail[link_owner];
             byte_before_fail[node] = before;
-            word_suffix_value_size[node] = (flags[suffix] & IS_VALUE) && !isWordCharASCII(static_cast<char>(before))
+            word_suffix_value_size[node] = (flags[suffix] & IS_VALUE)
+                    && (!isWordCharASCII(static_cast<char>(before)) || !isWordCharASCII(static_cast<char>(first_byte[suffix])))
                 ? depth[suffix]
                 : word_suffix_value_size[suffix];
         }
@@ -771,12 +807,14 @@ void QuerySecrets::find(std::string_view text, std::vector<std::pair<size_t, siz
         }
         node = next;
 
-        /// The longest value that ends here and starts a word covers the shorter ones.
+        /// The longest value that ends here and starts a word covers the shorter ones. They all end with `text[i]`.
         const size_t end = i + 1;
-        if (node == 0 || (end < text.size() && isWordCharASCII(text[end])))
+        if (node == 0 || (end < text.size() && isWordCharASCII(text[i]) && isWordCharASCII(text[end])))
             continue;
         const size_t node_size = a.depth[node];
-        if ((a.flags[node] & Automaton::IS_VALUE) && (end == node_size || !isWordCharASCII(text[end - node_size - 1])))
+        const size_t begin = end - node_size;
+        if ((a.flags[node] & Automaton::IS_VALUE)
+            && (begin == 0 || !isWordCharASCII(text[begin]) || !isWordCharASCII(text[begin - 1])))
             ranges.emplace_back(end - node_size, end);
         else if (const size_t size = a.word_suffix_value_size[node])
             ranges.emplace_back(end - size, end);
@@ -815,9 +853,21 @@ bool maskCredentialsInText(String & text)
 
 std::optional<String> maskSecretsInText(std::string_view text)
 {
-    std::optional<String> result = maskCredentialsInText(text);
-    if (auto without_query_secrets = maskQuerySecretsInText(result ? std::string_view(*result) : text))
-        result = std::move(without_query_secrets);
+    /// Not `VectorWithMemoryTracking`: this runs while an exception is constructed, which must not throw another one.
+    std::vector<SecretRange> secrets;
+    findQuerySecrets(text, secrets);
+    if (secrets.empty())
+        return maskCredentialsInText(text);
+
+    /// Both are found in the original text, because masking one changes the other: a credential in a value, or a value
+    /// in the part of a credential that identifies it. A credential that overlaps a value is hidden together with it.
+    std::vector<SecretRange> credentials;
+    maskURLsInText(text, &credentials);
+    maskAzureSecretsInText(text, &credentials);
+    auto hidden = secretsWithOverlappingCredentials(secrets, credentials);
+    std::optional<String> result = maskRanges(text, hidden, std::string_view::npos);
+    if (auto without_credentials = maskCredentialsInText(std::string_view(*result)))
+        result = std::move(without_credentials);
     return result;
 }
 

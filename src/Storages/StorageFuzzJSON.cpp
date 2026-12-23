@@ -10,6 +10,7 @@
 #include <pcg_random.hpp>
 #include <unordered_set>
 #include <Columns/ColumnString.h>
+#include <Formats/FormatSettings.h>
 #include <IO/Operators.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Parsers/ASTLiteral.h>
@@ -413,9 +414,17 @@ void fuzzJSONObject(
     if (should_fuzz)
         fuzzSingleJSONNode(*next_node, config, rnd, depth, node_count);
 
+    /// Constructing `FormatSettings` is not cheap, and this function is called for every JSON node.
+    static const FormatSettings format_settings = []
+    {
+        FormatSettings settings;
+        settings.json.escape_forward_slashes = false;
+        return settings;
+    }();
+
     if (next_node->key)
     {
-        writeDoubleQuoted(*next_node->key, out);
+        writeJSONString(*next_node->key, out, format_settings);
         out << fuzzJSONStructure(config, rnd, ":");
     }
 
@@ -425,10 +434,18 @@ void fuzzJSONObject(
     {
         if (val.fixed->getType() == Field::Types::Which::String)
         {
+            WriteBufferFromOwnString escaped;
+            writeJSONString(val.fixed->safeGet<String>(), escaped, format_settings);
+            const String & quoted = escaped.str();
+
             out << fuzzJSONStructure(config, rnd, "\"");
-            writeText(val.fixed->safeGet<String>(), out);
+            out.write(quoted.data() + 1, quoted.size() - 2);
             out << fuzzJSONStructure(config, rnd, "\"");
         }
+        else if (val.fixed->isNull())
+            writeCString("null", out);
+        else if (val.fixed->getType() == Field::Types::Which::Float64)
+            writeFloatText(val.fixed->safeGet<Float64>(), out);
         else
             writeFieldText(*val.fixed, out);
     }
