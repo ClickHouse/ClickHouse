@@ -16,7 +16,7 @@ INSERT INTO ts_uuid2_range (metric_name, tags, samples) VALUES
     ('foo', map('env', 'prod'), [(toDateTime64(100, 3), 1.)]),
     ('foo', map('env', 'dev'), [(toDateTime64(200, 3), 2.)]);
 
-SELECT toTypeName(id) FROM timeSeriesSelector(ts_uuid2_range, 'foo', 0, 1000, 'timestamp_and_value') LIMIT 1;
+SELECT toTypeName(id) FROM timeSeriesSelector(ts_uuid2_range, 'foo', min_time = 0, max_time = 1000, return_columns = 'timestamp_and_value') LIMIT 1;
 
 -- The whole-metric lookup must produce a primary-key range covering every `id` of the metric: from the
 -- all-zero `UUID2` up to the all-`f` one. The bounds are matched by value rather than by a `toUUID2` call,
@@ -28,7 +28,7 @@ FROM
     SELECT arrayStringConcat(groupArray(explain), '\n') AS plan
     FROM
     (
-        EXPLAIN indexes = 1 SELECT sum(value) FROM timeSeriesSelector(ts_uuid2_range, 'foo', 0, 1000, 'timestamp_and_value')
+        EXPLAIN indexes = 1 SELECT sum(value) FROM timeSeriesSelector(ts_uuid2_range, 'foo', min_time = 0, max_time = 1000, return_columns = 'timestamp_and_value')
         -- With parallel replicas the plan does not show the primary-key condition with the whole-metric range.
         SETTINGS enable_parallel_replicas = 0
     )
