@@ -155,8 +155,10 @@ template <typename T> constexpr bool DecimalOrExtendedInt =
     is_decimal<T>
     || std::is_same_v<T, Int128>
     || std::is_same_v<T, Int256>
+    || std::is_same_v<T, Int512>
     || std::is_same_v<T, UInt128>
-    || std::is_same_v<T, UInt256>;
+    || std::is_same_v<T, UInt256>
+    || std::is_same_v<T, UInt512>;
 
 /**
  * Helper class to encapsulate values conversion for avg and avgWeighted.
@@ -224,7 +226,7 @@ public:
         , denom_scale(denom_scale_)
     {}
 
-    [[nodiscard]] DataTypePtr createResultType() const { return std::make_shared<DataTypeNumber<Float64>>(); }
+    [[nodiscard]] DataTypePtr createResultType() const { return make_intrusive<DataTypeNumber<Float64>>(); }
 
     [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
 
@@ -241,7 +243,7 @@ public:
         if constexpr (std::is_unsigned_v<Denominator>)
             writeVarUInt(this->data(place).denominator, buf);
         else /// Floating point denominator type can be used
-            writeBinary(this->data(place).denominator, buf);
+            writeBinaryLittleEndian(this->data(place).denominator, buf);
     }
 
     /// final: AggregateFunctionAvg is not final (AggregateFunctionSumCount derives from it), so the
@@ -258,7 +260,7 @@ public:
         if constexpr (std::is_unsigned_v<Denominator>)
             dst = writeVarUInt(this->data(place).denominator, dst);
         else
-            writeBinary(this->data(place).denominator, dst);
+            writeBinaryLittleEndian(this->data(place).denominator, dst);
 
         return dst;
     }
@@ -270,7 +272,7 @@ public:
         if constexpr (std::is_unsigned_v<Denominator>)
             readVarUInt(this->data(place).denominator, buf);
         else /// Floating point denominator type can be used
-            readBinary(this->data(place).denominator, buf);
+            readBinaryLittleEndian(this->data(place).denominator, buf);
     }
 
     void insertResultInto(AggregateDataPtr __restrict place, IColumn & to, Arena *) const override
@@ -464,15 +466,23 @@ private:
 
 template <typename T>
 using AvgFieldType = std::conditional_t<is_decimal<T>,
-    std::conditional_t<std::is_same_v<T, Decimal256>, Decimal256, Decimal128>,
+    std::conditional_t<
+        std::is_same_v<T, Decimal512>, Decimal512,
+        std::conditional_t<std::is_same_v<T, Decimal256>, Decimal256, Decimal128>>,
     NearestFieldType<T>>;
 
+/// It has `addBatchLookupTable8`, unlike the other descendants of `AggregateFunctionAvgBase`.
 template <typename T>
-class AggregateFunctionAvg : public AggregateFunctionAvgBase<AvgFieldType<T>, UInt64, AggregateFunctionAvg<T>>
+class AggregateFunctionAvg
+    : public IAggregateFunctionDataHelperWithLookupTable8<
+        AvgFraction<AvgFieldType<T>, UInt64>,
+        AggregateFunctionAvg<T>,
+        AggregateFunctionAvgBase<AvgFieldType<T>, UInt64, AggregateFunctionAvg<T>>>
 {
 public:
     using Base = AggregateFunctionAvgBase<AvgFieldType<T>, UInt64, AggregateFunctionAvg<T>>;
-    using Base::Base;
+    using WithLookupTable8 = IAggregateFunctionDataHelperWithLookupTable8<AvgFraction<AvgFieldType<T>, UInt64>, AggregateFunctionAvg<T>, Base>;
+    using WithLookupTable8::WithLookupTable8;
 
     using Numerator = typename Base::Numerator;
     using Denominator = typename Base::Denominator;
@@ -601,9 +611,9 @@ public:
 #endif
 
 private:
-    void NO_SANITIZE_UNDEFINED increment(AggregateDataPtr __restrict place, Numerator inc) const
+    static void NO_SANITIZE_UNDEFINED increment(AggregateDataPtr __restrict place, Numerator inc)
     {
-        this->data(place).numerator += inc;
+        AggregateFunctionAvg::data(place).numerator += inc;
     }
 };
 }
