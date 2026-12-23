@@ -5,7 +5,6 @@
 #include <Access/EnabledRowPolicies.h>
 #include <Backups/BackupEntriesCollector.h>
 #include <Backups/BackupEntryFromImmutableFile.h>
-#include <Backups/BackupEntryWrappedWith.h>
 #include <Backups/BackupPathUtils.h>
 #include <Backups/BackupSettings.h>
 #include <Backups/IBackup.h>
@@ -464,23 +463,25 @@ void StorageSetOrJoinBase::backupData(BackupEntriesCollector & backup_entries_co
         return;
 
     const auto & backup_settings = backup_entries_collector.getBackupSettings();
-    bool copy_encrypted = !backup_settings.decrypt_files_from_encrypted_disks;
-    bool allow_checksums_from_remote_paths = backup_settings.allow_checksums_from_remote_paths;
 
     /// Hardlink the files: TRUNCATE or a Join mutation can remove them before the backup reads them.
     auto temp_dir_owner = std::make_shared<TemporaryFileOnDisk>(disk, "tmp/");
     String temp_dir = temp_dir_owner->getRelativePath();
     disk->createDirectories(temp_dir);
 
+    auto directory = std::make_shared<const BackupEntryFromImmutableFile::Directory>(
+        disk,
+        temp_dir,
+        /* copy_encrypted_= */ !backup_settings.decrypt_files_from_encrypted_disks,
+        backup_settings.allow_checksums_from_remote_paths,
+        temp_dir_owner);
+
     for (const auto & [file_num, file_path] : files)
     {
         String file_name = pathToGenericString(fs::path(file_path).filename());
-        String hardlink_file_path = pathToGenericString(fs::path(temp_dir) / file_name);
-        disk->createHardLink(file_path, hardlink_file_path);
-        BackupEntryPtr backup_entry = std::make_unique<BackupEntryFromImmutableFile>(
-            disk, hardlink_file_path, copy_encrypted, std::nullopt, std::nullopt, allow_checksums_from_remote_paths);
-        backup_entry = wrapBackupEntryWith(std::move(backup_entry), temp_dir_owner);
-        backup_entries_collector.addBackupEntry(joinBackupPath(data_path_in_backup, file_name), std::move(backup_entry));
+        disk->createHardLink(file_path, pathToGenericString(fs::path(temp_dir) / file_name));
+        backup_entries_collector.addBackupEntry(
+            joinBackupPath(data_path_in_backup, file_name), std::make_shared<BackupEntryFromImmutableFile>(directory, file_name));
     }
 }
 
