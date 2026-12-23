@@ -110,6 +110,9 @@ test -e "$S/${N}_bad.proto" && echo 'created' || echo 'not created'
 query default "SELECT count() AS cnt FROM numbers(1) FORMAT Protobuf SETTINGS output_format_schema = '${N}_bad.proto'" | hex
 query default "SELECT count() FROM numbers(1) FORMAT CapnProto SETTINGS output_format_schema = '${N}_bad.capnp'" | grep -q 'Exception' && echo 'error'
 test -e "$S/${N}_bad.capnp" && echo 'created' || echo 'not created'
+echo "-- a query that fails before it runs does not take the name"
+query "$UB" "$A_EXPORT SETTINGS output_format_schema = '${N}_denied.proto'" | error
+test -e "$S/${N}_denied.proto" && echo 'created' || echo 'not created'
 ls "$S" | grep -c '\.tmp$'
 
 echo "-- clickhouse-local writes its own file and replaces it"

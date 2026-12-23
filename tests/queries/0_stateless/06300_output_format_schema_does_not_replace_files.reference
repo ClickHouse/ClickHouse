@@ -28,5 +28,15 @@ winner
 unchanged
 FILE_ALREADY_EXISTS
 unchanged
+-- a schema that does not compile is not published, the name stays free
+error
+not created
+020801
+error
+not created
+-- a query that fails before it runs does not take the name
+ACCESS_DENIED
+not created
+0
 -- clickhouse-local writes its own file and replaces it
 1
