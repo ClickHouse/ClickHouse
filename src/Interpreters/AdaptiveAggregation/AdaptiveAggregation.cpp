@@ -577,6 +577,11 @@ void Aggregator::prepareAdaptiveTopK(
     if (!params.bucket_top_k || external_merge || !shared.mergesByBuckets())
         return;
 
+    /// A positive-sum rank without the pruning is selected by its result (see `convertOneBucketToChunks`): its threshold
+    /// would skip nothing, as a descending one never settles.
+    if (bucket_top_k_rank == BucketTopKRank::PositiveSum && !pruning)
+        return;
+
     /// Settling skips units unread, whose groups the statistics need. A throw-mode group limit allows it,
     /// as it allows the pruning: the merge checks the limit against the groups it builds (see
     /// `checkMergedGroupLimit`). Settling also drops the groups tied with the output ones, which `LIMIT`
@@ -612,6 +617,9 @@ bool Aggregator::mergePrunesByTopK(
     /// The bounds need the rows of every producer, in its count bins or in its table. A producer without the
     /// adaptive context, another aggregator of a mixed projection pipeline, handed over neither.
     if (!pruning.countsEveryProducer(producers))
+        return false;
+
+    if (pruning.positiveSumsGivenUp())
         return false;
 
     /// Only the bucket merge prunes, and it runs anyway once some producer froze.

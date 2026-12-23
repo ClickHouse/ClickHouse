@@ -240,6 +240,9 @@ size_t tryPushBucketTopKIntoAggregation(QueryPlan::Node * parent_node, QueryPlan
                 if (const auto positive_sum = positiveSumRankOf(function); positive_sum != Aggregator::Params::BucketTopKPositiveSum::None)
                 {
                     aggregating->enableBucketTopK(n, /*ascending=*/false, i, Aggregator::Params::BucketTopKExtremum::None, positive_sum);
+                    /// A bucket converted without the threshold of the adaptive merge is selected by the result.
+                    const auto & sort_column = description.front();
+                    aggregating->enableResultBucketTopK(n, sort_column.direction, sort_column.nulls_direction, i);
                     return 0;
                 }
             }

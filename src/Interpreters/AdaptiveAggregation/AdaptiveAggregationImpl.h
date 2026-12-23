@@ -242,7 +242,7 @@ struct AdaptiveAggregationSession
     /// The threshold of a top-K that the merge threads share (see `AdaptiveTopKThreshold`). It has no role
     /// while the producers run: `Aggregator::prepareAdaptiveTopK` creates it after the finish barrier for
     /// every bucket merge of a top-K (see `mergesByBuckets`) but the external one, whose units output partial
-    /// states.
+    /// states, and that of a positive-sum rank without the pruning.
     std::unique_ptr<AdaptiveTopKThreshold> top_k_threshold;
 
     /// The producers' staged records, handed over by each producer when it finishes (see

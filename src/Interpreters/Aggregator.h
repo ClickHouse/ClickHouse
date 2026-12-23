@@ -543,9 +543,9 @@ public:
     /// the bound of the NULL key into its own (see `AdaptiveTopKNullKey`), and the buckets are ordered for it
     /// by their bounds. Otherwise the pruning is dropped, and the tables take the bucket merge only if some
     /// producer froze (see `AdaptiveAggregationSession::mergesByBuckets`). The threshold that the merge
-    /// threads share (see `AdaptiveTopKThreshold`) is created for every bucket merge but an external one,
-    /// which outputs partial states, and takes a rank of the NULL key before the merge. It settles an
-    /// ascending top-K unless the merge collects the statistics, which need every group.
+    /// threads share (see `AdaptiveTopKThreshold`) is created for every bucket merge but an external one, which outputs
+    /// partial states, and that of a positive-sum rank without the pruning, and takes a rank of the NULL key before the
+    /// merge. It settles an ascending top-K unless the merge collects the statistics, which need every group.
     void prepareAdaptiveTopK(
         AdaptiveAggregationSession & shared, size_t producers, bool external_merge, bool collects_statistics) const;
 

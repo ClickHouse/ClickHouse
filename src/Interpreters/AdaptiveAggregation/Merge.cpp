@@ -1482,10 +1482,10 @@ Aggregator::AggregatedChunks Aggregator::mergeAndConvertAdaptiveBucketImpl(
         bucket_records += partition_records[sub];
 
     /// The threshold of the top-K that the aggregation feeds, which every conversion of the merge reads and
-    /// tightens (see `AdaptiveTopKThreshold`). Only the external merge of a top-K goes without it, and that
-    /// merge outputs partial states.
+    /// tightens (see `AdaptiveTopKThreshold`). Only the external merge of a top-K, which outputs partial states, and
+    /// a positive-sum rank without the pruning (see `prepareAdaptiveTopK`) go without it.
     AdaptiveTopKThreshold * const threshold = session.top_k_threshold.get();
-    chassert(threshold || !final || !params.bucket_top_k);
+    chassert(threshold || !final || !params.bucket_top_k || bucket_top_k_rank == BucketTopKRank::PositiveSum);
     AdaptiveTopKPruning * const pruning = session.top_k_pruning.get();
     chassert(!pruning || threshold);
     chassert(std::has_single_bit(buckets) && static_cast<size_t>(bucket) + buckets <= ADAPTIVE_AGGREGATION_NUM_BUCKETS);

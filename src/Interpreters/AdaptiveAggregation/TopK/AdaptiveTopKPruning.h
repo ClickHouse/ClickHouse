@@ -261,6 +261,7 @@ public:
     /// largest bin of each bucket to the bucket's bound.
     void addProducerBins(ProducerBins && bins)
     {
+        positive_sums_given_up |= bins.counts.positiveSumsGivenUp();
         for (size_t bucket = 0; bucket < ADAPTIVE_AGGREGATION_NUM_BUCKETS; ++bucket)
         {
             if (extremum)
@@ -319,6 +320,9 @@ public:
     /// producer handed over neither, the pruning cannot be used. Called after the finish barrier, before the
     /// merge starts.
     [[nodiscard]] bool countsEveryProducer(size_t producers) const { return producer_bins.size() + merge_counted_tables.size() == producers; }
+
+    /// Whether a producer gave its positive-sum bins up, which saturates all of them: then no bin or bucket is bounded.
+    [[nodiscard]] bool positiveSumsGivenUp() const { return positive_sums_given_up; }
 
     /// Raises the bound of `bucket` to `bound`, a rank that a group of the bucket outside the bins does not
     /// exceed, such as the NULL key that bucket 0 holds for a method that keeps it in a slot of its own (see
@@ -395,6 +399,7 @@ private:
     std::array<UInt64, ADAPTIVE_AGGREGATION_NUM_BUCKETS> count_bound_per_bucket{};
     std::array<bool, ADAPTIVE_AGGREGATION_NUM_BUCKETS> bucket_is_unbounded{};
     std::array<UInt8, ADAPTIVE_AGGREGATION_NUM_BUCKETS> bucket_order{};
+    bool positive_sums_given_up = false;
 };
 
 }

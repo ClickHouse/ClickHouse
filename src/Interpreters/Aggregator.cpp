@@ -3939,11 +3939,13 @@ Aggregator::AggregatedChunks Aggregator::convertOneBucketToChunks(
         pools_for_output = &pools_with_bucket_arena;
     }
 
-    /// The threshold of the adaptive merge drops groups from a bucket of any size.
+    /// The threshold of the adaptive merge drops groups from a bucket of any size. Without it, a positive-sum rank is
+    /// selected by its result (`result_bucket_top_k`).
     const size_t groups = method.data.impls[bucket].size();
     AggregatedChunks chunks;
     if (final && params.bucket_top_k && !method.data.impls[bucket].empty()
-        && (!keyedBucketTopKRank() || top_k_threshold || Params::valueSelectionPays(groups, params.bucket_top_k)))
+        && (!keyedBucketTopKRank() || top_k_threshold
+            || (bucket_top_k_rank == BucketTopKRank::Extremum && Params::valueSelectionPays(groups, params.bucket_top_k))))
     {
         chunks.push_back(
             convertOneBucketToChunkTopK(method, arena, *pools_for_output, bucket, untruncated_keys, keep_table_buffer, top_k_threshold));
