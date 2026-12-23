@@ -216,27 +216,109 @@ const EncryptionVector encryption_vectors[] = {
      "40013E2DF58E8751957D2878BCD2D6FE101CCFD556CB1EAE79DB3C3EE86429F2B2A602AC86FEF6ECB647D6295FAE077A1FEB517508D2C16B4192E01F62"},
 };
 
+/// Ciphertexts made by `krb5_c_encrypt` of the installed MIT krb5 1.19.2 (`libk5crypto`), each one decrypted back by
+/// `krb5_c_decrypt` there. They cover the plaintext sizes missing in `t_decrypt.c`: exactly one block (16), one block
+/// and one byte (17), two blocks (32) for the SHA-1 types, and one byte and two blocks for the SHA-2 types.
+const EncryptionVector mit_generated_vectors[] = {
+    {17, 7, "01060B10151A1F24292E33383D42474C", "8B7F2A5B9C1D4E6F00112233445566A7",
+     "AD4319F3C981BC56F8D2701CB4F6559E41C85E297FAE74C4B8995ACEAE6056676D8727E9229B00DDD2E33EEA"},
+    {17, 7, "01060B10151A1F24292E33383D42474C51", "8B7F2A5B9C1D4E6F00112233445566A7",
+     "197B6172D02E95F071DDFA5467427FAA010C76626EF113B9320876C2B407864240F02D7D1F45FC6FDA60B73F19"},
+    {17, 7, "01060B10151A1F24292E33383D42474C51565B60656A6F74797E83888D92979C", "8B7F2A5B9C1D4E6F00112233445566A7",
+     "39DC97A3C9AFFC8AD402E712449DA801C4E52AB418221913054BCAF7D2F15B42F0055BBF1BB79824E3380086F6D8941CCC8406551F5830A20D6AFEB0"},
+    {18, 7, "01060B10151A1F24292E33383D42474C", "0A1B2C3D4E5F60718293A4B5C6D7E8F900112233445566778899AABBCCDDEEFF",
+     "14F26C41FC7FF5952783F15A3DB026752924C5A22CC18641FF6E0F19EB130DD7361E40DE442A570C88E5DBDC"},
+    {18, 7, "01060B10151A1F24292E33383D42474C51", "0A1B2C3D4E5F60718293A4B5C6D7E8F900112233445566778899AABBCCDDEEFF",
+     "E123E54288EE81EA397F45501716A265897F6E0C4BDA8035FAE2D31E187FF49528D9973E3F40583C390B0F5316"},
+    {18, 7, "01060B10151A1F24292E33383D42474C51565B60656A6F74797E83888D92979C", "0A1B2C3D4E5F60718293A4B5C6D7E8F900112233445566778899AABBCCDDEEFF",
+     "0A1C8F8F8E16D64AF8B93621C2EDE145660CF6AE9B66164BF0E05A5487E84F50B59B0E1359F5ADD05133790FE11788A12B9A743CB5DBD0AD8488A397"},
+    {19, 7, "01", "F0E1D2C3B4A5968778695A4B3C2D1E0F",
+     "CD9309344B14E92A35BEEBBDA01F9A18B9F07F467A9A26BAE6355CE62743D2C099"},
+    {19, 7, "01060B10151A1F24292E33383D42474C51565B60656A6F74797E83888D92979C", "F0E1D2C3B4A5968778695A4B3C2D1E0F",
+     "1D259110901D976B8295F2FAE7C2038429FA6B434D67BBC15B197758AD97A6976D6AD74DBBD60DCF578263C0B4183C448FF967FE7A89F3074364E42F267CAC25"},
+    {20, 7, "01", "1F2E3D4C5B6A79888796A5B4C3D2E1F00F1E2D3C4B5A69788796A5B4C3D2E1F0",
+     "03F3A72800D04874AB984F1DF96150475E20CFA20F7FABE69C283A7D78270B15AC501D8B2199806424"},
+    {20, 7, "01060B10151A1F24292E33383D42474C51565B60656A6F74797E83888D92979C", "1F2E3D4C5B6A79888796A5B4C3D2E1F00F1E2D3C4B5A69788796A5B4C3D2E1F0",
+     "AD0EC0D49A7118801FA2D440993F61E41710D30C90FC1C882174893F66835FC07F98898AE49DA9019334E4E419D5F2A09849F96725435B80952D440079FE1A816362B991DF01A86E"},
+};
+
+/// Decrypts the ciphertext, then encrypts again with the confounder found inside and expects the same bytes.
+void checkKnownAnswer(const EncryptionVector & vector)
+{
+    const EncryptionKey key = makeKey(vector.type, vector.key);
+    const String ciphertext = unhex(vector.ciphertext);
+    EXPECT_EQ(hex(decrypt(key, vector.usage, ciphertext)), vector.plaintext) << vector.type << " " << vector.ciphertext;
+    EXPECT_EQ(ciphertextSize(vector.type, vector.plaintext.size() / 2), ciphertext.size());
+
+    const String encryption_key = CryptoInternal::deriveKey(key, vector.usage, CryptoInternal::ENCRYPTION_KEY);
+    const size_t encrypted_size = ciphertext.size() - checksumSize(vector.type);
+    const std::string_view encrypted = std::string_view(ciphertext).substr(0, encrypted_size);
+    const String confounder = CryptoInternal::decryptCTS(encryption_key, encrypted).substr(0, 16);
+    EXPECT_EQ(hex(encryptWithConfounder(key, vector.usage, unhex(vector.plaintext), confounder)), vector.ciphertext);
+
+    /// Another key usage does not decrypt.
+    expectKerberosError([&] { decrypt(key, vector.usage + 1, ciphertext); });
+}
+
 }
 
 TEST(KerberosCrypto, DecryptKnownAnswers)
 {
     for (const auto & vector : encryption_vectors)
+        checkKnownAnswer(vector);
+}
+
+TEST(KerberosCrypto, DecryptMitGenerated)
+{
+    for (const auto & vector : mit_generated_vectors)
+        checkKnownAnswer(vector);
+}
+
+/// Every known answer ciphertext is rejected after one change, with the same message for all of them.
+TEST(KerberosCrypto, KnownAnswerNegativeCases)
+{
+    const auto check = [](const EncryptionVector & vector)
     {
         const EncryptionKey key = makeKey(vector.type, vector.key);
         const String ciphertext = unhex(vector.ciphertext);
-        EXPECT_EQ(hex(decrypt(key, vector.usage, ciphertext)), vector.plaintext) << vector.type << " " << vector.ciphertext;
-        EXPECT_EQ(ciphertextSize(vector.type, vector.plaintext.size() / 2), ciphertext.size());
+        const String reference_message = expectKerberosError([&] { decrypt(key, vector.usage, ""); });
+        const size_t checksum_offset = ciphertext.size() - checksumSize(vector.type);
 
-        /// Encrypting again with the confounder found inside gives the same bytes.
-        const String encryption_key = CryptoInternal::deriveKey(key, vector.usage, CryptoInternal::ENCRYPTION_KEY);
-        const size_t encrypted_size = ciphertext.size() - checksumSize(vector.type);
-        const std::string_view encrypted = std::string_view(ciphertext).substr(0, encrypted_size);
-        const String confounder = CryptoInternal::decryptCTS(encryption_key, encrypted).substr(0, 16);
-        EXPECT_EQ(hex(encryptWithConfounder(key, vector.usage, unhex(vector.plaintext), confounder)), vector.ciphertext);
+        /// Flip one bit in the encrypted part: first byte, middle and last byte before the HMAC.
+        for (size_t position : {size_t(0), checksum_offset / 2, checksum_offset - 1})
+        {
+            String tampered = ciphertext;
+            tampered[position] = static_cast<char>(tampered[position] ^ 0x01);
+            EXPECT_EQ(expectKerberosError([&] { decrypt(key, vector.usage, tampered); }), reference_message);
+        }
 
-        /// Another key usage does not decrypt.
-        expectKerberosError([&] { decrypt(key, vector.usage + 1, ciphertext); });
-    }
+        /// Flip one bit in the HMAC: first and last byte.
+        for (size_t position : {checksum_offset, ciphertext.size() - 1})
+        {
+            String tampered = ciphertext;
+            tampered[position] = static_cast<char>(tampered[position] ^ 0x80);
+            EXPECT_EQ(expectKerberosError([&] { decrypt(key, vector.usage, tampered); }), reference_message);
+        }
+
+        /// Shorter than the confounder plus the HMAC, and exactly that size with zeroes.
+        const size_t overhead = encryptionOverhead(vector.type);
+        EXPECT_EQ(expectKerberosError([&] { decrypt(key, vector.usage, std::string_view(ciphertext).substr(0, overhead - 1)); }),
+                  reference_message);
+        EXPECT_EQ(expectKerberosError([&] { decrypt(key, vector.usage, String(overhead - 1, '\0')); }), reference_message);
+        expectKerberosError([&] { decrypt(key, vector.usage, String(overhead, '\0')); });
+
+        /// Wrong key usage and wrong key.
+        EXPECT_EQ(expectKerberosError([&] { decrypt(key, vector.usage + 1, ciphertext); }), reference_message);
+        EXPECT_EQ(expectKerberosError([&] { decrypt(key, vector.usage ^ 0x100, ciphertext); }), reference_message);
+        String other_key_value = key.value;
+        other_key_value[0] = static_cast<char>(other_key_value[0] ^ 0x01);
+        EXPECT_EQ(expectKerberosError([&] { decrypt({.type = vector.type, .value = other_key_value}, vector.usage, ciphertext); }),
+                  reference_message);
+    };
+    for (const auto & vector : encryption_vectors)
+        check(vector);
+    for (const auto & vector : mit_generated_vectors)
+        check(vector);
 }
 
 /// RFC 8009, appendix A: the encryption vectors with the confounders given there.
