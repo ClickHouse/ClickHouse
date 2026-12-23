@@ -710,16 +710,22 @@ namespace
 
             return replaceNullElementsWithDefaultValues(value, elements, source_tuple != nullptr, /*per_element_types=*/true, data_type, source_type, format_settings, merge_failed);
         }
-        else if (type.isArray() && value.getType() == Field::Types::Array)
+        else if ((type.isArray() || type.isFixedArray()) && value.getType() == Field::Types::Array)
         {
-            const DataTypeArray & type_array = static_cast<const DataTypeArray &>(*data_type);
-            const auto & element_type = type_array.getNestedType();
+            /// `FixedArray` has the same `Field` representation as `Array`. The size is checked later by `convertFieldToType`.
+            const auto & element_type = type.isArray()
+                ? static_cast<const DataTypeArray &>(*data_type).getNestedType()
+                : static_cast<const DataTypeFixedArray &>(*data_type).getNestedType();
 
             if (element_type->isNullable())
                 return source_type;
 
-            const auto * source_array = typeid_cast<const DataTypeArray *>(source);
-            DataTypePtr element_source_type = source_array ? source_array->getNestedType() : nullptr;
+            DataTypePtr element_source_type;
+            if (const auto * source_array = typeid_cast<const DataTypeArray *>(source))
+                element_source_type = source_array->getNestedType();
+            else if (const auto * source_fixed_array = typeid_cast<const DataTypeFixedArray *>(source))
+                element_source_type = source_fixed_array->getNestedType();
+            const bool has_source = element_source_type != nullptr;
 
             Array & array_value = value.safeGet<Array>();
             VectorWithMemoryTracking<CompositeElement> elements;
@@ -727,7 +733,7 @@ namespace
             for (auto & element : array_value)
                 elements.push_back({element, element_type, element_source_type});
 
-            return replaceNullElementsWithDefaultValues(value, elements, source_array != nullptr, /*per_element_types=*/false, data_type, source_type, format_settings, merge_failed);
+            return replaceNullElementsWithDefaultValues(value, elements, has_source, /*per_element_types=*/false, data_type, source_type, format_settings, merge_failed);
         }
         else if (type.isMap() && value.getType() == Field::Types::Map)
         {
