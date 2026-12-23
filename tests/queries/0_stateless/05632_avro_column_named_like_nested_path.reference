@@ -12,7 +12,8 @@ two nested paths
 6
 top-level field beside a nested array
 [9]
-skipped nested array before the matching field
+nested array field and a tuple field with the same path
+[1]
 [99]
 union branches with the same name
 1	1
