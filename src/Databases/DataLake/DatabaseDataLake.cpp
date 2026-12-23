@@ -35,7 +35,6 @@
 #include <Databases/DatabaseFactory.h>
 #include <Databases/DataLake/UnityCatalog.h>
 #include <Databases/DataLake/RestCatalog.h>
-#include <Databases/DataLake/OneLakeStorageTokenCache.h>
 #include <Databases/DataLake/ClickHouseCatalog.h>
 #include <Databases/DataLake/UnityV2Catalog.h>
 #include <Databases/DataLake/GlueCatalog.h>
@@ -1109,20 +1108,12 @@ void DatabaseDataLake::applyCatalogSpecificConfiguration([[maybe_unused]] Storag
         /// In refresh-token mode the storage layer asks the catalog client for a valid
         /// access token on every request; the catalog renews it transparently.
         AzureBlobStorage::TokenProviderCredential::TokenProvider access_token_provider;
-        AzureBlobStorage::RefusedTokenPolicy::RefusedTokenHandler refused_token_handler;
         if (!auth->refresh_token.empty())
-            access_token_provider = [onelake_catalog](const auto &, const auto &) { return onelake_catalog->getCurrentAccessToken(); };
-        if (auth->storage_token_cache)
-        {
-            access_token_provider = [storage_token_cache = auth->storage_token_cache](const auto & request, const auto & context)
-            { return storage_token_cache->getToken(request, context); };
-            refused_token_handler = [storage_token_cache = auth->storage_token_cache](std::string_view refused_token)
-            { storage_token_cache->forgetRefusedToken(refused_token); };
-        }
+            access_token_provider = [onelake_catalog] { return onelake_catalog->getCurrentAccessToken(); };
         azure_configuration->setInitializationAsOneLake(
+            auth->client_secret_credential,
             auth->bearer_token,
             std::move(access_token_provider),
-            std::move(refused_token_handler),
             settings[DatabaseDataLakeSetting::onelake_use_blob_endpoint].value
         );
 #else

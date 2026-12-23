@@ -19,10 +19,13 @@ namespace DB
 class ReadBuffer;
 }
 
+namespace Azure::Identity
+{
+class ClientSecretCredential;
+}
+
 namespace DataLake
 {
-
-class OneLakeStorageTokenCache;
 
 /// Parses "Name: value" into a header entry.
 DB::HTTPHeaderEntry parseAuthHeader(std::string_view auth_header);
@@ -143,7 +146,7 @@ public:
         std::string tenant_id;
         DB::SecretString bearer_token;
         DB::SecretString refresh_token;
-        std::shared_ptr<OneLakeStorageTokenCache> storage_token_cache;
+        std::shared_ptr<Azure::Identity::ClientSecretCredential> client_secret_credential;
         Config config;
     };
     using CatalogStateVersion = MultiVersion<CatalogState>::Version;

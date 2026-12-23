@@ -81,18 +81,17 @@ private:
 class TokenProviderCredential : public Azure::Core::Credentials::TokenCredential
 {
 public:
-    using TokenProvider = std::function<std::pair<SecretString, std::chrono::system_clock::time_point>(
-        Azure::Core::Credentials::TokenRequestContext const &, Azure::Core::Context const &)>;
+    using TokenProvider = std::function<std::pair<SecretString, std::chrono::system_clock::time_point>()>;
 
     explicit TokenProviderCredential(TokenProvider provider_)
         : provider(std::move(provider_))
     {}
 
     Azure::Core::Credentials::AccessToken GetToken(
-        Azure::Core::Credentials::TokenRequestContext const & token_request_context,
-        Azure::Core::Context const & context) const override
+        Azure::Core::Credentials::TokenRequestContext const &,
+        Azure::Core::Context const &) const override
     {
-        auto [token, expires_on] = provider(token_request_context, context);
+        auto [token, expires_on] = provider();
         return Azure::Core::Credentials::AccessToken { .Token = String(token), .ExpiresOn = expires_on };
     }
 

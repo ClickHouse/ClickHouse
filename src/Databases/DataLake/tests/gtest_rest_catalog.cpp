@@ -1644,7 +1644,7 @@ TEST(RestCatalog, OneLakeClientCredentialsTokenTransparentRenewal)
 }
 
 #if USE_AZURE_BLOB_STORAGE
-TEST(RestCatalog, OneLakeSettingsChangeReplacesStorageTokenCache)
+TEST(RestCatalog, OneLakeSettingsChangeReplacesClientSecretCredential)
 {
     RestCatalogTestServer server(CatalogShape::Empty);
     auto context = DB::Context::createCopy(getContext().context);
@@ -1665,16 +1665,16 @@ TEST(RestCatalog, OneLakeSettingsChangeReplacesStorageTokenCache)
         context,
         DB::DatabaseDataLakeSnapshotLoadingMode::AUTO);
 
-    const auto storage_token_cache = catalog.getStateSnapshot()->storage_token_cache;
-    ASSERT_TRUE(storage_token_cache);
+    const auto credential = catalog.getStateSnapshot()->client_secret_credential;
+    ASSERT_TRUE(credential);
 
     DB::SettingsChanges changes;
     changes.emplace_back("onelake_tenant_id", "tenant-2");
     catalog.applySettingsChanges(changes);
 
-    const auto storage_token_cache_of_new_tenant = catalog.getStateSnapshot()->storage_token_cache;
-    ASSERT_TRUE(storage_token_cache_of_new_tenant);
-    EXPECT_NE(storage_token_cache_of_new_tenant.get(), storage_token_cache.get());
+    const auto credential_of_new_tenant = catalog.getStateSnapshot()->client_secret_credential;
+    ASSERT_TRUE(credential_of_new_tenant);
+    EXPECT_NE(credential_of_new_tenant.get(), credential.get());
 }
 #endif
 

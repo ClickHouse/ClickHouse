@@ -3,13 +3,9 @@
 
 #if USE_AZURE_BLOB_STORAGE
 
-#include <azure/core/http/raw_response.hpp>
-#include <azure/core/http/transport.hpp>
-#include <azure/core/io/body_stream.hpp>
+#include <azure/identity/client_secret_credential.hpp>
 #include <azure/identity/managed_identity_credential.hpp>
 #include <azure/identity/workload_identity_credential.hpp>
-#include <azure/storage/blobs/blob_container_client.hpp>
-#include <azure/storage/common/storage_exception.hpp>
 
 #define ASSERT_THROW_ERROR_CODE(statement, expected_exception, expected_code, expected_msg)     \
     ASSERT_THROW(                                                                               \
@@ -282,44 +278,17 @@ TEST(StorageAzureConfiguration, FromASTKeepsExtraCredentialsInEngineArgs)
     ASSERT_TRUE(std::holds_alternative<std::shared_ptr<Azure::Identity::WorkloadIdentityCredential>>(params.auth_method));
 }
 
-class UnauthorizedStorageTransport : public Azure::Core::Http::HttpTransport
+TEST(StorageAzureConfiguration, OneLakeTableUsesTheClientSecretCredentialItReceives)
 {
-public:
-    std::unique_ptr<Azure::Core::Http::RawResponse> Send(Azure::Core::Http::Request &, const Azure::Core::Context &) override
-    {
-        static constexpr uint8_t empty_body[1] = {};
-        auto response = std::make_unique<Azure::Core::Http::RawResponse>(
-            1, 1, Azure::Core::Http::HttpStatusCode::Unauthorized, "InvalidAuthenticationInfo");
-        response->SetHeader("Content-Length", "0");
-        response->SetHeader("x-ms-error-code", "InvalidAuthenticationInfo");
-        response->SetBodyStream(std::make_unique<Azure::Core::IO::MemoryBodyStream>(empty_body, 0));
-        return response;
-    }
-};
-
-TEST(StorageAzureConfiguration, OneLakeTableReportsATokenThatTheStorageRefuses)
-{
-    std::vector<std::string> refused_tokens;
-    StorageAzureConfigurationFriend conf;
-    conf.setInitializationAsOneLake(
-        "",
-        [](const auto &, const auto &) { return std::pair{SecretString("token-1"), std::chrono::system_clock::now() + std::chrono::hours(1)}; },
-        [&](std::string_view refused_token) { refused_tokens.emplace_back(refused_token); },
-        /* use_blob_endpoint */ true);
+    const auto credential = std::make_shared<Azure::Identity::ClientSecretCredential>("tenant", "client", "secret");
     ASTs engine_args{make_intrusive<ASTLiteral>(String("abfss://ws@onelake.dfs.fabric.microsoft.com/lh.Lakehouse/Tables/ns/t1"))};
+    StorageAzureConfigurationFriend conf;
+    conf.setInitializationAsOneLake(credential, "", {}, /* use_blob_endpoint */ true);
     conf.fromAST(engine_args, Context::getGlobalContextInstance(), false);
 
-    const auto & params = conf.getConnectionParams();
-    auto client_options = params.client_options;
-    client_options.Retry.MaxRetries = 0;
-    client_options.Transport.Transport = std::make_shared<UnauthorizedStorageTransport>();
-    const Azure::Storage::Blobs::BlobContainerClient client(
-        "https://onelake.blob.fabric.microsoft.com/ws",
-        std::get<std::shared_ptr<AzureBlobStorage::TokenProviderCredential>>(params.auth_method),
-        client_options);
-
-    EXPECT_THROW(client.GetBlobClient("t1").GetProperties(), Azure::Storage::StorageException);
-    EXPECT_EQ(refused_tokens, std::vector<std::string>{"token-1"});
+    const auto & auth_method = conf.getConnectionParams().auth_method;
+    ASSERT_TRUE(std::holds_alternative<std::shared_ptr<Azure::Identity::ClientSecretCredential>>(auth_method));
+    EXPECT_EQ(std::get<std::shared_ptr<Azure::Identity::ClientSecretCredential>>(auth_method).get(), credential.get());
 }
 
 TEST(StorageAzureConfiguration, FromASTWithAccount)

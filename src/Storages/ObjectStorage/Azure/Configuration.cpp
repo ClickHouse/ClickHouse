@@ -1144,8 +1144,8 @@ void StorageAzureConfiguration::fromAST(ASTs & engine_args, ContextPtr context, 
         parsed_arguments.initializeForOneLake(engine_args, context, onelake_use_blob_endpoint);
         if (onelake_access_token_provider)
         {
-            /// Refresh-token mode (`onelake_refresh_token`) and client-credentials mode: every storage request
-            /// asks the catalog for a valid access token.
+            /// Refresh-token mode (`onelake_refresh_token`): the catalog client renews access
+            /// tokens with the refresh token, and every storage request asks it for a valid one.
             parsed_arguments.connection_params.auth_method = std::make_shared<AzureBlobStorage::TokenProviderCredential>(
                 onelake_access_token_provider
             );
@@ -1160,13 +1160,14 @@ void StorageAzureConfiguration::fromAST(ASTs & engine_args, ContextPtr context, 
                 std::chrono::system_clock::time_point{}
             );
         }
+        else if (onelake_client_secret_credential)
+        {
+            parsed_arguments.connection_params.auth_method = onelake_client_secret_credential;
+        }
         else
         {
             throw Exception(ErrorCodes::LOGICAL_ERROR, "The configuration of a OneLake table has no credentials");
         }
-        if (onelake_refused_token_handler)
-            parsed_arguments.connection_params.client_options.PerRetryPolicies.push_back(
-                std::make_unique<AzureBlobStorage::RefusedTokenPolicy>(onelake_refused_token_handler));
     }
     else
     {
