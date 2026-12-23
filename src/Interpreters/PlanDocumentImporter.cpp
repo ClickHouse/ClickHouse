@@ -1685,7 +1685,7 @@ private:
         for (size_t position = 0; position < sets.size(); ++position)
             if (uses_of_set[position] == 0)
                 throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                    "Plan document: the node '{}' names the set '{}', but its condition has no `IN {}`",
+                    "Plan document: the node '{}' names the set '{}', but its expressions have no `IN {}`",
                     node.id, set_ids[position], set_ids[position]);
         return set_storages;
     }

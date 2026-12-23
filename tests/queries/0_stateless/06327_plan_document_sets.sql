@@ -129,11 +129,6 @@ RUN PLAN $plan${"version": 1, "result": "f", "nodes": [
 RUN PLAN $plan${"version": 1, "result": "o", "nodes": [
   {"id": "c", "op": "read", "table": "t_doc_customers", "columns": ["c_id"]},
   {"id": "o", "op": "read", "table": "t_doc_orders", "columns": ["o_id"], "sets": ["c"]}]}$plan$; -- { serverError BAD_ARGUMENTS }
--- Only a `read` node and a `filter` node have sets.
-RUN PLAN $plan${"version": 1, "result": "p", "nodes": [
-  {"id": "c", "op": "read", "table": "t_doc_customers", "columns": ["c_id"]},
-  {"id": "o", "op": "read", "table": "t_doc_orders", "columns": ["o_cust"]},
-  {"id": "p", "op": "project", "input": "o", "columns": ["o_cust IN c AS is_customer"], "sets": ["c"]}]}$plan$; -- { serverError BAD_ARGUMENTS }
 -- The set has one column and the left side of the `IN` has two.
 RUN PLAN $plan${"version": 1, "result": "o", "nodes": [
   {"id": "c", "op": "read", "table": "t_doc_customers", "columns": ["c_id"]},

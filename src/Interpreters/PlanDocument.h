@@ -32,6 +32,10 @@ namespace DB
 ///   {"id": "big", "op": "aggregate", ...},
 ///   {"id": "o", "op": "read", "table": "db.orders", "columns": ["o_id"], "filter": "o_id IN big", "sets": ["big"]}
 ///
+/// A `project` node can have such an `IN` in its columns:
+///
+///   {"id": "p", "op": "project", "input": "o", "columns": ["o_id", "o_id IN big AS is_big"], "sets": ["big"]}
+///
 /// More than one node can name one set. Its rows are then made one time. These nodes must be in one plan: all in the
 /// plan of the result, or all in the plan of one other set.
 ///
@@ -175,8 +179,8 @@ struct PlanDocument
         /// Positions in `nodes`. One input, two for `join`, `intersect` and `except`, two or more for `union`, none
         /// for `read`.
         VectorWithMemoryTracking<size_t> inputs;
-        /// `read` and `filter`: positions in `nodes` of the root nodes of the plans whose rows are the right side of
-        /// an `IN` in the condition.
+        /// `read`, `filter` and `project`: positions in `nodes` of the root nodes of the plans whose rows are the
+        /// right side of an `IN` in the condition, or in the columns of a `project` node.
         VectorWithMemoryTracking<size_t> sets;
 
         /// `read`

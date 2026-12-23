@@ -204,11 +204,10 @@ PlanDocument::Node parseNode(FieldReader & reader, const String & what, NodeRefe
     else if (node.kind != NodeKind::Read)
         references.inputs = {reader.getString("input")};
 
-    if (node.kind == NodeKind::Read || node.kind == NodeKind::Filter)
-    {
+    if (node.kind == NodeKind::Read || node.kind == NodeKind::Filter || node.kind == NodeKind::Project)
         references.sets = reader.getStringsOrEmpty("sets");
+    if (node.kind == NodeKind::Read || node.kind == NodeKind::Filter)
         node.apply_runtime_filters = parseRuntimeFilterUses(reader, "apply_runtime_filters", what);
-    }
 
     switch (node.kind)
     {
@@ -319,7 +318,7 @@ void checkNodeFields(const PlanDocument::Node & node)
             node.id, node.inputs.size());
     if (node.kind == NodeKind::Window && node.aggregates.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Plan document: the window node '{}' has no functions", node.id);
-    if (!node.sets.empty() && node.condition.empty())
+    if (!node.sets.empty() && node.kind != NodeKind::Project && node.condition.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Plan document: the node '{}' has sets, so it must have a filter", node.id);
     if (node.kind == NodeKind::Filter && node.condition.empty() && node.apply_runtime_filters.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS,

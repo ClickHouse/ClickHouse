@@ -1036,13 +1036,13 @@ private:
         return positions;
     }
 
-    /// Only a `read` node and a `filter` node name sets.
+    /// Only a `read` node, a `filter` node and a `project` node name sets.
     static void checkHasNoSets(const ExpressionWriter & writer, const char * what)
     {
         if (!writer.getSets().empty())
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                 "Plan document: an `IN` with the rows of a subquery in {} has no form in a plan document. It has a form in the "
-                "condition of a filter", what);
+                "condition of a filter and in a column of the result of a step", what);
     }
 
     Node & addNode(NodeKind kind, const char * name, VectorWithMemoryTracking<size_t> inputs)
@@ -1186,10 +1186,11 @@ private:
             result_columns.push_back(name);
         }
 
-        checkHasNoSets(writer, "a column of the result of a step");
         if (result_columns.empty() || (changes_nothing && haveSameColumns(result_columns, input.columns)))
             return input;
-        return addProject(input, std::move(expressions), std::move(result_columns));
+        auto project = addProject(input, std::move(expressions), std::move(result_columns));
+        document.nodes[project.node].sets = positionsOfSets(writer);
+        return project;
     }
 
     static const ActionsDAG::Node & withoutAliases(const ActionsDAG::Node & node)
