@@ -6546,7 +6546,7 @@ void MergeTreeData::dropUniqueKeyBitmaps(const DataPartsVector & parts)
 
 void MergeTreeData::dropUniqueKeyBitmaps(const DataPartsVector & parts, const DataPartsAnyLock & lock)
 {
-    if (!unique_key_txn_manager)
+    if (parts.empty() || !unique_key_txn_manager)
         return;
 
     uniqueKeyTxnManager().deleteBitmapStore().dropParts(parts, lock);
