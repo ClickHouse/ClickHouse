@@ -627,17 +627,7 @@ void Aggregator::spillAdaptiveStagedRecords(AdaptiveAggregationProducer & adapti
 
 void Aggregator::spillAdaptivePartitions(AdaptiveAggregationSession & shared, PartitionedRecordBuffer & partitions) const
 {
-    if (!shared.spill_scope)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot write to temporary file because temporary file is not initialized");
-
-    /// Every write of this spill goes to a disk that had room for the rest of the spill and the minimum free space, as
-    /// the file of an ordinary spill does. A stream created by this spill goes to a disk of the temporary volume with
-    /// that room. The appends to existing streams check each disk once, at the first append to it, and that check
-    /// covers the later appends to the disk. The partitions written before already took their space on disk, so they
-    /// are not counted again.
-    size_t unwritten_bytes = partitions.allocatedChunkBytes();
-    TemporaryAppendSpaceCheck space_check;
-
+    AdaptiveSpillStreams::Writer writer(shared.spill_streams, partitions.allocatedChunkBytes(), params.min_free_disk_space);
     partitions.finishAppending();
 
     /// The buffers spilled together start at different partitions, so they do not queue on the same stream's lock
@@ -653,10 +643,7 @@ void Aggregator::spillAdaptivePartitions(AdaptiveAggregationSession & shared, Pa
         if (!records)
             continue;
 
-        const UInt64 partition_bytes = shared.spilled_partitions[partition].append(
-            shared.spill_scope, partitions, partition, getTemporaryFileReserveSize(unwritten_bytes, params.min_free_disk_space), space_check);
-        unwritten_bytes -= std::min<size_t>(unwritten_bytes, partition_bytes);
-        spilled_bytes += partition_bytes;
+        spilled_bytes += writer.append(partition, AdaptiveSpillStreams::BlockKind::StagedRecords, partitions, partition);
         partitions.releasePartition(partition);
         spilled_records += records;
     }
@@ -667,66 +654,6 @@ void Aggregator::spillAdaptivePartitions(AdaptiveAggregationSession & shared, Pa
     ProfileEvents::increment(ProfileEvents::AdaptiveAggregationSpilledRecords, spilled_records);
     ProfileEvents::increment(ProfileEvents::AdaptiveAggregationSpilledBytes, spilled_bytes);
     LOG_TRACE(log, "Adaptive aggregation: spilled {} staged records ({} bytes)", spilled_records, spilled_bytes);
-}
-
-UInt64 AdaptiveAggregationSession::SpilledPartition::append(
-    const TemporaryDataOnDiskScopePtr & scope,
-    const PartitionedRecordBuffer & partitions,
-    size_t partition,
-    size_t reserve_size,
-    TemporaryAppendSpaceCheck & space_check)
-{
-    UInt64 bytes = 0;
-    partitions.forEachChunk(partition, [&](std::string_view chunk) { bytes += chunk.size(); });
-
-    std::lock_guard lock(mutex);
-    if (write_failure)
-        std::rethrow_exception(write_failure);
-
-    if (!stream)
-    {
-        stream = std::make_unique<TemporaryDataBuffer>(scope, reserve_size);
-    }
-    else
-    {
-        /// Stands for a disk that has no room left for the appends of the later spills.
-        fiu_do_on(FailPoints::adaptive_aggregation_spill_no_room_to_append,
-        {
-            reserve_size = std::numeric_limits<size_t>::max();
-        });
-        space_check.beforeAppend(*stream, reserve_size);
-    }
-    try
-    {
-        writeBinaryLittleEndian(bytes, *stream);
-        partitions.forEachChunk(partition, [&](std::string_view chunk) { stream->write(chunk.data(), chunk.size()); });
-    }
-    catch (...)
-    {
-        write_failure = std::current_exception();
-        throw;
-    }
-    record_count += partitions.recordsOf(partition);
-    return bytes;
-}
-
-void AdaptiveAggregationSession::SpilledPartition::readBack(const std::function<bool(PaddedSpan<const char>)> & callback)
-{
-    if (!stream)
-        return;
-
-    stream->finishWriting();
-    auto in = stream->read();
-    PaddedPODArray<char> block;
-    while (!in->eof())
-    {
-        UInt64 bytes = 0;
-        readBinaryLittleEndian(bytes, *in);
-        block.resize(bytes);
-        in->readStrict(block.data(), bytes);
-        if (!callback(block))
-            break;
-    }
 }
 
 bool Aggregator::adaptiveTopKPruningFreesStaging(AggregatedDataVariants & table, AdaptiveAggregationProducer & adaptive) const

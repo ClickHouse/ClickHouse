@@ -4,7 +4,7 @@
 #include <Common/PartitionedRecordBuffer.h>
 #include <Disks/SingleDiskVolume.h>
 #include <Disks/tests/gtest_disk.h>
-#include <Interpreters/AdaptiveAggregation/AdaptiveAggregationImpl.h>
+#include <Interpreters/AdaptiveAggregation/AdaptiveSpillStreams.h>
 #include <Interpreters/TemporaryDataOnDisk.h>
 
 #include <exception>
@@ -19,9 +19,9 @@ extern const int TOO_MANY_ROWS_OR_BYTES;
 
 /// The limit on temporary data breaks the stream in the middle of the first append. The next append to the same
 /// partition must rethrow that exception instead of writing to the canceled stream.
-TEST(AdaptiveAggregationSpilledPartition, AppendAfterBrokenWriteRethrowsItsError)
+TEST(AdaptiveSpillStreams, AppendAfterBrokenWriteRethrowsItsError)
 {
-    auto disk = createDisk("adaptive_spilled_partition");
+    auto disk = createDisk("adaptive_spill_streams");
     TemporaryDataOnDiskSettings settings;
     settings.max_size_on_disk = 4096;
     settings.buffer_size = 1024;
@@ -40,13 +40,13 @@ TEST(AdaptiveAggregationSpilledPartition, AppendAfterBrokenWriteRethrowsItsError
     records.finishAppending();
 
     {
-        AdaptiveAggregationSession::SpilledPartition spilled;
+        AdaptiveSpillStreams streams(/*partitions=*/1, scope, /*max_bytes_before_external_group_by=*/0);
         auto append = [&]() -> std::exception_ptr
         {
-            TemporaryAppendSpaceCheck space_check;
+            AdaptiveSpillStreams::Writer writer(streams, /*bytes=*/0, /*min_free_disk_space_=*/0);
             try
             {
-                spilled.append(scope, records, 0, 0, space_check);
+                writer.append(/*partition=*/0, AdaptiveSpillStreams::BlockKind::StagedRecords, records, /*records_partition=*/0);
             }
             catch (...)
             {
