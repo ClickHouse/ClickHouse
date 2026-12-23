@@ -1598,8 +1598,8 @@ void FuzzConfig::validateClickHouseHealth()
                 " UNION ALL "
                 "(SELECT ifNull(sum(\"lost_part_count\"), 0) x, 2 y FROM \"system\".\"replicas\")"
                 " UNION ALL "
-                /// Single scan of text_log for all pattern-based checks (3, 8, 10, 11, 12, 13).
-                /// arrayZip + arrayJoin emits one row per pattern while reading text_log only once.
+                /// One pass over text_log for all pattern-based checks (3, 8, 10, 11, 12, 13): arrayZip + arrayJoin emits one row per pattern.
+                /// Check 8 reads text_log a second time, to find the query ids of `RESTORE`
                 "(SELECT t.1 x, t.2 y FROM ("
                 "SELECT arrayJoin(arrayZip("
                 /// The code names only: words such as "logical error" also appear in ProfileEvent descriptions and other messages
