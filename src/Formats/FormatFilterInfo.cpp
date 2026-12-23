@@ -24,6 +24,7 @@
 #include <Common/assert_cast.h>
 
 #include <Interpreters/Context.h>
+#include <Processors/QueryPlan/AdaptivePrewhereStepOrder.h>
 #include <Processors/QueryPlan/RuntimeFilterLookup.h>
 
 namespace DB
@@ -474,13 +475,6 @@ void FormatFilterInfo::initKeyConditionOnce(const Block & keys)
 
             try
             {
-                if (!filter_actions_dag)
-                    return;
-
-                auto ctx = context.lock();
-                if (!ctx)
-                    throw Exception(ErrorCodes::LOGICAL_ERROR, "Context has expired");
-
                 Block all_inputs = keys;
                 for (const auto & col : additional_columns)
                     if (!all_inputs.has(col.name))
@@ -492,15 +486,23 @@ void FormatFilterInfo::initKeyConditionOnce(const Block & keys)
                 /// `filter_actions_dag` alone still drives spatial/row-group pruning. Make sure its
                 /// required columns (e.g. the geometry column) end up in `additional_columns` too, or
                 /// pruning code that looks the column up in the sample block silently no-ops.
-                for (const auto & col : filter_actions_dag->getRequiredColumns())
-                    if (!isColumnCovered(all_inputs, col.name))
-                        all_inputs.insert({col.type->createColumn(), col.type, col.name});
+                if (filter_actions_dag)
+                    for (const auto & col : filter_actions_dag->getRequiredColumns())
+                        if (!isColumnCovered(all_inputs, col.name))
+                            all_inputs.insert({col.type->createColumn(), col.type, col.name});
                 /// Publish the derived columns separately: `additional_columns` is read by other
                 /// threads without synchronization (e.g. `StorageObjectStorageSource::createReader`),
                 /// so it must stay immutable after construction.
                 for (const auto & col : all_inputs)
                     if (!keys.has(col.name) && !additional_columns.has(col.name))
                         key_condition_derived_columns.insert(col);
+
+                if (!filter_actions_dag)
+                    return;
+
+                auto ctx = context.lock();
+                if (!ctx)
+                    throw Exception(ErrorCodes::LOGICAL_ERROR, "Context has expired");
 
                 ColumnsWithTypeAndName columns = all_inputs.getColumnsWithTypeAndName();
                 Names names;
@@ -611,6 +613,26 @@ std::shared_ptr<const KeyCondition> FormatFilterInfo::getPrewherePassCondition(c
     prewhere_pass_condition = std::move(condition);
     prewhere_pass_condition_built = true;
     return prewhere_pass_condition;
+}
+
+std::shared_ptr<AdaptivePrewhereStepOrder> FormatFilterInfo::getPrewhereStepOrder()
+{
+    std::lock_guard lock(prewhere_step_order_mutex);
+    if (prewhere_step_order_built)
+        return prewhere_step_order;
+
+    if (auto ctx = context.lock())
+        prewhere_step_order = AdaptivePrewhereStepOrder::create(prewhere_info, ctx->getSettingsRef());
+    prewhere_step_order_built = true;
+    return prewhere_step_order;
+}
+
+void FormatFilterInfo::sharePrewhereStepOrder(FormatFilterInfo & other)
+{
+    auto step_order = other.getPrewhereStepOrder();
+    std::lock_guard lock(prewhere_step_order_mutex);
+    prewhere_step_order = std::move(step_order);
+    prewhere_step_order_built = true;
 }
 
 }

@@ -22,6 +22,7 @@
 #include <Formats/FormatFilterInfo.h>
 #include <Common/Exception.h>
 #include <Common/WKB.h>
+#include <Common/checkStackSize.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesDecimal.h>
 #include <DataTypes/DataTypeArray.h>
@@ -1390,6 +1391,8 @@ void prepareColumnRecursive(
     const String & column_path, const IcebergOptionality & iceberg_optionality,
     bool inside_variant, bool variant_binary_payload)
 {
+    checkStackSize();
+
     /// Remove const and sparse but leave LowCardinality as the encoder can directly use it for
     /// parquet dictionary-encoding.
     column = removeSpecialRepresentations(column)->convertToFullColumnIfConst();

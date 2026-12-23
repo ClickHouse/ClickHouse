@@ -3,8 +3,6 @@
 #if USE_PARQUET
 
 #include <Common/CurrentThread.h>
-#include <Common/setThreadName.h>
-#include <Common/ThreadGroupSwitcher.h>
 #include <Columns/IColumn.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeDynamic.h>
@@ -13,9 +11,9 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeObject.h>
 #include <DataTypes/DataTypeTuple.h>
+#include <Formats/FormatEncodingRunner.h>
 #include <Formats/FormatFactory.h>
 #include <Interpreters/Context.h>
-#include <IO/SharedThreadPools.h>
 #include <IO/WriteBufferFromVector.h>
 #include <Processors/Port.h>
 #include <Processors/Formats/Impl/Parquet/VariantUtils.h>
@@ -118,15 +116,17 @@ namespace
     }
 }
 
-ParquetBlockOutputFormat::ParquetBlockOutputFormat(WriteBuffer & out_, SharedHeader header_, const FormatSettings & format_settings_, FormatFilterInfoPtr format_filter_info_)
-    : IOutputFormat(header_, out_), format_settings{format_settings_}, format_filter_info(format_filter_info_)
+ParquetBlockOutputFormat::ParquetBlockOutputFormat(
+    WriteBuffer & out_,
+    SharedHeader header_,
+    const FormatSettings & format_settings_,
+    FormatFilterInfoPtr format_filter_info_,
+    FormatEncodingRunnerPtr encoding_runner_)
+    : IOutputFormat(header_, out_)
+    , format_settings{format_settings_}
+    , encoding_runner(std::move(encoding_runner_))
+    , format_filter_info(format_filter_info_)
 {
-    if (format_settings.parquet.parallel_encoding && format_settings.max_threads > 1)
-    {
-        getParquetEncoderThreadPool().initializeWithDefaultSettingsIfNotInitialized();
-        pool = &getParquetEncoderThreadPool().get();
-    }
-
     using C = FormatSettings::ParquetCompression;
     switch (format_settings.parquet.output_compression_method)
     {
@@ -196,15 +196,14 @@ ParquetBlockOutputFormat::ParquetBlockOutputFormat(WriteBuffer & out_, SharedHea
 
 ParquetBlockOutputFormat::~ParquetBlockOutputFormat()
 {
-    if (pool)
+    if (workers)
         stopThreads();
 }
 
 void ParquetBlockOutputFormat::stopThreads()
 {
     is_stopped = true;
-    std::unique_lock lock(mutex);
-    condvar.wait(lock, [this] { return threads_running == 0; });
+    workers->stop();
 }
 
 void ParquetBlockOutputFormat::consume(Chunk chunk)
@@ -233,7 +232,7 @@ void ParquetBlockOutputFormat::consume(Chunk chunk)
     }
 
     /// Poll background tasks.
-    if (pool)
+    if (workers)
     {
         std::unique_lock lock(mutex);
         while (true)
@@ -243,6 +242,7 @@ void ParquetBlockOutputFormat::consume(Chunk chunk)
 
             if (background_exception)
                 std::rethrow_exception(background_exception);
+            workers->rethrowException();
 
             if (is_stopped)
                 return;
@@ -256,7 +256,8 @@ void ParquetBlockOutputFormat::consume(Chunk chunk)
                 break;
 
             CurrentThread::checkIfNotCancelled();
-            condvar.wait(lock);
+            if (!runTaskInThisThread(lock))
+                condvar.wait(lock);
         }
     }
 
@@ -351,7 +352,7 @@ void ParquetBlockOutputFormat::finalizeImpl()
     if (!staging_chunks.empty())
         writeRowGroup(std::move(staging_chunks));
 
-    if (pool)
+    if (workers)
     {
         std::unique_lock lock(mutex);
 
@@ -362,6 +363,7 @@ void ParquetBlockOutputFormat::finalizeImpl()
 
             if (background_exception)
                 std::rethrow_exception(background_exception);
+            workers->rethrowException();
 
             if (is_stopped)
                 return;
@@ -370,7 +372,8 @@ void ParquetBlockOutputFormat::finalizeImpl()
                 break;
 
             CurrentThread::checkIfNotCancelled();
-            condvar.wait(lock);
+            if (!runTaskInThisThread(lock))
+                condvar.wait(lock);
         }
     }
 
@@ -444,14 +447,14 @@ void ParquetBlockOutputFormat::collectColumnSizesOnDisk(const Block & header)
 
 void ParquetBlockOutputFormat::resetFormatterImpl()
 {
-    if (pool)
+    if (workers)
     {
         stopThreads();
         is_stopped = false;
+        workers.reset();
     }
 
     background_exception = nullptr;
-    threads_running = 0;
     task_queue.clear();
     row_groups.clear();
     schema.clear();
@@ -485,7 +488,7 @@ void ParquetBlockOutputFormat::onCancel() noexcept
 
 void ParquetBlockOutputFormat::writeRowGroup(Chunks chunks)
 {
-    if (pool)
+    if (format_settings.parquet.parallel_encoding && encoding_runner->maxThreads() > 1)
     {
         writeRowGroupInParallel(std::move(chunks));
     }
@@ -631,7 +634,9 @@ void ParquetBlockOutputFormat::writeRowGroupInParallel(Chunks chunks)
         }
     }
 
-    startMoreThreadsIfNeeded(lock);
+    if (!workers)
+        workers.emplace(*encoding_runner, encoding_runner->maxThreads(), [this] { threadFunction(); });
+    workers->wake(task_queue.size());
 }
 
 void ParquetBlockOutputFormat::reapCompletedRowGroups(std::unique_lock<std::mutex> & lock)
@@ -669,124 +674,94 @@ void ParquetBlockOutputFormat::reapCompletedRowGroups(std::unique_lock<std::mute
     }
 }
 
-void ParquetBlockOutputFormat::startMoreThreadsIfNeeded(const std::unique_lock<std::mutex> &)
+void ParquetBlockOutputFormat::threadFunction() noexcept
 {
-    /// Speculate that all current are already working on tasks.
-    size_t to_add = std::min(task_queue.size(), format_settings.max_threads - threads_running);
-    for (size_t i = 0; i < to_add; ++i)
+    try
     {
-        auto job = [this, thread_group = CurrentThread::getGroup()]() mutable
+        std::unique_lock lock(mutex);
+        while (!task_queue.empty() && !is_stopped)
         {
-            try
-            {
-                threadFunction(thread_group);
-            }
-            catch (...)
-            {
-                std::lock_guard lock(mutex);
-                thread_group.reset();
-                background_exception = std::current_exception();
-                condvar.notify_all();
-                --threads_running;
-            }
-        };
-
-        if (threads_running == 0)
-        {
-            /// First thread. We need it to succeed; otherwise we may get stuck.
-            pool->scheduleOrThrowOnError(job);
-            ++threads_running;
+            auto task = std::move(task_queue.front());
+            task_queue.pop_front();
+            runTask(std::move(task), lock);
         }
-        else
-        {
-            /// More threads. This may be called from inside the thread pool, so avoid waiting;
-            /// otherwise it may deadlock.
-            if (!pool->trySchedule(job))
-                break;
-            ++threads_running;
-        }
+    }
+    catch (...)
+    {
+        std::lock_guard lock(mutex);
+        background_exception = std::current_exception();
+        condvar.notify_all();
     }
 }
 
-void ParquetBlockOutputFormat::threadFunction(ThreadGroupPtr & thread_group)
+bool ParquetBlockOutputFormat::runTaskInThisThread(std::unique_lock<std::mutex> & lock)
 {
-    std::optional<ThreadGroupSwitcher> switcher;
-    switcher.emplace(thread_group, ThreadName::PARQUET_ENCODER);
+    /// `is_stopped` is not checked here. Nothing wakes up the caller if it waits with tasks in the queue.
+    if (task_queue.empty())
+        return false;
 
-    std::unique_lock lock(mutex);
+    auto task = std::move(task_queue.front());
+    task_queue.pop_front();
+    runTask(std::move(task), lock);
+    return true;
+}
 
-    while (true)
+void ParquetBlockOutputFormat::runTask(Task task, std::unique_lock<std::mutex> & lock)
+{
+    if (task.column_type)
     {
-        if (task_queue.empty() || is_stopped)
+        lock.unlock();
+
+        IColumn::MutablePtr concatenated = IColumn::mutate(std::move(task.column_pieces[0]));
+        for (size_t i = 1; i < task.column_pieces.size(); ++i)
         {
-            /// The check and the decrement need to be in the same critical section, to make sure
-            /// we never get stuck with tasks but no threads.
-            /// Leave the query's thread group before stopThreads() can see the decrement.
-            switcher.reset();
-            thread_group.reset();
-            --threads_running;
-            if (threads_running == 0)
-                condvar.notify_all();
-            return;
+            auto & c = task.column_pieces[i];
+            concatenated->insertRangeFrom(*c, 0, c->size());
+            c.reset();
+        }
+        task.column_pieces.clear();
+
+        VectorWithMemoryTracking<ColumnChunkWriteState> subcolumns;
+        prepareColumnForWrite(
+            std::move(concatenated), task.column_type, task.column_name, options, format_settings, &subcolumns, nullptr, column_field_ids,
+            &variant_type_hints, nullptr, nullptr, iceberg_optionality);
+
+        lock.lock();
+
+        for (size_t i = 0; i < subcolumns.size(); ++i)
+        {
+            task.row_group->column_chunks[task.column_idx].emplace_back(this);
+            task.row_group->tasks_in_flight += 1;
+
+            auto & t = task_queue.emplace_back(task.row_group, task.column_idx, this);
+            t.subcolumn_idx = i;
+            t.state = std::move(subcolumns[i]);
+            t.mem.set(t.state.allocatedBytes());
         }
 
-        auto task = std::move(task_queue.front());
-        task_queue.pop_front();
-
-        if (task.column_type)
-        {
-            lock.unlock();
-
-            IColumn::MutablePtr concatenated = IColumn::mutate(std::move(task.column_pieces[0]));
-            for (size_t i = 1; i < task.column_pieces.size(); ++i)
-            {
-                auto & c = task.column_pieces[i];
-                concatenated->insertRangeFrom(*c, 0, c->size());
-                c.reset();
-            }
-            task.column_pieces.clear();
-
-            VectorWithMemoryTracking<ColumnChunkWriteState> subcolumns;
-            prepareColumnForWrite(
-                std::move(concatenated), task.column_type, task.column_name, options, format_settings, &subcolumns, nullptr, column_field_ids, &variant_type_hints, nullptr, nullptr, iceberg_optionality);
-
-            lock.lock();
-
-            for (size_t i = 0; i < subcolumns.size(); ++i)
-            {
-                task.row_group->column_chunks[task.column_idx].emplace_back(this);
-                task.row_group->tasks_in_flight += 1;
-
-                auto & t = task_queue.emplace_back(task.row_group, task.column_idx, this);
-                t.subcolumn_idx = i;
-                t.state = std::move(subcolumns[i]);
-                t.mem.set(t.state.allocatedBytes());
-            }
-
-            startMoreThreadsIfNeeded(lock);
-        }
-        else
-        {
-            lock.unlock();
-
-            PODArray<char> serialized;
-            {
-                auto buf = WriteBufferFromVector<PODArray<char>>(serialized);
-                writeColumnChunkBody(task.state, options, format_settings, buf);
-            }
-
-            lock.lock();
-
-            auto & c = task.row_group->column_chunks[task.column_idx][task.subcolumn_idx];
-            c.state = std::move(task.state);
-            c.serialized = std::move(serialized);
-            c.mem.set(c.serialized.size() + c.state.allocatedBytes());
-        }
-
-        --task.row_group->tasks_in_flight;
-
-        condvar.notify_all();
+        workers->wake(task_queue.size());
     }
+    else
+    {
+        lock.unlock();
+
+        PODArray<char> serialized;
+        {
+            auto buf = WriteBufferFromVector<PODArray<char>>(serialized);
+            writeColumnChunkBody(task.state, options, format_settings, buf);
+        }
+
+        lock.lock();
+
+        auto & c = task.row_group->column_chunks[task.column_idx][task.subcolumn_idx];
+        c.state = std::move(task.state);
+        c.serialized = std::move(serialized);
+        c.mem.set(c.serialized.size() + c.state.allocatedBytes());
+    }
+
+    --task.row_group->tasks_in_flight;
+
+    condvar.notify_all();
 }
 
 void ParquetBlockOutputFormat::initializeSchemaForCustomEncoder(const Columns & columns)
@@ -825,14 +800,16 @@ void ParquetBlockOutputFormat::initializeSchemaForCustomEncoder(const Columns & 
 void registerOutputFormatParquet(FormatFactory & factory);
 void registerOutputFormatParquet(FormatFactory & factory)
 {
-    factory.registerOutputFormat(
+    factory.registerOutputFormatWithEncodingRunner(
         "Parquet",
         [](WriteBuffer & buf,
            const Block & sample,
            const FormatSettings & format_settings,
-           FormatFilterInfoPtr format_filter_info)
+           FormatFilterInfoPtr format_filter_info,
+           FormatEncodingRunnerPtr encoding_runner) -> OutputFormatPtr
         {
-            return std::make_shared<ParquetBlockOutputFormat>(buf, std::make_shared<const Block>(sample), format_settings, format_filter_info);
+            return std::make_shared<ParquetBlockOutputFormat>(
+                buf, std::make_shared<const Block>(sample), format_settings, format_filter_info, std::move(encoding_runner));
         });
     factory.markFormatHasNoAppendSupport("Parquet");
     factory.markOutputFormatNotTTYFriendly("Parquet");
