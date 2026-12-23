@@ -69,6 +69,7 @@ function show_nodes()
     $CLICKHOUSE_CLIENT -q "SELECT name FROM system.zookeeper WHERE path = '$1' ORDER BY name"
 }
 
+# `FETCH PARTITION` and `FETCH PART` also require `SELECT` on the tables that use the path of the source.
 $CLICKHOUSE_CLIENT -q "
     CREATE USER ${user} IDENTIFIED WITH no_password;
     GRANT CREATE TABLE, DROP TABLE, SELECT, INSERT, ALTER FETCH PARTITION, ALTER MOVE PARTITION ON ${CLICKHOUSE_DATABASE}.own TO ${user};
@@ -77,9 +78,9 @@ $CLICKHOUSE_CLIENT -q "
     GRANT CREATE TABLE, DROP TABLE, SELECT, INSERT ON ${CLICKHOUSE_DATABASE}.copy_map TO ${user};
     GRANT ALTER TABLE ON ${CLICKHOUSE_DATABASE}.old_table TO ${user};
     GRANT ALTER TABLE ON ${CLICKHOUSE_DATABASE}.old_shape TO ${user};
-    GRANT ALTER TABLE ON ${CLICKHOUSE_DATABASE}.old_source TO ${user};
-    GRANT ALTER TABLE ON ${CLICKHOUSE_DATABASE}.old_part_source TO ${user};
-    GRANT ALTER TABLE ON ${CLICKHOUSE_DATABASE}.old_gone_source TO ${user};
+    GRANT ALTER TABLE, SELECT ON ${CLICKHOUSE_DATABASE}.old_source TO ${user};
+    GRANT ALTER TABLE, SELECT ON ${CLICKHOUSE_DATABASE}.old_part_source TO ${user};
+    GRANT ALTER TABLE, SELECT ON ${CLICKHOUSE_DATABASE}.old_gone_source TO ${user};
     GRANT ALTER TABLE ON ${CLICKHOUSE_DATABASE}.old_map TO ${user};
     GRANT ALTER TABLE ON ${CLICKHOUSE_DATABASE}.old_shape_map TO ${user};
     GRANT ALTER TABLE ON ${CLICKHOUSE_DATABASE}.map_that_stays TO ${user};
@@ -158,7 +159,7 @@ $CLICKHOUSE_CLIENT -q "
 resume
 
 echo "--- a table that stays is fetched from"
-$CLICKHOUSE_CLIENT -q "GRANT ALTER TABLE ON ${CLICKHOUSE_DATABASE}.new_source TO ${user}"
+$CLICKHOUSE_CLIENT -q "GRANT ALTER TABLE, SELECT ON ${CLICKHOUSE_DATABASE}.new_source TO ${user}"
 start_and_pause "ALTER TABLE own FETCH PARTITION tuple() FROM '${path}/source'"
 resume
 $CLICKHOUSE_CLIENT -q "SELECT count() FROM system.detached_parts WHERE database = currentDatabase() AND table = 'own'"
