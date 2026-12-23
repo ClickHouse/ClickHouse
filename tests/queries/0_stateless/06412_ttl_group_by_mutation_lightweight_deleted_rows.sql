@@ -1,3 +1,4 @@
+-- Random settings limits: force_primary_key_reverse_order=(0, 0)
 -- A mutation reads the rows removed by a lightweight delete, which a merge never reads.
 -- TTL GROUP BY applied by a mutation must not combine deleted and live rows.
 
@@ -179,6 +180,58 @@ ALTER TABLE t_set_expression_materialize MODIFY TTL ts GROUP BY k SET v = intDiv
 ALTER TABLE t_set_expression_materialize MATERIALIZE TTL;
 SELECT k, v FROM t_set_expression_materialize ORDER BY k, v;
 
+SELECT '-- a sorting key over a Nullable column';
+
+DROP TABLE IF EXISTS t_nullable_key;
+CREATE TABLE t_nullable_key (k UInt64, id UInt64, a Nullable(Int64), b Int64, ts DateTime, v Int64)
+ENGINE = MergeTree ORDER BY (k, ifNull(a, 0) + b)
+TTL ts GROUP BY k SET v = sum(v);
+SYSTEM STOP TTL MERGES t_nullable_key;
+
+INSERT INTO t_nullable_key VALUES (1, 0, 0, 0, '2099-01-01 00:00:00', 1000), (1, 1, NULL, 10, '2099-01-01 00:00:00', 4), (1, 2, -100, 120, '2099-01-01 00:00:00', 8);
+DELETE FROM t_nullable_key WHERE id = 0;
+ALTER TABLE t_nullable_key UPDATE ts = '2020-01-01 00:00:00' WHERE 1;
+SELECT k, a, b IN (10, 120), v FROM t_nullable_key ORDER BY k;
+
+DROP TABLE IF EXISTS t_nullable_key_materialize;
+CREATE TABLE t_nullable_key_materialize (k UInt64, id UInt64, a Nullable(Int64), b Int64, ts DateTime, v Int64)
+ENGINE = MergeTree ORDER BY (k, ifNull(a, 0) + b);
+SYSTEM STOP TTL MERGES t_nullable_key_materialize;
+
+INSERT INTO t_nullable_key_materialize VALUES (1, 0, 0, 0, '2020-01-01 00:00:00', 1000), (1, 1, NULL, 10, '2020-01-01 00:00:00', 4), (1, 2, -100, 120, '2020-01-01 00:00:00', 8);
+DELETE FROM t_nullable_key_materialize WHERE id = 0;
+ALTER TABLE t_nullable_key_materialize MODIFY TTL ts GROUP BY k SET v = sum(v) SETTINGS materialize_ttl_after_modify = 0;
+ALTER TABLE t_nullable_key_materialize MATERIALIZE TTL;
+SELECT k, a, b IN (10, 120), v FROM t_nullable_key_materialize ORDER BY k;
+
+SELECT '-- SET of a Nested sibling of a sorting key column';
+
+DROP TABLE IF EXISTS t_nested_sibling;
+CREATE TABLE t_nested_sibling (k UInt64, id UInt64, n Nested(a UInt64, b UInt64), ts DateTime, v UInt64)
+ENGINE = MergeTree ORDER BY (k, n.a)
+TTL ts GROUP BY k SET `n.b` = any(`n.b`), v = sum(v)
+SETTINGS share_nested_offsets = 1;
+SYSTEM STOP TTL MERGES t_nested_sibling;
+
+INSERT INTO t_nested_sibling VALUES (1, 1, [1], [11], '2099-01-01 00:00:00', 100), (1, 2, [2], [22], '2099-01-01 00:00:00', 5), (1, 3, [3], [33], '2099-01-01 00:00:00', 6);
+DELETE FROM t_nested_sibling WHERE id = 1;
+ALTER TABLE t_nested_sibling UPDATE ts = '2020-01-01 00:00:00' WHERE 1;
+SELECT k, v FROM t_nested_sibling ORDER BY k;
+SELECT k, id, n.a, n.b, v FROM t_nested_sibling WHERE NOT _row_exists ORDER BY k, id SETTINGS apply_deleted_mask = 0;
+
+SELECT '-- a group of deleted rows before a group whose SET changes the key';
+
+DROP TABLE IF EXISTS t_deleted_group;
+CREATE TABLE t_deleted_group (k UInt64, ts DateTime, v UInt64)
+ENGINE = MergeTree ORDER BY k
+TTL ts GROUP BY k SET k = max(v), v = sum(v);
+SYSTEM STOP TTL MERGES t_deleted_group;
+
+INSERT INTO t_deleted_group VALUES (1, '2099-01-01 00:00:00', 0), (2, '2099-01-01 00:00:00', 0);
+DELETE FROM t_deleted_group WHERE k = 1;
+ALTER TABLE t_deleted_group UPDATE ts = '2020-01-01 00:00:00' WHERE 1;
+SELECT k, v FROM t_deleted_group ORDER BY k;
+
 DROP TABLE t_update;
 DROP TABLE t_materialize;
 DROP TABLE t_patch;
@@ -191,3 +244,7 @@ DROP TABLE t_future;
 DROP TABLE t_future_materialize;
 DROP TABLE t_set_expression;
 DROP TABLE t_set_expression_materialize;
+DROP TABLE t_nullable_key;
+DROP TABLE t_nullable_key_materialize;
+DROP TABLE t_nested_sibling;
+DROP TABLE t_deleted_group;
