@@ -35,14 +35,12 @@ const std::string intent_file_name{"intention"};
 /// it is probably not polling at all, so the free topic partitions mustn't stay unconsumed because of it. Only the rounds
 /// in which the consumer polled its assignment count, see `lockTemporaryLocksLocked`.
 constexpr size_t MAX_ROUNDS_TO_YIELD_TO_REPLICA_BELOW_QUOTA = 8;
-/// Rounds to keep free partitions reserved (up to a lockless replica's permanent quota)
-/// for a possibly restarting replica; past this window a published demand keeps them reserved.
+/// Rounds to reserve free partitions for a lockless replica; past them only its demand keeps the reservation.
 constexpr size_t MAX_ROUNDS_TO_YIELD_TO_LOCKLESS_REPLICA = 8;
 
 size_t parseDemandRetentionMs(const String & value)
 {
-    /// Retention = a few of the retry intervals the demand value declares; an unchanged
-    /// demand past it means nobody is requesting the partitions anymore.
+    /// The retention is this many of the retry intervals the demand value declares.
     constexpr size_t demand_retention_factor = 3;
     constexpr size_t default_retention_ms = 1500;
     constexpr size_t max_retention_ms = 1800000;
@@ -55,7 +53,7 @@ size_t parseDemandRetentionMs(const String & value)
         const UInt64 declared = std::max<UInt64>(parse<UInt64>(value.substr(0, sep)), 1) * demand_retention_factor;
         return std::min(static_cast<size_t>(declared), max_retention_ms);
     }
-    catch (...) /// Ok: a malformed declared interval falls back to the default retention
+    catch (...) /// Ok: a malformed interval falls back to the default retention
     {
         return default_retention_ms;
     }
@@ -318,8 +316,7 @@ std::optional<KeeperHandlingConsumer::CannotPollReason> KeeperHandlingConsumer::
 
     if (assigned_topic_partitions.empty())
     {
-        /// Only demand when this consumer could use the reserved partitions (a consumer
-        /// with a zero sub-quota cannot take permanent locks, so a reservation is wasted).
+        /// A consumer with a zero sub-quota cannot use the reserved partitions.
         const size_t node_quota = std::max<size_t>(all_topic_partitions.size() / active_replicas_info.active_replica_count, 1);
         if (computeConsumerQuota(node_quota) > 0)
             markDemandInKeeper(retry_interval_ms);
@@ -335,14 +332,12 @@ void KeeperHandlingConsumer::markDemandInKeeper(size_t retry_interval_ms)
     static std::atomic<UInt64> demand_counter{0};
     const auto now = std::chrono::steady_clock::now();
 
-    /// Declare the measured retry interval (attempts include metadata fetches and event
-    /// polling beyond the scheduling delay); the first attempt falls back to the setting.
+    /// The setting is only the scheduling delay, so the interval between consecutive retries is declared instead.
     size_t declared_interval_ms = retry_interval_ms;
     if (last_demand_time != std::chrono::steady_clock::time_point{})
     {
         const auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(now - last_demand_time).count();
-        /// Only consecutive retries measure the cadence; a longer gap is a new consumption
-        /// episode (a finished query, a paused stream) and falls back to the setting.
+        /// A longer gap is a new consumption episode (a finished query, a paused stream), not a retry.
         const size_t max_measured_gap_ms = std::max<size_t>(10 * retry_interval_ms, 30'000);
         if (elapsed_ms >= 0 && static_cast<size_t>(elapsed_ms) <= max_measured_gap_ms)
             declared_interval_ms = std::max<size_t>(retry_interval_ms, elapsed_ms);
@@ -407,8 +402,8 @@ KeeperHandlingConsumer::getLockedTopicPartitions()
 
     /// Locks are released and re-acquired as replicas rebalance. A lock listed by
     /// getChildren() may already be gone by the time we read it; such a lock is held
-    /// by no one, so skip it instead of failing the whole polling round. The read data
-    /// (owning replica) feeds the lockless-replica detection in getActiveReplicasInfo.
+    /// by no one, so skip it instead of failing the whole polling round. Batched tryGet
+    /// also replaces N sequential synchronous gets with a single round-trip.
     auto lock_responses = keeper->tryGet(lock_paths);
 
     for (size_t i = 0; i < lock_nodes.size(); ++i)
@@ -499,7 +494,6 @@ KeeperHandlingConsumer::getActiveReplicasInfo(const std::unordered_map<String, s
             continue;
         }
         lockless_active_replicas.push_back(candidates[i]);
-        /// Without the suffix the replica runs the old code and cannot publish demand.
         if (!response.data.ends_with(DEMAND_AWARE_SUFFIX))
             demand_unaware_lockless.insert(candidates[i]);
     }
@@ -622,8 +616,6 @@ void KeeperHandlingConsumer::lockTemporaryLocksLocked(
             == lockless_active_replicas.end();
     });
 
-    /// Reserve free partitions for the lockless replicas: those in their initial rounds, and
-    /// those whose demand changed within its declared retention (a still-trying replica).
     const auto now = std::chrono::steady_clock::now();
     size_t lockless_replicas_to_reserve_for = 0;
     for (const auto & entry : lockless_rounds_by_replica)
@@ -652,7 +644,6 @@ void KeeperHandlingConsumer::lockTemporaryLocksLocked(
     const size_t reserved_for_lockless = lockless_replicas_to_reserve_for
         ? std::min(available_topic_partitions.size(), lockless_replicas_to_reserve_for * node_quota)
         : 0;
-    /// The share of a lockless replica that is not reserved for has to be covered by the others.
     const bool cover_lockless = lockless_active_replicas.size() > lockless_replicas_to_reserve_for;
     scope_guard release_replica_tmp_lock;
 
@@ -672,7 +663,7 @@ void KeeperHandlingConsumer::lockTemporaryLocksLocked(
     /// polling. Cover its share without the per-replica limit by growing the quota by one per round. The quota is not
     /// dropped in every other round: the polling cursor survives the refresh, so alternating the size of the assignment
     /// could skip the temporary partitions in every round.
-    /// The same covers the share of a lockless replica that nobody reserves for.
+    /// The same covers a lockless replica that nobody reserves for.
     else if (cover_lockless || has_replica_below_quota)
     {
         if (tmp_locks_quota > available_topic_partitions.size())
@@ -701,7 +692,7 @@ void KeeperHandlingConsumer::lockTemporaryLocksLocked(
             tmp_locks_quota = 0;
         }
     }
-    /// The reservation limits only this round's take; the accumulated quota survives it.
+    /// The reservation limits only this round's take, not the quota.
     const size_t locks_to_take = std::min(tmp_locks_quota, available_topic_partitions.size() - reserved_for_lockless);
     if (reserved_for_lockless)
         LOG_TRACE(log, "Reserving {} free partitions for lockless replicas", reserved_for_lockless);
@@ -718,8 +709,7 @@ void KeeperHandlingConsumer::lockTemporaryLocksLocked(
         return;
 
     auto available_topic_partitions_copy = available_topic_partitions;
-    /// Sort deterministically so that every holder skips the same reserved partitions;
-    /// only the takeable prefix is shuffled for load distribution.
+    /// Every holder must skip the same reserved partitions, so only the takeable prefix is shuffled.
     std::sort(
         available_topic_partitions_copy.begin(),
         available_topic_partitions_copy.end(),

@@ -241,7 +241,7 @@ $CLICKHOUSE_CLIENT -q "
     SELECT * FROM ${CLICKHOUSE_TEST_UNIQUE_NAME}_kafka_broken;
  "
 
-# Let the stuck replica's lockless streak age past the yield window.
+# Let the stuck replica become active before the fresh one starts.
 sleep 25
 
 # A fresh healthy replica starts: it is lockless and young, so the healthy first replica

@@ -310,7 +310,7 @@ bool StorageKafka2::activate()
 
             String is_active_path = zkutil::joinZooKeeperPath(replica_path, "is_active");
             String is_active_data = active_node_identifier + KeeperHandlingConsumer::DEMAND_AWARE_SUFFIX;
-            /// The bare identifier is what the previous version left behind after an upgrade.
+            /// The bare identifier is what the previous version left behind.
             zookeeper->deleteEphemeralNodeIfContentMatches(
                 is_active_path,
                 [this, &is_active_data](const String & content) { return content == is_active_data || content == active_node_identifier; });
