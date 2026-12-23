@@ -333,48 +333,35 @@ String ClickHouseIntegratedDatabase::quoteIdentifier(const String & name) const
 }
 
 #if defined USE_MYSQL && USE_MYSQL
-void MySQLIntegration::closeMySQLConnection(MYSQL * mysql)
-{
-    if (mysql)
-    {
-        mysql_close(mysql);
-    }
-}
-
 std::unique_ptr<MySQLIntegration>
 MySQLIntegration::testAndAddMySQLConnection(FuzzConfig & fcc, const ServerCredentials & scc, const bool read_log, const String & server)
 {
-    MYSQL * mcon = mysql_init(nullptr);
+    auto mcon = std::make_unique<mysqlxx::Connection>();
 
-    if (!mcon)
+    try
     {
-        LOG_ERROR(fcc.log, "Could not initialize MySQL handle");
+        mcon->connect(
+            "",
+            scc.client_hostname.c_str(),
+            scc.user.c_str(),
+            scc.password.c_str(),
+            scc.mysql_port ? scc.mysql_port : scc.port,
+            scc.unix_socket.c_str());
     }
-    else if (!mysql_real_connect(
-                 mcon,
-                 scc.client_hostname.empty() ? nullptr : scc.client_hostname.c_str(),
-                 scc.user.empty() ? nullptr : scc.user.c_str(),
-                 scc.password.empty() ? nullptr : scc.password.c_str(),
-                 nullptr,
-                 scc.mysql_port ? scc.mysql_port : scc.port,
-                 scc.unix_socket.empty() ? nullptr : scc.unix_socket.c_str(),
-                 0))
+    catch (const mysqlxx::Exception & e)
     {
-        LOG_ERROR(fcc.log, "{} connection error: {}", server, mysql_error(mcon));
-        mysql_close(mcon);
+        LOG_ERROR(fcc.log, "{} connection error: {}", server, e.displayText());
+        return nullptr;
     }
-    else
-    {
-        std::unique_ptr<MySQLIntegration> mysql
-            = std::make_unique<MySQLIntegration>(fcc, scc, server == "ClickHouse", MySQLUniqueKeyPtr(mcon, closeMySQLConnection));
 
-        if (read_log
-            || (!mysql->performQuery("DROP DATABASE IF EXISTS " + scc.database + ";")
-                && !mysql->performQuery("CREATE DATABASE " + scc.database + ";")))
-        {
-            LOG_INFO(fcc.log, "Connected to {}", server);
-            return mysql;
-        }
+    std::unique_ptr<MySQLIntegration> mysql = std::make_unique<MySQLIntegration>(fcc, scc, server == "ClickHouse", std::move(mcon));
+
+    if (read_log
+        || (!mysql->performQuery("DROP DATABASE IF EXISTS " + scc.database + ";")
+            && !mysql->performQuery("CREATE DATABASE " + scc.database + ";")))
+    {
+        LOG_INFO(fcc.log, "Connected to {}", server);
+        return mysql;
     }
     return nullptr;
 }
@@ -438,21 +425,15 @@ int MySQLIntegration::performQuery(const String & query)
         return 1;
     }
     out_file << query << std::endl;
-    if (mysql_query(mysql_connection.get(), query.c_str()))
+    try
     {
-        LOG_ERROR(fc.log, "MySQL query: {} Error: {}", query, mysql_error(mysql_connection.get()));
-        return static_cast<int>(mysql_errno(mysql_connection.get()));
+        /// The rows of the result, if there are any, are read and thrown away.
+        mysql_connection->query(query).execute();
     }
-    else
+    catch (const mysqlxx::Exception & e)
     {
-        MYSQL_RES * result = mysql_store_result(mysql_connection.get());
-
-        if (result)
-        {
-            while (mysql_fetch_row(result))
-                ;
-            mysql_free_result(result);
-        }
+        LOG_ERROR(fc.log, "MySQL query: {} Error: {}", query, e.displayText());
+        return e.code() ? e.code() : 1;
     }
     return 0;
 }
@@ -982,12 +963,22 @@ void MongoDBIntegration::documentAppendBottomType(RandomGenerator & rg, T & outp
                 output.addString(name..., wide::to_string(::Int128{rg.nextRandomUInt64(), upper}));
             }
             break;
-            default: {
+            case 256: {
                 const ::UInt64 l3 = static_cast<::UInt64>(rg.nextRandomInt64());
                 const ::UInt64 l2 = rg.nextRandomUInt64();
                 const ::UInt64 l1 = rg.nextRandomUInt64();
                 output.addString(name..., wide::to_string(::Int256{rg.nextRandomUInt64(), l1, l2, l3}));
             }
+            break;
+            case 512: {
+                ::UInt64 limbs[8];
+                for (auto & limb : limbs)
+                    limb = rg.nextRandomUInt64();
+                output.addString(
+                    name..., wide::to_string(::Int512{limbs[0], limbs[1], limbs[2], limbs[3], limbs[4], limbs[5], limbs[6], limbs[7]}));
+            }
+            break;
+            default: UNREACHABLE();
         }
     }
     else if (dynamic_cast<FloatType *>(tp))
