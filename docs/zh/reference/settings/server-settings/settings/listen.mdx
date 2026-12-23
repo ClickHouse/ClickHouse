@@ -12,13 +12,13 @@ import SettingsInfoBlock from "/snippets/zh/components/SettingsInfoBlock/Setting
 
 这些设置用于配置 ClickHouse 服务器，由 ClickHouse 源代码自动生成。
 
-<div id="listen_backlog">
-  ## listen_backlog
-</div>
+## listen_backlog {#listen_backlog}
 
 <SettingsInfoBlock type="UInt32" default_value="4096" changeable_without_restart="No" />
 
 监听套接字的 backlog (待处理连接队列的大小) 。默认值 `<4096>` 与 Linux 5.4+ 的默认值相同。
+
+它还会限制每个监听器上已接受、正在等待 `max_connections` 个连接线程之一的连接数：当等待的连接达到该数量时，监听器将拒绝新连接。
 
 通常不需要修改此值，因为：
 
@@ -36,9 +36,7 @@ import SettingsInfoBlock from "/snippets/zh/components/SettingsInfoBlock/Setting
 <listen_backlog>4096</listen_backlog>
 ```
 
-<div id="listen_host">
-  ## listen_host
-</div>
+## listen_host {#listen_host}
 
 限制允许发起请求的主机。如果希望服务器响应所有主机的请求，请指定 `::`。
 
@@ -49,9 +47,7 @@ import SettingsInfoBlock from "/snippets/zh/components/SettingsInfoBlock/Setting
 <listen_host>127.0.0.1</listen_host>
 ```
 
-<div id="listen_reuse_port">
-  ## listen_reuse_port
-</div>
+## listen_reuse_port {#listen_reuse_port}
 
 <SettingsInfoBlock type="Bool" default_value="0" changeable_without_restart="No" />
 
@@ -63,9 +59,7 @@ import SettingsInfoBlock from "/snippets/zh/components/SettingsInfoBlock/Setting
 <listen_reuse_port>0</listen_reuse_port>
 ```
 
-<div id="listen_try">
-  ## listen_try
-</div>
+## listen_try {#listen_try}
 
 <SettingsInfoBlock type="Bool" default_value="0" changeable_without_restart="No" />
 
