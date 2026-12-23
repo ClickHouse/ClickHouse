@@ -6,7 +6,7 @@
 #include <Storages/TableLockHolder.h>
 
 #include <Interpreters/Context_fwd.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Parsers/IASTHash.h>
 
 #include <Analyzer/IQueryTreeNode.h>
@@ -149,11 +149,6 @@ public:
     QueryTreeNodePtr & getMaterializedCTESubquery()
     {
         return children[materialized_cte_subquery_index];
-    }
-
-    [[nodiscard]] QueryTreeNodeType getNodeType() const override
-    {
-        return QueryTreeNodeType::TABLE;
     }
 
     void dumpTreeImpl(WriteBuffer & buffer, FormatState & format_state, size_t indent) const override;

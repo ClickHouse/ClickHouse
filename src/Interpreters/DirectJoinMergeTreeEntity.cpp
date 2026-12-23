@@ -90,7 +90,7 @@ static std::unique_ptr<FilterStep> buildFilterStepWithIn(const ColumnWithTypeAnd
 
     const auto * key_node = filter_dag.getOutputs().front();
 
-    DataTypePtr set_type = std::make_shared<DataTypeSet>();
+    DataTypePtr set_type = make_intrusive<DataTypeSet>();
     auto future_set = std::make_shared<FutureSetFromTuple>(CityHash_v1_0_2::uint128{}, ASTPtr{}, ColumnsWithTypeAndName{key_column}, false, SizeLimits{});
 
     auto set_column = ColumnConst::create(ColumnSet::create(1, future_set), 0);
