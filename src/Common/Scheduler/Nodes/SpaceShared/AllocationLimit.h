@@ -32,7 +32,7 @@ public:
 
     // ISpaceSharedNode
     ResourceAllocation * selectAllocationToKill(IncreaseRequest & killer, ResourceCost limit, String & details) override;
-    ResourceAllocation * selectAllocationToSpill(ResourceCost at_least, String & details) override;
+    ResourceAllocation * selectAllocationToSpill(ResourceCost at_least, ResourceCost headroom_limit, String & details) override;
     void approveIncrease() override;
     void approveDecrease() override;
     void propagateUpdate(ISpaceSharedNode & from_child, Update && update) override;
@@ -45,6 +45,9 @@ private:
 
     /// Must run without a queue mutex held. Pending decreases defer evaluation until their approval.
     void checkSoftLimit();
+    /// Usage above which the node asks for spills: the soft limit, or lower, to keep the headroom that the
+    /// spills under this node need free below `max_allocated`. Disabled spilling stays disabled.
+    ResourceCost getSpillThreshold() const;
 
     ResourceCost max_allocated = default_max_allocated;
     ResourceCost soft_limit = default_max_allocated; /// Spill threshold; `>= max_allocated` means disabled.

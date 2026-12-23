@@ -157,6 +157,18 @@ void AllocationQueue::setReclaimable(ResourceAllocation & allocation, ResourceCo
         scheduleActivation();
 }
 
+void AllocationQueue::setSpillHeadroom(ResourceAllocation & allocation, ResourceCost allocation_headroom)
+{
+    std::lock_guard lock(mutex);
+    if (is_not_usable || allocation.removing_hook.is_linked())
+        return;
+    allocation_headroom = std::max<ResourceCost>(0, allocation_headroom);
+    if (allocation_headroom == allocation.headroom)
+        return;
+    pending_headroom_delta += allocation_headroom - std::exchange(allocation.headroom, allocation_headroom);
+    scheduleActivation();
+}
+
 ResourceCost AllocationQueue::requestSpill(ResourceAllocation & allocation, ResourceCost max_bytes)
 {
     chassert(max_bytes >= 0);
@@ -176,7 +188,8 @@ ResourceCost AllocationQueue::requestSpill(ResourceAllocation & allocation, Reso
         // Publish pending estimates with the new key before another selection can use this subtree.
         // Settlements stay pending until activation also publishes their reservation decreases.
         update.setReclaimableDelta(std::exchange(pending_reclaimable_delta, 0))
-            .setReclaimingDelta(request);
+            .setReclaimingDelta(request)
+            .setHeadroomDelta(std::exchange(pending_headroom_delta, 0));
         if (setIncrease())
             update.setIncrease(increase);
         if (setDecrease())
@@ -226,6 +239,7 @@ void AllocationQueue::removeAllocation(ResourceAllocation & allocation)
     ResourceCost previous_available = getAvailableReclaimable(allocation);
     allocation.reclaimable = 0;
     applyReclaimable(allocation, previous_available);
+    pending_headroom_delta -= std::exchange(allocation.headroom, 0);
     if (allocation.removing_hook.is_linked())
         return;
     removing_allocations.push_back(allocation);
@@ -282,6 +296,7 @@ void AllocationQueue::purgeQueue()
         allocation.allocated = 0;
         allocation.reclaimable = 0;
         allocation.reclaiming = 0;
+        allocation.headroom = 0;
         allocation.allocationFailed(reason);
     }
 
@@ -298,8 +313,10 @@ void AllocationQueue::purgeQueue()
     allocations = 0;
     reclaimable = 0;
     reclaiming = 0;
+    headroom = 0;
     pending_reclaimable_delta = 0;
     pending_spilled_settled_bytes = 0;
+    pending_headroom_delta = 0;
     is_not_usable = true;
 
     // Older hierarchy versions can retain this retired queue after its workload is destroyed.
@@ -485,12 +502,13 @@ ResourceAllocation * AllocationQueue::selectAllocationToKill(IncreaseRequest & k
     return &victim;
 }
 
-ResourceAllocation * AllocationQueue::selectAllocationToSpill(ResourceCost at_least, String & details)
+ResourceAllocation * AllocationQueue::selectAllocationToSpill(ResourceCost at_least, ResourceCost headroom_limit, String & details)
 {
     std::lock_guard lock(mutex);
-    auto it = std::find_if(running_allocations.rbegin(), running_allocations.rend(), [](const auto & allocation)
+    auto it = std::find_if(running_allocations.rbegin(), running_allocations.rend(), [headroom_limit](const auto & allocation)
     {
-        return getAvailableReclaimable(allocation) > 0;
+        /// A spill that does not fit under the limit would only push the workload to eviction.
+        return getAvailableReclaimable(allocation) > 0 && allocation.headroom <= headroom_limit;
     });
     if (it == running_allocations.rend())
         return nullptr; // Nothing reclaimable here — fail-close.
@@ -522,6 +540,7 @@ void AllocationQueue::processActivation()
             allocation.reclaimable = 0;
             applyReclaimable(allocation, previous_available);
             pending_spilled_settled_bytes += std::exchange(allocation.reclaiming, 0);
+            pending_headroom_delta -= std::exchange(allocation.headroom, 0);
 
             if (allocation.pending_hook.is_linked()) // Allocation is still pending - cancel it
             {
@@ -568,7 +587,8 @@ void AllocationQueue::processActivation()
             update.setDecrease(decrease);
 
         update.setReclaimableDelta(std::exchange(pending_reclaimable_delta, 0))
-            .setReclaimingDelta(-std::exchange(pending_spilled_settled_bytes, 0));
+            .setReclaimingDelta(-std::exchange(pending_spilled_settled_bytes, 0))
+            .setHeadroomDelta(std::exchange(pending_headroom_delta, 0));
         apply(update);
     }
 

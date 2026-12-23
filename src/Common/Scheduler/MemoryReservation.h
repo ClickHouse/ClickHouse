@@ -164,10 +164,13 @@ private:
 
     /// Sum of the last reported per-object reclaimable estimates.
     ResourceCost reclaimable_total = 0;
+    /// Sum of the spill headroom of the objects with reclaimable memory (see `ISpillable::SpillAccounting::headroom`).
+    ResourceCost headroom_total = 0;
     /// Settlements accumulated with estimate changes under `mutex`, consumed by the next report.
     ResourceCost pending_settled_bytes = 0;
     /// Last total sent to the scheduler (small updates are not sent)
     ResourceCost reported_reclaimable = 0;
+    ResourceCost reported_headroom = 0;
 
     /// Introspection
     CurrentMetrics::Increment approved_increment;

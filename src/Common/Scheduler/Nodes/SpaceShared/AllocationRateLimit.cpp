@@ -95,11 +95,11 @@ ResourceAllocation * AllocationRateLimit::selectAllocationToKill(IncreaseRequest
     return child->selectAllocationToKill(killer, limit, details);
 }
 
-ResourceAllocation * AllocationRateLimit::selectAllocationToSpill(ResourceCost at_least, String & details)
+ResourceAllocation * AllocationRateLimit::selectAllocationToSpill(ResourceCost at_least, ResourceCost headroom_limit, String & details)
 {
     if (!child)
         return nullptr;
-    return child->selectAllocationToSpill(at_least, details);
+    return child->selectAllocationToSpill(at_least, headroom_limit, details);
 }
 
 void AllocationRateLimit::approveIncrease()

@@ -124,6 +124,10 @@ ColumnsDescription StorageSystemScheduler::getColumnsDescription()
             "For space-shared nodes only. Memory requested for spilling but not yet settled under this node, including requests that have not started executing. "
             "Settlement retires the requested amount independently of the amount actually freed."
         },
+        {"spill_headroom", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeInt64>()),
+            "For space-shared nodes only. Memory that the spills of the allocations under this node need on top of what they hold, as the queries report it. "
+            "An `allocation_limit` node asks for spills early enough to keep it free under its limit, and does not ask an allocation whose spill does not fit."
+        },
         {"allocations", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt64>()),
             "For space-shared nodes only. The current number of running resource allocations under this node."
         },
@@ -149,7 +153,7 @@ ColumnsDescription StorageSystemScheduler::getColumnsDescription()
             "For space-shared nodes only. The total number of allocations that were evicted from this node."
         },
         {"spills", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt64>()),
-            "For space-shared nodes only. The total number of spill requests issued by this node due to its soft memory limit being exceeded."
+            "For space-shared nodes only. The total number of spill requests issued by this node due to its soft memory limit being exceeded, or the memory below its limit getting too small for the spill headroom."
         },
         // AllocationLimit
         {"soft_limit", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeInt64>()),
@@ -206,6 +210,7 @@ void StorageSystemScheduler::fillData(MutableColumns & res_columns, ContextPtr c
         Field allocated;
         Field reclaimable;
         Field reclaiming;
+        Field spill_headroom;
         Field allocations;
         Field updates;
         Field increases;
@@ -271,6 +276,7 @@ void StorageSystemScheduler::fillData(MutableColumns & res_columns, ContextPtr c
             allocated = ptr->allocated;
             reclaimable = ptr->reclaimable;
             reclaiming = ptr->reclaiming;
+            spill_headroom = ptr->headroom;
             allocations = ptr->allocations;
             updates = ptr->updates;
             increases = ptr->increases;
@@ -319,6 +325,7 @@ void StorageSystemScheduler::fillData(MutableColumns & res_columns, ContextPtr c
         res_columns[i++]->insert(allocated);
         res_columns[i++]->insert(reclaimable);
         res_columns[i++]->insert(reclaiming);
+        res_columns[i++]->insert(spill_headroom);
         res_columns[i++]->insert(allocations);
         res_columns[i++]->insert(updates);
         res_columns[i++]->insert(increases);

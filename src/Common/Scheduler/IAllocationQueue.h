@@ -43,6 +43,10 @@ public:
     /// scheduler thread and propagated to the root; the scheduler uses it to choose spill victims.
     virtual void setReclaimable(ResourceAllocation & allocation, ResourceCost reclaimable_total) = 0;
 
+    /// Reports how much memory the spills of the allocation's reclaimable memory need on top of what it holds.
+    /// An absolute total, sent before the `setReclaimable` or `finishSpill` it goes with. Advisory like them.
+    virtual void setSpillHeadroom(ResourceAllocation & allocation, ResourceCost allocation_headroom) = 0;
+
     /// Scheduler-thread-only: reserve up to `max_bytes` of the allocation's uncommitted capacity,
     /// propagate the credit to every ancestor, and deliver `ResourceAllocation::spillAllocation`.
     /// Returns the issued amount, or zero if the candidate no longer has available capacity.

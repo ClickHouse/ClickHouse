@@ -243,6 +243,12 @@ struct SpillableAllocation : public ResourceAllocation
         queue.finishSpill(*this, settled_bytes, total);
     }
 
+    /// Reports the memory that the spills need on top of what the allocation holds (advisory, non-blocking).
+    void reportHeadroom(ResourceCost value)
+    {
+        queue.setSpillHeadroom(*this, value);
+    }
+
     void spillAndFinish(ResourceCost spilled_bytes, ResourceCost settled_bytes, ResourceCost reclaimable_total)
     {
         {
@@ -965,7 +971,7 @@ TEST(SchedulerSpaceShared, SoftLimitSpillsByFairKey)
     r.execute([&]
     {
         String details;
-        EXPECT_EQ(queue->selectAllocationToSpill(1, details), &b);
+        EXPECT_EQ(queue->selectAllocationToSpill(1, std::numeric_limits<ResourceCost>::max(), details), &b);
         limit->updateSoftLimit(3000);
     });
     EXPECT_EQ(b.spillCount(), 1);
@@ -999,7 +1005,7 @@ TEST(SchedulerSpaceShared, SpillReordersGrowthAndEviction)
             EXPECT_EQ(&queue->increase->allocation, &smaller);
             EXPECT_EQ(t.scheduler.increase, queue->increase);
             EXPECT_EQ(queue->selectAllocationToKill(killer, 100000, details), &larger);
-            EXPECT_EQ(queue->selectAllocationToSpill(1, details), &larger);
+            EXPECT_EQ(queue->selectAllocationToSpill(1, std::numeric_limits<ResourceCost>::max(), details), &larger);
         };
 
         queue->increaseAllocation(a, 1000);
@@ -1091,6 +1097,81 @@ TEST(SchedulerSpaceShared, SoftLimitDescendsFairSkippingUnreclaimable)
     EXPECT_EQ(a2.spillCount(), 1);
     EXPECT_EQ(a2.lastSpillAtLeast(), 1000); // need = 11000 - 10000
     EXPECT_EQ(a1.spillCount(), 0); // unreclaimable subtree skipped
+}
+
+
+/// The headroom that the spills need moves the spill threshold below the soft limit: it stays free under
+/// `max_allocated`, with 1/8 more for the deadband of the reports.
+TEST(SchedulerSpaceShared, SpillHeadroomLowersThreshold)
+{
+    SpaceSharedTest t;
+    SpaceSharedResourceHolder r(t);
+    AllocationLimit * limit = r.addLimit("/", 10000);
+    AllocationQueue * queue = r.addQueue("/queue");
+    r.registerResource();
+    r.setSoftLimit(limit, 9000);
+
+    SpillableAllocation a(queue, "a", 5000);
+    a.reportHeadroom(4000);
+    a.reportReclaimable(5000);
+    r.sync();
+    r.execute([&] { EXPECT_EQ(limit->headroom, 4000); EXPECT_EQ(queue->headroom, 4000); });
+    EXPECT_EQ(a.spillCount(), 0); // threshold = min(soft 9000, 10000 - 4000 - 500) = 5500
+
+    a.setSize(6000);
+    a.waitSpills(1);
+    EXPECT_EQ(a.lastSpillAtLeast(), 500); // need = allocated(6000) - threshold(5500)
+
+    a.reportHeadroom(0);
+    r.sync();
+    r.execute([&] { EXPECT_EQ(limit->headroom, 0); });
+}
+
+
+/// A victim whose spill does not fit under `max_allocated` is skipped; the next one in the kill order is asked.
+TEST(SchedulerSpaceShared, SpillHeadroomSkipsVictimThatDoesNotFit)
+{
+    SpaceSharedTest t;
+    SpaceSharedResourceHolder r(t);
+    AllocationLimit * limit = r.addLimit("/", 10000);
+    FairAllocation * fair = r.addFair("/fair", limit);
+    AllocationQueue * q1 = r.addQueueUnder("/fair/q1", fair);
+    AllocationQueue * q2 = r.addQueueUnder("/fair/q2", fair);
+    r.registerResource();
+    r.setSoftLimit(limit, 7000);
+
+    SpillableAllocation a1(q1, "a1", 6000); // largest, but its spill needs 3000 and only 2000 are free
+    SpillableAllocation a2(q2, "a2", 2000);
+    a1.reportHeadroom(3000);
+    a1.reportReclaimable(6000);
+    a2.reportHeadroom(100);
+    a2.reportReclaimable(2000);
+
+    a2.waitSpills(1);
+    EXPECT_EQ(a1.spillCount(), 0);
+    EXPECT_GT(a2.lastSpillAtLeast(), 0);
+}
+
+
+/// When no spill fits, none is started: the hard limit alone decides, as without reclaimable memory.
+TEST(SchedulerSpaceShared, SpillHeadroomNoVictimFits)
+{
+    SpaceSharedTest t;
+    SpaceSharedResourceHolder r(t);
+    AllocationLimit * limit = r.addLimit("/", 10000);
+    AllocationQueue * queue = r.addQueue("/queue");
+    r.registerResource();
+    r.setSoftLimit(limit, 7000);
+
+    SpillableAllocation a(queue, "a", 8000);
+    a.reportHeadroom(5000); // only 2000 are free
+    a.reportReclaimable(8000);
+    r.sync();
+    EXPECT_EQ(a.spillCount(), 0);
+
+    a.reportHeadroom(1000); // threshold = min(soft 7000, 10000 - 1125) = 7000, and the spill fits
+    a.waitSpills(1);
+    EXPECT_EQ(a.lastSpillAtLeast(), 1000); // need = allocated(8000) - soft(7000)
 }
 
 
@@ -1229,7 +1310,7 @@ TEST(SchedulerSpaceShared, SpillReclaimableClampedOnShrinkWithOutstandingRequest
     r.execute([&]
     {
         String details;
-        EXPECT_EQ(queue->selectAllocationToSpill(1, details), nullptr);
+        EXPECT_EQ(queue->selectAllocationToSpill(1, std::numeric_limits<ResourceCost>::max(), details), nullptr);
         EXPECT_EQ(queue->requestSpill(a, 1000), 0);
     });
 
@@ -1238,7 +1319,7 @@ TEST(SchedulerSpaceShared, SpillReclaimableClampedOnShrinkWithOutstandingRequest
     r.execute([&]
     {
         String details;
-        EXPECT_EQ(queue->selectAllocationToSpill(1, details), &a);
+        EXPECT_EQ(queue->selectAllocationToSpill(1, std::numeric_limits<ResourceCost>::max(), details), &a);
         EXPECT_EQ(queue->requestSpill(a, 2000), 1500);
     });
     r.expectSpillState({queue, limit, &t.scheduler}, 0, 4500);
@@ -1559,7 +1640,7 @@ TEST(SchedulerSpaceShared, SpillSkipsFullyCommittedSubtree)
         String details;
         EXPECT_FALSE(q1->isReclaimable());
         EXPECT_FALSE(nested->isReclaimable());
-        EXPECT_EQ(limit->selectAllocationToSpill(1, details), &b);
+        EXPECT_EQ(limit->selectAllocationToSpill(1, std::numeric_limits<ResourceCost>::max(), details), &b);
     });
 
     a.setSize(0);
@@ -1750,7 +1831,7 @@ static double measureDescent(SpaceSharedTest & t, AllocationLimit * limit, size_
         ResourceAllocation * sink = nullptr;
         Stopwatch sw;
         for (size_t i = 0; i < n; ++i)
-            sink = limit->selectAllocationToSpill(1, details);
+            sink = limit->selectAllocationToSpill(1, std::numeric_limits<ResourceCost>::max(), details);
         double seconds = sw.elapsedSeconds();
         // EXPECT (not ASSERT): an early return here would skip set_value and deadlock fut.get() below,
         // turning a red test into a hung job. The check also keeps the loop from being optimized away.
