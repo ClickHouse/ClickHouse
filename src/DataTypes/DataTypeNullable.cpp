@@ -48,6 +48,9 @@ MutableColumnPtr DataTypeNullable::createColumn() const
 
 MutableColumnPtr DataTypeNullable::createUninitializedColumnWithSize(size_t size) const
 {
+    /// The constructor reads the null map of `Nullable(Nothing)`, so it must not get an uninitialized one.
+    if (onlyNull())
+        return ColumnNullable::create(nested_data_type->createUninitializedColumnWithSize(size));
     return ColumnNullable::create(nested_data_type->createUninitializedColumnWithSize(size), ColumnUInt8::create(size));
 }
 

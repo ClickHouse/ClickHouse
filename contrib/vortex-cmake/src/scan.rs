@@ -6,7 +6,7 @@ use std::ffi::{c_char, c_void, CStr, CString};
 use std::ops::Range;
 use std::panic::AssertUnwindSafe;
 use std::pin::pin;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use arrow_array::ffi::FFI_ArrowSchema;
@@ -25,7 +25,7 @@ use vortex::dtype::{FieldName, FieldPath, Nullability};
 use vortex::error::{vortex_bail, vortex_err, VortexResult};
 use vortex::expr::stats::{Precision, Stat};
 use vortex::expr::{merge, pack, root, select, Expression};
-use vortex::file::{OpenOptionsSessionExt, VortexFile};
+use vortex::file::{Footer, OpenOptionsSessionExt, VortexFile, EOF_SIZE, MAX_POSTSCRIPT_SIZE};
 use vortex::io::runtime::{Handle, Task};
 use vortex::io::{CoalesceConfig, VortexReadAt};
 use vortex::layout::layouts::row_idx::row_idx;
@@ -49,6 +49,9 @@ pub struct FFI_VortexReader {
     session: VortexSession,
     runtime: Arc<HostRuntime>,
     file: VortexFile,
+    file_size: u64,
+    /// The bytes that the open read, none with a footer.
+    footer_read_bytes: u64,
     schema: SchemaRef,
     /// Taken while a scan of this reader is alive. Sibling scans would share the read callback's
     /// context and would each get the reader's whole `io_concurrency`, so a reader that was
@@ -119,6 +122,7 @@ struct CallbackReader {
     /// When to merge neighbouring segment reads into one call. `None` asks for one call apiece.
     coalesce: Option<CoalesceConfig>,
     handle: Handle,
+    bytes_read: Arc<AtomicU64>,
 }
 
 impl VortexReadAt for CallbackReader {
@@ -165,6 +169,7 @@ impl VortexReadAt for CallbackReader {
                     return Err(vortex_err!("ClickHouse read callback failed"));
                 }
                 unsafe { buffer.set_len(length) };
+                this.bytes_read.fetch_add(length as u64, Ordering::Relaxed);
                 Ok(BufferHandle::new_host(buffer.freeze()))
             })
             .boxed()
@@ -182,7 +187,23 @@ pub struct FFI_VortexReaderOptions {
     /// merging.
     pub coalesce_max_gap_bytes: u64,
     pub coalesce_max_read_bytes: u64,
+    /// The footer of this file from `vortex_ffi_reader_footer`, or null. With a footer the open reads
+    /// nothing.
+    pub footer: *const FFI_VortexFooter,
 }
+
+/// The parsed footer of a file. The readers opened with it share it, also on several threads.
+pub struct FFI_VortexFooter {
+    footer: Footer,
+    /// See `vortex_ffi_footer_memory_estimate`.
+    memory_estimate: u64,
+}
+
+// Readers on several threads share a footer through a raw pointer, which the compiler does not check.
+const _: () = {
+    const fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<FFI_VortexFooter>();
+};
 
 /// Opens a file for reading. It is accessed through `read` with the given `context`; `file_size`
 /// has to be the exact size of the file, and `options` may be null. Reading the footer happens on
@@ -201,6 +222,7 @@ pub unsafe extern "C" fn vortex_ffi_reader_open(
             let runtime = (*runtime).host();
             let mut concurrency = 1usize;
             let mut coalesce = None;
+            let mut footer = None;
             if !options.is_null() {
                 let options = &*options;
                 concurrency = std::cmp::max(options.io_concurrency, 1) as usize;
@@ -210,8 +232,12 @@ pub unsafe extern "C" fn vortex_ffi_reader_open(
                         options.coalesce_max_read_bytes,
                     ));
                 }
+                if !options.footer.is_null() {
+                    footer = Some((*options.footer).footer.clone());
+                }
             }
             let session = shared_session();
+            let bytes_read = Arc::new(AtomicU64::new(0));
             let source = CallbackReader {
                 context: context as usize,
                 read,
@@ -219,14 +245,15 @@ pub unsafe extern "C" fn vortex_ffi_reader_open(
                 concurrency,
                 coalesce,
                 handle: runtime.handle(),
+                bytes_read: Arc::clone(&bytes_read),
             };
+            let mut open_options = session.open_options().with_file_size(file_size);
+            if let Some(footer) = footer {
+                // Vortex checks that every segment of the footer lies within `file_size`.
+                open_options = open_options.with_footer(footer);
+            }
             let file = runtime
-                .block_on(
-                    session
-                        .open_options()
-                        .with_file_size(file_size)
-                        .open_read(source),
-                )
+                .block_on(open_options.open_read(source))
                 .map_err(|e| e.to_string())?;
             let schema = Arc::new(
                 session
@@ -238,6 +265,8 @@ pub unsafe extern "C" fn vortex_ffi_reader_open(
                 session,
                 runtime,
                 file,
+                file_size,
+                footer_read_bytes: bytes_read.load(Ordering::Relaxed),
                 schema,
                 scan_slot: Arc::new(AtomicBool::new(false)),
             })))
@@ -249,6 +278,82 @@ pub unsafe extern "C" fn vortex_ffi_reader_open(
 #[no_mangle]
 pub unsafe extern "C" fn vortex_ffi_reader_row_count(reader: *const FFI_VortexReader) -> u64 {
     unsafe { (*reader).file.row_count() }
+}
+
+/// Returns the footer of the file for `FFI_VortexReaderOptions::footer`, to free with
+/// `vortex_ffi_footer_free`. It outlives the reader. Null for a reader opened with a footer, and for
+/// a file that the first read of the open brings whole, which a footer does not open faster.
+#[no_mangle]
+pub unsafe extern "C" fn vortex_ffi_reader_footer(
+    reader: *const FFI_VortexReader,
+) -> *mut FFI_VortexFooter {
+    let reader = unsafe { &*reader };
+    if reader.file_size <= FIRST_READ_SIZE || reader.footer_read_bytes == 0 {
+        return std::ptr::null_mut();
+    }
+    let footer = reader.file.footer().clone();
+    let memory_estimate =
+        footer_memory_estimate(&footer, reader.file_size, reader.footer_read_bytes);
+    Box::into_raw(Box::new(FFI_VortexFooter {
+        footer,
+        memory_estimate,
+    }))
+}
+
+/// An estimate of the memory that the footer keeps, in bytes. Readers add to the footer the layouts
+/// they build, so the estimate counts the layouts of every column.
+#[no_mangle]
+pub unsafe extern "C" fn vortex_ffi_footer_memory_estimate(footer: *const FFI_VortexFooter) -> u64 {
+    unsafe { (*footer).memory_estimate }
+}
+
+/// What Vortex reads from the end of a file to find its footer.
+const FIRST_READ_SIZE: u64 = MAX_POSTSCRIPT_SIZE as u64 + EOF_SIZE as u64;
+
+/// The footer keeps the serialized type and layout, and what it parses from them takes about twice
+/// as much.
+const SERIALIZED_FOOTER_COPIES: u64 = 3;
+
+/// The entry of a segment in the segment map and the layouts over the segment once they are built.
+const BYTES_PER_SEGMENT: u64 = 1536;
+
+/// The state and the value of each statistics aggregate of a field.
+const BYTES_PER_FIELD: u64 = 2048;
+
+/// The footer itself and the root of its layout.
+const FOOTER_BYTES: u64 = 16384;
+
+fn footer_memory_estimate(footer: &Footer, file_size: u64, read_bytes: u64) -> u64 {
+    // The serialized footer is what the open read, or the part of the first read after the last
+    // segment if it came whole with it. A file can place its segments anywhere, so neither the file
+    // size nor the end of the segments bounds it alone. The arithmetic saturates, because a panic
+    // here aborts the host.
+    let serialized = if read_bytes > FIRST_READ_SIZE.min(file_size) {
+        read_bytes
+    } else {
+        file_size
+            .saturating_sub(footer.segments_end().unwrap_or(0))
+            .min(read_bytes)
+    }
+    .max(footer.approx_byte_size().unwrap_or(0) as u64);
+    let segments = footer.segment_map().len() as u64;
+    let fields = footer
+        .statistics()
+        .map_or(0, |statistics| statistics.aggregates().len()) as u64;
+    SERIALIZED_FOOTER_COPIES
+        .saturating_mul(serialized)
+        .saturating_add(BYTES_PER_SEGMENT.saturating_mul(segments))
+        .saturating_add(BYTES_PER_FIELD.saturating_mul(fields))
+        .saturating_add(FOOTER_BYTES)
+}
+
+/// Frees a footer returned by `vortex_ffi_reader_footer`. Null is allowed.
+#[no_mangle]
+pub unsafe extern "C" fn vortex_ffi_footer_free(footer: *mut FFI_VortexFooter) {
+    if !footer.is_null() {
+        let _drop_deferred = DropDeferredOnExit;
+        unsafe { drop(Box::from_raw(footer)) };
+    }
 }
 
 /// Exports the file schema into `out_schema`, which the caller then owns and has to release.
