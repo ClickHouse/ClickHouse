@@ -1,0 +1,6 @@
+=== a key of a map has the value of its last entry, as text ===
+{"numbers":{"first":5,"k":2,"last":3},"parts":{"1":{"a":0,"b":2}}}
+=== and as the JSON type ===
+{"numbers":{"first":5,"k":2,"last":3},"parts":{"1":{"a":0,"b":2}}}	2	0	2
+=== the limit of the size of an array counts the entries ===
+{"numbers":null,"parts":{"1":{"a":0,"b":2}}}

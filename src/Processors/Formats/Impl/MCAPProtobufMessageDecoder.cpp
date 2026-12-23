@@ -7,7 +7,9 @@
 #include <Common/Base64.h>
 #include <Common/Exception.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/checkStackSize.h>
+#include <IO/WriteBufferFromString.h>
 #include <IO/WriteHelpers.h>
 
 #include <google/protobuf/descriptor.h>
@@ -290,28 +292,53 @@ private:
         const auto * key = field.message_type()->map_key();
         const auto * mapped = field.message_type()->map_value();
 
-        writeChar('{', out);
+        /// A message can have several entries with one key, and the value of the key is in the last of them.
+        VectorWithMemoryTracking<UInt8> is_replaced;
+        if (size > 1)
+        {
+            is_replaced.resize(size);
+            UnorderedSetWithMemoryTracking<String> keys;
+            for (int index = size - 1; index >= 0; --index)
+            {
+                WriteBufferFromOwnString key_out;
+                writeMapKey(reflection.GetRepeatedMessage(value, &field, index), *key, key_out);
+                is_replaced[index] = !keys.insert(key_out.str()).second;
+            }
+        }
+
+        char delimiter = '{';
         for (int index = 0; index < size; ++index)
         {
-            if (index != 0)
-                writeChar(',', out);
+            if (!is_replaced.empty() && is_replaced[index])
+                continue;
+
+            writeChar(delimiter, out);
+            delimiter = ',';
 
             const auto & entry = reflection.GetRepeatedMessage(value, &field, index);
-            const auto & entry_reflection = *entry.GetReflection();
-            if (key->cpp_type() == ProtobufField::CPPTYPE_STRING)
-            {
-                writeValue(entry, entry_reflection, *key, -1, out);
-            }
-            else
-            {
-                writeChar('"', out);
-                writeValue(entry, entry_reflection, *key, -1, out);
-                writeChar('"', out);
-            }
+            writeMapKey(entry, *key, out);
             writeChar(':', out);
-            writeValue(entry, entry_reflection, *mapped, -1, out);
+            writeValue(entry, *entry.GetReflection(), *mapped, -1, out);
         }
+
+        if (delimiter == '{')
+            writeChar('{', out);
         writeChar('}', out);
+    }
+
+    void writeMapKey(const ProtobufMessage & entry, const ProtobufField & key, WriteBuffer & out) const
+    {
+        const auto & reflection = *entry.GetReflection();
+        if (key.cpp_type() == ProtobufField::CPPTYPE_STRING)
+        {
+            writeValue(entry, reflection, key, -1, out);
+        }
+        else
+        {
+            writeChar('"', out);
+            writeValue(entry, reflection, key, -1, out);
+            writeChar('"', out);
+        }
     }
 
     /// `index` is the position of the value in a repeated field, and -1 for another field.

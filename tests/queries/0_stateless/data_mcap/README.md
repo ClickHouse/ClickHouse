@@ -42,6 +42,8 @@ because the tests do not have that library.
 - `protobuf_extension_chain.mcap` — one Protobuf message with an extension
   whose type starts a chain of 1100 message types, each the type of a field
   of the previous one.
+- `protobuf_repeated_map_key.mcap` — one Protobuf message that has two entries
+  of one key in a map of numbers and in a map of messages.
 - `other_encodings.mcap` — one message in each of the channels that the format
   does not decode (`wstring`, `ros2idl`, XCDR2, ROS 1, a JSON array), a CDR
   message in big endian and a JSON object.

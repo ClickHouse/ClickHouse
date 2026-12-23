@@ -360,3 +360,40 @@ with open(out / "protobuf_extension_chain.mcap", "wb") as f:
     schema = writer.register_schema("chain.Root", "protobuf", descriptor_pb2.FileDescriptorSet(file=[proto]).SerializeToString())
     writer.add_message(writer.register_channel("/chain", "protobuf", schema), START, b"\xa2\x06\x00", START, 0)
     writer.finish()
+
+# A message with two entries of one key in each of its maps. It is two messages one after another, which is their merge.
+proto = descriptor_pb2.FileDescriptorProto(name="test/repeated_key.proto", package="repeated", syntax="proto3")
+part = proto.message_type.add(name="Part")
+add_field(part, "a", 1, F.TYPE_INT32)
+add_field(part, "b", 2, F.TYPE_INT32)
+merged = proto.message_type.add(name="M")
+add_field(merged, "numbers", 1, F.TYPE_MESSAGE, F.LABEL_REPEATED, ".repeated.M.NumbersEntry")
+add_field(merged, "parts", 2, F.TYPE_MESSAGE, F.LABEL_REPEATED, ".repeated.M.PartsEntry")
+entry = merged.nested_type.add(name="NumbersEntry")
+entry.options.map_entry = True
+add_field(entry, "key", 1, F.TYPE_STRING)
+add_field(entry, "value", 2, F.TYPE_INT32)
+entry = merged.nested_type.add(name="PartsEntry")
+entry.options.map_entry = True
+add_field(entry, "key", 1, F.TYPE_INT32)
+add_field(entry, "value", 2, F.TYPE_MESSAGE, type_name=".repeated.Part")
+
+pool = descriptor_pool.DescriptorPool()
+pool.Add(proto)
+Merged = message_factory.GetMessageClass(pool.FindMessageTypeByName("repeated.M"))
+first = Merged()
+first.numbers["k"] = 1
+first.numbers["first"] = 5
+first.parts[1].a = 1
+second = Merged()
+second.numbers["k"] = 2
+second.numbers["last"] = 3
+second.parts[1].b = 2
+
+with open(out / "protobuf_repeated_map_key.mcap", "wb") as f:
+    writer = Writer(f, compression=CompressionType.ZSTD)
+    writer.start(profile="", library="clickhouse-test")
+    schema = writer.register_schema("repeated.M", "protobuf", descriptor_pb2.FileDescriptorSet(file=[proto]).SerializeToString())
+    payload = first.SerializeToString(deterministic=True) + second.SerializeToString(deterministic=True)
+    writer.add_message(writer.register_channel("/repeated", "protobuf", schema), START, payload, START, 0)
+    writer.finish()
