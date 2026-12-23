@@ -9,7 +9,7 @@
 #include <Client/ConnectionPool.h>
 #include <Core/Block.h>
 #include <Core/Joins.h>
-#include <Core/ProtocolDefines.h>
+#include <Core/QueryPlanProtocolDefines.h>
 #include <IO/SipHashingWriteBuffer.h>
 #include <IO/WriteHelpers.h>
 #include <Parsers/IAST.h>
