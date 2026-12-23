@@ -26,7 +26,7 @@ SELECT formatQueryFromJSON(replaceOne(parseQueryToJSON('CREATE DICTIONARY d (a U
 
 -- The server stores the formatted query as the definition of the dictionary. `ATTACH` parses the stored definition again.
 -- The server hides the value of a secret key when it shows the definition. A quoted key has no effect on that.
-CREATE DICTIONARY dict_05828 (a UInt64) PRIMARY KEY a SOURCE(CLICKHOUSE(TABLE 't' `k l` 'v' PASSWORD 'secret' REPLICA (HOST 'h' `m.n` 'w'))) LAYOUT(FLAT(`o p` 1)) LIFETIME(0) SETTINGS(`s.` = 1);
+CREATE DICTIONARY dict_05828 (a UInt64) PRIMARY KEY a SOURCE(CLICKHOUSE(TABLE 't' `k l` 'v' PASSWORD 'secret' REPLICA (HOST 'h' `m.n` 'w'))) LAYOUT(FLAT(`o p` 1)) LIFETIME(0) SETTINGS(`custom_s.` = 1);
 DETACH DICTIONARY dict_05828;
 ATTACH DICTIONARY dict_05828;
 SELECT extract(create_table_query, 'SOURCE.*') FROM system.tables WHERE database = currentDatabase() AND name = 'dict_05828';
