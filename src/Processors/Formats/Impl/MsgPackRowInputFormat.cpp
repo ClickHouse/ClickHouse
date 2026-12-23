@@ -56,18 +56,18 @@ namespace
 /// Returns false at the end of the data. A value that the data ends in gives an exception.
 /// The checkpoint is set only when a value crosses the end of the buffer. Used to count rows and in schema inference;
 /// rows are read from the stream without buffering a whole value.
-template <typename Callback>
-bool readValueToMemory(PeekableReadBuffer & buf, MsgPack::ValueScanner & scanner, bool schema_inference, Callback && callback)
+template <bool schema_inference, typename Callback>
+bool readValueToMemory(PeekableReadBuffer & buf, MsgPack::ValueScanner & scanner, Callback && callback)
 {
     if (buf.eof())
         return false;
 
-    /// A value without nested values that is complete in the buffer. Extensions go through the scanner, which may
-    /// check them.
+    /// A value without nested values that is complete in the buffer. In schema inference, extensions go through the
+    /// scanner, which checks them.
     MsgPack::ValueHeader header;
     if (MsgPack::parseHeader(buf.position(), buf.buffer().end(), header)
         && header.kind != MsgPack::ValueKind::Array && header.kind != MsgPack::ValueKind::Map
-        && header.kind != MsgPack::ValueKind::Extension
+        && (!schema_inference || header.kind != MsgPack::ValueKind::Extension)
         && (!MsgPack::hasPayload(header.kind) || header.length <= buf.available() - header.size))
     {
         const size_t size = header.size + (MsgPack::hasPayload(header.kind) ? header.length : 0);
@@ -86,7 +86,7 @@ bool readValueToMemory(PeekableReadBuffer & buf, MsgPack::ValueScanner & scanner
         buf.position() = buf.buffer().end();
         if (buf.eof())
         {
-            if (schema_inference)
+            if constexpr (schema_inference)
                 throw Exception(ErrorCodes::UNEXPECTED_END_OF_FILE, "Unexpected end of file while parsing msgpack object");
             throw Exception(ErrorCodes::INCORRECT_DATA, "Unexpected end of file while parsing msgpack object.");
         }
@@ -796,7 +796,7 @@ size_t MsgPackRowInputFormat::countRows(size_t max_block_size)
         for (size_t i = 0; i < columns; ++i)
         {
             /// A row that ends between columns is incomplete.
-            if (!readValueToMemory(*buf, scanner, /*schema_inference=*/ false, [](const char *, const char *) {}))
+            if (!readValueToMemory</*schema_inference=*/ false>(*buf, scanner, [](const char *, const char *) {}))
             {
                 if (i != 0)
                     throw Exception(ErrorCodes::INCORRECT_DATA, "Not enough values to complete the row.");
@@ -975,7 +975,7 @@ std::optional<DataTypes> MsgPackSchemaReader::readRowAndGetDataTypes()
             type = getDataType(begin, end, 1);
         };
 
-        if (!readValueToMemory(buf, scanner, /*schema_inference=*/ true, infer))
+        if (!readValueToMemory</*schema_inference=*/ true>(buf, scanner, infer))
             throw Exception(ErrorCodes::UNEXPECTED_END_OF_FILE, "Unexpected eof while parsing msgpack object");
         data_types.push_back(std::move(type));
     }

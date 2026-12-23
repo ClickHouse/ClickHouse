@@ -49,7 +49,14 @@ bool ValueScanner::scan(const char * data, size_t size, size_t & offset)
 {
     if (max_depth)
         return scanWithDepthLimit(data, size, offset);
+    if (check_extensions)
+        return scanWithoutDepthLimit<true>(data, size, offset);
+    return scanWithoutDepthLimit<false>(data, size, offset);
+}
 
+template <bool check_extensions_in_loop>
+bool ValueScanner::scanWithoutDepthLimit(const char * data, size_t size, size_t & offset)
+{
     /// Without a depth limit, the number of all missing values is enough, and the memory is constant.
     /// The state is kept in local variables in the loop: the data is `char`, which may alias the members.
     const char * end = data + size;
@@ -70,8 +77,11 @@ bool ValueScanner::scan(const char * data, size_t size, size_t & offset)
             if (header.length > static_cast<size_t>(end - begin) - header.size)
                 break;
             value_size += header.length;
-            if (check_extensions && header.kind == ValueKind::Extension)
-                checkExtension(header);
+            if constexpr (check_extensions_in_loop)
+            {
+                if (header.kind == ValueKind::Extension)
+                    checkExtension(header);
+            }
         }
         else if (header.kind == ValueKind::Array)
             items = header.length;

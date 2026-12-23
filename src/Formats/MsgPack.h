@@ -324,6 +324,9 @@ public:
     bool scan(const char * data, size_t size, size_t & offset);
 
 private:
+    /// Without a depth limit. A template, so that the loop without the checks of the extensions has no call in it.
+    template <bool check_extensions_in_loop>
+    bool scanWithoutDepthLimit(const char * data, size_t size, size_t & offset);
     bool scanWithDepthLimit(const char * data, size_t size, size_t & offset);
 
     size_t max_depth;
