@@ -2,6 +2,7 @@
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeNothing.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypesDecimal.h>
@@ -111,6 +112,8 @@ private:
         struct UnpackedArray
         {
             bool is_const = false;
+            bool is_nullable = false;
+            /// Empty if the elements are not `Nullable` or have no NULLs.
             std::optional<NullMapView> null_map;
             std::optional<NullMapView> overflow_mask;
             std::optional<ColumnArray::ColumnOffsets::ContainerView> offsets;
@@ -261,7 +264,7 @@ ColumnPtr FunctionArrayIntersect::castRemoveNullable(const ColumnPtr & column, c
         if (nullable_type)
         {
             auto cast_column = castRemoveNullable(nested, nullable_type->getNestedType());
-            return ColumnNullable::create(cast_column, column_nullable->getNullMapColumnPtr());
+            return ColumnNullable::create(cast_column, column_nullable->tryGetNullMapColumnPtr());
         }
         return castRemoveNullable(nested, data_type);
     }
@@ -328,7 +331,7 @@ FunctionArrayIntersect::CastArgumentsResult FunctionArrayIntersect::castColumns(
 
     if (is_numeric_or_string)
     {
-        auto type_nullable_nested = makeNullable(type_nested);
+        auto type_nullable_nested = makeNullable(removeSimpleAggregateFunction(type_nested));
         nullable_return_type = make_intrusive<DataTypeArray>(type_nullable_nested);
     }
 
@@ -387,7 +390,7 @@ FunctionArrayIntersect::CastArgumentsResult FunctionArrayIntersect::castColumns(
 
 static ColumnPtr callFunctionNotEquals(ColumnWithTypeAndName first, ColumnWithTypeAndName second, const FunctionOverloadResolverPtr & not_equals_func)
 {
-    ColumnsWithTypeAndName args{first, second};
+    ColumnsWithTypeAndName args{std::move(first), std::move(second)};
     auto eq_func = not_equals_func->build(args);
     return eq_func->execute(args, eq_func->getResultType(), args.front().column->size(), /* dry_run = */ false);
 }
@@ -427,7 +430,8 @@ FunctionArrayIntersect::UnpackedArrays FunctionArrayIntersect::prepareArrays(
 
             if (const auto * column_nullable = typeid_cast<const ColumnNullable *>(arg.nested_column))
             {
-                arg.null_map = column_nullable->getNullMapData();
+                arg.is_nullable = true;
+                arg.null_map = column_nullable->tryGetNullMapData();
                 arg.nested_column = &column_nullable->getNestedColumn();
             }
 
@@ -648,7 +652,7 @@ ColumnPtr FunctionArrayIntersect::execute(const UnpackedArrays & arrays, Mutable
         if (!columns.back())
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected array type for function arrayIntersect");
 
-        if (arg.null_map)
+        if (arg.is_nullable)
             has_nullable = true;
     }
 
@@ -709,6 +713,7 @@ ColumnPtr FunctionArrayIntersect::execute(const UnpackedArrays & arrays, Mutable
         return arg_index <= map_arg ? arg_index - 1 : arg_index;
     };
 
+    const bool is_intersect = mode == ArraySetMode::Intersect;
     size_t result_offset = 0;
     for (size_t row = 0; row < rows; ++row)
     {
@@ -717,6 +722,25 @@ ColumnPtr FunctionArrayIntersect::execute(const UnpackedArrays & arrays, Mutable
         {
             if (arena->allocatedBytes() > max_arena_bytes)
                 arena.emplace();
+        }
+
+        if (is_intersect)
+        {
+            const auto & seed_arg = arrays.args[map_arg];
+            const size_t seed_offset = seed_arg.is_const ? (*seed_arg.offsets)[0] : (*seed_arg.offsets)[row];
+            if (seed_offset == prev_off[map_arg])
+            {
+                for (size_t arg_num = 0; arg_num < args; ++arg_num)
+                {
+                    const auto & arg = arrays.args[arg_num];
+                    if (arg.is_const)
+                        prev_off[arg_num] = 0;
+                    else
+                        prev_off[arg_num] = (*arg.offsets)[row];
+                }
+                result_offsets.getElement(row) = result_offset;
+                continue;
+            }
         }
 
         bool current_has_nullable = false;

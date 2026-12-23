@@ -5,6 +5,7 @@
 #include <DataTypes/Serializations/SerializationVariantElement.h>
 #include <DataTypes/Serializations/SerializationVariantElementNullMap.h>
 #include <DataTypes/Serializations/SerializationNamed.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/NestedUtils.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -99,7 +100,7 @@ static DataTypePtr create(const ASTPtr & arguments)
     auto * literal = argument->arguments->children[1]->as<ASTLiteral>();
 
     if (!literal || literal->value.getType() != Field::Types::UInt64 || literal->value.safeGet<UInt64>() > ColumnDynamic::MAX_DYNAMIC_TYPES_LIMIT)
-        throw Exception(ErrorCodes::UNEXPECTED_AST_STRUCTURE, "'max_types' argument for Dynamic type should be a positive integer between 0 and {}", ColumnDynamic::MAX_DYNAMIC_TYPES_LIMIT);
+        throw Exception(ErrorCodes::UNEXPECTED_AST_STRUCTURE, "'max_types' argument for Dynamic type should be an integer between 0 and {}", ColumnDynamic::MAX_DYNAMIC_TYPES_LIMIT);
 
     return make_intrusive<DataTypeDynamic>(literal->value.safeGet<UInt64>());
 }
@@ -892,6 +893,19 @@ std::pair<std::string_view, std::string_view> splitSubcolumnName(std::string_vie
 
 }
 
+DataTypeDynamic::ParsedSubcolumnName DataTypeDynamic::parseSubcolumnName(std::string_view subcolumn_name)
+{
+    auto [type_subcolumn_name, subcolumn_nested_name] = splitSubcolumnName(subcolumn_name);
+    ParsedSubcolumnName result;
+    result.type = DataTypeFactory::instance().tryGet(String(type_subcolumn_name));
+    result.nested_name = String(subcolumn_nested_name);
+    /// The first component of a name under `subcolumn_name` is the same, unless `subcolumn_name` ends inside back quotes,
+    /// where the first component of a deeper name continues past it.
+    String deeper_name = String(subcolumn_name) + ".";
+    result.first_component_may_continue = splitSubcolumnName(deeper_name).first.size() > subcolumn_name.size();
+    return result;
+}
+
 bool DataTypeDynamic::canResolveDynamicSubcolumn(std::string_view subcolumn_name) const
 {
     auto type_subcolumn_name = splitSubcolumnName(subcolumn_name).first;
@@ -1014,7 +1028,7 @@ std::unique_ptr<IDataType::SubcolumnInfo> DataTypeDynamic::getDynamicSubcolumnIn
     bool make_subcolumn_nullable = canExtractedSubcolumnsBeInsideNullableOrLowCardinalityNullable(subcolumn_type);
     auto subcolumn_type_before_wrap = res->data.type;
     if (!is_null_map_subcolumn && make_subcolumn_nullable)
-        res->data.type = makeNullableOrLowCardinalityNullableSafe(res->data.type);
+        res->data.type = makeNullableOrLowCardinalityNullableSafe(removeSimpleAggregateFunction(res->data.type));
     /// res->data.serialization serializes the type before the wrap above, so it must know whether the
     /// nullability it will be handed at read time is that wrapper or the requested type's own.
     bool nullable_added_by_extraction

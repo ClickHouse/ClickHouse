@@ -10,7 +10,7 @@ namespace DB
 
 /// DEFINER = <user_name | CURRENT_USER> SQL SECURITY <DEFINER | INVOKER | NONE>
 /// If type was not set during parsing, the default type from settings will be used.
-/// Supported for views and for the table engines that declare `supports_sql_security`.
+/// Supported for views and for the table engines that declare `supports_sql_security` or `parses_background_data_as_definer`.
 class ASTSQLSecurity : public IAST
 {
 public:

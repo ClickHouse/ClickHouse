@@ -74,6 +74,10 @@ public:
     /// (see `restoreSQLDefinedHandlers`).
     bool doesInitiatorCheckSQLDefinedHandlersRestoreRights() const;
 
+    /// Whether the initiating host understands a part backed up as its `blobs.list`
+    /// (see `kVersionWithBlobsListContainer`).
+    bool doesInitiatorSupportBlobsListContainer() const;
+
     /// Whether the initiating host of a RESTORE ON CLUSTER requires the rights restoring user-defined types needs of
     /// the initiating user before dispatching the query, which its coordination version shows.
     bool doesInitiatorCheckUserDefinedTypesRestoreRights() const;
@@ -238,7 +242,7 @@ private:
         bool operator !=(const State & other) const;
 
         void merge(const State & other);
-        void addErrorInfo(std::exception_ptr exception, const String & host);
+        void addErrorInfo(const std::exception_ptr & exception, const String & host);
     };
 
     State state TSA_GUARDED_BY(mutex);

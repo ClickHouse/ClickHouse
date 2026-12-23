@@ -72,14 +72,31 @@ namespace
         /// the handlers.
         kVersionWithSQLDefinedHandlersRestoreRights = 4,
 
+        /// Since this version the initiating host understands a part backed up as its `blobs.list`.
+        /// Only the initiator publishes the manifest, and the version it writes says whether a reader
+        /// must know that form, so a host an older initiator dispatched keeps to the logical files.
+        /// Only builds with `CLICKHOUSE_CLOUD` use this version (see `kCurrentVersion`).
+        kVersionWithBlobsListContainer = 5,
+
         /// Since this version the initiating host of a RESTORE ON CLUSTER requires the rights restoring user-defined
         /// types needs (`CREATE TYPE`, and `DROP TYPE` to replace existing ones, see
         /// `RestorerFromBackup::getRequiredAccess`) of the initiating user before dispatching the query. An older
         /// initiator does not know the `system.user_defined_types` table and requires nothing for it, so a host
         /// receiving a query dispatched by it must not restore the types.
-        kVersionWithUserDefinedTypesRestoreRights = 5,
+        /// This version does not include `kVersionWithBlobsListContainer`: builds without `CLICKHOUSE_CLOUD` use it.
+        kVersionWithUserDefinedTypesRestoreRights = 6,
 
-        kCurrentVersion = 5,
+        /// Both `kVersionWithBlobsListContainer` and `kVersionWithUserDefinedTypesRestoreRights`.
+        kVersionWithUserDefinedTypesRestoreRightsAndBlobsListContainer = 7,
+
+        /// Not the newest that exists: the container form, and the manifest version marking it, are
+        /// compiled only under `CLICKHOUSE_CLOUD`. A public initiator advertising a version with the container
+        /// would have its hosts reduce parts to containers and then publish a manifest that does not say so.
+#if CLICKHOUSE_CLOUD
+        kCurrentVersion = kVersionWithUserDefinedTypesRestoreRightsAndBlobsListContainer,
+#else
+        kCurrentVersion = kVersionWithUserDefinedTypesRestoreRights,
+#endif
     };
 }
 
@@ -126,7 +143,7 @@ void BackupCoordinationStageSync::State::merge(const State & other)
 }
 
 
-void BackupCoordinationStageSync::State::addErrorInfo(std::exception_ptr exception, const String & host)
+void BackupCoordinationStageSync::State::addErrorInfo(const std::exception_ptr & exception, const String & host)
 {
     if (!host_with_error && exception)
     {
@@ -155,7 +172,7 @@ BackupCoordinationStageSync::BackupCoordinationStageSync(
     , allow_concurrency(allow_concurrency_)
     , concurrency_counters(concurrency_counters_)
     , with_retries(with_retries_)
-    , schedule(schedule_)
+    , schedule(std::move(schedule_))
     , process_list_element(process_list_element_)
     , log(log_)
     , failure_after_host_disconnected_for_seconds(with_retries.getKeeperSettings().failure_after_host_disconnected_for_seconds)
@@ -1216,6 +1233,13 @@ bool BackupCoordinationStageSync::doesInitiatorTakeNamedCollectionsAccessDecisio
     return getInitiatorVersion() >= kVersionWithNamedCollectionsAccessDecisions;
 }
 
+bool BackupCoordinationStageSync::doesInitiatorSupportBlobsListContainer() const
+{
+    /// `kVersionWithUserDefinedTypesRestoreRights` is the only version above `kVersionWithBlobsListContainer` without the container.
+    int version = getInitiatorVersion();
+    return (version >= kVersionWithBlobsListContainer) && (version != kVersionWithUserDefinedTypesRestoreRights);
+}
+
 
 bool BackupCoordinationStageSync::doesInitiatorCheckSQLDefinedHandlersRestoreRights() const
 {
@@ -1418,7 +1442,7 @@ void BackupCoordinationStageSync::setError(std::exception_ptr exception, bool th
 {
     try
     {
-        std::rethrow_exception(exception);
+        std::rethrow_exception(std::move(exception));
     }
     catch (const Exception & e)
     {

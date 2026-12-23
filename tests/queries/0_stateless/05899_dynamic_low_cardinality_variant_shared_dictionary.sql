@@ -10,7 +10,8 @@ INSERT INTO t_dyn_lc SELECT number, ('a' || toString(number))::LowCardinality(St
 -- Part 2: UInt64 is the variant, the single LowCardinality(String) value goes to the shared variant.
 INSERT INTO t_dyn_lc SELECT number, if(number = 13, ('a' || toString(number))::LowCardinality(String)::Dynamic, number::Dynamic) FROM numbers(10, 5);
 
-SELECT id, dynamicType(d) FROM t_dyn_lc WHERE isDynamicElementInSharedData(d) ORDER BY id;
+-- PREWHERE checks each part as stored: a merge before WHERE (read in order) rebuilds the Dynamic layout.
+SELECT id, dynamicType(d) FROM t_dyn_lc PREWHERE isDynamicElementInSharedData(d) ORDER BY id;
 
 SET join_algorithm = 'hash', query_plan_join_swap_table = false, min_joined_block_size_rows = 0, min_joined_block_size_bytes = 0;
 
