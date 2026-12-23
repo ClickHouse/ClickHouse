@@ -3,10 +3,10 @@
 #if USE_SUBSTRAIT
 
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
-#include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
 #include <Processors/QueryPlan/Substrait/ReadFromSubstraitBackend.h>
 #include <Processors/QueryPlan/Substrait/SubstraitSerializer.h>
+#include <Storages/StorageFile.h>
 #include <fmt/format.h>
 #include <Common/Exception.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
@@ -45,8 +45,10 @@ Subtree findLargestOffloadableSubtree(QueryPlan::Node & node, const BlockingNode
             largest_below = largest_in_child;
     }
 
-    const bool reads_merge_tree = typeid_cast<const ReadFromMergeTree *>(node.step.get()) != nullptr;
-    const bool node_is_offloadable = !reads_merge_tree && !blocking_nodes.contains(&node);
+    /// Of all reads, only `ReadFromFile` can go to the backend, and the serializer accepts it only for a Parquet file.
+    const bool is_read = node.children.empty();
+    const bool reads_file = typeid_cast<const ReadFromFile *>(node.step.get()) != nullptr;
+    const bool node_is_offloadable = (!is_read || reads_file) && !blocking_nodes.contains(&node);
     return node_is_offloadable && children_are_offloadable ? whole : largest_below;
 }
 
