@@ -796,7 +796,9 @@ private:
 
         pipeline.addTransform(std::make_shared<RestoreChunkInfosTransform>(std::move(chunk_infos), pipeline.getSharedHeader()));
 
-        pipeline.addTransform(std::make_shared<UpdateDeduplicationInfoWithViewIDTransform>(view_id, pipeline.getSharedHeader()));
+        /// Use the storage's own ID (with UUID in Atomic databases) so recreating a view
+        /// under the same name or having colliding unquoted names does not reuse old dedup tokens.
+        pipeline.addTransform(std::make_shared<UpdateDeduplicationInfoWithViewIDTransform>(view_storage->getStorageID(), pipeline.getSharedHeader()));
 
         return QueryPipelineBuilder::getPipeline(std::move(pipeline));
     }
