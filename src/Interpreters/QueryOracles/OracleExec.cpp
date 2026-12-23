@@ -161,6 +161,9 @@ ContextMutablePtr OracleExec::makeOracleContext(const ContextMutablePtr & base_c
     /// fixture DDL executable).
     for (const auto & pin : oraclePinnedSettings())
         oracle_context->setSetting(pin.name, pin.value);
+    /// Not a setting, so not a pin: the filters an HTTP request adds (`?filter=`, the URL path) are kept on the
+    /// context, and `applyQueryConstructionSettings` would add them to every oracle query as a `WHERE`.
+    oracle_context->setHTTPCombinedFilter("");
 
     oracle_context->setCurrentQueryId("");
     return oracle_context;

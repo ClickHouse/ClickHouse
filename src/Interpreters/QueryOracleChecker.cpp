@@ -95,6 +95,7 @@ extern const SettingsUInt64 max_query_size;
 
 namespace ErrorCodes
 {
+extern const int ACCESS_DENIED;
 extern const int AST_FUZZER_ORACLE_MISMATCH;
 extern const int ATTEMPT_TO_READ_AFTER_EOF;
 extern const int CANNOT_COMPRESS;
@@ -4668,14 +4669,38 @@ bool QueryOracleChecker::checkDictGetVsJoin(const ASTSelectQuery &, const Contex
 
     const String dict = "__oracle_dict_" + src.substr(std::string_view("__oracle_fx_").size());
     if (!fixture.createAuxiliary(
-            /// The source reads in a session of its own, with the settings profile of the user: the settings
-            /// of the dictionary keep it from truncating the load.
+            /// The source reads in a session of its own, with the settings profile of the user, and the settings
+            /// of the dictionary on top: they keep it from wrapping (`select`, `filter`, ...) or truncating the load.
             "CREATE DICTIONARY " + dict + " (id UInt64, val Int64 DEFAULT -1) PRIMARY KEY id "
             "SOURCE(CLICKHOUSE(TABLE '" + src + "' DB currentDatabase())) LAYOUT(HASHED()) LIFETIME(0) "
-            "SETTINGS(limit = 0, offset = 0, max_rows_to_read = 0, max_bytes_to_read = 0, max_result_rows = 0, "
+            "SETTINGS(select = '', filter = '', order = '', sort = '', page = 0, limit = 0, offset = 0, "
+            "additional_result_filter = '', use_query_cache = 0, "
+            "max_rows_to_read = 0, max_bytes_to_read = 0, max_result_rows = 0, "
             "max_result_bytes = 0, read_overflow_mode = 'throw', result_overflow_mode = 'throw')",
             "DROP DICTIONARY IF EXISTS " + dict))
         return false;
+
+    /// Anything else of the profile of the user that changes what the source reads (a row policy, a setting the
+    /// dictionary does not name or the profile does not let it change) makes the dictionary hold other rows than
+    /// the table: then the probe says nothing. The rows it holds are compared with the table, through the
+    /// `dictionary` table function, which reads them without a lookup; a user who may not use table functions
+    /// gets the number of rows compared only.
+    /// The dictionary loads on its first lookup.
+    if (!OracleExec::executeScalar("SELECT dictHas(" + dict + ", toUInt64(0))", fixture.context()))
+        return false;
+    const auto element_count = OracleExec::executeScalar(
+        "SELECT element_count FROM system.dictionaries WHERE database = currentDatabase() AND name = '" + dict + "'",
+        fixture.context());
+    if (!element_count || *element_count != Field(UInt64(50)))
+        return false;
+    const String checksum = "SELECT count(), sum(cityHash64(id, val)) FROM ";
+    const auto loaded = OracleExec::tryExecuteRows(checksum + "dictionary(" + dict + ")", fixture.context(), ResultShape::SortedBag);
+    if (loaded.error_code != ErrorCodes::ACCESS_DENIED)
+    {
+        const auto source = OracleExec::executeRows(checksum + src, fixture.context(), ResultShape::SortedBag);
+        if (!loaded.rows || !source || *loaded.rows != *source)
+            return false;
+    }
 
     ProfileEvents::increment(ProfileEvents::ASTFuzzerOracleChecks);
     LOG_TRACE(logger, "dictGet vs JOIN oracle: {} dict {}", src, dict);
@@ -4693,14 +4718,6 @@ bool QueryOracleChecker::checkDictGetVsJoin(const ASTSelectQuery &, const Contex
         "ALL LEFT JOIN " + src + " AS s ON n.k = s.id GROUP BY k",
         fixture.context(), ResultShape::SortedBag, {{"join_use_nulls", Field(UInt64(1))}});
     if (!dict_opt || !join_opt)
-        return false;
-
-    /// Anything else of the profile of the user that changes what the source reads (a row policy, a setting the
-    /// dictionary does not name) makes the dictionary hold other rows than the table: then the probe says nothing.
-    const auto loaded = OracleExec::executeScalar(
-        "SELECT element_count FROM system.dictionaries WHERE database = currentDatabase() AND name = '" + dict + "'",
-        fixture.context());
-    if (!loaded || *loaded != Field(UInt64(50)))
         return false;
 
     if (!OracleCompare::equal(*dict_opt, *join_opt))

@@ -162,6 +162,8 @@ ContextMutablePtr makeFixtureContext(const ContextMutablePtr & caller)
     settings[Setting::apply_deleted_mask] = true;
     settings[Setting::apply_patch_parts] = true;
     context->setSettings(settings);
+    /// The filters an HTTP request adds (`?filter=`, the URL path) are kept on the context, not in a setting.
+    context->setHTTPCombinedFilter("");
     return context;
 }
 }

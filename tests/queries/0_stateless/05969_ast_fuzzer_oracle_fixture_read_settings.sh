@@ -158,3 +158,53 @@ $CLICKHOUSE_CLIENT --query "
     DROP SETTINGS PROFILE $construction_profile;
     DROP TABLE t_construction;
 "
+
+# The source of a dictionary reads in a session of its own, with the settings profile of the user again: a `select`
+# there would load shifted values (the same number of them). The settings of the dictionary keep the source from it,
+# and the probe compares what the dictionary holds with its table before it looks anything up.
+dict_profile="profile_05969_dict_${CLICKHOUSE_DATABASE}"
+dict_user="user_05969_dict_${CLICKHOUSE_DATABASE}"
+$CLICKHOUSE_CLIENT --query "
+    DROP USER IF EXISTS $dict_user;
+    DROP SETTINGS PROFILE IF EXISTS $dict_profile;
+    CREATE TABLE t_dict_profile (id UInt64, val Int64) ENGINE = MergeTree ORDER BY id;
+    INSERT INTO t_dict_profile SELECT number, toInt64(number) FROM numbers(10);
+    CREATE SETTINGS PROFILE $dict_profile SETTINGS select = 'id, val + 1 AS val';
+    CREATE USER $dict_user IDENTIFIED WITH no_password SETTINGS PROFILE $dict_profile;
+    GRANT SELECT, INSERT, ALTER, CREATE TABLE, DROP TABLE ON ${CLICKHOUSE_DATABASE}.* TO $dict_user;
+    GRANT CREATE DICTIONARY, DROP DICTIONARY, dictGet ON ${CLICKHOUSE_DATABASE}.* TO $dict_user;
+    GRANT TABLE ENGINE ON MergeTree TO $dict_user;
+    GRANT SELECT ON system.* TO $dict_user;
+"
+
+# Whether the dictGet probe got past its content check and looked keys up.
+dict_probes()
+{
+    $CLICKHOUSE_CLIENT --query "
+        SYSTEM FLUSH LOGS query_log;
+        SELECT count() > 0 FROM system.query_log
+        WHERE event_date >= yesterday() AND type = 'QueryFinish' AND is_internal AND current_database = currentDatabase()
+            AND startsWith(query, 'SELECT k, dictGet(__oracle_dict_')"
+}
+
+dict_rounds=$(for _ in $(seq 1 200); do echo "SELECT id, val FROM t_dict_profile WHERE id > 3;"; done)
+dict_mismatches=0
+for _ in $(seq 1 10)
+do
+    batch_mismatches=$($CLICKHOUSE_CLIENT --user "$dict_user" --ignore-error --query "
+        SET send_logs_level = 'none';
+        SET ast_fuzzer_runs = 1, ast_fuzzer_oracle = 1, ast_fuzzer_oracles = 'DictGet';
+        $dict_rounds
+    " 2>&1 >/dev/null | grep -c 'oracle mismatch')
+    dict_mismatches=$((dict_mismatches + batch_mismatches))
+    [[ $(dict_probes) -eq 1 ]] && break
+done
+
+echo "dictionary source profile: oracle mismatches $dict_mismatches, probes ran $(dict_probes)"
+$CLICKHOUSE_CLIENT --query "
+    SELECT 'fixture tables left', count() FROM system.tables
+    WHERE database = currentDatabase() AND (name LIKE '\\\\_\\\\_oracle\\\\_fx\\\\_%' OR name LIKE '\\\\_\\\\_oracle\\\\_dict\\\\_%');
+    DROP USER $dict_user;
+    DROP SETTINGS PROFILE $dict_profile;
+    DROP TABLE t_dict_profile;
+"
