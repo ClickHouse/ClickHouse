@@ -177,6 +177,9 @@ public:
 
     using ReadType = MergeTreeReadType;
 
+    /// Automatic parallel replicas hand the analysis of a read to the matching read of another plan
+    /// (`transplantAnalysisToAllReads`), if `differenceInAnalysisInputs` finds no difference between the reads. When a
+    /// field here starts to depend on something of the read that is not compared there yet, compare it there.
     struct AnalysisResult
     {
         RangesInDataParts parts_with_ranges;
@@ -402,6 +405,8 @@ public:
         bool part_starting_offsets_known,
         const ContextPtr & local_context);
 
+    /// A new parameter that comes from the read, not from the table, the parts or the settings, has to be compared in
+    /// `differenceInAnalysisInputs`, or automatic parallel replicas may hand the result to a read it does not fit.
     static AnalysisResultPtr selectRangesToRead(
         const RangesInDataParts & parts,
         MergeTreeData::MutationsSnapshotPtr mutations_snapshot,
@@ -520,6 +525,11 @@ public:
     /// plan of automatic parallel replicas estimates its joins from it to choose what this plan chose.
     AnalysisResultPtr getAnalyzedResultForEstimation() const { return analyzed_result_for_estimation_ptr; }
     void setAnalyzedResult(AnalysisResultPtr analyzed_result_ptr_) { analyzed_result_ptr = std::move(analyzed_result_ptr_); }
+    /// What makes the index analysis of `other` unfit for this read, or `nullptr`: the inputs of `selectRangesToRead`
+    /// besides the conditions, which the caller compares, and the parts, which the two reads share. Update it when
+    /// `selectRangesToRead` takes a new input from the read, or when a step changes the analysis of a read it has
+    /// already chosen, such as the count of an aggregate projection that leaves out the exactly counted ranges.
+    const char * differenceInAnalysisInputs(const ReadFromMergeTree & other) const;
 
     /// About how many tasks the read of the given parts by `replicas` replicas with `streams` streams each has.
     /// A task is the fewest marks a stream takes at a time, and a replica asks the coordinator for a task per stream

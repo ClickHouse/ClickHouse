@@ -675,7 +675,8 @@ using ConditionsOfReads = UnorderedMapWithMemoryTracking<const ReadFromMergeTree
 /// For every read under `root`, the hashes of the conditions its plan filters it by: the row policy, `PREWHERE` and
 /// the filters above the read, as index analysis collects them (see `optimizePrimaryKeyConditionAndLimit`). A
 /// condition reads columns of the table, so the two plans hash it alike. A join runtime filter is left out: it is known
-/// only when the query runs, so it selects no ranges, and only the join order of one plan may have it.
+/// only when the query runs, so it selects no ranges, and only the join order of one plan may have it. If index
+/// analysis starts to take conditions from somewhere other than `collectFiltersAndLimitOfSource`, collect them here too.
 ConditionsOfReads collectConditionsOfReads(QueryPlan::Node & root)
 {
     ConditionsOfReads conditions_of_reads;
@@ -886,9 +887,9 @@ bool transplantAnalysisToAllReads(
     /// The transplanted analysis was made for the single-node read, and the candidate reads by it under its own
     /// conditions. The plans come from two analyses of the query, which may fold an expression to different constants
     /// (`generateRandomStructure`, a SQL function replaced in between), and they were matched only on the subtree the
-    /// replicas execute. So the candidate has to apply the same conditions as the single-node read. A subset is not
-    /// enough: the analysis holds more than the ranges, such as the columns a lazily materialized read takes, or the
-    /// granules a top-K read without a filter can take its rows from. The conditions are compared as the plans have
+    /// replicas execute. So the candidate has to apply the same conditions as the single-node read, and take the same
+    /// other inputs of the analysis (`differenceInAnalysisInputs`): the analysis holds more than the ranges, such as
+    /// the granules a top-K read without a filter can take its rows from. The conditions are compared as the plans have
     /// them now, not as they were analyzed: direct read from a text index has rewritten them in both since.
     const auto single_node_conditions = collectConditionsOfReads(single_node_root);
     const auto replicas_conditions = collectConditionsOfReads(replicas_root);
@@ -901,6 +902,17 @@ bool transplantAnalysisToAllReads(
                 "Read of {} in the replicas plan does not apply the same conditions as its counterpart in the single-node "
                 "plan; not transplanting index analysis. Skipping optimization",
                 replicas_read->getStorageID().getNameForLogs());
+            return false;
+        }
+
+        if (const auto * difference = replicas_read->differenceInAnalysisInputs(*single_node_read))
+        {
+            LOG_TRACE(
+                getLogger("AutoParallelReplicas"),
+                "Read of {} in the replicas plan differs from its counterpart in the single-node plan in {}; "
+                "not transplanting index analysis. Skipping optimization",
+                replicas_read->getStorageID().getNameForLogs(),
+                difference);
             return false;
         }
     }
@@ -916,6 +928,16 @@ bool transplantAnalysisToAllReads(
 
         if (analyzed)
         {
+            /// The analysis also names the columns to read, and those are each read's own: lazy materialization can take
+            /// columns out of the read of one plan only, and a column only one plan reads above the read is not among
+            /// the conditions. Do not change the analysis in place, the single-node plan is still the one to run if the
+            /// adoption is declined later.
+            const auto & column_names = replicas_read->getAllColumnNames();
+            if (!column_names.empty() && column_names != analyzed->column_names_to_read)
+            {
+                analyzed = std::make_shared<ReadFromMergeTree::AnalysisResult>(*analyzed);
+                analyzed->column_names_to_read = column_names;
+            }
             replicas_read->setAnalyzedResult(analyzed);
             /// Hand over the conditions as well, not only the ranges they produced. The replicas plan is
             /// built with `query_plan_optimize_primary_key` off, so `applyFilters` never runs on its reads

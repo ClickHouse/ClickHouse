@@ -3510,6 +3510,51 @@ Pipe ReadFromMergeTree::spreadMarkRangesAmongStreamsFinal(
     return merging_pipes.empty() ? Pipe::unitePipes(std::move(no_merging_pipes)) : Pipe::unitePipes(std::move(merging_pipes));
 }
 
+const char * ReadFromMergeTree::differenceInAnalysisInputs(const ReadFromMergeTree & other) const
+{
+    /// The analysis lists the columns to read, but a read is handed it with its own columns (`transplantAnalysisToAllReads`):
+    /// lazy materialization can take columns out of the read of one plan only. Only for a read with no column at all the
+    /// analysis chooses one.
+    if (all_column_names.empty() != other.all_column_names.empty())
+        return "columns";
+
+    const auto & order = query_info.input_order_info;
+    const auto & other_order = other.query_info.input_order_info;
+    if (static_cast<bool>(order) != static_cast<bool>(other_order) || (order && *order != *other_order))
+        return "read order";
+
+    /// Without a filter, a top-K read selects only the granules its `LIMIT` can take rows from.
+    const auto same_top_k = [](const TopKFilterInfo & lhs, const TopKFilterInfo & rhs)
+    {
+        return lhs.column_name == rhs.column_name && lhs.num_sort_columns == rhs.num_sort_columns && lhs.limit_n == rhs.limit_n
+            && lhs.direction == rhs.direction && lhs.where_clause == rhs.where_clause;
+    };
+    if (top_k_filter_info.has_value() != other.top_k_filter_info.has_value()
+        || (top_k_filter_info && !same_top_k(*top_k_filter_info, *other.top_k_filter_info)))
+        return "top-K";
+
+    const auto same_vector_search = [](const VectorSearchParameters & lhs, const VectorSearchParameters & rhs)
+    {
+        return lhs.column == rhs.column && lhs.distance_function == rhs.distance_function && lhs.limit == rhs.limit
+            && lhs.reference_vector == rhs.reference_vector && lhs.additional_filters_present == rhs.additional_filters_present
+            && lhs.return_distances == rhs.return_distances;
+    };
+    if (vector_search_parameters.has_value() != other.vector_search_parameters.has_value()
+        || (vector_search_parameters && !same_vector_search(*vector_search_parameters, *other.vector_search_parameters)))
+        return "vector search";
+
+    /// `LIMIT 0` skips the analysis of ranges.
+    if (no_rows_needed != other.no_rows_needed)
+        return "LIMIT 0";
+
+    /// The count from an aggregate projection left out the ranges it counts from the primary key, for its own plan only.
+    if (other.analyzed_result_ptr && other.analyzed_result_ptr->exact_ranges_excluded)
+        return "ranges counted from the primary key";
+
+    return nullptr;
+}
+
+/// An argument added here that comes from the read has to be compared in `differenceInAnalysisInputs` as well.
 ReadFromMergeTree::AnalysisResultPtr ReadFromMergeTree::selectRangesToRead(bool find_exact_ranges) const
 {
     const auto & settings = context->getSettingsRef();
