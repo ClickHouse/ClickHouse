@@ -1,4 +1,6 @@
+plain	the first file was tried twice	1
 plain	rows before the constraint is dropped	0
 plain	4	1009
+buckets	the first file was tried twice	1
 buckets	rows before the constraint is dropped	0
 buckets	4	1009

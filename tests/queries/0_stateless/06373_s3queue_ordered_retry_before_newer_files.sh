@@ -46,15 +46,16 @@ run_case()
         CREATE MATERIALIZED VIEW mv_$1 TO dst_$1 AS SELECT x FROM queue_$1;"
 
     # Two failed inserts: the first file failed and was tried again.
+    FAILED_TWICE="SELECT sum(value) >= 2 FROM system.dimensional_metrics
+        WHERE metric = 'object_storage_queue_failures_total' AND labels['stage'] = 'insert'
+            AND labels['database'] = currentDatabase() AND labels['table'] = 'queue_$1'"
     for _ in $(seq 1 600); do
-        [ "$($CLIENT -q "
-            SELECT sum(value) >= 2 FROM system.dimensional_metrics
-            WHERE metric = 'object_storage_queue_failures_total' AND labels['stage'] = 'insert'
-                AND labels['database'] = currentDatabase() AND labels['table'] = 'queue_$1'")" -eq 1 ] && break
+        [ "$($CLIENT -q "$FAILED_TWICE")" -eq 1 ] && break
         sleep 0.1
     done
 
     $CLIENT -q "
+        SELECT '$1', 'the first file was tried twice', ($FAILED_TWICE);
         SELECT '$1', 'rows before the constraint is dropped', count() FROM dst_$1;
         ALTER TABLE dst_$1 DROP CONSTRAINT no_thousand;"
 
