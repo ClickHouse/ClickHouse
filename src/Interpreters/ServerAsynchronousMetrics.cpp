@@ -708,7 +708,11 @@ void ServerAsynchronousMetrics::updateImpl(TimePoint update_time, TimePoint curr
     {
         Float64 max_merge_elapsed = 0;
         for (const auto & merge : getContext()->getMergeList().get())
-            max_merge_elapsed = std::max(merge.elapsed, max_merge_elapsed);
+        {
+            /// A merge that still waits for a free slot of the background pool to start is listed, but is not running.
+            if (merge.is_execution_started)
+                max_merge_elapsed = std::max(merge.elapsed, max_merge_elapsed);
+        }
         new_values["LongestRunningMerge"]
             = {max_merge_elapsed, "Elapsed time in seconds of the longest currently running background merge."};
     }

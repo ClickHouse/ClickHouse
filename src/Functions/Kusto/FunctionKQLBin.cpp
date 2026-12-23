@@ -1,5 +1,6 @@
 #include <Columns/ColumnConst.h>
 #include <DataTypes/DataTypeDateTime.h>
+#include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeInterval.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNothing.h>
@@ -140,12 +141,17 @@ private:
             /// Delegate the fixed-point arithmetic to `kqlDateTimeBinAt`. It works over widened
             /// physical ticks, avoiding both timezone-sensitive `dateDiff` and `Int64`
             /// nanosecond overflow for valid `DateTime64` values.
+            /// `kqlDateTimeBinAt` reads a `DateTime` as it is; a date, and a `DateTime` inside
+            /// `LowCardinality`, is widened first.
             KQLPlanBuilder plan(getContext());
             size_t value_slot = plan.argument(arguments[0].type);
             const size_t bin_slot = plan.argument(arguments[1].type);
-            if (KQLPlanBuilder::isNarrowDateTime(value_type))
+            if (KQLPlanBuilder::isNarrowDateTime(value_type) && !isDateTime(removeNullable(arguments[0].type)))
                 value_slot = plan.widenToDateTime64(value_slot);
-            const size_t epoch = plan.constant(plan.slotType(value_slot), Field(DateTime64(0)));
+            DataTypePtr epoch_type = plan.slotType(value_slot);
+            if (isDateTime(removeNullable(epoch_type)))
+                epoch_type = make_intrusive<DataTypeDateTime64>(0);
+            const size_t epoch = plan.constant(epoch_type, Field(DateTime64(0)));
             plan.step("kqlDateTimeBinAt", {value_slot, bin_slot, epoch});
             return std::move(plan).finish(name, arguments);
         }
@@ -182,6 +188,8 @@ private:
             const IntervalKind bin_kind = bin_interval->getKind();
             if (value_kind == bin_kind)
             {
+                /// The ticks stay `Int64`: the division, the remainder and the floor adjustment
+                /// cannot overflow there, and only the final `multiply` is widened below.
                 result_kind = value_kind;
             }
             else
@@ -193,15 +201,8 @@ private:
                         getName(),
                         arguments[0].type->getName(),
                         arguments[1].type->getName());
-                const auto in_nanoseconds = [&](size_t slot, const IntervalKind & kind)
-                {
-                    if (kind.toAvgNanoseconds() == 1)
-                        return slot;
-                    const size_t ticks = plan.constant(make_intrusive<DataTypeInt64>(), Field(kind.toAvgNanoseconds()));
-                    return plan.step("multiply", {slot, ticks});
-                };
-                value_slot = in_nanoseconds(value_slot, value_kind);
-                bin_slot = in_nanoseconds(bin_slot, bin_kind);
+                value_slot = plan.toNanoseconds(value_slot, value_kind);
+                bin_slot = plan.toNanoseconds(bin_slot, bin_kind);
             }
         }
 
@@ -236,7 +237,12 @@ private:
             const size_t bin_negative = plan.step("less", {bin_slot, zero});
             const size_t signs_differ = plan.step("notEquals", {value_negative, bin_negative});
             const size_t adjust = plan.step("and", {inexact, signs_differ});
-            const size_t floored = plan.step("minus", {quotient, adjust});
+            size_t floored = plan.step("minus", {quotient, adjust});
+            /// The floored quotient times the bin size can exceed `Int64` (for example, rounding
+            /// a value near the minimum down to the next bin), so the product is computed in
+            /// `Int128` and narrowed back with `narrowToInt64` below.
+            if (intervals)
+                floored = plan.widenToInt128(floored);
             rounded = plan.step("multiply", {floored, bin_slot});
         }
         else
@@ -247,7 +253,7 @@ private:
         }
 
         if (intervals)
-            plan.step(result_kind.toNameOfFunctionToIntervalDataType(), {rounded});
+            plan.step(result_kind.toNameOfFunctionToIntervalDataType(), {plan.narrowToInt64(rounded)});
 
         return std::move(plan).finish(name, arguments);
     }

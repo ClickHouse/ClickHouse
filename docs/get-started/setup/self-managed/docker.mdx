@@ -12,6 +12,10 @@ The guide on [Docker Hub](https://hub.docker.com/r/clickhouse/clickhouse-server/
 is reproduced below for convenience. The Docker images available make use of 
 the official ClickHouse deb packages.
 
+<Note>
+  As an alternative to installing ClickHouse, you can try it in minutes with ClickHouse Cloud, which takes care of sizing, scaling, security, reliability and upgrades. You can [start for free](https://clickhouse.cloud/signUp?loc=docs-get-started-setup-self-managed-docker-callout-top), with \$300 in trial credits to use in your first 30 days. Learn more: [ClickHouse Cloud quick start](/get-started/setup/cloud)
+</Note>
+
 Docker pull command:
 
 ```bash
@@ -27,7 +31,6 @@ docker pull clickhouse/clickhouse-server
 - The tags without a suffix point to the image built `FROM scratch`: it contains only ClickHouse and the few system files it needs, without a shell, a package manager, or coreutils. See [Image without a shell](#image-without-a-shell) below.
 - Each tag has an optional `-ubuntu` suffix for the image built on top of `ubuntu`, with a shell and the usual tools, which runs the shell script `entrypoint.sh`.
 - Each tag has an optional `-alpine` suffix to reflect that it's built on top of `alpine`.
-- Each tag has an optional `-distroless` suffix for the image built on top of a distroless base image, which runs as the `clickhouse` user (uid 101) from the start.
 
 ### Compatibility {#compatibility}
 

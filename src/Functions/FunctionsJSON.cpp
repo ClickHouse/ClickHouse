@@ -614,8 +614,14 @@ static ColumnPtr replaceNullRowsWithDefaults(const ColumnPtr & result, const Col
             }
         }
         else if (const auto * nullable = typeid_cast<const ColumnNullable *>(arg.column.get()))
-            null_maps.push_back(nullable->getNullMapData());
+        {
+            if (auto null_map = nullable->tryGetNullMapData())
+                null_maps.push_back(*null_map);
+        }
     }
+
+    if (null_maps.empty())
+        return result;
 
     auto is_null_row = [&](size_t row)
     {
@@ -856,7 +862,7 @@ public:
         hash.update(allow_simdjson);
         hash.update(format_settings.date_time_input_format);
         hash.update(format_settings.json.extract_named_tuples_as_objects);
-        hash.update(getFormatSettingsHash(context->getSettingsRef()));
+        hash.update(format_settings.source_settings_hash.value());
         settings_hash = hash.get64();
     }
 
@@ -1848,6 +1854,25 @@ SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 'b', 4) = 0;
 1
 1
             )"
+        },
+        {
+            "Using integers to access both JSON arrays and JSON objects",
+            R"(
+SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 0);
+SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 1);
+SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 2);
+SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', -1);
+SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', -2);
+SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 3);
+            )",
+            R"(
+0
+1
+1
+1
+1
+0
+            )"
         }
         };
         FunctionDocumentation::IntroducedIn introduced_in = {20, 1};
@@ -1875,25 +1900,6 @@ SELECT isValidJSON('not JSON') = 0;
             R"(
 1
 1
-            )"
-        },
-        {
-            "Using integers to access both JSON arrays and JSON objects",
-            R"(
-SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 0);
-SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 1);
-SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 2);
-SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', -1);
-SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', -2);
-SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 3);
-            )",
-            R"(
-0
-1
-1
-1
-1
-0
             )"
         }
         };

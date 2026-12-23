@@ -22,7 +22,7 @@ struct NamedCollectionsOfQuery
     /// `Replicated` database, the source of a dictionary and the destination of a backup.
     NameSet used;
     /// Those of `used` whose keys the query may replace: arguments after the collection, the other keys of a dictionary
-    /// source, the `SETTINGS` of an engine that takes the collection, the arguments of a backup destination. The hosts
+    /// source, SQL added to it, the `SETTINGS` of an engine that takes the collection, the arguments of a backup destination. The hosts
     /// cannot know which keys the collection stores, so this requires `SHOW NAMED COLLECTIONS SECRETS` also where a local
     /// query does not.
     NameSet overridden;
