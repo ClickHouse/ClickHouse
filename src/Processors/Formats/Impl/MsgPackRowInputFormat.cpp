@@ -865,6 +865,9 @@ DataTypePtr MsgPackSchemaReader::getDataType(const char *& pos, const char * end
             /// The type is folded element by element: while all elements have the type of the first one, only the
             /// first is kept, so the memory does not grow with the number of elements. Only when the types differ, the
             /// array becomes a `Tuple` with the type of every element.
+            /// The `Tuple` elements charged to the row count only the types that are kept: what an element charged is
+            /// given back when its type is dropped, and what the array charged when it has no type.
+            const UInt64 charged_before_array = tuple_elements_in_row;
             DataTypePtr first_type;
             DataTypes tuple_types;
             bool has_unknown_type = false;
@@ -877,6 +880,7 @@ DataTypePtr MsgPackSchemaReader::getDataType(const char *& pos, const char * end
                     continue;
                 }
 
+                const UInt64 charged_before_element = tuple_elements_in_row;
                 auto nested_type = getDataType(pos, end, depth + 1);
                 if (!nested_type)
                 {
@@ -896,7 +900,10 @@ DataTypePtr MsgPackSchemaReader::getDataType(const char *& pos, const char * end
                 if (tuple_types.empty())
                 {
                     if (nested_type == first_type || nested_type->equals(*first_type))
+                    {
+                        tuple_elements_in_row = charged_before_element;
                         continue;
+                    }
                     /// The array becomes a `Tuple` with a type for every element: its size is charged to the row before
                     /// any element type is copied. The elements before are all equal to the first one.
                     chargeTupleElements(header.length);
@@ -907,7 +914,10 @@ DataTypePtr MsgPackSchemaReader::getDataType(const char *& pos, const char * end
             }
 
             if (has_unknown_type)
+            {
+                tuple_elements_in_row = charged_before_array;
                 return nullptr;
+            }
 
             if (tuple_types.empty())
                 return make_intrusive<DataTypeArray>(first_type);
@@ -920,6 +930,7 @@ DataTypePtr MsgPackSchemaReader::getDataType(const char *& pos, const char * end
                 return nullptr;
 
             /// The type comes from the first pair. Without a key type the map has no type, so the value is only skipped.
+            const UInt64 charged_before_map = tuple_elements_in_row;
             auto key_type = getDataType(pos, end, depth + 1);
             DataTypePtr value_type;
             if (key_type)
@@ -934,6 +945,7 @@ DataTypePtr MsgPackSchemaReader::getDataType(const char *& pos, const char * end
 
             if (key_type && value_type)
                 return make_intrusive<DataTypeMap>(removeNullable(key_type), value_type);
+            tuple_elements_in_row = charged_before_map;
             return nullptr;
         }
     }
@@ -1052,7 +1064,9 @@ void registerMsgPackSchemaReader(FormatFactory & factory)
     factory.registerAdditionalInfoForSchemaCacheGetter("MsgPack", [](const FormatSettings & settings)
     {
             String result = getAdditionalFormatInfoForAllRowBasedFormats(settings);
-            return result + fmt::format(", number_of_columns={}", settings.msgpack.number_of_columns);
+            return result + fmt::format(
+                ", number_of_columns={}, column_names_for_schema_inference={}",
+                settings.msgpack.number_of_columns, settings.column_names_for_schema_inference);
     });
     /// A row is as many values as there are columns.
     factory.registerNumRowsDependOnColumnNamesChecker("MsgPack", [](const FormatSettings &) { return true; });

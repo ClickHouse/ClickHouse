@@ -6,5 +6,9 @@ Too many elements in the Tuple types
 Too many elements in the Tuple types
 69655	15140384227529278837	Array(Nullable(String))
 Too many elements in the Tuple types
+-- only the Tuple types that are kept count: an array of many equal pairs
+Array(Nullable(Tuple(Nullable(Int64), Nullable(String))))	100000
+c1 Nullable(Int64)
+c2 139280
 -- an array of elements of one type is not limited
 Array(Nullable(Int64))	100000
