@@ -374,13 +374,11 @@ void EvictionCandidates::restoreFailedQueueEntries(
     }
 }
 
-/// A candidate which passed `checkCandidateCanBeEvicted`, with its file and size captured
-/// for the steps which run after the check.
+/// A candidate which passed `checkCandidateCanBeEvicted`.
 struct EvictionCandidates::CheckedCandidate
 {
-    CheckedCandidate(const FileSegmentMetadataPtr & candidate_, const KeyMetadata & key_metadata)
+    explicit CheckedCandidate(const FileSegmentMetadataPtr & candidate_)
         : candidate(candidate_)
-        , file(key_metadata.getFileSegmentFile(*candidate->file_segment))
         , disk_accounted_size(candidate->file_segment->getDiskAccountedSize())
     {
     }
@@ -388,7 +386,6 @@ struct EvictionCandidates::CheckedCandidate
     const FileSegment & fileSegment() const { return *candidate->file_segment; }
 
     FileSegmentMetadataPtr candidate;
-    FileSegmentFile file;
     /// Taken before the detach, after which `FileSegment::getDiskAccountedSize` returns
     /// the reserved size, not the aligned one which `FilesystemCacheSize` counts.
     size_t disk_accounted_size;
@@ -425,7 +422,7 @@ void EvictionCandidates::evict()
             /// Delete the files without the key lock:
             /// an evicting or removed file segment is hidden from everyone else.
             for (const auto & checked_candidate : chunk)
-                checked_candidate.file.remove(/* can_be_broken */false, log);
+                key_metadata->removeFileOfFileSegment(checked_candidate.fileSegment(), /* can_be_broken */false);
 
             fiu_do_on(FailPoints::file_cache_pause_eviction_after_removing_files, {
                 FailPointInjection::pauseFailPoint(FailPoints::file_cache_pause_eviction_after_removing_files);
@@ -476,7 +473,7 @@ void EvictionCandidates::takeCandidatesChunk(
         try
         {
             checkCandidateCanBeEvicted(*candidate);
-            chunk.emplace_back(candidate, *key_candidates.key_metadata);
+            chunk.emplace_back(candidate);
         }
         catch (...)
         {

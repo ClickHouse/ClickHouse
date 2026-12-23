@@ -95,23 +95,6 @@ private:
 
 using FileSegmentMetadataPtr = std::shared_ptr<FileSegmentMetadata>;
 
-/// The file of a file segment, captured so that it can be deleted without the key lock.
-class FileSegmentFile
-{
-public:
-    FileSegmentFile(std::string path_, const FileSegment & file_segment);
-
-    /// Deletes the file and drops its `OpenedFileCache` entries. Does not throw: a failure is logged.
-    void remove(bool can_be_broken, const LoggerPtr & log) const;
-
-private:
-    void removeImpl(bool can_be_broken, const LoggerPtr & log) const;
-
-    std::string path;
-    int flags_for_local_read;
-    bool has_downloaded_data;
-};
-
 
 struct KeyMetadata : private std::map<size_t, FileSegmentMetadataPtr>,
                      private boost::noncopyable,
@@ -164,7 +147,8 @@ struct KeyMetadata : private std::map<size_t, FileSegmentMetadataPtr>,
     /// which lets startup metadata loading avoid a `stat` per file.
     std::string getFileSegmentPath(size_t offset, FileSegmentKind segment_kind, std::optional<size_t> size) const;
 
-    FileSegmentFile getFileSegmentFile(const FileSegment & file_segment) const;
+    /// Deletes the file and drops its `OpenedFileCache` entries. Does not throw: a failure is logged.
+    void removeFileOfFileSegment(const FileSegment & file_segment, bool can_be_broken) const;
 
     bool checkAccess(const UserID & user_id_) const;
 
