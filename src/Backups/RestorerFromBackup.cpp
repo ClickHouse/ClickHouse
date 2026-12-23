@@ -68,7 +68,6 @@ namespace Setting
     extern const SettingsUInt64 backup_restore_keeper_retry_initial_backoff_ms;
     extern const SettingsUInt64 backup_restore_keeper_retry_max_backoff_ms;
     extern const SettingsUInt64 backup_restore_keeper_max_retries;
-    extern const SettingsUInt64 distributed_ddl_entry_format_version;
     extern const SettingsSeconds lock_acquire_timeout;
     extern const SettingsBool restore_replicated_merge_tree_to_shared_merge_tree;
     extern const SettingsBool restore_replace_external_engines_to_null;
@@ -648,8 +647,7 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
                 required_access.append_range(StorageFactory::instance().getCreateAccess(create));
                 /// The hosts of `ON CLUSTER` run without the user unless the entry carries it, as `executeDDLQueryOnCluster` decides.
                 const bool hosts_run_without_user = mode == Mode::CHECK_ACCESS_ONLY
-                    && !(context->getServerSettings()[ServerSetting::distributed_ddl_use_initial_user_and_roles]
-                         && context->getSettingsRef()[Setting::distributed_ddl_entry_format_version] >= DDLLogEntry::INITIATOR_USER_VERSION);
+                    && !context->getServerSettings()[ServerSetting::distributed_ddl_use_initial_user_and_roles];
                 /// A table of a streaming engine parses the data it consumes with the rights of its definer, see
                 /// `StreamingSQLSecurity`. `Null` does not support `SQL SECURITY`, so such an engine replaced by it drops the clause.
                 if (!(engine_replaced_to_null && StreamingSQLSecurity::parsesBackgroundDataAsDefiner(create)))
