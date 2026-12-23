@@ -19,6 +19,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
+    extern const int LOGICAL_ERROR;
 }
 
 namespace
@@ -233,7 +234,10 @@ PlanDocument::Node parseNode(FieldReader & reader, const String & what, NodeRefe
         references.inputs = {reader.getString("input")};
 
     if (node.kind == NodeKind::Read || node.kind == NodeKind::Filter || node.kind == NodeKind::Project)
+    {
         references.sets = reader.getStringsOrEmpty("sets");
+        node.scalars = reader.getStringsOrEmpty("scalars");
+    }
     if (node.kind == NodeKind::Read || node.kind == NodeKind::Filter)
         node.apply_runtime_filters = parseRuntimeFilterUses(reader, "apply_runtime_filters", what);
 
@@ -447,24 +451,31 @@ VectorWithMemoryTracking<size_t> sourcesOf(const PlanDocument::Node & node)
     return sources;
 }
 
-/// Every node except the result is used, and the result is used by no node. A node can be an input of more than one
-/// node, or the set of more than one node: its rows are then made one time for all of them. A node is not both.
-void checkUses(const PlanDocument & document)
+/// For each node, the positions of the root nodes of the plans of its scalars.
+using ScalarsOfNodes = VectorWithMemoryTracking<VectorWithMemoryTracking<size_t>>;
+
+/// Every node except the result is used, as an input, as a set or as a scalar, and the result is used by no node. A
+/// node can be an input of more than one node, or the set of more than one node: its rows are then made one time for
+/// all of them. A node is not both.
+void checkUses(const PlanDocument & document, const ScalarsOfNodes & scalars_of_nodes)
 {
     VectorWithMemoryTracking<size_t> uses_as_input(document.nodes.size(), 0);
     VectorWithMemoryTracking<size_t> uses_as_set(document.nodes.size(), 0);
-    for (const auto & node : document.nodes)
+    VectorWithMemoryTracking<size_t> uses_as_scalar(document.nodes.size(), 0);
+    for (size_t i = 0; i < document.nodes.size(); ++i)
     {
-        for (const auto input : node.inputs)
+        for (const auto input : document.nodes[i].inputs)
             ++uses_as_input[input];
-        for (const auto set : node.sets)
+        for (const auto set : document.nodes[i].sets)
             ++uses_as_set[set];
+        for (const auto scalar : scalars_of_nodes[i])
+            ++uses_as_scalar[scalar];
     }
 
     for (size_t i = 0; i < document.nodes.size(); ++i)
     {
         const auto & id = document.nodes[i].id;
-        const size_t uses = uses_as_input[i] + uses_as_set[i];
+        const size_t uses = uses_as_input[i] + uses_as_set[i] + uses_as_scalar[i];
         if (i == document.result && uses != 0)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Plan document: the result node '{}' is used by another node", id);
         if (i != document.result && uses == 0)
@@ -508,10 +519,10 @@ void checkRuntimeFilterIds(const PlanDocument & document)
                 "Plan document: the join node '{}' makes the runtime filter '{}', but no node applies it", node_id, filter_id);
 }
 
-/// The nodes make one plan: the walk from the result node comes to every node, and no node takes rows from itself.
-void checkTree(const PlanDocument & document)
+/// The walk from the result node comes to every node, and no node takes rows or a value from itself.
+void checkTree(const PlanDocument & document, const ScalarsOfNodes & scalars_of_nodes)
 {
-    checkUses(document);
+    checkUses(document, scalars_of_nodes);
 
     enum class State : uint8_t
     {
@@ -532,7 +543,9 @@ void checkTree(const PlanDocument & document)
     auto open = [&](size_t node)
     {
         states[node] = State::Open;
-        stack.push_back(Frame{.node = node, .sources = sourcesOf(document.nodes[node])});
+        auto sources = sourcesOf(document.nodes[node]);
+        sources.insert(sources.end(), scalars_of_nodes[node].begin(), scalars_of_nodes[node].end());
+        stack.push_back(Frame{.node = node, .sources = std::move(sources)});
     };
 
     open(document.result);
@@ -837,6 +850,8 @@ void writeNode(const PlanDocument & document, const PlanDocument::Node & node, W
     }
     if (!node.sets.empty())
         writer.field("sets", idsOf(document, node.sets));
+    if (!node.scalars.empty())
+        writer.field("scalars", node.scalars);
     if (!node.apply_runtime_filters.empty())
         writer.field("apply_runtime_filters", node.apply_runtime_filters);
     writeChar('}', out);
@@ -877,6 +892,60 @@ bool PlanDocument::hasRuntimeFilters() const
         if (!node.build_runtime_filters.empty())
             return true;
     return false;
+}
+
+PlanDocument PlanDocument::planOf(const String & root_id) const
+{
+    const size_t root = std::ranges::find(nodes, root_id, &Node::id) - nodes.begin();
+    if (root == nodes.size())
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "The plan document has no node '{}'", root_id);
+
+    VectorWithMemoryTracking<UInt8> is_in_plan(nodes.size(), 0);
+    VectorWithMemoryTracking<size_t> nodes_to_visit{root};
+    is_in_plan[root] = 1;
+    while (!nodes_to_visit.empty())
+    {
+        const size_t node = nodes_to_visit.back();
+        nodes_to_visit.pop_back();
+        for (const size_t source : sourcesOf(nodes[node]))
+        {
+            if (!is_in_plan[source])
+            {
+                is_in_plan[source] = 1;
+                nodes_to_visit.push_back(source);
+            }
+        }
+    }
+
+    PlanDocument plan;
+    VectorWithMemoryTracking<size_t> position_in_plan(nodes.size(), 0);
+    for (size_t i = 0; i < nodes.size(); ++i)
+    {
+        if (!is_in_plan[i])
+            continue;
+        position_in_plan[i] = plan.nodes.size();
+        plan.nodes.push_back(nodes[i]);
+    }
+    for (auto & node : plan.nodes)
+    {
+        for (auto & input : node.inputs)
+            input = position_in_plan[input];
+        for (auto & set : node.sets)
+            set = position_in_plan[set];
+    }
+    plan.result = position_in_plan[root];
+
+    try
+    {
+        checkRuntimeFilterIds(plan);
+    }
+    catch (Exception & exception)
+    {
+        /// The whole document passed this check, so the other end of the filter is in another plan.
+        exception.addMessage("In the plan of the node '{}': a runtime filter is made and applied in one plan", root_id);
+        throw;
+    }
+    return plan;
 }
 
 PlanDocument PlanDocument::parse(const String & json)
@@ -938,6 +1007,7 @@ PlanDocument PlanDocument::parse(const String & json)
         return it->second;
     };
 
+    ScalarsOfNodes scalars_of_nodes(document.nodes.size());
     for (size_t i = 0; i < document.nodes.size(); ++i)
     {
         auto & node = document.nodes[i];
@@ -945,6 +1015,8 @@ PlanDocument PlanDocument::parse(const String & json)
             node.inputs.push_back(position_of(input_id, node, "input"));
         for (const auto & set_id : references_of_node[i].sets)
             node.sets.push_back(position_of(set_id, node, "set"));
+        for (const auto & scalar_id : node.scalars)
+            scalars_of_nodes[i].push_back(position_of(scalar_id, node, "scalar"));
         checkNodeFields(node);
     }
 
@@ -953,7 +1025,7 @@ PlanDocument PlanDocument::parse(const String & json)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Plan document: unknown result node '{}'", result_id);
     document.result = result_it->second;
 
-    checkTree(document);
+    checkTree(document, scalars_of_nodes);
     checkRuntimeFilterIds(document);
     return document;
 }

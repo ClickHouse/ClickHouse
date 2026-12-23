@@ -39,6 +39,18 @@ namespace DB
 /// More than one node can name one set. Its rows are then made one time. These nodes must be in one plan: all in the
 /// plan of the result, or all in the plan of one other set.
 ///
+/// A `read`, `filter` or `project` node can use one value that another plan of the document makes, as a query uses a
+/// scalar subquery. The node names the root node of that plan in its field `scalars`, and its expressions have the id
+/// of that node as the name of the value:
+///
+///   {"id": "avg_total", "op": "aggregate", ...},
+///   {"id": "o", "op": "read", "table": "db.orders", "columns": ["o_id"], "filter": "o_total > 2 * avg_total",
+///    "scalars": ["avg_total"]}
+///
+/// The plan of a scalar returns one column. It runs before the node is planned: one row gives the value, no rows give
+/// `NULL`, and more rows are an error. It is a plan of its own, with its own exchanges, sets and scalars. A node that
+/// is in two such plans runs in each of them, and a runtime filter is made and applied in one plan.
+///
 /// A join can make a runtime filter from the key values of one input, and a `read` or `filter` node below its other
 /// input then drops the rows whose key is not among these values, before they come to the join:
 ///
@@ -193,6 +205,9 @@ struct PlanDocument
         /// `read`, `filter` and `project`: positions in `nodes` of the root nodes of the plans whose rows are the
         /// right side of an `IN` in the condition, or in the columns of a `project` node.
         VectorWithMemoryTracking<size_t> sets;
+        /// `read`, `filter` and `project`: the ids of the root nodes of the plans whose one value the expressions of
+        /// the node use by that id. Such a plan is not a part of the plan of the node, so the node has only its id.
+        Names scalars;
 
         /// `read`
         String table;
@@ -267,7 +282,11 @@ struct PlanDocument
     [[nodiscard]] bool hasExchange() const;
     [[nodiscard]] bool hasRuntimeFilters() const;
 
-    /// Parses the document and checks its structure: known fields only, unique ids, existing inputs and sets, no
+    /// The plan with the root node `root_id` as a document of its own: the nodes that give rows to the root node as
+    /// inputs or as sets, in the order of this document. The plans of the scalars that these nodes name are not in it.
+    [[nodiscard]] PlanDocument planOf(const String & root_id) const;
+
+    /// Parses the document and checks its structure: known fields only, unique ids, existing inputs, sets and scalars, no
     /// cycles, that each node except `result` is used, and that each runtime filter is made one time and applied.
     /// Expressions are checked later, when the plan is built.
     static PlanDocument parse(const String & json);

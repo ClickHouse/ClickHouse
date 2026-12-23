@@ -58,6 +58,7 @@
 #include <Processors/QueryPlan/WindowStep.h>
 #include <QueryPipeline/SizeLimits.h>
 #include <Storages/StorageDummy.h>
+#include <Storages/StorageSnapshot.h>
 
 #include <Poco/String.h>
 #include <fmt/ranges.h>
@@ -214,6 +215,51 @@ void replaceSetNames(
     for (auto & child : node->getChildren())
         if (child)
             replaceSetNames(child, set_ids, set_storages, context, uses_of_set);
+}
+
+/// Puts a call of `__getScalar` in each place where an expression has the id of a scalar of the node. The function
+/// returns the value that the query has under a name, as it does for the scalar subqueries of a query in SQL.
+void replaceScalarNames(QueryTreeNodePtr & node, const Names & scalar_ids, VectorWithMemoryTracking<size_t> & uses_of_scalar)
+{
+    if (const auto * identifier = node->as<IdentifierNode>())
+    {
+        const size_t position = std::ranges::find(scalar_ids, identifier->getIdentifier().getFullName()) - scalar_ids.begin();
+        if (position == scalar_ids.size())
+            return;
+
+        auto function = std::make_shared<FunctionNode>("__getScalar");
+        function->getArguments().getNodes().push_back(
+            std::make_shared<ConstantNode>(Field(planDocumentScalarName(scalar_ids[position]))));
+        /// A column that is only the value has the id of the scalar as its name, if the expression gives no other.
+        function->setAlias(node->hasAlias() ? node->getAlias() : scalar_ids[position]);
+        node = std::move(function);
+        ++uses_of_scalar[position];
+        return;
+    }
+
+    for (auto & child : node->getChildren())
+        if (child)
+            replaceScalarNames(child, scalar_ids, uses_of_scalar);
+}
+
+/// In the expressions of the node, the id of a scalar is the name of its value. With a column of that name in the
+/// table or in the input of the node, an expression that names the column would get the value.
+void checkScalarsAreNotColumns(const QueryNode & query_node, const PlanDocument::Node & node)
+{
+    auto all_columns = GetColumnsOptions(GetColumnsOptions::All).withSubcolumns();
+    all_columns.withVirtuals(VirtualsKind::All, VirtualsMaterializationPlace::All);
+    for (const auto & table_expression : extractTableExpressions(query_node.getJoinTreeNodeTyped()))
+    {
+        const auto * table = table_expression->as<TableNode>();
+        if (!table)
+            continue;
+
+        for (const auto & scalar_id : node.scalars)
+            if (table->getStorageSnapshot()->tryGetColumn(all_columns, scalar_id))
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "Plan document: the node '{}' names the scalar '{}', and the rows that the node reads have a column with "
+                    "this name. Give another id to the root node of the plan of the scalar", node.id, scalar_id);
+    }
 }
 
 /// A document reads tables only in its `read` nodes. A table, a table function or a subquery as the right side
@@ -1626,6 +1672,7 @@ private:
                 node.id, inputs.size(), replaced);
 
         const auto set_storages = putSetTables(query_tree, node, sets, node_context);
+        putScalarValues(query_tree, node);
 
         QueryPlan plan;
         try
@@ -1633,6 +1680,9 @@ private:
             QueryTreePassManager pass_manager(node_context);
             addQueryTreePasses(pass_manager);
             pass_manager.run(query_tree);
+            if (!node.scalars.empty())
+                for (const auto * query_node : queriesOf(query_tree, node))
+                    checkScalarsAreNotColumns(*query_node, node);
             checkRightSidesOfIn(query_tree, set_storages, node);
             checkAppliedRuntimeFilters(query_tree, node);
 
@@ -1718,6 +1768,26 @@ private:
                     "Plan document: the node '{}' names the set '{}', but its expressions have no `IN {}`",
                     node.id, set_ids[position], set_ids[position]);
         return set_storages;
+    }
+
+    /// In the query of the node, the id of the root node of a scalar's plan is the name of the value of the scalar.
+    static void putScalarValues(const QueryTreeNodePtr & query_tree, const Node & node)
+    {
+        if (node.scalars.empty())
+            return;
+
+        VectorWithMemoryTracking<size_t> uses_of_scalar(node.scalars.size(), 0);
+        for (auto * query_node : queriesOf(query_tree, node))
+            for (auto & part_of_query : query_node->getChildren())
+                /// The name of a table of the query is not a name of a value.
+                if (part_of_query && part_of_query != query_node->getJoinTreeNode())
+                    replaceScalarNames(part_of_query, node.scalars, uses_of_scalar);
+
+        for (size_t position = 0; position < node.scalars.size(); ++position)
+            if (uses_of_scalar[position] == 0)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "Plan document: the node '{}' names the scalar '{}', but its expressions do not use it",
+                    node.id, node.scalars[position]);
     }
 
     static QueryPlan::Node * findReadOfTable(QueryPlan::Node * plan_node, const IStorage & table)
@@ -1942,6 +2012,11 @@ private:
     MapWithMemoryTracking<const QueryPlan::Node *, CommonSubplanReferenceStep *> reference_of_shared_root;
 };
 
+}
+
+String planDocumentScalarName(const String & id)
+{
+    return "__plan_document_scalar_" + id;
 }
 
 ImportedPlanDocument importPlanDocument(const PlanDocument & document, const ContextPtr & context)

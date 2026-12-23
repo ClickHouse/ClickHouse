@@ -1,24 +1,36 @@
 #include <Interpreters/InterpreterRunPlanQuery.h>
 
+#include <Columns/ColumnNullable.h>
 #include <Common/Exception.h>
 #include <Common/typeid_cast.h>
+#include <Core/Block.h>
 #include <Core/Field.h>
 #include <Core/Settings.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
+#include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/InterpreterFactory.h>
 #include <Interpreters/PlanDocument.h>
 #include <Interpreters/PlanDocumentImporter.h>
 #include <Interpreters/PreparedSets.h>
 #include <Parsers/ASTRunPlanQuery.h>
+#include <Processors/Chunk.h>
+#include <Processors/Executors/PullingAsyncPipelineExecutor.h>
 #include <Processors/QueryPlan/BuildQueryPipelineSettings.h>
 #include <Processors/QueryPlan/CreatingSetsStep.h>
+#include <QueryPipeline/QueryPipeline.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
+
+#include <fmt/ranges.h>
 
 namespace DB
 {
 
 namespace ErrorCodes
 {
+    extern const int BAD_ARGUMENTS;
+    extern const int INCORRECT_RESULT_OF_SCALAR_SUBQUERY;
     extern const int LOGICAL_ERROR;
     extern const int SUPPORT_IS_DISABLED;
 }
@@ -143,22 +155,100 @@ void convertPlansOfSets(QueryPlan & plan, const QueryPlanOptimizationSettings & 
     }
 }
 
+QueryPipeline buildPipeline(PlanDocumentQueryPlan & document_plan, const ContextPtr & context)
+{
+    auto & plan = document_plan.plan;
+    plan.setConcurrencyControl(context->getSettingsRef()[Setting::use_concurrency_control]);
+    if (document_plan.optimization_settings.make_distributed_plan)
+        convertPlansOfSets(plan, document_plan.optimization_settings);
+    auto pipeline_builder = plan.buildQueryPipeline(document_plan.optimization_settings, BuildQueryPipelineSettings(context));
+
+    auto pipeline = QueryPipelineBuilder::getPipeline(std::move(*pipeline_builder));
+    pipeline.setQuota(context->getQuota());
+    return pipeline;
 }
 
-InterpreterRunPlanQuery::InterpreterRunPlanQuery(const ASTPtr & query_ptr_, ContextMutablePtr context_)
-    : WithMutableContext(context_)
-    , query_ptr(query_ptr_)
+/// Runs the plan of a scalar and returns its value. The rules are the ones of a scalar subquery of a query in SQL:
+/// one row gives the value, no rows give `NULL`, and the type of the value can have `NULL` when that is possible.
+Block pullScalar(QueryPipeline & pipeline, const String & scalar_id, const ContextPtr & context)
 {
+    /// The query counts the rows that the plan of the scalar reads, and its limits and its cancel stop this plan too.
+    pipeline.setProgressCallback(context->getProgressCallback());
+    pipeline.setProcessListElement(context->getProcessListElement());
+
+    PullingAsyncPipelineExecutor executor(pipeline);
+    const auto & header = executor.getHeader();
+    if (header.columns() != 1)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "Plan document: the plan of the scalar '{}' returns {} columns: {}. It must return one column",
+            scalar_id, header.columns(), fmt::join(header.getNames(), ", "));
+
+    Chunk row;
+    while (row.getNumRows() == 0 && executor.pull(row))
+    {
+    }
+    Chunk next_rows;
+    while (row.getNumRows() == 1 && next_rows.getNumRows() == 0 && executor.pull(next_rows))
+    {
+    }
+    if (row.getNumRows() > 1 || next_rows.getNumRows() != 0)
+        throw Exception(ErrorCodes::INCORRECT_RESULT_OF_SCALAR_SUBQUERY,
+            "Plan document: the plan of the scalar '{}' returned more than one row", scalar_id);
+
+    const bool has_row = row.getNumRows() == 1;
+    auto value = has_row ? materializeBlock(header.cloneWithColumns(row.detachColumns())) : header.cloneEmpty();
+    auto & column = value.getByPosition(0);
+    if (!canContainNull(*column.type) && removeLowCardinality(column.type)->canBeInsideNullable())
+    {
+        column.type = makeNullableOrLowCardinalityNullable(removeSimpleAggregateFunction(column.type));
+        column.column = makeNullableOrLowCardinalityNullable(column.column);
+    }
+    if (!has_row)
+    {
+        if (!canContainNull(*column.type))
+            throw Exception(ErrorCodes::INCORRECT_RESULT_OF_SCALAR_SUBQUERY,
+                "Plan document: the plan of the scalar '{}' returned no rows, and its type {} cannot have `NULL`",
+                scalar_id, column.type->getName());
+
+        auto null_column = column.type->createColumn();
+        null_column->insert(Null());
+        column.column = std::move(null_column);
+    }
+    return value;
 }
 
-PlanDocumentQueryPlan InterpreterRunPlanQuery::buildPlan(const ASTRunPlanQuery & query, const ContextMutablePtr & query_context)
-{
-    if (!query_context->getSettingsRef()[Setting::allow_experimental_query_plan_document])
-        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-            "The `RUN PLAN` query is experimental. Set `allow_experimental_query_plan_document` to use it");
+PlanDocumentQueryPlan buildPlanOf(const PlanDocument & document, const String & root_id, const ContextMutablePtr & query_context);
 
-    const auto document = PlanDocument::parse(query.getPlanDocument());
-    const bool is_distributed = document.hasExchange();
+/// Runs the plan of each scalar that the nodes of `plan` name and gives its value to the query, before these nodes are
+/// planned. The server does the same for the scalar subqueries of a query in SQL while it analyzes the query.
+void evaluateScalars(const PlanDocument & document, const PlanDocument & plan, const ContextMutablePtr & query_context)
+{
+    const auto context_with_values = query_context->getQueryContext();
+    for (const auto & node : plan.nodes)
+    {
+        for (const auto & scalar_id : node.scalars)
+        {
+            const auto name = planDocumentScalarName(scalar_id);
+            /// Not `hasScalar`: a value under this name that the client sent is not the value of the plan.
+            if (context_with_values->hasComputedScalar(name))
+                continue;
+
+            /// The plan of a scalar chooses for itself how it runs: on one node or as a distributed plan.
+            const auto scalar_context = Context::createCopy(query_context);
+            auto scalar_plan = buildPlanOf(document, scalar_id, scalar_context);
+            auto pipeline = buildPipeline(scalar_plan, scalar_context);
+            context_with_values->addScalar(name, pullScalar(pipeline, scalar_id, scalar_context));
+        }
+    }
+}
+
+/// Builds the plan with the root node `root_id`: the plan of the result of the document, or the plan of a scalar.
+PlanDocumentQueryPlan buildPlanOf(const PlanDocument & document, const String & root_id, const ContextMutablePtr & query_context)
+{
+    const auto plan_document = document.planOf(root_id);
+    evaluateScalars(document, plan_document, query_context);
+
+    const bool is_distributed = plan_document.hasExchange();
     setExecutionMode(query_context, is_distributed);
 
     /// A distributed plan sends the settings of the query context to the servers that run its parts. The settings that
@@ -167,7 +257,7 @@ PlanDocumentQueryPlan InterpreterRunPlanQuery::buildPlan(const ASTRunPlanQuery &
     const auto planning_context = Context::createCopy(query_context);
     keepPlanAsWritten(planning_context, is_distributed);
 
-    auto imported = importPlanDocument(document, planning_context);
+    auto imported = importPlanDocument(plan_document, planning_context);
 
     PlanDocumentQueryPlan result{
         .plan = std::move(imported.plan), .optimization_settings = QueryPlanOptimizationSettings(planning_context)};
@@ -188,20 +278,30 @@ PlanDocumentQueryPlan InterpreterRunPlanQuery::buildPlan(const ASTRunPlanQuery &
     return result;
 }
 
+}
+
+InterpreterRunPlanQuery::InterpreterRunPlanQuery(const ASTPtr & query_ptr_, ContextMutablePtr context_)
+    : WithMutableContext(context_)
+    , query_ptr(query_ptr_)
+{
+}
+
+PlanDocumentQueryPlan InterpreterRunPlanQuery::buildPlan(const ASTRunPlanQuery & query, const ContextMutablePtr & query_context)
+{
+    if (!query_context->getSettingsRef()[Setting::allow_experimental_query_plan_document])
+        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+            "The `RUN PLAN` query is experimental. Set `allow_experimental_query_plan_document` to use it");
+
+    const auto document = PlanDocument::parse(query.getPlanDocument());
+    return buildPlanOf(document, document.nodes[document.result].id, query_context);
+}
+
 BlockIO InterpreterRunPlanQuery::execute()
 {
-    const auto context = getContext();
-    document_plan.emplace(buildPlan(query_ptr->as<ASTRunPlanQuery &>(), context));
-
-    auto & plan = document_plan->plan;
-    plan.setConcurrencyControl(context->getSettingsRef()[Setting::use_concurrency_control]);
-    if (document_plan->optimization_settings.make_distributed_plan)
-        convertPlansOfSets(plan, document_plan->optimization_settings);
-    auto pipeline_builder = plan.buildQueryPipeline(document_plan->optimization_settings, BuildQueryPipelineSettings(context));
+    document_plan.emplace(buildPlan(query_ptr->as<ASTRunPlanQuery &>(), getContext()));
 
     BlockIO result;
-    result.pipeline = QueryPipelineBuilder::getPipeline(std::move(*pipeline_builder));
-    result.pipeline.setQuota(context->getQuota());
+    result.pipeline = buildPipeline(*document_plan, getContext());
     return result;
 }
 

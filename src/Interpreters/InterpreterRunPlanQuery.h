@@ -29,7 +29,8 @@ public:
 
     BlockIO execute() override;
 
-    /// Checks the document and builds its plan. Changes the settings of `query_context`: the query runs with the passes
+    /// Checks the document and builds its plan. Before that, it runs the plans of the scalars of the document, so the
+    /// query has their values. Changes the settings of `query_context`: the query runs with the passes
     /// that change the order or the place of the operators turned off, on this server and on the workers of a
     /// distributed plan, which get the settings of the query.
     static PlanDocumentQueryPlan buildPlan(const ASTRunPlanQuery & query, const ContextMutablePtr & query_context);
