@@ -17,6 +17,7 @@
 #include <Core/Settings.h>
 #include <Common/CurrentThread.h>
 #include <Common/ServerOwnedMemory.h>
+#include <Common/SipHash.h>
 #include <Interpreters/Context.h>
 #include <unordered_set>
 
@@ -149,10 +150,11 @@ bool DataTypeFactory::isTypeNameTooDeep(const String & type_name)
         return false;
 
     /// The answer depends only on the name, and values of one type repeat it on every row.
-    thread_local std::unordered_set<String> shallow_type_names;
+    /// Kept by the thread across queries, so it holds hashes of the names, not the names.
+    thread_local std::unordered_set<UInt128> shallow_type_name_hashes;
     static constexpr size_t max_shallow_type_names = 256;
-    static constexpr size_t max_shallow_type_name_size = 1024;
-    if (shallow_type_names.contains(type_name))
+    const UInt128 type_name_hash = sipHash128(type_name.data(), type_name.size());
+    if (shallow_type_name_hashes.contains(type_name_hash))
         return false;
 
     ParserDataType parser;
@@ -170,14 +172,10 @@ bool DataTypeFactory::isTypeNameTooDeep(const String & type_name)
         throw;
     }
 
-    /// Kept by the thread across queries, so only short names are remembered.
-    if (type_name.size() <= max_shallow_type_name_size)
-    {
-        ServerOwnedMemoryScope not_charged_to_the_query;
-        if (shallow_type_names.size() >= max_shallow_type_names)
-            shallow_type_names.clear();
-        shallow_type_names.insert(type_name);
-    }
+    ServerOwnedMemoryScope not_charged_to_the_query;
+    if (shallow_type_name_hashes.size() >= max_shallow_type_names)
+        shallow_type_name_hashes.clear();
+    shallow_type_name_hashes.insert(type_name_hash);
     return false;
 }
 
