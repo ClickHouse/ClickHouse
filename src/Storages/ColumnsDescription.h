@@ -412,7 +412,13 @@ void getDefaultExpressionInfoInto(const ASTColumnDeclaration & col_decl, const D
 /// insert_time_default_columns lists the DEFAULT/MATERIALIZED columns whose stored value is computed
 /// from the expression; their expressions must not reference virtual columns.
 void validateColumnsDefaults(ASTPtr default_expr_list, const NamesAndTypesList & all_columns, ContextPtr context, const NameSet & insert_time_default_columns = {});
-Block validateColumnsDefaultsAndGetSampleBlock(ASTPtr default_expr_list, const NamesAndTypesList & all_columns, ContextPtr context, const NameSet & insert_time_default_columns = {});
+/// check_cycles = false skips the `CYCLIC_ALIASES` check, for stored defaults analysed again: a table may hold a cycle
+/// from before that check, and an unrelated ALTER must not fail on it (`checkNoDefaultCyclesThrough` checks what the ALTER changes).
+Block validateColumnsDefaultsAndGetSampleBlock(ASTPtr default_expr_list, const NamesAndTypesList & all_columns, ContextPtr context, const NameSet & insert_time_default_columns = {}, bool check_cycles = true);
+
+/// Throws `CYCLIC_ALIASES` if the default of one of `columns` depends on itself through the defaults of
+/// `default_expr_list`, each aliased by its column name. Cycles through other columns only are not reported.
+void checkNoDefaultCyclesThrough(ASTPtr default_expr_list, const NamesAndTypesList & all_columns, const NameSet & columns);
 
 /// Whether a PREWHERE contract (`IStorage::supportedPrewhereColumns`, a set of top-level names)
 /// admits `column_name`: directly, or - when `include_subcolumns` is set

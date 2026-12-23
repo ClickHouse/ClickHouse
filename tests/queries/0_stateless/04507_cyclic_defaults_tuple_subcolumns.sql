@@ -54,3 +54,16 @@ INSERT INTO table_with_cyclic_defaults_tuple_subcolumns (`a.x`) VALUES ((7));
 SELECT a, b FROM table_with_cyclic_defaults_tuple_subcolumns;
 
 DROP TABLE table_with_cyclic_defaults_tuple_subcolumns;
+
+-- An ALTER that closes a cycle through the existing defaults is rejected; one that only reads them is not.
+CREATE TABLE table_with_cyclic_defaults_tuple_subcolumns
+(
+    a Tuple(x Int32, y Int32),
+    b Tuple(x Int32, y Int32) DEFAULT (c.x, 2),
+    c Tuple(x Int32, y Int32) DEFAULT (a.x, 2)
+) ENGINE = Memory;
+
+ALTER TABLE table_with_cyclic_defaults_tuple_subcolumns MODIFY COLUMN a Tuple(x Int32, y Int32) DEFAULT (b.x, 2); -- {serverError CYCLIC_ALIASES}
+ALTER TABLE table_with_cyclic_defaults_tuple_subcolumns ADD COLUMN d Int32 DEFAULT b.x;
+
+DROP TABLE table_with_cyclic_defaults_tuple_subcolumns;

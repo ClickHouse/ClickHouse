@@ -134,10 +134,11 @@ void validateCreateQuery(const ASTCreateQuery & query, const VirtualColumnsDescr
     }
 
     /// Validates the whole resulting metadata (also for ordinary ALTERs), so do not enforce the
-    /// virtual-column rule here: a legacy table may already have such a default and an unrelated ALTER
-    /// must not fail on it. New/modified defaults are checked by AlterCommands::validate.
+    /// virtual-column rule or the default cycle check here: a legacy table may already have such a default
+    /// and an unrelated ALTER must not fail on it. New/modified defaults are checked by AlterCommands::validate.
     if (default_expr_info.expr_list)
-        validateColumnsDefaultsAndGetSampleBlock(default_expr_info.expr_list, columns_desc.getAll(), stored_context);
+        validateColumnsDefaultsAndGetSampleBlock(
+            default_expr_info.expr_list, columns_desc.getAll(), stored_context, /* insert_time_default_columns = */ {}, /* check_cycles = */ false);
 
     constexpr bool escape_index_filenames = true; /// We don't care, we are only doing validation and discarding the result
     bool is_implicitly_created = false; /// Same

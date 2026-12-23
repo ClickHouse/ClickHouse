@@ -1544,13 +1544,16 @@ void collectAliasDependenciesFromAST(
  * The additional alias map is required because typed defaults are rewritten into temporary
  * aliases (e.g. `a_tmp_alter...`) before the analyzer runs, so we must consider every alias,
  * not only user-visible column names, to detect cycles that pass through those synthetic nodes.
+ * With `cycle_columns`, only a cycle through one of those columns is reported: a search starts
+ * from each of them and reports only a return to it.
  */
 void detectRecursiveDefaultCycles(
     const ASTPtr & expression_list,
     const NameSet & default_column_names,
-    const NamesAndTypesList & all_columns)
+    const NamesAndTypesList & all_columns,
+    const NameSet * cycle_columns = nullptr)
 {
-    if (!expression_list || default_column_names.empty())
+    if (!expression_list)
         return;
 
     const auto * list_node = expression_list->as<ASTExpressionList>();
@@ -1592,6 +1595,8 @@ void detectRecursiveDefaultCycles(
     Strings dfs_stack;
     dfs_stack.reserve(alias_to_expression.size());
 
+    const String * target = nullptr;
+
     std::function<void(const String &)> dfs = [&](const String & vertex)
     {
         checkStackSize();
@@ -1601,6 +1606,9 @@ void detectRecursiveDefaultCycles(
             return;
         if (color == Color::Gray)
         {
+            if (target && vertex != *target)
+                return;
+
             auto it = std::find(dfs_stack.begin(), dfs_stack.end(), vertex);
             Strings cycle;
             if (it != dfs_stack.end())
@@ -1624,6 +1632,20 @@ void detectRecursiveDefaultCycles(
         dfs_stack.pop_back();
         color = Color::Black;
     };
+
+    if (cycle_columns)
+    {
+        for (const auto & column_name : *cycle_columns)
+        {
+            if (!alias_names.contains(column_name))
+                continue;
+
+            colors.clear();
+            target = &column_name;
+            dfs(column_name);
+        }
+        return;
+    }
 
     for (const auto & column_name : default_column_names)
     {
@@ -1689,7 +1711,7 @@ void assertInsertTimeDefaultsDoNotReferenceVirtuals(
     }
 }
 
-std::optional<Block> validateDefaultsWithAnalyzer(ASTPtr default_expr_list, const NamesAndTypesList & all_columns, ContextPtr context, bool get_sample_block, const NameSet & insert_time_default_columns)
+std::optional<Block> validateDefaultsWithAnalyzer(ASTPtr default_expr_list, const NamesAndTypesList & all_columns, ContextPtr context, bool get_sample_block, const NameSet & insert_time_default_columns, bool check_cycles)
 {
     if (!default_expr_list || default_expr_list->children.empty())
     {
@@ -1720,7 +1742,8 @@ std::optional<Block> validateDefaultsWithAnalyzer(ASTPtr default_expr_list, cons
             default_column_names.insert(alias);
     }
 
-    detectRecursiveDefaultCycles(default_expr_list, default_column_names, all_columns);
+    if (check_cycles)
+        detectRecursiveDefaultCycles(default_expr_list, default_column_names, all_columns);
 
     ColumnsDescription fake_column_descriptions(all_columns);
     auto storage = std::make_shared<StorageDummy>(StorageID{"dummy", "dummy"}, fake_column_descriptions);
@@ -1793,7 +1816,7 @@ std::optional<Block> validateDefaultsWithAnalyzer(ASTPtr default_expr_list, cons
     return result_block;
 }
 
-std::optional<Block> validateColumnsDefaultsAndGetSampleBlockImpl(ASTPtr default_expr_list, const NamesAndTypesList & all_columns, ContextPtr context, bool get_sample_block, const NameSet & insert_time_default_columns)
+std::optional<Block> validateColumnsDefaultsAndGetSampleBlockImpl(ASTPtr default_expr_list, const NamesAndTypesList & all_columns, ContextPtr context, bool get_sample_block, const NameSet & insert_time_default_columns, bool check_cycles = true)
 {
     if (!default_expr_list || default_expr_list->children.empty())
     {
@@ -1808,7 +1831,7 @@ std::optional<Block> validateColumnsDefaultsAndGetSampleBlockImpl(ASTPtr default
 
     try
     {
-        return validateDefaultsWithAnalyzer(default_expr_list, all_columns, context, get_sample_block, insert_time_default_columns);
+        return validateDefaultsWithAnalyzer(default_expr_list, all_columns, context, get_sample_block, insert_time_default_columns, check_cycles);
     }
     catch (Exception & ex)
     {
@@ -1824,11 +1847,16 @@ void validateColumnsDefaults(ASTPtr default_expr_list, const NamesAndTypesList &
     validateColumnsDefaultsAndGetSampleBlockImpl(default_expr_list, all_columns, context, /*get_sample_block=*/false, insert_time_default_columns);
 }
 
-Block validateColumnsDefaultsAndGetSampleBlock(ASTPtr default_expr_list, const NamesAndTypesList & all_columns, ContextPtr context, const NameSet & insert_time_default_columns)
+Block validateColumnsDefaultsAndGetSampleBlock(ASTPtr default_expr_list, const NamesAndTypesList & all_columns, ContextPtr context, const NameSet & insert_time_default_columns, bool check_cycles)
 {
-    auto result = validateColumnsDefaultsAndGetSampleBlockImpl(default_expr_list, all_columns, context, /*get_sample_block=*/true, insert_time_default_columns);
+    auto result = validateColumnsDefaultsAndGetSampleBlockImpl(default_expr_list, all_columns, context, /*get_sample_block=*/true, insert_time_default_columns, check_cycles);
     chassert(result.has_value());
     return std::move(*result);
+}
+
+void checkNoDefaultCyclesThrough(ASTPtr default_expr_list, const NamesAndTypesList & all_columns, const NameSet & columns)
+{
+    detectRecursiveDefaultCycles(default_expr_list, /* default_column_names = */ {}, all_columns, &columns);
 }
 
 bool prewhereSupportedColumnsContain(

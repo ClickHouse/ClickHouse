@@ -2456,6 +2456,8 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
     NameSet insert_time_default_columns;
     /// New `DEFAULT` and `MATERIALIZED` expressions of a `MergeTree` table, also computed in the background for existing parts.
     ASTPtr background_default_expr_list = make_intrusive<ASTExpressionList>();
+    /// Columns whose default the query sets or removes, with the new expression (null when removed)
+    UnorderedMapWithMemoryTracking<String, ASTPtr> new_default_expressions;
     bool defaults_evaluated_at_insert_time = true;
     if (const auto * mv = dynamic_cast<const StorageMaterializedView *>(table.get()))
         defaults_evaluated_at_insert_time = mv->hasInnerTable();
@@ -2884,6 +2886,13 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
         /// Collect default expressions for MODIFY and ADD commands
         if (command.type == AlterCommand::MODIFY_COLUMN || command.type == AlterCommand::ADD_COLUMN)
         {
+            if (command.default_expression)
+                new_default_expressions[column_name] = command.default_expression;
+            else if (command.to_remove == AlterCommand::RemoveProperty::DEFAULT
+                     || command.to_remove == AlterCommand::RemoveProperty::MATERIALIZED
+                     || command.to_remove == AlterCommand::RemoveProperty::ALIAS)
+                new_default_expressions[column_name] = nullptr;
+
             /// A column TTL resets the column to its existing default in merges.
             if (command.ttl && !command.default_expression && all_columns.has(column_name))
             {
@@ -2953,14 +2962,35 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
     if (!is_parameterized_view && all_columns.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot DROP or CLEAR all columns");
 
+    /// A cycle through a default that the query sets is rejected, with the other defaults as they are after the query.
+    /// A cycle through stored defaults only is left alone: a table may hold one from before that check, and the whole
+    /// resulting metadata is analysed again without it (`validateCreateQuery`).
+    if (!new_default_expressions.empty())
+    {
+        auto resulting_defaults = make_intrusive<ASTExpressionList>();
+        NameSet changed_columns;
+        for (const auto & [name, expression] : new_default_expressions)
+        {
+            changed_columns.insert(name);
+            if (expression)
+                resulting_defaults->children.emplace_back(setAlias(expression->clone(), name));
+        }
+        for (const auto & column : all_columns)
+            if (column.default_desc.expression && !new_default_expressions.contains(column.name))
+                resulting_defaults->children.emplace_back(setAlias(column.default_desc.expression->clone(), column.name));
+        checkNoDefaultCyclesThrough(resulting_defaults, all_columns.getAll(), changed_columns);
+    }
+
     validateColumnsDefaultsAndGetSampleBlock(default_expr_list, all_columns.getAll(), context, insert_time_default_columns);
 
     /// The existing defaults were checked against the settings of the query that defined them, so the aggregates in them are
-    /// not checked against the codec settings of this query (`IAggregateFunction::checkAllowedBySettings`).
+    /// not checked against the codec settings of this query (`IAggregateFunction::checkAllowedBySettings`). Nor are they
+    /// checked for cycles: the query does not change them.
     if (!stored_default_expr_list->children.empty())
     {
         auto stored_defaults_context = createContextForStoredDefinition(context);
-        validateColumnsDefaultsAndGetSampleBlock(stored_default_expr_list, all_columns.getAll(), stored_defaults_context, insert_time_default_columns);
+        validateColumnsDefaultsAndGetSampleBlock(
+            stored_default_expr_list, all_columns.getAll(), stored_defaults_context, insert_time_default_columns, /* check_cycles = */ false);
     }
 
     /// A replica replaying the `ALTER` of a Replicated database does not repeat the check.
