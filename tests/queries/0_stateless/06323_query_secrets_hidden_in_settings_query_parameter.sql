@@ -23,6 +23,9 @@ SELECT {missing:UInt64}, encrypt('aes-128-ecb', 'x', {k:String}) SETTINGS param_
 SELECT length(encrypt('aes-128-ecb', {s:String}, '0123456789abcdef')) SETTINGS param_s = 'K06323' FORMAT Null;
 SELECT length(encrypt('aes-128-ecb', {s:String}, '0123456789abcdef')) SETTINGS param_s = 'K\'06323' FORMAT Null;
 
+-- A collection bound to a `String` placeholder, which reads its quotes unescaped.
+SELECT length(encrypt('aes-128-ecb', 'x', {k:String})) SETTINGS param_k = ['K06323''COLL1'] FORMAT Null;
+
 -- A value padded by its type.
 SELECT length(encrypt('aes-128-ecb', {s:FixedString(32)}, '0123456789abcdef')) SETTINGS param_s = 'K06323_FIXED' FORMAT Null;
 

@@ -9,6 +9,8 @@
 #include <Core/Defines.h>
 #include <Core/SettingsSecrets.h>
 #include <IO/Operators.h>
+#include <IO/ReadBufferFromMemory.h>
+#include <IO/ReadHelpers.h>
 #include <IO/WriteBufferFromString.h>
 #include <Parsers/SecretArguments.h>
 #include <Parsers/formatSettingName.h>
@@ -87,6 +89,28 @@ std::optional<String> tryUnescapeQueryParameterString(std::string_view value)
         else
             return std::nullopt;
     }
+    return result;
+}
+
+std::optional<String> tryReadQueryParameterString(std::string_view name, std::string_view value)
+{
+    if (name == REQUEST_BODY_QUERY_PARAMETER)
+        return String(value);
+
+    String result;
+    ReadBufferFromMemory buf(value.data(), value.size());
+    try
+    {
+        /// Only a check: the error must not count in `system.errors`.
+        Exception::SuppressErrorCodesScope suppress_error_codes;
+        readEscapedString(result, buf);
+    }
+    catch (const Exception &)
+    {
+        return std::nullopt;
+    }
+    if (!buf.eof())
+        return std::nullopt;
     return result;
 }
 
@@ -277,9 +301,9 @@ void ASTSetQuery::formatImpl(WriteBuffer & ostr, const FormatSettings & format, 
 
         formatSettingName(QUERY_PARAMETER_NAME_PREFIX + name, ostr);
         /// The binding of a placeholder that the query hides, which is formatted before its settings.
-        /// The query holds the values it binds, so the binding is compared by its decoded value, and by its text
+        /// The query holds the values it binds, so the binding is compared by the value `{name:String}` reads, and by its text
         /// for a value that is not in the escaped format (`_request_body`).
-        const String decoded = tryUnescapeQueryParameterString(value).value_or(value);
+        const String decoded = tryReadQueryParameterString(name, value).value_or(value);
         if (!format.show_secrets && format.hidden_secrets
             && (format.hidden_secrets->hidesBinding(name, decoded) || (decoded != value && format.hidden_secrets->hidesBinding(name, value))))
         {

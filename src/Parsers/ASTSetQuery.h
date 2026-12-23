@@ -24,6 +24,9 @@ String escapeQueryParameterString(std::string_view value);
 /// The inverse of `escapeQueryParameterString`, or `nullopt` if `value` is not the result of it.
 std::optional<String> tryUnescapeQueryParameterString(std::string_view value);
 
+/// The value of query parameter `name` as `{name:String}` reads it, or `nullopt` if that reading fails.
+std::optional<String> tryReadQueryParameterString(std::string_view name, std::string_view value);
+
 /// The SQL text of the value of query parameter `name` in `query_parameters`, which `ParserSetQuery` reads back
 /// as the same value, or `nullopt` if there is none. A limit of 0 is no limit.
 std::optional<String> tryFormatQueryParameterValue(
