@@ -1493,14 +1493,36 @@ bool tryInsertObjectLikeValueIntoTypedColumn(
 /// type: the writer stores `UInt8`, `UInt16` and `UInt32` as the next wider signed primitive (`INT16`,
 /// `INT32`, `INT64`), `UInt64` up to the `Int64` range as `INT64`, and an untyped residual integer may
 /// use the narrowest signed primitive that holds it. When the `Variant` carrier has no arm of the stored
-/// signed type, put the value into an integer arm that holds it: a wider signed arm first, then an
-/// unsigned arm (the one that the writer narrowed from).
+/// signed type, put the value into an integer arm that holds it: first the only arm that the writer
+/// stores as the stored type (`UInt8` for `INT16`), then a wider signed arm, then another unsigned arm.
 std::optional<std::pair<ColumnVariant::Discriminator, ColumnPtr>> tryCastToIntegerVariantArm(
     const DataTypeVariant & variant_type, const DataTypePtr & source_type, const ColumnPtr & source_column)
 {
     const auto source_type_id = source_type->getTypeId();
     if (source_type_id != TypeIndex::Int8 && source_type_id != TypeIndex::Int16 && source_type_id != TypeIndex::Int32 && source_type_id != TypeIndex::Int64)
         return std::nullopt;
+
+    auto try_cast_to_arm = [&](ColumnVariant::Discriminator discr) -> std::optional<std::pair<ColumnVariant::Discriminator, ColumnPtr>>
+    {
+        const auto & arm_type = variant_type.getVariant(discr);
+        auto casted = castColumnAccurateOrNull({source_column, source_type, "__parquet_variant_value"}, arm_type);
+        const auto & nullable_casted = assert_cast<const ColumnNullable &>(*casted);
+        if (nullable_casted.isNullAt(0))
+            return std::nullopt;
+        return std::make_pair(discr, nullable_casted.getNestedColumnPtr());
+    };
+
+    /// The member the value was written from, e.g. `UInt8` of `Variant(UInt8, Int32)` for a stored `INT16`.
+    if (auto member = tryGetVariantMemberOfWrittenType(variant_type, source_type->getName()))
+    {
+        const auto member_type_id = variant_type.getVariant(*member)->getTypeId();
+        if (member_type_id == TypeIndex::UInt8 || member_type_id == TypeIndex::UInt16 || member_type_id == TypeIndex::UInt32
+            || member_type_id == TypeIndex::UInt64)
+        {
+            if (auto arm = try_cast_to_arm(static_cast<ColumnVariant::Discriminator>(*member)))
+                return arm;
+        }
+    }
 
     /// Pairs of an arm type name and its width when it is signed (0 for the unsigned arms).
     static constexpr std::pair<std::string_view, size_t> candidates[] = {
@@ -1517,13 +1539,8 @@ std::optional<std::pair<ColumnVariant::Discriminator, ColumnPtr>> tryCastToInteg
         if (!discr)
             continue;
 
-        const auto & arm_type = variant_type.getVariant(*discr);
-        auto casted = castColumnAccurateOrNull({source_column, source_type, "__parquet_variant_value"}, arm_type);
-        const auto & nullable_casted = assert_cast<const ColumnNullable &>(*casted);
-        if (nullable_casted.isNullAt(0))
-            continue;
-
-        return std::make_pair(*discr, nullable_casted.getNestedColumnPtr());
+        if (auto arm = try_cast_to_arm(*discr))
+            return arm;
     }
 
     return std::nullopt;
@@ -1797,6 +1814,22 @@ void insertVariantValueIntoTypedColumn(
                 insertPrimitivePODIntoColumn(column, value);
             else
                 column.insertFrom(*value.exact_column, value.exact_row_num);
+            return;
+        }
+
+        /// A reconstructed object read into a declared `Tuple` or `Map` path of a requested `JSON` type: there is
+        /// no `CAST` from `JSON`, so parse the value as `JSON` text, the same as `JSON` parsing does for a declared path.
+        if (isObject(value.exact_type) && (typeid_cast<const DataTypeTuple *>(type.get()) || typeid_cast<const DataTypeMap *>(type.get())))
+        {
+            String json;
+            {
+                WriteBufferFromString buffer(json);
+                writeVariantValueAsJSON(value, buffer, format_settings, depth + 1);
+                buffer.finalize();
+            }
+            ReadBufferFromString buffer(json);
+            type->getDefaultSerialization()->deserializeTextJSON(column, buffer, format_settings);
+            assertEOF(buffer);
             return;
         }
 
