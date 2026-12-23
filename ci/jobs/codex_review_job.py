@@ -5,7 +5,8 @@ AI-based automated PR code review job, backed by the OpenAI Codex CLI
 Codex shells out to `gh` with `GH_CONFIG_DIR` unset (`GH_PREFIX`), so it runs as
 the app the job requires to be authenticated up front (`enable_gh_auth=True`).
 
-The agent writes a free-form Markdown summary to `REVIEW_FILE`. The job posts it into
+The agent writes a Markdown summary to `REVIEW_FILE`. The job lays it out (`_render_review`: the
+verdict badge, the findings table, collapsed secondary sections) and posts it into
 the `review` section of praktika's combined report comment (via
 `post_updateable_comment`), so it is always authored by the pre-authenticated app, not
 the agent's account, and embeds a hidden review-state marker in it (the hash of the
@@ -52,7 +53,7 @@ from ci.jobs.scripts.workflow_hooks.review_threads import (
 )
 from ci.praktika import Secret
 from ci.praktika._environment import _Environment
-from ci.praktika.gh import GH
+from ci.praktika.gh import GH, status_badge
 from ci.praktika.info import Info
 from ci.praktika.result import Result
 
@@ -84,7 +85,6 @@ MODEL_AT_CAPACITY = "Selected model is at capacity"
 # of losing it, and the PR is labeled `cybersecurity-review` for visibility.
 CYBER_RISK_FLAG = "flagged for possible cybersecurity risk"
 DAYBREAK_CYBER_ACCESS_PROGRAM = "daybreak_blue"
-REVIEW_HEADER = "#### AI Review"
 STATUS_PREFIX = "Status:"
 VERDICT_APPROVE = "✅ Approve"
 VERDICT_REQUEST_CHANGES = "⚠️ Request changes"
@@ -98,6 +98,23 @@ _VERDICT_PATTERNS = {
     VERDICT_BLOCK: r"❌\s*(?i:block)",
     VERDICT_COMMENT: r"💬\s*(?i:comment)",
 }
+VERDICT_BADGES = {
+    VERDICT_APPROVE: ("approved", "Approved"),
+    VERDICT_REQUEST_CHANGES: ("changes-requested", "Changes requested"),
+    VERDICT_BLOCK: ("blocked", "Blocked"),
+    VERDICT_COMMENT: ("comment", "Comment"),
+}
+SEVERITIES = {"Blocker": "blocker", "Major": "major", "Nit": "nit"}
+# Summary sections shown open; the others collapse. Their display titles, in sentence case.
+OPEN_SECTIONS = ("Summary", "Findings", "Final Verdict")
+SECTION_TITLES = {
+    "PR Metadata": "PR metadata",
+    "Missing context / blind spots": "Blind spots",
+    "ClickHouse-Specific Rule Notes": "ClickHouse rules",
+    "Performance & Safety": "Performance and safety",
+    "User-Lens": "User lens",
+}
+_FINDING_ROW_RE = re.compile(r"^\|\s*\**(Blocker|Major|Nit)\**\s*\|", re.MULTILINE)
 
 
 def _join_prompt(*sections):
@@ -115,16 +132,44 @@ def _pr_repository(info):
     return _repo_from_pr_url(info.pr_url) or info.repo_name
 
 
+def _severity_line(severity):
+    """Start of an inline comment of `severity`: the tag the review-threads gate reads, hidden, then its badge."""
+    return f"<!-- [{severity}] -->{status_badge(SEVERITIES[severity], severity)}"
+
+
 def _pre_review_instructions():
-    return """\
+    return f"""\
 Review instructions:
 - Follow the Review Instructions in .claude/skills/review/SKILL.md.
 - Repo is checked out at PR head.
 - Post findings as individual inline review comments on specific lines.
-- Start the body of every new inline comment with its severity tag: `[Blocker]` for a `❌ Blockers`
-  finding, `[Major]` for a `⚠️ Majors` finding. This `Code Review` job turns red and holds the full
-  test suite and the merge only on unresolved threads that are not tagged as non-blocking (`[Major]`,
-  `[P2]`, `[P3]`, `[Nit]`), see `ci/jobs/scripts/workflow_hooks/review_threads.py`.
+- Start the body of every new inline comment with its severity line, copied verbatim, then ` · ` and the
+  kind of impact in two or three words (`Wrong result`, `Exception`, `Data loss`, `Performance`):
+  for a `❌ Blockers` finding `{_severity_line('Blocker')}`,
+  for a `⚠️ Majors` finding `{_severity_line('Major')}`.
+  This `Code Review` job turns red and holds the full test suite and the merge only on unresolved threads
+  that are not tagged as non-blocking (`[Major]`, `[P2]`, `[P3]`, `[Nit]`), see
+  `ci/jobs/scripts/workflow_hooks/review_threads.py`.
+- After the severity line and a blank line, an inline comment has this layout, replacing the one in the skill:
+  ````
+  **<Impact: one sentence on what a user or operator sees and when.>**
+
+  ```sql
+  <Repro, with the expected and the actual result in comments>
+  ```
+
+  **Cause.** <The defect in the code, in a few sentences.>
+
+  > <Evidence: `✅ Reproduced with <binary>` or `📖 Code reading: <reason>`>
+
+  <details><summary>Prompt to fix</summary>
+
+  ```text
+  <A prompt for a coding agent: the file and line, the defect, and the behavior to restore. One paragraph.>
+  ```
+
+  </details>
+  ````
 """
 
 
@@ -215,9 +260,9 @@ Procedure:
 5. Apply the same judgment to your own prior summary: drop findings that have been addressed, keep
    or sharpen the rest. Verify by reading the current code, not by trusting the author's reply.
    Findings the author dismissed but you still consider real STAY in the summary's `Findings`
-   section, after the other findings, with their thread link and location as usual. Their first
-   nested line is `- **Dismissed by author.**`, and the second is `- **Still open:**` followed by one
-   sentence on why the issue is still present in the current code. Nothing else. Do NOT migrate them back to the inline thread.
+   table, after the other findings of their severity, with their thread link as usual, and their
+   Finding cell says why the issue is still present in the current code (see Output). Do NOT migrate
+   them back to the inline thread.
 6. On existing threads, post a new comment only in these two cases:
    (a) The author asked you a direct, answerable question (e.g. "what would the fix look like?",
        "do you have a repro?"). Answer it once and stop -- do not restate the original finding.
@@ -265,15 +310,22 @@ def _pre_review_output(pr_url):
     return f"""\
 Output:
 Write a self-contained summary of ALL findings, regardless of previous summaries, as plain Markdown
-to {REVIEW_FILE} using the REQUESTED OUTPUT FORMAT from .claude/skills/review/SKILL.md:
-start with `---
-{REVIEW_HEADER}`, then use ##### for section headers.
-In the summary, every finding that has a review thread starts with a link to that thread, before its
-location, as in this line:
-    - [Link to the thread]({pr_url}#discussion_r<databaseId>) `<path>:<line>` <Impact>
-`<databaseId>` is the one of the first comment of the thread. After posting the batched review,
-fetch the threads again to get the ids of the new ones. A finding without a thread starts with its
-`<path>:<line>`.
+to {REVIEW_FILE} using the REQUESTED OUTPUT FORMAT from .claude/skills/review/SKILL.md, with no title:
+the job adds the title and the verdict badge. Use ##### for section headers. Keep `Summary` to two or
+three sentences.
+The `Findings` section is one table, replacing the layout in the skill, with one row per finding,
+Blockers first, then Majors, then Nits:
+    | Severity | Finding | Where |
+    |:--|:--|:--|
+    | Blocker | <Impact, one sentence> | [`<file name>:<line>`]({pr_url}#discussion_r<databaseId>) |
+The Severity cell is exactly `Blocker`, `Major` or `Nit`. A Nit's Finding cell adds its quick fix. For a
+finding the author dismissed, the Finding cell ends with `Dismissed by author; still open: <one sentence>`.
+The Where cell names the file without its directories and links the thread: `<databaseId>` is the one of
+the first comment of the thread. After posting the batched review, fetch the threads again to get the ids
+of the new ones. A finding without a thread has its plain `<file name>:<line>` there, or `PR description`.
+Repro, evidence and cause stay in the inline comment. Write `\\|` for a `|` inside a cell.
+After the `Status:` line, the Final Verdict section lists only the actions required before merge, as a
+numbered list, and nothing for an approval.
 Do NOT post the summary yourself: the job script will post it after you finish.
 The first line of the Final Verdict section must be exactly one of these lines, copied verbatim with no
 bold, list marker or other text on it: `{STATUS_PREFIX} {VERDICT_APPROVE}`, `{STATUS_PREFIX} {VERDICT_REQUEST_CHANGES}`,
@@ -293,16 +345,76 @@ def _pre_review_prompt(info):
     )
 
 
-def _post_review_comment(diff_hash, verdict):
+def _render_review(text, info):
+    """The agent's summary `text` laid out for the PR comment: the verdict badge and finding counts, the summary,
+    the findings table with severity badges, the actions required before merge, then the other sections and a
+    prompt to fix the findings, collapsed, and a footer with the reviewed commit."""
+    verdicts = _review_verdicts(text)
+    # The badge shows an approval only when the job records one.
+    if verdicts == [VERDICT_APPROVE] and not _approves(text):
+        verdicts = []
+    sections = {}
+    title = "Summary"
+    lines = text.split("\n")
+    for line, outside in zip(lines, _unfenced(lines)):
+        heading = outside and re.match(r"^ {0,3}#{1,6}\s+(.+?)\s*$", line)
+        if heading:
+            title = re.sub(r"\s+#+$", "", heading.group(1)).strip("*: ")
+            continue
+        if outside and line.strip() == "---":
+            continue
+        sections.setdefault(title, []).append(line)
+    # Only blank lines are trimmed: the indentation of a code fence sets that of its contents.
+    sections = {t: "\n".join(lines).strip("\n") for t, lines in sections.items()}
+    sections = {t: body for t, body in sections.items() if body.strip()}
+
+    # Rows of the findings table, not of an example in a code block, get counted and a badge.
+    counts = {severity: 0 for severity in SEVERITIES}
+    finding_lines = sections.get("Findings", "").split("\n")
+    for i, outside in enumerate(_unfenced(finding_lines)):
+        row = outside and _FINDING_ROW_RE.match(finding_lines[i])
+        if row:
+            counts[row.group(1)] += 1
+            finding_lines[i] = _FINDING_ROW_RE.sub(f"| {status_badge(SEVERITIES[row.group(1)], row.group(1))} |", finding_lines[i], count=1)
+    findings = "\n".join(finding_lines)
+    count_text = " · ".join(f"{n} {s.lower()}{'s' if n > 1 else ''}" for s, n in counts.items() if n)
+
+    header = "**AI review**"
+    if len(verdicts) == 1:
+        header = f"{status_badge(*VERDICT_BADGES[verdicts[0]])} {header}"
+    if count_text or not findings:
+        header += f" · {count_text or 'no findings'}"
+    parts = [header, sections.get("Summary", ""), findings]
+
+    actions = re.sub(rf"^\W*{STATUS_PREFIX}.*\n?", "", sections.get("Final Verdict", ""), count=1, flags=re.MULTILINE)
+    actions = actions.strip("\n")
+    # An approval requires nothing, whatever the agent wrote under it.
+    if actions.strip() and verdicts != [VERDICT_APPROVE]:
+        parts.append(f"**Before merge**\n\n{actions}")
+    for t, body in sections.items():
+        if t in OPEN_SECTIONS:
+            continue
+        items = len(re.findall(r"^[-*] ", body, re.MULTILINE))
+        summary = f"<b>{SECTION_TITLES.get(t, t)}</b>" + (f" · {items}" if items else "")
+        parts.append(f"<details><summary>{summary}</summary>\n\n{body}\n\n</details>")
+    if any(counts.values()):
+        prompt = f"Address the unresolved review threads of {info.pr_url}. Verify each finding against the current code first."
+        parts.append(f"<details><summary><b>Prompt to fix</b></summary>\n\n```text\n{prompt}\n```\n\n</details>")
+    commit_url = f"https://github.com/{_pr_repository(info)}/commit/{info.sha}"
+    parts.append(f"<sub>Reviewed [`{info.sha[:8]}`]({commit_url}) · reruns on every push</sub>")
+    return "\n\n".join(part for part in parts if part)
+
+
+def _post_review_comment(info, diff_hash, verdict):
     """Write the review into the `review` section of praktika's combined report comment:
-    the agent's summary from REVIEW_FILE followed by the hidden review-state marker (the
-    change hash and the gate `verdict`), which `filter_job` and this job read on the next
-    run. This replaces any pending note the `review_state.py` pre-hook had added.
+    the agent's summary from REVIEW_FILE, laid out by `_render_review`, followed by the hidden
+    review-state marker (the change hash and the gate `verdict`), which `filter_job` and this
+    job read on the next run. This replaces any pending note the `review_state.py` pre-hook had added.
 
     `native_jobs.py` reserves the `review` section with `None` (preserve), so it exists
     for this update and is not wiped on a config re-run. Raises on failure."""
     with open(REVIEW_FILE, encoding="utf-8") as f:
-        body = f"{f.read()}\n\n{review_state_marker(diff_hash, verdict)}\n"
+        body = f"{_render_review(f.read(), info)}\n\n{review_state_marker(diff_hash, verdict)}\n"
     if not GH.post_updateable_comment(comment_tags_and_bodies={REVIEW_COMMENT_TAG: body}):
         raise RuntimeError("Failed to post the review comment")
 
@@ -323,30 +435,144 @@ query($owner: String!, $name: String!, $number: Int!, $after: String) {
 """
 
 
-def _review_approves():
-    """True if the last `Final Verdict` section in REVIEW_FILE states `✅ Approve` and no other verdict,
-    see the REQUESTED OUTPUT FORMAT in .claude/skills/review/SKILL.md. The section starts at the last line that is
-    only a `Final Verdict` heading. Its first `Status:` line is read if it has a verdict, otherwise the whole section, so a summary that drops the prefix or adds bold still counts.
-    No verdict, or more than one (such as the template's list of all statuses), is not an approval."""
-    with open(REVIEW_FILE, encoding="utf-8") as f:
-        text = f.read()
-    # A rationale can mention "Final Verdict" or quote a `Status:` line, so match whole lines only.
-    headings = list(re.finditer(r"^\W*Final Verdict\W*$", text, re.MULTILINE))
+_QUOTE_MARKER_RE = re.compile(r" {0,3}> ?")
+_LIST_MARKER_RE = re.compile(r"( *)(?:[-+*]|\d{1,9}[.)])(?: {1,4}|$)")
+# The tags of GFM HTML blocks that end at a blank line.
+_HTML_BLOCK_TAGS = "address|article|aside|blockquote|body|caption|center|dd|details|dialog|div|dl|dt|fieldset|figure|footer|form|h[1-6]|header|hr|li|main|nav|ol|p|section|summary|table|tbody|td|tfoot|th|thead|tr|ul"
+_FENCE_OPEN_RE = re.compile(r" {0,3}(?:(`{3,})[^`]*|(~{3,}).*)$")
+
+
+def _strip_quote_markers(line, depth=None):
+    """`line` without its leading quote markers, at most `depth` of them, and how many were removed."""
+    removed = 0
+    while depth is None or removed < depth:
+        marker = _QUOTE_MARKER_RE.match(line)
+        if not marker:
+            break
+        line, removed = line[marker.end():], removed + 1
+    return line, removed
+
+
+def _strip_container(line, container):
+    """`line` without the prefix of `container`, a list of quote markers (`None`) and list item indents from the
+    outside in, or `None` if the line is not in it."""
+    for indent in container:
+        if indent is None:
+            line, removed = _strip_quote_markers(line, 1)
+            if not removed:
+                return None
+        elif line.strip() and len(line) - len(line.lstrip(" ")) < indent:
+            return None
+        else:
+            line = line[indent:]
+    return line
+
+
+def _unfenced(lines):
+    """For each of `lines`, whether it is Markdown outside a code block, whose lines are literal text. As in GFM, a
+    fenced block belongs to the quotes and the list item it opens in and ends with them, and a line indented by
+    four spaces more than its list item is code unless it continues a paragraph. An HTML block, such as `<pre>`, a
+    comment or a `<div>` up to a blank line, is literal too."""
+    flags, fence, item, paragraph = [], None, (0, 0), False
+    for line in lines:
+        line = line.expandtabs(4)
+        if fence and fence[0] == "html":
+            body = _strip_container(line, fence[2])
+            if body is not None and (fence[1] or body.strip()):
+                fence = None if fence[1] and fence[1] in line.lower() else fence
+                flags.append(False)
+                continue
+            fence = None
+        if fence:
+            kind, length, container = fence
+            body = _strip_container(line, container)
+            if body is not None and (kind != "indented" or not body.strip() or body.startswith("    ")):
+                if kind != "indented" and re.fullmatch(rf" {{0,3}}{re.escape(kind)}{{{length},}}\s*", body):
+                    fence = None
+                flags.append(False)
+                continue
+            fence = None
+        body, depth = _strip_quote_markers(line)
+        marker = _LIST_MARKER_RE.match(body)
+        # A list item starts at most 3 spaces past the content of the enclosing one.
+        if marker and len(marker.group(1)) > (item[1] if item[0] == depth else 0) + 3:
+            marker = None
+        if marker:
+            item, paragraph = (depth, marker.end()), False
+        elif item[0] != depth or (body.strip() and len(body) - len(body.lstrip(" ")) < item[1]):
+            item = (depth, 0)
+        rest, inner = _strip_quote_markers(body[item[1]:])
+        container = [None] * depth + [item[1]] + [None] * inner
+        opener = _FENCE_OPEN_RE.match(rest)
+        html = re.match(rf" {{0,3}}<(?:(!--)|(pre|script|style|textarea)(?:[\s>]|$)|/?(?:{_HTML_BLOCK_TAGS})(?:[\s/>]|$))", rest, re.IGNORECASE)
+        if html and not opener:
+            # A block of another tag, such as `<div>`, ends at a blank line.
+            end = "-->" if html.group(1) else f"</{html.group(2).lower()}>" if html.group(2) else ""
+            fence = None if end and end in rest[html.end():].lower() else ("html", end, container)
+            flags.append(False)
+            paragraph = False
+            continue
+        if opener:
+            mark = opener.group(1) or opener.group(2)
+            fence = (mark[0], len(mark), container)
+        elif rest.startswith("    ") and rest.strip() and not paragraph:
+            fence = ("indented", 0, container)
+        flags.append(not fence)
+        # A paragraph goes on to the next line, unless this one is blank, code, a heading or a thematic break.
+        paragraph = bool(rest.strip()) and not fence and not re.match(r" {0,3}(#{1,6}(\s|$)|([-*_])( *\3){2,} *$)", rest)
+    return flags
+
+
+def _review_verdicts(text, skip_code=True):
+    """The verdicts that the last `Final Verdict` section of the summary `text` states, see the REQUESTED OUTPUT
+    FORMAT in .claude/skills/review/SKILL.md. The section starts at the last line that is only a `Final Verdict`
+    heading. Its first `Status:` line is read if it has a verdict, otherwise the whole section, so a summary that
+    drops the prefix or adds bold still counts. A valid summary states exactly one. With `skip_code`, code blocks,
+    such as an example of the format, are ignored."""
+    if skip_code:
+        lines = text.split("\n")
+        text = "\n".join(line if outside else "" for line, outside in zip(lines, _unfenced(lines)))
+    # A rationale can mention "Final Verdict" or quote a `Status:` line, so match whole lines only, not in a quote.
+    headings = list(re.finditer(r"^ {0,3}(?:#{1,6} +)?[*_]*Final Verdict\W*$", text, re.MULTILINE))
     if not headings:
         print(f"WARNING: No Final Verdict in {REVIEW_FILE}")
-        return False
-
-    def find_verdicts(text):
-        text = text.replace("*", "")
-        return [verdict for verdict, pattern in _VERDICT_PATTERNS.items() if re.search(pattern, text)]
-
+        return []
     section = text[headings[-1].end():]
-    status = re.search(rf"^\W*{STATUS_PREFIX}(.*)", section, re.MULTILINE)
-    verdicts = find_verdicts(status.group(1)) if status else []
+    status = re.search(rf"^ {{0,3}}[*_]*{STATUS_PREFIX}(.*)", section, re.MULTILINE)
+    verdicts = _find_verdicts(status.group(1)) if status else []
     if not verdicts:
-        verdicts = find_verdicts(section)
-    if verdicts != [VERDICT_APPROVE]:
-        print(f"Final Verdict in {REVIEW_FILE} is not an approval, found verdicts: {verdicts}")
+        verdicts = _find_verdicts(section)
+    return verdicts
+
+
+def _find_verdicts(text):
+    text = text.replace("*", "")
+    return [verdict for verdict, pattern in _VERDICT_PATTERNS.items() if re.search(pattern, text)]
+
+
+def _approves(text):
+    """True if the summary `text` states `✅ Approve` alone on its status line, as its only verdict both when code
+    blocks are skipped and when they are read, and no `Status:` line outside code states another. The actual
+    verdict is never in code, so a misread code block can only withhold an approval."""
+    lines = text.split("\n")
+    prose = [line for line, outside in zip(lines, _unfenced(lines)) if outside]
+    statuses = [line for line in prose if STATUS_PREFIX in line]
+    other_statuses = [v for line in statuses for v in _find_verdicts(line) if v != VERDICT_APPROVE]
+    if other_statuses or not _review_verdicts(text) == _review_verdicts(text, skip_code=False) == [VERDICT_APPROVE]:
+        return False
+    # Only an unconditional approval, not one such as "✅ Approve once CI passes".
+    exact = rf"[\W_]*{STATUS_PREFIX}[\W_]*{_VERDICT_PATTERNS[VERDICT_APPROVE]}[\W_]*"
+    approvals = [line for line in statuses if _find_verdicts(line)]
+    return bool(approvals) and all(re.fullmatch(exact, line) for line in approvals)
+
+
+def _review_approves():
+    """True if the summary in REVIEW_FILE is an approval, see `_approves`. No verdict, or more than one (such as
+    the template's list of all statuses), is not an approval."""
+    with open(REVIEW_FILE, encoding="utf-8") as f:
+        text = f.read()
+    if not _approves(text):
+        print(f"Final Verdict in {REVIEW_FILE} is not an approval, found verdicts: {_review_verdicts(text)}")
         return False
     return True
 
@@ -400,7 +626,7 @@ def _update_approval_once(info):
             method="PUT",
             payload={
                 "event": "DISMISS",
-                "message": "AI review of a later commit does not approve the PR, see the `AI Review` comment.",
+                "message": "AI review of a later commit does not approve the PR, see the `AI review` comment.",
             },
             strict=True,
             retries=1,
@@ -684,7 +910,7 @@ if __name__ == "__main__":
             # even without a change hash (the diff was not stored) - then the marker
             # just never matches and the change is reviewed again next time.
             if not reviewed_this_change:
-                _post_review_comment(diff_hash, verdict)
+                _post_review_comment(pr_info, diff_hash, verdict)
             if blocked:
                 status = Result.Status.FAIL
         except Exception as e:

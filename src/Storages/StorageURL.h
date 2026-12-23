@@ -11,6 +11,7 @@
 #include <Processors/ISource.h>
 #include <Storages/Cache/SchemaCache.h>
 #include <Storages/IStorage.h>
+#include <Storages/RowsToReadTotal.h>
 #include <Storages/StorageConfiguration.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/prepareReadingFromFormat.h>
@@ -134,7 +135,11 @@ protected:
         ASTPtr partition_by = nullptr,
         bool distributed_processing_ = false,
         const RemoteDescriptionCaller & glob_caller_ = tableFunctionURLCaller(),
-        bool check_redirect_access_ = false);
+        bool check_redirect_access_ = false,
+        bool is_replayed_definition_ = false);
+
+    /// A stored definition loads with the format `auto` when its detection fails. Throws for such a table.
+    void checkFormatResolved(const ContextPtr & context) const;
 
     String uri;
     CompressionMethod compression_method;
@@ -259,6 +264,8 @@ public:
         String next();
         size_t size();
         size_t sizeForStreams(size_t requested);
+        /// The number of URLs to read, if it is known before reading.
+        std::optional<size_t> exactSize();
     private:
         class Impl;
         /// shared_ptr to have copy constructor
@@ -288,7 +295,8 @@ public:
         bool need_only_count_ = false,
         bool count_in_one_chunk_ = false,
         StorageID storage_id_ = StorageID::createEmpty(),
-        ReadWriteBufferFromHTTP::RedirectCallback redirect_callback_ = nullptr);
+        ReadWriteBufferFromHTTP::RedirectCallback redirect_callback_ = nullptr,
+        RowsToReadTotalPtr rows_to_read_total_ = nullptr);
 
     ~StorageURLSource() override;
 
@@ -388,6 +396,9 @@ private:
     std::shared_ptr<IInputFormat> input_format;
     std::unique_ptr<QueryPipeline> pipeline;
     std::unique_ptr<PullingPipelineExecutor> reader;
+
+    /// Counts each URL for the total of the progress bar.
+    RowsToReadCounter rows_to_read_counter;
 };
 
 class StorageURLSink final : public SinkToStorage
