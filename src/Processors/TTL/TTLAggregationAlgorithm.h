@@ -32,7 +32,8 @@ private:
     // Calculate aggregates of aggregate_columns into aggregation_result
     void calculateAggregates(const MutableColumns & aggregate_columns, size_t start_pos, size_t length);
 
-    /// Finalize aggregation_result into result_columns. Returns whether it emitted rows.
+    /// Finalize aggregation_result into result_columns, with `deleted_row_of_run` before or after it.
+    /// Returns whether it emitted aggregated rows.
     bool finalizeAggregates(MutableColumns & result_columns);
 
     /// An aggregated row is emitted at the position of its group in the sorted stream, but `SET` may assign
@@ -68,6 +69,10 @@ private:
     std::unique_ptr<Aggregator> aggregator;
     Row current_key_value;
     AggregatedDataVariants aggregation_result;
+    /// The first row removed by a lightweight delete in the current run. Empty if there is none.
+    MutableColumns deleted_row_of_run;
+    /// Whether it was read before the first live row of the run.
+    bool deleted_row_precedes_aggregated_row = false;
     ColumnRawPtrs key_columns;
     Aggregator::AggregateColumns columns_for_aggregator;
     bool no_more_keys = false;

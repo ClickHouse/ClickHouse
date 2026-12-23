@@ -18,6 +18,7 @@ SELECT k, v FROM t_update ORDER BY k, v;
 ALTER TABLE t_update UPDATE ts = '2020-01-01 00:00:00' WHERE 1;
 SELECT k, v FROM t_update ORDER BY k, v;
 SELECT k, (k, id) IN ((1, 2), (1, 3), (2, 1), (2, 3)) FROM t_update ORDER BY k;
+SELECT k, id, v FROM t_update WHERE NOT _row_exists ORDER BY k, id, v SETTINGS apply_deleted_mask = 0;
 
 SELECT '-- MATERIALIZE TTL';
 
@@ -90,6 +91,17 @@ SELECT k, id, v FROM t_set_key ORDER BY k, id;
 ALTER TABLE t_set_key UPDATE ts = ts + 1 WHERE 1;
 SELECT k, id, v FROM t_set_key ORDER BY k, id, v;
 
+DROP TABLE IF EXISTS t_set_key_deleted_first;
+CREATE TABLE t_set_key_deleted_first (k UInt64, id UInt64, ts DateTime, v UInt64)
+ENGINE = MergeTree ORDER BY (k, id)
+TTL ts GROUP BY k SET id = max(v), v = sum(v);
+SYSTEM STOP TTL MERGES t_set_key_deleted_first;
+
+INSERT INTO t_set_key_deleted_first VALUES (1, 10, '2099-01-01 00:00:00', 100), (1, 20, '2099-01-01 00:00:00', 5);
+DELETE FROM t_set_key_deleted_first WHERE id = 10;
+ALTER TABLE t_set_key_deleted_first UPDATE ts = '2020-01-01 00:00:00' WHERE 1;
+SELECT k, id, v FROM t_set_key_deleted_first ORDER BY k, id, v;
+
 SELECT '-- live rows with different nonzero masks';
 
 DROP TABLE IF EXISTS t_mask;
@@ -117,12 +129,65 @@ SYSTEM STOP TTL MERGES t_deleted_key;
 INSERT INTO t_deleted_key VALUES (1, 1, '2099-01-01 00:00:00', 100), (1, 2, '2099-01-01 00:00:00', 5);
 DELETE FROM t_deleted_key WHERE id = 1;
 ALTER TABLE t_deleted_key UPDATE ts = ts + 1 WHERE 1;
-SELECT k, id, v, _row_exists FROM t_deleted_key ORDER BY k, id, v SETTINGS apply_deleted_mask = 0;
+SELECT k, id, ts, v, _row_exists FROM t_deleted_key ORDER BY k, id, v SETTINGS apply_deleted_mask = 0;
+
+SELECT '-- a deleted row with a TTL in the future between live rows';
+
+DROP TABLE IF EXISTS t_future;
+CREATE TABLE t_future (k UInt64, id UInt64, ts DateTime, v UInt64)
+ENGINE = MergeTree ORDER BY (k, id)
+TTL ts GROUP BY k SET v = avg(v);
+SYSTEM STOP TTL MERGES t_future;
+
+INSERT INTO t_future VALUES (1, 1, '2099-01-01 00:00:00', 0), (1, 2, '2099-01-01 00:00:00', 0), (1, 3, '2099-01-01 00:00:00', 1000), (1, 4, '2099-01-01 00:00:00', 30);
+DELETE FROM t_future WHERE id = 3;
+ALTER TABLE t_future UPDATE ts = '2020-01-01 00:00:00' WHERE id != 3;
+SELECT k, v FROM t_future ORDER BY k, v;
+
+DROP TABLE IF EXISTS t_future_materialize;
+CREATE TABLE t_future_materialize (k UInt64, id UInt64, ts DateTime, v UInt64)
+ENGINE = MergeTree ORDER BY (k, id);
+SYSTEM STOP TTL MERGES t_future_materialize;
+
+INSERT INTO t_future_materialize VALUES (1, 1, '2020-01-01 00:00:00', 0), (1, 2, '2020-01-01 00:00:00', 0), (1, 3, '2099-01-01 00:00:00', 1000), (1, 4, '2020-01-01 00:00:00', 30);
+DELETE FROM t_future_materialize WHERE id = 3;
+ALTER TABLE t_future_materialize MODIFY TTL ts GROUP BY k SET v = avg(v) SETTINGS materialize_ttl_after_modify = 0;
+ALTER TABLE t_future_materialize MATERIALIZE TTL;
+SELECT k, v FROM t_future_materialize ORDER BY k, v;
+
+SELECT '-- a SET expression that fails on the deleted rows alone';
+
+DROP TABLE IF EXISTS t_set_expression;
+CREATE TABLE t_set_expression (k UInt64, id UInt64, ts DateTime, v UInt64)
+ENGINE = MergeTree ORDER BY (k, id)
+TTL ts GROUP BY k SET v = intDiv(sum(v), countIf(v > 0)) + count();
+SYSTEM STOP TTL MERGES t_set_expression;
+
+INSERT INTO t_set_expression VALUES (1, 1, '2099-01-01 00:00:00', 4), (1, 2, '2099-01-01 00:00:00', 0), (1, 3, '2099-01-01 00:00:00', 8);
+DELETE FROM t_set_expression WHERE id = 2;
+ALTER TABLE t_set_expression UPDATE ts = '2020-01-01 00:00:00' WHERE 1;
+SELECT k, v FROM t_set_expression ORDER BY k, v;
+
+DROP TABLE IF EXISTS t_set_expression_materialize;
+CREATE TABLE t_set_expression_materialize (k UInt64, id UInt64, ts DateTime, v UInt64)
+ENGINE = MergeTree ORDER BY (k, id);
+SYSTEM STOP TTL MERGES t_set_expression_materialize;
+
+INSERT INTO t_set_expression_materialize VALUES (1, 1, '2020-01-01 00:00:00', 4), (1, 2, '2020-01-01 00:00:00', 0), (1, 3, '2020-01-01 00:00:00', 8);
+DELETE FROM t_set_expression_materialize WHERE id = 2;
+ALTER TABLE t_set_expression_materialize MODIFY TTL ts GROUP BY k SET v = intDiv(sum(v), countIf(v > 0)) + count() SETTINGS materialize_ttl_after_modify = 0;
+ALTER TABLE t_set_expression_materialize MATERIALIZE TTL;
+SELECT k, v FROM t_set_expression_materialize ORDER BY k, v;
 
 DROP TABLE t_update;
 DROP TABLE t_materialize;
 DROP TABLE t_patch;
 DROP TABLE t_projection;
 DROP TABLE t_set_key;
+DROP TABLE t_set_key_deleted_first;
 DROP TABLE t_mask;
 DROP TABLE t_deleted_key;
+DROP TABLE t_future;
+DROP TABLE t_future_materialize;
+DROP TABLE t_set_expression;
+DROP TABLE t_set_expression_materialize;
