@@ -135,7 +135,7 @@ Use either of the following methods to avoid these problems.
 
 ### Disable THP for the ClickHouse process {#disable-thp-for-the-process}
 
-Since version 27.1, the `transparent_huge_pages` setting only affects the process that reads it. Set it to `disabled` in the configuration of every ClickHouse server and every standalone ClickHouse Keeper, then restart them:
+The `transparent_huge_pages` setting is available since version 27.1. It only affects the process that reads it. Set it to `disabled` in the configuration of every ClickHouse server and every standalone ClickHouse Keeper, then restart them:
 
 ```xml
 <clickhouse>

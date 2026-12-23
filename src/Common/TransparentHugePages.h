@@ -22,7 +22,7 @@ enum class TransparentHugePagesMode : uint8_t
 };
 
 /// Apply the mode to the current process and log what was done. Does nothing for `System`.
-/// Throws if `Disabled` is requested and the call fails or the platform is not Linux.
+/// Throws if `Disabled` is requested on Linux and the call fails. On other platforms, logs a warning and does nothing.
 void applyTransparentHugePagesMode(TransparentHugePagesMode mode, Poco::Logger * log);
 
 }
