@@ -44,6 +44,26 @@ FROM (SELECT * FROM t_set_orders WHERE o_id IN (SELECT l_order FROM t_set_lines 
 RIGHT JOIN t_set_lines ON o_id = l_order
 WHERE l_order NOT IN (SELECT l_order FROM t_set_lines GROUP BY l_order HAVING sum(l_qty) > 17);
 
+SELECT '-- the shared set is the second set of the read and the first set of the filter, then the same query';
+RUN PLAN $plan${"version": 1, "result": "a", "nodes": [
+  {"id": "groups", "op": "read", "table": "t_set_orders", "columns": ["o_group"], "filter": "o_id < 3"},
+  {"id": "all_lines", "op": "read", "table": "t_set_lines", "columns": ["l_order", "l_qty"]},
+  {"id": "sums", "op": "aggregate", "input": "all_lines", "keys": ["l_order"], "aggregates": ["sum(l_qty) AS qty"]},
+  {"id": "big", "op": "filter", "input": "sums", "condition": "qty > 17"},
+  {"id": "keys", "op": "project", "input": "big", "columns": ["l_order AS big_order"]},
+  {"id": "l", "op": "read", "table": "t_set_lines", "columns": ["l_order", "l_qty"],
+   "filter": "l_group IN groups OR l_order IN keys", "sets": ["groups", "keys"]},
+  {"id": "f", "op": "filter", "input": "l", "condition": "l_order NOT IN keys", "sets": ["keys"]},
+  {"id": "a", "op": "aggregate", "input": "f", "aggregates": ["count() AS lines", "sum(l_qty) AS qty"]}]}$plan$;
+SELECT count(), sum(l_qty)
+FROM
+(
+    SELECT * FROM t_set_lines
+    WHERE l_group IN (SELECT o_group FROM t_set_orders WHERE o_id < 3)
+        OR l_order IN (SELECT l_order FROM t_set_lines GROUP BY l_order HAVING sum(l_qty) > 17)
+)
+WHERE l_order NOT IN (SELECT l_order FROM t_set_lines GROUP BY l_order HAVING sum(l_qty) > 17);
+
 SELECT '-- the rows of the set are made one time: its plan reads the 5000 lines, and each read reads its table one time';
 -- The set has all groups, so no index can drop a row of a table.
 SET log_comment = '06418_shared_set_made_one_time';

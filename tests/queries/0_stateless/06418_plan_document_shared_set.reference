@@ -4,6 +4,9 @@
 -- a read and a filter name one set, then the same query
 3575	0	9581
 3575	0	9581
+-- the shared set is the second set of the read and the first set of the filter, then the same query
+220	587
+220	587
 -- the rows of the set are made one time: its plan reads the 5000 lines, and each read reads its table one time
 5000	24975000	14995
 11000

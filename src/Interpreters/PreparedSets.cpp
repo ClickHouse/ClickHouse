@@ -321,7 +321,7 @@ void FutureSetFromSubquery::replaceSetAndKey(SetAndKeyPtr set)
 
 void FutureSetFromSubquery::shareSetOf(const FutureSetFromSubquery & owner)
 {
-    replaceSetAndKey(owner.getSetAndKey());
+    set_and_key = owner.getSetAndKey();
     source.reset();
 }
 

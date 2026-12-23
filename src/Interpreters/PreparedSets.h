@@ -217,7 +217,8 @@ public:
     [[nodiscard]] const SetAndKeyPtr & getSetAndKey() const { return set_and_key; }
 
     /// Makes this object use the set of `owner`, which is not built yet and which `owner` fills from its plan. Drops
-    /// the plan of this object: otherwise two plans would fill one set. The `hash` should be identical for both objects.
+    /// the plan of this object: otherwise two plans would fill one set. The two objects can have different hashes:
+    /// the hash depends on the place of the `IN` in its query, and two queries can have an `IN` with the same rows.
     void shareSetOf(const FutureSetFromSubquery & owner);
 
     [[nodiscard]] SetPtr get() const override;
