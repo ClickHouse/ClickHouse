@@ -688,7 +688,8 @@ The following notes cover the implementation of S3 interactions with ClickHouse.
 
 ## Use S3 object storage as a ClickHouse disk {#configuring-s3-for-clickhouse-use}
 
-If you need step-by-step instructions to create buckets and an IAM role, please refer to ["How to create an AWS IAM user and S3 bucket"](/integrations/connectors/data-ingestion/AWS/creating-an-s3-iam-role-and-bucket)
+If you need step-by-step instructions to create buckets and an IAM role, please refer to ["How to create an AWS IAM user and S3 bucket"](/integrations/connectors/data-ingestion/AWS/creating-an-s3-iam-role-and-bucket).
+For the minimum S3 IAM actions required by each ClickHouse feature, see [Required S3 IAM permissions](/integrations/connectors/data-ingestion/AWS/creating-an-s3-iam-role-and-bucket#required-s3-iam-permissions).
 
 ### Configure ClickHouse to use the S3 bucket as a disk {#configure-clickhouse-to-use-the-s3-bucket-as-a-disk}
 The following example is based on a Linux Deb package installed as a service with default ClickHouse directories.
@@ -737,6 +738,10 @@ The configuration shown above is for ClickHouse version 22.8 or higher, if you'r
 
 For more information about using S3:
 Integrations Guide: [S3 Backed MergeTree](#s3-backed-mergetree)
+</Note>
+
+<Note>
+The local `metadata_path` directory (for example, `/var/lib/clickhouse/disks/s3_disk/`) must exist or be creatable and writable by the `clickhouse` user.
 </Note>
 
 3. Update the owner of the file to the `clickhouse` user and group

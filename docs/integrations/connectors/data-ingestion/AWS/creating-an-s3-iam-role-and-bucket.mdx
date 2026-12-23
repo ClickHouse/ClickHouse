@@ -264,33 +264,46 @@ The bucket name must be unique across AWS, not just the organization, or it will
     "Id": "Policy123456",
     "Statement": [
         {
-            "Sid": "abc123",
+            "Sid": "ClickHouseListBucket",
             "Effect": "Allow",
             "Principal": {
                 "AWS": "arn:aws:iam::782985192762:user/docs-s3-user"
             },
-            "Action": "s3:*",
-            "Resource": [
-                "arn:aws:s3:::ch-docs-s3-bucket",
-                "arn:aws:s3:::ch-docs-s3-bucket/*"
-            ]
+            "Action": [
+                "s3:ListBucket"
+            ],
+            "Resource": "arn:aws:s3:::ch-docs-s3-bucket"
+        },
+        {
+            "Sid": "ClickHouseObjectAccess",
+            "Effect": "Allow",
+            "Principal": {
+                "AWS": "arn:aws:iam::782985192762:user/docs-s3-user"
+            },
+            "Action": [
+                "s3:GetObject",
+                "s3:PutObject",
+                "s3:DeleteObject",
+                "s3:AbortMultipartUpload"
+            ],
+            "Resource": "arn:aws:s3:::ch-docs-s3-bucket/*"
         }
     ]
 }
 ```
 
 <Note>
-The policy above makes it possible to perform all actions on the bucket
+The policy above grants the minimum bucket and object permissions required for ClickHouse S3 disks and backups. For a breakdown by ClickHouse feature, see [Required S3 IAM permissions](#required-s3-iam-permissions).
 </Note>
 
 |Parameter | Description | Example Value |
 |----------|-------------|----------------|
 |Version | Version of the policy interpreter, leave as-is | 2012-10-17 |
-|Sid | User-defined policy id | abc123 |
+|Sid | User-defined policy id | `ClickHouseListBucket`, `ClickHouseObjectAccess` |
 |Effect | Whether user requests will be allowed or denied | Allow |
 |Principal | The accounts or user that will be allowed | arn:aws:iam::782985192762:user/docs-s3-user |
-|Action | What operations are allowed on the bucket| s3:*|
-|Resource | Which resources in the bucket will operations be allowed in | "arn:aws:s3:::ch-docs-s3-bucket", "arn:aws:s3:::ch-docs-s3-bucket/*" |
+|Action | What operations are allowed on the bucket and its objects | `s3:ListBucket`, `s3:GetObject`, `s3:PutObject`, `s3:DeleteObject`, `s3:AbortMultipartUpload` |
+|Resource | Which resources in the bucket will operations be allowed in | `"arn:aws:s3:::ch-docs-s3-bucket"`, `"arn:aws:s3:::ch-docs-s3-bucket/*"` |
 
 <Note>
 You should work with your security team to determine the permissions to be used, consider these as a starting point.
@@ -299,3 +312,19 @@ https://docs.aws.amazon.com/AmazonS3/latest/userguide/access-policy-language-ove
 </Note>
 
 13. Save the policy configuration
+
+### Required S3 IAM permissions {#required-s3-iam-permissions}
+
+The table below lists the minimum S3 IAM actions required by each ClickHouse feature:
+
+| ClickHouse feature | Required IAM actions | Resource scope |
+|---|---|---|
+| Reading data (`s3` table function, `S3` table engine — read-only) | `s3:GetObject` | Bucket objects (`/*`) |
+| Reading data with wildcards or prefix listing | `s3:ListBucket` | Bucket |
+| Writing data (`s3` table function, `S3` table engine — write) | `s3:PutObject`, `s3:AbortMultipartUpload` (plus `s3:GetObject` and `s3:ListBucket` if reading or checking existing objects) | Bucket objects (`/*`); bucket for `s3:ListBucket` |
+| S3-backed `MergeTree` disks and `BACKUP` / `RESTORE` | `s3:ListBucket` on the bucket; `s3:GetObject`, `s3:PutObject`, `s3:DeleteObject`, `s3:AbortMultipartUpload` on objects | Bucket and bucket objects (`/*`) |
+| Object tagging (optional — `_tags` virtual column or object tagging on S3 disks) | `s3:GetObjectTagging`, `s3:PutObjectTagging` | Bucket objects (`/*`) |
+
+<Note>
+In AWS S3 IAM policies, `HeadObject` requires `s3:GetObject`, `HeadBucket` requires `s3:ListBucket`, and server-side copies (`CopyObject`, `UploadPartCopy`) require `s3:GetObject` on the source object and `s3:PutObject` on the destination object.
+</Note>
