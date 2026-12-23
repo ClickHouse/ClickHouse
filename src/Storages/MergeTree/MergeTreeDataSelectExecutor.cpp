@@ -4114,7 +4114,7 @@ MarkRanges MergeTreeDataSelectExecutor::mergePartialResultsForDisjunctions(
     const MarkRanges & ranges,
     const KeyCondition & rpn_template_for_eval_result,
     const PartialDisjunctionResult & partial_eval_results,
-    MergeTreeReaderSettings reader_settings,
+    const MergeTreeReaderSettings & reader_settings,
     LoggerPtr log)
 {
     MarkRanges res;
