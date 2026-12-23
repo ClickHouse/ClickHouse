@@ -12,6 +12,7 @@
 #include <Interpreters/CreateQueryUUIDs.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/FunctionNameNormalizer.h>
+#include <Interpreters/RequiredSourceColumnsVisitor.h>
 #include <Parsers/ASTColumnDeclaration.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTFunction.h>
@@ -272,8 +273,7 @@ static void collectCallsAndAliases(const IAST & ast, std::unordered_map<String, 
     {
         ++calls[function->name];
         if (isASTLambdaFunction(*function))
-            for (const auto & argument : function->arguments->children[0]->as<const ASTFunction &>().arguments->children)
-                aliases.insert(argument->getColumnName());
+            aliases.insert_range(RequiredSourceColumnsMatcher::extractNamesFromLambda(*function));
     }
 
     if (auto alias = ast.tryGetAlias(); !alias.empty())
