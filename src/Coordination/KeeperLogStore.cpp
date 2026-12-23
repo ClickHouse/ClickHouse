@@ -191,8 +191,7 @@ nuraft::ptr<nuraft::buffer> KeeperLogStore::pack(uint64_t index, int32_t cnt)
 {
     const uint64_t end = index + cnt;
 
-    /// NuRaft uses the result without a check, so this returns a pack or throws. If a `write_at` made the plan stale,
-    /// try again with a new plan.
+    /// NuRaft uses the result without a check, so this returns a pack or throws.
     while (true)
     {
         LogReadPlan plan;
