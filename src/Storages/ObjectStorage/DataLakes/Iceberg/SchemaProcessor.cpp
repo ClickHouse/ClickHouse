@@ -813,8 +813,9 @@ void collectInitialDefaults(
     }
 }
 
-/// `type_name` is canonical. The geo types are `geometry`, `geometry(<crs>)`, `geography`, `geography(<crs>)`
-/// and `geography(<crs>,<algorithm>)`, with a non-empty `<crs>`.
+/// The geo types are `geometry`, `geometry(<crs>)`, `geography`, `geography(<crs>)` and `geography(<crs>,<algorithm>)`,
+/// with a non-empty `<crs>`. `type_name` has canonical spacing but otherwise the metadata's spelling, so a violation
+/// names the type as written: canonicalizeTypeName would turn `geography(,spherical)` into `geography()`.
 std::optional<String> findGeoTypeViolation(const String & type_name)
 {
     const bool is_geometry = type_name.starts_with(f_geometry);
@@ -877,10 +878,10 @@ std::optional<String> findTypeViolation(
     checkStackSize();
     if (type.type() != typeid(Poco::JSON::Object::Ptr))
     {
-        String kind = type.isString() ? canonicalizeTypeName(type.extract<String>()) : type.toString();
-        if (auto violation = findGeoTypeViolation(kind))
+        const String written = type.isString() ? canonicalizeTypeSpacing(type.extract<String>()) : type.toString();
+        if (auto violation = findGeoTypeViolation(written))
             return fmt::format("field '{}': {}", path, *violation);
-        index[id] = {std::move(kind), required, parent, path};
+        index[id] = {type.isString() ? canonicalizeTypeName(written) : written, required, parent, path};
         return {};
     }
 
@@ -1645,7 +1646,7 @@ DataTypePtr IcebergSchemaProcessor::getSimpleType(const String & type_name_arg, 
     {
         if (!allow_geo_parser)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Using geometry/geography types is not allowed without enabled allow_geo_types_in_iceberg flag");
-        if (auto violation = findGeoTypeViolation(type_name))
+        if (auto violation = findGeoTypeViolation(canonicalizeTypeSpacing(type_name_arg)))
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "{}", *violation);
         return DataTypeFactory::instance().get("Geometry");
     }
