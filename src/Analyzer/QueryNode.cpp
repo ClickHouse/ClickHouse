@@ -10,6 +10,7 @@
 
 #include <Core/NamesAndTypes.h>
 
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/IDataType.h>
 
@@ -63,7 +64,7 @@ ASTPtr groupByKeyToAST(const QueryTreeNodePtr & key, const ConvertToASTOptions &
 
 QueryNode::QueryNode(
     ContextMutablePtr context_, SettingsChanges settings_changes_, std::vector<String> default_settings_, NameToNameVector query_parameters_)
-    : ITableExpressionNode(children_size)
+    : ITableExpressionNode(QueryTreeNodeType::QUERY, children_size)
     , context(std::move(context_))
     , settings_changes(std::move(settings_changes_))
     , default_settings(std::move(default_settings_))
@@ -139,9 +140,9 @@ void QueryNode::removeUnusedProjectionColumns(const std::unordered_set<size_t> &
     }
 }
 
-ColumnNodePtrWithHashSet QueryNode::getCorrelatedColumnsSet() const
+ColumnNodePtrWithLocalHashSet QueryNode::getCorrelatedColumnsSet() const
 {
-    ColumnNodePtrWithHashSet result;
+    ColumnNodePtrWithLocalHashSet result;
 
     const auto & correlated_columns = getCorrelatedColumns().getNodes();
     result.reserve(correlated_columns.size());
@@ -187,7 +188,8 @@ DataTypePtr QueryNode::getResultType() const
             /// In this case, if the subquery returns a non-nullable value, it'll be evaluate to `0` for empty result set.
             /// It will lead to incorrect result, because the condition `ps.ps_availqty > 0` will be true.
             /// To avoid this, we return Null value here and the condition will evaluate to false.
-            return makeNullableOrLowCardinalityNullableSafe(projection_columns[0].type);
+            const auto & type = projection_columns[0].type;
+            return makeNullableOrLowCardinalityNullableSafe(isNullableOrLowCardinalityNullable(type) ? type : removeSimpleAggregateFunction(type));
         }
         else
             /// Reachable from plain SQL: dropping `EXISTS` from `NOT EXISTS (SELECT * FROM t WHERE t.a = o.b)`

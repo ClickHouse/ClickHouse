@@ -24,6 +24,8 @@
 #include <delta_kernel_ffi.hpp>
 #include <fmt/ranges.h>
 
+#include <charconv>
+
 namespace DB::ErrorCodes
 {
     extern const int LOGICAL_ERROR;
@@ -62,18 +64,18 @@ WriteMetadata getWriteMetadata(
     LoggerPtr log)
 {
     DB::ColumnsWithTypeAndName names_and_types{
-        {std::make_shared<DB::DataTypeString>(), "path"},
+        {DB::make_intrusive<DB::DataTypeString>(), "path"},
         /// Partition values are nullable: Delta commits a JSON null for a null-equivalent
         /// partition value (SQL NULL or empty string), distinct from the string "null".
-        {std::make_shared<DB::DataTypeMap>(
-            std::make_shared<DB::DataTypeString>(),
-            std::make_shared<DB::DataTypeNullable>(std::make_shared<DB::DataTypeString>())), "partitionValues"},
-        {std::make_shared<DB::DataTypeInt64>(), "size"},
-        {std::make_shared<DB::DataTypeInt64>(), "modificationTime"},
+        {DB::make_intrusive<DB::DataTypeMap>(
+            DB::make_intrusive<DB::DataTypeString>(),
+            DB::make_intrusive<DB::DataTypeNullable>(DB::make_intrusive<DB::DataTypeString>())), "partitionValues"},
+        {DB::make_intrusive<DB::DataTypeInt64>(), "size"},
+        {DB::make_intrusive<DB::DataTypeInt64>(), "modificationTime"},
         /// The kernel JSON-encodes this struct into `add.stats`, so its field names are the
         /// committed JSON keys and must be the protocol's own.
-        {std::make_shared<DB::DataTypeTuple>(
-                DB::DataTypes{std::make_shared<DB::DataTypeInt64>()}, DB::Names{"numRecords"}), "stats"}
+        {DB::make_intrusive<DB::DataTypeTuple>(
+                DB::DataTypes{DB::make_intrusive<DB::DataTypeInt64>()}, DB::Names{"numRecords"}), "stats"}
     };
 
     DB::MutableColumns columns;
@@ -106,6 +108,26 @@ WriteMetadata getWriteMetadata(
     }
     result.num_rows = files.size();
     return result;
+}
+
+/// The Delta default of `delta.checkpointInterval`.
+constexpr UInt64 default_checkpoint_interval = 10;
+
+/// Called from the kernel, so it must not throw.
+void visitCheckpointInterval(void * context, ::KernelStringSlice key, ::KernelStringSlice value)
+{
+    if (std::string_view(key.ptr, key.len) != "delta.checkpointInterval")
+        return;
+
+    std::string_view text(value.ptr, value.len);
+    if (text.starts_with('+'))
+        text.remove_prefix(1);
+
+    UInt64 interval = 0;
+    const auto [end, ec] = std::from_chars(text.data(), text.data() + text.size(), interval);
+    if (ec == std::errc{} && end == text.data() + text.size() && interval > 0
+        && interval <= static_cast<UInt64>(std::numeric_limits<Int64>::max()))
+        *static_cast<UInt64 *>(context) = interval;
 }
 
 }
@@ -299,6 +321,51 @@ void WriteTransaction::commit(const std::vector<CommitFile> & files)
     auto version = ::committed_transaction_version(&committed_handle);
 
     LOG_TEST(log, "Commit version: {}", version);
+
+    writeCheckpointIfDue(committed_handle, version);
+}
+
+void WriteTransaction::writeCheckpointIfDue(::ExclusiveCommittedTransaction * committed, UInt64 version) const
+{
+    if (version == 0)
+        return;
+
+    try
+    {
+        using KernelSnapshot = DeltaLake::KernelPointerWrapper<::SharedSnapshot, ::free_snapshot>;
+
+        auto post_commit_snapshot = ::committed_transaction_post_commit_snapshot(&committed);
+        if (post_commit_snapshot.tag != decltype(post_commit_snapshot)::Tag::Some)
+            return;
+        KernelSnapshot snapshot(post_commit_snapshot.some._0);
+
+        UInt64 interval = default_checkpoint_interval;
+        ::visit_metadata_configuration(snapshot.get(), &interval, &visitCheckpointInterval);
+        if (version % interval != 0)
+            return;
+
+        /// Checkpointing nests `block_on`, which only the multi-threaded executor can serve.
+        auto * engine_builder = ::builder_with_multithreaded_executor(kernel_helper->createBuilder(), 2, 0);
+        KernelExternEngine checkpoint_engine(DeltaLake::KernelUtils::unwrapResult(::builder_build(engine_builder), "builder_build"));
+
+        auto result = DeltaLake::KernelUtils::unwrapResult(
+            ::checkpoint_snapshot(snapshot.get(), checkpoint_engine.get(), /* spec */ nullptr), "checkpoint_snapshot");
+        const bool written = result.tag == ::FfiCheckpointWriteResult::Tag::FfiCheckpointWriteResultWritten;
+        KernelSnapshot checkpointed_snapshot(written ? result.written._0 : result.already_exists._0);
+
+        LOG_DEBUG(
+            log, "{} the checkpoint at version {} of the Delta Lake table {}",
+            written ? "Wrote" : "Found", version, kernel_helper->getTableLocation());
+    }
+    catch (...)
+    {
+        /// The commit is durable, so this must not throw; `LOG_ERROR` does not, even when an allocation fails.
+        LOG_ERROR(
+            log,
+            "Failed to write the checkpoint at version {} of the Delta Lake table: {}",
+            version,
+            DB::getCurrentExceptionMessage(/* with_stacktrace */ true));
+    }
 }
 
 void WriteTransaction::createTable()

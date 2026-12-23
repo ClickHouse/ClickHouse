@@ -30,9 +30,17 @@ import SystemTableCloud from '/snippets/ja/_system_table_cloud.mdx';
 
 適応型集約のマージにおいて、バケットの最後の単位の変換直後にアリーナのスロットが解放された二段階のバケットの数。スロットは一度に 1 つの単位分のマージ済みステートしか保持しないため、それより前の各単位のステートは、それぞれの変換が完了した時点で解放されます。
 
+### AdaptiveAggregationCombinedRows {#adaptiveaggregationcombinedrows}
+
+適応型集約のスレッドが、ミスした行に対して専用のレコードを一時バッファリングせず、そのキーについてすでに一時バッファリング済みのレコードへ統合した行の数。
+
 ### AdaptiveAggregationCountFirstUnits {#adaptiveaggregationcountfirstunits}
 
 適応型集約のマージ単位のうち、まず各グループの件数をカウントし、件数上位のグループに対してのみ他の集約状態を構築したものの数。これは、集約結果が `ORDER BY count() LIMIT n` に渡され、最終変換で保持されるのがそれらのグループのみであるためです。
+
+### AdaptiveAggregationDirectlyStagedBlocks {#adaptiveaggregationdirectlystagedblocks}
+
+適応型集約のスレッドが、行をルックアップせずに専用のループ内で一時バッファリングしたブロックの数です。これは、スレッドが凍結状態のローカルテーブルへのプローブを停止し、さらにミスした行を各パーティションの末尾のレコードでルックアップすることも停止しており、かつクエリが単一の `Nullable` キーまたは `LowCardinality` キー以外の固定幅キーでグループ化され、集約関数を含まないか、`count` のみを含む場合に発生します。
 
 ### AdaptiveAggregationDrainedRecords {#adaptiveaggregationdrainedrecords}
 
@@ -81,6 +89,10 @@ import SystemTableCloud from '/snippets/ja/_system_table_cloud.mdx';
 ### AdaptiveAggregationStagedRecords {#adaptiveaggregationstagedrecords}
 
 適応型集約がパーティションバッファにステージングした遅延レコード数。
+
+### AdaptiveAggregationTailClosures {#adaptiveaggregationtailclosures}
+
+適応型集約のスレッドが、見つからなかった行をそれぞれのパーティションの末尾のレコードから探すのを打ち切った回数。ルックアップのうち、そのキーのレコードが見つかったものが少なすぎた場合に発生します。
 
 ### AdaptiveAggregationThaws {#adaptiveaggregationthaws}
 
@@ -146,6 +158,10 @@ HTTP接続での接続エラーにより異常とマークされたアドレス�
 
 キーの等しい範囲の最適化が適用されたブロックの数
 
+### AggregationPartitionsMergedByCellIndex {#aggregationpartitionsmergedbycellindex}
+
+単一レベルの集約ハッシュテーブルの並列マージにおいて、パーティションごとに各テーブルのすべてのセルをスキャンするのではなく (`enable_parallel_single_level_merge_by_index` を参照) 、テーブルのセル索引 (`AggregationIndexedTables` を参照) を介して読み取られたハッシュパーティションの数。
+
 ### AggregationPreallocatedElementsInHashTables {#aggregationpreallocatedelementsinhashtables}
 
 集約処理のために、ハッシュテーブルで事前に割り当てられた要素数。
@@ -209,6 +225,18 @@ AI チャットプロバイダが報告する、プロバイダーのキャッ�
 ### AICacheWriteTokens {#aicachewritetokens}
 
 AI チャットプロバイダーが報告する、プロバイダーのキャッシュに書き込まれたプロンプトトークンの数です。AIInputTokens に含まれます。
+
+### AICallResultCacheEvictions {#aicallresultcacheevictions}
+
+AI 呼び出し結果キャッシュが満杯になった、または `ai_call_result_cache_ttl` より古くなったことにより、キャッシュから削除されたレスポンスの数。
+
+### AICallResultCacheHits {#aicallresultcachehits}
+
+AI 呼び出し結果キャッシュから応答した AI 関数リクエストの数。
+
+### AICallResultCacheMisses {#aicallresultcachemisses}
+
+AI 呼び出し結果キャッシュに見つからなかった AI 関数リクエストの数。
 
 ### AIInputTokens {#aiinputtokens}
 
@@ -444,7 +472,7 @@ text&#95;log の非同期キューに送信されたメッセージ (受け付�
 
 ### AutoParallelReplicasNoStatistics {#autoparallelreplicasnostatistics}
 
-自動並列レプリカで統計情報がまだ存在しなかったため、判断を行わずに統計情報の収集を行った回数
+自動並列レプリカで統計情報がまだ存在しなかったため、判断を行わずに統計情報の収集を行った回数。また、直近の収集にステップが参加できなかった、または何も計測されなかったことが原因で、並列レプリカを使用する実行計画が再構築されない場合にも、`AutoParallelReplicasRetryDeferred` とあわせてカウントされます
 
 ### AutoParallelReplicasOptimizationMicroseconds {#autoparallelreplicasoptimizationmicroseconds}
 
@@ -456,11 +484,11 @@ text&#95;log の非同期キューに送信されたメッセージ (受け付�
 
 ### AutoParallelReplicasPlansNotComparable {#autoparallelreplicasplansnotcomparable}
 
-自動並列レプリカが、並列レプリカを使用した実行計画の構築後、または以前の構築時に記憶した境界において、その実行計画をローカルの実行計画と十分に対応付けられず、比較や利用ができなかったためにクエリをスキップした回数です。たとえば、両者の読み取りを対応付けられなかった場合や、レプリカがどの読み取りを分割するかを判別できなかった場合が該当します。どのケースに該当したかは `AutoParallelReplicas` ロガーに出力されます
+自動並列レプリカが、並列レプリカを使用した実行計画の構築後、または以前の構築時に記憶した境界において、その実行計画をローカルの実行計画と十分に対応付けられず、比較や利用ができなかったためにクエリをスキップした回数です。たとえば、両者の読み取りを対応付けられなかった場合や、レプリカがどの読み取りを分割するかを判別できなかった場合が該当します。どのケースに該当したかは `AutoParallelReplicas` ロガーに出力されます。また、こうした直近の構築が原因で実行計画が再構築されない場合にも、`AutoParallelReplicasRetryDeferred` とあわせてカウントされます
 
 ### AutoParallelReplicasPlanWithoutParallelReplicas {#autoparallelreplicasplanwithoutparallelreplicas}
 
-自動並列レプリカが並列レプリカを用いて実行計画を構築したものの、プランナーがその実行計画で並列レプリカを使用しなかったため、クエリをスキップした回数です。たとえば、レプリカあたりの行数が少なすぎる場合や、相関サブクエリが含まれる場合などが該当します。理由は `Planner` ロガーに出力されます
+自動並列レプリカが並列レプリカを用いて実行計画を構築したものの、プランナーがその実行計画で並列レプリカを使用しなかったため、クエリをスキップした回数です。たとえば、レプリカあたりの行数が少なすぎる場合や、相関サブクエリが含まれる場合などが該当します。理由は `Planner` ロガーに出力されます。また、こうした直近の構築が理由で実行計画が再構築されない場合にも、`AutoParallelReplicasRetryDeferred` と併せてカウントされます
 
 ### AutoParallelReplicasRejectedByCostModel {#autoparallelreplicasrejectedbycostmodel}
 
@@ -473,6 +501,10 @@ text&#95;log の非同期キューに送信されたメッセージ (受け付�
 ### AutoParallelReplicasRejectedByThreshold {#autoparallelreplicasrejectedbythreshold}
 
 コストモデルでは並列レプリカが有利と判断されたものの、読み取り量が `automatic_parallel_replicas_min_bytes_per_replica` を下回っていたため、自動並列レプリカが適用されなかった回数
+
+### AutoParallelReplicasRetryDeferred {#autoparallelreplicasretrydeferred}
+
+同じ実行計画に対する並列レプリカ用の実行計画のビルドが直近で判定なしに終わっており、その後これをスキップした実行の回数が `automatic_parallel_replicas_undecided_retry_after_executions` 回に達していないために、自動並列レプリカが並列レプリカを用いた実行計画をビルドしなかった回数です。その直近の結果に対応するイベント (`AutoParallelReplicasPlansNotComparable` など) も併せてカウントされます
 
 ### AutoParallelReplicasSkippedDueToQuery {#autoparallelreplicasskippedduetoquery}
 
@@ -614,6 +646,14 @@ Azure への書き込みリクエストのリダイレクト数。
 
 バックアップ作成中に &#39;.lock&#39; ファイルが読み込まれた回数
 
+### BackupPackDownloadBytes {#backuppackdownloadbytes}
+
+オブジェクトストレージからの復元時に、一時ディスクにダウンロードされた packed バックアップのパックオブジェクトのバイト数
+
+### BackupPackDownloads {#backuppackdownloads}
+
+オブジェクトストレージからの復元時に、一時ディスクへ丸ごとダウンロードされた packed バックアップのパックオブジェクトの数
+
 ### BackupPreparingFileInfosMicroseconds {#backuppreparingfileinfosmicroseconds}
 
 バックアップエントリのファイル情報の準備にかかった時間
@@ -661,6 +701,26 @@ Azure への書き込みリクエストのリダイレクト数。
 ### BackupWriteMetadataMicroseconds {#backupwritemetadatamicroseconds}
 
 バックアップのメタデータを .backup ファイルに書き込むのに要した時間
+
+### BigQueryStorageReadEstimatedBytesScanned {#bigquerystoragereadestimatedbytesscanned}
+
+BigQuery Storage Read API の読み取りセッションがスキャンするデータについて、BigQuery が見積もったサイズです。セッションを最後まで読み取った場合は、このサイズに基づいて課金されます。この値は行を 1 行も読み取る前に確定しており、行の制限条件を満たす行がいくつあるかには左右されません。
+
+### BigQueryStorageReadReceivedBytes {#bigquerystoragereadreceivedbytes}
+
+BigQuery Storage Read API から受信した Arrow レコードバッチのサイズ。
+
+### BigQueryStorageReadSessions {#bigquerystoragereadsessions}
+
+BigQuery Storage Read API で作成された読み取りセッション数。
+
+### BigQueryStorageReadStreamResumptions {#bigquerystoragereadstreamresumptions}
+
+接続の切断後、BigQuery Storage Read API のストリームが、停止した行から再度開かれた回数。
+
+### BigQueryStorageReadStreams {#bigquerystoragereadstreams}
+
+BigQuery Storage Read API の読み取りセッションを BigQuery が分割して生成したストリームの数。
 
 ### BlobCopierThreadLockBlobsErrors {#blobcopierthreadlockblobserrors}
 
@@ -825,6 +885,10 @@ Merge モードでパッチパートを適用するための索引の構築に�
 ### CacheWarmerDataPartsDownloaded {#cachewarmerdatapartsdownloaded}
 
 CacheWarmer が完全に取得したデータパーツ数。
+
+### CacheWarmerDataPartsSkippedSameAvailabilityZone {#cachewarmerdatapartsskippedsameavailabilityzone}
+
+`CacheWarmer` がフェッチしなかったデータパーツの数です。ウォームアップ対象のキャッシュが分散キャッシュのみで、かつそのパーツが現在のアベイラビリティゾーンで生成されたため、分散キャッシュにすでに保持されているケースが該当します。
 
 ### CannotRemoveEphemeralNode {#cannotremoveephemeralnode}
 
@@ -1321,6 +1385,58 @@ disk への接続の作成に費やされた合計時間
 
 ディスクで再利用された接続数
 
+### DiskGCSCopyObject {#diskgcscopyobject}
+
+GCS ディスクに対する GCS API RewriteObject の呼び出し回数。
+
+### DiskGCSDeleteObjects {#diskgcsdeleteobjects}
+
+GCS ディスクに対する GCS API の DeleteObject 呼び出し回数。
+
+### DiskGCSGetObject {#diskgcsgetobject}
+
+GCS ディスクに対する GCS API ReadObject 呼び出しの回数。
+
+### DiskGCSGetObjectMetadata {#diskgcsgetobjectmetadata}
+
+GCS ディスクに対する GCS API の GetObjectMetadata 呼び出し回数。
+
+### DiskGCSGetRequestThrottlerBlocked {#diskgcsgetrequestthrottlerblocked}
+
+スロットラーによってブロックされた、ネイティブ GCS ディスクへの GET リクエスト数。
+
+### DiskGCSGetRequestThrottlerCount {#diskgcsgetrequestthrottlercount}
+
+スロットラーを通過したネイティブ GCS ディスクの GET リクエスト数 (ブロックされたものとされなかったものの両方を含む) 。
+
+### DiskGCSGetRequestThrottlerSleepMicroseconds {#diskgcsgetrequestthrottlersleepmicroseconds}
+
+ネイティブ GCS ディスクの GET リクエストのスロットリングに従うため、クエリがスリープしていた合計時間。
+
+### DiskGCSInsertObject {#diskgcsinsertobject}
+
+GCS ディスクで実行された、GCS API の単一リクエストによるアップロード (InsertObject) の呼び出し回数。
+
+### DiskGCSListObjects {#diskgcslistobjects}
+
+GCS ディスクに対する GCS API の ListObjects 呼び出し回数。
+
+### DiskGCSPutRequestThrottlerBlocked {#diskgcsputrequestthrottlerblocked}
+
+スロットラーによってブロックされた、ネイティブ GCS ディスクへの PUT、POST、PATCH リクエスト (アップロード、コピー) の数。
+
+### DiskGCSPutRequestThrottlerCount {#diskgcsputrequestthrottlercount}
+
+スロットラーを通過したネイティブ GCS ディスクの PUT、POST、PATCH リクエスト (アップロード、コピー) の数。ブロックされたものとブロックされなかったものの両方を含みます。
+
+### DiskGCSPutRequestThrottlerSleepMicroseconds {#diskgcsputrequestthrottlersleepmicroseconds}
+
+ネイティブ GCS ディスクの PUT、POST、PATCH リクエストのスロットリングに準拠するため、クエリがスリープしていた合計時間。
+
+### DiskGCSWriteObject {#diskgcswriteobject}
+
+GCS ディスクに対する GCS API の再開可能なアップロード (WriteObject) の呼び出し回数。
+
 ### DiskObjectStorageWaitBlobRemovalMicroseconds {#diskobjectstoragewaitblobremovalmicroseconds}
 
 メタデータトランザクションのコミット後、保留中のブロブ削除の完了を待機した時間
@@ -1601,6 +1717,10 @@ write syscall の待機に費やされた合計時間です。これには page 
 
 分散キャッシュ の接続イベント。接続プールをバイパスして分散キャッシュに接続しているオープン接続数
 
+### DistrCachePooledConnectionsDroppedOnSlowDown {#distrcachepooledconnectionsdroppedonslowdown}
+
+分散キャッシュのクライアントイベント。接続先のサーバーからこのクライアントにスローダウン (処理速度の抑制) が要求されたために閉じられた、アイドル状態のプールされた接続の数
+
 ### DistrCachePrecomputeRangesMicroseconds {#distrcacheprecomputerangesmicroseconds}
 
 分散キャッシュの読み取りバッファに関するイベント。読み取り範囲の事前計算にかかった時間
@@ -1657,6 +1777,10 @@ Distributed Cache イベント。最終的な受信確認の前に接続が切�
 
 分散キャッシュの読み取りバッファに関するイベント。再試行可能な読み取りエラーが、読み取りリクエストの再試行上限に達しても成功しなかった回数
 
+### DistrCacheReadsSkippedRegistryNotReady {#distrcachereadsskippedregistrynotready}
+
+分散キャッシュのクライアントイベント。分散キャッシュの利用を要求したものの、分散キャッシュのレジストリの準備ができていなかった (例: キャッシュサーバーが1台も登録されていなかった) ため、分散キャッシュを使用せずに作成されたオブジェクトストレージディスクの読み取りバッファの数
+
 ### DistrCacheReadThrottlerBytes {#distrcachereadthrottlerbytes}
 
 &#39;max&#95;distributed&#95;cache&#95;read&#95;bandwidth&#95;for&#95;server&#39; スロットラーを通過したバイト数です。
@@ -1687,7 +1811,7 @@ Distributed Cache イベント。最終的な受信確認の前に接続が切�
 
 ### DistrCacheReceivedSlowDownPackets {#distrcachereceivedslowdownpackets}
 
-分散キャッシュのクライアントイベント。分散キャッシュから受信した SlowDown パケットの総数 (このクライアントの重みに対して開いている接続数が多すぎるため、サーバーが新しい接続を拒否した場合に送信されます)
+分散キャッシュのクライアントイベント。分散キャッシュサーバーから受信した SlowDown パケットの総数。このクライアントの重みに対して開いている接続数が多すぎるため新規接続が拒否された場合、またはこのクライアントのリクエストのうち多数がそのサーバー上で滞留している場合に送信されます
 
 ### DistrCacheReceivedStopPackets {#distrcachereceivedstoppackets}
 
@@ -1781,17 +1905,29 @@ Distributed Cache イベント。最終的な受信確認の前に接続が切�
 
 分散キャッシュサーバーのイベント。ファイルシステムキャッシュからの読み取り中に、分散キャッシュでオブジェクトストレージから読み取られたバイト数
 
+### DistrCacheServerClientDisconnectedMidRequest {#distrcacheserverclientdisconnectedmidrequest}
+
+分散キャッシュサーバーのイベント。リクエストの処理中に接続がストリームの終端に達したため、サーバーが処理を中止した `Read` リクエストの数です。クライアントが接続を閉じた場合や、レジストリが socket をシャットダウンした場合に発生します
+
+### DistrCacheServerClientSlowDownWindowsOpened {#distrcacheserverclientslowdownwindowsopened}
+
+分散キャッシュサーバーのイベント。滞留しているリクエストのスキャンによって、クライアントのスローダウンウィンドウが開かれた回数です。そのクライアントでスタックしている処理中のリクエストが `distributed_cache_slow_down_min_stuck_requests` に達し、かつ `distributed_cache_slow_down_stuck_requests_ratio` の比率に達した場合に開かれます
+
 ### DistrCacheServerCommittedTemporaryFilesLockWaitMicroseconds {#distrcacheservercommittedtemporaryfileslockwaitmicroseconds}
 
 分散キャッシュサーバーのイベント。競合発生時に、コミット済み一時ファイル用ミューテックスの取得待ちに費やされた時間です。
 
 ### DistrCacheServerConnectionRegistryClientLockWaitMicroseconds {#distrcacheserverconnectionregistryclientlockwaitmicroseconds}
 
-分散キャッシュサーバーのイベント。競合発生時に、クライアントごとの connection バケットのミューテックスを待機した時間 (register/unregister/identify/エビクション)
+分散キャッシュサーバーのイベント。競合発生時に、クライアントごとの 接続 バケットのミューテックスを待機した時間 (register/unregister/identify/エビクション、滞留しているリクエストのスキャン、一時データの保持、`system.distributed_cache_server_connections`)
 
 ### DistrCacheServerConnectionRegistryLockWaitMicroseconds {#distrcacheserverconnectionregistrylockwaitmicroseconds}
 
 分散キャッシュサーバーのイベント。競合発生時にグローバルな connection registry の ミューテックス を待機した時間 (identify、setClientWeight、エビクション、および再インデックスやバケット削除が必要な場合の unregister)
+
+### DistrCacheServerConnectionsClosedOnStuckRequest {#distrcacheserverconnectionsclosedonstuckrequest}
+
+分散キャッシュサーバーのイベント。処理中のリクエストが `distributed_cache_stuck_request_no_progress_timeout_ms` 以上にわたって進捗しなかった、または `distributed_cache_max_request_processing_time_ms` を超えて実行されたために、滞留しているリクエストのスキャンによって切断された接続の数
 
 ### DistrCacheServerConnectionsDroppedOverLimit {#distrcacheserverconnectionsdroppedoverlimit}
 
@@ -1829,6 +1965,10 @@ Distributed Cache イベント。最終的な受信確認の前に接続が切�
 
 分散キャッシュサーバーのイベント。クライアントが EndRequest を送信せずに接続を閉じたため (強制終了されたクライアント、socket が書き込み可能でなかったクライアント、または古いクライアント) 、サーバーが EOF を受けて処理を停止したリクエストの数。このサーバー自身による切断 (シャットダウンまたは接続のエビクション) はカウントされません
 
+### DistrCacheServerRequestsEndedOnProcessingTime {#distrcacheserverrequestsendedonprocessingtime}
+
+分散キャッシュサーバーのイベント。サーバーでの処理時間が `distributed_cache_max_request_processing_time_ms` を超えたために終了した処理中のリクエストの数です。終了時には `Error` または `Stop` が返されるか、クライアントにもバックオフを求める場合は `SlowDown` が返されます
+
 ### DistrCacheServerReusedS3CachedClients {#distrcacheserverreuseds3cachedclients}
 
 分散キャッシュ サーバーのイベントです。再利用されたキャッシュ済み S3 クライアント数
@@ -1840,6 +1980,10 @@ Distributed Cache イベント。最終的な受信確認の前に接続が切�
 ### DistrCacheServerSkipped {#distrcacheserverskipped}
 
 分散キャッシュサーバーのイベントです。以前の接続試行が失敗したために、分散キャッシュサーバーがスキップされた回数です。
+
+### DistrCacheServerSlowDownRequests {#distrcacheserverslowdownrequests}
+
+分散キャッシュサーバーのイベント。クライアントのスローダウンウィンドウが開いている間に、SlowDownパケットで終了したリクエストの数。読み取りリクエストまたは書き込みリクエストの開始時のほか、サーバーがリクエストを `distributed_cache_max_request_processing_time_ms` を超えて処理していた場合に発生します。
 
 ### DistrCacheServerStartRequestPackets {#distrcacheserverstartrequestpackets}
 
@@ -1888,6 +2032,10 @@ Distributed Cache イベント。最終的な受信確認の前に接続が切�
 ### DistrCacheSkippedWrites {#distrcacheskippedwrites}
 
 分散キャッシュの書き込みバッファに関するイベント。バックグラウンド書き込みslotに空きがなかった (`distributed_cache_write_pool_size` server settingで設定された上限に達した) 、またはバックグラウンド書き込みを開始できなかったため、ライトスルーcacheへの書き込みをスキップした書き込みバッファの数。データはobject storageには書き込まれます
+
+### DistrCacheSlowedDownServerSkipped {#distrcachesloweddownserverskipped}
+
+分散キャッシュのクライアントイベント。分散キャッシュサーバーからこのクライアントに対して速度を落とすよう要求があったために、そのサーバーがスキップされた回数
 
 ### DistrCacheStaleReconnections {#distrcachestalereconnections}
 
@@ -2097,6 +2245,18 @@ Distributed Cache 接続イベント。分散キャッシュサーバーが、�
 
 分散索引解析で不足し、ローカルで解決されるパーツ数
 
+### DistributedIndexAnalysisOnWorkersAnalyzedParts {#distributedindexanalysisonworkersanalyzedparts}
+
+ステートレスワーカーが索引解析の対象として解析したパーツの数
+
+### DistributedIndexAnalysisOnWorkersParts {#distributedindexanalysisonworkersparts}
+
+索引解析のためにステートレスワーカーへ送信されたパーツの数 (マージコーディネーター側)
+
+### DistributedIndexAnalysisOnWorkersTasks {#distributedindexanalysisonworkerstasks}
+
+索引解析のためにステートレスワーカーへ送信されたタスク数 (マージコーディネーター側で計測)
+
 ### DistributedIndexAnalysisReplicaFallback {#distributedindexanalysisreplicafallback}
 
 いずれかのレプリカで分散索引解析が失敗し、ローカルレプリカにフォールバックした回数
@@ -2297,6 +2457,30 @@ encryption header cache 内に encryption header のバイト列が見つから�
 
 外部メモリ使用時のJOINで、一時ファイルがディスクに書き込まれた回数。
 
+### ExternalLimitByCompressedBytes {#externallimitbycompressedbytes}
+
+LIMIT BY の処理で外部メモリに書き込まれた圧縮バイト数。
+
+### ExternalLimitByMerge {#externallimitbymerge}
+
+外部メモリでの LIMIT BY 処理において、一時ファイルがマージされた回数。
+
+### ExternalLimitByTailKeptRows {#externallimitbytailkeptrows}
+
+外部 LIMIT BY の最終マージ用にメモリ内に保持されている、バッファリングされた行の数。
+
+### ExternalLimitByTailSpilledRows {#externallimitbytailspilledrows}
+
+最終的な外部 LIMIT BY マージの前に、スピル対象として選択されたバッファリングされた行の数。
+
+### ExternalLimitByUncompressedBytes {#externallimitbyuncompressedbytes}
+
+LIMIT BY のために外部メモリへ書き込まれたデータ量 (非圧縮、圧縮前) 。
+
+### ExternalLimitByWritePart {#externallimitbywritepart}
+
+外部メモリを使用した LIMIT BY 処理で、一時ファイルがディスクに書き込まれた回数。
+
 ### ExternalPackedPartWriterCompressedBytes {#externalpackedpartwritercompressedbytes}
 
 書き込み中の packed パーツでバッファリングされたデータが占有するメモリを解放するために、一時ファイルへ書き込まれた圧縮バイト数。
@@ -2309,13 +2493,29 @@ encryption header cache 内に encryption header のバイト列が見つから�
 
 メモリを解放するために、書き込み中の packed データパーツのバッファリングされたデータが一時ファイルへ移動された回数。
 
+### ExternalProcessingCompressedBytesFallbackFromCache {#externalprocessingcompressedbytesfallbackfromcache}
+
+ファイルシステムキャッシュに空き容量がなかったために、外部処理によって `tmp_policy` のボリュームへ書き込まれた圧縮バイト数
+
 ### ExternalProcessingCompressedBytesTotal {#externalprocessingcompressedbytestotal}
 
 外部処理 (ソート／集計／JOIN) によって書き込まれた圧縮バイト数
 
+### ExternalProcessingFilesFallbackFromCache {#externalprocessingfilesfallbackfromcache}
+
+外部処理で使用されたファイルのうち、ファイルシステムキャッシュの空き容量が不足したため、残りの部分を `tmp_policy` のボリュームに書き込んだファイルの数
+
 ### ExternalProcessingFilesTotal {#externalprocessingfilestotal}
 
 外部処理 (ソート／集約／結合) で使用されるファイルの数
+
+### ExternalProcessingIntermediateMerge {#externalprocessingintermediatemerge}
+
+外部ソート、外部 DISTINCT および LIMIT BY、ならびに部分マージ JOIN で実行された中間マージの回数です。中間マージとは、残っているファイル数が最終マージで扱える上限 (`max_external_merge_fan_in` または `join_on_disk_max_files_to_merge`) を超えている場合に、複数の一時ファイルを 1 つの新しい一時ファイルにまとめる処理です。最終マージは回数に含まれません。
+
+### ExternalProcessingIntermediateMergeInputs {#externalprocessingintermediatemergeinputs}
+
+中間マージで読み取られた一時ファイルの総数です。すべての中間マージについて合算されます。ある中間マージで生成されたファイルを後続の中間マージが読み取った場合、そのファイルは再度カウントされます。この値から ExternalProcessingIntermediateMerge を差し引くと、中間マージによって削減されたファイル数が求められます。
 
 ### ExternalProcessingUncompressedBytesTotal {#externalprocessinguncompressedbytestotal}
 
@@ -2431,7 +2631,7 @@ Fetch executor で完了を待機するのに費やした時間。
 
 ### FiberStackAllocBytes {#fiberstackallocbytes}
 
-ガードページを含む、ファイバースタックに割り当てられているバイト数 (ガードページは debug および sanitizer ビルドでのみ使用されます) 。
+ガードページを含む、ファイバースタックに割り当てられているバイト数。
 
 ### FiberStackAllocNanoseconds {#fiberstackallocnanoseconds}
 
@@ -2515,7 +2715,7 @@ DOWNLOADING 状態のファイルセグメントの待機が、待機中のオ�
 
 ### FilesystemCacheBackgroundRemovedInvalidatedEntries {#filesystemcachebackgroundremovedinvalidatedentries}
 
-バックグラウンドクリーンアップスレッドがパージした、無効化済み (遅延削除された) 優先度キューのエントリ数
+バックグラウンドメンテナンスタスクが完全に削除した、無効化済み (遅延削除された) 優先度付きキューのエントリ数
 
 ### FilesystemCacheCheckCorrectness {#filesystemcachecheckcorrectness}
 
@@ -2545,6 +2745,14 @@ SLRUキャッシュポリシーにおいて、保護キューから試用キュ�
 
 ファイルシステムキャッシュから追い出されたファイルセグメント数
 
+### FilesystemCacheEvictedNoHitBytes {#filesystemcacheevictednohitbytes}
+
+キャッシュされた後または読み込まれた後に、キャッシュから一度も提供されなかったファイルセグメントのうち、ファイルシステムキャッシュから追い出されたバイト数。起動時に読み込まれたファイルセグメントは、最初のキャッシュヒットが発生するまで未提供として扱われます。`efficiency_window_sec` &gt; 0 である必要があります。
+
+### FilesystemCacheEvictionCollectCandidatesMicroseconds {#filesystemcacheevictioncollectcandidatesmicroseconds}
+
+優先度 の読み取りロックを保持したまま、ファイルシステムキャッシュのエビクション候補の収集に費やした時間
+
 ### FilesystemCacheEvictionReusedIterator {#filesystemcacheevictionreusediterator}
 
 ファイルシステムキャッシュイテレータの再利用回数
@@ -2556,6 +2764,10 @@ SLRUキャッシュポリシーにおいて、保護キューから試用キュ�
 ### FilesystemCacheEvictionSkippedFileSegments {#filesystemcacheevictionskippedfilesegments}
 
 解放できない状態にあるため、エビクションがスキップされたファイルセグメント数
+
+### FilesystemCacheEvictionSkippedLockedKeyFileSegments {#filesystemcacheevictionskippedlockedkeyfilesegments}
+
+cacheキーが別のスレッドによってロックされていたため、エビクション時にスキップされたファイルセグメントの数
 
 ### FilesystemCacheEvictionSkippedMovingFileSegments {#filesystemcacheevictionskippedmovingfilesegments}
 
@@ -2585,13 +2797,37 @@ moving状態のため、エビクションをスキップしたファイルセ�
 
 キャッシュロックの競合が激しかったため、領域の予約がスキップされた回数
 
+### FilesystemCacheFreeSpaceKeepingThreadCollectedBatches {#filesystemcachefreespacekeepingthreadcollectedbatches}
+
+バックグラウンドの空き容量維持ジョブがエビクションスレッドに引き渡したファイルセグメントのバッチ数
+
 ### FilesystemCacheFreeSpaceKeepingThreadErrors {#filesystemcachefreespacekeepingthreaderrors}
 
 バックグラウンドで空き領域を維持するジョブ (収集、削除、またはファイナライズ) で捕捉された例外の数
 
+### FilesystemCacheFreeSpaceKeepingThreadFailedFileSegments {#filesystemcachefreespacekeepingthreadfailedfilesegments}
+
+バックグラウンドエビクションスレッドが削除に失敗したファイルセグメントの数
+
+### FilesystemCacheFreeSpaceKeepingThreadNoCandidates {#filesystemcachefreespacekeepingthreadnocandidates}
+
+キャッシュ使用量が空き容量の目標を満たす水準を超えていたにもかかわらず、追い出せるファイルセグメントがなかったため、バックグラウンドの空き容量維持ジョブが停止した回数
+
+### FilesystemCacheFreeSpaceKeepingThreadNothingToEvict {#filesystemcachefreespacekeepingthreadnothingtoevict}
+
+バックグラウンドの空き容量維持ジョブが、キャッシュの空き容量が目標値を満たしており、追い出す対象がないと判断した回数
+
+### FilesystemCacheFreeSpaceKeepingThreadQueuePushTimeouts {#filesystemcachefreespacekeepingthreadqueuepushtimeouts}
+
+収集済みのバッチをエビクションスレッドが時間内に受け取らなかったため、バックグラウンドの空き容量維持ジョブが停止した回数
+
 ### FilesystemCacheFreeSpaceKeepingThreadRun {#filesystemcachefreespacekeepingthreadrun}
 
 バックグラウンドスレッドが空き領域を維持するジョブを実行した回数
+
+### FilesystemCacheFreeSpaceKeepingThreadStateLockTimeouts {#filesystemcachefreespacekeepingthreadstatelocktimeouts}
+
+バックグラウンドの空き容量維持ジョブが、`keep_free_space_state_lock_timeout_ms` 以内にキャッシュのstate lockを取得できず、処理を中断した回数
 
 ### FilesystemCacheFreeSpaceKeepingThreadWorkMilliseconds {#filesystemcachefreespacekeepingthreadworkmilliseconds}
 
@@ -2633,6 +2869,10 @@ cacheキーのロック時間
 
 ファイルシステムキャッシュの共有始点プールをロックしていた時間
 
+### FilesystemCacheMaintenanceTaskWakeUps {#filesystemcachemaintenancetaskwakeups}
+
+無効化済みの優先度付きキューのエントリが十分に蓄積されたため、または無効化済みエントリのクリーンアップやアイドル状態のClientのエビクションに関する設定が変更されたために、ファイルシステムキャッシュのバックグラウンドメンテナンスタスクがスケジュールより前倒しで開始された回数
+
 ### FilesystemCacheOvercommitCandidatesIterationSteps {#filesystemcacheovercommitcandidatesiterationsteps}
 
 予約の不足分を補うために、overcommit のエビクション ループが最初のパスを超えて実行した外側反復の回数
@@ -2649,6 +2889,10 @@ cacheキーのロック時間
 
 SLRU キャッシュポリシーにおいて、試用キューから保護キューへ昇格 (移動) されたファイルセグメントの数。
 
+### FilesystemCacheRemoveFileMicroseconds {#filesystemcacheremovefilemicroseconds}
+
+ファイルシステムキャッシュのファイルセグメントに対応するファイルを、ファイルシステムから削除するのに要した時間
+
 ### FilesystemCacheReserveAheadRetries {#filesystemcachereserveaheadretries}
 
 先行予約 (reserve-ahead) を伴うファイルシステムキャッシュの予約が収まりきらず、要求されたサイズちょうどで再試行された回数
@@ -2660,6 +2904,10 @@ SLRU キャッシュポリシーにおいて、試用キューから保護キュ
 ### FilesystemCacheReserveMicroseconds {#filesystemcachereservemicroseconds}
 
 ファイルシステムキャッシュ領域の予約時間
+
+### FilesystemCacheSkippedBusyPriorityLock {#filesystemcacheskippedbusyprioritylock}
+
+書き込み側が優先度ロックを保持していた、または取得待ちだったためにスキップされた、SLRU ファイルシステムキャッシュの昇格に伴うダウングレード走査の回数
 
 ### FilesystemCacheStateLockMicroseconds {#filesystemcachestatelockmicroseconds}
 
@@ -2705,6 +2953,58 @@ SQL の通常の関数呼び出し回数 (SQL 関数はブロック単位で呼�
 
 vertical merge のためのカラム収集に費やされた合計時間
 
+### GCSCopyObject {#gcscopyobject}
+
+GCS API の RewriteObject 呼び出しの回数。
+
+### GCSDeleteObjects {#gcsdeleteobjects}
+
+GCS API の DeleteObject 呼び出し回数。
+
+### GCSGetObject {#gcsgetobject}
+
+GCS API の ReadObject 呼び出し回数 (ネイティブ google-cloud-cpp バックエンド) 。
+
+### GCSGetObjectMetadata {#gcsgetobjectmetadata}
+
+GCS API の GetObjectMetadata の呼び出し回数。
+
+### GCSGetRequestThrottlerBlocked {#gcsgetrequestthrottlerblocked}
+
+スロットラーによってブロックされたネイティブ GCS GET リクエストの数。
+
+### GCSGetRequestThrottlerCount {#gcsgetrequestthrottlercount}
+
+スロットラーを通過したネイティブ GCS GET リクエストの数 (ブロックされたものとされなかったものの両方を含む) 。
+
+### GCSGetRequestThrottlerSleepMicroseconds {#gcsgetrequestthrottlersleepmicroseconds}
+
+ネイティブ GCS GET リクエストのスロットリングに準拠するため、クエリがスリープしていた合計時間。
+
+### GCSInsertObject {#gcsinsertobject}
+
+サイズが `max_single_part_upload_size` 以下のオブジェクトに使用される、GCS API の単一リクエストによるアップロード (InsertObject) の呼び出し回数。
+
+### GCSListObjects {#gcslistobjects}
+
+GCS API の ListObjects 呼び出し回数。
+
+### GCSPutRequestThrottlerBlocked {#gcsputrequestthrottlerblocked}
+
+スロットラーによってブロックされた、GCS へのネイティブな PUT、POST、PATCH リクエスト (アップロード、コピー) の数。
+
+### GCSPutRequestThrottlerCount {#gcsputrequestthrottlercount}
+
+スロットラーを通過したネイティブ GCS の PUT、POST、PATCH リクエスト (アップロード、コピー) の数 (ブロックされたものとされなかったものの両方を含む) 。
+
+### GCSPutRequestThrottlerSleepMicroseconds {#gcsputrequestthrottlersleepmicroseconds}
+
+ネイティブ GCS の PUT、POST、PATCH リクエストのスロットリングに従うため、クエリがスリープしていた合計時間。
+
+### GCSWriteObject {#gcswriteobject}
+
+GCS API の再開可能なアップロード (WriteObject) の呼び出し回数。
+
 ### GlobalMemoryLimitExceeded {#globalmemorylimitexceeded}
 
 グローバルメモリ制限を超えた回数。
@@ -2733,6 +3033,30 @@ vertical merge のためのカラム収集に費やされた合計時間
 
 新しいスレッドの起動待機に費やした合計時間。
 
+### GPUAggregationBatches {#gpuaggregationbatches}
+
+実験的な GPU 集約によって GPU に送信された行のバッチ数です。1 つのバッチは、1 回の転送と 1 回のリダクションまたはグループ化に相当します。
+
+### GPUAggregationMicroseconds {#gpuaggregationmicroseconds}
+
+行のバッチを GPU に転送し、GPU 上で集約する処理に要した合計時間。
+
+### GPUAggregationRows {#gpuaggregationrows}
+
+実験的な GPU 集約により GPU 上で集計された行数。
+
+### GranulesDroppedByPartitionKey {#granulesdroppedbypartitionkey}
+
+索引解析時に、パーティションキーとその min-max 索引によって MergeTreeテーブルの読み取り対象から除外されたマーク (インデックスグラニュール) の数。
+
+### GranulesDroppedByPrimaryKey {#granulesdroppedbyprimarykey}
+
+索引解析時に主キーによってMergeTreeテーブルの読み取り対象から除外されたマーク (インデックスグラニュール) の数。
+
+### GranulesDroppedBySkipIndexes {#granulesdroppedbyskipindexes}
+
+索引解析の段階で、データスキッピングインデックスによってMergeTreeテーブルの読み取り対象から除外されたマーク (インデックスグラニュール) の数です。データ読み取り時に適用される索引 (`use_skip_indexes_on_data_read`) はカウントされません。
+
 ### GranulesReadByPrewhereReaders {#granulesreadbyprewherereaders}
 
 PREWHERE リーダーが読み取ったグラニュールの数 (PREWHERE が評価されたグラニュール) 。1 つのグラニュールが複数の読み取りブロックに分割されている場合でも、各グラニュールは 1 回としてカウントされます。
@@ -2747,11 +3071,11 @@ PREWHERE によって完全に除外されたグラニュールの数です。�
 
 ### HashJoinBuiltWithParallelLayout {#hashjoinbuiltwithparallellayout}
 
-複数のパーツに分割して構築された、ハッシュ結合用のハッシュテーブルの数です。最大 `max_threads` 個のスレッドが各パーツに同時にデータを格納します。`max_threads = 1` の場合は、1 つのスレッドがすべてのパーツを処理します。どのハッシュ結合をこの方式で構築するかは、`parallel_hash_join_threshold` 設定によって決まります。
+複数のパーツに分割して構築された、ハッシュ結合用のハッシュテーブルの数です。最大 `max_threads` 個のスレッドが各パーツに同時にデータを格納します。`max_threads = 1` の場合は、1 つのスレッドがすべてのパーツを処理します。どのハッシュ結合をこの方式で構築するかは、`parallel_hash_join_threshold` 設定によって決まります。Grace Hash Join では、このレイアウトで構築するバケットごとに 1 ずつ加算されます。
 
 ### HashJoinBuiltWithSerialLayout {#hashjoinbuiltwithseriallayout}
 
-ハッシュ結合のために、単一のパーツとして 1 回ずつ挿入しながら構築されたハッシュテーブルの数です。ハッシュテーブルは 1 つにつき 1 回カウントされるため、Grace Hash Join では、メモリに読み込むバケットごとに 1 ずつ加算されます。HashJoinBuiltWithParallelLayout も参照してください。
+ハッシュ結合のために、単一のパーツとして 1 回ずつ挿入しながら構築されたハッシュテーブルの数です。ハッシュテーブルは 1 つにつき 1 回カウントされるため、Grace Hash Join では、このレイアウトで構築するバケットごとに 1 ずつ加算されます。HashJoinBuiltWithParallelLayout も参照してください。
 
 ### HashJoinPreallocatedElementsInHashTables {#hashjoinpreallocatedelementsinhashtables}
 
@@ -2819,11 +3143,11 @@ PREWHERE によって完全に除外されたグラニュールの数です。�
 
 ### IcebergCompactionCleanupDeferredByReaders {#icebergcompactioncleanupdeferredbyreaders}
 
-Iceberg のコンパクションによって不要になったデータファイルの削除が、当該レプリカまたは他のレプリカ上のクエリがそれらのファイルを参照するスナップショットをまだ読み取っていたために延期された回数。
+当該レプリカまたは他のレプリカ上のクエリがまだ読み取っていたために、Icebergテーブルのクリーンアップで削除されず、次回の実行まで保持された古いスナップショットの数。
 
-### IcebergCompactionCleanupDeferredBySnapshotLifetime {#icebergcompactioncleanupdeferredbysnapshotlifetime}
+### IcebergCompactionRejectedByMemoryLimit {#icebergcompactionrejectedbymemorylimit}
 
-Iceberg のコンパクションによって置き換えられたデータファイルの削除が、コンパクション自体またはそれによって置き換えられたスナップショットの経過時間が `iceberg_outdated_snapshot_lifetime_seconds` 未満であったために延期された回数。
+バックグラウンドタスクのメモリ使用量が `merges_mutations_memory_usage_soft_limit` を超えていたため、マージを1件も開始できなかった Iceberg テーブルのバックグラウンドコンパクションのラウンド数。
 
 ### IcebergGetTableStateMicroseconds {#iceberggettablestatemicroseconds}
 
@@ -2893,6 +3217,10 @@ Iceberg の `metadata.json` がパースされた回数です。パースはア�
 
 ストレージから読み取られた Iceberg の `metadata.json` ファイルの数 (Iceberg メタデータキャッシュから取得されたものは含まない) 。
 
+### IcebergMetadataJSONSchemaRegistrations {#icebergmetadatajsonschemaregistrations}
+
+Iceberg の `metadata.json` に含まれるすべてのスキーマとスナップショットが、テーブルのスキーマプロセッサーに登録された回数。
+
 ### IcebergMetadataJSONValidations {#icebergmetadatajsonvalidations}
 
 Iceberg の `metadata.json` に対して、Iceberg 仕様で必須とされるフィールドの検証が行われた回数です。Iceberg メタデータキャッシュから提供されたファイルの検証は 1 回のみ行われます。
@@ -2916,6 +3244,10 @@ Iceberg で MinMax 索引によりスキップされたファイル数
 ### IcebergMinMaxNonPrunedDeleteFiles {#icebergminmaxnonpruneddeletefiles}
 
 パーティション化とシーケンス番号により適切と判断されたペアのうち、minmax 分析で受け入れられたデータファイルと position delete file のペアの総数。
+
+### IcebergMinMaxOptimizationApplied {#icebergminmaxoptimizationapplied}
+
+Icebergテーブルに対する `min`、`max`、`count` の集約関数を、データファイルを読み取らずにマニフェストファイル内のカラム STATISTICS から算出した回数
 
 ### IcebergMinMaxPrunedDeleteFiles {#icebergminmaxpruneddeletefiles}
 
@@ -3145,6 +3477,14 @@ JOIN の並べ替えアルゴリズムの実行に要した合計時間。
 
 JOIN演算の結果の行総数。
 
+### JoinRobinHoodHalvedBuckets {#joinrobinhoodhalvedbuckets}
+
+結合がスピル threshold に達した際に、Robin Hood モードでセル数を半分にして再構築された、ハッシュ結合のハッシュテーブルのバケット数です。`enable_robin_hood_hash_under_memory_pressure` を参照してください。
+
+### JoinRobinHoodSwitchesOnMemoryPressure {#joinrobinhoodswitchesonmemorypressure}
+
+ハッシュ結合のハッシュテーブルのバケットが、拡張せずにその場で Robin Hood モードに切り替わった回数、または最初からそのモードでサイズが決定された回数です。この切り替えは、拡張によって結合がスピルする、またはメモリ制限を超える場合や、結合がハッシュテーブルを半分に縮小した後に発生します。`enable_robin_hood_hash_under_memory_pressure` を参照してください。
+
 ### JoinSpillingHashJoinSwitchedToGraceJoin {#joinspillinghashjoinswitchedtogracejoin}
 
 SpillingHashJoin で、メモリ制限により HashJoin から GraceHashJoin に切り替わった回数。
@@ -3167,7 +3507,7 @@ Kafka へのコンシューマーオフセットのコミット失敗回数 (通
 
 ### KafkaConsumerErrors {#kafkaconsumererrors}
 
-poll 時に librdkafka から報告されたエラー数
+ポーリング 時に Kafka クライアントから報告されたエラー数
 
 ### KafkaDirectReads {#kafkadirectreads}
 
@@ -3179,7 +3519,7 @@ ClickHouse がパースに失敗した Kafka メッセージ数
 
 ### KafkaMessagesPolled {#kafkamessagespolled}
 
-ClickHouse が librdkafka からポーリングした Kafka メッセージ数
+ClickHouse がブローカーからポーリングした Kafka メッセージ数
 
 ### KafkaMessagesProduced {#kafkamessagesproduced}
 
@@ -3368,6 +3708,14 @@ read-ahead thread poolのqueueが満杯のため、Keeperのchangelog read-ahead
 ### KeeperLogsReadAheadTimeoutFallbacks {#keeperlogsreadaheadtimeoutfallbacks}
 
 Keeper の changelog read-ahead 配信リクエストが補完タスクの完了を待つ間にタイムアウトし、残りの末尾部分の direct read にフォールバックした回数
+
+### KeeperLogStoreAppend {#keeperlogstoreappend}
+
+Keeperログストアに追記されたエントリ数
+
+### KeeperLogStoreAppendMicroseconds {#keeperlogstoreappendmicroseconds}
+
+Keeperログストアへのエントリの追記に要した時間 (変更ログのロック待機時間を含む) 。エントリの書き込みと fsync は、バックグラウンドの変更ログライターが行います (KeeperChangelogFileSyncMicroseconds を参照) 。
 
 ### KeeperLSMTCommittedEntryBytes {#keeperlsmtcommittedentrybytes}
 
@@ -3645,6 +3993,10 @@ set リクエスト数
 
 ウォッチ設定リクエスト数
 
+### KeeperSnapshotApplyMicroseconds {#keepersnapshotapplymicroseconds}
+
+KeeperスナップショットをKeeperステートマシンに適用するのに要した時間
+
 ### KeeperSnapshotApplys {#keepersnapshotapplys}
 
 適用中のスナップショット数
@@ -3668,6 +4020,10 @@ Keeper スナップショットファイルの `fsync` にかかった時間
 ### KeeperSnapshotRemoteLoaderErrors {#keepersnapshotremoteloadererrors}
 
 フォロワーにスナップショットを提供する際に、RemoteSnapshotLoader で発生したリモート読み取りエラー数
+
+### KeeperSnapshotWriteMicroseconds {#keepersnapshotwritemicroseconds}
+
+Keeper のスナップショットファイルの書き込み (シリアライゼーション、圧縮、同期) に要した時間
 
 ### KeeperSnapshotWrittenBytes {#keepersnapshotwrittenbytes}
 
@@ -3783,7 +4139,7 @@ Keeper がバッチ処理した書き込みリクエストの総数
 
 ### LocalThreadPoolExpansions {#localthreadpoolexpansions}
 
-ローカルスレッドプールを拡張するために、グローバルスレッドプールからスレッドが借り出された総回数を示します。
+ローカルスレッドプールが、グローバルスレッドプールから借用されたスレッド、または接続を処理するプールの場合は新しいスレッドによって拡張された総回数を示します。
 
 ### LocalThreadPoolJobs {#localthreadpooljobs}
 
@@ -3799,11 +4155,11 @@ Keeper がバッチ処理した書き込みリクエストの総数
 
 ### LocalThreadPoolShrinks {#localthreadpoolshrinks}
 
-ローカルスレッドプールからグローバルスレッドプールへスレッドが返却された累計回数を示します。
+ローカルスレッドプールがスレッドを解放した累計回数を示します。解放は、グローバルスレッドプールへの返却によって行われるか、接続を処理するプールの場合はスレッドの終了によって行われます。
 
 ### LocalThreadPoolThreadCreationMicroseconds {#localthreadpoolthreadcreationmicroseconds}
 
-ローカルスレッドプールがグローバルプールからスレッドを借りるまでの待機に費やした合計時間。
+ローカルスレッドプールがグローバルプールからスレッドを借りるまで、または接続を処理するプールの場合はスレッドを作成するまでの待機に費やした合計時間。
 
 ### LocalWriteThrottlerBytes {#localwritethrottlerbytes}
 
@@ -4701,6 +5057,10 @@ paimon メタデータcacheから追い出されたおおよそのバイト数�
 
 ハッシュによって割り当てられたセグメントの収集に費やされた時間
 
+### ParallelReplicasExcludedReplicaWithChangedTableSchema {#parallelreplicasexcludedreplicawithchangedtableschema}
+
+実行計画に基づく並列レプリカにおいて、レプリカ上のテーブルのスキーマが送信された実行計画のスキーマと異なっていたため、そのレプリカがクエリから除外された回数。
+
 ### ParallelReplicasHandleAnnouncementMicroseconds {#parallelreplicashandleannouncementmicroseconds}
 
 レプリカからの通知の処理にかかった時間
@@ -4761,9 +5121,13 @@ paimon メタデータcacheから追い出されたおおよそのバイト数�
 
 ブルームフィルタによるプルーニングで除外されたParquet行グループの総数。
 
+### ParquetColumnChunksPagesLocatedFromHeaders {#parquetcolumnchunkspageslocatedfromheaders}
+
+オフセットインデックスを持たない Parquet カラムチャンクのうち、遅延マテリアライゼーションで読み取る行を含むページをページヘッダーから特定し、該当ページのみを読み取ったカラムチャンクの数
+
 ### ParquetColumnDataReadAheadRowGroups {#parquetcolumndatareadaheadrowgroups}
 
-オブジェクトストレージ内または URL 上のファイルを読み取る Parquet リーダーが、max&#95;download&#95;threads のうち自身に割り当てられた分の範囲内で、デコードがスケジュールされる前にカラムデータの読み取りを開始した行グループの数
+オブジェクトストレージ内または URL 上のファイルを読み取る Parquet リーダーが、max&#95;download&#95;threads のうち自身に割り当てられた分の範囲内で (デコードがその割り当て分を使い切っており、かつ読み取りが小規模で個別のものである場合はさらに 1 つまで) 、デコードがスケジュールされる前にカラムデータの読み取りを開始した行グループの数
 
 ### ParquetColumnsFilterExpression {#parquetcolumnsfilterexpression}
 
@@ -4797,6 +5161,10 @@ Parquet リーダーが伸長した Parquet ページ(データページおよ�
 
 Parquet ファイルのフッターの読み取りおよびデシリアライズに費やされた合計時間 (Parquet メタデータキャッシュから取得された分は含みません) 。
 
+### ParquetMetadataCacheColumnIndexHits {#parquetmetadatacachecolumnindexhits}
+
+カラム索引をファイルから読み込まずに Parquet メタデータキャッシュから取得した Parquet カラムチャンクの数。
+
 ### ParquetMetadataCacheHits {#parquetmetadatacachehits}
 
 Parquet メタデータが Parquet メタデータキャッシュで見つかった回数。
@@ -4804,6 +5172,10 @@ Parquet メタデータが Parquet メタデータキャッシュで見つかっ
 ### ParquetMetadataCacheMisses {#parquetmetadatacachemisses}
 
 Parquet メタデータが Parquet メタデータキャッシュで見つからず、disk から読み込まれた回数。
+
+### ParquetMetadataCacheOffsetIndexHits {#parquetmetadatacacheoffsetindexhits}
+
+オフセットインデックスをファイルから読み込まずに、Parquet メタデータキャッシュから取得した Parquet カラムチャンクの数。
 
 ### ParquetMetadataCacheWeightLost {#parquetmetadatacacheweightlost}
 
@@ -4853,6 +5225,10 @@ DB::Parquet::Prefetcher が読み込んだ範囲のうち、Parquet リーダー
 
 Parquet データから読み込まれた行グループの総数
 
+### ParquetRowGroupsFullyMatchingPrewhere {#parquetrowgroupsfullymatchingprewhere}
+
+min/max 統計情報によりすべての行が条件を満たすと判定されたため、PREWHERE を評価せずに読み取られた Parquet 行グループの数 (`input_format_parquet_skip_prewhere_for_matching_row_groups` を参照) 。
+
 ### ParquetRowsDecodedAsDictionaryIndexes {#parquetrowsdecodedasdictionaryindexes}
 
 Parquet の PREWHERE 入力カラムのうち、辞書索引として読み取られた行数。これにより、当該カラムに適用される関数は辞書の値ごとに 1 回だけ評価されます
@@ -4876,6 +5252,10 @@ min/max 統計情報では範囲を絞り込めなかったため、`ORDER BY ..
 ### ParquetTopKSkippedRowGroups {#parquettopkskippedrowgroups}
 
 読み取り時にスキップされた Parquet の行グループ数。min/max 統計情報から、`ORDER BY ... LIMIT` の結果に該当する行を含み得ないと判断された行グループが対象です (`use_top_k_dynamic_filtering` を参照) 。
+
+### PartCheckPassedAfterPageCacheReadError {#partcheckpassedafterpagecachereaderror}
+
+読み取りに失敗した ReplicatedMergeTree テーブルのデータパーツが、OS page cache をバイパスする direct I/O でのチェックに合格した回数です。この読み取りエラーの原因は、ディスク上のデータではなく、ページキャッシュ内の不正なデータであった可能性が高いと考えられます。
 
 ### PartsLockHoldMicroseconds {#partslockholdmicroseconds}
 
@@ -5036,6 +5416,18 @@ Data TLB の参照
 ### PrimaryIndexCacheMisses {#primaryindexcachemisses}
 
 プライマリインデックスキャッシュでエントリが見つからず、インデックスファイルをメモリに読み込む必要があった回数です。これはコストの高い処理であり、クエリのレイテンシを増加させます。
+
+### PrometheusRemoteWriteDroppedExemplars {#prometheusremotewritedroppedexemplars}
+
+Prometheus remote-write プロトコル経由で受信したものの、TimeSeries テーブルが exemplar を保存しないため削除された exemplar の数です。書き込みが保存された時点でのみカウントされます。非同期 INSERT の場合は、flush が成功した時点でカウントされます。
+
+### PrometheusRemoteWriteDroppedHistograms {#prometheusremotewritedroppedhistograms}
+
+Prometheus remote-write プロトコル経由で受信したネイティブヒストグラムのサンプルのうち、TimeSeries テーブルがヒストグラムを保存しない (テーブルのバージョンがヒストグラム導入以前のもの) ために削除されたサンプルの数
+
+### PrometheusRemoteWriteHistograms {#prometheusremotewritehistograms}
+
+Prometheus remote-write プロトコル経由で受信したネイティブヒストグラムのサンプル数 (破棄されたものを含む)
 
 ### QueriesWithSubqueries {#querieswithsubqueries}
 
@@ -5253,6 +5645,22 @@ Azure からの読み取り時に発生した例外数
 
 ファイルディスクリプタからの読み取り (read/pread) に失敗した回数。
 
+### ReadBufferFromGCSBytes {#readbufferfromgcsbytes}
+
+GCS から読み取ったバイト数。
+
+### ReadBufferFromGCSInitMicroseconds {#readbufferfromgcsinitmicroseconds}
+
+GCS オブジェクトの読み取りストリームを開くのに要した時間 (接続処理を含む)。
+
+### ReadBufferFromGCSMicroseconds {#readbufferfromgcsmicroseconds}
+
+GCS からの読み取りに要した時間。
+
+### ReadBufferFromGCSRequestsErrors {#readbufferfromgcsrequestserrors}
+
+GCS からの読み取り中に発生した例外の数。
+
 ### ReadBufferFromS3Bytes {#readbufferfroms3bytes}
 
 S3 から読み取ったバイト数。
@@ -5409,6 +5817,10 @@ MergeTree のマージ時に一から再構築されたプロジェクション�
 
 リフレッシャブルmaterialized viewのリフレッシュ回数
 
+### RefreshableViewStatePersistFailed {#refreshableviewstatepersistfailed}
+
+リフレッシャブルmaterialized viewがリフレッシュスケジュールの状態の永続化に失敗した回数です。この場合、スケジュール状態の遷移は適用されず、後で再試行されます
+
 ### RefreshableViewSyncReplicaRetry {#refreshableviewsyncreplicaretry}
 
 リフレッシャブルmaterialized view からの SELECT が失敗した際に、暗黙的な SYNC REPLICA の再試行が行われた回数
@@ -5416,6 +5828,10 @@ MergeTree のマージ時に一から再構築されたプロジェクション�
 ### RefreshableViewSyncReplicaSuccess {#refreshableviewsyncreplicasuccess}
 
 リフレッシャブルmaterialized view に対する SELECT によって、暗黙的に SYNC REPLICA が実行された回数
+
+### RegexpBitstreamRows {#regexpbitstreamrows}
+
+ビットストリームにコンパイルされた正規表現 (`compile_regular_expressions_to_bitstreams` 設定) を使用して `match` で検索された行数。
 
 ### RegexpLocalCacheHit {#regexplocalcachehit}
 
@@ -5541,6 +5957,10 @@ ReplicatedMergeTree テーブルのレプリカから データパーツ のダ�
 
 ReplicatedMergeTree テーブルのレプリカから データパーツ がダウンロードされた回数
 
+### ReplicatedPartFetchesNoSourceReplica {#replicatedpartfetchesnosourcereplica}
+
+ReplicatedMergeTreeテーブルの有効なレプリカのいずれも、対象のパーツまたはそれを包含するパーツを(まだ)保持していなかったために、データパーツのフェッチを開始できなかった回数です。これは通常一時的な状態です。パーツがまだ公開されていないか、より大きなパーツにマージ済みで、代わりにそちらがフェッチされることが原因です。
+
 ### ReplicatedPartFetchesOfMerged {#replicatedpartfetchesofmerged}
 
 自分でマージを実行する代わりに、ReplicatedMergeTree テーブルのレプリカから、すでにマージ済みのパーツをダウンロードすることを選択した回数です (通常は、ネットワークトラフィックを抑えるため、自分でマージする方を優先します) 。これは、マージを実行するために必要な元のパーツがすべて揃っていない場合や、データパーツが十分に古い場合に発生します。
@@ -5589,6 +6009,14 @@ prewhere リーダーによって MergeTree テーブルから読み取られた
 
 PREWHERE によって除外された行数、すなわち PREWHERE の条件が false と評価された行の数です。これは論理的なフィルタ件数であり、メインのリーダーがこれらの行を読み取らずに済んだことを意味するものではありません。
 
+### RuntimeDataflowStatisticsCountedRanges {#runtimedataflowstatisticscountedranges}
+
+クエリが読み取ったバイト数を計測するために、自動並列レプリカが圧縮ブロックの範囲用に割り当てたスロットの数です。この値はクエリ全体を通じて累積されます。一方、`automatic_parallel_replicas_max_counted_ranges` が制限するのは、同時に保持されるスロットの数のみです
+
+### RuntimeDataflowStatisticsCountedRangesLimitReached {#runtimedataflowstatisticscountedrangeslimitreached}
+
+クエリが読み取ったバイト数を計測するために自動並列レプリカが保持する範囲の数が、`automatic_parallel_replicas_max_counted_ranges` に達した回数
+
 ### RuntimeDataflowStatisticsInputBytes {#runtimedataflowstatisticsinputbytes}
 
 クエリを並列レプリカで実行した場合にレプリカが読み取るバイト数に関する収集済みの統計情報
@@ -5620,6 +6048,10 @@ JOINランタイムフィルタによって処理されたブロック数
 ### RuntimeFilterDeliveriesAbandoned {#runtimefilterdeliveriesabandoned}
 
 受信側が切断された、または読み取りを停止したために破棄されたJOINランタイムフィルタの配信数です。影響を受けた宛先にはフィルタが届かず、その行はフィルタリングされないまま通過します
+
+### RuntimeFilterDenseBitsetsBuilt {#runtimefilterdensebitsetsbuilt}
+
+(U)Int8 または (U)Int16 のキーに対する JOINランタイムフィルタのうち、キーの正確な集合からブルームフィルタではなく密なビットセットに切り替えられたものの数
 
 ### RuntimeFilterGranulesConsidered {#runtimefiltergranulesconsidered}
 
@@ -6149,6 +6581,10 @@ Keeper に問い合わせることなく、メタデータキャッシュのヒ�
 
 パーツキラーの実行回数
 
+### SharedMergeTreePartsUpdateLeaderElectionsSkippedByBudget {#sharedmergetreepartsupdateleaderelectionsskippedbybudget}
+
+このレプリカがリーダーロックを既に上限数まで保持していたため、ロックの取得を試行しなかったパーツ更新のリーダー選出の数
+
 ### SharedMergeTreeReplicaSetUpdatesFromZooKeeper {#sharedmergetreereplicasetupdatesfromzookeeper}
 
 ZooKeeper からレプリカセットが更新された回数
@@ -6337,6 +6773,10 @@ stateless worker discovery サービスへの create&#95;lease リクエスト�
 
 worker を取得するために stateless worker discovery サービスに送信された create&#95;lease リクエストの数。
 
+### StatelessWorkerDiscoveryCallDeadlineExceeded {#statelessworkerdiscoverycalldeadlineexceeded}
+
+stateless worker discovery サービスへのリクエストのうち、デッドラインまでに完了しなかったリクエストの数。
+
 ### StatelessWorkerDiscoveryCreateLeaseErrors {#statelessworkerdiscoverycreateleaseerrors}
 
 stateless worker discovery サービスがエラーを返した create&#95;lease リクエストの数。
@@ -6497,6 +6937,10 @@ stateless worker discovery サービスへの get&#95;lease リクエストに�
 
 クエリが stateless worker のプロビジョニング完了を待機した合計時間。
 
+### StatelessWorkerProvisioningTimeouts {#statelessworkerprovisioningtimeouts}
+
+クエリが要求したすべてのステートレスワーカーを確保する前に、`distributed_plan_workers_provisioning_timeout_ms` に達した回数。
+
 ### StatelessWorkerProvisioningWaits {#statelessworkerprovisioningwaits}
 
 クエリが stateless worker discovery サービスから worker が提供されるのを待機した回数。
@@ -6651,7 +7095,7 @@ streaming exchange から読み取られた Data パケット数。chunk ごと�
 
 ### StreamingExchangePacketsSent {#streamingexchangepacketssent}
 
-streaming exchange の socket に丸ごと書き込まれた Data パケット数。chunk ごとに 1 つ、さらにストリームごとに end-of-stream パケットが 1 つ計上されます。パケットは丸ごと書き込まれた時点でカウントされ、receiver がそれ以上のデータを必要としなかったために途中で打ち切られたパケットはカウントされません。
+streaming exchange の socket に丸ごと書き込まれた Data パケット数。chunk ごとに 1 つ、さらにストリームごとに end-of-stream パケットが 1 つ計上されます。1 つのバッファでまとめて送出されるパケットは、そのうち最後のパケットが丸ごと書き込まれた時点でカウントされます。receiver がそれ以上のデータを必要としなかったためにバッファが丸ごと書き込まれなかった場合、そのバッファのパケットはカウントされません。
 
 ### StreamingExchangeReceiveBytes {#streamingexchangereceivebytes}
 
@@ -6664,6 +7108,10 @@ streaming exchange のソースが送信側からの次のバイト列を待機�
 ### StreamingExchangeSendBytes {#streamingexchangesendbytes}
 
 distributed query plan のストリーミング exchange の socket に書き込まれたバイト数。`NetworkSendBytes` ではカウントされません。
+
+### StreamingExchangeSendCalls {#streamingexchangesendcalls}
+
+streaming exchange の socket にバイトを書き込んだ呼び出しの回数。1 回の呼び出しで多数の小さなパケットが書き込まれる場合があります。
 
 ### StreamingExchangeSendQueueFullMicroseconds {#streamingexchangesendqueuefullmicroseconds}
 
@@ -6720,6 +7168,18 @@ OS のカーネルモードで CPU 命令を実行する処理スレッド (ク�
 ### TableFunctionExecute {#tablefunctionexecute}
 
 table functionの呼び出し回数。
+
+### TextIndexDecodedArrayContainers {#textindexdecodedarraycontainers}
+
+ディスクからデコードされた `bitpacking` または `pfor` 形式のテキスト索引のポスティングリストについて、そのビットマップ内に作成された配列コンテナーの数。
+
+### TextIndexDecodedBitsetContainers {#textindexdecodedbitsetcontainers}
+
+ディスクからデコードされた `bitpacking` または `pfor` 形式のテキスト索引のポスティングリストについて、そのビットマップ内で作成された bitset コンテナーの数。
+
+### TextIndexDecodedRunContainers {#textindexdecodedruncontainers}
+
+ディスクからデコードされた `bitpacking` 形式または `pfor` 形式のテキスト索引のポスティングリストについて、そのビットマップ内に作成されたランコンテナーの数。ランコンテナーは、最大 65536 個の連続した行 ID を 1 つの範囲として格納します。
 
 ### TextIndexDictionaryDFABuilds {#textindexdictionarydfabuilds}
 
@@ -6800,6 +7260,10 @@ lazy posting list モードで、出力領域の値がすでに確定してい�
 ### TextIndexPatternBypassCacheHits {#textindexpatternbypasscachehits}
 
 同じパーツに対する以前のスキャンでポスティングリストのしきい値を超えていたため、テキスト索引のパターンに対する辞書スキャンがスキップされた回数。
+
+### TextIndexPatternScanSkippedByCost {#textindexpatternscanskippedbycost}
+
+データパートに対するテキスト索引のパターン辞書スキャンが、コストを理由にスキップされた回数です。スキャン対象の辞書ブロックのバイト数が、主キーおよびそれより前に適用されたスキップ索引による絞り込み後もなお読み取り対象として残る行の、索引付きカラムにおけるバイト数を上回る場合にスキップされます。
 
 ### TextIndexPhraseCandidates {#textindexphrasecandidates}
 
@@ -6956,6 +7420,14 @@ ThreadPoolReader の非同期ジョブ内で、page cache からではなくデ�
 ### ThrottlerSleepMicroseconds {#throttlersleepmicroseconds}
 
 すべてのスロットリング設定に従うためにクエリがスリープしていた合計時間です。
+
+### TimeSeriesGroupArrayHistogramsAppendOnlyMerges {#timeseriesgrouparrayhistogramsappendonlymerges}
+
+ヒストグラムのサンプルに対する集約関数 timeSeriesGroupArray の結果のうち、時間的に重複しない入力配列をサンプルをソートせずにタイムスタンプ順に追記するだけで構築されたものの数。
+
+### TimeSeriesGroupArrayHistogramsSortedMerges {#timeseriesgrouparrayhistogramssortedmerges}
+
+時間的に重なり合う入力配列のサンプルをソートおよび重複排除して構築されたヒストグラムサンプルに対する、集約関数 timeSeriesGroupArray の結果の数。
 
 ### TimeSeriesMetricFamiliesDeduplicationCacheHits {#timeseriesmetricfamiliesdeduplicationcachehits}
 
@@ -7129,6 +7601,10 @@ UNIQUE KEY の INSERT 書き込みパスにおいて、既存パーツ内の有�
 
 UNIQUE KEY INSERT の書き込みパスで、既存パーツに対して照合された新規行のキーの数。
 
+### UniqueKeyDeleteRows {#uniquekeydeleterows}
+
+UNIQUE KEY テーブルに対する同期 DELETE によって無効 (dead) としてマークされた行の数。
+
 ### UniqueKeyIndexCacheHits {#uniquekeyindexcachehits}
 
 UNIQUE KEY 索引キャッシュ内でエントリが見つかり、SST block を読み込まずに済んだ回数。
@@ -7152,6 +7628,18 @@ crash-before-flush ウィンドウの後、ロード時に `unique_key_index.sst
 ### UniqueKeyMutexHoldMicroseconds {#uniquekeymutexholdmicroseconds}
 
 このサーバー上で、パーティションごとの UNIQUE KEY ミューテックスが保持されていた実時間の合計 (全取得にわたる保持時間をマイクロ秒単位で合計した値) 。
+
+### UniqueKeyProbeKeysOutOfRange {#uniquekeyprobekeysoutofrange}
+
+UNIQUE KEY プローブがパーツ内でスキップしたキーの数。スキップされるのは、そのパーツの SST のキー範囲外にあるキーです。
+
+### UniqueKeySSTReaderCacheHits {#uniquekeysstreadercachehits}
+
+オープン済みの UNIQUE KEY SST リーダーがリーダーキャッシュ内で見つかり、SST を再オープンせずに済んだ回数。
+
+### UniqueKeySSTReaderCacheMisses {#uniquekeysstreadercachemisses}
+
+オープンされた UNIQUE KEY SST リーダーがリーダーキャッシュに存在せず、SST を再オープンする必要があった回数 (フッター、索引、フィルタの各Blockを読み込む) 。
 
 ### UniqueKeySSTWriteMicroseconds {#uniquekeysstwritemicroseconds}
 
@@ -7211,7 +7699,7 @@ usearch索引の検索時にアクセスされたノード数。
 
 ### VortexConvertMicroseconds {#vortexconvertmicroseconds}
 
-Vortex のスキャンで得られた Arrow 配列を ClickHouse のカラムに変換するのに要した時間
+デコード済みの Vortex の分割したデータを ClickHouse の chunk にエクスポートするのに要した時間
 
 ### VortexFilterPushdownConjunctsDropped {#vortexfilterpushdownconjunctsdropped}
 
@@ -7224,6 +7712,10 @@ Vortex のスキャン向けに変換できず、後から ClickHouse 側での�
 ### VortexReadBytes {#vortexreadbytes}
 
 Vortex スキャンが ClickHouse の読み取りバッファ経由で読み取ったバイト数
+
+### VortexReadMinMaxFromStatistics {#vortexreadminmaxfromstatistics}
+
+データを読み取らずに、ファイル統計情報から `min` / `max` を算出した Vortex ファイルの数 (`optimize_min_max_from_files` を参照)
 
 ### VortexReadRequests {#vortexreadrequests}
 
@@ -7240,6 +7732,10 @@ Vortex のスキャンが ClickHouse の読み取りバッファを介して発�
 ### VortexScanSplits {#vortexscansplits}
 
 Vortex のスキャンによって提供された分割の数
+
+### VortexTopKFilterPushdown {#vortextopkfilterpushdown}
+
+`ORDER BY ... LIMIT` の実行中に更新されるしきい値と比較し、それを超えるゾーンおよび行をスキップした Vortex スキャンの数
 
 ### WaitMarksLoadMicroseconds {#waitmarksloadmicroseconds}
 
@@ -7269,6 +7765,10 @@ WebAssembly コードの実行にかかった時間
 
 WebAssemblyコードの実行に要した時間
 
+### WriteBufferFromAzureBytes {#writebufferfromazurebytes}
+
+Azure に書き込まれたバイト数。
+
 ### WriteBufferFromFileDescriptorWrite {#writebufferfromfiledescriptorwrite}
 
 ファイルディスクリプタに対する書き込み (write/pwrite) の回数。ソケットは含まれません。
@@ -7280,6 +7780,18 @@ WebAssemblyコードの実行に要した時間
 ### WriteBufferFromFileDescriptorWriteFailed {#writebufferfromfiledescriptorwritefailed}
 
 ファイルディスクリプタへの書き込み (write/pwrite) の失敗回数。
+
+### WriteBufferFromGCSBytes {#writebufferfromgcsbytes}
+
+GCS に書き込まれたバイト数。
+
+### WriteBufferFromGCSMicroseconds {#writebufferfromgcsmicroseconds}
+
+GCS への書き込みに要した時間。
+
+### WriteBufferFromGCSRequestsErrors {#writebufferfromgcsrequestserrors}
+
+GCS への書き込み中に発生した例外の数。
 
 ### WriteBufferFromHTTPBytes {#writebufferfromhttpbytes}
 
