@@ -21,8 +21,10 @@ SELECT sum(ifNull(v, 10)) FROM t_proj_types_to_nullable SETTINGS optimize_use_pr
 SELECT sum(ifNull(v, 10)) FROM t_proj_types_to_nullable SETTINGS prefer_optimize_projection = 1;
 SELECT sum(ifNull(v, 10)) FROM t_proj_types_to_nullable SETTINGS prefer_optimize_projection = 1, optimize_use_projections_with_folded_null_checks = 0;
 
--- A merge rebuilds the projection part, which then records the new type and serves the query.
+-- A merge rebuilds the projection part, which then records the new type. It serves the query once the parent part
+-- stores the column: a column it does not store reads as its current default, which can change without a mutation.
 OPTIMIZE TABLE t_proj_types_to_nullable FINAL;
+ALTER TABLE t_proj_types_to_nullable UPDATE v = v WHERE 1;
 SELECT sum(ifNull(v, 10)) FROM t_proj_types_to_nullable SETTINGS force_optimize_projection_name = 'p';
 DROP TABLE t_proj_types_to_nullable;
 
