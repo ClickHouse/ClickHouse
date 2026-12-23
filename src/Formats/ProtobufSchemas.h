@@ -89,8 +89,8 @@ public:
         std::shared_ptr<const void> owner;
         const google::protobuf::FileDescriptor * file_descriptor;
 
-        DescriptorHolder messageByName(const String & name) const;
-        DescriptorHolder messageByIndexes(std::span<const size_t> indexes) const;
+        [[nodiscard]] DescriptorHolder messageByName(const String & name) const;
+        [[nodiscard]] DescriptorHolder messageByIndexes(std::span<const size_t> indexes) const;
     };
 
     /// Parses the format schema, then parses the corresponding proto file, and

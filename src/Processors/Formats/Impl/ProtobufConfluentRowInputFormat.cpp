@@ -2,6 +2,7 @@
 
 #if USE_PROTOBUF
 
+#include <Columns/IColumn.h>
 #include <Common/AllocatorWithMemoryTracking.h>
 #include <Common/CacheBase.h>
 #include <Common/CurrentMetrics.h>
@@ -35,7 +36,7 @@ UInt32 readMessageIndex(ReadBuffer & in)
     UInt32 value = 0;
     for (unsigned shift = 0; shift <= 28; shift += 7)
     {
-        char octet;
+        char octet = 0;
         in.readStrict(octet);
         auto byte = static_cast<UInt8>(octet);
         if (shift == 28 && byte > 0x0f)
@@ -53,7 +54,7 @@ UInt32 readMessageIndex(ReadBuffer & in)
 
 struct MessageKey
 {
-    UInt32 id;
+    UInt32 id = 0;
     MessageIndexes indexes;
 
     bool operator==(const MessageKey &) const = default;
@@ -73,7 +74,7 @@ struct MessageKey
 
 MessageKey readMessageKey(ReadBuffer & in)
 {
-    char magic_byte;
+    char magic_byte = 0;
     in.readStrict(magic_byte);
     if (magic_byte != 0)
         throw Exception(ErrorCodes::UNKNOWN_PROTOBUF_FORMAT, "Unsupported magic byte in Confluent Protobuf record");

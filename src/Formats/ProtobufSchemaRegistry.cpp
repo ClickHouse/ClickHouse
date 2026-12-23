@@ -5,12 +5,12 @@
 #include <Common/Base64.h>
 #include <Common/CacheBase.h>
 #include <Common/CurrentMetrics.h>
+#include <Common/DequeWithMemoryTracking.h>
 #include <Common/Exception.h>
 #include <Common/HTTPHeaderFilter.h>
 #include <Common/HashTable/Hash.h>
 #include <Common/RemoteHostFilter.h>
 #include <Common/SipHash.h>
-#include <Common/VectorWithMemoryTracking.h>
 #include <IO/HTTPCommon.h>
 #include <IO/LimitReadBuffer.h>
 #include <IO/ReadHelpers.h>
@@ -153,11 +153,11 @@ public:
             base_path.pop_back();
     }
 
-    ProtobufSchemas::FileDescriptorHolder getSchema(UInt32 id) const
+    [[nodiscard]] ProtobufSchemas::FileDescriptorHolder getSchema(UInt32 id) const
     {
         SchemaFiles files;
         UnorderedMapWithMemoryTracking<String, String> reference_paths;
-        VectorWithMemoryTracking<std::pair<String, String>> pending_references;
+        DequeWithMemoryTracking<std::pair<String, String>> pending_references;
         size_t remaining_bytes = max_schema_bytes;
 
         auto add_schema = [&](const String & name, const String & path)
@@ -204,10 +204,11 @@ public:
         };
 
         auto root = add_schema("", fmt::format("/schemas/ids/{}", id));
-        for (size_t i = 0; i < pending_references.size(); ++i)
+        while (!pending_references.empty())
         {
-            /// Fetching a dependency can grow `pending_references`.
-            const auto [name, path] = pending_references[i];
+            /// Fetching a dependency can append to the queue.
+            const auto [name, path] = std::move(pending_references.front());
+            pending_references.pop_front();
             files.emplace(name, add_schema(name, path));
         }
         return buildSchema(std::move(root), std::move(files));
