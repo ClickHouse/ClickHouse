@@ -894,6 +894,9 @@ void FilterStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQ
     const std::optional<std::pair<UInt64, String>> no_condition;
     const auto & cache_condition = condition_from_plan && !settings.query_condition_cache_sink ? no_condition : condition;
 
+    /// `EXPLAIN ANALYZE` describes the step after the pipeline is built, so the step keeps its expression.
+    auto remaining_actions = actions.clone();
+
     /// The expressions of the filters, in the order of their execution.
     VectorWithMemoryTracking<ExpressionActionsPtr> filter_expressions;
 
@@ -933,19 +936,19 @@ void FilterStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQ
 
         /// The filter of an atom and the rest of the chain exist only here, so they need no binding that names find.
         AndChainSplitState state;
-        while (auto atom = trySplitNextAndFilter(actions.dag, filter_output, mode, state))
+        while (auto atom = trySplitNextAndFilter(remaining_actions.dag, filter_output, mode, state))
         {
             const auto * atom_filter = atom->filter;
-            auto bound = bindSplit(actions, pipeline.getHeader().columns(), std::move(atom->split));
+            auto bound = bindSplit(remaining_actions, pipeline.getHeader().columns(), std::move(atom->split));
             auto & atom_outputs = bound.first.dag.getOutputs();
             atom_outputs.insert(atom_outputs.begin(), atom_filter);
 
             add_filter(std::move(bound.first), 0, true);
-            actions = std::move(bound.second);
+            remaining_actions = std::move(bound.second);
         }
     }
 
-    add_filter(std::move(actions), filter_output, remove_filter_column);
+    add_filter(std::move(remaining_actions), filter_output, remove_filter_column);
 
     /// So a conversion below changes only the representation of a column, and it can match the columns by position.
     checkHeaderLayout(pipeline.getHeader(), *output_header, "the pipeline after FilterStep");
