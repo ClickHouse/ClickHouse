@@ -1,4 +1,5 @@
 #include <Planner/Streaming/PlannerStreamingQuery.h>
+#include <Planner/Streaming/PlannerStreamingAggregation.h>
 #include <Planner/Streaming/validateStreamingQueryNode.h>
 
 #include <Planner/PlannerContext.h>
@@ -33,6 +34,12 @@ void buildStreamingPlan(
     /// A streaming query has no joins, so none of its steps evaluates an `IN` with one.
     if (expression_analysis_result.hasWhere())
         addFilterStep(planner_context, query_plan, expression_analysis_result.getWhere(), select_query_options, "WHERE", useful_sets, /*allow_in_to_join=*/ false);
+
+    if (expression_analysis_result.hasAggregation())
+        addStreamingAggregationStep(query_plan, expression_analysis_result, planner_context, select_query_options, useful_sets, query_node);
+
+    if (expression_analysis_result.hasHaving())
+        addFilterStep(planner_context, query_plan, expression_analysis_result.getHaving(), select_query_options, "HAVING", useful_sets, /*allow_in_to_join=*/ false);
 
     addExpressionStep(planner_context, query_plan, projection.projection_actions, projection.correlated_subtrees, select_query_options, "Projection", useful_sets, /*allow_in_to_join=*/ false);
 
