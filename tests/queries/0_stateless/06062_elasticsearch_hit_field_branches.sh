@@ -65,6 +65,9 @@ class Handler(BaseHTTPRequestHandler):
             if not size:
                 return
 
+    def do_GET(self):
+        self.reply('{"version":{"number":"8.19.3"}}')
+
     def do_POST(self):
         self.skip_body()
         parts = self.path.split("?")[0].strip("/").split("/")

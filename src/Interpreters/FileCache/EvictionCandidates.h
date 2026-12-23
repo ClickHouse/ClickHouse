@@ -2,9 +2,9 @@
 #include <Interpreters/FileCache/IFileCachePriority.h>
 #include <Interpreters/FileCache/CacheUsage.h>
 #include <Interpreters/FileCache/FileCacheOriginInfo.h>
+#include <Common/AbslFlatHashMap.h>
+#include <Common/AbslFlatHashSet.h>
 #include <Common/VectorWithMemoryTracking.h>
-#include <absl/container/flat_hash_map.h>
-#include <absl/container/flat_hash_set.h>
 #include <deque>
 
 namespace DB
@@ -54,7 +54,7 @@ using EvictionInfoPtr = std::unique_ptr<EvictionInfo>;
 /// Aggregated eviction info:
 /// - contains QueueEvictionInfo per queue_id
 /// - aggregates all methods among all QueueEvictionInfo's.
-class EvictionInfo : public absl::flat_hash_map<QueueID, QueueEvictionInfoPtr>, private boost::noncopyable
+class EvictionInfo : public AbslFlatHashMap<QueueID, QueueEvictionInfoPtr>, private boost::noncopyable
 {
 public:
     EvictionInfo() = default;
@@ -109,7 +109,7 @@ private:
     size_t hold_size = 0;     /// Total hold size among all eviction infos.
     size_t hold_elements = 0; /// Total hold elements among all eviction infos.
 
-    absl::flat_hash_set<CacheUsagePtr> kept_alive_cache_usage;
+    AbslFlatHashSet<CacheUsagePtr> kept_alive_cache_usage;
 };
 
 class EvictionCandidates : private boost::noncopyable
@@ -231,7 +231,7 @@ private:
     void callOnEvictCallbacks(const CandidatesChunk & chunk, const FileCacheOriginInfo::UserID & user_id) const;
 
     /// Eviction candidates grouped by key.
-    absl::flat_hash_map<FileCacheKey, KeyCandidates, std::hash<FileCacheKey>> candidates;
+    AbslFlatHashMap<FileCacheKey, KeyCandidates, std::hash<FileCacheKey>> candidates;
     /// Candidate keys grouped by the guard protecting their queue entries;
     /// `removeQueueEntries` and `afterEvictWrite` take one write lock per group.
     std::unordered_map<CachePriorityGuard *, std::vector<FileCacheKey>> candidates_by_priority_guard;
