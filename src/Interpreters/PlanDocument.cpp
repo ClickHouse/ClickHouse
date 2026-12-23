@@ -7,6 +7,7 @@
 #include <IO/WriteBufferFromString.h>
 #include <IO/WriteHelpers.h>
 
+#include <fmt/ranges.h>
 #include <Poco/JSON/Array.h>
 #include <Poco/JSON/Object.h>
 #include <Poco/JSON/Parser.h>
@@ -93,6 +94,33 @@ public:
     Names getStringsOrEmpty(const String & name)
     {
         return has(name) ? getStrings(name) : Names{};
+    }
+
+    VectorWithMemoryTracking<Names> getListsOfStringsOrEmpty(const String & name)
+    {
+        VectorWithMemoryTracking<Names> result;
+        if (!has(name))
+            return result;
+
+        const auto lists = getArray(name);
+        for (size_t list_position = 0; list_position < lists->size(); ++list_position)
+        {
+            const auto list = lists->getArray(static_cast<unsigned>(list_position));
+            if (!list)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "Plan document: the field '{}' of {} must be an array of arrays of strings", name, what);
+
+            auto & strings = result.emplace_back();
+            for (size_t i = 0; i < list->size(); ++i)
+            {
+                const auto element = list->get(static_cast<unsigned>(i));
+                if (!element.isString())
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                        "Plan document: the field '{}' of {} must be an array of arrays of strings", name, what);
+                strings.push_back(element.extract<String>());
+            }
+        }
+        return result;
     }
 
     Poco::JSON::Array::Ptr getArray(const String & name)
@@ -240,6 +268,7 @@ PlanDocument::Node parseNode(FieldReader & reader, const String & what, NodeRefe
             node.aggregates = reader.getStringsOrEmpty("aggregates");
             node.phase = parsePhase(reader, what);
             node.grouping = reader.getStringOr("grouping", "");
+            node.grouping_sets = reader.getListsOfStringsOrEmpty("grouping_sets");
             break;
         case NodeKind::Sort:
             node.sort_by = reader.getStrings("by");
@@ -301,6 +330,33 @@ PlanDocument::Node parseNode(FieldReader & reader, const String & what, NodeRefe
 
 const char * nodeKindName(PlanDocument::NodeKind kind);
 
+/// The planner lists the keys of `GROUPING SETS` in the order of their first use in the sets. The node must give its
+/// keys in that order, because the keys of the node and the keys of the plan are matched by position.
+void checkGroupingSets(const PlanDocument::Node & node)
+{
+    if (!node.grouping.empty())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "Plan document: the aggregate node '{}' has both fields 'grouping' and 'grouping_sets'", node.id);
+
+    Names keys_of_sets;
+    for (const auto & set : node.grouping_sets)
+    {
+        for (const auto & key : set)
+        {
+            if (std::ranges::find(node.keys, key) == node.keys.end())
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "Plan document: the key '{}' of a grouping set of the aggregate node '{}' is not one of its keys", key, node.id);
+            if (std::ranges::find(keys_of_sets, key) == keys_of_sets.end())
+                keys_of_sets.push_back(key);
+        }
+    }
+
+    if (keys_of_sets != node.keys)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "Plan document: the keys of the aggregate node '{}' must be the keys of its grouping sets in the order of their "
+            "first use: {}", node.id, fmt::join(keys_of_sets, ", "));
+}
+
 void checkNodeFields(const PlanDocument::Node & node)
 {
     using NodeKind = PlanDocument::NodeKind;
@@ -332,6 +388,8 @@ void checkNodeFields(const PlanDocument::Node & node)
     if (!node.grouping.empty() && node.keys.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
             "Plan document: the aggregate node '{}' has the field 'grouping', so it must have keys", node.id);
+    if (!node.grouping_sets.empty())
+        checkGroupingSets(node);
     if (node.kind == NodeKind::Limit && !node.limit && node.offset == 0)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Plan document: the limit node '{}' has no limit and no offset", node.id);
     if (node.kind == NodeKind::LimitBy && node.keys.empty())
@@ -541,6 +599,24 @@ public:
         writeChar(']', out);
     }
 
+    void field(const char * name, const VectorWithMemoryTracking<Names> & lists)
+    {
+        fieldName(name);
+        writeChar('[', out);
+        for (size_t list_position = 0; list_position < lists.size(); ++list_position)
+        {
+            writeString(list_position == 0 ? "[" : ", [", out);
+            for (size_t i = 0; i < lists[list_position].size(); ++i)
+            {
+                if (i != 0)
+                    writeString(", ", out);
+                writeJSONString(lists[list_position][i], out, format_settings);
+            }
+            writeChar(']', out);
+        }
+        writeChar(']', out);
+    }
+
     void field(const char * name, const PlanDocument::RuntimeFilterUses & filters)
     {
         fieldName(name);
@@ -678,6 +754,8 @@ void writeNode(const PlanDocument & document, const PlanDocument::Node & node, W
             writePhase(writer, node.phase);
             if (!node.grouping.empty())
                 writer.field("grouping", node.grouping);
+            if (!node.grouping_sets.empty())
+                writer.field("grouping_sets", node.grouping_sets);
             break;
         case NodeKind::Sort:
             writer.field("by", node.sort_by);

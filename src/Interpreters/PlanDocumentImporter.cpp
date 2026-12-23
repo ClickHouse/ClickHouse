@@ -1109,10 +1109,10 @@ private:
             const auto & partial_node = document.nodes[input_owner_index];
             if (checkedExpressions(partial_node.keys, partial_node, "a key") != keys
                 || checkedExpressionsWithAliases(partial_node.aggregates, partial_node, "an aggregate") != aggregates
-                || partial_node.grouping != node.grouping)
+                || partial_node.grouping != node.grouping || partial_node.grouping_sets != node.grouping_sets)
                 throw Exception(ErrorCodes::BAD_ARGUMENTS,
                     "Plan document: the final aggregate node '{}' and its partial aggregate node '{}' must have the same keys, "
-                    "the same aggregates and the same field `grouping`", node.id, partial_node.id);
+                    "the same aggregates and the same fields `grouping` and `grouping_sets`", node.id, partial_node.id);
         }
 
         auto input = importNode(document.nodes[input_owner_index].inputs.front());
@@ -1120,7 +1120,9 @@ private:
         Names select_list = keys;
         select_list.insert(select_list.end(), aggregates.begin(), aggregates.end());
         String select = fmt::format("SELECT {} FROM {}", commaSeparated(select_list), inputTableName(0));
-        if (!keys.empty())
+        if (!node.grouping_sets.empty())
+            select += fmt::format(" GROUP BY GROUPING SETS ({})", groupingSetsText(node, keys));
+        else if (!keys.empty())
             select += fmt::format(" GROUP BY {}", commaSeparated(keys));
         if (!node.grouping.empty())
             select += node.grouping == "rollup" ? " WITH ROLLUP" : " WITH CUBE";
@@ -1129,6 +1131,21 @@ private:
         if (node.phase == PlanDocument::Phase::Final)
             nameKeysOfExchangesAbovePartial(index, planNamesOfAggregationKeys(node, keys, plan));
         return plan;
+    }
+
+    /// The sets of `GROUPING SETS` of the node. Each key of a set is one of the keys of the node, so the text of the
+    /// key after the check is taken from `checked_keys`.
+    static String groupingSetsText(const Node & node, const Names & checked_keys)
+    {
+        Names sets;
+        for (const auto & set : node.grouping_sets)
+        {
+            Names keys_of_set;
+            for (const auto & key : set)
+                keys_of_set.push_back(checked_keys[std::ranges::find(node.keys, key) - node.keys.begin()]);
+            sets.push_back(fmt::format("({})", commaSeparated(keys_of_set)));
+        }
+        return commaSeparated(sets);
     }
 
     /// The names that the aggregation step of the plan has for the keys of the aggregate node. A key of the document

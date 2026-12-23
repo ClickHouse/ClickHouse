@@ -265,7 +265,7 @@ private:
     /// rows of several groups, so it would get another value.
     [[nodiscard]] ColumnNames namesAboveAggregate(const Node & node, const ColumnNames & names, const Place & place) const
     {
-        if (!node.grouping.empty())
+        if (!node.grouping.empty() || !node.grouping_sets.empty())
             throwCannotPass(node, place,
                 "This aggregation also returns subtotals, and a subtotal gets another value when the rows of a group are dropped");
 

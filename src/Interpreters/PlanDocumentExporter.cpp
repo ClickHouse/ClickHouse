@@ -580,7 +580,7 @@ private:
         if (leaves_out_implied_hints && arguments.size() == 1)
             return arguments.front();
 
-        if (name == "__groupingForRollup" || name == "__groupingForCube")
+        if (name == "__groupingForRollup" || name == "__groupingForCube" || name == "__groupingForGroupingSets")
             return writeGrouping(node, arguments);
 
         auto function = makeASTFunction(name);
@@ -938,8 +938,9 @@ private:
             can_show_secrets);
     }
 
-    /// Adds `grouping` of `keys` to the `aggregate` node with `ROLLUP` or `CUBE` below `input_node`. The nodes between
-    /// them must return all columns of their input, so that the new column comes to the node that uses it.
+    /// Adds `grouping` of `keys` to the `aggregate` node with `ROLLUP`, `CUBE` or `GROUPING SETS` below `input_node`.
+    /// The nodes between them must return all columns of their input, so that the new column comes to the node that
+    /// uses it.
     String exportGrouping(std::optional<size_t> input_node, const Names & keys, const String & name)
     {
         auto position = input_node;
@@ -950,12 +951,15 @@ private:
         while (position && returns_all_columns_of_input(document.nodes[*position].kind))
             position = document.nodes[*position].inputs.front();
 
-        const bool is_above_subtotals = position && document.nodes[*position].kind == NodeKind::Aggregate
-            && !document.nodes[*position].grouping.empty() && document.nodes[*position].phase != PlanDocument::Phase::Partial;
-        if (!is_above_subtotals || hasSeveralUses(*position))
+        const auto returns_subtotals = [](const Node & node)
+        {
+            return node.kind == NodeKind::Aggregate && (!node.grouping.empty() || !node.grouping_sets.empty())
+                && node.phase != PlanDocument::Phase::Partial;
+        };
+        if (!position || !returns_subtotals(document.nodes[*position]) || hasSeveralUses(*position))
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-                "Plan document: the function `grouping` has a form in a plan document only above an aggregation with `ROLLUP` "
-                "or `CUBE`, with only filters, sorts, limits and exchanges between them");
+                "Plan document: the function `grouping` has a form in a plan document only above an aggregation with `ROLLUP`, "
+                "`CUBE` or `GROUPING SETS`, with only filters, sorts, limits and exchanges between them");
 
         const auto text = fmt::format("grouping({}) AS {}", fmt::join(keys, ", "), identifierText(name));
         auto & aggregate = document.nodes[*position];
@@ -1730,8 +1734,6 @@ private:
     Relation exportAggregating(const AggregatingStep & aggregating, Relation input)
     {
         const auto & params = aggregating.getParams();
-        if (aggregating.isGroupingSets())
-            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Plan document: `GROUPING SETS` have no form in a plan document");
         if (params.overflow_row)
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Plan document: an aggregation `WITH TOTALS` has no form in a plan document");
         if (params.only_merge)
@@ -1758,6 +1760,12 @@ private:
         node.keys = std::move(keys);
         node.aggregates = std::move(aggregates);
         node.phase = aggregating.isFinal() ? PlanDocument::Phase::Single : PlanDocument::Phase::Partial;
+        for (const auto & set : aggregating.getGroupingSetsParamsList())
+        {
+            auto & keys_of_set = node.grouping_sets.emplace_back();
+            for (const auto & key : set.used_keys)
+                keys_of_set.push_back(identifierText(names.get(key)));
+        }
         return Relation{.node = document.nodes.size() - 1, .columns = std::move(result_columns)};
     }
 
@@ -1788,20 +1796,20 @@ private:
 
     Relation exportMergingAggregated(const MergingAggregatedStep & merging, Relation input)
     {
-        if (merging.isGroupingSets())
-            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Plan document: `GROUPING SETS` have no form in a plan document");
         if (!merging.isFinal())
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
                 "Plan document: a merge of aggregation states that returns states has no form in a plan document");
 
-        /// Both nodes describe one aggregation, so the final node repeats the keys and the aggregates.
+        /// Both nodes describe one aggregation, so the final node repeats the keys, the aggregates and the grouping sets.
         const auto & partial = findPartialAggregate(input);
         auto keys = partial.keys;
         auto aggregates = partial.aggregates;
+        auto grouping_sets = partial.grouping_sets;
 
         auto & node = addNode(NodeKind::Aggregate, "aggregate", {input.node});
         node.keys = std::move(keys);
         node.aggregates = std::move(aggregates);
+        node.grouping_sets = std::move(grouping_sets);
         node.phase = PlanDocument::Phase::Final;
         return Relation{.node = document.nodes.size() - 1, .columns = input.columns};
     }

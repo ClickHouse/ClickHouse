@@ -72,6 +72,12 @@ namespace DB
 /// An `aggregate` node with `"grouping": "rollup"` or `"grouping": "cube"` also returns the rows of the subtotals, as
 /// `GROUP BY ... WITH ROLLUP` and `WITH CUBE` do. Its field `aggregates` can then have calls of `grouping` over its keys.
 ///
+/// An `aggregate` node with `grouping_sets` groups the rows one time for each set of keys, as `GROUP BY GROUPING SETS`
+/// does. Each set names some of the keys of the node, and `keys` has the keys in the order of their first use in the sets:
+///
+///   {"id": "a", "op": "aggregate", "input": "r", "keys": ["city", "day"], "grouping_sets": [["city", "day"], ["day"], []],
+///    "aggregates": ["sum(total) AS total", "grouping(city, day) AS level"]}
+///
 /// A `union` node returns the rows of all its inputs. The inputs have the same number of columns, a column of the
 /// result is the columns of the inputs in the same position, and it has the name that the first input gives it.
 ///
@@ -218,6 +224,8 @@ struct PlanDocument
         Phase phase = Phase::Single;
         /// `aggregate`: `rollup` or `cube` when the node also returns the rows of the subtotals. Empty in other nodes.
         String grouping;
+        /// `aggregate`: the sets of keys of `GROUPING SETS`. Each element is the text of one of `keys`.
+        VectorWithMemoryTracking<Names> grouping_sets;
         /// `distinct`: the rows leave the node in the order of its input.
         bool keeps_order = false;
         /// `window`: the rows of the input come in the order of the node, so the node does not sort them.
