@@ -100,4 +100,13 @@ run_case D "$HASHED_U" "SELECT 'row', dictGetKeys('${DB}.d', 'v', number % 16 + 
 run_case E "$NB_S" "SELECT 'row', dictGet('${DB}.d', 'class_id', concat('good ', toString(number % 3 + sleepEachRow(0.01)))) FROM system.numbers" "$NB_U"
 run_case F "$FLAT_U" "SELECT 'row', dictGet('${DB}.d', 'v', toNullable(number % 16 + sleepEachRow(0.01))) FROM system.numbers" "TRUNCATE TABLE ${DB}.t_u; INSERT INTO ${DB}.t_u SELECT number, number + 100 FROM numbers(16); SYSTEM RELOAD DICTIONARY ${DB}.d"
 
-$CLICKHOUSE_CLIENT -q "DROP DICTIONARY ${DB}.d"
+$CLICKHOUSE_CLIENT -q "
+    DROP DICTIONARY ${DB}.d;
+    DROP TABLE ${DB}.t_u;
+    DROP TABLE ${DB}.t_s;
+    DROP TABLE ${DB}.t_sk;
+    DROP TABLE ${DB}.t_tuple;
+    DROP TABLE ${DB}.t_num;
+    DROP TABLE ${DB}.t_nb_s;
+    DROP TABLE ${DB}.t_nb_u;
+"
