@@ -510,6 +510,14 @@ size_t computeCharacterSize(const UInt8 * data, size_t size) noexcept
     return computeWidthImpl<CharacterSize>(data, size, 0, 0);
 }
 
+size_t computeBytesToWidth(const UInt8 * data, size_t size, size_t prefix, size_t limit) noexcept
+{
+    size_t bytes = computeBytesBeforeWidth(data, size, prefix, limit);
+    if (bytes < size && computeWidth(data, bytes, prefix) < limit)
+        bytes += computeCharacterSize(data + bytes, size - bytes);
+    return bytes;
+}
+
 
 size_t computeBytesBeforeCodePoint(const UInt8 * data, size_t size, size_t limit) noexcept
 {

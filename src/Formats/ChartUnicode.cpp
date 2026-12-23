@@ -327,9 +327,7 @@ public:
 
     void text(const ChartScene::Text & text)
     {
-        const auto * data = reinterpret_cast<const UInt8 *>(text.text.data());
-        size_t size = text.text.size();
-        auto text_width = static_cast<Float64>(UTF8::computeWidth(data, size));
+        auto text_width = static_cast<Float64>(UTF8::computeWidth(reinterpret_cast<const UInt8 *>(text.text.data()), text.text.size()));
 
         Float64 start = text.x;
         if (text.anchor == Anchor::Middle)
@@ -357,23 +355,19 @@ public:
             combining_characters[previous->combining - 1] += bytes;
         };
 
-        for (size_t pos = 0; pos < size;)
+        UTF8::forEachCharacter(text.text, [&](std::string_view bytes, size_t columns)
         {
-            size_t length = UTF8::computeCharacterSize(data + pos, size - pos);
-            size_t first_length = std::min(UTF8::seqLength(data[pos]), length);
-            auto code_point = UTF8::convertUTF8ToCodePoint(reinterpret_cast<const char *>(data + pos), first_length);
-            auto character_width = static_cast<Int64>(UTF8::computeWidth(data + pos, length));
-            std::string_view bytes(text.text.data() + pos, length);
-            pos += length;
-
+            const size_t first_length = std::min<size_t>(UTF8::seqLength(static_cast<UInt8>(bytes[0])), bytes.size());
+            auto code_point = UTF8::convertUTF8ToCodePoint(bytes.data(), first_length);
             if (!code_point)
-                continue;
+                return;
 
+            const auto character_width = static_cast<Int64>(columns);
             if (character_width == 0)
             {
                 /// A character of zero width, e.g. a combining mark, belongs to the cell of the previous character.
                 append_to_previous(bytes);
-                continue;
+                return;
             }
 
             if (column >= 0 && column + character_width <= width)
@@ -389,7 +383,7 @@ public:
                 previous = nullptr;
 
             column += character_width;
-        }
+        });
     }
 
     void write(WriteBuffer & out) const

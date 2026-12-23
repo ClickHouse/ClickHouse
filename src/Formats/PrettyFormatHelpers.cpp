@@ -203,10 +203,8 @@ std::pair<String, size_t> truncateName(String name, size_t cut_to, size_t hyster
 
     const auto * data = reinterpret_cast<const UInt8 *>(name.data());
     size_t prefix_bytes = UTF8::computeBytesBeforeWidth(data, name.size(), 0, prefix_chars);
-    size_t suffix_bytes_begin = UTF8::computeBytesBeforeWidth(data, name.size(), 0, suffix_chars_begin);
     /// A wide character across the start of the suffix would make it wider than `suffix_chars`.
-    if (suffix_bytes_begin < name.size() && UTF8::computeWidth(data, suffix_bytes_begin) < suffix_chars_begin)
-        suffix_bytes_begin += UTF8::computeCharacterSize(data + suffix_bytes_begin, name.size() - suffix_bytes_begin);
+    size_t suffix_bytes_begin = UTF8::computeBytesToWidth(data, name.size(), 0, suffix_chars_begin);
 
     name = name.substr(0, prefix_bytes) + filler + name.substr(suffix_bytes_begin, std::string::npos);
 

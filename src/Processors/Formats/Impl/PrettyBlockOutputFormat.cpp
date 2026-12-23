@@ -274,9 +274,8 @@ void PrettyBlockOutputFormat::calculateWidths(
                     }
                     const auto * line = reinterpret_cast<const UInt8 *>(line_begin);
                     const size_t line_size = line_end - line_begin;
-                    size_t keep = UTF8::computeBytesBeforeWidth(line, line_size, prefix, effective_value_width_limit);
-                    if (keep < line_size)
-                        keep += UTF8::computeCharacterSize(line + keep, line_size - keep);
+                    /// One column beyond the limit, so that a line that is cut still measures wider than the limit.
+                    size_t keep = UTF8::computeBytesToWidth(line, line_size, prefix, effective_value_width_limit + 1);
                     serialized_value.resize(std::max(max_byte_size, line_begin - begin + keep));
                 }
             }

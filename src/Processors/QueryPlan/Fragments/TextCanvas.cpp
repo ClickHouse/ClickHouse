@@ -9,25 +9,6 @@
 namespace DB
 {
 
-namespace
-{
-
-/// Splits `text` into characters (see `UTF8::computeCharacterSize`), each with its display width.
-template <typename Callback>
-void forEachCharacter(std::string_view text, Callback && callback)
-{
-    const auto * data = reinterpret_cast<const UInt8 *>(text.data());
-    size_t pos = 0;
-    while (pos < text.size())
-    {
-        size_t length = UTF8::computeCharacterSize(data + pos, text.size() - pos);
-        callback(text.substr(pos, length), UTF8::computeWidth(data + pos, length));
-        pos += length;
-    }
-}
-
-}
-
 String & TextCanvas::cell(const size_t x, const size_t y)
 {
     if (lines.size() <= y)
@@ -45,7 +26,7 @@ void TextCanvas::put(size_t x, const size_t y, const std::string_view text)
     std::optional<size_t> last_x;
     if (x > 0)
         last_x = x - 1;
-    forEachCharacter(text, [&](std::string_view character, size_t width)
+    UTF8::forEachCharacter(text, [&](std::string_view character, size_t width)
     {
         if (width == 0)
         {
@@ -165,7 +146,7 @@ VectorWithMemoryTracking<String> TextCanvas::wrapToWidth(const std::string_view 
         result.push_back(std::move(text));
     };
 
-    forEachCharacter(clean_text, [&](std::string_view character, size_t character_width)
+    UTF8::forEachCharacter(clean_text, [&](std::string_view character, size_t character_width)
     {
         while (character_width > 0 && width + character_width > max_width && !line.empty())
         {
@@ -215,7 +196,7 @@ String TextCanvas::cutToWidth(const std::string_view raw_text, const size_t max_
     String result;
     size_t width = 0;
     bool full = false;
-    forEachCharacter(text, [&](std::string_view character, size_t character_width)
+    UTF8::forEachCharacter(text, [&](std::string_view character, size_t character_width)
     {
         if (full || width + character_width + 1 > max_width)
         {

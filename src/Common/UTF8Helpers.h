@@ -168,6 +168,23 @@ size_t computeBytesBeforeWidth(const UInt8 * data, size_t size, size_t prefix, s
 /// combining marks, a flag. 0 for an empty `data`.
 size_t computeCharacterSize(const UInt8 * data, size_t size) noexcept;
 
+/// The size in bytes of the shortest prefix of whole characters that is at least `limit` wide, or `size` if all of
+/// `data` is narrower: like `computeBytesBeforeWidth`, but keeps a wide character that crosses the limit.
+size_t computeBytesToWidth(const UInt8 * data, size_t size, size_t prefix, size_t limit) noexcept;
+
+/// Calls `callback(character, width)` for each character of `text` (see `computeCharacterSize`).
+template <typename Callback>
+void forEachCharacter(std::string_view text, Callback && callback)
+{
+    const auto * data = reinterpret_cast<const UInt8 *>(text.data());
+    for (size_t pos = 0; pos < text.size();)
+    {
+        const size_t length = computeCharacterSize(data + pos, text.size() - pos);
+        callback(text.substr(pos, length), computeWidth(data + pos, length));
+        pos += length;
+    }
+}
+
 /** Calculate the number of bytes before limit-th code point.
   */
 size_t computeBytesBeforeCodePoint(const UInt8 * data, size_t size, size_t limit) noexcept;
