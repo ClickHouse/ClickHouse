@@ -110,8 +110,7 @@ public:
         ///
         /// So, we revisit this subquery to make aliases stable.
         /// This should be safe cause columns from IN subquery can't be used in main query anyway.
-        /// The INs inside the right argument are revisited by the new visitor, so this visitor does not
-        /// revisit them (otherwise each nesting level doubles the work).
+        /// The new visitor revisits the INs inside the right argument, so this visitor does not.
         if (node->getNodeType() == QueryTreeNodeType::FUNCTION)
         {
             auto * function_node = node->as<FunctionNode>();
@@ -133,7 +132,7 @@ public:
         }
     }
 
-    /// The arguments of IN are visited in leaveImpl, to know when the visitor is inside the right argument.
+    /// leaveImpl visits the arguments of IN itself.
     bool needChildVisit(const QueryTreeNodePtr & parent, const QueryTreeNodePtr & child)
     {
         if (auto * function_node = parent->as<FunctionNode>())
