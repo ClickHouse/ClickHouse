@@ -1371,7 +1371,10 @@ public:
         const Settings & settings,
         ContextPtr local_context) const override;
 
-    /// Change MergeTreeSettings
+    /// Change MergeTreeSettings.
+    /// `run_sanity_checks = false` is for rolling back to the settings that were in effect before a failed `ALTER`:
+    /// it skips the settings sanity check and the validation of the storage policy change, which may reject
+    /// going back to the old policy, so that the rollback itself does not throw.
     void changeSettings(
         const ASTPtr & new_settings,
         AlterLockHolder & table_lock_holder,

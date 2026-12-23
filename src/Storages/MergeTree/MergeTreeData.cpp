@@ -9350,7 +9350,12 @@ void MergeTreeData::changeSettings(
                 /// StoragePolicy of different version or name is guaranteed to have different pointer
                 if (new_storage_policy != old_storage_policy)
                 {
-                    checkStoragePolicy(new_storage_policy);
+                    /// A rollback restores the policy that was in effect before the failed `ALTER`. Going back
+                    /// from a policy that only added volumes is rejected by `checkStoragePolicy` as removing a
+                    /// volume, and a rollback that throws here would leave the new settings published, including
+                    /// the settings that gate the on-disk format, such as `persist_mutation_author`.
+                    if (run_sanity_checks)
+                        checkStoragePolicy(new_storage_policy);
 
                     std::unordered_set<String> all_diff_disk_names;
                     for (const auto & disk : new_storage_policy->getDisks())
@@ -9362,7 +9367,7 @@ void MergeTreeData::changeSettings(
                     {
                         auto disk = new_storage_policy->getDiskByName(disk_name);
 
-                        if (containsTableDataOnNewDisk(disk))
+                        if (run_sanity_checks && containsTableDataOnNewDisk(disk))
                             throw Exception(
                                 ErrorCodes::BAD_ARGUMENTS,
                                 "New storage policy contain disks which already contain data of a table with the same name");
