@@ -11,8 +11,6 @@ from kazoo.exceptions import NoNodeError, NodeExistsError
 import helpers.keeper_utils as keeper_utils
 from helpers.cluster import ClickHouseCluster
 
-# from kazoo.protocol.serialization import Connect, read_buffer, write_buffer
-
 cluster = ClickHouseCluster(__file__)
 node1 = cluster.add_instance(
     "node1", main_configs=["configs/keeper_config1.xml"], stay_alive=True
@@ -56,7 +54,7 @@ def destroy_zk_client(zk):
         if zk:
             zk.stop()
             zk.close()
-    except:
+    except Exception:
         pass
 
 
@@ -430,7 +428,8 @@ def test_no_logical_error_on_shutdown_with_late_commit(started_cluster):
 
         def writer():
             i = 0
-            while not stop.is_set():
+            # A kazoo call made while disconnected blocks forever once its unread wake-up socket is full.
+            while not stop.is_set() and node_zk.connected:
                 try:
                     node_zk.create_async(f"{base}/n{i}", b"payload" * 8)
                     issued[0] += 1
