@@ -4522,9 +4522,9 @@ static size_t getKnownArchiveSize(const ObjectInfoPtr & object_info)
 /// An `ObjectInfoInArchive` holds its archive reader and can outlive the iterator that made it (lazy
 /// materialization reads it again), so the read function must not refer to the iterator.
 static IArchiveReader::ReadArchiveFunction makeArchiveReadFunction(
-    RelativePathWithMetadata archive_object_, ObjectStoragePtr object_storage_, ContextWeakPtr context_, LoggerPtr log_)
+    const RelativePathWithMetadata & archive_object_, ObjectStoragePtr object_storage_, ContextWeakPtr context_, LoggerPtr log_)
 {
-    return [archive_object = std::move(archive_object_),
+    return [archive_object = archive_object_,
             object_storage = std::move(object_storage_),
             context_holder = WithContext(std::move(context_)),
             log = std::move(log_)]
