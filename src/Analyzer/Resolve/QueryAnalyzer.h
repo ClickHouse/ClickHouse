@@ -216,7 +216,7 @@ private:
 
     bool copyNamedWindowSnapshots(const QueryTreeNodePtr & original_node, const QueryTreeNodePtr & cloned_node);
 
-    bool hasNamedWindowSnapshots() const { return !named_window_snapshots.empty() || !lambda_call_window_snapshots.empty(); }
+    [[nodiscard]] bool hasNamedWindowSnapshots() const { return !named_window_snapshots.empty() || !lambda_call_window_snapshots.empty(); }
 
     using NamedWindowSnapshotsByName = std::unordered_map<std::string, QueryTreeNodePtr>;
 
