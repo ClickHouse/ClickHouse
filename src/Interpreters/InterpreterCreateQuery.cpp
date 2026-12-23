@@ -1533,6 +1533,21 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
     /// so `mode` alone cannot tell it apart, and `isReplayedTableDefinition` checks the context too.
     const bool is_fresh_definition = !isReplayedTableDefinition(mode, create, getContext());
 
+    /// A table function such as `values` may classify its first argument as either a schema or row data
+    /// while parsing a fresh definition. If it was a schema, strip its `COLUMN_UUID` clauses now, while
+    /// that interpretation is known: the outer columns carry the identities, and rendering must never
+    /// reclassify the stored argument under settings that changed after creation.
+    auto normalize_table_function_column_uuids = [&](const ITableFunction & table_function, const ContextPtr & context)
+    {
+        if (!is_fresh_definition || is_restore_from_backup || internal
+            || getContext()->isDDLOrOnClusterInternal() || !create.as_table_function)
+            return;
+
+        if (auto argument_index = table_function.getColumnSchemaArgumentForUUIDNormalization())
+            resetColumnUUIDsInTableFunctionStructureArgument(
+                create.as_table_function, context, *argument_index);
+    };
+
     /// Only a fresh definition, so that a stored table with a text index keeps loading.
     auto check_text_index_allowed = [&](const IndexDescription & index_desc)
     {
@@ -1560,6 +1575,7 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
             auto table_function = TableFunctionFactory::instance().get(
                 validation_ast, validation_context, /*is_replayed_definition=*/false, /*creates_table=*/true);
             table_function->validateUserColumnUUIDClauses(validation_context);
+            normalize_table_function_column_uuids(*table_function, validation_context);
         }
 
         /// Dictionaries have dictionary_attributes_list instead of columns_list
@@ -1924,6 +1940,7 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
             && table_function->hasUnreplicatedTableDataOnDisk())
             throwUnreplicatedTableDataNotAllowed();
 
+        normalize_table_function_column_uuids(*table_function, getContext());
         properties.columns = table_function->getActualTableStructureWithAccess(getContext(), /*is_insert_query*/ true);
 
         /// A table function can infer a schema from an existing table (`remote`, `cluster`), which carries
@@ -3381,7 +3398,7 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
     /// Set and retrieve list of columns, indices and constraints. Set table engine if needed. Rewrite query in canonical way.
     TableProperties properties = getTablePropertiesAndNormalizeCreateQuery(create, mode, generate_column_uuids, reset_column_uuids);
     if (reset_column_uuids && create.as_table_function)
-        resetColumnUUIDsInTableFunctionStructure(create.as_table_function, getContext(), &properties.columns);
+        resetColumnUUIDsInTableFunctionStructure(create.as_table_function, getContext());
     rewriteTableFunctionToTableEngine(create, properties, mode);
 
     /// After normalization the list contains the physical columns (`Nested` declarations are flattened and their

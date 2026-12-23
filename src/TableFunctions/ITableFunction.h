@@ -113,6 +113,12 @@ public:
     /// `COLUMN_UUID` clauses in a stored definition without scanning unrelated argument values.
     virtual std::optional<StructureForColumnUUIDReset> getStructureForColumnUUIDReset() const { return std::nullopt; }
 
+    /// Returns the position of a positional argument that this call classified as a column schema
+    /// while parsing a fresh table definition. The table's outer column declarations are authoritative
+    /// for identities, so its `COLUMN_UUID` clauses can be removed from the stored definition at creation
+    /// time instead of being inferred again when the definition is rendered later.
+    virtual std::optional<size_t> getColumnSchemaArgumentForUUIDNormalization() const { return std::nullopt; }
+
     /// Check if table function needs a structure hint from SELECT query in case of
     /// INSERT INTO FUNCTION ... SELECT ... and INSERT INTO ... SELECT ... FROM table_function(...)
     /// It's used for schema inference.

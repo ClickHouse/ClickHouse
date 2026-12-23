@@ -123,6 +123,13 @@ public:
     static constexpr auto name = interpret_first_argument_as_structure ? "values" : "SQLStandardValues";
     std::string getName() const override { return name; }
     bool hasStaticStructure() const override { return true; }
+    std::optional<size_t> getColumnSchemaArgumentForUUIDNormalization() const override
+    {
+        if constexpr (interpret_first_argument_as_structure)
+            if (first_argument_parsed_as_structure)
+                return 0;
+        return std::nullopt;
+    }
 private:
     StoragePtr executeImpl(const ASTPtr & ast_function, ContextPtr context, const std::string & table_name, ColumnsDescription cached_columns, bool is_insert_query) const override;
     const char * getStorageEngineName() const override
@@ -136,6 +143,7 @@ private:
 
     ColumnsDescription structure;
     Block data;
+    bool first_argument_parsed_as_structure = false;
 };
 
 template <bool interpret_first_argument_as_structure>
@@ -151,6 +159,8 @@ void TableFunctionValues<interpret_first_argument_as_structure>::parseArguments(
     if (args.empty())
         throw Exception(ErrorCodes::TOO_FEW_ARGUMENTS_FOR_FUNCTION, "Table function '{}' requires at least 1 argument", getName());
 
+    first_argument_parsed_as_structure = false;
+
     /// A stored definition was validated on creation, do not apply the settings of the attaching query to it: neither to the types
     /// in its structure nor to the expressions in it (the defaults of the structure, the values that the types are inferred from).
     ContextPtr types_context = arguments_from_stored_definition ? createContextForStoredDefinition(context) : context;
@@ -162,6 +172,7 @@ void TableFunctionValues<interpret_first_argument_as_structure>::parseArguments(
         String error;
         if (args.size() > 1 && literal && literal->value.tryGet(value) && tryParseColumnsListFromString(value, structure, types_context, error, shouldValidateColumnUUIDClauses()))
         {
+            first_argument_parsed_as_structure = true;
             data = evaluateRows(structure, args, 1, getContextToEvaluateArguments(types_context));
             return;
         }

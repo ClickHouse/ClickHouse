@@ -55,14 +55,12 @@ void validateColumnUUIDClausesInStructure(const std::string & structure, const C
 
 /// Removes `COLUMN_UUID` clauses from the structure argument of a table-function definition, evaluating
 /// a constant-expression structure first. Other arguments, such as the data of `format`, are not modified.
-/// `table_columns` or `table_columns_ast` describe the columns the table actually has; table functions
-/// that classify their first argument by validating its types use them so a later setting change cannot
-/// make row data look like a structure.
-void resetColumnUUIDsInTableFunctionStructure(
-    IAST * ast_function,
-    const ContextPtr & context,
-    const ColumnsDescription * table_columns = nullptr,
-    const ASTColumns * table_columns_ast = nullptr);
+void resetColumnUUIDsInTableFunctionStructure(IAST * ast_function, const ContextPtr & context);
+
+/// Removes `COLUMN_UUID` clauses from a specific positional structure argument of a fresh table-function
+/// definition whose schema interpretation is already known from parsing. The argument is not reclassified.
+void resetColumnUUIDsInTableFunctionStructureArgument(
+    IAST * ast_function, const ContextPtr & context, size_t argument_index);
 
 bool tryParseColumnsListFromString(
     const std::string & structure, ColumnsDescription & columns, const ContextPtr & context, String & error,

@@ -72,8 +72,7 @@ RenderedCreateQueryPtr renderCreateQuery(const ASTPtr & ast, const ContextPtr & 
     {
         ast_create->resetColumnUUIDs();
         if (ast_create->as_table_function)
-            resetColumnUUIDsInTableFunctionStructure(
-                ast_create->as_table_function, context, nullptr, ast_create->columns_list);
+            resetColumnUUIDsInTableFunctionStructure(ast_create->as_table_function, context);
     }
 
     if (fields.create_table_query)

@@ -1843,7 +1843,7 @@ If `enable_uuids_for_columns` is `true` then the `uuid` column is visible in `sy
 
 For ON CLUSTER queries like CREATE TABLE ON CLUSTER and ALTER TABLE ON CLUSTER ADD COLUMN the same UUID is created for each column on each host of the cluster.
 
-Columns inferred by a table engine while it is created (`ENGINE = File`, `URL`, `Distributed`) get UUIDs on the server that runs the CREATE. A definition replayed by another host (`ON CLUSTER`, a `Replicated` database) keeps the UUIDs it carries and never mints new ones, so such an inferred table has no UUIDs unless the initiator knew its columns.
+Columns inferred by a table engine while it is created (`ENGINE = File`, `URL`, `Distributed`) and columns generated for a `TimeSeries` table derive deterministic UUIDs from the shared table UUID and column name when the initiator has the setting enabled. The initiator's policy is propagated to the other hosts of an `ON CLUSTER` query and to a `Replicated` database, so every host persists the same UUIDs. A stored definition keeps the UUIDs it carries and does not mint new ones when replayed.
 
 If `enable_uuids_for_columns` is `false` then the `uuid` column is not visible in `system.columns`, and an explicit `COLUMN_UUID` in a query is rejected. Tables created with the setting enabled keep their column UUIDs in the metadata and get them back when the setting is enabled again.
 )", 0) \
