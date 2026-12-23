@@ -29,7 +29,7 @@
 
 #if defined(__s390x__)
     #include <base/crc32c.h>
-    #define CRC_INT crc32cS390X
+    #define CRC_INT crc32cU64
 #endif
 
 #if !defined(CRC_INT)

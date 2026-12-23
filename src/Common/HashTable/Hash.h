@@ -69,7 +69,7 @@ inline UInt64 intHashCRC32(UInt64 x)
 #elif (defined(__PPC64__) || defined(__powerpc64__)) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
     return crc32cPPC64LE(~0U, x);
 #elif defined(__s390x__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
-    return crc32cS390X(~0U, x);
+    return crc32cU64(~0U, x);
 #else
     /// On other platforms we do not have CRC32. NOTE This can be confusing.
     /// NOTE: consider using intHash32()
@@ -85,7 +85,7 @@ inline UInt64 intHashCRC32(UInt64 x, UInt64 updated_value)
 #elif (defined(__PPC64__) || defined(__powerpc64__)) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
     return crc32cPPC64LE(static_cast<UInt32>(updated_value), x);
 #elif defined(__s390x__) && __BYTE_ORDER__==__ORDER_BIG_ENDIAN__
-    return crc32cS390X(static_cast<UInt32>(updated_value), x);
+    return crc32cU64(static_cast<UInt32>(updated_value), x);
 #else
     /// On other platforms we do not have CRC32. NOTE This can be confusing.
     return intHash64(x) ^ updated_value;
@@ -410,8 +410,8 @@ struct UInt128HashCRC32
     size_t operator()(UInt128 x) const
     {
         UInt64 crc = ~0ULL;
-        crc = crc32cS390X(static_cast<UInt32>(crc), x.items[UInt128::_impl::little(0)]);
-        crc = crc32cS390X(static_cast<UInt32>(crc), x.items[UInt128::_impl::little(1)]);
+        crc = crc32cU64(static_cast<UInt32>(crc), x.items[UInt128::_impl::little(0)]);
+        crc = crc32cU64(static_cast<UInt32>(crc), x.items[UInt128::_impl::little(1)]);
         return crc;
     }
 };
@@ -487,10 +487,10 @@ struct UInt256HashCRC32
     size_t operator()(UInt256 x) const
     {
         UInt64 crc = ~0ULL;
-        crc = crc32cS390X(static_cast<UInt32>(crc), x.items[UInt256::_impl::little(0)]);
-        crc = crc32cS390X(static_cast<UInt32>(crc), x.items[UInt256::_impl::little(1)]);
-        crc = crc32cS390X(static_cast<UInt32>(crc), x.items[UInt256::_impl::little(2)]);
-        crc = crc32cS390X(static_cast<UInt32>(crc), x.items[UInt256::_impl::little(3)]);
+        crc = crc32cU64(static_cast<UInt32>(crc), x.items[UInt256::_impl::little(0)]);
+        crc = crc32cU64(static_cast<UInt32>(crc), x.items[UInt256::_impl::little(1)]);
+        crc = crc32cU64(static_cast<UInt32>(crc), x.items[UInt256::_impl::little(2)]);
+        crc = crc32cU64(static_cast<UInt32>(crc), x.items[UInt256::_impl::little(3)]);
         return crc;
     }
 };

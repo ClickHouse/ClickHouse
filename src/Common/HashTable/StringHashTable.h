@@ -97,22 +97,22 @@ struct StringHashTableHash
     size_t ALWAYS_INLINE operator()(StringKey8 key) const
     {
         size_t res = ~0ULL;
-        res = crc32cS390X(static_cast<UInt32>(res), key);
+        res = crc32cU64(static_cast<UInt32>(res), key);
         return res;
     }
     size_t ALWAYS_INLINE operator()(StringKey16 key) const
     {
         size_t res = ~0ULL;
-        res = crc32cS390X(static_cast<UInt32>(res), key.items[UInt128::_impl::little(0)]);
-        res = crc32cS390X(static_cast<UInt32>(res), key.items[UInt128::_impl::little(1)]);
+        res = crc32cU64(static_cast<UInt32>(res), key.items[UInt128::_impl::little(0)]);
+        res = crc32cU64(static_cast<UInt32>(res), key.items[UInt128::_impl::little(1)]);
         return res;
     }
     size_t ALWAYS_INLINE operator()(StringKey24 key) const
     {
         size_t res = ~0ULL;
-        res = crc32cS390X(static_cast<UInt32>(res), key.a);
-        res = crc32cS390X(static_cast<UInt32>(res), key.b);
-        res = crc32cS390X(static_cast<UInt32>(res), key.c);
+        res = crc32cU64(static_cast<UInt32>(res), key.a);
+        res = crc32cU64(static_cast<UInt32>(res), key.b);
+        res = crc32cU64(static_cast<UInt32>(res), key.c);
         return res;
     }
 #else

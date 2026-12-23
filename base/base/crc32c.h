@@ -80,20 +80,21 @@ constexpr UInt32 crc32cStep(UInt32 crc, T value)
         return crc32cU64(crc, value);
 }
 
-/** The hashes of the ppc64le and s390x builds, which used the libraries `crc32-vpmsum` and `crc32-s390x`. They differ
-  * from the instructions of x86-64 and AArch64, and are kept as they were, because they are visible
-  * (`ngramSimHash`, `wordShingleMinHash` and the other functions of `FunctionsStringHash`).
-  * They are defined on every platform, to be tested everywhere.
+/** The steps of the ppc64le and s390x builds, which used the libraries `crc32-vpmsum` and `crc32-s390x`. Some of them
+  * differ from the instructions of x86-64 and AArch64, and they are kept as they were, because they are visible
+  * (`ngramSimHash`, `wordShingleMinHash` and the other functions of `FunctionsStringHash`, the hash tables, and the
+  * tokens of the `sparseGrams` text indexes, which are stored). They are defined on every platform, to be tested everywhere.
   */
 
-/// ppc64le: the register is inverted before and after the step.
+/// ppc64le: the register is inverted before and after the step, everywhere.
 template <std::unsigned_integral T>
 constexpr UInt32 crc32cPPC64LE(UInt32 crc, T value)
 {
     return ~crc32cStep(~crc, value);
 }
 
-/// s390x: the bytes of the value in memory, that is, from the most significant one.
+/// s390x, `FunctionsStringHash` only: the bytes of the value in memory, that is, from the most significant one.
+/// The other users on s390x swapped the bytes first, which gives the plain step.
 template <std::unsigned_integral T>
 constexpr UInt32 crc32cS390X(UInt32 crc, T value)
 {

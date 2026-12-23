@@ -155,8 +155,8 @@ TEST(CRC32C, Steps)
         ASSERT_EQ(crc32cU8(crc, static_cast<UInt8>(value)), __crc32cb(crc, static_cast<UInt8>(value)));
 #endif
 
-        /// The steps of the ppc64le and s390x builds: the register is inverted around the step,
-        /// and the bytes are taken from the most significant one.
+        /// The steps of the ppc64le build and of `FunctionsStringHash` on s390x: the register is inverted around
+        /// the step, and the bytes are taken from the most significant one.
         ASSERT_EQ(crc32cPPC64LE(crc, value), ~referenceRegister(~crc, bytes.data(), 8));
         std::array<UInt8, 8> big_endian_bytes{};
         for (size_t b = 0; b < 8; ++b)
