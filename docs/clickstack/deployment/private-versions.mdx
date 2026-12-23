@@ -8,6 +8,8 @@ keywords: ['clickstack', 'clickhouse observability private', 'versions', 'images
 hidden: true
 ---
 
+import { PrivatePreviewBadge } from "/snippets/components/PrivatePreviewBadge/PrivatePreviewBadge.jsx";
+
 This page lists the current versions of the ClickHouse Observability Private components. Use these tags when you pull images, copy them into your own registry, and set them in a bundle's `settings.env`. There is one section for each install bundle: the base install, which every deployment needs, and the optional PromQL alerting add-on.
 
 All images are in a private Amazon ECR registry owned by ClickHouse. To pull them, follow [Pull access](#pull-access).
@@ -28,7 +30,9 @@ Every ClickHouse Observability Private deployment needs these components. Set th
 
 ## PromQL alerting {#promql-alerting}
 
-PromQL alerting is an optional add-on. You need these components only if you use it. Set the image settings in the `settings.env` of the PromQL alerting bundle.
+<PrivatePreviewBadge/>
+
+PromQL alerting is an optional add-on in private preview. You need these components only if you use it. Set the image settings in the `settings.env` of the PromQL alerting bundle.
 
 ### Container images {#promql-alerting-container-images}
 
