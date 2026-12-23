@@ -19,3 +19,9 @@
 42	decimal128
 42	min_key
 42	max_key
+md5	42	7
+encrypted	42	7
+compressed	42	7
+vector	42	7
+user defined	42	7
+String	String	UUID	UUID

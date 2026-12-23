@@ -1,0 +1,2 @@
+fsync_after_insert = 0	insert	0	0	delete	0	0
+fsync_after_insert = 1	insert	4	3	delete	2	2
