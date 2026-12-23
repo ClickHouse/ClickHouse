@@ -46,6 +46,12 @@ void HTTPResponseParser::reset()
 {
     startResponse();
     _interimResponses = 0;
+    /// `startResponse` keeps the memory of the strings for the next response of the same request.
+    std::string().swap(_version);
+    std::string().swap(_status);
+    std::string().swap(_reason);
+    std::string().swap(_name);
+    std::string().swap(_value);
 }
 
 

@@ -25,9 +25,9 @@ namespace Net {
 
 
 HTTPSession::HTTPSession():
-	_pBuffer(0),
-	_pCurrent(0),
-	_pEnd(0),
+	_pBuffer(std::make_unique<char[]>(HTTP_DEFAULT_BUFFER_SIZE)),
+	_pCurrent(_pBuffer.get()),
+	_pEnd(_pBuffer.get()),
 	_keepAlive(false),
 	_connectionTimeout(HTTP_DEFAULT_CONNECTION_TIMEOUT),
 	_receiveTimeout(HTTP_DEFAULT_TIMEOUT),
@@ -39,9 +39,9 @@ HTTPSession::HTTPSession():
 
 HTTPSession::HTTPSession(const StreamSocket& socket):
 	_socket(socket),
-	_pBuffer(0),
-	_pCurrent(0),
-	_pEnd(0),
+	_pBuffer(std::make_unique<char[]>(HTTP_DEFAULT_BUFFER_SIZE)),
+	_pCurrent(_pBuffer.get()),
+	_pEnd(_pBuffer.get()),
 	_keepAlive(false),
 	_connectionTimeout(HTTP_DEFAULT_CONNECTION_TIMEOUT),
 	_receiveTimeout(HTTP_DEFAULT_TIMEOUT),
@@ -53,9 +53,9 @@ HTTPSession::HTTPSession(const StreamSocket& socket):
 
 HTTPSession::HTTPSession(const StreamSocket& socket, bool keepAlive):
 	_socket(socket),
-	_pBuffer(0),
-	_pCurrent(0),
-	_pEnd(0),
+	_pBuffer(std::make_unique<char[]>(HTTP_DEFAULT_BUFFER_SIZE)),
+	_pCurrent(_pBuffer.get()),
+	_pEnd(_pBuffer.get()),
 	_keepAlive(keepAlive),
 	_connectionTimeout(HTTP_DEFAULT_CONNECTION_TIMEOUT),
 	_receiveTimeout(HTTP_DEFAULT_TIMEOUT),
@@ -318,11 +318,6 @@ void HTTPSession::throwHeldSendError()
 
 int HTTPSession::prepareBufferSpace()
 {
-	if (!_pBuffer)
-	{
-		_pBuffer = std::make_unique<char[]>(HTTP_DEFAULT_BUFFER_SIZE);
-		_pCurrent = _pEnd = _pBuffer.get();
-	}
 	const int unread = static_cast<int>(_pEnd - _pCurrent);
 	if (_pCurrent != _pBuffer.get())
 	{
@@ -415,10 +410,6 @@ int HTTPSession::receive(char* buffer, int length)
 
 void HTTPSession::refill()
 {
-	if (!_pBuffer)
-	{
-		_pBuffer = std::make_unique<char[]>(HTTP_DEFAULT_BUFFER_SIZE);
-	}
 	_pCurrent = _pEnd = _pBuffer.get();
 	int n = receive(_pBuffer.get(), HTTP_DEFAULT_BUFFER_SIZE);
 	_pEnd += n;

@@ -4,6 +4,7 @@
 #include <Poco/Net/StreamSocket.h>
 #include <Poco/Net/SocketImpl.h>
 
+#include <Common/ServerOwnedMemory.h>
 #include <Common/Socket.h>
 
 #if USE_SSL
@@ -54,7 +55,12 @@ SSLSocketStateResult getSSLSocketStateImpl(ssl_st * ssl)
     /// The error queue must be empty before the call for `SSL_get_error` to be meaningful.
     ERR_clear_error();
     char c = 0;
-    int res = SSL_peek(ssl, &c, 1);
+    int res;
+    {
+        /// The TLS state that `SSL_peek` reads into belongs to the socket, as in `SecureSocketImpl`.
+        ServerOwnedMemoryScope server_owned;
+        res = SSL_peek(ssl, &c, 1);
+    }
     SSLSocketStateResult result{SocketState::Closed, false};
     if (res > 0)
     {

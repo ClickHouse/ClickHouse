@@ -307,13 +307,6 @@ namespace Net
         /// `sendRequestHeaders`. The response reader continues it until the
         /// final response header is complete.
 
-        virtual void feedResponseParser();
-        /// Gives the buffered data to `responseParser` and marks what it took as read. Throws what the parser throws,
-        /// before anything is marked.
-
-        virtual void feedResponseParserEof();
-        /// Tells `responseParser` that the connection has ended.
-
         bool isResponseBodyComplete() const { return _responseBodyComplete; }
         /// Whether the body of the last response was read to the end. A connection with an
         /// unread response body must not be reused: the rest of the body would be taken for the

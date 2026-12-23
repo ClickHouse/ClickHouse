@@ -340,7 +340,7 @@ HTTPClientSession::BodyInfo HTTPClientSession::receiveResponseHeaders(HTTPRespon
 		{
 			/// The bytes after the header stay in the buffer of the session: they belong to the body.
 			if (buffered() > 0)
-				feedResponseParser();
+				consumeBuffered(static_cast<int>(_responseParser.feed(bufferedData(), static_cast<std::size_t>(buffered()))));
 			if (_responseParser.complete())
 				break;
 			/// The parser took all the buffered data, so the buffer has space.
@@ -351,7 +351,7 @@ HTTPClientSession::BodyInfo HTTPClientSession::receiveResponseHeaders(HTTPRespon
 				/// or if the status line or the name of a field is cut off. Otherwise it completes the header,
 				/// as `HTTPResponse::read` does at the end of a stream, but a header without the empty line
 				/// that ends it is a response cut off, not a response.
-				feedResponseParserEof();
+				_responseParser.feedEof();
 				throw MessageException("Unexpected EOF in the HTTP response header");
 			}
 			if (received == 0)
@@ -374,18 +374,6 @@ HTTPClientSession::BodyInfo HTTPClientSession::receiveResponseHeaders(HTTPRespon
 		response.add(field.first, field.second);
 
 	return onResponseHeadersReceived(response);
-}
-
-
-void HTTPClientSession::feedResponseParser()
-{
-	consumeBuffered(static_cast<int>(_responseParser.feed(bufferedData(), static_cast<std::size_t>(buffered()))));
-}
-
-
-void HTTPClientSession::feedResponseParserEof()
-{
-	_responseParser.feedEof();
 }
 
 

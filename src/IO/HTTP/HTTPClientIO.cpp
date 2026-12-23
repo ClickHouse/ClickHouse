@@ -3,6 +3,7 @@
 #include <Common/Exception.h>
 #include <Common/Hex.h>
 #include <Common/Stopwatch.h>
+#include <base/scope_guard.h>
 
 #include <Poco/Exception.h>
 #include <Poco/Net/HTTPResponseParser.h>
@@ -49,9 +50,10 @@ void feedHTTPResponseParser(Poco::Net::HTTPClientSession & session)
     /// Before the first read, the session has no buffer.
     if (session.buffered() == 0)
         return;
+    size_t taken = 0;
     try
     {
-        session.feedResponseParser();
+        taken = session.responseParser().feed(session.bufferedData(), static_cast<size_t>(session.buffered()));
     }
     catch (const Poco::Net::HTTPHeaderLimitException & e)
     {
@@ -66,6 +68,7 @@ void feedHTTPResponseParser(Poco::Net::HTTPClientSession & session)
             "for a field value, see the settings `http_max_fields`, `http_max_field_name_size` and `http_max_field_value_size`",
             e.message(), limits.fields, limits.name_length, limits.value_length);
     }
+    session.consumeBuffered(static_cast<int>(taken));
 }
 
 /// Continues the response parser of the session with blocking reads, until the header of the final
@@ -80,7 +83,7 @@ void readHTTPResponseHeader(Poco::Net::HTTPClientSession & session)
         /// The parser took all the buffered data, so the buffer has space.
         const int received = session.fillBuffer();
         if (received < 0)
-            session.feedResponseParserEof();
+            parser.feedEof();
         else if (received == 0)
             throw Exception(ErrorCodes::LOGICAL_ERROR, "A blocking read of an HTTP response header returned no data");
         else
@@ -624,6 +627,9 @@ static std::unique_ptr<HTTPResponseReadBuffer> makeHTTPResponseReadBuffer(
 static std::unique_ptr<HTTPResponseReadBuffer> receiveHTTPResponseImpl(
     HTTPSessionPtr session_holder, Poco::Net::HTTPClientSession & session, Poco::Net::HTTPResponse & response, size_t buf_size)
 {
+    /// The header is the caller's: free all of it here, where it was parsed, and not with the session, which can be the server's.
+    SCOPE_EXIT({ session.responseParser().reset(); });
+
     try
     {
         readHTTPResponseHeader(session);

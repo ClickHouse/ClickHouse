@@ -168,7 +168,7 @@ namespace Net
         /// obtain any data already read from the socket, but not
         /// yet processed.
 
-        virtual int getCharRaw();
+        int getCharRaw();
         /// Returns the next byte of the message, or `eof` at the end of the connection.
         ///
         /// Buffered: it refills the internal buffer from the socket when needed, so parsing a
@@ -225,25 +225,25 @@ namespace Net
             bool _finished = false;
         };
 
-        [[nodiscard]] virtual int waitForSendOrReceive(Poco::Timespan & timeout, int mode);
+        [[nodiscard]] int waitForSendOrReceive(Poco::Timespan & timeout, int mode);
         /// `SocketImpl::waitForSendOrReceive` on the socket of the session.
 
         [[nodiscard]] Poco::UInt64 bytesSentNow() const;
         /// `SocketImpl::bytesSentNow` of the socket of the session.
 
-        [[noreturn]] virtual void throwHeldSendError();
+        [[noreturn]] void throwHeldSendError();
         /// Throws the held send error, and stores it in the session as a failed write does.
 
         int buffered() const;
         /// Returns the number of bytes in the buffer.
 
-        virtual int fillBuffer();
+        int fillBuffer();
         /// Appends data from the socket to the read buffer, after moving the unread bytes to its
         /// beginning. On a socket that the caller has set to non-blocking mode, takes only what has
         /// already arrived. Returns the number of bytes added, 0 when nothing is available or the
         /// buffer is full, and -1 when the peer has closed the connection.
 
-        [[nodiscard]] virtual int fillBufferNow();
+        [[nodiscard]] int fillBufferNow();
         /// Same as `fillBuffer`, but takes only what has already arrived, in any socket mode. It never asks
         /// the receive data hooks for permission: its caller reads inside a send request, which can hold the
         /// only slot of a resource for both directions. The bytes go to `IHTTPSessionDataHooks::atUnrequested`.
@@ -318,9 +318,6 @@ namespace Net
         void clearException();
         /// Clears the stored exception.
 
-        [[nodiscard]] virtual int sendNow(const char * buffer, std::streamsize length);
-        /// `SocketImpl::sendNow`, for `SendNowScope`, which calls the send data hooks around the whole transfer.
-
     private:
         enum
         {
@@ -331,11 +328,15 @@ namespace Net
         HTTPSession(const HTTPSession &);
         HTTPSession & operator=(const HTTPSession &);
 
+        [[nodiscard]] int sendNow(const char * buffer, std::streamsize length);
+        /// `SocketImpl::sendNow`, for `SendNowScope`, which calls the send data hooks around the whole transfer.
+
         int prepareBufferSpace();
-        /// Creates the read buffer, or moves its unread bytes to its beginning. Returns its free space.
+        /// Moves the unread bytes of the read buffer to its beginning. Returns its free space.
 
         StreamSocket _socket;
         std::unique_ptr<char[]> _pBuffer;
+        /// Allocated by the constructor, so it is accounted to whoever creates the session, not to its first reader.
         char * _pCurrent;
         char * _pEnd;
         bool _keepAlive;

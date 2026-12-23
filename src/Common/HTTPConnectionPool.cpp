@@ -666,13 +666,6 @@ private:
 
             installTransportHooks(request);
 
-            {
-                /// The base does this too, but outside the scope: the request it fills is the caller's.
-                ServerOwnedMemoryScope server_owned;
-                Session::clearException();
-                Session::responseParser().reset();
-            }
-
             auto body_info = Session::sendRequestHeaders(request, connect_time, first_byte_time);
             if (capture_connection_info)
                 publishConnectionInfo();
@@ -693,67 +686,6 @@ private:
                 Session::reset();
             }
             forgetSocketIdentity();
-        }
-
-        /// The connection is the server's: these paths allocate into it lazily (TLS state, read buffer, response header).
-        int read(char * buffer, std::streamsize length) override
-        {
-            ServerOwnedMemoryScope server_owned;
-            return Session::read(buffer, length);
-        }
-
-        int write(const char * buffer, std::streamsize length) override
-        {
-            ServerOwnedMemoryScope server_owned;
-            return Session::write(buffer, length);
-        }
-
-        int fillBuffer() override
-        {
-            ServerOwnedMemoryScope server_owned;
-            return Session::fillBuffer();
-        }
-
-        int fillBufferNow() override
-        {
-            ServerOwnedMemoryScope server_owned;
-            return Session::fillBufferNow();
-        }
-
-        int getCharRaw() override
-        {
-            ServerOwnedMemoryScope server_owned;
-            return Session::getCharRaw();
-        }
-
-        int sendNow(const char * buffer, std::streamsize length) override
-        {
-            ServerOwnedMemoryScope server_owned;
-            return Session::sendNow(buffer, length);
-        }
-
-        int waitForSendOrReceive(Poco::Timespan & timeout, int mode) override
-        {
-            ServerOwnedMemoryScope server_owned;
-            return Session::waitForSendOrReceive(timeout, mode);
-        }
-
-        [[noreturn]] void throwHeldSendError() override
-        {
-            ServerOwnedMemoryScope server_owned;
-            Session::throwHeldSendError();
-        }
-
-        void feedResponseParser() override
-        {
-            ServerOwnedMemoryScope server_owned;
-            Session::feedResponseParser();
-        }
-
-        void feedResponseParserEof() override
-        {
-            ServerOwnedMemoryScope server_owned;
-            Session::feedResponseParserEof();
         }
 
         ~PooledConnection() override
