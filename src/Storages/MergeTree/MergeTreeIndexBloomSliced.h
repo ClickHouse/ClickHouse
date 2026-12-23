@@ -262,7 +262,8 @@ public:
         const IndexDescription & index_description,
         MergeTreeIndexBloomSlicedParams params_,
         const ITokenizer * tokenizer_,
-        MergeTreeIndexTextPreprocessorPtr preprocessor_);
+        MergeTreeIndexTextPreprocessorPtr preprocessor_,
+        bool text_index_rewrites_token_functions_);
 
     [[nodiscard]] bool alwaysUnknownOrTrue() const override;
     [[nodiscard]] bool mayBeTrueOnGranule(
@@ -298,6 +299,10 @@ private:
     std::shared_ptr<const ITokenizer> owned_tokenizer;
     const ITokenizer * tokenizer;
     MergeTreeIndexTextPreprocessorPtr preprocessor;
+    /// Whether a `text` index on the same column has a tokenizer other than `splitByNonAlpha`, a preprocessor or
+    /// a postprocessor. The query plan rewrites `hasToken` and `hasAllTokens` to use them (see
+    /// `processAndOptimizeIndexFunctions`), so these functions no longer mean what this index derives tokens for.
+    bool text_index_rewrites_token_functions = false;
     std::vector<RPNElement> rpn;
     std::unordered_map<UInt128, BloomSlicedTokenPredicate> all_token_predicates;
     std::unordered_map<String, BloomSlicedTokenPredicate> virtual_column_to_token_predicate;
@@ -331,6 +336,8 @@ public:
     MergeTreeIndexBloomSlicedParams params;
     std::unique_ptr<ITokenizer> tokenizer;
     MergeTreeIndexTextPreprocessorPtr preprocessor;
+    /// See `MergeTreeIndexConditionBloomSliced::text_index_rewrites_token_functions`.
+    bool text_index_rewrites_token_functions = false;
 };
 
 MergeTreeIndexPtr

@@ -4,6 +4,8 @@
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/MergeTree/MergeTreeReaderStream.h>
 #include <Storages/MergeTree/TextIndexUtils.h>
+#include <Storages/MergeTree/MergeTreeIndexText.h>
+#include <Storages/MergeTree/MergeTreeIndexTextPostprocessor.h>
 #include <Storages/MergeTree/MergeTreeIndexTextPreprocessor.h>
 
 #include <algorithm>
@@ -27,10 +29,12 @@
 #include <Functions/checkHyperscanRegexp.h>
 #include <Interpreters/BloomFilter.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/ExpressionActions.h>
 #include <Interpreters/ITokenizer.h>
 #include <Interpreters/TokenizerFactory.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Storages/IndicesDescription.h>
+#include <Storages/StorageInMemoryMetadata.h>
 #include <fmt/ranges.h>
 #include <Common/OptimizedRegularExpression.h>
 #include <Common/SipHash.h>
@@ -39,6 +43,7 @@
 #include <Common/isValidUTF8.h>
 #include <Common/likePatternToRegexp.h>
 #include <Common/quoteString.h>
+#include <Common/typeid_cast.h>
 #include <base/sanitizer_defs.h>
 
 namespace DB
@@ -2085,13 +2090,15 @@ MergeTreeIndexConditionBloomSliced::MergeTreeIndexConditionBloomSliced(
     const IndexDescription & index_description,
     MergeTreeIndexBloomSlicedParams params_,
     const ITokenizer * tokenizer_,
-    MergeTreeIndexTextPreprocessorPtr preprocessor_)
+    MergeTreeIndexTextPreprocessorPtr preprocessor_,
+    bool text_index_rewrites_token_functions_)
     : index_column_name(index_description.column_names.at(0))
     , query_context(context)
     , params(params_)
     , owned_tokenizer(tokenizer_ && tokenizer_->isStateful() ? std::shared_ptr<const ITokenizer>(tokenizer_->clone()) : nullptr)
     , tokenizer(owned_tokenizer ? owned_tokenizer.get() : tokenizer_)
     , preprocessor(std::move(preprocessor_))
+    , text_index_rewrites_token_functions(text_index_rewrites_token_functions_)
 {
     if (!predicate)
     {
@@ -2362,6 +2369,12 @@ MergeTreeIndexConditionBloomSliced::predicateFromFunctionNode(const RPNBuilderFu
     Field const_value;
     DataTypePtr const_type;
     if (!needle.tryGetConstant(const_value, const_type))
+        return std::nullopt;
+
+    /// With a `text` index on the column, the query plan rewrites `hasToken` and `hasAllTokens` to tokenize with the
+    /// tokenizer and preprocessor of that index, e.g. `ngrams(3)`, under which `hasAllTokens(s, 'foo')` is true for
+    /// `foobar`. The tokens derived below assume the default `splitByNonAlpha` semantics and would prune such rows.
+    if (text_index_rewrites_token_functions && (function_name == "hasToken" || function_name == "hasAllTokens"))
         return std::nullopt;
 
     std::vector<String> tokens;
@@ -2702,14 +2715,48 @@ MergeTreeIndexAggregatorPtr MergeTreeIndexBloomSliced::createIndexAggregator() c
 
 MergeTreeIndexConditionPtr MergeTreeIndexBloomSliced::createIndexCondition(const ActionsDAG::Node * predicate, ContextPtr context) const
 {
-    return std::make_shared<MergeTreeIndexConditionBloomSliced>(predicate, context, index, params, tokenizer.get(), preprocessor);
+    return std::make_shared<MergeTreeIndexConditionBloomSliced>(
+        predicate, context, index, params, tokenizer.get(), preprocessor, text_index_rewrites_token_functions);
 }
 
 MergeTreeIndexPtr bloomSlicedIndexCreator(StorageMetadataPtr metadata_snapshot, const IndexDescription & index, const MergeTreeSettings & settings)
 {
     auto parsed = parseAndValidate(index);
     parsed.params.index_granularity_rows = settings[MergeTreeSetting::index_granularity];
-    return std::make_shared<MergeTreeIndexBloomSliced>(std::move(metadata_snapshot), index, parsed.params, std::move(parsed.tokenizer));
+
+    bool text_index_rewrites_token_functions = false;
+    if (metadata_snapshot)
+    {
+        const auto & column = index.column_names.at(0);
+        for (const auto & other_index : metadata_snapshot->getSecondaryIndices())
+        {
+            if (other_index.type != TEXT_INDEX_NAME)
+                continue;
+
+            bool reads_column = std::ranges::find(other_index.column_names, column) != other_index.column_names.end();
+            if (!reads_column && other_index.expression)
+            {
+                const Names required_columns = other_index.expression->getRequiredColumns();
+                reads_column = std::ranges::find(required_columns, column) != required_columns.end();
+            }
+            if (!reads_column)
+                continue;
+
+            auto text_index_helper = MergeTreeIndexFactory::instance().get(metadata_snapshot, other_index, settings);
+            const auto * text_index = typeid_cast<const MergeTreeIndexText *>(text_index_helper.get());
+            if (!text_index || !text_index->tokenizer || text_index->tokenizer->getType() != ITokenizer::Type::SplitByNonAlpha
+                || (text_index->preprocessor && text_index->preprocessor->hasActions())
+                || (text_index->postprocessor && text_index->postprocessor->hasActions()))
+            {
+                text_index_rewrites_token_functions = true;
+                break;
+            }
+        }
+    }
+
+    auto result = std::make_shared<MergeTreeIndexBloomSliced>(std::move(metadata_snapshot), index, parsed.params, std::move(parsed.tokenizer));
+    result->text_index_rewrites_token_functions = text_index_rewrites_token_functions;
+    return result;
 }
 
 MergeTreeIndexSubstreams bloomSlicedIndexPotentialSubstreams()
