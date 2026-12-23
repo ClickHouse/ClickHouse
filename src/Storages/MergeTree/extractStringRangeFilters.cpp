@@ -31,9 +31,9 @@ public:
     }
 
     /// Returns whether the condition can reject a range at all.
-    bool isUseful() const { return !condition.alwaysUnknownOrTrue(); }
+    [[nodiscard]] bool isUseful() const { return !condition.alwaysUnknownOrTrue(); }
 
-    bool rejects(std::string_view low, std::string_view high, bool high_is_prefix) const override
+    [[nodiscard]] bool rejects(std::string_view low, std::string_view high, bool high_is_prefix) const override
     {
         return !condition.checkInHyperrectangle({makeRange(low, high, high_is_prefix)}, key_types).can_be_true;
     }
@@ -66,7 +66,7 @@ class TopKStringRangeFilter final : public IStringRangeFilter
 public:
     explicit TopKStringRangeFilter(TopKThresholdTrackerPtr tracker_) : tracker(std::move(tracker_)) {}
 
-    bool rejects(std::string_view low, std::string_view high, bool high_is_prefix) const override
+    [[nodiscard]] bool rejects(std::string_view low, std::string_view high, bool high_is_prefix) const override
     {
         if (!tracker->isSet())
             return false;
@@ -99,7 +99,7 @@ public:
     {
     }
 
-    bool rejects(std::string_view low, std::string_view high, bool high_is_prefix) const override
+    [[nodiscard]] bool rejects(std::string_view low, std::string_view high, bool high_is_prefix) const override
     {
         const auto * built_condition = getCondition();
         return built_condition && built_condition->rejects(low, high, high_is_prefix);

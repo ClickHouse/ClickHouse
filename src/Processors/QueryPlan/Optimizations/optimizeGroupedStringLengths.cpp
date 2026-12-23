@@ -160,7 +160,7 @@ struct LengthPart
             settings.read_settings, nullptr, 1, settings.use_streaming_marks_compression);
     }
 
-    MergeTreeReaderStreamSingleColumn openLayout(const MarkRanges & ranges, const MergeTreeReaderSettings & settings) const
+    [[nodiscard]] MergeTreeReaderStreamSingleColumn openLayout(const MarkRanges & ranges, const MergeTreeReaderSettings & settings) const
     {
         return MergeTreeReaderStreamSingleColumn(
             data_part->getDataPartStoragePtr(), layout, IMergeTreeDataPart::DATA_FILE_EXTENSION,

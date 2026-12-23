@@ -441,15 +441,15 @@ struct Header : Layout
     bool low_prefix = false;
     bool high_prefix = false;
 
-    size_t encoded() const { return rows - (sparse() ? empty : 0); }
+    [[nodiscard]] size_t encoded() const { return rows - (sparse() ? empty : 0); }
 
     /// A constant can be stored directly or name a key in a new or shared dictionary. Sparse granules
     /// also need the positions of the non-empty rows, so they cannot use a single ID for all rows.
-    bool constant() const { return !sparse() && (form == Form::Constant || (usesDictionary() && key_count == 1)); }
+    [[nodiscard]] bool constant() const { return !sparse() && (form == Form::Constant || (usesDictionary() && key_count == 1)); }
 
     /// With one non-empty key the logical byte count includes every occurrence. For
     /// ["Paris", "", "Paris"] the length is 10 / 2, even if the dictionary has other keys.
-    std::optional<size_t> nonEmptyLength() const
+    [[nodiscard]] std::optional<size_t> nonEmptyLength() const
     {
         if (form == Form::Fixed || form == Form::Constant)
             return fixed_length;
@@ -600,7 +600,7 @@ struct Input
         }
     }
 
-    bool compact() const { return settings.data_part_type == MergeTreeDataPartType::Compact; }
+    [[nodiscard]] bool compact() const { return settings.data_part_type == MergeTreeDataPartType::Compact; }
 
     void openPayload(bool values)
     {
@@ -812,7 +812,7 @@ struct ReadState final : ISerialization::DeserializeBinaryBulkState
         }
     }
 
-    bool rejected(const ReadOptions & options) const
+    [[nodiscard]] bool rejected(const ReadOptions & options) const
     {
         if (options.filters.empty())
             return false;
@@ -1198,7 +1198,7 @@ struct ReadState final : ISerialization::DeserializeBinaryBulkState
     }
 
     /// For a sparse constant the presence bits are already IDs into `["", value]`.
-    const Codes & rowIds() const { return header.usesDictionary() ? codes->getData() : positions; }
+    [[nodiscard]] const Codes & rowIds() const { return header.usesDictionary() ? codes->getData() : positions; }
 
     void appendValues(ColumnString & strings, size_t count) const
     {
@@ -1397,7 +1397,7 @@ class IndexedResult
 public:
     explicit IndexedResult(ColumnPtr * result_, bool for_merge_) : result(result_), for_merge(for_merge_) {}
 
-    bool keepSparse(const Header & header, size_t count) const
+    [[nodiscard]] bool keepSparse(const Header & header, size_t count) const
     {
         if (!result || !header.sparse() || count != header.rows)
             return false;

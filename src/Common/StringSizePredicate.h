@@ -16,12 +16,12 @@ struct StringSizePredicate
     bool equality;
     bool inverted;
 
-    bool classify(UInt64 length) const { return (equality ? length == threshold : length >= threshold) != inverted; }
-    bool testsEmptiness() const { return threshold == (equality ? 0 : 1); }
+    [[nodiscard]] bool classify(UInt64 length) const { return (equality ? length == threshold : length >= threshold) != inverted; }
+    [[nodiscard]] bool testsEmptiness() const { return threshold == (equality ? 0 : 1); }
 
     /// Order the representatives so that the comparison yields [0, 1]. For `s.size <= 5`
     /// use [6, 0], for `s.size > 5` use [0, 6]. The indexes are then the final filter.
-    UInt64 representative(bool matches) const
+    [[nodiscard]] UInt64 representative(bool matches) const
     {
         if (matches != inverted)
             return threshold;
