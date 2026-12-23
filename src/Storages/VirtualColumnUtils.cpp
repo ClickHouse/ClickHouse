@@ -12,6 +12,7 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/misc.h>
+#include <Interpreters/ProcessList.h>
 #include <Interpreters/ExpressionAnalyzer.h>
 #include <Interpreters/TreeRewriter.h>
 #include <Interpreters/evaluateConstantExpression.h>
@@ -182,6 +183,22 @@ buildFilterExpression(ActionsDAG dag, ContextPtr context, const std::optional<Si
 {
     buildSetsForDAG(dag, context, keep_set_elements_within_limits);
     return std::make_shared<ExpressionActions>(std::move(dag), ExpressionActionsSettings(context));
+}
+
+ExpressionActionsPtr buildFilterExpressionIfSetsReady(
+    ActionsDAG dag,
+    ContextPtr context,
+    bool & time_limit_exceeded,
+    const std::optional<SizeLimits> & keep_set_elements_within_limits)
+{
+    time_limit_exceeded = false;
+    if (buildSetsForDAG(dag, context, keep_set_elements_within_limits))
+        return std::make_shared<ExpressionActions>(std::move(dag), ExpressionActionsSettings(context));
+
+    /// `checkTimeLimit` throws in the `throw` mode and for `KILL QUERY`.
+    auto query_status = context->getProcessListElementSafe();
+    time_limit_exceeded = query_status && !query_status->checkTimeLimit();
+    return nullptr;
 }
 
 void filterBlockWithExpression(const ExpressionActionsPtr & actions, Block & block)

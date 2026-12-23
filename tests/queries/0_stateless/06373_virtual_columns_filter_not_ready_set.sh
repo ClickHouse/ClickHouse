@@ -21,12 +21,18 @@ DROP USER IF EXISTS ${USER_NAME};
 CREATE USER ${USER_NAME} IDENTIFIED WITH no_password;
 GRANT SELECT ON ${CLICKHOUSE_DATABASE}.t_ok TO ${USER_NAME};
 GRANT SELECT(b), SHOW COLUMNS ON ${CLICKHOUSE_DATABASE}.t_part TO ${USER_NAME};
+CREATE TABLE p_mt (a UInt64) ENGINE = MergeTree PARTITION BY a ORDER BY a;
+INSERT INTO p_mt VALUES (1);
+INSERT INTO p_mt VALUES (2);
+CREATE TABLE p_text (s String, INDEX idx s TYPE text(tokenizer = 'splitByNonAlpha')) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO p_text VALUES ('a b');
 "
 
-# A subquery that a time limit stops in `break` mode leaves the set unbuilt. The `_database`/`_table` filter of a
-# `Merge` read executes its sets before the tables are read. The functional-test profile caps `max_rows_to_read`,
-# and a read limit, unlike a time limit, lets the set finish building.
+# A subquery that a time limit stops in `break` mode leaves the set unbuilt. The filters on virtual columns that
+# select the tables and the parts to read execute their sets before the read. The functional-test profile caps
+# `max_rows_to_read`, and a read limit, unlike a time limit, lets the set finish building.
 BREAK="SETTINGS max_execution_time = 0.5, timeout_overflow_mode = 'break', max_rows_to_read = 0 FORMAT Null"
+SET="(SELECT toString(number) FROM numbers(9007199254740992))"
 
 # Report the client's exit status, so that a query failing for an unrelated reason is visible.
 check() {
@@ -54,11 +60,33 @@ check access $CLICKHOUSE_CLIENT --user "${USER_NAME}" --query "
 $CLICKHOUSE_CLIENT --user "${USER_NAME}" --query "SELECT a FROM merge(${CLICKHOUSE_DATABASE}, '^t_') WHERE _table IN (SELECT 't_ok')"
 $CLICKHOUSE_CLIENT --query "SELECT count() FROM merge(currentDatabase(), '^m_(a|b)\$') WHERE _table IN (SELECT 'm_b')"
 
+# The parts of a `MergeTree` table, selected by the `minmax_count` projection or by the filter of the read.
+check part_count $CLICKHOUSE_CLIENT --query "
+    SELECT count() FROM p_mt WHERE _part IN ${SET} ${BREAK/SETTINGS/SETTINGS optimize_use_projections = 1, optimize_use_implicit_projections = 1,}"
+for column in _part _partition_id _partition_value _part_uuid _disk_name; do
+    check "${column}" $CLICKHOUSE_CLIENT --query "SELECT a FROM p_mt WHERE toString(${column}) IN ${SET} ${BREAK}"
+done
+check merge_part $CLICKHOUSE_CLIENT --query "SELECT a FROM merge(currentDatabase(), '^p_mt\$') WHERE _part IN ${SET} ${BREAK}"
+check merge_tree_index $CLICKHOUSE_CLIENT --query "SELECT * FROM mergeTreeIndex(currentDatabase(), p_mt) WHERE part_name IN ${SET} ${BREAK}"
+check merge_tree_text_index $CLICKHOUSE_CLIENT --query "
+    SELECT * FROM mergeTreeTextIndex(currentDatabase(), p_text, idx) WHERE part_name IN ${SET} ${BREAK}"
+
+# A ready set prunes the parts.
+$CLICKHOUSE_CLIENT --query "
+SELECT count() FROM p_mt WHERE _part IN (SELECT _part FROM p_mt WHERE a = 1);
+SELECT a FROM p_mt WHERE _partition_id IN (SELECT _partition_id FROM p_mt WHERE a = 2);
+SELECT a FROM merge(currentDatabase(), '^p_mt\$') WHERE _part IN (SELECT _part FROM p_mt WHERE a = 1);
+SELECT uniqExact(part_name) FROM mergeTreeIndex(currentDatabase(), p_mt) WHERE part_name IN (SELECT _part FROM p_mt WHERE a = 2);
+SELECT uniqExact(part_name) FROM mergeTreeTextIndex(currentDatabase(), p_text, idx) WHERE part_name IN (SELECT _part FROM p_text);
+"
+
 $CLICKHOUSE_CLIENT --query "
 DROP TABLE m_a;
 DROP TABLE m_b;
 DROP TABLE m_src;
 DROP TABLE t_ok;
 DROP TABLE t_part;
+DROP TABLE p_mt;
+DROP TABLE p_text;
 DROP USER ${USER_NAME};
 "

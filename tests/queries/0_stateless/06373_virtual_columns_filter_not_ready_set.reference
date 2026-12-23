@@ -1,0 +1,19 @@
+system_one: 0 ok
+nested_merge: 0 ok
+access: 0 ok
+1
+1
+part_count: 0 ok
+_part: 0 ok
+_partition_id: 0 ok
+_partition_value: 0 ok
+_part_uuid: 0 ok
+_disk_name: 0 ok
+merge_part: 0 ok
+merge_tree_index: 0 ok
+merge_tree_text_index: 0 ok
+1
+2
+1
+1
+1

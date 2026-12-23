@@ -370,6 +370,7 @@ private:
     std::shared_ptr<StorageMergeTreeIndex> storage;
     Poco::Logger * log;
     ExpressionActionsPtr virtual_columns_filter;
+    bool time_limit_exceeded = false;
 };
 
 void ReadFromMergeTreeIndex::applyFilters(ActionDAGNodes added_filter_nodes)
@@ -385,7 +386,7 @@ void ReadFromMergeTreeIndex::applyFilters(ActionDAGNodes added_filter_nodes)
 
         auto dag = VirtualColumnUtils::splitFilterDagForAllowedInputs(filter_actions_dag->getOutputs().at(0), &block_to_filter, context);
         if (dag)
-            virtual_columns_filter = VirtualColumnUtils::buildFilterExpression(std::move(*dag), context);
+            virtual_columns_filter = VirtualColumnUtils::buildFilterExpressionIfSetsReady(std::move(*dag), context, time_limit_exceeded);
     }
 }
 
@@ -481,7 +482,9 @@ void StorageMergeTreeIndex::readImpl(
 
 void ReadFromMergeTreeIndex::initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &)
 {
-    auto filtered_parts = VirtualColumnUtils::filterDataPartsWithExpression(storage->data_parts, virtual_columns_filter);
+    MergeTreeData::DataPartsVector filtered_parts;
+    if (!time_limit_exceeded)
+        filtered_parts = VirtualColumnUtils::filterDataPartsWithExpression(storage->data_parts, virtual_columns_filter);
 
     LOG_DEBUG(log, "Reading index{}{} from {} parts of table {}",
         storage->with_marks ? " with marks" : "",

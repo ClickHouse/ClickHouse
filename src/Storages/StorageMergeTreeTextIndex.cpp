@@ -693,6 +693,7 @@ private:
     size_t max_block_size;
     size_t num_streams;
     ExpressionActionsPtr virtual_columns_filter;
+    bool time_limit_exceeded = false;
     std::shared_ptr<const KeyCondition> token_key_condition;
 };
 
@@ -709,7 +710,7 @@ void ReadFromMergeTreeTextIndex::applyFilters(ActionDAGNodes added_filter_nodes)
 
         auto dag = VirtualColumnUtils::splitFilterDagForAllowedInputs(filter_actions_dag->getOutputs().at(0), &block_to_filter, context);
         if (dag)
-            virtual_columns_filter = VirtualColumnUtils::buildFilterExpression(std::move(*dag), context);
+            virtual_columns_filter = VirtualColumnUtils::buildFilterExpressionIfSetsReady(std::move(*dag), context, time_limit_exceeded);
 
         /// Build a KeyCondition for the `token` column to skip dictionary blocks
         /// whose token range does not match the filter.
@@ -730,7 +731,9 @@ void ReadFromMergeTreeTextIndex::initializePipeline(QueryPipelineBuilder & pipel
     /// NOLINT(storage-cast): the table function resolves the source table before building this.
     auto data_parts = dynamic_cast<const MergeTreeData &>(*storage->source_table).getDataPartsVectorForInternalUsage();
     std::erase_if(data_parts, [](const MergeTreeData::DataPartPtr & part) { return part->isEmpty(); });
-    auto filtered_parts = VirtualColumnUtils::filterDataPartsWithExpression(data_parts, virtual_columns_filter);
+    MergeTreeData::DataPartsVector filtered_parts;
+    if (!time_limit_exceeded)
+        filtered_parts = VirtualColumnUtils::filterDataPartsWithExpression(data_parts, virtual_columns_filter);
 
     if (filtered_parts.empty())
     {
