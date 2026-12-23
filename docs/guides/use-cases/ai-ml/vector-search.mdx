@@ -53,7 +53,7 @@ ENGINE = MergeTree
 ORDER BY word
 AS SELECT *
 FROM VALUES(
-  'word String, vec Array(Float64)',
+  'word String, vec Array(BFloat16)',
   ('apple', [-0.99105519, 1.28887844, -0.43526649, -0.98520696, 0.66154391]),
   ('banana', [-0.69372815, 0.25587061, -0.88226235, -2.54593015, 0.05300475]),
   ('orange', [0.93338752, 2.06571317, -0.54612565, -1.51625717, 0.69775337]),
@@ -65,41 +65,33 @@ FROM VALUES(
 You can search for the most similar words to a given embedding:
 
 ```sql
-SELECT word, L2Distance(
-  vec, [-0.88693672, 1.31532824, -0.51182908, -0.99652702, 0.59907770]
-) AS distance
+WITH [-0.88693672, 1.31532824, -0.51182908, -0.99652702, 0.59907770]::Array(BFloat16) AS query_vector
+SELECT word, round(L2Distance(vec, query_vector), 3) AS distance
 FROM fruit_animal
 ORDER BY distance
 LIMIT 5;
 ```
 
 ```response
-┌─word───┬────────────distance─┐
-│ apple  │ 0.14639757188169716 │
-│ banana │  1.9989613690076786 │
-│ orange │   2.039041552613732 │
-│ horse  │  2.7555776805484813 │
-│ dog    │   3.382295083120104 │
-└────────┴─────────────────────┘
+   ┌─word───┬─distance─┐
+1. │ apple  │    0.146 │
+2. │ banana │    1.986 │
+3. │ orange │    2.035 │
+4. │ horse  │    2.747 │
+5. │ dog    │     3.38 │
+   └────────┴──────────┘
 ```
 
-The query embedding is closest to "apple" (smallest distance), which makes sense if we look at the two embeddings side by side:
-
-```response
-apple:           [-0.99105519,1.28887844,-0.43526649,-0.98520696,0.66154391]
-query embedding: [-0.88693672,1.31532824,-0.51182908,-0.99652702,0.5990777]
-```
+The query vector is closest to *apple*. To find it, ClickHouse read all five coordinates of every vector. What happens when each vector has thousands of coordinates?
 
 ## Approximate Nearest Neighbours (ANN) {#approximate-nearest-neighbours}
 
-For large datasets, brute-force search becomes too slow.
-This is where Approximate Nearest Neighbours methods come in.
+A million 1,536-dimensional embeddings stored as `BFloat16` contain about 3 GB of coordinates. An exact scan reads all of them for every query. You can reduce this cost by reading fewer bits per coordinate or by visiting fewer vectors.
 
-### Quantisation {#quantisation}
+### Quantization {#quantisation}
 
 Quantization maps a range of values to a smaller set of representative values.
-For example, you can encode each `Float32` coordinate with an `Int8` code, reducing the vector payload to a quarter of its original size.
-Keep the original embeddings if you want to rerank results at full precision or try another encoding later.
+For example, encoding each `BFloat16` coordinate with an `Int8` code halves the size of the vector. You can keep the `BFloat16` embeddings to rescore a short list of candidates.
 
 ### Hierarchical Navigable Small World (HNSW) {#hnsw}
 
@@ -152,20 +144,32 @@ A search that uses four bits reads the first four planes. You can run another se
 - With `BFloat16`, `Float32`, or `Float64`, the leading bits encode the sign and exponent. Even eight bits of `BFloat16` leave out part of the exponent and all of the mantissa. Use `cosineDistanceTransposed` for these columns.
 - With `Int8` codes from `quantizeBFloat16ToInt8`, the first bit captures the sign. Each additional bit splits each interval in two. `cosineDistanceTransposedQuantized` can use any precision from one to eight bits. Even at eight bits, it reconstructs an approximation of the original float.
 
-For example, the [ClickHouse embeddings benchmark](https://github.com/ClickHouse/embeddings/blob/main/results/recall.csv) compared the same 768 rotated Nomic coordinates on 100,000 images. At four bits, the average overlap with the exact top 10 across 20 queries was 67% for `BFloat16` and 90% for `Int8`. Results depend on the model and dataset.
+How many of the ten nearest neighbors can we still find if we read only four bits per coordinate? The fraction we recover is called **recall@10**.
+
+The [ClickHouse embeddings benchmark](https://github.com/ClickHouse/embeddings/blob/main/results/recall.csv) measured recall on 100,000 images using 768-dimensional Nomic embeddings. Both searches used the same rotation and the same 20 queries. At four bits, each search read 384 bytes of coordinates per image. `Int8` recovered 90% of the exact neighbors, compared with 67% for `BFloat16`.
+
+<Frame>
+
+![Recall at 10 for rotated Nomic embeddings. At four bits per coordinate Int8 recovers 90% of exact neighbors and BFloat16 recovers 67%.](/images/use-cases/AI_ML/QBit/nomic-recall.svg)
+
+</Frame>
+
+Explore the [interactive recall heatmap on embeddings.info](https://embeddings.info/recall.html). Select **100k**, **nomic**, **rotated**, and **Recall@10**, then switch between **Int8** and **BFloat16**. The column for 768 dimensions gives the values plotted above.
 
 ## Example with DBpedia {#example}
 
 ### Load a sample {#setup}
 
-Use ClickHouse 26.7 or later for the rotation and quantization functions. Start with the first Parquet file from [Qdrant's DBpedia dataset](https://huggingface.co/datasets/Qdrant/dbpedia-entities-openai3-text-embedding-3-large-1536-1M). The download is about 350 MiB.
+Use ClickHouse 26.7 or later for the rotation and quantization functions. Start with the first Parquet file of [DBpedia article embeddings on Hugging Face](https://huggingface.co/datasets/Qdrant/dbpedia-entities-openai3-text-embedding-3-large-1536-1M). The download is about 350 MiB.
+
+Store the original embeddings as `Array(BFloat16)`. Each coordinate takes two bytes, so one article's 1,536 coordinates occupy 3,072 bytes. We'll use these vectors for both the exact search and reranking.
 
 ```sql
 CREATE TABLE dbpedia
 (
     id String,
     title String,
-    vector Array(Float32) CODEC(NONE)
+    vector Array(BFloat16) CODEC(NONE)
 )
 ENGINE = MergeTree ORDER BY id;
 
@@ -180,21 +184,67 @@ SETTINGS max_http_get_redirects = 5;
 Check that each article has a unique ID and each vector has the expected length and a finite, nonzero norm. A zero vector has no direction, so its cosine distance is undefined.
 
 ```sql
-SELECT count(), uniqExact(id), min(length(vector)), max(length(vector)),
+SELECT
+    count() AS articles,
+    uniqExact(id) AS ids,
+    min(length(vector)) AS min_dim,
+    max(length(vector)) AS max_dim,
     countIf(NOT isFinite(L2Norm(vector)) OR L2Norm(vector) = 0) AS invalid,
-    min(L2Norm(vector)), max(L2Norm(vector))
+    round(min(L2Norm(vector)), 5) AS min_norm,
+    round(max(L2Norm(vector)), 5) AS max_norm
 FROM dbpedia;
 ```
 
-This file contains 38,462 distinct articles. All vectors have 1,536 coordinates and norms close to 1. If you use your own data, fix or exclude invalid rows before continuing.
+```response
+   ┌─articles─┬───ids─┬─min_dim─┬─max_dim─┬─invalid─┬─min_norm─┬─max_norm─┐
+1. │    38462 │ 38462 │    1536 │    1536 │       0 │  0.99675 │  0.99772 │
+   └──────────┴───────┴─────────┴─────────┴─────────┴──────────┴──────────┘
+```
 
-### Compare the distribution before and after rotation {#rotation}
+All 38,462 IDs are distinct. Every vector has 1,536 coordinates and a norm close to 1. If you use your own data, fix or exclude invalid rows before continuing.
 
-`quantizeBFloat16ToInt8` uses a Gaussian Lloyd-Max quantizer. It places more levels near zero, where a standard normal distribution has the most values, and fewer in the tails.
-How closely do the coordinates match that distribution?
+### Why rotate the embeddings? {#rotation}
 
-For a unit vector with `d` coordinates, the mean squared coordinate is `1/d`. Multiplying by `sqrt(d)` gives a mean square of 1, but a handful of large coordinates can still dominate.
-`randomHadamardTransform` applies deterministic random sign flips and mixes the coordinates. The full rotation preserves lengths and angles up to rounding, so it preserves cosine distances before quantization.
+Imagine that one coordinate accounts for most of a vector's length. Rounding that coordinate introduces an error that can change which neighbors you find. If you search only the first few hundred dimensions, you might skip that coordinate altogether. Can we spread its contribution across many coordinates without changing the nearest neighbors?
+
+Picture two arrows starting at the origin. Turn both by 45 degrees. Their coordinates change, but their lengths and the angle between them stay the same. Since cosine distance depends only on that angle, the distance stays the same too.
+
+<Frame>
+
+![Rotating two unit vectors by 45 degrees changes their coordinates while preserving the angle of about 37 degrees between them.](/images/use-cases/AI_ML/QBit/vector-rotation.svg)
+
+</Frame>
+
+Try the rotation with `randomHadamardTransform`. For these two-dimensional vectors, seed `3` gives the rotation in the diagram.
+
+```sql
+WITH
+    [1., 0.] AS a,
+    [0.8, 0.6] AS b,
+    randomHadamardTransform(a, 3) AS ra,
+    randomHadamardTransform(b, 3) AS rb
+SELECT
+    arrayMap(x -> round(x, 2), ra) AS rotated_a,
+    arrayMap(x -> round(x, 2), rb) AS rotated_b,
+    round(cosineDistance(a, b), 2) AS before_rotation,
+    round(cosineDistance(ra, rb), 2) AS after_rotation;
+```
+
+```response
+   ┌─rotated_a───┬─rotated_b───┬─before_rotation─┬─after_rotation─┐
+1. │ [0.71,0.71] │ [0.14,0.99] │             0.2 │            0.2 │
+   └─────────────┴─────────────┴─────────────────┴────────────────┘
+```
+
+For the 1,536-dimensional DBpedia vectors, the transform flips signs according to the seed and combines all input coordinates into each output coordinate. Even a single large input value now contributes to every output coordinate. **Use the same seed for every stored vector and every query.** Rotating each arrow independently would change the angles between them.
+
+### Check the distribution before quantizing {#coordinate-distribution}
+
+Why does mixing the coordinates help with `Int8` quantization? `quantizeBFloat16ToInt8` uses a Gaussian Lloyd-Max quantizer. It assigns its 256 codes assuming a normal distribution with mean 0 and standard deviation 1. It allocates many closely spaced values near zero and fewer, more widely spaced values in the tails. Large outliers can fall in the same outermost interval and get the same code.
+
+A sum of many small, randomly signed contributions often has a roughly normal distribution. Rotation gives us such sums. We still need to get their scale right.
+
+After `L2Normalize`, the sum of the squared coordinates is 1. Dividing by 1,536 gives the mean square, so a typical coordinate has magnitude around `1 / sqrt(1536)`, or 0.026. Passing values this small directly to the quantizer would leave most codes unused. Multiply by `sqrt(1536)` to bring the mean square up to 1.
 
 Compare the scaled coordinates of the same 1,000 articles before and after rotation. The first `ARRAY JOIN` pairs each label with its vector. The second expands the coordinates into rows.
 
@@ -212,14 +262,30 @@ GROUP BY stage ORDER BY stage;
 
 | Stage | Mean | Standard deviation | 99.9th percentile of absolute values | Maximum absolute value | Kurtosis |
 |---|---:|---:|---:|---:|---:|
-| Original | 0.001 | 1 | 3.58 | 7.53 | 3.34 |
+| Original | 0.001 | 1 | 3.59 | 7.52 | 3.34 |
 | Rotated | -0.010 | 1 | 3.27 | 4.73 | 2.99 |
 
 Both standard deviations look ideal. The tails tell you more. For a standard normal distribution, the 99.9th percentile of the absolute value is about 3.29 and the kurtosis is 3. Rotation brought both statistics closer to those targets. Check recall too, especially if your model already produces well-distributed coordinates.
 
 ### Store the quantized vectors {#quantize-vectors}
 
-Normalize for cosine search, rotate with a fixed seed, scale, then convert to `BFloat16` for the quantizer. Keep the original vectors in `dbpedia` for the exact comparison.
+Before inserting the codes, check what happens if you skip the scaling step. Count the distinct `Int8` codes used by the same 1,000 articles.
+
+```sql
+WITH randomHadamardTransform(L2Normalize(vector), 42) AS rotated
+SELECT
+    uniqExactArray(quantizeBFloat16ToInt8(rotated::Array(BFloat16))) AS unscaled_codes,
+    uniqExactArray(quantizeBFloat16ToInt8((rotated * sqrt(1536))::Array(BFloat16))) AS scaled_codes
+FROM (SELECT vector FROM dbpedia ORDER BY id LIMIT 1000);
+```
+
+```response
+   ┌─unscaled_codes─┬─scaled_codes─┐
+1. │             26 │          256 │
+   └────────────────┴──────────────┘
+```
+
+Without scaling, the quantizer uses only 26 of its 256 codes. Scaling lets it distinguish more values with the same eight bits. Store all eight bits now so you can choose how many to read at search time.
 
 ```sql
 CREATE TABLE dbpedia_qbit
@@ -259,7 +325,22 @@ ORDER BY distance, id
 LIMIT 10;
 ```
 
-The inner query excludes the article itself and selects 100 candidates using four bits of the first 768 rotated coordinates. The outer query scores those candidates with the original `Float32` vectors and returns the closest ten. The first three matches in this sample are *Saleen*, *Sonicblue Airways*, and *Automotive Components Holdings*.
+```response
+    ┌─title──────────────────────────┬───distance─┐
+ 1. │ Saleen                         │  0.5158413 │
+ 2. │ Sonicblue Airways              │  0.5882951 │
+ 3. │ Automotive Components Holdings │ 0.60472405 │
+ 4. │ Salem Speedway                 │   0.622277 │
+ 5. │ Focus Brands                   │  0.6234902 │
+ 6. │ Alfred P. Sloan                │ 0.62535655 │
+ 7. │ Western Auto                   │  0.6303804 │
+ 8. │ David Edmondson                │ 0.63992727 │
+ 9. │ Sanmina Corporation            │  0.6405512 │
+10. │ SAS Shoemakers                 │ 0.64367306 │
+    └────────────────────────────────┴────────────┘
+```
+
+The inner query excludes the article itself and selects 100 candidates using four bits of the first 768 rotated coordinates. The outer query scores those candidates with the original `BFloat16` vectors and returns the closest ten.
 
 The third argument of `cosineDistanceTransposedQuantized` controls precision. The optional fourth argument selects the number of leading dimensions. Omit it to use all dimensions. Selecting a prefix after rotation approximates the full distance. If your model was trained to put the most useful information first (Matryoshka embeddings), also test the original ordering, since rotation mixes those dimensions.
 
@@ -300,15 +381,15 @@ Repeat with different values for the last two arguments of `cosineDistanceTransp
 
 | Bits | Dimensions | Vector bytes per row | Recall@10 | After reranking 100 |
 |---:|---:|---:|---:|---:|
-| 1 | 256 | 32 | 40% | 78% |
-| 4 | 768 | 384 | 76% | 100% |
-| 2 | 1,536 | 384 | 86.5% | 100% |
+| 1 | 256 | 32 | 40% | 77.5% |
+| 4 | 768 | 384 | 75.5% | 100% |
+| 2 | 1,536 | 384 | 87% | 100% |
 | 4 | 1,536 | 768 | 93% | 100% |
 | 8 | 1,536 | 1,536 | 99.5% | 100% |
 
 ## Choose a search configuration {#result}
 
-At 384 bytes per row, using two bits across all dimensions recovered more neighbors than using four bits across half the dimensions. Both configurations recovered all ten after reranking on these 20 queries. At 32 bytes, even reranking missed 22% of the exact neighbors.
+At 384 bytes per row, using two bits across all dimensions recovered more neighbors than using four bits across half the dimensions. Both configurations recovered all ten after reranking on these 20 queries. At 32 bytes, even reranking missed 22.5% of the exact neighbors.
 
 Start with four bits and all dimensions. Vary one parameter at a time and measure recall, bytes read and latency on representative queries. If the candidate set contains most of the exact neighbors, try reranking. If it misses too many, increase the candidate count, precision or number of dimensions.
 
