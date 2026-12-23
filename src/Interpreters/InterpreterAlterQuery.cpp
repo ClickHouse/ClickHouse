@@ -705,6 +705,8 @@ BlockIO runCommandSegments(CommandSegments & segments, const StoragePtr & table,
                 /// `MutationsInterpreter` validates against, instead of the stand-in's columns-only metadata.
                 table->checkMutationIsPossible(*mutation_commands, settings);
                 checkStatisticsMutationsAreAllowed(*mutation_commands, settings);
+                /// A data lake table may still hold the schema of an earlier time travel query.
+                resolveStorageProxyLoading(table)->updateExternalDynamicMetadataIfExists(context);
                 auto metadata_snapshot = table->getInMemoryMetadataPtr(context, true);
                 /// Checked ahead of the full validation below, which repeats it, so that a
                 /// nondeterministic mutation is reported as such even when the predicate also
