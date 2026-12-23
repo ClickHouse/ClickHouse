@@ -46,7 +46,7 @@ namespace ErrorCodes
 
 ReadFromABR::ReadFromABR(
     const SelectQueryInfo & query_info_,
-    std::vector<StorageABR::SourceTable> tables_,
+    StorageABR::SourceTables tables_,
     StorageABR::Attempt initial_attempt_,
     ContextPtr context_,
     QueryProcessingStage::Enum processed_stage_,

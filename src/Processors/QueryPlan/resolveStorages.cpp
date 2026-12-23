@@ -391,7 +391,7 @@ void QueryPlan::resolveStorages(const ContextPtr & context)
 bool queryPlanReadsStorageRequiringFullQuery(const QueryPlan & plan, const ContextPtr & context)
 {
     /// Walks the plan as `QueryPlan::resolveStorages` does.
-    std::stack<const QueryPlan::Node *> stack;
+    StackWithMemoryTracking<const QueryPlan::Node *> stack;
     stack.push(plan.getRootNode());
     while (!stack.empty())
     {

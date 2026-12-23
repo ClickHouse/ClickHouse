@@ -25,7 +25,7 @@ public:
     /// error) build a fresh interpreter for the next coarser table.
     ReadFromABR(
         const SelectQueryInfo & query_info_,
-        std::vector<StorageABR::SourceTable> tables_,
+        StorageABR::SourceTables tables_,
         StorageABR::Attempt initial_attempt_,
         ContextPtr context_,
         QueryProcessingStage::Enum processed_stage_,
@@ -53,7 +53,7 @@ private:
     static void addTotalsAndExtremes(Pipe & pipe, const BufferedResult & buf_result);
 
     SelectQueryInfo query_info;
-    std::vector<StorageABR::SourceTable> tables;
+    StorageABR::SourceTables tables;
     /// Pre-built attempt for the first table, consumed by the first attempt in `initializePipeline`.
     StorageABR::Attempt initial_attempt;
     ContextPtr context;

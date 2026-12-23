@@ -562,10 +562,10 @@ StorageABR::SourceTable StorageABR::resolveSourceTable(UInt64 interval, const Re
     return table;
 }
 
-std::vector<StorageABR::SourceTable> StorageABR::getSourceTables(
+StorageABR::SourceTables StorageABR::getSourceTables(
     std::span<const UInt64> intervals, const Retention & retention, const ContextPtr & context) const
 {
-    std::vector<SourceTable> tables;
+    SourceTables tables;
     for (const UInt64 interval : intervals)
         tables.push_back(resolveSourceTable(interval, retention, context));
     return tables;
@@ -634,7 +634,8 @@ bool StorageABR::supportsSubcolumns() const
 
 std::shared_ptr<StorageABR> StorageABR::creatorFunction(const StorageFactory::Arguments & args)
 {
-    /// Loading the table at startup, restoring or replaying it runs without the settings of the creating user, and must not fail.
+    /// Loading the table at startup or replaying it runs without the settings of the creating user, and must not fail.
+    /// A restored definition is validated like `CREATE`.
     const bool is_replayed = isReplayedTableDefinition(args.mode, args.query, args.getLocalContext());
     if (!is_replayed && !args.getLocalContext()->getSettingsRef()[Setting::allow_experimental_abr])
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
@@ -960,7 +961,7 @@ std::optional<StorageABR::UnixTimePoint> StorageABR::timeValueToUnixTimePoint(co
 }
 
 size_t StorageABR::chooseBestTable(
-    SelectQueryInfo & query_info, ContextPtr context, const std::vector<SourceTable> & tables, const Retention & retention) const
+    SelectQueryInfo & query_info, ContextPtr context, const SourceTables & tables, const Retention & retention) const
 {
     ProfileEventTimeIncrement<Time::Microseconds> watch(ProfileEvents::ABRChooseBestTableDurationMicroseconds);
     const auto abr_info = context->getABRQueryInfoPtr();
@@ -1150,7 +1151,7 @@ void StorageABR::read(
 
     /// The source tables are resolved once, so that the table is chosen and read from the same tables,
     /// and they are kept alive only for the duration of the query.
-    std::vector<SourceTable> source_tables = getSourceTables(candidate_intervals, retention, context);
+    SourceTables source_tables = getSourceTables(candidate_intervals, retention, context);
 
     /// Check that all source tables still share the same set of columns.
     const NamesAndTypesList all_columns = columns.getAll();

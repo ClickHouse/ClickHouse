@@ -4,6 +4,7 @@
 #include <span>
 
 #include <Common/AtomicLogger.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Core/Names.h>
 #include <Databases/DDLDependencyVisitor.h>
 #include <Interpreters/Context_fwd.h>
@@ -54,6 +55,7 @@ public:
         size_t time_idx_in_minmax;
         std::vector<size_t> retention_idx_in_minmax; /// In the order of `Retention::names`
     };
+    using SourceTables = VectorWithMemoryTracking<SourceTable>;
 
     /// Does not access the source tables, so that the table is always loadable. They are resolved on every use instead.
     StorageABR(
@@ -221,7 +223,7 @@ private:
     /// Falls back via pickFallbackTable() if none match.
     /// Records the skipped tables and the query lower bound in the `ABRQueryInfo` of the context.
     size_t chooseBestTable(
-        SelectQueryInfo & query_info, ContextPtr local_context, const std::vector<SourceTable> & tables, const Retention & retention) const;
+        SelectQueryInfo & query_info, ContextPtr local_context, const SourceTables & tables, const Retention & retention) const;
 
     /// Sample intervals of the tables a query may be executed on, from the one of `abr_first_table_suffix`
     /// to the one of `abr_last_table_suffix`, or all of them if the settings are not set.
@@ -234,7 +236,7 @@ private:
     SourceTable resolveSourceTable(UInt64 interval, const Retention & retention, const ContextPtr & local_context) const;
 
     /// Resolves the source tables of `intervals`, see `resolveSourceTable`.
-    std::vector<SourceTable> getSourceTables(
+    SourceTables getSourceTables(
         std::span<const UInt64> intervals, const Retention & retention, const ContextPtr & local_context) const;
 
     /// Finds the finest source table that exists, with the global context, whose columns are the ones of this table.

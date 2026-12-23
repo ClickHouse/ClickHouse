@@ -40,7 +40,8 @@ echo "DROP a source table checking the referential dependencies"
 ${CLICKHOUSE_CLIENT} --check_referential_table_dependencies=1 --query "DROP TABLE ${DATABASE}.src_1" 2>&1 | grep -o "HAVE_DEPENDENT_OBJECTS" | uniq
 
 echo "RESTORE"
-${CLICKHOUSE_CLIENT} --query "
+# A restored definition is validated like `CREATE`, so `RESTORE` needs the setting too.
+${CLICKHOUSE_CLIENT} --allow_experimental_abr=1 --query "
     BACKUP DATABASE ${DATABASE} TO Disk('backups', '${DATABASE}') FORMAT Null;
     DROP DATABASE ${DATABASE};
     RESTORE DATABASE ${DATABASE} FROM Disk('backups', '${DATABASE}') FORMAT Null;
