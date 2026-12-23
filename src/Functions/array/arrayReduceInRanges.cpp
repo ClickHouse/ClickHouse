@@ -230,9 +230,9 @@ ColumnPtr FunctionArrayReduceInRanges::executeImpl(
         PODArray<AggregateDataPtr> places(place_total);
         for (size_t j = 0; j < place_total; ++j)
         {
-            places[j] = arena->alignedAlloc(state_size, agg_func.alignOfData());
             try
             {
+                places[j] = arena->alignedAlloc(state_size, agg_func.alignOfData());
                 agg_func.create(places[j]);
             }
             catch (...)

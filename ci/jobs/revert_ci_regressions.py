@@ -24,11 +24,13 @@ Both require the agent to have pinned the failure to one merge commit, and the
 deterministic guards below stand between any verdict and a revert, so the job
 does not wait for certainty about the mechanism when `master` keeps failing on a
 named culprit. The offending pull request is
-reverted, the revert is merged immediately with administrator privileges -- no
-checks are awaited, because `master` is already broken and the revert restores
-the state that was green -- and a draft pull request that reintroduces the
-change is opened right after, so the author can fix the problem and bring the
-change back through normal CI instead of recovering the diff by hand.
+reverted, and a draft pull request that reintroduces the change is opened on
+top of the revert, so the author can fix the problem and bring the change back
+through normal CI instead of recovering the diff by hand. The revert is never
+merged around its checks: a revert can break what the checks guard as much as
+any other change (`CH Inc sync` among them), so every run adds the open reverts
+of this job to the merge queue, which GitHub accepts only once their required
+checks have passed.
 
 Every investigation is recorded in the `checks_investigated` table of the CI
 database, the negative ones too: the table is the log of what the job looked at
@@ -124,11 +126,12 @@ OCCURRENCE_LIMIT = 100
 INVESTIGATION_COOLDOWN_HOURS = 6
 
 # How long after a revert its failure may still be reported without counting as
-# a new one. The revert is merged at once, but the checks that were already
-# running keep reporting for a while, on commits that predate it. Occurrences
+# a new one. The revert lands only after its own checks and the merge queue, and
+# the checks that were already running keep reporting for a while after that,
+# on commits that predate it. Occurrences
 # newer than this are a fresh breakage of the same test -- by somebody else,
 # after the revert made it green -- and are investigated again.
-REVERT_SETTLE_HOURS = 2
+REVERT_SETTLE_HOURS = 8
 
 # Bounds per run. The job runs hourly, so it has to be finished well within the
 # hour: overlapping runs would investigate the same failures and could revert
@@ -243,6 +246,9 @@ ORDER BY (investigation_time, test_name)
 # one finds the branch (or the pull request opened from it) and stands down.
 REVERT_BRANCH_PREFIX = "revert-"
 REINTRODUCE_BRANCH_PREFIX = "reapply-"
+# With the author and the branch, how a run finds the reverts this job opened.
+REVERT_BODY_MARKER = "This pull request was reverted automatically by the `Revert CI regressions` job"
+APP_AUTHOR = "app/clickhouse-gh"
 
 ROBOT_NAME = "robot-clickhouse"
 ROBOT_EMAIL = "robot-clickhouse@users.noreply.github.com"
@@ -811,7 +817,7 @@ def branch_positions(shas) -> Dict[str, int]:
     An older commit's slow check can start after a newer commit's, so a
     time-ordered walk can meet an older clean commit before the newest failing
     one and count it as "clean since the failure" -- a false "already fixed"
-    in the exact path that decides whether to admin-merge a revert. The
+    in the exact path that decides whether to revert. The
     checkout has the full commit history of the base branch (`prepare`
     unshallows it and fails closed when it cannot), so the branch itself is
     available to ask.
@@ -855,7 +861,7 @@ def already_fixed(cidb: CIDB, failure: Failure) -> str:
     - neither can be established -- a reason, and the revert stands down.
 
     The third one is the point. This is the last stop before a pull request is
-    reverted and the revert merged with no checks, so "I could not tell" has to
+    reverted, so "I could not tell" has to
     have the same effect as "it is fixed" and not the same effect as "it is
     still broken". Answering the question needs the checks the failure was seen
     in to still be reporting under those names; when one of them was renamed or
@@ -1223,8 +1229,7 @@ def genuine_revert(pull_request: dict, repo: str) -> str:
     A pull request that forges the full canonical shape can still exempt
     itself, and stays exempt: that is a deliberate, visible lie in the pull
     request record, and the cost of honoring it is a broken `{BASE_BRANCH}`
-    left to a human -- against merging a wrong revert with administrator
-    privileges on the strength of a substring."""
+    left to a human -- against a wrong revert on the strength of a substring."""
     number = pull_request.get("number")
     title = pull_request.get("title") or ""
     claims = [claim for claim in revert_claims(pull_request, repo) if claim != number]
@@ -1403,7 +1408,7 @@ def search_pull_requests(repo: str, search: str, fields: str) -> List[dict]:
     `gh pr list --json` prints `[]` when nothing matched, and
     `GH.get_output_with_retries` returns nothing at all when the command kept
     failing. The two must not be confused: the caller is a guard that decides
-    whether a revert may be merged with administrator privileges, so a GitHub
+    whether a revert may be opened, so a GitHub
     answer that could not be read has to stand the investigation down rather
     than read as "no revert exists".
     """
@@ -1712,7 +1717,7 @@ How to investigate:
    reverted.
 
 Be honest about how sure you are. A `regression` verdict with `high` or `medium` confidence makes CI
-revert the pull request and merge the revert immediately, without waiting for any checks.
+revert the pull request; the revert is merged as soon as its checks pass.
 - `high`: all of this holds:
   - the failure is new -- the test passed consistently before it appeared;
   - the first failing commit is identified and the range narrows down to one pull request;
@@ -1757,9 +1762,9 @@ def revert_body(pull_request: dict, investigation: Investigation) -> str:
     return f"""\
 Reverts ClickHouse/ClickHouse#{pull_request["number"]}
 
-This pull request was reverted automatically by the `Revert CI regressions` job, which found that it
-introduced a failure that keeps happening on `{BASE_BRANCH}`, and merged this revert without waiting
-for checks so that `{BASE_BRANCH}` is usable again.
+{REVERT_BODY_MARKER}, which found that it
+introduced a failure that keeps happening on `{BASE_BRANCH}`. The job adds this revert to the merge
+queue as soon as its required checks pass, so that `{BASE_BRANCH}` is usable again.
 
 **Failure:** {failure.markdown}
 
@@ -1772,7 +1777,7 @@ Most recent report: {failure.report_url}
 
 {investigation.explanation}
 
-A draft pull request reintroducing the change is opened right after this one is merged, so the change
+A draft pull request reintroducing the change is opened on top of this one, so the change
 can come back through normal CI once the failure is fixed. Every investigation this job makes,
 including the ones that revert nothing, is recorded in the `{INVESTIGATION_TABLE}` table of the CI
 database.
@@ -2182,13 +2187,13 @@ def write_temp(text: str) -> str:
 
 
 def create_pull_request(
-    repo: str, branch: str, title: str, body: str, draft=False
+    repo: str, branch: str, title: str, body: str, draft=False, base=BASE_BRANCH
 ) -> int:
     body_file = write_temp(body)
     try:
         url = Shell.get_output(
             f"gh pr create{' --draft' if draft else ''} --repo {shlex.quote(repo)} "
-            f"--base {BASE_BRANCH} --head {shlex.quote(branch)} "
+            f"--base {shlex.quote(base)} --head {shlex.quote(branch)} "
             f"--title {shlex.quote(title)} --body-file {shlex.quote(body_file)}",
             verbose=True,
             strict=True,
@@ -2198,27 +2203,37 @@ def create_pull_request(
     return pull_request_number_from_url(url.splitlines()[-1] if url else "")
 
 
-def merge_immediately(number: int, repo: str) -> None:
-    """Merge the revert with administrator privileges, bypassing the required
-    checks and the merge queue on the base branch.
+def enqueue_open_reverts(repo: str) -> None:
+    """Add the open reverts of this job to the merge queue.
 
-    `gh pr merge` is retried internally, and a retry of an already merged pull
-    request fails, so the outcome is decided by asking GitHub for the state
-    rather than by the exit code of the last attempt."""
-    GH.merge_pr(pr=number, repo=repo, admin=True)
-    state = GH.get_output_with_retries(
-        f"gh pr view {int(number)} --repo {shlex.quote(repo)} --json state --jq .state"
-    ).strip()
-    if state != "MERGED":
-        raise RuntimeError(
-            f"the revert pull request #{number} is {state or 'unreadable'} after merging it"
+    GitHub refuses `enqueuePullRequest` until the required checks of the pull
+    request (`Mergeable Check`, `CH Inc sync`) have passed, so a revert with
+    pending checks is left to a later run, and one with red checks to a human."""
+    if not GHAuth.auth(force=True, no_strict=True, lambda_name=GH_AUTH_WRITE_LAMBDA_NAME):
+        print("WARNING: could not refresh the GitHub token; continuing on the old one")
+    pull_requests = json.loads(
+        GH.get_output_with_retries(
+            f"gh pr list --repo {shlex.quote(repo)} --state open --base {BASE_BRANCH} "
+            f"--author {APP_AUTHOR} --limit 100 "
+            "--json number,headRefName,isDraft,isCrossRepository,body",
+            strict=True,
         )
+    )
+    for pull_request in pull_requests:
+        if (
+            pull_request["isDraft"]
+            or pull_request["isCrossRepository"]
+            or not pull_request["headRefName"].startswith(REVERT_BRANCH_PREFIX)
+            or REVERT_BODY_MARKER not in (pull_request["body"] or "")
+        ):
+            continue
+        Git.enqueue_pull_request(pull_request["number"], repo)
 
 
 def create_revert(
     pull_request: dict, merge_commit: str, investigation: Investigation, repo: str
 ) -> Tuple[str, int]:
-    """Revert the merge, open the revert pull request, and merge it immediately.
+    """Revert the merge and open the revert pull request.
 
     Returns the sha of the revert commit and the number of the revert pull
     request. Raises `RevertConflict` when the revert does not apply, which is not
@@ -2264,10 +2279,6 @@ def create_revert(
         # `already_handled` recognizes the orphan and cleans it up itself.
         Git.push(repo, f":refs/heads/{branch}")
         raise
-    # Detach before merging: merging deletes the branch, including locally, and
-    # git refuses to delete the branch that is checked out.
-    Shell.check("git checkout --detach", verbose=True, strict=True)
-    merge_immediately(revert_pull_request, repo)
     return revert_commit, revert_pull_request
 
 
@@ -2293,9 +2304,10 @@ def create_reintroduce(
 ) -> int:
     """Open the draft pull request that brings the reverted change back.
 
-    Built on top of the revert commit, and opened only once the revert has been
-    merged, so that the base branch already contains the revert and GitHub shows
-    the reintroduced change as the diff instead of an empty one."""
+    Built on top of the revert commit, against the revert branch, so that GitHub
+    shows the reintroduced change as the diff instead of an empty one. Once the
+    revert merges, GitHub deletes its branch and retargets this pull request to
+    the base branch."""
     number = pull_request["number"]
     branch = f"{REINTRODUCE_BRANCH_PREFIX}{number}"
     Shell.check(
@@ -2316,6 +2328,7 @@ def create_reintroduce(
         reapply_title(pull_request["title"]),
         reintroduce_body(pull_request, revert_pull_request, investigation),
         draft=True,
+        base=f"{REVERT_BRANCH_PREFIX}{number}",
     )
 
 
@@ -2453,18 +2466,18 @@ def act(investigation: Investigation, repo: str, now: datetime) -> None:
 
     investigation.action = Action.REVERTED
     investigation.revert_pull_request_number = revert_pull_request
-    print(f"Reverted #{number} in #{revert_pull_request} and merged it")
+    print(f"Reverted #{number} in #{revert_pull_request}")
 
     try:
         investigation.reintroduce_pull_request_number = create_reintroduce(
             pull_request, revert_commit, revert_pull_request, investigation, repo
         )
     except Exception as e:  # noqa: BLE001 -- recorded first, then re-raised
-        # The revert is already merged, so the change is off master with nothing
-        # holding it. Say so in the row and fail the job: somebody has to reopen
-        # it by hand.
+        # The revert merges once its checks pass, and then the change is off
+        # master with nothing holding it. Say so in the row and fail the job:
+        # somebody has to reopen it by hand.
         investigation.note(
-            f"The revert is merged, but reintroducing the change failed: "
+            f"The revert is open, but reintroducing the change failed: "
             f"{type(e).__name__}: {e}. Pull request #{number} has to be reopened "
             f"by hand."
         )
@@ -2480,8 +2493,8 @@ def prepare(info: Info) -> bool:
     get the checkout ready.
 
     The job is scheduled, but GitHub also allows dispatching it and replaying old
-    runs, and this one merges pull requests with administrator privileges: that
-    must never happen from a feature branch. Full history is fetched because
+    runs, and this one pushes reverts and merges them: that must never happen
+    from a feature branch. Full history is fetched because
     reverting a merge needs the commit and its parents, which a shallow checkout
     does not have."""
     if info.git_branch != BASE_BRANCH:
@@ -2725,7 +2738,7 @@ def dry_run_action(investigation: Investigation, repo: str, now: datetime) -> No
     investigation.action = Action.REVERTED
     investigation.note(
         f"Would revert pull request #{number} in a new `{REVERT_BRANCH_PREFIX}{number}` "
-        f"pull request, merge it with administrator privileges, and open a draft "
+        f"pull request, merge it once its checks pass, and open a draft "
         f"`{REINTRODUCE_BRANCH_PREFIX}{number}` pull request reintroducing the change."
     )
     print(f"Would revert #{number} and reintroduce it as a draft")
@@ -2883,6 +2896,15 @@ def run(results: List[Result], dry_run=False) -> None:
                 lambda: record(cidb, investigations) or True,
             )
         results[-1].set_info(summary(investigations))
+        # Last, so that no GitHub credential is minted before the agent ran.
+        if dry_run:
+            print("Dry run: open reverts are not added to the merge queue")
+        else:
+            step(
+                results,
+                "Enqueue open reverts",
+                lambda: enqueue_open_reverts(info.repo_name) or True,
+            )
 
 
 if __name__ == "__main__":
