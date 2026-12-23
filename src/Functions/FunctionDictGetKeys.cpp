@@ -60,6 +60,7 @@ extern const int LOGICAL_ERROR;
 extern const int ILLEGAL_TYPE_OF_ARGUMENT;
 extern const int ILLEGAL_COLUMN;
 extern const int UNSUPPORTED_METHOD;
+extern const int TYPE_MISMATCH;
 }
 
 namespace
@@ -373,10 +374,7 @@ public:
         if (key_types.empty())
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Dictionary has no keys");
 
-        if (key_types.size() == 1)
-            return make_intrusive<DataTypeArray>(key_types[0]);
-
-        return make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(key_types));
+        return makeResultType(key_types);
     }
 
     ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
@@ -397,16 +395,35 @@ public:
 
         if (isColumnConst(*arguments[2].column))
         {
-            return executeConstPath(dict_name, attr_name, arguments[2], input_rows_count);
+            return executeConstPath(dict_name, attr_name, arguments[2], result_type, input_rows_count);
         }
 
-        return executeVectorPath(dict_name, attr_name, arguments[2], input_rows_count);
+        return executeVectorPath(dict_name, attr_name, arguments[2], result_type, input_rows_count);
     }
 
 private:
     mutable FunctionDictHelper helper;
 
     using HashToBucket = HashMap<UInt128, size_t, HashCRC32<UInt128>>;
+
+    static DataTypePtr makeResultType(const DataTypes & key_types)
+    {
+        if (key_types.size() == 1)
+            return make_intrusive<DataTypeArray>(key_types[0]);
+
+        return make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(key_types));
+    }
+
+    /// The dictionary may have been replaced after the analysis.
+    static void checkKeyTypes(const DictionaryStructure & structure, const DataTypePtr & result_type)
+    {
+        auto current_result_type = makeResultType(structure.getKeyTypes());
+        if (!current_result_type->equals(*result_type))
+            throw Exception(ErrorCodes::TYPE_MISMATCH, "Function {} dictionary key has different type {} expected {}",
+                name,
+                current_result_type->getName(),
+                result_type->getName());
+    }
 
     /// For constant path, it's simple algorithm:
     ///  Step 1. Scan the dictionary and store the matching rows keys directly into the result column.
@@ -415,6 +432,7 @@ private:
         const String & dict_name,
         const String & attr_name,
         const ColumnWithTypeAndName & argument_values_column,
+        const DataTypePtr & result_type,
         size_t input_rows_count) const
     {
         auto dict = helper.getDictionary(dict_name);
@@ -422,6 +440,7 @@ private:
         checkDictionarySupportsReverseLookup(*dict);
 
         const auto & structure = dict->getStructure();
+        checkKeyTypes(structure, result_type);
         const auto & attribute_column_type = structure.getAttribute(attr_name).type;
         ColumnPtr values_column = castColumnAccurate(argument_values_column, attribute_column_type);
 
@@ -553,6 +572,7 @@ private:
         const String & dict_name,
         const String & attr_name,
         const ColumnWithTypeAndName & argument_values_column,
+        const DataTypePtr & result_type,
         size_t input_rows_count) const
     {
         auto dict = helper.getDictionary(dict_name);
@@ -560,6 +580,7 @@ private:
         checkDictionarySupportsReverseLookup(*dict);
 
         const auto & structure = dict->getStructure();
+        checkKeyTypes(structure, result_type);
         const auto & attribute_column_type = structure.getAttribute(attr_name).type;
         ColumnPtr values_column = castColumnAccurate(argument_values_column, attribute_column_type)->convertToFullIfWrapped()->convertToFullColumnIfLowCardinality();
 
