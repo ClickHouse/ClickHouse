@@ -1,4 +1,4 @@
--- Tags: no-parallel-replicas
+-- Tags: no-fasttest, no-parallel-replicas
 -- A `match` pattern without a complete token uses a `splitByNonAlpha` text index as a hint: the dictionary is searched
 -- for the tokens that contain a part of every match, folding case as the pattern does. Row 6 holds U+017F (LATIN SMALL
 -- LETTER LONG S) and row 7 U+212A (KELVIN SIGN): re2 folds them to `s` and `k` under `(?i)`, so they must stay found.
