@@ -97,7 +97,10 @@ namespace Protocol
             MergeTreeReadTaskRequest = 16,  /// Request from a MergeTree replica to a coordinator
             TimezoneUpdate = 17,            /// Receive server's (session-wide) default timezone
             SSHChallenge = 18,              /// Return challenge for SSH signature signing
-            MAX = SSHChallenge,
+            BinaryData = 19,                /// A chunk of opaque binary data with its size and checksum.
+                                            /// The query tells what the chunks are together: `BACKUP ... TO Client`
+                                            /// sends a backup this way.
+            MAX = BinaryData,
 
         };
 

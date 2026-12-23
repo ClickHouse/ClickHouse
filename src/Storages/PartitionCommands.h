@@ -59,6 +59,10 @@ struct PartitionCommand
     /// For FETCH PARTITION - path in ZK to the shard, from which to download the partition.
     String from_path;
 
+    /// For FETCH PARTITION ... FROM remote(...) - the function, which tells the server and the table
+    /// to download the partition from. If it is set, `from_path` is empty.
+    ASTPtr from_remote;
+
     /// For FREEZE PARTITION and UNFREEZE
     String with_name;
 

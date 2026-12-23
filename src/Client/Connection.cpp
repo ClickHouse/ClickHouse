@@ -37,6 +37,7 @@
 #include <Common/OpenSSLHelpers.h>
 #include <Common/formatReadable.h>
 #include <Common/randomSeed.h>
+#include <Core/BinaryDataPacket.h>
 #include <Core/Block.h>
 #include <Core/InterserverSecretHash.h>
 #include <Core/ProtocolDefines.h>
@@ -1766,6 +1767,10 @@ Packet Connection::receivePacket()
                 readStringBinary(server_timezone, *in, DBMS_MAX_HELLO_STRING_SIZE);
                 sanitizeUntrustedServerString(server_timezone);
                 res.server_timezone = server_timezone;
+                return res;
+
+            case Protocol::Server::BinaryData:
+                readBinaryDataPacketBody(res.binary_data, *in);
                 return res;
 
             default:

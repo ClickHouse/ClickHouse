@@ -85,32 +85,14 @@ std::optional<MergeTreePartition> tryGetPartitionOfAdoptedParts(
     ContextPtr context,
     String & reason)
 {
-    /// A table without a partition key has one partition, and every part belongs to it.
-    if (!dst_metadata->hasPartitionKey())
-        return MergeTreePartition{};
-
-    if (src_parts.empty())
+    if (dst_metadata->hasPartitionKey() && src_parts.empty())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot find a partition for an empty set of data parts");
-
-    /// The partition key the values of a partition are calculated with, see `MergeTreePartition::create`.
-    const auto partition_key = MergeTreePartition::adjustPartitionKey(dst_metadata, context);
-    const NamesAndTypesList & key_columns = partition_key.expression->getRequiredColumnsWithTypes();
-    if (key_columns.empty())
-    {
-        reason = "the partition key of the destination table uses no columns";
-        return {};
-    }
 
     const auto src_minmax_columns = MergeTreeData::getMinMaxColumns(
         *src_metadata, src_data.getSettings(), MergeTreePartMinMaxIndexColumns::PARTITION_KEY_ONLY);
 
-    /// The ranges of the columns of the partition key in all parts.
-    Hyperrectangle hyperrectangle;
-    DataTypes types;
-    hyperrectangle.reserve(key_columns.size());
-    types.reserve(key_columns.size());
-
-    for (const auto & column : key_columns)
+    /// The range of a column in all parts.
+    auto get_range = [&](const NameAndTypePair & column, String & reason_of_no_range) -> std::optional<Range>
     {
         size_t position = 0;
         auto it = src_minmax_columns.begin();
@@ -122,15 +104,15 @@ std::optional<MergeTreePartition> tryGetPartitionOfAdoptedParts(
 
         if (it == src_minmax_columns.end())
         {
-            reason = fmt::format(
+            reason_of_no_range = fmt::format(
                 "the partition key of the destination table uses column {}, and the partition key of the source table does not",
                 backQuote(column.name));
             return {};
         }
 
-        if (!it->type->equals(*column.type) || !isBoundedByMinMaxIndex(column.type))
+        if (!it->type->equals(*column.type))
         {
-            reason = fmt::format(
+            reason_of_no_range = fmt::format(
                 "the values of column {} of type {} are not bounded by the min-max index of a data part",
                 backQuote(column.name), column.type->getName());
             return {};
@@ -142,7 +124,7 @@ std::optional<MergeTreePartition> tryGetPartitionOfAdoptedParts(
             const auto index = part->getMinMaxIndex();
             if (!index->initialized || position >= index->hyperrectangle.size())
             {
-                reason = fmt::format("data part {} has no min-max index for column {}", part->name, backQuote(column.name));
+                reason_of_no_range = fmt::format("data part {} has no min-max index for column {}", part->name, backQuote(column.name));
                 return {};
             }
 
@@ -150,7 +132,7 @@ std::optional<MergeTreePartition> tryGetPartitionOfAdoptedParts(
             const Range & part_range = index->hyperrectangle[position];
             if (part_range.left.isNull() || part_range.right.isNull())
             {
-                reason = fmt::format("data part {} has no min-max index for column {}", part->name, backQuote(column.name));
+                reason_of_no_range = fmt::format("data part {} has no min-max index for column {}", part->name, backQuote(column.name));
                 return {};
             }
 
@@ -167,7 +149,59 @@ std::optional<MergeTreePartition> tryGetPartitionOfAdoptedParts(
             }
         }
 
-        hyperrectangle.push_back(*range);
+        return range;
+    };
+
+    return tryGetPartitionOfAdoptedParts(get_range, dst_metadata, context, reason);
+}
+
+std::optional<MergeTreePartition> tryGetPartitionOfAdoptedParts(
+    const RangeOfAdoptedPartsGetter & get_range,
+    const StorageMetadataPtr & dst_metadata,
+    ContextPtr context,
+    String & reason)
+{
+    /// A table without a partition key has one partition, and every part belongs to it.
+    if (!dst_metadata->hasPartitionKey())
+        return MergeTreePartition{};
+
+    /// The partition key the values of a partition are calculated with, see `MergeTreePartition::create`.
+    const auto partition_key = MergeTreePartition::adjustPartitionKey(dst_metadata, context);
+    const NamesAndTypesList & key_columns = partition_key.expression->getRequiredColumnsWithTypes();
+    if (key_columns.empty())
+    {
+        reason = "the partition key of the destination table uses no columns";
+        return {};
+    }
+
+    /// The ranges of the columns of the partition key in all parts.
+    Hyperrectangle hyperrectangle;
+    DataTypes types;
+    hyperrectangle.reserve(key_columns.size());
+    types.reserve(key_columns.size());
+
+    for (const auto & column : key_columns)
+    {
+        auto range = get_range(column, reason);
+        if (!range)
+            return {};
+
+        if (!isBoundedByMinMaxIndex(column.type))
+        {
+            reason = fmt::format(
+                "the values of column {} of type {} are not bounded by the min-max index of a data part",
+                backQuote(column.name), column.type->getName());
+            return {};
+        }
+
+        /// A bound is infinite if the range is not known.
+        if (range->left.isNull() || range->right.isNull())
+        {
+            reason = fmt::format("the data parts have no min-max index for column {}", backQuote(column.name));
+            return {};
+        }
+
+        hyperrectangle.push_back(std::move(*range));
         types.push_back(column.type);
     }
 

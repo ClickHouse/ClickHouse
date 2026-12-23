@@ -12,6 +12,7 @@
 #include <Compression/CompressedWriteBuffer.h>
 #include <Compression/CompressionFactory.h>
 #include <Compression/chooseNetworkCompressionCodec.h>
+#include <Core/BinaryDataPacket.h>
 #include <Core/Block.h>
 #include <Core/InterserverSecretHash.h>
 #include <Core/NativeProtocolHandshake.h>
@@ -963,6 +964,31 @@ void TCPHandler::runImpl()
                             getNativeWireFormatSettings(query_state->query_context),
                             !query_settings[Setting::low_cardinality_allow_in_native_format]);
                     });
+
+                /// `BACKUP ... TO Client` sends the backup with this callback. The threads of the backup call it
+                /// while this thread waits for them inside `executeQuery`, so nothing else is written meanwhile.
+                if (client_tcp_protocol_version >= DBMS_MIN_REVISION_WITH_BINARY_DATA_PACKET)
+                {
+                    query_state->query_context->setClientBinaryDataCallback(
+                        [this, &query_state](std::string_view data)
+                        {
+                            try
+                            {
+                                std::lock_guard lock(*callback_mutex);
+
+                                /// Nothing else looks for the `Cancel` packet while the query sends binary data.
+                                receivePacketsExpectCancel(*query_state);
+                                checkIfQueryCanceled(*query_state);
+
+                                sendBinaryData(data);
+                            }
+                            catch (...)
+                            {
+                                killQueryIfStoppedByClient(*query_state);
+                                throw;
+                            }
+                        });
+                }
 
                 query_state->query_context->setInteractiveCancelCallback(
                     [this, &query_state]()
@@ -1997,6 +2023,16 @@ void TCPHandler::processTablesStatusRequest()
 void TCPHandler::sendReadTaskRequest()
 {
     writeVarUInt(Protocol::Server::ReadTaskRequest, *out);
+
+    out->finishChunk();
+    out->sync();
+}
+
+
+void TCPHandler::sendBinaryData(std::string_view data)
+{
+    writeVarUInt(Protocol::Server::BinaryData, *out);
+    writeBinaryDataPacketBody(data, *out);
 
     out->finishChunk();
     out->sync();

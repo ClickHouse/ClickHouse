@@ -1,0 +1,9 @@
+from a replicated table to a replicated table
+1008	1004520
+1008	1004520
+1
+from a plain table to the other replica: the data of both sources is there
+1260	2325162
+1260	2325162
+from a replicated table to a plain table
+1

@@ -2,6 +2,7 @@
 
 #include <Parsers/ASTAlterQuery.h>
 #include <Parsers/ASTColumnDeclaration.h>
+#include <Parsers/ASTFunction.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/CommonParsers.h>
 #include <Parsers/ExpressionElementParsers.h>
@@ -176,6 +177,7 @@ bool ParserAlterCommand::parseImpl(Pos & pos, ASTPtr & node, Expected & expected
     ASTPtr command_projection;
     ASTPtr command_statistics_decl;
     ASTPtr command_partition;
+    ASTPtr command_from_remote;
     ASTPtr command_partitions;
     ASTPtr command_predicate;
     ASTPtr command_update_assignments;
@@ -699,10 +701,29 @@ bool ParserAlterCommand::parseImpl(Pos & pos, ASTPtr & node, Expected & expected
                     return false;
 
                 ASTPtr ast_from;
-                if (!parser_string_literal.parse(pos, ast_from, expected))
-                    return false;
+                if (parser_string_literal.parse(pos, ast_from, expected))
+                {
+                    command->from = ast_from->as<ASTLiteral &>().value.safeGet<String>();
+                }
+                else
+                {
+                    /// FROM remote(...) | remoteSecure(...): another server, written as the table functions are.
+                    const bool is_remote_function = pos->type == TokenType::BareWord
+                        && (std::string_view(pos->begin, pos->end) == "remote" || std::string_view(pos->begin, pos->end) == "remoteSecure");
+                    if (!is_remote_function)
+                    {
+                        expected.add(pos, "function remote or remoteSecure");
+                        return false;
+                    }
 
-                command->from = ast_from->as<ASTLiteral &>().value.safeGet<String>();
+                    ParserFunction parser_remote_function(/* allow_function_parameters_= */ false, /* is_table_function_= */ true);
+                    if (!parser_remote_function.parse(pos, command_from_remote, expected))
+                        return false;
+
+                    /// The password among the arguments is hidden in the logs as it is for the table functions.
+                    command_from_remote->as<ASTFunction &>().setKind(ASTFunction::Kind::TABLE_FUNCTION);
+                }
+
                 command->type = ASTAlterCommand::FETCH_PARTITION;
             }
             else if (s_fetch_part.ignore(pos, expected))
@@ -1172,6 +1193,8 @@ bool ParserAlterCommand::parseImpl(Pos & pos, ASTPtr & node, Expected & expected
         command->statistics_decl = command->children.emplace_back(std::move(command_statistics_decl)).get();
     if (command_partition)
         command->partition = command->children.emplace_back(std::move(command_partition)).get();
+    if (command_from_remote)
+        command->from_remote = command->children.emplace_back(std::move(command_from_remote)).get();
     if (command_partitions)
         command->partitions = command->children.emplace_back(std::move(command_partitions)).get();
     if (command_predicate)
@@ -2169,9 +2192,17 @@ The query works similar to `CLEAR COLUMN`, but it resets an index instead of a c
 
 ```sql
 ALTER TABLE table_name [ON CLUSTER cluster] FETCH PARTITION|PART partition_expr FROM 'path-in-zookeeper'
+ALTER TABLE table_name FETCH PARTITION partition_expr FROM remote('host[:port]', db.table[, 'user'[, 'password']])
+ALTER TABLE table_name FETCH PARTITION partition_expr FROM remoteSecure('host[:port]', db.table[, 'user'[, 'password']])
 ```
 
-Downloads a partition from another server. This query only works for the replicated tables.
+Downloads a partition from another server. There are two forms of the query: the first one downloads a partition of
+a shard that is registered in ZooKeeper, and the second one downloads a partition of a table of
+[any other server](#fetch-partition-from-remote), which can belong to another cluster.
+
+### FETCH PARTITION|PART FROM a path in ZooKeeper {#fetch-partition-from-zookeeper}
+
+This form only works for the replicated tables.
 
 The query does the following:
 
@@ -2199,6 +2230,52 @@ Note that:
 Before downloading, the system checks if the partition exists and the table structure matches. The most appropriate replica is selected automatically from the healthy replicas.
 
 Although the query is called `ALTER TABLE`, it does not change the table structure and does not immediately change the data available in the table.
+
+### FETCH PARTITION FROM remote {#fetch-partition-from-remote}
+
+```sql
+ALTER TABLE table_name FETCH PARTITION partition_expr FROM remote('host[:port]', db.table[, 'user'[, 'password']])
+ALTER TABLE table_name FETCH PARTITION partition_expr FROM remoteSecure('host[:port]', db.table[, 'user'[, 'password']])
+```
+
+Downloads a partition of the table `db.table` of another server and adds its data to the table `table_name`.
+The other server can belong to an entirely different cluster, located on another infrastructure:
+the two servers only have to reach each other through the native protocol.
+This is a way to move data in bulk between ClickHouse installations: it is more efficient than `INSERT ... SELECT`,
+because the data parts are transferred as they are, without reading and writing the rows,
+and more convenient than making a backup and restoring it, because it needs no storage for the backup.
+
+The source is written with the syntax of the table functions [remote and remoteSecure](/reference/functions/table-functions/remote):
+the address of the server, the table, the user and the password. The table functions themselves are not used.
+The address has to name one server, and `remoteSecure` connects to it with TLS.
+`PARTITION ALL` downloads all the partitions of the table.
+
+For example:
+
+```sql
+ALTER TABLE users FETCH PARTITION 202612 FROM remoteSecure('myserver.example.com', default.users, 'default', 'qwerty');
+```
+
+The query works as [BACKUP and RESTORE](/concepts/features/backup-restore/overview) do, with the backup sent through the connection instead of being stored:
+the server that runs the query asks the other server to make a backup of the partition `TO Client`,
+receives the backup as a stream and restores from it while it arrives.
+
+Note that:
+
+- The data is attached to the table at once, and it is added to the data that the table already has: the partition is not replaced.
+  So the query can be run for several sources, for example to collect the data of the shards of a cluster into one table.
+  Running it twice for the same source duplicates the data.
+- The partition is a partition of the source table, as the other server understands `partition_expr`.
+- Both tables must be of the `MergeTree` family and must have the same columns, sorting key and primary key.
+- The query isn't replicated, but the data it adds to a replicated table is: the other replicas download it from the replica that ran the query.
+- The data of one partition is transferred through one connection.
+- The form with `PART` and the `ON CLUSTER` clause are not supported.
+
+The query requires the `ALTER FETCH PARTITION` and `INSERT` privileges for the table `table_name`
+and the `READ` privilege for the `REMOTE` source, and the user of the other server needs the `BACKUP` privilege for the table `db.table`.
+
+The query accepts data in its physical representation from the other server, as `RESTORE` does from a backup.
+Run it only for the servers that you trust.
 
 ## MOVE PARTITION\|PART {#move-partitionpart}
 
@@ -2369,6 +2446,7 @@ ALTER TABLE table_name [ON CLUSTER cluster] CLEAR INDEX index_name IN PARTITION 
 ALTER TABLE table_name [ON CLUSTER cluster] FREEZE [PARTITION partition_expr] [WITH NAME 'backup_name']
 ALTER TABLE table_name [ON CLUSTER cluster] UNFREEZE [PARTITION partition_expr] WITH NAME 'backup_name'
 ALTER TABLE table_name [ON CLUSTER cluster] FETCH PARTITION|PART partition_expr FROM 'path-in-zookeeper'
+ALTER TABLE table_name FETCH PARTITION partition_expr FROM remote|remoteSecure('host[:port]', db.table[, 'user'[, 'password']])
 ALTER TABLE table_name [ON CLUSTER cluster] MODIFY PARTITION|PART partition_expr ...
 )",
         .parent = "ALTER",

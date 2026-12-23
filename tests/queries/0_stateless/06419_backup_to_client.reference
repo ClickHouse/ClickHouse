@@ -1,0 +1,8 @@
+clickhouse-client does not accept binary data: NOT_IMPLEMENTED
+the connection is closed, and the next query uses a new one: 1000
+ASYNC: BAD_ARGUMENTS
+ON CLUSTER: BAD_ARGUMENTS
+arguments: NUMBER_OF_ARGUMENTS_DOESNT_MATCH
+base backup: BAD_ARGUMENTS
+RESTORE: NOT_IMPLEMENTED
+HTTP: SUPPORT_IS_DISABLED

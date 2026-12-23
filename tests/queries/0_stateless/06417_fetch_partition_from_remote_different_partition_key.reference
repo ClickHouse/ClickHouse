@@ -1,0 +1,22 @@
+a day to the partition of its month
+202611	2026-11-30	2026-11-30	250
+the partition of the day can be named by its ID
+202611	2026-11-30	2026-11-30	250
+202612	2026-12-01	2026-12-01	250
+all days: every day to its month
+202611	2026-11-29	2026-11-30	500
+202612	2026-12-01	2026-12-02	500
+1
+the partitions are pruned by the new key
+500
+250
+to a table without a partition key
+all	2026-11-29	2026-12-02	1000
+the data parts can be merged and read after that
+1
+1
+a month does not fit one day, unless all its rows are of one day
+0
+20261205	2026-12-05	2026-12-05	100
+a partition key with a column that the source does not partition by
+0

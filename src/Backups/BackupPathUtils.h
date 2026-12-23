@@ -35,4 +35,10 @@ String backupPathBaseName(std::string_view path);
 /// A path with no `/` at all has no parent and gives the empty string.
 String backupPathParent(std::string_view path);
 
+/// Validates that a file name read from a backup does not contain path traversal sequences: it is relative,
+/// normalized and stays inside the backup. This prevents a corrupted or tampered backup from accessing files outside
+/// the intended directories during restore. `field_name` tells in the message what the name is.
+/// Throws `INSECURE_PATH` or `BACKUP_DAMAGED`.
+void validateFileNameFromBackup(const String & file_name, const String & field_name, const String & backup_name_for_logging);
+
 }

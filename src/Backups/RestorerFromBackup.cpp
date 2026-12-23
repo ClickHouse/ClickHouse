@@ -1531,6 +1531,15 @@ bool RestorerFromBackup::isTableDefinitionSameAsInBackup(const IStorage & storag
     return tables_with_same_definition.contains(&storage);
 }
 
+ASTPtr RestorerFromBackup::getCreateTableQueryInBackup(const IStorage & storage) const
+{
+    std::lock_guard lock{mutex};
+    for (const auto & [_, table_info] : table_infos)
+        if (table_info.storage.get() == &storage)
+            return table_info.create_table_query;
+    return nullptr;
+}
+
 void RestorerFromBackup::insertDataToTables()
 {
     std::vector<QualifiedTableName> table_names;

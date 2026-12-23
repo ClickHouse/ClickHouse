@@ -101,6 +101,7 @@ The limits the ClickHouse server and `clickhouse-client` enforce, and which an i
 | The serialized externally granted roles of a [`Query`](#query) | 1 MiB in total, 65536 role names, 64 KiB each |
 | Number of tables in a `TablesStatusRequest` / `TablesStatusResponse`, and the length of each database and table name | 100000 tables, 64 KiB per identifier |
 | Number of UUIDs in a `PartUUIDs` packet (client-side) | 1000000 |
+| The chunk of a [`BinaryData`](#binarydata) packet (client-side) | 16 MiB |
 | Number of `out_of_order_buckets` in the block info of a [`Data`](#data) block | 256 — the number of two-level aggregation buckets |
 | Number of `password_complexity_rules` in [`ServerHello`](#serverhello) | see the [note there](#serverhello) |
 | Any other `String` or collection without a dedicated limit | 1 GiB |
@@ -194,6 +195,7 @@ When a feature is active, its fields **must** be present on the wire. The protoc
 | QUERY_PLAN_SERIALIZATION_RANGE | 54502 | ServerHello, Addendum | Both sides send the whole range of the query-plan serialization versions that they can write and read, and the set of the plan formats. ServerHello appends `VarUInt query_plan_serialization_min_version` and `VarUInt query_plan_serialization_formats` at its tail, after `cluster_function_protocol_version` (the maximum version is field 13). Addendum appends `VarUInt query_plan_serialization_min_version`, `VarUInt query_plan_serialization_max_version` and `VarUInt query_plan_serialization_formats` after `parallel_replicas_protocol_version`. The formats are a bitmap: bit N is the plan format with the identifier N, and only bit `0` (`Binary`) is defined. The writer of a plan chooses the highest version in both ranges and a format in both sets, or fails with `NOT_IMPLEMENTED` (code `48`) if there is none. Below this revision a peer sends only its maximum version (the server) or nothing (the client): its minimum version counts as the minimum of the writer, and its formats as `Binary` only. External clients send their range and formats too; a client that never sends a `QueryPlan` packet can send `0`, `0`, `0`. |
 | INTERSERVER_SECRET_V3 | 54503 | ClientHello, Query | Since version 27.1. Each field of the inter-server `auth_hash` is prefixed with its size in decimal and `:`, and `current_roles` is always a field (empty when the list is absent). The `salt` of the initiator starts with `hash_v3:`. A server rejects that salt from a client that declares a lower version, so the versions cannot be lowered on the way to fall back to the previous digest. Below this version both sides compute the previous digest. See [Inter-server authentication](#inter-server-authentication). |
 | CURRENT_AGGREGATION_VARIANT_SELECTION_METHOD | 54512 | Aggregation (two-level buckets) | Since version 27.1. The methods for fixed-width keys and one `String` key also take `Nullable` and `LowCardinality(Nullable)` keys, with a byte of null flags after the fixed-width values; `enable_fixed_and_packed_string_keys_in_aggregation` still switches them. A peer below this revision uses `nullable_prealloc_serialized` for such keys, so exchanging two-level buckets with it would place the same key in different buckets. Both sides fail closed across the boundary, as at 54497: the initiator zeroes the two-level thresholds for a shard below this revision and re-buckets its single-level blocks itself, and a shard answering an initiator below this revision zeroes its own. No native-protocol wire change. |
+| BINARY_DATA_PACKET | 54513 | BinaryData | Since version 27.1. Adds the server packet [`BinaryData`](#binarydata) (type `19`): a chunk of opaque binary data with its size and checksum. The server sends it only in answer to a query that asks for binary data, which today is `BACKUP ... TO Client`: the backup is sent as a [stream](#backup-stream) cut into such packets. Below this revision the server fails such a query with an `Exception` (`SUPPORT_IS_DISABLED`) before it sends anything, so an older client never sees the packet. |
 
 ## Packet envelope {#packet-envelope}
 
@@ -398,6 +400,7 @@ On error at any point the server sends an `Exception` instead of `EndOfStream`, 
    | `Log` (10)            | Server log line. |
    | `TableColumns` (11)   | Column-defaults metadata. |
    | `ProfileEvents` (14)  | Performance counters. |
+   | `BinaryData` (19)     | A chunk of binary data, only in answer to a query that asks for it, such as `BACKUP ... TO Client`. Verify the checksum and append the chunk to the stream. See [BinaryData](#binarydata). |
    | `Exception` (2)       | Decode and return as error. Exit the loop and return to `READY`. |
    | anything else         | Unexpected during the query phase. Terminate the connection. |
 
@@ -877,6 +880,50 @@ Server → Client, gated by `TIMEZONE_UPDATES` (v54464). Sent in exactly one pla
 
 The packet arrives once, immediately after the input-schema block and before the client starts sending row blocks. A decoder that ignores `TimezoneUpdate` MUST still consume the trailing `String` to keep the wire aligned.
 
+### BinaryData (packet type 19) {#binarydata}
+
+Server → Client, gated by `BINARY_DATA_PACKET` (v54513). A chunk of opaque binary data. The packets of one query, in the order they arrive, are one stream of bytes, and the query tells what the stream is. Today one statement produces it: `BACKUP ... TO Client` sends the backup as a [backup stream](#backup-stream) instead of storing it.
+
+| # | Field    | Type      | Role      | Description |
+|---|----------|-----------|-----------|-------------|
+| 1 | size     | VarUInt   | universal | Number of bytes in `data`. The server sends chunks of up to 1 MiB; a client rejects a chunk larger than 16 MiB with `TOO_LARGE_STRING_SIZE` (131). |
+| 2 | checksum | 16 bytes  | universal | CityHash128 (version 1.0.2, the one of the [compression frame](/resources/develop-contribute/native-protocol/format#compression-frame)) of `data`: the low 64 bits and then the high 64 bits, each little-endian. |
+| 3 | data     | raw bytes | universal | `size` bytes of the stream. |
+
+The body is never inside a compression frame, also when the query has `compression = true`: the checksum is computed over `data` as it is on the wire. A client that finds another checksum fails the query with `CHECKSUM_DOESNT_MATCH` (40) and terminates the connection.
+
+`BinaryData` packets are interleaved with the other packets of the [Query phase](#query-phase), and the stream is complete only when the query ends with `EndOfStream`. If the query ends with an `Exception`, the stream received so far is cut and must be discarded. While it sends binary data, the server looks for a `Cancel` packet from the client between the chunks.
+
+The server sends the packet only if the negotiated version allows it, the query came through the native protocol and the client waits for its result. Otherwise the query fails with `SUPPORT_IS_DISABLED` (344) before the first chunk. `clickhouse-client` does not accept the packet: it fails the query and closes the connection, which cancels the query on the server.
+
+#### Backup stream {#backup-stream}
+
+`BACKUP ... TO Client` makes a backup that is not stored: it is sent to the client as one sequential stream, which a receiver can restore from while it arrives. This is how `ALTER TABLE ... FETCH PARTITION ... FROM remote(...)` moves a partition from one server to another: the server that runs it sends `BACKUP TABLE db.table PARTITION partition TO Client` to the other one. `BACKUP ... TO Client` accepts neither `ASYNC` nor `ON CLUSTER`, and cannot be incremental.
+
+The stream is the list of the files of the backup, followed by the files:
+
+| # | Field | Type | Description |
+|---|-------|------|-------------|
+| 1 | magic | 16 bytes | `ClickHouseBackup` |
+| 2 | version | VarUInt | Version of the stream format, `1`. A reader rejects a version that it does not know. |
+| 3 | backup_uuid | UUID | UUID of the backup. |
+| 4 | timestamp | VarUInt | Time when the backup was made, in seconds since the epoch. |
+| 5 | num_files | VarUInt | Number of the files of the backup. |
+| 6 | files | `num_files` repetitions of the file entry below | The files in the order in which their contents follow. |
+| 7 | contents | for every file with `size > 0`: `String name`, then `size` bytes | The contents of the files. The name is repeated, so that a reader does not depend on the order. |
+| 8 | end | 16 bytes | `EndOfBackupData` followed by the byte `0x0A`. |
+
+A file entry:
+
+| # | Field | Type | Description |
+|---|-------|------|-------------|
+| 1 | name | String | Path of the file inside the backup, e.g. `metadata/db/table.sql` or `data/db/table/all_1_1_0/columns.txt`. Relative and normalized: a reader rejects a name that is absolute, has `..`, or is longer than 4096 bytes. |
+| 2 | size | VarUInt | Size of the file in bytes. |
+| 3 | checksum | UInt128 | Checksum of the file, as in the metadata of the other kinds of backups, little-endian. |
+| 4 | flags | UInt8 | Bit `0`: the contents are the bytes as an encrypted disk stores them, which only a disk with the same key can read. A reader rejects the other bits. |
+
+The paths have the layout of the other kinds of backups: the definitions of the tables are in `metadata/`, their data in `data/`. An empty file is only in the list. After the end marker nothing follows: the next packet of the query that matters is `EndOfStream`.
+
 ### SSH challenge-response authentication (packet types 11, 12, 18) {#ssh-authentication}
 
 Gated by `SSH_AUTHENTICATION` (v54466), and opt-in only. A connection enters the SSH flow when ClientHello sends `user = " SSH KEY AUTHENTICATION " + <real_user>` (with the leading and trailing spaces) and `password = ""`. The server reads the prefix, strips it to recover the real user, and switches to challenge-response.
@@ -1032,6 +1079,7 @@ Below version `8` the announcement is fire-and-forget regardless of mode, and th
 | 16   | MergeTreeReadTaskRequest       | not specified       | Parallel read task assignment |
 | 17   | TimezoneUpdate                 | [TimezoneUpdate](#timezoneupdate) | Server timezone update |
 | 18   | SSHChallenge                   | [SSH auth](#ssh-authentication) | SSH auth challenge |
+| 19   | BinaryData                     | [BinaryData](#binarydata) | A chunk of opaque binary data, such as a piece of a backup sent `TO Client` |
 
 ### QueryPlan {#queryplan}
 

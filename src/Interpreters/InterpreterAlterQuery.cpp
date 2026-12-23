@@ -1664,7 +1664,8 @@ AccessRightsElements InterpreterAlterQuery::getRequiredAccessForCommand(
         }
         case ASTAlterCommand::FETCH_PARTITION:
         {
-            /// The source is a ZooKeeper path, it is checked in `StorageReplicatedMergeTree::fetchPartition`.
+            /// The source is a ZooKeeper path, it is checked in `StorageReplicatedMergeTree::fetchPartition`,
+            /// or another server, and the grant for the `REMOTE` source is checked in `fetchPartitionFromRemote`.
             required_access.emplace_back(AccessType::ALTER_FETCH_PARTITION | AccessType::INSERT, database, table);
             break;
         }

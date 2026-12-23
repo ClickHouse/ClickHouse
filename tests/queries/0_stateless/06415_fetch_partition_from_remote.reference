@@ -1,0 +1,26 @@
+a partition
+1008	2026-11-01	2026-11-30
+1
+the data is added to the table, the partition is not replaced
+2016	2026-11-01	2026-11-30
+a partition by its ID, the table as database.table
+202611	2016
+202612	992
+all partitions, with the user and the password
+1
+a partition that the other table does not have
+2000
+the table itself as the source
+202611	1008
+202612	1984
+the source has to exist and to be named properly
+the tables have to be alike
+0
+0
+the data is the same as before
+202611	1008
+202612	1984
+formatting
+ALTER TABLE t (FETCH PARTITION 202612 FROM remote(\'host:9000\', db.t, \'user\', \'password\'))
+ALTER TABLE t (FETCH PARTITION ID \'202612\' FROM remoteSecure(\'host\', db, t))
+ALTER TABLE t (FETCH PARTITION 202612 FROM \'/clickhouse/tables/t\')

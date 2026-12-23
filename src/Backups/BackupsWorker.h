@@ -89,6 +89,20 @@ public:
     BackupOperationInfo getInfo(const BackupOperationID & id) const;
     std::vector<BackupOperationInfo> getAllInfos() const;
 
+    /// Adds the data of the table `table_name_in_backup` of a backup, which the caller has opened, to the existing
+    /// table `table_name`, and returns when it is done. The definitions of the two tables do not have to be the same:
+    /// the caller decides if the data fits.
+    /// The backup can be one that gives its files only in order (`BackupStreamReader`): the restore tasks run one by one.
+    /// It is a part of the query of the caller, such as `ALTER TABLE ... FETCH PARTITION ... FROM remote(...)`,
+    /// not an operation of its own, so it does not appear in `system.backups`.
+    void restoreTableDataFromOpenedBackup(
+        const BackupPtr & backup,
+        const String & database_name_in_backup,
+        const String & table_name_in_backup,
+        const String & database_name,
+        const String & table_name,
+        const ContextMutablePtr & context);
+
 #if CLICKHOUSE_CLOUD
     void unlockSnapshot(ASTPtr unlock_query, ContextPtr context);
 #endif
@@ -143,7 +157,7 @@ private:
         const ClusterPtr & cluster);
 
     std::shared_ptr<IBackupCoordination>
-    makeBackupCoordination(bool on_cluster, const BackupSettings & backup_settings, const ContextPtr & context) const;
+    makeBackupCoordination(bool on_cluster, const BackupSettings & backup_settings, const ContextPtr & context, bool is_stored = true) const;
     std::shared_ptr<IRestoreCoordination> makeRestoreCoordination(bool on_cluster, const RestoreSettings & restore_settings, const ContextPtr & context) const;
 
     /// Sends a BACKUP or RESTORE query to other hosts.

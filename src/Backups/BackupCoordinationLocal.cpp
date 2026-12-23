@@ -8,10 +8,8 @@ namespace DB
 {
 
 BackupCoordinationLocal::BackupCoordinationLocal(
-    const BackupSettings & backup_settings_, bool allow_concurrent_backup_, BackupConcurrencyCounters & concurrency_counters_)
+    const BackupSettings & backup_settings_, bool allow_concurrent_backup_, BackupConcurrencyCounters & concurrency_counters_, bool is_stored_)
     : log(getLogger("BackupCoordinationLocal"))
-    , concurrency_check(
-          /* is_restore = */ false, /* on_cluster = */ false, /* zookeeper_path = */ "", allow_concurrent_backup_, concurrency_counters_)
     , file_infos(
           BackupCoordinationFileInfos::Config{
               !backup_settings_.deduplicate_files,
@@ -21,6 +19,9 @@ BackupCoordinationLocal::BackupCoordinationLocal(
               backup_settings_.backup_pack_size,
               backup_settings_.backup_pack_min_size})
 {
+    if (is_stored_)
+        concurrency_check.emplace(
+            /* is_restore = */ false, /* on_cluster = */ false, /* zookeeper_path = */ "", allow_concurrent_backup_, concurrency_counters_);
 }
 
 BackupCoordinationLocal::~BackupCoordinationLocal() = default;

@@ -517,6 +517,11 @@ struct BackupsWorker::BackupStarter
         /// `BACKUP ... ASYNC` works after the request has ended.
         backup_context->resetClientRequestCallbacks();
 
+        /// A backup `TO Client` is sent through the connection of the request, which waits for the backup
+        /// unless it is `ASYNC`.
+        if (!backup_settings.async)
+            backup_context->setClientBinaryDataCallback(query_context->getClientBinaryDataCallback());
+
         /// `makeQueryContext` above resets `backup_context` to a fresh, empty `QueryPrivilegesInfo`. Sharing
         /// the originating one accounts privileges checked on copies of `backup_context` to the BACKUP query,
         /// so they reach the `used_privileges`/`missing_privileges` columns of `system.query_log`.
@@ -544,6 +549,12 @@ struct BackupsWorker::BackupStarter
             throw Exception(ErrorCodes::ACCESS_DENIED, "Setting 'backup_uuid' cannot be set explicitly");
 
         on_cluster = !backup_query->cluster.empty() || is_internal_backup;
+
+        /// A backup `TO Client` is sent through the connection of this request while it waits for the backup.
+        if (backup_info.backup_engine_name == "Client" && (on_cluster || backup_settings.async))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "`BACKUP ... TO Client` cannot be `ASYNC` or `ON CLUSTER`: "
+                "the backup is sent through the connection of the query while the query runs");
 
         /// BackupCoordinationOnCluster doesn't pass the packing settings on, so packing would silently do nothing.
         if (on_cluster && backup_settings.backup_use_packed_format)
@@ -694,7 +705,8 @@ struct BackupsWorker::BackupStarter
         }
 
         chassert(backup_settings.data_file_name_prefix_length);
-        backup_coordination = backups_worker.makeBackupCoordination(on_cluster, backup_settings, backup_context);
+        backup_coordination = backups_worker.makeBackupCoordination(
+            on_cluster, backup_settings, backup_context, /* is_stored= */ backup_info.backup_engine_name != "Client");
         backup_coordination->startup();
 
         chassert(!backup);
@@ -1529,6 +1541,60 @@ void BackupsWorker::doRestore(
 }
 
 
+void BackupsWorker::restoreTableDataFromOpenedBackup(
+    const BackupPtr & backup,
+    const String & database_name_in_backup,
+    const String & table_name_in_backup,
+    const String & database_name,
+    const String & table_name,
+    const ContextMutablePtr & context)
+{
+    ASTBackupQuery::Elements elements;
+    auto & element = elements.emplace_back();
+    element.type = ASTBackupQuery::ElementType::TABLE;
+    element.database_name = database_name_in_backup;
+    element.table_name = table_name_in_backup;
+    element.new_database_name = database_name;
+    element.new_table_name = table_name;
+
+    RestoreSettings restore_settings;
+    restore_settings.create_table = RestoreTableCreationMode::kMustExist;
+    restore_settings.create_database = RestoreDatabaseCreationMode::kMustExist;
+    restore_settings.allow_different_table_def = true;
+    restore_settings.allow_different_database_def = true;
+    restore_settings.allow_non_empty_tables = true;
+    restore_settings.adopt_data_of_another_table = true;
+    restore_settings.restore_table_data = true;
+    restore_settings.restore_access_entities = false;
+    restore_settings.restore_functions = false;
+
+    auto restore_coordination
+        = std::make_shared<RestoreCoordinationLocal>(allow_concurrent_restores, *concurrency_counters, /* is_restore_query_= */ false);
+
+    /// A backup read from a stream gives its files in the order of the stream. One thread runs the tasks in the order
+    /// they were added in, which is the order the backup lists its files in, so no file waits for another.
+    ThreadPool thread_pool(
+        CurrentMetrics::RestoreThreads,
+        CurrentMetrics::RestoreThreadsActive,
+        CurrentMetrics::RestoreThreadsScheduled,
+        /* max_threads_= */ 1,
+        /* max_free_threads_= */ 0,
+        /* queue_size_= */ 0);
+
+    try
+    {
+        RestorerFromBackup restorer{elements, restore_settings, restore_coordination, backup, context, thread_pool, {}};
+        restorer.run(RestorerFromBackup::RESTORE);
+        finishCoordinationOnSuccess(*restore_coordination, /* is_internal= */ false);
+    }
+    catch (...)
+    {
+        reportErrorAndFinish(*restore_coordination, std::current_exception(), /* is_internal= */ false);
+        throw;
+    }
+}
+
+
 void BackupsWorker::sendQueryToOtherHosts(const ASTBackupQuery & backup_or_restore_query, const ClusterPtr & cluster,
     size_t only_shard_num, size_t only_replica_num, ContextMutablePtr context, const AccessRightsElements & access_to_check,
     const ZooKeeperRetriesInfo & retries_info) const
@@ -1553,11 +1619,11 @@ void BackupsWorker::sendQueryToOtherHosts(const ASTBackupQuery & backup_or_resto
 
 
 std::shared_ptr<IBackupCoordination>
-BackupsWorker::makeBackupCoordination(bool on_cluster, const BackupSettings & backup_settings, const ContextPtr & context) const
+BackupsWorker::makeBackupCoordination(bool on_cluster, const BackupSettings & backup_settings, const ContextPtr & context, bool is_stored) const
 {
     if (!on_cluster)
     {
-        return std::make_shared<BackupCoordinationLocal>(backup_settings, allow_concurrent_backups, *concurrency_counters);
+        return std::make_shared<BackupCoordinationLocal>(backup_settings, allow_concurrent_backups, *concurrency_counters, is_stored);
     }
 
     bool is_internal_backup = backup_settings.internal;

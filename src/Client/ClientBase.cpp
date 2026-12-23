@@ -2489,6 +2489,15 @@ bool ClientBase::receiveAndProcessPacket(ASTPtr parsed_query, bool cancelled_)
             onTimezoneUpdate(packet.server_timezone);
             return true;
 
+        case Protocol::Server::BinaryData:
+            /// The exception closes the connection, which cancels the query on the server.
+            throw Exception(
+                ErrorCodes::NOT_IMPLEMENTED,
+                "The server {} sends binary data in answer to the query, which this client cannot accept. "
+                "A backup `TO Client` is received by another server, which runs "
+                "`ALTER TABLE ... FETCH PARTITION ... FROM remote(...)`",
+                connection->getDescription());
+
         default:
             throw Exception(
                 ErrorCodes::UNKNOWN_PACKET_FROM_SERVER, "Unknown packet {} from server {}", packet.type, connection->getDescription());

@@ -1,0 +1,16 @@
+the user of the other server
+without BACKUP: ACCESS_DENIED
+with SELECT only: ACCESS_DENIED
+0
+with BACKUP: ok
+50
+with a wrong password: AUTHENTICATION_FAILED
+the user of this server
+without grants: ACCESS_DENIED
+with ALTER FETCH PARTITION: ACCESS_DENIED
+with INSERT: ACCESS_DENIED
+50
+with REMOTE: ok
+100
+the password is not in the logs
+0	1

@@ -123,6 +123,7 @@
 #include <Parsers/ASTAlterQuery.h>
 #include <Parsers/ASTAssignment.h>
 #include <Parsers/ASTConstraintDeclaration.h>
+#include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTWithAlias.h>
 #include <Parsers/ASTFunction.h>
@@ -155,6 +156,7 @@
 #include <Storages/MergeTree/Streaming/Subscription/SubscriptionEnrichment.h>
 #include <Storages/MergeTree/DataPartStorageOnDiskFull.h>
 #include <Storages/MergeTree/DeferredPartsSync.h>
+#include <Storages/MergeTree/FetchPartitionFromRemote.h>
 #include <Storages/MergeTree/FutureMergedMutatedPart.h>
 #include <Storages/MergeTree/LoadedMergeTreeDataPartInfoForReader.h>
 #include <Storages/MergeTree/MergeTreeDataMergerMutator.h>
@@ -164,6 +166,8 @@
 #include <Storages/MergeTree/MergeTreeSelectProcessor.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/MergeTree/MergeTreeVirtualColumns.h>
+#include <Storages/MergeTree/MetadataOfAdoptedParts.h>
+#include <Storages/MergeTree/PartitionOfAdoptedParts.h>
 #include <Storages/MergeTree/PatchParts/PatchPartsUtils.h>
 #include <Storages/MergeTree/PrimaryIndexCache.h>
 #include <Storages/MergeTree/StatisticsCache.h>
@@ -11745,7 +11749,11 @@ void MergeTreeData::checkAlterPartitionIsPossible(
                 throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "Partition operation ALTER TABLE {} is not supported for disk '{}'", command.typeToString(), disk->getName());
         }
 
-        if (command.partition && command.type != PartitionCommand::DROP_DETACHED_PARTITION)
+        /// The partition of `FETCH PARTITION ... FROM remote(...)` is a partition of the table on the other server,
+        /// which can have another partition key. That server is the one to tell if the partition is right.
+        const bool is_fetch_from_remote = command.type == PartitionCommand::FETCH_PARTITION && command.from_remote;
+
+        if (command.partition && command.type != PartitionCommand::DROP_DETACHED_PARTITION && !is_fetch_from_remote)
         {
             if (command.part)
             {
@@ -12180,7 +12188,10 @@ Pipe MergeTreeData::alterPartition(
             break;
 
             case PartitionCommand::FETCH_PARTITION:
-                fetchPartition(command.partition, metadata_snapshot, command.from_path, command.part, query_context);
+                if (command.from_remote)
+                    fetchPartitionFromRemote(*this, command.partition, command.from_remote, query_context);
+                else
+                    fetchPartition(command.partition, metadata_snapshot, command.from_path, command.part, query_context);
                 break;
 
             case PartitionCommand::FREEZE_PARTITION:
@@ -12398,12 +12409,22 @@ public:
         const BackupPtr & backup_,
         const ContextPtr & query_context_,
         const ZooKeeperRetriesInfo & zookeeper_retries_info_,
-        bool reset_level_)
-        : storage(storage_), backup(backup_), query_context(query_context_), zookeeper_retries_info(zookeeper_retries_info_), reset_level(reset_level_)
+        bool reset_level_,
+        const StorageMetadataPtr & metadata_of_parts_with_another_partition_key_)
+        : storage(storage_)
+        , backup(backup_)
+        , query_context(query_context_)
+        , zookeeper_retries_info(zookeeper_retries_info_)
+        , reset_level(reset_level_)
+        , metadata_of_parts_with_another_partition_key(metadata_of_parts_with_another_partition_key_)
     {
     }
 
     BackupPtr getBackup() const { return backup; }
+
+    /// The metadata of the table of the backup if it is another table with a different partition key:
+    /// its data parts have to get the partitions of this table before they are loaded. Otherwise nullptr.
+    const StorageMetadataPtr & getMetadataOfPartsWithAnotherPartitionKey() const { return metadata_of_parts_with_another_partition_key; }
 
     void setNumParts(size_t num_parts_)
     {
@@ -12416,6 +12437,14 @@ public:
     {
         std::lock_guard lock{mutex};
         ++num_broken_parts;
+        attachIfAllPartsRestored();
+    }
+
+    /// A part with nothing to attach, such as a part with no rows of a table with a different partition key.
+    void skipPart()
+    {
+        std::lock_guard lock{mutex};
+        ++num_skipped_parts;
         attachIfAllPartsRestored();
     }
 
@@ -12447,7 +12476,7 @@ public:
 private:
     void attachIfAllPartsRestored()
     {
-        if (!num_parts || (parts.size() + num_broken_parts < num_parts))
+        if (!num_parts || (parts.size() + num_broken_parts + num_skipped_parts < num_parts))
             return;
 
         /// Sort parts by min_block (because we need to preserve the order of parts).
@@ -12476,8 +12505,10 @@ private:
     const ContextPtr query_context;
     const ZooKeeperRetriesInfo zookeeper_retries_info;
     const bool reset_level;
+    const StorageMetadataPtr metadata_of_parts_with_another_partition_key;
     size_t num_parts = 0;
     size_t num_broken_parts = 0;
+    size_t num_skipped_parts = 0;
     MutableDataPartsVector parts;
     std::map<String /* part_name*/, std::pair<std::unique_ptr<TemporaryFileOnDisk>, scope_guard>> temp_part_dirs;
     mutable std::mutex mutex;
@@ -12500,12 +12531,43 @@ void MergeTreeData::restorePartsFromBackup(RestorerFromBackup & restorer, const 
     bool reset_level = merging_params.mode != MergingParams::Ordinary
         && (merging_params.mode == MergingParams::Graphite || !restorer.isTableDefinitionSameAsInBackup(*this));
 
+    /// The data parts of another table, e.g. of a table of another server (see `RestoreSettings::adopt_data_of_another_table`).
+    /// Nothing but the definition of that table tells if they fit this one, so it is checked as it is for
+    /// `ATTACH PARTITION ... FROM`: the columns and the keys have to be the same. Only the partition key can differ,
+    /// if every data part belongs to one partition of this table: the parts get these partitions before they are loaded.
+    StorageMetadataPtr metadata_of_parts_with_another_partition_key;
+    if (restorer.getRestoreSettings().adopt_data_of_another_table)
+    {
+        if (format_version < MERGE_TREE_DATA_MIN_FORMAT_VERSION_WITH_CUSTOM_PARTITIONING)
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "Table {} is defined with the old syntax, and such a table cannot get data parts of another table",
+                getStorageID().getNameForLogs());
+
+        const auto create_query_in_backup = restorer.getCreateTableQueryInBackup(*this);
+        if (!create_query_in_backup)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "The backup has no definition of the table to restore to {}", getStorageID().getNameForLogs());
+
+        const auto metadata_in_backup = getMetadataOfAdoptedParts(create_query_in_backup->as<const ASTCreateQuery &>(), restorer.getContext());
+        const auto my_metadata = getInMemoryMetadataPtr(getContext(), false);
+        checkStructureOfAdoptedParts(nullptr, metadata_in_backup, my_metadata, /* allow_different_partition_key= */ true);
+
+        if (!hasSamePartitionKey(*my_metadata, *metadata_in_backup))
+        {
+            /// The filter of partitions below is calculated with the partition key of this table.
+            if (partitions)
+                throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                    "Partitions cannot be chosen for the data parts of a table with a different partition key");
+            metadata_of_parts_with_another_partition_key = metadata_in_backup;
+        }
+    }
+
     auto restored_parts_holder = std::make_shared<RestoredPartsHolder>(
         std::static_pointer_cast<MergeTreeData>(shared_from_this()),
         backup,
         restorer.getContext(),
         restorer.getZooKeeperRetriesInfo(),
-        reset_level);
+        reset_level,
+        metadata_of_parts_with_another_partition_key);
 
     size_t num_parts = 0;
 
@@ -12602,10 +12664,125 @@ void MergeTreeData::restorePartFromBackup(std::shared_ptr<RestoredPartsHolder> r
         reservation->update(reservation->getSize() - file_size);
     }
 
+    if (const auto & src_metadata = restored_parts_holder->getMetadataOfPartsWithAnotherPartitionKey())
+    {
+        const auto adopted_part_name = adoptPartRestoredFromBackup(src_metadata, part_info, disk, pathToGenericString(temp_part_dir));
+        if (!adopted_part_name)
+        {
+            restored_parts_holder->skipPart();
+            return;
+        }
+        part_name = *adopted_part_name;
+    }
+
     if (auto part = loadPartRestoredFromBackup(part_name, disk, pathToGenericString(temp_part_dir), detach_if_broken))
         restored_parts_holder->addPart(part);
     else
         restored_parts_holder->increaseNumBrokenParts();
+}
+
+std::optional<String> MergeTreeData::adoptPartRestoredFromBackup(
+    const StorageMetadataPtr & src_metadata, const MergeTreePartInfo & part_info, const DiskPtr & disk, const String & temp_part_dir) const
+{
+    const String src_part_name = part_info.getPartNameAndCheckFormat(format_version);
+    const auto read_settings = getReadSettings();
+
+    /// The files of the part are read and replaced through its storage: a small part can be packed into one file.
+    VolumePtr single_disk_volume;
+    {
+        ScopedJemallocThreadArena mergetree_arena_scope(JemallocMergeTreeArena::getArenaIndex());
+        single_disk_volume = std::make_shared<SingleDiskVolume>(disk->getName(), disk, 0);
+    }
+    const fs::path part_dir{temp_part_dir};
+    const auto part_storage = MergeTreeDataPartBuilder::getPartStorageAndMarkType(
+        single_disk_volume, pathToGenericString(part_dir.parent_path()), pathToGenericString(part_dir.filename()), read_settings).first;
+
+    /// A part with no rows has nothing to attach, and no min-max index to find the partition with.
+    /// It can have no files with data at all, and no storage is made for such a part.
+    if (!part_storage)
+        return {};
+
+    if (auto in = part_storage->readFileIfExists("count.txt", read_settings, {}))
+    {
+        UInt64 rows_count = 0;
+        readIntText(rows_count, *in);
+        if (!rows_count)
+            return {};
+    }
+
+    MergeTreeDataPartChecksums checksums;
+    {
+        auto in = part_storage->readFile("checksums.txt", read_settings, {});
+        if (!checksums.read(*in))
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                "Data part {} of another table has checksums of an old format: it cannot get a partition of table {}",
+                src_part_name, getStorageID().getNameForLogs());
+    }
+
+    const auto my_metadata = getInMemoryMetadataPtr(getContext(), false);
+    const auto src_minmax_columns = getMinMaxColumns(*src_metadata, getSettings(), MergeTreePartMinMaxIndexColumns::PARTITION_KEY_ONLY);
+
+    /// The range of a column of the partition key of this table in the part, by the min-max index
+    /// that the part has for the partition key of its own table.
+    auto get_range = [&](const NameAndTypePair & column, String & reason) -> std::optional<Range>
+    {
+        const auto it = std::ranges::find_if(src_minmax_columns, [&](const auto & src_column) { return src_column.name == column.name; });
+        if (it == src_minmax_columns.end())
+        {
+            reason = fmt::format(
+                "the partition key of the destination table uses column {}, and the partition key of the source table does not",
+                backQuote(column.name));
+            return {};
+        }
+
+        if (!it->type->equals(*column.type))
+        {
+            reason = fmt::format(
+                "column {} has type {} in the source table and type {} in the destination table",
+                backQuote(column.name), it->type->getName(), column.type->getName());
+            return {};
+        }
+
+        const String file_name = "minmax_" + MergeTreePartMinMaxIndex::getFileColumnName(column.name, checksums) + ".idx";
+        auto in = part_storage->readFileIfExists(file_name, read_settings, {});
+        if (!in)
+        {
+            reason = fmt::format("data part {} has no min-max index for column {}", src_part_name, backQuote(column.name));
+            return {};
+        }
+
+        return MergeTreePartMinMaxIndex::readRange(*it->type, *in);
+    };
+
+    String reason;
+    const auto partition = tryGetPartitionOfAdoptedParts(get_range, my_metadata, getContext(), reason);
+    if (!partition)
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "Tables have different partition key, and data part {} of the source table cannot be attached to table {}: {}",
+            src_part_name,
+            getStorageID().getNameForLogs(),
+            reason);
+
+    part_storage->beginTransaction();
+    try
+    {
+        /// A packed part rewrites the whole archive on commit of this transaction.
+        if (const size_t max_bytes_to_buffer = (*getSettings())[MergeTreeSetting::max_bytes_to_buffer_for_packed_part])
+            part_storage->setTemporaryDataForTransaction(getContext()->getTempDataOnDisk(), max_bytes_to_buffer);
+
+        replacePartitionOfAdoptedPart(*part_storage, checksums, src_minmax_columns, *partition, my_metadata, getContext()->getWriteSettings());
+        part_storage->commitTransaction();
+    }
+    catch (...)
+    {
+        part_storage->undoTransaction();
+        throw;
+    }
+
+    MergeTreePartInfo adopted_part_info = part_info;
+    adopted_part_info.setPartitionId(partition->getID(my_metadata->getPartitionKey().sample_block));
+    return adopted_part_info.getPartNameAndCheckFormat(format_version);
 }
 
 namespace
@@ -15946,6 +16123,14 @@ MergeTreeData & MergeTreeData::checkStructureAndGetMergeTreeData(
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
             "REPLACE/ATTACH PARTITION FROM a source table with `leader_election` is not supported");
 
+    checkStructureOfAdoptedParts(src_data, src_snapshot, my_snapshot, allow_different_partition_key);
+    return *src_data;
+}
+
+void MergeTreeData::checkStructureOfAdoptedParts(
+    const MergeTreeData * src_data, const StorageMetadataPtr & src_snapshot, const StorageMetadataPtr & my_snapshot,
+    bool allow_different_partition_key) const
+{
     if (my_snapshot->getColumns().getAllPhysical().sizeOfDifference(src_snapshot->getColumns().getAllPhysical()))
         throw Exception(ErrorCodes::INCOMPATIBLE_COLUMNS, "Tables have different structure");
 
@@ -15977,12 +16162,16 @@ MergeTreeData & MergeTreeData::checkStructureAndGetMergeTreeData(
     if (query_to_string(my_snapshot->getSortingKeyAST()) != query_to_string(src_snapshot->getSortingKeyAST()))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Tables have different ordering");
 
-    if (format_version != src_data->format_version)
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Tables have different format_version");
+    /// The table of the parts is not known if they came from another server: the caller checks what it can there.
+    if (src_data)
+    {
+        if (format_version != src_data->format_version)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Tables have different format_version");
 
-    /// The setting decides the names of the offsets streams of `Nested` columns in the files of the parts.
-    if ((*getSettings())[MergeTreeSetting::share_nested_offsets] != (*src_data->getSettings())[MergeTreeSetting::share_nested_offsets])
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Tables have different share_nested_offsets");
+        /// The setting decides the names of the offsets streams of `Nested` columns in the files of the parts.
+        if ((*getSettings())[MergeTreeSetting::share_nested_offsets] != (*src_data->getSettings())[MergeTreeSetting::share_nested_offsets])
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Tables have different share_nested_offsets");
+    }
 
     /// A part of a table with a different partition key is adopted with another partition, which the caller has to find.
     /// It is not possible for the tables with the old syntax: the names of their parts have the range of dates.
@@ -16035,8 +16224,6 @@ MergeTreeData & MergeTreeData::checkStructureAndGetMergeTreeData(
                 "destination table. Declare the columns in the same order in both tables, or drop the projection",
                 src_projection.name, query_to_string(src_projection.where_clause_ast), query_to_string(my_projection.where_clause_ast));
     }
-
-    return *src_data;
 }
 
 MergeTreeData & MergeTreeData::checkStructureAndGetMergeTreeData(
@@ -16044,6 +16231,49 @@ MergeTreeData & MergeTreeData::checkStructureAndGetMergeTreeData(
     bool allow_different_partition_key) const
 {
     return checkStructureAndGetMergeTreeData(*resolveStorageProxyLoading(source_table), src_snapshot, my_snapshot, allow_different_partition_key);
+}
+
+void MergeTreeData::replacePartitionOfAdoptedPart(
+    IDataPartStorage & part_storage,
+    const MergeTreeDataPartChecksums & src_checksums,
+    const NamesAndTypesList & src_minmax_columns,
+    const MergeTreePartition & adopted_partition,
+    const StorageMetadataPtr & metadata_snapshot,
+    const WriteSettings & write_settings) const
+{
+    const bool sync = (*getSettings())[MergeTreeSetting::fsync_after_insert];
+    MergeTreeDataPartChecksums checksums = src_checksums;
+
+    const auto minmax_columns = getMinMaxColumns(*metadata_snapshot, getSettings(), MergeTreePartMinMaxIndexColumns::PARTITION_KEY_ONLY).getNameSet();
+
+    for (const auto & column : src_minmax_columns)
+    {
+        if (minmax_columns.contains(column.name))
+            continue;
+
+        const String file_name = "minmax_" + MergeTreePartMinMaxIndex::getFileColumnName(column.name, src_checksums) + ".idx";
+        part_storage.removeFileIfExists(file_name);
+        checksums.files.erase(file_name);
+    }
+
+    checksums.files.erase("partition.dat");
+    if (auto out_partition = adopted_partition.store(metadata_snapshot, getContext(), part_storage, checksums, write_settings))
+    {
+        out_partition->finalize();
+        if (sync)
+            out_partition->sync();
+    }
+    else
+    {
+        /// This table has no partition key.
+        part_storage.removeFileIfExists("partition.dat");
+    }
+
+    auto out_checksums = part_storage.writeFile("checksums.txt", 4096, write_settings);
+    checksums.write(*out_checksums);
+    out_checksums->finalize();
+    if (sync)
+        out_checksums->sync();
 }
 
 /// must_on_same_disk=false is used only when attach partition; Both for same disk and different disk.
@@ -16186,41 +16416,11 @@ std::pair<MergeTreeData::MutableDataPartPtr, scope_guard> MergeTreeData::cloneAn
                 dst_part_storage->setTemporaryDataForTransaction(params.temporary_data, params_with_invalidated_columns.max_bytes_to_buffer_for_packed_part);
         }
 
-        const bool sync = (*getSettings())[MergeTreeSetting::fsync_after_insert];
-        MergeTreeDataPartChecksums checksums = src_part->checksums;
-
         const auto src_minmax_columns = getMinMaxColumns(
             *src_part->getMetadataSnapshot(), src_part->storage.getSettings(), MergeTreePartMinMaxIndexColumns::PARTITION_KEY_ONLY);
-        const auto minmax_columns = getMinMaxColumns(*metadata_snapshot, getSettings(), MergeTreePartMinMaxIndexColumns::PARTITION_KEY_ONLY).getNameSet();
 
-        for (const auto & column : src_minmax_columns)
-        {
-            if (minmax_columns.contains(column.name))
-                continue;
-
-            const String file_name = "minmax_" + MergeTreePartMinMaxIndex::getFileColumnName(column.name, src_part->checksums) + ".idx";
-            dst_part_storage->removeFileIfExists(file_name);
-            checksums.files.erase(file_name);
-        }
-
-        checksums.files.erase("partition.dat");
-        if (auto out_partition = adopted_partition->store(metadata_snapshot, getContext(), *dst_part_storage, checksums, write_settings))
-        {
-            out_partition->finalize();
-            if (sync)
-                out_partition->sync();
-        }
-        else
-        {
-            /// This table has no partition key.
-            dst_part_storage->removeFileIfExists("partition.dat");
-        }
-
-        auto out_checksums = dst_part_storage->writeFile("checksums.txt", 4096, write_settings);
-        checksums.write(*out_checksums);
-        out_checksums->finalize();
-        if (sync)
-            out_checksums->sync();
+        replacePartitionOfAdoptedPart(
+            *dst_part_storage, src_part->checksums, src_minmax_columns, *adopted_partition, metadata_snapshot, write_settings);
     }
 
     LOG_DEBUG(log, "Clone{} part {} to {}{}",

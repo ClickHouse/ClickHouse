@@ -99,6 +99,8 @@ std::optional<PartitionCommand> PartitionCommand::parse(const ASTAlterCommand * 
         res.type = FETCH_PARTITION;
         res.partition = command_ast->partition->clone();
         res.from_path = command_ast->from;
+        if (command_ast->from_remote)
+            res.from_remote = command_ast->from_remote->clone();
         res.part = command_ast->part;
         return res;
     }

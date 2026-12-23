@@ -3,6 +3,7 @@
 #include <Backups/BackupFactory.h>
 #include <Backups/BackupFileInfo.h>
 #include <Backups/BackupMetadataHandler.h>
+#include <Backups/BackupPathUtils.h>
 #include <Backups/BackupUtils.h>
 #include <Backups/BackupIO.h>
 #include <Backups/IBackupEntry.h>
@@ -114,7 +115,6 @@ namespace ErrorCodes
     extern const int CANNOT_RESTORE_TO_NONENCRYPTED_DISK;
     extern const int FAILED_TO_SYNC_BACKUP_OR_RESTORE;
     extern const int LOGICAL_ERROR;
-    extern const int INSECURE_PATH;
     extern const int FAULT_INJECTED;
     extern const int TOO_MANY_ROWS_OR_BYTES;
     extern const int NOT_ENOUGH_SPACE;
@@ -211,60 +211,6 @@ namespace
         if (info.data_file_name.empty())
             return false;
         return counted_objects.emplace(info.data_file_name).second;
-    }
-
-    /// Validate that a file name from a backup does not contain path traversal sequences.
-    /// This prevents a corrupted or tampered backup from accessing files outside the intended directories during restore.
-    void validateFileNameFromBackup(const String & file_name, const String & field_name, const String & backup_name_for_logging)
-    {
-        /// `pathFromString`, not the `fs::path` constructor: the name is UTF-8, which on Windows the
-        /// constructor would decode through the active code page.
-        fs::path path = pathFromString(file_name);
-
-        /// Reject absolute or rooted paths.
-        if (path.is_absolute() || path.has_root_name() || path.has_root_directory())
-            throw Exception(
-                ErrorCodes::INSECURE_PATH,
-                "Backup {}: <{}> {} is an absolute path, which is not allowed",
-                backup_name_for_logging,
-                field_name,
-                quoteString(file_name));
-
-        /// Normalize the path and check that it does not escape the backup root.
-        auto normalized = path.lexically_normal();
-
-        /// Reject empty or degenerate paths.
-        if (normalized.empty() || normalized == fs::path("."))
-            throw Exception(
-                ErrorCodes::BACKUP_DAMAGED,
-                "Backup {}: <{}> {} is empty or invalid",
-                backup_name_for_logging,
-                field_name,
-                quoteString(file_name));
-
-        /// After normalization, a path that escapes the root starts with "..".
-        if (*normalized.begin() == "..")
-            throw Exception(
-                ErrorCodes::INSECURE_PATH,
-                "Backup {}: <{}> {} resolves to a path outside the backup, which is not allowed",
-                backup_name_for_logging,
-                field_name,
-                quoteString(file_name));
-
-        /// The name is kept verbatim, and `listFiles` cuts a directory prefix off it by byte offset, so a
-        /// name that is not already normalized yields a remainder that is rooted or escapes its directory.
-        /// Compare the strings: two `fs::path` objects compare element-wise, so "a//b" equals "a/b".
-        /// `pathToGenericString`: a path inside a backup is always `/`-separated and UTF-8, while
-        /// `string` renders the preferred separator of the host and, on Windows, the active code page,
-        /// which would make every name with a directory or a non-ASCII character in it compare unequal
-        /// to itself.
-        if (pathToGenericString(normalized) != file_name)
-            throw Exception(
-                ErrorCodes::INSECURE_PATH,
-                "Backup {}: <{}> {} is not a normalized path, which is not allowed",
-                backup_name_for_logging,
-                field_name,
-                quoteString(file_name));
     }
 
     /// Reads a member from a downloaded pack. The read outlives `readPackedMember` and can outlive the pack's release,

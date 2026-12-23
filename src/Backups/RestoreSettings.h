@@ -192,6 +192,13 @@ struct RestoreSettings
     /// to the `detached` folder with names starting with `broken-from-backup'.
     bool restore_broken_parts_as_detached = false;
 
+    /// The data is restored to a table which is not the table of the backup: e.g. to a table of another server, as
+    /// `ALTER TABLE ... FETCH PARTITION ... FROM remote(...)` does. A `MergeTree` table then checks by the definition
+    /// of the table in the backup that the data parts fit (the columns and the keys are the same), instead of relying
+    /// on the definitions being the same, and accepts the data parts of a table with a more granular partition key.
+    /// It is not a setting of the RESTORE query: it is set only in the code.
+    bool adopt_data_of_another_table = false;
+
     /// Internal, should not be specified by user.
     bool internal = false;
 

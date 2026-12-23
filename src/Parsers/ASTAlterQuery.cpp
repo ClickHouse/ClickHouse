@@ -7,6 +7,7 @@
 #include <Parsers/ASTColumnDeclaration.h>
 #include <Parsers/ASTIndexDeclaration.h>
 #include <Parsers/ASTConstraintDeclaration.h>
+#include <Parsers/ASTFunction.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTPartition.h>
 #include <Parsers/ASTProjectionDeclaration.h>
@@ -133,6 +134,8 @@ ASTPtr ASTAlterCommand::clone() const
         res->add_enum_values = res->children.emplace_back(add_enum_values->clone());
     if (refresh)
         res->refresh = res->children.emplace_back(refresh->clone()).get();
+    if (from_remote)
+        res->from_remote = res->children.emplace_back(from_remote->clone()).get();
 
     return res;
 }
@@ -205,6 +208,7 @@ void ASTAlterCommand::writeJSON(WriteBuffer & out) const
     w.writeChild("sql_security", sql_security);
     w.writeChild("rename_to", rename_to);
     w.writeChild("refresh", refresh);
+    w.writeChild("from_remote", from_remote);
     w.writeChild("snapshot_desc", snapshot_desc);
     w.writeChild("execute_args", execute_args);
     /// `ALTER TABLE ... MODIFY COLUMN x ADD ENUM VALUES (...)` stores the new enum values here and
@@ -432,6 +436,18 @@ void ASTAlterCommand::readJSON(const Poco::JSON::Object & json)
 
     readTypedChild.operator()<ASTRefreshStrategy>("refresh", refresh);
 
+    /// `FETCH PARTITION ... FROM remote(...)`: the parser accepts only these two names, and `formatImpl` hides
+    /// the password among the arguments as it does for the table functions.
+    readTypedChild.operator()<ASTFunction>("from_remote", from_remote);
+    if (from_remote)
+    {
+        auto & remote_function = from_remote->as<ASTFunction &>();
+        if (remote_function.name != "remote" && remote_function.name != "remoteSecure")
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "'from_remote' must be the function `remote` or `remoteSecure` during AST JSON deserialization");
+        remote_function.setKind(ASTFunction::Kind::TABLE_FUNCTION);
+    }
+
     /// `ADD ENUM VALUES (...)` is parser-produced as an `ASTExpressionList`; `formatImpl` emits it
     /// for `MODIFY_COLUMN`, so it must round-trip through JSON (see `writeJSON`).
     add_enum_values = r.readChildOfType<ASTExpressionList>("add_enum_values");
@@ -591,8 +607,15 @@ void ASTAlterCommand::readJSON(const Poco::JSON::Object & json)
         case ASTAlterCommand::FETCH_PARTITION:
             /// `FETCH PART[ITION] ... FROM '<path>'` — the parser always requires the `FROM` path; an empty
             /// path is never a valid source. `formatImpl` emits `FROM <from>`.
+            /// `FETCH PARTITION ... FROM remote(...)` has the function instead of the path, and no `PART` form.
             require(partition, "partition");
-            if (from.empty())
+            if (from_remote)
+            {
+                if (!from.empty() || part)
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                        "FETCH PARTITION with 'from_remote' must have neither 'from' nor 'part' during AST JSON deserialization");
+            }
+            else if (from.empty())
                 throw Exception(ErrorCodes::BAD_ARGUMENTS,
                     "FETCH PARTITION requires a non-empty 'from' (FROM path) during AST JSON deserialization");
             break;
@@ -1049,7 +1072,11 @@ void ASTAlterCommand::formatImpl(WriteBuffer & ostr, const FormatSettings & sett
         ostr << "FETCH " << (part ? "PART " : "PARTITION ")
                      ;
         partition->format(ostr, settings, state, frame);
-        ostr << " FROM " << DB::quote << from;
+        ostr << " FROM ";
+        if (from_remote)
+            from_remote->format(ostr, settings, state, frame);
+        else
+            ostr << DB::quote << from;
     }
     else if (type == ASTAlterCommand::FREEZE_PARTITION)
     {
@@ -1288,6 +1315,7 @@ void ASTAlterCommand::forEachPointerToChild(std::function<void(IAST **, boost::i
     f(&snapshot_desc, nullptr);
     f(&execute_args, nullptr);
     f(&refresh, nullptr);
+    f(&from_remote, nullptr);
 }
 
 

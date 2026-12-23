@@ -323,6 +323,10 @@ using MergeTreeReadTaskCallback = std::function<std::optional<ParallelReadRespon
 
 using BlockMarshallingCallback = std::function<Block(const Block & block)>;
 
+/// Sends a chunk of opaque binary data to the client through the connection of the query, as a `BinaryData` packet
+/// of the native protocol. This is how `BACKUP ... TO Client` hands the backup over to the client.
+using ClientBinaryDataCallback = std::function<void(std::string_view data)>;
+
 class RuntimeDataflowStatisticsCacheUpdater;
 using RuntimeDataflowStatisticsCacheUpdaterPtr = std::shared_ptr<RuntimeDataflowStatisticsCacheUpdater>;
 
@@ -514,6 +518,9 @@ protected:
     QueryConditionCacheSinkPtr query_condition_cache_sink;
 
     BlockMarshallingCallback block_marshalling_callback;
+
+    /// Set only for a query that came through the native protocol from a client which understands `BinaryData` packets.
+    ClientBinaryDataCallback client_binary_data_callback;
 
     bool is_under_restore = false;
 
@@ -2456,6 +2463,9 @@ public:
 
     BlockMarshallingCallback getBlockMarshallingCallback() const;
     void setBlockMarshallingCallback(BlockMarshallingCallback && callback);
+
+    ClientBinaryDataCallback getClientBinaryDataCallback() const;
+    void setClientBinaryDataCallback(ClientBinaryDataCallback && callback);
 
     UUID getParallelReplicasGroupUUID() const;
     void setParallelReplicasGroupUUID(UUID uuid);
