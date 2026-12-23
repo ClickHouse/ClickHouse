@@ -247,6 +247,15 @@ S3::URI parseMetadataS3URI(const std::string & path, const SchemeAuthorityKey & 
     return uri;
 }
 
+/// The URL of the bucket, in the addressing style of `uri`.
+std::string s3BucketURL(const S3::URI & uri)
+{
+    if (!uri.is_virtual_hosted_style)
+        return uri.endpoint + "/" + uri.bucket;
+    const auto host_begin = uri.endpoint.find("://") + 3;
+    return uri.endpoint.substr(0, host_begin) + uri.bucket + "." + uri.endpoint.substr(host_begin);
+}
+
 std::string s3BaseProviderFamily(const std::string & base_scheme, const std::string & base_endpoint)
 {
     if (auto family = s3ProviderFamily(base_scheme); !family.empty())
@@ -553,6 +562,21 @@ static std::optional<std::pair<DB::ObjectStoragePtr, std::string>> tryResolveObj
         return boost::replace_all_copy(uri, "%", "%25");
     };
 
+#if USE_AWS_S3
+    /// Whether the grant covers the object `key` of the base storage by its URL at the endpoint that it is read from.
+    auto is_base_s3_url_granted = [&](const std::string & key)
+    {
+        auto s3_storage = std::dynamic_pointer_cast<S3ObjectStorage>(base_storage);
+        if (!s3_storage)
+            return false;
+        const auto subject = object_uri_for_grant_check(s3BucketURL(s3_storage->getURI()) + "/" + key, key);
+        return context->getAccess()->isGrantedWithFilter(
+            access_type,
+            AccessTypeObjects::toStringSource(AccessTypeObjects::Source::S3),
+            DB::ITableFunction::normalizeURIForAccessCheck(subject));
+    };
+#endif
+
     SchemeAuthorityKey table_location_decomposed{table_location};
     SchemeAuthorityKey target_decomposed{path};
 
@@ -641,6 +665,11 @@ static std::optional<std::pair<DB::ObjectStoragePtr, std::string>> tryResolveObj
             *in_table_directory = is_in_table_directory;
         if (is_in_table_directory || !check_not_background())
             return;
+
+#if USE_AWS_S3
+        if (is_base_s3_url_granted(key))
+            return;
+#endif
 
         if (path_names_base_object(key))
         {
@@ -833,7 +862,8 @@ static std::optional<std::pair<DB::ObjectStoragePtr, std::string>> tryResolveObj
 
                 if (s3URIMatches(s3_uri, base_bucket, base_endpoint, target_scheme_normalized, provider_families_compatible))
                 {
-                    check_access();
+                    if (check_not_background() && !is_base_s3_url_granted(key_to_use))
+                        check_access();
                     if (access_check != nullptr)
                         return std::nullopt;
                     return std::make_pair(base_storage, key_to_use);
