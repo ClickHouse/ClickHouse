@@ -44,6 +44,7 @@
 #include <Interpreters/IKeyValueEntity.h>
 #include <Interpreters/JoinSwitcher.h>
 #include <Interpreters/MergeJoin.h>
+#include <Interpreters/ReplaceQueryParameterVisitor.h>
 #include <Interpreters/PasteJoin.h>
 #include <Interpreters/JoinExpressionActions.h>
 
@@ -721,11 +722,8 @@ std::unique_ptr<JoinStepLogical> buildJoinStepLogical(
     auto right_table_label = getQueryDisplayLabel(join_node.getRightTableExpressionNode(), display_internal_aliases);
     join_step->setInputLabels(std::move(left_table_label), std::move(right_table_label));
 
-    {
-        const auto & query_params = query_context->getQueryParameters();
-        if (auto it = query_params.find(CascadesParams::STAT_HINTS); it != query_params.end())
-            join_step->setTableStatsHint(it->second);
-    }
+    if (auto hint = ReplaceQueryParameterVisitor::tryGetStringParameter(query_context->getQueryParameters(), CascadesParams::STAT_HINTS))
+        join_step->setTableStatsHint(*hint);
 
     if (shouldForbidReordering(build_context))
         join_step->setOptimized();

@@ -6,7 +6,6 @@
 #include <Common/assert_cast.h>
 #include <Common/SipHash.h>
 #include <Common/FieldVisitorToString.h>
-#include <Common/quoteString.h>
 
 #include <Core/NamesAndTypes.h>
 
@@ -391,7 +390,7 @@ void QueryNode::dumpTreeImpl(WriteBuffer & buffer, FormatState & format_state, s
         for (const auto & setting_name : default_settings)
             buffer << fmt::format(" {}=DEFAULT", setting_name);
         for (const auto & [name, value] : query_parameters)
-            buffer << fmt::format(" param_{}={}", name, quoteString(value));
+            buffer << fmt::format(" param_{}={}", name, formatQueryParameterValue(name, value));
     }
 }
 

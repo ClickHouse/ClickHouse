@@ -43,4 +43,7 @@ protected:
 /// the `SET <setting>` shorthand would otherwise swallow queries over a metric named `set`.
 bool isCommittedToSetQuery(IParser::Pos pos);
 
+/// Whether `text`, written as is as the value of `SET param_<name> = <text>`, is read back as `text`. A limit of 0 is no limit.
+bool readsBackAsQueryParameterValue(std::string_view text, uint32_t max_parser_depth, uint32_t max_parser_backtracks);
+
 }

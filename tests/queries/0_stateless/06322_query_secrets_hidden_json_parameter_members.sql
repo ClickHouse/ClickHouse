@@ -12,16 +12,16 @@ SELECT encrypt('aes-128-ecb', toString({p:JSON}), '0123456789abcdef'), throwIf(1
 -- The type in lowercase.
 SELECT encrypt('aes-128-ecb', toString({p:json}), '0123456789abcdef'), throwIf(1, concat('echo K06322_', 'STRING_01')); -- { serverError FUNCTION_THROW_IF_VALUE_IS_NON_ZERO }
 -- A string member as it is written in JSON, escaped.
-SET param_q = '{"q":"K06322_QUOTE\\\\"03"}';
+SET param_q = '{"q":"K06322_QUOTE\\"03"}';
 SELECT encrypt('aes-128-ecb', toString({q:JSON}), '0123456789abcdef'), throwIf(1, concat('echo K06322_', 'QUOTE\\"03')); -- { serverError FUNCTION_THROW_IF_VALUE_IS_NON_ZERO }
 -- A string member as JSON output writes it, without escaping its forward slashes.
-SET param_s = '{"s":"K06322_SLASH/04\\\\"x"}';
+SET param_s = '{"s":"K06322_SLASH/04\\"x"}';
 SELECT encrypt('aes-128-ecb', toString({s:JSON}), '0123456789abcdef'), throwIf(1, concat('echo ', toJSONString(concat('K06322_SLASH/04', char(34), 'x')))) SETTINGS output_format_json_escape_forward_slashes = 0; -- { serverError FUNCTION_THROW_IF_VALUE_IS_NON_ZERO }
 
 -- `JSON` values in a composite parameter.
 SET param_t = '(\'{"k":"K06322_TUPLE_05"}\',0)';
 SELECT encrypt('aes-128-ecb', toString({t:Tuple(JSON, UInt8)}), '0123456789abcdef'), throwIf(1, concat('echo K06322_', 'TUPLE_05')); -- { serverError FUNCTION_THROW_IF_VALUE_IS_NON_ZERO }
-SET param_l = '[\'{"k":"K06322_ARRAY\\\\t06"}\']';
+SET param_l = '[\'{"k":"K06322_ARRAY\\t06"}\']';
 SELECT encrypt('aes-128-ecb', toString({l:Array(JSON)}), '0123456789abcdef'), throwIf(1, concat('echo K06322_ARRAY', char(9), '06')); -- { serverError FUNCTION_THROW_IF_VALUE_IS_NON_ZERO }
 
 -- A hidden string that is not cast to `JSON`, or not valid JSON, hides nothing else.

@@ -10,6 +10,7 @@
 #include <Processors/QueryPlan/Profiling/Capture/QueryPlanLogCapture.h>
 #include <Processors/QueryPlan/QueryPlanShapeHash.h>
 #include <Parsers/ASTSelectQuery.h>
+#include <Parsers/ASTSetQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <IO/WriteBufferFromString.h>
 #include <Formats/FormatSettings.h>
@@ -149,8 +150,11 @@ bool QueryPlanLogCapture::canCapturePlan(const ContextPtr & context, const ASTPt
             return declined("`query_masking_rules` matched the query, and the plan could show values derived from the masked text");
 
         for (const auto & [name, value] : context->getQueryParameters())
-            if (masker->hasSensitiveData(value))
+        {
+            const auto decoded = tryUnescapeQueryParameterString(value);
+            if (masker->hasSensitiveData(value) || (decoded && *decoded != value && masker->hasSensitiveData(*decoded)))
                 return declined("`query_masking_rules` matched a query parameter, and the plan could show its value");
+        }
     }
 
     /// Sampled last, so that only queries which could be captured take part. The comparison,

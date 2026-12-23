@@ -313,6 +313,10 @@ Query parameters can be defined in several ways:
 
 A query parameter can be referenced in a query using `{<name>: <datatype>}`, where `<name>` is the query parameter name and `<datatype>` is the datatype it is converted to.
 
+Since version 27.1, a value set with `SET` is taken as written: `SET param_x = '\n'` sets a newline, `SET param_x = NULL` sets NULL, and `SET param_x = 'NULL'` sets the string `NULL`.
+Write an array, map or tuple as a collection literal (`SET param_x = ['a\nb']`): in a string literal, its backslashes are kept.
+A value given with `--param_<name>` or the URL parameter `param_<name>` is in the escaped format instead: `\N` is NULL, and `\t`, `\n` and `\\` are escape sequences.
+
 <Accordion title="Example with SET command">
 For example, the following SQL defines parameters named `a`, `b`, `c` and `d` - each with a different data type:
 

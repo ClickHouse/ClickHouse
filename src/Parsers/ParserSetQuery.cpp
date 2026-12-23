@@ -180,17 +180,24 @@ protected:
     }
 };
 
-/// Parse Identifier, Literal, Array/Tuple/Map of literals
-static bool parseParameterValueIntoString(IParser::Pos & pos, String & value, Expected & expected)
+/// Parse Identifier, Literal, Array/Tuple/Map of literals into the escaped format of `--param_<name>`,
+/// or, with `whole_text`, into the text of the value itself.
+static bool parseParameterValueIntoString(IParser::Pos & pos, String & value, Expected & expected, bool whole_text)
 {
     ASTPtr node;
 
-    /// 1. Identifier
+    /// 1. Identifier, and the keyword NULL
     ParserCompoundIdentifier identifier_p;
+    IParser::Pos begin = pos;
 
     if (identifier_p.parse(pos, node, expected))
     {
-        tryGetIdentifierNameInto(node, value);
+        String name;
+        tryGetIdentifierNameInto(node, name);
+        if (!whole_text && begin->type == TokenType::BareWord && equalsCaseInsensitive(name, "NULL"))
+            value = "\\N";
+        else
+            value = whole_text ? name : escapeQueryParameterString(name);
         return true;
     }
 
@@ -198,7 +205,15 @@ static bool parseParameterValueIntoString(IParser::Pos & pos, String & value, Ex
     ParserLiteral literal_p;
     if (literal_p.parse(pos, node, expected))
     {
-        value = applyVisitor(FieldVisitorToString(), node->as<ASTLiteral>()->value);
+        const Field & field = node->as<ASTLiteral>()->value;
+        if (field.getType() == Field::Types::String)
+        {
+            const String & string_value = field.safeGet<String>();
+            value = whole_text ? string_value : escapeQueryParameterString(string_value);
+            return true;
+        }
+
+        value = applyVisitor(FieldVisitorToString(), field);
 
         /// writeQuoted is not always quoted in line with SQL standard https://github.com/ClickHouse/ClickHouse/blob/master/src/IO/WriteHelpers.h
         if (value.starts_with('\''))
@@ -220,6 +235,15 @@ static bool parseParameterValueIntoString(IParser::Pos & pos, String & value, Ex
     }
 
     return false;
+}
+
+bool readsBackAsQueryParameterValue(std::string_view text, uint32_t max_parser_depth, uint32_t max_parser_backtracks)
+{
+    Tokens tokens(text.data(), text.data() + text.size());
+    IParser::Pos pos(tokens, max_parser_depth, max_parser_backtracks);
+    Expected expected;
+    String value;
+    return parseParameterValueIntoString(pos, value, expected, /* whole_text = */ false) && pos->isEnd() && value == text;
 }
 
 /// Parse a value written as a call of the function `disk`: SETTINGS disk = disk(type = 's3', path = '', ...)
@@ -308,7 +332,7 @@ bool ParserSetQuery::parseNameValuePairWithParameterOrDefault(
 
         String value;
 
-        if (!parseParameterValueIntoString(pos, value, expected))
+        if (!parseParameterValueIntoString(pos, value, expected, /* whole_text = */ name == REQUEST_BODY_QUERY_PARAMETER))
             return false;
 
         parameter = {std::move(name), std::move(value)};
@@ -565,6 +589,10 @@ AND name = {name: String};
 ```
 
 Query parameters are particularly useful when the same query needs to be executed multiple times with different values.
+
+Since version 27.1, the value is taken as written: `SET param_x = '\n'` sets a newline, `SET param_x = NULL` sets NULL, and `SET param_x = 'NULL'` sets the string `NULL`.
+Write an array, map or tuple as a collection literal (`SET param_x = ['a\nb']`): in a string literal, its backslashes are kept.
+A value given with `--param_<name>` or the URL parameter `param_<name>` is in the escaped format instead, where `\N` is NULL and `\t`, `\n` and `\\` are escape sequences.
 
 For more detailed information about query parameters, including usage with the `Identifier` type, see [Defining and Using Query Parameters](/reference/syntax#defining-and-using-query-parameters).
 

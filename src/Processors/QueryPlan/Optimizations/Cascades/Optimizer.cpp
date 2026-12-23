@@ -19,6 +19,7 @@
 #include <DataTypes/IDataType.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/Context_fwd.h>
+#include <Interpreters/ReplaceQueryParameterVisitor.h>
 #include <QueryPipeline/DistributedPlanExecutor.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/CascadesParams.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/OptimizerDefaults.h>
@@ -95,8 +96,8 @@ static ContextPtr getQueryContextOrThrow()
 /// Reading them from real table statistics is not implemented yet.
 static OptimizerStatisticsPtr createOptimizerStatistics(const ContextPtr & query_context)
 {
-    if (query_context->getQueryParameters().contains(CascadesParams::STAT_HINTS))
-        return createStatisticsFromHint(query_context->getQueryParameters().at(CascadesParams::STAT_HINTS));
+    if (auto hint = ReplaceQueryParameterVisitor::tryGetStringParameter(query_context->getQueryParameters(), CascadesParams::STAT_HINTS))
+        return createStatisticsFromHint(*hint);
     return createEmptyStatistics();
 }
 
@@ -130,8 +131,8 @@ static OptimizerContext buildContext(const ContextPtr & query_context, const Que
 
     /// If the cost-config override is set but invalid, let the error propagate instead of silently
     /// using the defaults, so a query that set it does not get a different cost model than it asked for.
-    if (query_context->getQueryParameters().contains(CascadesParams::COST_CONFIG))
-        context.cost_config = parseCostConfig(query_context->getQueryParameters().at(CascadesParams::COST_CONFIG));
+    if (auto cost_config = ReplaceQueryParameterVisitor::tryGetStringParameter(query_context->getQueryParameters(), CascadesParams::COST_CONFIG))
+        context.cost_config = parseCostConfig(*cost_config);
 
     context.distributed_plan_execute_locally = optimization_settings.distributed_plan_execute_locally;
     context.distributed_aggregation_memory_efficient = optimization_settings.distributed_aggregation_memory_efficient;

@@ -173,14 +173,16 @@ void ReplaceQueryParameterVisitor::visitChildren(ASTPtr & ast)
     }
 }
 
-const String & ReplaceQueryParameterVisitor::getParamValue(const String & name)
+String ReplaceQueryParameterVisitor::getParamValue(const String & name)
 {
-    auto search = query_parameters.find(name);
-    if (search == query_parameters.end())
-        throw Exception(ErrorCodes::UNKNOWN_QUERY_PARAMETER, "Substitution {} is not set", backQuote(name));
+    return resolveParameterValueAsField(name, "String").safeGet<String>();
+}
 
-    ++num_replaced_parameters;
-    return search->second;
+std::optional<String> ReplaceQueryParameterVisitor::tryGetStringParameter(const NameToNameMap & parameters, const String & name)
+{
+    if (!parameters.contains(name))
+        return std::nullopt;
+    return ReplaceQueryParameterVisitor(parameters).resolveParameterValueAsField(name, "String").safeGet<String>();
 }
 
 namespace
@@ -260,7 +262,7 @@ Field ReplaceQueryParameterVisitor::resolveParameterValueAsField(const String & 
     {
         /// The messages of the parser, recorded in `system.errors`, may contain the value.
         Exception::SuppressErrorCodesScope suppress_error_codes;
-        if (name == "_request_body")
+        if (name == REQUEST_BODY_QUERY_PARAMETER)
             serialization->deserializeWholeText(temp_column, read_buffer, format_settings);
         else
             serialization->deserializeTextEscaped(temp_column, read_buffer, format_settings);
@@ -280,7 +282,8 @@ Field ReplaceQueryParameterVisitor::resolveParameterValueAsField(const String & 
 
     /// For some data types we should use CAST from String,
     /// because CAST from field may not work correctly (for example for type IPv6, JSON, Dynamic, etc).
-    if (needCastFromString(data_type))
+    /// NULL is passed as NULL: its text would be cast as a string.
+    if (needCastFromString(data_type) && !temp_column.isNullAt(0))
     {
         WriteBufferFromOwnString value_buf;
         serialization->serializeText(temp_column, 0, value_buf, format_settings);

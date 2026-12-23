@@ -4,7 +4,9 @@
 #include <Parsers/ASTJSONHelpers.h>
 #include <Parsers/ASTJSONReadHelpers.h>
 #include <Parsers/ASTFromJSON.h>
+#include <Parsers/ParserSetQuery.h>
 
+#include <Core/Defines.h>
 #include <Core/SettingsSecrets.h>
 #include <IO/Operators.h>
 #include <IO/WriteBufferFromString.h>
@@ -22,6 +24,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
+    extern const int LOGICAL_ERROR;
 }
 
 /// Renders a change whose value is a secret as the SQL text that hides it, and returns `nullopt` for
@@ -38,6 +41,75 @@ std::optional<String> renderSecretChangeValue(const SettingChange & change)
 
     /// The table and database engine settings, declared by each engine in its `SecretArgumentsSpec`.
     return getSecretArgumentsFinder().renderSecretSetting(setting_name, change.value);
+}
+
+
+String escapeQueryParameterString(std::string_view value)
+{
+    String result;
+    result.reserve(value.size());
+    for (char c : value)
+    {
+        if (c == '\\')
+            result += "\\\\";
+        else if (c == '\t')
+            result += "\\t";
+        else if (c == '\n')
+            result += "\\n";
+        else
+            result += c;
+    }
+    return result;
+}
+
+std::optional<String> tryUnescapeQueryParameterString(std::string_view value)
+{
+    String result;
+    result.reserve(value.size());
+    for (size_t i = 0; i < value.size(); ++i)
+    {
+        char c = value[i];
+        if (c == '\t' || c == '\n')
+            return std::nullopt;
+        if (c != '\\')
+        {
+            result += c;
+            continue;
+        }
+        if (++i == value.size())
+            return std::nullopt;
+        if (value[i] == '\\')
+            result += '\\';
+        else if (value[i] == 't')
+            result += '\t';
+        else if (value[i] == 'n')
+            result += '\n';
+        else
+            return std::nullopt;
+    }
+    return result;
+}
+
+std::optional<String> tryFormatQueryParameterValue(
+    std::string_view name, std::string_view value, uint32_t max_parser_depth, uint32_t max_parser_backtracks)
+{
+    if (name == REQUEST_BODY_QUERY_PARAMETER)
+        return quoteString(value);
+    if (value == "\\N")
+        return "NULL";
+    if (auto unescaped = tryUnescapeQueryParameterString(value))
+        return quoteString(*unescaped);
+    /// A collection whose strings hold a quote or a control byte other than tab and line feed.
+    if (readsBackAsQueryParameterValue(value, max_parser_depth, max_parser_backtracks))
+        return String(value);
+    return std::nullopt;
+}
+
+String formatQueryParameterValue(std::string_view name, std::string_view value)
+{
+    if (auto text = tryFormatQueryParameterValue(name, value, 0, 0))
+        return std::move(*text);
+    throw Exception(ErrorCodes::LOGICAL_ERROR, "The value of query parameter {} cannot be formatted back to SQL", backQuote(name));
 }
 
 
@@ -205,14 +277,20 @@ void ASTSetQuery::formatImpl(WriteBuffer & ostr, const FormatSettings & format, 
 
         formatSettingName(QUERY_PARAMETER_NAME_PREFIX + name, ostr);
         /// The binding of a placeholder that the query hides, which is formatted before its settings.
-        if (!format.show_secrets && format.hidden_secrets && format.hidden_secrets->hidesBinding(name, value))
+        /// The query holds the values it binds, so the binding is compared by its decoded value, and by its text
+        /// for a value that is not in the escaped format (`_request_body`).
+        const String decoded = tryUnescapeQueryParameterString(value).value_or(value);
+        if (!format.show_secrets && format.hidden_secrets
+            && (format.hidden_secrets->hidesBinding(name, decoded) || (decoded != value && format.hidden_secrets->hidesBinding(name, value))))
         {
             ostr << " = " << HIDDEN_SECRET_LITERAL;
-            format.hidden_secrets->addText(value);
+            format.hidden_secrets->addText(decoded);
+            if (decoded != value)
+                format.hidden_secrets->addText(value);
         }
         else
         {
-            ostr << " = " << quoteString(value);
+            ostr << " = " << formatQueryParameterValue(name, value);
             if (format.hidden_secrets)
                 format.hidden_secrets->addVisibleBinding();
         }
@@ -353,9 +431,17 @@ void ASTSetQuery::readJSON(const Poco::JSON::Object & json)
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Null element at index {} in 'query_parameters' array during AST JSON deserialization", i);
             /// Read both scalars strictly so a non-string name/value is rejected rather than coerced.
             JSONObjectReader param_reader(*param_obj);
-            query_parameters.emplace_back(
-                param_reader.getString("name"),
-                param_reader.getString("value"));
+            String name = param_reader.getString("name");
+            String value = param_reader.getString("value");
+            /// `formatImpl` writes the value back as the SQL text that is read as it. A collection is parsed
+            /// for that, under the depth bound of the JSON input.
+            const auto max_depth = static_cast<uint32_t>(
+                std::min<size_t>(getJSONDeserializationMaxDepth(), std::numeric_limits<uint32_t>::max()));
+            if (!tryFormatQueryParameterValue(name, value, max_depth, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS))
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "The value of query parameter {} cannot be formatted back to SQL faithfully during AST JSON deserialization",
+                    backQuote(name));
+            query_parameters.emplace_back(std::move(name), std::move(value));
         }
     }
 }
