@@ -343,8 +343,8 @@ FunctionBaseAI::AIParams FunctionBaseAI::resolveAIParams(
             credentials);
 
     /// Newer OpenAI models reject `max_tokens`. Other OpenAI-compatible servers may ignore `max_completion_tokens`.
-    const String & host = endpoint_uri.getHost();
-    const bool is_openai_host = host == "api.openai.com" || host.ends_with(".openai.azure.com");
+    /// Azure accepts `max_completion_tokens` only since `api-version` `2024-09-01-preview`, so it is not in the default.
+    const bool is_openai_host = endpoint_uri.getHost() == "api.openai.com";
     params.collection.use_max_completion_tokens = collection->getOrDefault<bool>("use_max_completion_tokens", is_openai_host);
 
     /// A function that does not declare `model` (i.e. `aiEmbed`, which takes it as an argument) must

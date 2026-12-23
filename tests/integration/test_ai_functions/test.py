@@ -876,22 +876,26 @@ def test_generate_with_api_key_sends_auth_header(started_cluster):
 
 
 @pytest.mark.parametrize(
-    "setting,field,other_field",
+    "host,setting,field,other_field",
     [
-        (None, "max_tokens", "max_completion_tokens"),
-        ("0", "max_tokens", "max_completion_tokens"),
-        ("1", "max_completion_tokens", "max_tokens"),
+        ("localhost", None, "max_tokens", "max_completion_tokens"),
+        ("api.openai.com", None, "max_completion_tokens", "max_tokens"),
+        ("api.openai.com", "0", "max_tokens", "max_completion_tokens"),
+        ("localhost", "1", "max_completion_tokens", "max_tokens"),
     ],
 )
-def test_output_token_limit_field(started_cluster, setting, field, other_field):
+def test_output_token_limit_field(started_cluster, host, setting, field, other_field):
     """`use_max_completion_tokens` selects the field that carries the output limit.
-    It defaults to `max_tokens` for an endpoint other than OpenAI or Azure."""
+    It defaults to `max_completion_tokens` for `api.openai.com`, otherwise to `max_tokens`.
+    `api.openai.com` is mapped to the mock server."""
+    if host != "localhost":
+        instance.append_hosts(host, "127.0.0.1")
     name = f"ai_token_field_{uuid.uuid4().hex}"
     extra = "" if setting is None else f", use_max_completion_tokens = {setting}"
     instance.query(
         f"CREATE NAMED COLLECTION {name} AS provider = 'openai', "
-        f"endpoint = 'http://localhost:{MOCK_PORT}/v1/chat/completions', "
-        f"model = 'test-model', api_key = 'test-key'{extra}"
+        f"endpoint = 'http://{host}:{MOCK_PORT}/v1/chat/completions', "
+        f"model = 'test-model', api_key = 'test-key', allow_insecure_endpoint = 1{extra}"
     )
     try:
         instance.query(f"SELECT aiGenerate('{name}', map('credentials', '{name}'))")
