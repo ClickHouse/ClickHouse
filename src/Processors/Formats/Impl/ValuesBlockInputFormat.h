@@ -94,6 +94,7 @@ private:
     VectorWithMemoryTracking<size_t> attempts_to_deduce_template;
     VectorWithMemoryTracking<size_t> attempts_to_deduce_template_cached;
     VectorWithMemoryTracking<size_t> rows_parsed_using_template;
+    VectorWithMemoryTracking<UInt8> keep_template_for_next_input;
 
     ParserExpression parser;
     ConstantExpressionTemplates templates;
@@ -101,6 +102,7 @@ private:
 
     const DataTypes types;
     Serializations serializations;
+    VectorWithMemoryTracking<UInt8> null_as_default_for_column;
 
     BlockMissingValues block_missing_values;
     size_t approx_bytes_read_for_chunk = 0;

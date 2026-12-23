@@ -19,3 +19,7 @@ echo -ne 'checksumchecksum\x95\x19\x00\x00\x00\x10\x00\x00\x00\x08\x00\x02\x00\x
 # zero bits and 9 data bits already overrun the 8-bit value.
 echo -ne 'checksumchecksum\x95\x13\x00\x00\x00\x02\x00\x00\x00\x01\x00\x02\x00\x00\x00\x00\xc4\xff\xff' |
     ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&decompress=1&http_native_compression_disable_checksumming_on_decompress=1" --data-binary @- 2>&1 | grep -oE 'CANNOT_DECOMPRESS|9 data bits, which is not a valid split of 8 bits'
+
+# A truncated stream: the 0b11 record declares 64 data bits, but only one bit is left.
+echo -ne 'checksumchecksum\x95\x19\x00\x00\x00\x18\x00\x00\x00\x08\x00\x03\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\xc0\x80' |
+    ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&decompress=1&http_native_compression_disable_checksumming_on_decompress=1" --data-binary @- 2>&1 | grep -oF 'ATTEMPT_TO_READ_AFTER_EOF'

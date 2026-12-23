@@ -8,6 +8,7 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeString.h>
+#include <IO/parseURI.h>
 
 #include <Interpreters/ClusterFunctionReadTask.h>
 #include <Interpreters/parseColumnsListForTableFunction.h>
@@ -58,7 +59,7 @@ StorageURLCluster::StorageURLCluster(
 {
     const auto glob_caller = tableFunctionURLClusterCaller();
     auto headers = configuration_.headers;
-    context->getRemoteHostFilter().checkURL(Poco::URI(uri));
+    context->getRemoteHostFilter().checkURL(parseURI(uri));
     context->getHTTPHeaderFilter().checkHeaders(headers);
 
     StorageInMemoryMetadata storage_metadata;
@@ -68,12 +69,12 @@ StorageURLCluster::StorageURLCluster(
         ColumnsDescription columns;
         if (format_name == "auto")
             std::tie(columns, format_name) = StorageURL::getTableStructureAndFormatFromData(
-                uri, chooseCompressionMethod(Poco::URI(uri).getPath(), compression_method), headers, std::nullopt, context, glob_caller, /*check_redirect_access=*/ true);
+                uri, chooseCompressionMethod(parseURI(uri).getPath(), compression_method), headers, std::nullopt, context, glob_caller, /*check_redirect_access=*/ true);
         else
             columns = StorageURL::getTableStructureFromData(
                 format_,
                 uri,
-                chooseCompressionMethod(Poco::URI(uri).getPath(), compression_method),
+                chooseCompressionMethod(parseURI(uri).getPath(), compression_method),
                 headers,
                 std::nullopt,
                 context,
@@ -87,7 +88,7 @@ StorageURLCluster::StorageURLCluster(
         if (format_name == "auto")
             format_name = StorageURL::getTableStructureAndFormatFromData(
                            uri,
-                           chooseCompressionMethod(Poco::URI(uri).getPath(), compression_method),
+                           chooseCompressionMethod(parseURI(uri).getPath(), compression_method),
                            headers,
                            std::nullopt,
                            context,
@@ -115,9 +116,9 @@ StorageURLCluster::StorageURLCluster(
     {
         virtual_columns_desc.addEphemeral(
             "_headers",
-            std::make_shared<DataTypeMap>(
-                std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()),
-                std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>())),
+            make_intrusive<DataTypeMap>(
+                make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()),
+                make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>())),
             "",
             VirtualsMaterializationPlace::Reader);
     }
@@ -174,13 +175,15 @@ void StorageURLCluster::updateQueryToSendIfNeeded(
 RemoteQueryExecutor::Extension StorageURLCluster::getTaskIteratorExtension(
     const ActionsDAG::Node * predicate, const ActionsDAG * /* filter */, const ContextPtr & context, ClusterPtr, StorageMetadataPtr metadata) const
 {
+    checkWriteAccessIfErrorsAreRecorded(context);
     const size_t max_addresses = context->getSettingsRef()[Setting::glob_expansion_max_elements];
     const bool with_globs = urlWithGlobs(uri);
+    checkReadAccessForURLGlob(uri, context, tableFunctionURLClusterCaller());
     auto iterator = std::make_shared<StorageURLSource::DisclosedGlobIterator>(
         uri, with_globs, max_addresses, predicate, metadata->virtuals.getSampleBlock(VirtualsKind::All, VirtualsMaterializationPlace::Reader).getNamesAndTypesList(), hive_partition_columns_to_read_from_file_path, context, tableFunctionURLClusterCaller());
 
-    /// Every task is expanded into its failover options (`|`) only on the worker, which knows nothing
-    /// about the other tasks. The limit is on the addresses of both stages together, as for `url`, so the
+    /// The worker receives one task at a time and expands its failover options (`|`).
+    /// The limit is on the addresses of both stages together, as for `url`, so the
     /// iterator counts the options of every task as it generates it, before the `_path` / `_file` filter:
     /// `{1,2}{1|2}` is four addresses, not two tasks of two addresses each.
     auto next_callback = [iter = std::move(iterator), context](size_t, const std::atomic_bool &) mutable -> ClusterFunctionReadTaskResponsePtr
@@ -194,7 +197,7 @@ RemoteQueryExecutor::Extension StorageURLCluster::getTaskIteratorExtension(
         for (const auto & option : parseRemoteDescription(url, 0, url.size(), '|', settings[Setting::glob_expansion_max_elements]))
         {
             Poco::Net::HTTPBasicCredentials credentials;
-            setCredentialsFromURL(credentials, Poco::URI(option, settings[Setting::enable_url_encoding]), context->getHTTPHeaderFilter());
+            setCredentialsFromURL(credentials, parseURI(option, settings[Setting::enable_url_encoding]), context->getHTTPHeaderFilter());
         }
 
         return std::make_shared<ClusterFunctionReadTaskResponse>(std::move(url));
