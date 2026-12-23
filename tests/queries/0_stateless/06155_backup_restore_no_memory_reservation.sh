@@ -18,6 +18,7 @@ function cleanup()
 {
     $CLICKHOUSE_CLIENT -q "SYSTEM DISABLE FAILPOINT completed_pipeline_pause_before_teardown" 2>/dev/null
     wait
+    $CLICKHOUSE_CLIENT -q "DROP TABLE IF EXISTS t, t_null, t_restored, t_restored_on_cluster" 2>/dev/null
     $CLICKHOUSE_CLIENT -q "DROP WORKLOAD IF EXISTS ${workload}_on_cluster" 2>/dev/null
     $CLICKHOUSE_CLIENT -q "DROP WORKLOAD IF EXISTS $workload" 2>/dev/null
     $CLICKHOUSE_CLIENT -q "DROP RESOURCE IF EXISTS memory" 2>/dev/null
