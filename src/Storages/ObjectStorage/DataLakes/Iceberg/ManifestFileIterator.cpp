@@ -854,7 +854,7 @@ ProcessedManifestFileEntryPtr ManifestFileIterator::processRow(size_t row_index)
     /// So the data file has to be one that is matched with the table's schema the way the Iceberg reference reader matches
     /// every data file (it does not use the schema of a manifest): by field ids if the file has them. Parquet and ORC files
     /// are; a file without field ids is matched by the names of the schema, which is what the reference reader does with
-    /// an ORC file of a table without a name mapping. An Avro file is matched by names even if it has field ids.
+    /// an ORC file of a table without a name mapping. The nested fields of an Avro file are matched by names even if it has field ids.
     const bool read_with_legacy_schema = legacy_schema_scope && !schema_id_opt.has_value();
     if (read_with_legacy_schema)
     {
