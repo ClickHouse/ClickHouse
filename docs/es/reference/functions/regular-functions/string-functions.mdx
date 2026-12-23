@@ -851,6 +851,41 @@ GROUP BY concatWithSeparatorAssumeInjective('-', first_name, last_name);
 └─────────────┴─────────────┘
 ```
 
+## concatWithSeparatorIgnoreNulls {#concatWithSeparatorIgnoreNulls}
+
+Introducido en: v26.12.0
+
+Concatena los valores en orden con un separador constante, omitiendo los valores `NULL` top-level.
+Las cadenas vacías se conservan. Si no se proporciona ningún valor o todos los valores son `NULL`, un separador distinto de `NULL` devuelve `''`.
+Los valores de tipos distintos de `String` y `FixedString` se convierten en cadenas mediante su serialización de texto predeterminada.
+
+**Sintaxis**
+
+```sql
+concatWithSeparatorIgnoreNulls(separator[, value1, value2, ...])
+```
+
+**Argumentos**
+
+* `separator` — Un `String` o `FixedString` constante, incluidas sus variantes que admiten valores NULL y de baja cardinalidad, o el literal `NULL`. [`String`](/es/reference/data-types/string) o [`FixedString`](/es/reference/data-types/fixedstring) o [`Nullable(String)`](/es/reference/data-types/nullable) o [`Nullable(FixedString)`](/es/reference/data-types/nullable) o [`LowCardinality`](/es/reference/data-types/lowcardinality) o [`NULL`](/es/reference/syntax#null)
+* `value1, value2, ...` — Valores que se van a concatenar. [`Any`](/es/reference/data-types/index)
+
+**Valor devuelto**
+
+Devuelve la cadena concatenada. El resultado es `Nullable(String)` si el tipo del separador admite valores NULL, incluido el literal `NULL`, y `String` en caso contrario. Si el separador es `NULL`, se devuelve `NULL`. [`String`](/es/reference/data-types/string) o [`Nullable(String)`](/es/reference/data-types/nullable)
+
+**Ejemplos**
+
+**Omitir valores NULL**
+
+```sql title=Query
+SELECT concatWithSeparatorIgnoreNulls(',', 'x', NULL, 'y') AS result
+```
+
+```response title=Response
+x,y
+```
+
 ## conv {#conv}
 
 Introducido en: v25.10.0
@@ -1094,6 +1129,82 @@ SELECT editDistance('clickhouse', 'mouse')
 └─────────────────────────────────────┘
 ```
 
+## editDistanceRatio {#editDistanceRatio}
+
+Introducido en: v26.11.0
+
+Calcula la similitud normalizada basada en la [distancia de edición](https://en.wikipedia.org/wiki/Edit_distance) entre dos cadenas de bytes:
+`1 - editDistance(s1, s2) / max(length(s1), length(s2))`.
+Devuelve un valor entre `0` (la distancia de edición es igual a la longitud de la cadena más larga, como ocurre con `'ab'` y `'ba'`) y `1` (cadenas iguales). Dos cadenas vacías se consideran iguales.
+
+**Sintaxis**
+
+```sql
+editDistanceRatio(s1, s2)
+```
+
+**Alias**: `levenshteinRatio`
+
+**Argumentos**
+
+* `s1` — Primera cadena de entrada. [`String`](/es/reference/data-types/string)
+* `s2` — Segunda cadena de entrada. [`String`](/es/reference/data-types/string)
+
+**Valor devuelto**
+
+Devuelve la similitud entre las dos cadenas basada en la distancia de edición normalizada. [`Float64`](/es/reference/data-types/float)
+
+**Ejemplos**
+
+**Ejemplo de uso**
+
+```sql title=Query
+SELECT editDistanceRatio('kitten', 'sitting')
+```
+
+```response title=Response
+┌─editDistanceRatio('kitten', 'sitting')─┐
+│                     0.5714285714285714 │
+└────────────────────────────────────────┘
+```
+
+## editDistanceRatioUTF8 {#editDistanceRatioUTF8}
+
+Introducido en: v26.11.0
+
+Igual que [`editDistanceRatio`](#editDistanceRatio), pero para cadenas codificadas en UTF-8: tanto la distancia de edición como las longitudes se miden en puntos de código.
+
+**Sintaxis**
+
+```sql
+editDistanceRatioUTF8(s1, s2)
+```
+
+**Alias**: `levenshteinRatioUTF8`
+
+**Argumentos**
+
+* `s1` — Primera cadena de entrada en UTF-8. [`String`](/es/reference/data-types/string)
+* `s2` — Segunda cadena de entrada en UTF-8. [`String`](/es/reference/data-types/string)
+
+**Valor devuelto**
+
+Devuelve la similitud según la distancia de edición normalizada entre las dos cadenas UTF-8. [`Float64`](/es/reference/data-types/float)
+
+**Ejemplos**
+
+**Ejemplo de uso**
+
+```sql title=Query
+SELECT editDistanceRatioUTF8('我是谁', '我是我') AS ratio
+```
+
+```response title=Response
+┌──────────────ratio─┐
+│ 0.6666666666666667 │
+└────────────────────┘
+```
+
 ## editDistanceUTF8 {#editDistanceUTF8}
 
 Introducido en: v24.6.0
@@ -1313,6 +1424,156 @@ SELECT endsWithUTF8('данных', 'ых');
 └──────────────────────────────┘
 ```
 
+## extractHTMLAll {#extractHTMLAll}
+
+Introducido en: v26.12.0
+
+Devuelve todos los fragmentos de un documento HTML que coinciden con un selector CSS, en el orden del documento, de forma similar a `document.querySelectorAll` en JavaScript.
+Si los elementos coincidentes están anidados, se devuelven ambos.
+
+El selector admite un subconjunto de selectores CSS, compatible con `document.querySelector` en los navegadores:
+
+* selectores de tipo y el selector universal: `div`, `*`;
+* identificadores y clases: `#main`, `.item`;
+* selectores de atributo: `[href]`, `[lang=en]`, `[class~=item]`, `[lang|=en]`, `[href^=https]`, `[href$=".pdf"]`, `[href*=example]`; los valores se comparan distinguiendo entre mayúsculas y minúsculas, excepto en los atributos que el estándar HTML define como no sensibles a mayúsculas y minúsculas (como `type`, `rel`, `lang`, `method`), y este comportamiento se puede sobrescribir con los indicadores `i` y `s`: `[title=hello i]`, `[type=text s]`;
+* combinadores: descendiente (`div p`), hijo (`ul > li`), hermano siguiente (`h2 + p`), hermanos posteriores (`h2 ~ p`);
+* pseudoclases `:first-child`, `:nth-child(an+b)` (también `odd` y `even`), `:not(...)` con una lista de selectores compuestos, `:root`;
+* listas de selectores: `h1, h2`.
+
+El resultado se determina mediante un pseudoelemento opcional al final del selector (como en Scrapy):
+
+* de forma predeterminada, se devuelve el elemento coincidente con sus etiquetas y su contenido (como `outerHTML`);
+* `::text` devuelve el contenido de texto del elemento, extraído según las reglas de la función `extractTextFromHTML`, salvo que el contenido de los elementos `script` y `style` se devuelve tal cual (útil para extraer JSON-LD), y el de `title` y `textarea`, con los espacios en blanco contraídos;
+* `::attr(name)` devuelve el valor del atributo; los elementos que no tienen este atributo se omiten.
+
+El HTML se analiza de forma aproximada en una sola pasada, pero teniendo en cuenta las reglas más importantes de los analizadores sintácticos HTML:
+elementos vacíos (`br`, `img`, ...), etiquetas de cierre automático (`<x/>`), comentarios, `CDATA`, elementos de texto sin procesar (`script`, `style`, `textarea`, `title`),
+elementos sin etiqueta de cierre (`p`, `li`, `td`, `tr`, `option`, ...) y etiquetas de cierre sin su correspondiente etiqueta de apertura.
+Los nombres de etiquetas y atributos no distinguen entre mayúsculas y minúsculas. Si faltan los elementos `html`, `head` y `body`, no se insertan.
+Las entidades HTML no se decodifican; para ello, utilice la función `decodeHTMLComponent`.
+
+**Sintaxis**
+
+```sql
+extractHTMLAll(html, selector)
+```
+
+**Argumentos**
+
+* `html` — Documento o fragmento HTML. [`String`](/es/reference/data-types/string)
+* `selector` — Selector CSS. [`String`](/es/reference/data-types/string)
+
+**Valor devuelto**
+
+Devuelve un array con los fragmentos coincidentes. [`Array(String)`](/es/reference/data-types/array)
+
+**Ejemplos**
+
+**Elementos**
+
+```sql title=Query
+SELECT extractHTMLAll('<ul><li>One<li>Two</ul>', 'li')
+```
+
+```response title=Response
+['<li>One','<li>Two']
+```
+
+**Enlaces**
+
+```sql title=Query
+SELECT extractHTMLAll('<a href="/a">A</a> <a name="x">X</a> <a href="/b">B</a>', 'a::attr(href)')
+```
+
+```response title=Response
+['/a','/b']
+```
+
+**Celdas de tabla**
+
+```sql title=Query
+SELECT extractHTMLAll('<table><tr><td>1<td>2<tr><td>3<td>4</table>', 'tr > td:nth-child(2)::text')
+```
+
+```response title=Response
+['2','4']
+```
+
+## extractHTMLOne {#extractHTMLOne}
+
+Introducido en: v26.12.0
+
+Devuelve el primer fragmento de un documento HTML que coincide con un selector CSS, de forma similar a `document.querySelector` en JavaScript.
+Devuelve una cadena vacía si no hay ninguna coincidencia.
+
+El selector admite un subconjunto de los selectores CSS, compatible con `document.querySelector` en los navegadores:
+
+* selectores de tipo y el selector universal: `div`, `*`;
+* identificadores y clases: `#main`, `.item`;
+* selectores de atributo: `[href]`, `[lang=en]`, `[class~=item]`, `[lang|=en]`, `[href^=https]`, `[href$=".pdf"]`, `[href*=example]`; los valores se comparan distinguiendo entre mayúsculas y minúsculas, excepto en los atributos que el estándar HTML define como no sensibles a mayúsculas y minúsculas (como `type`, `rel`, `lang`, `method`), y este comportamiento se puede sobrescribir con los indicadores `i` y `s`: `[title=hello i]`, `[type=text s]`;
+* combinadores: descendiente (`div p`), hijo (`ul > li`), hermano siguiente (`h2 + p`), hermano posterior (`h2 ~ p`);
+* pseudoclases `:first-child`, `:nth-child(an+b)` (también `odd` y `even`), `:not(...)` con una lista de selectores compuestos, `:root`;
+* listas de selectores: `h1, h2`.
+
+El resultado se determina mediante un pseudoelemento opcional al final del selector (como en Scrapy):
+
+* de forma predeterminada, se devuelve el elemento coincidente con sus etiquetas y su contenido (como `outerHTML`);
+* `::text` devuelve el contenido de texto del elemento, extraído según las reglas de la función `extractTextFromHTML`, salvo que el contenido de los elementos `script` y `style` se devuelve tal cual (útil para extraer JSON-LD) y el de `title` y `textarea`, con los espacios en blanco contraídos;
+* `::attr(name)` devuelve el valor del atributo; los elementos sin este atributo se omiten.
+
+El HTML se analiza de forma aproximada en una sola pasada, pero teniendo en cuenta las reglas más importantes de los analizadores sintácticos de HTML:
+elementos vacíos (`br`, `img`, ...), etiquetas de cierre automático (`<x/>`), comentarios, `CDATA`, elementos de texto sin procesar (`script`, `style`, `textarea`, `title`),
+elementos sin etiqueta de cierre (`p`, `li`, `td`, `tr`, `option`, ...) y etiquetas de cierre sin pareja.
+Los nombres de etiquetas y atributos no distinguen entre mayúsculas y minúsculas. Si faltan los elementos `html`, `head` y `body`, no se insertan.
+Las entidades HTML no se decodifican; para ello, utilice la función `decodeHTMLComponent`.
+
+**Sintaxis**
+
+```sql
+extractHTMLOne(html, selector)
+```
+
+**Argumentos**
+
+* `html` — documento o fragmento HTML. [`String`](/es/reference/data-types/string)
+* `selector` — selector CSS. [`String`](/es/reference/data-types/string)
+
+**Valor devuelto**
+
+Devuelve el primer fragmento coincidente o una cadena vacía. [`String`](/es/reference/data-types/string)
+
+**Ejemplos**
+
+**Elemento**
+
+```sql title=Query
+SELECT extractHTMLOne('<ul><li>One</li><li class="x">Two</li></ul>', 'li.x')
+```
+
+```response title=Response
+<li class="x">Two</li>
+```
+
+**Texto**
+
+```sql title=Query
+SELECT extractHTMLOne('<html><head><title>Hello</title></head><body><h1>Title <b>here</b></h1></body></html>', 'h1::text')
+```
+
+```response title=Response
+Title here
+```
+
+**Atributo**
+
+```sql title=Query
+SELECT extractHTMLOne('<meta property="og:image" content="https://example.com/a.png">', 'meta[property="og:image"]::attr(content)')
+```
+
+```response title=Response
+https://example.com/a.png
+```
+
 ## extractTextFromHTML {#extractTextFromHTML}
 
 Introducido en: v21.3.0
@@ -1322,7 +1583,7 @@ Extrae el contenido de texto de HTML o XHTML.
 Esta función elimina las etiquetas HTML, los comentarios y los elementos script/style, y deja únicamente el contenido de texto. Gestiona lo siguiente:
 
 * La eliminación de todas las etiquetas HTML/XML
-* La eliminación de comentarios (`{/* */}`)
+* La eliminación de comentarios (`<!-- -->`)
 * La eliminación de los elementos script y style junto con su contenido
 * El procesamiento de secciones CDATA (copiadas literalmente)
 * El tratamiento y la normalización correctos de los espacios en blanco
@@ -1990,19 +2251,25 @@ münchen
 
 Introducido en: v26.3.0
 
-La función se utiliza para realizar una ordenación natural.
+Devuelve una clave para la ordenación natural: las cadenas ordenadas por sus claves quedan en orden natural, en el que una secuencia de dígitos se compara como un número, de modo que `a2` va antes que `a10`.
+
+El argumento opcional `mode` determina cómo se comparan los caracteres que no son dígitos:
+
+* `0` (predeterminado): los caracteres se comparan uno a uno con los caracteres o el número situados en la misma posición de la otra cadena. Así, `host-1` va antes que `host2`, porque `-` se compara con el número `2`.
+* `1`: una secuencia de caracteres que no son dígitos se compara en su conjunto con la secuencia situada en la misma posición de la otra cadena, y un número solo se compara si las secuencias que lo preceden son iguales. Así, `host2` va antes que `host-1`, porque `host` se compara con `host-`. Este es el orden que usa la función `sort_by_label` de PromQL.
 
 **Sintaxis**
 
 ```sql
-naturalSortKey(s)
+naturalSortKey(s[, mode])
 ```
 
 **Alias**: `NATURAL_SORT_KEY`
 
 **Argumentos**
 
-* `s` — Una cadena para convertirla en una clave de ordenación natural. [`String`](/es/reference/data-types/string)
+* `s` — Cadena que se convertirá en una clave de ordenación natural. [`String`](/es/reference/data-types/string)
+* `mode` — Opcional. Modo de comparación de los caracteres que no son dígitos: `0` (predeterminado) o `1`. [`const UInt*`](/es/reference/data-types/int-uint)
 
 **Valor devuelto**
 
@@ -2024,6 +2291,20 @@ SELECT s FROM t ORDER BY naturalSortKey(s);
 │ a1  │
 │ a02 │
 └─────┘
+```
+
+**Los dos modos**
+
+```sql title=Query
+SELECT
+    arraySort(s -> naturalSortKey(s), ['host-1', 'host10', 'host2']) AS default_mode,
+    arraySort(s -> naturalSortKey(s, 1), ['host-1', 'host10', 'host2']) AS mode_1;
+```
+
+```response title=Response
+┌─default_mode────────────────┬─mode_1──────────────────────┐
+│ ['host-1','host2','host10'] │ ['host2','host10','host-1'] │
+└─────────────────────────────┴─────────────────────────────┘
 ```
 
 ## normalizeUTF8NFC {#normalizeUTF8NFC}
@@ -3164,6 +3445,92 @@ SELECT stringJaccardIndexUTF8('我爱你', '我也爱你') AS jaccard_index
 ┌─jaccard_index─┐
 │          0.75 │
 └───────────────┘
+```
+
+## stringSimilarityRatio {#stringSimilarityRatio}
+
+Introducido en: v26.11.0
+
+Calcula la similitud indel normalizada entre dos cadenas de bytes, que coincide con el valor de `Levenshtein.ratio` de Python:
+`2 * LCS / (length(s1) + length(s2))`, donde `LCS` es la longitud de la [subsecuencia común más larga](https://en.wikipedia.org/wiki/Longest_common_subsequence).
+De forma equivalente, `1 - (insertions + deletions) / (length(s1) + length(s2))`.
+Devuelve un valor entre `0` (nada en común) y `1` (cadenas iguales). Dos cadenas vacías se consideran iguales.
+
+**Sintaxis**
+
+```sql
+stringSimilarityRatio(s1, s2)
+```
+
+**Argumentos**
+
+* `s1` — Primera cadena de entrada. [`String`](/es/reference/data-types/string)
+* `s2` — Segunda cadena de entrada. [`String`](/es/reference/data-types/string)
+
+**Valor devuelto**
+
+Devuelve la similitud indel normalizada entre ambas cadenas. [`Float64`](/es/reference/data-types/float)
+
+**Ejemplos**
+
+**Ejemplo de uso**
+
+```sql title=Query
+SELECT stringSimilarityRatio('kitten', 'sitting')
+```
+
+```response title=Response
+┌─stringSimilarityRatio('kitten', 'sitting')─┐
+│                         0.6153846153846154 │
+└────────────────────────────────────────────┘
+```
+
+**Coincidencia aproximada de nombres**
+
+```sql title=Query
+SELECT name FROM (SELECT arrayJoin(['Equinix', 'Equinix Inc.', 'Digital Realty']) AS name) WHERE stringSimilarityRatio(lower(name), 'equinix inc') > 0.7
+```
+
+```response title=Response
+┌─name─────────┐
+│ Equinix      │
+│ Equinix Inc. │
+└──────────────┘
+```
+
+## stringSimilarityRatioUTF8 {#stringSimilarityRatioUTF8}
+
+Introducido en: v26.11.0
+
+Igual que [`stringSimilarityRatio`](#stringSimilarityRatio), pero para cadenas UTF8-encoded: las longitudes se miden en puntos de código.
+
+**Sintaxis**
+
+```sql
+stringSimilarityRatioUTF8(s1, s2)
+```
+
+**Argumentos**
+
+* `s1` — Primera cadena de entrada en UTF-8. [`String`](/es/reference/data-types/string)
+* `s2` — Segunda cadena de entrada en UTF-8. [`String`](/es/reference/data-types/string)
+
+**Valor devuelto**
+
+Devuelve la similitud indel normalizada entre ambas cadenas UTF-8. [`Float64`](/es/reference/data-types/float)
+
+**Ejemplos**
+
+**Ejemplo de uso**
+
+```sql title=Query
+SELECT stringSimilarityRatioUTF8('我是谁', '我是我') AS ratio
+```
+
+```response title=Response
+┌──────────────ratio─┐
+│ 0.6666666666666667 │
+└────────────────────┘
 ```
 
 ## substring {#substring}

@@ -1,0 +1,91 @@
+---
+title: 'HTTP 400 "HTTP request URI invalid or too long": por que a consulta não aparece em system.query_log e como corrigir'
+sidebarTitle: 'HTTP request URI invalid or too long'
+slug: /resources/support-center/knowledge-base/troubleshooting/http-request-uri-invalid-or-too-long
+description: 'A interface HTTP rejeita uma requisição cuja URL excede http_max_uri_size (1 MiB) antes mesmo de existir uma consulta, por isso o system.query_log não tem nenhum registro dela. Mova os valores grandes da URL para o corpo da requisição.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Troubleshooting', 'Errors and Exceptions', 'Native Clients and Interfaces']
+keywords: ['interface HTTP', 'http_max_uri_size', 'HTTP request URI invalid or too long', '400 Bad Request', 'parâmetros de consulta', 'query_log']
+---
+
+O ClickHouse responde com `400 Bad Request` e o corpo em texto simples `HTTP request URI invalid or too long` quando a URL de uma requisição HTTP ultrapassa [`http_max_uri_size`](/pt-BR/reference/settings/session-settings/http-max#http_max_uri_size), que por padrão é de 1048576 bytes (1 MiB). O servidor rejeita a requisição ainda durante a leitura da linha de requisição, antes de autenticar o usuário ou criar uma consulta. Como nada foi executado, a requisição não aparece em `system.query_log`. Para corrigir, envie os valores grandes no corpo da requisição, e não na URL.
+
+## Por que não há registro da consulta {#why-there-is-no-record-of-the-query}
+
+A URL é a primeira coisa que o servidor lê. O `query_id`, o nome de usuário e as configurações de uma requisição HTTP são parâmetros de URL ou cabeçalhos; por isso, uma requisição rejeitada nesse ponto não tem usuário, nem `query_id`, nem consulta:
+
+* Não há nenhuma linha em `system.query_log` nem nada em `system.processes`.
+* Nenhum dado foi lido ou gravado.
+* O servidor envia a resposta e encerra a conexão sem ler o restante da requisição. Um cliente que ainda esteja enviando uma requisição grande pode reportar uma conexão redefinida ou interrompida em vez da resposta `400`.
+
+O único vestígio no servidor é uma mensagem do logger `HTTPServerConnection` no nível `Debug`:
+
+```text
+HTTP request failed: Bad Request: Malformed message: HTTP request URI invalid or too long
+```
+
+Procure-o no arquivo de log do servidor ou em [`system.text_log`](/pt-BR/reference/system-tables/text_log), se essa tabela estiver habilitada:
+
+```sql
+SELECT event_time, level, message
+FROM system.text_log
+WHERE logger_name = 'HTTPServerConnection'
+    AND message LIKE '%URI invalid or too long%'
+ORDER BY event_time DESC
+LIMIT 10;
+```
+
+A mensagem só é gravada se o servidor registrar logs no nível `debug` ou `trace`. Ela não está vinculada a uma consulta; portanto, busque pelo logger e pelo texto, e não pelo `query_id`. O servidor grava essa mensagem no máximo uma vez a cada 10 segundos. Se outras requisições forem rejeitadas nesse intervalo, a mensagem seguinte terminará com `(skipped N similar messages)`.
+
+## Como uma URL fica tão longa {#how-a-url-gets-that-long}
+
+* O texto SQL é enviado no parâmetro de URL `query`, e não no corpo da requisição.
+* Os parâmetros de consulta são enviados como `param_name=value` na URL, e um deles é uma string longa ou um array com milhares de elementos.
+* Uma biblioteca de cliente coloca essas partes na URL automaticamente. Por exemplo, o cliente Python envia parâmetros vinculados no lado do servidor como parâmetros HTTP, a menos que a opção [`form_encode_query_params`](/pt-BR/integrations/language-clients/python/driver-api) os coloque no corpo da requisição, e o cliente C# pode colocar a instrução de um insert na URL com [`InsertQueryPlacement.Url`](/pt-BR/integrations/language-clients/csharp/http).
+
+Cada parâmetro de URL também tem um limite próprio: um valor maior que [`http_max_field_value_size`](/pt-BR/reference/settings/session-settings/http-max#http_max_field_value_size) (131072 bytes por padrão) faz a requisição falhar com `Field value too long`, mesmo que a URL inteira tenha menos de 1 MiB.
+
+## Tire os dados da URL {#move-the-data-out-of-the-url}
+
+Envie o texto SQL no corpo de uma requisição `POST` e deixe na URL apenas configurações curtas. Os parâmetros de consulta também podem ir no corpo, como campos de um formulário multipart:
+
+```bash
+curl -X POST 'http://localhost:8123/' \
+    -F 'query=SELECT count() FROM numbers(10) WHERE number IN {ids:Array(UInt64)}' \
+    -F 'param_ids=[1,2,3]'
+```
+
+```text
+3
+```
+
+Os campos de formulário continuam limitados por `http_max_field_value_size`. Para uma lista longa de valores, use uma das alternativas a seguir:
+
+* Escreva os valores diretamente no texto SQL enviado no corpo. O texto de uma consulta é limitado por [`max_query_size`](/pt-BR/reference/settings/session-settings/max#max_query_size), 262144 bytes por padrão, valor que pode ser aumentado em uma requisição específica com um parâmetro de URL.
+* Envie a lista como [dados externos](/pt-BR/reference/engines/table-engines/special/external-data): um arquivo, na mesma requisição, que o servidor carrega em uma tabela temporária e que a consulta usa com `IN`.
+* Carregue os valores em uma tabela antes ou divida o trabalho em várias requisições menores.
+
+## Aumentar o limite em um servidor autogerenciado {#raise-the-limit-on-a-self-managed-server}
+
+`http_max_uri_size` aparece entre as configurações de consulta, mas o servidor a aplica antes de conhecer o usuário e as configurações da requisição. Ele sempre usa o valor do perfil de configurações `default` carregado durante a inicialização. `SET http_max_uri_size = ...`, um valor definido em outro perfil e `http_max_uri_size` passado como parâmetro de URL são aceitos, mas não têm efeito sobre essa verificação.
+
+Para alterar o limite, defina-o no perfil `default`, por exemplo, em um arquivo em `/etc/clickhouse-server/users.d/`, e reinicie o servidor:
+
+```xml
+<clickhouse>
+    <profiles>
+        <default>
+            <http_max_uri_size>4194304</http_max_uri_size>
+        </default>
+    </profiles>
+</clickhouse>
+```
+
+Proxies e balanceadores de carga entre o cliente e o servidor podem impor seus próprios limites, mais baixos, para o comprimento de uma URL; por isso, transferir os dados para o corpo da requisição é a solução mais confiável.
+
+## Páginas relacionadas {#related-pages}
+
+* [Interface HTTP](/pt-BR/concepts/features/connect-to-clickhouse/protocols/http)
+* [Consultas com parâmetros via HTTP](/pt-BR/concepts/features/connect-to-clickhouse/protocols/http#cli-queries-with-parameters)
+* [Dados externos para processamento de consultas](/pt-BR/reference/engines/table-engines/special/external-data)
