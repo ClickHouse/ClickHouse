@@ -10,6 +10,7 @@
 #include <Analyzer/TableFunctionNode.h>
 #include <Analyzer/TableNode.h>
 #include <Analyzer/Utils.h>
+#include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Interpreters/Context_fwd.h>
 #include <Interpreters/convertFieldToType.h>
@@ -79,6 +80,12 @@ bool shardContains(
         return false;
 
     UInt64 value = sharding_value.safeGet<UInt64>();
+    /// createBlockSelector() takes an Int8/Int16/Int32 key as UInt32,
+    /// so a negative one must not be sign-extended to 64 bits.
+    const auto & sharding_key = data.sharding_key_expr->getSampleBlock().getByName(data.sharding_key_column_name);
+    const auto sharding_key_type = removeLowCardinality(sharding_key.type);
+    if (sharding_key_type->isValueRepresentedByInteger() && sharding_key_type->getSizeOfValueInMemory() <= sizeof(UInt32))
+        value = static_cast<UInt32>(value);
     const auto shard_num = data.slots[value % data.slots.size()] + 1;
     return data.shard_info.shard_num == shard_num;
 }

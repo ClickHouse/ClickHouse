@@ -1,6 +1,5 @@
 #include <IO/Operators.h>
 #include <IO/WriteBufferFromString.h>
-#include <Interpreters/Context_fwd.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTJSONHelpers.h>
 #include <Parsers/ASTJSONReadHelpers.h>
@@ -52,7 +51,7 @@ String ASTUserNameWithHost::toString() const
     return ostr.str();
 }
 
-void ASTUserNameWithHost::replace(const String name)
+void ASTUserNameWithHost::replace(const String & name)
 {
     children.clear();
 
