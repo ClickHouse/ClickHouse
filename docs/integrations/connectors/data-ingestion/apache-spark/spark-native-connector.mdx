@@ -359,12 +359,6 @@ ClickHouse Cloud serves a publicly trusted certificate, so keep the default cert
 (`option.ssl_mode` `STRICT`). Set `option.ssl_mode` to `TRUST` only when testing against a server with a self-signed
 certificate.
 
-<Note>
-**Upgrading from 0.10.x:** remove `option.ssl_mode NONE`, which earlier versions of this page recommended. Connector
-0.11.0 rejects it, and the catalog fails to load with `Invalid value 'NONE' for 'ssl_mode'`. Earlier connector versions
-ignored `ssl_mode`, so `NONE` never turned off certificate verification and removing it changes nothing.
-</Note>
-
 ### Read data {#read-data}
 
 <Tabs>
@@ -474,17 +468,6 @@ spark.table("clickhouse.default.example_table")
 The filter is pushed down to every task, so all tasks use the same cutoff. The cutoff applies to the row's timestamp,
 not to when its insert was committed: an insert that commits after the read has started can still contain rows
 stamped before the cutoff.
-
-<Warning>
-In 0.11.0, a pushed-down timestamp filter returns the wrong rows when the Spark driver JVM's default time zone differs
-from the catalog's time zone (`spark.clickhouse.tz`, by default the server's). The literal is sent in the JVM's zone
-but the server reads it in its own. This is fixed after 0.11.0 in
-[#609](https://github.com/ClickHouse/spark-clickhouse-connector/pull/609). Until then, set
-`spark.sql.datetime.java8API.enabled=true`, which makes the connector send the literal in the catalog's zone. It also
-makes `collect()` in Scala and Java return `java.time.Instant` and `java.time.LocalDate` instead of
-`java.sql.Timestamp` and `java.sql.Date`. With this setting, a literal with fractional seconds fails the query, and
-columns declared with their own time zone, such as `DateTime('Asia/Tokyo')`, are still compared in the wrong zone.
-</Warning>
 
 ### Write data {#write-data}
 
@@ -1014,7 +997,8 @@ df.write()
 | `option.<key>` | A ClickHouse Java client option, for example `option.clickhouse_setting_<name>` for a server setting. See [Passing query settings and Java client options](#passing-query-settings) | N/A | No |
 
 - **`ssl_mode`**: `STRICT` verifies the certificate and the hostname, `VERIFY_CA` verifies only the certificate, and
-  `TRUST` accepts any certificate. Use `TRUST` only for testing against self-signed certificates.
+  `TRUST` accepts any certificate. Use `TRUST` only for testing against self-signed certificates. `NONE` is no longer
+  supported.
 - **`timezone`**: if it isn't set, the ClickHouse `use_time_zone` client option is used as a fallback (pass it as
   `.option("option.use_time_zone", "Asia/Shanghai")`). An explicit `timezone` always takes precedence.
 
@@ -1152,6 +1136,7 @@ df.write()
 | `spark.clickhouse.read.runtimeFilter.enabled` | `false` | Enable runtime filters for reading. | 0.8.0 |
 | `spark.clickhouse.read.settings` | (none) | ClickHouse settings appended as a `SETTINGS` clause to every generated read query, for example `final=1, max_execution_time=300`. Set it on the Spark session; as a DataFrame `.option()` it has no effect. See [Settings for reads or writes only](#query-settings-tableprovider-api). | 0.9.0 |
 | `spark.clickhouse.read.splitByPartitionId` | `true` | If `true`, build the input partition filter from the virtual column `_partition_id` instead of the partition value. Assembling SQL predicates by partition value has known issues. Requires ClickHouse 21.4+. | 0.4.0 |
+| `spark.clickhouse.sendAnonymousUsageStats` | `true` | Whether to send anonymous usage statistics to ClickHouse when Spark plans a read from ClickHouse or executes a write to it. The event carries only the connector, ClickHouse Java client, ClickHouse server, Spark, and Java versions, the OS name, coarse runtime facts (platform, table engine, wire format, `convertLocal` setting, test-run and streaming flags), a one-way hash of the Spark application name, and a truncated random table UUID; never data, names, hostnames, or credentials. Also disabled when the `DO_NOT_TRACK` environment variable is set to `true` or `1`. | 0.11.0 |
 | `spark.clickhouse.useNullableQuerySchema` | `false` | If `true`, mark all fields of the query schema as nullable when `CREATE/REPLACE TABLE ... AS SELECT ...` creates the table. Requires SPARK-43390 (Spark 3.5 and later); on Spark 3.3 and 3.4 it always acts as `true`. | 0.8.0 |
 | `spark.clickhouse.write.batchSize` | `10000` | Number of records per batch when writing to ClickHouse. | 0.1.0 |
 | `spark.clickhouse.write.compression.codec` | `lz4` | Accepted values: `none`, `lz4`. Currently has no effect on the wire: the ClickHouse Java client always compresses insert requests itself, also when this is set to `none`. | 0.3.0 |
@@ -2150,10 +2135,6 @@ ClickHouse Java client handles compression itself.
 - **Projections aren't pushed down beyond column pruning.** Expressions in the select list are evaluated in Spark.
 - **Aggregation push-down covers `SUM`, `COUNT`, `MIN`, `MAX` and `AVG`** (which Spark splits into `SUM` and
   `COUNT`) only.
-- **`MIN`, `MAX` and `SUM` without `GROUP BY` can return wrong results in 0.11.0** when a Spark task matches no rows
-  (fixed after 0.11.0 in [#616](https://github.com/ClickHouse/spark-clickhouse-connector/pull/616)). That task returns the type's
-  default (`0`, `''`, `1970-01-01`) and Spark combines it with the other tasks' results, so for example `MIN` over
-  positive numbers returns `0`. When no row matches at all, these aggregates return the default instead of `NULL`.
 - **Top-N push-down is all-or-nothing**, and on Spark 3.3 only bare column sort keys are pushed down. See
   [Push-down operations](#push-down-operations).
 - **`spark.clickhouse.read.settings` can't be set per read** with a DataFrame `.option()`. See
@@ -2356,7 +2337,7 @@ run on the ClickHouse server instead of in Spark memory, which reduces the data 
 | **Filter predicates** | `SupportsPushDownFilters` | `WHERE` conditions using standard comparison operators, `IN`, `IS NULL`, `LIKE`, etc. Unsupported expressions fall back to Spark-side evaluation. |
 | **Limit** | `SupportsPushDownLimit` | `LIMIT N` is sent to ClickHouse, which prevents full table scans for small result sets. |
 | **Top-N** | `SupportsPushDownTopN` | `ORDER BY ... LIMIT N` is sent to ClickHouse. Controlled by `spark.clickhouse.read.pushdown.topN` (default `true`). See below. |
-| **Aggregations** | `SupportsPushDownAggregates` | `GROUP BY` + aggregate functions (`SUM`, `COUNT`, `MIN`, `MAX`, and `AVG`, which Spark splits into `SUM` and `COUNT`) are executed in ClickHouse, one partial result per Spark task. In 0.11.0, `MIN`, `MAX` and `SUM` without `GROUP BY` can be wrong when a task matches no rows, see [Limitations](#limitations). |
+| **Aggregations** | `SupportsPushDownAggregates` | `GROUP BY` + aggregate functions (`SUM`, `COUNT`, `MIN`, `MAX`, and `AVG`, which Spark splits into `SUM` and `COUNT`) are executed in ClickHouse, one partial result per Spark task. |
 | **Runtime filters** | `SupportsRuntimeFiltering` | Lets Spark plan dynamic filters from joins on the scan. Off by default; see below. |
 
 **Top-N.** Each input partition runs its own local top-N, and Spark performs a final global merge across partitions.
