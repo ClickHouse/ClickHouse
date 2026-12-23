@@ -2,12 +2,15 @@
 
 #include <Columns/IColumn.h>
 #include <Columns/ColumnNullable.h>
+#include <Columns/ColumnsCommon.h>
 #include <Common/Exception.h>
 #include <Common/assert_cast.h>
 #include <Common/HashTable/HashTableKeyHolder.h>
 #include <Interpreters/KeysNullMap.h>
 #include <Common/HashTable/Prefetching.h>
+#include <base/getL2CacheSize.h>
 
+#include <algorithm>
 #include <cstring>
 #include <limits>
 
@@ -24,7 +27,6 @@ namespace ColumnsHashing
 struct HashMethodContextSettings
 {
     size_t max_threads{};
-    bool serialize_string_with_zero_byte = false;
 
     /// Whether software prefetching of hash-table buckets is enabled for this run.
     /// Controls the precomputed-hash prefetch path in `HashMethodSerialized<prealloc=true>`
@@ -73,6 +75,10 @@ struct RowRange
     size_t end = std::numeric_limits<size_t>::max();
     /// Some rows of the range are never asked about (e.g. the rows with a NULL key), so no state hashes rows ahead of the asked ones.
     bool skips_rows = false;
+    /// Fewer than one row in `max_rows_per_asked_row` of the range is asked about, so chunked and ordered states pack per row.
+    bool asks_few_rows = false;
+    /// If known, which rows those are: the rows whose byte here is not zero (e.g. a null map).
+    const UInt8 * skipped_rows = nullptr;
 };
 
 /// The state type to build over a sub-range of a block. It differs from `State` only where `State` does
@@ -90,6 +96,68 @@ using SubRangeState = typename SubRangeStateOf<State>::Type;
 /// at least this many rows. It packs the rows of a shorter one one by one: the array would cost more to allocate and
 /// fill than the rows it saves packing.
 constexpr size_t min_rows_to_batch_pack_sub_range = 256;
+
+/// Byte budget of one packed or serialized key chunk, kept small enough to stay in L2 until its lookups.
+inline size_t maxBytesInKeyChunk()
+{
+    return std::clamp<size_t>(getL2CacheSize() / 8, 64 * 1024, 1024 * 1024);
+}
+
+/// The state type for a caller that asks about few of the rows of its block.
+template <typename State>
+struct SparseStateOf
+{
+    using Type = State;
+};
+
+template <typename State>
+using SparseState = typename SparseStateOf<State>::Type;
+
+/// Cache-chunked counterpart of a whole-block `State`; `key_bytes` is zero when `State` has none.
+template <typename State>
+struct ChunkedStateOf
+{
+    using Type = State;
+    static constexpr size_t key_bytes = 0;
+};
+
+template <typename State>
+using ChunkedState = typename ChunkedStateOf<State>::Type;
+
+template <typename State>
+bool keysOutgrowCache(size_t rows)
+{
+    return rows * ChunkedStateOf<State>::key_bytes > getL2CacheSize() / 2;
+}
+
+/// Below one asked row in this many, packing only the asked rows costs less than batch-packing the skipped ones too.
+constexpr size_t max_rows_per_asked_row = 6;
+
+inline bool asksAboutFewRows(size_t asked_rows, size_t rows)
+{
+    return asked_rows < rows / max_rows_per_asked_row;
+}
+
+/// Dispatches `run` on `SparseState<State>`, `ChunkedState<State>`, or `State`, passing `asks_few_rows`.
+/// Invokes `count_asked_rows` only when `skips_rows` holds and the count can change the choice.
+template <typename State, typename CountAskedRows, typename Run>
+ALWAYS_INLINE decltype(auto) withStateForAskedRows(size_t rows, bool skips_rows, CountAskedRows && count_asked_rows, Run && run)
+{
+    constexpr bool has_sparse_state = !std::is_same_v<SparseState<State>, State>;
+    constexpr bool has_chunked_state = !std::is_same_v<ChunkedState<State>, State>;
+    static_assert(!(has_sparse_state && has_chunked_state));
+    if constexpr (has_sparse_state)
+    {
+        if (skips_rows && asksAboutFewRows(count_asked_rows(), rows))
+            return run.template operator()<SparseState<State>>(true);
+    }
+    if constexpr (has_chunked_state)
+    {
+        if (keysOutgrowCache<State>(rows))
+            return run.template operator()<ChunkedState<State>>(skips_rows && asksAboutFewRows(count_asked_rows(), rows));
+    }
+    return run.template operator()<State>(false);
+}
 
 namespace columns_hashing_impl
 {
@@ -257,7 +325,7 @@ public:
     {
         if constexpr (nullable)
         {
-            /// Per-block fast path: if a one-time `memchr` at construction proved that the block
+            /// Per-block fast path: if a one-time scan of the null map at construction proved that the block
             /// contains no nulls, the compiler can fold this branch away entirely. Otherwise we
             /// load the cached `null_map_data` directly, avoiding the virtual `IColumn::getBool`.
             if (!block_has_no_nulls && null_map_data[row]) [[unlikely]]
@@ -486,7 +554,7 @@ protected:
     /// Cached raw pointer to the null map bytes for the current block. Each element is 0/1.
     /// Bypasses the virtual `IColumn` dispatch on the per-row hot path in `emplaceKey` / `findKey`.
     const UInt8 * null_map_data = nullptr;
-    /// Per-block flag set by a single `memchr` at construction time. When true, every row in the
+    /// Per-block flag set by a single scan of the null map at construction time. When true, every row in the
     /// block has a zero null-map byte, so the per-row null check can be statically skipped.
     bool block_has_no_nulls = true;
     bool has_null_data = false;
@@ -508,17 +576,22 @@ protected:
 
         if constexpr (nullable)
         {
-            const auto & null_map_column = checkAndGetColumn<ColumnNullable>(*column).getNullMapColumn();
-            const auto & null_map_container = null_map_column.getData();
-            null_map_data = null_map_container.data();
-            /// Scan the null map once per block. `PaddedPODArray<UInt8>` stores 0/1 bytes, so
-            /// finding a single 0x01 byte is enough to know the block contains a null. We use
-            /// `memchr` which is typically vectorized in libc and amortizes well for blocks of
-            /// the usual aggregation size (`max_block_size` = 65505). For tiny blocks the cost
-            /// is dominated by the function-call overhead, but the per-row payload saves a
-            /// virtual call and a branch, so the break-even is small.
-            const size_t size = null_map_container.size();
-            block_has_no_nulls = (size == 0) || (std::memchr(null_map_data, 1, size) == nullptr);
+            /// A column without a null map has no NULLs.
+            if (auto null_map_container = checkAndGetColumn<ColumnNullable>(*column).tryGetNullMapData())
+            {
+                null_map_data = null_map_container->data();
+                /// Scan the null map once per block. Any non-zero byte means NULL (some deserializers
+                /// keep the stored byte as is), so check that the whole null map is zero. The scan is
+                /// vectorized and amortizes well for blocks of the usual aggregation size
+                /// (`max_block_size` = 65505). For tiny blocks the cost is dominated by the
+                /// function-call overhead, but the per-row payload saves a virtual call and a branch,
+                /// so the break-even is small.
+                block_has_no_nulls = memoryIsZero(null_map_data, 0, null_map_container->size());
+            }
+            else
+            {
+                block_has_no_nulls = true;
+            }
         }
     }
 
@@ -695,7 +768,8 @@ protected:
             if (const auto * nullable_col = checkAndGetColumn<ColumnNullable>(col))
             {
                 actual_columns.push_back(&nullable_col->getNestedColumn());
-                null_maps.push_back(&nullable_col->getNullMapColumn());
+                /// nullptr if the column has no null map, which means it has no NULLs.
+                null_maps.push_back(nullable_col->tryGetNullMapColumn());
             }
             else
             {
@@ -729,7 +803,8 @@ protected:
             if (null_maps[k] != nullptr)
             {
                 const auto & null_map = assert_cast<const ColumnUInt8 &>(*null_maps[k]).getData();
-                if (null_map[row] == 1)
+                /// Any nonzero byte of the null map means NULL.
+                if (null_map[row] != 0)
                 {
                     size_t bucket = k / 8;
                     size_t offset = k % 8;

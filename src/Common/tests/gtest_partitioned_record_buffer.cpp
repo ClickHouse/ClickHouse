@@ -2,6 +2,7 @@
 #include <Common/MemoryTracker.h>
 #include <Common/PartitionedRecordBuffer.h>
 #include <Common/ThreadStatus.h>
+#include <base/arithmeticOverflow.h>
 #include <base/unit.h>
 
 #include <gtest/gtest.h>
@@ -355,4 +356,66 @@ TEST(PartitionedRecordBuffer, SmallFirstChunks)
         buffer.finishAppending();
         EXPECT_EQ(readPartition(buffer, 0), "first" + std::string(1000, 'x') + "last");
     });
+}
+
+TEST(PartitionedRecordBuffer, AppendFixedMatchesAppend)
+{
+    /// `appendFixed` stores what one `append` per record stores: the same records in the same partitions, order and
+    /// chunks, with small chunks so that many records start one, and every 37th record taking its own path.
+    constexpr size_t num_partitions = 7;
+    constexpr size_t bytes = 9;
+    constexpr size_t own_path_records = 3;
+    for (const size_t count : {0, 1, 5000})
+    {
+        std::vector<size_t> partitions(count);
+        UInt64 state = 42;
+        for (auto & partition : partitions)
+        {
+            state = common::addIgnoreOverflow(common::mulIgnoreOverflow(state, 6364136223846793005ULL), 1442695040888963407ULL);
+            partition = (state >> 33) % num_partitions;
+        }
+        const auto write = [](size_t i, char * to) { std::memcpy(to, std::to_string(100000000 + i).data(), bytes); };
+        const auto takes_own_path = [](size_t i) { return i % 37 == 36; };
+        const auto own_path = [&](PartitionedRecordBuffer & buffer, size_t i, size_t partition)
+        {
+            for (size_t k = 0; k < own_path_records; ++k)
+            {
+                char * to = buffer.append(partition, bytes);
+                write(i, to);
+                to[0] = static_cast<char>('a' + k);
+            }
+        };
+
+        PartitionedRecordBuffer expected(num_partitions, 2, PartitionedRecordBuffer::min_first_chunk_bytes, 512);
+        for (size_t i = 0; i < count; ++i)
+        {
+            if (takes_own_path(i))
+                own_path(expected, i, partitions[i]);
+            else
+                write(i, expected.append(partitions[i], bytes));
+        }
+
+        PartitionedRecordBuffer actual(num_partitions, 2, PartitionedRecordBuffer::min_first_chunk_bytes, 512);
+        actual.appendFixed(
+            count,
+            bytes,
+            /*prefetch_distance=*/4,
+            [&](size_t i) { return partitions[i]; },
+            write,
+            takes_own_path,
+            [&](size_t i, size_t partition)
+            {
+                EXPECT_EQ(partition, partitions[i]);
+                own_path(actual, i, partition);
+            });
+
+        expected.finishAppending();
+        actual.finishAppending();
+        EXPECT_EQ(actual.allocatedChunkBytes(), expected.allocatedChunkBytes()) << count;
+        for (size_t partition = 0; partition < num_partitions; ++partition)
+        {
+            EXPECT_EQ(actual.recordsOf(partition), expected.recordsOf(partition)) << count;
+            EXPECT_EQ(readPartition(actual, partition), readPartition(expected, partition)) << count;
+        }
+    }
 }
