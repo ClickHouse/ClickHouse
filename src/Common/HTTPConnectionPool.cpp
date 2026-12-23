@@ -667,7 +667,7 @@ private:
             installTransportHooks(request);
 
             {
-                /// The base frees these too, outside the scope: it cannot take one, the request it fills is the caller's.
+                /// The base does this too, but outside the scope: the request it fills is the caller's.
                 ServerOwnedMemoryScope server_owned;
                 Session::clearException();
                 Session::responseParser().reset();
@@ -695,8 +695,7 @@ private:
             forgetSocketIdentity();
         }
 
-        /// The connection is the server's, so every path that allocates into it, such as the TLS state and the read
-        /// buffer, which are created on the first I/O, or the parsed response header, runs under the scope.
+        /// The connection is the server's: these paths allocate into it lazily (TLS state, read buffer, response header).
         int read(char * buffer, std::streamsize length) override
         {
             ServerOwnedMemoryScope server_owned;
