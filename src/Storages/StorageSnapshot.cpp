@@ -10,7 +10,7 @@
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/quoteString.h>
 
-#include <absl/container/flat_hash_set.h>
+#include <Common/AbslFlatHashSet.h>
 
 namespace DB
 {
@@ -228,7 +228,7 @@ void StorageSnapshot::check(const Names & column_names, bool list_columns_in_err
     if (column_names.empty())
         throw Exception(ErrorCodes::EMPTY_LIST_OF_COLUMNS_QUERIED, "Empty list of columns queried{}", list_of_columns());
 
-    absl::flat_hash_set<std::string_view> unique_names;
+    AbslFlatHashSet<std::string_view> unique_names;
     unique_names.reserve(column_names.size());
 
     for (const auto & name : column_names)

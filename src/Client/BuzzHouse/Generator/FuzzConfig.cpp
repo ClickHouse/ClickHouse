@@ -1582,7 +1582,7 @@ void FuzzConfig::validateClickHouseHealth()
         = "msg NOT ILIKE '%/digest%already exists and contains unexpected value%'"
           " AND NOT (msg ILIKE '%Replica /%/replicas/% already exists.%' AND ("
           "(msg ILIKE '%(comment: refresh of %' AND message ILIKE '%(in query: (create target table))%')"
-          " OR (msg ILIKE '%Refresh failed%' AND msg ILIKE '%(REFRESH_FAILED)%')))"
+          " OR (msg ILIKE '%Refresh failed%' AND position(msg, '(REFRESH_FAILED)') > 0)))"
           " AND NOT (msg ILIKE '%already exists%: While creating database %' OR msg ILIKE '%already exists: While creating table %')";
 
     if (processServerQuery(
@@ -1593,16 +1593,26 @@ void FuzzConfig::validateClickHouseHealth()
                 " UNION ALL "
                 "(SELECT ifNull(sum(\"lost_part_count\"), 0) x, 2 y FROM \"system\".\"replicas\")"
                 " UNION ALL "
-                /// Single scan of text_log for all pattern-based checks (3, 8, 10, 11, 12).
+                /// Single scan of text_log for all pattern-based checks (3, 8, 10, 11, 12, 13).
                 /// arrayZip + arrayJoin emits one row per pattern while reading text_log only once.
                 "(SELECT t.1 x, t.2 y FROM ("
                 "SELECT arrayJoin(arrayZip("
-                "[countIf(msg ILIKE concat('%','POTENTIALLY','_BROKEN','_DATA','_PART','%')),"
-                " countIf(msg ILIKE concat('%','REPLICA','_ALREADY','_EXISTS','%') AND {}),"
-                " countIf(msg ILIKE concat('%','LOGICAL','_ERROR','%')),"
-                " countIf(msg ILIKE concat('%','CORRUPTED','_DATA','%')),"
-                " countIf(msg ILIKE concat('%','CHECKSUM','_DOESNT','_MATCH','%')),"
-                " countIf(msg ILIKE concat('%','DATA','_AFTER','_MERGE','_DIFF','_FROM','_EXPECTED','%'))],"
+                /// The code names only: words such as "logical error" also appear in ProfileEvent descriptions and other messages
+                "[countIf(position(msg, concat('POTENTIALLY','_BROKEN','_DATA','_PART')) > 0),"
+                " countIf(position(msg, concat('REPLICA','_ALREADY','_EXISTS')) > 0 AND {}),"
+                /// Also the server's own words for a bug under another code or none: "logical error" with a capital L (the descriptions
+                /// have it in lowercase), `INSECURE_PATH` in a part fetch between our replicas and `UNEXPECTED_ZOOKEEPER_ERROR` in an insert commit
+                " countIf(multiSearchAny(msg, [concat('LOGICAL','_ERROR'), concat('Logical',' error'),"
+                " concat('malicious replica',' or logical error'), concat('Unexpected logical error',' while adding block')])),"
+                /// A corrupted compressed block header is reported as `TOO_LARGE_SIZE_COMPRESSED`, but so is a block too large to write,
+                /// which is not corruption, so match the text of the former
+                " countIf(multiSearchAny(msg, [concat('CORRUPTED','_DATA'), concat('Most likely',' corrupted data')])),"
+                " countIf(position(msg, concat('CHECKSUM','_DOESNT','_MATCH')) > 0),"
+                /// A merge or mutation result that differs from another replica. Its code is `CHECKSUM_DOESNT_MATCH`, or, when Keeper has the full
+                /// checksums of an old server, `BAD_SIZE_OF_FILE_IN_DATA_PART`, `NO_FILE_IN_DATA_PART` or `UNEXPECTED_FILE_IN_DATA_PART`.
+                /// The descriptions of the ProfileEvents have the same words, but with "data" in lowercase
+                " countIf(multiSearchAny(msg, [concat('Data after merge',' is not byte-identical'),"
+                " concat('Data after mutation',' is not byte-identical')]))],"
                 "[toUInt64(3),toUInt64(8),toUInt64(10),toUInt64(11),toUInt64(12),toUInt64(13)])) AS t"
                 /// Match the server's own words: it echoes the statement at Debug/Trace and quotes it after `(in query:`.
                 " FROM (SELECT splitByString(' in scope ', splitByString('(query: ', splitByString('(in query: ', message)[1])[1])[1] AS msg, message"
@@ -1651,24 +1661,24 @@ void FuzzConfig::validateClickHouseHealth()
                "LOGICAL_ERROR(s) in text_log",
                "CORRUPTED_DATA(s) in text_log",
                "CHECKSUM_DOESNT_MATCH error(s) in text_log",
-               "DATA_AFTER_MERGE_DIFF_FROM_EXPECTED error(s) in text_log",
+               "merge(s) or mutation(s) not byte-identical to another replica in text_log",
                "stuck replication queue task(s) (>5 retries)"};
         static const DB::Strings detail_queries = {
             R"(SELECT "database", "table", "name" FROM "system"."detached_parts" WHERE startsWith("name", 'broken') LIMIT 3)",
             R"(SELECT "database", "table", "lost_part_count" FROM "system"."replicas" WHERE "lost_part_count" > 0 LIMIT 3)",
-            R"(SELECT "message" FROM "system"."text_log" WHERE event_time >= now() - toIntervalSecond(60) AND level <= 'Information' AND splitByString(' in scope ', splitByString('(query: ', splitByString('(in query: ', message)[1])[1])[1] ILIKE concat('%', 'POTENTIALLY', '_BROKEN', '_DATA', '_PART', '%') ORDER BY event_time DESC LIMIT 3)",
+            R"(SELECT "message" FROM "system"."text_log" WHERE event_time >= now() - toIntervalSecond(60) AND level <= 'Information' AND position(splitByString(' in scope ', splitByString('(query: ', splitByString('(in query: ', message)[1])[1])[1], concat('POTENTIALLY', '_BROKEN', '_DATA', '_PART')) > 0 ORDER BY event_time DESC LIMIT 3)",
             "",
             "",
             /// A table stuck shutting down is readonly without any error recorded
             R"(SELECT "database", "table", "readonly_duration", multiIf("is_session_expired", 'Keeper session expired', "zookeeper_exception" != '', "zookeeper_exception", "last_queue_update_exception" != '', "last_queue_update_exception", 'no error recorded, the table may be stuck shutting down') FROM "system"."replicas" WHERE readonly_start_time < now() - toIntervalSecond(180) LIMIT 3)",
             R"(SELECT "database", "table", "part_name", "exception" FROM "system"."part_log" WHERE )" + unexpected_part_error + " AND event_time > (now() - toIntervalSecond(60)) ORDER BY event_time DESC LIMIT 3",
-            R"(SELECT "message" FROM (SELECT splitByString(' in scope ', splitByString('(query: ', splitByString('(in query: ', message)[1])[1])[1] AS msg, message, event_time FROM "system"."text_log" WHERE event_time >= now() - toIntervalSecond(60) AND level <= 'Information') WHERE msg ILIKE concat('%', 'REPLICA', '_ALREADY', '_EXISTS', '%') AND )"
+            R"(SELECT "message" FROM (SELECT splitByString(' in scope ', splitByString('(query: ', splitByString('(in query: ', message)[1])[1])[1] AS msg, message, event_time FROM "system"."text_log" WHERE event_time >= now() - toIntervalSecond(60) AND level <= 'Information') WHERE position(msg, concat('REPLICA', '_ALREADY', '_EXISTS')) > 0 AND )"
                 + expected_replica_already_exists + " ORDER BY event_time DESC LIMIT 3",
             R"(SELECT "database", "table", "last_exception" FROM "system"."replication_queue" WHERE )" + unexpected_queue_error + " LIMIT 3",
-            R"(SELECT "message" FROM "system"."text_log" WHERE event_time >= now() - toIntervalSecond(60) AND level <= 'Information' AND splitByString(' in scope ', splitByString('(query: ', splitByString('(in query: ', message)[1])[1])[1] ILIKE concat('%', 'LOGICAL', '_ERROR', '%') ORDER BY event_time DESC LIMIT 3)",
-            R"(SELECT "message" FROM "system"."text_log" WHERE event_time >= now() - toIntervalSecond(60) AND level <= 'Information' AND splitByString(' in scope ', splitByString('(query: ', splitByString('(in query: ', message)[1])[1])[1] ILIKE concat('%', 'CORRUPTED', '_DATA', '%') ORDER BY event_time DESC LIMIT 3)",
-            R"(SELECT "message" FROM "system"."text_log" WHERE event_time >= now() - toIntervalSecond(60) AND level <= 'Information' AND splitByString(' in scope ', splitByString('(query: ', splitByString('(in query: ', message)[1])[1])[1] ILIKE concat('%', 'CHECKSUM', '_DOESNT', '_MATCH', '%') ORDER BY event_time DESC LIMIT 3)",
-            R"(SELECT "message" FROM "system"."text_log" WHERE event_time >= now() - toIntervalSecond(60) AND level <= 'Information' AND splitByString(' in scope ', splitByString('(query: ', splitByString('(in query: ', message)[1])[1])[1] ILIKE concat('%', 'DATA', '_AFTER', '_MERGE', '_DIFF', '_FROM', '_EXPECTED', '%') ORDER BY event_time DESC LIMIT 3)",
+            R"(SELECT "message" FROM "system"."text_log" WHERE event_time >= now() - toIntervalSecond(60) AND level <= 'Information' AND multiSearchAny(splitByString(' in scope ', splitByString('(query: ', splitByString('(in query: ', message)[1])[1])[1], [concat('LOGICAL', '_ERROR'), concat('Logical', ' error'), concat('malicious replica', ' or logical error'), concat('Unexpected logical error', ' while adding block')]) ORDER BY event_time DESC LIMIT 3)",
+            R"(SELECT "message" FROM "system"."text_log" WHERE event_time >= now() - toIntervalSecond(60) AND level <= 'Information' AND multiSearchAny(splitByString(' in scope ', splitByString('(query: ', splitByString('(in query: ', message)[1])[1])[1], [concat('CORRUPTED', '_DATA'), concat('Most likely', ' corrupted data')]) ORDER BY event_time DESC LIMIT 3)",
+            R"(SELECT "message" FROM "system"."text_log" WHERE event_time >= now() - toIntervalSecond(60) AND level <= 'Information' AND position(splitByString(' in scope ', splitByString('(query: ', splitByString('(in query: ', message)[1])[1])[1], concat('CHECKSUM', '_DOESNT', '_MATCH')) > 0 ORDER BY event_time DESC LIMIT 3)",
+            R"(SELECT "message" FROM "system"."text_log" WHERE event_time >= now() - toIntervalSecond(60) AND level <= 'Information' AND multiSearchAny(splitByString(' in scope ', splitByString('(query: ', splitByString('(in query: ', message)[1])[1])[1], [concat('Data after merge', ' is not byte-identical'), concat('Data after mutation', ' is not byte-identical')]) ORDER BY event_time DESC LIMIT 3)",
             R"(SELECT "database", "table", "type", "last_exception", "num_tries" FROM "system"."replication_queue" WHERE )"
                 + unexpected_queue_error + " AND num_tries > 5 ORDER BY num_tries DESC LIMIT 3"};
 
