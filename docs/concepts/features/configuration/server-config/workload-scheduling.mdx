@@ -370,9 +370,9 @@ When the memory allocated in a workload's subtree exceeds its soft limit, the sc
 
 Crossing the soft limit does not itself block or evict queries: selected operators perform spilling during execution. Configure a gap between the soft and hard limits to leave headroom for spilling. If nothing under the workload is reclaimable, no spill is requested and the hard `max_memory` limit stays the sole backstop. Set the soft limit on a workload that contains all the workloads you want to govern. A limit on the root workload `all` is global only in a single-root hierarchy; sibling roots are outside its scope. Nested workloads can define their own soft limits.
 
-:::note
+<Note>
 Spilling of reclaimable memory is in beta and builds on memory reservation scheduling. Supported operators include external sorting, aggregation, spillable hash joins, external `DISTINCT` and `LIMIT BY`, and subquery `IN` sets. These sets can spill both while they are built and while they are used, even when the per-query external-set thresholds are disabled. How much memory can be reclaimed depends on each operator's current execution phase. Reclaimable estimates below the query setting `min_bytes_to_spill` are ignored. When no reclaimable memory is reported, the soft limit has no effect and behavior is identical to using only the hard `max_memory` limit.
-:::
+</Note>
 
 ## Query slot scheduling {#query_scheduling}
 
@@ -532,12 +532,12 @@ BACKUP TABLE system.workloads, TABLE system.resources ON CLUSTER '{cluster}' TO 
 RESTORE TABLE system.workloads, TABLE system.resources ON CLUSTER '{cluster}' FROM S3('https://...', 'key', 'secret');
 ```
 
-:::note
+<Note>
 The `create_workloads_and_resources` restore setting selects how a workload or resource that already exists is handled while it is being restored (it does not turn restoring these entities on or off). It accepts:
 - `if not exists` (default) — keep an existing entity unchanged and create only the ones that are missing;
 - `create` — fail the restore if any entity being restored already exists;
 - `replace` — overwrite an existing entity with the definition from the backup (this additionally requires the `DROP WORKLOAD` / `DROP RESOURCE` privilege).
-:::
+</Note>
 
 ## See also {#see-also}
 - [CREATE WORKLOAD](/reference/statements/create/workload)

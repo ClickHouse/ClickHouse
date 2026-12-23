@@ -45,7 +45,6 @@
 #include <Analyzer/Passes/OptimizeGroupByFunctionKeysPass.h>
 #include <Analyzer/Passes/OptimizeGroupByInjectiveFunctionsPass.h>
 #include <Analyzer/Passes/OptimizeLimitByFunctionKeysPass.h>
-#include <Analyzer/Passes/OptimizeLimitByInjectiveFunctionsPass.h>
 #include <Analyzer/Passes/OptimizeRedundantFunctionsInOrderByPass.h>
 #include <Analyzer/Passes/OrderByLimitByDuplicateEliminationPass.h>
 #include <Analyzer/Passes/OrderByTupleEliminationPass.h>
@@ -53,6 +52,7 @@
 #include <Analyzer/Passes/QueryAnalysisPass.h>
 #include <Analyzer/Passes/RegexpFunctionRewritePass.h>
 #include <Analyzer/Passes/RemoveUnusedProjectionColumnsPass.h>
+#include <Analyzer/Passes/RewriteAggregateFunctionOrNullPass.h>
 #include <Analyzer/Passes/RewriteAggregateFunctionWithIfPass.h>
 #include <Analyzer/Passes/RewriteSumFunctionWithSumAndCountPass.h>
 #include <Analyzer/Passes/ShardNumColumnToFunctionPass.h>
@@ -359,7 +359,6 @@ void addQueryTreePasses(
     manager.addPass(std::make_unique<OrderByTupleEliminationPass>());
 
     manager.addPass(std::make_unique<OptimizeLimitByFunctionKeysPass>());
-    manager.addPass(std::make_unique<OptimizeLimitByInjectiveFunctionsPass>());
 
     manager.addPass(std::make_unique<OrderByLimitByDuplicateEliminationPass>());
 
@@ -371,6 +370,10 @@ void addQueryTreePasses(
 
     manager.addPass(std::make_unique<LikePerfectAffixRewritePass>());
     manager.addPass(std::make_unique<LogicalExpressionOptimizerPass>());
+
+    /// After the passes that match the plain aggregate functions by name: they keep seeing the `-OrNull` forms,
+    /// and the plain functions that this pass makes are for the projections and statistics in the query plan.
+    manager.addPass(std::make_unique<RewriteAggregateFunctionOrNullPass>());
 
     manager.addPass(std::make_unique<CrossToInnerJoinPass>());
     manager.addPass(std::make_unique<ShardNumColumnToFunctionPass>());
