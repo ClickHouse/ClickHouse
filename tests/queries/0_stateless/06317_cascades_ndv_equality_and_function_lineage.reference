@@ -1,0 +1,22 @@
+-- equality in a filter step
+Expression ((Project names + Projection)) (rows: <unknown>, cost: <unknown>)
+  MergingAggregated (rows: ~1.0, cost: 1678440761.8)
+    GatherExchange (rows: ~1.0, cost: 1678440401.8)
+      Aggregating (rows: ~1.0, cost: 1665000003.8)
+        Expression (Before GROUP BY) (rows: ~600000000.0, cost: 915000000.0)
+          Filter ((WHERE + Change column names to column identifiers)) (rows: ~600000000.0, cost: 907500000.0)
+            ReadFromMergeTree (ParallelRead default.t_ndv_fixes) (rows: ~600000000.0, cost: 900000000.0)
+-- equality in PREWHERE
+Expression ((Project names + Projection)) (rows: <unknown>, cost: <unknown>)
+  MergingAggregated (rows: ~1.0, cost: 1670940761.8)
+    GatherExchange (rows: ~1.0, cost: 1670940401.8)
+      Aggregating (rows: ~1.0, cost: 1657500003.8)
+        Expression ((Before GROUP BY + Change column names to column identifiers)) (rows: ~600000000.0, cost: 907500000.0)
+          ReadFromMergeTree (ParallelRead default.t_ndv_fixes) (rows: ~600000000.0, cost: 900000000.0)
+-- dateTrunc of a column
+Expression ((Project names + Projection)) (rows: <unknown>, cost: <unknown>)
+  MergingAggregated (rows: ~30.0, cost: 1670962852.5)
+    GatherExchange (rows: ~30.0, cost: 1670952052.5)
+      Aggregating (rows: ~30.0, cost: 1657500112.5)
+        Expression ((Before GROUP BY + Change column names to column identifiers)) (rows: ~600000000.0, cost: 907500000.0)
+          ReadFromMergeTree (ParallelRead default.t_ndv_fixes) (rows: ~600000000.0, cost: 900000000.0)
