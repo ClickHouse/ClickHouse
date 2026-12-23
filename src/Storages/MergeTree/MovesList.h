@@ -1,6 +1,6 @@
 #pragma once
 #include <Storages/MergeTree/BackgroundProcessList.h>
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Common/Stopwatch.h>
 #include <Common/CurrentMetrics.h>
 #include <Poco/URI.h>

@@ -63,6 +63,7 @@ def test_disk_checker_started_log(started_cluster):
 
     wait_condition(lambda: assert_log_exists('test1'), lambda x: x, max_attempts=10, delay=1)
     wait_condition(lambda: assert_log_exists('test2'), lambda x: x, max_attempts=10, delay=1)
+    wait_condition(lambda: assert_log_exists('default'), lambda x: x, max_attempts=10, delay=1)
 
 
 def test_two_check_threads_for_one_disk_use_distinct_check_files(started_cluster):

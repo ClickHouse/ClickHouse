@@ -27,6 +27,9 @@ private:
     struct Task;
 
 public:
+    /// Defined where `InMemoryFile` is complete.
+    Prefetcher();
+
     /// If `is_cancelled` is given and gets set while the whole file is being read into memory (when the input is not
     /// seekable), reading stops early: the caller has to check `is_cancelled` before using the data.
     /// `remote_read_cost_model_`, if given, learns from this file's remote reads, and they are adapted to it.
@@ -230,7 +233,9 @@ private:
     std::mutex read_mutex;
     ReadMode read_mode{};
     SeekableReadBuffer * reader = nullptr;
-    PaddedPODArray<char> entire_file;
+    /// The whole file, when the input is not seekable (`ReadMode::EntireFileIsInMemory`).
+    class InMemoryFile;
+    std::unique_ptr<InMemoryFile> entire_file;
 
     size_t file_size{};
     bool is_local_file = false;

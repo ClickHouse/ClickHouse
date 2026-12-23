@@ -15,6 +15,8 @@ namespace ErrorCodes
 }
 
 class FormatWithNamesAndTypesReader;
+class DelimitedTextBatchReader;
+struct ColumnMapping;
 
 /// Base class for input formats with -WithNames and -WithNamesAndTypes suffixes.
 /// It accepts 2 parameters in constructor - with_names and with_types and implements
@@ -47,11 +49,14 @@ protected:
         bool try_detect_header_,
         bool allow_variable_number_of_columns_);
 
+    ~RowInputFormatWithNamesAndTypes() override;
+
     void resetParser() override;
     bool isGarbageAfterField(size_t index, ReadBuffer::Position pos) override;
     void setReadBuffer(ReadBuffer & in_) override;
     void readPrefix() override;
     bool supportsCustomSerializations() const override { return true; }
+    void setSerializationHints(const SerializationInfoByName & hints) override;
 
     const FormatSettings format_settings;
     DataTypes data_types;
@@ -59,6 +64,9 @@ protected:
 
 private:
     bool readRow(MutableColumns & columns, RowReadExtension & ext) override;
+
+    ReadRowsResult readRows(MutableColumns & columns, size_t max_rows, size_t max_bytes, BlockMissingValues & missing_values) override;
+    bool supportsReadRows() const override;
 
     size_t countRows(size_t max_block_size) override;
 
@@ -79,6 +87,16 @@ private:
     bool try_detect_header;
     bool allow_variable_number_of_columns;
     bool is_header_detected = false;
+
+    /// For `countRows`: the number of rows to skip with `skipRow` before `skipRows` of the reader is called again.
+    /// It is one row (the row it has stopped at) after a call that has skipped many rows. After the calls
+    /// that have skipped a few rows or none, it is also one more row, then two, then twice as many every time,
+    /// so that the calls cost little where they do not help.
+    size_t rows_to_skip_one_by_one = 0;
+    size_t next_rows_to_skip_one_by_one = 1;
+
+    /// Created by `readRows`, when the mapping of the columns is known and the input has more than a few rows.
+    std::unique_ptr<DelimitedTextBatchReader> batch_reader;
 };
 
 /// Base class for parsing data in input formats with -WithNames and -WithNamesAndTypes suffixes.
@@ -96,6 +114,16 @@ public:
     /// Read single field from input. Return false if there was no real value and we inserted default value.
     /// `column_index` is the index of the column in the header, i.e. the index `setDataTypes` saw.
     virtual bool readField(IColumn & column, const DataTypePtr & type, const SerializationPtr & serialization, bool is_last_file_column, const String & column_name, size_t column_index) = 0;
+
+    /// Whether the format, with its settings, can be read in batches of rows, and not only row by row.
+    [[nodiscard]] virtual bool canReadRowsInBatches() const { return false; }
+
+    /// Returns a reader of batches of rows for the columns of the header mapped to the fields of the input.
+    /// It is called only if `canReadRowsInBatches`. The references must stay valid while the reader is used.
+    virtual std::unique_ptr<DelimitedTextBatchReader> createBatchReader(const DataTypes & /*data_types*/, const Serializations & /*serializations*/, const ColumnMapping & /*column_mapping*/);
+
+    /// Whether the next row can be read in a batch. It can be false for a row that needs a check which is done only when the rows are read one by one.
+    [[nodiscard]] virtual bool canReadNextRowInBatch() const { return true; }
 
     /// Methods for parsing with diagnostic info.
     virtual void checkNullValueForNonNullable(DataTypePtr) {}
@@ -133,6 +161,12 @@ public:
     {
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method skipRow is not implemented for format reader");
     }
+
+    /// Skips several whole rows at once, at most `max_rows`, and returns their number, if the format finds the ends
+    /// of many rows faster than `skipRow` finds the end of each. It is called at the start of a row and leaves
+    /// the position right after the last skipped row. It can skip fewer rows than there are, or none:
+    /// the next row is then skipped with `skipRow`.
+    virtual size_t skipRows(size_t /*max_rows*/) { return 0; }
 
     /// Skip delimiters, if any.
     virtual void skipPrefixBeforeHeader() {}

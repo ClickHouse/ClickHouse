@@ -7,6 +7,8 @@
 #include <Processors/IProcessor.h>
 #include <Processors/ISpillable.h>
 #include <Processors/Port.h>
+#include <Processors/QueryPlan/Profiling/Execution/StepProfiler.h>
+#include <Interpreters/ProcessorsProfileLog.h>
 #include <QueryPipeline/printPipeline.h>
 #include <IO/Operators.h>
 #include <IO/WriteBufferFromString.h>
@@ -366,6 +368,10 @@ ExecutingGraph::UpdateNodeStatus ExecutingGraph::updatePipelineImpl(
         processors->splice(processors->end(), update.to_add);
 
         const IProcessor & parent = *cur_node.processor();
+        std::shared_ptr<PendingRemovalGroup> parent_group;
+        if (auto it = removed_processors.find(*cur_node.processor_iter); it != removed_processors.end())
+            parent_group = it->second;
+
         for (auto it = first_new; it != processors->end(); ++it)
         {
             const auto & new_proc = *it;
@@ -382,7 +388,15 @@ ExecutingGraph::UpdateNodeStatus ExecutingGraph::updatePipelineImpl(
                 throw Exception(ErrorCodes::MEMORY_LIMIT_EXCEEDED, "Failpoint {} is triggered", FailPoints::executing_graph_add_node_fail);
             });
 
-            addNode(it);
+            addNode(it).expanded_from = &cur_node;
+
+            /// What a processor pending removal adds is removed with it.
+            if (parent_group)
+            {
+                parent_group->processors.push_back(new_proc);
+                parent_group->not_finished.fetch_add(1);
+                removed_processors.emplace(new_proc, parent_group);
+            }
         }
 
         /// Record removed processors in pending removal queue
@@ -400,6 +414,20 @@ ExecutingGraph::UpdateNodeStatus ExecutingGraph::updatePipelineImpl(
 
             for (const auto & removed_proc : group->processors)
                 removed_processors.emplace(removed_proc, group);
+
+            /// What the removed processors added is removed with them. A node always follows the node that added it.
+            for (const auto & node : nodes)
+            {
+                if (!node.expanded_from || removed_processors.contains(*node.processor_iter))
+                    continue;
+                auto it = removed_processors.find(*node.expanded_from->processor_iter);
+                if (it == removed_processors.end() || it->second != group)
+                    continue;
+                removed_processors.emplace(*node.processor_iter, group);
+                group->processors.push_back(*node.processor_iter);
+                if (node.last_processor_status != IProcessor::Status::Finished)
+                    group->not_finished.fetch_add(1);
+            }
         }
 
         /// Propagate cancellation to newly added processors.
@@ -457,22 +485,23 @@ void ExecutingGraph::removePendingGroup(PendingRemovalGroup & group, Processors 
         removed_nodes.insert(getNodeToRemove(removed_proc));
 
     /// The readers of processor profiles run after the execution and see only the processors left in the
-    /// pipeline, so the pipeline keeps the profiles of the removed ones. They are built first, so that an
-    /// allocation failure changes neither list.
-    RemovedProcessorProfiles profiles;
-    if (removed_processor_profiles)
+    /// pipeline, so the profiles of the removed ones are logged here, and the step profiler gets their time.
+    /// It is done first, so that an allocation failure does not change the graph.
+    if (profile_processors)
     {
+        VectorWithMemoryTracking<ProcessorsProfileLogInfo> profiles;
         profiles.reserve(group.processors.size());
         for (const auto & removed_proc : group.processors)
             profiles.push_back(removed_proc->getProcessorsProfileLogInfo());
+
+        logProcessorProfile(query_context, profiles);
     }
+
+    if (step_profiler)
+        step_profiler->addProcessors(group.processors);
 
     {
         std::lock_guard guard(processors_mutex);
-
-        if (removed_processor_profiles)
-            removed_processor_profiles->insert(
-                removed_processor_profiles->end(), std::make_move_iterator(profiles.begin()), std::make_move_iterator(profiles.end()));
 
         for (auto * node : removed_nodes)
             removeNode(*node);
@@ -513,11 +542,14 @@ void ExecutingGraph::accountFinishedProcessorInGroup(const ProcessorPtr & proces
     group_it->second->not_finished.fetch_sub(1);
 }
 
-void ExecutingGraph::initializeExecution(Queue & queue, Queue & async_queue, size_t num_threads)
+void ExecutingGraph::initializeExecution(
+    Queue & queue, Queue & async_queue, size_t num_threads, ContextPtr query_context_, StepProfiler * step_profiler_)
 {
     /// The threads are not started yet.
     multithreaded = num_threads > 1;
     nodes_mutex.init(num_threads);
+    query_context = std::move(query_context_);
+    step_profiler = step_profiler_;
 
     StackWithMemoryTracking<Node *> stack;
     UpdateNodeBuffers buffers;
