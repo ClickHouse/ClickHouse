@@ -249,7 +249,8 @@ private:
 
     IdentifierResolveResult tryResolveIdentifierFromAliases(const IdentifierLookup & identifier_lookup,
         IdentifierResolveScope & scope,
-        IdentifierResolveContext identifier_resolve_context);
+        IdentifierResolveContext identifier_resolve_context,
+        bool bind_compound_name = false);
 
     IdentifierResolveResult tryResolveIdentifierFromCTE(
         const IdentifierLookup & identifier_lookup,

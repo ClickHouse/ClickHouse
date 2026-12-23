@@ -289,6 +289,36 @@ struct HiddenExpressionArguments
     std::vector<std::pair<IdentifierResolveScope *, std::string>> hidden_arguments;
 };
 
+/// Dotted aliases `name.x` bind the compound identifiers that start with them, not `name` itself.
+void collectDottedAliasesWithFirstPart(const std::string & name, const IdentifierResolveScope & scope, std::vector<std::string> & dotted_aliases)
+{
+    for (const auto & [alias_name, _] : scope.aliases.alias_name_to_expression_node)
+    {
+        if (alias_name.size() > name.size() && alias_name.starts_with(name) && alias_name[name.size()] == '.'
+            && scope.expressions_in_resolve_process_stack.getExpressionWithAlias(alias_name) == nullptr)
+            dotted_aliases.push_back(alias_name);
+    }
+}
+
+/// For a dotted `name` (`n.a.b`), the alias named by its longest shorter dotted prefix (`n.a`), as `tryResolveIdentifierFromAliases`
+/// binds it; none while that alias is being resolved.
+void collectShorterDottedAlias(const std::string & name, const IdentifierResolveScope & scope, std::vector<std::string> & dotted_aliases)
+{
+    IdentifierLookup prefix_lookup{Identifier{name}, IdentifierLookupContext::EXPRESSION};
+    if (prefix_lookup.identifier.getPartsSize() < 3)
+        return;
+
+    for (prefix_lookup.identifier.popLast(); prefix_lookup.identifier.getPartsSize() >= 2; prefix_lookup.identifier.popLast())
+    {
+        if (scope.aliases.find(prefix_lookup, ScopeAliases::FindOption::FULL_NAME) != nullptr)
+        {
+            if (scope.expressions_in_resolve_process_stack.getExpressionWithAlias(prefix_lookup.identifier.getFullName()) == nullptr)
+                dotted_aliases.push_back(prefix_lookup.identifier.getFullName());
+            return;
+        }
+    }
+}
+
 /// Returns true if `name` binds to something other than a lambda argument in `scope` itself.
 /// A non-lambda scope owning `name` as an expression argument counts as such a binding.
 bool canBindNameInScope(const std::string & name, IdentifierResolveScope & scope, bool allow_to_check_aliases)
@@ -313,8 +343,11 @@ bool canBindNameInScope(const std::string & name, IdentifierResolveScope & scope
             && isExpressionNodeType(it->second->getNodeType());
     }
 
+    /// A dotted argument name (`n.a`) is also bound by the alias with exactly that name.
     return binds_to_expression_argument
-        || (allow_to_check_aliases && IdentifierResolver::tryBindIdentifierToAliases(lookup, scope))
+        || (allow_to_check_aliases
+            && (IdentifierResolver::tryBindIdentifierToAliases(lookup, scope)
+                || (lookup.identifier.isCompound() && scope.aliases.find(lookup, ScopeAliases::FindOption::FULL_NAME) != nullptr)))
         || IdentifierResolver::tryBindIdentifierToTableExpressions(lookup, {} /*table_expression_node_to_ignore*/, scope)
         || IdentifierResolver::tryBindIdentifierToArrayJoinExpressions(lookup, scope)
         || IdentifierResolver::tryBindIdentifierToJoinUsingColumn(lookup, scope);
@@ -327,12 +360,14 @@ bool canBindNameInScope(const std::string & name, IdentifierResolveScope & scope
   * root is asked for `name`, then the niladic-function fallback is tried, and the arguments of the
   * lambdas that are about to be hidden are skipped. If nothing else provides the name, the argument
   * is the only thing it can refer to, so it stays visible.
+  * Dotted aliases met on the way that only some spellings of `name` read (`name.x`; `n.a` for `n.a.b`) are collected in `dotted_aliases`.
   */
 bool hasToHideLambdaArgument(
     const std::string & name,
     IdentifierResolveScope & referencing_scope,
     const std::unordered_set<IdentifierResolveScope *> & lambda_scopes_to_hide,
-    bool allow_to_resolve_niladic_functions)
+    bool allow_to_resolve_niladic_functions,
+    std::vector<std::string> & dotted_aliases)
 {
     bool allow_to_check_aliases = true;
     for (auto * current_scope = &referencing_scope; current_scope != nullptr; current_scope = current_scope->parent_scope)
@@ -356,6 +391,12 @@ bool hasToHideLambdaArgument(
 
         if (canBindNameInScope(name, *current_scope, allow_to_check_aliases))
             return true;
+
+        if (allow_to_check_aliases)
+        {
+            collectDottedAliasesWithFirstPart(name, *current_scope, dotted_aliases);
+            collectShorterDottedAlias(name, *current_scope, dotted_aliases);
+        }
 
         /// `tryResolveIdentifierInParentScopes` does not look at aliases above a query boundary
         /// when `enable_global_with_statement` is disabled, so a binding there must not count either.
@@ -416,8 +457,12 @@ void hideLambdaArgumentsShadowingAliasExpression(
     {
         for (const auto & [argument_name, _] : lambda_scope->expression_argument_name_to_node)
         {
-            if (hasToHideLambdaArgument(argument_name, referencing_scope, lambda_scopes, allow_to_resolve_niladic_functions))
+            std::vector<std::string> dotted_aliases;
+            if (hasToHideLambdaArgument(argument_name, referencing_scope, lambda_scopes, allow_to_resolve_niladic_functions, dotted_aliases))
                 hidden_arguments.hide(*lambda_scope, argument_name);
+            else
+                for (const auto & dotted_alias : dotted_aliases)
+                    hidden_arguments.hide(*lambda_scope, dotted_alias);
         }
     }
 }
@@ -1605,18 +1650,45 @@ std::string QueryAnalyzer::rewriteAggregateFunctionNameIfNeeded(
   *
   * 6. Save aliased expression result type for typo correction.
   * 7. If identifier is compound and identifier lookup is in expression context, use `tryResolveIdentifierFromCompoundExpression`.
+  *
+  * With `bind_compound_name`, step 1 binds a compound identifier to the alias named by its longest dotted prefix
+  * of at least two parts instead (`n.a.size0` to an alias `n.a`).
   */
 IdentifierResolveResult QueryAnalyzer::tryResolveIdentifierFromAliases(const IdentifierLookup & identifier_lookup,
     IdentifierResolveScope & scope,
-    IdentifierResolveContext identifier_resolve_context)
+    IdentifierResolveContext identifier_resolve_context,
+    bool bind_compound_name)
 {
-    const auto & identifier_bind_part = identifier_lookup.identifier.front();
-
     /// Table aliases are single-part names, so a compound table identifier can only be `database.table`.
     if (identifier_lookup.isTableExpressionLookup() && identifier_lookup.identifier.isCompound())
         return {};
 
-    auto * it = scope.aliases.find(identifier_lookup, ScopeAliases::FindOption::FIRST_NAME);
+    QueryTreeNodePtr * it = nullptr;
+    size_t identifier_bind_size = 1;
+    String identifier_bind_part;
+
+    if (bind_compound_name)
+    {
+        IdentifierLookup prefix_lookup{identifier_lookup.identifier, identifier_lookup.lookup_context};
+        while (prefix_lookup.identifier.getPartsSize() >= 2)
+        {
+            it = scope.aliases.find(prefix_lookup, ScopeAliases::FindOption::FULL_NAME);
+            if (it)
+            {
+                identifier_bind_size = prefix_lookup.identifier.getPartsSize();
+                identifier_bind_part = prefix_lookup.identifier.getFullName();
+                break;
+            }
+            prefix_lookup.identifier.popLast();
+        }
+    }
+    else
+    {
+        it = scope.aliases.find(identifier_lookup, ScopeAliases::FindOption::FIRST_NAME);
+        if (it)
+            identifier_bind_part = identifier_lookup.identifier.front();
+    }
+
     if (it == nullptr)
         return {};
 
@@ -1728,13 +1800,13 @@ IdentifierResolveResult QueryAnalyzer::tryResolveIdentifierFromAliases(const Ide
         }
     }
 
-    if (identifier_lookup.identifier.isCompound() && alias_node)
+    if (identifier_bind_size < identifier_lookup.identifier.getPartsSize() && alias_node)
     {
         if (identifier_lookup.isExpressionLookup())
         {
             if (auto resolved_identifier = identifier_resolver.tryResolveIdentifierFromCompoundExpression(
                 identifier_lookup.identifier,
-                1 /*identifier_bind_size*/,
+                identifier_bind_size,
                 alias_node,
                 {} /* compound_expression_source */,
                 scope,
@@ -1965,6 +2037,8 @@ static void correctColumnExpressionType(ColumnNode & column_node, const ContextP
   * Otherwise.
   * 4. Try to resolve identifier from aliases.
   * 5. Try to resolve identifier from join tree.
+  * In both cases, a compound expression identifier that is still not resolved reads the alias named by its
+  * longest dotted prefix.
   *
   * 6. If it is table identifier lookup try to lookup identifier in current scope CTEs.
   *
@@ -2032,9 +2106,11 @@ IdentifierResolveResult QueryAnalyzer::tryResolveIdentifier(const IdentifierLook
             }
         }
 
+        bool can_check_aliases = identifier_resolve_context.allow_to_check_aliases && !already_in_resolve_process;
+        bool can_bind_compound_name = can_check_aliases && identifier_lookup.isExpressionLookup() && identifier_lookup.identifier.isCompound();
+
         if (unlikely(prefer_column_name_to_alias))
         {
-            bool can_check_aliases = identifier_resolve_context.allow_to_check_aliases && !already_in_resolve_process;
             bool ambiguous_in_join_tree = false;
 
             if (identifier_resolve_context.allow_to_check_join_tree)
@@ -2065,19 +2141,25 @@ IdentifierResolveResult QueryAnalyzer::tryResolveIdentifier(const IdentifierLook
                 resolve_result = tryResolveIdentifierFromAliases(identifier_lookup, scope, identifier_resolve_context);
             }
 
+            if (can_bind_compound_name && !resolve_result.resolved_identifier)
+                resolve_result = tryResolveIdentifierFromAliases(identifier_lookup, scope, identifier_resolve_context, true /*bind_compound_name*/);
+
             /// No alias took over: resolve from the join tree again to throw the original `AMBIGUOUS_IDENTIFIER`.
             if (ambiguous_in_join_tree && !resolve_result.resolved_identifier)
                 resolve_result = identifier_resolver.tryResolveIdentifierFromJoinTree(identifier_lookup, scope);
         }
         else
         {
-            if (identifier_resolve_context.allow_to_check_aliases && !already_in_resolve_process)
+            if (can_check_aliases)
                 resolve_result = tryResolveIdentifierFromAliases(identifier_lookup, scope, identifier_resolve_context);
 
             if (!resolve_result.resolved_identifier && identifier_resolve_context.allow_to_check_join_tree)
             {
                 resolve_result = identifier_resolver.tryResolveIdentifierFromJoinTree(identifier_lookup, scope);
             }
+
+            if (can_bind_compound_name && !resolve_result.resolved_identifier)
+                resolve_result = tryResolveIdentifierFromAliases(identifier_lookup, scope, identifier_resolve_context, true /*bind_compound_name*/);
         }
 
         if (resolve_result.resolve_place == IdentifierResolvePlace::JOIN_TREE)
