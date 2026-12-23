@@ -530,10 +530,11 @@ static std::optional<std::pair<DB::ObjectStoragePtr, std::string>> tryResolveObj
             path);
     };
 
-    /// Local paths are already normal; a URI is normalized as source grant filters are matched against.
+    /// Local paths are already normal and Azure subjects hold the blob name literally; other URIs are normalized as source
+    /// grant filters are matched against.
     auto check_grant = [&](AccessTypeObjects::Source source, const std::string & uri_to_check)
     {
-        const auto subject = source == AccessTypeObjects::Source::FILE
+        const auto subject = source == AccessTypeObjects::Source::FILE || source == AccessTypeObjects::Source::AZURE
             ? uri_to_check
             : DB::ITableFunction::normalizeURIForAccessCheck(uri_to_check);
         if (access_check)
