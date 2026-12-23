@@ -40,3 +40,17 @@ INSERT INTO table_with_cyclic_defaults_tuple_subcolumns VALUES (3);
 SELECT a FROM table_with_cyclic_defaults_tuple_subcolumns;
 
 DROP TABLE table_with_cyclic_defaults_tuple_subcolumns;
+
+-- A `Tuple` column `a.x` next to a column `a`: `` `a.x`.y `` reads `a.x`, whose type has the subcolumn `y`, not `a`,
+-- so the defaults form the chain `a -> b -> a.x`, with no cycle.
+CREATE TABLE table_with_cyclic_defaults_tuple_subcolumns
+(
+    `a.x` Tuple(y UInt32),
+    a UInt32 DEFAULT b,
+    b UInt32 DEFAULT `a.x`.y
+) ENGINE = Memory;
+
+INSERT INTO table_with_cyclic_defaults_tuple_subcolumns (`a.x`) VALUES ((7));
+SELECT a, b FROM table_with_cyclic_defaults_tuple_subcolumns;
+
+DROP TABLE table_with_cyclic_defaults_tuple_subcolumns;

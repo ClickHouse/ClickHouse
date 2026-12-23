@@ -1479,9 +1479,30 @@ void assertNoMatcherNodes(const QueryTreeNodePtr & node, const String & context_
     }
 }
 
+using ColumnTypes = UnorderedMapWithMemoryTracking<std::string, DataTypePtr>;
+
+/// The column that the identifier `name` reads, found as the analyzer finds it (`TableExpressionData::tryGetSubcolumnInfo`):
+/// the column or default named `name`, else the first dotted prefix of `name` whose type has the rest as a subcolumn.
+/// So `b.x` and `` `b.x` `` (a single quoted token) read `b`, a column literally named `b.x` wins over `b`,
+/// and `` `a.x`.y `` reads a `Tuple` column `a.x` even when a column `a` exists.
+std::optional<String> tryGetColumnReadByIdentifier(const String & name, const ColumnTypes & column_types, const NameSet & alias_names)
+{
+    if (column_types.contains(name) || alias_names.contains(name))
+        return name;
+
+    for (auto [column_name, subcolumn_name] : Nested::getAllColumnAndSubcolumnPairs(name))
+    {
+        auto it = column_types.find(String(column_name));
+        if (it != column_types.end() && it->second->tryGetSubcolumnType(subcolumn_name))
+            return it->first;
+    }
+
+    return std::nullopt;
+}
+
 void collectAliasDependenciesFromAST(
     const ASTPtr & node,
-    const NameSet & known_names,
+    const ColumnTypes & column_types,
     const NameSet & candidate_names,
     NameSet & dependencies)
 {
@@ -1490,9 +1511,7 @@ void collectAliasDependenciesFromAST(
 
     if (const auto * identifier = node->as<ASTIdentifier>())
     {
-        /// A subcolumn access such as `b.x` or `` `b.x` `` (a single quoted token) depends on the whole column `b`,
-        /// unless a column is literally named `b.x` (with or without a default).
-        auto column_name = Nested::tryGetColumnNameInStorage(identifier->name(), known_names);
+        auto column_name = tryGetColumnReadByIdentifier(identifier->name(), column_types, candidate_names);
         if (column_name && candidate_names.contains(*column_name))
             dependencies.insert(std::move(*column_name));
         return;
@@ -1500,7 +1519,7 @@ void collectAliasDependenciesFromAST(
 
     for (const auto & child : node->children)
         if (child)
-            collectAliasDependenciesFromAST(child, known_names, candidate_names, dependencies);
+            collectAliasDependenciesFromAST(child, column_types, candidate_names, dependencies);
 }
 
 [[noreturn]] void throwDefaultCycleException(const Strings & cycle_path)
@@ -1529,7 +1548,7 @@ void collectAliasDependenciesFromAST(
 void detectRecursiveDefaultCycles(
     const ASTPtr & expression_list,
     const NameSet & default_column_names,
-    const NameSet & table_column_names)
+    const NamesAndTypesList & all_columns)
 {
     if (!expression_list || default_column_names.empty())
         return;
@@ -1558,8 +1577,7 @@ void detectRecursiveDefaultCycles(
         alias_to_expression.emplace(alias, child);
     }
 
-    NameSet known_names = table_column_names;
-    known_names.insert(alias_names.begin(), alias_names.end());
+    const auto column_types = all_columns.getNameToTypeMap();
 
     enum class Color
     {
@@ -1598,7 +1616,7 @@ void detectRecursiveDefaultCycles(
         NameSet dependencies;
         if (auto it = alias_to_expression.find(vertex); it != alias_to_expression.end())
         {
-            collectAliasDependenciesFromAST(it->second, known_names, alias_names, dependencies);
+            collectAliasDependenciesFromAST(it->second, column_types, alias_names, dependencies);
             for (const auto & dependency : dependencies)
                 dfs(dependency);
         }
@@ -1702,7 +1720,7 @@ std::optional<Block> validateDefaultsWithAnalyzer(ASTPtr default_expr_list, cons
             default_column_names.insert(alias);
     }
 
-    detectRecursiveDefaultCycles(default_expr_list, default_column_names, table_column_names);
+    detectRecursiveDefaultCycles(default_expr_list, default_column_names, all_columns);
 
     ColumnsDescription fake_column_descriptions(all_columns);
     auto storage = std::make_shared<StorageDummy>(StorageID{"dummy", "dummy"}, fake_column_descriptions);
