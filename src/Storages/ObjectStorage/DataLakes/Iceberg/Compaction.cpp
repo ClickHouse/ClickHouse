@@ -5,6 +5,7 @@
 #include <optional>
 #include <string>
 #include <unordered_set>
+#include <base/pathToString.h>
 #include <Columns/IColumn.h>
 #include <Core/ColumnsWithTypeAndName.h>
 #include <Core/Settings.h>
@@ -1334,7 +1335,7 @@ static OldFiles getOldFiles(ObjectStoragePtr object_storage, const String & tabl
     });
 
     /// A configured metadata path may differ from the listing key; compare filenames.
-    const String head_file_name = std::filesystem::path(plan.initial_metadata_path).filename();
+    const String head_file_name = pathToGenericString(std::filesystem::path(plan.initial_metadata_path).filename());
     auto is_head = [&](const String & key) { return std::filesystem::path(key).filename() == head_file_name; };
 
     std::vector<String> ordered;
