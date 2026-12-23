@@ -42,7 +42,33 @@ ${CLICKHOUSE_CLIENT} --user $user --query "SELECT count() FROM clusterAllReplica
 ${CLICKHOUSE_CLIENT} --query "GRANT SELECT(x) ON $db.secret_table TO $user"
 ${CLICKHOUSE_CLIENT} --user $user --query "SELECT count() FROM clusterAllReplicas('test_shard_localhost', '$db', 'secret_table'); -- { serverError ACCESS_DENIED }"
 
+# The same holds for the target of an `Alias`. The user holds SHOW TABLES on system.one, which the
+# direct read of an `Alias` needs, and only an implicit SELECT on it.
+${CLICKHOUSE_CLIENT} <<EOF
+CREATE TABLE $db.other_table (x UInt32, y String) ENGINE = MergeTree ORDER BY x;
+CREATE TABLE $db.one_alias ENGINE = Alias('system', 'one');
+CREATE TABLE $db.other_alias ENGINE = Alias('$db', 'other_table');
+GRANT SELECT ON $db.one_alias TO $user;
+GRANT SELECT ON $db.other_alias TO $user;
+GRANT SHOW TABLES ON system.one TO $user;
+GRANT SHOW COLUMNS, SELECT(x) ON $db.other_table TO $user;
+INSERT INTO $db.other_table VALUES (1, 'y');
+EOF
+
+${CLICKHOUSE_CLIENT} --user $user --query "SELECT count() FROM $db.one_alias"
+${CLICKHOUSE_CLIENT} --user $user --query "SELECT count() FROM clusterAllReplicas('test_shard_localhost', '$db', 'one_alias')"
+${CLICKHOUSE_CLIENT} --user $user --query "SELECT count() FROM remote('127.0.0.1:${CLICKHOUSE_PORT_TCP}', '$db', 'one_alias')"
+${CLICKHOUSE_CLIENT} --user $user --query "DESCRIBE clusterAllReplicas('test_shard_localhost', '$db', 'one_alias'); -- { serverError ACCESS_DENIED }"
+
+# Like a table it names, a read through a cluster needs SELECT on the whole target of an `Alias`:
+# SHOW COLUMNS and a column grant on it are not enough.
+${CLICKHOUSE_CLIENT} --user $user --query "SELECT x FROM clusterAllReplicas('test_shard_localhost', '$db', 'other_alias'); -- { serverError ACCESS_DENIED }"
+${CLICKHOUSE_CLIENT} --user $user --query "SELECT y FROM clusterAllReplicas('test_shard_localhost', '$db', 'other_alias') SETTINGS prefer_localhost_replica = 0; -- { serverError ACCESS_DENIED }"
+
 ${CLICKHOUSE_CLIENT} <<EOF
 DROP USER IF EXISTS $user;
 DROP TABLE IF EXISTS $db.secret_table;
+DROP TABLE IF EXISTS $db.one_alias;
+DROP TABLE IF EXISTS $db.other_alias;
+DROP TABLE IF EXISTS $db.other_table;
 EOF

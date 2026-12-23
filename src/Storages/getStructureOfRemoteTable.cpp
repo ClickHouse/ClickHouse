@@ -67,13 +67,14 @@ static ColumnsDescription getStructureOfRemoteTableInShard(
         {
             /// Reading a table is authorized by the privilege on its data; resolving its structure for
             /// introspection, or to persist the inferred columns, needs the privilege on its schema.
-            context->checkAccess(for_query_execution ? AccessType::SELECT : AccessType::SHOW_COLUMNS, table_id);
+            const auto access_type = for_query_execution ? AccessType::SELECT : AccessType::SHOW_COLUMNS;
+            context->checkAccess(access_type, table_id);
             auto storage_ptr = DatabaseCatalog::instance().getTable(table_id, context);
 
-            /// An `Alias` reports its target's columns, so a structure inferred from one needs the
-            /// privilege on the target that describing the target requires.
+            /// An `Alias` reports its target's columns and reads its target's data, so it needs the same
+            /// privilege on every table of its target chain.
             if (const auto * alias = storage_ptr->as<StorageAlias>();
-                alias && !alias->isTargetTableGranted(context, AccessType::SHOW_COLUMNS, {}))
+                alias && !alias->isTargetTableGranted(context, access_type, {}))
                 throw Exception(
                     ErrorCodes::ACCESS_DENIED, "Not enough privileges to describe metadata exposed by {}", table_id.getNameForLogs());
 
