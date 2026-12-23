@@ -170,6 +170,7 @@ public:
 
     void popBack(size_t n) override;
     ColumnPtr filter(FilterView filt, ssize_t result_size_hint) const override;
+    VectorWithMemoryTracking<MutableColumnPtr> scatter(size_t num_columns, SelectorView selector) const override;
     void filter(FilterView filt) override;
     void expand(FilterView mask, bool inverted) override;
     ColumnPtr permute(PermutationView perm, size_t limit) const override;
