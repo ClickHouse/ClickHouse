@@ -2810,6 +2810,61 @@ static void checkTupleElementAggregationConstraints(const StorageInMemoryMetadat
     }
 }
 
+/// The stored arrays of a `Nested` structure share one stream of sizes (setting `share_nested_offsets`), but merges of these
+/// modes aggregate a `SimpleAggregateFunction` column on its own, so it may get other sizes than the other arrays.
+/// With `old_columns`, a structure is allowed if each of its arrays was already in such a structure with the same type.
+static void checkSimpleAggregateFunctionArraysInNested(
+    MergeTreeData::MergingParams::Mode mode, const ColumnsDescription & columns, const ColumnsDescription * old_columns, int error_code)
+{
+    using Mode = MergeTreeData::MergingParams::Mode;
+    if (mode != Mode::Aggregating && mode != Mode::Summing && mode != Mode::Coalescing)
+        return;
+
+    auto is_simple_aggregate = [](const NameAndTypePair & column)
+    {
+        return typeid_cast<const DataTypeCustomSimpleAggregateFunction *>(column.type->getCustomName()) != nullptr;
+    };
+
+    auto find_structures = [&](const ColumnsDescription & description)
+    {
+        std::map<String, NamesAndTypes> structures;
+        for (const auto & column : description.getAllPhysical())
+            if (Nested::extractTableName(column.name) != column.name && isArray(column.type))
+                structures[Nested::extractTableName(column.name)].push_back(column);
+
+        std::erase_if(structures, [&](const auto & structure)
+        {
+            return structure.second.size() < 2 || std::ranges::none_of(structure.second, is_simple_aggregate);
+        });
+        return structures;
+    };
+
+    const auto structures = find_structures(columns);
+    if (structures.empty())
+        return;
+
+    std::set<std::pair<String, String>> old_arrays;
+    if (old_columns)
+        for (const auto & [_, arrays] : find_structures(*old_columns))
+            for (const auto & array : arrays)
+                old_arrays.emplace(array.name, array.type->getName());
+
+    for (const auto & [nested_name, arrays] : structures)
+    {
+        if (std::ranges::all_of(arrays, [&](const auto & array) { return old_arrays.contains({array.name, array.type->getName()}); }))
+            continue;
+
+        const auto & simple = *std::ranges::find_if(arrays, is_simple_aggregate);
+        const auto & other = arrays[0].name == simple.name ? arrays[1] : arrays[0];
+        throw Exception(error_code,
+            "Column {} of type {} cannot be an array of the Nested structure {} together with {}: merges of this table aggregate "
+            "a SimpleAggregateFunction column on its own, while the arrays of a Nested structure share their sizes. Use one column "
+            "of type SimpleAggregateFunction(f, Nested(...)) for the whole structure, a name outside the structure, "
+            "or create the table with setting 'share_nested_offsets = 0'",
+            backQuoteIfNeed(simple.name), simple.type->getName(), backQuoteIfNeed(nested_name), backQuoteIfNeed(other.name));
+    }
+}
+
 /// In AggregatingMergeTree, background merges collapse all rows that share the same value of the
 /// sorting key into a single row, combining the aggregate states. A column that is neither part of
 /// the sorting key nor an aggregate-state *measure* (`AggregateFunction` or `SimpleAggregateFunction`)
@@ -3051,6 +3106,9 @@ void MergeTreeData::MergingParams::check(const MergeTreeSettings & settings, con
 
     if (allow_tuple_element_aggregation)
         checkTupleElementAggregationConstraints(metadata);
+
+    if (sanity_checks && settings[MergeTreeSetting::share_nested_offsets])
+        checkSimpleAggregateFunctionArraysInNested(mode, metadata.getColumns(), nullptr, ErrorCodes::BAD_ARGUMENTS);
 
     /// Reject AggregatingMergeTree schemas where a non-key, non-measure column would be silently
     /// collapsed during merges. Only on table creation, so existing tables keep loading. When
@@ -7493,6 +7551,8 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
                         backQuoteIfNeed(nested_name), backQuoteIfNeed(other.name));
             }
         }
+
+        checkSimpleAggregateFunctionArraysInNested(merging_params.mode, new_metadata.columns, &old_columns, ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN);
     }
 
     /// `CLEAR COLUMN` of `_block_number` / `_block_offset` changes the values by which patch parts find their rows.

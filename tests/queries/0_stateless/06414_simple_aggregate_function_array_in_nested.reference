@@ -1,0 +1,13 @@
+own sizes	1	[1,2]	[20]
+map	1	[1,2]	[10,20]
+whole	1	[(3,30)]
+alias	1	[1,2]	[1,2]
+not array	1	[1,2]	3
+replacing	1	[2,3]	[20,30]
+alone	1	[1,2]	[10]
+alone after alter	1	[1,2]	[10]	0
+k	UInt32
+n.a	SimpleAggregateFunction(groupArrayArray, Array(UInt64))
+m.b	Array(UInt64)
+x	UInt8
+alter own sizes	1	2	[1,2]	[10]
