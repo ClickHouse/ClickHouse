@@ -209,7 +209,8 @@ protected:
     DeserializeBinaryBulkStateMap cached_deserialize_binary_bulk_state_map_for_subcolumns;
 
     /// The columns of the part without those that pending mutations drop: the part is read as the mutations will
-    /// leave it. Set only if the part has such columns, the second one only if a wide part collects `Nested` columns.
+    /// leave it. Set only if a requested column is in the `Nested` of such a column, the second one only if a wide part
+    /// collects `Nested` columns.
     std::optional<ColumnsDescription> stored_columns_without_dropped;
     std::optional<ColumnsDescription> part_columns_without_dropped;
 

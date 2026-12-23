@@ -48,8 +48,8 @@ namespace
 {
     using OffsetColumns = std::map<std::string, ColumnPtr>;
 
-    /// The columns of the part without those that pending mutations drop, or nothing if it has none of them that
-    /// the requested columns can be looked up in place of. Other readers use the cached columns of the part.
+    /// The columns of the part without those that pending mutations drop, or nothing if none of them is in the `Nested`
+    /// of a requested column. Other readers use the cached columns of the part.
     std::optional<ColumnsDescription> getStoredColumnsWithoutDropped(
         const IMergeTreeDataPartInfoForReader & part, const NamesAndTypesList & requested_columns, bool share_nested_offsets)
     {
@@ -58,15 +58,17 @@ namespace
         if (!alter_conversions || !alter_conversions->hasDroppedColumns() || part.isProjectionPart())
             return {};
 
-        /// A column is looked up in the part under its name or its name before a pending rename, next to the columns
-        /// of its `Nested` only.
-        NameSet requested_tables;
+        /// A requested column is looked up only among the columns of its `Nested`, under its name or its name before
+        /// a pending rename. Every split of the name into a column and a subcolumn starts with its first part.
+        auto get_nested_name = [](const String & name) { return name.substr(0, name.find('.')); };
+
+        NameSet requested_nested_names;
         for (const auto & column : requested_columns)
         {
             auto name_in_storage = column.getNameInStorage();
-            requested_tables.insert(Nested::extractTableName(name_in_storage));
+            requested_nested_names.insert(get_nested_name(name_in_storage));
             if (alter_conversions->isColumnRenamed(name_in_storage))
-                requested_tables.insert(Nested::extractTableName(alter_conversions->getColumnOldName(name_in_storage)));
+                requested_nested_names.insert(get_nested_name(alter_conversions->getColumnOldName(name_in_storage)));
         }
 
         auto is_dropped = [&](const NameAndTypePair & column)
@@ -74,8 +76,12 @@ namespace
             return alter_conversions->isColumnDropped(column.name, share_nested_offsets);
         };
 
-        if (std::ranges::none_of(part.getColumns(), [&](const NameAndTypePair & column)
-            { return is_dropped(column) && requested_tables.contains(Nested::extractTableName(column.name)); }))
+        auto is_dropped_in_requested_nested = [&](const NameAndTypePair & column)
+        {
+            return is_dropped(column) && requested_nested_names.contains(get_nested_name(column.name));
+        };
+
+        if (std::ranges::none_of(part.getColumns(), is_dropped_in_requested_nested))
             return {};
 
         NamesAndTypesList columns;
