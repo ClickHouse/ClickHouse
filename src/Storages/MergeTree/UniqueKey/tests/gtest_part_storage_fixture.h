@@ -49,7 +49,7 @@ struct PartStorageFixture
 inline void writeCarried(
     IDataPartStorage & storage, UInt64 version, const String & target, const DeleteBitmap & bitmap)
 {
-    DeleteBitmapFileOps::stageBitmap(storage, {version, target}, bitmap);
+    DeleteBitmapFileOps::stageBitmap(storage, {version, target}, bitmap, /*sync=*/ false);
 }
 
 }

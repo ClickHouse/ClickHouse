@@ -76,8 +76,9 @@ REGISTER_FUNCTION(StreamColumnAccessor)
     FunctionDocumentation::Description description = R"(
 Returns the time attribute of the current row of a stream: its event time.
 
-For a row of a table read with `STREAM ... WATERMARK FOR column AS expression` it is the value of that column.
-The value is not a column of a table, so the function cannot be used in `PREWHERE`.
+A row has a time attribute when its stream is read with `STREAM ... WATERMARK FOR column AS expression`.
+For a row of the table it is the value of that column.
+For a row that an operation over the stream returns, such as an aggregation, it is the time that the operation gives to its result.
     )";
     FunctionDocumentation::Syntax syntax = "timeAttribute()";
     FunctionDocumentation::Arguments arguments = {};
@@ -131,15 +132,48 @@ REGISTER_FUNCTION(WindowStart)
     FunctionDocumentation::Description description = R"(
 Returns the start of the window of the current row of a stream. The start belongs to the window.
 
-A stream has windows when it is read with `STREAM ... WATERMARK ... TUMBLE` or `STREAM ... WATERMARK ... HOP`.
-Only the rows that a window aggregation returns have a window. For other rows the function throws an exception.
+A stream has windows when it is read with a window clause, such as `STREAM ... WATERMARK ... TUMBLE`.
+A row has a window when an operation over the windows of the stream returns it, such as an aggregation.
+For a row without a window the function throws an exception.
     )";
     FunctionDocumentation::Syntax syntax = "windowStart()";
     FunctionDocumentation::Arguments arguments = {};
     FunctionDocumentation::ReturnedValue returned_value = {
         "Returns the start of the window of the current row, of the type of the `WATERMARK FOR` column.",
         {"Date", "Date32", "DateTime", "DateTime64"}};
-    FunctionDocumentation::Examples examples = {};
+    FunctionDocumentation::Examples examples = {
+    {
+        "The windows of a TUMBLE aggregation",
+        R"(
+SET enable_streaming_queries = 1;
+
+CREATE TABLE events
+(
+    ts DateTime,
+    x UInt64
+)
+ENGINE = MergeTree
+ORDER BY ts
+SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1;
+
+INSERT INTO events VALUES
+    ('2025-01-01 00:00:10', 1),
+    ('2025-01-01 00:00:20', 2),
+    ('2025-01-01 00:01:30', 3),
+    ('2025-01-01 00:02:05', 4);
+
+SELECT windowStart(), windowEnd(), count(), sum(x)
+FROM events STREAM WATERMARK FOR ts AS ts TUMBLE INTERVAL 1 MINUTE
+LIMIT 2;
+        )",
+        R"(
+┌───────windowStart()─┬─────────windowEnd()─┬─count()─┬─sum(x)─┐
+│ 2025-01-01 00:00:00 │ 2025-01-01 00:01:00 │       2 │      3 │
+│ 2025-01-01 00:01:00 │ 2025-01-01 00:02:00 │       1 │      3 │
+└─────────────────────┴─────────────────────┴─────────┴────────┘
+        )"
+    }
+    };
     FunctionDocumentation::IntroducedIn introduced_in = {26, 12};
     FunctionDocumentation::Category category = FunctionDocumentation::Category::Other;
     FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
@@ -155,15 +189,48 @@ REGISTER_FUNCTION(WindowEnd)
     FunctionDocumentation::Description description = R"(
 Returns the end of the window of the current row of a stream. The end does not belong to the window.
 
-A stream has windows when it is read with `STREAM ... WATERMARK ... TUMBLE` or `STREAM ... WATERMARK ... HOP`.
-Only the rows that a window aggregation returns have a window. For other rows the function throws an exception.
+A stream has windows when it is read with a window clause, such as `STREAM ... WATERMARK ... TUMBLE`.
+A row has a window when an operation over the windows of the stream returns it, such as an aggregation.
+For a row without a window the function throws an exception.
     )";
     FunctionDocumentation::Syntax syntax = "windowEnd()";
     FunctionDocumentation::Arguments arguments = {};
     FunctionDocumentation::ReturnedValue returned_value = {
         "Returns the end of the window of the current row, of the type of the `WATERMARK FOR` column.",
         {"Date", "Date32", "DateTime", "DateTime64"}};
-    FunctionDocumentation::Examples examples = {};
+    FunctionDocumentation::Examples examples = {
+    {
+        "The windows of a TUMBLE aggregation",
+        R"(
+SET enable_streaming_queries = 1;
+
+CREATE TABLE events
+(
+    ts DateTime,
+    x UInt64
+)
+ENGINE = MergeTree
+ORDER BY ts
+SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1;
+
+INSERT INTO events VALUES
+    ('2025-01-01 00:00:10', 1),
+    ('2025-01-01 00:00:20', 2),
+    ('2025-01-01 00:01:30', 3),
+    ('2025-01-01 00:02:05', 4);
+
+SELECT windowStart(), windowEnd(), count(), sum(x)
+FROM events STREAM WATERMARK FOR ts AS ts TUMBLE INTERVAL 1 MINUTE
+LIMIT 2;
+        )",
+        R"(
+┌───────windowStart()─┬─────────windowEnd()─┬─count()─┬─sum(x)─┐
+│ 2025-01-01 00:00:00 │ 2025-01-01 00:01:00 │       2 │      3 │
+│ 2025-01-01 00:01:00 │ 2025-01-01 00:02:00 │       1 │      3 │
+└─────────────────────┴─────────────────────┴─────────┴────────┘
+        )"
+    }
+    };
     FunctionDocumentation::IntroducedIn introduced_in = {26, 12};
     FunctionDocumentation::Category category = FunctionDocumentation::Category::Other;
     FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};

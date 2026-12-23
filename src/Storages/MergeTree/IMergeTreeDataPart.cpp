@@ -2889,6 +2889,7 @@ void IMergeTreeDataPart::loadChecksums(bool require)
     /// An existing but empty checksums.txt is treated like an absent one (recalculated from the
     /// data files), not as fatal: a zero-byte file left by an interrupted repair would otherwise
     /// brick an intact part, which is strictly worse than the missing-file state that self-heals.
+    /// Except in a UNIQUE KEY part, see below.
     if (buf && !buf->eof())
     {
         if (checksums.read(*buf))
@@ -2904,6 +2905,12 @@ void IMergeTreeDataPart::loadChecksums(bool require)
     {
         if (require)
             throw Exception(ErrorCodes::NO_FILE_IN_DATA_PART, "No checksums.txt in part {}", name);
+
+        /// Not calculated for a UNIQUE KEY part, which fails to load instead: the power loss that emptied `checksums.txt`
+        /// can have lost a delete bitmap too, and checksums of the files that are left would not show it.
+        if (storage.hasUniqueKey())
+            throw Exception(ErrorCodes::NO_FILE_IN_DATA_PART,
+                "checksums.txt of part {} is missing or empty, and a UNIQUE KEY part does not calculate it from the files on disk", name);
 
         /// If the checksums file is not present (or empty), calculate the checksums and write
         /// them to disk. Check the data while we are at it.

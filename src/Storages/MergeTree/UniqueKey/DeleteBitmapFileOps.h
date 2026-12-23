@@ -53,7 +53,8 @@ namespace DeleteBitmapFileOps
     MergeTreeDataPartChecksum stageBitmap(
         IDataPartStorage & holder,
         const BitmapFile & file,
-        const DeleteBitmap & bitmap);
+        const DeleteBitmap & bitmap,
+        bool sync);
 
     /// Null when the file is absent -- the one outcome a caller interprets rather than treats as
     /// a failure.
@@ -61,7 +62,7 @@ namespace DeleteBitmapFileOps
 
     /// Remove the bitmap files a mutation's clone took from its source, and from its `checksums.txt`.
     /// Returns the removed files.
-    std::vector<BitmapFile> removeClonedBitmaps(IMergeTreeDataPart & clone);
+    std::vector<BitmapFile> removeClonedBitmaps(IMergeTreeDataPart & clone, bool sync);
 
 }
 
