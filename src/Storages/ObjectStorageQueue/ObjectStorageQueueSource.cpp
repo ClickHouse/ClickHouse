@@ -176,6 +176,14 @@ ObjectStorageQueueSource::FileIterator::FileIterator(
     }
 }
 
+ObjectStorageQueueSource::FileIterator::~FileIterator()
+{
+    /// Remove the processing nodes of the cached files before the buckets are released.
+    /// Otherwise the next owner of a bucket could see such a file as processing and skip it.
+    std::lock_guard lock(mutex);
+    keys_cache_per_bucket.clear();
+}
+
 bool ObjectStorageQueueSource::FileIterator::isFinished()
 {
     if (iterator_invalidated)

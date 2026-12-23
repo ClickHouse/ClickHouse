@@ -61,6 +61,8 @@ public:
             bool file_deletion_on_processed_enabled_,
             std::atomic<bool> & shutdown_called_);
 
+        ~FileIterator() override;
+
         bool isFinished();
 
         ObjectInfoPtr next(size_t processor) override;
