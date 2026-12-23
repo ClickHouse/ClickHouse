@@ -21,8 +21,10 @@
 
 namespace ProfileEvents
 {
+    /// Hidden, which makes every `extern const Event` hidden: they are defined in non-LTO `ProfileEvents.cpp` and read without the GOT.
+    struct __attribute__((__visibility__("hidden"))) EventTag;
     /// Event identifier (index in array).
-    using Event = StrongTypedef<size_t, struct EventTag>;
+    using Event = StrongTypedef<size_t, EventTag>;
     /// Not `size_t`: counters are 64-bit even on 32-bit platforms, and must match `Increment`.
     using Count = UInt64;
     using Increment = Int64;
@@ -216,10 +218,10 @@ namespace ProfileEvents
     void incrementSignalSafe(Event event, Count amount = 1);
 
     /// Get name of event by identifier. Returns statically allocated string.
-    const std::string_view & getName(Event event);
+    std::string_view getName(Event event);
 
     /// Get description of event by identifier. Returns statically allocated string.
-    const std::string_view & getDocumentation(Event event);
+    std::string_view getDocumentation(Event event);
 
     /// Get ProfileEvent by its name
     Event getByName(std::string_view name);

@@ -38,7 +38,7 @@ ConfigurationView::~ConfigurationView()
 bool ConfigurationView::getRaw(const std::string& key, std::string& value) const
 {
 	std::string translatedKey = translateKey(key);
-	return _pConfig->getRaw(translatedKey, value) || _pConfig->getRaw(key, value);
+	return _pConfig->getRaw(translatedKey, value);
 }
 
 

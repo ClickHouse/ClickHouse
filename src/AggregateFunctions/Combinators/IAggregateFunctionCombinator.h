@@ -76,6 +76,15 @@ public:
       */
     [[nodiscard]] virtual bool transformsArgumentTypes() const { return false; }
 
+    /** Does the combined function consume the states of the nested function (-Merge),
+      *  instead of passing its arguments, possibly transformed, to the nested function (ex: -If, -Array, -State)?
+      *
+      * If true, the arguments of the nested function are not the arguments written in a query, but the arguments
+      *  of the function of the state, so a state among them is not merged implicitly:
+      *  see `AggregateFunctionFactory::tryGetNameWithMergeOfStates`.
+      */
+    [[nodiscard]] virtual bool consumesStatesOfNestedFunction() const { return false; }
+
     /** The positions of the `Variant` arguments that the combinator itself does not support (ex: the key of -ArgMin).
       *  They are converted by `AggregateFunctionVariantAdapter`, see `VariantArgumentsConversion`.
       */
