@@ -1,17 +1,23 @@
 #include <Access/AccessControl.h>
 #include <Access/Common/AccessRightsElement.h>
 #include <Backups/BackupUtils.h>
+#include <Backups/IBackup.h>
 #include <Backups/DDLAdjustingForBackupVisitor.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
+#include <Databases/DatabaseBackup.h>
 #include <Databases/DDLRenamingVisitor.h>
 #include <Databases/LoadingStrictnessLevel.h>
 #include <Disks/IStoragePolicy.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/CreateQueryUUIDs.h>
 #include <Interpreters/DatabaseCatalog.h>
+#include <Parsers/ASTColumnDeclaration.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTSQLSecurity.h>
 #include <Parsers/Access/ASTUserNameWithHost.h>
 #include <Parsers/ASTSetQuery.h>
+#include <Parsers/Prometheus/CreateQueryTimeSeriesSettings.h>
 #include <Core/SettingsEnums.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/MergeTree/MergeTreeData.h>
@@ -21,12 +27,19 @@
 #include <Storages/StorageProxy.h>
 #include <Storages/StorageTimeSeries.h>
 #include <Storages/TimeSeries/normalizeTimeSeriesDefinition.h>
+#include <Common/CurrentMemoryTracker.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/logger_useful.h>
 #include <Common/typeid_cast.h>
 
 #include <algorithm>
 #include <ranges>
 
+
+namespace DB::ErrorCodes
+{
+    extern const int BACKUP_DAMAGED;
+}
 
 namespace DB::BackupUtils
 {
@@ -215,8 +228,13 @@ bool compareRestoredTableDef(const IAST & restored_table_create_query, const IAS
     {
         auto new_query = boost::static_pointer_cast<ASTCreateQuery>(query.clone());
         adjustCreateQueryForBackup(new_query, global_context);
-        new_query->resetUUIDs();
+        resetUUIDs(*new_query);
         new_query->if_not_exists = false;
+        /// A backup made by an older version can have a type that is rewritten on restore, see `getStoredDataType`.
+        if (new_query->columns_list && new_query->columns_list->columns)
+            for (const auto & column : new_query->columns_list->columns->children)
+                if (auto * declaration = column->as<ASTColumnDeclaration>(); declaration && declaration->getType())
+                    declaration->setType(getStoredDataTypeAST(declaration->getType()));
         return new_query;
     };
 
@@ -252,6 +270,8 @@ bool compareRestoredTableDef(const IAST & restored_table_create_query, const IAS
         {
             /// Use the same mode as InterpreterCreateQuery uses during RESTORE.
             normalizeTimeSeriesDefinition(query, global_context, LoadingStrictnessLevel::RESTORE, /*is_restore_from_backup=*/true);
+            /// Compare as stored: a definition of version 0 is stored without `version`, which the normalization appends.
+            removeTimeSeriesVersionIfZero(query);
         };
         normalize_time_series(*query1);
         normalize_time_series(*query2);
@@ -300,9 +320,22 @@ bool compareRestoredDatabaseDef(
     const ContextPtr & global_context)
 {
     /// A legacy BigLake database still has the `disk` that its restored definition does not, so it must have the same one.
-    return compareRestoredTableDef(restored_database_create_query, create_query_from_backup, global_context)
+    if (compareRestoredTableDef(restored_database_create_query, create_query_from_backup, global_context)
         || (create_query_from_backup_with_disk
-            && compareRestoredTableDef(restored_database_create_query, *create_query_from_backup_with_disk, global_context));
+            && compareRestoredTableDef(restored_database_create_query, *create_query_from_backup_with_disk, global_context)))
+        return true;
+
+    /// A `Backup` database pins the backups it was authorized for when it is created, and a definition backed up
+    /// before the pin existed has none, so the database restored from it has a pin the backed-up one lacks. Only this
+    /// difference is ignored. A pinned definition does not match an existing database without a pin, which can read
+    /// other backups.
+    auto restored = boost::static_pointer_cast<ASTCreateQuery>(restored_database_create_query.clone());
+    auto from_backup = boost::static_pointer_cast<ASTCreateQuery>(create_query_from_backup.clone());
+    const bool restored_had_pin = DatabaseBackup::tryRemovePinnedBackupChain(*restored);
+    const bool from_backup_had_pin = DatabaseBackup::tryRemovePinnedBackupChain(*from_backup);
+    if (!restored_had_pin || from_backup_had_pin)
+        return false;
+    return compareRestoredTableDef(*restored, *from_backup, global_context);
 }
 
 bool isInnerTable(const QualifiedTableName & table_name)
@@ -423,6 +456,30 @@ bool isCreatedOnBackupMetadataOnlyStoragePolicy(const ASTCreateQuery & create_qu
 
     auto policy = context->tryGetStoragePolicy(policy_name->safeGet<String>());
     return policy && policy->isBackupMetadataOnly();
+}
+
+void openBaseBackups(const IBackup & backup)
+{
+    UnorderedSetWithMemoryTracking<UUID> opened{backup.getUUID()};
+    for (auto base_backup = backup.getBaseBackup(); base_backup; base_backup = base_backup->getBaseBackup())
+    {
+        if (!opened.insert(base_backup->getUUID()).second)
+            throw Exception(ErrorCodes::BACKUP_DAMAGED, "Backup {}: Its base backups form a cycle", backup.getNameForLogging());
+    }
+}
+
+static constexpr size_t check_memory_limit_interval = 1000;
+
+void checkMemoryLimitPeriodically(size_t num_files)
+{
+    if (num_files % check_memory_limit_interval == 0)
+        CurrentMemoryTracker::check();
+}
+
+void checkMemoryLimitPeriodically(size_t num_files_before, size_t num_files_after)
+{
+    if (num_files_before / check_memory_limit_interval != num_files_after / check_memory_limit_interval)
+        CurrentMemoryTracker::check();
 }
 
 }

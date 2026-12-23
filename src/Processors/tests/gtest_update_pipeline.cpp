@@ -25,7 +25,7 @@ namespace
 
 SharedHeader makeHeader()
 {
-    return std::make_shared<Block>(Block{ColumnWithTypeAndName(ColumnUInt8::create(), std::make_shared<DataTypeUInt8>(), "x")});
+    return std::make_shared<Block>(Block{ColumnWithTypeAndName(ColumnUInt8::create(), DB::make_intrusive<DataTypeUInt8>(), "x")});
 }
 
 /// Emits one UInt8 row, then finishes.
@@ -147,7 +147,7 @@ class FinishingSource final : public IProcessor
 {
 public:
     FinishingSource(SharedHeader header_, size_t fan_out)
-        : IProcessor({}, OutputPorts(fan_out, header_))
+        : IProcessor({}, OutputPorts(fan_out, std::move(header_)))
     {
     }
 

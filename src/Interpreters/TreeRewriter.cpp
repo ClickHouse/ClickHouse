@@ -422,9 +422,9 @@ void removeUnneededColumnsFromSelectClause(ASTSelectQuery * select_query, const 
         {
             NameToNameSetMap expressions;
 
-            auto interpolate_visitor = [](const ASTPtr ast, NameSet & columns) -> void
+            auto interpolate_visitor = [](const ASTPtr & ast, NameSet & columns) -> void
             {
-                auto interpolate_visitor_impl = [](const ASTPtr node, NameSet & cols, auto self) -> void
+                auto interpolate_visitor_impl = [](const ASTPtr & node, NameSet & cols, auto self) -> void
                 {
                     if (const auto * ident = node->as<ASTIdentifier>())
                         cols.insert(ident->name());
@@ -764,7 +764,7 @@ void collectJoinedColumns(TableJoin & analyzed_join, ASTTableJoin & table_join,
             chassert(analyzed_join.getClauses().size() == 1);
         }
 
-        auto check_keys_empty = [] (auto e) { return e.key_names_left.empty(); };
+        auto check_keys_empty = [] (const auto & e) { return e.key_names_left.empty(); };
         bool any_keys_empty = std::any_of(analyzed_join.getClauses().begin(), analyzed_join.getClauses().end(), check_keys_empty);
 
         if (any_keys_empty)
@@ -915,48 +915,10 @@ ASTs getAggregates(ASTPtr & query, const ASTSelectQuery & select_query)
         if (node.arguments)
         {
             for (auto & arg : node.arguments->children)
-            {
                 assertNoAggregates(arg, "inside another aggregate function");
-                // We also can't have window functions inside aggregate functions,
-                // because the window functions are calculated later.
-                assertNoWindows(arg, "inside an aggregate function");
-            }
         }
     }
     return data.aggregates;
-}
-
-ASTs getWindowFunctions(ASTPtr & query, const ASTSelectQuery & select_query)
-{
-    /// There can not be window functions inside the WHERE, PREWHERE and HAVING
-    if (select_query.having())
-        assertNoWindows(select_query.having(), "in HAVING");
-    if (select_query.where())
-        assertNoWindows(select_query.where(), "in WHERE");
-    if (select_query.prewhere())
-        assertNoWindows(select_query.prewhere(), "in PREWHERE");
-    if (select_query.window())
-        assertNoWindows(select_query.window(), "in WINDOW");
-
-    GetAggregatesVisitor::Data data;
-    GetAggregatesVisitor(data).visit(query);
-
-    /// Window functions cannot be inside aggregates or other window functions.
-    /// Aggregate functions can be inside window functions because they are
-    /// calculated earlier.
-    for (const ASTPtr & ast : data.window_functions)
-    {
-        const ASTFunction & node = typeid_cast<const ASTFunction &>(*ast);
-
-        if (node.arguments)
-            for (auto & arg : node.arguments->children)
-                assertNoWindows(arg, "inside another window function");
-
-        if (node.window_definition)
-            assertNoWindows(node.window_definition, "inside window definition");
-    }
-
-    return data.window_functions;
 }
 
 class MarkTupleLiteralsAsLegacyData
@@ -1558,8 +1520,6 @@ TreeRewriterResultPtr TreeRewriter::analyzeSelect(
         collectJoinedColumns(*result.analyzed_join, *table_join_ast, tables_with_columns, result.aliases, getContext());
 
     result.aggregates = getAggregates(query, *select_query);
-    result.window_function_asts = getWindowFunctions(query, *select_query);
-    result.expressions_with_window_function = getExpressionsWithWindowFunctions(query);
 
     result.collectUsedColumns(query, true);
 
@@ -1596,8 +1556,6 @@ TreeRewriterResultPtr TreeRewriter::analyzeSelect(
                 TreeOptimizer::optimizeGroupByFunctionKeys(select_query);
 
             result.aggregates = getAggregates(query, *select_query);
-            result.window_function_asts = getWindowFunctions(query, *select_query);
-            result.expressions_with_window_function = getExpressionsWithWindowFunctions(query);
             result.collectUsedColumns(query, true);
         }
     }

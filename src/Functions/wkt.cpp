@@ -1,5 +1,6 @@
 #include <DataTypes/DataTypeString.h>
 #include <Functions/FunctionFactory.h>
+#include <Functions/FunctionGeometryDomainChecked.h>
 #include <Functions/geometryConverters.h>
 #include <Functions/geometryFormatting.h>
 #include <Columns/ColumnString.h>
@@ -13,7 +14,7 @@ namespace DB
 namespace
 {
 
-class FunctionWKT final : public IFunction
+class FunctionWKT final : public FunctionGeometryDomainChecked
 {
 public:
     static inline const char * name = "wkt";
@@ -40,9 +41,19 @@ public:
         return "(Any) -> String";
     }
 
+    /// The `ColumnsWithTypeAndName` overload lives in the base: it forwards to the check below.
+    using FunctionGeometryDomainChecked::getReturnTypeImpl;
+
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
+    {
+        /// A non-geometry argument is refused during analysis, not only once a row reaches `executeImpl`.
+        checkGeometryArgumentIsGeometry(arguments[0]);
+        return make_intrusive<DataTypeString>();
+    }
+
     [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
-        return std::make_shared<DataTypeString>();
+        return make_intrusive<DataTypeString>();
     }
 
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }

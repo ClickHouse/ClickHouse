@@ -6,13 +6,13 @@
 #include <Common/typeid_cast.h>
 
 #include <cmath>
+#include <optional>
 
 namespace DB
 {
 
 namespace ErrorCodes
 {
-    extern const int BAD_ARGUMENTS;
     extern const int ILLEGAL_TYPE_OF_ARGUMENT;
     extern const int LOGICAL_ERROR;
 }
@@ -49,23 +49,40 @@ GeometryKind getGeometryKind(const DataTypePtr & type)
     if (factory.get("MultiPolygon")->equals(*type))
         return GeometryKind::MultiPolygon;
 
-    throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown geometry type {}", type->getName());
+    throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Unknown geometry type {}", type->getName());
 }
 
-void checkGeometryArgumentsAreAreal(GeometryKind left, GeometryKind right, const String & function_name)
+void checkGeometryArgumentIsGeometry(const DataTypePtr & type)
 {
-    for (const auto & [kind, name] : {std::pair{GeometryKind::Point, "Point"}, std::pair{GeometryKind::LineString, "LineString"},
+    getGeometryKind(type);
+}
+
+void checkGeometryArgumentIsAreal(GeometryKind kind, const String & function_name)
+{
+    for (const auto & [rejected, name] : {std::pair{GeometryKind::Point, "Point"}, std::pair{GeometryKind::LineString, "LineString"},
              std::pair{GeometryKind::MultiLineString, "MultiLineString"}, std::pair{GeometryKind::MultiPoint, "MultiPoint"}})
     {
-        if (left == kind || right == kind)
+        if (kind == rejected)
             throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Any argument of function {} must not be {}", function_name, name);
     }
 }
 
+void checkGeometryArgumentsAreAreal(GeometryKind left, GeometryKind right, const String & function_name)
+{
+    checkGeometryArgumentIsAreal(left, function_name);
+    checkGeometryArgumentIsAreal(right, function_name);
+}
+
+void checkGeometryArgumentIsNotPoint(GeometryKind kind, const String & function_name)
+{
+    if (kind == GeometryKind::Point)
+        throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Any argument of function {} must not be Point", function_name);
+}
+
 void checkGeometryArgumentsAreNotPoints(GeometryKind left, GeometryKind right, const String & function_name)
 {
-    if (left == GeometryKind::Point || right == GeometryKind::Point)
-        throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Any argument of function {} must not be Point", function_name);
+    checkGeometryArgumentIsNotPoint(left, function_name);
+    checkGeometryArgumentIsNotPoint(right, function_name);
 }
 
 namespace
@@ -122,7 +139,7 @@ template <typename Sequence>
 VectorWithMemoryTracking<Sequence> convertSequences(const ColumnPtr & col)
 {
     const auto & array = typeid_cast<const ColumnArray &>(*col);
-    const IColumn::Offsets & offsets = array.getOffsets();
+    IColumn::OffsetsView offsets = array.getOffsets();
     PointsOfColumn points(array.getData());
 
     VectorWithMemoryTracking<Sequence> answer(offsets.size());
@@ -201,7 +218,7 @@ VectorWithMemoryTracking<Geo::Ring> ColumnToRingsConverter::convert(ColumnPtr co
 VectorWithMemoryTracking<Geo::MultiLineString> ColumnToMultiLineStringsConverter::convert(ColumnPtr col)
 {
     const auto & array = typeid_cast<const ColumnArray &>(*col);
-    const IColumn::Offsets & offsets = array.getOffsets();
+    IColumn::OffsetsView offsets = array.getOffsets();
     auto all_linestrings = ColumnToLineStringsConverter::convert(array.getDataPtr());
 
     VectorWithMemoryTracking<Geo::MultiLineString> answer(offsets.size());
@@ -219,7 +236,7 @@ VectorWithMemoryTracking<Geo::MultiLineString> ColumnToMultiLineStringsConverter
 VectorWithMemoryTracking<Geo::Polygon> ColumnToPolygonsConverter::convert(ColumnPtr col)
 {
     const auto & array = typeid_cast<const ColumnArray &>(*col);
-    const IColumn::Offsets & offsets = array.getOffsets();
+    IColumn::OffsetsView offsets = array.getOffsets();
     auto all_rings = ColumnToRingsConverter::convert(array.getDataPtr());
 
     VectorWithMemoryTracking<Geo::Polygon> answer(offsets.size());
@@ -242,7 +259,7 @@ VectorWithMemoryTracking<Geo::Polygon> ColumnToPolygonsConverter::convert(Column
 VectorWithMemoryTracking<Geo::MultiPolygon> ColumnToMultiPolygonsConverter::convert(ColumnPtr col)
 {
     const auto & array = typeid_cast<const ColumnArray &>(*col);
-    const IColumn::Offsets & offsets = array.getOffsets();
+    IColumn::OffsetsView offsets = array.getOffsets();
     auto all_polygons = ColumnToPolygonsConverter::convert(array.getDataPtr());
 
     VectorWithMemoryTracking<Geo::MultiPolygon> answer(offsets.size());
@@ -294,10 +311,10 @@ ColumnGeometries::ColumnGeometries(const ColumnPtr & column, GeometryKind kind_,
     }
 
     const IColumn * points_column = data;
-    auto descend = [&](const IColumn::Offsets *& offsets)
+    auto descend = [&](std::optional<IColumn::OffsetsView> & offsets)
     {
         const auto & array = typeid_cast<const ColumnArray &>(*points_column);
-        offsets = &array.getOffsets();
+        offsets = array.getOffsets();
         points_column = &array.getData();
     };
 
