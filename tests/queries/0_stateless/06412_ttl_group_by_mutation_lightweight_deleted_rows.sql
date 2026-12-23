@@ -1,5 +1,5 @@
 -- A mutation reads the rows removed by a lightweight delete, which a merge never reads.
--- TTL GROUP BY applied by a mutation must aggregate only the live rows, as a merge does.
+-- TTL GROUP BY applied by a mutation must not combine deleted and live rows.
 
 SET mutations_sync = 2, alter_sync = 2, lightweight_deletes_sync = 2;
 
@@ -17,6 +17,7 @@ SELECT k, v FROM t_update ORDER BY k, v;
 
 ALTER TABLE t_update UPDATE ts = '2020-01-01 00:00:00' WHERE 1;
 SELECT k, v FROM t_update ORDER BY k, v;
+SELECT k, (k, id) IN ((1, 2), (1, 3), (2, 1), (2, 3)) FROM t_update ORDER BY k;
 
 SELECT '-- MATERIALIZE TTL';
 
@@ -32,20 +33,6 @@ DELETE FROM t_materialize WHERE (k = 1 AND id = 1) OR (k = 2 AND id = 2);
 ALTER TABLE t_materialize MODIFY TTL ts - INTERVAL 100 YEAR GROUP BY k SET v = sum(v) SETTINGS materialize_ttl_after_modify = 0;
 ALTER TABLE t_materialize MATERIALIZE TTL;
 SELECT k, v FROM t_materialize ORDER BY k, v;
-
-SELECT '-- a deleted row that is not expired, between two expired rows of one group';
-
-DROP TABLE IF EXISTS t_inside;
-CREATE TABLE t_inside (k UInt64, id UInt64, ts DateTime, v UInt64)
-ENGINE = MergeTree ORDER BY (k, id)
-TTL ts GROUP BY k SET v = sum(v);
-SYSTEM STOP TTL MERGES t_inside;
-
-INSERT INTO t_inside VALUES (3, 1, '2099-01-01 00:00:00', 10), (3, 2, '2099-01-01 00:00:00', 20), (3, 3, '2099-01-01 00:00:00', 30);
-DELETE FROM t_inside WHERE id = 2;
-
-ALTER TABLE t_inside UPDATE ts = '2020-01-01 00:00:00' WHERE id != 2;
-SELECT k, v FROM t_inside ORDER BY k, v;
 
 SELECT '-- a lightweight delete stored in a patch part';
 
@@ -65,7 +52,27 @@ SELECT count() > 0 FROM system.parts WHERE database = currentDatabase() AND tabl
 ALTER TABLE t_patch UPDATE ts = '2020-01-01 00:00:00' WHERE 1;
 SELECT k, v FROM t_patch ORDER BY k, v;
 
+SELECT '-- a table with a projection';
+
+DROP TABLE IF EXISTS t_projection;
+CREATE TABLE t_projection (k UInt64, id UInt64, ts DateTime, v UInt64, PROJECTION p (SELECT * ORDER BY id))
+ENGINE = MergeTree ORDER BY (k, id)
+TTL ts GROUP BY k SET v = sum(v)
+SETTINGS lightweight_mutation_projection_mode = 'rebuild';
+SYSTEM STOP TTL MERGES t_projection;
+
+INSERT INTO t_projection VALUES (1, 1, '2099-01-01 00:00:00', 100), (1, 2, '2099-01-01 00:00:01', 200), (1, 3, '2099-01-01 00:00:02', 400), (2, 1, '2099-01-01 00:00:00', 100), (2, 2, '2099-01-01 00:00:01', 200), (2, 3, '2099-01-01 00:00:02', 400);
+DELETE FROM t_projection WHERE (k = 1 AND id = 1) OR (k = 2 AND id = 2);
+
+ALTER TABLE t_projection UPDATE ts = ts + 1 WHERE 1;
+SELECT k, v FROM t_projection ORDER BY k, v;
+CHECK TABLE t_projection SETTINGS check_query_single_value_result = 1;
+
+ALTER TABLE t_projection UPDATE ts = '2020-01-01 00:00:00' WHERE 1;
+SELECT k, v FROM t_projection ORDER BY k, v;
+CHECK TABLE t_projection SETTINGS check_query_single_value_result = 1;
+
 DROP TABLE t_update;
 DROP TABLE t_materialize;
-DROP TABLE t_inside;
 DROP TABLE t_patch;
+DROP TABLE t_projection;

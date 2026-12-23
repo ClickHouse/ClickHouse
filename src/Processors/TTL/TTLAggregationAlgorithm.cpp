@@ -15,6 +15,7 @@
 #include <Core/Settings.h>
 
 #include <Storages/MergeTree/MergeTreeSettings.h>
+#include <Storages/MergeTree/MergeTreeVirtualColumns.h>
 
 namespace DB
 {
@@ -78,7 +79,8 @@ TTLDescription addImplicitlyAggregatedColumns(TTLDescription description, const 
 {
     for (const auto & column : header)
     {
-        if (isCoveredByGroupByOrSet(description, column.name))
+        /// `_row_exists` is an aggregation key instead, see the constructor.
+        if (column.name == RowExistsColumn::name || isCoveredByGroupByOrSet(description, column.name))
             continue;
 
         auto [aggregate, set_part] = prepareAnyAggregate(column, context);
@@ -170,9 +172,13 @@ TTLAggregationAlgorithm::TTLAggregationAlgorithm(
 
     current_key_value.resize(description.group_by_keys.size());
 
-    const auto & keys = description.group_by_keys;
+    /// A mutation reads the rows removed by a lightweight delete, so the deleted and the live rows of a key are aggregated
+    /// apart. A group still ends where `description.group_by_keys` change.
+    Names keys = description.group_by_keys;
+    if (header.has(RowExistsColumn::name))
+        keys.push_back(RowExistsColumn::name);
 
-    key_columns.resize(description.group_by_keys.size());
+    key_columns.resize(keys.size());
     AggregateDescriptions aggregates = description.aggregate_descriptions;
 
     columns_for_aggregator.resize(description.aggregate_descriptions.size());
@@ -410,6 +416,7 @@ void TTLAggregationAlgorithm::finalizeAggregates(MutableColumns & result_columns
         auto aggregated_res = aggregator->convertToChunks(aggregation_result, true);
         auto res_header = aggregator->getParams().getHeader(aggregator_header, true);
 
+        Blocks aggregated_blocks;
         for (auto & agg_chunk : aggregated_res)
         {
             auto agg_block = res_header.cloneWithColumns(agg_chunk.chunk.detachColumns());
@@ -447,6 +454,8 @@ void TTLAggregationAlgorithm::finalizeAggregates(MutableColumns & result_columns
             for (const auto & name : description.group_by_keys)
                 if (!aggregated_rows.has(name))
                     aggregated_rows.insert({agg_block.getByName(name).column, header.getByName(name).type, name});
+            if (header.has(RowExistsColumn::name))
+                aggregated_rows.insert({agg_block.getByName(RowExistsColumn::name).column, header.getByName(RowExistsColumn::name).type, RowExistsColumn::name});
 
             if (!nested_array_columns.empty())
             {
@@ -456,8 +465,30 @@ void TTLAggregationAlgorithm::finalizeAggregates(MutableColumns & result_columns
                 Nested::validateArraySizes(nested_arrays);
             }
 
-            for (const auto & column : aggregated_rows)
-                result_columns[header.getPositionByName(column.name)]->insertRangeFrom(*column.column, 0, agg_block.rows());
+            aggregated_blocks.push_back(std::move(aggregated_rows));
+        }
+
+        /// One call aggregates one group, so it has at most a live and a deleted row. The live row is emitted first:
+        /// `restoreSortOrder` may then replace the sorting key columns of the deleted row, never of the live one.
+        for (const bool deleted : {false, true})
+        {
+            for (const auto & aggregated_rows : aggregated_blocks)
+            {
+                ColumnPtr row_exists;
+                if (aggregated_rows.has(RowExistsColumn::name))
+                    row_exists = aggregated_rows.getByName(RowExistsColumn::name).column;
+                if (deleted && !row_exists)
+                    continue;
+
+                for (size_t row = 0; row < aggregated_rows.rows(); ++row)
+                {
+                    if (row_exists && row_exists->getBool(row) == deleted)
+                        continue;
+
+                    for (const auto & column : aggregated_rows)
+                        result_columns[header.getPositionByName(column.name)]->insertFrom(*column.column, row);
+                }
+            }
         }
     }
 
