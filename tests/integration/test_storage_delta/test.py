@@ -3121,7 +3121,7 @@ def test_delta_kernel_internal_pruning(started_cluster):
     )
     assert 3 == int(
         instance.query(
-            f"SELECT count() FROM system.text_log WHERE query_id = '{query_id}' and message ILIKE '%Scanned file: b=test2%'"
+            f"SELECT count() FROM system.text_log WHERE query_id = '{query_id}' and message ILIKE '%Scanned file: {TABLE_NAME}/b=test2%'"
         )
     )
 
@@ -3142,7 +3142,7 @@ def test_delta_kernel_internal_pruning(started_cluster):
     )
     assert 1 == int(
         instance.query(
-            f"SELECT count() FROM system.text_log WHERE query_id = '{query_id}' and message ILIKE '%Scanned file: b=test2%'"
+            f"SELECT count() FROM system.text_log WHERE query_id = '{query_id}' and message ILIKE '%Scanned file: {TABLE_NAME}/b=test2%'"
         )
     )
 
@@ -3164,7 +3164,7 @@ def test_delta_kernel_internal_pruning(started_cluster):
     )
     assert 2 == int(
         instance.query(
-            f"SELECT count() FROM system.text_log WHERE query_id = '{query_id}' and message ILIKE '%Scanned file: b=test2%'"
+            f"SELECT count() FROM system.text_log WHERE query_id = '{query_id}' and message ILIKE '%Scanned file: {TABLE_NAME}/b=test2%'"
         )
     )
 
@@ -3186,7 +3186,7 @@ def test_delta_kernel_internal_pruning(started_cluster):
     )
     assert 1 == int(
         instance.query(
-            f"SELECT count() FROM system.text_log WHERE query_id = '{query_id}' and message ILIKE '%Scanned file: b=test2%'"
+            f"SELECT count() FROM system.text_log WHERE query_id = '{query_id}' and message ILIKE '%Scanned file: {TABLE_NAME}/b=test2%'"
         )
     )
 
@@ -3208,7 +3208,7 @@ def test_delta_kernel_internal_pruning(started_cluster):
     )
     assert 2 == int(
         instance.query(
-            f"SELECT count() FROM system.text_log WHERE query_id = '{query_id}' and message ILIKE '%Scanned file: b=test2%'"
+            f"SELECT count() FROM system.text_log WHERE query_id = '{query_id}' and message ILIKE '%Scanned file: {TABLE_NAME}/b=test2%'"
         )
     )
 
@@ -3230,7 +3230,7 @@ def test_delta_kernel_internal_pruning(started_cluster):
     )
     assert 3 == int(
         instance.query(
-            f"SELECT count() FROM system.text_log WHERE query_id = '{query_id}' and message ILIKE '%Scanned file: b=test2%'"
+            f"SELECT count() FROM system.text_log WHERE query_id = '{query_id}' and message ILIKE '%Scanned file: {TABLE_NAME}/b=test2%'"
         )
     )
 
@@ -3252,7 +3252,7 @@ def test_delta_kernel_internal_pruning(started_cluster):
     )
     assert 2 == int(
         instance.query(
-            f"SELECT count() FROM system.text_log WHERE query_id = '{query_id}' and message ILIKE '%Scanned file: b=test2%'"
+            f"SELECT count() FROM system.text_log WHERE query_id = '{query_id}' and message ILIKE '%Scanned file: {TABLE_NAME}/b=test2%'"
         )
     )
 
@@ -3274,7 +3274,7 @@ def test_delta_kernel_internal_pruning(started_cluster):
     )
     assert 1 == int(
         instance.query(
-            f"SELECT count() FROM system.text_log WHERE query_id = '{query_id}' and message ILIKE '%Scanned file: b=test2%'"
+            f"SELECT count() FROM system.text_log WHERE query_id = '{query_id}' and message ILIKE '%Scanned file: {TABLE_NAME}/b=test2%'"
         )
     )
 
@@ -3296,7 +3296,7 @@ def test_delta_kernel_internal_pruning(started_cluster):
     )
     assert 1 == int(
         instance.query(
-            f"SELECT count() FROM system.text_log WHERE query_id = '{query_id}' and message ILIKE '%Scanned file: b=test2%'"
+            f"SELECT count() FROM system.text_log WHERE query_id = '{query_id}' and message ILIKE '%Scanned file: {TABLE_NAME}/b=test2%'"
         )
     )
 
@@ -3318,7 +3318,7 @@ def test_delta_kernel_internal_pruning(started_cluster):
     )
     assert 2 == int(
         instance.query(
-            f"SELECT count() FROM system.text_log WHERE query_id = '{query_id}' and message ILIKE '%Scanned file: b=test2%'"
+            f"SELECT count() FROM system.text_log WHERE query_id = '{query_id}' and message ILIKE '%Scanned file: {TABLE_NAME}/b=test2%'"
         )
     )
 
@@ -3340,7 +3340,7 @@ def test_delta_kernel_internal_pruning(started_cluster):
     )
     assert 2 == int(
         instance.query(
-            f"SELECT count() FROM system.text_log WHERE query_id = '{query_id}' and message ILIKE '%Scanned file: b=test2%'"
+            f"SELECT count() FROM system.text_log WHERE query_id = '{query_id}' and message ILIKE '%Scanned file: {TABLE_NAME}/b=test2%'"
         )
     )
 
