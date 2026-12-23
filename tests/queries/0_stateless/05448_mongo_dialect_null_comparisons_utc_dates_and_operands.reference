@@ -20,7 +20,7 @@
 {"x":4}
 -- constants assigned through a subdocument, a wrapper or a nested array
 (CANNOT_CONVERT_TYPE)
-(DECIMAL_OVERFLOW)
+(CANNOT_CONVERT_TYPE)
 (CANNOT_CONVERT_TYPE)
 1	7	[[1]]
 2	3	[[3,4]]
