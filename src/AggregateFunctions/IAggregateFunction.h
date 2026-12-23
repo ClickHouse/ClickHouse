@@ -726,8 +726,9 @@ public:
         size_t length,
         Arena * arena) const override
     {
+        const auto & derived = static_cast<const Derived &>(*this);
         for (size_t i = 0; i < length; ++i)
-            static_cast<const Derived *>(this)->add(place, columns, 0, arena);
+            derived.add(place, columns, 0, arena);
     }
 
     void addBatch( /// NOLINT
@@ -739,20 +740,21 @@ public:
         Arena * arena,
         ssize_t if_argument_pos = -1) const override
     {
+        const auto & derived = static_cast<const Derived &>(*this);
         if (if_argument_pos >= 0)
         {
             const auto & flags = assert_cast<const ColumnUInt8 &>(*columns[if_argument_pos]).getData();
             for (size_t i = row_begin; i < row_end; ++i)
             {
                 if (flags[i] && places[i])
-                    static_cast<const Derived *>(this)->add(places[i] + place_offset, columns, i, arena);
+                    derived.add(places[i] + place_offset, columns, i, arena);
             }
         }
         else
         {
             for (size_t i = row_begin; i < row_end; ++i)
                 if (places[i])
-                    static_cast<const Derived *>(this)->add(places[i] + place_offset, columns, i, arena);
+                    derived.add(places[i] + place_offset, columns, i, arena);
         }
     }
 
@@ -765,13 +767,14 @@ public:
         Arena * arena,
         ssize_t if_argument_pos = -1) const override
     {
+        const auto & derived = static_cast<const Derived &>(*this);
         if (if_argument_pos >= 0)
         {
             const auto & flags = assert_cast<const ColumnUInt8 &>(*columns[if_argument_pos]).getData();
             for (size_t i = row_begin; i < row_end; ++i)
             {
                 if (flags[i])
-                    static_cast<const Derived *>(this)->add(places[i] + place_offset, columns, i, arena);
+                    derived.add(places[i] + place_offset, columns, i, arena);
             }
         }
         else
@@ -780,7 +783,7 @@ public:
             /// the inliner does not consider the call hot, and `add` of a medium size (`groupArraySorted`, `entropy`)
             /// is not inlined, which makes such functions up to two times slower.
             for (size_t i = row_begin; likely(i < row_end); ++i)
-                static_cast<const Derived *>(this)->add(places[i] + place_offset, columns, i, arena);
+                derived.add(places[i] + place_offset, columns, i, arena);
         }
     }
 
@@ -811,16 +814,17 @@ public:
         std::optional<size_t> version,
         Arena * arena) const final
     {
+        const auto & derived = static_cast<const Derived &>(*this);
         for (size_t i = 0; i < limit; ++i)
         {
             if (buf.eof())
                 break;
 
-            static_cast<const Derived *>(this)->create(place);
+            derived.create(place);
 
             try
             {
-                static_cast<const Derived *>(this)->deserialize(place, buf, version, arena);
+                derived.deserialize(place, buf, version, arena);
 
                 /// Appending the pointer allocates, so it can throw as well, and then the state
                 /// would be neither destroyed here nor owned by the column.
@@ -828,7 +832,7 @@ public:
             }
             catch (...)
             {
-                static_cast<const Derived *>(this)->destroy(place);
+                derived.destroy(place);
                 throw;
             }
 
@@ -844,13 +848,14 @@ public:
         const IColumn ** columns,
         Arena * arena) const override
     {
+        const auto & derived = static_cast<const Derived &>(*this);
         const auto & column_sparse = assert_cast<const ColumnSparse &>(*columns[0]);
         const auto * values = &column_sparse.getValuesColumn();
         auto offset_it = column_sparse.getIterator(row_begin);
 
         for (size_t i = row_begin; i < row_end; ++i, ++offset_it)
             if (places[offset_it.getCurrentRow()])
-                static_cast<const Derived *>(this)->add(places[offset_it.getCurrentRow()] + place_offset,
+                derived.add(places[offset_it.getCurrentRow()] + place_offset,
                                                         &values, offset_it.getValueIndex(), arena);
     }
 
@@ -864,6 +869,7 @@ public:
         std::atomic<bool> & is_cancelled,
         Arena * arena) const override
     {
+        const auto & derived = static_cast<const Derived &>(*this);
         for (size_t i = row_begin; i < row_end; ++i)
         {
             if (places[i])
@@ -874,15 +880,16 @@ public:
                 chassert(!this->isSelfMerge(places[i] + place_offset, rhs[i]),
                          "IAggregateFunction::mergeBatch called with the same source and destination state");
                 if constexpr (Derived::parallelizeMergeWithKey())
-                    static_cast<const Derived *>(this)->mergeImpl(places[i] + place_offset, rhs[i], thread_pool, is_cancelled, arena);
+                    derived.mergeImpl(places[i] + place_offset, rhs[i], thread_pool, is_cancelled, arena);
                 else
-                    static_cast<const Derived *>(this)->mergeImpl(places[i] + place_offset, rhs[i], arena);
+                    derived.mergeImpl(places[i] + place_offset, rhs[i], arena);
             }
         }
     }
 
     void mergeAndDestroyBatch(AggregateDataPtr * dst_places, AggregateDataPtr * rhs_places, size_t size, size_t offset, ThreadPool & thread_pool, std::atomic<bool> & is_cancelled, Arena * arena) const override
     {
+        const auto & derived = static_cast<const Derived &>(*this);
         size_t i = 0;
         try
         {
@@ -894,11 +901,11 @@ public:
                 chassert(!this->isSelfMerge(dst_places[i] + offset, rhs_places[i] + offset),
                          "IAggregateFunction::mergeAndDestroyBatch called with the same source and destination state");
                 if constexpr (Derived::parallelizeMergeWithKey())
-                    static_cast<const Derived *>(this)->mergeImpl(dst_places[i] + offset, rhs_places[i] + offset, thread_pool, is_cancelled, arena);
+                    derived.mergeImpl(dst_places[i] + offset, rhs_places[i] + offset, thread_pool, is_cancelled, arena);
                 else
-                    static_cast<const Derived *>(this)->mergeImpl(dst_places[i] + offset, rhs_places[i] + offset, arena);
+                    derived.mergeImpl(dst_places[i] + offset, rhs_places[i] + offset, arena);
 
-                static_cast<const Derived *>(this)->destroy(rhs_places[i] + offset);
+                derived.destroy(rhs_places[i] + offset);
             }
         }
         catch (...)
@@ -917,6 +924,7 @@ public:
         Arena * arena,
         ssize_t if_argument_pos = -1) const override
     {
+        const auto & derived = static_cast<const Derived &>(*this);
         if (if_argument_pos >= 0)
         {
             alignas(32) const auto & flags = assert_cast<const ColumnUInt8 &>(*columns[if_argument_pos]).getData();
@@ -924,13 +932,13 @@ public:
             for (size_t i = row_begin; i < row_end; ++i)
             {
                 if (flags[i])
-                    static_cast<const Derived *>(this)->add(place, columns, i, arena);
+                    derived.add(place, columns, i, arena);
             }
         }
         else
         {
             for (size_t i = row_begin; i < row_end; ++i)
-                static_cast<const Derived *>(this)->add(place, columns, i, arena);
+                derived.add(place, columns, i, arena);
         }
     }
 
@@ -943,18 +951,19 @@ public:
         Arena * arena,
         ssize_t if_argument_pos = -1) const override
     {
+        const auto & derived = static_cast<const Derived &>(*this);
         if (if_argument_pos >= 0)
         {
             const auto & flags = assert_cast<const ColumnUInt8 &>(*columns[if_argument_pos]).getData();
             for (size_t i = row_begin; i < row_end; ++i)
                 if (!null_map[i] && flags[i])
-                    static_cast<const Derived *>(this)->add(place, columns, i, arena);
+                    derived.add(place, columns, i, arena);
         }
         else
         {
             for (size_t i = row_begin; i < row_end; ++i)
                 if (!null_map[i])
-                    static_cast<const Derived *>(this)->add(place, columns, i, arena);
+                    derived.add(place, columns, i, arena);
         }
     }
 
@@ -968,13 +977,14 @@ public:
         Arena * arena)
         const override
     {
+        const auto & derived = static_cast<const Derived &>(*this);
         size_t current_offset = offsets[static_cast<ssize_t>(row_begin) - 1];
         for (size_t i = row_begin; i < row_end; ++i)
         {
             size_t next_offset = offsets[i];
             for (size_t j = current_offset; j < next_offset; ++j)
                 if (places[i])
-                    static_cast<const Derived *>(this)->add(places[i] + place_offset, columns, j, arena);
+                    derived.add(places[i] + place_offset, columns, j, arena);
             current_offset = next_offset;
         }
     }
@@ -987,8 +997,9 @@ public:
         const IColumn ** columns,
         Arena * arena) const override
     {
+        const auto & derived = static_cast<const Derived &>(*this);
         for (size_t i = row_begin; i < row_end; ++i, place += place_stride)
-            static_cast<const Derived *>(this)->add(place, columns, i, arena);
+            derived.add(place, columns, i, arena);
     }
 
     void addBatchConsecutivePlacesNotNull(
@@ -1000,25 +1011,27 @@ public:
         const UInt8 * null_map,
         Arena * arena) const override
     {
+        const auto & derived = static_cast<const Derived &>(*this);
         for (size_t i = row_begin; i < row_end; ++i, place += place_stride)
             if (!null_map[i])
-                static_cast<const Derived *>(this)->add(place, columns, i, arena);
+                derived.add(place, columns, i, arena);
     }
 
     void insertMergeResultIntoBatch(const AggregateDataPtr * places, size_t size, IColumn & to, Arena * arena) const override
     {
+        const auto & derived = static_cast<const Derived &>(*this);
         if constexpr (std::is_same_v<decltype(&Derived::insertMergeResultInto), decltype(&IAggregateFunction::insertMergeResultInto)>)
         {
             if (!this->isState())
             {
                 for (size_t i = 0; i < size; ++i)
-                    static_cast<const Derived *>(this)->insertResultInto(places[i], to, arena);
+                    derived.insertResultInto(places[i], to, arena);
                 return;
             }
         }
 
         for (size_t i = 0; i < size; ++i)
-            static_cast<const Derived *>(this)->insertMergeResultInto(places[i], to, arena);
+            derived.insertMergeResultInto(places[i], to, arena);
     }
 
     void insertResultIntoBatchWithoutDestroying(
@@ -1029,8 +1042,9 @@ public:
         IColumn & to,
         Arena * arena) const override
     {
+        const auto & derived = static_cast<const Derived &>(*this);
         for (size_t i = row_begin; i < row_end; ++i)
-            static_cast<const Derived *>(this)->insertResultInto(places[i] + place_offset, to, arena);
+            derived.insertResultInto(places[i] + place_offset, to, arena);
     }
 
     void insertResultIntoBatch(
@@ -1041,22 +1055,23 @@ public:
         IColumn & to,
         Arena * arena) const override
     {
+        const auto & derived = static_cast<const Derived &>(*this);
         size_t batch_index = row_begin;
 
         try
         {
             for (; batch_index < row_end; ++batch_index)
             {
-                static_cast<const Derived *>(this)->insertResultInto(places[batch_index] + place_offset, to, arena);
+                derived.insertResultInto(places[batch_index] + place_offset, to, arena);
                 /// For State AggregateFunction ownership of aggregate place is passed to result column after insert,
                 /// so we need to destroy all states up to state of -State combinator.
-                static_cast<const Derived *>(this)->destroyUpToState(places[batch_index] + place_offset);
+                derived.destroyUpToState(places[batch_index] + place_offset);
             }
         }
         catch (...)
         {
             for (size_t destroy_index = batch_index; destroy_index < row_end; ++destroy_index)
-                static_cast<const Derived *>(this)->destroy(places[destroy_index] + place_offset);
+                derived.destroy(places[destroy_index] + place_offset);
 
             throw;
         }
@@ -1068,9 +1083,10 @@ public:
         AggregateDataPtr * places,
         size_t place_offset) const noexcept final
     {
+        const auto & derived = static_cast<const Derived &>(*this);
         for (size_t i = row_begin; i < row_end; ++i)
         {
-            static_cast<const Derived *>(this)->destroy(places[i] + place_offset);
+            derived.destroy(places[i] + place_offset);
         }
     }
 };
