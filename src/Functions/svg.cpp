@@ -51,8 +51,8 @@ public:
         return "(Any, [String]) -> String";
     }
 
-    /// Route the column path through the `DataTypes` override below: the base implementation answers
-    /// from the signature above and would skip the geometry-domain check.
+    /// Both overloads run the base implementation, which checks the call against the signature above,
+    /// and then add the geometry-domain check the signature cannot express.
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
         /// `svg` is variadic, so `checkNumberOfArguments` lets any arity through and the base
@@ -67,9 +67,11 @@ public:
 
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
     {
-        /// A non-geometry argument is refused during analysis, not only once a row reaches `executeImpl`.
+        /// Same as above: the signature check guards `arguments[0]` and validates the optional style.
+        auto return_type = IFunction::getReturnTypeImpl(arguments);
+
         checkGeometryArgumentIsGeometry(arguments[0]);
-        return make_intrusive<DataTypeString>();
+        return return_type;
     }
 
     [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
