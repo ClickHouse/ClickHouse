@@ -2064,28 +2064,32 @@ void AggregatingTransform::initGenerate()
             const bool bucket_merge = session && session->merge_by_buckets;
             auto prepared_data = params->aggregator.prepareVariantsToMerge(std::move(many_data->variants), session.get());
             auto prepared_data_ptr = std::make_shared<ManyAggregatedDataVariants>(std::move(prepared_data));
-            /// A merge of the tables takes at most one thread per table, and each producer filled one. The
-            /// adaptive bucket merge is not bound by the tables: its sources claim runs of buckets in turn,
-            /// and each takes its table and its arena per claim. Its work is the staged records, and a
-            /// single aggregating stream can stage nearly every row it reads, so it takes the merge threads
-            /// of the step, up to one per claim. The merge by cell index is not bound by the tables either: its
-            /// workers claim the partitions of the indexes one by one (see
-            /// `ConvertingAggregatedToChunksTransform::planPartitionMerge`), so it takes the merge threads of the
-            /// step, up to one per partition.
-            size_t merge_threads = many_data->num_producers;
+
+            /// The same workers read spilled tables and staged records. Once either spills, the external
+            /// merge limit bounds how many merge tables and read buffers they hold at once.
+            const size_t max_merge_threads = bucket_merge && session->spill_streams.hasSpilled()
+                ? std::min(max_threads, temporary_data_merge_threads)
+                : max_threads;
+
+            /// A table merge takes at most one worker per producer. Even one producer can stage nearly
+            /// every row, so the adaptive merge takes up to one worker per run of buckets. Each worker
+            /// has its own table and arena. A merge by cell index can use one worker per partition (see
+            /// `ConvertingAggregatedToChunksTransform::planPartitionMerge`).
+            size_t merge_tasks = many_data->num_producers;
             size_t buckets_per_claim = 1;
             if (bucket_merge)
             {
                 buckets_per_claim = params->aggregator.adaptiveMergeBucketsPerClaim(
                     *session,
                     params->final,
-                    std::min(max_threads, ADAPTIVE_AGGREGATION_NUM_BUCKETS),
+                    std::min(max_merge_threads, ADAPTIVE_AGGREGATION_NUM_BUCKETS),
                     /*collects_statistics=*/updater != nullptr);
-                merge_threads = ADAPTIVE_AGGREGATION_NUM_BUCKETS / buckets_per_claim;
+                merge_tasks = ADAPTIVE_AGGREGATION_NUM_BUCKETS / buckets_per_claim;
             }
             else if (!prepared_data_ptr->empty() && params->aggregator.mergesByCellIndex(*prepared_data_ptr))
-                merge_threads = prepared_data_ptr->front()->cellIndex().numPartitions();
-            merge_threads = std::min(max_threads, merge_threads);
+                merge_tasks = prepared_data_ptr->front()->cellIndex().numPartitions();
+            const size_t merge_threads = std::min(max_merge_threads, merge_tasks);
+
             /// The producers of the session estimated the merge work, also when none of them froze and the tables merge
             /// partition by partition.
             processors.emplace_back(std::make_shared<ConvertingAggregatedToChunksTransform>(
