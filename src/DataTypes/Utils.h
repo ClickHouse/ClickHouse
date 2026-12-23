@@ -2,6 +2,8 @@
 
 #include <DataTypes/IDataType.h>
 
+#include <optional>
+
 namespace DB
 {
 
@@ -60,5 +62,13 @@ bool conversionPreservesOrder(const IDataType & from, const IDataType & to);
   * only loses a match, e.g. the index analysis does not use the key. A true result for other values gives wrong results.
   */
 bool isSameValue(const IColumn & lhs, const IDataType & lhs_type, size_t n, const IColumn & rhs, const IDataType & rhs_type, size_t m);
+
+/** Like `isSameValue`, but empty if it is not known whether the values are the same, e.g. for `JSON`, an aggregate function state,
+  * or a value in the shared variant of `Dynamic`. False only if the values are known to be other values, e.g. `0.` and `-0.`,
+  * or the values of other types in `Dynamic`. The result does not depend on how the columns store the values, e.g. on the other
+  * variants of `Dynamic`. A caller for which a false result is an error, e.g. the analyzer when it finds the `GROUP BY` keys,
+  * can decide by `compareAt` when the result is empty.
+  */
+std::optional<bool> tryIsSameValue(const IColumn & lhs, const IDataType & lhs_type, size_t n, const IColumn & rhs, const IDataType & rhs_type, size_t m);
 
 }

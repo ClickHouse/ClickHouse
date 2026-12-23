@@ -479,26 +479,26 @@ std::optional<bool> isSameFloat(const IColumn & lhs, const IDataType & lhs_type,
 
 }
 
-bool isSameValue(const IColumn & lhs, const IDataType & lhs_type, size_t n, const IColumn & rhs, const IDataType & rhs_type, size_t m)
+std::optional<bool> tryIsSameValue(const IColumn & lhs, const IDataType & lhs_type, size_t n, const IColumn & rhs, const IDataType & rhs_type, size_t m)
 {
     /// The wrappers of the columns. A constant has the value in row 0 of its data.
     if (const auto * column_const = typeid_cast<const ColumnConst *>(&lhs))
-        return isSameValue(column_const->getDataColumn(), lhs_type, 0, rhs, rhs_type, m);
+        return tryIsSameValue(column_const->getDataColumn(), lhs_type, 0, rhs, rhs_type, m);
     if (const auto * column_const = typeid_cast<const ColumnConst *>(&rhs))
-        return isSameValue(lhs, lhs_type, n, column_const->getDataColumn(), rhs_type, 0);
+        return tryIsSameValue(lhs, lhs_type, n, column_const->getDataColumn(), rhs_type, 0);
     if (const auto * column_sparse = typeid_cast<const ColumnSparse *>(&lhs))
-        return isSameValue(column_sparse->getValuesColumn(), lhs_type, column_sparse->getValueIndex(n), rhs, rhs_type, m);
+        return tryIsSameValue(column_sparse->getValuesColumn(), lhs_type, column_sparse->getValueIndex(n), rhs, rhs_type, m);
     if (const auto * column_sparse = typeid_cast<const ColumnSparse *>(&rhs))
-        return isSameValue(lhs, lhs_type, n, column_sparse->getValuesColumn(), rhs_type, column_sparse->getValueIndex(m));
+        return tryIsSameValue(lhs, lhs_type, n, column_sparse->getValuesColumn(), rhs_type, column_sparse->getValueIndex(m));
 
     if (const auto * low_cardinality = typeid_cast<const ColumnLowCardinality *>(&lhs))
-        return isSameValue(
+        return tryIsSameValue(
             *low_cardinality->getDictionary().getNestedColumn(),
             *assert_cast<const DataTypeLowCardinality &>(lhs_type).getDictionaryType(),
             low_cardinality->getIndexAt(n),
             rhs, rhs_type, m);
     if (const auto * low_cardinality = typeid_cast<const ColumnLowCardinality *>(&rhs))
-        return isSameValue(
+        return tryIsSameValue(
             lhs, lhs_type, n,
             *low_cardinality->getDictionary().getNestedColumn(),
             *assert_cast<const DataTypeLowCardinality &>(rhs_type).getDictionaryType(),
@@ -513,7 +513,7 @@ bool isSameValue(const IColumn & lhs, const IDataType & lhs_type, size_t n, cons
         if (lhs_is_null || rhs_is_null)
             return lhs_is_null && rhs_is_null;
 
-        return isSameValue(
+        return tryIsSameValue(
             lhs_nullable ? lhs_nullable->getNestedColumn() : lhs,
             lhs_nullable ? *assert_cast<const DataTypeNullable &>(lhs_type).getNestedType() : lhs_type,
             n,
@@ -540,12 +540,19 @@ bool isSameValue(const IColumn & lhs, const IDataType & lhs_type, size_t n, cons
         if (size != rhs_array.getSize(m))
             return false;
 
+        /// Other elements give other values even if some elements are not known to be the same.
+        std::optional<bool> result = true;
         for (size_t i = 0; i < size; ++i)
-            if (!isSameValue(
-                    lhs_array.getData(), lhs_nested_type, lhs_array.getOffset(n) + i,
-                    rhs_array.getData(), rhs_nested_type, rhs_array.getOffset(m) + i))
+        {
+            const auto element_result = tryIsSameValue(
+                lhs_array.getData(), lhs_nested_type, lhs_array.getOffset(n) + i,
+                rhs_array.getData(), rhs_nested_type, rhs_array.getOffset(m) + i);
+            if (element_result == false)
                 return false;
-        return true;
+            if (!element_result)
+                result.reset();
+        }
+        return result;
     }
 
     if (lhs_which.isTuple() && rhs_which.isTuple())
@@ -557,14 +564,20 @@ bool isSameValue(const IColumn & lhs, const IDataType & lhs_type, size_t n, cons
         if (lhs_element_types.size() != rhs_element_types.size())
             return false;
 
+        std::optional<bool> result = true;
         for (size_t i = 0; i < lhs_element_types.size(); ++i)
-            if (!isSameValue(lhs_tuple.getColumn(i), *lhs_element_types[i], n, rhs_tuple.getColumn(i), *rhs_element_types[i], m))
+        {
+            const auto element_result = tryIsSameValue(lhs_tuple.getColumn(i), *lhs_element_types[i], n, rhs_tuple.getColumn(i), *rhs_element_types[i], m);
+            if (element_result == false)
                 return false;
-        return true;
+            if (!element_result)
+                result.reset();
+        }
+        return result;
     }
 
     if (lhs_which.isMap() && rhs_which.isMap())
-        return isSameValue(
+        return tryIsSameValue(
             assert_cast<const ColumnMap &>(lhs).getNestedColumn(), *assert_cast<const DataTypeMap &>(lhs_type).getNestedType(), n,
             assert_cast<const ColumnMap &>(rhs).getNestedColumn(), *assert_cast<const DataTypeMap &>(rhs_type).getNestedType(), m);
 
@@ -584,7 +597,7 @@ bool isSameValue(const IColumn & lhs, const IDataType & lhs_type, size_t n, cons
             return true;
 
         const auto & variant_type = *assert_cast<const DataTypeVariant &>(lhs_type).getVariant(discriminator);
-        return isSameValue(
+        return tryIsSameValue(
             lhs_variant.getVariantByGlobalDiscriminator(discriminator), variant_type, lhs_variant.offsetAt(n),
             rhs_variant.getVariantByGlobalDiscriminator(discriminator), variant_type, rhs_variant.offsetAt(m));
     }
@@ -603,14 +616,14 @@ bool isSameValue(const IColumn & lhs, const IDataType & lhs_type, size_t n, cons
 
         /// A value in the shared variant is serialized with its type. It is not decoded here.
         if (lhs_discriminator == lhs_dynamic.getSharedVariantDiscriminator() || rhs_discriminator == rhs_dynamic.getSharedVariantDiscriminator())
-            return false;
+            return std::nullopt;
 
         const auto & lhs_value_type = *assert_cast<const DataTypeVariant &>(*lhs_dynamic.getVariantInfo().variant_type).getVariant(lhs_discriminator);
         const auto & rhs_value_type = *assert_cast<const DataTypeVariant &>(*rhs_dynamic.getVariantInfo().variant_type).getVariant(rhs_discriminator);
         if (!isSameType(lhs_value_type, rhs_value_type))
             return false;
 
-        return isSameValue(
+        return tryIsSameValue(
             lhs_variant.getVariantByGlobalDiscriminator(lhs_discriminator), lhs_value_type, lhs_variant.offsetAt(n),
             rhs_variant.getVariantByGlobalDiscriminator(rhs_discriminator), rhs_value_type, rhs_variant.offsetAt(m));
     }
@@ -619,10 +632,17 @@ bool isSameValue(const IColumn & lhs, const IDataType & lhs_type, size_t n, cons
     const bool is_scalar_without_floats = lhs_which.isStringOrFixedString() || lhs_which.isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64()
         || lhs_which.isDecimal() || lhs_which.isEnum() || lhs_which.isUUID() || lhs_which.isIPv4() || lhs_which.isIPv6()
         || lhs_which.isInterval();
-    if (!is_scalar_without_floats || !lhs_type.equals(rhs_type))
+    if (!is_scalar_without_floats)
+        return std::nullopt;
+    if (!lhs_type.equals(rhs_type))
         return false;
 
     return lhs.compareAt(n, m, rhs, /*nan_direction_hint=*/1) == 0;
+}
+
+bool isSameValue(const IColumn & lhs, const IDataType & lhs_type, size_t n, const IColumn & rhs, const IDataType & rhs_type, size_t m)
+{
+    return tryIsSameValue(lhs, lhs_type, n, rhs, rhs_type, m).value_or(false);
 }
 
 }

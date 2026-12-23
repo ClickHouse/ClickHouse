@@ -10,6 +10,7 @@
 #include <Common/assert_cast.h>
 #include <Common/FieldVisitorToString.h>
 #include <DataTypes/FieldToDataType.h>
+#include <DataTypes/Utils.h>
 #include <Common/SipHash.h>
 #include <DataTypes/DataTypeDateTime64.h>
 
@@ -371,18 +372,15 @@ bool ConstantNode::isEqualImpl(const IQueryTreeNode & rhs, CompareOptions /*comp
         return field == rhs_field || *field == *rhs_field;
 
     /// `compareAt` is zero also for other values: for `0.` and `-0.`, and for the values of other types in `Dynamic`, but
-    /// a function can give other results for them, e.g. `cityHash64`. The hash of `updateTreeHashImpl` differs for them, and
-    /// equal nodes must have equal hashes anyway.
+    /// a function can give other results for them, e.g. `cityHash64`. `tryIsSameValue` finds them, and it does not depend on
+    /// how the columns store the values, e.g. on the unused variants of `Dynamic`. When it does not know, e.g. for `JSON` or
+    /// an aggregate function state, `compareAt` decides as before: a false result for equal constants makes `GROUP BY` throw.
     const auto & column = *getColumn();
     const auto & rhs_column = *rhs_typed.getColumn();
-    if (column.compareAt(0, 0, rhs_column, 1) != 0)
-        return false;
+    if (const auto is_same_value = tryIsSameValue(column, *getResultType(), 0, rhs_column, *rhs_typed.getResultType(), 0))
+        return *is_same_value;
 
-    SipHash hash;
-    column.updateHashFast(hash);
-    SipHash rhs_hash;
-    rhs_column.updateHashFast(rhs_hash);
-    return getSipHash128AsPair(hash) == getSipHash128AsPair(rhs_hash);
+    return column.compareAt(0, 0, rhs_column, 1) == 0;
 }
 
 void ConstantNode::updateTreeHashImpl(HashState & hash_state, CompareOptions /*compare_options*/) const
