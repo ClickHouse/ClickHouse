@@ -487,6 +487,11 @@ The number of buckets for JSON shared data serialization in Wide parts. Works wi
 The maximum allowed value is 256.
 )", 0, \
         {"25.8", 32, 32, "Add a setting to control number of buckets for shared data in JSON serialization in wide parts"}) \
+    DECLARE(NonZeroUInt64, object_shared_data_max_paths_in_statistics, 10000, R"(
+The maximum number of paths from the shared data of a JSON column kept in the statistics of a data part: the most frequent ones with their number of values.
+Merges use these statistics to choose the paths that are stored as separate dynamic subcolumns.
+)", 0, \
+        {"27.1", 10000, 10000, "New setting to control the number of shared data paths in the statistics of JSON columns"}) \
     DECLARE(NonZeroUInt64, object_shared_data_target_chunk_rows, 8192, R"(
 Target number of rows per chunk during `advanced_chunked` JSON shared data serialization.
 This is not a hard limit: if the last chunk would be smaller than half the target, it is merged with the previous chunk,
@@ -1051,6 +1056,7 @@ Maximum estimated memory retained by a text index builder before flushing a temp
     DECLARE(TextIndexPostingListCodec, text_index_posting_list_codec, TextIndexPostingListCodec::PFor, R"(
 Default posting list codec for text indexes. One of `none`, `bitpacking`, `pfor`.
 Can be overridden by explicit `posting_list_codec` index argument.
+A text index with `support_phrase_search = 1` cannot use `none`, because phrase search needs a posting list codec.
 )", 0, \
         {"26.11", "none", "pfor", "Use the `pfor` posting list codec for text indexes by default"}, \
         {"26.6", "none", "none", "New setting"}) \
