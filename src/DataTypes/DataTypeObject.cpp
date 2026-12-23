@@ -823,8 +823,12 @@ std::unique_ptr<IDataType::SubcolumnInfo> DataTypeObject::resolveSubcolumn(
                     auto & result_paths_column = assert_cast<ColumnString &>(result_array_column.getData());
                     for (const auto & typed_path : typed_path_names)
                         result_paths_column.insertData(typed_path.data(), typed_path.size());
-                    for (const auto & [dynamic_path, _] : object_column.getDynamicPaths())
-                        result_paths_column.insertData(dynamic_path.data(), dynamic_path.size());
+                    for (const auto & [dynamic_path, dynamic_column] : object_column.getDynamicPaths())
+                    {
+                        /// A dynamic path stays in the structure when all its values are NULL.
+                        if (dynamic_column->getNumberOfDefaultRows() != dynamic_column->size())
+                            result_paths_column.insertData(dynamic_path.data(), dynamic_path.size());
+                    }
                     const auto [shared_data_paths, _] = object_column.getSharedDataPathsAndValues();
                     result_paths_column.insertRangeFrom(*shared_data_paths, 0, shared_data_paths->size());
                     result_array_column.getOffsets().push_back(result_paths_column.size());
@@ -1077,7 +1081,7 @@ static DataTypePtr createObject(const ASTPtr & arguments, const DataTypeObject::
             auto * literal = function->arguments->children[1]->as<ASTLiteral>();
             size_t max_value = identifier_name == "max_dynamic_types" ? ColumnDynamic::MAX_DYNAMIC_TYPES_LIMIT : DataTypeObject::MAX_DYNAMIC_PATHS_LIMIT;
             if (!literal || literal->value.getType() != Field::Types::UInt64 || literal->value.safeGet<UInt64>() > max_value)
-                throw Exception(ErrorCodes::UNEXPECTED_AST_STRUCTURE, "'{}' parameter for {} type should be a positive integer between 0 and {}. Got {}", identifier_name, magic_enum::enum_name(schema_format), max_value, function->arguments->children[1]->formatForErrorMessage());
+                throw Exception(ErrorCodes::UNEXPECTED_AST_STRUCTURE, "'{}' parameter for {} type should be an integer between 0 and {}. Got {}", identifier_name, magic_enum::enum_name(schema_format), max_value, function->arguments->children[1]->formatForErrorMessage());
 
             if (identifier_name == "max_dynamic_types")
                 max_dynamic_types = literal->value.safeGet<UInt64>();
@@ -1235,7 +1239,7 @@ Where the parameters in the syntax above are defined as:
 | Parameter                   | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | Default Value |
 |-----------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|---------------|
 | `max_dynamic_paths`         | An optional parameter indicating how many paths can be stored separately as sub-columns across single block of data that is stored separately (for example across single data part for MergeTree table). <br/><br/>If this limit is exceeded, all other paths will be stored together in a single structure called [shared data](#shared-data-structure).<br/><br/>There are also [ways](#controlling-the-number-of-dynamic-paths) how to change the limit on dynamic paths without changing this parameter. | `1024`        |
-| `max_dynamic_types`         | An optional parameter between `1` and `255` indicating how many different data types can be stored separately inside a single path column with type `Dynamic` across single block of data that is stored separately (for example across single data part for MergeTree table). <br/><br/>If this limit is exceeded, all new types will be stored together in a single structure called `shared variant`.                                                                                    | `32`          |
+| `max_dynamic_types`         | An optional parameter between `0` and `254` indicating how many different data types can be stored separately inside a single path column with type `Dynamic` across single block of data that is stored separately (for example across single data part for MergeTree table). <br/><br/>If this limit is exceeded, all new types will be stored together in a single structure called `shared variant`.                                                                                    | `32`          |
 | `some.path TypeName`        | An optional type hint for particular path in the JSON. Such paths will be always stored as sub-columns with specified type.                                                                                                                                                                                                                                                                                                                                                                                  |               |
 | `SHARED some.path TypeName` | A type hint whose path is stored in a MergeTree part together with the other `SHARED` paths of the column, in a constant number of files, instead of files of its own. See [`SHARED` typed paths](#shared-typed-paths). |
 | `SKIP path.to.skip`         | An optional hint for particular path that should be skipped during JSON parsing. Such paths will never be stored in the JSON column. If specified path is a nested JSON object, the whole nested object will be skipped.                                                                                                                                                                                                                                                                                     |               |
@@ -2138,7 +2142,9 @@ ALTER TABLE test MODIFY COLUMN json JSON(SHARED a UInt32, SHARED b.c Array(Strin
 
 With [Lazy Type Hints](#lazy-type-hints) enabled this is a metadata-only change, and existing parts keep their layout until they are merged; otherwise the parts are rewritten. Parts of both layouts are read together.
 
-The on-disk format of the typed shared data is versioned by the MergeTree setting `object_typed_shared_data_serialization_version`; `v1` is the only version so far.
+A Compact part has a single data file, so there the file count does not matter. A Compact part whose column has at most `max_shared_typed_paths_to_store_separately_in_compact_parts` (256 by default) `SHARED` paths stores each of them like a typed path of its own, and a read of one path decompresses only its data. Every path then adds marks and an entry to the part's list of substreams, which is why the number of paths is limited. With the setting at `0` the paths are stored together in Compact parts too, the layout versions before 26.12 read.
+
+The on-disk format of the typed shared data in other parts is versioned by the MergeTree setting `object_typed_shared_data_serialization_version`; `v1` is the only version so far.
 
 ## Controlling the number of dynamic paths inside JSON in MergeTree parts {#controlling-the-number-of-dynamic-paths}
 

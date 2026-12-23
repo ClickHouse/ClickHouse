@@ -150,7 +150,8 @@ public:
     ///
     /// On miss in the local `tid_to_csn` map, reads the Keeper `/log` tail directly before
     /// reporting UnknownCSN, so the returned UnknownCSN is authoritative ("not committed")
-    /// rather than "consumer is behind Keeper". Throws on persistent Keeper error.
+    /// rather than "consumer is behind Keeper". A RUNNING transaction of this server is answered UnknownCSN
+    /// without the read. Throws on persistent Keeper error.
     static CSN getCSN(const TransactionID & tid);
 
     /// Ensures that getCSN returned UnknownCSN because transaction is not committed and not because entry was removed from the log.

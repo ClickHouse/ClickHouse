@@ -321,6 +321,17 @@ def detect_cgroup_version():
     return None
 
 CGROUP_VERSION = detect_cgroup_version()
+if CGROUP_VERSION == 2:
+    def cgroup_path(cgroup_name: str):
+        # A cgroup holding processes cannot enable controllers for children, so per-test cgroups are siblings of ours.
+        with open("/proc/self/cgroup", "r") as f:
+            cgroup_line = next(line for line in f if line.startswith("0::"))
+        return os.path.join("/sys/fs/cgroup", os.path.dirname(cgroup_line[3:].strip().lstrip("/")), cgroup_name)
+    CGROUP_LIMIT_FILE, CGROUP_PROCS_FILE = "memory.max", "cgroup.procs"
+else:
+    def cgroup_path(cgroup_name: str):
+        return os.path.join("/sys/fs/cgroup/memory", cgroup_name)
+    CGROUP_LIMIT_FILE, CGROUP_PROCS_FILE = "memory.limit_in_bytes", "tasks"
 
 
 BASH = "/bin/bash"
@@ -1760,6 +1771,7 @@ class FailureReason(enum.Enum):
     )
     INTERNAL_QUERY_FAIL = "Internal query (CREATE/DROP DATABASE) failed:"
     CONNECTION_ERROR = "Connection error: "
+    LEFTOVER_TABLES = "a new test must drop the tables it creates, left:"
 
     # SKIPPED reasons
     NOT_SUPPORTED = "not supported"
@@ -2704,24 +2716,12 @@ def setup_cgroup_with_memory_limit_cb(cgroup_name: str, memory_limit_bytes: int)
 
         try:
             # NOTE: will not work locally, since I did not find a way to propagate cgroup.subtree_control into the user unit
-            if CGROUP_VERSION == 2:
-                CGROUP_ROOT = "/sys/fs/cgroup"
-                cgroup_path = os.path.join(CGROUP_ROOT, cgroup_name)
-                os.makedirs(cgroup_path, exist_ok=True)
-
-                with open(os.path.join(cgroup_path, "memory.max"), "w") as f:
-                    f.write(str(memory_limit_bytes))
-                with open(os.path.join(cgroup_path, "cgroup.procs"), "w") as f:
-                    f.write(str(os.getpid()))
-            else:  # v1
-                CGROUP_ROOT = "/sys/fs/cgroup/memory"
-                cgroup_path = os.path.join(CGROUP_ROOT, cgroup_name)
-                os.makedirs(cgroup_path, exist_ok=True)
-
-                with open(os.path.join(cgroup_path, "memory.limit_in_bytes"), "w") as f:
-                    f.write(str(memory_limit_bytes))
-                with open(os.path.join(cgroup_path, "tasks"), "w") as f:
-                    f.write(str(os.getpid()))
+            path = cgroup_path(cgroup_name)
+            os.makedirs(path, exist_ok=True)
+            with open(os.path.join(path, CGROUP_LIMIT_FILE), "w") as f:
+                f.write(str(memory_limit_bytes))
+            with open(os.path.join(path, CGROUP_PROCS_FILE), "w") as f:
+                f.write(str(os.getpid()))
         except Exception as e:
             print(f"Failed to configure cgroup {cgroup_name}: {e}", file=sys.stderr)
             # Exit child safely without running exec
@@ -2734,26 +2734,9 @@ def cleanup_cgroup(cgroup_name: str):
         return
 
     try:
-        if CGROUP_VERSION == 2:
-            # Read current process cgroup to find user slice
-            with open("/proc/self/cgroup", "r") as f:
-                cgroup_line = f.read().strip()
-            current_cgroup = cgroup_line.split("::")[1] if "::" in cgroup_line else ""
-
-            if not current_cgroup:
-                return
-
-            CGROUP_ROOT = "/sys/fs/cgroup"
-            cgroup_path = os.path.join(CGROUP_ROOT, current_cgroup.lstrip("/"), cgroup_name)
-
-            if os.path.exists(cgroup_path):
-                os.rmdir(cgroup_path)
-        else:  # v1
-            CGROUP_ROOT = "/sys/fs/cgroup/memory"
-            cgroup_path = os.path.join(CGROUP_ROOT, cgroup_name)
-
-            if os.path.exists(cgroup_path):
-                os.rmdir(cgroup_path)
+        path = cgroup_path(cgroup_name)
+        if os.path.exists(path):
+            os.rmdir(path)
     except Exception as e:
         print(f"Failed to cleanup cgroup {cgroup_name}: {e}", file=sys.stderr)
 
@@ -3017,41 +3000,6 @@ class TestCase:
             ]
         )
 
-    # The settings the server refuses to combine with use_query_cache when they are not
-    # 'throw' (QUERY_CACHE_USED_WITH_NON_THROW_OVERFLOW_MODE), because a non-throw mode
-    # can truncate the result. Keep in sync with executeQuery.cpp.
-    OVERFLOW_MODE_SETTINGS = (
-        "read_overflow_mode",
-        "read_overflow_mode_leaf",
-        "group_by_overflow_mode",
-        "sort_overflow_mode",
-        "result_overflow_mode",
-        "timeout_overflow_mode",
-        "set_overflow_mode",
-        "join_overflow_mode",
-        "transfer_overflow_mode",
-        "distinct_overflow_mode",
-    )
-
-    def has_non_throw_overflow_mode_in_test(self):
-        # Matches a SQL assignment and a command line flag, which may separate the value with a
-        # space. Any value but a literal 'throw' or DEFAULT counts, e.g. a shell variable.
-        names = "|".join(self.OVERFLOW_MODE_SETTINGS)
-        pattern = re.compile(
-            r"(?:\b(?:%s)\s*=|--(?:%s)\s)\s*(?!\\?['\"]?(?:throw|default)\b)\S" % (names, names),
-            re.IGNORECASE,
-        )
-        # A comment starts at `--` or `#` only when it is not part of a `--setting` flag.
-        comment = re.compile(r"(?<![-\w])--(?![-\w])|(?<!\w)#")
-        with open(self.case_file, "r", errors="replace") as handle:
-            for line in handle:
-                found = comment.search(line)
-                if found:
-                    line = line[: found.start()]
-                if pattern.search(line):
-                    return True
-        return False
-
     def add_effective_settings(self, client_options):
         new_options = ""
         if self.effective_settings:
@@ -3082,20 +3030,6 @@ class TestCase:
 
         current_value = os.environ.get("CLICKHOUSE_CLIENT_OPT", "")
         os.environ["CLICKHOUSE_CLIENT_OPT"] = f"{current_value} --allow_repeated_settings".strip()
-
-        # Must precede the `feature_tag_overrides` block below, which returns early.
-        if "use_query_cache=1" in os.environ["CLICKHOUSE_CLIENT_OPT"] and (
-            self.has_non_throw_overflow_mode_in_test()
-        ):
-            os.environ["CLICKHOUSE_CLIENT_OPT"] += " --use_query_cache=0"
-            client_options += " --use_query_cache=0"
-            # In cloud mode the same option is also carried over HTTP, where a
-            # repeated parameter likewise takes its last value.
-            url_params = os.environ.get("CLICKHOUSE_URL_PARAMS", "")
-            if "use_query_cache=1" in url_params:
-                os.environ["CLICKHOUSE_URL_PARAMS"] = (
-                    url_params + "&use_query_cache=0" if url_params else "use_query_cache=0"
-                )
 
         # Last, so that it beats an externally supplied --client-option that enabled the
         # feature: with --allow_repeated_settings the last occurrence takes effect. A SET
@@ -4885,6 +4819,22 @@ class TestCase:
                 if result.status == TestStatus.FAIL:
                     result.status = TestStatus.SKIPPED
 
+            # Only when the database is the test's own: with `--database`, many tests share it.
+            if (
+                result.status == TestStatus.OK
+                and not args.database
+                and removesuffix(self.name, ".gen") in args.new_tests
+            ):
+                leftover_tables = self.get_leftover_tables()
+                if leftover_tables:
+                    result = TestResult(
+                        self.name,
+                        TestStatus.FAIL,
+                        FailureReason.LEFTOVER_TABLES,
+                        result.total_time,
+                        ", ".join(leftover_tables),
+                    )
+
             self._cleanup(result.status == TestStatus.OK)
 
             return result
@@ -4939,6 +4889,21 @@ class TestCase:
         finally:
             self.remove_settings_from_env()
 
+    def get_leftover_tables(self):
+        # `SHOW TABLES` without its check that the database exists: some tests drop their own database.
+        args = self.testcase_args
+        return (
+            clickhouse_execute(
+                args,
+                f"SELECT name FROM system.tables WHERE database = '{args.testcase_database}' ORDER BY name",
+                settings={
+                    "log_comment": f'{args.testcase_basename}-{args.testcase_database}',
+                },
+            )
+            .decode()
+            .splitlines()
+        )
+
     def _cleanup(self, passed):
         args = self.testcase_args
 
@@ -4978,27 +4943,6 @@ class TestCase:
 
     def _cleanup_database(self, args, timeout):
         database = args.testcase_database
-
-        # Check if the test does not cleanup its tables.
-        # Only for newly added tests. Please extend this check to the old tests as well.
-        if self.case_file >= "02800":
-            leftover_tables = (
-                clickhouse_execute(
-                    args,
-                    f"SHOW TABLES FROM {database}",
-                    timeout=timeout,
-                    settings={
-                        "log_comment": f'{args.testcase_basename}-{args.testcase_database}',
-                    },
-                )
-                .decode()
-                .replace("\n", ", ")
-            )
-
-            if len(leftover_tables) != 0:
-                raise TestException(
-                    f"The test should cleanup its tables ({leftover_tables}), otherwise it is inconvenient for running it locally."
-                )
 
         drop_database_query = f"DROP DATABASE IF EXISTS {database}"
         if args.replicated_database:
@@ -5870,6 +5814,8 @@ def run_tests_array(
                     FailureReason.LIVENESS_CHECK_FAILED,
                     # Every diagnosis rerun would wait out the whole `--timeout`, far beyond the step budget.
                     FailureReason.TIMEOUT,
+                    # Diagnosis reruns do not check leftover tables, so they would misread the failure as flaky.
+                    FailureReason.LEFTOVER_TABLES,
                 )
             ):
                 save_random_settings_artifact(
@@ -8249,6 +8195,10 @@ def parse_args():
         help="File with more test case name regexes, one per line",
     )
     parser.add_argument(
+        "--new-tests-file",
+        help="File with the names of the files a PR adds to the suite, one per line: the tests among them must drop the tables they create",
+    )
+    parser.add_argument(
         "-d",
         "--disabled",
         action="store_true",
@@ -8751,6 +8701,12 @@ def parse_args():
         if not listed_tests:
             parser.error(f"--test-list-file {args.test_list_file} lists no tests")
         args.test += listed_tests
+    args.new_tests = set()
+    if args.new_tests_file:
+        with open(args.new_tests_file, encoding="utf-8") as f:
+            args.new_tests = {
+                removesuffix(line.strip(), *TEST_FILE_EXTENSIONS) for line in f
+            }
     return args
 
 
