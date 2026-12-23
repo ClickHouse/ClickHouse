@@ -2150,6 +2150,32 @@ static const String & getSlotLabel(const Block & header, size_t position)
     return header.getByPosition(position).name;
 }
 
+/// Equal expressions of one side with the same name share one pre-join column: two equalities can have the same key.
+static void mergeEqualPreJoinColumns(ActionsDAG & dag, JoinTableSide side, PreJoinColumns & pre_join_columns)
+{
+    UnorderedSetWithMemoryTracking<std::string_view> names;
+    if (std::ranges::all_of(dag.getOutputs(), [&](const auto * output) { return names.insert(output->result_name).second; }))
+        return;
+
+    dag.deduplicateSubtrees();
+
+    ActionsDAG::NodeRawConstPtrs outputs;
+    UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, size_t> position_of_output;
+    VectorWithMemoryTracking<size_t> new_positions;
+    for (const auto * output : dag.getOutputs())
+    {
+        const auto [it, inserted] = position_of_output.emplace(output, outputs.size());
+        if (inserted)
+            outputs.push_back(output);
+        new_positions.push_back(it->second);
+    }
+    dag.getOutputs() = std::move(outputs);
+
+    for (auto & [_, source] : pre_join_columns)
+        if (source.side == side)
+            source.position = new_positions.at(source.position);
+}
+
 /// Gives a private label to each column of the two pre-join outputs whose name is not unique in them. A reader by
 /// name of the join then finds every column. The post-join actions restore the names.
 /// `right_labels` gets the label of each name that only one column of the right output had. Returns false when no
@@ -3188,6 +3214,11 @@ static QueryPlanNode buildPhysicalJoinImpl(
                 pre_join_columns[expression.getNode()] = {JoinTableSide::Right, right_position++};
         }
     }
+
+    mergeEqualPreJoinColumns(left_dag, JoinTableSide::Left, pre_join_columns);
+    /// The columns of a prepared storage correspond one to one to the pre-join columns of the right side.
+    if (!prepared_join_storage)
+        mergeEqualPreJoinColumns(right_dag, JoinTableSide::Right, pre_join_columns);
 
     const auto is_right_action = [&](const auto * action) { return JoinActionRef(action, expression_actions).fromRight(); };
 
