@@ -17,7 +17,7 @@
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/TableFunctionNode.h>
 #include <Core/Names.h>
-#include <Core/DistributedPlanFormats.h>
+#include <Core/DistributedExecutionFormats.h>
 #include <Core/ProtocolDefines.h>
 #include <Core/ServerSettings.h>
 #include <Core/Settings.h>
@@ -6436,7 +6436,7 @@ void ReadFromMergeTree::readDistributedReadTaskBuckets(const BuildQueryPipelineS
     for (size_t lane = 0; lane < num_lanes; ++lane)
     {
         DistributedReadBucket bucket;
-        bucket.marks.deserialize(buf, settings.distributed_plan_formats.read_bucket_marks_version);
+        bucket.marks.deserialize(buf, settings.distributed_execution_formats.readBucketMarksVersion());
         readBinary(bucket.needs_merge, buf);
         if (bucket.needs_merge)
         {
@@ -8736,7 +8736,7 @@ size_t ReadFromMergeTree::setupDistributedReadBuckets(size_t target_buckets, siz
     return tasks;
 }
 
-VectorWithMemoryTracking<String> ReadFromMergeTree::serializeDistributedReadBuckets(const DistributedPlanFormats & formats) const
+VectorWithMemoryTracking<String> ReadFromMergeTree::serializeDistributedReadBuckets(const DistributedExecutionFormatsVersion & formats) const
 {
     VectorWithMemoryTracking<String> result;
     if (distributed_read_buckets.empty())
@@ -8758,7 +8758,7 @@ VectorWithMemoryTracking<String> ReadFromMergeTree::serializeDistributedReadBuck
         for (size_t i = start; i < end; ++i)
         {
             const auto & bucket = distributed_read_buckets[i];
-            bucket.marks.serialize(buf, formats.read_bucket_marks_version, formats.merge_tree_part_info_version);
+            bucket.marks.serialize(buf, formats.readBucketMarksVersion(), formats.mergeTreePartInfoVersion());
             writeBinary(bucket.needs_merge, buf);
             if (bucket.needs_merge)
             {

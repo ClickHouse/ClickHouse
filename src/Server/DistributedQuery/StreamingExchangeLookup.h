@@ -29,7 +29,7 @@ ExchangeLookupPtr createStreamingExchangeLookup(
     const String & auth_token,
     CompressionCodecPtr codec,
     /// The formats of all its streams.
-    const DistributedPlanFormats & formats,
+    const DistributedExecutionFormatsVersion & formats,
     /// See the `distributed_plan_exchange_max_held_state_packet_bytes` setting.
     size_t max_held_state_packet_bytes);
 

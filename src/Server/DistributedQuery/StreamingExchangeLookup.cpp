@@ -63,7 +63,7 @@ public:
         DistributedQueryCancellationPtr cancellation_,
         const String & auth_token_,
         CompressionCodecPtr codec_,
-        const DistributedPlanFormats & formats_,
+        const DistributedExecutionFormatsVersion & formats_,
         size_t max_held_state_packet_bytes_)
         : query_id(query_id_)
         , connections(connections_)
@@ -124,7 +124,7 @@ private:
     const DistributedQueryCancellationPtr cancellation;
     const String auth_token;
     const CompressionCodecPtr codec;
-    const DistributedPlanFormats formats;
+    const DistributedExecutionFormatsVersion formats;
     const size_t max_held_state_packet_bytes;
 };
 
@@ -135,7 +135,7 @@ ExchangeLookupPtr createStreamingExchangeLookup(
     DistributedQueryCancellationPtr cancellation,
     const String & auth_token,
     CompressionCodecPtr codec,
-    const DistributedPlanFormats & formats,
+    const DistributedExecutionFormatsVersion & formats,
     size_t max_held_state_packet_bytes)
 {
     return std::make_shared<StreamingExchangeLookup>(
