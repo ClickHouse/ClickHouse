@@ -1,0 +1,61 @@
+<test>
+    <substitutions>
+        <substitution>
+            <name>column</name>
+            <values>
+                <value>mostly_shared</value>
+                <value>mostly_plain</value>
+                <value>interleaved</value>
+                <value>short_runs</value>
+                <value>long_runs</value>
+            </values>
+        </substitution>
+    </substitutions>
+    <settings>
+        <max_threads>1</max_threads>
+        <max_block_size>65536</max_block_size>
+        <preferred_block_size_bytes>0</preferred_block_size_bytes>
+        <use_query_condition_cache>0</use_query_condition_cache>
+        <use_uncompressed_cache>0</use_uncompressed_cache>
+    </settings>
+
+    <!-- Request eight granules per block. A single plain granule at the start lets
+         the reader compare the cost of indexing its rows with expanding seven
+         dictionary granules. The second column has one granule of short keys
+         and seven plain granules. The third has two runs of three dictionary granules. -->
+    <create_query>
+        CREATE TABLE string_mixed
+        (
+            i UInt64, mostly_shared String, mostly_plain String, interleaved String, short_runs String, long_runs String,
+            plain_prefix String
+        )
+        ENGINE = MergeTree ORDER BY tuple()
+        SETTINGS index_granularity = 8192, index_granularity_bytes = 0, min_bytes_for_wide_part = 0,
+                 min_rows_for_wide_part = 0
+    </create_query>
+    <!-- Independent dictionaries last two or four granules. Only a four-granule
+         prefix fills half the requested block, allowing a split at the boundary. -->
+    <fill_query>
+        INSERT INTO string_mixed
+        WITH number DIV 8192 AS granule, toString(number % 127) AS key,
+             concat('row-', toString(number), '-', key) AS plain,
+             concat('shared-city-', key) AS tag
+        SELECT number, if(granule % 8 = 0, plain, tag), if(granule % 8 = 0, key, plain),
+               if(granule % 4 = 0, plain, tag),
+               concat(toString(granule DIV 2), '-', key), concat(toString(granule DIV 4), '-', key),
+               if(granule % 8 = 7, toString(number % 2), plain)
+        FROM numbers(4194304)
+        SETTINGS min_insert_block_size_rows = 4194304, min_insert_block_size_bytes = 0
+    </fill_query>
+
+    <query>SELECT sum(cityHash64({column})) FROM string_mixed</query>
+    <query>SELECT sum(cityHash64({column})) FROM string_mixed PREWHERE intHash32(i) % 1000 = 0</query>
+    <query>SELECT sum(cityHash64(mostly_shared)) FROM string_mixed SETTINGS enable_lazy_columns_replication = 0</query>
+    <query>SELECT sum(cityHash64(mostly_shared, mostly_plain)) FROM string_mixed</query>
+    <!-- The eighth granule has two keys after seven plain granules. With sixteen granules per block,
+         the reader can expand those keys before it knows how the block ends. -->
+    <query>SELECT sum(cityHash64(plain_prefix)) FROM string_mixed SETTINGS max_block_size = 131072</query>
+    <query>SELECT short_runs, count() AS n FROM string_mixed GROUP BY 1 ORDER BY n DESC, 1 LIMIT 20</query>
+    <query>SELECT long_runs, count() AS n FROM string_mixed GROUP BY 1 ORDER BY n DESC, 1 LIMIT 20</query>
+    <drop_query>DROP TABLE IF EXISTS string_mixed</drop_query>
+</test>

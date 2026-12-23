@@ -1,0 +1,32 @@
+<test>
+    <settings>
+        <max_threads>1</max_threads>
+        <use_query_condition_cache>0</use_query_condition_cache>
+        <use_uncompressed_cache>0</use_uncompressed_cache>
+    </settings>
+
+    <!-- The longest value determines the width of a length. The title lengths fit in one
+         byte and the URL lengths need two. Repeating each URL four times gives each granule
+         its own dictionary, so the last query reads the lengths of many dictionary keys. -->
+    <create_query>
+        CREATE TABLE string_lengths (title String, url String, repeated_url String)
+        ENGINE = MergeTree ORDER BY tuple()
+        SETTINGS index_granularity = 8192, index_granularity_bytes = 0, min_bytes_for_wide_part = 0,
+                 min_rows_for_wide_part = 0
+    </create_query>
+    <fill_query>
+        INSERT INTO string_lengths
+        WITH number DIV 4 AS key, concat('https://example.org/', toString(number), '/') AS prefix
+        SELECT concat(toString(number), '-', repeat('a', intHash32(number) % 216)),
+               concat(prefix, repeat('b', intHash32(number) % 500)),
+               concat('https://example.org/', toString(key), '/', repeat('c', intHash32(key) % 500))
+        FROM numbers(2097152)
+        SETTINGS min_insert_block_size_rows = 2097152, min_insert_block_size_bytes = 0
+    </fill_query>
+
+    <query>SELECT sum(title.size > 123) FROM string_lengths</query>
+    <query>SELECT sum(url.size > 256) FROM string_lengths</query>
+    <query>SELECT max(title.size), max(url.size) FROM string_lengths</query>
+    <query>SELECT sum(repeated_url.size > 256) FROM string_lengths</query>
+    <drop_query>DROP TABLE IF EXISTS string_lengths</drop_query>
+</test>

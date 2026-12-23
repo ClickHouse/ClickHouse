@@ -1,0 +1,69 @@
+<test>
+    <substitutions>
+        <substitution>
+            <name>column</name>
+            <values>
+                <value>local_tags</value>
+                <value>shared_tags</value>
+                <value>fixed_tags</value>
+                <value>growing_tags</value>
+                <value>one_key</value>
+                <value>far_keys</value>
+                <value>near_keys</value>
+            </values>
+        </substitution>
+    </substitutions>
+    <settings>
+        <max_threads>1</max_threads>
+        <use_query_condition_cache>0</use_query_condition_cache>
+        <use_uncompressed_cache>0</use_uncompressed_cache>
+    </settings>
+
+    <!-- Each granule gets its own vocabulary in `local_tags`. The next three columns
+         reuse the same variable-width keys, the same fixed-width keys or a sliding
+         window of 127 keys, respectively. The window adds one new key per granule. -->
+    <create_query>
+        CREATE TABLE string_dictionary
+        (
+            i UInt64, local_tags String, shared_tags String, fixed_tags String, growing_tags String,
+            one_key String, far_keys String, near_keys String
+        )
+        ENGINE = MergeTree ORDER BY i
+        SETTINGS index_granularity = 8192, index_granularity_bytes = 0, min_bytes_for_wide_part = 0,
+                 min_rows_for_wide_part = 0
+    </create_query>
+    <!-- The first granule seeds the last three dictionaries. Later granules use one
+         key, two widely separated IDs or 64 contiguous IDs starting at 1600. -->
+    <fill_query>
+        INSERT INTO string_dictionary
+        WITH number DIV 8192 AS granule, number % 127 AS key
+        SELECT number,
+               concat('site-', toString(granule), '-', toString(key)),
+               concat('tag-', toString(key)),
+               concat('code-', leftPad(toString(number % 128), 3, '0')),
+               concat('tag-', toString(granule + key)),
+               concat('city-', toString(if(granule = 0, key, granule % 127))),
+               concat('city-', toString(if(granule = 0, number % 256, if(number % 2, 9, 199)))),
+               concat('city-', toString(if(granule = 0, number % 2048, 1600 + number % 64)))
+        FROM numbers(4194304)
+        SETTINGS min_insert_block_size_rows = 4194304, min_insert_block_size_bytes = 0
+    </fill_query>
+
+    <!-- Hashing exercises repeated values. Grouping counts references to each key. -->
+    <query>SELECT sum(cityHash64({column})) FROM string_dictionary</query>
+    <query>SELECT {column}, count() AS n FROM string_dictionary GROUP BY 1 ORDER BY n DESC, 1 LIMIT 10</query>
+
+    <!-- A length predicate needs each ID, while the total byte count is available in the header. -->
+    <query>SELECT sum(shared_tags.size), sum(fixed_tags.size) FROM string_dictionary</query>
+    <query>SELECT sum(shared_tags.size > 5), sum(fixed_tags.size = 8) FROM string_dictionary</query>
+    <query>SELECT sum(one_key.size > 6) FROM string_dictionary</query>
+    <query>SELECT sum(i) FROM string_dictionary WHERE far_keys.size = 6</query>
+    <query>SELECT sum(i) FROM string_dictionary PREWHERE growing_tags IN ('tag-156', 'tag-320')</query>
+
+    <!-- Seek into a dictionary, split a granule across blocks, and share one part between readers. -->
+    <query>SELECT sum(cityHash64(near_keys)) FROM string_dictionary WHERE i >= 3932160</query>
+    <query>SELECT sum(cityHash64(far_keys)) FROM string_dictionary SETTINGS max_block_size = 3000</query>
+    <query>SELECT sum(cityHash64(shared_tags)) FROM string_dictionary SETTINGS max_threads = 8</query>
+    <query>SELECT uniqExact(shared_tags) FROM string_dictionary PREWHERE intHash32(i) % 1000 = 0</query>
+    <drop_query>DROP TABLE IF EXISTS string_dictionary</drop_query>
+</test>

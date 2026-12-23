@@ -1,0 +1,88 @@
+<!-- The timed `OPTIMIZE FINAL` statements require `MergeTree` parts. -->
+<test iceberg="0">
+    <substitutions>
+        <substitution>
+            <name>column</name>
+            <values>
+                <value>identifier</value>
+                <value>path</value>
+                <value>tag</value>
+                <value>rare</value>
+                <value>two_key_tail</value>
+                <value>cyclic_tail</value>
+                <value>distinct_tail</value>
+                <value>long_url</value>
+                <value>common_prefix</value>
+            </values>
+        </substitution>
+        <substitution>
+            <name>kind</name>
+            <values>
+                <value>fixed</value>
+                <value>sparse</value>
+                <value>shared</value>
+            </values>
+        </substitution>
+    </substitutions>
+    <settings>
+        <max_threads>1</max_threads>
+        <max_insert_threads>1</max_insert_threads>
+        <min_insert_block_size_rows>10000000</min_insert_block_size_rows>
+        <min_insert_block_size_bytes>0</min_insert_block_size_bytes>
+    </settings>
+
+    <!-- Generate strings before timing inserts. After 256 distinct identifiers the
+         next rows alternate between two new values or cycle through 65 keys.
+         The `distinct_tail` column starts with repeats and ends with distinct rows.
+         The URLs need two-byte lengths. The last column ties on all 64 bytes of each bound. -->
+    <create_query>
+        CREATE TABLE string_source
+        (
+            identifier String, path String, tag String, rare String,
+            two_key_tail String, cyclic_tail String, distinct_tail String, long_url String, common_prefix String
+        )
+        ENGINE = Memory
+    </create_query>
+    <fill_query>
+        INSERT INTO string_source
+        WITH hex(bitOr(number, 0x8000000000000000)) AS id, concat('tag-', toString(number % 127)) AS key,
+             concat(id, '/', toString(number % 131)) AS url, number % 8192 >= 256 AS tail
+        SELECT id, url, key, if(number % 64 = 0, id, ''),
+               if(tail, hex(bitOr(number % 2, 0xF000000000000000)), id),
+               if(tail, hex(bitOr(number % 65, 0xF000000000000000)), id),
+               if(tail, url, key), concat('https://example.org/', url, '/', repeat('y', intHash32(number) % 500)),
+               concat(repeat('x', 65), url)
+        FROM numbers(2097152)
+    </fill_query>
+    <create_query>
+        CREATE TABLE string_ingest (s String) ENGINE = MergeTree ORDER BY tuple()
+        SETTINGS index_granularity = 8192, index_granularity_bytes = 0, min_bytes_for_wide_part = 0,
+                 min_rows_for_wide_part = 0, ratio_of_defaults_for_sparse_serialization = 1
+    </create_query>
+    <fill_query>SYSTEM STOP MERGES string_ingest</fill_query>
+    <query>INSERT INTO string_ingest SELECT {column} FROM string_source</query>
+
+    <!-- Each merge rewrites one part of the same size. Fixed-width identifiers and
+         sparse hashes can reuse the original encoding. Character sets repeat across granules. -->
+    <create_query>
+        CREATE TABLE string_merge_{kind} (s String) ENGINE = MergeTree ORDER BY tuple()
+        SETTINGS index_granularity = 8192, index_granularity_bytes = 0, min_bytes_for_wide_part = 0,
+                 min_rows_for_wide_part = 0, ratio_of_defaults_for_sparse_serialization = 1
+    </create_query>
+    <fill_query>
+        INSERT INTO string_merge_fixed SELECT hex(bitOr(WatchID, 0x8000000000000000)) FROM hits_10m_single
+    </fill_query>
+    <fill_query>
+        INSERT INTO string_merge_sparse SELECT if(WatchID % 100 = 0, toString(URLHash), '') FROM hits_10m_single
+    </fill_query>
+    <fill_query>INSERT INTO string_merge_shared SELECT PageCharset FROM hits_10m_single</fill_query>
+    <query>SELECT sum(notEmpty(s)) FROM string_merge_sparse</query>
+    <query>
+        OPTIMIZE TABLE string_merge_{kind} FINAL
+        SETTINGS optimize_skip_merged_partitions = 0, optimize_throw_if_noop = 1
+    </query>
+
+    <drop_query>DROP TABLE IF EXISTS string_merge_{kind}</drop_query>
+    <drop_query>DROP TABLE IF EXISTS string_ingest</drop_query>
+    <drop_query>DROP TABLE IF EXISTS string_source</drop_query>
+</test>
