@@ -10,6 +10,7 @@
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeEnum.h>
+#include <DataTypes/DataTypeFixedString.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -45,6 +46,7 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
     extern const int UNEXPECTED_END_OF_FILE;
     extern const int TOO_DEEP_RECURSION;
+    extern const int TOO_LARGE_STRING_SIZE;
 }
 
 namespace
@@ -227,8 +229,35 @@ void checkPayloadType(const MsgPack::ValueHeader & header, const DataTypePtr & t
         return;
     }
 
-    if (isUUID(*nested_type) || isStringOrFixedString(*nested_type))
+    if (isString(*nested_type))
         return;
+
+    /// The lengths that cannot fit are refused here, before the payload is read: with the same errors as on insertion.
+    if (const auto * fixed_string_type = typeid_cast<const DataTypeFixedString *>(nested_type))
+    {
+        if (header.length > fixed_string_type->getN())
+        {
+            skipPayload(in, header.length);
+            throw Exception(ErrorCodes::TOO_LARGE_STRING_SIZE, "Too large string for FixedString column");
+        }
+        return;
+    }
+
+    if (isUUID(*nested_type))
+    {
+        if (header.kind == MsgPack::ValueKind::Binary && header.length != sizeof(UUID))
+        {
+            skipPayload(in, header.length);
+            throw Exception(ErrorCodes::INCORRECT_DATA, "Unexpected size of {} value: {}", nested_type->getName(), header.length);
+        }
+        /// The longest text of a UUID has 36 characters.
+        if (header.kind == MsgPack::ValueKind::String && header.length > 36)
+        {
+            skipPayload(in, header.length);
+            throw Exception(ErrorCodes::CANNOT_PARSE_UUID, "Cannot parse UUID from a MessagePack string of {} bytes", header.length);
+        }
+        return;
+    }
 
     if (header.kind == MsgPack::ValueKind::Binary)
     {

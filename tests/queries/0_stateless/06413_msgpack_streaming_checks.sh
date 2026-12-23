@@ -30,6 +30,9 @@ echo '-- strings, binaries and extensions of 16 MiB that do not fit the column, 
 (printf '\xc9\x01\x00\x00\x00\x02'; tr '\0' 'a' < /dev/zero) | $CLICKHOUSE_LOCAL --input-format MsgPack --structure 'x UUID' -q "SELECT * FROM table" 2>&1 | error_code
 (printf '\xc9\x01\x00\x00\x00\x02'; tr '\0' 'a' < /dev/zero) | $CLICKHOUSE_LOCAL --input-format MsgPack --structure 'x String' -q "SELECT * FROM table" 2>&1 | error_code
 (printf '\xc9\x01\x00\x00\x00\x05'; tr '\0' 'a' < /dev/zero) | $CLICKHOUSE_LOCAL --input-format MsgPack --structure 'x UUID' -q "SELECT * FROM table" 2>&1 | error_code
+(printf '\x91\xdb\x01\x00\x00\x00'; tr '\0' 'a' < /dev/zero) | $CLICKHOUSE_LOCAL --input-format MsgPack --structure 'x Array(FixedString(1))' -q "SELECT * FROM table" 2>&1 | error_code
+(printf '\x91\xdb\x01\x00\x00\x00'; tr '\0' 'a' < /dev/zero) | $CLICKHOUSE_LOCAL --input-format MsgPack --structure 'x Array(UUID)' -q "SELECT * FROM table" 2>&1 | error_code
+(printf '\xc6\x01\x00\x00\x00'; tr '\0' 'a' < /dev/zero) | $CLICKHOUSE_LOCAL --input-format MsgPack --structure 'x LowCardinality(Nullable(UUID))' -q "SELECT * FROM table" 2>&1 | error_code
 (printf '\xdd\xff\xff\xff\xff'; tr '\0' '\001' < /dev/zero) | $CLICKHOUSE_LOCAL --input-format MsgPack --structure 'x String' -q "SELECT * FROM table" 2>&1 | error_code
 
 echo '-- nested values that match the type'
