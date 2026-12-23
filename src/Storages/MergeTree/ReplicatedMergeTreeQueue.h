@@ -537,6 +537,9 @@ public:
     bool isGoingToBeDropped(const MergeTreePartInfo & part_info, MergeTreePartInfo * out_drop_range_info = nullptr) const;
     bool isGoingToBeDroppedImpl(const MergeTreePartInfo & part_info, MergeTreePartInfo * out_drop_range_info) const;
 
+    /// Returns a patch part that the mutation must apply but whose fetch waits for a DROP_PART, or an empty string.
+    String getPatchPartBlockedByDropPart(const LogEntry & entry) const;
+
     /// Parts this replica has according to the executed entries, and the parts of every queued entry, including those a covering entry hides.
     std::vector<MergeTreePartInfo> getCurrentAndQueuedPartInfos() const;
 
@@ -556,7 +559,7 @@ public:
     ActionBlocker pull_log_blocker;
 
     /// Adds a subscriber
-    SubscriberHandler addSubscriber(SubscriberCallBack && callback, std::unordered_set<String> & out_entry_names, SyncReplicaMode sync_mode, std::unordered_set<String> src_replicas);
+    SubscriberHandler addSubscriber(SubscriberCallBack && callback, std::unordered_set<String> & out_entry_names, SyncReplicaMode sync_mode, const std::unordered_set<String> & src_replicas);
 
     void notifySubscribersOnPartialShutdown();
 
