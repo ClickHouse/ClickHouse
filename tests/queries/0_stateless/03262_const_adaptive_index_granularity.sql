@@ -15,7 +15,7 @@ SETTINGS min_bytes_for_wide_part = 0,
     enable_vertical_merge_algorithm = 0;
 
 INSERT INTO t_index_granularity SELECT number, 'a' FROM numbers(15);
-INSERT INTO t_index_granularity SELECT number, repeat('a', 2048) FROM numbers(15, 15);
+INSERT INTO t_index_granularity SELECT number, leftPad(toString(number), 2048, 'a') FROM numbers(15, 15);
 
 SELECT 'adaptive non-const, before merge';
 SELECT * FROM mergeTreeIndex(currentDatabase(), t_index_granularity) ORDER BY ALL;
@@ -41,7 +41,7 @@ SETTINGS min_bytes_for_wide_part = 0,
     enable_vertical_merge_algorithm = 0;
 
 INSERT INTO t_index_granularity SELECT number, 'a' FROM numbers(15);
-INSERT INTO t_index_granularity SELECT number, repeat('a', 2048) FROM numbers(15, 15);
+INSERT INTO t_index_granularity SELECT number, leftPad(toString(number), 2048, 'a') FROM numbers(15, 15);
 
 SELECT 'adaptive const, before merge';
 SELECT * FROM mergeTreeIndex(currentDatabase(), t_index_granularity) ORDER BY ALL;

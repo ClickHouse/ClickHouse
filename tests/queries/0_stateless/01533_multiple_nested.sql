@@ -15,7 +15,7 @@ CREATE TABLE nested
 )
 ENGINE = MergeTree
 ORDER BY tuple()
-SETTINGS min_bytes_for_wide_part = 0;
+SETTINGS min_bytes_for_wide_part = 0, string_serialization_version = 'with_size_stream';
 
 INSERT INTO nested VALUES ([(1, 'q'), (2, 'w'), (3, 'e')], [(4, [('a', 5), ('s', 6), ('d', 7)])], [([(8, 9), (10, 11)], [('z', 'x'), ('c', 'v')])]);
 INSERT INTO nested VALUES ([(12, 'qq')], [(4, []), (5, [('b', 6), ('n', 7)])], [([], []), ([(44, 55), (66, 77)], [])]);
@@ -53,6 +53,18 @@ FROM system.query_log
 WHERE (type = 'QueryFinish') AND (lower(query) LIKE lower('SELECT col3.n2.s FROM %nested%'))
     AND event_date >= yesterday() AND event_time >= now() - 600 AND current_database = currentDatabase();
 
+-- The two one-byte strings in `col3.n2.s` share a width. The layout stores it once for the granule.
+CREATE TABLE nested_adaptive AS nested SETTINGS string_serialization_version = 'adaptive';
+INSERT INTO nested_adaptive SELECT * FROM nested;
+SYSTEM CLEAR MARK CACHE;
+SELECT col3.n2.s FROM nested_adaptive SETTINGS log_comment = '01533_adaptive';
+
+SYSTEM FLUSH LOGS query_log;
+SELECT ProfileEvents['FileOpen'] - ProfileEvents['CreatedReadBufferDirectIOFailed']
+FROM system.query_log
+WHERE type = 'QueryFinish' AND current_database = currentDatabase() AND log_comment = '01533_adaptive';
+
+DROP TABLE nested_adaptive;
 DROP TABLE nested;
 
 CREATE TABLE nested

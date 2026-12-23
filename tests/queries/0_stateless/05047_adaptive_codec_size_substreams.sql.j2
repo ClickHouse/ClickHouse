@@ -4,13 +4,17 @@
 DROP TABLE IF EXISTS t_size_substreams;
 DROP TABLE IF EXISTS t_size_substreams_nested;
 
+{% for version in ['with_size_stream', 'adaptive'] %}
+SELECT '{{ version }}';
+
 CREATE TABLE t_size_substreams
 (
-    s String,               -- jittered sizes 10..49 -> `.size` goes T64
+    s String,               -- Only the UInt64 length stream is eligible for T64.
     e String CODEC(ZSTD(1)) -- explicit codec -> `.size` stays generic-only ZSTD
 )
 ENGINE = MergeTree ORDER BY tuple()
-SETTINGS min_bytes_for_wide_part = 0, enable_adaptive_codec_selection = 1, default_compression_codec = 'LZ4';
+SETTINGS min_bytes_for_wide_part = 0, enable_adaptive_codec_selection = 1, default_compression_codec = 'LZ4',
+         string_serialization_version = '{{ version }}';
 
 INSERT INTO t_size_substreams
     SELECT repeat('x', 10 + cityHash64(number) % 40), toString(number) FROM numbers(150000);
@@ -21,10 +25,13 @@ OPTIMIZE TABLE t_size_substreams FINAL; -- inserts aren't adaptive, merges are
 
 SELECT 'sizes', substream, arraySort(mapKeys(sumMap(codec_block_counts)))
 FROM mergeTreeCodecBlockCounts(currentDatabase(), t_size_substreams)
-WHERE substream IN ('s.size', 'e.size')
+WHERE substream IN ('s.size', 'e.size', 's.layout', 'e.layout')
 GROUP BY substream ORDER BY substream;
 
 SELECT 'roundtrip', count(), sum(length(s)), sum(length(e)) FROM t_size_substreams;
+
+DROP TABLE t_size_substreams;
+{% endfor %}
 
 CREATE TABLE t_size_substreams_nested (k UInt64, n Nested(a UInt64, b UInt64))
 ENGINE = MergeTree ORDER BY k
@@ -50,5 +57,4 @@ GROUP BY substream;
 
 SELECT 'nested_roundtrip', count(), sum(length(n.a)), sum(length(n.b)), sum(arraySum(n.a)) FROM t_size_substreams_nested;
 
-DROP TABLE t_size_substreams;
 DROP TABLE t_size_substreams_nested;

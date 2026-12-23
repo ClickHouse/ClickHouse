@@ -8,8 +8,8 @@ CREATE TABLE t_cascades_local_top_n (a UInt64, r UInt64, b String, payload Strin
 SETTINGS index_granularity = 1024, index_granularity_bytes = '10Mi', auto_statistics_types = '';
 -- a merge between planning and the worker read would invalidate the planned part names
 SYSTEM STOP MERGES t_cascades_local_top_n;
-INSERT INTO t_cascades_local_top_n SELECT number, cityHash64(number), toString(number), repeat('p', 200) FROM numbers(100000);
-INSERT INTO t_cascades_local_top_n SELECT number + 100000, cityHash64(number + 100000), toString(number), repeat('q', 200) FROM numbers(100000);
+INSERT INTO t_cascades_local_top_n SELECT number, cityHash64(number), toString(number), leftPad(toString(number), 200, 'p') FROM numbers(100000);
+INSERT INTO t_cascades_local_top_n SELECT number + 100000, cityHash64(number + 100000), toString(number), leftPad(toString(number), 200, 'q') FROM numbers(100000);
 
 SET enable_cascades_optimizer = 1, make_distributed_plan = 1;
 SET enable_parallel_replicas = 0, automatic_parallel_replicas_mode = 0;

@@ -1,6 +1,9 @@
 -- Tags: no-random-merge-tree-settings
 -- no-random-merge-tree-settings: block counts depend on the default codec, and randomized enable_block_number/offset_column add rows on merge.
 
+{% for version in ['with_size_stream', 'adaptive'] %}
+SELECT '{{ version }}';
+
 DROP TABLE IF EXISTS t_adaptive_on;
 DROP TABLE IF EXISTS t_adaptive_off;
 DROP TABLE IF EXISTS t_adaptive_insert;
@@ -12,31 +15,34 @@ CREATE TABLE t_adaptive_on
 (
     a UInt64,              -- no codec, narrow range -> T64
     b UInt64 CODEC(LZ4),   -- explicit codec -> stays LZ4
-    c String,              -- no specialized candidate -> NONE or default per block (its `.size` substream has one and goes adaptive)
+    c String,              -- The separate UInt64 length stream is eligible for T64.
     d Int128,              -- no specialized candidate -> NONE or default per block
     e Nullable(Int64),     -- candidate leaf -> T64
     f Array(Int32)         -- candidate leaf -> T64
 )
 ENGINE = MergeTree ORDER BY a
-SETTINGS min_bytes_for_wide_part = 0, enable_adaptive_codec_selection = 1, adaptive_codec_selection_period = 1;
+SETTINGS min_bytes_for_wide_part = 0, enable_adaptive_codec_selection = 1, adaptive_codec_selection_period = 1,
+         string_serialization_version = '{{ version }}';
 
 CREATE TABLE t_adaptive_off AS t_adaptive_on
 ENGINE = MergeTree ORDER BY a
-SETTINGS min_bytes_for_wide_part = 0, enable_adaptive_codec_selection = 0;
+SETTINGS min_bytes_for_wide_part = 0, enable_adaptive_codec_selection = 0, string_serialization_version = '{{ version }}';
 
 CREATE TABLE t_adaptive_insert AS t_adaptive_on
 ENGINE = MergeTree ORDER BY a
-SETTINGS min_bytes_for_wide_part = 0, enable_adaptive_codec_selection = 1, adaptive_codec_selection_period = 1;
+SETTINGS min_bytes_for_wide_part = 0, enable_adaptive_codec_selection = 1, adaptive_codec_selection_period = 1,
+         string_serialization_version = '{{ version }}';
 
 -- min_bytes_for_full_part_storage = 0: a mutation of a part in packed storage rewrites all of its columns, not only e
 -- (on object storage a small part is in packed storage, see min_bytes_for_full_part_storage_on_object_storage).
 CREATE TABLE t_adaptive_mutation AS t_adaptive_on
 ENGINE = MergeTree ORDER BY a
-SETTINGS min_bytes_for_wide_part = 0, min_bytes_for_full_part_storage = 0, enable_adaptive_codec_selection = 1, adaptive_codec_selection_period = 1;
+SETTINGS min_bytes_for_wide_part = 0, min_bytes_for_full_part_storage = 0, enable_adaptive_codec_selection = 1, adaptive_codec_selection_period = 1,
+         string_serialization_version = '{{ version }}';
 
 CREATE TABLE t_adaptive_compact AS t_adaptive_on
 ENGINE = MergeTree ORDER BY a
-SETTINGS min_bytes_for_wide_part = 1000000000, enable_adaptive_codec_selection = 1;
+SETTINGS min_bytes_for_wide_part = 1000000000, enable_adaptive_codec_selection = 1, string_serialization_version = '{{ version }}';
 
 
 -- Merge with the setting ON: default-coded columns with a specialized candidate (a, e, f) get T64,
@@ -79,3 +85,4 @@ DROP TABLE t_adaptive_off;
 DROP TABLE t_adaptive_insert;
 DROP TABLE t_adaptive_mutation;
 DROP TABLE t_adaptive_compact;
+{% endfor %}

@@ -24,7 +24,7 @@ DROP TABLE IF EXISTS t_autopr_lazy_read;
 -- 50 MB. Wide parts because a compact part records no per-column sizes.
 CREATE TABLE t_autopr_lazy_read (key UInt64, ord UInt64 CODEC(NONE), pad String CODEC(NONE))
     ENGINE = MergeTree ORDER BY key SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
-INSERT INTO t_autopr_lazy_read SELECT number, cityHash64(number), repeat('x', 500) FROM numbers(100000);
+INSERT INTO t_autopr_lazy_read SELECT number, cityHash64(number), leftPad(toString(number), 500, 'x') FROM numbers(100000);
 
 SET enable_parallel_replicas = 1, automatic_parallel_replicas_mode = 2, parallel_replicas_local_plan = 1,
     parallel_replicas_for_non_replicated_merge_tree = 1, max_parallel_replicas = 3,
@@ -50,7 +50,7 @@ DROP TABLE IF EXISTS t_autopr_lazy_read_other;
 
 CREATE TABLE t_autopr_lazy_read_other (key UInt64, ord UInt64 CODEC(NONE), pad String CODEC(NONE))
     ENGINE = MergeTree ORDER BY key SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
-INSERT INTO t_autopr_lazy_read_other SELECT number, cityHash64(number), repeat('x', 500) FROM numbers(100000);
+INSERT INTO t_autopr_lazy_read_other SELECT number, cityHash64(number), leftPad(toString(number), 500, 'x') FROM numbers(100000);
 
 -- The assertion below is about which side of the join is instrumented, so pin the two settings that
 -- decide it. `clickhouse-test` randomizes both: a randomized join order makes the probe plan and this

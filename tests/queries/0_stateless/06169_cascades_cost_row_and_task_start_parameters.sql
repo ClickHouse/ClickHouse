@@ -16,7 +16,7 @@ DROP TABLE IF EXISTS t_cost_parameters;
 CREATE TABLE t_cost_parameters (k UInt64, s String) ENGINE = MergeTree ORDER BY k
     SETTINGS auto_statistics_types = '', index_granularity = 8192, index_granularity_bytes = '10Mi';
 -- 20000 rows of 1000 bytes: the read of `s` is about 20 MB, and the aggregation has 20000 input rows.
-INSERT INTO t_cost_parameters SELECT number, repeat('a', 1000) FROM numbers(20000);
+INSERT INTO t_cost_parameters SELECT number, leftPad(toString(number), 1000, 'a') FROM numbers(20000);
 
 SELECT 'no fixed cost: the read is divided between two nodes';
 SET param__internal_cascades_cost_config = '{"exchange_fixed_overhead": 0, "task_start_overhead": 0}';

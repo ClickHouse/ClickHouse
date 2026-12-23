@@ -14,8 +14,8 @@ SETTINGS index_granularity = 1024;
 
 SYSTEM STOP MERGES t_dist_lazy;
 
-INSERT INTO t_dist_lazy SELECT number, toString(number), repeat('p', 200) FROM numbers(100000);
-INSERT INTO t_dist_lazy SELECT number + 100000, toString(number), repeat('q', 200) FROM numbers(100000);
+INSERT INTO t_dist_lazy SELECT number, toString(number), leftPad(toString(number), 200, 'p') FROM numbers(100000);
+INSERT INTO t_dist_lazy SELECT number + 100000, toString(number), leftPad(toString(number), 200, 'q') FROM numbers(100000);
 
 -- The local top-N bound must sit inside the fragment, below the gather. Without it the worker loses
 -- the limit (SortingStep does not serialize it) and sorts its whole bucket.

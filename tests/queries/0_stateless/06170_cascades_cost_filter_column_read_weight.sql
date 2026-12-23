@@ -26,7 +26,7 @@ CREATE TABLE t_cost_filter_column (k UInt64, s String) ENGINE = MergeTree ORDER 
     SETTINGS auto_statistics_types = '', index_granularity = 8192, index_granularity_bytes = '10Mi',
              min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
 -- 20000 rows of 1000 bytes: the read of `s` is about 20 MB.
-INSERT INTO t_cost_filter_column SELECT number, repeat('a', 1000) FROM numbers(20000);
+INSERT INTO t_cost_filter_column SELECT number, leftPad(toString(number), 1000, 'a') FROM numbers(20000);
 
 SELECT 'weight 0: the bytes of the filter column do not count';
 SET param__internal_cascades_cost_config = '{"exchange_fixed_overhead": 30000, "row_cost": 1, "task_start_overhead": 0, "filter_column_read_weight": 0}';
@@ -45,7 +45,7 @@ DROP TABLE IF EXISTS t_cost_filter_column_stats;
 CREATE TABLE t_cost_filter_column_stats (k UInt64, s String) ENGINE = MergeTree ORDER BY k
     SETTINGS auto_statistics_types = 'basic, uniq_v2', index_granularity = 8192, index_granularity_bytes = '10Mi',
              min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
-INSERT INTO t_cost_filter_column_stats SELECT number, repeat('a', 1000) FROM numbers(20000);
+INSERT INTO t_cost_filter_column_stats SELECT number, leftPad(toString(number), 1000, 'a') FROM numbers(20000);
 
 SELECT 'column statistics, weight 0';
 SET param__internal_cascades_cost_config = '{"exchange_fixed_overhead": 30000, "row_cost": 1, "task_start_overhead": 0, "filter_column_read_weight": 0}';
@@ -61,7 +61,7 @@ DROP TABLE IF EXISTS t_cost_filter_column_compact;
 CREATE TABLE t_cost_filter_column_compact (k UInt64, s String) ENGINE = MergeTree ORDER BY k
     SETTINGS auto_statistics_types = '', index_granularity = 8192, index_granularity_bytes = '10Mi',
              min_bytes_for_wide_part = '10G', min_rows_for_wide_part = 1000000000;
-INSERT INTO t_cost_filter_column_compact SELECT number, repeat('a', 1000) FROM numbers(20000);
+INSERT INTO t_cost_filter_column_compact SELECT number, leftPad(toString(number), 1000, 'a') FROM numbers(20000);
 
 SELECT 'compact part, weight 0';
 SET param__internal_cascades_cost_config = '{"exchange_fixed_overhead": 30000, "row_cost": 1, "task_start_overhead": 0, "filter_column_read_weight": 0}';
