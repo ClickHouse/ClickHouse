@@ -6562,7 +6562,8 @@ void MergeTreeData::loadUniqueKeyBitmaps(const DataPartPtr & part)
     if (!unique_key_txn_manager)
         return;
 
-    uniqueKeyTxnManager().deleteBitmapStore().loadPart(part->info, part->getDataPartStorage());
+    DeleteBitmapFileOps::checkPack(*part);
+    uniqueKeyTxnManager().deleteBitmapStore().loadPart(*part);
 }
 
 void MergeTreeData::dropUniqueKeyBitmaps(const DataPartsVector & parts)

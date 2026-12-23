@@ -7,7 +7,6 @@
 #include <map>
 #include <memory>
 #include <string>
-#include <string_view>
 #include <variant>
 #include <vector>
 
@@ -107,7 +106,7 @@ public:
     [[nodiscard]] IColumn::Permutation toPermutation() const;
 
     /// Portable-serialized size + a small entry overhead. Stable proxy for
-    /// the on-disk `.rbm` cost; empty bitmap returns a small non-zero constant
+    /// the on-disk cost of the serialized bitmap; empty bitmap returns a small non-zero constant
     /// so cache weighting works.
     [[nodiscard]] size_t memoryUsage() const;
 
@@ -116,36 +115,6 @@ public:
     /// Deserialize; validates magic / version / declared body size / crc and
     /// throws on mismatch. Returned bitmap is independent of `in`.
     static std::unique_ptr<DeleteBitmap> deserialize(ReadBuffer & in);
-
-    /// A bitmap file always sits in the part that WROTE it and is named for the part it kills:
-    ///   staged   `<writer>/delete_bitmap_for_{target_part_name}.rbm`
-    ///   carried  `<writer>/delete_bitmap_{csn}_for_{target_part_name}.rbm`
-    ///
-    /// A writer cannot name its own csn -- that arrives after the commit point -- so a staged
-    /// bitmap takes its writer's `creation_csn`. A carried one is written by a merge and has every
-    /// version its sources held, up to the csn in its name.
-    /// The csn leads the target because a part name ends in a number: with a trailing csn,
-    /// `delete_bitmap_for_all_1_5_1_19.rbm` reads as either target `all_1_5_1` at 19 or target
-    /// `all_1_5_1_19`.
-    static std::string fileNameForStagedTarget(std::string_view target_part_name);
-    static std::string fileNameForCarriedTarget(BitmapVersion csn, std::string_view target_part_name);
-
-    /// True if `file_name` matches the canonical `delete_bitmap_for_{target}.rbm` form.
-    static bool isStagedBitmapFile(std::string_view file_name);
-    /// True if `file_name` matches the canonical `delete_bitmap_{csn}_for_{target}.rbm` form.
-    static bool isCarriedBitmapFile(std::string_view file_name);
-
-    /// Extract the target part name from `delete_bitmap_for_{target}.rbm`. Caller must have
-    /// screened the name via `isStagedBitmapFile`; throws if `file_name` does not match.
-    static std::string parseStagedTargetFromFileName(std::string_view file_name);
-
-    struct CarriedName
-    {
-        BitmapVersion csn = 0;
-        std::string target_part_name;
-    };
-    /// Split `delete_bitmap_{csn}_for_{target}.rbm`; same contract as the two above.
-    static CarriedName parseCarriedFromFileName(std::string_view file_name);
 
     /// File-format constants. Exposed so tests can corrupt bytes deterministically.
     static constexpr UInt32 MAGIC = 0x314D4252; /// "RBM1" little-endian
@@ -183,7 +152,7 @@ private:
     std::vector<UInt64> before_container;
 };
 
-/// Result of a tolerant, non-throwing `.rbm` parse for inspection tooling
+/// Result of a tolerant, non-throwing parse of a serialized bitmap for inspection tooling
 /// (`clickhouse-disk read-bitmap`): a malformed magic / version / CRC / body is
 /// reported via the flags below rather than thrown. A failed stage leaves later
 /// fields at their defaults with the matching `*_ok` / `decoded` flag clear.
@@ -206,7 +175,7 @@ struct DeleteBitmapInspection
     std::vector<UInt64> sample; /// all set bits (ascending) when collect_values; else empty
 };
 
-/// Tolerantly parse a `.rbm` stream for inspection — never throws; returns what
+/// Tolerantly parse a serialized bitmap for inspection — never throws; returns what
 /// parsed with the rest of the flags clear. `header_read == false` means too short
 /// for even the 12-byte header. `collect_values` fills `sample` with every set bit.
 DeleteBitmapInspection inspectDeleteBitmap(ReadBuffer & in, bool collect_values);

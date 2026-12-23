@@ -52,6 +52,7 @@
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/MergeTree/PatchParts/PatchPartsUtils.h>
 #include <Storages/MergeTree/UniqueKey/DeleteBitmapCache.h>
+#include <Storages/MergeTree/UniqueKey/DeleteBitmapFileOps.h>
 #include <Storages/MergeTree/PrimaryIndexCache.h>
 #include <Storages/MergeTree/StatisticsCache.h>
 #include <Storages/MergeTree/StatisticsSerialization.h>
@@ -1561,6 +1562,19 @@ PackedFilesReader * IMergeTreeDataPart::getStatisticsPackedReader() const
         storage.getContext()->getReadSettings());
 
     return statistics_reader.get();
+}
+
+const PackedFilesReader * IMergeTreeDataPart::getDeleteBitmapsPackReader() const
+{
+    std::lock_guard lock(delete_bitmaps_pack_mutex);
+    if (!delete_bitmaps_pack_reader && checksums.has(DeleteBitmapFileOps::PACKED_FILE_NAME))
+    {
+        /// Part-lifetime metadata: not charged to the query that reads it first, see `setColumns`.
+        ServerOwnedMemoryScope not_charged_to_the_query;
+        delete_bitmaps_pack_reader = std::make_unique<PackedFilesReader>(PackedFilesReader::readIndex(*getDataPartStorage().readFile(
+            DeleteBitmapFileOps::PACKED_FILE_NAME, ReadSettings{}.adjustBufferSize(4096), /*read_hint=*/{})));
+    }
+    return delete_bitmaps_pack_reader.get();
 }
 
 static const ColumnDescription * getColumnForStatisticsFile(const String & filename, const ColumnsDescription & all_columns)

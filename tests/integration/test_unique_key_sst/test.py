@@ -449,8 +449,8 @@ def test_unique_key_sst_checksums(started_cluster):
 
 
 def test_unique_key_check_detects_a_corrupt_bitmap(started_cluster):
-    # CHECK TABLE re-hashes a delete bitmap through its `checksums.txt` entry: the bitmap is listed,
-    # CHECK passes, then fails once a byte of the bitmap is flipped.
+    # CHECK TABLE re-hashes the delete bitmap pack through its `checksums.txt` entry: the pack is listed,
+    # CHECK passes, then fails once a byte of the pack is flipped.
     node.query("DROP TABLE IF EXISTS uk_bitmap_check SYNC")
     node.query(
         """
@@ -468,22 +468,19 @@ def test_unique_key_check_detects_a_corrupt_bitmap(started_cluster):
         "SELECT path FROM system.parts WHERE database = 'default' AND table = 'uk_bitmap_check'"
         " AND active AND name = 'all_2_2_0'"
     ).strip()
-    bitmaps = bash(node, f"find {shlex.quote(holder)} -maxdepth 1 -name 'delete_bitmap_*.rbm'").split()
+    bitmaps = bash(node, f"find {shlex.quote(holder)} -maxdepth 1 -name 'delete_bitmap*'").split()
 
     # bitmap_written
-    assert len(bitmaps) == 1, f"Expected one bitmap in {holder}, got {bitmaps}"
+    assert bitmaps == [f"{holder}delete_bitmaps.packed"], f"Expected the pack in {holder}, got {bitmaps}"
     bitmap = bitmaps[0]
 
-    # check_before: red if the bitmap is not listed in `checksums.txt` (an unlisted file fails CHECK)
+    # check_before: red if the pack is not listed in `checksums.txt` (an unlisted file fails CHECK)
     check_settings = {"check_query_single_value_result": 1, "send_logs_level": "none"}
     assert node.query("CHECK TABLE uk_bitmap_check", settings=check_settings) == "1\n"
 
     # Flip the last byte, covered by the trailing CRC and by the checksum entry.
     size = file_size(node, bitmap)
     bash(node, f"printf '\\xff' | dd of={shlex.quote(bitmap)} bs=1 seek={size - 1} count=1 conv=notrunc status=none")
-
-    node.query("DETACH TABLE uk_bitmap_check")
-    node.query("ATTACH TABLE uk_bitmap_check")
 
     # corrupt_detected
     answer, error = node.query_and_get_answer_with_error("CHECK TABLE uk_bitmap_check", settings=check_settings)

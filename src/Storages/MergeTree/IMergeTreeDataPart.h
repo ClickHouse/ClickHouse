@@ -745,6 +745,9 @@ public:
     SSTFileReaderPtr getOrOpenSSTReader() const;
 #endif
 
+    /// The index of the part's `delete_bitmaps.packed`, read on first use; nullptr if the part has none.
+    const PackedFilesReader * getDeleteBitmapsPackReader() const;
+
     /// UNIQUE KEY — cache-key identity for this part. Prefers the part's
     /// UUID when set (stable across ATTACH / rename); falls back to
     /// disk:path otherwise (unique within the process, sufficient for an
@@ -948,6 +951,11 @@ private:
     /// Lazily loaded on first access to loadStatistics when packed format is used.
     mutable std::mutex statistics_reader_mutex;
     mutable std::unique_ptr<PackedFilesReader> statistics_reader TSA_GUARDED_BY(statistics_reader_mutex);
+
+    mutable std::mutex delete_bitmaps_pack_mutex;
+    /// TODO(unique-key): reduce its memory, 80 bytes or more per bitmap: `DeleteBitmapStore` could keep each bitmap's offset
+    /// and size in the link it already has.
+    mutable std::unique_ptr<PackedFilesReader> delete_bitmaps_pack_reader TSA_GUARDED_BY(delete_bitmaps_pack_mutex);
 
 protected:
     /// Total size on disk, not only columns. May not contain size of
