@@ -39,7 +39,10 @@ TIMEOUT_MINIMIZATION = 60 * 60
 NO_CHANGES_MSG = "Nothing to run"
 # `format_fuzzer` instances fixed to one format by `FORMAT_NAME`, each with its own corpus,
 # so the inputs one reader accepts do not crowd out the others in a shared corpus.
-FORMAT_FUZZER_FORMATS = ("Parquet", "ORC", "Avro", "Arrow")
+FORMAT_FUZZER_FORMATS = ("Parquet", "ORC", "Avro", "Arrow", "Vortex")
+# `codec_by_method_fuzzer` instances fixed to one codec by `CODEC_METHOD`, its method byte in
+# `CompressionInfo.h`. A name must not match a dedicated `<name>_decompress_fuzzer`, which it would replace.
+CODEC_FUZZER_METHODS = {"zxc": 0x9F, "pco_codec": 0xA0, "gdeflate": 0xA1, "quantized": 0x9E}
 RUNNER_OUTPUT = "/test_output"
 DICTIONARY_RESULT_NAME = "fuzzer dictionary"
 # The tail of the update_dict.sh output kept in the report, enough for the list
@@ -57,6 +60,16 @@ def zipdir(path, ziph):
             )
 
 
+def add_single_binary_fuzzers(path: Path) -> None:
+    """Link each target of `clickhouse-fuzzers` (`FUZZERS_SINGLE_BINARY`), which runs the target named by argv[0]."""
+    targets_list = path / "clickhouse-fuzzers.list"
+    if not targets_list.exists():
+        return
+    for name in targets_list.read_text().split():
+        (path / name).unlink(missing_ok=True)
+        (path / name).symlink_to("clickhouse-fuzzers")
+
+
 def add_format_fuzzer_instances(path: Path) -> None:
     """Link `<format>_format_fuzzer` to `format_fuzzer`, with its options plus `FORMAT_NAME`."""
     if not (path / "format_fuzzer").exists():
@@ -68,6 +81,19 @@ def add_format_fuzzer_instances(path: Path) -> None:
         (path / name).unlink(missing_ok=True)
         (path / name).symlink_to("format_fuzzer")
         (path / f"{name}.options").write_text(f"{options}\n[env]\nformat_name = {format_name}\n")
+
+
+def add_codec_fuzzer_instances(path: Path) -> None:
+    """Link `<codec>_decompress_fuzzer` to `codec_by_method_fuzzer`, with its options plus `CODEC_METHOD`."""
+    if not (path / "codec_by_method_fuzzer").exists():
+        return
+    options_path = path / "codec_by_method_fuzzer.options"
+    options = options_path.read_text() if options_path.exists() else ""
+    for codec_name, method_byte in CODEC_FUZZER_METHODS.items():
+        name = f"{codec_name}_decompress_fuzzer"
+        (path / name).unlink(missing_ok=True)
+        (path / name).symlink_to("codec_by_method_fuzzer")
+        (path / f"{name}.options").write_text(f"{options}\n[env]\ncodec_method = {method_byte:#04x}\n")
 
 
 def get_run_command(
@@ -358,6 +384,8 @@ def deploy_seeds(path):
 
 def process_error(output_log: Path, fuzzer_result_dir: Path) -> list:
     ERROR = r"^==\d+==\s?ERROR: (\S+): (.*)"
+    # UBSan reports have no `==PID==ERROR` header: "<file>:<line>:<column>: runtime error: <message>"
+    UBSAN_ERROR = r"^(\S+:\d+:\d+): runtime error: (.*)"
     ERROR_END = r"^SUMMARY: .*"
     error_source = ""
     error_reason = ""
@@ -417,9 +445,19 @@ def process_error(output_log: Path, fuzzer_result_dir: Path) -> list:
 
             match = re.search(ERROR, line)
             if match:
-                stack_trace.append(line)
+                # A report that no test unit followed did not stop the fuzzer (a UBSan report in code compiled
+                # to recover from it), so it is not the stack of the crash that follows.
+                stack_trace = [line]
                 error_source = match.group(1)
                 error_reason = match.group(2)
+                is_error = True
+                continue
+
+            match = re.search(UBSAN_ERROR, line)
+            if match:
+                stack_trace = [line]
+                error_source = "UndefinedBehaviorSanitizer"
+                error_reason = f"{match.group(2)} at {match.group(1)}"
                 is_error = True
 
     return error_info
@@ -633,6 +671,13 @@ def process_results(result_path: Path):
                     for line in err:
                         raw_logs.append("\t".join(s for s in line))
 
+            file_path_ubsan_mini = fuzzer_result_dir / "ubsan_reports_mini.tsv"
+            if file_path_ubsan_mini.exists():
+                with open(file_path_ubsan_mini, "r", encoding="utf-8") as file:
+                    ubsan_locations = sum(1 for _ in file) - 1
+                raw_logs.append(f"UBSan reports in third-party code (did not stop the minimization): {ubsan_locations} locations, see ubsan_reports_mini.tsv")
+                log_files.append(str(file_path_ubsan_mini))
+
             # Collect all crash, timeout and trace files
             for file in list(fuzzer_result_dir.glob("mini-crash-*")):
                 log_files.append(str(file))
@@ -685,6 +730,14 @@ def process_results(result_path: Path):
                         "No stack traces found - this is unusual - check output files"
                     )
 
+        # UBSan reports that did not stop the fuzzer, collected by `runner.py` (`ubsan_reports.tsv`, with a count per location).
+        file_path_ubsan = fuzzer_result_dir / "ubsan_reports.tsv"
+        if file_path_ubsan.exists():
+            with open(file_path_ubsan, "r", encoding="utf-8") as file:
+                ubsan_locations = sum(1 for _ in file) - 1
+            raw_logs.append(f"UBSan reports in third-party code (did not stop the fuzzer): {ubsan_locations} locations, see ubsan_reports.tsv")
+            log_files.append(str(file_path_ubsan))
+
         # Collect all crash-, timeout-, slow-unit-, oom- and .trace files
         for file in list(fuzzer_result_dir.glob("crash-*")):
             log_files.append(str(file))
@@ -727,7 +780,9 @@ def main():
 
     fuzzers_path = temp_path
     # Before the corpus download, which drops the corpora of targets that do not exist
+    add_single_binary_fuzzers(fuzzers_path)
     add_format_fuzzer_instances(fuzzers_path)
+    add_codec_fuzzer_instances(fuzzers_path)
     targets = select_shard(list_fuzzers(fuzzers_path), args.shard)
     logging.info(
         "Shard %s runs %d targets: %s", args.shard, len(targets), " ".join(sorted(targets))

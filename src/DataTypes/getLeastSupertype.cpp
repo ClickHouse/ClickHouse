@@ -10,6 +10,7 @@
 #include <DataTypes/getLeastSupertype.h>
 
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -262,16 +263,17 @@ DataTypePtr findSmallestIntervalSuperType(const DataTypes &types, TypeIndexSet &
 
     for (const auto &type : types)
     {
-        if (const auto * interval_type = typeid_cast<const DataTypeInterval *>(type.get()))
+        const auto * interval_type = typeid_cast<const DataTypeInterval *>(type.get());
+        if (!interval_type)
+            return nullptr;
+
+        const IntervalKind::Kind current_interval = interval_type->getKind();
+        if (current_interval > IntervalKind::Kind::Week)
+            is_higher_interval = true;
+        if (current_interval < min_interval)
         {
-            const IntervalKind::Kind current_interval = interval_type->getKind();
-            if (current_interval > IntervalKind::Kind::Week)
-                is_higher_interval = true;
-            if (current_interval < min_interval)
-            {
-                min_interval = current_interval;
-                smallest_type = type;
-            }
+            min_interval = current_interval;
+            smallest_type = type;
         }
     }
 
@@ -599,7 +601,7 @@ DataTypePtr getLeastSupertype(const DataTypes & types)
             /// Common type for Nullable(Nothing) and Variant(...) is Variant(...)
             if (isVariant(nested_type))
                 return nested_type;
-            return make_intrusive<DataTypeNullable>(nested_type);
+            return make_intrusive<DataTypeNullable>(removeSimpleAggregateFunction(nested_type));
         }
     }
 

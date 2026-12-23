@@ -97,7 +97,7 @@ PostgreSQLDictionarySource::PostgreSQLDictionarySource(
     : dict_struct(dict_struct_)
     , configuration(configuration_)
     , pool(std::move(pool_))
-    , sample_block(sample_block_)
+    , sample_block(std::move(sample_block_))
     , log(getLogger("PostgreSQLDictionarySource"))
     , query_builder(makeExternalQueryBuilder(dict_struct, configuration.schema, configuration.table, configuration.query, configuration.where))
     , load_all_query(query_builder.composeLoadAllQuery())
@@ -425,7 +425,7 @@ void registerDictionarySourcePostgreSQL(DictionarySourceFactory & factory)
 #endif
     };
 
-    factory.registerSource("postgresql", create_table_source, SecretArgumentsSpec{.secret_keys = {"password", "sslrootcert_pem", "sslcert_pem", "sslkey_pem"}}, Documentation{
+    factory.registerSource("postgresql", create_table_source, SecretArgumentsSpec{.secret_keys = {"password", "sslrootcert_pem", "sslcert_pem", "sslkey_pem"}, .destination_keys = {"host", "port"}, .data_keys = {"db", "database", "schema", "table", "query", "where"}}, Documentation{
         .description = R"DOCS_MD(
 # PostgreSQL dictionary source
 

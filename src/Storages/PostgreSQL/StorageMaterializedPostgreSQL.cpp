@@ -169,7 +169,7 @@ StoragePtr StorageMaterializedPostgreSQL::createTemporary() const
     if (tmp_storage)
     {
         LOG_TRACE(getLogger("MaterializedPostgreSQLStorage"), "Temporary table {} already exists, dropping", tmp_table_id.getNameForLogs());
-        InterpreterDropQuery::executeDropQuery(ASTDropQuery::Kind::Drop, getContext(), getContext(), tmp_table_id, /* sync */true);
+        InterpreterDropQuery::executeDropQuery(ASTDropQuery::Kind::Drop, getContext(), tmp_table_id, /* sync */true);
     }
 
     auto new_context = Context::createCopy(context);
@@ -259,6 +259,12 @@ void StorageMaterializedPostgreSQL::set(StoragePtr nested_storage)
 void StorageMaterializedPostgreSQL::shutdown(bool)
 {
     stopBackgroundWrites();
+    {
+        std::lock_guard lock(replication_handler_mutex);
+        /// An earlier drop of this table has shut its nested table down, and another table can have that name now.
+        if (nested_table_id_to_drop)
+            return;
+    }
     auto nested = tryGetNested();
     if (nested)
         nested->shutdown();
@@ -279,15 +285,25 @@ void StorageMaterializedPostgreSQL::dropInnerTableIfAny(bool sync, ContextPtr lo
     if (is_materialized_postgresql_database)
         return;
 
+    StorageID nested_table_to_drop = StorageID::createEmpty();
     {
         std::lock_guard lock(replication_handler_mutex);
-        replication_handler->shutdownFinal();
-        replication_handler.reset();
+        /// Already reset if an earlier drop of this table failed while it dropped the nested table.
+        if (replication_handler)
+        {
+            replication_handler->shutdownFinal();
+            auto nested = tryGetNested();
+            nested_table_id_to_drop = nested ? nested->getStorageID() : StorageID::createEmpty();
+            replication_handler.reset();
+        }
+        if (nested_table_id_to_drop)
+            nested_table_to_drop = *nested_table_id_to_drop;
     }
 
-    auto nested_table = tryGetNested() != nullptr;
-    if (nested_table)
-        InterpreterDropQuery::executeDropQuery(ASTDropQuery::Kind::Drop, getContext(), local_context, getNestedStorageID(), sync, /* ignore_sync_setting */ true);
+    /// Under the DDL guard of the nested table's name, the check of its UUID and the drop by name see the same table.
+    if (nested_table_to_drop)
+        InterpreterDropQuery::executeDropQuery(
+            ASTDropQuery::Kind::Drop, local_context, nested_table_to_drop, sync, /* ignore_sync_setting */ true, /* need_ddl_guard */ true);
 }
 
 
@@ -308,6 +324,12 @@ void StorageMaterializedPostgreSQL::checkTableSizeBelowDropLimit(ContextPtr quer
 bool StorageMaterializedPostgreSQL::needRewriteQueryWithFinal(const Names & column_names) const
 {
     return needRewriteQueryWithFinalForStorage(column_names, getNested());
+}
+
+
+NameSet StorageMaterializedPostgreSQL::getUnreadableColumns(const ContextPtr & /*query_context*/) const
+{
+    return {"_sign", "_version"};
 }
 
 
@@ -479,7 +501,7 @@ void StorageMaterializedPostgreSQL::restoreDataFromBackup(
 
 
 boost::intrusive_ptr<ASTColumnDeclaration> StorageMaterializedPostgreSQL::getMaterializedColumnsDeclaration(
-        String name, String type, UInt64 default_value)
+        String name, const String & type, UInt64 default_value)
 {
     auto column_declaration = make_intrusive<ASTColumnDeclaration>();
 
@@ -748,8 +770,10 @@ void registerStorageMaterializedPostgreSQL(StorageFactory & factory)
 
         /// The `PostgreSQLSettings` are not passed: this engine does not use a connection pool,
         /// so the `postgresql_*` pool settings are rejected instead of being silently ignored.
+        /// The arguments are evaluated and the named collection is authorized with the context of the query,
+        /// as for the `PostgreSQL` engine, and not with the global context, which is allowed everything.
         auto configuration = StoragePostgreSQL::getConfiguration(
-            args.engine_args, args.getContext(), /*storage_settings=*/ nullptr,
+            args.engine_args, args.getLocalContext(), /*storage_settings=*/ nullptr,
             globCaller("Table engine 'MaterializedPostgreSQL'"));
 
         /// A named collection may specify the endpoint as `addresses_expr`, which fills only
