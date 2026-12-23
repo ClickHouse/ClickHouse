@@ -255,8 +255,6 @@ struct CharacterJoiner
     bool after_joiner = false;
     /// The character is one regional indicator, which pairs with a regional indicator right after it.
     bool lone_regional_indicator = false;
-    /// The width of the pictograph that a joiner joined right before, which a text presentation selector separates again.
-    size_t joined_pictograph_width = 0;
 
     /// The columns that a code point adds to the current character, or `std::nullopt` if it starts a new one.
     ALWAYS_INLINE std::optional<size_t> join(UInt32 code_point, CodePointProperties properties)
@@ -277,7 +275,6 @@ struct CharacterJoiner
         after_modifier_base = properties.has(CodePointProperties::EMOJI_MODIFIER_BASE);
         after_joiner = false;
         lone_regional_indicator = properties.has(CodePointProperties::REGIONAL_INDICATOR);
-        joined_pictograph_width = 0;
         return std::nullopt;
     }
 
@@ -295,7 +292,6 @@ private:
         const bool pairs = std::exchange(lone_regional_indicator, false);
         const bool after_base = std::exchange(after_emoji_base, false);
         const bool modifies = std::exchange(after_modifier_base, false);
-        const size_t separable_width = std::exchange(joined_pictograph_width, 0);
         if (character_width == 0)
             return start(code_point, properties);
 
@@ -312,13 +308,9 @@ private:
                 return start(code_point, properties);
             if (!properties.has(CodePointProperties::GRAPHEME_EXTEND))
                 after_pictograph = false;
-            /// A text presentation selector ends an emoji sequence (UTS #51), and the pictograph before it is drawn on its own.
+            /// A text presentation selector ends an emoji sequence (UTS #51).
             if (code_point == variation_selector_15)
-            {
                 after_pictograph = false;
-                character_width += separable_width;
-                return separable_width;
-            }
             /// An emoji that is narrow as text is wide as an emoji.
             if (code_point == variation_selector_16 && after_base)
                 return widen(2);
@@ -341,8 +333,6 @@ private:
                 || (joined && properties.has(CodePointProperties::PICTOGRAPHIC));
         if (continues)
         {
-            if (joined)
-                joined_pictograph_width = properties.width();
             after_pictograph = true;
             after_emoji_base = properties.has(CodePointProperties::PICTOGRAPHIC);
             after_modifier_base = properties.has(CodePointProperties::EMOJI_MODIFIER_BASE);
@@ -471,7 +461,10 @@ size_t computeWidthImpl(const UInt8 * data, size_t size, size_t prefix, size_t l
                     }
                     else
                     {
-                        const auto properties = getProperties(decoder.codepoint);
+                        auto properties = getProperties(decoder.codepoint);
+                        /// A pictograph in text presentation is not a part of an emoji sequence (UTS #51).
+                        if (size - i > 3 && data[i + 1] == 0xEF && data[i + 2] == 0xB8 && data[i + 3] == 0x8E)
+                            properties.bits &= ~CodePointProperties::PICTOGRAPHIC;
                         added = joiner.join(decoder.codepoint, properties);
                         next_width += added ? *added : properties.width();
                     }

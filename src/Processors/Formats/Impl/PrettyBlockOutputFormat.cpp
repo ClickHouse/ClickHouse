@@ -201,6 +201,7 @@ namespace
 {
 
 /// Whether a value can be wider than `limit` columns: a byte takes at most one column, a tab 8, and a color change none.
+/// An escape that does not start a color change takes one column, as a Control Picture.
 bool canBeWiderThan(std::string_view value, size_t limit)
 {
     size_t max_width = 0;
@@ -222,6 +223,8 @@ bool canBeWiderThan(std::string_view value, size_t limit)
                 max_width += 8;
             else if (UTF8::matchSGRSequence(reinterpret_cast<const UInt8 *>(next), end - next, sgr_size) == UTF8::SGRSequence::Complete)
                 next += sgr_size - 1;
+            else
+                ++max_width;
             ++next;
         }
         if (max_width > limit)
@@ -327,8 +330,9 @@ void PrettyBlockOutputFormat::calculateWidths(
                             reinterpret_cast<const UInt8 *>(line), line_size, prefix, probe_width + 1);
                         if (line_keep < line_size || line_end == end)
                         {
-                            /// The line feed after the cut still makes the value multi-line.
-                            out_has_newlines |= line_end != end;
+                            /// A line feed after the cut still makes the value multi-line.
+                            const char * value_end = data + serialized_value.size();
+                            out_has_newlines |= split_by_lines && find_first_symbols<'\n'>(line + line_keep, value_end) != value_end;
                             serialized_value.resize(line - data + line_keep);
                             break;
                         }
