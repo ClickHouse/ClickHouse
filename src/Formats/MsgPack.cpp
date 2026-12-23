@@ -74,14 +74,15 @@ bool ValueScanner::scanWithoutDepthLimit(const char * data, size_t size, size_t 
         UInt64 items = 0;
         if (hasPayload(header.kind))
         {
-            if (header.length > static_cast<size_t>(end - begin) - header.size)
-                break;
-            value_size += header.length;
+            /// The extension is checked by its header, before its payload is waited for.
             if constexpr (check_extensions_in_loop)
             {
                 if (header.kind == ValueKind::Extension)
                     checkExtension(header);
             }
+            if (header.length > static_cast<size_t>(end - begin) - header.size)
+                break;
+            value_size += header.length;
         }
         else if (header.kind == ValueKind::Array)
             items = header.length;
@@ -121,11 +122,12 @@ bool ValueScanner::scanWithDepthLimit(const char * data, size_t size, size_t & o
         UInt64 items = 0;
         if (hasPayload(header.kind))
         {
+            /// The extension is checked by its header, before its payload is waited for.
+            if (check_extensions && header.kind == ValueKind::Extension)
+                checkExtension(header);
             if (header.length > static_cast<size_t>(end - begin) - header.size)
                 return false;
             value_size += header.length;
-            if (check_extensions && header.kind == ValueKind::Extension)
-                checkExtension(header);
         }
         else if (header.kind == ValueKind::Array || header.kind == ValueKind::Map)
         {

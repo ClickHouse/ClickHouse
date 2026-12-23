@@ -25,6 +25,7 @@ ab	abc	129440743495415807670381713415221633377	61616161-6161-6161-6161-616161616
 (INCORRECT_DATA)
 (BAD_ARGUMENTS)
 c1	Array(Nullable(UUID))					
+(BAD_ARGUMENTS)
 -- the type of an array is folded element by element
 c1	Array(Nullable(Int64))					
 c1	Nullable(Tuple(Nullable(Int64), Nullable(String), Nullable(Int64)))					
