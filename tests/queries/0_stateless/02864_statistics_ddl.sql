@@ -333,6 +333,19 @@ SELECT count() FROM system.mutations WHERE database = currentDatabase() AND tabl
 SELECT a, note FROM tab;
 DROP TABLE tab;
 
+-- And when the column is dropped and added back without statistics.
+CREATE TABLE tab (a UInt64, note String, b UInt64 STATISTICS(tdigest)) Engine = MergeTree() ORDER BY a SETTINGS auto_statistics_types = '';
+INSERT INTO tab VALUES (1, '', 1);
+SYSTEM STOP MERGES tab;
+ALTER TABLE tab MATERIALIZE STATISTICS b SETTINGS mutations_sync = 0;
+ALTER TABLE tab DROP COLUMN b SETTINGS alter_sync = 0, mutations_sync = 0;
+ALTER TABLE tab ADD COLUMN b UInt64 SETTINGS mutations_sync = 0;
+SYSTEM START MERGES tab;
+ALTER TABLE tab UPDATE note = 'u' WHERE a = 1 SETTINGS mutations_sync = 2;
+SELECT count() FROM system.mutations WHERE database = currentDatabase() AND table = 'tab' AND NOT is_done;
+SELECT a, note FROM tab;
+DROP TABLE tab;
+
 -- Naming a non-physical column with no statistics description is rejected, not silently skipped.
 CREATE TABLE tab (a UInt64, b UInt64 ALIAS a + 1) Engine = MergeTree() ORDER BY tuple() SETTINGS auto_statistics_types = '';
 ALTER TABLE tab MATERIALIZE STATISTICS b; -- { serverError ILLEGAL_STATISTICS }
