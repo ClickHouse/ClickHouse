@@ -2012,23 +2012,34 @@ def test_postgres_float_special_values(started_cluster):
     )
 
     # A finite value out of range of the declared ClickHouse type must fail instead of becoming
-    # an infinity, for scalars and arrays.
+    # an infinity or a zero, for scalars and arrays.
     cursor.execute(f"DROP TABLE {table_name}")
     cursor.execute(
-        f"CREATE TABLE {table_name} (d double precision, n numeric, da double precision[])"
+        f"CREATE TABLE {table_name} (d double precision, n numeric, da double precision[], "
+        "u double precision, un numeric, ua double precision[])"
     )
     cursor.execute(
         f"INSERT INTO {table_name} VALUES "
-        "(1e39, 0, '{Infinity}'), ('-Infinity', 1e400, '{0}'), (0, 0, '{0, -1e39}')"
+        "(1e39, 0, '{Infinity}', 1e-100, 0, '{0}'), "
+        "('-Infinity', 1e400, '{0}', 0, 1e-400, '{-0}'), "
+        "(0, 0, '{0, -1e39}', '-0', 0, '{0, 1e-100}')"
     )
     started_cluster.postgres_conn.commit()
 
     node1.query("DROP TABLE IF EXISTS test_float_out_of_range")
     node1.query(
-        "CREATE TABLE test_float_out_of_range (d Float32, n Float64, da Array(Float32)) "
+        "CREATE TABLE test_float_out_of_range (d Float32, n Float64, da Array(Float32), "
+        "u Float32, un Float64, ua Array(Float32)) "
         f"ENGINE = PostgreSQL('postgres1:5432', 'postgres', '{table_name}', 'postgres', '{pg_pass}')"
     )
-    for column, value in [("d", "1e+39"), ("n", "1" + "0" * 400), ("da", "-1e+39")]:
+    for column, value in [
+        ("d", "1e+39"),
+        ("n", "1" + "0" * 400),
+        ("da", "-1e+39"),
+        ("u", "1e-100"),
+        ("un", "0." + "0" * 399 + "1"),
+        ("ua", "1e-100"),
+    ]:
         error = node1.query_and_get_error(
             f"SELECT {column} FROM test_float_out_of_range"
         )

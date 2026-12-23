@@ -43,9 +43,14 @@ template <typename T>
 T parsePostgreSQLFloat(std::string_view value)
 {
     T result = parse<T>(value.data(), value.size());
-    /// `parse` turns a value out of range of `T` (e.g. `1e39` for Float32) into an infinity,
-    /// while PostgreSQL sends a real infinity only as `Infinity` or `-Infinity`.
-    if (std::isinf(result) && value != "Infinity" && value != "-Infinity")
+    /// `parse` turns a finite value out of range of `T` into an infinity (`1e39` for Float32) or
+    /// a zero (`1e-50` for Float32). A real infinity is spelled without digits (`Infinity`, or
+    /// `inf` from the PostgreSQL interface of ClickHouse), and a real zero has no nonzero digit
+    /// before the exponent.
+    std::string_view mantissa = value.substr(0, value.find_first_of("eE"));
+    bool overflow = std::isinf(result) && value.find_first_of("0123456789") != std::string_view::npos;
+    bool underflow = result == 0 && mantissa.find_first_of("123456789") != std::string_view::npos;
+    if (overflow || underflow)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Value '{}' is out of range of {}", value, TypeName<T>);
     return result;
 }
