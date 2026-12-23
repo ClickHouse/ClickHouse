@@ -1101,10 +1101,20 @@ ASTPtr makeMongoDatesShift(const ASTPtr & ours, const ASTPtr & theirs)
             makeASTFunction("position", std::move(without_utc), make_intrusive<ASTLiteral>(Field(String("DateTime")))),
             make_intrusive<ASTLiteral>(Field(UInt64(0))));
     };
+    /** A `Date32` on one side and a `DateTime` (not a `DateTime64`) in any time zone on the other: their
+      * common type is a `DateTime64(0)` without a time zone, the one of the session. Both names are
+      * matched at once, joined by a `;`, so that each of them is referenced once: a `;` inside one of the
+      * names, such as in the value of an `Enum`, can only make the check reject more.
+      */
+    auto date32_with_datetime = makeASTFunction(
+        "match",
+        makeASTFunction("concat", ours->clone(), make_intrusive<ASTLiteral>(Field(String(";"))), theirs->clone()),
+        make_intrusive<ASTLiteral>(Field(String(R"((?s)Date32.*;.*DateTime([^6]|$)|DateTime([^6]|$).*;.*Date32)"))));
     return makeASTFunction(
         "or",
         makeASTFunction("and", mentions_date(ours), mentions_local_timestamp(theirs)),
-        makeASTFunction("and", mentions_local_timestamp(ours), mentions_date(theirs)));
+        makeASTFunction("and", mentions_local_timestamp(ours), mentions_date(theirs)),
+        std::move(date32_with_datetime));
 }
 
 ASTPtr makeRepresentableConstant(ASTPtr value, ASTPtr type, const String & message)

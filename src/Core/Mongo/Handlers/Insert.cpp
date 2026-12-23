@@ -31,6 +31,7 @@
 #include <rapidjson/stringbuffer.h>
 #include <rapidjson/writer.h>
 
+#include <algorithm>
 #include <map>
 #include <mutex>
 #include <limits>
@@ -708,6 +709,37 @@ bool hasNumber(const DataTypePtr & type)
     return false;
 }
 
+/** Whether every date that a value of `type` holds anywhere inside it - also an element of a `Tuple`,
+  * a key or a value of a `Map`, or an alternative of a `Variant`, whose readers truncate a date as the
+  * reader of the column does - keeps a `$date` of the precision `precision`, see `checkValuesFitColumns`.
+  * A date of a `Date` loses its time of day, and the one of a `DateTime` or a `DateTime64` its
+  * fractional digits past the scale of the type.
+  */
+bool holdsDatesExactly(const DataTypePtr & type, const DatePrecision & precision)
+{
+    const WhichDataType which(type);
+    if (which.isDate() || which.isDate32())
+        return !precision.has_time_of_day;
+    if (which.isDateTime())
+        return precision.scale == 0;
+    if (which.isDateTime64())
+        return getDecimalScale(*type) >= precision.scale;
+    if (const auto * nullable_type = typeid_cast<const DataTypeNullable *>(type.get()))
+        return holdsDatesExactly(nullable_type->getNestedType(), precision);
+    if (const auto * low_cardinality_type = typeid_cast<const DataTypeLowCardinality *>(type.get()))
+        return holdsDatesExactly(low_cardinality_type->getDictionaryType(), precision);
+    if (const auto * array_type = typeid_cast<const DataTypeArray *>(type.get()))
+        return holdsDatesExactly(array_type->getNestedType(), precision);
+    if (const auto * map_type = typeid_cast<const DataTypeMap *>(type.get()))
+        return holdsDatesExactly(map_type->getKeyType(), precision) && holdsDatesExactly(map_type->getValueType(), precision);
+    if (const auto * tuple_type = typeid_cast<const DataTypeTuple *>(type.get()))
+        return std::ranges::all_of(tuple_type->getElements(), [&](const auto & element) { return holdsDatesExactly(element, precision); });
+    if (const auto * variant_type = typeid_cast<const DataTypeVariant *>(type.get()))
+        return std::ranges::all_of(
+            variant_type->getVariants(), [&](const auto & alternative) { return holdsDatesExactly(alternative, precision); });
+    return true;
+}
+
 /// The range of the values of an integer type, nothing for any other type.
 std::optional<std::pair<WideInteger, WideInteger>> getIntegerTypeRange(const DataTypePtr & type)
 {
@@ -972,22 +1004,15 @@ void checkValuesFitColumns(
       * loses them in a `DateTime` column, and its time of day in a `Date` one. So such a value is
       * rejected, as the dialect rejects it (see `makeRepresentableConstant`). A field without a
       * visible column - one that this insert creates - gets a `DateTime64(3)` that keeps it.
+      * A date inside a `Tuple`, a `Map` or a `Variant` is truncated by the same readers, so the dates
+      * at any depth of the type are checked, see `holdsDatesExactly`.
       */
     for (const auto & [name, precision] : date_precisions)
     {
         auto it = column_types.find(name);
         if (it == column_types.end())
             continue;
-        DataTypePtr type = get_value_type(it->second);
-        const WhichDataType which(type);
-        bool exact = true;
-        if (which.isDate() || which.isDate32())
-            exact = !precision.has_time_of_day;
-        else if (which.isDateTime())
-            exact = precision.scale == 0;
-        else if (which.isDateTime64())
-            exact = getDecimalScale(*type) >= precision.scale;
-        if (!exact)
+        if (!holdsDatesExactly(get_value_type(it->second), precision))
             throw Exception(
                 ErrorCodes::BAD_ARGUMENTS,
                 "The field '{}' holds a date that its column of the type {} does not hold exactly: the value cannot be stored",

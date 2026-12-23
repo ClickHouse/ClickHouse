@@ -234,6 +234,9 @@ ASTPtr makeMongoTupleNamesDiffer(const ASTPtr & ours, const ASTPtr & theirs);
   * timestamp is the midnight in the time zone of the timestamp, hours away from it. This rejects some
   * conversions that would keep the instants, such as the ones in a server whose time zone is `UTC`,
   * rather than let one of them change.
+  * The common type of a `Date32` and a `DateTime` is a `DateTime64(0)` without a time zone, which
+  * converts the date in the time zone of the session, so a `Date32` with a `DateTime` in any time zone,
+  * also `UTC`, may change the instant too.
   */
 ASTPtr makeMongoDatesShift(const ASTPtr & ours, const ASTPtr & theirs);
 

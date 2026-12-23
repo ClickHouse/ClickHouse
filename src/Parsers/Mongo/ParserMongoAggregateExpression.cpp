@@ -82,6 +82,25 @@ ASTs parseArguments(const rapidjson::Value & value)
     return arguments;
 }
 
+ASTPtr parseMarkingBoolean(const rapidjson::Value & value);
+
+/// The arguments of an operator, as `parseArguments`, each translated by `parseMarkingBoolean`, so
+/// that a computed boolean such as a comparison is a `Bool` rather than the `UInt8` `0` or `1`.
+/// For the operators whose result depends on whether an argument is a boolean, such as `$toString`.
+ASTs parseArgumentsMarkingBoolean(const rapidjson::Value & value)
+{
+    ASTs arguments;
+    if (value.IsArray())
+    {
+        arguments.reserve(value.Size());
+        for (const auto & element : value.GetArray())
+            arguments.push_back(parseMarkingBoolean(element));
+    }
+    else
+        arguments.push_back(parseMarkingBoolean(value));
+    return arguments;
+}
+
 void requireArgumentCount(std::string_view operator_name, const ASTs & arguments, size_t expected)
 {
     if (arguments.size() != expected)
@@ -979,9 +998,13 @@ ASTPtr makeComparison(std::string_view name, ASTPtr left, ASTPtr right)
   * A literal carries its type here; any other argument dispatches on `toTypeName`, which the
   * analyzer folds into a constant, so exactly one of the branches survives the analysis - except
   * for a `Dynamic`, which dispatches on the type of its value in each row.
+  * Mongo does not convert a boolean to a date, so a boolean is rejected - also a computed one, which
+  * the caller translates to a `Bool`, see `parseArgumentsMarkingBoolean`.
   */
 ASTPtr makeToDate(ASTPtr argument)
 {
+    static constexpr auto bool_message = "Unsupported conversion from bool to date in '$toDate'";
+
     const auto parsed = [](ASTPtr arg)
     {
         return makeASTFunction("toDateTime64", std::move(arg), makeLiteral(Field(UInt64(3))), makeLiteral(Field(String("UTC"))));
@@ -997,6 +1020,8 @@ ASTPtr makeToDate(ASTPtr argument)
                 /// A fractional count of milliseconds truncates, as a BSON double does.
                 return makeASTFunction(
                     "fromUnixTimestamp64Milli", makeASTFunction("toInt64", std::move(argument)), makeLiteral(Field(String("UTC"))));
+            case Field::Types::Bool:
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unsupported conversion from bool to date in '$toDate'");
             default:
                 return parsed(std::move(argument));
         }
@@ -1032,7 +1057,11 @@ ASTPtr makeToDate(ASTPtr argument)
             "match",
             makeRuntimeTypeName(value),
             makeLiteral(Field(String(R"(^(Nullable\(|LowCardinality\()*(U?Int|B?Float|Decimal))"))));
-        auto converted = makeASTFunction("if", std::move(is_a_number), std::move(milliseconds), parsed(value->clone()));
+        ASTPtr converted = makeASTFunction("if", std::move(is_a_number), std::move(milliseconds), parsed(value->clone()));
+        /// A boolean - a `Bool` column, a computed boolean, or a `Dynamic` holding one in the row.
+        auto is_a_boolean = makeASTFunction(
+            "match", makeRuntimeTypeName(value), makeLiteral(Field(String(R"(^(Nullable\(|LowCardinality\()*Bool)"))));
+        converted = withGuard(std::move(converted), std::move(is_a_boolean), bool_message);
         /// A conversion of a `Dynamic` is not `Nullable`, and converts a `null` to the epoch, while
         /// `$toDate` of a `null` is `null`. For any other type the condition is true exactly when
         /// the conversion is `NULL`, and a constant `false` for a type that is not `Nullable`.
@@ -2176,9 +2205,11 @@ ASTPtr parseOperator(std::string_view name, const rapidjson::Value & argument)
         });
     }
 
+    /// A computed boolean converts to `"true"` or `"false"`, as a boolean field does, rather than
+    /// to the `"1"` or `"0"` of the `UInt8` of a ClickHouse comparison.
     if (name == "$toString")
     {
-        auto arguments = parseArguments(argument);
+        auto arguments = parseArgumentsMarkingBoolean(argument);
         requireArgumentCount(name, arguments, 1);
         return makeToString(arguments[0]);
     }
@@ -2383,9 +2414,11 @@ ASTPtr parseOperator(std::string_view name, const rapidjson::Value & argument)
         return makeToDecimal(arguments[0]);
     }
 
+    /// A computed boolean is rejected, as a boolean field is, rather than read as the number of
+    /// milliseconds `0` or `1`.
     if (name == "$toDate")
     {
-        auto arguments = parseArguments(argument);
+        auto arguments = parseArgumentsMarkingBoolean(argument);
         requireArgumentCount(name, arguments, 1);
         return makeToDate(arguments[0]);
     }
