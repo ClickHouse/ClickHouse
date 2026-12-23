@@ -16,6 +16,7 @@ SELECT toString(n) FROM t0; -- { serverError UNKNOWN_IDENTIFIER }
 SELECT t.n FROM t0 AS t; -- { serverError UNKNOWN_IDENTIFIER }
 SELECT k FROM t0 WHERE length(n) > 0; -- { serverError UNKNOWN_IDENTIFIER }
 SELECT k FROM t0 ARRAY JOIN n; -- { serverError UNKNOWN_IDENTIFIER }
+SELECT count() FROM mergeTreeAnalyzeIndexes(currentDatabase(), t0, length(n) > 0); -- { serverError UNKNOWN_IDENTIFIER }
 
 ALTER TABLE t0 ADD COLUMN c String DEFAULT toString(n); -- { serverError UNKNOWN_IDENTIFIER }
 ALTER TABLE t0 ADD COLUMN c String MATERIALIZED toString(n); -- { serverError UNKNOWN_IDENTIFIER }
