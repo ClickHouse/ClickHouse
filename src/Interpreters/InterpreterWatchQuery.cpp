@@ -81,8 +81,12 @@ QueryPipelineBuilder InterpreterWatchQuery::buildQueryPipeline()
                         "Experimental WINDOW VIEW feature is not enabled (the setting 'allow_experimental_window_view')");
 
     /// List of columns to read to execute the query.
-    Names required_columns = storage->getInMemoryMetadataPtr()->getColumns().getNamesOfPhysical();
-    getContext()->checkAccess(AccessType::SELECT, table_id, required_columns);
+    auto metadata_snapshot = storage->getInMemoryMetadataPtr();
+    Names required_columns = metadata_snapshot->getColumns().getNamesOfPhysical();
+    getContext()->checkAccess(
+        AccessType::SELECT,
+        table_id,
+        metadata_snapshot->getColumns().getColumnNamesForSelectAccessCheck(required_columns, getContext(), table_id));
 
     /// Get context settings for this query
     const Settings & settings = getContext()->getSettingsRef();
