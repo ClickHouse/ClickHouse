@@ -33,6 +33,12 @@
 #include <sys/resource.h>
 #include <unistd.h>
 
+#if defined(OS_LINUX)
+#include <sched.h>
+#include <sys/mount.h>
+#include <sys/wait.h>
+#endif
+
 /// Offline tests of the KDC client against a fake KDC in this process, on loopback TCP ports.
 /// The fake KDC builds its replies with test-only encoders (`Messages.h` has no KDC side encoders).
 
@@ -1808,4 +1814,179 @@ TEST_F(KerberosKDCReferralTest, ForeignRealmWithoutHomeTicketGrantingTicket)
     EXPECT_EQ(getServiceTicketUsingCache(KDCClient(config), cache_name, service).session_key.value, ticket.session_key.value);
     EXPECT_EQ(realms[1]->requests.size(), 1);
     std::filesystem::remove_all(directory);
+}
+
+TEST_F(KerberosKDCClientTest, KeyOfAnUnrequestedTypeDoesNotHideTheNewestRequestedKey)
+{
+    /// The newest key of the keytab, version 3, is of a type that is not requested. Of the requested types, AES128 has
+    /// the newest key, version 2, which the KDC has too.
+    PrincipalName bob = PrincipalName::parse("bob@TEST.LOCAL");
+    EncryptionKey new_aes128 = generateRandomKey(AES128);
+    realm.addClientKey(bob, generateRandomKey(AES256), 2);
+    realm.addClientKey(bob, new_aes128, 2);
+    realm.require_preauthentication = false;
+    config = Config::parse(makeConfig({{"TEST.LOCAL", {server->getPort()}}},
+        " default_tkt_enctypes = aes128-cts-hmac-sha256-128 aes256-cts-hmac-sha1-96 aes128-cts-hmac-sha1-96\n"));
+    Keytab rotated = Keytab::parse(makeKeytab(
+        {{bob, {generateRandomKey(AES256), 1}}, {bob, {new_aes128, 2}}, {bob, {generateRandomKey(AES256_SHA2), 3}}}));
+
+    Credential tgt = makeClient().getInitialCredential(rotated, bob);
+    EXPECT_EQ(tgt.client, bob);
+    /// The type of the newest requested key first, then the type of an older key, then the type without a key.
+    EXPECT_EQ(decodeKDCRequest(realm.requests.at(0)).body.encryption_types, (VectorWithMemoryTracking<Int32>{AES128, AES256, AES128_SHA2}));
+}
+
+TEST_F(KerberosKDCCacheTest, TicketKeptInMemoryStaysWhenTheCacheHasOneIssuedLater)
+{
+    if (::geteuid() == 0)
+        GTEST_SKIP() << "root ignores directory permissions";
+    PrincipalName other_service = PrincipalName::parse("svc/other@TEST.LOCAL");
+    other_service.type = NameType::SRV_HST;
+    realm.addServiceKey(other_service, generateRandomKey(AES128_SHA2));
+    String file_cache = "FILE:" + (directory / "sub" / "ccache").string();
+    std::filesystem::create_directories(directory / "sub");
+    storeCredentialCache(file_cache, *loadCredentialCache(cache_name));
+    std::filesystem::permissions(directory / "sub", std::filesystem::perms::owner_read | std::filesystem::perms::owner_exec);
+    Credential in_memory = getServiceTicketUsingCache(makeClient(), file_cache, service);
+    std::filesystem::permissions(directory / "sub", std::filesystem::perms::owner_all);
+
+    /// Another writer stores a ticket for the service that was issued later, but ends earlier.
+    Credential issued_later = makeClient().getServiceTicket(*loadCredentialCache(file_cache)->findTicketGrantingTicket(), service).ticket;
+    issued_later.start_time = in_memory.start_time + 100;
+    issued_later.end_time = in_memory.end_time - 100;
+    updateCredentialCache(file_cache, [&](std::optional<CredentialCacheContents> & current)
+    {
+        current->credentials.push_back(issued_later);
+        return true;
+    });
+
+    /// The write for another service does not store the ticket kept in memory, so it stays there and wins by its end time.
+    getServiceTicketUsingCache(makeClient(), file_cache, other_service);
+    EXPECT_EQ(realm.requests.size(), 3);
+    EXPECT_EQ(getServiceTicketUsingCache(makeClient(), file_cache, service).session_key.value, in_memory.session_key.value);
+    EXPECT_EQ(realm.requests.size(), 3);
+}
+
+#if defined(OS_LINUX)
+TEST_F(KerberosKDCCacheTest, CacheThatIsAMountPointKeepsTicketsInMemory)
+{
+    /// A cache file mounted into a container is a mount point: `rename` cannot replace it and fails with `EBUSY`.
+    /// The mount is made in a child process with its own user and mount namespaces; the fake KDC of this process serves it.
+    const auto mounted = directory / "mounted";
+    const auto source = directory / "source";
+    std::filesystem::copy_file(directory / "ccache", source);
+    std::filesystem::copy_file(directory / "ccache", mounted);
+    const String mounted_cache = "FILE:" + mounted.string();
+    const String uid_map = fmt::format("{} {} 1", ::geteuid(), ::geteuid());
+    const String gid_map = fmt::format("{} {} 1", ::getegid(), ::getegid());
+    constexpr int skipped = 77;
+
+    const pid_t pid = ::fork();
+    ASSERT_GE(pid, 0);
+    if (pid == 0)
+    {
+        auto write_file = [](const char * path, const String & text)
+        {
+            int fd = ::open(path, O_WRONLY | O_CLOEXEC);
+            bool written = fd >= 0 && ::write(fd, text.data(), text.size()) == static_cast<ssize_t>(text.size());
+            if (fd >= 0)
+                ::close(fd);
+            return written;
+        };
+        if (::unshare(CLONE_NEWUSER | CLONE_NEWNS) != 0 || !write_file("/proc/self/setgroups", "deny")
+            || !write_file("/proc/self/uid_map", uid_map) || !write_file("/proc/self/gid_map", gid_map)
+            || ::mount(source.c_str(), mounted.c_str(), nullptr, MS_BIND, nullptr) != 0)
+            ::_exit(skipped);
+        try
+        {
+            Credential first = getServiceTicketUsingCache(makeClient(), mounted_cache, service);
+            Credential second = getServiceTicketUsingCache(makeClient(), mounted_cache, service);
+            ::_exit(first.session_key.value == second.session_key.value ? 0 : 1);
+        }
+        catch (...)
+        {
+            ::fprintf(stderr, "%s\n", getCurrentExceptionMessage(false).c_str()); // NOLINT(cert-err33-c)
+            ::_exit(2);
+        }
+    }
+
+    int status = 0;
+    ASSERT_EQ(::waitpid(pid, &status, 0), pid);
+    ASSERT_TRUE(WIFEXITED(status));
+    if (WEXITSTATUS(status) == skipped)
+        GTEST_SKIP() << "user and mount namespaces are not available";
+    EXPECT_EQ(WEXITSTATUS(status), 0);
+    /// The ticket was used and kept in memory, so the KDC was asked once.
+    EXPECT_EQ(realm.requests.size(), 1);
+}
+#endif
+
+TEST_F(KerberosKDCReferralTest, UnusableForeignTicketGrantingTicketDoesNotHideAUsableOne)
+{
+    createRealms(2);
+    trust(0, 1);
+    PrincipalName service = addService(1);
+    Credential cross_realm = KDCClient(config).getServiceTicket(getTGT(), service).cross_realm_tickets.at(0);
+    /// A postdated duplicate that ends later, without the ticket granting ticket of the home realm.
+    Credential postdated = cross_realm;
+    postdated.ticket_flags |= TicketFlag::INVALID;
+    postdated.end_time += 3600;
+
+    std::filesystem::path directory = std::filesystem::temp_directory_path() / ("kerberos_unusable_foreign_test_" + std::to_string(getpid()));
+    std::filesystem::create_directories(directory);
+    String cache_name = "FILE:" + (directory / "ccache").string();
+    CredentialCacheContents contents;
+    contents.default_principal = alice;
+    contents.credentials.push_back(postdated);
+    contents.credentials.push_back(cross_realm);
+    storeCredentialCache(cache_name, contents);
+    realms[0]->requests.clear();
+    realms[1]->requests.clear();
+
+    Credential ticket = getServiceTicketUsingCache(KDCClient(config), cache_name, service);
+    EXPECT_EQ(ticket.server, service);
+    EXPECT_TRUE(realms[0]->requests.empty());
+    EXPECT_EQ(realms[1]->requests.size(), 1);
+    std::filesystem::remove_all(directory);
+}
+
+TEST_F(KerberosKDCCacheTest, KerberosInitReplacesPostdatedDuplicateTicketGrantingTicket)
+{
+    /// Before the usable ticket granting ticket, the cache has a postdated duplicate (`kinit -s`) issued later.
+    const Int64 now = currentTime().seconds;
+    const Credential usable = loadCredentialCache(cache_name)->credentials.front();
+    Credential postdated = usable;
+    postdated.start_time = now + 3600;
+    postdated.end_time = now + 7200;
+    postdated.ticket_flags = TicketFlag::INVALID;
+    postdated.ticket += "postdated";
+    updateCredentialCache(cache_name, [&](std::optional<CredentialCacheContents> & current)
+    {
+        current->credentials.insert(current->credentials.begin(), postdated);
+        return true;
+    });
+    const auto config_path = directory / "krb5.conf";
+    const auto keytab_path = directory / "keytab";
+    {
+        std::ofstream config_file(config_path);
+        config_file << makeConfig({{"TEST.LOCAL", {server->getPort()}}});
+        std::ofstream keytab_file(keytab_path, std::ios::binary);
+        keytab_file << makeKeytab({{alice, {alice_aes256, 1}}, {alice, {alice_aes128, 1}}});
+    }
+    ScopedEnvironmentVariable environment("KRB5_CONFIG", config_path.string());
+
+    /// The new ticket granting ticket replaces both.
+    kerberosInit(keytab_path.string(), "alice@TEST.LOCAL", cache_name, /* force= */ true);
+    auto contents = loadCredentialCache(cache_name);
+    ASSERT_TRUE(contents);
+    VectorWithMemoryTracking<const Credential *> ticket_granting_tickets;
+    for (const auto & credential : contents->credentials)
+    {
+        if (credential.server.isTicketGrantingService())
+            ticket_granting_tickets.push_back(&credential);
+    }
+    ASSERT_EQ(ticket_granting_tickets.size(), 1);
+    EXPECT_NE(ticket_granting_tickets.front()->ticket, postdated.ticket);
+    EXPECT_NE(ticket_granting_tickets.front()->ticket, usable.ticket);
+    EXPECT_TRUE(isCredentialUsable(*ticket_granting_tickets.front(), currentTime().seconds, 300));
 }

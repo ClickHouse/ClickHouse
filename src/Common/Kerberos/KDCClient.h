@@ -15,6 +15,7 @@ namespace DB::Kerberos
 
 class Config;
 class Keytab;
+struct CredentialCacheContents;
 
 struct InitialCredentialOptions
 {
@@ -87,7 +88,7 @@ enum class CachedServiceTicket : UInt8
 /// (the empty realm), under which a ticket that came through referrals from another realm is stored too, as MIT does.
 /// If `client` is given, it must be the default principal of the cache. An expired ticket granting ticket
 /// throws `Ticket expired` without contacting the KDC. Errors of reading the cache propagate. If the cache cannot be
-/// written (no permission, read-only file system), the ticket is used anyway: a warning is logged and the tickets are
+/// written (no permission, read-only file system, a file that is a mount point), the ticket is used anyway: a warning is logged and the tickets are
 /// kept in this process until the cache can be written again, so that later calls find them. They win over tickets of
 /// the cache that are not newer, and match only while their client is the default principal of the cache. Other errors
 /// of writing the cache propagate; a successful write also stores the tickets the process kept for the principal.
@@ -96,8 +97,9 @@ enum class CachedServiceTicket : UInt8
 /// tickets stay: one that a concurrent retry obtained meanwhile is returned without asking the KDC.
 /// For a service of another realm, a usable ticket granting ticket of that realm in the cache is used without the one
 /// of the home realm. User to user tickets of the cache are never returned, replaced or removed.
-/// Of the usable tickets, the one with the latest end time is returned; only one encrypted with a permitted type is
-/// returned, and a malformed ticket that would be returned is an error.
+/// Of the usable tickets (`isCredentialUsable`), service tickets and ticket granting tickets alike, the one with the
+/// latest end time is used; a service ticket must be encrypted with a permitted type, and a malformed ticket that would
+/// be returned is an error.
 Credential getServiceTicketUsingCache(
     const KDCClient & kdc_client,
     const String & cache_name,
@@ -110,5 +112,11 @@ Credential getServiceTicketUsingCache(
 /// invalid, it is not a user to user ticket, and its session key is of a type of `permitted` (`permitted_enctypes`).
 bool isCredentialUsable(
     const Credential & credential, Int64 now, Int64 clock_skew, const VectorWithMemoryTracking<Int32> & permitted = supportedEncryptionTypes());
+
+/// The usable (`isCredentialUsable`) ticket granting ticket of the default principal of `contents` with the latest end
+/// time, the same selection as in `getServiceTicketUsingCache`: `krbtgt/HOME@HOME` if `realm` is empty, else
+/// `krbtgt/realm@HOME`, where `HOME` is the realm of the default principal. Null if there is none.
+const Credential * findUsableTicketGrantingTicket(
+    const CredentialCacheContents & contents, std::string_view realm, Int64 now, Int64 clock_skew, const VectorWithMemoryTracking<Int32> & permitted);
 
 }

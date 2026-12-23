@@ -83,7 +83,9 @@ void kerberosInitImpl(const String & keytab_file, const String & principal_name,
     if (contents && !(contents->default_principal == principal))
         contents.reset();
 
-    const Kerberos::Credential * cached_ticket_granting_ticket = contents ? contents->findTicketGrantingTicket() : nullptr;
+    const Kerberos::Credential * cached_ticket_granting_ticket = contents
+        ? Kerberos::findUsableTicketGrantingTicket(*contents, {}, now, config->getClockSkew(), config->getPermittedEncryptionTypes())
+        : nullptr;
     if (!force && cached_ticket_granting_ticket && hasFreshTicket(*cached_ticket_granting_ticket, *config, now))
     {
         LOG_TRACE(log, "The cache already has a ticket-granting ticket that is not due for renewal");
@@ -120,8 +122,8 @@ void kerberosInitImpl(const String & keytab_file, const String & principal_name,
 
     /// The cache is read again under its lock, so that tickets stored by others since it was read above are kept.
     /// The other tickets of the same principal stay: service tickets remain valid after the renewal of the TGT.
-    /// A cache of another principal is replaced, as `kinit` does. A newer TGT stored meanwhile by another process wins,
-    /// but only if it can be used now: a postdated one (`kinit -s`) that has not started yet is replaced.
+    /// A cache of another principal is replaced, as `kinit` does. A usable TGT issued later, stored meanwhile by another
+    /// process, wins; otherwise ours replaces every TGT of the principal, also a postdated one (`kinit -s`).
     Kerberos::updateCredentialCache(
         cache,
         [&](std::optional<Kerberos::CredentialCacheContents> & current)
@@ -132,11 +134,10 @@ void kerberosInitImpl(const String & keytab_file, const String & principal_name,
                 current->default_principal = principal;
             }
             current->removeExpired(now);
-            const Kerberos::Credential * competing = current->findTicketGrantingTicket();
-            if (competing
-                && Kerberos::isCredentialUsable(*competing, Kerberos::currentTime().seconds, config->getClockSkew(), config->getPermittedEncryptionTypes()))
-                current->addOrReplaceIfNotOlder(*ticket_granting_ticket);
-            else
+            auto issued = [](const Kerberos::Credential & credential) { return credential.start_time ? credential.start_time : credential.auth_time; };
+            const Kerberos::Credential * competing = Kerberos::findUsableTicketGrantingTicket(
+                *current, {}, Kerberos::currentTime().seconds, config->getClockSkew(), config->getPermittedEncryptionTypes());
+            if (!competing || issued(*competing) <= issued(*ticket_granting_ticket))
                 current->addOrReplace(*ticket_granting_ticket);
             return true;
         });

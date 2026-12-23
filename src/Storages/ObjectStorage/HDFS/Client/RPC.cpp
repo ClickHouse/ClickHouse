@@ -820,18 +820,17 @@ RPCClient::ConnectionPtr RPCClient::connect()
 
         for (const auto & address : addresses)
         {
-            /// The service ticket of the first attempt, if the server refused it.
+            /// The service ticket of the last attempt, if the server refused it.
             String refused_ticket;
             for (size_t authentication_attempt = 0;; ++authentication_attempt)
             {
                 String presented_ticket;
                 try
                 {
-                    /// The first retry after a refused authentication does not use the ticket that was refused: the server
-                    /// may have refused it after a change of its key. A ticket that a concurrent retry got meanwhile, or a
-                    /// new one, is used instead. The later retries use that one.
-                    const bool replace = authentication_attempt == 1 && !refused_ticket.empty();
-                    return std::make_unique<Connection>(address, *this, replace ? &refused_ticket : nullptr, &presented_ticket);
+                    /// A retry after a refused authentication does not use the ticket that was refused: the server may have
+                    /// refused it after a change of its key. A ticket that a concurrent retry got meanwhile, or a new one,
+                    /// is used instead.
+                    return std::make_unique<Connection>(address, *this, refused_ticket.empty() ? nullptr : &refused_ticket, &presented_ticket);
                 }
                 catch (const Exception & e)
                 {
@@ -842,7 +841,7 @@ RPCClient::ConnectionPtr RPCClient::connect()
                     if (authentication_error && credentials.use_kerberos && authentication_attempt < MAX_AUTHENTICATION_RETRIES)
                     {
                         LOG_DEBUG(log, "Authentication to HDFS {} failed, retrying: {}", getAddress(), e.message());
-                        if (authentication_attempt == 0)
+                        if (!presented_ticket.empty())
                             refused_ticket = std::move(presented_ticket);
                         if (credentials.refresh_kerberos_ticket && !refreshed_ticket)
                         {

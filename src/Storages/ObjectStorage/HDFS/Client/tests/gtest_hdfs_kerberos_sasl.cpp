@@ -464,10 +464,12 @@ public:
         UInt8 layers = 0x01;
         /// Empty methods offered before `KERBEROS`.
         size_t empty_auths = 0;
+        /// Connections served until one succeeds. A ticket the acceptor refuses gets a SASL error, as in Hadoop.
+        size_t connections = 1;
     };
 
-    FakeNamenode(const TestKDC & kdc, Options options_)
-        : acceptor(kdc.makeAcceptor())
+    FakeNamenode(const TestKDC & kdc_, Options options_)
+        : kdc(kdc_)
         , options(std::move(options_))
         , socket(Poco::Net::SocketAddress("127.0.0.1", 0))
     {
@@ -487,6 +489,7 @@ public:
     void join() { thread.join(); }
 
     String error;
+    size_t refused = 0;
     String effective_user;
     String selection;
     String call_request;
@@ -496,19 +499,29 @@ private:
 
     void run()
     {
-        try
+        for (size_t connection_number = 0; connection_number < options.connections; ++connection_number)
         {
-            if (!socket.poll(Poco::Timespan(30, 0), Poco::Net::Socket::SELECT_READ))
-                throw std::runtime_error("no connection");
-            Poco::Net::StreamSocket connection = socket.acceptConnection();
-            connection.setReceiveTimeout(Poco::Timespan(30, 0));
-            serve(connection);
-        }
-        catch (const std::exception & e)
-        {
-            error = e.what();
-            if (const auto * exception = dynamic_cast<const DB::Exception *>(&e))
-                error = exception->message();
+            try
+            {
+                if (!socket.poll(Poco::Timespan(30, 0), Poco::Net::Socket::SELECT_READ))
+                {
+                    error = "no connection";
+                    return;
+                }
+                Poco::Net::StreamSocket connection = socket.acceptConnection();
+                connection.setReceiveTimeout(Poco::Timespan(30, 0));
+                /// A context that failed cannot be used again, each connection has its own.
+                acceptor = kdc.makeAcceptor();
+                serve(connection);
+                error.clear();
+                return;
+            }
+            catch (const std::exception & e)
+            {
+                error = e.what();
+                if (const auto * exception = dynamic_cast<const DB::Exception *>(&e))
+                    error = exception->message();
+            }
         }
     }
 
@@ -583,6 +596,22 @@ private:
         sendResponse(connection, SASL_CALL_ID, message);
     }
 
+    static void sendFatalError(Poco::Net::StreamSocket & connection, Int32 call_id, std::string_view exception_class, std::string_view message)
+    {
+        String header;
+        ProtobufWireWriter writer(header);
+        writer.writeVarint(1, static_cast<UInt32>(call_id)); /// callId
+        writer.writeVarint(2, 2); /// status: FATAL
+        writer.writeBytes(4, exception_class); /// exceptionClassName
+        writer.writeBytes(5, message); /// errorMsg
+        String frame;
+        ProtobufWireWriter::appendDelimited(frame, header);
+        String bytes;
+        put32(bytes, static_cast<UInt32>(frame.size()));
+        bytes += frame;
+        connection.sendBytes(bytes.data(), static_cast<int>(bytes.size()));
+    }
+
     struct Sasl
     {
         UInt64 state = 0;
@@ -628,7 +657,18 @@ private:
         Sasl initiate = receiveSasl(connection);
         if (initiate.state != 2 || initiate.method != "KERBEROS")
             throw std::runtime_error("expected INITIATE with KERBEROS");
-        sendSasl(connection, 3, acceptor->step(initiate.token), false, options); /// CHALLENGE with the AP-REP
+        String reply;
+        try
+        {
+            reply = acceptor->step(initiate.token);
+        }
+        catch (const DB::Exception & e)
+        {
+            ++refused;
+            sendFatalError(connection, SASL_CALL_ID, "javax.security.sasl.SaslException", e.message());
+            throw;
+        }
+        sendSasl(connection, 3, reply, false, options); /// CHALLENGE with the AP-REP
 
         Sasl response = receiveSasl(connection);
         if (response.state != 4 || !response.token.empty())
@@ -653,6 +693,7 @@ private:
         sendResponse(connection, call_id, "pong");
     }
 
+    const TestKDC kdc;
     std::unique_ptr<GSSKerberosAcceptor> acceptor;
     const Options options;
     Poco::Net::ServerSocket socket;
@@ -726,6 +767,21 @@ TEST(HDFSKerberosSASL, RPCHandshakeFailures)
         namenode.join();
         EXPECT_NE(namenode.error, "");
     }
+}
+
+TEST(HDFSKerberosSASL, RPCRetriesDoNotReuseARefusedTicket)
+{
+    /// The namenode has a new key. The cache has two tickets of the old key, which last longer, and one of the new key.
+    TestKDC old_kdc;
+    TestKDC kdc;
+    KerberosEnvironment environment({old_kdc.issue(3 * 3600), old_kdc.issue(2 * 3600), kdc.issue(3600)});
+    FakeNamenode namenode(kdc, {.protocol = "nn", .server_id = "localhost", .layers = 0x01, .connections = 6});
+    auto rpc = makeRPCClient(namenode.getPort(), environment.getCacheName(), "nn/localhost@TEST.REALM");
+    /// Every retry presents a ticket that was not refused yet, so the third connection succeeds.
+    EXPECT_EQ(rpc.call("getServerDefaults", "ping", /* idempotent= */ false), "pong");
+    namenode.join();
+    EXPECT_EQ(namenode.error, "");
+    EXPECT_EQ(namenode.refused, 2);
 }
 
 #endif
