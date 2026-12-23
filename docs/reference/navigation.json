@@ -382,6 +382,7 @@
               "pages": [
                 "reference/engines/table-engines/mergetree-family/index",
                 "reference/engines/table-engines/mergetree-family/mergetree",
+                "reference/engines/table-engines/mergetree-family/adaptive-string-serialization",
                 "reference/engines/table-engines/mergetree-family/aggregatingmergetree",
                 "reference/engines/table-engines/mergetree-family/annindexes",
                 "reference/engines/table-engines/mergetree-family/coalescingmergetree",

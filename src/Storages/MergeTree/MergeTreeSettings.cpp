@@ -385,7 +385,7 @@ switch to `with_types` (or `with_missing_columns`) to enable the corresponding f
 )", 0, \
         {"25.11", "basic", "with_types", "Change to the newer format allowing custom string serialization"}, \
         {"25.10", "basic", "basic", "New setting"}) \
-    DECLARE(MergeTreeStringSerializationVersion, string_serialization_version, "with_size_stream", R"(
+    DECLARE(MergeTreeStringSerializationVersion, string_serialization_version, "adaptive", R"(
 Controls the serialization format for `String` columns.
 
 This setting is only effective when `serialization_info_version` is set to "with_types" or newer.
@@ -407,7 +407,24 @@ Possible values:
 
 - `single_stream` — Use the standard serialization format with inline sizes.
 - `with_size_stream` — Use a separate size stream for `String` columns.
+- `adaptive` chooses how to store each granule of a `String` column,
+  including strings inside `Tuple`, `Nullable`, `Array`, and `Map`.
+  It can store ordinary strings, constants, fixed-width strings, sparse values or dictionary IDs.
+  Each dictionary holds at most 10,000 keys and 4 MiB of strings and offsets.
+  Consecutive granules can share a dictionary in a `Wide` part. Each granule in a `Compact` part
+  stores its own payload to keep it independently readable.
+  For top-level strings the reader can use empty counts and up to 64 bytes of each bound
+  to skip granules that cannot match in a `Wide` part. Sparse column wrappers and other
+  nested types use `with_size_stream` wherever the type version applies.
+
+Older releases cannot read parts written with `adaptive`. Keep `with_size_stream` until all
+readers have been upgraded. Changing this setting affects new parts. Before downgrading, rewrite
+all parts written with `adaptive` using `with_size_stream`, even if they contain no dictionaries.
+
+See [Adaptive string serialization](/reference/engines/table-engines/mergetree-family/adaptive-string-serialization)
+for the layout, examples, and upgrade procedure.
 )", 0, \
+        {"27.1", "with_size_stream", "adaptive", "Choose the string encoding per granule"}, \
         {"25.11", "single_stream", "with_size_stream", "Change to the newer format with separate sizes"}, \
         {"25.10", "single_stream", "single_stream", "New setting"}) \
     DECLARE(MergeTreeNullableSerializationVersion, nullable_serialization_version, "basic", R"(
