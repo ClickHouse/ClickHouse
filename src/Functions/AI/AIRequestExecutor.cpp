@@ -5,6 +5,7 @@
 #include <Common/Exception.h>
 #include <Common/NetException.h>
 #include <Common/ProfileEvents.h>
+#include <Common/ServerOwnedMemory.h>
 #include <Common/Stopwatch.h>
 #include <Common/ThreadPool.h>
 #include <Common/logger_useful.h>
@@ -246,7 +247,9 @@ std::future<std::optional<Response>> submit(
     };
 
     using Task = detail::CallbackRunnerTask<std::optional<Response>, decltype(task)>;
-    auto runner_task = std::make_shared<Task>(getCurrentThreadGroup(), ThreadName::AI_REQUEST, std::move(task));
+    /// The worker releases the task and scheduling closure after detaching from the query.
+    auto runner_task = std::allocate_shared<Task>(
+        ServerOwnedAllocator<Task>{}, getCurrentThreadGroup(), ThreadName::AI_REQUEST, std::move(task));
     auto future = runner_task->promise.get_future();
 
     /// Wait for a free slot in the queue in short steps, so a killed or timed-out query stops waiting.
@@ -257,7 +260,7 @@ std::future<std::optional<Response>> submit(
         Stopwatch watch;
         try
         {
-            pool.scheduleOrThrow([runner_task] { runner_task->run(); }, {}, wait_microseconds);
+            pool.scheduleOrThrow(makeServerOwnedJob([runner_task] { runner_task->run(); }), {}, wait_microseconds);
             break;
         }
         catch (const Exception & e)
