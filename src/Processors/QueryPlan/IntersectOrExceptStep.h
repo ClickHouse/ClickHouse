@@ -17,8 +17,7 @@ public:
     using Operator = ASTSelectIntersectExceptQuery::Operator;
 
     /// max_threads is used to limit the number of threads for result pipeline.
-    /// Inputs with different headers throw `header_mismatch_error_code` here (e.g. `INCORRECT_DATA` for a plan from a
-    /// client); a later update of the inputs throws `LOGICAL_ERROR`.
+    /// Mismatched input headers throw `header_mismatch_error_code` here and `LOGICAL_ERROR` on a later update of the inputs.
     IntersectOrExceptStep(
         SharedHeaders input_headers_,
         Operator operator_,

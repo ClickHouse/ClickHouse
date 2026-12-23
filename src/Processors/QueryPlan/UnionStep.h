@@ -26,8 +26,7 @@ public:
     /// memory-efficient distributed aggregation.
     /// The flag is part of the plan, so it is serialized, and every node that executes a shipped
     /// fragment narrows the same unions the node that built it decided to narrow.
-    /// Inputs with different headers throw `header_mismatch_error_code` here (e.g. `INCORRECT_DATA` for a plan from a
-    /// client); a later update of the inputs throws `LOGICAL_ERROR`.
+    /// Mismatched input headers throw `header_mismatch_error_code` here and `LOGICAL_ERROR` on a later update of the inputs.
     explicit UnionStep(
         SharedHeaders input_headers_,
         size_t max_threads_ = 0,
