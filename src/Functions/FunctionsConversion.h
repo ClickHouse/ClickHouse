@@ -181,7 +181,7 @@ struct FunctionConvertSettings
     }
 
     /// The format settings to parse a `String` with.
-    const FormatSettings & getFormatSettingsForParsing() const
+    [[nodiscard]] const FormatSettings & getFormatSettingsForParsing() const
     {
         return reader_format_settings ? *reader_format_settings : format_settings;
     }
