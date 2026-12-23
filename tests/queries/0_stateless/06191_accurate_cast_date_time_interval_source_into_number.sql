@@ -59,6 +59,10 @@ SELECT a, a IN (SELECT CAST([NULL], 'Array(Nullable(Tuple(String, Array(UInt8)))
 SELECT m, m IN (SELECT map('k', CAST(NULL, 'Nullable(Tuple(String, Array(UInt8)))')) UNION ALL SELECT map('k', CAST(('a', [1]), 'Nullable(Tuple(String, Array(UInt8)))'))) FROM t_nullable_enum ORDER BY toString(m);
 SELECT n, n IN (SELECT CAST(NULL, 'Nullable(Tuple(String, Array(UInt8)))') UNION ALL SELECT CAST(('a', [1]), 'Nullable(Tuple(String, Array(UInt8)))')) FROM t_nullable_enum ORDER BY toString(n) SETTINGS transform_null_in = 1;
 DROP TABLE t_nullable_enum;
+-- A widening conversion has no value to reject, but a NULL still fails an element type that cannot hold it.
+SELECT [toUInt32(5)] IN (SELECT [toUInt64(5)]), materialize([CAST(NULL, 'Nullable(UInt32)'), 5]) IN (SELECT [toUInt64(5)]), materialize([CAST(NULL, 'Nullable(UInt32)'), 5]) IN (SELECT [CAST(NULL, 'Nullable(UInt64)'), 5]);
+-- Named tuple elements convert by name.
+SELECT [CAST((1, 300), 'Nullable(Tuple(a UInt8, b UInt16))')] IN (SELECT [CAST((1, 1), 'Nullable(Tuple(b UInt8, a UInt16))')]), [CAST((1, 2), 'Nullable(Tuple(a UInt8, b UInt16))')] IN (SELECT [CAST((2, 1), 'Nullable(Tuple(b UInt8, a UInt16))')]);
 
 -- Float targets keep the plain conversion, so the index keeps the granule that `IN` matches.
 DROP TABLE IF EXISTS t_float_key;

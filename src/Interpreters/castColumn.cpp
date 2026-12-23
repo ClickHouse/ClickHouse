@@ -11,6 +11,7 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
 #include <DataTypes/NullableUtils.h>
+#include <DataTypes/Utils.h>
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnMap.h>
@@ -269,6 +270,10 @@ static ColumnPtr getAccurateCastFailureMapImpl(
     }
 
     if (!canBeAccurateCastOrNullTarget(to_type))
+        return {};
+
+    /// `canBeSafelyCast` pairs the elements of tuples by position, while the cast pairs named ones by name.
+    if (!isTuple(removeNullable(from_type)) && canBeSafelyCast(from_type, to_type))
         return {};
 
     const ColumnPtr converted = castColumnAccurateOrNullSkipNulls({column, from_type, arg.name}, removeNullable(to_type), cache);
