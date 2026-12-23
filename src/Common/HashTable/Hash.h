@@ -356,7 +356,7 @@ struct UInt128HashCRC32
 {
     size_t operator()(UInt128 x) const
     {
-        if constexpr (CRC32C_HASH)
+        if constexpr (CRC32C_STRING_HASH)
         {
             UInt64 crc = ~0ULL;
             crc = crc32cStep(crc, x.items[UInt128::_impl::little(0)]);
@@ -402,7 +402,7 @@ struct UInt256HashCRC32
 {
     size_t operator()(UInt256 x) const
     {
-        if constexpr (CRC32C_HASH)
+        if constexpr (CRC32C_STRING_HASH)
         {
             UInt64 crc = ~0ULL;
             crc = crc32cStep(crc, x.items[UInt256::_impl::little(0)]);

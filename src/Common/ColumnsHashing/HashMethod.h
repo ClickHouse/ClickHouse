@@ -301,7 +301,7 @@ struct PackedStringHash
         /// (`group_by_sundy_li`, `if_transform_strings_to_enum`). Keys of 8 bytes or more
         /// already use the cheap CRC loop in `StringViewHash` and are left unchanged, so
         /// medium/large keys (e.g. URLs) keep the same hash and bucketing as before.
-        if (CRC32C_HASH && size < 8)
+        if (CRC32C_STRING_HASH && size < 8)
             return hashTinyKey(data, size);
         return static_cast<UInt32>(StringViewHash()(std::string_view(data, size)));
     }
@@ -319,7 +319,7 @@ struct PackedStringHash
         memcpy(&word, data, sizeof(word));
         /// `memcpy` places the key in the low bytes of `word` on little-endian and in the high
         /// bytes on big-endian, so the trailing-byte mask has to follow the same direction.
-        /// `CRC32C_HASH` is also true on big-endian s390x, so masking the wrong end there would
+        /// `CRC32C_STRING_HASH` is also true on big-endian s390x, so masking the wrong end there would
         /// fold neighbouring padding bytes into the hash and split a single tiny key into
         /// several groups (the hash is stored in `PackedStringRef::low` and gates `operator==`).
         if constexpr (std::endian::native == std::endian::little)

@@ -315,8 +315,8 @@ struct CRC32Hash
     }
 };
 
-/// Where `crc32cStep` is not the hash of the hash tables, the strings are hashed with CityHash.
-struct StringViewHash : std::conditional_t<CRC32C_HASH, CRC32Hash, StringViewHash64> {};
+/// Where `CRC32C_STRING_HASH` is false, the strings are hashed with CityHash.
+struct StringViewHash : std::conditional_t<CRC32C_STRING_HASH, CRC32Hash, StringViewHash64> {};
 
 namespace ZeroTraits
 {

@@ -51,21 +51,21 @@ struct StringHashTableHash
 {
     size_t ALWAYS_INLINE operator()(StringKey8 key) const
     {
-        if constexpr (CRC32C_HASH)
+        if constexpr (CRC32C_STRING_HASH)
             return crc32cStep(~0ULL, key);
         else
             return CityHash_v1_0_2::CityHash64(reinterpret_cast<const char *>(&key), 8);
     }
     size_t ALWAYS_INLINE operator()(StringKey16 key) const
     {
-        if constexpr (CRC32C_HASH)
+        if constexpr (CRC32C_STRING_HASH)
             return crc32cStep(crc32cStep(~0ULL, key.items[UInt128::_impl::little(0)]), key.items[UInt128::_impl::little(1)]);
         else
             return CityHash_v1_0_2::CityHash64(reinterpret_cast<const char *>(&key), 16);
     }
     size_t ALWAYS_INLINE operator()(StringKey24 key) const
     {
-        if constexpr (CRC32C_HASH)
+        if constexpr (CRC32C_STRING_HASH)
             return crc32cStep(crc32cStep(crc32cStep(~0ULL, key.a), key.b), key.c);
         else
             return CityHash_v1_0_2::CityHash64(reinterpret_cast<const char *>(&key), 24);

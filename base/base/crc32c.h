@@ -85,14 +85,26 @@ constexpr UInt32 crc32cStep(UInt64 crc, T value)
     return res;
 }
 
-/// Whether the hash tables and the hash functions built on them (`intHashCRC32`, `StringViewHash`) use `crc32cStep`:
-/// where the CPU has the instructions, and on ppc64le and s390x, where it was always calculated in software. The other
-/// platforms (x86-64 without SSE 4.2, RISC-V, LoongArch) keep the hash functions they had (`intHash64`, CityHash).
+/// Which hash tables use `crc32cStep`. These choices are the ones the platforms always had: changing them changes
+/// the hash function of the hash tables, and a CRC is easy to flood with colliding keys (see `gtest_hash_families.cpp`).
+///
+/// `CRC32C_HASH`: `intHashCRC32` (the hash tables of integers up to 64 bits). Where the CPU has the instructions,
+/// and on ppc64le and s390x, where it was calculated in software. Elsewhere (x86-64 without SSE 4.2, RISC-V,
+/// LoongArch) `intHash64`.
 #if defined(__SSE4_2__) || defined(__ARM_FEATURE_CRC32) || (defined(__powerpc64__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__) \
     || defined(__s390x__)
 inline constexpr bool CRC32C_HASH = true;
 #else
 inline constexpr bool CRC32C_HASH = false;
+#endif
+
+/// `CRC32C_STRING_HASH`: the hash tables of strings (`StringViewHash`, `StringHashTableHash`, `PackedStringHash`) and
+/// of 128- and 256-bit keys (`UInt128HashCRC32`, `UInt256HashCRC32`). Where the CPU has the instructions, and on
+/// s390x. Elsewhere, ppc64le included, CityHash.
+#if defined(__SSE4_2__) || defined(__ARM_FEATURE_CRC32) || defined(__s390x__)
+inline constexpr bool CRC32C_STRING_HASH = true;
+#else
+inline constexpr bool CRC32C_STRING_HASH = false;
 #endif
 
 /// The checksum of "123456789" is the customary check value of the algorithm.
