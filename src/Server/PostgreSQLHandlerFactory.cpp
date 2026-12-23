@@ -68,6 +68,7 @@ String loadMockSaltSecret(IServer & server)
         }
         catch (...)
         {
+            tryLogCurrentException("PostgreSQLHandlerFactory", fmt::format("Cannot read {}", file.string()));
             secret.clear();
         }
 
