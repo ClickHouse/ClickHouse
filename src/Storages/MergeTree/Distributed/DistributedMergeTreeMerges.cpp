@@ -392,9 +392,21 @@ std::expected<String, SelectMergeFailure> StorageDistributedMergeTree::selectAnd
 
     updateMergeCandidates(zookeeper, *replicas_snapshot, parts);
 
-    PartEntry entry;
-    MergeTreePartInfo new_part_info;
+    /// The merges of a partition are assigned by one replica, and the selection looks at all parts of the partition:
+    /// with many replicas that insert, one merge per selection is not enough to keep up with them.
+    /// Several merges are selected at once, as many as an eighth of the replicas that store parts can take.
+    struct MergeToAssign
+    {
+        PartEntry entry;
+        MergeTreePartInfo new_part_info;
+    };
+    VectorWithMemoryTracking<MergeToAssign> merges_to_assign;
     Int32 mutations_version = -1;
+
+    constexpr size_t max_merges_per_selection = 128;
+    const size_t num_merges_to_select = partition_id.empty()
+        ? std::clamp<size_t>(replicas_snapshot->candidates.size() / 8, 1, max_merges_per_selection)
+        : 1;
 
     {
         /// The parts are selected while the mutex is locked, so the state does not change during the selection.
@@ -521,7 +533,7 @@ std::expected<String, SelectMergeFailure> StorageDistributedMergeTree::selectAnd
                 parts_collector,
                 merge_predicate,
                 MergeSelectorApplier(
-                    /*merge_constraints=*/ {{max_source_parts_bytes_for_merge, max_result_part_rows}},
+                    /*merge_constraints=*/ std::vector<MergeConstraint>(num_merges_to_select, MergeConstraint{max_source_parts_bytes_for_merge, max_result_part_rows}),
                     /*merge_with_ttl_allowed=*/ false,
                     /*aggressive=*/ aggressive,
                     /*range_filter=*/ nullptr,
@@ -542,45 +554,71 @@ std::expected<String, SelectMergeFailure> StorageDistributedMergeTree::selectAnd
         if (!select_result.has_value())
             return std::unexpected(std::move(select_result.error()));
 
-        chassert(select_result->size() == 1);
-        const auto & choice = select_result->front();
-
-        UInt32 max_level = 0;
-        Int64 max_mutation = 0;
-        for (const auto & part : choice.range)
-        {
-            max_level = std::max(max_level, part.info.level);
-            max_mutation = std::max(max_mutation, part.info.mutation);
-            entry.source_parts.push_back(part.name);
-        }
-
-        new_part_info = MergeTreePartInfo(
-            choice.range.front().info.getPartitionId(), choice.range.front().info.min_block, choice.range.back().info.max_block, max_level + 1, max_mutation);
-
-        const bool is_full_partition = choice.merge_coverage == MergeCoverage::FullPartition;
-
-        entry.type = PartEntry::Type::Merge;
-        entry.create_time = now;
-        entry.creator = replica_name;
-        entry.merge_type = choice.merge_type;
-        entry.deduplicate = deduplicate;
-        entry.deduplicate_by_columns = deduplicate_by_columns;
-
-        /// A merge of a whole partition that is selected by its age removes the deleted rows of `ReplacingMergeTree` if it is allowed.
+        chassert(!select_result->empty());
         const auto storage_settings = getSettings();
-        entry.cleanup = cleanup
-            || (is_full_partition
-                && (*storage_settings)[MergeTreeSetting::allow_experimental_replacing_merge_with_cleanup]
-                && (*storage_settings)[MergeTreeSetting::enable_replacing_merge_with_cleanup_for_min_age_to_force_merge]
-                && (*storage_settings)[MergeTreeSetting::min_age_to_force_merge_seconds]
-                && (*storage_settings)[MergeTreeSetting::min_age_to_force_merge_on_partition_only]);
 
-        /// The format of the result is chosen by the replica that produces it: it is the only one, and it has the source parts.
+        for (const auto & choice : *select_result)
+        {
+            PartEntry entry;
+
+            UInt32 max_level = 0;
+            Int64 max_mutation = 0;
+            for (const auto & part : choice.range)
+            {
+                max_level = std::max(max_level, part.info.level);
+                max_mutation = std::max(max_mutation, part.info.mutation);
+                entry.source_parts.push_back(part.name);
+            }
+
+            const MergeTreePartInfo new_part_info(
+                choice.range.front().info.getPartitionId(), choice.range.front().info.min_block, choice.range.back().info.max_block, max_level + 1, max_mutation);
+
+            const bool is_full_partition = choice.merge_coverage == MergeCoverage::FullPartition;
+
+            entry.type = PartEntry::Type::Merge;
+            entry.create_time = now;
+            entry.creator = replica_name;
+            entry.merge_type = choice.merge_type;
+            entry.deduplicate = deduplicate;
+            entry.deduplicate_by_columns = deduplicate_by_columns;
+
+            /// A merge of a whole partition that is selected by its age removes the deleted rows of `ReplacingMergeTree` if it is allowed.
+            entry.cleanup = cleanup
+                || (is_full_partition
+                    && (*storage_settings)[MergeTreeSetting::allow_experimental_replacing_merge_with_cleanup]
+                    && (*storage_settings)[MergeTreeSetting::enable_replacing_merge_with_cleanup_for_min_age_to_force_merge]
+                    && (*storage_settings)[MergeTreeSetting::min_age_to_force_merge_seconds]
+                    && (*storage_settings)[MergeTreeSetting::min_age_to_force_merge_on_partition_only]);
+
+            /// The format of the result is chosen by the replica that produces it: it is the only one, and it has the source parts.
+
+            merges_to_assign.push_back(MergeToAssign{.entry = std::move(entry), .new_part_info = new_part_info});
+        }
 
         mutations_version = mutations_node_version;
     }
 
-    return assignMerge(zookeeper, std::move(entry), new_part_info, new_part_info.getPartNameV1(), mutations_version);
+    /// The merges are of different parts, so they are assigned independently: if one cannot be assigned
+    /// (a part of it was removed in the meantime), the others are.
+    std::optional<String> first_assigned_part;
+    std::optional<SelectMergeFailure> first_failure;
+
+    for (auto & merge : merges_to_assign)
+    {
+        auto result = assignMerge(zookeeper, std::move(merge.entry), merge.new_part_info, merge.new_part_info.getPartNameV1(), mutations_version);
+        if (result)
+        {
+            if (!first_assigned_part)
+                first_assigned_part = std::move(*result);
+        }
+        else if (!first_failure)
+            first_failure = std::move(result.error());
+    }
+
+    if (first_assigned_part)
+        return *first_assigned_part;
+
+    return std::unexpected(std::move(*first_failure));
 }
 
 }

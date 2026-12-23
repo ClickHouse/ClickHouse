@@ -5352,7 +5352,8 @@ A replica to which there was no connection is asked during the next minute only 
 ## Merges and mutations {#merges-and-mutations}
 
 The parts to merge are selected by what is recorded in ClickHouse Keeper about the parts (the node of a part has its size), because a replica
-has only some of the parts: the merges of a partition are assigned by one of the replicas. The result of a merge or of a mutation is produced
+has only some of the parts: the merges of a partition are assigned by one of the replicas, several at once when the table has many replicas.
+The result of a merge or of a mutation is produced
 by one replica, which holds the ephemeral node `lock` of the part meanwhile, and the other replicas that store the result fetch it.
 A merge reads the source parts that the replica does not have from the replicas that have them, by the remote IO.
 The result of a merge is on one replica until the other replicas that store it have fetched it, and its source parts are kept
