@@ -72,9 +72,14 @@ bool hasTypeMatching(const IDataType & type, Predicate && predicate)
 /// `Field` needs the exact source type. A `Field` extracted from a `Variant` or `Dynamic` column does not carry the
 /// type of its active alternative, so a constant of such a type must be converted to a destination containing
 /// `UUID` or `UUID2` (or to a `Dynamic`, which keeps the type of the value) by casting the column of the constant instead.
+/// A `Variant` without `UUID` or `UUID2` alternatives cannot hold such a value, so its `Field` is converted as usual
+/// (and gets the replacement of nested NULL elements with defaults that the cast of the column does not do).
 bool needsColumnCastForUUIDLayout(const IDataType & from_type, const IDataType & to_type)
 {
-    return hasTypeMatching(from_type, [](const IDataType & t) { return isVariant(t) || t.hasDynamicStructure(); })
+    const bool from_may_hold_uuid = hasTypeMatching(from_type, [](const IDataType & t) { return t.hasDynamicStructure(); })
+        || (hasTypeMatching(from_type, [](const IDataType & t) { return isVariant(t); })
+            && hasTypeMatching(from_type, [](const IDataType & t) { return isUUID(t) || isUUID2(t); }));
+    return from_may_hold_uuid
         && hasTypeMatching(to_type, [](const IDataType & t) { return isUUID(t) || isUUID2(t) || t.hasDynamicStructure(); });
 }
 
