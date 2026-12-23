@@ -366,7 +366,7 @@ VectorWithMemoryTracking<MutableColumnPtr> IColumnHelper<Derived, Parent>::scatt
     const auto counts = countColumnsSizeInSelector(num_columns, selector);
     for (size_t i = 0; i < num_columns; ++i)
     {
-        if (counts[i] > 1)
+        if (counts[i] != 0)
             columns[i]->reserve(counts[i]);
     }
 
