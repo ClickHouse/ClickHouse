@@ -2415,7 +2415,10 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
             return resolver && resolver->isHigherOrderFunction();
         };
 
-        CountLambdaCopy count_lambda_copy = [&](const QueryTreeNodePtr & tree) { countLambdaCopy(tree, scope); };
+        CountLambdaCopy count_lambda_copy = [&](const QueryTreeNodePtr & tree, size_t created_nodes)
+        {
+            countLambdaCopy(tree, scope, created_nodes);
+        };
 
         /// Resolves an identifier operand of a composition: a lambda bound to the name in an
         /// enclosing scope (WITH (x -> x + 1) AS f SELECT arrayMap(f | f, ...)) or the name of

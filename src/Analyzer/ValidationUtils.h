@@ -60,6 +60,9 @@ void validateTreeSize(const QueryTreeNodePtr & node,
   */
 void validateTreeTraversalSize(const QueryTreeNodePtr & node, size_t max_size);
 
+/// The same, but adds the visited nodes to `traversal_size`, so the limit applies to the sum over several trees.
+void validateTreeTraversalSize(const QueryTreeNodePtr & node, size_t max_size, size_t & traversal_size);
+
 void validateSubqueryDepth(const QueryTreeNodePtr & node, size_t initial_subquery_depth, size_t max_subquery_depth);
 
 /**

@@ -307,8 +307,9 @@ private:
         const QueryTreeNodes & lambda_arguments,
         IdentifierResolveScope & scope);
 
-    /// Count the nodes of a copy of a lambda against `max_expanded_ast_elements` of the whole query, and check the memory limit
-    void countLambdaCopy(const QueryTreeNodePtr & node, IdentifierResolveScope & scope);
+    /// Count the nodes of a copy of a lambda and `created_nodes` new nodes against `max_expanded_ast_elements` of the whole query,
+    /// and check the memory limit
+    void countLambdaCopy(const QueryTreeNodePtr & node, IdentifierResolveScope & scope, size_t created_nodes = 0);
 
     ProjectionNames resolveFunction(QueryTreeNodePtr & function_node, IdentifierResolveScope & scope, bool allow_niladic_functions = true);
 

@@ -453,7 +453,8 @@ void substituteIdentifier(
             if (parts.at(0) != name)
                 return;
 
-            count_lambda_copy(replacement);
+            /// Each member access is a `tupleElement` function with two lists and a constant.
+            count_lambda_copy(replacement, 4 * (parts.size() - 1));
             auto result = replacement->clone();
             for (size_t i = 1; i < parts.size(); ++i)
             {
@@ -727,13 +728,13 @@ QueryTreeNodePtr fuseCompositionToLambda(
 
         fused_argument_names.push_back(fresh_name);
         auto fresh_argument = std::make_shared<IdentifierNode>(Identifier(std::move(fresh_name)));
-        count_lambda_copy(left_body);
+        count_lambda_copy(left_body, 0);
         substituteIdentifier(left_body, left_argument_names[i], fresh_argument, count_lambda_copy);
     }
 
     /// The composition itself: the body of the left lambda becomes the argument of the right one.
     auto fused_body = right_lambda.getExpression();
-    count_lambda_copy(fused_body);
+    count_lambda_copy(fused_body, 0);
     substituteIdentifier(fused_body, right_argument_names[0], left_body, count_lambda_copy);
 
     auto fused_arguments = std::make_shared<LambdaArgumentsNode>(std::move(fused_argument_names));

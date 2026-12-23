@@ -4249,29 +4249,14 @@ ProjectionName QueryAnalyzer::resolveWindow(QueryTreeNodePtr & node, IdentifierR
     return result_projection_name;
 }
 
-void QueryAnalyzer::countLambdaCopy(const QueryTreeNodePtr & node, IdentifierResolveScope & scope)
+void QueryAnalyzer::countLambdaCopy(const QueryTreeNodePtr & node, IdentifierResolveScope & scope, size_t created_nodes)
 {
-    VectorWithMemoryTracking<const IQueryTreeNode *> nodes_to_count{node.get()};
-    while (!nodes_to_count.empty())
-    {
-        const auto * node_to_count = nodes_to_count.back();
-        nodes_to_count.pop_back();
-        ++lambda_copies_tree_size;
-
-        for (const auto & child : node_to_count->getChildren())
-            if (child)
-                nodes_to_count.push_back(child.get());
-    }
-
     const auto * root_scope = &scope;
     while (root_scope->parent_scope)
         root_scope = root_scope->parent_scope;
 
-    size_t max_size = root_scope->context->getSettingsRef()[Setting::max_expanded_ast_elements];
-    if (lambda_copies_tree_size > max_size)
-        throw Exception(ErrorCodes::BAD_ARGUMENTS,
-            "Query tree is too big. Maximum: {}",
-            max_size);
+    lambda_copies_tree_size += created_nodes;
+    validateTreeTraversalSize(node, root_scope->context->getSettingsRef()[Setting::max_expanded_ast_elements], lambda_copies_tree_size);
 
     /// The copies are small allocations, which the memory tracker counts but does not refuse.
     CurrentMemoryTracker::check();
