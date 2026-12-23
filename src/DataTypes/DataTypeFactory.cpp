@@ -146,7 +146,7 @@ DataTypePtr DataTypeFactory::getImpl(const String & full_name) const
 bool DataTypeFactory::isTypeNameTooDeep(const String & type_name)
 {
     /// A name without brackets is a single identifier.
-    if (type_name.find('(') == std::string::npos)
+    if (!type_name.contains('('))
         return false;
 
     /// The answer depends only on the name, and values of one type repeat it on every row.
