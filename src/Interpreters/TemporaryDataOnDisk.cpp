@@ -369,15 +369,8 @@ public:
             /// thread of a cancelled query, and nothing removes the file later until the server restarts.
             ThreadStatus::QueryCancellationBlocker cancellation_blocker;
 
-            if (disk->existsFile(path_to_file))
-            {
-                LOG_TRACE(getLogger("TemporaryFileOnLocalDisk"), "Removing temporary file '{}'", path_to_file);
-                disk->removeFile(path_to_file);
-            }
-            else
-            {
-                LOG_WARNING(getLogger("TemporaryFileOnLocalDisk"), "Temporary path '{}' does not exist in '{}' on disk {}", path_to_file, disk->getPath(), disk->getName());
-            }
+            LOG_TRACE(getLogger("TemporaryFileOnLocalDisk"), "Removing temporary file '{}'", path_to_file);
+            disk->removeFileIfExists(path_to_file);
         }
         catch (...)
         {
