@@ -139,6 +139,11 @@ for i, command in enumerate(("DEALLOCATE ALL", "DEALLOCATE PREPARE ALL", "DISCAR
     sync()
     print(f"{command} by EXECUTE ->", simple(f"EXECUTE cleanup{i}"), "|", simple("EXECUTE s"))
 
+# `ALL` is a name only in quotes.
+for name in ("ALL", "all"):
+    print(f"PREPARE {name} ->", "Syntax error" if "Syntax error" in simple(f"PREPARE {name} AS SELECT 1") else "no error")
+print('PREPARE "ALL" ->', simple('PREPARE "ALL" AS SELECT 3'), "|", simple('EXECUTE "ALL"'), "|", simple('DEALLOCATE "ALL"'))
+
 parse("", "DEALLOCATE missing")
 execute("")
 print("DEALLOCATE missing ->", sync())

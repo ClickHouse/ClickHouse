@@ -52,6 +52,10 @@ bool ParserPrepare::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     if (!s_prepare.ignore(pos, expected))
         return false;
 
+    /// `ALL` is not a name, as in PostgreSQL, because `DEALLOCATE ALL` removes all statements. The quoted `"ALL"` is a name.
+    if (ParserKeyword(Keyword::ALL).checkWithoutMoving(pos, expected))
+        return false;
+
     ASTPtr ast_ident;
     if (!s_ident.parse(pos, ast_ident, expected))
         return false;

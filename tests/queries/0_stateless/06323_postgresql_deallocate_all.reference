@@ -48,5 +48,8 @@ DISCARD ALL by EXECUTE -> DISCARD ALL | Unknown statement
 DEALLOCATE s by EXECUTE -> DEALLOCATE | Unknown statement
 DEALLOCATE PREPARE s by EXECUTE -> DEALLOCATE | Unknown statement
 DISCARD PLANS by EXECUTE -> DISCARD PLANS | 1 | SELECT 1
+PREPARE ALL -> Syntax error
+PREPARE all -> Syntax error
+PREPARE "ALL" -> PREPARE | 3 | SELECT 1 | DEALLOCATE
 DEALLOCATE missing -> Unknown statement
 SELECT 1 -> 1 | SELECT 1
