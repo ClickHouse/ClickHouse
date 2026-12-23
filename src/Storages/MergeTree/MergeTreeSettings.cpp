@@ -420,9 +420,6 @@ Possible values:
 Older releases cannot read parts written with `adaptive`. Keep `with_size_stream` until all
 readers have been upgraded. Changing this setting affects new parts. Before downgrading, rewrite
 all parts written with `adaptive` using `with_size_stream`, even if they contain no dictionaries.
-
-See [Adaptive string serialization](/reference/engines/table-engines/mergetree-family/adaptive-string-serialization)
-for the layout, examples, and upgrade procedure.
 )", 0, \
         {"27.1", "with_size_stream", "adaptive", "Choose the string encoding per granule"}, \
         {"25.11", "single_stream", "with_size_stream", "Change to the newer format with separate sizes"}, \
