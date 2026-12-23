@@ -2,6 +2,11 @@
 
 # AArch64 Utils sources (needed by both Desc and CodeGen)
 set(LLVMAARCH64UTILS_SOURCES
+    ${LLVM_SOURCE_DIR}/lib/Target/AArch64/AArch64CodeLayoutOpt.cpp
+    ${LLVM_SOURCE_DIR}/lib/Target/AArch64/AArch64PerfectShuffle.cpp
+    ${LLVM_SOURCE_DIR}/lib/Target/AArch64/AArch64SRLTDefineSuperRegs.cpp
+    ${LLVM_SOURCE_DIR}/lib/Target/AArch64/MCTargetDesc/AArch64MCLFIRewriter.cpp
+    ${LLVM_SOURCE_DIR}/lib/Target/AArch64/SVEShuffleOpts.cpp
     ${LLVM_SOURCE_DIR}/lib/Target/AArch64/Utils/AArch64BaseInfo.cpp
 )
 
@@ -28,16 +33,6 @@ set(LLVMAARCH64DESC_SOURCES
 
 # AArch64 CodeGen sources
 set(LLVMAARCH64CODEGEN_SOURCES
-    ${LLVM_SOURCE_DIR}/lib/Target/AArch64/GISel/AArch64CallLowering.cpp
-    ${LLVM_SOURCE_DIR}/lib/Target/AArch64/GISel/AArch64GlobalISelUtils.cpp
-    ${LLVM_SOURCE_DIR}/lib/Target/AArch64/GISel/AArch64InstructionSelector.cpp
-    ${LLVM_SOURCE_DIR}/lib/Target/AArch64/GISel/AArch64LegalizerInfo.cpp
-    ${LLVM_SOURCE_DIR}/lib/Target/AArch64/GISel/AArch64O0PreLegalizerCombiner.cpp
-    ${LLVM_SOURCE_DIR}/lib/Target/AArch64/GISel/AArch64PostLegalizerCombiner.cpp
-    ${LLVM_SOURCE_DIR}/lib/Target/AArch64/GISel/AArch64PostLegalizerLowering.cpp
-    ${LLVM_SOURCE_DIR}/lib/Target/AArch64/GISel/AArch64PostSelectOptimize.cpp
-    ${LLVM_SOURCE_DIR}/lib/Target/AArch64/GISel/AArch64PreLegalizerCombiner.cpp
-    ${LLVM_SOURCE_DIR}/lib/Target/AArch64/GISel/AArch64RegisterBankInfo.cpp
     ${LLVM_SOURCE_DIR}/lib/Target/AArch64/AArch64A53Fix835769.cpp
     ${LLVM_SOURCE_DIR}/lib/Target/AArch64/AArch64A57FPLoadBalancing.cpp
     ${LLVM_SOURCE_DIR}/lib/Target/AArch64/AArch64AdvSIMDScalarPass.cpp
@@ -55,7 +50,6 @@ set(LLVMAARCH64CODEGEN_SOURCES
     ${LLVM_SOURCE_DIR}/lib/Target/AArch64/AArch64ExpandImm.cpp
     ${LLVM_SOURCE_DIR}/lib/Target/AArch64/AArch64ExpandPseudoInsts.cpp
     ${LLVM_SOURCE_DIR}/lib/Target/AArch64/AArch64FalkorHWPFFix.cpp
-    ${LLVM_SOURCE_DIR}/lib/Target/AArch64/AArch64FastISel.cpp
     ${LLVM_SOURCE_DIR}/lib/Target/AArch64/AArch64FrameLowering.cpp
     ${LLVM_SOURCE_DIR}/lib/Target/AArch64/AArch64InstrInfo.cpp
     ${LLVM_SOURCE_DIR}/lib/Target/AArch64/AArch64ISelDAGToDAG.cpp
@@ -87,8 +81,23 @@ set(LLVMAARCH64CODEGEN_SOURCES
     ${LLVM_SOURCE_DIR}/lib/Target/AArch64/AArch64TargetMachine.cpp
     ${LLVM_SOURCE_DIR}/lib/Target/AArch64/AArch64TargetObjectFile.cpp
     ${LLVM_SOURCE_DIR}/lib/Target/AArch64/AArch64TargetTransformInfo.cpp
-    ${LLVM_SOURCE_DIR}/lib/Target/AArch64/SMEABIPass.cpp
     ${LLVM_SOURCE_DIR}/lib/Target/AArch64/MachineSMEABIPass.cpp
     ${LLVM_SOURCE_DIR}/lib/Target/AArch64/SMEPeepholeOpt.cpp
     ${LLVM_SOURCE_DIR}/lib/Target/AArch64/SVEIntrinsicOpts.cpp
 )
+
+if (NOT LLVM_TRIM_FOR_JIT)
+    list(APPEND LLVMAARCH64CODEGEN_SOURCES
+        ${LLVM_SOURCE_DIR}/lib/Target/AArch64/GISel/AArch64CallLowering.cpp
+        ${LLVM_SOURCE_DIR}/lib/Target/AArch64/GISel/AArch64GlobalISelUtils.cpp
+        ${LLVM_SOURCE_DIR}/lib/Target/AArch64/GISel/AArch64InstructionSelector.cpp
+        ${LLVM_SOURCE_DIR}/lib/Target/AArch64/GISel/AArch64LegalizerInfo.cpp
+        ${LLVM_SOURCE_DIR}/lib/Target/AArch64/GISel/AArch64O0PreLegalizerCombiner.cpp
+        ${LLVM_SOURCE_DIR}/lib/Target/AArch64/GISel/AArch64PostLegalizerCombiner.cpp
+        ${LLVM_SOURCE_DIR}/lib/Target/AArch64/GISel/AArch64PostLegalizerLowering.cpp
+        ${LLVM_SOURCE_DIR}/lib/Target/AArch64/GISel/AArch64PostSelectOptimize.cpp
+        ${LLVM_SOURCE_DIR}/lib/Target/AArch64/GISel/AArch64PreLegalizerCombiner.cpp
+        ${LLVM_SOURCE_DIR}/lib/Target/AArch64/GISel/AArch64RegisterBankInfo.cpp
+        ${LLVM_SOURCE_DIR}/lib/Target/AArch64/AArch64FastISel.cpp
+    )
+endif()

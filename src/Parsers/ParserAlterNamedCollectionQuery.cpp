@@ -5,8 +5,8 @@
 #include <Parsers/ParserSetQuery.h>
 #include <Parsers/ASTAlterNamedCollectionQuery.h>
 #include <Parsers/ASTSetQuery.h>
-#include <Parsers/StatementFactory.h>
-#include <Parsers/registerStatements.h>
+#include <Common/MapWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -30,7 +30,7 @@ bool ParserAlterNamedCollectionQuery::parseImpl(IParser::Pos & pos, ASTPtr & nod
 
     ASTPtr collection_name;
 
-    std::vector<std::string> delete_keys;
+    VectorWithMemoryTracking<std::string> delete_keys;
 
     if (!s_alter.ignore(pos, expected))
         return false;
@@ -51,7 +51,7 @@ bool ParserAlterNamedCollectionQuery::parseImpl(IParser::Pos & pos, ASTPtr & nod
     }
 
     SettingsChanges changes;
-    std::unordered_map<String, bool> overridability;
+    UnorderedMapWithMemoryTracking<String, bool> overridability;
     if (s_set.ignore(pos, expected))
     {
         while (true)
@@ -98,27 +98,41 @@ bool ParserAlterNamedCollectionQuery::parseImpl(IParser::Pos & pos, ASTPtr & nod
     return true;
 }
 
-}
-
-namespace DB
+MapWithMemoryTracking<String, Documentation> ParserAlterNamedCollectionQuery::getDocumentation() const
 {
+    MapWithMemoryTracking<String, Documentation> documentation;
 
-void registerStatementAlterNamedCollection(StatementFactory & factory)
-{
-    factory.registerStatement("ALTER NAMED COLLECTION",
+    documentation["ALTER NAMED COLLECTION"] =
     {
-        .description = R"(
-Changes an existing named collection: sets the values of its keys, or deletes keys from it.
+        .description = R"DOCS_MD(
+This query intends to modify already existing named collections.
 
-**Examples**
+<Note>
+DDL-created named collections are in private preview in ClickHouse Cloud. Contact Support to enable them for your service.
+</Note>
 
-**Change and delete keys of a named collection**
+**Syntax**
 
-```sql title="Query"
+```sql
+ALTER NAMED COLLECTION [IF EXISTS] name [ON CLUSTER cluster]
+[ SET
+key_name1 = 'some value' [[NOT] OVERRIDABLE],
+key_name2 = 'some value' [[NOT] OVERRIDABLE],
+key_name3 = 'some value' [[NOT] OVERRIDABLE],
+... ] |
+[ DELETE key_name4, key_name5, ... ]
+```
+
+**Example**
+
+```sql
+CREATE NAMED COLLECTION foobar AS a = '1' NOT OVERRIDABLE, b = '2';
+
 ALTER NAMED COLLECTION foobar SET a = '2' OVERRIDABLE, c = '3';
+
 ALTER NAMED COLLECTION foobar DELETE b;
 ```
-)",
+)DOCS_MD",
         .syntax = R"(
 ALTER NAMED COLLECTION [IF EXISTS] name [ON CLUSTER cluster]
 [ SET key_name1 = 'some value' [[NOT] OVERRIDABLE], key_name2 = 'some value' [[NOT] OVERRIDABLE], ... ] |
@@ -126,7 +140,9 @@ ALTER NAMED COLLECTION [IF EXISTS] name [ON CLUSTER cluster]
 )",
         .parent = "ALTER",
         .related = {"CREATE NAMED COLLECTION", "ALTER", "DROP"},
-    });
+    };
+
+    return documentation;
 }
 
 }
