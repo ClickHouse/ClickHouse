@@ -12,7 +12,6 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
-    extern const int NOT_IMPLEMENTED;
     extern const int UNSUPPORTED_JOIN_KEYS;
     extern const int NOT_FOUND_COLUMN_IN_BLOCK;
     extern const int TYPE_MISMATCH;
@@ -89,20 +88,6 @@ DirectKeyValueJoin::DirectKeyValueJoin(
         throw Exception(ErrorCodes::TYPE_MISMATCH,
             "Type mismatch of columns to JOIN by: {} :: {} at left, {} :: {} at right",
             left_key.name, left_type->getName(), right_key.name, right_type->getName());
-
-    bool allowed_inner = isInner(parameters->spec->kind) && (parameters->spec->strictness == JoinStrictness::All ||
-                                                         parameters->spec->strictness == JoinStrictness::Any ||
-                                                         parameters->spec->strictness != JoinStrictness::RightAny);
-
-    bool allowed_left = isLeft(parameters->spec->kind) && (parameters->spec->strictness == JoinStrictness::Any ||
-                                                       parameters->spec->strictness == JoinStrictness::All ||
-                                                       parameters->spec->strictness == JoinStrictness::Semi ||
-                                                       parameters->spec->strictness == JoinStrictness::Anti);
-    if (!allowed_inner && !allowed_left)
-    {
-        throw DB::Exception(ErrorCodes::NOT_IMPLEMENTED, "Strictness {} and kind {} is not supported by direct JOIN",
-            parameters->spec->strictness, parameters->spec->kind);
-    }
 
     /// This join looks rows up by the equality key only, so a mixed `ON` condition reaching here
     /// would be dropped instead of applied.

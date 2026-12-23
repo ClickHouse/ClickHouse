@@ -2223,14 +2223,13 @@ ChunksStreamPtr HashJoin::getNonJoinedChunks(UInt64 max_block_size) const
 
 bool HashJoin::supportParallelNonJoinedBlocksProcessing() const
 {
-    /// Without equi keys nothing reaches a map, so no right row is ever marked used and the scan cannot be split by bucket.
-    return supportParallelJoin() && parameters->settings.parallel_non_joined_rows_processing && JoinCommon::hasNonJoinedBlocks(kind, strictness)
-        && std::ranges::any_of(clauses, [](const auto & clause) { return !clause.right_keys.empty(); });
+    return supportParallelJoin() && parameters->settings.parallel_non_joined_rows_processing
+        && JoinCommon::hasNonJoinedBlocks(kind, strictness);
 }
 
 ChunksStreamPtr HashJoin::getNonJoinedChunks(UInt64 max_block_size, size_t bucket_idx, size_t num_buckets) const
 {
-    if (!JoinCommon::hasNonJoinedBlocks(kind, strictness) || !isRightOrFull(kind) || !data || data->rows_to_join == 0)
+    if (!JoinCommon::hasNonJoinedBlocks(kind, strictness) || !data || data->rows_to_join == 0)
         return {};
 
     const Block result_sample_block = getResultHeader();

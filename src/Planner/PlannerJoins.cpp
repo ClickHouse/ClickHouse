@@ -109,9 +109,6 @@ std::set<JoinTableSide> extractJoinTableSidesFromExpression(
 
 static std::shared_ptr<DirectKeyValueJoin> tryDirectJoin(const JoinParametersPtr & parameters)
 {
-    if (!parameters->settings.isAlgorithmEnabled(JoinAlgorithm::DIRECT))
-        return {};
-
     auto storage = parameters->storage_key_value;
     if (!storage)
         return {};

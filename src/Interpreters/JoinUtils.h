@@ -61,8 +61,6 @@ public:
         , kind(Kind::Unknown)
     {}
 
-    bool hasData() { return column != nullptr || kind != Kind::Unknown; }
-
     [[nodiscard]] size_t getSize() const { return size; }
 
     [[nodiscard]] bool isRowFiltered(size_t row) const
