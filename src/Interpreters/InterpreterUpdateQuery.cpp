@@ -25,6 +25,7 @@
 #include <Core/Settings.h>
 #include <Core/ServerSettings.h>
 #include <Interpreters/executeDDLQueryOnCluster.h>
+#include <Interpreters/getColumnsReadByExpressionsOverTable.h>
 
 
 namespace DB
@@ -143,6 +144,18 @@ BlockIO InterpreterUpdateQuery::execute()
     if (updates_columns)
         required_access.emplace_back(AccessType::ALTER_UPDATE, update_query.getDatabase(), update_query.getTable());
 
+    /// Don't let `UPDATE t SET public = secret` copy a column the user can't read into one they can.
+    /// The hosts of `ON CLUSTER` may have other columns than this host, so its table is not consulted then.
+    const Names columns_read = getColumnsReadByExpressionsOverTable(
+        InterpreterAlterQuery::getExpressionsEvaluatedByUpdate(update_query.assignments->children, update_query.predicate, row_exists_column_kind),
+        StorageID(update_query.getDatabase(), update_query.getTable()),
+        table_for_access && update_query.cluster.empty()
+            ? table_for_access->getInMemoryMetadataPtr(getContext(), /*bypass_metadata_cache=*/ false)
+            : StorageMetadataHandle{},
+        getContext());
+    if (!columns_read.empty())
+        required_access.emplace_back(AccessType::SELECT, update_query.getDatabase(), update_query.getTable(), columns_read);
+
     if (!update_query.cluster.empty())
     {
         /// Substitute the database into table functions that use the current database implicitly, e.g.
@@ -190,8 +203,6 @@ BlockIO InterpreterUpdateQuery::execute()
     DatabasePtr database = DatabaseCatalog::instance().getDatabase(table_id.database_name);
     if (database->shouldReplicateQuery(getContext(), query_ptr))
     {
-        /// The other replicas evaluate a partition value without the user, see `rejectPartitionValuesInReplicatedDatabase`.
-        rejectPartitionValuesInReplicatedDatabase(*query_ptr, table_id);
         auto guard = DatabaseCatalog::instance().getDDLGuard(table_id.database_name, table_id.table_name, database.get());
         guard->releaseTableLock();
         return database->tryEnqueueReplicatedDDL(query_ptr, getContext(), {.run_as_submitting_user = true}, std::move(guard));
@@ -230,7 +241,7 @@ BlockIO InterpreterUpdateQuery::execute()
     MutationCommands commands;
     commands.emplace_back(createMutationCommand(update_query, settings));
 
-    auto table_lock = table->lockForShare(getContext()->getInitialQueryId(), settings[Setting::lock_acquire_timeout]);
+    auto table_lock = table->lockForShare(getContext()->getCurrentQueryId(), settings[Setting::lock_acquire_timeout]);
 
     BlockIO res;
     res.pipeline = table->updateLightweight(commands, getContext());

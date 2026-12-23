@@ -1,18 +1,14 @@
 #pragma once
 
-#include <Core/Types_fwd.h>
 #include <Parsers/ASTQueryWithOutput.h>
 #include <Parsers/ASTQueryWithOnCluster.h>
-#include <Common/SetWithMemoryTracking.h>
-#include <Common/VectorWithMemoryTracking.h>
 
 namespace Poco::JSON { class Object; }
 
 namespace DB
 {
+using Strings = std::vector<String>;
 using DatabaseAndTableName = std::pair<String, String>;
-using ExceptTableNames = SetWithMemoryTracking<DatabaseAndTableName>;
-using ExceptDatabaseNames = SetWithMemoryTracking<String>;
 class ASTFunction;
 class ASTSnapshotQuery;
 
@@ -78,7 +74,7 @@ public:
         String new_table_name; /// usually the same as `table_name`, can be different in case of using AS <new_name>
         String new_database_name; /// usually the same as `database_name`, can be different in case of using AS <new_name>
         std::optional<ASTs> partitions;
-        ExceptTableNames except_tables;
+        std::set<DatabaseAndTableName> except_tables;
 
         /// Tables of this element whose data must not be put in the backup (EXCEPT DATA FROM TABLE/TABLES).
         /// Only DATABASE and ALL elements can carry it: those elements select many tables, so the excluded
@@ -86,7 +82,7 @@ public:
         /// on it can only refer to that object, which `except_data` below expresses. Keeping the two cases in
         /// separate fields is what makes an exclusion element-scoped: a name written on one element cannot
         /// reach the tables selected by another element of the same query.
-        ExceptTableNames except_data_tables;
+        std::set<DatabaseAndTableName> except_data_tables;
 
         /// TABLE / DICTIONARY / VIEW / TEMPORARY TABLE elements only: the data of this element's own object
         /// must not be put in the backup, i.e. `EXCEPT DATA FROM TABLE <this element's object>` was written.
@@ -100,7 +96,7 @@ public:
         /// field. Empty when the clause named no database, or named one the parser could already verify.
         String except_data_database_name;
 
-        ExceptDatabaseNames except_databases;
+        std::set<String> except_databases;
 
         /// Only member functions are declared below: `Element` is aggregate-initialized (see
         /// `fromSnapshotQuery`), so it must keep no constructors and no non-public data members.
@@ -121,14 +117,12 @@ public:
         void checkExceptDataDatabaseName();
     };
 
-    using Elements = VectorWithMemoryTracking<Element>;
+    using Elements = std::vector<Element>;
     static void setCurrentDatabase(Elements & elements, const String & current_database);
     void setCurrentDatabase(const String & current_database) { setCurrentDatabase(elements, current_database); }
 
     static ASTPtr fromSnapshotQuery(const ASTSnapshotQuery & query);
 
-    /// The partitions of the elements, `settings` and `cluster_host_ids` are among `children` as well,
-    /// so they are changed with `setElements`, `setSettings` and `setClusterHostIDs`.
     Elements elements;
 
     ASTFunction * backup_name = nullptr;
@@ -145,11 +139,6 @@ public:
     /// List of cluster's hosts' IDs if this is a BACKUP/RESTORE ON CLUSTER command.
     ASTPtr cluster_host_ids;
 
-    void setElements(Elements elements_);
-    /// `nullptr` removes the clause.
-    void setSettings(ASTPtr settings_);
-    void setClusterHostIDs(ASTPtr cluster_host_ids_);
-
     String getID(char) const override;
     ASTPtr clone() const override;
     void formatQueryImpl(WriteBuffer & ostr, const FormatSettings & fs, FormatState &, FormatStateStacked) const override;
@@ -158,7 +147,7 @@ public:
     ASTPtr getRewrittenASTWithoutOnCluster(const WithoutOnClusterASTRewriteParams &) const override;
     QueryKind getQueryKind() const override;
 
-    /// `ASTSetQuery` does not know the settings of the command itself, so the secret ones are checked here.
+    /// The partitions of the elements, `settings` and `cluster_host_ids` are not in `children`, so they are checked here.
     bool hasSecretParts() const override;
 
     void forEachPointerToChild(std::function<void(IAST **, boost::intrusive_ptr<IAST> *)> f) override
@@ -166,20 +155,7 @@ public:
         f(reinterpret_cast<IAST **>(&backup_name), nullptr);
         f(reinterpret_cast<IAST **>(&base_backup_name), nullptr);
         f(reinterpret_cast<IAST **>(&base_snapshot_name), nullptr);
-        f(nullptr, &settings);
-        f(nullptr, &cluster_host_ids);
-        for (auto & element : elements)
-        {
-            if (!element.partitions)
-                continue;
-            for (auto & partition : *element.partitions)
-                f(nullptr, &partition);
-        }
     }
-
-private:
-    void addPartitionsToChildren();
-    void removePartitionsFromChildren();
 };
 
 }

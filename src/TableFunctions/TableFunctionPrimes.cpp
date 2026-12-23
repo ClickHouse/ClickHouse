@@ -66,7 +66,7 @@ private:
 
 ColumnsDescription TableFunctionPrimes::getActualTableStructure(ContextPtr /*context*/, bool /*is_insert_query*/) const
 {
-    return ColumnsDescription{{{"prime", make_intrusive<DataTypeUInt64>()}}};
+    return ColumnsDescription{{{"prime", std::make_shared<DataTypeUInt64>()}}};
 }
 
 UInt64 TableFunctionPrimes::evaluateArgument(ContextPtr context, ASTPtr & argument) const
@@ -78,7 +78,7 @@ UInt64 TableFunctionPrimes::evaluateArgument(ContextPtr context, ASTPtr & argume
     if (!isNativeNumber(type))
         throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Illegal type {} expression, must be numeric type", type->getName());
 
-    ColumnPtr converted = convertColumnToTypeOrNull(*column, type, make_intrusive<DataTypeUInt64>());
+    ColumnPtr converted = convertColumnToTypeOrNull(*column, type, std::make_shared<DataTypeUInt64>());
     if (!converted)
         throw Exception(
             ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
@@ -106,10 +106,9 @@ void TableFunctionPrimes::parseArguments(const ASTPtr & ast_function, ContextPtr
     if (arguments.empty())
         return;
 
-    const auto arguments_context = getContextToEvaluateArguments(context);
-    offset = arguments.size() >= 2 ? evaluateArgument(arguments_context, arguments[0]) : 0;
-    length = arguments.size() >= 2 ? evaluateArgument(arguments_context, arguments[1]) : evaluateArgument(arguments_context, arguments[0]);
-    step = arguments.size() == 3 ? evaluateArgument(arguments_context, arguments[2]) : 1;
+    offset = arguments.size() >= 2 ? evaluateArgument(context, arguments[0]) : 0;
+    length = arguments.size() >= 2 ? evaluateArgument(context, arguments[1]) : evaluateArgument(context, arguments[0]);
+    step = arguments.size() == 3 ? evaluateArgument(context, arguments[2]) : 1;
 
     if (!step)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Table function {} requires step to be a positive number", getName());

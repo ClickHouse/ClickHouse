@@ -28,14 +28,6 @@ SET force_index_by_date = 1
 SET force_index_by_date
 ```
 
-Значение настройки типа `Map`, например [additional&#95;table&#95;filters](/ru/reference/settings/session-settings/additional#additional_table_filters), записывается либо в фигурных скобках, либо как вызов функции [map](/ru/reference/functions/regular-functions/tuple-map-functions#map). В обоих случаях ключи и значения задаются строковыми литералами.
-
-```sql
--- These are equivalent:
-SET additional_table_filters = {'table_1': 'x != 2'}
-SET additional_table_filters = map('table_1', 'x != 2')
-```
-
 ## SET TIME ZONE {#set-time-zone}
 
 ```sql

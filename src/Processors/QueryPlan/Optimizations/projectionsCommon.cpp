@@ -10,7 +10,6 @@
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
-#include <Processors/QueryPlan/Optimizations/optimizePrewhere.h>
 #include <Processors/QueryPlan/Optimizations/projectionsCommon.h>
 #include <Storages/MergeTree/WhatIf/HypotheticalProjection.h>
 
@@ -22,6 +21,7 @@
 #include <Functions/IFunctionAdaptors.h>
 #include <Functions/FunctionsLogical.h>
 #include <Interpreters/ClusterProxy/executeQuery.h>
+#include <Interpreters/InterpreterSelectQuery.h>
 #include <Interpreters/Context.h>
 #include <Storages/StorageReplicatedMergeTree.h>
 
@@ -33,6 +33,7 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsBool aggregate_functions_null_for_empty;
     extern const SettingsBool apply_deleted_mask;
     extern const SettingsBool apply_mutations_on_fly;
     extern const SettingsBool apply_patch_parts;
@@ -70,6 +71,12 @@ std::expected<void, std::string> canUseProjectionForReadingStep(ReadFromMergeTre
     if (reading->getDistributedReadBucketCount() > 0)
         return std::unexpected("the read is part of a distributed plan");
 
+    /// A streaming read resolves which rows it returns at runtime, from the subscription bounds and
+    /// the cursor; plan-time part selection is skipped for it. A projection describes the whole
+    /// table, so an answer derived from one ignores those bounds.
+    if (reading->getQueryInfo().isStream())
+        return std::unexpected("the query uses STREAM");
+
     if (reading->isQueryWithFinal())
         return std::unexpected("the query uses FINAL");
 
@@ -91,6 +98,10 @@ std::expected<void, std::string> canUseProjectionForReadingStep(ReadFromMergeTre
             return std::unexpected("parallel replicas are enabled without projection support");
     }
 
+    // Currently projection don't support settings which implicitly modify aggregate functions.
+    if (query_settings[Setting::aggregate_functions_null_for_empty])
+        return std::unexpected("setting aggregate_functions_null_for_empty is enabled");
+
     auto mutations_snapshot = reading->getMutationsSnapshot();
 
     /// Don't use projections if have mutations to apply
@@ -103,11 +114,6 @@ std::expected<void, std::string> canUseProjectionForReadingStep(ReadFromMergeTre
         return std::unexpected("setting apply_deleted_mask is disabled and the table has lightweight-deleted rows");
 
     return {};
-}
-
-bool projectionBeatsParent(size_t projection_marks, size_t parent_marks, bool wins_tie)
-{
-    return projection_marks < parent_marks || (projection_marks == parent_marks && (parent_marks == 0 || wins_tie));
 }
 
 void rejectProjections(
@@ -178,14 +184,6 @@ void QueryDAG::appendExpression(const ActionsDAG & expression)
         dag->mergeInplace(std::move(cloned));
     else
         dag = std::move(cloned);
-}
-
-void QueryDAG::appendDescription(const IQueryPlanStep & step)
-{
-    const auto step_description = step.getStepDescription();
-    if (step_description.empty())
-        return;
-    description = description.empty() ? String(step_description) : fmt::format("({} + {})", step_description, description);
 }
 
 static const ActionsDAG::Node * findInOutputs(ActionsDAG & dag, const std::string & name, bool remove)
@@ -260,7 +258,6 @@ bool QueryDAG::buildImpl(QueryPlan::Node & node, ActionsDAG::NodeRawConstPtrs & 
             return false;
 
         appendExpression(actions);
-        appendDescription(*expression);
         return true;
     }
 
@@ -271,12 +268,6 @@ bool QueryDAG::buildImpl(QueryPlan::Node & node, ActionsDAG::NodeRawConstPtrs & 
             return false;
 
         appendExpression(actions);
-        appendDescription(*filter);
-
-        /// The projection read applies the filter in PREWHERE, so a stateful function below it would see fewer rows.
-        if (hasRowDependentFunctions(*dag))
-            return false;
-
         const auto * filter_expression = findInOutputs(*dag, filter->getFilterColumnName(), filter->removesFilterColumn());
         if (!filter_expression)
             return false;
@@ -397,19 +388,10 @@ static bool projectionPartHasRequiredColumns(
 {
     const auto & parent_table_columns = parent_metadata->getColumns();
 
-    /// The primary index of the part is read with the key of the projection, so the part must have the columns of that key.
-    if (!std::ranges::all_of(projection.metadata->getColumnsRequiredForPrimaryKey(), [&](const auto & name) { return projection_part.tryGetColumn(name).has_value(); }))
-        return false;
-
-    /// A read that needs no column still reads one column of the part, so the projection must have that column now.
-    if (required_column_names.empty())
-        return std::ranges::all_of(
-            projection_part.getColumns(), [&](const auto & column) { return projection.metadata->getColumns().has(column.name); });
-
     for (const auto & name : required_column_names)
     {
         /// (1) Stored by the projection part.
-        if (projection_part.tryGetColumnForTable(name, parent_table_columns))
+        if (projection_part.tryGetColumn(name))
             continue;
 
         /// (2) Virtual column, provided by the reading step.
@@ -418,7 +400,7 @@ static bool projectionPartHasRequiredColumns(
 
         /// (3) Drift: the parent part still stores the column, or it is not a stored table column,
         /// so the projection part is stale for it and must not be read.
-        if (parent_part.tryGetColumnForTable(name, parent_table_columns)
+        if (parent_part.tryGetColumn(name)
             || !parent_table_columns.hasColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name))
             return false;
 
@@ -753,7 +735,7 @@ void filterPartsAndCollectProjectionCandidates(
         }
 
         if (parent_part_offset_node == nullptr)
-            parent_part_offset_node = &prewhere_info->prewhere_actions.addInput("_parent_part_offset", make_intrusive<DataTypeUInt64>());
+            parent_part_offset_node = &prewhere_info->prewhere_actions.addInput("_parent_part_offset", std::make_shared<DataTypeUInt64>());
 
         prewhere_info->prewhere_actions.getOutputs().emplace_back(parent_part_offset_node);
         desc.read_infos.emplace_back(&projection, std::move(prewhere_info));

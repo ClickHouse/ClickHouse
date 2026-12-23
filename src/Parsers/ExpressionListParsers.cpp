@@ -6,6 +6,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 
 #include <base/scope_guard.h>
 
@@ -39,10 +40,6 @@
 #include <Parsers/ExpressionOperatorPrettyLookup.h>
 
 #include <fmt/core.h>
-#include <Common/MapWithMemoryTracking.h>
-#include <Common/UnorderedMapWithMemoryTracking.h>
-#include <Common/UnorderedSetWithMemoryTracking.h>
-#include <Common/VectorWithMemoryTracking.h>
 
 using namespace std::literals;
 
@@ -597,12 +594,6 @@ struct Operator
     std::string function_name;
 };
 
-/// The starting part of `?:`, `BETWEEN ... AND` or `NOT BETWEEN ... AND`: only its own closing part completes it.
-static bool isStartingPartOfOperator(OperatorType type)
-{
-    return type == OperatorType::StartIf || type == OperatorType::StartBetween || type == OperatorType::StartNotBetween;
-}
-
 template <typename... Args>
 static boost::intrusive_ptr<ASTFunction> makeASTFunction(Operator & op, Args &&... args)
 {
@@ -766,7 +757,9 @@ public:
             ASTPtr function;
 
             // We should not meet the starting part of the operator while finishing an element
-            if (isStartingPartOfOperator(cur_op.type))
+            if (cur_op.type == OperatorType::StartIf ||
+                cur_op.type == OperatorType::StartBetween ||
+                cur_op.type == OperatorType::StartNotBetween)
                 return false;
 
             if (cur_op.type == OperatorType::FinishIf)
@@ -905,7 +898,7 @@ protected:
         return false;
     }
 
-    VectorWithMemoryTracking<Operator> operators;
+    std::vector<Operator> operators;
     ASTs operands;
     ASTs elements;
     bool finished = false;
@@ -992,8 +985,8 @@ static void highlightRegexps(const ASTPtr & node, Expected & expected, size_t de
 
 struct ParserExpressionImpl
 {
-    static const VectorWithMemoryTracking<std::pair<std::string_view, Operator>> operators_table;
-    static const VectorWithMemoryTracking<std::pair<std::string_view, Operator>> unary_operators_table;
+    static const std::vector<std::pair<std::string_view, Operator>> operators_table;
+    static const std::vector<std::pair<std::string_view, Operator>> unary_operators_table;
 
     static const Operator finish_between_operator;
 
@@ -1019,7 +1012,7 @@ struct ParserExpressionImpl
 
     bool parse(std::unique_ptr<Layer> start, IParser::Pos & pos, ASTPtr & node, Expected & expected);
 
-    using Layers = VectorWithMemoryTracking<std::unique_ptr<Layer>>;
+    using Layers = std::vector<std::unique_ptr<Layer>>;
 
     Action tryParseOperand(Layers & layers, IParser::Pos & pos, Expected & expected);
     Action tryParseOperator(Layers & layers, IParser::Pos & pos, Expected & expected);
@@ -1170,7 +1163,7 @@ public:
             state = 1;
 
             auto pos_after_bracket = pos;
-            auto old_expected = expected.save();
+            auto old_expected = expected;
 
             ParserKeyword all(Keyword::ALL);
             ParserKeyword distinct(Keyword::DISTINCT);
@@ -1193,7 +1186,7 @@ public:
                 if (pos->type == TokenType::Comma || pos->type == TokenType::ClosingRoundBracket)
                 {
                     pos = pos_after_bracket;
-                    expected.restore(old_expected);
+                    expected = old_expected;
                     has_all = false;
                     has_distinct = false;
                 }
@@ -1254,7 +1247,7 @@ public:
                         return false;
 
                     auto pos_after_bracket = pos;
-                    auto old_expected = expected.save();
+                    auto old_expected = expected;
 
                     ParserKeyword all(Keyword::ALL);
                     ParserKeyword distinct(Keyword::DISTINCT);
@@ -1277,7 +1270,7 @@ public:
                         if (pos->type == TokenType::Comma || pos->type == TokenType::ClosingRoundBracket)
                         {
                             pos = pos_after_bracket;
-                            expected.restore(old_expected);
+                            expected = old_expected;
                             has_distinct = false;
                         }
                     }
@@ -1363,16 +1356,6 @@ private:
     bool is_operator;
 };
 
-/// The value of a literal element that is folded into an enclosing literal. Moved when nothing else holds the element:
-/// copying a nested collection at every level made folding deeply nested literals quadratic in their depth.
-static Field takeLiteralValue(const ASTPtr & element)
-{
-    auto & value = element->as<ASTLiteral &>().value;
-    if (element->use_count() == 1)
-        return std::move(value);
-    return value;
-}
-
 /// Check if all elements are ASTLiteral nodes without aliases, and their field types
 /// are either scalar or match `allowed_compound_type`. This mirrors the cases that
 /// ParserCollectionOfLiterals handles: same-bracket nesting only (arrays inside arrays,
@@ -1428,27 +1411,15 @@ public:
                 {
                     if (literal->value.getType() == Field::Types::Tuple && elements[0]->tryGetAlias().empty())
                     {
-                        /// Take the tuple value before clearing elements,
+                        /// Save the tuple value before clearing elements,
                         /// because elements.clear() destroys the ASTLiteral
                         /// that owns it.
-                        Tuple tup = takeLiteralValue(elements[0]).safeGet<Tuple>();
+                        Tuple tup = literal->value.safeGet<Tuple>();
                         elements.clear();
+                        elements.reserve(tup.size());
+                        for (auto & elem : tup)
+                            elements.push_back(make_intrusive<ASTLiteral>(std::move(elem)));
                         is_tuple = true;
-
-                        /// When the elements would fold back into a literal, fold the tuple as it is: splitting
-                        /// it at every grouping bracket made deep grouping of a wide tuple quadratic.
-                        auto is_array = [](const Field & elem) { return elem.getType() == Field::Types::Array; };
-                        if (tup.size() >= 2 && std::ranges::none_of(tup, is_array))
-                        {
-                            elements.push_back(make_intrusive<ASTLiteral>(std::move(tup)));
-                            folded_grouped_tuple = true;
-                        }
-                        else
-                        {
-                            elements.reserve(tup.size());
-                            for (auto & elem : tup)
-                                elements.push_back(make_intrusive<ASTLiteral>(std::move(elem)));
-                        }
                         /// Outer parens were grouping (single inner literal-tuple), not tuple delimiters,
                         /// so the resulting literal is parenthesized and must round-trip back to `((1, 2))`.
                         outer_paren_was_grouping = true;
@@ -1469,13 +1440,8 @@ public:
 protected:
     bool getResultImpl(ASTPtr & node) override
     {
-        if (folded_grouped_tuple)
-        {
-            node = std::move(elements[0]);
-            node->setParenthesized(true);
-        }
         // Round brackets can mean priority operator as well as function tuple
-        else if (!is_tuple && elements.size() == 1)
+        if (!is_tuple && elements.size() == 1)
         {
             node = std::move(elements[0]);
             node->setParenthesized(true);
@@ -1488,7 +1454,7 @@ protected:
             Tuple tup;
             tup.reserve(elements.size());
             for (auto & elem : elements)
-                tup.push_back(takeLiteralValue(elem));
+                tup.push_back(elem->as<ASTLiteral &>().value);
             node = make_intrusive<ASTLiteral>(std::move(tup));
             if (outer_paren_was_grouping)
                 node->setParenthesized(true);
@@ -1506,8 +1472,6 @@ protected:
 private:
     bool is_tuple = false;
     bool outer_paren_was_grouping = false;
-    /// `elements` holds the folded literal of a tuple in grouping brackets.
-    bool folded_grouped_tuple = false;
 };
 
 /// Layer for array square brackets operator
@@ -1529,7 +1493,7 @@ protected:
             Array arr;
             arr.reserve(elements.size());
             for (auto & elem : elements)
-                arr.push_back(takeLiteralValue(elem));
+                arr.push_back(elem->as<ASTLiteral &>().value);
             node = make_intrusive<ASTLiteral>(std::move(arr));
         }
         else
@@ -2066,7 +2030,7 @@ public:
 
                 state = 1;
             }
-            else if (action == Action::OPERATOR && ParserKeyword(Keyword::FROM).ignore(pos, expected))
+            else if (ParserKeyword(Keyword::FROM).ignore(pos, expected))
             {
                 action = Action::OPERAND;
 
@@ -2112,7 +2076,7 @@ public:
 
                 state = 2;
             }
-            else if (action == Action::OPERATOR && ParserKeyword(Keyword::FOR).ignore(pos, expected))
+            else if (ParserKeyword(Keyword::FOR).ignore(pos, expected))
             {
                 action = Action::OPERAND;
 
@@ -2194,7 +2158,7 @@ public:
 
                 state = 1;
             }
-            else if (!comma_mode && action == Action::OPERATOR && ParserKeyword(Keyword::PLACING).ignore(pos, expected))
+            else if (!comma_mode && ParserKeyword(Keyword::PLACING).ignore(pos, expected))
             {
                 keyword_mode = true;
                 action = Action::OPERAND;
@@ -2217,7 +2181,7 @@ public:
 
                 state = 2;
             }
-            else if (keyword_mode && action == Action::OPERATOR && ParserKeyword(Keyword::FROM).ignore(pos, expected))
+            else if (keyword_mode && ParserKeyword(Keyword::FROM).ignore(pos, expected))
             {
                 action = Action::OPERAND;
 
@@ -2239,7 +2203,7 @@ public:
 
                 state = 3;
             }
-            else if (keyword_mode && action == Action::OPERATOR && ParserKeyword(Keyword::FOR).ignore(pos, expected))
+            else if (keyword_mode && ParserKeyword(Keyword::FOR).ignore(pos, expected))
             {
                 action = Action::OPERAND;
 
@@ -2313,7 +2277,7 @@ public:
 
                 state = 1;
             }
-            else if (action == Action::OPERATOR && ParserKeyword(Keyword::IN).ignore(pos, expected))
+            else if (ParserKeyword(Keyword::IN).ignore(pos, expected))
             {
                 action = Action::OPERAND;
 
@@ -2666,7 +2630,7 @@ protected:
 /// combinations. Returns nullopt on failure.
 struct ParsedCompoundInterval
 {
-    VectorWithMemoryTracking<std::pair<UInt64, IntervalKind>> parts;
+    std::vector<std::pair<UInt64, IntervalKind>> parts;
     /// Sign of the whole compound expression (from an optional leading +/- sign).
     bool is_negative = false;
 };
@@ -2686,12 +2650,12 @@ static std::optional<ParsedCompoundInterval> parseCompoundIntervalString(
         char separator_before;
     };
 
-    static const VectorWithMemoryTracking<KindWithSeparator> year_month_group = {
+    static const std::vector<KindWithSeparator> year_month_group = {
         {Kind::Year, 0},
         {Kind::Month, '-'},
     };
 
-    static const VectorWithMemoryTracking<KindWithSeparator> day_time_group = {
+    static const std::vector<KindWithSeparator> day_time_group = {
         {Kind::Day, 0},
         {Kind::Hour, ' '},
         {Kind::Minute, ':'},
@@ -2699,8 +2663,8 @@ static std::optional<ParsedCompoundInterval> parseCompoundIntervalString(
     };
 
     /// Extract the sub-range [from_kind .. to_kind] from a group.
-    auto extract_range = [](const VectorWithMemoryTracking<KindWithSeparator> & group, Kind from, Kind to)
-        -> VectorWithMemoryTracking<KindWithSeparator>
+    auto extract_range = [](const std::vector<KindWithSeparator> & group, Kind from, Kind to)
+        -> std::vector<KindWithSeparator>
     {
         size_t from_idx = group.size();
         size_t to_idx = group.size();
@@ -2835,7 +2799,7 @@ public:
             state = 1;
 
             auto begin = pos;
-            auto init_expected = expected.save();
+            auto init_expected = expected;
             ASTPtr string_literal;
             String literal;
 
@@ -2866,7 +2830,7 @@ public:
                 if (!token_pos.isValid())
                 {
                     pos = begin;
-                    expected.restore(init_expected);
+                    expected = init_expected;
                     return true;
                 }
 
@@ -3193,7 +3157,6 @@ public:
             /// The speculation keeps its failed keyword readings to itself, as its variants may be discarded.
             select_expected.failed_keyword_readings = nullptr;
             select_expected.failed_subquery_readings = nullptr;
-            select_expected.failed_literal_readings = nullptr;
 
             if (ParserSelectWithUnionQuery().parse(select_pos, query, select_expected)
                 && ParserToken(TokenType::ClosingRoundBracket).ignore(select_pos, select_expected))
@@ -3201,7 +3164,6 @@ public:
                 pos = select_pos;
                 select_expected.failed_keyword_readings = expected.failed_keyword_readings;
                 select_expected.failed_subquery_readings = expected.failed_subquery_readings;
-                select_expected.failed_literal_readings = expected.failed_literal_readings;
                 expected = select_expected;
                 elements = {make_intrusive<ASTSubquery>(std::move(query))};
                 finished = true;
@@ -3514,7 +3476,7 @@ bool ParserExpressionWithOptionalArguments::parseImpl(Pos & pos, ASTPtr & node, 
     return false;
 }
 
-[[clang::no_destroy]] const VectorWithMemoryTracking<std::pair<std::string_view, Operator>> ParserExpressionImpl::operators_table
+[[clang::no_destroy]] const std::vector<std::pair<std::string_view, Operator>> ParserExpressionImpl::operators_table
 {
     {"->",            Operator("lambda",          1,  2, OperatorType::Lambda)},
     {"?",             Operator("",                2,  0, OperatorType::StartIf)},
@@ -3577,7 +3539,7 @@ bool ParserExpressionWithOptionalArguments::parseImpl(Pos & pos, ASTPtr & node, 
     {"::",            Operator(toString(toStringView(Keyword::CAST)),            14, 2, OperatorType::Cast)},
 };
 
-[[clang::no_destroy]] const VectorWithMemoryTracking<std::pair<std::string_view, Operator>> ParserExpressionImpl::unary_operators_table
+[[clang::no_destroy]] const std::vector<std::pair<std::string_view, Operator>> ParserExpressionImpl::unary_operators_table
 {
     {toStringView(Keyword::NOT), Operator("not", 5, 1, OperatorType::Not)},
     {"-", Operator("negate", 13, 1)},
@@ -3588,9 +3550,9 @@ const Operator ParserExpressionImpl::finish_between_operator("", 8, 0, OperatorT
 
 std::optional<ExpressionOperatorPrettyInfo> tryGetExpressionOperatorPrettyInfo(std::string_view function_name)
 {
-    static const UnorderedMapWithMemoryTracking<std::string, ExpressionOperatorPrettyInfo> map = []
+    static const std::unordered_map<std::string, ExpressionOperatorPrettyInfo> map = []
     {
-        UnorderedMapWithMemoryTracking<std::string, ExpressionOperatorPrettyInfo> result;
+        std::unordered_map<std::string, ExpressionOperatorPrettyInfo> result;
 
         auto consider = [&](std::string_view lexeme, const Operator & op)
         {
@@ -3645,7 +3607,7 @@ std::optional<ExpressionOperatorPrettyInfo> tryGetExpressionOperatorPrettyInfo(s
 struct FailedKeywordReadings
 {
     /// Indexed by `is_table_function` of the start layer, which changes how the keyword's operands are parsed.
-    std::array<UnorderedSetWithMemoryTracking<const char *>, 2> positions;
+    std::array<std::unordered_set<const char *>, 2> positions;
 };
 
 static void addFailedKeywordReading(Expected & expected, bool is_table_function, const char * position)
@@ -3689,12 +3651,7 @@ bool ParserExpressionImpl::parse(std::unique_ptr<Layer> start, IParser::Pos & po
                 /// so they count towards the parse depth from push to pop.
                 if (typeid_cast<ArrayLayer *>(layers.back().get()) || typeid_cast<RoundBracketsLayer *>(layers.back().get()))
                     pos.decreaseDepth();
-                const bool finished_keyword_layer
-                    = dynamic_cast<IntervalLayer *>(layers.back().get()) || dynamic_cast<CaseLayer *>(layers.back().get());
                 layers.pop_back();
-                /// A keyword reading's checkpoint is valid only until its layer finishes.
-                if (finished_keyword_layer)
-                    layers.back()->saved_checkpoint.reset();
                 layers.back()->pushOperand(res);
                 continue;
             }
@@ -3751,7 +3708,7 @@ bool ParserExpressionImpl::parse(std::unique_ptr<Layer> start, IParser::Pos & po
 /// sync with the operator documentation for the array quantifier.
 static bool isArrayQuantifierPredicate(std::string_view function_name)
 {
-    static const UnorderedSetWithMemoryTracking<std::string_view> predicates
+    static const std::unordered_set<std::string_view> predicates
     {
         "isDistinctFrom", "isNotDistinctFrom",
         "like", "ilike", "notLike", "notILike",
@@ -3775,27 +3732,23 @@ static bool isEscapeSupportingPredicate(std::string_view function_name)
 /// the subquery reading is the only one: `(FROM t)`, `(FROM numbers(10) |> LIMIT 1)`,
 /// `(FROM (SELECT 1))`. Even then the reading is taken only if the parentheses really do hold an
 /// expression, which keeps a relation named after an operator readable as one: `1 IN (FROM in)`.
-bool parenthesesHoldExpressionOverColumnNamedFrom(IParser::Pos & pos)
+bool parenthesesHoldExpressionOverColumnNamedFrom(IParser::Pos pos)
 {
-    if (pos.in_column_named_from_lookahead)
+    if (pos->type != TokenType::OpeningRoundBracket)
         return false;
-
-    auto token_pos = pos;
-    if (token_pos->type != TokenType::OpeningRoundBracket)
-        return false;
-    ++token_pos;
+    ++pos;
 
     /// A clause keyword is always a BareWord token, so a quoted `` `from` `` never starts a FROM clause.
-    auto contents_pos = token_pos;
-    if (token_pos->type != TokenType::BareWord || !equalsCaseInsensitive(std::string_view(token_pos->begin, token_pos->size()), "from"))
+    auto contents_pos = pos;
+    if (pos->type != TokenType::BareWord || !equalsCaseInsensitive(std::string_view(pos->begin, pos->size()), "from"))
         return false;
-    ++token_pos;
+    ++pos;
 
     Expected expected;
     bool operator_follows = false;
     for (const auto & [lexeme, unused_operator] : ParserExpressionImpl::operators_table)
     {
-        auto operator_pos = token_pos;
+        auto operator_pos = pos;
         if (parseOperator(operator_pos, lexeme, expected))
         {
             operator_follows = true;
@@ -3809,10 +3762,7 @@ bool parenthesesHoldExpressionOverColumnNamedFrom(IParser::Pos & pos)
     /// The contents can also be a tuple or carry an alias, so parse them the way RoundBracketsLayer does.
     ASTPtr contents;
     ParserExpressionList contents_parser(/*allow_alias_without_as_keyword*/ false);
-    contents_pos.in_column_named_from_lookahead = true;
-    const bool parsed = contents_parser.parse(contents_pos, contents, expected);
-    pos.backtracks = std::max(pos.backtracks, contents_pos.backtracks);
-    return parsed && contents_pos->type == TokenType::ClosingRoundBracket;
+    return contents_parser.parse(contents_pos, contents, expected) && contents_pos->type == TokenType::ClosingRoundBracket;
 }
 
 Action ParserExpressionImpl::tryParseOperand(Layers & layers, IParser::Pos & pos, Expected & expected)
@@ -3966,18 +3916,15 @@ Action ParserExpressionImpl::tryParseOperand(Layers & layers, IParser::Pos & pos
                     /// General form: lambda `_a -> argument OP _a` wrapped in
                     /// `arrayExists` (for `SOME`) or `arrayAll` (for `ALL`). Walk
                     /// `argument` to find a lambda variable name that does not
-                    /// collide with any identifier it references or alias it defines
-                    /// (otherwise the lambda parameter would shadow the identifier
-                    /// or conflict with the alias).
-                    UnorderedSetWithMemoryTracking<String> used_identifiers;
+                    /// collide with any identifier it references (otherwise the
+                    /// lambda parameter would shadow that identifier).
+                    std::unordered_set<String> used_identifiers;
                     std::function<void(const IAST *)> collect_identifiers = [&](const IAST * node)
                     {
                         if (!node)
                             return;
                         /// The operand can be as deep as a chain of operators in it.
                         checkStackSize();
-                        if (auto alias = node->tryGetAlias(); !alias.empty())
-                            used_identifiers.insert(alias);
                         if (const auto * ident = node->as<ASTIdentifier>())
                         {
                             /// Record the full name and every part. A compound identifier
@@ -4077,20 +4024,6 @@ Action ParserExpressionImpl::tryParseOperand(Layers & layers, IParser::Pos & pos
         return Action::OPERAND;
     }
 
-    const bool is_array_constructor = isArrayConstructorWithKeyword(pos);
-
-    /// A qualified matcher needs a dot after the first identifier, a function name a dot or `(`. A bare word is one
-    /// identifier, so the next token decides, except in `ARRAY[...]`: only the qualified readings highlight its `ARRAY`.
-    bool maybe_qualified = true;
-    bool maybe_function = true;
-    if (pos->type == TokenType::BareWord && !is_array_constructor)
-    {
-        auto next = pos;
-        ++next;
-        maybe_qualified = next->type == TokenType::Dot;
-        maybe_function = maybe_qualified || next->type == TokenType::OpeningRoundBracket;
-    }
-
     if (ParseDateOperatorExpression(pos, tmp, expected) ||
         ParseTimestampOperatorExpression(pos, tmp, expected) ||
         tuple_literal_parser.parse(pos, tmp, expected) ||
@@ -4098,15 +4031,15 @@ Action ParserExpressionImpl::tryParseOperand(Layers & layers, IParser::Pos & pos
         number_parser.parse(pos, tmp, expected) ||
         literal_parser.parse(pos, tmp, expected) ||
         asterisk_parser.parse(pos, tmp, expected) ||
-        (maybe_qualified && qualified_asterisk_parser.parse(pos, tmp, expected)) ||
+        qualified_asterisk_parser.parse(pos, tmp, expected) ||
         columns_matcher_parser.parse(pos, tmp, expected) ||
-        (maybe_qualified && qualified_columns_matcher_parser.parse(pos, tmp, expected)))
+        qualified_columns_matcher_parser.parse(pos, tmp, expected))
     {
         layers.back()->pushOperand(std::move(tmp));
     }
     else
     {
-        if (is_array_constructor)
+        if (isArrayConstructorWithKeyword(pos))
         {
             ++pos;
             ++pos;
@@ -4116,7 +4049,7 @@ Action ParserExpressionImpl::tryParseOperand(Layers & layers, IParser::Pos & pos
         }
 
         old_pos = pos;
-        if (maybe_function && function_name_parser.parse(pos, tmp, expected) && pos->type == TokenType::OpeningRoundBracket)
+        if (function_name_parser.parse(pos, tmp, expected) && pos->type == TokenType::OpeningRoundBracket)
         {
             ++pos;
             layers.push_back(getFunctionLayer(tmp, layers.front()->is_table_function, isFirstIdentifier(layers)));
@@ -4322,9 +4255,6 @@ Action ParserExpressionImpl::tryParseOperator(Layers & layers, IParser::Pos & po
 
     while (layers.back()->previousPriority() >= op.priority)
     {
-        if (isStartingPartOfOperator(layers.back()->previousType()))
-            return Action::NONE;
-
         ASTPtr function;
         Operator prev_op;
         layers.back()->popOperator(prev_op);
@@ -4457,9 +4387,9 @@ Action ParserExpressionImpl::tryParseOperator(Layers & layers, IParser::Pos & po
     return Action::OPERAND;
 }
 
-MapWithMemoryTracking<String, Documentation> ParserExpression::getDocumentation() const
+std::map<String, Documentation> ParserExpression::getDocumentation() const
 {
-    MapWithMemoryTracking<String, Documentation> documentation;
+    std::map<String, Documentation> documentation;
 
     documentation["IN"] =
     {

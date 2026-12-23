@@ -62,7 +62,7 @@ class JSONAsStringExternalSchemaReader final : public IExternalSchemaReader
 public:
     NamesAndTypesList readSchema() override
     {
-        return {{"json", make_intrusive<DataTypeString>()}};
+        return {{"json", std::make_shared<DataTypeString>()}};
     }
 };
 
@@ -73,7 +73,7 @@ public:
 
     NamesAndTypesList readSchema() override
     {
-        return {{"json", make_intrusive<DataTypeObject>(DataTypeObject::SchemaFormat::JSON)}};
+        return {{"json", std::make_shared<DataTypeObject>(DataTypeObject::SchemaFormat::JSON)}};
     }
 
 private:
