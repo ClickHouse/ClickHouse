@@ -988,6 +988,11 @@ bool insertCell(
 
     if (cell.isNull())
     {
+        if (canContainNull(*type))
+        {
+            column.insertDefault();
+            return true;
+        }
         if (!format_settings.null_as_default)
             throw Exception(
                 ErrorCodes::INCORRECT_DATA,

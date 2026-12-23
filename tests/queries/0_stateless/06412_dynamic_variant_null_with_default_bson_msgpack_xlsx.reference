@@ -1,0 +1,18 @@
+BSONEachRow	1	\N	None	\N	None	7
+BSONEachRow	2	\N	None	\N	None	2
+BSONEachRow null_as_default = 0	1	\N	None	\N	None
+BSONEachRow null_as_default = 0	2	\N	None	\N	None
+BSONEachRow nested null_as_default = 0	1	[NULL]	{'k':NULL}
+BSONEachRow nested null_as_default = 0	2	[]	{}
+MsgPack	1	\N	None	\N	None	7
+MsgPack	2	\N	None	\N	None	2
+MsgPack null_as_default = 0	1	\N	None	\N	None	\N
+MsgPack null_as_default = 0	2	\N	None	\N	None	2
+MsgPack nested null_as_default = 0	1	[NULL]	{'k':NULL}
+MsgPack nested null_as_default = 0	2	[]	{}
+XLSX	1	\N	None	\N	None	7
+XLSX	2	\N	None	\N	None	2
+XLSX	3	5	Int64	ab	String	3
+XLSX null_as_default = 0	1	\N	None	\N	None
+XLSX null_as_default = 0	2	\N	None	\N	None
+XLSX null_as_default = 0	3	5	Int64	ab	String
