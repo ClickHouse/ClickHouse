@@ -19,6 +19,8 @@
 #include <allocator/Pages.h>
 #include <allocator/SizeClasses.h>
 
+#include <base/clickhouseGetEnv.h>
+
 #include "Test.h"
 #include "page_allocator_oracle_ref.h"
 
@@ -406,7 +408,7 @@ void runSequence(uint64_t seed, int steps, ssize_t dirty_ms, ssize_t muzzy_ms, s
     {
         unsigned op = rng() % 100;
         bool ok = true;
-        static const bool verbose = std::getenv("ORACLE_VERBOSE") != nullptr;
+        static const bool verbose = clickhouseGetEnv("ORACLE_VERBOSE") != nullptr;
 
         if (op < w.alloc || h.live.empty())
         {

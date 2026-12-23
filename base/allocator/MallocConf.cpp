@@ -7,6 +7,8 @@
 #include <allocator/Pages.h>
 #include <allocator/SizeClasses.h>
 
+#include <base/clickhouseGetEnv.h>
+
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
@@ -43,12 +45,12 @@ constexpr bool have_madvise_collapse = false;
 constexpr size_t HUGE_PAGE_MAX_EXPECTED_SIZE = size_t(16) << 20;
 
 /// jemalloc: jemalloc_getenv
+/// `config::have_secure_getenv` is false on every platform, so jemalloc's `secure_getenv` branch is not ported.
+/// The lookup is `clickhouseGetEnv`: the `getenv` of our musl answers that no variable is set, and jemalloc reads
+/// `MALLOC_CONF` with the real lookup there (`clickhouse_allow_getenv` for `src/conf.c` in `contrib/jemalloc-cmake`).
 const char * jemallocGetenv(const char * name)
 {
-#if defined(__linux__) && !defined(ALLOCATOR_MUSL)
-    if constexpr (config::have_secure_getenv)
-        return secure_getenv(name);
-#endif
+    static_assert(!config::have_secure_getenv);
 #if defined(__FreeBSD__) || defined(__APPLE__)
     if constexpr (config::have_issetugid)
     {
@@ -56,7 +58,7 @@ const char * jemallocGetenv(const char * name)
             return nullptr;
     }
 #endif
-    return getenv(name);
+    return clickhouseGetEnv(name);
 }
 
 /// jemalloc: init_opt_stats_opts

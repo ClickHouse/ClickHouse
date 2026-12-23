@@ -113,6 +113,11 @@ if (ENABLE_CPP_ALLOCATOR)
             pthread_mutex_lock=__pthread_mutex_lock
             pthread_mutex_unlock=__pthread_mutex_unlock)
     endif ()
+    if (OS_FREEBSD)
+        # libthr calls `_malloc_prefork` and `_malloc_postfork` around `fork`, as for `contrib/jemalloc` below. Nothing
+        # else refers to `Fork.cpp` there, so without this the linker leaves it out and libthr calls those of libc.
+        target_link_options (_allocator INTERFACE "LINKER:--undefined=_malloc_prefork" "LINKER:--undefined=_malloc_postfork")
+    endif ()
     add_library (ch_contrib::jemalloc ALIAS _allocator)
     return ()
 endif ()
