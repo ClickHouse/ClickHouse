@@ -3534,7 +3534,7 @@ void validateDefaultsWithStorageNestedOffsets(const IStorage & storage, const AS
         return;
 
     validateColumnsDefaults(
-        default_expr_info.expr_list, metadata->columns.getAll(), context, default_expr_info.insert_time_default_columns,
+        default_expr_info.expr_list, metadata->columns.getAll(), context, /*insert_time_default_columns=*/ {},
         /*share_nested_offsets=*/ false);
 }
 

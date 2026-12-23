@@ -30,6 +30,7 @@ namespace DB
                 size_t num_streams) override;
 
         bool supportsTrivialCountOptimization(const StorageSnapshotPtr &, ContextPtr) const override { return false; }
+        bool sharesNestedOffsets() const override { return inner_storage->sharesNestedOffsets(); }
 
     private:
         StoragePtr inner_storage;

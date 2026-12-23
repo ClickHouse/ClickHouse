@@ -23,6 +23,7 @@ CREATE TABLE t0_proj (k UInt64, n Nested(a UInt64, b String), PROJECTION p (SELE
 INSERT INTO t0_proj VALUES (1, [3, 4], ['x']);
 SELECT n FROM mergeTreeProjection(currentDatabase(), t0_proj, p); -- { serverError UNKNOWN_IDENTIFIER }
 SELECT `n.a`, `n.b` FROM mergeTreeProjection(currentDatabase(), t0_proj, p);
+SELECT n FROM loop(currentDatabase(), t0) LIMIT 1; -- { serverError UNKNOWN_IDENTIFIER }
 
 ALTER TABLE t0 ADD COLUMN c String DEFAULT toString(n); -- { serverError UNKNOWN_IDENTIFIER }
 ALTER TABLE t0 ADD COLUMN c String MATERIALIZED toString(n); -- { serverError UNKNOWN_IDENTIFIER }
@@ -47,6 +48,7 @@ INSERT INTO t1 VALUES (1, [3, 4], ['x', 'y']);
 SELECT n FROM t1;
 SELECT k FROM t1 ARRAY JOIN n ORDER BY k;
 SELECT toString(n) FROM t1;
+SELECT count() FROM (SELECT n FROM loop(currentDatabase(), t1) LIMIT 3);
 ALTER TABLE t1 ADD COLUMN c String DEFAULT toString(n);
 
 -- A storage that reads exactly one such table takes its setting.
@@ -62,6 +64,7 @@ DROP TABLE IF EXISTS t0_alias_mv;
 DROP TABLE IF EXISTS t0_buffer_def;
 DROP TABLE IF EXISTS t1_buffer_def;
 DROP TABLE IF EXISTS t0_mv_def;
+DROP TABLE IF EXISTS t0_mv_virt;
 
 CREATE TABLE t0_alias ENGINE = Alias('t0');
 SELECT n FROM t0_alias; -- { serverError UNKNOWN_IDENTIFIER }
@@ -91,6 +94,8 @@ CREATE TABLE t0_buffer_def (k UInt64, n Nested(a UInt64, b String), x String ALI
     ENGINE = Buffer(currentDatabase(), t0, 1, 1000, 1000, 1000000, 1000000, 1000000000, 1000000000); -- { serverError UNKNOWN_IDENTIFIER }
 CREATE MATERIALIZED VIEW t0_mv_def TO t0 (k UInt64, `n.a` Array(UInt64), `n.b` Array(String), x String ALIAS toString(n))
     AS SELECT k, `n.a`, `n.b` FROM t0_src; -- { serverError UNKNOWN_IDENTIFIER }
+CREATE MATERIALIZED VIEW t0_mv_virt TO t0 (k UInt64, `n.a` Array(UInt64), `n.b` Array(String), v String DEFAULT toString(_table))
+    AS SELECT k, `n.a`, `n.b` FROM t0_src;
 CREATE TABLE t1_buffer_def (k UInt64, n Nested(a UInt64, b String), x String ALIAS toString(n))
     ENGINE = Buffer(currentDatabase(), t1, 1, 1000, 1000, 1000000, 1000000, 1000000000, 1000000000);
 SELECT x FROM t1_buffer_def;
@@ -98,6 +103,7 @@ SELECT x FROM t1_buffer_def;
 DROP TABLE t0_rmv;
 DROP TABLE t0_mv;
 DROP TABLE t0_alias_mv;
+DROP TABLE t0_mv_virt;
 DROP TABLE t0_src;
 DROP TABLE t0_buffer;
 DROP TABLE t0_alias_buffer;
