@@ -6,7 +6,6 @@
 
 #include <Columns/ColumnSparse.h>
 #include <Columns/IColumn.h>
-#include <Common/checkStackSize.h>
 #include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeString.h>
@@ -73,19 +72,6 @@ void writeJSONKeyValue(std::string_view key, bool value, WriteBuffer & out)
 {
     writeJSONKey(key, out);
     writeString(value ? "true" : "false", out);
-}
-
-bool hasAdaptiveStrings(const IDataType & type, const SerializationInfoSettings & settings)
-{
-    checkStackSize();
-    if (type.getCustomSerialization() || !settings.canUseAdaptiveStrings(type))
-        return false;
-    if (isString(type))
-        return true;
-    for (size_t i = 0; i < type.getNumberOfChildren(); ++i)
-        if (hasAdaptiveStrings(*type.getChild(i), settings))
-            return true;
-    return false;
 }
 
 }
@@ -422,7 +408,7 @@ SerializationInfoByName::SerializationInfoByName(const NamesAndTypesList & colum
 {
     /// Keep parts with no eligible string readable by versions that support separate sizes.
     if (settings.string_serialization_version == MergeTreeStringSerializationVersion::ADAPTIVE
-        && std::ranges::none_of(columns, [this](const auto & column) { return hasAdaptiveStrings(*column.type, settings); }))
+        && std::ranges::none_of(columns, [this](const auto & column) { return settings.hasAdaptiveStrings(*column.type); }))
         settings = settings.withoutAdaptiveStrings();
 
     if (settings.isAlwaysDefault())

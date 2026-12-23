@@ -73,7 +73,8 @@ struct MergeTreeBlockSizePredictor
         const Names & columns,
         const Block & sample_block,
         const StorageMetadataPtr & metadata_snapshot_,
-        bool allow_subcolumns_sizes_calculation);
+        bool allow_subcolumns_sizes_calculation,
+        bool can_read_encoded_strings);
 
     /// Reset some values for correct statistics calculating
     void startBlock();
@@ -107,18 +108,32 @@ struct MergeTreeBlockSizePredictor
     /// Predicts what number of rows should be read to exhaust byte quota per block
     [[nodiscard]] size_t estimateNumRows(size_t bytes_quota) const
     {
+        const size_t bytes_per_row = std::max(sampled_bytes_per_row, static_cast<size_t>(bytes_per_row_current));
         return (bytes_quota > block_size_bytes)
-            ? static_cast<size_t>((bytes_quota - block_size_bytes) / std::max<size_t>(1, static_cast<size_t>(bytes_per_row_current)))
+            ? (bytes_quota - block_size_bytes) / std::max<size_t>(1, bytes_per_row)
             : 0;
     }
 
-    void updateFilteredRowsRation(size_t rows_was_read, size_t rows_was_filtered, double decay = calculateDecay())
+    [[nodiscard]] bool needsInitialSample() const { return needs_initial_sample; }
+
+    void updateReadStatistics(size_t rows_read, size_t bytes_read, size_t filtered_rows, double decay = calculateDecay())
     {
-        double alpha = std::pow(1. - decay, rows_was_read);
-        double current_ration = static_cast<double>(rows_was_filtered) / std::max(1.0, static_cast<double>(rows_was_read));
-        filtered_rows_ratio = current_ration < filtered_rows_ratio
-            ? current_ration
-            : alpha * filtered_rows_ratio + (1.0 - alpha) * current_ration;
+        if (!rows_read)
+            return;
+
+        /// Measure the input before `PREWHERE` discards columns. If it rejected every row, an
+        /// earlier step may have skipped the strings, so wait for the first nonempty result.
+        if (needs_initial_sample && filtered_rows < rows_read)
+        {
+            sampled_bytes_per_row = bytes_read / rows_read;
+            needs_initial_sample = false;
+        }
+
+        double alpha = std::pow(1. - decay, rows_read);
+        double current_ratio = static_cast<double>(filtered_rows) / static_cast<double>(rows_read);
+        filtered_rows_ratio = current_ratio < filtered_rows_ratio
+            ? current_ratio
+            : alpha * filtered_rows_ratio + (1.0 - alpha) * current_ratio;
     }
 
     /// Aggressiveness of bytes_per_row updates. See update() implementation.
@@ -159,7 +174,10 @@ protected:
     std::vector<std::pair<String, size_t>> fixed_columns_from_part;
 
     bool is_initialized_in_update = false;
+    size_t sampled_bytes_per_row = 0;
+    bool needs_initial_sample = false;
     bool allow_subcolumns_sizes_calculation = false;
+    bool can_read_encoded_strings = false;
 
     void initialize(const Block & sample_block, const Columns & columns, const Names & names, bool from_update = false);
 

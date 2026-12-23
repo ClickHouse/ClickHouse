@@ -174,6 +174,8 @@ struct Estimate
     std::optional<UInt64> estimated_null_count;
     std::optional<UInt64> estimated_default_count;
     std::optional<Field> estimated_sum;
+    /// Decoded size of a dense `String` or `Nullable(String)` column, including offsets. Zero if unknown.
+    UInt64 string_bytes = 0;
 
     /// False when `estimated_min` and `estimated_max` can miss some non-NULL values, see
     /// `StatisticsBasic::minMaxCoversAllValues`.

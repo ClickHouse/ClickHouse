@@ -2,6 +2,7 @@
 
 #include <Common/SipHash.h>
 #include <Common/assert_cast.h>
+#include <Common/checkStackSize.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/IDataType.h>
 
@@ -77,6 +78,20 @@ bool SerializationInfoSettings::canUseAdaptiveStrings(const IDataType & type) co
     WhichDataType which(type);
     return which.isString() || which.isTuple()
         || (propagate_types_serialization_versions_to_nested_types && (which.isNullable() || which.isArray() || which.isMap()));
+}
+
+bool SerializationInfoSettings::hasAdaptiveStrings(const IDataType & type) const
+{
+    checkStackSize();
+    if (string_serialization_version != MergeTreeStringSerializationVersion::ADAPTIVE
+        || type.getCustomSerialization() || !canUseAdaptiveStrings(type))
+        return false;
+    if (isString(type))
+        return true;
+    for (size_t i = 0; i < type.getNumberOfChildren(); ++i)
+        if (hasAdaptiveStrings(*type.getChild(i)))
+            return true;
+    return false;
 }
 
 SerializationInfoSettings SerializationInfoSettings::withoutAdaptiveStrings() const

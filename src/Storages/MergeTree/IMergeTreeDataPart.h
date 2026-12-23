@@ -317,6 +317,8 @@ public:
     std::optional<ColumnsStatistics> tryLoadStatisticsFromCache(const NameSet & required_columns, StatisticsCache * cache) const;
     /// The result of `getEstimates(required_columns)` if it needs nothing read from disk, otherwise `std::nullopt`.
     std::optional<Estimates> tryGetEstimatesFromMemory(const NameSet & required_columns) const;
+    /// Returns the decoded string size from an existing estimate, or zero without loading statistics.
+    [[nodiscard]] size_t getEstimatedStringBytes(const String & column_name) const;
 
     /// Initialize columns (from columns.txt if exists, or create from column files if not).
     /// Load various metadata into memory: checksums from checksums.txt, index if required, etc.

@@ -18,6 +18,7 @@
 #include <Storages/MergeTree/MergeTreeSelectProcessor.h>
 #include <Storages/MergeTree/MergeTreeIndexConditionText.h>
 #include <Columns/ColumnConst.h>
+#include <Columns/ColumnString.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/Operators.h>
 #include <Interpreters/ExpressionActions.h>
@@ -299,10 +300,12 @@ MergeTreeBlockSizePredictor::MergeTreeBlockSizePredictor(
     const Names & columns,
     const Block & sample_block,
     const StorageMetadataPtr & metadata_snapshot_,
-    bool allow_subcolumns_sizes_calculation_)
+    bool allow_subcolumns_sizes_calculation_,
+    bool can_read_encoded_strings_)
     : data_part(data_part_)
     , metadata_snapshot(metadata_snapshot_)
     , allow_subcolumns_sizes_calculation(allow_subcolumns_sizes_calculation_)
+    , can_read_encoded_strings(can_read_encoded_strings_)
 {
     number_of_rows_in_part = data_part->getRowCount();
 
@@ -378,6 +381,19 @@ void MergeTreeBlockSizePredictor::initialize(const Block & sample_block, const C
             info.bytes_per_row_global = column_size.data_uncompressed
                 ? static_cast<double>(column_size.data_uncompressed) / static_cast<double>(number_of_rows_in_part)
                 : static_cast<double>(column_data->byteSize()) / static_cast<double>(std::max<size_t>(1, column_data->size()));
+
+            /// One repeated 1 KiB string takes 8 MiB to decode into 8192 rows of `ColumnString`.
+            /// If the stream is smaller than the offsets alone, measure one granule before sizing
+            /// the block. Only a top-level `String` read without conversion can stay encoded.
+            if (!from_update && column_from_part && info.bytes_per_row_global < sizeof(ColumnString::Offset)
+                && data_part->getSerializationInfos().getSettings().hasAdaptiveStrings(*column_from_part->type))
+            {
+                if (info.is_subcolumn || !isString(column_from_part->type) || !can_read_encoded_strings)
+                    needs_initial_sample = true;
+                else if (auto requested = metadata_snapshot->getColumns().tryGetPhysical(column_name);
+                         requested && !column_from_part->type->equals(*requested->type))
+                    needs_initial_sample = true;
+            }
 
             /// When a block spans dictionaries the reader holds the source values and the
             /// combined result at once. Budget for both until we see the actual representation.

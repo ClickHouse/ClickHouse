@@ -1792,6 +1792,13 @@ std::optional<Estimates> IMergeTreeDataPart::tryGetEstimatesFromMemory(const Nam
     return getEstimatesImpl(required_columns, /* only_from_memory = */ true);
 }
 
+size_t IMergeTreeDataPart::getEstimatedStringBytes(const String & column_name) const
+{
+    std::lock_guard lock(estimates_mutex);
+    auto it = estimates.find(column_name);
+    return it == estimates.end() ? 0 : it->second.string_bytes;
+}
+
 std::optional<Estimates> IMergeTreeDataPart::getEstimatesImpl(const NameSet & required_columns, bool only_from_memory) const
 {
     std::lock_guard lock(estimates_mutex);

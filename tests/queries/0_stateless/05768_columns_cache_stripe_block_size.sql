@@ -10,7 +10,7 @@
 DROP TABLE IF EXISTS t_columns_cache_wide_rows;
 CREATE TABLE t_columns_cache_wide_rows (s String) ENGINE = MergeTree ORDER BY tuple()
 SETTINGS index_granularity = 8192, min_bytes_for_wide_part = 0;
-INSERT INTO t_columns_cache_wide_rows SELECT repeat('a', 16) FROM numbers(65536);
+INSERT INTO t_columns_cache_wide_rows SELECT leftPad(toString(number), 16, 'a') FROM numbers(65536);
 
 -- `clickhouse-test` randomizes the reads from and writes to the columns cache: the repeat read hits only with both.
 SET use_columns_cache = 1, enable_reads_from_columns_cache = 1, enable_writes_to_columns_cache = 1;

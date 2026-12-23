@@ -450,7 +450,7 @@ UInt64 MergeTreeReadTask::estimateNumRows() const
     const size_t read_rows_in_current_granule = starting_new_range ? 0 : readers_chain.numReadRowsInCurrentGranule();
     const size_t total_row_in_current_granule
         = starting_new_range ? index_granularity.getMarkRows(current_mark) : readers_chain.numRowsInCurrentGranule();
-    rows_to_read = std::max(total_row_in_current_granule, rows_to_read);
+    rows_to_read = size_predictor->needsInitialSample() ? total_row_in_current_granule : std::max(total_row_in_current_granule, rows_to_read);
 
     if (block_size_params.preferred_max_column_in_block_size_bytes)
     {
@@ -517,7 +517,7 @@ MergeTreeReadTask::BlockAndProgress MergeTreeReadTask::read()
 
     if (size_predictor)
     {
-        size_predictor->updateFilteredRowsRation(read_result.numReadRows(), num_filtered_rows);
+        size_predictor->updateReadStatistics(num_read_rows, num_read_bytes, num_filtered_rows);
         if (!read_result.columns.empty())
             size_predictor->update(sample_block, read_result.columns, read_result.num_rows);
     }

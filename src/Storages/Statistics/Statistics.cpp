@@ -708,6 +708,15 @@ Estimate ColumnStatistics::getEstimate() const
             info.estimated_default_count = basic_stats.getDefaultCount();
         if (basic_stats.hasSum())
             info.estimated_sum = basic_stats.getSum();
+        if (basic_stats.hasStringLengthAvg() && isString(removeNullable(stats_desc.data_type)))
+        {
+            info.string_bytes = basic_stats.getStringTotalBytes();
+
+            /// Basic statistics count non-null rows. A dense nullable column also needs a null
+            /// map and an offset for every null string.
+            if (stats_desc.data_type->isNullable())
+                info.string_bytes += rows * sizeof(UInt8) + basic_stats.getNullCount() * sizeof(ColumnString::Offset);
+        }
     }
     else if (auto minmax_it = stats.find(StatisticsType::MinMax); minmax_it != stats.end())
     {

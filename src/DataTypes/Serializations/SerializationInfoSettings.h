@@ -50,6 +50,9 @@ struct SerializationInfoSettings
     /// Nested values are still read into ordinary `ColumnString` children.
     [[nodiscard]] bool canUseAdaptiveStrings(const IDataType & type) const;
 
+    /// Checks the active format and descends into containers that propagate it to their children.
+    [[nodiscard]] bool hasAdaptiveStrings(const IDataType & type) const;
+
     [[nodiscard]] SerializationInfoSettings withoutAdaptiveStrings() const;
 
     void updateHash(SipHash & hash) const;

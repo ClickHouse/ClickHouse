@@ -4,6 +4,7 @@
 #include <Common/ProfileEvents.h>
 #include <Core/Settings.h>
 #include <Core/UUID.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <Interpreters/Context.h>
 #include <Processors/QueryPlan/Optimizations/RuntimeDataflowStatistics.h>
 #include <Storages/MergeTree/ColumnsCache.h>
@@ -300,12 +301,14 @@ static size_t getSizeOfColumns(
 /// large factor, and a gate that compared compressed bytes with a cache limit expressed in
 /// uncompressed bytes let a query write several times the size of the cache before it tripped.
 /// Returns 0 when nothing is known about the columns (they are absent from the part), so that
-/// such a read is not charged for the whole part. The sizes of the columns of a compact part are
-/// not known, so the whole part is charged: an overestimate, which only makes the gate stricter.
+/// such a read is not charged for the whole part. A compact part has no per-column stream sizes.
+/// Charge at least the whole part, since its strings can expand beyond that when decoded.
 static size_t getUncompressedSizeOfColumns(
     const IMergeTreeDataPart & part, const Names & columns_to_read, const ColumnsDescription & table_columns, const Settings & settings)
 {
-    if (part.getType() == MergeTreeDataPartType::Compact)
+    const bool compact = part.getType() == MergeTreeDataPartType::Compact;
+    const auto & serialization_settings = part.getSerializationInfos().getSettings();
+    if (compact && serialization_settings.string_serialization_version != MergeTreeStringSerializationVersion::ADAPTIVE)
         return part.getBytesUncompressedOnDisk();
 
     size_t data_uncompressed_size = 0;
@@ -315,13 +318,22 @@ static size_t getUncompressedSizeOfColumns(
         if (!column)
             continue;
 
-        if (column->isSubcolumn() && settings[Setting::allow_calculating_subcolumns_sizes_for_merge_tree_reading])
-            data_uncompressed_size += part.getSubcolumnSize(col_name).data_uncompressed;
-        else
-            data_uncompressed_size += part.getColumnSize(column->getNameInStorage()).data_uncompressed;
+        size_t bytes = 0;
+        if (!compact)
+        {
+            bytes = column->isSubcolumn() && settings[Setting::allow_calculating_subcolumns_sizes_for_merge_tree_reading]
+                ? part.getSubcolumnSize(col_name).data_uncompressed
+                : part.getColumnSize(column->getNameInStorage()).data_uncompressed;
+        }
+
+        /// A constant granule stores a single copy of the string. The columns cache holds one copy
+        /// per row, so use the decoded size when the part already has basic statistics in memory.
+        if (!column->isSubcolumn() && isString(removeNullable(column->type)) && serialization_settings.hasAdaptiveStrings(*column->type))
+            bytes = std::max(bytes, part.getEstimatedStringBytes(column->getNameInStorage()));
+        data_uncompressed_size += bytes;
     }
 
-    return data_uncompressed_size;
+    return compact ? std::max<size_t>(data_uncompressed_size, part.getBytesUncompressedOnDisk()) : data_uncompressed_size;
 }
 
 /// Estimate the uncompressed bytes a read pool will produce for `columns` from one part, per mark
@@ -552,12 +564,16 @@ MergeTreeReadPoolBase::buildReadTaskInfo(const RangesInDataPart & part_with_rang
                 sample_block_from_part.insert(ColumnWithTypeAndName(column_in_part->type->createColumn(), column_in_part->type, column_in_part->name));
         }
 
+        const bool can_read_encoded_strings = data_part_info->isWidePart() && reader_settings.allow_replicated_strings
+            && !(owned_columns_cache && (reader_settings.enable_columns_cache_reads || reader_settings.enable_columns_cache_writes))
+            && !read_task_info.alter_conversions->hasMutations() && !read_task_info.alter_conversions->hasPatches();
         read_task_info.shared_size_predictor = std::make_unique<MergeTreeBlockSizePredictor>(
             data_part_info,
             Names(all_column_names.begin(), all_column_names.end()),
             sample_block_from_part,
             storage_snapshot->metadata,
-            settings[Setting::allow_calculating_subcolumns_sizes_for_merge_tree_reading]);
+            settings[Setting::allow_calculating_subcolumns_sizes_for_merge_tree_reading],
+            can_read_encoded_strings);
     }
 
     read_task_info.deserialization_prefixes_cache = std::make_shared<DeserializationPrefixesCache>();
