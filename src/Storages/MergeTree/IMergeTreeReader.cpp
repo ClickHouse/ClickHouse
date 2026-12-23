@@ -48,26 +48,42 @@ namespace
 {
     using OffsetColumns = std::map<std::string, ColumnPtr>;
 
-    /// The columns of the part without those that pending mutations drop, or nothing if it has none of them.
-    std::optional<ColumnsDescription> getStoredColumnsWithoutDropped(const IMergeTreeDataPartInfoForReader & part, bool share_nested_offsets)
+    /// The columns of the part without those that pending mutations drop, or nothing if it has none of them that
+    /// the requested columns can be looked up in place of. Other readers use the cached columns of the part.
+    std::optional<ColumnsDescription> getStoredColumnsWithoutDropped(
+        const IMergeTreeDataPartInfoForReader & part, const NamesAndTypesList & requested_columns, bool share_nested_offsets)
     {
         /// Projection parts take no mutations into account, see `isColumnDroppedByPendingMutation`.
         auto alter_conversions = part.getAlterConversions();
         if (!alter_conversions || !alter_conversions->hasDroppedColumns() || part.isProjectionPart())
             return {};
 
-        NamesAndTypesList columns;
-        bool has_dropped = false;
-        for (const auto & column : part.getColumns())
+        /// A column is looked up in the part under its name or its name before a pending rename, next to the columns
+        /// of its `Nested` only.
+        NameSet requested_tables;
+        for (const auto & column : requested_columns)
         {
-            if (alter_conversions->isColumnDropped(column.name, share_nested_offsets))
-                has_dropped = true;
-            else
-                columns.push_back(column);
+            auto name_in_storage = column.getNameInStorage();
+            requested_tables.insert(Nested::extractTableName(name_in_storage));
+            if (alter_conversions->isColumnRenamed(name_in_storage))
+                requested_tables.insert(Nested::extractTableName(alter_conversions->getColumnOldName(name_in_storage)));
         }
 
-        if (!has_dropped)
+        auto is_dropped = [&](const NameAndTypePair & column)
+        {
+            return alter_conversions->isColumnDropped(column.name, share_nested_offsets);
+        };
+
+        if (std::ranges::none_of(part.getColumns(), [&](const NameAndTypePair & column)
+            { return is_dropped(column) && requested_tables.contains(Nested::extractTableName(column.name)); }))
             return {};
+
+        NamesAndTypesList columns;
+        for (const auto & column : part.getColumns())
+        {
+            if (!is_dropped(column))
+                columns.push_back(column);
+        }
         return ColumnsDescription(std::move(columns));
     }
 }
@@ -93,7 +109,7 @@ IMergeTreeReader::IMergeTreeReader(
     : data_part_info_for_read(data_part_info_for_read_)
     , avg_value_size_hints(avg_value_size_hints_)
     , stored_columns_without_dropped(getStoredColumnsWithoutDropped(
-        *data_part_info_for_read, (*storage_settings_)[MergeTreeSetting::share_nested_offsets]))
+        *data_part_info_for_read, columns_, (*storage_settings_)[MergeTreeSetting::share_nested_offsets]))
     , part_columns_without_dropped(stored_columns_without_dropped && data_part_info_for_read->isWidePart()
         && (*storage_settings_)[MergeTreeSetting::share_nested_offsets]
         ? std::optional<ColumnsDescription>(Nested::collect(stored_columns_without_dropped->getAllPhysical()))
