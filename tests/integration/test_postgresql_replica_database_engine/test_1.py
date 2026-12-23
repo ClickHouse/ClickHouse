@@ -15,6 +15,7 @@ from helpers.postgres_utility import (
     create_replication_slot,
     drop_replication_slot,
     get_postgres_conn,
+    postgres_table_template_2,
     queries,
 )
 
@@ -252,9 +253,14 @@ def test_concurrent_transactions(started_cluster):
         count3 = instance.query(
             f"SELECT count() FROM test_database.postgresql_replica_{i}"
         )
-        print(int(count1), int(count2), int(count3), sep=" ")
+        # The same through a `Merge` table, which chooses the column its underlying table reads.
+        count4 = instance.query(
+            f"SELECT count() FROM merge('test_database', '^postgresql_replica_{i}$')"
+        )
+        print(int(count1), int(count2), int(count3), int(count4), sep=" ")
         assert int(count1) == int(count2)
         assert int(count1) == int(count3)
+        assert int(count1) == int(count4)
 
 
 def test_reinsert_after_concurrent_delete(started_cluster):
@@ -751,6 +757,14 @@ def test_merge_table_over_materialized_postgresql_database(started_cluster):
     instance.query(
         f"INSERT INTO postgres_database.{table_name} SELECT number, number FROM numbers(3)"
     )
+    # A table without the `value` column.
+    other_table_name = "postgresql_replica_final_db_other"
+    pg_manager.create_postgres_table(
+        other_table_name, template=postgres_table_template_2
+    )
+    instance.query(
+        f"INSERT INTO postgres_database.{other_table_name} SELECT number, number, number, number FROM numbers(3)"
+    )
 
     pg_manager.create_materialized_db(
         ip=started_cluster.postgres_ip, port=started_cluster.postgres_port
@@ -759,7 +773,9 @@ def test_merge_table_over_materialized_postgresql_database(started_cluster):
 
     pg_manager.execute(f"UPDATE {table_name} SET value = 42 WHERE key = 1")
     pg_manager.execute(f"DELETE FROM {table_name} WHERE key = 2")
+    pg_manager.execute(f"DELETE FROM {other_table_name} WHERE key = 2")
     check_tables_are_synchronized(instance, table_name)
+    check_tables_are_synchronized(instance, other_table_name)
 
     expected = "0\t0\n1\t42\n"
     direct_query = (
@@ -769,13 +785,30 @@ def test_merge_table_over_materialized_postgresql_database(started_cluster):
         f"SELECT key, value FROM merge('test_database', '^{table_name}$')"
         " ORDER BY key, value"
     )
+    # An `Alias` table takes the forced FINAL and the columns to skip from its target table.
+    instance.query("DROP TABLE IF EXISTS alias_over_matpg")
+    instance.query(
+        f"CREATE TABLE alias_over_matpg ENGINE = Alias('test_database', '{table_name}')"
+    )
+    alias_query = "SELECT key, value FROM alias_over_matpg ORDER BY key, value"
 
-    for query in [direct_query, merge_query]:
+    for query in [direct_query, merge_query, alias_query]:
         explain = instance.query(f"EXPLAIN actions=1 {query}")
         assert "FINAL: 1" in explain, explain
 
     assert instance.query(direct_query) == expected
     assert instance.query(merge_query) == expected
+    assert instance.query(alias_query) == expected
+    assert instance.query("SELECT count() FROM alias_over_matpg") == "2\n"
+    instance.query("DROP TABLE alias_over_matpg")
+
+    # The `Merge` table chooses the column to read from a table that has none of the columns it reads.
+    instance.query("DROP TABLE IF EXISTS merge_over_matpg")
+    instance.query(
+        f"CREATE TABLE merge_over_matpg (value Nullable(Int32)) ENGINE = Merge('test_database', '^{table_name}')"
+    )
+    assert instance.query("SELECT count() FROM merge_over_matpg") == "4\n"
+    instance.query("DROP TABLE merge_over_matpg")
 
 
 def test_reads_during_startup_window_use_final(started_cluster):
