@@ -40,9 +40,17 @@ public:
 
     ~MergeSorter();
 
+    /// For a bounded merge, cap the reservation at the remaining rows or at the whole limit.
+    /// Neither policy changes which rows are emitted. A limit with ties cannot bound the reservation.
+    enum class Reservation
+    {
+        RemainingRows,
+        FullBlock,
+    };
+
     /// Consumes at most `max_merged_block_size` rows. Duplicate-only progress returns columns with zero
     /// rows; an empty chunk marks completion. A nonzero `limit` counts emitted rows.
-    Chunk read();
+    Chunk read(Reservation reservation = Reservation::RemainingRows);
 
     /// Derives the output row limit from the row and byte targets and the input's average allocation.
     static size_t calculateMaxMergedBlockSize(

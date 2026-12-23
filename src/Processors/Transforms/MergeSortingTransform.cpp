@@ -378,7 +378,9 @@ void MergeSortingTransform::remerge()
     size_t new_sum_rows_in_blocks = 0;
     size_t new_sum_bytes_in_blocks = 0;
 
-    while (auto chunk = remerge_sorter.read())
+    /// The decision to merge again uses allocated bytes. Reserve the same capacity for each block
+    /// so a short final block alone cannot make another merge look worthwhile.
+    while (auto chunk = remerge_sorter.read(MergeSorter::Reservation::FullBlock))
     {
         new_sum_rows_in_blocks += chunk.getNumRows();
         new_sum_bytes_in_blocks += chunk.allocatedBytes();

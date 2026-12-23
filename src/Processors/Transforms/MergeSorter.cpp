@@ -443,7 +443,7 @@ size_t MergeSorter::calculateMaxMergedBlockSize(
     return std::min(max_block_rows, std::max(MIN_BYTE_SIZED_BLOCK_ROWS, preferred_block_bytes / average_row_bytes));
 }
 
-Chunk MergeSorter::read()
+Chunk MergeSorter::read(Reservation reservation)
 {
     if (chunks.empty())
         return Chunk();
@@ -459,7 +459,7 @@ Chunk MergeSorter::read()
 
     size_t capacity = std::min(total_input_rows, max_merged_block_size);
     if (limit && mode != Mode::WithTies)
-        capacity = std::min<size_t>(capacity, limit - total_merged_rows);
+        capacity = std::min<size_t>(capacity, reservation == Reservation::FullBlock ? limit : limit - total_merged_rows);
     writer->beginBlock(capacity);
 
     return queue_variants.callOnBatchVariant([&](auto & queue)
