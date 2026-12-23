@@ -2503,11 +2503,20 @@ def test_table_name_is_one_path_segment(started_cluster):
             "%73afe",
             "safe%2f",
             "safe?x",
+            "safe;x",
             "safe%",
             "",
         ):
             error = node.query_and_get_error(f"SELECT count() FROM {CATALOG_NAME}.`{allowed_namespace}.{alias}`", user=user)
             assert "UNKNOWN_TABLE" in error, error
+
+        # The separator of namespace levels on the wire is not a spelling of the dot.
+        nested_namespace = f"{private_namespace}.sub"
+        catalog.create_namespace(nested_namespace)
+        create_table(catalog, nested_namespace, "secret", DEFAULT_SCHEMA, PartitionSpec(), DEFAULT_SORT_ORDER)
+        assert node.query(f"SELECT count() FROM {CATALOG_NAME}.`{nested_namespace}.secret`") == "0\n"
+        error = node.query_and_get_error(f"SELECT count() FROM {CATALOG_NAME}.`{private_namespace}\\x1Fsub.secret`")
+        assert "UNKNOWN_TABLE" in error, error
     finally:
         node.query(f"DROP USER IF EXISTS {user}")
 

@@ -36,7 +36,7 @@ std::optional<String> tryDecodeTableName(const String & table_name);
 String decodeTableName(const String & table_name);
 
 /// The path segment of a table. Throws like `decodeTableName`.
-const String & encodeTableNameForURI(const String & table_name);
+String encodeTableNameForURI(const String & table_name);
 
 class RestCatalog : public ICatalog, public DB::WithContext
 {

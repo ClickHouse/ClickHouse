@@ -115,6 +115,7 @@ namespace DataLake
 
 static constexpr auto CONFIG_ENDPOINT = "config";
 static constexpr auto NAMESPACES_ENDPOINT = "namespaces";
+static constexpr char NAMESPACE_SEPARATOR = '\x1F';
 /// A token without a known expiration is reported to consumers as expiring this soon,
 /// so that they ask for a fresh one on the next request.
 static constexpr auto UNKNOWN_EXPIRATION_TOKEN_LIFETIME = std::chrono::minutes(1);
@@ -135,6 +136,10 @@ DB::HTTPHeaderEntry parseAuthHeader(std::string_view auth_header)
 /// Percent-encodes every byte of a level outside the RFC 3986 unreserved set and joins the levels with `%1F`.
 String encodeNamespaceForURI(const String & namespace_name)
 {
+    /// The byte that separates the levels on the wire would name another namespace.
+    if (namespace_name.contains(NAMESPACE_SEPARATOR))
+        throw DB::Exception(DB::ErrorCodes::BAD_ARGUMENTS, "Namespace {} contains the unit separator byte", namespace_name);
+
     String encoded;
     for (const auto & ch : namespace_name)
     {
@@ -182,10 +187,12 @@ String decodeTableName(const String & table_name)
     return *decoded;
 }
 
-const String & encodeTableNameForURI(const String & table_name)
+String encodeTableNameForURI(const String & table_name)
 {
-    decodeTableName(table_name);
-    return table_name;
+    /// Every byte outside the RFC 3986 unreserved set is encoded, so that `;` does not start a path parameter.
+    String encoded;
+    Poco::URI::encode(decodeTableName(table_name), "#&+/:;=?@", encoded);
+    return encoded;
 }
 
 namespace
@@ -1896,7 +1903,7 @@ bool RestCatalog::tryGetTableMetadata(
     TableMetadata & result) const
 {
     /// The catalog lists no table under such a name.
-    if (!tryDecodeTableName(table_name))
+    if (namespace_name.contains(NAMESPACE_SEPARATOR) || !tryDecodeTableName(table_name))
         return false;
 
     try
