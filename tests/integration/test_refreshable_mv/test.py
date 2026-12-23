@@ -4,6 +4,7 @@ from random import randint
 import pytest
 
 from helpers.cluster import ClickHouseCluster, QueryRuntimeException
+from helpers.network import PartitionManager
 from helpers.test_tools import assert_eq_with_retry, exec_query_with_retry
 
 cluster = ClickHouseCluster(__file__)
@@ -893,3 +894,47 @@ def test_attach_while_keeper_is_unreachable(started_cluster, cleanup):
     assert zk.exists(f"{path}/replicas/1")
     zk.stop()
     zk.close()
+
+
+def test_readers_retry_when_target_is_dropped_during_sync(started_cluster, cleanup):
+    for node in nodes:
+        node.query(
+            f"create database re engine = Replicated('/test/re_{test_idx}', 'shard1', '{{replica}}');"
+        )
+    node1.query(
+        "create table re.tgt (x Int64) engine ReplicatedMergeTree order by x;"
+        "create materialized view re.a refresh every 1 year to re.tgt as select number*10 as x from numbers(2);"
+        "system wait view re.a"
+    )
+    node2.query("system sync database replica re")
+    wait_until_view_registered(node2, "a")
+    # Make node1 run the refreshes below.
+    node2.query("system stop view re.a")
+
+    with PartitionManager() as pm:
+        # node2 can't fetch the parts inserted by the refreshes.
+        pm.partition_instances(node1, node2, port=9009)
+
+        node1.query("system refresh view re.a; system wait view re.a")
+        node2.query("system sync database replica re")
+
+        # One reader waits in SYSTEM SYNC REPLICA on the new target table,
+        # the others wait for it.
+        readers = [
+            node2.get_query_request(
+                "select count() from re.tgt", query_id=f"reader_{test_idx}_{i}"
+            )
+            for i in range(4)
+        ]
+        assert_eq_with_retry(
+            node2,
+            f"select count() from system.processes where query_id like 'reader_{test_idx}_%'",
+            "4\n",
+        )
+
+        # The next refresh exchanges and drops the table the readers hold.
+        node1.query("system refresh view re.a; system wait view re.a")
+        node2.query("system sync database replica re")
+
+    for reader in readers:
+        assert reader.get_answer() == "2\n"
