@@ -30,8 +30,8 @@ public:
 /// The start of the pane that holds value.
 ALWAYS_INLINE Int64 paneStart(const PaneGrid & grid, Int64 value);
 
-/// The end of the first window that covers the pane.
-ALWAYS_INLINE Int64 firstWindowEnd(const PaneGrid & grid, Int64 pane);
+/// The end of the first window that ends after value. For the start of a pane it is the first window that covers the pane.
+ALWAYS_INLINE Int64 firstWindowEnd(const PaneGrid & grid, Int64 value);
 
 /// value + delta.
 ALWAYS_INLINE Int64 addTimeUnits(Int64 value, Int64 delta);
