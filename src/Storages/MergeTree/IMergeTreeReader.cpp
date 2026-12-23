@@ -112,6 +112,15 @@ IMergeTreeReader::IMergeTreeReader(
         const auto & column_to_read = columns_to_read.emplace_back(std::move(column_and_serialization_in_part.column));
         auto & serialization = column_and_serialization_in_part.serialization;
 
+        /// A type conversion can change ordering or throw on an interior row. A renamed column
+        /// can have another aggregate's name in an older part, so it cannot publish bounds by name.
+        if ((settings.string_aggregation != MergeTreeReaderSettings::StringAggregation::None || settings.string_size_predicates)
+            && (column.name != column_to_read.name || !column.type->equals(*column_to_read.type)))
+        {
+            settings.string_aggregation = MergeTreeReaderSettings::StringAggregation::None;
+            settings.string_size_predicates.reset();
+        }
+
         /// DROP/CLEAR invalidates both the physical and the current name; such a column is not filled from the marker.
         const bool dropped = alter_conversions
             && (alter_conversions->isColumnDropped(column_to_read.getNameInStorage(), share_nested_offsets_setting)
@@ -161,7 +170,12 @@ IMergeTreeReader::IMergeTreeReader(
     const bool may_write_to_columns_cache = columns_cache && settings.enable_columns_cache_writes
         && canUseColumnsCacheForPart(data_part_info_for_read->getTableUUID());
 
-    if (settings.string_value_filters && !settings.string_value_filters->empty() && !has_mutations_on_fly && !may_write_to_columns_cache)
+    const bool has_string_value_filters = settings.string_value_filters && !settings.string_value_filters->empty();
+
+    /// A patch can change an otherwise rejected value into a match before the predicate runs.
+    const bool has_string_range_filters = settings.string_range_filters && !settings.string_range_filters->empty()
+        && !(alter_conversions && alter_conversions->hasPatches());
+    if ((has_string_value_filters || has_string_range_filters) && !has_mutations_on_fly && !may_write_to_columns_cache)
     {
         /// Count how many requested columns read from each storage column
         /// (e.g. a column requested together with its subcolumn).
@@ -178,8 +192,18 @@ IMergeTreeReader::IMergeTreeReader(
             if (column.isSubcolumn() || !isString(removeNullable(column.type)))
                 continue;
 
-            auto it = settings.string_value_filters->find(column.name);
-            if (it == settings.string_value_filters->end())
+            StringValueFilterPtr filter;
+            if (has_string_value_filters)
+                if (auto it = settings.string_value_filters->find(column.name); it != settings.string_value_filters->end())
+                    filter = it->second;
+
+            /// Only top-level `String` columns have bounds for all rows of the mark.
+            const VectorWithMemoryTracking<StringRangeFilterPtr> * range_filters = nullptr;
+            if (has_string_range_filters && isString(column.type))
+                if (auto it = settings.string_range_filters->find(column.name); it != settings.string_range_filters->end())
+                    range_filters = &it->second;
+
+            if (!filter && !range_filters)
                 continue;
 
             /// If some other requested column reads from the same storage column (e.g. the `.size` subcolumn),
@@ -199,9 +223,21 @@ IMergeTreeReader::IMergeTreeReader(
 
             /// The key is the name in the part: it may differ from the requested name
             /// when the column is affected by a pending RENAME.
-            string_value_filters_by_part_column_name.emplace(columns_to_read[current_pos].name, it->second);
+            if (filter)
+                string_value_filters_by_part_column_name.emplace(columns_to_read[current_pos].name, filter);
+            if (range_filters)
+                string_range_filters_by_part_column_name.emplace(columns_to_read[current_pos].name, *range_filters);
         }
     }
+}
+
+std::span<const StringRangeFilterPtr> IMergeTreeReader::getStringRangeFilters(const NameAndTypePair & column_in_part) const
+{
+    auto it = string_range_filters_by_part_column_name.find(column_in_part.name);
+    if (it == string_range_filters_by_part_column_name.end())
+        return {};
+
+    return it->second;
 }
 
 StringValueFilterPtr IMergeTreeReader::getStringValueFilter(const NameAndTypePair & column_in_part) const

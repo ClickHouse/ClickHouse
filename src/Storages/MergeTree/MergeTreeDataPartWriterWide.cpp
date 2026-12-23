@@ -243,6 +243,7 @@ void MergeTreeDataPartWriterWide::addStreams(const NameAndTypePair & name_and_ty
     const UInt64 table_max_compress_block_size = std::min<UInt64>(settings.max_compress_block_size, MergeTreeWriterSettings::MAX_COMPRESS_BLOCK_SIZE);
 
     NameSet column_stream_names;
+    auto & stream_names = getColumnStreamNames(name_and_type);
 
     ISerialization::StreamCallback callback = [&](const auto & substream_path)
     {
@@ -273,6 +274,8 @@ void MergeTreeDataPartWriterWide::addStreams(const NameAndTypePair & name_and_ty
         }
 
         const bool is_offsets = substream_path.back().type == ISerialization::Substream::ArraySizes;
+        if (substream_path.back().type == ISerialization::Substream::StringLayout)
+            stream_names.has_adaptive_strings = true;
         const bool use_column_block_sizes = !is_quantized || ISerialization::getArrayLevel(substream_path) > 0;
         const UInt64 min_compress_block_size
             = use_column_block_sizes ? getEffectiveMinCompressBlockSize(name_and_type) : settings.min_compress_block_size;
@@ -491,7 +494,6 @@ void MergeTreeDataPartWriterWide::write(const Block & block, const IColumnPermut
                 if (rows_written_in_last_mark >= index_granularity_for_block)
                 {
                     adjustLastMarkIfNeedAndFlushToDisk(rows_written_in_last_mark);
-                    completeGranuleWithoutRows();
                 }
                 /// We still can write some rows from new block into previous granule. So the granule size will be block granularity size.
                 else
@@ -588,6 +590,15 @@ StreamsWithMarks MergeTreeDataPartWriterWide::getCurrentMarksForColumn(const Nam
     return getCurrentMarksForColumn(getResolvedStreams(name_and_type.name), offset_substreams);
 }
 
+MarkInCompressedFile MergeTreeDataPartWriterWide::ResolvedStream::currentMark() const
+{
+    /// Start the mark in the next block if this one already has enough data.
+    if (stream->compressed_hashing.offset() >= min_compress_block_size)
+        stream->compressed_hashing.next();
+
+    return {stream->plain_hashing.count(), stream->compressed_hashing.offset()};
+}
+
 StreamsWithMarks MergeTreeDataPartWriterWide::getCurrentMarksForColumn(const ResolvedStreams & resolved_streams,
     const WrittenOffsetSubstreams & offset_substreams)
 {
@@ -600,18 +611,7 @@ StreamsWithMarks MergeTreeDataPartWriterWide::getCurrentMarksForColumn(const Res
         if (resolved_stream.is_offsets && offset_substreams.contains(resolved_stream.stream->escaped_column_name))
             continue;
 
-        auto & stream = *resolved_stream.stream;
-
-        /// There could already be enough data to compress into the new block.
-        if (stream.compressed_hashing.offset() >= resolved_stream.min_compress_block_size)
-            stream.compressed_hashing.next();
-
-        StreamAndMark stream_with_mark;
-        stream_with_mark.stream = &stream;
-        stream_with_mark.mark.offset_in_compressed_file = stream.plain_hashing.count();
-        stream_with_mark.mark.offset_in_decompressed_block = stream.compressed_hashing.offset();
-
-        result.push_back(std::move(stream_with_mark));
+        result.push_back({resolved_stream.stream, resolved_stream.currentMark()});
     }
 
     return result;
@@ -663,7 +663,7 @@ ISerialization::SerializeBinaryBulkSettings MergeTreeDataPartWriterWide::getSeri
 }
 
 ISerialization::SerializeBinaryBulkSettings MergeTreeDataPartWriterWide::getSerializationSettingsForColumn(
-    const NameAndTypePair & name_and_type, const WrittenOffsetSubstreams & offset_substreams) const
+    const NameAndTypePair & name_and_type, const WrittenOffsetSubstreams & offset_substreams)
 {
     auto & stream_names = getColumnStreamNames(name_and_type);
     if (!stream_names.min_compress_block_size)
@@ -672,6 +672,15 @@ ISerialization::SerializeBinaryBulkSettings MergeTreeDataPartWriterWide::getSeri
     auto serialize_settings = getSerializationSettings();
     serialize_settings.getter = createStreamGetter(stream_names, offset_substreams);
     serialize_settings.min_compress_block_size = *stream_names.min_compress_block_size;
+    serialize_settings.refresh_mark = [this, &stream_names](const ISerialization::SubstreamPath & path)
+    {
+        const auto * resolved = resolveStream(stream_names, path);
+        chassert(resolved);
+        auto & marks = last_non_written_marks.at(*stream_names.column_name);
+        auto it = std::ranges::find(marks, resolved->stream, &StreamAndMark::stream);
+        chassert(it != marks.end());
+        it->mark = resolved->currentMark();
+    };
     serialize_settings.stream_mark_getter = [this, &stream_names](const ISerialization::SubstreamPath & substream_path) -> MarkInCompressedFile
     {
         const auto * resolved_stream = resolveStream(stream_names, substream_path);
@@ -683,15 +692,18 @@ ISerialization::SerializeBinaryBulkSettings MergeTreeDataPartWriterWide::getSeri
     return serialize_settings;
 }
 
-void MergeTreeDataPartWriterWide::completeGranuleWithoutRows()
+void MergeTreeDataPartWriterWide::completeGranuleWithoutRows(bool final)
 {
     const WrittenOffsetSubstreams dummy_substreams;
     const WrittenOffsetSubstreams & offset_substreams = written_offset_substreams ? *written_offset_substreams : dummy_substreams;
-    /// The completed granule is the one before the current mark, which adjustLastMarkIfNeedAndFlushToDisk moved on.
-    Granule granule{.start_row = 0, .rows_to_write = 0, .mark_number = getCurrentMark() ? getCurrentMark() - 1 : 0, .mark_on_start = false, .is_complete = true};
+    Granule granule{.start_row = 0, .rows_to_write = 0, .mark_number = getCurrentMark(), .mark_on_start = false, .is_complete = true};
 
     for (const auto & name_and_type : columns_list)
     {
+        /// Other serializers already finish their last granule in their suffix. Only the string
+        /// writer may still need to change the pending mark before the suffix runs.
+        if (final && !getColumnStreamNames(name_and_type).has_adaptive_strings)
+            continue;
         const auto & column = *block_sample.getByName(name_and_type.name).column;
         granule.start_row = column.size();
         auto serialize_settings = getSerializationSettingsForColumn(name_and_type, offset_substreams);
@@ -945,7 +957,7 @@ void MergeTreeDataPartWriterWide::finalizeIndexGranularity()
                             getCurrentMark(), index_granularity->getMarkRows(getCurrentMark()),
                             rows_written_in_last_mark, index_granularity->getMarksCount());
 
-        adjustLastMarkIfNeedAndFlushToDisk(rows_written_in_last_mark);
+        adjustLastMarkIfNeedAndFlushToDisk(rows_written_in_last_mark, /*final=*/true);
     }
 
     WrittenOffsetSubstreams dummy_offset_substreams;
@@ -1090,7 +1102,7 @@ void MergeTreeDataPartWriterWide::fillIndexGranularity(size_t index_granularity_
 }
 
 
-void MergeTreeDataPartWriterWide::adjustLastMarkIfNeedAndFlushToDisk(size_t new_rows_in_last_mark)
+void MergeTreeDataPartWriterWide::adjustLastMarkIfNeedAndFlushToDisk(size_t new_rows_in_last_mark, bool final)
 {
     /// We don't want to split already written granules to smaller
     if (rows_written_in_last_mark > new_rows_in_last_mark)
@@ -1118,6 +1130,9 @@ void MergeTreeDataPartWriterWide::adjustLastMarkIfNeedAndFlushToDisk(size_t new_
 
     if (rows_written_in_last_mark == new_rows_in_last_mark)
     {
+        /// A buffered granule can close the previous dictionary. Resolve its payload marks before
+        /// writing any marks to disk, including for the final partial granule.
+        completeGranuleWithoutRows(final);
         for (const auto & [name, marks] : last_non_written_marks)
         {
             for (const auto & mark : marks)

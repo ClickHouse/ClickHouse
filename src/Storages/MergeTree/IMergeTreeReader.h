@@ -130,6 +130,22 @@ public:
 
     virtual bool canSkipMark(size_t) { return false; }
 
+    /// A reader can suggest ending a block earlier to avoid combining independent dictionaries.
+    /// All the columns in the chain must still read the same range of rows.
+    virtual size_t adjustBlockSize(size_t /* first_mark */, size_t /* end_mark */, size_t rows) const { return rows; }
+
+    /// The caller guarantees that it applies `takeNeededRowsFilter` before evaluating expressions
+    /// on the result. This lets the reader leave the values of rejected rows unread.
+    void setCallerDropsUnneededRows() { caller_drops_unneeded_rows = true; }
+
+    /// Returns the mask for all rows read since the previous call, or `nullptr` if all rows are
+    /// needed. A zero marks a row whose values the reader skipped.
+    virtual ColumnPtr takeNeededRowsFilter() { return nullptr; }
+
+    /// Removes the last batch from the mask when the caller discards a partial read to advance
+    /// to the requested row inside a granule.
+    virtual void forgetLastReadRows() {}
+
     /// Returns true if this reader can skip whole marks via `canSkipMark` for at least some inputs.
     /// Independent of any particular mark index. Used by callers that need to know upfront whether
     /// the reader chain may filter marks before the PREWHERE step runs — for example, to decide
@@ -188,6 +204,16 @@ protected:
     /// Takes the column as it is named in the part (an element of `columns_to_read`).
     /// See `MergeTreeReaderSettings::string_value_filters`.
     [[nodiscard]] StringValueFilterPtr getStringValueFilter(const NameAndTypePair & column_in_part) const;
+
+    /// Returns the range filters for the column under its name in the part.
+    [[nodiscard]] std::span<const StringRangeFilterPtr> getStringRangeFilters(const NameAndTypePair & column_in_part) const;
+    [[nodiscard]] bool hasStringRangeFilters() const { return !string_range_filters_by_part_column_name.empty(); }
+
+    /// See `setCallerDropsUnneededRows`.
+    bool caller_drops_unneeded_rows = false;
+
+    /// Disables pruning when the reader cannot produce a mask for all rows.
+    void dropStringRangeFilters() { string_range_filters_by_part_column_name.clear(); }
 
     void checkNumberOfColumns(size_t num_columns_to_read) const;
 
@@ -412,6 +438,9 @@ private:
     /// String value filters from `settings.string_value_filters` for the columns that pass all
     /// the applicability checks, keyed by the column name in the part. Filled in the constructor.
     std::unordered_map<String, StringValueFilterPtr> string_value_filters_by_part_column_name;
+
+    /// Range filters that passed the same checks, keyed by the column name in the part.
+    StringRangeFilters string_range_filters_by_part_column_name;
 
     /// Fields of virtual columns that were filled in previous stages.
     VirtualFields virtual_fields;

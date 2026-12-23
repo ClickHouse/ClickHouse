@@ -1,5 +1,6 @@
 #include <Storages/MergeTree/MergeTreeDataPartWriterOnDisk.h>
 #include <Formats/FormatSettings.h>
+#include <DataTypes/Serializations/SerializationString.h>
 
 #include <Storages/MergeTree/DataPartStorageOnDiskBase.h>
 #include <Storages/ColumnsDescription.h>
@@ -130,7 +131,7 @@ size_t MergeTreeDataPartWriterOnDisk::computeIndexGranularity(const Block & bloc
 {
     return DB::computeIndexGranularity(
         block.rows(),
-        getBlockSizeForGranularity(block),
+        settings.can_use_adaptive_granularity && !settings.blocks_are_granules_size ? getBlockSizeForGranularity(block) : 0,
         (*storage_settings)[MergeTreeSetting::index_granularity_bytes],
         (*storage_settings)[MergeTreeSetting::index_granularity],
         settings.blocks_are_granules_size,
@@ -669,7 +670,16 @@ Names MergeTreeDataPartWriterOnDisk::getSkipIndicesColumns() const
 void MergeTreeDataPartWriterOnDisk::prepareBlockForWriting(Block & block)
 {
     for (auto & column : block)
+    {
         column.column = column.column->convertToFullColumnIfConst();
+        if (!column.column->isReplicated())
+            continue;
+
+        const auto it = serializations.find(column.name);
+        const auto * strings = it == serializations.end() ? nullptr : typeid_cast<const SerializationString *>(it->second.get());
+        if (!strings || !strings->usesAdaptiveSerialization())
+            column.column = column.column->convertToFullColumnIfReplicated();
+    }
 
     /// If block sample is empty, initialize it using current block (it will be the first block to write).
     if (block_sample.empty())

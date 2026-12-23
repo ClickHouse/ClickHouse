@@ -1,6 +1,7 @@
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/Serializations/SerializationInfo.h>
+#include <DataTypes/Serializations/SerializationString.h>
 #include <Storages/MergeTree/MergeTreeBlockReadUtils.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
@@ -378,6 +379,14 @@ void MergeTreeBlockSizePredictor::initialize(const Block & sample_block, const C
                 ? static_cast<double>(column_size.data_uncompressed) / static_cast<double>(number_of_rows_in_part)
                 : static_cast<double>(column_data->byteSize()) / static_cast<double>(std::max<size_t>(1, column_data->size()));
 
+            /// When a block spans dictionaries the reader holds the source values and the
+            /// combined result at once. Budget for both until we see the actual representation.
+            if (column_from_part && !info.is_subcolumn && isString(column_from_part->type))
+            {
+                const auto serialization = data_part->tryGetSerialization(column_from_part->getNameInStorage());
+                if (const auto * strings = typeid_cast<const SerializationString *>(serialization.get()); strings && strings->usesAdaptiveSerialization())
+                    info.bytes_per_row_global *= 2;
+            }
             dynamic_columns_infos.emplace_back(info);
         }
     }
@@ -448,8 +457,10 @@ void MergeTreeBlockSizePredictor::update(const Block & sample_block, const Colum
             continue;
         }
 
-        size_t new_size = columns[*position]->byteSize();
-        size_t diff_size = new_size - info.size_bytes;
+        const auto & column = *columns[*position];
+        const bool indexed_string = column.isReplicated() && column.getDataType() == TypeIndex::String;
+        size_t new_size = indexed_string ? column.allocatedBytes() : column.byteSize();
+        size_t diff_size = new_size - std::min(new_size, info.size_bytes);
 
         double local_bytes_per_row = static_cast<double>(diff_size) / static_cast<double>(diff_rows);
         info.bytes_per_row = alpha * info.bytes_per_row + (1. - alpha) * local_bytes_per_row;
@@ -458,7 +469,7 @@ void MergeTreeBlockSizePredictor::update(const Block & sample_block, const Colum
         /// actually read from disk (e.g. a Map subcolumn reads the entire Map but
         /// only extracts one key's values). Prevent the estimate from dropping below
         /// the global average so that chunk sizes stay appropriate for the real I/O cost.
-        if (info.is_subcolumn)
+        if (info.is_subcolumn || indexed_string)
             info.bytes_per_row = std::max(info.bytes_per_row, info.bytes_per_row_global);
 
         info.size_bytes = new_size;

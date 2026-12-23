@@ -252,6 +252,7 @@ size_t MergeTreeRangeReader::DelayedStream::finalize(MutableColumns & columns, C
             MutableColumns tmp_columns(columns.size());
             Columns tmp_shared_columns(columns.size());
             readRows(tmp_columns, tmp_shared_columns, current_offset);
+            merge_tree_reader->forgetLastReadRows();
         }
     }
 
@@ -1302,6 +1303,11 @@ MergeTreeRangeReader::ReadResult MergeTreeRangeReader::startReadingChain(
                 continue;
             }
 
+            /// Only the first reader picks the block boundary. Partial marks and cache
+            /// stripes already constrain the block and must keep their original alignment.
+            if (space_left == max_rows && stripe_marks <= 1 && !stream.numReadRowsInCurrentGranule())
+                space_left = merge_tree_reader->adjustBlockSize(currentMark(), stream.last_mark, space_left);
+
             if (!aligned_to_stripes)
             {
                 space_left = stream.alignRowsToColumnsCacheStripes(space_left, stripe_marks, max_stripe_block_rows, columns_cache_readers);
@@ -1862,6 +1868,25 @@ void MergeTreeRangeReader::executePrewhereActionsAndFilterColumns(ReadResult & r
 
         /// No later step re-evaluates the candidates, so the filter must not be left in final_filter.
         result.optimize(current_filter, can_read_incomplete_granules, /*must_apply_filter=*/ true);
+    }
+
+    /// A skipped granule holds placeholders. Drop them before any expression can observe them.
+    /// An earlier `PREWHERE` step may already have removed some rows from the block.
+    if (const ColumnPtr needed_rows = merge_tree_reader->takeNeededRowsFilter())
+    {
+        if (needed_rows->size() != result.total_rows_per_granule)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Reader returned a mask for {} rows after reading {} rows",
+                needed_rows->size(), result.total_rows_per_granule);
+
+        FilterWithCachedCount current_filter(needed_rows);
+        if (result.final_filter.present() && result.filterWasApplied() && result.num_rows != result.total_rows_per_granule)
+            current_filter = FilterWithCachedCount(needed_rows->filter(result.final_filter.getData(), result.num_rows));
+
+        result.optimize(current_filter, can_read_incomplete_granules, /*must_apply_filter=*/ true);
+
+        /// No row is left, as after a step whose condition is false for every row.
+        if (result.num_rows == 0)
+            return;
     }
 
     if (!prewhere_info || prewhere_info->type == PrewhereExprStep::None)

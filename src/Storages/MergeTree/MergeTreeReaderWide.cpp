@@ -3,6 +3,8 @@
 
 #include <Columns/ColumnArray.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/Serializations/SerializationString.h>
+#include <DataTypes/Serializations/SerializationStringGranule.h>
 #include <DataTypes/NestedUtils.h>
 #include <DataTypes/DataTypeNested.h>
 #include <Interpreters/inplaceBlockConversions.h>
@@ -86,6 +88,11 @@ MergeTreeReaderWide::MergeTreeReaderWide(
     /// cache: it reads every granule from its first row to its last.
     initColumnsCache(/*can_read=*/ !read_without_marks);
 
+    /// Skipping a granule needs a seek to the next payload. A cache hit can also bypass the reader
+    /// that builds the row mask, so mixed cache and disk reads keep every row.
+    if (read_without_marks || columns_cache_reads_possible || columns_cache_writes_possible)
+        dropStringRangeFilters();
+
     try
     {
         column_kinds.resize(columns_to_read.size());
@@ -100,6 +107,37 @@ MergeTreeReaderWide::MergeTreeReaderWide(
             kind.regular = !kind.skipped && !kind.absent_from_part && !kind.read_only_from_part;
             num_regular_columns += kind.regular;
         }
+
+        /// Default expressions run before the mask is applied. A missing column can depend on
+        /// a string that the reader would otherwise skip.
+        if (num_regular_columns != columns_to_read.size())
+            dropStringRangeFilters();
+        else if (settings.allow_replicated_strings && !settings.is_merge_or_mutation && !read_without_marks
+            && !columns_cache_reads_possible && !columns_cache_writes_possible
+            && settings.string_aggregation == MergeTreeReaderSettings::StringAggregation::None)
+        {
+            size_t largest = 0;
+            for (size_t i = 0; i < columns_to_read.size(); ++i)
+            {
+                const auto * strings = typeid_cast<const SerializationString *>(serializations[i].get());
+                if (!strings || !strings->usesAdaptiveSerialization() || columns_to_read[i].isSubcolumn())
+                    continue;
+
+                size_t bytes = data_part_info_for_read->getColumnSize(columns_to_read[i].name).data_uncompressed;
+                if (bytes <= largest)
+                    continue;
+
+                ResolvedSubstream computed;
+                ISerialization::SubstreamPath path;
+                path.push_back(ISerialization::Substream::StringSizes);
+                const auto & name = resolveSubstream(nullptr, columns_to_read[i], path, computed).stream_name;
+                if (name)
+                {
+                    dictionary_marks = streams.find(*name);
+                    largest = bytes;
+                }
+            }
+        }
     }
     catch (...)
     {
@@ -107,6 +145,35 @@ MergeTreeReaderWide::MergeTreeReaderWide(
             data_part_info_for_read->reportBroken();
         throw;
     }
+}
+
+size_t MergeTreeReaderWide::adjustBlockSize(size_t first_mark, size_t end_mark, size_t rows) const
+{
+    if (!dictionary_marks || end_mark - first_mark < 3)
+        return rows;
+
+    /// For marks [A, A, A, B] a three-granule block can keep A by reference. For [A, B, B, B]
+    /// keep the requested block size. Splitting at every short run would create many tiny blocks.
+    const auto & granularity = data_part_info_for_read->getIndexGranularity();
+    size_t marks = std::min(end_mark - first_mark, granularity.countMarksForRows(first_mark, rows));
+    if (marks < 3)
+        return rows;
+    const auto first = dictionary_marks->getMark(first_mark);
+    size_t same = first_mark + 1;
+    size_t different = first_mark + marks - 1;
+    if (dictionary_marks->getMark(same) != first || dictionary_marks->getMark(different) == first)
+        return rows;
+    while (different - same > 1)
+    {
+        size_t middle = same + (different - same) / 2;
+        if (dictionary_marks->getMark(middle) == first)
+            same = middle;
+        else
+            different = middle;
+    }
+
+    size_t prefix = granularity.getRowsCountInRange(first_mark, different);
+    return prefix >= rows / 2 && prefix < rows ? prefix : rows;
 }
 
 void MergeTreeReaderWide::updateReadRequestMap(MarkRangesPtr request_map)
@@ -238,6 +305,12 @@ size_t MergeTreeReaderWide::readRows(
             /// Read from disk: every column that is in the part, continuing or seeking as asked.
             read_rows = readSegmentFromDisk(from_mark, max_rows_to_read, res_columns, shared_columns,
                 [&](size_t) -> std::optional<bool> { return continue_reading; });
+
+            if (caller_drops_unneeded_rows && hasStringRangeFilters())
+            {
+                rows_of_last_read = read_rows;
+                rows_read_since_needed_rows_taken += read_rows;
+            }
         }
         else
         {
@@ -342,7 +415,7 @@ size_t MergeTreeReaderWide::readSegmentFromDisk(
             readData(
                 column_to_read,
                 serializations[pos],
-                *column,
+                column,
                 from_mark,
                 *continue_reading,
                 max_rows_to_read,
@@ -1569,8 +1642,20 @@ void MergeTreeReaderWide::prefetchForColumn(
     const bool prefix_deserialized = deserialize_binary_bulk_state_map.contains(name_and_type.name);
     const auto * resolved_substreams = findResolvedSubstreams(name_and_type.name);
 
+    const bool may_skip_payload = isString(name_and_type.getTypeInStorage())
+        && (settings.string_aggregation != MergeTreeReaderSettings::StringAggregation::None
+            || (settings.string_size_predicates && settings.string_size_predicates->contains(name_and_type.name))
+            || !getStringRangeFilters(name_and_type).empty());
+    bool layout_first = false;
     auto callback = [&](const ISerialization::SubstreamPath & substream_path)
     {
+        /// Only adaptive parts enumerate the layout before the payload. A regular size
+        /// stream must still be prefetched when the same query reads an older part.
+        if (may_skip_payload && substream_path.back().type == ISerialization::Substream::StringLayout)
+            layout_first = true;
+        else if (layout_first)
+            return;
+
         /// Skip ephemeral subcolumns that don't store any real data.
         if (ISerialization::isEphemeralSubcolumn(substream_path, substream_path.size()))
             return;
@@ -1624,7 +1709,7 @@ void MergeTreeReaderWide::prefetchForColumn(
 void MergeTreeReaderWide::readData(
     const NameAndTypePair & name_and_type,
     const SerializationPtr & serialization,
-    IColumn & column,
+    MutableColumnPtr & column,
     size_t from_mark,
     bool continue_reading,
     size_t max_rows_to_read,
@@ -1717,10 +1802,113 @@ void MergeTreeReaderWide::readData(
 
     deserialize_settings.continuous_reading = continue_reading;
     deserialize_settings.string_value_filter = getStringValueFilter(name_and_type);
+
     auto & deserialize_state = deserialize_binary_bulk_state_map[name_and_type.name];
+    ColumnPtr encoded;
+    StringGranules::ReadOptions options;
+    if (isString(name_and_type.getTypeInStorage()))
+    {
+        /// Another range may append different values to the same result.
+        if (column->isReplicated() || column->isConst())
+            column = IColumn::mutate(column->convertToFullIfWrapped());
+
+        deserialize_settings.string_granules = &options;
+        options.first_mark = from_mark;
+        options.rows_in_mark = [this](size_t mark)
+        {
+            const auto & granularity = data_part_info_for_read->getIndexGranularity();
+            return mark < granularity.getMarksCountWithoutFinal() ? granularity.getMarkRows(mark) : 0;
+        };
+
+        const bool direct_read = !columns_cache_reads_possible && !columns_cache_writes_possible
+            && num_regular_columns == columns_to_read.size()
+            && !(alter_conversions && (alter_conversions->hasMutations() || alter_conversions->hasPatches()));
+        const bool query_read = direct_read && caller_drops_unneeded_rows && !settings.is_merge_or_mutation;
+        if (direct_read && (caller_drops_unneeded_rows || settings.is_merge_or_mutation) && settings.allow_replicated_strings && column->empty())
+            options.encoded_result = &encoded;
+
+        options.for_merge = settings.is_merge_or_mutation && options.encoded_result;
+        if (query_read && !read_without_marks)
+        {
+            if (deserialization_prefixes_cache && settings.use_deserialization_prefixes_cache)
+            {
+                options.has_single_payload = [&](const ISerialization::SubstreamPath & path)
+                {
+                    ResolvedSubstream computed;
+                    const auto & stream_name = resolve(path, computed).stream_name;
+                    auto * stream = streams.find(*stream_name);
+                    const size_t marks = data_part_info_for_read->getIndexGranularity().getMarksCountWithoutFinal();
+                    return stream->getMark(0) == stream->getMark(marks - 1);
+                };
+            }
+            options.filters = getStringRangeFilters(name_and_type);
+            options.needed_rows = &needed_rows_of_column;
+            using Aggregation = MergeTreeReaderSettings::StringAggregation;
+            if (settings.string_aggregation != Aggregation::None && !data_part_info_for_read->hasLightweightDelete()
+                && !data_part_info_for_read->isProjectionPart() && options.filters.empty()
+                && !(alter_conversions && alter_conversions->hasLightweightDelete()))
+            {
+                if (settings.string_aggregate_bounds && !name_and_type.isSubcolumn())
+                {
+                    const auto & bounds = *settings.string_aggregate_bounds;
+                    if (auto it = bounds.find(name_and_type.name); it != bounds.end())
+                        options.aggregate_bounds = it->second.get();
+                }
+                options.total_bytes_only = settings.string_aggregation == Aggregation::TotalBytes && name_and_type.isSubcolumn()
+                    && name_and_type.getSubcolumnName() == "size";
+            }
+            if (settings.string_size_predicates && options.encoded_result && name_and_type.isSubcolumn()
+                && name_and_type.getSubcolumnName() == "size" && options.filters.empty() && !data_part_info_for_read->isProjectionPart())
+            {
+                const auto & predicates = *settings.string_size_predicates;
+                if (auto it = predicates.find(name_and_type.name); it != predicates.end())
+                    options.size_predicate = &it->second;
+            }
+            options.seek_to_mark = [&](const ISerialization::SubstreamPath & path, size_t mark)
+            {
+                ResolvedSubstream computed;
+                const auto & stream_name = resolve(path, computed).stream_name;
+                streams.find(*stream_name)->seekToMark(mark);
+            };
+        }
+    }
 
     serialization->deserializeBinaryBulkWithMultipleStreams(
-        column, max_rows_to_read, deserialize_settings, deserialize_state, &cache);
+        *column, max_rows_to_read, deserialize_settings, deserialize_state, &cache);
+    if (encoded)
+        column = encoded->assumeMutable();
+
+    /// Each column can reject a row. Earlier reads may already have appended rows to this mask.
+    if (!needed_rows_of_column.empty())
+    {
+        const size_t first_row = rows_read_since_needed_rows_taken;
+        if (needed_rows.size() < first_row + needed_rows_of_column.size())
+            needed_rows.resize_fill(first_row + needed_rows_of_column.size(), 1);
+        for (size_t i = 0; i < needed_rows_of_column.size(); ++i)
+            needed_rows[first_row + i] &= needed_rows_of_column[i];
+        needed_rows_of_column.clear();
+    }
+}
+
+ColumnPtr MergeTreeReaderWide::takeNeededRowsFilter()
+{
+    const size_t rows = std::exchange(rows_read_since_needed_rows_taken, 0);
+    rows_of_last_read = 0;
+    if (needed_rows.empty())
+        return nullptr;
+
+    auto filter = ColumnUInt8::create();
+    filter->getData().swap(needed_rows);
+    filter->getData().resize_fill(rows, 1);
+    return filter;
+}
+
+void MergeTreeReaderWide::forgetLastReadRows()
+{
+    rows_read_since_needed_rows_taken -= rows_of_last_read;
+    rows_of_last_read = 0;
+    if (needed_rows.size() > rows_read_since_needed_rows_taken)
+        needed_rows.resize(rows_read_since_needed_rows_taken);
 }
 
 bool MergeTreeReaderWide::streamsDependOnPrefixes(const NameAndTypePair & column, const SerializationInfoByName & infos)

@@ -9,6 +9,9 @@
 #include <IO/WriteSettings.h>
 #include <Interpreters/Context_fwd.h>
 #include <Storages/MergeTree/StreamBaseManifest.h>
+#include <Common/StringAggregateBounds.h>
+#include <Common/StringRangeFilter.h>
+#include <Common/StringSizePredicate.h>
 #include <Common/StringValueFilter.h>
 
 namespace DB
@@ -145,6 +148,25 @@ struct MergeTreeReaderSettings
     /// String values that do not match are replaced with empty strings during deserialization.
     /// Set only for reading with PREWHERE that is guaranteed to filter the rows (see `StringValueFilter`).
     StringValueFiltersPtr string_value_filters;
+
+    /// A `PREWHERE` condition, a `WHERE` condition without `PREWHERE`, a top-K threshold or exact
+    /// join keys can rule out a whole granule. The reader then skips its payload and marks the
+    /// rows for removal before the query evaluates expressions on them.
+    StringRangeFiltersPtr string_range_filters;
+    StringSizePredicatesPtr string_size_predicates;
+    bool allow_replicated_strings = false;
+
+    /// The query consumes every row through aggregates that depend only on these statistics.
+    enum class StringAggregation : UInt8
+    {
+        None,
+        Min,
+        Max,
+        MinMax,
+        TotalBytes,
+    };
+    StringAggregation string_aggregation = StringAggregation::None;
+    std::shared_ptr<const StringAggregateBoundsByColumn> string_aggregate_bounds;
 
     static MergeTreeReaderSettings createFromContext(const ContextPtr & context);
     /// Note storage_settings used only in private, do not remove

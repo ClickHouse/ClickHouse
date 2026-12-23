@@ -112,16 +112,15 @@ private:
     ///
     /// This function used when blocks change granularity drastically and we have unfinished mark.
     /// Also useful to have exact amount of rows in last (non-final) mark.
-    void adjustLastMarkIfNeedAndFlushToDisk(size_t new_rows_in_last_mark);
+    void adjustLastMarkIfNeedAndFlushToDisk(size_t new_rows_in_last_mark, bool final = false);
 
-    /// Gives every column an empty serialize call with granule_is_complete set, for a granule
-    /// that adjustLastMarkIfNeedAndFlushToDisk completed without a call carrying its rows.
-    void completeGranuleWithoutRows();
+    /// Closes a granule without adding rows when its size shrinks or the part ends.
+    void completeGranuleWithoutRows(bool final);
 
     [[nodiscard]] ISerialization::SerializeBinaryBulkSettings getSerializationSettings() const override;
     /// Settings with the getters and callbacks bound to the streams of the column.
     [[nodiscard]] ISerialization::SerializeBinaryBulkSettings getSerializationSettingsForColumn(
-        const NameAndTypePair & name_and_type, const WrittenOffsetSubstreams & offset_substreams) const;
+        const NameAndTypePair & name_and_type, const WrittenOffsetSubstreams & offset_substreams);
 
     [[nodiscard]] ISerialization::OutputStreamGetter createStreamGetter(const NameAndTypePair & column,
         const WrittenOffsetSubstreams & offset_substreams) const;
@@ -135,6 +134,8 @@ private:
         /// ArraySizes substream; the columns of a Nested type share it and write it once per block.
         bool is_offsets = false;
         UInt64 min_compress_block_size = 0;
+
+        [[nodiscard]] MarkInCompressedFile currentMark() const;
     };
     using ResolvedStreams = std::vector<ResolvedStream>;
 
@@ -151,6 +152,7 @@ private:
         /// The stream of the path that is a single `Regular` substream, the only one of a plain column. Its name
         /// is the escaped name of the column. Set by the first `resolveStream` that finds it.
         const ResolvedStream * regular_stream = nullptr;
+        bool has_adaptive_strings = false;
         /// `getEffectiveMinCompressBlockSize` of the column, set by the first `getSerializationSettingsForColumn`.
         std::optional<UInt64> min_compress_block_size;
     };

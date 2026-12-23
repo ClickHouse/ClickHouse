@@ -48,6 +48,10 @@ public:
         MutableColumns & res_columns, Columns & shared_columns) override;
 
     bool canReadIncompleteGranules() const override { return true; }
+    size_t adjustBlockSize(size_t first_mark, size_t end_mark, size_t rows) const override;
+
+    ColumnPtr takeNeededRowsFilter() override;
+    void forgetLastReadRows() override;
 
     size_t getColumnsCacheStripeMarks() const override
     {
@@ -214,7 +218,7 @@ private:
     void readData(
         const NameAndTypePair & name_and_type,
         const SerializationPtr & serialization,
-        IColumn & column,
+        MutableColumnPtr & column,
         size_t from_mark,
         bool continue_reading,
         size_t max_rows_to_read,
@@ -261,9 +265,21 @@ private:
     std::unordered_map<String, ISerialization::SubstreamsDeserializeStatesCache> deserialize_states_caches;
     DeserializationPrefixesCache * deserialization_prefixes_cache;
     ssize_t prefetched_from_mark = -1;
+
+    /// The mask can omit trailing ones. Keep the row counts so a discarded partial read can
+    /// remove its own rows and `takeNeededRowsFilter` can restore the trailing ones.
+    IColumn::Filter needed_rows;
+    size_t rows_read_since_needed_rows_taken = 0;
+    size_t rows_of_last_read = 0;
+
+    /// The filter that the deserialization of one column fills.
+    IColumn::Filter needed_rows_of_column;
     ReadBufferFromFileBase::ProfileCallback profile_callback;
     clockid_t clock_type;
     bool read_without_marks = false;
+
+    /// The size stream of the largest eligible string column. Owned by `streams`.
+    MergeTreeReaderStream * dictionary_marks = nullptr;
     LoggerPtr log;
 
     /// Whether the column at `pos` is read from the part even when the rest of the granule is

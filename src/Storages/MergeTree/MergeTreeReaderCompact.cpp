@@ -307,7 +307,10 @@ void MergeTreeReaderCompact::readData(
 
         if (name_and_type.isSubcolumn())
         {
-            if (has_substream_marks)
+            /// A newly added `n.extra.size` can borrow array offsets from `n.k`. Read them
+            /// directly into the requested column. Extracting a subcolumn from the incomplete
+            /// parent would require the elements that `fillMissingColumns` has yet to supply.
+            if (has_substream_marks || columns_for_offsets[column_idx])
             {
                 const auto & serialization = serializations[column_idx];
                 serialization->deserializeBinaryBulkWithMultipleStreams(column, rows_to_read, deserialize_settings, deserialize_binary_bulk_state_map_for_subcolumns[name], substreams_cache);
@@ -527,30 +530,11 @@ void MergeTreeReaderCompact::readPrefix(size_t column_idx, size_t from_mark, Mer
         auto & state = deserialize_binary_bulk_state_map_for_subcolumns[name_in_storage];
         readPrefix(column, serialization, state, buffer_getter, nullptr, check_stream_exists_callback);
     }
-    else if (column.isSubcolumn())
-    {
-        if (has_substream_marks)
-        {
-            const auto & serialization = serializations[column_idx];
-            auto & state = deserialize_binary_bulk_state_map_for_subcolumns[column.name];
-            readPrefix(column, serialization, state, buffer_getter, seek_to_substream_mark ? cache : nullptr, check_stream_exists_callback);
-        }
-        else
-        {
-            /// If we don't have substream marks we deserialize the whole column once and extract subcolumns in memory.
-            if (deserialize_binary_bulk_state_map_for_subcolumns.contains(name_in_storage))
-                return;
-
-            const auto & serialization = serializations_of_full_columns.at(name_in_storage);
-            auto & state = deserialize_binary_bulk_state_map_for_subcolumns[name_in_storage];
-            readPrefix(column, serialization, state, buffer_getter, nullptr, check_stream_exists_callback);
-        }
-    }
     else
     {
         const auto & serialization = serializations[column_idx];
-        auto & state = deserialize_binary_bulk_state_map[column.name];
-        readPrefix(column, serialization, state, buffer_getter, seek_to_substream_mark ? cache : nullptr, check_stream_exists_callback);
+        auto & states = column.isSubcolumn() ? deserialize_binary_bulk_state_map_for_subcolumns : deserialize_binary_bulk_state_map;
+        readPrefix(column, serialization, states[column.name], buffer_getter, seek_to_substream_mark ? cache : nullptr, check_stream_exists_callback);
     }
 }
 

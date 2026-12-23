@@ -1,3 +1,4 @@
+#include <Columns/ColumnReplicated.h>
 #include <Compression/CompressionFactory.h>
 #include <Storages/MergeTree/MergeTreeDataPartWriterCompact.h>
 #include <Storages/MergeTree/MergeTreeDataPartCompact.h>
@@ -565,6 +566,11 @@ void MergeTreeDataPartWriterCompact::ColumnsBuffer::add(MutableColumns && column
     {
         for (size_t i = 0; i < columns.size(); ++i)
         {
+            /// A granule can start with plain strings and continue with a `ColumnReplicated`.
+            /// Give the buffered rows identity indexes so the next block can append its own IDs.
+            if (columns[i]->isReplicated() && !accumulated_columns[i]->isReplicated())
+                accumulated_columns[i] = ColumnReplicated::create(std::move(accumulated_columns[i]));
+
             /// Fix dynamic structure so it won't changed after insertion of new rows.
             accumulated_columns[i]->fixDynamicStructure();
             accumulated_columns[i]->insertRangeFrom(*columns[i], 0, columns[i]->size());

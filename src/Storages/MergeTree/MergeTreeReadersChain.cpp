@@ -8,9 +8,11 @@
 #include <Common/logger_useful.h>
 #include <Common/typeid_cast.h>
 #include <Columns/ColumnConst.h>
+#include <Columns/ColumnReplicated.h>
 #include <Columns/ColumnSparse.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/NestedUtils.h>
+#include <DataTypes/Serializations/SerializationStringGranule.h>
 #include <Functions/IFunction.h>
 
 #include <algorithm>
@@ -49,6 +51,9 @@ MergeTreeReadersChain::MergeTreeReadersChain(RangeReaders range_readers_, MergeT
     {
         if (!range_reader.getReader()->producesFilterOnly())
             columns_cache_readers.push_back(range_reader.getReader());
+
+        /// The chain drops rows with unread values before evaluating expressions on them.
+        range_reader.getReader()->setCallerDropsUnneededRows();
     }
     previous_steps_columns.resize(range_readers.size());
     for (size_t i = 1; i < range_readers.size(); ++i)
@@ -63,6 +68,11 @@ MergeTreeReadersChain::MergeTreeReadersChain(RangeReaders range_readers_, MergeT
             break;
         }
     }
+
+    /// A later default expression can use inputs projected out of `PREWHERE`. For example, a row
+    /// of length 9 satisfies `s.size > 5` just like 6 does, but `DEFAULT s.size` still needs 9.
+    for (size_t i = 0; i < last_reader_evaluating_defaults; ++i)
+        range_readers[i].getReader()->getMergeTreeReaderSettings().string_size_predicates.reset();
 
     /// The PREWHERE granule ProfileEvents are only meaningful when the chain evaluates the query's PREWHERE
     /// predicate. A `Filter` step may instead be a row-level-security filter, a lightweight-delete mask, or
@@ -495,6 +505,25 @@ MergeTreeReadersChain::ReadResult MergeTreeReadersChain::read(
         /// termination. This also finalizes it on early termination (LIMIT), which the task-end path would miss.
         if (prewhere_pending_mark && range_readers.front().currentMark() > *prewhere_pending_mark)
             finalizeCompletedPrewhereGranule();
+    }
+
+    /// A small `LIMIT` or a selective `PREWHERE` can leave a handful of rows pointing to a large
+    /// dictionary. Release unused keys before the block enters a queue or a sort. Keeping the IDs
+    /// is important when many surviving rows refer to the same long string.
+    if (read_result.num_rows)
+    {
+        for (auto & column : read_result.columns)
+        {
+            const auto * replicated = typeid_cast<const ColumnReplicated *>(column.get());
+            if (!replicated || replicated->getDataType() != TypeIndex::String)
+                continue;
+            const auto & values = replicated->getNestedColumn();
+            if (!StringGranules::shouldCompactDictionary(*values, read_result.num_rows, read_result.num_rows))
+                continue;
+            auto compact = replicated->getIndexes().buildCompactIndexedColumns({values});
+            if (compact.compact_indexes != replicated->getIndexesColumn())
+                column = ColumnReplicated::create(compact.compact_indexed_columns.front(), compact.compact_indexes);
+        }
     }
 
     return read_result;

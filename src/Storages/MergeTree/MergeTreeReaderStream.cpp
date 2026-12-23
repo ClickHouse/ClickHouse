@@ -600,7 +600,9 @@ size_t MergeTreeReaderStreamSingleColumn::getRightOffset(size_t right_mark)
     /// To do that let's find the upper bound of the offset of the last
     /// included mark.
 
-    if (settings.is_low_cardinality_dictionary)
+    /// A shared string dictionary starts at the same mark for all granules in its group. Its bytes
+    /// can span several compressed blocks, so find its end before rounding up to a block boundary.
+    if (settings.is_low_cardinality_dictionary || marks_getter->getMark(right_mark, 0) == marks_getter->getMark(right_mark - 1, 0))
     {
         /// In LowCardinality dictionary several consecutive marks can point to the same offset.
         ///
