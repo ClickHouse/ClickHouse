@@ -31,6 +31,7 @@
 #include <Common/assert_cast.h>
 #include <Common/FieldVisitorConvertToNumber.h>
 #include <Common/logger_useful.h>
+#include <Common/ServerOwnedMemory.h>
 
 #include "config.h" /// USE_DATASKETCHES
 
@@ -1073,7 +1074,12 @@ MergeTreeStatisticsFactory::MergeTreeStatisticsFactory()
 
 MergeTreeStatisticsFactory & MergeTreeStatisticsFactory::instance()
 {
-    static MergeTreeStatisticsFactory instance;
+    static MergeTreeStatisticsFactory instance = []
+    {
+        /// Lives as long as the process, not the query that first needs it.
+        ServerOwnedMemoryScope not_charged_to_the_query;
+        return MergeTreeStatisticsFactory();
+    }();
     return instance;
 }
 
