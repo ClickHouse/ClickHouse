@@ -3942,6 +3942,10 @@ ColumnPtr convertObjectViaFormatParse(
     ColumnStringHelpers::WriteHelper<ColumnString> write_helper(assert_cast<ColumnString &>(*json_string), input_rows_count);
     auto & write_buffer = write_helper.getWriteBuffer();
     FormatSettings format_settings = getJSONRoundTripFormatSettings(cast_settings.format_settings);
+    /// The basic parser cannot read ISO text back, so a date/time is written as it would read it.
+    if (format_settings.date_time_output_format == FormatSettings::DateTimeOutputFormat::ISO
+        && format_settings.date_time_input_format == FormatSettings::DateTimeInputFormat::Basic)
+        format_settings.date_time_output_format = FormatSettings::DateTimeOutputFormat::Simple;
     auto serialization = arguments[0].type->getDefaultSerialization();
     for (size_t i = 0; i < input_rows_count; ++i)
     {
