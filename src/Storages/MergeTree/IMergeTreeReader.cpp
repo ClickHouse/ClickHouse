@@ -441,9 +441,13 @@ void IMergeTreeReader::evaluateMissingDefaults(Block additional_columns, Columns
 
         /// The same holds for the columns read by the previous steps (e.g. `a.size0` read for `PREWHERE`): an `EPHEMERAL`
         /// column is never read, so a column with its name there is such a subcolumn.
+        /// If it was the only column, a dummy column keeps the number of rows for constant defaults.
+        const size_t additional_rows = additional_columns.rows();
         for (const auto & column : combined_columns)
             if (column.default_desc.kind == ColumnDefaultKind::Ephemeral && additional_columns.has(column.name))
                 additional_columns.erase(column.name);
+        if (additional_columns.columns() == 0 && additional_rows != 0)
+            addDummyColumnWithRowCount(additional_columns, additional_rows);
 
         /// Convert columns list to block. And convert subcolumns to full columns.
         /// Defaults should be executed on full columns to get correct values for subcolumns.

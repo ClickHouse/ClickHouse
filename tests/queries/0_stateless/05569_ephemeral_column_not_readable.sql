@@ -108,3 +108,12 @@ SELECT b, v, length(a) FROM t_eph_default_prewhere PREWHERE length(a) = 2 SETTIN
 SELECT b, v, `a.size0` FROM t_eph_default_prewhere PREWHERE `a.size0` = 2;
 SELECT b, v FROM t_eph_default_prewhere PREWHERE `a.size0` = 2 WHERE v = 8;
 DROP TABLE t_eph_default_prewhere;
+
+-- A constant default, when `PREWHERE` reads only the stored subcolumn.
+DROP TABLE IF EXISTS t_eph_const_default_prewhere;
+CREATE TABLE t_eph_const_default_prewhere (a Array(UInt64), `a.size0` UInt64 EPHEMERAL 9) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_eph_const_default_prewhere (a) VALUES ([10, 20]), ([30, 40]);
+ALTER TABLE t_eph_const_default_prewhere ADD COLUMN v UInt64 DEFAULT 7;
+SELECT v FROM t_eph_const_default_prewhere PREWHERE length(a) = 2 SETTINGS optimize_functions_to_subcolumns = 1;
+SELECT v FROM t_eph_const_default_prewhere PREWHERE `a.size0` = 2;
+DROP TABLE t_eph_const_default_prewhere;
