@@ -21,7 +21,7 @@ These services are provisioned in every BYOC deployment.
 | **Google Kubernetes Engine (GKE)** | Regional Standard cluster that runs the ClickHouse data plane, with nodes in three zones. | Yes — cluster management fee per hour |
 | **Compute Engine** (VMs in GKE node pools) | Compute for ClickHouse servers, ClickHouse Keeper, and platform components. See [default node pools](#default-node-pools). | Yes — per instance-hour |
 | **Persistent Disk and Hyperdisk** | A 100 GB boot disk per node: Balanced Persistent Disk on N2D and N2 nodes, Hyperdisk Balanced on C4A, C4, and C4D nodes. SSD persistent disks for ClickHouse Keeper and for the monitoring stack. | Yes — per GB-month. Hyperdisk Balanced also bills provisioned IOPS and throughput above the baseline. |
-| **Local SSD** | Cache for ClickHouse server nodes on the C4A, C4, and C4D `-lssd` machine types. | Yes, with the machine type |
+| **Local SSD** | Cache for ClickHouse server nodes: bundled with the C4A, C4, and C4D `-lssd` machine types, and attached as separate 375 GiB disks to N2D server nodes. | Yes, for as long as the node runs |
 | **Cloud Storage** | ClickHouse table data and backups, and platform monitoring data, in regional buckets in your project. Buckets use uniform bucket-level access and public access prevention. | Yes — storage, operations, and data transfer |
 | **Cloud Load Balancing** | Client traffic to your ClickHouse services: one external passthrough Network Load Balancer for the public endpoint, one internal passthrough Network Load Balancer for the private endpoint, or both, shared by all services on the infrastructure. The public load balancer uses a reserved static external IP address, which isn't charged while it's attached. See [load balancers](/products/bring-your-own-cloud/configuration/configurations#load-balancers) for the defaults. | Yes — per forwarding rule-hour and data processed |
 | **VPC network** (network, subnets, routes) | Network isolation for the data plane. With a ClickHouse-managed VPC, Private Google Access is on, so Cloud Storage and Artifact Registry traffic doesn't pass through Cloud NAT. With a [customer-managed VPC](/products/bring-your-own-cloud/onboarding/customization-gcp), you provide the network and enable Private Google Access. | No |
@@ -56,7 +56,7 @@ Node pools span the three zones of the region and scale automatically. These are
 | 172 GiB | `c4a-standard-48-lssd` |
 | 232 GiB | `c4a-standard-64-lssd` |
 
-If C4A capacity is unavailable in a zone, a 48 GiB replica falls back to `c4d-standard-16-lssd`, then `c4-standard-16-lssd`, then `n2d-standard-16`, and larger replicas fall back to N2D of the same size. In asia-northeast1, servers run on N2D. N2D server nodes have no Local SSD.
+If C4A capacity is unavailable in a zone, a 48 GiB replica falls back to `c4d-standard-16-lssd`, then `c4-standard-16-lssd`, then `n2d-standard-16`, and larger replicas fall back to N2D of the same size. In asia-northeast1, servers run on N2D. N2D machine types have no bundled Local SSD, so N2D server nodes get attached Local SSD disks instead: 4 × 375 GiB for 48 and 112 GiB replicas, and 8 × 375 GiB for larger replicas.
 
 For example, an infrastructure running one service with three 48 GiB replicas uses 12 nodes: 6 system, 3 Keeper, and 3 server.
 
