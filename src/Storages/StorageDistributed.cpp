@@ -903,14 +903,14 @@ void StorageDistributed::checkRemoteTableConversionPreservesOrder(
     /// tables of other replicas, even one that shares the name here. An empty remote database is the replica's `default_database`,
     /// or for a local replica the query's current database (`createLocalPlan` runs the shard query in a copy of this context).
     /// A local replica that `SelectStreamFactory::createForShardImpl` queries over TCP instead starts in the default database of
-    /// the session's user, or of the server, unless it gets a serialized plan, which names the table in the current database.
+    /// the session's user, or of the server. A serialized plan names the table in the `default_database` of the shard's first
+    /// replica, or in the current database, whichever replica serves it; but `RemoteQueryExecutor::sendQueryUnlocked` falls back
+    /// to SQL when a replica does not support the plan's version, so both databases are checked then.
     const auto & settings = local_context->getSettingsRef();
     const bool serialized_plan = settings[Setting::serialize_query_plan] && !settings[Setting::distributed_group_by_no_merge]
         && !local_context->canUseOffsetParallelReplicas();
-    const auto session_default_database = [&](const Cluster::Address & replica)
+    const auto session_default_database = [&](const Cluster::Address & replica) -> String
     {
-        if (serialized_plan)
-            return local_context->getCurrentDatabase();
         const auto & access_control = local_context->getAccessControl();
         const String & user_name = replica.cluster_secret.empty() ? replica.user : local_context->getClientInfo().initial_user;
         auto user_id = access_control.find<User>(user_name);
@@ -957,11 +957,17 @@ void StorageDistributed::checkRemoteTableConversionPreservesOrder(
             if (!replica.is_this_server || (replica.is_local && local_plan_reads_local_replica))
                 continue;
             if (!remote_database.empty())
+            {
                 remote_database_names.insert(remote_database);
-            else if (!replica.default_database.empty())
+                continue;
+            }
+            if (!replica.default_database.empty())
                 remote_database_names.insert(replica.default_database);
             else
                 remote_database_names.insert(session_default_database(replica));
+            if (serialized_plan)
+                remote_database_names.insert(shards_info[shard_index].default_database.empty()
+                    ? local_context->getCurrentDatabase() : shards_info[shard_index].default_database);
         }
     }
 
