@@ -27,6 +27,10 @@ SET optimize_trivial_group_by_limit_query = 0;
 -- The size hint counts a key once per thread that saw it; a single thread
 -- keeps the recorded sum at the true group count.
 SET max_threads = 1;
+-- CI randomizes max_bytes_before_external_group_by; a spilling aggregation merges
+-- from temporary files and records no size hint, so the gate never fires.
+SET max_bytes_before_external_group_by = 0;
+SET max_bytes_ratio_before_external_group_by = 0;
 SET log_processors_profiles = 1;
 SET log_queries = 1;
 
