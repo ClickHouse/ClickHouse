@@ -2752,7 +2752,9 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
                         /// They were checked against the settings of the query that defined them, the aggregates in them are not
                         /// checked against the settings of this query (`IAggregateFunction::checkAllowedBySettings`).
                         markContextForStoredDefinition(execution_context);
-                        auto dummy_storage = std::make_shared<StorageDummy>(StorageID{"dummy", "dummy"}, all_columns);
+                        /// Types only: aliases are not expanded, as each one is checked on its own.
+                        auto dummy_storage
+                            = std::make_shared<StorageDummy>(StorageID{"dummy", "dummy"}, ColumnsDescription(all_columns.getAll()));
                         auto fake_table_expression = std::make_shared<TableNode>(dummy_storage, execution_context);
                         for (const ColumnDescription & column : all_columns)
                         {
@@ -2974,12 +2976,6 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
                 erase_default_to_check(column_name);
                 defaults_to_check.emplace_back(
                     column_name, command.default_expression, data_type_ptr, command.default_kind, /*from_query=*/true);
-
-                if (command.default_kind == ColumnDefaultKind::Default || command.default_kind == ColumnDefaultKind::Materialized)
-                {
-                    const auto tmp_column_name = column_name + "_tmp_alter" + toString(randomSeed());
-                    background_default_expr_list->children.emplace_back(setAlias(command.default_expression->clone(), tmp_column_name));
-                }
             } /// if we change data type for column with default
             else if (all_columns.has(column_name) && command.data_type)
             {
@@ -3017,8 +3013,12 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
             addTypeConversionToAST(default_to_check.expression->clone(), default_to_check.type->getName()), default_to_check.column_name));
 
         list->children.emplace_back(setAlias(default_to_check.expression->clone(), tmp_column_name));
-        if (defaults_evaluated_at_insert_time
-            && (default_to_check.kind == ColumnDefaultKind::Default || default_to_check.kind == ColumnDefaultKind::Materialized))
+
+        const bool computed_at_insert
+            = default_to_check.kind == ColumnDefaultKind::Default || default_to_check.kind == ColumnDefaultKind::Materialized;
+        if (default_to_check.from_query && computed_at_insert)
+            background_default_expr_list->children.emplace_back(setAlias(default_to_check.expression->clone(), tmp_column_name));
+        if (defaults_evaluated_at_insert_time && computed_at_insert)
             insert_time_default_columns.insert(default_to_check.column_name);
     }
 

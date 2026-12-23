@@ -13,7 +13,9 @@ DROP TABLE IF EXISTS t_44150_later_add;
 DROP TABLE IF EXISTS t_44150_later;
 DROP TABLE IF EXISTS t_44150_twice;
 DROP TABLE IF EXISTS t_44150_drop;
+DROP TABLE IF EXISTS t_44150_drop_new;
 DROP TABLE IF EXISTS t_44150_drop_later;
+DROP TABLE IF EXISTS t_44150_alias_later;
 DROP TABLE IF EXISTS t_44150_nested;
 DROP TABLE IF EXISTS t_44150_alter;
 DROP TABLE IF EXISTS t_44150_safe;
@@ -124,6 +126,10 @@ CREATE TABLE t_44150_drop (v Array(Float32), u Array(Float32), b String DEFAULT 
 ALTER TABLE t_44150_drop MODIFY COLUMN b REMOVE DEFAULT, DROP COLUMN v;
 ALTER TABLE t_44150_drop MODIFY COLUMN r DEFAULT '2', DROP COLUMN u;
 SELECT groupArray(name) FROM (SELECT name FROM system.columns WHERE database = currentDatabase() AND table = 't_44150_drop' ORDER BY name);
+-- The same when a later command replaces or removes the new default.
+CREATE TABLE t_44150_drop_new (k UInt8, v UInt8, w UInt8, b UInt16) ENGINE = MergeTree ORDER BY k;
+ALTER TABLE t_44150_drop_new MODIFY COLUMN b DEFAULT v + 1, MODIFY COLUMN b DEFAULT 7, DROP COLUMN v;
+ALTER TABLE t_44150_drop_new MODIFY COLUMN b DEFAULT w + 1, MODIFY COLUMN b REMOVE DEFAULT, DROP COLUMN w;
 
 -- A new default can read a column that a later command adds, also across a `DROP COLUMN`.
 CREATE TABLE t_44150_drop_later (k UInt8, v1 UInt8, v2 UInt8, v3 UInt8, v4 UInt8, v5 UInt8, v6 UInt8, b UInt16) ENGINE = MergeTree ORDER BY k;
@@ -139,6 +145,11 @@ ALTER TABLE t_44150_drop_later ADD COLUMN n Nested(x UInt16) DEFAULT if(j > 0, [
 ALTER TABLE t_44150_drop_later ADD COLUMN g UInt16 DEFAULT v6 + 1, DROP COLUMN v6; -- { serverError UNKNOWN_IDENTIFIER }
 INSERT INTO t_44150_drop_later (k, c, e, v3, i, j) VALUES (1, 1, 2, 3, 4, 5);
 SELECT b, d, f, h2, n.x FROM t_44150_drop_later;
+-- The same for a new alias that a stored default reads, across a `DROP COLUMN` of another column.
+CREATE TABLE t_44150_alias_later (k UInt8, a UInt8, b UInt8 ALIAS a, c UInt8 DEFAULT b, unused UInt8) ENGINE = MergeTree ORDER BY k;
+ALTER TABLE t_44150_alias_later MODIFY COLUMN b UInt8 ALIAS future, DROP COLUMN unused, ADD COLUMN future UInt8;
+INSERT INTO t_44150_alias_later (k, a, future) VALUES (1, 2, 3);
+SELECT b, c FROM t_44150_alias_later;
 
 -- An impossible conversion nested in a composite type is found only when the conversion is executed.
 CREATE TABLE t_44150_nested (src Tuple(Array(Float32)), dst Tuple(Float32) DEFAULT src) ENGINE = MergeTree ORDER BY tuple(); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
@@ -305,7 +316,9 @@ DROP TABLE t_44150_add;
 DROP TABLE t_44150_later_add;
 DROP TABLE t_44150_later;
 DROP TABLE t_44150_drop;
+DROP TABLE t_44150_drop_new;
 DROP TABLE t_44150_drop_later;
+DROP TABLE t_44150_alias_later;
 DROP TABLE t_44150_nested;
 DROP TABLE t_44150_alter;
 DROP TABLE t_44150_safe;
