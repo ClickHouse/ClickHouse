@@ -32,6 +32,7 @@
 #include <Common/ZooKeeper/ZooKeeper.h>
 #include <Common/isLocalAddress.h>
 #include <Common/logger_useful.h>
+#include <Common/quoteString.h>
 
 #if CLICKHOUSE_CLOUD
 #include <Interpreters/SharedDatabaseCatalog.h>
@@ -66,6 +67,7 @@ namespace ErrorCodes
     extern const int DNS_ERROR;
     extern const int UNKNOWN_USER;
     extern const int UNKNOWN_ROLE;
+    extern const int NOT_IMPLEMENTED;
 }
 
 
@@ -154,6 +156,24 @@ void DDLLogEntry::setSettingsIfRequired(ContextPtr context)
         "http_allow_filters_as_unrecognized_url_parameters", "implicit_table_at_top_level"};
     for (const auto * name : initiator_only_settings)
         settings->removeSetting(name);
+}
+
+void DDLLogEntry::setInitiatorUserIfRequired(ContextPtr context)
+{
+    if (!context->getServerSettings()[ServerSetting::distributed_ddl_use_initial_user_and_roles] || !context->getUserID())
+        return;
+
+    auto user_name = context->getUserName();
+    /// `toString` writes the name as is, and `parse` reads it up to a tab or a line feed.
+    if (user_name.find_first_of("\t\n") != String::npos)
+        throw Exception(
+            ErrorCodes::NOT_IMPLEMENTED,
+            "Cannot run a distributed DDL query as user {} with distributed_ddl_use_initial_user_and_roles: the name contains a tab or a line feed",
+            backQuote(user_name));
+
+    version = std::max(version, INITIATOR_USER_VERSION);
+    initiator_user = std::move(user_name);
+    initiator_user_roles = context->getAccessControl().tryReadNames(context->getCurrentRoles());
 }
 
 String DDLLogEntry::toString() const
@@ -397,6 +417,23 @@ void DDLTaskBase::formatRewrittenQuery(ContextPtr context)
     query_for_logging = query->formatForLogging(context->getSettingsRef()[Setting::log_queries_cut_to_length]);
 }
 
+namespace
+{
+
+/// `setUser` sets only the access identity. A nested remote query authenticates `initial_user` at `initial_address`
+/// against the user's allowed hosts, and the replay is produced by this server.
+void setUserNamesOfReplay(const ContextMutablePtr & context, const String & user_name)
+{
+    context->setCurrentUserName(user_name);
+    context->setInitialUserName(user_name);
+    context->setAuthenticatedUserName(user_name);
+    const auto & initial_address = context->getClientInfo().initial_address;
+    if (!initial_address || initial_address->host().isWildcard())
+        context->setInitialAddress(Poco::Net::SocketAddress(Poco::Net::IPAddress("127.0.0.1"), 0));
+}
+
+}
+
 ContextMutablePtr DDLTaskBase::makeQueryContext(ContextPtr from_context, const ZooKeeperPtr & /*zookeeper*/)
 {
     auto query_context = Context::createCopy(from_context);
@@ -426,10 +463,13 @@ ContextMutablePtr DDLTaskBase::makeQueryContext(ContextPtr from_context, const Z
             submitting_user_context->getAuthenticationGrants(),
             submitting_user_context->getAuthenticationValidUntil());
         query_context->setCurrentRoles(submitting_user_context->getCurrentRoles(), /* check_grants = */ false);
+        if (!entry.initiator_user.empty())
+            setUserNamesOfReplay(query_context, entry.initiator_user);
     }
     else if (auto initiator_user_and_roles = resolveInitiatorUserAndRoles(from_context, /* throw_if_not_found= */ true))
     {
         query_context->setUser(initiator_user_and_roles->first, initiator_user_and_roles->second);
+        setUserNamesOfReplay(query_context, entry.initiator_user);
     }
 
     if (entry.settings)

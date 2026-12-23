@@ -64,15 +64,19 @@ SELECT 'equal to the plain type',
     (SELECT groupArray((x, json.a1.b.c, json.a1.b, json.a1.b.c.zzz, json.a2.b, json.a2.size0, json.a3.values.x, json.a4.`Tuple(b UInt64)`.b, json.a4.String, json.a5.String, json.a5.`Array(Int64)`.size0)) FROM (SELECT * FROM t_deep ORDER BY x))
     = (SELECT groupArray((x, json.a1.b.c, json.a1.b, json.a1.b.c.zzz, json.a2.b, json.a2.size0, json.a3.values.x, json.a4.`Tuple(b UInt64)`.b, json.a4.String, json.a5.String, json.a5.`Array(Int64)`.size0)) FROM (SELECT * FROM t_deep_plain ORDER BY x));
 
-SELECT '-- keys of the readers: a sub-subcolumn named like another path, a path named like the whole-column range key';
+SELECT '-- a sub-subcolumn named like another path: the streams of the paths stored separately collide, as for ordinary typed paths';
+CREATE TABLE keys_collision (x UInt64, json JSON(SHARED a Tuple(b UInt64), SHARED a.b UInt64)) ENGINE = MergeTree ORDER BY x
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, max_shared_typed_paths_to_store_separately_in_compact_parts = 0; -- { serverError BAD_ARGUMENTS }
+
+SELECT '-- keys of the readers: a path named like the whole-column range key';
 DROP TABLE IF EXISTS keys_wide;
 DROP TABLE IF EXISTS keys_compact_marks;
 DROP TABLE IF EXISTS keys_compact_nomarks;
-CREATE TABLE keys_wide (x UInt64, json JSON(SHARED a Tuple(b UInt64), SHARED a.b UInt64, SHARED `^.` UInt64)) ENGINE = MergeTree ORDER BY x
+CREATE TABLE keys_wide (x UInt64, json JSON(SHARED a Tuple(b UInt64), SHARED `^.` UInt64)) ENGINE = MergeTree ORDER BY x
 SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, index_granularity = 4, min_compress_block_size = 1;
-CREATE TABLE keys_compact_marks (x UInt64, json JSON(SHARED a Tuple(b UInt64), SHARED a.b UInt64, SHARED `^.` UInt64)) ENGINE = MergeTree ORDER BY x
+CREATE TABLE keys_compact_marks (x UInt64, json JSON(SHARED a Tuple(b UInt64), SHARED `^.` UInt64)) ENGINE = MergeTree ORDER BY x
 SETTINGS min_bytes_for_wide_part = 1000000000, min_rows_for_wide_part = 1000000000, index_granularity = 4, write_marks_for_substreams_in_compact_parts = 1;
-CREATE TABLE keys_compact_nomarks (x UInt64, json JSON(SHARED a Tuple(b UInt64), SHARED a.b UInt64, SHARED `^.` UInt64)) ENGINE = MergeTree ORDER BY x
+CREATE TABLE keys_compact_nomarks (x UInt64, json JSON(SHARED a Tuple(b UInt64), SHARED `^.` UInt64)) ENGINE = MergeTree ORDER BY x
 SETTINGS min_bytes_for_wide_part = 1000000000, min_rows_for_wide_part = 1000000000, index_granularity = 4, write_marks_for_substreams_in_compact_parts = 0;
 INSERT INTO keys_wide SELECT number, concat('{"a":{"b":', toString(number + 100), '},"^.":', toString(number + 200), '}') FROM numbers(8);
 INSERT INTO keys_compact_marks SELECT * FROM keys_wide;

@@ -182,8 +182,66 @@ MergeTreeConditionBloomFilterText::MergeTreeConditionBloomFilterText(
     RPNBuilder<RPNElement> builder(
         predicate,
         context,
-        [&](const RPNBuilderTreeNode & node, RPNElement & out) { return extractAtomFromTree(node, out); });
+        [&](const RPNBuilderTreeNode & node, RPNElement & out)
+        {
+            if (!extractAtomFromTree(node, out))
+                return false;
+            out.cannot_reject_granule = !canRejectSomeGranule(out);
+            return true;
+        });
     rpn = std::move(builder).extractRPN();
+}
+
+bool MergeTreeConditionBloomFilterText::canRejectSomeGranule(RPNElement & out)
+{
+    auto is_unconstraining = [](const BloomFilter & filter) { return filter.isEmpty(); };
+
+    switch (out.function)
+    {
+        case RPNElement::FUNCTION_EQUALS:
+        case RPNElement::FUNCTION_NOT_EQUALS:
+        case RPNElement::FUNCTION_HAS:
+            return !is_unconstraining(*out.bloom_filter);
+
+        case RPNElement::FUNCTION_MATCH:
+            /// When alternatives are present, `bloom_filter` is allocated but empty and unused.
+            if (!out.set_bloom_filters.empty())
+                return std::ranges::none_of(out.set_bloom_filters[0], is_unconstraining);
+            return out.bloom_filter && !is_unconstraining(*out.bloom_filter);
+
+        case RPNElement::FUNCTION_MULTI_SEARCH:
+        case RPNElement::FUNCTION_HAS_ANY:
+            /// An empty needle list makes the function always false, so it does reject every granule.
+            return std::ranges::none_of(out.set_bloom_filters[0], is_unconstraining);
+
+        case RPNElement::FUNCTION_HAS_ALL:
+            std::erase_if(out.set_bloom_filters[0], is_unconstraining);
+            return !out.set_bloom_filters[0].empty();
+
+        case RPNElement::FUNCTION_IN:
+        case RPNElement::FUNCTION_NOT_IN:
+        {
+            const size_t num_rows = out.set_bloom_filters.back().size();
+            for (size_t row = 0; row < num_rows; ++row)
+            {
+                bool row_unconstraining = true;
+                for (const auto & column : out.set_bloom_filters)
+                    row_unconstraining = row_unconstraining && is_unconstraining(column[row]);
+                if (row_unconstraining)
+                    return false;
+            }
+            return true;
+        }
+
+        case RPNElement::FUNCTION_UNKNOWN:
+        case RPNElement::FUNCTION_NOT:
+        case RPNElement::FUNCTION_AND:
+        case RPNElement::FUNCTION_OR:
+        case RPNElement::ALWAYS_FALSE:
+        case RPNElement::ALWAYS_TRUE:
+            return true;
+        /// No `default:` to make the compiler warn if not all enum values are handled.
+    }
 }
 
 bool MergeTreeConditionBloomFilterText::alwaysUnknownOrTrue() const
@@ -215,6 +273,18 @@ bool MergeTreeConditionBloomFilterText::mayBeTrueOnGranule(const MergeTreeIndexG
     size_t element_idx = 0;
     for (const auto & element : rpn)
     {
+        if (element.cannot_reject_granule)
+        {
+            /// May-be-true and may-be-false, so that a surrounding NOT does not reject the granule.
+            rpn_stack.emplace_back(true, true);
+            if (update_partial_disjunction_result_fn)
+            {
+                update_partial_disjunction_result_fn(element_idx, /*can_be_true=*/ true, /*is_unknown=*/ false);
+                ++element_idx;
+            }
+            continue;
+        }
+
         switch (element.function)
         {
             case RPNElement::FUNCTION_UNKNOWN:
@@ -626,6 +696,8 @@ bool MergeTreeConditionBloomFilterText::traverseTreeEquals(
     /// Travels with `const_value`: the map branches below replace the value with the map key, whose
     /// type is not the compared expression's type. `convertFieldToType` dispatches on this.
     DataTypePtr const_source_type = value_type;
+    /// An index on `lower` of the compared expression itself is probed with the original value, not the map key.
+    const Field original_needle = const_value;
 
     /// The tokenizer would tokenize such a pattern differently than the scan does and could prune a
     /// granule holding matching rows.
@@ -730,8 +802,15 @@ bool MergeTreeConditionBloomFilterText::traverseTreeEquals(
         && constantIsIndexDomainDefault(index_data_types[*key_index], const_source_type, const_value))
         return false;
 
-    const auto lowercase_key_index = getKeyIndex(fmt::format("lower({})", column_name));
     const auto is_has_token_case_insensitive = function_name.starts_with("hasTokenCaseInsensitive");
+    auto lowercase_key_index = getKeyIndex(fmt::format("lower({})", column_name));
+    /// `lowerUTF8` folds ASCII letters as `hasTokenCaseInsensitive` does but non-ASCII ones differently (e.g. final sigma),
+    /// so an index on it can only be used for an ASCII needle. Only for `tokenbf_v1`: `lowerUTF8` can change the byte
+    /// length of characters, which shifts the n-grams of invalid UTF-8 in `ngrambf_v1`.
+    if (is_has_token_case_insensitive && !lowercase_key_index && tokenizer->getType() == ITokenizer::Type::SplitByNonAlpha
+        && original_needle.getType() == Field::Types::String
+        && std::ranges::all_of(original_needle.safeGet<String>(), [](char c) { return isASCII(c); }))
+        lowercase_key_index = getKeyIndex(fmt::format("lowerUTF8({})", column_name));
     if (const auto is_case_insensitive_scenario = is_has_token_case_insensitive && lowercase_key_index;
         function_name.starts_with("hasToken") && ((!is_has_token_case_insensitive && key_index) || is_case_insensitive_scenario))
     {
@@ -739,7 +818,7 @@ bool MergeTreeConditionBloomFilterText::traverseTreeEquals(
         out.function = RPNElement::FUNCTION_EQUALS;
         out.bloom_filter = std::make_unique<BloomFilter>(params);
 
-        auto value = const_value.safeGet<String>();
+        auto value = (is_case_insensitive_scenario ? original_needle : const_value).safeGet<String>();
         if (is_case_insensitive_scenario)
             std::ranges::transform(value, value.begin(), [](const auto & c) { return static_cast<char>(std::tolower(c)); });
 
