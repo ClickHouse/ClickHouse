@@ -437,8 +437,9 @@ void ViewDefinitionsRenaming::checkDetachedTables() const
                 auto disk = database->getDisk();
                 try
                 {
+                    /// Parsed with the database's parser limits, as `getCreateTableQuery` parses an attached table.
                     definition = DatabaseOnDisk::parseQueryFromMetadata(
-                        getLogger("InterpreterRenameQuery"), context, disk, it->metadataPath(), /*throw_on_error=*/ false);
+                        getLogger("InterpreterRenameQuery"), context->getGlobalContext(), disk, it->metadataPath(), /*throw_on_error=*/ false);
                 }
                 catch (const Exception &)
                 {
