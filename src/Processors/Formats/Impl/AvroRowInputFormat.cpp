@@ -780,13 +780,12 @@ AvroDeserializer::DeserializeFn AvroDeserializer::createDeserializeFn(const avro
             break;
         }
         case avro::AVRO_NULL:
-            if (target.isNullable())
+            if (canContainNull(*target_type))
             {
                 return [](IColumn & column, avro::Decoder & decoder)
                 {
-                    ColumnNullable & col = assert_cast<ColumnNullable &>(column);
                     decoder.decodeNull();
-                    col.insertDefault();
+                    column.insertDefault();
                     return true;
                 };
             }
@@ -1285,7 +1284,7 @@ AvroDeserializer::Action AvroDeserializer::createAction(const Block & header, co
     }
 }
 
-AvroDeserializer::AvroDeserializer(DataTypePtr data_type, const std::string & column_name, avro::ValidSchema schema, bool allow_missing_fields, bool null_as_default_, const FormatSettings & settings_)
+AvroDeserializer::AvroDeserializer(DataTypePtr data_type, const std::string & column_name, const avro::ValidSchema & schema, bool allow_missing_fields, bool null_as_default_, const FormatSettings & settings_)
     : null_as_default(null_as_default_), settings(settings_)
 {
     const auto & schema_root = schema.root();
@@ -1312,7 +1311,7 @@ AvroDeserializer::AvroDeserializer(DataTypePtr data_type, const std::string & co
 
 AvroDeserializer::AvroDeserializer(
     const Block & header,
-    avro::ValidSchema schema,
+    const avro::ValidSchema & schema,
     bool allow_missing_fields,
     bool null_as_default_,
     const FormatSettings & settings_,
@@ -1377,7 +1376,7 @@ void AvroDeserializer::deserializeRow(MutableColumns & columns, avro::Decoder & 
 }
 
 AvroRowInputFormat::AvroRowInputFormat(SharedHeader header_, ReadBuffer & in_, Params params_, const FormatSettings & format_settings_)
-    : IRowInputFormat(header_, in_, params_), format_settings(format_settings_)
+    : IRowInputFormat(std::move(header_), in_, std::move(params_)), format_settings(format_settings_)
 {
 }
 
@@ -1645,7 +1644,7 @@ static uint32_t readConfluentSchemaId(ReadBuffer & in)
 
 AvroConfluentRowInputFormat::AvroConfluentRowInputFormat(
     SharedHeader header_, ReadBuffer & in_, Params params_, const FormatSettings & format_settings_)
-    : IRowInputFormat(header_, in_, params_)
+    : IRowInputFormat(std::move(header_), in_, std::move(params_))
     , schema_registry(getConfluentSchemaRegistry(format_settings_))
     , format_settings(format_settings_)
 
@@ -2104,7 +2103,7 @@ import DataTypeMapping from '/snippets/data-types-matching.mdx';
 | Setting                                     | Description                                                                                         | Default |
 |---------------------------------------------|-----------------------------------------------------------------------------------------------------|---------|
 | `input_format_avro_allow_missing_fields`    | Whether to use a default value instead of throwing an error when a field is not found in the schema. | `0`     |
-| `input_format_avro_null_as_default`         | Whether to use a default value instead of throwing an error when inserting a `null` value into a non-nullable column. |   `0`   |
+| `input_format_null_as_default`              | Whether to use a default value instead of throwing an error when inserting a `null` value into a column that cannot store `NULL`. |   `1`   |
 | `output_format_avro_codec`                  | Compression algorithm for Avro output files. Possible values: `null`, `deflate`, `snappy`, `zstd`, `bzip2`, `xz`.|         |
 | `output_format_avro_sync_interval`          | Sync marker frequency in Avro files (in bytes). | `16384` |
 | `output_format_avro_string_column_pattern`  | Regular expression to identify `String` columns for Avro string type mapping. By default, ClickHouse `String` columns are written as Avro `bytes` type.                                 |         |
@@ -2203,7 +2202,7 @@ Each message uses the Confluent wire format: a magic byte (`0x00`) followed by a
 | Setting                                              | Description                                                                                         | Default |
 |------------------------------------------------------|-----------------------------------------------------------------------------------------------------|---------|
 | `input_format_avro_allow_missing_fields`             | Whether to use a default value instead of throwing an error when a field is not found in the schema. | `0`     |
-| `input_format_avro_null_as_default`                  | Whether to use a default value instead of throwing an error when inserting a `null` value into a non-nullable column. |   `0`   |
+| `input_format_null_as_default`                       | Whether to use a default value instead of throwing an error when inserting a `null` value into a column that cannot store `NULL`. |   `1`   |
 | `format_avro_schema_registry_url`                    | The Confluent Schema Registry URL. For basic authentication, URL-encoded credentials can be included directly in the URL path. |         |
 | `format_avro_schema_registry_connection_timeout`     | Connection timeout in seconds for the Schema Registry HTTP client (used for both schema fetch and registration). Must be greater than 0; a value of 600 (10 minutes) or more is reduced to 599. | `1`     |
 | `format_avro_schema_registry_send_timeout`           | Send timeout in seconds for the Schema Registry HTTP client. Must be greater than 0; a value of 600 (10 minutes) or more is reduced to 599. | `1`     |
