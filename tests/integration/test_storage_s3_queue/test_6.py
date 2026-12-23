@@ -305,3 +305,54 @@ def test_ordered_mode_with_hive(started_cluster, engine_name, processing_threads
         "date=2025-01-03_city=Amsterdam",
     ]
     assert processed_nodes == expected_nodes
+
+
+@pytest.mark.parametrize("engine_name,mode", [("S3Queue", "hive"), ("AzureQueue", "")])
+def test_ordered_quoted_hive_checkpoint(started_cluster, engine_name, mode):
+    node = started_cluster.instances["instance"]
+    zk = started_cluster.get_kazoo_client("zoo1")
+    table = f"quoted_hive_{generate_random_string()}"
+    dst = f"{table}_dst"
+    root = f"{table}_data"
+    keeper = f"/clickhouse/test_{table}"
+    processed = f"{keeper}/processed"
+
+    # Let the queue create its bucket metadata and obtain the engine's path prefix.
+    put_file_content(started_cluster, engine_name, f"{root}/p=seed/a.csv", b"0,0,0\n")
+    create_table(
+        started_cluster,
+        node,
+        table,
+        "ordered",
+        root,
+        additional_settings={"keeper_path": keeper, "processing_threads_num": 1, "buckets": 1},
+        engine_name=engine_name,
+        hive_partitioning_path="p=*/",
+        hive_partitioning_columns="p String",
+        partitioning_mode=mode,
+    )
+    create_mv(node, table, dst, virtual_columns="p String")
+
+    def wait_for_pointer(path, suffix):
+        for _ in range(300):
+            if zk.exists(path):
+                value = zk.get(path)[0]
+                if value.endswith(suffix):
+                    return value
+            time.sleep(0.2)
+        pytest.fail(f"Missing checkpoint {path} ending in {suffix!r}")
+
+    seed = wait_for_pointer(f"{processed}/p=seed", b"p=seed/a.csv")
+    node.query(f"DROP TABLE {table}_mv SYNC")
+
+    # The pre-upgrade key omits the closing quote. The stored path includes it.
+    legacy = f'{processed}/p="hello'
+    retained = seed.removesuffix(b"p=seed/a.csv") + b'p="hello"/a.csv'
+    zk.create(legacy, retained)
+    put_file_content(started_cluster, engine_name, f'{root}/p="hello"/a.csv', b"1,1,1\n")
+    put_file_content(started_cluster, engine_name, f'{root}/p="hello"/b.csv', b"2,2,2\n")
+    create_mv(node, table, dst, virtual_columns="p String", dst_table_exists=True)
+
+    wait_for_pointer(legacy, b'p="hello"/b.csv')
+    assert not zk.exists(f'{processed}/p="hello"')
+    assert node.query(f"SELECT column1 FROM {dst} ORDER BY column1") == "0\n2\n"

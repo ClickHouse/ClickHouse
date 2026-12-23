@@ -33,14 +33,7 @@ namespace ErrorCodes
 namespace HivePartitioningUtils
 {
 
-static const KeyValuePairExtractor & getExtractor()
-{
-    // Quotes are literal in Hive partition names. NUL cannot occur in a filesystem path.
-    static const KeyValuePairExtractor extractor({.key_value_delimiter = '=', .pair_delimiters = "/", .quoting_character = '\0'});
-    return extractor;
-}
-
-HivePartitioningKeysAndValues parseHivePartitioningKeysAndValues(const String & path)
+static HivePartitioningKeysAndValues parseHivePath(const String & path, const KeyValuePairExtractor & extractor)
 {
     HivePartitioningKeysAndValues key_values;
 
@@ -56,7 +49,7 @@ HivePartitioningKeysAndValues parseHivePartitioningKeysAndValues(const String & 
 
     std::string_view path_without_filename(path.data(), last_slash_pos);
 
-    getExtractor().forEachPair(path_without_filename, [&](std::string_view key, std::string_view value)
+    extractor.forEachPair(path_without_filename, [&](std::string_view key, std::string_view value)
     {
         auto [it, inserted] = key_values.try_emplace(key, value);
         if (!inserted && it->second != value)
@@ -64,6 +57,21 @@ HivePartitioningKeysAndValues parseHivePartitioningKeysAndValues(const String & 
     });
 
     return key_values;
+}
+
+HivePartitioningKeysAndValues parseHivePartitioningKeysAndValues(const String & path)
+{
+    // Quotes are literal in Hive partition names. NUL cannot occur in a filesystem path.
+    static const KeyValuePairExtractor extractor({.key_value_delimiter = '=', .pair_delimiters = "/", .quoting_character = '\0'});
+    return parseHivePath(path, extractor);
+}
+
+HivePartitioningKeysAndValues parseHivePartitioningForQueue(const String & path)
+{
+    // Ordered queues persist spans from the original quote-aware parser in Keeper.
+    // Changing their boundaries would replay retained files after an upgrade.
+    static const KeyValuePairExtractor extractor({.key_value_delimiter = '=', .pair_delimiters = "/"});
+    return parseHivePath(path, extractor);
 }
 
 std::string_view getPartitionValueFromPath(
