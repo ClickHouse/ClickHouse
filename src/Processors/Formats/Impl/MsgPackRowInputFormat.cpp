@@ -1,6 +1,7 @@
 #include <Processors/Formats/Impl/MsgPackRowInputFormat.h>
 
 #include <Common/assert_cast.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/checkStackSize.h>
 #include <Core/Defines.h>
 #include <Core/UUID.h>
@@ -811,12 +812,18 @@ MsgPackSchemaReader::MsgPackSchemaReader(ReadBuffer & in_, const FormatSettings 
                         "(maximum: {})",
                         number_of_columns, DEFAULT_NATIVE_BINARY_MAX_NUM_COLUMNS);
 
-    /// The same check as after the first row, before the row is read.
-    const size_t number_of_column_names = splitColumnNames(format_settings_.column_names_for_schema_inference).size();
-    if (number_of_column_names != 0 && number_of_column_names != number_of_columns)
+    /// The same checks of the column names as after the first row, before the row is read.
+    const Strings column_names = splitColumnNames(format_settings_.column_names_for_schema_inference);
+    if (!column_names.empty() && column_names.size() != number_of_columns)
         throw Exception(ErrorCodes::INCORRECT_DATA,
                         "The number of column names {} differs with the number of types {}",
-                        number_of_column_names, number_of_columns);
+                        column_names.size(), number_of_columns);
+    UnorderedSetWithMemoryTracking<std::string_view> names_set;
+    for (const auto & name : column_names)
+    {
+        if (!names_set.insert(name).second)
+            throw Exception(ErrorCodes::INCORRECT_DATA, "Duplicate column name found while schema inference: \"{}\"", name);
+    }
 }
 
 DataTypePtr MsgPackSchemaReader::getDataType(const char *& pos, const char * end, size_t depth)
