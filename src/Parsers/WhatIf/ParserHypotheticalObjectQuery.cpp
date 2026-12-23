@@ -10,6 +10,7 @@
 #include <Parsers/ParserCreateIndexQuery.h>
 #include <Parsers/ParserCreateQuery.h>
 #include <Parsers/parseDatabaseAndTableName.h>
+#include <Common/MapWithMemoryTracking.h>
 
 namespace DB
 {
@@ -146,9 +147,9 @@ bool ParserHypotheticalObjectQuery::parseImpl(Pos & pos, ASTPtr & node, Expected
     return true;
 }
 
-std::map<String, Documentation> ParserHypotheticalObjectQuery::getDocumentation() const
+MapWithMemoryTracking<String, Documentation> ParserHypotheticalObjectQuery::getDocumentation() const
 {
-    std::map<String, Documentation> documentation;
+    MapWithMemoryTracking<String, Documentation> documentation;
 
     documentation["HYPOTHETICAL INDEX"] =
     {
