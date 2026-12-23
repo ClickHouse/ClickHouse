@@ -3797,8 +3797,27 @@ void ClientBase::processParsedSingleQuery(
             /// Save all changes in settings to avoid losing them if the connection is lost.
             for (const auto & change : changes)
             {
-                if (change.name != "profile")
+                if (change.name == "profile")
+                {
+                    /// A profile is applied on the server and may overwrite or constrain settings
+                    /// changed earlier in the session. Clear `changed` flags on built-in settings
+                    /// (and drop custom settings) accumulated before this point so subsequent
+                    /// queries do not replay stale overrides over the profile or violate its
+                    /// constraints, while keeping built-in values available locally.
+                    Settings updated = client_context->getSettingsCopy();
+                    for (const auto & prev_change : updated.changes())
+                    {
+                        if (Settings::hasBuiltin(prev_change.name))
+                            updated.markUnchanged(prev_change.name);
+                        else
+                            updated.resetToDefault(prev_change.name);
+                    }
+                    client_context->setSettings(updated);
+                }
+                else
+                {
                     client_context->applySettingChange(change);
+                }
 
 #if USE_CLIENT_AI
                 if (ai_running_query && change.name == "dialect")
