@@ -37,10 +37,7 @@ constexpr UInt8 SECURITY_LAYER_NONE = 1;
 /// A principal of the configuration. Without a realm it is in the default realm, as `krb5_parse_name` does.
 Kerberos::PrincipalName parseClientPrincipal(const Kerberos::Config & config, const String & text)
 {
-    Kerberos::PrincipalName principal = Kerberos::PrincipalName::parse(text);
-    if (principal.realm.empty())
-        principal.realm = config.getDefaultRealm();
-    return principal;
+    return Kerberos::parseConfiguredPrincipal(config, text);
 }
 
 /// The configured principal of a namenode or datanode, in a concrete realm as MIT `krb5_parse_name` gives it: without
@@ -48,13 +45,7 @@ Kerberos::PrincipalName parseClientPrincipal(const Kerberos::Config & config, co
 /// the KDC client follow referrals, so that any realm could answer for the server.
 Kerberos::PrincipalName parseServerPrincipal(const Kerberos::Config & config, const String & text)
 {
-    /// Parsed with two different default realms: they differ only if the text has no `@`.
-    Kerberos::PrincipalName principal = Kerberos::PrincipalName::parse(text, "A");
-    if (Kerberos::PrincipalName::parse(text, "B").realm != principal.realm)
-        principal.realm = config.getDefaultRealm();
-    else if (principal.realm.empty())
-        throw Exception(ErrorCodes::KERBEROS_ERROR, "The HDFS server principal {} has an empty realm", text);
-    return principal;
+    return Kerberos::parseConfiguredPrincipal(config, text);
 }
 
 /// `hadoop.security.kerberos.ticket.cache.path`, else `KRB5CCNAME`, else `default_ccache_name` of `krb5.conf`, as MIT.

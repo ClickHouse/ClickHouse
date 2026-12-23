@@ -4,6 +4,7 @@
 #include <Common/Kerberos/FileLock.h>
 
 #include <Common/Exception.h>
+#include <Common/Stopwatch.h>
 #include <base/scope_guard.h>
 
 #include <gtest/gtest.h>
@@ -2023,4 +2024,162 @@ TEST(KerberosCredentialCache, AppendInMemoryDropsExpiredAndOlderEntries)
     EXPECT_TRUE(loaded->credentials[0].server.isTicketGrantingService());
     EXPECT_TRUE(loaded->credentials[1].is_user_to_user);
     expectEqual(loaded->credentials[2], newer);
+}
+
+namespace
+{
+
+/// What MIT `kinit` does to the path without waiting for our lock: a new cache of alice with one service ticket, renamed
+/// over the path. Returns the bytes it published.
+String publishLikeKinit(const std::filesystem::path & directory, const String & path, const String & service)
+{
+    CredentialCacheContents fresh;
+    fresh.default_principal = PrincipalName::parse(ALICE);
+    fresh.credentials.push_back(makeCredential(ALICE, HOME_TICKET_GRANTING_SERVICE, 2000000000));
+    fresh.credentials.push_back(makeCredential(ALICE, service, 2000000000));
+    const String bytes = serializeCredentialCache(fresh);
+    const std::filesystem::path published = directory / "published_by_kinit";
+    writeFile(published, bytes, 0600);
+    std::filesystem::rename(published, path);
+    return bytes;
+}
+
+CredentialCacheContents makeCacheOfAlice()
+{
+    CredentialCacheContents contents;
+    contents.default_principal = PrincipalName::parse(ALICE);
+    contents.credentials.push_back(makeCredential(ALICE, HOME_TICKET_GRANTING_SERVICE, 2000000000));
+    return contents;
+}
+
+}
+
+/// The callback of an append runs under the lock, between the read and the write, where MIT `kinit` can replace or
+/// remove the file without waiting for the lock. The append then goes to the new file, judged on its contents, and a
+/// removed cache is not created again.
+TEST(KerberosCredentialCache, AppendFollowsTheCacheThatKinitPublishedMeanwhile)
+{
+    std::filesystem::path directory = makeTestDirectory();
+    const String path = (directory / "cc").string();
+    const String original = serializeCredentialCache(makeCacheOfAlice());
+    writeFile(path, original, 0600);
+    const Credential added = makeCredential(ALICE, "svc/added@TEST.CLICKHOUSE.LOCAL", 2000000000);
+    const PrincipalName fresh_service = PrincipalName::parse("svc/fresh@TEST.CLICKHOUSE.LOCAL");
+
+    size_t calls = 0;
+    String published;
+    EXPECT_TRUE(appendToCredentialCache(path, [&](const CredentialCacheContents & contents)
+    {
+        ++calls;
+        if (1 == calls)
+            published = publishLikeKinit(directory, path, fresh_service.toString());
+        else
+            EXPECT_NE(contents.findCredential(fresh_service), nullptr);
+        return VectorWithMemoryTracking<Credential>{added};
+    }));
+    EXPECT_EQ(calls, 2u);
+    const String written = readWholeFile(path);
+    ASSERT_GT(written.size(), published.size());
+    EXPECT_EQ(written.substr(0, published.size()), published);
+    const auto loaded = parseCredentialCache(written);
+    ASSERT_EQ(loaded.credentials.size(), 3u);
+    expectEqual(loaded.credentials.back(), added);
+    EXPECT_EQ(countFiles(directory), 1u);
+
+    /// `kdestroy` in the same window: nothing is appended anywhere and the path stays missing.
+    calls = 0;
+    EXPECT_FALSE(appendToCredentialCache(path, [&](const CredentialCacheContents &)
+    {
+        ++calls;
+        std::filesystem::remove(path);
+        return VectorWithMemoryTracking<Credential>{added};
+    }));
+    EXPECT_EQ(calls, 1u);
+    EXPECT_FALSE(std::filesystem::exists(path));
+    EXPECT_EQ(countFiles(directory), 0u);
+    std::filesystem::remove_all(directory);
+}
+
+/// The same window for an initialization: the new file is not renamed over a cache that `kinit` published meanwhile
+/// without our update having seen it; the update runs again on the published cache.
+TEST(KerberosCredentialCache, InitializationRunsAgainOnTheCacheThatKinitPublishedMeanwhile)
+{
+    std::filesystem::path directory = makeTestDirectory();
+    const String path = (directory / "cc").string();
+    writeFile(path, serializeCredentialCache(makeCacheOfAlice()), 0600);
+    const PrincipalName fresh_service = PrincipalName::parse("svc/fresh@TEST.CLICKHOUSE.LOCAL");
+    Credential new_ticket_granting_ticket = makeCredential(ALICE, HOME_TICKET_GRANTING_SERVICE, 2000000000);
+    new_ticket_granting_ticket.start_time = 2000;
+    new_ticket_granting_ticket.session_key.value = String(32, 'n');
+
+    size_t calls = 0;
+    bool saw_published = false;
+    updateCredentialCache(path, [&](std::optional<CredentialCacheContents> & current)
+    {
+        ++calls;
+        if (1 == calls)
+            publishLikeKinit(directory, path, fresh_service.toString());
+        else
+            saw_published = current && current->findCredential(fresh_service) != nullptr;
+        current->addOrReplace(new_ticket_granting_ticket);
+        return true;
+    });
+    EXPECT_EQ(calls, 2u);
+    EXPECT_TRUE(saw_published);
+    const auto loaded = loadCredentialCache(path);
+    ASSERT_TRUE(loaded.has_value());
+    ASSERT_EQ(loaded->credentials.size(), 1u);
+    expectEqual(loaded->credentials.front(), new_ticket_granting_ticket);
+    EXPECT_EQ(countFiles(directory), 1u);
+    std::filesystem::remove_all(directory);
+}
+
+/// An append to a cache in memory that the entry limit refuses leaves the cache as it was: the older ticket that the
+/// new one would have replaced stays.
+TEST(KerberosCredentialCache, RefusedAppendInMemoryKeepsTheCache)
+{
+    constexpr size_t max_entries = 65536;
+    const String name = "MEMORY:refused_append_in_memory_test";
+    CredentialCacheContents contents = makeCacheOfAlice();
+    contents.credentials.push_back(makeCredential(ALICE, "svc/host@TEST.CLICKHOUSE.LOCAL", 2000000000));
+    for (size_t i = contents.credentials.size(); i < max_entries; ++i)
+        contents.credentials.push_back(makeCredential(ALICE, "svc/s" + std::to_string(i) + "@TEST.CLICKHOUSE.LOCAL", 2000000000));
+    storeCredentialCache(name, contents);
+
+    Credential newer = makeCredential(ALICE, "svc/host@TEST.CLICKHOUSE.LOCAL", 2000000000);
+    newer.start_time = 2000;
+    const Credential other = makeCredential(ALICE, "svc/other@TEST.CLICKHOUSE.LOCAL", 2000000000);
+    EXPECT_THROW(
+        appendToCredentialCache(name, [&](const CredentialCacheContents &) { return VectorWithMemoryTracking<Credential>{newer, other}; }),
+        Exception);
+    const auto loaded = loadCredentialCache(name);
+    ASSERT_TRUE(loaded.has_value());
+    EXPECT_EQ(loaded->credentials.size(), max_entries);
+    EXPECT_NE(loaded->findCredential(PrincipalName::parse("svc/host@TEST.CLICKHOUSE.LOCAL")), nullptr);
+}
+
+/// A renewal of a full cache compares its entries with the old ones once each, not with every old entry: 65536 entries
+/// took 11 seconds (release build) under the mutex of the cache, which every connection of the principal waits for.
+TEST(KerberosCredentialCache, InitializationOfAFullCacheIsNotQuadratic)
+{
+    constexpr size_t max_entries = 65536;
+    const String name = "MEMORY:initialization_of_a_full_cache_test";
+    CredentialCacheContents contents = makeCacheOfAlice();
+    for (size_t i = contents.credentials.size(); i < max_entries; ++i)
+        contents.credentials.push_back(makeCredential(ALICE, "svc/s" + std::to_string(i) + "@TEST.CLICKHOUSE.LOCAL", 2000000000));
+    storeCredentialCache(name, contents);
+
+    Credential renewed = makeCredential(ALICE, HOME_TICKET_GRANTING_SERVICE, 2000000000);
+    renewed.start_time = 2000;
+    Stopwatch watch;
+    updateCredentialCache(name, [&](std::optional<CredentialCacheContents> & current)
+    {
+        current->addOrReplace(renewed);
+        return true;
+    });
+    EXPECT_LT(watch.elapsedSeconds(), 5.0);
+    const auto loaded = loadCredentialCache(name);
+    ASSERT_TRUE(loaded.has_value());
+    ASSERT_EQ(loaded->credentials.size(), 1u);
+    expectEqual(loaded->credentials.front(), renewed);
 }

@@ -1713,9 +1713,13 @@ TEST_F(KerberosKDCCacheTest, KerberosInitDoesNotReplaceTheCacheOfAnotherPrincipa
     kerberosInit(keytab_path.string(), "bob@TEST.LOCAL", login_cache);
     EXPECT_EQ(loadCredentialCache(login_cache)->default_principal, bob);
     EXPECT_NE(getKeytabLoginCacheName("alice@TEST.LOCAL"), login_cache);
-    /// The name of a principal is not expanded as a cache name.
-    EXPECT_EQ(getKeytabLoginCacheName("a%{uid}"), "MEMORY:clickhouse-keytab-login:61257b7569647d");
+    /// The name of a principal is not expanded as a cache name. It is the full name, with the default realm.
+    EXPECT_EQ(getKeytabLoginCacheName("a%{uid}"), "MEMORY:clickhouse-keytab-login:61257b7569647d40544553542e4c4f43414c");
     EXPECT_NE(getKeytabLoginCacheName("a%{uid}"), getKeytabLoginCacheName("a%{euid}"));
+    EXPECT_EQ(getKeytabLoginCacheName("bob"), login_cache);
+    /// An empty realm is not the default realm, as in MIT.
+    expectKerberosError([&] { getKeytabLoginCacheName("bob@"); });
+    expectKerberosError([&] { kerberosInit(keytab_path.string(), "bob@", login_cache); });
 }
 
 TEST_F(KerberosKDCCacheTest, NoAddressesFalseIsRefusedAlsoWithACachedTicket)
@@ -1744,4 +1748,68 @@ TEST_F(KerberosKDCCacheTest, ExpiredEntriesOfOtherClientsAreKept)
     ASSERT_TRUE(contents);
     EXPECT_TRUE(std::any_of(contents->credentials.begin(), contents->credentials.end(),
         [&](const Credential & credential) { return credential.client == foreign.client && credential.ticket == foreign.ticket; }));
+}
+
+/// Two logins of one principal at the same time: the later one to finish gets a ticket granting ticket issued in the
+/// same second as the one the other login stored. It keeps the stored one, so the service tickets obtained with it
+/// meanwhile stay too, and the next connection does not need the KDC.
+TEST_F(KerberosKDCCacheTest, ConcurrentLoginKeepsTheTicketGrantingTicketIssuedInTheSameSecond)
+{
+    getServiceTicketUsingCache(makeClient(), cache_name, service);
+    const auto before = loadCredentialCache(cache_name);
+    ASSERT_TRUE(before);
+    ASSERT_EQ(before->credentials.size(), 2);
+    const Credential * stored = before->findTicketGrantingTicket();
+    ASSERT_TRUE(stored);
+    const Int64 stored_issued = stored->start_time;
+
+    const auto config_path = directory / "krb5.conf";
+    const auto keytab_path = directory / "keytab";
+    {
+        std::ofstream config_file(config_path);
+        config_file << makeConfig({{"TEST.LOCAL", {server->getPort()}}});
+        std::ofstream keytab_file(keytab_path, std::ios::binary);
+        keytab_file << makeKeytab({{alice, {alice_aes256, 1}}, {alice, {alice_aes128, 1}}});
+    }
+    ScopedEnvironmentVariable environment("KRB5_CONFIG", config_path.string());
+
+    /// The login that started before the other one stored its ticket granting ticket, so it asks the KDC anyway.
+    realm.tamper = [&](ReplyParts & parts) { parts.part.start_time = stored_issued; };
+    kerberosInit(keytab_path.string(), "alice@TEST.LOCAL", cache_name, /* force= */ true);
+    realm.tamper = {};
+
+    const auto after = loadCredentialCache(cache_name);
+    ASSERT_TRUE(after);
+    ASSERT_EQ(after->credentials.size(), 2);
+    EXPECT_EQ(after->findTicketGrantingTicket()->ticket, stored->ticket);
+    const size_t requests = realm.requests.size();
+    getServiceTicketUsingCache(makeClient(), cache_name, service);
+    EXPECT_EQ(realm.requests.size(), requests);
+}
+
+/// A cached ticket of a type that `permitted_enctypes` no longer allows is never selected, so it must not stop the store
+/// of its usable replacement either, although it was issued later: else every connection would ask the KDC.
+TEST_F(KerberosKDCCacheTest, TicketOfATypeThatIsNotPermittedDoesNotStopTheStoreOfItsReplacement)
+{
+    realm.addServiceKey(service, generateRandomKey(AES256_SHA2));
+    const auto sha2_config = Config::parse(makeConfig({{"TEST.LOCAL", {server->getPort()}}}, " default_tgs_enctypes = aes256-cts-hmac-sha1-96\n"));
+    Credential cached = getServiceTicketUsingCache(KDCClient(sha2_config), cache_name, service);
+    ASSERT_EQ(decodeTicket(cached.ticket).encrypted_part.encryption_type, AES256_SHA2);
+    /// Issued after the replacement will be, still within the clock skew.
+    cached.start_time = currentTime().seconds + 60;
+    updateCredentialCache(cache_name, [&](std::optional<CredentialCacheContents> & current)
+    {
+        current->credentials.push_back(cached);
+        return true;
+    });
+
+    realm.addServiceKey(service, generateRandomKey(AES256));
+    const auto sha1_config = Config::parse(makeConfig({{"TEST.LOCAL", {server->getPort()}}},
+        " default_tgs_enctypes = aes256-cts-hmac-sha1-96\n permitted_enctypes = aes256-cts-hmac-sha1-96 aes128-cts-hmac-sha1-96\n"));
+    realm.requests.clear();
+    const Credential replacement = getServiceTicketUsingCache(KDCClient(sha1_config), cache_name, service);
+    EXPECT_EQ(decodeTicket(replacement.ticket).encrypted_part.encryption_type, AES256);
+    EXPECT_EQ(realm.requests.size(), 1);
+    EXPECT_EQ(getServiceTicketUsingCache(KDCClient(sha1_config), cache_name, service).session_key.value, replacement.session_key.value);
+    EXPECT_EQ(realm.requests.size(), 1);
 }

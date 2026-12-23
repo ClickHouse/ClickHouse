@@ -1072,4 +1072,19 @@ TEST(HDFSKerberosSASL, KeytabLoginDoesNotCreateTheSharedCache)
     EXPECT_FALSE(test.sharedCacheExists());
 }
 
+/// An empty cache path is an error, not the default cache, which may be of another principal (`KRB5CCNAME`, `krb5.conf`).
+TEST(HDFSKerberosSASL, EmptyTicketCachePathIsAnError)
+{
+    HDFS::Configuration configuration;
+    configuration.set("hadoop.security.authentication", "kerberos");
+    configuration.set("hadoop.security.kerberos.ticket.cache.path", "");
+    EXPECT_THROW(HDFS::ClientSettings{configuration}, Exception);
+    configuration.set("hadoop.security.kerberos.ticket.cache.path", "/tmp/hdfs_empty_cache_path_test");
+    EXPECT_EQ(HDFS::ClientSettings{configuration}.kerberos_ticket_cache_path, "/tmp/hdfs_empty_cache_path_test");
+    /// Without Kerberos the path is not used.
+    configuration.set("hadoop.security.authentication", "simple");
+    configuration.set("hadoop.security.kerberos.ticket.cache.path", "");
+    EXPECT_NO_THROW(HDFS::ClientSettings{configuration});
+}
+
 #endif

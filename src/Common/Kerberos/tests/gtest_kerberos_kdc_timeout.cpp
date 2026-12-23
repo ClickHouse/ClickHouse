@@ -148,3 +148,25 @@ TEST(KerberosKDCTimeout, LoginWaitingForASilentKDCDoesNotDelayOtherPrincipals)
 
     EXPECT_THROW(slow_login.get(), Exception);
 }
+
+TEST(KerberosKDCTimeout, RequestTimeoutLeavesTimeForTheNextKDC)
+{
+    /// The first KDC of the realm never answers. MIT tries the second one after a second and gets the reply there, well
+    /// within `request_timeout`; the first attempt must not use the whole budget.
+    SilentKDC silent_kdc;
+    FakeRealm realm("TEST.LOCAL");
+    const PrincipalName alice = PrincipalName::parse("alice@TEST.LOCAL");
+    const EncryptionKey alice_key = generateRandomKey(AES256);
+    realm.addClientKey(alice, alice_key);
+    FakeKDCServer kdc([&](std::string_view request) { return realm.handle(request); });
+    const Keytab keytab = Keytab::parse(makeKeytab({{alice, {alice_key, 1}}}));
+    const auto config = Config::parse(
+        makeConfig({{"TEST.LOCAL", {silent_kdc.server.getPort(), kdc.getPort()}}}, " request_timeout = 3s\n"));
+
+    /// Two requests (the first one is answered with `PREAUTH_REQUIRED`), each within its own `request_timeout`.
+    Stopwatch watch;
+    const Credential credential = KDCClient(config).getInitialCredential(keytab, alice);
+    EXPECT_EQ(credential.client, alice);
+    EXPECT_LT(watch.elapsedSeconds(), 6.0);
+    EXPECT_EQ(silent_kdc.received.get_future().wait_for(std::chrono::seconds(0)), std::future_status::ready);
+}

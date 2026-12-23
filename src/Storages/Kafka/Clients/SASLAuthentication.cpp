@@ -370,9 +370,7 @@ GSSAPITicket getServiceTicketFromCache(const SASLGSSAPIConfig & config, const St
     if (!config.principal.empty())
     {
         /// The default realm is needed only for a principal without one.
-        client = Kerberos::PrincipalName::parse(config.principal);
-        if (client->realm.empty())
-            client->realm = kerberos_config->getDefaultRealm();
+        client = Kerberos::parseConfiguredPrincipal(*kerberos_config, config.principal);
     }
     const Kerberos::KDCClient kdc_client(kerberos_config);
     return GSSAPITicket{

@@ -85,9 +85,7 @@ void kerberosInitImpl(
     const String cache = Kerberos::resolveCredentialCacheName(cache_name, *config, Kerberos::KeytabLoginCache::ALLOW);
     LOG_TRACE(log, "Using cache: {}", cache);
 
-    Kerberos::PrincipalName principal = Kerberos::PrincipalName::parse(principal_name);
-    if (principal.realm.empty())
-        principal.realm = config->getDefaultRealm();
+    const Kerberos::PrincipalName principal = Kerberos::parseConfiguredPrincipal(*config, principal_name);
     /// Also when the cache has a fresh ticket and the KDC is not asked.
     config->checkInitialCredentialPolicy(principal.realm);
     LOG_TRACE(log, "Using principal: {}", principal.toString());
@@ -143,8 +141,9 @@ void kerberosInitImpl(
     /// The cache is read again under its lock, so that tickets stored by others since it was read above are kept.
     /// Storing a new TGT initializes the cache, as MIT `fcc_initialize`: `updateCredentialCache` writes a new file without
     /// the old service tickets.
-    /// A cache of another principal is replaced, as `kinit` does, only if the caller owns it. A usable TGT issued later, stored meanwhile by another
-    /// process, wins; otherwise ours replaces every TGT of the principal, also a postdated one (`kinit -s`).
+    /// A cache of another principal is replaced, as `kinit` does, only if the caller owns it. A usable TGT issued later
+    /// or in the same second, stored meanwhile by another process, wins; otherwise ours replaces every TGT of the
+    /// principal, also a postdated one (`kinit -s`).
     Kerberos::updateCredentialCache(
         cache,
         [&](std::optional<Kerberos::CredentialCacheContents> & current)
@@ -162,13 +161,15 @@ void kerberosInitImpl(
                 return !credential.is_user_to_user && credential.client == principal && credential.end_time <= now;
             });
             auto issued = [](const Kerberos::Credential & credential) { return credential.start_time ? credential.start_time : credential.auth_time; };
-            /// Every usable home TGT is compared, not only the selected one: a later one may end sooner.
+            /// Every usable home TGT is compared, not only the selected one: a later one may end sooner. One issued in the
+            /// same second is kept too: a concurrent login stored it, maybe with service tickets obtained since, which a new
+            /// initialization would drop.
             const Kerberos::PrincipalName home_service = Kerberos::PrincipalName::ticketGrantingService(principal.realm, principal.realm);
             const Int64 store_time = Kerberos::currentTime().seconds;
             const bool has_later = std::ranges::any_of(current->credentials, [&](const Kerberos::Credential & credential)
             {
                 return !credential.is_user_to_user && credential.client == principal && credential.server == home_service
-                    && issued(credential) > issued(*ticket_granting_ticket)
+                    && issued(credential) >= issued(*ticket_granting_ticket)
                     && Kerberos::isCredentialUsable(credential, store_time, config->getClockSkew(), Kerberos::getUsableSessionKeyTypes(*config));
             });
             if (!has_later)
@@ -190,10 +191,12 @@ void kerberosInit(
     kerberosInitImpl(keytab_file, principal, cache_name, force, other_principal);
 }
 
-String getKeytabLoginCacheName(const String & principal)
+String getKeytabLoginCacheName(const String & principal_name)
 {
-    /// The principal is written in hex: a cache name expands `%{...}` and may treat other characters specially, and
-    /// two principals must never share a cache.
+    /// The full name, with the realm that `kerberosInit` gives it, so that one setting names one principal's cache also
+    /// after a change of `default_realm`. It is written in hex: a cache name expands `%{...}` and may treat other
+    /// characters specially, and two principals must never share a cache.
+    const String principal = Kerberos::parseConfiguredPrincipal(*Kerberos::Config::load(), principal_name).toString();
     String name(Kerberos::KEYTAB_LOGIN_CACHE_PREFIX);
     const size_t prefix_size = name.size();
     name.resize(prefix_size + principal.size() * 2);

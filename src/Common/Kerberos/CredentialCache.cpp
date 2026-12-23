@@ -3,6 +3,7 @@
 #include <Common/ErrnoException.h>
 #include <Common/Exception.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/getRandomASCIIString.h>
 #include <Common/Kerberos/Config.h>
 #include <Common/Kerberos/FileLock.h>
@@ -285,8 +286,14 @@ public:
     {
         if (!contents)
             return;
+        /// Reserved, so that the views of `index` stay valid.
+        credentials.reserve(contents->credentials.size());
+        index.reserve(contents->credentials.size());
         for (const auto & credential : contents->credentials)
+        {
             writeCredential(credentials.emplace_back(), credential);
+            index.insert(credentials.back());
+        }
     }
 
     SerializedCredentials(const SerializedCredentials &) = delete;
@@ -303,11 +310,13 @@ public:
         String bytes;
         SCOPE_EXIT(OPENSSL_cleanse(bytes.data(), bytes.size()));
         writeCredential(bytes, credential);
-        return std::ranges::find(credentials, bytes) != credentials.end();
+        return index.contains(bytes);
     }
 
 private:
     VectorWithMemoryTracking<String> credentials;
+    /// The same bytes, so that a lookup does not scan a cache of 65536 entries for each of its entries.
+    UnorderedSetWithMemoryTracking<std::string_view> index;
 };
 
 /// Whether writing `contents` over `old_contents` initializes the cache, as `krb5_cc_initialize` of MIT does for `kinit`,
@@ -1295,7 +1304,7 @@ bool appendToCredentialCache(const String & name, const CredentialCacheAppend & 
     const Int64 now = currentTime().seconds;
     auto issued = [](const Credential & credential) { return credential.start_time ? credential.start_time : credential.auth_time; };
     auto & credentials = cache->contents->credentials;
-    std::erase_if(credentials, [&](const Credential & existing)
+    auto is_dropped = [&](const Credential & existing)
     {
         if (existing.is_user_to_user)
             return false;
@@ -1306,8 +1315,12 @@ bool appendToCredentialCache(const String & name, const CredentialCacheAppend & 
             return !credential.is_user_to_user && existing.client == credential.client && existing.server == credential.server
                 && issued(existing) <= issued(credential);
         });
-    });
-    checkCacheLimits(0, credentials.size() + cache->contents->configuration_entries.size() + appended.size());
+    };
+    /// Checked before anything is dropped, so that a refused append leaves the cache as it was.
+    const size_t kept = credentials.size() - static_cast<size_t>(std::ranges::count_if(credentials, is_dropped));
+    checkCacheLimits(0, kept + cache->contents->configuration_entries.size() + appended.size());
+    credentials.reserve(std::max(credentials.size(), kept + appended.size()));
+    std::erase_if(credentials, is_dropped);
     for (auto & credential : appended)
         credentials.push_back(std::move(credential));
     return true;

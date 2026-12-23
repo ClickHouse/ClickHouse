@@ -124,6 +124,9 @@ ClientSettings::ClientSettings(const Configuration & config_, DatanodeHostFilter
     else if (Poco::icompare(authentication, "simple") != 0)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unsupported value '{}' of hadoop.security.authentication, expected 'simple' or 'kerberos'", authentication);
     kerberos_ticket_cache_path = config.getString("hadoop.security.kerberos.ticket.cache.path", "");
+    /// Set but empty is an error, as for `KRB5CCNAME`: else the environment or `krb5.conf` would choose another cache.
+    if (use_kerberos && kerberos_ticket_cache_path.empty() && config.has("hadoop.security.kerberos.ticket.cache.path"))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "hadoop.security.kerberos.ticket.cache.path is set but empty");
     fallback_to_simple_auth_allowed = config.getBool("ipc.client.fallback-to-simple-auth-allowed", false);
     namenode_kerberos_principal = config.getString("dfs.namenode.kerberos.principal", "");
     datanode_kerberos_principal = config.getString("dfs.datanode.kerberos.principal", "");

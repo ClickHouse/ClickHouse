@@ -554,6 +554,17 @@ ServiceTicket KDCClient::getServiceTicket(const Credential & ticket_granting_tic
     throw Exception(ErrorCodes::KERBEROS_ERROR, "Too many referrals: more than {} realms on the way to {}", MAX_REALM_HOPS, service.toString());
 }
 
+PrincipalName parseConfiguredPrincipal(const Config & config, std::string_view text)
+{
+    /// Parsed with two different default realms: they differ only if the text has no `@`.
+    PrincipalName principal = PrincipalName::parse(text, "A");
+    if (PrincipalName::parse(text, "B").realm != principal.realm)
+        principal.realm = config.getDefaultRealm();
+    else if (principal.realm.empty())
+        throw Exception(ErrorCodes::KERBEROS_ERROR, "The Kerberos principal {} has an empty realm", text);
+    return principal;
+}
+
 PrincipalName makeHostBasedServicePrincipal(const Config & config, std::string_view service, std::string_view host)
 {
     if (service.empty() || host.empty())
@@ -689,16 +700,20 @@ const Credential * selectUsable(const CredentialCacheContents & contents, Matche
 }
 
 /// Whether the cache has a usable entry of the same names as `credential` that was issued later, which a store keeps
-/// selected instead of appending an older ticket. An unusable entry, such as the tombstone of MIT `krb5_cc_remove_cred`
-/// (no start time, end time 0, authentication time -1), never stops the store of a usable ticket.
+/// selected instead of appending an older ticket. An entry that `selectUsable` would skip, such as the tombstone of MIT
+/// `krb5_cc_remove_cred` (no start time, end time 0, authentication time -1) or a service ticket of a type that is not
+/// permitted, never stops the store of a usable ticket.
 bool hasLaterTicket(const CredentialCacheContents & contents, const Credential & credential, const Usability & usability)
 {
     auto issued = [](const Credential & entry) { return entry.start_time ? entry.start_time : entry.auth_time; };
+    const bool is_service_ticket = !credential.server.isTicketGrantingService();
     return std::ranges::any_of(contents.credentials, [&](const Credential & entry)
     {
         return entry.is_user_to_user == credential.is_user_to_user && entry.client == credential.client
             && entry.server == credential.server && issued(entry) > issued(credential)
-            && isCredentialUsable(entry, usability.now, usability.clock_skew, usability.session_key_types);
+            && isCredentialUsable(entry, usability.now, usability.clock_skew, usability.session_key_types)
+            && (!is_service_ticket
+                || isPermittedEncryptionType(decodeTicket(entry.ticket).encrypted_part.encryption_type, usability.permitted));
     });
 }
 

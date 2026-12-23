@@ -154,7 +154,8 @@ String KDCTCPTransport::exchangeBefore(std::string_view realm, std::string_view 
 {
     /// As MIT `k5_sendto`: `request_timeout` bounds this one request over every KDC and address that is tried. It only
     /// shortens our limits, which are an upper bound also for a larger value.
-    if (const Int64 request_timeout = config->getRequestTimeout(); request_timeout > 0)
+    const Int64 request_timeout = config->getRequestTimeout();
+    if (request_timeout > 0)
         deadline_ns = std::min(deadline_ns, deadlineAfter(Poco::Timespan(std::min(request_timeout, KDC_OPERATION_TIMEOUT_SECONDS), 0)));
 
     auto kdcs = config->getKDCs(realm);
@@ -166,8 +167,9 @@ String KDCTCPTransport::exchangeBefore(std::string_view realm, std::string_view 
     LoggerPtr log = getLogger("Kerberos");
     String errors;
     auto deadline_passed = [&] { return clock_gettime_ns() >= deadline_ns; };
-    for (const auto & kdc : kdcs)
+    for (size_t kdc_index = 0; kdc_index < kdcs.size(); ++kdc_index)
     {
+        const auto & kdc = kdcs[kdc_index];
         if (deadline_passed())
             break;
         VectorWithMemoryTracking<Poco::Net::SocketAddress> addresses;
@@ -182,14 +184,26 @@ String KDCTCPTransport::exchangeBefore(std::string_view realm, std::string_view 
             continue;
         }
 
-        for (const auto & address : addresses)
+        for (size_t address_index = 0; address_index < addresses.size(); ++address_index)
         {
+            const auto & address = addresses[address_index];
             if (deadline_passed())
                 break;
+            /// MIT starts the next attempt a second after the previous one and waits for all of them until `request_timeout`.
+            /// We try one after the other, so with `request_timeout` an attempt that is not the last gets an equal share
+            /// of the time left, at least a second: a KDC that does not answer leaves time for the next ones.
+            UInt64 attempt_deadline_ns = deadline_ns;
+            const size_t attempts_left = (addresses.size() - address_index) + (kdcs.size() - kdc_index - 1);
+            if (request_timeout > 0 && attempts_left > 1)
+            {
+                const UInt64 now_ns = clock_gettime_ns();
+                const UInt64 left_ns = deadline_ns > now_ns ? deadline_ns - now_ns : 0;
+                attempt_deadline_ns = std::min(deadline_ns, now_ns + std::max<UInt64>(left_ns / attempts_left, 1'000'000'000));
+            }
             try
             {
                 LOG_TRACE(log, "Sending a request of {} bytes to the KDC {} of realm {}", request.size(), address.toString(), realm);
-                String reply = exchangeWithKDC(address, request, settings, deadline_ns);
+                String reply = exchangeWithKDC(address, request, settings, attempt_deadline_ns);
                 if (!isServiceUnavailableError(reply))
                     return reply;
                 LOG_DEBUG(log, "KDC {} of realm {} is unavailable, trying the next one", address.toString(), realm);

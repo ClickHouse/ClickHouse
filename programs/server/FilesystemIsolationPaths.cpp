@@ -1084,12 +1084,26 @@ private:
             return;
         const auto cache = Kerberos::GSSReplayCache::resolveDefault(*Kerberos::Config::load());
         const fs::path file = absolute(cache->getPath(), runtime_directory);
-        if (isSharedDirectory(file.parent_path()))
-            throw Exception(
-                ErrorCodes::BAD_ARGUMENTS,
-                "The Kerberos replay cache {} is directly in `/tmp` or `/`, which cannot be shared with the host when the "
-                "filesystem is isolated: set `KRB5RCACHEDIR`, `KRB5RCACHENAME` or `default_rcache_name` to a directory of its own",
-                file.string());
+        /// `addLocation` follows the links of the file and exposes the directory of every link and target too, so each
+        /// of them is checked: a link to a file in `/tmp` would make the `/tmp` of the host visible over the private one.
+        constexpr size_t max_links = 40;
+        fs::path current = file;
+        for (size_t i = 0;; ++i)
+        {
+            if (isSharedDirectory(current.parent_path()))
+                throw Exception(
+                    ErrorCodes::BAD_ARGUMENTS,
+                    "The Kerberos replay cache {} is directly in `/tmp` or `/`{}, which cannot be shared with the host when the "
+                    "filesystem is isolated: set `KRB5RCACHEDIR`, `KRB5RCACHENAME` or `default_rcache_name` to a directory of its own",
+                    file.string(),
+                    current == file ? String() : fmt::format(" through the symbolic link to {}", current.string()));
+            if (i == max_links || !FS::isSymlinkNoThrow(current))
+                break;
+            fs::path target = FS::readSymlink(current);
+            if (target.is_relative())
+                target = fs::canonical(current.parent_path()) / target;
+            current = absolute(target.string(), "/");
+        }
         addLocation(file, Access::ReadWrite, "the Kerberos replay cache of HTTP `Negotiate`");
 #endif
     }

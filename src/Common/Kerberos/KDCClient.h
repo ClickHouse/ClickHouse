@@ -75,6 +75,10 @@ private:
 /// a trailing dot is removed.
 PrincipalName makeHostBasedServicePrincipal(const Config & config, std::string_view service, std::string_view host);
 
+/// A principal named in the configuration, in a concrete realm as MIT `krb5_parse_name` gives it: without `@` the
+/// `default_realm`, which must be configured; an empty realm after `@` is an error instead of the default realm.
+PrincipalName parseConfiguredPrincipal(const Config & config, std::string_view text);
+
 /// A service ticket through a credential cache, as a GSS-API initiator gets it:
 /// a valid ticket for `service` in the cache is returned as is; otherwise the ticket granting ticket of the default
 /// principal of the cache is used for a TGS exchange, and the new tickets are stored in the cache (`storeServiceTicket`).

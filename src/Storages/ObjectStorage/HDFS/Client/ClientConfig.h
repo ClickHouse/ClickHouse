@@ -27,6 +27,7 @@ public:
     void loadXML(const String & path);
     void set(const String & key, const String & value) { values[key] = value; }
 
+    [[nodiscard]] bool has(const String & key) const { return values.contains(key); }
     [[nodiscard]] String getString(const String & key, const String & default_value) const;
     [[nodiscard]] Int64 getInt(const String & key, Int64 default_value) const;
     [[nodiscard]] bool getBool(const String & key, bool default_value) const;
