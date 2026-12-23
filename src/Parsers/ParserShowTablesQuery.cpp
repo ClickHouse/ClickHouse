@@ -727,6 +727,7 @@ All available clusters are listed in the [`system.clusters`](/reference/system-t
 
 <Note>
 The `SHOW CLUSTER name` query displays `cluster`, `shard_num`, `replica_num`, `host_name`, `host_address`, and `port` of the `system.clusters` table for the specified cluster name.
+The name can contain [macros](/reference/settings/server-settings/settings/other#macros), such as `{cluster}`. Macros that are not listed in the server setting [`public_macros`](/reference/settings/server-settings/settings/other#public_macros) require the `SELECT` privilege on `system.macros`.
 </Note>
 
 ### Syntax {#syntax-20}

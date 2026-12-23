@@ -1,6 +1,8 @@
 #include <Access/Common/AccessFlags.h>
+#include <Access/ContextAccess.h>
 #include <Columns/IColumn.h>
 #include <DataTypes/DataTypeString.h>
+#include <Functions/FunctionAccessCheck.h>
 #include <IO/Operators.h>
 #include <IO/WriteBufferFromString.h>
 #include <Interpreters/FileCache/FileCacheFactory.h>
@@ -25,6 +27,27 @@ namespace ErrorCodes
     extern const int SYNTAX_ERROR;
 }
 
+namespace
+{
+
+/// The rewritten query is logged before its access checks, so expand only the macros that the user can read with `getMacro`.
+String expandReadableMacros(const String & str, const ContextPtr & context)
+{
+    if (!str.contains('{'))
+        return str;
+
+    FunctionAccessCheck(context).checkNoRowPolicy("getMacro", DatabaseCatalog::SYSTEM_DATABASE, "macros");
+
+    auto macros = context->getMacros();
+    if (context->getAccess()->isSelectGrantedWithoutPublicSystemTables("macros", {"macro", "substitution"}))
+        return macros->expand(str);
+
+    auto public_macros = macros->getMacroMap();
+    std::erase_if(public_macros, [&](const auto & macro) { return !macros->isPublic(macro.first); });
+    return Macros(std::move(public_macros)).expand(str);
+}
+
+}
 
 InterpreterShowTablesQuery::InterpreterShowTablesQuery(const ASTPtr & query_ptr_, ContextMutablePtr context_)
     : WithMutableContext(context_)
@@ -91,7 +114,7 @@ String InterpreterShowTablesQuery::getRewrittenQuery()
         rewritten_query
             << "SELECT cluster, shard_num, replica_num, host_name, host_address, port FROM system.clusters";
 
-        auto cluster_name_expanded = getContext()->getMacros()->expand(query.cluster_str);
+        auto cluster_name_expanded = expandReadableMacros(query.cluster_str, getContext());
 
         rewritten_query << " WHERE cluster = " << DB::quote << cluster_name_expanded;
 

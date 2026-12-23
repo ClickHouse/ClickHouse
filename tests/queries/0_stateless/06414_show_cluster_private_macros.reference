@@ -1,0 +1,6 @@
+--- no grant on system.macros
+No macro 'test'
+WHERE cluster = 's1'
+No macro 'test'
+--- grant on system.macros
+WHERE cluster = 'Hello, world!'
