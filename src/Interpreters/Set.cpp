@@ -23,6 +23,8 @@
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnTuple.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeTuple.h>
 
 #include <Parsers/ASTExpressionList.h>
@@ -796,22 +798,46 @@ std::shared_ptr<const Columns> Set::getSortedSetElements() const
     return sorted;
 }
 
+/// Whether the type has a part whose actual type is only known at run time (`Dynamic`, `Variant`, `JSON`).
+static bool containsTypeKnownAtRunTime(const IDataType & type)
+{
+    if (isDynamic(type) || isVariant(type) || isObject(type))
+        return true;
+    if (const auto * nullable_type = typeid_cast<const DataTypeNullable *>(&type))
+        return containsTypeKnownAtRunTime(*nullable_type->getNestedType());
+    if (const auto * low_cardinality_type = typeid_cast<const DataTypeLowCardinality *>(&type))
+        return containsTypeKnownAtRunTime(*low_cardinality_type->getDictionaryType());
+    if (const auto * array_type = typeid_cast<const DataTypeArray *>(&type))
+        return containsTypeKnownAtRunTime(*array_type->getNestedType());
+    if (const auto * map_type = typeid_cast<const DataTypeMap *>(&type))
+        return containsTypeKnownAtRunTime(*map_type->getKeyType()) || containsTypeKnownAtRunTime(*map_type->getValueType());
+    if (const auto * tuple_type = typeid_cast<const DataTypeTuple *>(&type))
+        return std::ranges::any_of(tuple_type->getElements(), [](const auto & element) { return containsTypeKnownAtRunTime(*element); });
+    return false;
+}
+
 ColumnPtr Set::castToKeyType(const ColumnWithTypeAndName & column, size_t key, ColumnPtr & non_member_rows, bool compare_nulls) const
 {
-    /// The constant columns to the left of `IN` are not supported directly, so they are materialized. The key
-    /// types have no top-level `LowCardinality`, see `setHeader`, and without it the NULLs of a
-    /// `LowCardinality(Nullable)` probe are those of a `Nullable` one.
-    const ColumnWithTypeAndName probe = {
-        column.column->convertToFullColumnIfConst()->convertToFullColumnIfLowCardinality(),
-        recursiveRemoveTupleElementNames(removeLowCardinality(column.type)),
-        column.name};
     /// The elements of tuples are compared positionally, regardless of element names (consistent with the
     /// comparison functions, e.g. `equals`). Remove explicit tuple element names from the cast target, so that
     /// the cast between two named tuples (e.g. the left hand side `(a, b)` and a set built from
     /// `SELECT tuple(x, y) ...`, which can both be named tuples) converts the elements positionally instead of
     /// matching them by name and filling the absent ones with default values. The names are removed from the
     /// probe type too, so that a probe of exactly the key type still takes the cheap no-op path below.
-    const DataTypePtr key_type = recursiveRemoveTupleElementNames(data_types[key]);
+    /// A key type with a `Dynamic`, `Variant` or `JSON` part is the exception: such a part stores the values
+    /// with their actual types, including the tuple element names, and the set was built from the values with
+    /// those names, so a probe without the names would not match its members.
+    const bool remove_tuple_element_names = !containsTypeKnownAtRunTime(*data_types[key]);
+    auto remove_names = [&](const DataTypePtr & type) { return remove_tuple_element_names ? recursiveRemoveTupleElementNames(type) : type; };
+
+    /// The constant columns to the left of `IN` are not supported directly, so they are materialized. The key
+    /// types have no top-level `LowCardinality`, see `setHeader`, and without it the NULLs of a
+    /// `LowCardinality(Nullable)` probe are those of a `Nullable` one.
+    const ColumnWithTypeAndName probe = {
+        column.column->convertToFullColumnIfConst()->convertToFullColumnIfLowCardinality(),
+        remove_names(removeLowCardinality(column.type)),
+        column.name};
+    const DataTypePtr key_type = remove_names(data_types[key]);
 
     ColumnPtr result;
     if (canContainNull(*key_type) && !key_type->isNullable() && !probe.type->isNullable())
