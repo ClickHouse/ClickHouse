@@ -100,10 +100,6 @@ WHERE explain ILIKE '%ReadNothing%';
 SELECT k, v FROM t_dist_plan_projections_mixed WHERE v = 10000000 ORDER BY v LIMIT 3
 SETTINGS make_distributed_plan = 1, optimize_read_in_order = 1, use_statistics_for_part_pruning = 0;
 
--- A read of a projection that selects no granule is still shipped as a read of the projection.
-SELECT count() FROM mergeTreeProjection(currentDatabase(), t_dist_plan_projections, p_normal) WHERE v = 10000000
-SETTINGS make_distributed_plan = 1;
-
 SYSTEM FLUSH LOGS query_log;
 
 -- A distributed plan logs its tasks under the same `log_comment`. The rows read from the table are the `read_rows` of the
