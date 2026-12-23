@@ -14,7 +14,7 @@
 #include <Common/ThreadStatus.h>
 
 using namespace DB;
-ContextMutablePtr context;
+static ContextMutablePtr context;
 
 extern "C" int LLVMFuzzerInitialize(int *, char ***);
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size);
@@ -38,11 +38,14 @@ namespace DB
 CompressionCodecPtr getCompressionCodecSZ3(UInt8 gcd_bytes_size);
 }
 
+namespace
+{
 struct AuxiliaryRandomData
 {
     UInt8 float_size_bytes;
     size_t decompressed_size;
 };
+}
 
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size)
 try

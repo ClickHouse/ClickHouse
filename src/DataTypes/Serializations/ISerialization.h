@@ -10,6 +10,7 @@
 #include <base/demangle.h>
 #include <Common/typeid_cast.h>
 #include <Common/ThreadPool_fwd.h>
+#include <Common/PODArray_fwd.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Formats/MarkInCompressedFile.h>
 #include <Storages/MergeTree/MergeTreeDataPartType.h>
@@ -263,6 +264,8 @@ public:
         double map_buckets_coefficient = 1.0;
         /// Minimum average map size to apply bucketing; if avg size is below this, a single bucket is used.
         size_t map_buckets_min_avg_size = 0;
+        /// In Compact parts, the SHARED typed paths of Object are stored separately if there are at most this many.
+        size_t max_shared_typed_paths_to_store_separately_in_compact_parts = 0;
         /// Type of MergeTree data part we serialize/deserialize data from if any.
         MergeTreeDataPartType data_part_type = MergeTreeDataPartType::Unknown;
 
@@ -327,6 +330,8 @@ public:
         size_t object_shared_data_buckets = 1;
         /// Target number of rows per chunk in ADVANCED_CHUNKED Object shared data serialization.
         size_t object_shared_data_target_chunk_rows = 8192;
+        /// The maximum number of shared data paths in the written statistics of Object, a default if not set.
+        std::optional<size_t> object_shared_data_max_paths_in_statistics;
         /// The maximum number of buckets that can be used for Map type with "with_buckets" serialization.
         size_t max_buckets_in_map = 1;
         /// Strategy for choosing the number of buckets in Map type with "with_buckets" serialization.
@@ -362,6 +367,8 @@ public:
         /// Serialization version of the typed shared data of Object. 0 is reserved, so the field is not value-initialized.
         MergeTreeObjectTypedSharedDataSerializationVersion object_typed_shared_data_serialization_version
             = MergeTreeObjectTypedSharedDataSerializationVersion::V1;
+        /// In Compact parts, the SHARED typed paths of Object are stored separately if there are at most this many.
+        size_t max_shared_typed_paths_to_store_separately_in_compact_parts = 0;
 
         /// Type of MergeTree data part we serialize data from if any.
         /// Some serializations may differ from type part for more optimal deserialization.
@@ -381,8 +388,16 @@ public:
         bool native_format = false;
         const FormatSettings * format_settings{};
 
-        /// Whether the stream contains statistics for `Dynamic`, `JSON`, and `Map`.
-        bool read_statistics = false;
+        /// Statistics of `Dynamic`, `JSON`, and `Map`.
+        enum class StatisticsMode
+        {
+            NONE, /// The stream contains no statistics.
+            SKIP, /// The stream contains statistics, but they are not needed.
+            READ, /// Read the statistics and attach them to the column.
+        };
+        StatisticsMode read_statistics = StatisticsMode::NONE;
+        /// The maximum number of shared data paths in the statistics of Object that the reader's table uses, a default if not set.
+        std::optional<size_t> object_shared_data_max_paths_in_statistics;
 
         /// Callback that should be called when new dynamic subcolumns are discovered during prefix deserialization.
         StreamCallback dynamic_subcolumns_callback;
@@ -525,6 +540,10 @@ public:
 
     /// Serialize one value of a column at specified row number.
     virtual void serializeBinary(const IColumn & column, size_t row_num, WriteBuffer & ostr, const FormatSettings &) const = 0;
+    /// `serializeBinary` of the rows from `begin` to `end`, one after another.
+    virtual void serializeBinaryRange(const IColumn & column, size_t begin, size_t end, WriteBuffer & ostr, const FormatSettings & settings) const;
+    /// Whether `serializeBinaryRange` is faster than `serializeBinary` of each row.
+    [[nodiscard]] virtual bool hasFastSerializeBinaryRange() const;
     /// Deserialize one value and insert into a column.
     /// If method will throw an exception, then column will be in same state as before call to method.
     virtual void deserializeBinary(IColumn & column, ReadBuffer & istr, const FormatSettings &) const = 0;
@@ -532,6 +551,21 @@ public:
     /// Method that is used to serialize value for generic hash calculation of a value in the column.
     /// Note that this method should respect compatibility.
     virtual void serializeForHashCalculation(const IColumn & column, size_t row_num, WriteBuffer & ostr) const;
+
+    /// `serializeForHashCalculation` of the rows from `begin` to `end`, stopping after the row that takes `ostr.count` to
+    /// `max_bytes` or past. Before each row, writes zero bytes until `ostr.count` is a multiple of `row_alignment`.
+    /// Appends `ostr.count` after each row to `row_ends` and returns the row after the last one written.
+    [[nodiscard]] virtual size_t serializeRangeForHashCalculation(
+        const IColumn & column,
+        size_t begin,
+        size_t end,
+        WriteBuffer & ostr,
+        size_t max_bytes,
+        size_t row_alignment,
+        PaddedPODArray<UInt64> & row_ends) const;
+
+    /// Writes zero bytes until `ostr.count` is a multiple of `row_alignment`, a power of two of at most 8.
+    static void alignRowForHashCalculation(WriteBuffer & ostr, size_t row_alignment);
 
     /** Text serialization with escaping but without quoting.
       */
@@ -721,7 +755,7 @@ protected:
     /// the object.  The creator is invoked at most once and only on miss.
     static SerializationPtr pooled(UInt128 hash, absl::FunctionRef<ISerialization *()> creator);
 
-    void addSubstreamAndCallCallback(SubstreamPath & path, const StreamCallback & callback, Substream substream) const;
+    void addSubstreamAndCallCallback(SubstreamPath & path, const StreamCallback & callback, const Substream & substream) const;
 
     template <typename State, typename StatePtr>
     State * checkAndGetState(const StatePtr & state) const;

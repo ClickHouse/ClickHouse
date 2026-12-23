@@ -75,8 +75,10 @@ MergeTreeDataPartWide::MergeTreeDataPartWide(
     const MergeTreePartInfo & info_,
     const MutableDataPartStoragePtr & data_part_storage_,
     const IMergeTreeDataPart * parent_part_,
-    PartDirIntent intent)
-    : IMergeTreeDataPart(storage_, storage_settings, name_, info_, data_part_storage_, Type::Wide, parent_part_, intent)
+    PartDirIntent intent,
+    bool persist_version_metadata)
+    : IMergeTreeDataPart(
+        storage_, storage_settings, name_, info_, data_part_storage_, Type::Wide, parent_part_, intent, persist_version_metadata)
 {
 }
 
