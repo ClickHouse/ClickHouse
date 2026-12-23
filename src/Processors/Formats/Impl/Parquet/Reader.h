@@ -548,6 +548,8 @@ struct Reader
         VectorWithMemoryTracking<ColumnChunk> columns;
 
         Hyperrectangle hyperrectangle; // min/max for each column; parallel to extended_sample_block
+        /// Which entries of `hyperrectangle` came from statistics that exclude NaN; parallel to it.
+        VectorWithMemoryTracking<UInt8> bounds_may_hide_nan;
 
         /// TopN dynamic filtering: min/max of the sort column in this row group, set only when the
         /// statistics are complete and prove the chunk has no nulls (see getTopKSortColumnRange).
@@ -1021,7 +1023,11 @@ private:
     /// headers (and their transitive includes) into every translation unit that includes Reader.h.
     struct DictionaryLookup;
 
-    void getHyperrectangleForRowGroup(size_t row_group_idx, Hyperrectangle & hyperrectangle, bool only_spatial_bbox = false) const;
+    void getHyperrectangleForRowGroup(
+        size_t row_group_idx,
+        Hyperrectangle & hyperrectangle,
+        VectorWithMemoryTracking<UInt8> & bounds_may_hide_nan,
+        bool only_spatial_bbox = false) const;
     /// Whether all four `covering.bbox` columns of `spatial_key_conditions[spatial_key_condition_idx]`
     /// report a known `null_count` of zero in this row group. Spatial pruning (both row-group and
     /// page level) is only allowed then: a NULL in any bbox column means the row's spatial extent is

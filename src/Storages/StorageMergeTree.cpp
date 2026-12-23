@@ -61,6 +61,7 @@
 #include <Storages/MergeTree/MergeTreeSink.h>
 #include <Storages/MergeTree/MergeTreeVirtualColumns.h>
 #include <Storages/MergeTree/MergeTreeSinkPatch.h>
+#include <Storages/MergeTree/UniqueKey/DeleteBitmapSnapshot.h>
 #include <Storages/MergeTree/UniqueKey/UniqueKeyTxn.h>
 #include <Storages/MergeTree/PartitionOfAdoptedParts.h>
 #include <Storages/MergeTree/PatchParts/PatchPartsUtils.h>
@@ -147,6 +148,7 @@ namespace FailPoints
     extern const char merge_tree_leader_election_no_lease_renewal_after_mutation_published[];
     extern const char mt_alter_throw_in_durable_rollback[];
     extern const char mt_lightweight_update_pause_after_block_allocation[];
+    extern const char kill_mutation_pause_after_transaction_resolve[];
     extern const char merge_tree_leader_election_stale_epoch_before_commit[];
     extern const char merge_tree_leader_election_stale_epoch_before_detached_clone[];
     extern const char merge_tree_leader_election_stale_lease_cleanup[];
@@ -2392,8 +2394,8 @@ void StorageMergeTree::setMutationCSN(const String & mutation_id, CSN csn)
         auto it = current_mutations_by_version.find(version);
         if (it == current_mutations_by_version.end())
         {
-            /// `KILL MUTATION` erases the entry before the committing transaction stores the CSN,
-            /// and cannot roll that transaction back any more. The parts are already mutated; the
+            /// The entry was removed before the committing transaction stored the CSN, and that
+            /// transaction cannot be rolled back any more. The parts are already mutated; the
             /// file, if its deletion is still pending or failed, is resolved at the next load.
             LOG_WARNING(log, "Mutation {} was killed before its CSN {} could be stored", mutation_id, csn);
             return;
@@ -2859,8 +2861,47 @@ CancellationCode StorageMergeTree::killMutation(const String & mutation_id)
     if (!mutation_version)
         return CancellationCode::NotFound;
 
+    /// A transaction past its commit point stamps this mutation's CSN in `afterCommit` through
+    /// `setMutationCSN`, which needs the entry to still be registered.
+    MergeTreeTransactionPtr txn;
+    {
+        std::lock_guard lock(currently_processing_in_background_mutex);
+        auto it = current_mutations_by_version.find(mutation_version);
+        if (it == current_mutations_by_version.end())
+            return CancellationCode::NotFound;
+        txn = tryGetTransactionForMutation(it->second, log.load());
+    }
+
+    bool claimed_transaction = false;
+    if (txn && txn->getCSN() != Tx::RolledBackCSN)
+    {
+        /// Test-only: makes the CSN read above stale before the claim.
+        FailPointInjection::pauseFailPoint(FailPoints::kill_mutation_pause_after_transaction_resolve);
+
+        /// This CAS contends with the commit's on the same atomic, so exactly one of them wins.
+        claimed_transaction = TransactionManager::claimRollbackFor(txn);
+
+        if (!claimed_transaction && txn->getCSN() != Tx::RolledBackCSN)
+        {
+            /// The commit won. `beforeCommit` waits for all mutations of the transaction before its
+            /// CAS, so there is nothing left to cancel and the entry must survive for `setMutationCSN`.
+            LOG_TRACE(log, "Cannot kill mutation {}: transaction {} is already past its commit point", mutation_id, txn->tid);
+            return CancellationCode::CancelCannotBeSent;
+        }
+    }
+
     std::optional<MergeTreeMutationEntry> to_kill;
     {
+        /// A won claim is always followed by the rollback, also when the erase throws. It runs after
+        /// the erase and the unlock, so the rollback's re-entrant `killMutation` has nothing to remove.
+        SCOPE_EXIT({
+            if (claimed_transaction)
+            {
+                LOG_TRACE(log, "Cancelling transaction {} which had started mutation {}", txn->tid, mutation_id);
+                TransactionManager::instance().rollbackTransaction(txn, /* already_claimed */ true);
+            }
+        });
+
         std::lock_guard lock(currently_processing_in_background_mutex);
 
         /// The entries of the map belong to the current leadership epoch: an acquisition increments the epoch
@@ -2885,8 +2926,9 @@ CancellationCode StorageMergeTree::killMutation(const String & mutation_id)
         {
             if (!it->second.is_done)
             {
-                decrementMutationsCounters(mutation_counters, *it->second.commands);
+                /// Can throw (it allocates), so it runs before the counters change.
                 rememberUnfinishedRemovedMutation(it->first);
+                decrementMutationsCounters(mutation_counters, *it->second.commands);
             }
 
             to_kill.emplace(std::move(it->second));
@@ -2896,14 +2938,9 @@ CancellationCode StorageMergeTree::killMutation(const String & mutation_id)
 
     mutation_backoff_policy.resetMutationFailures();
 
+    /// A concurrent eraser may have taken the entry after our claim, which already cancelled it.
     if (!to_kill)
-        return CancellationCode::NotFound;
-
-    if (auto txn = tryGetTransactionForMutation(*to_kill, log.load()))
-    {
-        LOG_TRACE(log, "Cancelling transaction {} which had started mutation {}", to_kill->tid, mutation_id);
-        TransactionManager::instance().rollbackTransaction(txn);
-    }
+        return claimed_transaction ? CancellationCode::CancelSent : CancellationCode::NotFound;
 
     getContext()->getMergeList().cancelPartMutations(getStorageID(), {}, to_kill->block_number);
     /// Re-fence leadership immediately before deleting the mutation file on shared storage. The
