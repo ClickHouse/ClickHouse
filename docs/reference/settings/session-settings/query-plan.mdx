@@ -263,6 +263,14 @@ survive the `LIMIT`, rather than for every row the joins produce. The decision i
 again is computed twice, cheaply, above the `LIMIT`, instead of becoming a column carried through every join
 in between. Takes effect only if `query_plan_optimize_lazy_materialization` is enabled.
 
+## query_plan_lazy_materialization_with_ties {#query_plan_lazy_materialization_with_ties}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "1"},{"label": "New setting to use lazy materialization for `ORDER BY ... LIMIT n WITH TIES` queries."}]}]}/>
+
+Use lazy materialization for `ORDER BY ... LIMIT n WITH TIES` queries, on one table and over joins. It is used only when the query sorts all the rows it reads, and not when the rows come already sorted, for example from a read in the order of the table's sorting key, because the number of rows after the `LIMIT` has no bound. The lazy read keeps all the rows after the `LIMIT` in memory, and it cannot spill them to disk as the sort can. Takes effect only if `query_plan_optimize_lazy_materialization` is enabled.
+
 ## query_plan_lift_up_array_join {#query_plan_lift_up_array_join}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
@@ -501,7 +509,7 @@ Optimize reading with FINAL from ReplacingMergeTree by building a set of primary
 
 Enables the lazy materialization optimization for `ORDER BY ... LIMIT n` queries: the columns that are not needed for sorting and filtering are read only for the `n` rows that remain after `LIMIT`, instead of for all the rows read. This reduces the amount of data read for top-N queries over wide tables.
 
-The optimization is not used if `n` is greater than `query_plan_max_limit_for_lazy_materialization`, or with `LIMIT ... WITH TIES`.
+The optimization is not used if `n` is greater than `query_plan_max_limit_for_lazy_materialization`. For `LIMIT ... WITH TIES`, see `query_plan_lazy_materialization_with_ties`.
 
 ## query_plan_optimize_lazy_materialization_for_file {#query_plan_optimize_lazy_materialization_for_file}
 

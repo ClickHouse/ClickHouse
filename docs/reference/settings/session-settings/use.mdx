@@ -352,6 +352,19 @@ Using the uncompressed cache (only for tables in the MergeTree family) can signi
 
 For queries that read at least a somewhat large volume of data (one million rows or more), the uncompressed cache is disabled automatically to save space for truly small queries. This means that you can keep the 'use_uncompressed_cache' setting always set to 1.
 
+## use_vortex_metadata_cache {#use_vortex_metadata_cache}
+
+<SettingsInfoBlock type="Bool" default_value="1" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "1"},{"label": "New setting to cache the footers of Vortex files."}]}]}/>
+
+If turned on, a read of a `Vortex` file by the `file` table function, the `File` table engine or an object storage takes the parsed footer of the file (its schema, statistics and layout) from a cache of the server, and puts it there after it reads the footer. The key is the path of the file and a version token, the ETag of an object or the modification time, inode and size of a local file not modified in the last seconds. For an object, the key also has the identity of the credentials of the read, because a hit sends no request with them, and the object is cached only if each request of the read checks its ETag (`s3_validate_etag_on_read`, `azure_validate_etag_on_read`). Credentials without a known identity, such as those of Azure, use the cache only after a request with them has authorized the read. Files in archives, files read through decompression and files smaller than 64 KiB are not cached. See the server settings `vortex_metadata_cache_size` and `vortex_metadata_cache_max_entries`.
+
+Possible values:
+
+- 0 - Disabled
+- 1 - Enabled
+
 ## use_with_fill_by_sorting_prefix {#use_with_fill_by_sorting_prefix}
 
 <SettingsInfoBlock type="Bool" default_value="1" />

@@ -6167,8 +6167,9 @@ Introduced in: v26.12.0
 
 Returns the time attribute of the current row of a stream: its event time.
 
-For a row of a table read with `STREAM ... WATERMARK FOR column AS expression` it is the value of that column.
-The value is not a column of a table, so the function cannot be used in `PREWHERE`.
+A row has a time attribute when its stream is read with `STREAM ... WATERMARK FOR column AS expression`.
+For a row of the table it is the value of that column.
+For a row that an operation over the stream returns, such as an aggregation, it is the time that the operation gives to its result.
     
 
 <Note>
@@ -6912,8 +6913,9 @@ Introduced in: v26.12.0
 
 Returns the end of the window of the current row of a stream. The end does not belong to the window.
 
-A stream has windows when it is read with `STREAM ... WATERMARK ... TUMBLE` or `STREAM ... WATERMARK ... HOP`.
-Only the rows that a window aggregation returns have a window. For other rows the function throws an exception.
+A stream has windows when it is read with a window clause, such as `STREAM ... WATERMARK ... TUMBLE`.
+A row has a window when an operation over the windows of the stream returns it, such as an aggregation.
+For a row without a window the function throws an exception.
     
 
 <Note>
@@ -6936,14 +6938,47 @@ Returns the end of the window of the current row, of the type of the `WATERMARK 
 
 **Examples**
 
+**The windows of a TUMBLE aggregation**
+
+```sql title=Query
+SET enable_streaming_queries = 1;
+
+CREATE TABLE events
+(
+    ts DateTime,
+    x UInt64
+)
+ENGINE = MergeTree
+ORDER BY ts
+SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1;
+
+INSERT INTO events VALUES
+    ('2025-01-01 00:00:10', 1),
+    ('2025-01-01 00:00:20', 2),
+    ('2025-01-01 00:01:30', 3),
+    ('2025-01-01 00:02:05', 4);
+
+SELECT windowStart(), windowEnd(), count(), sum(x)
+FROM events STREAM WATERMARK FOR ts AS ts TUMBLE INTERVAL 1 MINUTE
+LIMIT 2;
+```
+
+```response title=Response
+┌───────windowStart()─┬─────────windowEnd()─┬─count()─┬─sum(x)─┐
+│ 2025-01-01 00:00:00 │ 2025-01-01 00:01:00 │       2 │      3 │
+│ 2025-01-01 00:01:00 │ 2025-01-01 00:02:00 │       1 │      3 │
+└─────────────────────┴─────────────────────┴─────────┴────────┘
+```
+
 ## windowStart {#windowStart}
 
 Introduced in: v26.12.0
 
 Returns the start of the window of the current row of a stream. The start belongs to the window.
 
-A stream has windows when it is read with `STREAM ... WATERMARK ... TUMBLE` or `STREAM ... WATERMARK ... HOP`.
-Only the rows that a window aggregation returns have a window. For other rows the function throws an exception.
+A stream has windows when it is read with a window clause, such as `STREAM ... WATERMARK ... TUMBLE`.
+A row has a window when an operation over the windows of the stream returns it, such as an aggregation.
+For a row without a window the function throws an exception.
     
 
 <Note>
@@ -6965,6 +7000,38 @@ windowStart()
 Returns the start of the window of the current row, of the type of the `WATERMARK FOR` column. [`Date`](/reference/data-types/date) or [`Date32`](/reference/data-types/date32) or [`DateTime`](/reference/data-types/datetime) or [`DateTime64`](/reference/data-types/datetime64)
 
 **Examples**
+
+**The windows of a TUMBLE aggregation**
+
+```sql title=Query
+SET enable_streaming_queries = 1;
+
+CREATE TABLE events
+(
+    ts DateTime,
+    x UInt64
+)
+ENGINE = MergeTree
+ORDER BY ts
+SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1;
+
+INSERT INTO events VALUES
+    ('2025-01-01 00:00:10', 1),
+    ('2025-01-01 00:00:20', 2),
+    ('2025-01-01 00:01:30', 3),
+    ('2025-01-01 00:02:05', 4);
+
+SELECT windowStart(), windowEnd(), count(), sum(x)
+FROM events STREAM WATERMARK FOR ts AS ts TUMBLE INTERVAL 1 MINUTE
+LIMIT 2;
+```
+
+```response title=Response
+┌───────windowStart()─┬─────────windowEnd()─┬─count()─┬─sum(x)─┐
+│ 2025-01-01 00:00:00 │ 2025-01-01 00:01:00 │       2 │      3 │
+│ 2025-01-01 00:01:00 │ 2025-01-01 00:02:00 │       1 │      3 │
+└─────────────────────┴─────────────────────┴─────────┴────────┘
+```
 
 ## zookeeperSessionUptime {#zookeeperSessionUptime}
 
