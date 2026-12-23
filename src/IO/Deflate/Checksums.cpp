@@ -1,6 +1,7 @@
 #include <IO/Deflate/Checksums.h>
 
 #include <IO/Deflate/CPUFeatures.h>
+#include <IO/Deflate/ChecksumKernels.h>
 
 #include <base/crc32c.h>
 #include <base/defines.h>
@@ -10,7 +11,9 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <limits>
 #include <type_traits>
+#include <vector>
 
 #if CH_SIMD_ARM
 #    include <arm_neon.h>
@@ -134,69 +137,125 @@ constexpr auto CRC32_STRIDE_TABLES = []
     return tables;
 }();
 
-/// The size from which the four registers are faster than one, with the cost of joining them.
-constexpr size_t MIN_SIZE_FOR_STRIDES = 64;
+/** The size from which the four registers are used. Joining them is two steps of slicing-by-8, which is what one register
+  * takes for the first 16 bytes, and they are faster after that.
+  */
+constexpr size_t MIN_SIZE_FOR_STRIDES = 16;
+
+/// The register after eight bytes, which are already added to it.
+template <typename C>
+ALWAYS_INLINE UInt32 crc32Word(UInt64 value)
+{
+    const auto & tables = CRC32_SLICING_TABLES<C::POLYNOMIAL>;
+    return tables[7][value & 0xFF]
+        ^ tables[6][(value >> 8) & 0xFF]
+        ^ tables[5][(value >> 16) & 0xFF]
+        ^ tables[4][(value >> 24) & 0xFF]
+        ^ tables[3][(value >> 32) & 0xFF]
+        ^ tables[2][(value >> 40) & 0xFF]
+        ^ tables[1][(value >> 48) & 0xFF]
+        ^ tables[0][value >> 56];
+}
+
+/// The register after the 4, 2 and 1 bytes at `p`.
+template <typename C>
+ALWAYS_INLINE UInt32 crc32Step4(UInt32 crc, const UInt8 * p)
+{
+    const auto & tables = CRC32_SLICING_TABLES<C::POLYNOMIAL>;
+    const UInt32 value = unalignedLoadLittleEndian<UInt32>(p) ^ crc;
+    return tables[3][value & 0xFF] ^ tables[2][(value >> 8) & 0xFF] ^ tables[1][(value >> 16) & 0xFF] ^ tables[0][value >> 24];
+}
+
+template <typename C>
+ALWAYS_INLINE UInt32 crc32Step2(UInt32 crc, const UInt8 * p)
+{
+    const auto & tables = CRC32_SLICING_TABLES<C::POLYNOMIAL>;
+    const UInt32 value = unalignedLoadLittleEndian<UInt16>(p) ^ crc;
+    return (value >> 16) ^ tables[1][value & 0xFF] ^ tables[0][(value >> 8) & 0xFF];
+}
 
 /// Single bytes are loaded with `memcpy` everywhere: `UInt8` is `char8_t`, which may not alias the objects of the caller.
 template <typename C>
-[[maybe_unused]] UInt32 crc32Portable(UInt32 crc, const UInt8 * p, size_t size)
+ALWAYS_INLINE UInt32 crc32Step1(UInt32 crc, const UInt8 * p)
 {
     const auto & tables = CRC32_SLICING_TABLES<C::POLYNOMIAL>;
+    return (crc >> 8) ^ tables[0][(crc ^ static_cast<UInt32>(unalignedLoad<UInt8>(p))) & 0xFF];
+}
 
-    if (size >= MIN_SIZE_FOR_STRIDES)
+/** Slicing-by-8, with the bytes of the size that is not a multiple of 8 taken first, 4, 2 and 1 of them in one step each,
+  * so that a short input is a short chain of steps.
+  */
+template <typename C>
+ALWAYS_INLINE UInt32 crc32Slicing(UInt32 crc, const UInt8 * p, size_t size)
+{
+    if (size & 4)
     {
-        const auto & strides = CRC32_STRIDE_TABLES<C::POLYNOMIAL>;
-        const auto stride = [&](UInt32 s)
-        {
-            return strides[0][s & 0xFF] ^ strides[1][(s >> 8) & 0xFF] ^ strides[2][(s >> 16) & 0xFF] ^ strides[3][s >> 24];
-        };
-
-        /// Each register holds its next four bytes of the message, with the contributions of the earlier bytes.
-        UInt32 s0 = unalignedLoadLittleEndian<UInt32>(p) ^ crc;
-        UInt32 s1 = unalignedLoadLittleEndian<UInt32>(p + 4);
-        UInt32 s2 = unalignedLoadLittleEndian<UInt32>(p + 8);
-        UInt32 s3 = unalignedLoadLittleEndian<UInt32>(p + 12);
-        p += 16;
-        size -= 16;
-        for (; size >= 16; p += 16, size -= 16)
-        {
-            s0 = unalignedLoadLittleEndian<UInt32>(p) ^ stride(s0);
-            s1 = unalignedLoadLittleEndian<UInt32>(p + 4) ^ stride(s1);
-            s2 = unalignedLoadLittleEndian<UInt32>(p + 8) ^ stride(s2);
-            s3 = unalignedLoadLittleEndian<UInt32>(p + 12) ^ stride(s3);
-        }
-
-        /// What is left is the register of 16 bytes, which are the four registers, after a register of zero.
-        crc = 0;
-        for (const UInt64 word : {s0 | (static_cast<UInt64>(s1) << 32), s2 | (static_cast<UInt64>(s3) << 32)})
-        {
-            const UInt64 value = word ^ crc;
-            crc = tables[7][value & 0xFF]
-                ^ tables[6][(value >> 8) & 0xFF]
-                ^ tables[5][(value >> 16) & 0xFF]
-                ^ tables[4][(value >> 24) & 0xFF]
-                ^ tables[3][(value >> 32) & 0xFF]
-                ^ tables[2][(value >> 40) & 0xFF]
-                ^ tables[1][(value >> 48) & 0xFF]
-                ^ tables[0][value >> 56];
-        }
+        crc = crc32Step4<C>(crc, p);
+        p += 4;
     }
-
-    for (; size >= 8; p += 8, size -= 8)
+    if (size & 2)
     {
-        const UInt64 word = unalignedLoadLittleEndian<UInt64>(p) ^ crc;
-        crc = tables[7][word & 0xFF]
-            ^ tables[6][(word >> 8) & 0xFF]
-            ^ tables[5][(word >> 16) & 0xFF]
-            ^ tables[4][(word >> 24) & 0xFF]
-            ^ tables[3][(word >> 32) & 0xFF]
-            ^ tables[2][(word >> 40) & 0xFF]
-            ^ tables[1][(word >> 48) & 0xFF]
-            ^ tables[0][word >> 56];
+        crc = crc32Step2<C>(crc, p);
+        p += 2;
     }
-    for (; size; ++p, --size)
-        crc = (crc >> 8) ^ tables[0][(crc ^ static_cast<UInt32>(unalignedLoad<UInt8>(p))) & 0xFF];
+    if (size & 1)
+    {
+        crc = crc32Step1<C>(crc, p);
+        p += 1;
+    }
+    for (size_t words = size / 8; words; --words, p += 8)
+        crc = crc32Word<C>(unalignedLoadLittleEndian<UInt64>(p) ^ crc);
     return crc;
+}
+
+/// For the sizes from `MIN_SIZE_FOR_STRIDES`. It is not inlined, so that the code for short inputs stays small.
+template <typename C>
+NO_INLINE UInt32 crc32Strides(UInt32 crc, const UInt8 * p, size_t size)
+{
+    const auto & strides = CRC32_STRIDE_TABLES<C::POLYNOMIAL>;
+    const auto stride = [&](UInt32 s)
+    {
+        return strides[0][s & 0xFF] ^ strides[1][(s >> 8) & 0xFF] ^ strides[2][(s >> 16) & 0xFF] ^ strides[3][s >> 24];
+    };
+
+    /// Each register holds its next four bytes of the message, with the contributions of the earlier bytes.
+    UInt32 s0 = unalignedLoadLittleEndian<UInt32>(p) ^ crc;
+    UInt32 s1 = unalignedLoadLittleEndian<UInt32>(p + 4);
+    UInt32 s2 = unalignedLoadLittleEndian<UInt32>(p + 8);
+    UInt32 s3 = unalignedLoadLittleEndian<UInt32>(p + 12);
+    p += 16;
+    size -= 16;
+    const auto swath = [&](const UInt8 * q) ALWAYS_INLINE
+    {
+        s0 = unalignedLoadLittleEndian<UInt32>(q) ^ stride(s0);
+        s1 = unalignedLoadLittleEndian<UInt32>(q + 4) ^ stride(s1);
+        s2 = unalignedLoadLittleEndian<UInt32>(q + 8) ^ stride(s2);
+        s3 = unalignedLoadLittleEndian<UInt32>(q + 12) ^ stride(s3);
+    };
+    /// Four swaths in an iteration, as in Google's code: the loop itself is a part of the time.
+    for (; size >= 64; p += 64, size -= 64)
+    {
+        swath(p);
+        swath(p + 16);
+        swath(p + 32);
+        swath(p + 48);
+    }
+    for (; size >= 16; p += 16, size -= 16)
+        swath(p);
+
+    /// What is left is the register of 16 bytes, which are the four registers, after a register of zero.
+    crc = crc32Word<C>(s0 | (static_cast<UInt64>(s1) << 32));
+    crc = crc32Word<C>((s2 | (static_cast<UInt64>(s3) << 32)) ^ crc);
+    return crc32Slicing<C>(crc, p, size);
+}
+
+/// The table code. Takes and returns the register.
+template <typename C>
+[[maybe_unused]] ALWAYS_INLINE UInt32 crc32Portable(UInt32 crc, const UInt8 * p, size_t size)
+{
+    if (size >= MIN_SIZE_FOR_STRIDES)
+        return crc32Strides<C>(crc, p, size);
+    return crc32Slicing<C>(crc, p, size);
 }
 
 
@@ -1439,17 +1498,24 @@ ALWAYS_INLINE UInt32 crc32WithoutFolding(UInt32 crc, const UInt8 * p, size_t siz
 template <typename C>
 constexpr size_t MIN_SIZE_FOR_FOLDING = std::is_same_v<C, CRC32C> ? 192 : 16;
 
-/// Takes and returns the checksum, not the register.
+/** Whether the CPU has the wider folding. As `has_eor3` on AArch64, it is checked once, at the start of the program,
+  * so that the code for short inputs, which is inlined, does not keep its arguments over a call: a checksum that is
+  * calculated before that (in the initialization of another translation unit) is calculated with the narrower folding
+  * or the tables.
+  */
+const bool has_folding_512 = CPUFeatures::instance().vpclmulqdq && CPUFeatures::instance().avx512;
+const bool has_folding_256 = CPUFeatures::instance().vpclmulqdq && CPUFeatures::instance().avx2;
+
+/// Takes and returns the checksum, not the register. The wider folding is marked as unlikely only for the layout:
+/// it takes much longer than a taken branch, and the code without it, for the CPUs without it, is then a straight line.
 template <typename C>
 ALWAYS_INLINE UInt32 crc32Impl(UInt32 crc, const UInt8 * p, size_t size)
 {
     if (size < MIN_SIZE_FOR_FOLDING<C>)
         return ~crc32WithoutFolding<C>(~crc, p, size);
-
-    const CPUFeatures & features = CPUFeatures::instance();
-    if (features.vpclmulqdq && features.avx512)
+    if (has_folding_512) [[unlikely]]
         return ~CRC32Tier512::crc32Folding<C>(~crc, p, size);
-    if (features.vpclmulqdq && features.avx2)
+    if (has_folding_256) [[unlikely]]
         return ~CRC32Tier256::crc32Folding<C>(~crc, p, size);
 #if defined(__PCLMUL__) && defined(__SSE4_1__)
     return ~CRC32Tier128::crc32Folding<C>(~crc, p, size);
@@ -2278,6 +2344,76 @@ UInt32 adler32Combine(UInt32 adler1, UInt32 adler2, UInt64 len2)
     if (s2 >= ADLER32_BASE)
         s2 -= ADLER32_BASE;
     return s1 | (s2 << 16);
+}
+
+
+namespace Testing
+{
+
+namespace
+{
+
+/// The kernels to the interface of `crc32`: all of them take the register, and some return it.
+template <UInt32 (*KERNEL)(UInt32, const UInt8 *, size_t)>
+UInt32 withRegister(UInt32 crc, const void * data, size_t size)
+{
+    return ~KERNEL(~crc, static_cast<const UInt8 *>(data), size);
+}
+
+template <UInt32 (*KERNEL)(UInt32, const UInt8 *, size_t)>
+[[maybe_unused]] UInt32 toChecksum(UInt32 crc, const void * data, size_t size)
+{
+    return KERNEL(~crc, static_cast<const UInt8 *>(data), size);
+}
+
+template <typename C>
+void addKernels(std::vector<CRCKernel> & kernels)
+{
+    constexpr bool castagnoli = std::is_same_v<C, CRC32C>;
+    constexpr size_t any = std::numeric_limits<size_t>::max();
+    kernels.push_back({"tables", castagnoli, 0, any, withRegister<crc32Portable<C>>});
+
+#if defined(__aarch64__) && defined(__ARM_FEATURE_CRC32)
+    kernels.push_back({"CRC32 instructions", castagnoli, 0, any, withRegister<crc32Serial<C>>});
+#endif
+
+#if defined(__aarch64__) && defined(__ARM_FEATURE_CRC32) && defined(__ARM_FEATURE_AES) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+    kernels.push_back({"short", castagnoli, MIN_SIZE_FOR_VECTORS, MIN_SIZE_FOR_DIRECT - 1, toChecksum<crc32Short<C>>});
+    kernels.push_back({"direct", castagnoli, MIN_SIZE_FOR_DIRECT, MAX_SIZE_FOR_DIRECT, toChecksum<crc32Direct<C>>});
+    kernels.push_back({"long", castagnoli, MIN_SIZE_FOR_BLOCKS, any, [](UInt32 crc, const void * data, size_t size)
+        { return crc32Long<C>(~crc, static_cast<const UInt8 *>(data), size, false); }});
+    if (has_eor3)
+    {
+        kernels.push_back({"direct with EOR3", castagnoli, MIN_SIZE_FOR_DIRECT, MAX_SIZE_FOR_DIRECT_WITH_EOR3,
+            toChecksum<crc32DirectWithEOR3<C>>});
+        kernels.push_back({"long with EOR3", castagnoli, MIN_SIZE_FOR_BLOCKS, any, [](UInt32 crc, const void * data, size_t size)
+            { return crc32Long<C>(~crc, static_cast<const UInt8 *>(data), size, true); }});
+    }
+#elif defined(__x86_64__)
+#    if defined(__SSE4_2__)
+    if constexpr (castagnoli)
+        kernels.push_back({"SSE 4.2", castagnoli, 0, any, withRegister<crc32cSerial>});
+#    endif
+#    if defined(__PCLMUL__) && defined(__SSE4_1__)
+    kernels.push_back({"folding 128", castagnoli, 16, any, withRegister<CRC32Tier128::crc32Folding<C>>});
+#    endif
+    if (has_folding_256)
+        kernels.push_back({"folding 256", castagnoli, 16, any, withRegister<CRC32Tier256::crc32Folding<C>>});
+    if (has_folding_512)
+        kernels.push_back({"folding 512", castagnoli, 16, any, withRegister<CRC32Tier512::crc32Folding<C>>});
+#endif
+}
+
+}
+
+std::vector<CRCKernel> crcKernels()
+{
+    std::vector<CRCKernel> kernels;
+    addKernels<CRC32IEEE>(kernels);
+    addKernels<CRC32C>(kernels);
+    return kernels;
+}
+
 }
 
 }

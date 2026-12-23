@@ -1,9 +1,11 @@
+#include <IO/Deflate/ChecksumKernels.h>
 #include <IO/Deflate/Checksums.h>
 
 #include <base/crc32c.h>
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <random>
 #include <string_view>
@@ -50,6 +52,20 @@ UInt32 referenceRegister(UInt32 reg, const UInt8 * data, size_t size)
 UInt32 referenceExtend(UInt32 crc, const UInt8 * data, size_t size)
 {
     return ~referenceRegister(~crc, data, size);
+}
+
+/// CRC-32 or CRC32C bit by bit.
+UInt32 bitwiseReference(bool castagnoli, UInt32 crc, const UInt8 * data, size_t size)
+{
+    const UInt32 polynomial = castagnoli ? 0x82F63B78 : 0xEDB88320;
+    UInt32 reg = ~crc;
+    for (size_t i = 0; i < size; ++i)
+    {
+        reg ^= data[i];
+        for (size_t bit = 0; bit < 8; ++bit)
+            reg = (reg >> 1) ^ ((reg & 1) ? polynomial : 0);
+    }
+    return ~reg;
 }
 
 UInt32 crc32cOfString(std::string_view s)
@@ -111,6 +127,37 @@ TEST(CRC32C, MatchesReference)
         check(size, rng() % 64);
     for (size_t offset = 0; offset < 64; ++offset)
         check(1 << 20, offset);
+}
+
+/// Every kernel of both polynomials directly: the public functions do not reach some of them on a given machine.
+TEST(CRC32C, AllKernels)
+{
+    const std::vector<UInt8> data = randomBytes(4097 + 8, 6);
+    std::mt19937_64 rng(7);
+
+    std::vector<size_t> sizes;
+    for (size_t size = 0; size <= 320; ++size)
+        sizes.push_back(size);
+    for (size_t size : {1919, 1920, 2975, 2976, 4095, 4096, 4097})
+        sizes.push_back(size);
+
+    const auto kernels = DB::Deflate::Testing::crcKernels();
+    for (const bool castagnoli : {false, true})
+        ASSERT_TRUE(std::ranges::any_of(kernels, [&](const auto & kernel) { return kernel.castagnoli == castagnoli; }));
+
+    for (const auto & kernel : kernels)
+        for (const size_t size : sizes)
+        {
+            if (size < kernel.min_size || size > kernel.max_size)
+                continue;
+            for (const size_t offset : {0, 1, 3, 7})
+            {
+                const UInt32 crc = static_cast<UInt32>(rng());
+                const UInt8 * p = data.data() + offset;
+                ASSERT_EQ(kernel.function(crc, p, size), bitwiseReference(kernel.castagnoli, crc, p, size))
+                    << kernel.name << (kernel.castagnoli ? ", CRC32C" : ", CRC-32") << ", size " << size << ", offset " << offset;
+            }
+        }
 }
 
 TEST(CRC32C, Continuation)
