@@ -6,6 +6,7 @@
 #include <Storages/Kafka/Clients/Protocol/Messages/APIVersions.h>
 #include <Storages/Kafka/Clients/Protocol/RequestHeader.h>
 
+#include <atomic>
 #include <memory>
 #include <mutex>
 
@@ -18,7 +19,7 @@ class Session;
 /// Each group has one coordinator among the servers. The members and their assignment are only in its memory: when it dies, another
 /// server takes over and the members join again. Committed offsets are in Keeper, under the path of the table:
 ///
-///     kafka_groups/servers/<broker id>                          ephemeral, who is there
+///     kafka_groups/servers/<broker id>                          ephemeral, who is there, with the UUID of the server
 ///     kafka_groups/groups/<group>                               since when it has no members; each takeover changes its version
 ///     kafka_groups/groups/<group>/owner                         ephemeral, the broker id of the coordinator
 ///     kafka_groups/groups/<group>/offsets/<topic>:<partition>   the offset, the leader epoch and the metadata of the client
@@ -30,7 +31,7 @@ class KafkaGroups
 public:
     static const VectorWithMemoryTracking<Kafka::Protocol::APIVersionRange> & supportedAPIs();
 
-    /// There is a listener for each address of the server, but clients only know the server, so listeners with the same endpoint
+    /// There is a listener for each address of the server, and endpoints can give clients different addresses of the same servers. They
     /// share the groups. When the last one is gone, other servers can take over at once.
     struct Listener
     {
@@ -42,15 +43,17 @@ public:
     KafkaGroups(ContextPtr global_context_, const KafkaEndpoint & endpoint_);
     ~KafkaGroups();
 
-    /// Writes the body of the response. Members wait here for each other. `self` is the address that the client has connected to.
+    /// Writes the body of the response. Members wait here for each other. The endpoint has the topics and
+    /// the addresses for this client.
     void handle(
-        Session & session, const KafkaBrokerAddress & self, const Kafka::Protocol::RequestHeader & header,
+        Session & session, const KafkaEndpoint & endpoint, const Kafka::Protocol::RequestHeader & header,
         Kafka::Protocol::Reader & reader, Kafka::Protocol::Writer & writer);
 
 private:
     struct Member;
     struct Group;
     struct Access;
+    struct Call;
     using GroupPtr = std::shared_ptr<Group>;
 
     void stop();
@@ -69,14 +72,17 @@ private:
     void maintain(Group & group, const KafkaKeeper & keeper) const;
 
     template <typename Request>
-    Int16 process(const Request & request, const Kafka::Protocol::RequestHeader & header, typename Request::Response & response);
-    Int16 findCoordinator(const String & name, const KafkaBrokerAddress & self, KafkaBrokerAddress & result) const;
+    Int16 process(const Request & request, const Call & call, typename Request::Response & response);
+    Int16 findCoordinator(const String & name, const KafkaEndpoint & endpoint, KafkaBrokerAddress & result) const;
     void listGroups(Int16 version, Kafka::Protocol::Writer & writer);
     void describeGroup(const String & name, Int16 version, Kafka::Protocol::Writer & writer);
     Int16 deleteGroup(const String & name);
 
     const ContextPtr global_context;
-    const KafkaEndpoint endpoint;
+    /// Only what is the same in all of its endpoints is used, and that is the table, the broker id and the expiration.
+    const KafkaEndpoint own;
+    /// The Keeper session in which this server is registered. Without that it cannot be a coordinator.
+    std::atomic<Int64> registered = 0;
 
     std::mutex mutex;
     /// Each one has its own mutex, which is taken after this one or without it.

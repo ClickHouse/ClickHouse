@@ -26,7 +26,8 @@ struct KafkaBroker
     UInt16 port;
     KafkaLog & log;
     KafkaWriter & writer;
-    KafkaGroups & groups;
+    /// Only if the clients know all servers.
+    KafkaGroups * groups;
     KafkaMemory & memory;
     /// Until the response is sent.
     std::optional<KafkaMemory::Lease> response_memory = {};

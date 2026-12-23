@@ -84,10 +84,11 @@ Then add an endpoint to the configuration of every server. Only `broker_id` diff
 | `database`, `table` | The table | Required |
 | `topics` | Comma-separated names of the topics | Required |
 | `partitions` | Number of partitions of every topic, from 1 to 1024 | Required |
-| `broker_id` | Identifies this server in `brokers` | `1` |
-| `brokers` | Addresses of all servers, as clients reach them. Without it, clients only know the server that they are connected to, and cannot move to another one | Empty |
+| `broker_id` | Identifies this server in `brokers`. It must be different on every server | `1` |
+| `brokers` | Addresses of all servers, as clients reach them. Without it, clients only know the server that they are connected to, cannot move to another one, and cannot use [consumer groups](#consumer-groups) | Empty |
 | `max_connections` | Further connections are refused | `1024` |
 | `producer_expiration_seconds` | How long the state of an idle producer is kept in ClickHouse Keeper | `604800` (7 days) |
+| `offset_expiration_seconds` | How long the committed offsets of a consumer group are kept after its last member has left | `604800` (7 days) |
 
 ## Guarantees {#guarantees}
 
@@ -97,6 +98,18 @@ Then add an endpoint to the configuration of every server. Only `broker_id` diff
 - `acks=1` means that one replica has the records. `acks=all` means that the majority of replicas have them. With two replicas that is both of them, so use at least three if writes have to continue without one.
 - As for every table, a confirmed record can still be in the page cache of the operating system. A server that loses power can lose it, unless the table has `fsync_after_insert = 1`. With `acks=all` this takes a power loss of a majority of the replicas at the same time.
 - A batch of an idempotent producer (`enable.idempotence=true`) is stored once, also if the producer repeats it on another server. This covers the last five batches of a producer in each partition, until its state expires.
+
+## Share the work in consumer groups {#consumer-groups}
+
+Consumers with the same `group.id` share the partitions of the topics that they subscribe to, and their committed offsets are stored in ClickHouse Keeper. Set `brokers` on every server, also if there is only one.
+
+- One server is the coordinator of a group. The groups are spread over all servers, and clients find the right one themselves.
+- A commit is confirmed when a majority of the Keeper servers has it. A coordinator that was replaced by another one, for example because it had lost its connection, cannot store offsets anymore.
+- A group gets every record at least once. If a consumer or a coordinator fails between processing records and committing their offsets, the group gets these records again.
+- If a server stops normally, other servers take over its groups at once. If it dies, they wait until its [Keeper session](#session-timeout) expires. In both cases the members of these groups join again and continue after the committed offsets. The other groups do not notice it. When the server is back, its groups return to it gradually.
+- Without a connection to ClickHouse Keeper, consumers can continue to read, but not commit.
+
+Each commit is a transaction in ClickHouse Keeper, so commit after batches of records and not after every single one.
 
 ## Write small batches fast {#small-batches}
 
@@ -172,7 +185,8 @@ Do not drop the current day or use `TRUNCATE` for retention. They also remove th
 ## Limitations {#limitations}
 
 - There is no authentication and no encryption. Every client that reaches the port acts as `default_session_user`. Only expose the port to a trusted network.
-- Consumer groups and committed offsets are not supported. Consumers have to assign partitions and keep their offsets themselves.
+- Consumer groups only have the classic protocol. Consumers with `group.protocol=consumer` cannot join a group. The default of the clients is `classic`.
+- Offsets are not consecutive, so the consumer lag that clients and Kafka tools compute from them is too high.
 - Compressed batches, transactions and topic administration are not supported. Set `compression.type=none` for producers.
 - A batch can have at most 1 MiB and a request 8 MiB.
 - Offsets cannot be looked up by timestamp.

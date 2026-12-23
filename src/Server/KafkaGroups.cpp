@@ -2,6 +2,7 @@
 #include <Server/KafkaGroups.h>
 
 #include <Core/BackgroundSchedulePool.h>
+#include <Core/ServerUUID.h>
 #include <Core/UUID.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
@@ -33,6 +34,7 @@ namespace BrokerError = Kafka::BrokerError;
 namespace ErrorCodes
 {
     extern const int ACCESS_DENIED;
+    extern const int INVALID_CONFIG_PARAMETER;
 }
 
 namespace
@@ -209,6 +211,12 @@ struct KafkaGroups::Group
     }
 };
 
+struct KafkaGroups::Call
+{
+    const KafkaEndpoint & endpoint;
+    const RequestHeader & header;
+};
+
 struct KafkaGroups::Access
 {
     GroupPtr group;
@@ -270,7 +278,8 @@ std::shared_ptr<KafkaGroups::Listener> KafkaGroups::listen(ContextPtr global_con
     std::lock_guard lock(listeners_mutex);
     std::erase_if(listeners, [](const auto & item) { return item.expired(); });
     for (const auto & item : listeners)
-        if (auto listener = item.lock(); listener && listener->groups->endpoint == endpoint)
+        if (auto listener = item.lock(); listener && listener->groups->own.table == endpoint.table
+            && listener->groups->own.broker_id == endpoint.broker_id)
             return listener;
     auto listener = std::make_shared<Listener>(std::make_shared<KafkaGroups>(global_context, endpoint));
     listeners.push_back(listener);
@@ -279,9 +288,9 @@ std::shared_ptr<KafkaGroups::Listener> KafkaGroups::listen(ContextPtr global_con
 
 KafkaGroups::KafkaGroups(ContextPtr global_context_, const KafkaEndpoint & endpoint_)
     : global_context(std::move(global_context_))
-    , endpoint(endpoint_)
+    , own(endpoint_)
 {
-    maintenance = global_context->getSchedulePool()->createTask(endpoint.table, "KafkaGroups::maintain", [this]
+    maintenance = global_context->getSchedulePool()->createTask(own.table, "KafkaGroups::maintain", [this]
     {
         try
         {
@@ -314,7 +323,7 @@ void KafkaGroups::stop()
     {
         auto component_guard = Coordination::setCurrentComponent("KafkaGroups::stop");
         const auto keeper = getKeeper();
-        keeper.client->tryRemove(join(keeper.table_path, "kafka_groups/servers", toString(endpoint.broker_id)));
+        keeper.client->tryRemove(join(keeper.table_path, "kafka_groups/servers", toString(own.broker_id)));
         for (const auto & [_, group] : stopping)
         {
             std::lock_guard lock(group->mutex);
@@ -331,7 +340,7 @@ void KafkaGroups::stop()
 
 KafkaKeeper KafkaGroups::getKeeper() const
 {
-    return getKafkaKeeper(global_context, endpoint);
+    return getKafkaKeeper(global_context, own);
 }
 
 Int32 KafkaGroups::choose(const Strings & servers, const String & name) const
@@ -374,10 +383,13 @@ Int16 KafkaGroups::claim(Group & group, const KafkaKeeper & keeper, bool create)
     if (group.session == session)
         return BrokerError::NONE;
 
+    /// The members stay, usually this server gets the group back.
+    if (registered != session)
+        return BrokerError::NOT_COORDINATOR;
     const auto path = groupPath(keeper, group.name);
     const auto owner = join(path, "owner");
     const auto offsets = join(path, "offsets");
-    const auto self = toString(endpoint.broker_id);
+    const auto self = toString(own.broker_id);
     /// This Keeper can be behind. If the group or its offsets seemed to be missing, consumers would lose their position.
     client.sync(join(keeper.table_path, "kafka_groups"));
 
@@ -388,8 +400,8 @@ Int16 KafkaGroups::claim(Group & group, const KafkaKeeper & keeper, bool create)
     Coordination::Stat stat;
     Coordination::Stat owner_stat;
     const bool has_owner = client.tryGet(owner, owner_data, &owner_stat);
-    /// With the same session it belongs to a listener with another configuration, which is about to stop.
-    if ((has_owner && (owner_data != self || owner_stat.ephemeralOwner == session)) || (!has_owner && choose(servers, group.name) != endpoint.broker_id))
+    /// With the same session it belongs to a previous instance in this process, which is about to stop.
+    if ((has_owner && (owner_data != self || owner_stat.ephemeralOwner == session)) || (!has_owner && choose(servers, group.name) != own.broker_id))
     {
         group.reset();
         return BrokerError::NOT_COORDINATOR;
@@ -495,7 +507,7 @@ void KafkaGroups::advance(Group & group, const KafkaKeeper & keeper) const
 }
 
 template <>
-Int16 KafkaGroups::process(const JoinGroupRequest & request, const RequestHeader & header, JoinGroupResponse & response)
+Int16 KafkaGroups::process(const JoinGroupRequest & request, const Call & call, JoinGroupResponse & response)
 {
     response.member_id = request.member_id;
     const milliseconds session_timeout(request.session_timeout_ms);
@@ -516,10 +528,10 @@ Int16 KafkaGroups::process(const JoinGroupRequest & request, const RequestHeader
     const bool is_new = id.empty();
     if (is_new)
     {
-        id = fmt::format("{}-{}", header.client_id.value_or(""), toString(UUIDHelpers::generateV4()));
+        id = fmt::format("{}-{}", call.header.client_id.value_or(""), toString(UUIDHelpers::generateV4()));
         response.member_id = id;
         /// If the answer to the first request got lost, a member would remain that nobody knows.
-        if (!request.group_instance_id && header.api_version >= 4)
+        if (!request.group_instance_id && call.header.api_version >= 4)
             return BrokerError::MEMBER_ID_REQUIRED;
     }
     else
@@ -552,7 +564,7 @@ Int16 KafkaGroups::process(const JoinGroupRequest & request, const RequestHeader
     }
     auto & member = group.members[id];
     member.instance_id = request.group_instance_id;
-    member.client_id = header.client_id.value_or("");
+    member.client_id = call.header.client_id.value_or("");
     member.session_timeout = session_timeout;
     member.rebalance_timeout = milliseconds(std::max(request.rebalance_timeout_ms, 0));
     member.protocols = request.protocols;
@@ -580,7 +592,7 @@ Int16 KafkaGroups::process(const JoinGroupRequest & request, const RequestHeader
 }
 
 template <>
-Int16 KafkaGroups::process(const SyncGroupRequest & request, const RequestHeader &, SyncGroupResponse & response)
+Int16 KafkaGroups::process(const SyncGroupRequest & request, const Call &, SyncGroupResponse & response)
 {
     auto access = acquire(request.group_id, /*create=*/false);
     if (access.error)
@@ -605,7 +617,7 @@ Int16 KafkaGroups::process(const SyncGroupRequest & request, const RequestHeader
 }
 
 template <>
-Int16 KafkaGroups::process(const HeartbeatRequest & request, const RequestHeader &, HeartbeatResponse &)
+Int16 KafkaGroups::process(const HeartbeatRequest & request, const Call &, HeartbeatResponse &)
 {
     auto access = acquire(request.group_id, /*create=*/false);
     if (access.error)
@@ -616,7 +628,7 @@ Int16 KafkaGroups::process(const HeartbeatRequest & request, const RequestHeader
 }
 
 template <>
-Int16 KafkaGroups::process(const LeaveGroupRequest & request, const RequestHeader & header, LeaveGroupResponse & response)
+Int16 KafkaGroups::process(const LeaveGroupRequest & request, const Call & call, LeaveGroupResponse & response)
 {
     const auto leave = [&]
     {
@@ -636,14 +648,14 @@ Int16 KafkaGroups::process(const LeaveGroupRequest & request, const RequestHeade
         return BrokerError::NONE;
     };
     const auto error = leave();
-    if (header.api_version < 3 || (error != BrokerError::NONE && error != BrokerError::UNKNOWN_MEMBER_ID))
+    if (call.header.api_version < 3 || (error != BrokerError::NONE && error != BrokerError::UNKNOWN_MEMBER_ID))
         return error;
     response.members.push_back({request.member_id, request.group_instance_id, error});
     return BrokerError::NONE;
 }
 
 template <>
-Int16 KafkaGroups::process(const OffsetCommitRequest & request, const RequestHeader &, OffsetCommitResponse & response)
+Int16 KafkaGroups::process(const OffsetCommitRequest & request, const Call & call, OffsetCommitResponse & response)
 {
     auto access = acquire(request.group_id, /*create=*/request.generation_id_or_member_epoch < 0);
     if (access.error)
@@ -672,7 +684,7 @@ Int16 KafkaGroups::process(const OffsetCommitRequest & request, const RequestHea
             const auto & partition = topic.partitions[p];
             auto & error = response.topics[t].partitions[p].error_code;
             const auto metadata = partition.committed_metadata.value_or("");
-            if (!std::ranges::contains(endpoint.topics, topic.name) || partition.partition_index < 0 || partition.partition_index >= endpoint.partitions)
+            if (!std::ranges::contains(call.endpoint.topics, topic.name) || partition.partition_index < 0 || partition.partition_index >= call.endpoint.partitions)
                 error = BrokerError::UNKNOWN_TOPIC_OR_PARTITION;
             else if (metadata.size() > max_metadata_bytes)
                 error = BrokerError::OFFSET_METADATA_TOO_LARGE;
@@ -705,7 +717,7 @@ Int16 KafkaGroups::process(const OffsetCommitRequest & request, const RequestHea
 }
 
 template <>
-Int16 KafkaGroups::process(const OffsetFetchRequest & request, const RequestHeader &, OffsetFetchResponse & response)
+Int16 KafkaGroups::process(const OffsetFetchRequest & request, const Call & call, OffsetFetchResponse & response)
 {
     /// These versions have exactly one group.
     const auto & requested = request.groups.at(0);
@@ -716,10 +728,10 @@ Int16 KafkaGroups::process(const OffsetFetchRequest & request, const RequestHead
 
     if (!requested.topics && !access.error)
     {
-        for (const auto & topic : endpoint.topics)
+        for (const auto & topic : call.endpoint.topics)
         {
             OffsetFetchTopicResponse item{topic, {}};
-            for (Int32 partition = 0; partition < endpoint.partitions; ++partition)
+            for (Int32 partition = 0; partition < call.endpoint.partitions; ++partition)
                 if (access.group->offset_nodes.contains(offsetNode(topic, partition)))
                     item.partitions.push_back({partition, -1, -1, "", BrokerError::NONE});
             if (!item.partitions.empty())
@@ -752,7 +764,7 @@ Int16 KafkaGroups::process(const OffsetFetchRequest & request, const RequestHead
     return BrokerError::NONE;
 }
 
-Int16 KafkaGroups::findCoordinator(const String & name, const KafkaBrokerAddress & self, KafkaBrokerAddress & result) const
+Int16 KafkaGroups::findCoordinator(const String & name, const KafkaEndpoint & endpoint, KafkaBrokerAddress & result) const
 {
     if (name.empty() || name.size() > max_group_name)
         return BrokerError::INVALID_GROUP_ID;
@@ -767,13 +779,10 @@ Int16 KafkaGroups::findCoordinator(const String & name, const KafkaBrokerAddress
         keeper.client->tryGetChildren(join(keeper.table_path, "kafka_groups/servers"), servers);
         id = choose(servers, name);
     }
-    if (id == self.id)
-        result = self;
     const auto it = std::ranges::find(endpoint.brokers, id, &KafkaBrokerAddress::id);
-    if (it != endpoint.brokers.end())
-        result = *it;
-    else if (id != self.id)
+    if (it == endpoint.brokers.end())
         return BrokerError::COORDINATOR_NOT_AVAILABLE;
+    result = *it;
     return BrokerError::NONE;
 }
 
@@ -845,7 +854,7 @@ Int16 KafkaGroups::deleteGroup(const String & name)
     return BrokerError::NONE;
 }
 
-void KafkaGroups::handle(Session & session, const KafkaBrokerAddress & self, const RequestHeader & header, Reader & reader, Writer & writer)
+void KafkaGroups::handle(Session & session, const KafkaEndpoint & endpoint, const RequestHeader & header, Reader & reader, Writer & writer)
 {
     auto component_guard = Coordination::setCurrentComponent("KafkaGroups::handle");
     const auto version = header.api_version;
@@ -860,7 +869,7 @@ void KafkaGroups::handle(Session & session, const KafkaBrokerAddress & self, con
         return guarded([&]
         {
             check_access();
-            return process(request, header, response);
+            return process(request, Call{endpoint, header}, response);
         });
     };
     const auto simple = [&]<typename Request>(std::type_identity<Request>)
@@ -936,7 +945,7 @@ void KafkaGroups::handle(Session & session, const KafkaBrokerAddress & self, con
             {
                 check_access();
                 /// There are no transactions.
-                return request.key_type == coordinator_type_group ? findCoordinator(request.coordinator_keys.at(0), self, address)
+                return request.key_type == coordinator_type_group ? findCoordinator(request.coordinator_keys.at(0), endpoint, address)
                                                                   : BrokerError::COORDINATOR_NOT_AVAILABLE;
             });
             coordinator.node_id = address.id;
@@ -981,20 +990,25 @@ void KafkaGroups::maintain()
     const auto keeper = getKeeper();
     auto & client = *keeper.client;
     const auto root = join(keeper.table_path, "kafka_groups");
-    const auto self = join(root, "servers", toString(endpoint.broker_id));
+    const auto self = join(root, "servers", toString(own.broker_id));
     Coordination::Stat stat;
     String data;
     const bool is_registered = client.tryGet(self, data, &stat);
     if (!is_registered || stat.ephemeralOwner != client.getClientID())
     {
-        /// It can be from an earlier session of this server.
+        registered = 0;
+        const auto uuid = toString(ServerUUID::get());
+        if (is_registered && data != uuid)
+            throw Exception(ErrorCodes::INVALID_CONFIG_PARAMETER, "Another server has the Kafka broker_id {} too, there are no consumer groups here", own.broker_id);
+        /// From an earlier session.
         if (is_registered)
-            client.tryRemove(self);
+            client.tryRemove(self, stat.version);
         /// Not the ancestors: the table can be being dropped.
         for (const auto & path : {root, join(root, "servers"), join(root, "groups")})
             client.createIfNotExists(path, "");
-        client.tryCreate(self, "", zkutil::CreateMode::Ephemeral);
+        client.create(self, uuid, zkutil::CreateMode::Ephemeral);
     }
+    registered = client.getClientID();
 
     const auto servers = client.getChildren(join(root, "servers"));
     Strings names;
@@ -1008,14 +1022,14 @@ void KafkaGroups::maintain()
     std::erase_if(names, [&](auto & name)
     {
         name = unescapeForFileName(name);
-        return choose(servers, name) != endpoint.broker_id || known.contains(name);
+        return choose(servers, name) != own.broker_id || known.contains(name);
     });
     std::vector<String> owners;
     for (const auto & name : names)
         owners.push_back(join(groupPath(keeper, name), "owner"));
     auto found = client.tryGet(owners);
     for (size_t i = 0; i < names.size(); ++i)
-        if (found[i].error == Coordination::Error::ZNONODE || found[i].data == toString(endpoint.broker_id))
+        if (found[i].error == Coordination::Error::ZNONODE || found[i].data == toString(own.broker_id))
             if (auto access = acquire(names[i], /*create=*/false); access.group)
                 known.emplace(names[i], access.group);
 
@@ -1028,7 +1042,7 @@ void KafkaGroups::maintain()
         advance(*group, keeper);
         maintain(*group, keeper);
         /// A better server has come back.
-        if (group->session && !group->moving && to_move && choose(servers, name) != endpoint.broker_id)
+        if (group->session && !group->moving && to_move && choose(servers, name) != own.broker_id)
         {
             --to_move;
             if (group->members.empty())
@@ -1075,7 +1089,7 @@ void KafkaGroups::maintain(Group & group, const KafkaKeeper & keeper) const
         group.version = stat.version;
     }
 
-    const auto expiration = endpoint.offset_expiration.count();
+    const auto expiration = own.offset_expiration.count();
     if (!empty_since || now - std::max(empty_since, group.last_commit) <= expiration)
         return;
     /// Consumers that choose their partitions themselves commit without being members.

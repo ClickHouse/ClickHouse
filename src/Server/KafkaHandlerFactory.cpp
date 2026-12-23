@@ -53,7 +53,7 @@ public:
         const KafkaEndpoint & endpoint_,
         KafkaLog & log_,
         KafkaWriter & writer_,
-        KafkaGroups & groups_,
+        KafkaGroups * groups_,
         KafkaMemory & requests_,
         KafkaMemory & responses_)
         : TCPServerConnection(socket_)
@@ -177,7 +177,7 @@ private:
     const KafkaEndpoint & endpoint;
     KafkaLog & log;
     KafkaWriter & writer;
-    KafkaGroups & groups;
+    KafkaGroups * groups;
     KafkaMemory & requests;
     KafkaMemory & responses;
 };
@@ -191,8 +191,8 @@ public:
         , endpoint(std::move(endpoint_))
         , log(server.context(), endpoint)
         , writer(server.context(), log, endpoint)
-        , listener(KafkaGroups::listen(server.context(), endpoint))
-        , groups(listener->groups)
+        , listener(endpoint.brokers.empty() ? nullptr : KafkaGroups::listen(server.context(), endpoint))
+        , groups(listener ? listener->groups : nullptr)
     {
     }
 
@@ -204,7 +204,7 @@ public:
             LOG_WARNING(getLogger("KafkaHandler"), "Refusing connection from {}: there are already {}", socket.peerAddress().toString(), max_connections);
             return nullptr;
         }
-        return new KafkaHandler(socket, tcp, server, endpoint, log, writer, *groups, requests, responses);
+        return new KafkaHandler(socket, tcp, server, endpoint, log, writer, groups.get(), requests, responses);
     }
 
     void onServerStop() override

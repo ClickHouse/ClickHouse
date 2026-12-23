@@ -1,4 +1,5 @@
 """Contract tests of consumer groups, with the protocol by hand. What a consumer does with its assignment is not the business of the broker."""
+import re
 import signal
 import struct
 import threading
@@ -354,6 +355,49 @@ def listeners_share_the_groups(c):
     time.sleep(3)
     assert leader.commit({0: 1}) == follower.commit({0: 1}) == {0: REBALANCE}
     assert leader.leave() == 0 and follower.heartbeat() == REBALANCE
+
+
+def supported(host, port):
+    a = Answer(Client(host, port).request(18, 0, b""))
+    a.number("h")
+    return {key: (low, high) for key, low, high in a.list(lambda: (a.number("h"), a.number("h"), a.number("h")))}
+
+
+@test()
+def endpoints_share_the_groups(c):
+    """For example for clients inside and outside of a network. Without `brokers`, clients could not find the coordinator."""
+    for r in c.replicas:
+        config = r.config.read_text()
+        block = config[config.index("<kafka>"):config.index("</kafka>") + 8]
+        outside = block.replace("kafka>", "outside>").replace("19092", "19093")
+        alone = re.sub("<brokers>.*?</brokers>|<broker_id>.*?</broker_id>", "", block).replace("kafka>", "alone>").replace("19092", "19094")
+        r.stop()
+        r.config.write_text(config.replace("</protocols>", outside + alone + "</protocols>"))
+        r.start()
+    broker = owner(c, "g")
+    a = Answer(Client(c.a.host, 19093).request(10, 1, text("g") + b"\0"))
+    a.number("i"), a.number("h"), a.text(), a.number("i")
+    assert (a.text(), a.number("i")) == (broker.host, 19093)
+    m = Member(broker.host, "g")
+    assert m.commit({0: 1}) == {0: 0}
+    m.client = Client(broker.host, 19093)
+    assert m.committed() == {0: (1, "")} and m.commit({0: 2}) == {0: 0}
+    assert supported(broker.host, 19093)[11] == (1, 5) and 11 not in supported(broker.host, 19094)
+    time.sleep(3)  # The endpoint without `brokers` has the same `broker_id` on both servers, and must not disturb.
+    assert [r.name for r in registered(c)] == [r.name for r in c.replicas] and m.committed() == {0: (2, "")}
+
+
+@test()
+def second_server_with_the_same_id_has_no_groups(c):
+    owner(c, "g")
+    c.b.stop()
+    c.b.config.write_text(c.b.config.read_text().replace("<broker_id>2<", "<broker_id>1<"))
+    c.b.start()
+    eventually(lambda: "Another server has the Kafka broker_id 1" in c.b.log.read_text(errors="replace"), "the message")
+    eventually(lambda: Member(c.a.host, "g").commit({0: 1}) == {0: 0}, "a commit")
+    for _ in range(30):
+        assert Member(c.b.host, "g").commit({0: 9}) == {0: NOT_COORDINATOR} and Member(c.a.host, "g").commit({0: 1}) == {0: 0}
+        time.sleep(0.1)
 
 
 def start_groups(c, count):

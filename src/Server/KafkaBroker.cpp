@@ -58,14 +58,11 @@ constexpr APIVersionRange supported_apis[] = {
     {toWire(APIKey::InitProducerId), 0, 1},
 };
 
-const VectorWithMemoryTracking<APIVersionRange> & supportedAPIs()
+VectorWithMemoryTracking<APIVersionRange> supportedAPIs(const KafkaBroker & broker)
 {
-    static const auto result = []
-    {
-        VectorWithMemoryTracking<APIVersionRange> apis(std::begin(supported_apis), std::end(supported_apis));
-        apis.insert(apis.end(), KafkaGroups::supportedAPIs().begin(), KafkaGroups::supportedAPIs().end());
-        return apis;
-    }();
+    VectorWithMemoryTracking<APIVersionRange> result(std::begin(supported_apis), std::end(supported_apis));
+    if (broker.groups)
+        result.insert(result.end(), KafkaGroups::supportedAPIs().begin(), KafkaGroups::supportedAPIs().end());
     return result;
 }
 
@@ -207,19 +204,19 @@ MetadataTopic makeMetadataTopic(const KafkaBroker & broker, const String & name,
     return topic;
 }
 
-void checkSupported(const RequestHeader & header)
+void checkSupported(const KafkaBroker & broker, const RequestHeader & header)
 {
-    const auto & apis = supportedAPIs();
+    const auto apis = supportedAPIs(broker);
     const auto api = std::ranges::find(apis, header.api_key, &APIVersionRange::api_key);
     if (api == apis.end())
         throwProtocol(fmt::format("Unsupported Kafka API {}", header.api_key));
     checkVersionSupported(header.api_version, api->min_version, api->max_version, "Kafka broker");
 }
 
-RequestHeader decodeHeader(Reader & reader)
+RequestHeader decodeHeader(const KafkaBroker & broker, Reader & reader)
 {
     auto header = RequestHeader::decode(reader, /*flexible=*/false);
-    checkSupported(header);
+    checkSupported(broker, header);
     return header;
 }
 
@@ -424,7 +421,7 @@ KafkaProduce::KafkaProduce(KafkaBroker & broker, StringWithMemoryTracking frame_
     , memory(std::move(memory_))
 {
     Reader reader(frame);
-    header = decodeHeader(reader);
+    header = decodeHeader(broker, reader);
     const auto request = decodeRequest<ProduceRequest>(reader, header.api_version);
     acks = request.acks;
     checkFanout(broker, request.topic_data, [](const ProduceTopicData & t) { return t.partition_data.size(); });
@@ -524,7 +521,7 @@ String KafkaBroker::handle(std::string_view frame)
     if (key == toWire(APIKey::APIVersions))
     {
         APIVersionsResponse response;
-        response.api_keys = supportedAPIs();
+        response.api_keys = supportedAPIs(*this);
         if (version > APIVersionsRequest::max_version)
         {
             response.error_code = BrokerError::UNSUPPORTED_VERSION;
@@ -535,7 +532,7 @@ String KafkaBroker::handle(std::string_view frame)
         return encodeResponse(header, response);
     }
 
-    checkSupported(header);
+    checkSupported(*this, header);
     switch (static_cast<APIKey>(key))
     {
         case APIKey::Metadata: return handleMetadata(*this, reader, header);
@@ -546,7 +543,7 @@ String KafkaBroker::handle(std::string_view frame)
             return buildFrame([&](Writer & body)
             {
                 ResponseHeader{header.correlation_id}.encode(body, false);
-                groups.handle(session, {endpoint.broker_id, host, static_cast<Int32>(port)}, header, reader, body);
+                groups->handle(session, endpoint, header, reader, body);
             });
     }
 }

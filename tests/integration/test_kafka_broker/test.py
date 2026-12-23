@@ -1,3 +1,4 @@
+import time
 from contextlib import closing
 
 import pytest
@@ -16,8 +17,7 @@ cluster = ClickHouseCluster(__file__)
 nodes = [
     cluster.add_instance(
         f"node{i}",
-        main_configs=["configs/kafka.xml", "configs/brokers.xml"],
-        env_variables={"BROKER_ID": str(i)},
+        main_configs=["configs/kafka.xml", "configs/brokers.xml", f"configs/broker{i}.xml"],
         ipv4_address=f"10.5.93.{10 + i}",
         with_zookeeper=True,
         stay_alive=True,
@@ -198,3 +198,57 @@ def test_idempotent_producer_survives_a_dead_server():
             assert [value for _, _, value, _ in messages] == values
     finally:
         a.start_clickhouse()
+
+
+def test_consumer_group_survives_a_dead_coordinator():
+    def member():
+        client = Consumer(
+            {
+                "bootstrap.servers": f"{b.ip_address}:19093",
+                "group.id": "shared",
+                "enable.auto.commit": False,
+                "auto.offset.reset": "earliest",
+                "session.timeout.ms": 6000,
+            }
+        )
+        client.subscribe(["orders"])
+        return client
+
+    def add(prefix, node=b):
+        records = [(None, f"{prefix}{i}".encode(), None) for i in range(50)]
+        for partition in (0, 1):
+            produce(node, "orders", partition, records)
+        return {(p, value) for p in (0, 1) for _, value, _ in records}
+
+    def consume(members, expected):
+        found = set()
+        deadline = time.monotonic() + 90
+        while not expected <= found:
+            assert time.monotonic() < deadline, len(expected - found)
+            for client in members:
+                messages = [m for m in client.consume(100, timeout=0.2) if not m.error()]
+                found |= {(m.partition(), m.value()) for m in messages}
+                if messages:
+                    try:
+                        client.commit(asynchronous=False)
+                    except KafkaException:
+                        pass  # Another member gets them again.
+
+    with closing(member()) as first, closing(member()) as second:
+        consume([first, second], add("before"))
+        coordinator = int(
+            b.query("""
+                SELECT value FROM system.zookeeper
+                WHERE path = '/kafka_log/kafka_groups/groups/shared' AND name = 'owner'
+            """)
+        )
+        nodes[coordinator - 1].stop_clickhouse(kill=True)
+        try:
+            survivor = nodes[coordinator % 3]
+            consume([first, second], add("after", survivor))
+        finally:
+            nodes[coordinator - 1].start_clickhouse()
+    # A new member continues after the committed offsets.
+    with closing(member()) as third:
+        last = add("last")
+        consume([third], last)

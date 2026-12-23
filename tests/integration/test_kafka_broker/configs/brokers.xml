@@ -9,7 +9,6 @@
             <table>kafka_log</table>
             <topics>orders,payments</topics>
             <partitions>2</partitions>
-            <broker_id from_env="BROKER_ID"/>
             <brokers>1@10.5.93.11:19093,2@10.5.93.12:19093,3@10.5.93.13:19093</brokers>
         </kh_cluster>
     </protocols>
