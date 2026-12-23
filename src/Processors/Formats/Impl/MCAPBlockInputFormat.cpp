@@ -205,9 +205,14 @@ constexpr UInt64 message_index_entry_size = 2 * sizeof(UInt64);
 }
 
 MCAPBlockInputFormat::MCAPBlockInputFormat(
-    ReadBuffer & in_, SharedHeader header_, const FormatSettings & format_settings_, FormatFilterInfoPtr format_filter_info_)
+    ReadBuffer & in_,
+    SharedHeader header_,
+    const FormatSettings & format_settings_,
+    bool is_remote_fs_,
+    FormatFilterInfoPtr format_filter_info_)
     : IInputFormat(std::move(header_), &in_)
     , format_settings(format_settings_)
+    , is_remote_fs(is_remote_fs_)
     , format_filter_info(std::move(format_filter_info_))
 {
     for (const auto & name : getPort().getHeader().getNames())
@@ -495,7 +500,8 @@ void MCAPBlockInputFormat::open()
     initKeyCondition();
 
     /// A message index has only the time and the channel of a message.
-    const bool can_use_message_index = format_settings.mcap.use_message_index && !column_indexes.empty()
+    /// On a remote storage it is one request per chunk, which is slower than the read of the chunks.
+    const bool can_use_message_index = format_settings.mcap.use_message_index && !is_remote_fs && !column_indexes.empty()
         && std::ranges::all_of(column_indexes, [](size_t column) { return column == COL_LOG_TIME || getSource(column) != Source::Message; });
     if (!key_condition && !can_use_message_index)
         return;
@@ -752,12 +758,12 @@ void registerInputFormatMCAP(FormatFactory & factory)
            const Block & sample,
            const FormatSettings & settings,
            const ReadSettings &,
-           bool /* is_remote_fs */,
+           bool is_remote_fs,
            FormatParserSharedResourcesPtr,
            FormatFilterInfoPtr format_filter_info) -> InputFormatPtr
         {
             return std::make_shared<MCAPBlockInputFormat>(
-                buf, std::make_shared<const Block>(sample), settings, std::move(format_filter_info));
+                buf, std::make_shared<const Block>(sample), settings, is_remote_fs, std::move(format_filter_info));
         });
     factory.markFormatSupportsSubsetOfColumns("MCAP");
 
@@ -898,11 +904,15 @@ instead of the chunks. The chunks are then not read and not decompressed, and
 the rows and their order are the same. For a file with large messages, such as
 images, it is a small part of the file.
 
-The format does it if the input supports seek, the summary section is complete
-as for the filter pushdown, the message indexes have all the messages of the
-file, and the message indexes take fewer bytes than the chunks. The checksum of
-a chunk is not verified then, because the chunk is not read. The profile event
-`MCAPReadMessageIndexes` counts the chunks that were read in this way.
+The format does it if the file is local, the summary section is complete as
+for the filter pushdown, the message indexes have all the messages of the
+file, and the message indexes take fewer bytes than the chunks. A file in a
+remote storage, such as S3, is read by its chunks, because the message indexes
+would take a request per chunk.
+
+The checksum of a chunk is not verified when its message index is read,
+because the chunk is not read. The profile event `MCAPReadMessageIndexes`
+counts the chunks that were read in this way.
 
 A query that only counts the rows, such as `SELECT count()` without a
 condition, takes the number of messages from the statistics in the summary
@@ -981,7 +991,7 @@ FROM file('recordings/*.mcap', MCAP);
 | `input_format_mcap_verify_checksums` | Verify the checksums of the chunks. A chunk whose checksum does not match is an error. | `1` |
 | `input_format_mcap_filter_push_down` | Use the `WHERE` condition to skip chunks and messages, see [Filter pushdown](#filter-pushdown). | `1` |
 | `input_format_mcap_max_array_size_in_message` | The largest array that the `message` column has. A larger array is `NULL`, see [Decoding of messages](#decoding-of-messages). | `4096` |
-| `input_format_mcap_use_message_index` | Read the message indexes instead of the chunks when a query needs only the time and the channel of the messages, see [Reading without the messages](#reading-without-the-messages). | `1` |
+| `input_format_mcap_use_message_index` | Read the message indexes of a local file instead of its chunks when a query needs only the time and the channel of the messages, see [Reading without the messages](#reading-without-the-messages). | `1` |
 )DOCS_MD"});
 }
 

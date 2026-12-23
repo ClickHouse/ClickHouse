@@ -16,12 +16,16 @@ class KeyCondition;
 struct FormatFilterInfo;
 using FormatFilterInfoPtr = std::shared_ptr<FormatFilterInfo>;
 
-/// Produces one row per message of an MCAP file, with the properties of its channel and schema. Messages are not decoded.
+/// Produces one row per message of an MCAP file, with the properties of its channel and schema.
 class MCAPBlockInputFormat final : public IInputFormat
 {
 public:
     MCAPBlockInputFormat(
-        ReadBuffer & in_, SharedHeader header_, const FormatSettings & format_settings_, FormatFilterInfoPtr format_filter_info_);
+        ReadBuffer & in_,
+        SharedHeader header_,
+        const FormatSettings & format_settings_,
+        bool is_remote_fs_,
+        FormatFilterInfoPtr format_filter_info_);
 
     String getName() const override { return "MCAPBlockInputFormat"; }
 
@@ -32,6 +36,7 @@ protected:
 
 private:
     const FormatSettings format_settings;
+    const bool is_remote_fs;
     const FormatFilterInfoPtr format_filter_info;
 
     /// The MCAP column of each column of the header.
