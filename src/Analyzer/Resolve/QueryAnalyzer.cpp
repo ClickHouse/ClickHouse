@@ -6646,11 +6646,16 @@ void QueryAnalyzer::initializeTableExpressionData(const TableExpressionNodePtr &
     {
         storage_snapshot = table_node ? table_node->getStorageSnapshot() : table_function_node->getStorageSnapshot();
 
-        auto get_column_options = GetColumnsOptions(GetColumnsOptions::All).withVirtuals(VirtualsKind::All, VirtualsMaterializationPlace::All);
         /// A reference to a materialized CTE can be replaced by its subquery later (see `inlineMaterializedCTEIfNeeded`),
-        /// and a subquery has no subcolumns to read: `x.a` must be resolved as for a subquery, to a function of the column `x`,
-        /// not to the subcolumn `x.a` of the temporary table.
+        /// and it must expose the same columns as the subquery:
+        /// - no virtual columns of the temporary table (`_table`, `_database`): they would shadow an alias or a column
+        ///   of an outer query with the same name, and a reference to them cannot be satisfied by the inlined subquery;
+        /// - no subcolumns: `x.a` must be resolved as for a subquery, to a function of the column `x`,
+        ///   not to the subcolumn `x.a` of the temporary table.
         bool is_materialized_cte = table_node && table_node->isMaterializedCTE();
+        auto get_column_options = GetColumnsOptions(GetColumnsOptions::All);
+        if (!is_materialized_cte)
+            get_column_options.withVirtuals(VirtualsKind::All, VirtualsMaterializationPlace::All);
         if (storage_snapshot->storage.supportsSubcolumns() && !is_materialized_cte)
         {
             get_column_options.withSubcolumns();
