@@ -52,21 +52,21 @@ void AuthMiddleware::callCompleted()
     {
         if (session_close)
         {
-            calls_data.closeSessionPreparedStatements(session_id, username);
+            calls_data.closeSessionPreparedStatements(session_id, user_id);
             session->closeSession(session_id);
         }
         else
         {
             if (calls_data.usesSessionTimeoutForPsLifetime() && session_timeout.count() > 0)
-                calls_data.refreshSessionPreparedStatements(session_id, username, std::chrono::duration_cast<ArrowFlight::Duration>(session_timeout));
+                calls_data.refreshSessionPreparedStatements(session_id, user_id, std::chrono::duration_cast<ArrowFlight::Duration>(session_timeout));
             else if (auto ps_lifetime = calls_data.getPreparedStatementsLifetime())
-                calls_data.refreshSessionPreparedStatements(session_id, username, *ps_lifetime);
+                calls_data.refreshSessionPreparedStatements(session_id, user_id, *ps_lifetime);
             session->releaseSessionID();
         }
     }
     else if (auto ps_lifetime = calls_data.getPreparedStatementsLifetime())
     {
-        calls_data.refreshSessionPreparedStatements("", username, *ps_lifetime);
+        calls_data.refreshSessionPreparedStatements("", user_id, *ps_lifetime);
     }
 }
 
@@ -183,7 +183,7 @@ namespace
 }
 
 
-String AuthMiddlewareFactory::TokenStorage::getToken(std::string username, std::string password)
+String AuthMiddlewareFactory::TokenStorage::getToken(const std::string & username, const std::string & password)
 {
     std::lock_guard<std::mutex> lock(token_mutex);
 
@@ -198,7 +198,7 @@ String AuthMiddlewareFactory::TokenStorage::getToken(std::string username, std::
     return token;
 }
 
-std::optional<std::pair<std::string, std::string>> AuthMiddlewareFactory::TokenStorage::getCredentials(std::string token)
+std::optional<std::pair<std::string, std::string>> AuthMiddlewareFactory::TokenStorage::getCredentials(const std::string & token)
 {
     std::lock_guard<std::mutex> lock(token_mutex);
 
@@ -235,6 +235,7 @@ ArrowFlight::Status AuthMiddlewareFactory::startCall(grpc::ServerContext & conte
     std::string username;
     std::string password;
     std::string token;
+    UUID user_id;
     auto session = std::make_shared<Session>(server.context(), ClientInfo::Interface::ARROW_FLIGHT);
 
     bool auth = false;
@@ -284,6 +285,7 @@ ArrowFlight::Status AuthMiddlewareFactory::startCall(grpc::ServerContext & conte
         }
 
         session->authenticate(username, password, getClientAddress(context));
+        user_id = session->getUserID().value();
     }
     catch (DB::Exception & e)
     {
@@ -325,7 +327,7 @@ ArrowFlight::Status AuthMiddlewareFactory::startCall(grpc::ServerContext & conte
             ? std::chrono::steady_clock::duration{0}
             : parseSessionTimeout(server.context()->getConfigRefSlow(), session_timeout);
 
-        middleware = std::make_unique<AuthMiddleware>(session, token, username, calls_data, session_id, session_close == "1" && server.config().getBool("enable_arrow_close_session", true), parsed_session_timeout);
+        middleware = std::make_unique<AuthMiddleware>(session, token, username, user_id, calls_data, session_id, session_close == "1" && server.config().getBool("enable_arrow_close_session", true), parsed_session_timeout);
     }
     catch (DB::Exception & e)
     {

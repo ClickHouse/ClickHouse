@@ -70,6 +70,7 @@ DISABLED_WORKFLOWS = [
 
 DEFAULT_LOCAL_TEST_WORKFLOW = "pull_request.py"
 READY_FOR_MERGE_CUSTOM_STATUS_NAME = "Mergeable Check"
+GH_STATUS_BADGE_URL = "https://raw.githubusercontent.com/ClickHouse/ClickHouse/{ref}/ci/assets/badges"
 
 CI_DB_READ_USER = "play"
 CI_DB_READ_URL = "https://xy8c38q4lw.us-east-2.aws.clickhouse-staging.com"

@@ -207,6 +207,8 @@ private:
     /// Parts that currently participate in merge or mutation.
     /// This set have to be used with `currently_processing_in_background_mutex`.
     DataParts currently_merging_mutating_parts;
+    /// Incremented under `currently_processing_in_background_mutex` each time parts stop being merged or mutated.
+    UInt64 finished_background_operations = 0;
 
     /// currently mutating parts with future version
     std::map<DataPartPtr, Int64> currently_mutating_part_future_versions;
@@ -440,6 +442,9 @@ private:
     /// Mutations that do not affect the given partition are skipped.
     /// Returns 0 if there is no such mutation in active status.
     UInt64 getNextMutationVersion(const String & partition_id, UInt64 data_version, std::unique_lock<std::mutex> & /* currently_processing_in_background_mutex_lock */) const;
+
+    /// Whether none of `mutation_ids` was removed from `current_mutations_by_version`, e.g. by `KILL MUTATION`.
+    bool areMutationsRegistered(const Strings & mutation_ids) const;
 
     /// A merge writes its result with the column names of the current metadata, so it materializes
     /// every pending metadata mutation (`RENAME COLUMN`, `DROP COLUMN`) by itself. Returns the
