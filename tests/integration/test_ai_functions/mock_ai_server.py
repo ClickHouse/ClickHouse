@@ -80,8 +80,8 @@ Endpoints:
       the url table function never retries, used to assert AI functions do not retry it either.
   POST /v1/embeddings_error          — always returns HTTP 500 (used for embedding errors)
 
-TCP port 18124 accepts connections and never answers, so a TLS handshake to it waits until the
-client's connect timeout.
+TCP port 18124 accepts connections and never answers or reads, so a TLS handshake to it waits until the
+client's connect timeout, and a large request body sent to it blocks until the client's send timeout.
 """
 
 import http.server

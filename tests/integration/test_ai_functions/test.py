@@ -340,7 +340,7 @@ def started_cluster() -> typing.Generator[ClickHouseCluster, None, None]:
             f"endpoint = 'http://localhost:{MOCK_PORT}/v1/embeddings_flaky', "
             f"api_key = 'test-key'"
         )
-        # TLS endpoints whose server accepts the connection and never answers the handshake.
+        # TLS and plain HTTP endpoints whose server accepts the connection and never answers or reads.
         instance.query(
             f"CREATE NAMED COLLECTION ai_silent_tls AS "
             f"provider = 'openai', "
@@ -352,6 +352,13 @@ def started_cluster() -> typing.Generator[ClickHouseCluster, None, None]:
             f"CREATE NAMED COLLECTION ai_embed_silent_tls AS "
             f"provider = 'openai', "
             f"endpoint = 'https://127.0.0.1:{SILENT_TLS_PORT}/v1/embeddings', "
+            f"api_key = 'test-key'"
+        )
+        instance.query(
+            f"CREATE NAMED COLLECTION ai_silent_http AS "
+            f"provider = 'openai', "
+            f"endpoint = 'http://127.0.0.1:{SILENT_TLS_PORT}/v1/chat/completions', "
+            f"model = 'test-model', "
             f"api_key = 'test-key'"
         )
 
@@ -2296,7 +2303,25 @@ def test_request_timeout_bounds_tls_handshake(started_cluster, expression):
     )
     elapsed = time.monotonic() - start
     assert "timed out" in error, error
-    assert elapsed < 15, elapsed
+    assert 1.5 <= elapsed < 15, elapsed
+
+
+def test_request_timeout_bounds_request_body_send(started_cluster):
+    """Sending a request body that the server never reads waits `ai_function_request_timeout_sec`, not `http_send_timeout`."""
+    start = time.monotonic()
+    error = instance.query_and_get_error(
+        "SELECT aiGenerate(repeat(repeat('x', 1024), 65536), map('credentials', 'ai_silent_http'))",
+        settings={
+            "ai_function_request_timeout_sec": 2,
+            "http_connection_timeout": 30,
+            "http_send_timeout": 30,
+            "ai_function_max_retries": 0,
+        },
+        timeout=120,
+    )
+    elapsed = time.monotonic() - start
+    assert "Timeout while sending the HTTP request body" in error, error
+    assert 1.5 <= elapsed < 15, elapsed
 
 
 def test_request_timeout_zero_keeps_connect_timeout(started_cluster):
@@ -2313,7 +2338,7 @@ def test_request_timeout_zero_keeps_connect_timeout(started_cluster):
     )
     elapsed = time.monotonic() - start
     assert "timed out" in error, error
-    assert elapsed < 15, elapsed
+    assert 1.5 <= elapsed < 15, elapsed
 
 
 # ---------------------------------------------------------------------------
