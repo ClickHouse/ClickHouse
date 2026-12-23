@@ -1095,14 +1095,16 @@ struct MITSessionKeys
 MITSessionKeys decryptSession(const MITSession & session)
 {
     const Keytab keytab = Keytab::parse(unhex(session.keytab));
-    const KerberosToken request_token = parseKerberosToken(unhex(session.ap_req));
+    const String request_bytes = unhex(session.ap_req);
+    const KerberosToken request_token = parseKerberosToken(request_bytes);
     const APRequest request = decodeAPRequest(request_token.message);
     const auto keys = keytab.findKeys(request.ticket.server, request.ticket.encrypted_part.encryption_type);
     EXPECT_EQ(keys.size(), 1);
     const EncTicketPart ticket = decodeEncTicketPart(decrypt(keys.front()->key, KeyUsage::TICKET, request.ticket.encrypted_part.cipher));
     const Authenticator authenticator = decodeAuthenticator(decrypt(ticket.key, KeyUsage::AP_REQ_AUTHENTICATOR, request.authenticator.cipher));
 
-    const KerberosToken reply_token = parseKerberosToken(unhex(session.ap_rep));
+    const String reply_bytes = unhex(session.ap_rep);
+    const KerberosToken reply_token = parseKerberosToken(reply_bytes);
     const EncAPReplyPart reply = decodeEncAPReplyPart(decrypt(ticket.key, KeyUsage::AP_REP_ENCRYPTED_PART, decodeAPReply(reply_token.message).cipher));
 
     MITSessionKeys result;

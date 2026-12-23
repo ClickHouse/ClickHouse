@@ -2,6 +2,7 @@
 
 #include <Common/Exception.h>
 #include <Common/Kerberos/Crypto.h>
+#include <base/arithmeticOverflow.h>
 #include <base/unaligned.h>
 
 #include <openssl/crypto.h>
@@ -90,7 +91,7 @@ void GSSSequenceState::accept(UInt64 sequence_number)
         return;
 
     /// Unsigned arithmetic wraps around, as the numbers do.
-    const UInt64 relative = sequence_number - base;
+    const UInt64 relative = common::subIgnoreOverflow(sequence_number, base);
     if (relative >= next)
     {
         const UInt64 gap = relative - next;
@@ -99,10 +100,10 @@ void GSSSequenceState::accept(UInt64 sequence_number)
                 ErrorCodes::KERBEROS_ERROR,
                 "GSS-API token has sequence number {}, expected {}: a token is missing",
                 sequence_number,
-                base + next);
+                common::addIgnoreOverflow(base, next));
         received = gap >= REPLAY_WINDOW - 1 ? 0 : received << (gap + 1);
         received |= 1;
-        next = relative + 1;
+        next = common::addIgnoreOverflow(relative, UInt64(1));
         return;
     }
 
@@ -188,7 +189,7 @@ String GSSMessageProtection::wrap(std::string_view message, bool confidential)
         token.append(message);
         token.append(mac);
     }
-    ++send_sequence_number;
+    send_sequence_number = common::addIgnoreOverflow(send_sequence_number, UInt64(1));
     return token;
 }
 
@@ -267,7 +268,7 @@ String GSSMessageProtection::getMIC(std::string_view message)
     const Int32 usage = is_initiator ? KeyUsage::GSS_INITIATOR_SIGN : KeyUsage::GSS_ACCEPTOR_SIGN;
     String header = makeMICHeader(sendFlags(), send_sequence_number);
     String mac = checksum(key, usage, concatenate(message, header));
-    ++send_sequence_number;
+    send_sequence_number = common::addIgnoreOverflow(send_sequence_number, UInt64(1));
     return concatenate(header, mac);
 }
 

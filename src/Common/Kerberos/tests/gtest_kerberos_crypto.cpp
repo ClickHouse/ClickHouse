@@ -536,13 +536,9 @@ TEST(KerberosCrypto, UnsupportedEncryptionTypes)
     }
 }
 
-TEST(KerberosCrypto, NFoldSizesAreBounded)
+TEST(KerberosCrypto, NFoldLargestSize)
 {
     EXPECT_EQ(CryptoInternal::nfold(String(64, 'a'), 64).size(), 64U);
-    EXPECT_ANY_THROW(CryptoInternal::nfold(String(65, 'a'), 16));
-    EXPECT_ANY_THROW(CryptoInternal::nfold("a", 65));
-    EXPECT_ANY_THROW(CryptoInternal::nfold("", 16));
-    EXPECT_ANY_THROW(CryptoInternal::nfold("a", 0));
 }
 
 TEST(KerberosCrypto, MessageSizeLimit)

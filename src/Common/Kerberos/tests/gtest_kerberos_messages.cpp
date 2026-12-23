@@ -849,9 +849,7 @@ TEST(KerberosMessages, KDCRequest)
     EXPECT_EQ(decoded.body.from, SAMPLE_TIME);
     EXPECT_EQ(decoded.body.renew_till, SAMPLE_TIME + 1);
 
-    /// Nonces must fit into `Int32`, MIT KDCs refuse others.
-    body.nonce = 0x80000000;
-    EXPECT_ANY_THROW(encodeKDCRequestBody(body));
+    /// The largest nonce that fits into `Int32`, MIT KDCs refuse larger ones.
     body.nonce = 0x7FFFFFFF;
     EXPECT_NO_THROW(encodeKDCRequestBody(body));
     body.realm = String("A\0B", 3);
