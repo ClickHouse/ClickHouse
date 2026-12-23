@@ -80,6 +80,9 @@
 #include <IO/S3/Client.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/S3/S3ObjectStorage.h>
 #endif
+#if USE_HDFS
+#include <Disks/DiskObjectStorage/ObjectStorages/HDFS/HDFSObjectStorage.h>
+#endif
 #if USE_AZURE_BLOB_STORAGE
 #include <Disks/DiskObjectStorage/ObjectStorages/AzureBlobStorage/AzureObjectStorage.h>
 #include <Storages/ObjectStorage/Azure/Configuration.h>
@@ -2615,7 +2618,6 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
             else
             {
                 ProfileEvents::increment(ProfileEvents::ObjectStorageReadObjects);
-                compression_method = chooseCompressionMethod(object_info->getFileName(), configuration->compression_method);
                 ReadSettings read_settings = context_->getReadSettings();
                 /// A from-start read-ahead is wasted on a reader that seeks straight to a footer at the
                 /// tail, but it is exactly what a reader that cannot seek consumes.
@@ -2624,6 +2626,10 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
                 read_buf = createReadBuffer(
                     object_info->relative_path_with_metadata, object_storage, context_, log,
                     read_settings, !headers_requested, object_read_authorized);
+                /// After `createReadBuffer`, which may fetch the metadata of the object.
+                compression_method = chooseCompressionMethodForRead(
+                    object_info->relative_path_with_metadata, *object_storage, read_buf, object_info->getFileName(),
+                    configuration->compression_method);
             }
         };
 
@@ -3543,14 +3549,15 @@ std::unique_ptr<ReadBufferFromFileBase> createReadBuffer(
     if (!use_distributed_cache)
     {
         filesystem_cache_name = settings[Setting::filesystem_cache_name].value;
-        /// The cache key is `hash(path, etag)`, so any backend with a strong etag can be cached.
-        /// The native GCS one is the object generation, which changes on every overwrite.
+        /// The cache key includes the path and content token. For HDFS, enabling the filesystem cache
+        /// requires immutable files whose paths are never reused; its `(mtime, size)` token is not strong.
         use_filesystem_cache = !reads_explicit_object_version
             && effective_read_settings.enable_filesystem_cache
             && !filesystem_cache_name.empty()
             && (object_storage->getType() == ObjectStorageType::Azure
                 || object_storage->getType() == ObjectStorageType::S3
-                || object_storage->getType() == ObjectStorageType::GCS);
+                || object_storage->getType() == ObjectStorageType::GCS
+                || object_storage->getType() == ObjectStorageType::HDFS);
     }
 
     /// The page cache goes on top of the distributed cache as for `MergeTree` (with `use_page_cache_with_distributed_cache`),
@@ -3589,7 +3596,8 @@ std::unique_ptr<ReadBufferFromFileBase> createReadBuffer(
         object_info.metadata = getObjectMetadataForRead(*object_storage, object_info, /*with_tags=*/ false);
         metadata_is_fetched_by_this_read = true;
     }
-    else if (!object_info.metadata->is_fetched && !object_info.metadata->is_from_table_records && validate_etag_on_read)
+    else if (!object_info.metadata->is_fetched && !object_info.metadata->is_from_table_records
+        && (validate_etag_on_read || (use_filesystem_cache && object_storage->getType() == ObjectStorageType::HDFS)))
     {
         /// Refresh the cluster function's skip_object_metadata placeholder to obtain its size + ETag for
         /// read-time validation (it carries no tags, so the with_tags=false HEAD drops nothing). A real fetch
@@ -3632,6 +3640,13 @@ std::unique_ptr<ReadBufferFromFileBase> createReadBuffer(
     /// columns caches) can answer without a request of this reader. See `authorizeObjectRead`.
     if (!read_is_authorized && !metadata_is_fetched_by_this_read)
         authorizeObjectRead(*object_storage, object_info, /* must_exist */ true);
+
+#if USE_HDFS
+    /// HDFS status/listing checks traversal permissions, not permission to read the file. Open it before
+    /// serving cached bytes, even when this read has fetched metadata, so a warm cache cannot bypass an ACL.
+    if (use_filesystem_cache && object_storage->getType() == ObjectStorageType::HDFS)
+        assert_cast<const HDFSObjectStorage &>(*object_storage).checkReadAccess(object_info.getPath());
+#endif
 
     if (use_page_cache && !object_info.metadata->getContentCacheToken())
     {
@@ -3763,7 +3778,15 @@ std::unique_ptr<ReadBufferFromFileBase> createReadBuffer(
     if (use_filesystem_cache)
     {
         chassert(object_info.metadata.has_value());
-        const auto content_token = object_info.metadata->getContentCacheToken();
+        auto content_token = object_info.metadata->getContentCacheToken();
+        if (object_storage->getType() == ObjectStorageType::HDFS && !content_token
+            && object_info.metadata->is_fetched && object_info.metadata->is_last_modified_known)
+        {
+            /// Only the filesystem cache opts into the HDFS immutability contract. Do not mark the weak
+            /// `ETag` strong or expose this token to the page, Parquet metadata or distributed caches.
+            content_token = fmt::format("hdfs-immutable:{}:{}",
+                object_info.metadata->last_modified.epochTime(), object_info.metadata->size_bytes);
+        }
         if (!content_token)
         {
             LOG_WARNING(log, "Cannot use filesystem cache, etag is missing or not a strong content identifier");
@@ -4499,14 +4522,16 @@ static size_t getKnownArchiveSize(const ObjectInfoPtr & object_info)
 /// An `ObjectInfoInArchive` holds its archive reader and can outlive the iterator that made it (lazy
 /// materialization reads it again), so the read function must not refer to the iterator.
 static IArchiveReader::ReadArchiveFunction makeArchiveReadFunction(
-    ObjectInfoPtr archive_object_, ObjectStoragePtr object_storage_, ContextWeakPtr context_, LoggerPtr log_)
+    const RelativePathWithMetadata & archive_object_, ObjectStoragePtr object_storage_, ContextWeakPtr context_, LoggerPtr log_)
 {
-    return [archive_object = std::move(archive_object_),
+    return [archive_object = archive_object_,
             object_storage = std::move(object_storage_),
             context_holder = WithContext(std::move(context_)),
             log = std::move(log_)]
     {
-        return createReadBuffer(archive_object->relative_path_with_metadata, object_storage, context_holder.getContext(), log);
+        /// A copy, because `createReadBuffer` writes to its object, and several threads open the streams of one archive.
+        auto object = archive_object;
+        return createReadBuffer(object, object_storage, context_holder.getContext(), log);
     };
 }
 
@@ -4610,7 +4635,7 @@ ObjectInfoPtr StorageObjectStorageSource::ReadTaskIterator::createObjectInfoInAr
             const auto archive_size = getKnownArchiveSize(archive_object);
             archive_reader = DB::createArchiveReader(
                 path_to_archive,
-                makeArchiveReadFunction(archive_object, object_storage, context, log),
+                makeArchiveReadFunction(archive_object->relative_path_with_metadata, object_storage, context, log),
                 archive_size);
 
             archive_readers.emplace(archive_reader_key, archive_reader);
@@ -4682,7 +4707,7 @@ StorageObjectStorageSource::ArchiveIterator::createArchiveReader(ObjectInfoPtr o
     return DB::createArchiveReader(
         /* path_to_archive */
         object_info->getPath(),
-        /* archive_read_function */ makeArchiveReadFunction(object_info, object_storage, context, log),
+        /* archive_read_function */ makeArchiveReadFunction(object_info->relative_path_with_metadata, object_storage, context, log),
         /* archive_size */ size);
 }
 
