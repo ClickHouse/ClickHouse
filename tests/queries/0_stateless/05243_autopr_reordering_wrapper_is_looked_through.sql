@@ -26,7 +26,6 @@ SET enable_parallel_replicas=1, automatic_parallel_replicas_mode=2, parallel_rep
     parallel_replicas_for_non_replicated_merge_tree=1, max_parallel_replicas=3,
     cluster_for_parallel_replicas='parallel_replicas';
 -- For runs with the old analyzer
-SET enable_analyzer=1;
 SET max_threads=4;
 SET automatic_parallel_replicas_min_bytes_per_replica=0;
 -- A randomized join order changes which side the reorder ends up above, and the shape is the point here.
@@ -61,7 +60,7 @@ SELECT log_comment,
     (ProfileEvents['RuntimeDataflowStatisticsInputBytes'] > 0)
         AND (ProfileEvents['RuntimeDataflowStatisticsOutputBytes'] > 0) AS statistics_collected
 FROM system.query_log
-WHERE (event_date >= yesterday()) AND (event_time >= NOW() - INTERVAL '15 MINUTES')
+WHERE (event_date >= yesterday()) AND (event_time >= NOW() - INTERVAL '10 MINUTES')
   AND (current_database = currentDatabase()) AND startsWith(log_comment, '05243_wrapper_over_') AND (type = 'QueryFinish')
 ORDER BY log_comment
 FORMAT TSVWithNames;

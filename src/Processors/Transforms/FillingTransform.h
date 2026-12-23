@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Core/InterpolateDescription.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Core/SortDescription.h>
 #include <Interpreters/FillingRow.h>
 #include <Processors/ISimpleTransform.h>
@@ -43,7 +44,7 @@ protected:
 private:
     void transformImpl(Chunk & chunk);
 
-    using MutableColumnRawPtrs = std::vector<IColumn *>;
+    using MutableColumnRawPtrs = VectorWithMemoryTracking<IColumn *>;
     void transformRange(
         const Columns & input_fill_columns,
         const Columns & input_interpolate_columns,
@@ -79,10 +80,10 @@ private:
 
     bool generateSuffixIfNeeded(
         const MutableColumns & result_columns,
-        MutableColumnRawPtrs res_fill_columns,
-        MutableColumnRawPtrs res_interpolate_columns,
-        MutableColumnRawPtrs res_sort_prefix_columns,
-        MutableColumnRawPtrs res_other_columns);
+        const MutableColumnRawPtrs & res_fill_columns,
+        const MutableColumnRawPtrs & res_interpolate_columns,
+        const MutableColumnRawPtrs & res_sort_prefix_columns,
+        const MutableColumnRawPtrs & res_other_columns);
     bool generateSuffixIfNeeded(const Columns & input_columns, MutableColumns & result_columns);
 
     void insertFromFillingRow(
@@ -101,12 +102,12 @@ private:
     FillingRow next_row; /// Row to which we need to generate filling rows.
     bool filling_row_inserted = false;
 
-    using Positions = std::vector<size_t>;
+    using Positions = VectorWithMemoryTracking<size_t>;
     Positions fill_column_positions;
     Positions interpolate_column_positions;
     Positions other_column_positions;
     Positions sort_prefix_positions;
-    std::vector<std::pair<size_t, NameAndTypePair>> input_positions; /// positions in result columns required for actions
+    VectorWithMemoryTracking<std::pair<size_t, NameAndTypePair>> input_positions; /// positions in result columns required for actions
     ExpressionActionsPtr interpolate_actions;
     Columns last_row;
     Columns last_range_sort_prefix;

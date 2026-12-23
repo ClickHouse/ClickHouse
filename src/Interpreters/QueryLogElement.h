@@ -73,6 +73,7 @@ struct QueryLogElement
     std::set<String> query_columns;
     std::set<String> query_partitions;
     std::set<String> query_projections;
+    std::set<String> used_data_skipping_indices;
     std::set<String> query_views;
 
     std::unordered_set<String> used_aggregate_functions;
@@ -99,6 +100,9 @@ struct QueryLogElement
     std::vector<String> used_join_strictness;
     std::set<String> spilled_to_disk;
 
+    /// Empty unless the query allocated workers from a Stateless Workers cluster that has a name to show.
+    String stateless_worker_cluster;
+
     Int32 exception_code{}; // because ErrorCodes are int
     String exception;
     String stack_trace;
@@ -118,7 +122,7 @@ struct QueryLogElement
     UInt64 peak_threads_usage = 0;
     /// Self-contained snapshots (owning): the profile events, changed settings, and async-read counters as
     /// the name->value forms they are dumped to. Kept as values (not a shared Settings/counter) so the
-    /// element owns all its memory - see SystemLogBase::add.
+    /// element owns all its memory - see SystemLog::add.
     std::optional<ProfileEvents::Counters::Snapshot> profile_counters;
     std::map<String, UInt64> async_read_counters;
     /// Unset when the settings were not dumped, which is not the same as a query that changed none.
@@ -129,6 +133,11 @@ struct QueryLogElement
     TransactionID tid;
 
     QueryResultCacheUsage query_result_cache_usage = QueryResultCacheUsage::Unknown;
+
+    /// The query's plan as JSON text, parsed into the `JSON` column when the row is appended. On a
+    /// row for a query that threw, this is the plan it had built by then, which it may never have run.
+    /// Only filled when `log_query_plans` is enabled.
+    String query_plan;
 
     static std::string name() { return "QueryLog"; }
 

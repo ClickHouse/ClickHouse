@@ -22,11 +22,12 @@ public:
 
     String getHostPattern() const;
     String toString() const;
+    String getBaseName() const;
     bool usernameWasQueryParameter() const { return username_was_query_parameter; }
 
     String getID(char) const override { return "UserNameWithHost"; }
     ASTPtr clone() const override;
-    void replace(String name_);
+    void replace(const String & name_);
 
     void writeJSON(WriteBuffer & out) const override;
     void readJSON(const Poco::JSON::Object & json) override;
@@ -36,7 +37,6 @@ protected:
 
 private:
     String getStringFromAST(const ASTPtr & ast) const;
-    String getBaseName() const;
 
     ASTPtr username;
     ASTPtr host_pattern;
