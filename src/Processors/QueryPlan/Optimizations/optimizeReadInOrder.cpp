@@ -382,7 +382,9 @@ bool isSingleElementSetForProbe(const ActionsDAG::Node & set_node, const Actions
     if (!set || !set->isCreated() || set->getTotalRowCount() != 1)
         return false;
 
-    const auto & set_types = set->getDataTypes();
+    /// `FutureSetFromTuple::getTypes` returns the element types sent to replicas, which strip nested `LowCardinality`.
+    /// Compare against the same types here so the initiator and replicas agree on the read direction.
+    const auto & set_types = set->getElementsTypes();
     if (set_types.size() != 1)
         return false;
 

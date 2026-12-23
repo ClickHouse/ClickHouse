@@ -1,0 +1,19 @@
+DROP TABLE IF EXISTS t_literal_nested_lc;
+
+CREATE TABLE t_literal_nested_lc (k Array(LowCardinality(String)), v UInt64)
+ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 64;
+INSERT INTO t_literal_nested_lc SELECT ['a'], number FROM numbers(100000);
+
+SET enable_parallel_replicas = 1, parallel_replicas_plan_based = 1, max_parallel_replicas = 3,
+    cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost',
+    parallel_replicas_for_non_replicated_merge_tree = 1, parallel_replicas_local_plan = 1,
+    parallel_replicas_min_number_of_rows_per_replica = 0, automatic_parallel_replicas_mode = 0,
+    optimize_read_in_order = 1, force_primary_key_reverse_order = 0;
+
+-- The local and remote plans must agree on the read direction even though serialization
+-- strips LowCardinality from the array elements of the literal set.
+SELECT k, v FROM t_literal_nested_lc
+WHERE k IN (CAST(['a'], 'Array(LowCardinality(String))'))
+ORDER BY k DESC FORMAT Null;
+
+DROP TABLE t_literal_nested_lc;
