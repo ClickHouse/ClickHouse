@@ -90,6 +90,9 @@ function (google_cloud_cpp_generate_proto SRCS)
         endif ()
     endforeach ()
 
+    # `protoc` reads the source schemas directly. It can run before the linked
+    # libraries are built, including those for imported protos.
+    set(CMAKE_ADD_CUSTOM_COMMAND_DEPENDS_EXPLICIT_ONLY ON)
     set(${SRCS})
     foreach (file_path IN LISTS _opt_UNPARSED_ARGUMENTS)
         get_filename_component(file_directory "${file_path}" DIRECTORY)
@@ -137,7 +140,7 @@ endfunction ()
 #
 # Receives a list of `.proto` file names and (a) creates the runs to convert
 # these files to `.grpc.pb.h` and `.grpc.pb.cc` output files, (b) returns the
-# list of `.grpc.pb.cc` and `.pb.h` files in @p SRCS, and (c) creates the list
+# list of `.grpc.pb.cc` and `.grpc.pb.h` files in @p SRCS, and (c) creates the list
 # of files preserving the directory hierarchy, such that if a `.proto` file says
 #
 # import "foo/bar/baz.proto"
@@ -182,6 +185,9 @@ function (google_cloud_cpp_generate_grpcpp SRCS)
         endif ()
     endforeach ()
 
+    # As in `google_cloud_cpp_generate_proto`, only wait for the schema and tools.
+    # Leave `--cpp_out` to that function so each message file has a single writer.
+    set(CMAKE_ADD_CUSTOM_COMMAND_DEPENDS_EXPLICIT_ONLY ON)
     set(${SRCS})
     foreach (file_path ${_opt_UNPARSED_ARGUMENTS})
         get_filename_component(file_directory "${file_path}" DIRECTORY)
@@ -211,7 +217,7 @@ function (google_cloud_cpp_generate_grpcpp SRCS)
             COMMAND
                 ${Protobuf_PROTOC_EXECUTABLE} ARGS
                 --plugin=protoc-gen-grpc=${GOOGLE_CLOUD_CPP_GRPC_PLUGIN_EXECUTABLE}
-                "--grpc_out=${OUT_DIR}" "--cpp_out=${OUT_DIR}"
+                "--grpc_out=${OUT_DIR}"
                 ${protobuf_include_path} "${file_path}"
             DEPENDS "${file_path}" ${Protobuf_PROTOC_EXECUTABLE} ${GOOGLE_CLOUD_CPP_GRPC_PLUGIN_EXECUTABLE}
             COMMENT "Running gRPC C++ protocol buffer compiler on ${file_path}"
