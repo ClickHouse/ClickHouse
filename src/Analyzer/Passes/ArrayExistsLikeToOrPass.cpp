@@ -68,13 +68,33 @@ bool isUnsafeToDuplicate(const QueryTreeNodePtr & node)
     return false;
 }
 
+/// The largest number of query tree nodes in all the copies of the haystack that one rewrite makes.
+/// Analyzing a longer `OR` chain can take more time than the rewrite saves.
+constexpr size_t max_copied_haystack_nodes = 1000;
+
+/// Returns the number of nodes in the subtree, or a number greater than `limit` as soon as it is exceeded.
+size_t countNodesUpTo(const QueryTreeNodePtr & node, size_t limit)
+{
+    size_t count = 1;
+    for (const auto & child : node->getChildren())
+    {
+        if (count > limit)
+            break;
+        if (child)
+            count += countNodesUpTo(child, limit - count);
+    }
+
+    return count;
+}
+
 class RewriteArrayExistsLikeToOrVisitor : public InDepthQueryTreeVisitorWithContext<RewriteArrayExistsLikeToOrVisitor>
 {
 public:
     using Base = InDepthQueryTreeVisitorWithContext<RewriteArrayExistsLikeToOrVisitor>;
     using Base::Base;
 
-    void enterImpl(QueryTreeNodePtr & node)
+    /// Rewrite nested expressions first, so that the size of the haystack includes the rewrites inside it.
+    void leaveImpl(QueryTreeNodePtr & node)
     {
         if (!getSettings()[Setting::optimize_rewrite_array_exists_like_to_or])
             return;
@@ -143,6 +163,10 @@ public:
             if (pattern.getType() != Field::Types::String || likePatternHasTrailingEscape(pattern.safeGet<String>()))
                 return;
         }
+
+        const size_t max_haystack_nodes = max_copied_haystack_nodes / patterns.size();
+        if (countNodesUpTo(like_arguments_nodes[0], max_haystack_nodes) > max_haystack_nodes)
+            return;
 
         /// 5: build `or(like(haystack, 'p1'), like(haystack, 'p2'), ...)` and replace the `arrayExists` node with it
         const auto & haystack_node = like_arguments_nodes[0];
