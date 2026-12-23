@@ -12,6 +12,7 @@
 #include <Poco/JSON/Object.h>
 #include <Poco/JSON/Parser.h>
 #include <Poco/JSON/Stringifier.h>
+#include <Poco/String.h>
 
 #include <IO/ReadBufferFromString.h>
 #include <Common/Exception.h>
@@ -261,9 +262,15 @@ String canonicalizeTypeName(const String & s)
         return f_timestamptz;
     if (result == f_bigint)
         return f_long;
+    /// The geography algorithm is case-insensitive and defaults to `spherical` whatever the CRS.
+    if (size_t comma = result.find(','); result.starts_with("geography(") && result.ends_with(')') && comma != String::npos)
+    {
+        const String algorithm = Poco::toLower(result.substr(comma + 1, result.size() - comma - 2));
+        result = result.substr(0, comma) + (algorithm == "spherical" ? ")" : "," + algorithm + ")");
+    }
     if (result == "geometry(OGC:CRS84)")
         return f_geometry;
-    if (result == "geography(OGC:CRS84)" || result == "geography(OGC:CRS84,spherical)")
+    if (result == "geography(OGC:CRS84)")
         return f_geography;
     return result;
 }
