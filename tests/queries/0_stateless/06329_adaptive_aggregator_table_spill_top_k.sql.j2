@@ -1,12 +1,11 @@
--- The merge of the adaptive aggregator prunes by the top-K that it feeds also after the tables went to disk:
--- a thread adds the counts of the groups that it writes to its count bins, so the merge skips the units whose
--- groups cannot reach the top, with their records on disk unread. A unit that may hold a group of the top
--- counts its groups first when `count` sits among other aggregates, and builds the other states only for its
--- best groups. So the record of a group has its count in front of its states.
+-- The adaptive aggregator can skip spilled groups that cannot reach the top K without reading them back.
+-- Each thread bounds group ranks in a bin by summing partial counts for `count` and `uniqExact` or keeping
+-- the best rank for `min` and `max`. When `count` ranks groups alongside other aggregates, its value precedes
+-- the other states in each record. The merge can then count groups first and build the other states only
+-- for the best groups in each unit.
 --
--- A table keeps the NULL key of a single nullable key beside its cells, and no count bin holds it. So every
--- table that goes to disk reports the rank of its NULL group, by which the merge decides whether the NULL
--- group can reach the top.
+-- With one nullable key, the NULL group has its own slot outside the bins. Each spilled table reports
+-- its rank separately so the merge can decide whether to read that group.
 --
 -- The first half of the rows spreads over 200 groups of 2k + 1 rows, and every other row is a group of its
 -- own, so the groups of the top have different counts. The freeze bounds are out of reach, and a threshold of
@@ -17,7 +16,8 @@ SET enable_adaptive_aggregator = 1, adaptive_aggregator_freeze_threshold = 10000
 SET max_threads = 4, max_block_size = 1000, collect_hash_table_stats_during_aggregation = 0;
 SET group_by_two_level_threshold = 1000000, group_by_two_level_threshold_bytes = 1000000000;
 SET max_bytes_before_external_group_by = 1, min_bytes_before_external_group_by = 0, max_bytes_ratio_before_external_group_by = 0;
-SET query_plan_enable_optimizations = 1, query_plan_aggregation_bucket_top_k = 1;
+SET query_plan_enable_optimizations = 1, query_plan_aggregation_bucket_top_k = 1,
+    query_plan_push_down_limit = 1, exact_rows_before_limit = 0;
 SET enable_fixed_and_packed_string_keys_in_aggregation = 1;
 
 -- The profile events of the queries are checked below.
