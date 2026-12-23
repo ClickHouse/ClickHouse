@@ -10,6 +10,7 @@
 
 #include <Core/NamesAndTypes.h>
 
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/IDataType.h>
 
@@ -63,7 +64,7 @@ ASTPtr groupByKeyToAST(const QueryTreeNodePtr & key, const ConvertToASTOptions &
 
 QueryNode::QueryNode(
     ContextMutablePtr context_, SettingsChanges settings_changes_, std::vector<String> default_settings_, NameToNameVector query_parameters_)
-    : ITableExpressionNode(children_size)
+    : ITableExpressionNode(QueryTreeNodeType::QUERY, children_size)
     , context(std::move(context_))
     , settings_changes(std::move(settings_changes_))
     , default_settings(std::move(default_settings_))
@@ -187,7 +188,8 @@ DataTypePtr QueryNode::getResultType() const
             /// In this case, if the subquery returns a non-nullable value, it'll be evaluate to `0` for empty result set.
             /// It will lead to incorrect result, because the condition `ps.ps_availqty > 0` will be true.
             /// To avoid this, we return Null value here and the condition will evaluate to false.
-            return makeNullableOrLowCardinalityNullableSafe(projection_columns[0].type);
+            const auto & type = projection_columns[0].type;
+            return makeNullableOrLowCardinalityNullableSafe(isNullableOrLowCardinalityNullable(type) ? type : removeSimpleAggregateFunction(type));
         }
         else
             /// Reachable from plain SQL: dropping `EXISTS` from `NOT EXISTS (SELECT * FROM t WHERE t.a = o.b)`
@@ -573,6 +575,16 @@ ASTPtr QueryNode::toASTImpl(const ConvertToASTOptions & options) const
             with_element_ast->subquery = std::move(with_node_ast);
             with_element_ast->children.push_back(with_element_ast->subquery);
             with_element_ast->is_materialized = with_query_node ? with_query_node->isMaterialized() : with_union_node->isMaterialized();
+
+            /// Like `aliases`, `ASTWithElement::key_columns` is not a child.
+            if (with_union_node && with_union_node->hasRecursiveCTEKeyColumns())
+            {
+                auto key_columns_ast = make_intrusive<ASTExpressionList>();
+                for (const auto & key_column_name : with_union_node->getRecursiveCTEKeyColumns())
+                    key_columns_ast->children.push_back(make_intrusive<ASTIdentifier>(key_column_name));
+
+                with_element_ast->key_columns = std::move(key_columns_ast);
+            }
 
             /// The parser leaves `ASTWithElement::aliases` out of `children`, so match it here.
             const auto & cte_column_aliases = getColumnAliasesToRestore(with_node);

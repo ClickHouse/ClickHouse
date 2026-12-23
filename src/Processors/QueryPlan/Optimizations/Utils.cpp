@@ -12,9 +12,11 @@
 #include <Functions/IFunction.h>
 #include <Interpreters/JoinUtils.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
+#include <Processors/QueryPlan/BroadcastReceiveStep.h>
 #include <Processors/QueryPlan/DistinctStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
+#include <Processors/QueryPlan/GatherReceiveStep.h>
 #include <Processors/QueryPlan/JoinStepLogical.h>
 #include <Processors/QueryPlan/LazyReadReplacingFinalStep.h>
 #include <Processors/QueryPlan/LimitByStep.h>
@@ -25,6 +27,7 @@
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Processors/QueryPlan/ReadFromQueryResultCacheStep.h>
 #include <Processors/QueryPlan/ReadFromRemote.h>
+#include <Processors/QueryPlan/ShuffleReceiveStep.h>
 #include <Processors/QueryPlan/SortingStep.h>
 #include <Processors/QueryPlan/TotalsHavingStep.h>
 #include <Storages/StorageMerge.h>
@@ -126,6 +129,23 @@ bool canProduceTotals(QueryPlan::Node & root)
         for (auto * child_plan : step->getChildPlans(/*for_explain=*/ false))
             if (child_plan)
                 stack.push_back(child_plan->getRootNode());
+    }
+    return false;
+}
+
+bool readsExchange(const QueryPlan::Node & root)
+{
+    VectorWithMemoryTracking<const QueryPlan::Node *> stack{&root};
+    while (!stack.empty())
+    {
+        const auto * node = stack.back();
+        stack.pop_back();
+        const auto * step = node->step.get();
+        if (typeid_cast<const GatherReceiveStep *>(step) || typeid_cast<const ShuffleReceiveStep *>(step)
+            || typeid_cast<const BroadcastReceiveStep *>(step))
+            return true;
+        for (const auto * child : node->children)
+            stack.push_back(child);
     }
     return false;
 }
