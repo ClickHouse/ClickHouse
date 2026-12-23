@@ -872,6 +872,22 @@ The messages are decoded only if a query uses the `message` column. With the
 type `String` for the column in the structure of the table function, it has
 the JSON object as text.
 
+A field of a message is a path of the `JSON` type, such as
+`message.linear_acceleration.z`. A path has the type `Dynamic`, so a function
+that needs a number needs a conversion, such as
+`message.linear_acceleration.z::Float64`. A path that the message does not
+have is `NULL`. A nested message as a whole is read with the `^` prefix, such
+as `message.^header`.
+
+To get a field with its type, give the type of its path in the structure of
+the table function:
+
+```sql title="Query"
+SELECT avg(message.linear_acceleration.z)
+FROM file('recording.mcap', MCAP, 'topic String, message JSON(linear_acceleration.z Float64)')
+WHERE topic = '/imu'
+```
+
 ## Filter pushdown {#filter-pushdown}
 
 The format uses the `WHERE` condition of the query to read less.

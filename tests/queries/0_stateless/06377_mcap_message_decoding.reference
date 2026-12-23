@@ -6,6 +6,9 @@
 0	base_link	1767225600	9223372036854775808	plain	3	[]	[]
 1	base_link	1767225601	9223372036854775809	quote " and \\ slash	4	[NULL,2.5]	\N
 2	base_link	1767225602	9223372036854775810	юникод ü	5	[0,1]	[9,9]
+=== a path with its type in the structure, and a nested message as a whole ===
+Float64	12	Dynamic
+{"frame_id":"base_link","stamp":{"nanosec":5,"sec":1767225600}}
 === the types of the paths ===
 big	['UInt64']
 bounded	['Array(Nullable(Int64))']

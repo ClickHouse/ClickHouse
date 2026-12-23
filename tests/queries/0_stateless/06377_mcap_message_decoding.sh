@@ -14,6 +14,12 @@ $CLICKHOUSE_LOCAL -q "
     SELECT sequence, message.header.frame_id, message.header.stamp.sec, message.big, message.name, message.origin.z, message.samples, message.image
     FROM file('$DATA_DIR/ros2.mcap', MCAP) WHERE topic = '/sample' ORDER BY sequence FORMAT TSV"
 
+echo "=== a path with its type in the structure, and a nested message as a whole ==="
+$CLICKHOUSE_LOCAL -q "
+    SELECT toTypeName(message.origin.z), sum(message.origin.z), toTypeName(message.header.frame_id)
+    FROM file('$DATA_DIR/ros2.mcap', MCAP, 'topic String, message JSON(origin.z Float64)') WHERE topic = '/sample' FORMAT TSV"
+$CLICKHOUSE_LOCAL -q "SELECT message.^header FROM file('$DATA_DIR/ros2.mcap', MCAP) WHERE topic = '/sample' ORDER BY sequence LIMIT 1 FORMAT TSVRaw"
+
 echo "=== the types of the paths ==="
 $CLICKHOUSE_LOCAL -q "
     SELECT path, groupUniqArray(type) FROM
