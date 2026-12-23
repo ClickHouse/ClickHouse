@@ -500,7 +500,7 @@ bool prewhereConditionCannotThrow(const ActionsDAG::Node * condition)
 {
     return allReachableNodes({condition}, [](const ActionsDAG::Node * node)
     {
-        if (node->type == ActionsDAG::ActionType::ARRAY_JOIN || node->type == ActionsDAG::ActionType::PLACEHOLDER)
+        if (node->isArrayJoin() || node->type == ActionsDAG::ActionType::PLACEHOLDER)
             return false;
 
         /// A function with a known constant result is not executed.

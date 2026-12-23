@@ -70,7 +70,7 @@ bool onlyDependsOnAvailableColumns(const ActionsDAG::Node & node, const NameSet 
     {
         return available_columns.contains(node.result_name);
     }
-    else if (node.type == ActionsDAG::ActionType::ARRAY_JOIN)
+    else if (node.isArrayJoin())
     {
         return false;
     }

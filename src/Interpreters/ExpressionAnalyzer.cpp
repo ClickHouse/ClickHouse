@@ -1961,7 +1961,7 @@ void ExpressionAnalysisResult::checkActions() const
         auto check_actions = [](ActionsDAG & actions)
         {
             for (const auto & node : actions.getNodes())
-                if (node.type == ActionsDAG::ActionType::ARRAY_JOIN)
+                if (node.isArrayJoin())
                     throw Exception(ErrorCodes::ILLEGAL_PREWHERE, "PREWHERE cannot contain ARRAY JOIN action");
         };
 

@@ -1287,7 +1287,7 @@ static size_t tryPushDownOverJoinStep(QueryPlan::Node * parent_node, QueryPlan::
         UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> array_joins_from_pre_filter;
         for (const auto & node : pre_filter_dag.getNodes())
         {
-            if (node.type == ActionsDAG::ActionType::ARRAY_JOIN)
+            if (node.isArrayJoin())
                 array_joins_from_pre_filter.insert(&node);
         }
 

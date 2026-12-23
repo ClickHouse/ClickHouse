@@ -541,7 +541,7 @@ JoinStepLogical::analyzeUnneededColumns(const VectorWithMemoryTracking<size_t> &
     auto roots = kept_output_nodes;
     roots.insert(roots.end(), plan.extra_pruning_roots.begin(), plan.extra_pruning_roots.end());
     for (const auto & node : actions_dag.getNodes())
-        if (node.type == ActionsDAG::ActionType::ARRAY_JOIN)
+        if (node.isArrayJoin())
             roots.push_back(&node);
     const auto is_folded_constant = [](const ActionsDAG::Node * node) { return node->column && !node->children.empty(); };
     auto surviving_nodes = findReachableNodes(roots, is_folded_constant);

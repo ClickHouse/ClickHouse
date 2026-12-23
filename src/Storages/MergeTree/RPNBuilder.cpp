@@ -318,7 +318,7 @@ std::optional<RPNBuilderFunctionTreeNode> RPNBuilderTreeNode::toFunctionNodeOrNu
 std::optional<RPNBuilderTreeNode> RPNBuilderTreeNode::getArrayJoinArgument() const
 {
     const auto * node_without_alias = dag_node->getWithoutAlias();
-    if (node_without_alias->type == ActionsDAG::ActionType::ARRAY_JOIN && node_without_alias->children.size() == 1)
+    if (node_without_alias->isArrayJoin() && node_without_alias->children.size() == 1)
         return RPNBuilderTreeNode(node_without_alias->children[0], getContext());
 
     return {};

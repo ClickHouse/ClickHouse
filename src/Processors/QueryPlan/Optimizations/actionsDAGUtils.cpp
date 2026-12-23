@@ -1019,7 +1019,7 @@ bool allOutputsDependsOnlyOnAllowedNodes(
 
     if (!res)
     {
-        switch (node->type)
+        switch (node->isArrayJoin() ? ActionsDAG::ActionType::ARRAY_JOIN : node->type)
         {
             case ActionsDAG::ActionType::ALIAS:
                 chassert(node->children.size() == 1);

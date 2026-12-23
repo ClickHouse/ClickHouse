@@ -136,7 +136,7 @@ FilterStep::UnneededColumnsPlan FilterStep::analyzeUnneededColumns(
     /// node to see the same set. ARRAY_JOIN is always a root there.
     auto roots = plan.neededDAGOutputs(old_outputs);
     for (const auto & node : dag.getNodes())
-        if (node.type == ActionsDAG::ActionType::ARRAY_JOIN)
+        if (node.isArrayJoin())
             roots.push_back(&node);
 
     const auto is_folded_constant = [](const ActionsDAG::Node * node) { return node->column && !node->children.empty(); };
@@ -341,7 +341,7 @@ bool canBeMovedToTheFrontOfAndChain(const ActionsDAG::Node * atom)
 {
     return allReachableNodes({atom}, [](const ActionsDAG::Node * node)
     {
-        if (node->type == ActionsDAG::ActionType::ARRAY_JOIN || node->type == ActionsDAG::ActionType::PLACEHOLDER)
+        if (node->isArrayJoin() || node->type == ActionsDAG::ActionType::PLACEHOLDER)
             return false;
 
         if (node->type == ActionsDAG::ActionType::FUNCTION && !node->column)
@@ -474,7 +474,7 @@ static bool canGroupAndArguments(const ActionsDAG::NodeRawConstPtrs & arguments)
 /// For example, `number % 17` is safe on zero, but `intDiv(10, number)` needs a filter that excludes zero.
 static bool canEvaluateOnDiscardedRows(const ActionsDAG::Node & node, bool force_lazy)
 {
-    if (node.type == ActionsDAG::ActionType::ARRAY_JOIN || node.type == ActionsDAG::ActionType::PLACEHOLDER)
+    if (node.isArrayJoin() || node.type == ActionsDAG::ActionType::PLACEHOLDER)
         return false;
     if (node.result_type && WhichDataType(node.result_type).isFunction())
         return false;

@@ -3005,7 +3005,7 @@ std::vector<KeyCondition::DeterministicKeyDag> KeyCondition::collectKeyWrappingD
             if (node->type == ActionsDAG::ActionType::INPUT)
                 return false;
 
-            if (node->type == ActionsDAG::ActionType::ARRAY_JOIN || node->type == ActionsDAG::ActionType::PLACEHOLDER)
+            if (node->isArrayJoin() || node->type == ActionsDAG::ActionType::PLACEHOLDER)
                 return false;
 
             for (const auto * child : node->children)

@@ -289,7 +289,7 @@ void TotalsHavingTransform::transform(Chunk & chunk)
 
         for (const auto & action : expression->getActions())
         {
-            if (action.node->type == ActionsDAG::ActionType::ARRAY_JOIN)
+            if (action.node->isArrayJoin())
                 throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Having clause cannot contain arrayJoin");
         }
 
