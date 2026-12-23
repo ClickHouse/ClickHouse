@@ -2217,7 +2217,7 @@ StoragePtr create(const StorageFactory::Arguments & args)
             keeper_path_claim.check_access = [local_context = args.getLocalContext(),
                 zookeeper_name = zkutil::extractZooKeeperName(zk_root_path),
                 path_with_prefix = StorageKeeperMap::getRootPathWithPrefix(
-                    args.getContext()->getConfigRef().getString("keeper_map_path_prefix", ""), path),
+                    args.getContext()->getConfigRefSlow().getString("keeper_map_path_prefix", ""), path),
                 database_name = args.table_id.database_name,
                 table_name = args.getPublishedTableName()]
             {
