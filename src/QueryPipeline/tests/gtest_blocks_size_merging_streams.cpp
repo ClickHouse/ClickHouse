@@ -257,7 +257,6 @@ static std::vector<UInt64> mergeKeys(const Block & header, const std::vector<std
         /*limit=*/ 0,
         /*always_read_till_end=*/ false,
         /*out_row_sources_buf=*/ nullptr,
-        /*filter_column_name=*/ std::nullopt,
         /*use_average_block_sizes=*/ false));
 
     QueryPipeline pipeline(std::move(pipe));
