@@ -133,6 +133,7 @@
 #include <Interpreters/ApplyWithSubqueryVisitor.h>
 
 #include <TableFunctions/TableFunctionFactory.h>
+#include <TableFunctions/TableFunctionRemote.h>
 #include <Common/NamedCollections/NamedCollectionsFactory.h>
 
 #include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
@@ -4996,6 +4997,16 @@ BlockIO InterpreterCreateQuery::execute()
         auto & function = create.as_table_function->as<ASTFunction &>();
         if (auto table_function = TableFunctionFactory::instance().tryGet(function.name, getContext()))
             table_function->evaluateArgumentsOfTableDefinition(function, getContext());
+    }
+
+    /// And so are the arguments of the `Remote` table engine, which takes the arguments of the `remote` table function.
+    /// The `Remote` database engine has the same name, but it is not this engine.
+    if (create.table && create.storage && create.storage->engine
+        && (create.storage->engine->name == "Remote" || create.storage->engine->name == "RemoteSecure")
+        && !isReplayedTableDefinition(getTableLoadingStrictnessLevel(create), create, getContext()))
+    {
+        TableFunctionRemote::evaluateArgumentsOfRemoteEngine(
+            *create.storage->engine, /* secure = */ create.storage->engine->name == "RemoteSecure", getContext());
     }
 
     if (!create.cluster.empty() && !maybeRemoveOnCluster(query_ptr, getContext()))

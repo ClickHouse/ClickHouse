@@ -3067,10 +3067,7 @@ void registerStorageRemote(StorageFactory & factory)
     /// of `CREATE TABLE ... AS remote(...)`.
     auto create = [](const StorageFactory::Arguments & args, bool secure) -> StoragePtr
     {
-        auto help_message = PreformattedMessage::create(
-            "Storage engine '{}' requires from 1 to 6 parameters: "
-            "<addresses pattern> [, <name of remote database>, <name of remote table>] [, username[, password], sharding_key]",
-            secure ? "RemoteSecure" : "Remote");
+        auto help_message = getRemoteEngineHelpMessage(secure);
 
         if (args.engine_args.empty())
             throw Exception(help_message, ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH);
@@ -3083,10 +3080,7 @@ void registerStorageRemote(StorageFactory & factory)
             secure,
             help_message,
             /* dependent_table_id = */ &args.table_id,
-            RemoteDescriptionCaller{
-                fmt::format("Table engine '{}'", secure ? "RemoteSecure" : "Remote"),
-                TABLE_FUNCTION_REMOTE_MAX_ADDRESSES_SETTING,
-                /*listing_alternative=*/ {}},
+            getRemoteEngineDescriptionCaller(secure),
             /* limit_total_addresses = */ !isReplayedTableDefinition(args.mode, args.query, args.getLocalContext()));
 
         DistributedSettings distributed_settings = args.getContext()->getDistributedSettings();

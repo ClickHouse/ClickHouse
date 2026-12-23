@@ -8,3 +8,7 @@ ACCESS_DENIED
 --- a table function that reads a table that the user may read
 mine
 mine
+--- the definition keeps the target that was checked: an expression in a nested `remote` is not evaluated again
+0
+mine
+mine

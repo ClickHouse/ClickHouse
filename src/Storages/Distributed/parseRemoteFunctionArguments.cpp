@@ -534,4 +534,20 @@ ParsedRemoteFunctionArguments parseRemoteFunctionArguments(
     return result;
 }
 
+PreformattedMessage getRemoteEngineHelpMessage(bool secure)
+{
+    return PreformattedMessage::create(
+        "Storage engine '{}' requires from 1 to 6 parameters: "
+        "<addresses pattern> [, <name of remote database>, <name of remote table>] [, username[, password], sharding_key]",
+        secure ? "RemoteSecure" : "Remote");
+}
+
+RemoteDescriptionCaller getRemoteEngineDescriptionCaller(bool secure)
+{
+    return RemoteDescriptionCaller{
+        fmt::format("Table engine '{}'", secure ? "RemoteSecure" : "Remote"),
+        TABLE_FUNCTION_REMOTE_MAX_ADDRESSES_SETTING,
+        /*listing_alternative=*/ {}};
+}
+
 }

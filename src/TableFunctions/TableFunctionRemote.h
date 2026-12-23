@@ -29,6 +29,10 @@ public:
 
     void evaluateArgumentsOfTableDefinition(ASTFunction & ast_function, const ContextPtr & context) const override;
 
+    /// Like `evaluateArgumentsOfTableDefinition`, for the definition of a table with the `Remote` (or, if `secure`,
+    /// `RemoteSecure`) table engine, which takes the same arguments: `engine` is the engine of the definition.
+    static void evaluateArgumentsOfRemoteEngine(ASTFunction & engine, bool secure, const ContextPtr & context);
+
     void checkCanBeUsedToCreateTable(const ContextPtr & context, bool is_restore_with_known_structure) const override;
 
     /// Checks that the user of `context` may read from `target_function`: a table function that is the target of a table

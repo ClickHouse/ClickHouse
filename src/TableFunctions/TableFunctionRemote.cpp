@@ -77,6 +77,23 @@ void TableFunctionRemote::evaluateArgumentsOfTableDefinition(ASTFunction & ast_f
         evaluateArgumentsOfNestedFunctions(parsed.remote_table_function_ptr, context);
 }
 
+void TableFunctionRemote::evaluateArgumentsOfRemoteEngine(ASTFunction & engine, bool secure, const ContextPtr & context)
+{
+    /// The table engine checks the access to its target for these values, as `checkCanBeUsedToCreateTable` does, and
+    /// the stored definition has to keep them. The engine replaces its own arguments with their values when it parses
+    /// them, but not the arguments of a `remote` in its target (`remote(...)`, `loop(remote(...))`), and the definition
+    /// is sent to the hosts of `ON CLUSTER` before the engine parses it.
+    if (!engine.arguments || engine.arguments->children.empty())
+        return;
+
+    auto parsed = parseRemoteFunctionArguments(
+        engine.arguments->children, context, /* name = */ "remote", /* is_cluster_function = */ false, secure,
+        getRemoteEngineHelpMessage(secure), /* dependent_table_id = */ nullptr, getRemoteEngineDescriptionCaller(secure));
+
+    if (parsed.remote_table_function_ptr)
+        evaluateArgumentsOfNestedFunctions(parsed.remote_table_function_ptr, context);
+}
+
 void TableFunctionRemote::evaluateArgumentsOfNestedFunctions(const ASTPtr & ast, const ContextPtr & context)
 {
     if (auto * function = ast->as<ASTFunction>())
