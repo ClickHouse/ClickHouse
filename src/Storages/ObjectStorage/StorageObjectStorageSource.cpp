@@ -4509,7 +4509,9 @@ static IArchiveReader::ReadArchiveFunction makeArchiveReadFunction(
             context_holder = WithContext(std::move(context_)),
             log = std::move(log_)]
     {
-        return createReadBuffer(archive_object->relative_path_with_metadata, object_storage, context_holder.getContext(), log);
+        /// A copy, because `createReadBuffer` writes to it, and several streams of the archive can be opened at once.
+        auto object = archive_object->relative_path_with_metadata;
+        return createReadBuffer(object, object_storage, context_holder.getContext(), log);
     };
 }
 
