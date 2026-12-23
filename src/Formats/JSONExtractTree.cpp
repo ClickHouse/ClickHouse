@@ -1999,10 +1999,9 @@ private:
                 return DataTypeFactory::instance().get("Bool");
             case ElementType::INT64:
             {
-                auto type = std::make_shared<DataTypeInt64>();
                 if (element.getInt64() < 0)
-                    json_inference_info.negative_integers.insert(type.get());
-                return type;
+                    return json_inference_info.getNegativeInt64();
+                return std::make_shared<DataTypeInt64>();
             }
             case ElementType::UINT64:
                 return std::make_shared<DataTypeUInt64>();
@@ -2018,10 +2017,7 @@ private:
                 if (format_settings.json.try_infer_numbers_from_strings)
                 {
                     if (auto type = tryInferJSONNumberFromString(data, format_settings, &json_inference_info))
-                    {
-                        json_inference_info.numbers_parsed_from_json_strings.insert(type.get());
-                        return type;
-                    }
+                        return json_inference_info.getNumberParsedFromString(type);
                 }
 
                 return std::make_shared<DataTypeString>();
@@ -2090,7 +2086,7 @@ class ObjectJSONNode : public JSONExtractTreeNode<JSONParser>
 {
 public:
     ObjectJSONNode(
-        const std::unordered_map<String, DataTypePtr> & typed_paths_types_,
+        const DataTypeObject::TypedPathsMap & typed_paths_types_,
         std::unordered_map<String, std::unique_ptr<JSONExtractTreeNode<JSONParser>>> typed_path_nodes_,
         const std::unordered_set<String> & paths_to_skip_,
         const std::vector<String> & path_regexps_to_skip_,
@@ -2724,7 +2720,7 @@ private:
         return false;
     }
 
-    std::unordered_map<String, DataTypePtr> typed_paths_types;
+    DataTypeObject::TypedPathsMap typed_paths_types;
     std::unordered_map<String, std::unique_ptr<JSONExtractTreeNode<JSONParser>>> typed_path_nodes;
     bool all_typed_paths_have_trivial_defaults = true;
     std::unordered_set<String> paths_to_skip;

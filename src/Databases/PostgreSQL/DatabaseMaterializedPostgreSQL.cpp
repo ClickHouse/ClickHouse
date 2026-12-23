@@ -25,7 +25,6 @@
 #include <Databases/DatabaseOrdinary.h>
 #include <Databases/DatabaseAtomic.h>
 #include <Databases/DatabaseFactory.h>
-#include <Databases/LoadingStrictnessLevel.h>
 #include <Storages/NamedCollectionsHelpers.h>
 #include <Storages/StoragePostgreSQL.h>
 #include <Storages/AlterCommands.h>
@@ -746,7 +745,7 @@ void registerDatabaseMaterializedPostgreSQL(DatabaseFactory & factory)
         if (!engine->arguments)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Engine `{}` must have arguments", engine_name);
 
-        if (auto named_collection = tryGetNamedCollectionWithOverrides(engine_args, args.context))
+        if (auto named_collection = tryGetNamedCollectionWithOverrides(engine_args, args.context, mysqlPostgreSQLSecretArguments(3)))
         {
             /// The `PostgreSQLSettings` are not passed: this engine does not use a connection pool,
             /// so the `postgresql_*` pool settings are rejected instead of being silently ignored.
@@ -827,10 +826,6 @@ void registerDatabaseMaterializedPostgreSQL(DatabaseFactory & factory)
         auto postgresql_replica_settings = std::make_unique<MaterializedPostgreSQLSettings>();
         if (engine_define->settings)
             postgresql_replica_settings->loadFromQuery(*engine_define);
-
-        /// A definition stored by an older version, which did not check it, must still be loaded.
-        if (!is_internal_metadata_replay && isFreshTableDefinition(args.mode, args.create_query.attach_short_syntax))
-            postgresql_replica_settings->checkConsistencyForFreshDefinition();
 
         auto connection_info = postgres::formatConnectionString(
             configuration.database,
@@ -1044,7 +1039,6 @@ Default value: `65536`.
 ### `materialized_postgresql_replication_slot` {#materialized-postgresql-replication-slot}
 
 A user-created replication slot. Must be used together with `materialized_postgresql_snapshot`.
-Cannot be used together with `materialized_postgresql_use_unique_replication_consumer_identifier`.
 
 ### `materialized_postgresql_snapshot` {#materialized-postgresql-snapshot}
 
@@ -1068,7 +1062,6 @@ ALTER DATABASE postgres_database MODIFY SETTING materialized_postgresql_max_bloc
 
 Use a unique replication consumer identifier for replication. Default: `0`.
 If set to `1`, allows to setup several `MaterializedPostgreSQL` tables pointing to the same `PostgreSQL` table.
-Cannot be used together with `materialized_postgresql_replication_slot`: a user-managed replication slot has a single fixed name and cannot be unique per consumer. Such a combination is rejected on `CREATE` and on `ATTACH` with a full definition, but a database or table that was already created with it can still be loaded.
 
 ### `materialized_postgresql_use_extended_date_and_time_types` {#materialized-postgresql-use-extended-date-and-time-types}
 
@@ -1079,7 +1072,7 @@ This setting only controls the column types chosen by type inference when the ne
 
 ## TLS/SSL {#tls-ssl}
 
-TLS/SSL parameters are forwarded to `libpq` and can be supplied through a [named collection](/operations/named-collections) or as trailing key-value arguments of the engine: `sslmode` (`disable`, `allow`, `prefer`, `require`, `verify-ca` or `verify-full`; when unset, the `libpq` default of `prefer` applies), and the certificates and the key in one of two forms. `sslrootcert` (CA certificate), `sslcert` (client certificate) and `sslkey` (client private key) are paths to server-local files, accepted only from a named collection defined in the server configuration file. `sslrootcert_pem`, `sslcert_pem` and `sslkey_pem` accept the literal contents of the corresponding file instead, can be specified from SQL, and are masked in logs and `SHOW` queries like a password.
+TLS/SSL parameters are forwarded to `libpq` and can be supplied through a [named collection](/operations/named-collections) or as trailing key-value arguments of the engine: `sslmode` (`disable`, `allow`, `prefer`, `require`, `verify-ca` or `verify-full`; when unset, the `libpq` default of `prefer` applies), and the certificates and the key in one of two forms. `sslrootcert` (CA certificate), `sslcert` (client certificate) and `sslkey` (client private key) are paths to server-local files, accepted only from a named collection defined in the server configuration file. `sslrootcert_pem`, `sslcert_pem` and `sslkey_pem` accept the literal contents of the corresponding file instead, can be specified from SQL, and are masked in logs and `SHOW` queries like a password. Unless both a client certificate (`sslcert` or `sslcert_pem`) and a client key (`sslkey` or `sslkey_pem`) are configured, ClickHouse sends `sslcertmode=disable`, so `libpq` does not authenticate with the service account's ambient default certificate or key (`~/.postgresql/postgresql.{crt,key}`).
 
 Example of connecting to a PostgreSQL server that enforces TLS, verifying the server certificate:
 

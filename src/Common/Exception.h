@@ -180,8 +180,9 @@ protected:
     static thread_local ThreadFramePointers thread_frame_pointers;
     static const ThreadFramePointersBase dummy_frame_pointers;
 
-    // Used to remove the sensitive information from exceptions if `query_masking_rules` is configured.
-    // Both constructors run `SensitiveDataMasker::wipeSensitiveData` on `msg_` when a masker is registered.
+    // Used to remove the sensitive information from exceptions. Both constructors run
+    // `SensitiveDataMasker::wipeSensitiveData` on `msg_` when a masker is registered, then hide credentials with
+    // `maskSecretsInText`.
     // There is intentionally no constructor that skips the masker - every code path that builds a
     // `MessageMasked` (initial `Exception` construction or `addMessage` extension) must mask consistently,
     // otherwise `query_masking_rules` cannot cover the appended portion (see issue #106441).

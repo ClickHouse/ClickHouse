@@ -124,7 +124,7 @@ bool RegexpRowInputFormat::readField(size_t index, MutableColumns & columns)
         {
             if (format_settings.null_as_default && !isNullableOrLowCardinalityNullable(type))
                 read = SerializationNullable::deserializeNullAsDefaultOrNestedWholeText(
-                    *columns[index], field_buf, format_settings, serializations[index]);
+                    *columns[index], field_buf, format_settings, serializations[index], type.get());
             else
             {
                 serializations[index]->deserializeWholeText(*columns[index], field_buf, format_settings);
@@ -197,7 +197,9 @@ std::optional<DataTypes> RegexpSchemaReader::readRowAndGetDataTypes()
     if (buf.eof())
         return {};
 
-    field_extractor.parseRow(buf);
+    /// A skipped row determines no types: the extractor still holds the previous row's fields, which may point to reused memory.
+    if (!field_extractor.parseRow(buf))
+        return DataTypes(field_extractor.getMatchedFieldsSize());
 
     DataTypes data_types;
     data_types.reserve(field_extractor.getMatchedFieldsSize());

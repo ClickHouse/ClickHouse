@@ -30,7 +30,6 @@
 #include <Processors/ResizeProcessor.h>
 #include <Processors/Transforms/AggregatingInOrderTransform.h>
 #include <Processors/Transforms/AggregatingTransform.h>
-#include <Processors/Transforms/RadixUniqExactTransform.h>
 #include <Processors/Transforms/CopyTransform.h>
 #include <Processors/Transforms/ExpressionTransform.h>
 #include <Processors/Transforms/MemoryBoundMerging.h>
@@ -58,7 +57,6 @@ namespace QueryPlanSerializationSetting
     extern const QueryPlanSerializationSettingsUInt64 group_by_two_level_threshold;
     extern const QueryPlanSerializationSettingsNonZeroUInt64 max_block_size;
     extern const QueryPlanSerializationSettingsUInt64 max_bytes_before_external_group_by;
-    extern const QueryPlanSerializationSettingsUInt64 min_bytes_before_external_group_by;
     extern const QueryPlanSerializationSettingsUInt64 max_entries_for_hash_table_stats;
     extern const QueryPlanSerializationSettingsUInt64 max_rows_to_group_by;
     extern const QueryPlanSerializationSettingsUInt64 max_size_to_preallocate_for_aggregation;
@@ -79,7 +77,6 @@ namespace QueryPlanSerializationSetting
 namespace Setting
 {
     extern const SettingsBool use_aggregation_memory_tracker;
-    extern const SettingsUInt64 min_bytes_before_external_group_by;
 }
 
 namespace ErrorCodes
@@ -232,13 +229,6 @@ void AggregatingStep::applyOrder(SortDescription sort_description_for_merging_, 
     sort_description_for_merging = std::move(sort_description_for_merging_);
     group_by_sort_description = std::move(group_by_sort_description_);
     explicit_sorting_required_for_aggregation_in_order = false;
-    /// The in-order executors (`FinalizeAggregatedTransform`, `MergingAggregatedBucketTransform`)
-    /// never reach `Aggregator::mergeAndConvertOneBucketToChunk` or
-    /// `Aggregator::convertOneBucketToChunkTopK`, so the top-K threshold merge and the bucket-local
-    /// Top-K conversion set by the first optimization pass would be silent no-ops there. Drop them,
-    /// so that the plan does not claim an optimization the pipeline does not perform.
-    params.threshold_top_k.reset();
-    params.bucket_top_k = 0;
 
     /// AggregatingInOrderTransform assumes every run of the sorted key columns yields at least one group,
     /// which the GROUP BY top-K heap breaks by skipping rows.
@@ -293,17 +283,6 @@ static StepAnalysisReport aggregationAnalysisReport(StepProcessors step_processo
     bool tracked = false;
     for (const auto * processor : step_processors)
     {
-        /// The radix partitioned `uniqExact` has one state for all its transforms.
-        if (const auto * route_transform = typeid_cast<const RadixUniqExactRouteTransform *>(processor))
-        {
-            if (auto peak = route_transform->getState().getPeakMemoryUsage())
-            {
-                peak_memory += *peak;
-                tracked = true;
-            }
-            break;
-        }
-
         const auto * aggregating_transform = typeid_cast<const AggregatingTransform *>(processor);
         if (!aggregating_transform)
             continue;
@@ -497,69 +476,6 @@ const char * AggregatingStep::adaptiveAggregatorRejectionReason(const QueryPipel
     return nullptr;
 }
 
-bool AggregatingStep::canUseRadixUniqExact() const
-{
-    if (!final || !grouping_sets_params.empty() || !sort_description_for_merging.empty() || skip_merging || params.only_merge
-        || params.overflow_row || !params.keys.empty() || params.aggregates.size() != 1)
-        return false;
-
-    const auto & aggregate = params.aggregates[0];
-    if (aggregate.function->getName() != "uniqExact" || !aggregate.parameters.empty() || aggregate.argument_names.size() != 1
-        || !WhichDataType(aggregate.function->getResultType()).isUInt64())
-        return false;
-
-    /// The type of the column as the transforms read it, not the argument type of the function, which has no `LowCardinality`.
-    return isRadixUniqExactSupported(*input_headers.front()->getByName(aggregate.argument_names[0]).type);
-}
-
-void AggregatingStep::buildRadixUniqExact(
-    QueryPipelineBuilder & pipeline,
-    const AggregatingTransformParamsPtr & transform_params,
-    size_t max_threads,
-    const StatsCollectingParams & stats_collecting_params) const
-{
-    const auto & aggregator_params = transform_params->params;
-    const auto & aggregate = aggregator_params.aggregates[0];
-    const auto & output_header = transform_params->getHeader();
-
-    const auto & input_header = pipeline.getHeader();
-    const auto & argument = input_header.getByName(aggregate.argument_names[0]);
-    const size_t num_streams = pipeline.getNumStreams();
-    auto state = createRadixUniqExactState(*argument.type, num_streams, stats_collecting_params);
-
-    const size_t key_position = input_header.getPositionByName(argument.name);
-    auto result_header = std::make_shared<const Block>(output_header);
-
-    size_t stream = 0;
-    pipeline.addSimpleTransform([&](const SharedHeader & header)
-    {
-        return std::make_shared<RadixUniqExactRouteTransform>(header, result_header, state, stream++, key_position);
-    });
-
-    const size_t num_builders = std::min(max_threads, state->numBuckets());
-    pipeline.transform([&](OutputPortRawPtrs ports)
-    {
-        auto barrier = std::make_shared<RadixUniqExactBarrierTransform>(result_header, ports.size(), num_builders);
-        Processors processors{barrier};
-
-        auto input = barrier->getInputs().begin();
-        for (auto * port : ports)
-            connect(*port, *input++);
-
-        for (auto & output : barrier->getOutputs())
-        {
-            auto builder = std::make_shared<RadixUniqExactBuildTransform>(result_header, state);
-            connect(output, builder->getInputs().front());
-            processors.push_back(std::move(builder));
-        }
-        return processors;
-    });
-
-    pipeline.resize(1);
-    pipeline.addTransform(std::make_shared<RadixUniqExactSumTransform>(
-        result_header, state, aggregator_params.empty_result_for_aggregation_by_empty_set));
-}
-
 void AggregatingStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & settings)
 {
     size_t new_merge_threads = merge_threads;
@@ -621,22 +537,8 @@ void AggregatingStep::transformPipeline(QueryPipelineBuilder & pipeline, const B
     if (params.shared_kept_keys_for_overflow_any)
         params.shared_kept_keys_control = std::make_shared<Aggregator::Params::SharedKeptKeysControl>();
 
-    const bool use_radix_uniq_exact = settings.optimize_uniq_exact_radix_partitioning && canUseRadixUniqExact();
-
-    /// Of the aggregations without keys, only the radix partitioned `uniqExact` uses the statistics.
-    const StatsCollectingParams radix_uniq_exact_stats_params = params.stats_collecting_params;
-    if (params.keys.empty())
-        params.stats_collecting_params.disable();
-
     const auto & src_header = pipeline.getSharedHeader();
     auto transform_params = std::make_shared<AggregatingTransformParams>(src_header, std::move(params), final);
-
-    if (use_radix_uniq_exact)
-    {
-        buildRadixUniqExact(pipeline, transform_params, max_threads, radix_uniq_exact_stats_params);
-        aggregating = collector.detachProcessors(static_cast<size_t>(AggregatingStage::PartialAggregation));
-        return;
-    }
 
     if (!grouping_sets_params.empty())
     {
@@ -1262,9 +1164,6 @@ void AggregatingStep::serializeSettings(QueryPlanSerializationSettings & setting
     if (version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_AGGREGATION_MEMORY_TRACKER)
         settings[QueryPlanSerializationSetting::use_aggregation_memory_tracker] = params.use_aggregation_memory_tracker;
 
-    if (version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_MIN_BYTES_BEFORE_EXTERNAL_GROUP_BY)
-        settings[QueryPlanSerializationSetting::min_bytes_before_external_group_by] = params.min_bytes_before_external_group_by;
-
     /// Both values, every version: a peer predating the name serializes String keys the way `false` does, so
     /// omitting either one would silently leave it on the other layout.
     settings[QueryPlanSerializationSetting::serialize_string_in_memory_with_zero_byte] = params.serialize_string_with_zero_byte;
@@ -1481,6 +1380,44 @@ QueryPlanStepPtr AggregatingStep::deserialize(Deserialization & ctx)
 
     AggregateDescriptions aggregates;
     deserializeAggregateDescriptions(aggregates, ctx.in, ctx.max_type_complexity);
+    const auto & input_header = *ctx.input_headers.front();
+    if (only_merge)
+    {
+        /// The step merges the states only for an aggregate projection, which is never combined with grouping sets
+        /// (see `canUseProjection`), and the per-set aggregation would not see the layout checked below.
+        if (has_grouping_sets)
+            throw Exception(ErrorCodes::INCORRECT_DATA, "The merge-only aggregation with grouping sets in a serialized query plan");
+        /// `AggregatingInOrderTransform` addresses the whole input with a mask built for the keys and the states only.
+        checkDeserializedMergeOnlyInput(keys, aggregates, input_header);
+    }
+    else
+    {
+        checkDeserializedAggregateOutputNames(keys, aggregates);
+        checkDeserializedAggregateArguments(aggregates, input_header);
+    }
+
+    /// `AggregatingInOrderTransform` takes the first columns of `group_by_sort_description` as the ones the input
+    /// is sorted by and looks them up among the keys of its output, and `less` compares the key columns at those positions.
+    if (sort_description_for_merging.size() > group_by_sort_description.size())
+        throw Exception(ErrorCodes::INCORRECT_DATA,
+            "The sort description for merging of a deserialized in-order aggregation has {} columns, "
+            "more than the {} columns of the `GROUP BY` sort description",
+            sort_description_for_merging.size(), group_by_sort_description.size());
+    for (size_t i = 0; i < sort_description_for_merging.size(); ++i)
+        if (sort_description_for_merging[i] != group_by_sort_description[i])
+            throw Exception(ErrorCodes::INCORRECT_DATA,
+                "The sort description for merging of a deserialized in-order aggregation is not a prefix of "
+                "the `GROUP BY` sort description: {} at position {} instead of {}",
+                sort_description_for_merging[i].column_name, i, group_by_sort_description[i].column_name);
+    if (!group_by_sort_description.empty())
+    {
+        NameSet key_names(keys.begin(), keys.end());
+        for (const auto & column : group_by_sort_description)
+            if (!key_names.contains(column.column_name))
+                throw Exception(ErrorCodes::INCORRECT_DATA,
+                    "The `GROUP BY` sort description of a deserialized in-order aggregation refers to {}, which is not a key",
+                    column.column_name);
+    }
 
     UInt64 stats_key = 0;
     if (has_stats_key)
@@ -1545,9 +1482,6 @@ QueryPlanStepPtr AggregatingStep::deserialize(Deserialization & ctx)
         ctx.settings[QueryPlanSerializationSetting::group_by_two_level_threshold],
         ctx.settings[QueryPlanSerializationSetting::group_by_two_level_threshold_bytes],
         ctx.settings[QueryPlanSerializationSetting::max_bytes_before_external_group_by],
-        ctx.version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_MIN_BYTES_BEFORE_EXTERNAL_GROUP_BY
-            ? size_t(ctx.settings[QueryPlanSerializationSetting::min_bytes_before_external_group_by])
-            : size_t(ctx.context->getSettingsRef()[Setting::min_bytes_before_external_group_by]),
         ctx.settings[QueryPlanSerializationSetting::empty_result_for_aggregation_by_empty_set],
         Context::getGlobalContextInstance()->getTempDataOnDisk(),
         0, //settings[QueryPlanSerializationSetting::max_threads],

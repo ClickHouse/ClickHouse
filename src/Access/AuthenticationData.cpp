@@ -95,6 +95,10 @@ AuthenticationData::Digest AuthenticationData::Util::encodeBcrypt(std::string_vi
             ErrorCodes::BAD_ARGUMENTS,
             "bcrypt does not support passwords with a length of more than 72 bytes");
 
+    /// `bcrypt_hashpw` ends a password at its first zero byte, so it would hash only the bytes before it.
+    if (text.contains('\0'))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "bcrypt does not support passwords containing a zero byte");
+
     char salt[BCRYPT_HASHSIZE];
     Digest hash;
     hash.resize(64);
@@ -152,7 +156,7 @@ bool AuthenticationData::Util::checkPasswordBcrypt(std::string_view password [[m
 
 bool operator ==(const AuthenticationData & lhs, const AuthenticationData & rhs)
 {
-    return (lhs.type == rhs.type) && (lhs.password_hash == rhs.password_hash) && (lhs.otp_secret == rhs.otp_secret)
+    return (lhs.type == rhs.type) && (lhs.password_hash == rhs.password_hash)
         && (lhs.ldap_server_name == rhs.ldap_server_name) && (lhs.kerberos_realm == rhs.kerberos_realm)
 #if USE_SSL
         && (lhs.ssl_certificate_subjects == rhs.ssl_certificate_subjects)
@@ -160,7 +164,6 @@ bool operator ==(const AuthenticationData & lhs, const AuthenticationData & rhs)
 #if USE_SSH
         && (lhs.ssh_keys == rhs.ssh_keys)
 #endif
-        && (lhs.salt == rhs.salt)
         && (lhs.http_auth_scheme == rhs.http_auth_scheme)
         && (lhs.http_auth_server_name == rhs.http_auth_server_name)
         && (lhs.valid_until == rhs.valid_until)

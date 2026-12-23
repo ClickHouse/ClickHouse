@@ -12,6 +12,7 @@
 #include <Analyzer/MatcherNode.h>
 #include <Analyzer/TableNode.h>
 #include <Analyzer/TableFunctionNode.h>
+#include <Analyzer/QueryFoldedConstantsCache.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/UnionNode.h>
 #include <Analyzer/WindowNode.h>
@@ -26,6 +27,7 @@
 #include <Common/StringUtils.h>
 #include <Common/FieldVisitorConvertToNumber.h>
 #include <Common/HiddenSecret.h>
+#include <Common/checkStackSize.h>
 #include <AggregateFunctions/Combinators/AggregateFunctionCombinatorFactory.h>
 
 #include <Core/Settings.h>
@@ -46,6 +48,7 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/ExternalDictionariesLoader.h>
 #include <Interpreters/formatWithPossiblyHidingSecrets.h>
+#include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Interpreters/misc.h>
 #include <Functions/IFunctionAdaptors.h>
 #include <Functions/FunctionFactory.h>
@@ -345,6 +348,8 @@ bool isComparisonOfEarlyShortCircuitScalar(const FunctionNode & function)
 
 bool hasUnsafeEarlyShortCircuitScalarUsage(const QueryTreeNodePtr & node, bool placeholder_is_allowed = false)
 {
+    checkStackSize();
+
     if (isEarlyShortCircuitScalarPlaceholder(node))
         return !placeholder_is_allowed;
 
@@ -362,6 +367,8 @@ bool hasUnsafeEarlyShortCircuitScalarUsage(const QueryTreeNodePtr & node, bool p
 
 bool hasFunctionNotSuitableForEarlyShortCircuit(const QueryTreeNodePtr & node, bool is_root = true)
 {
+    checkStackSize();
+
     if (const auto * constant = node->as<ConstantNode>(); constant && constant->hasSourceExpression())
         return hasFunctionNotSuitableForEarlyShortCircuit(constant->getSourceExpression(), is_root);
 
@@ -598,6 +605,8 @@ bool isSafeCountScalarSubqueryForEarlyShortCircuit(
 
 bool containsQueryOrUnion(const QueryTreeNodePtr & node)
 {
+    checkStackSize();
+
     const auto type = node->getNodeType();
     if (type == QueryTreeNodeType::QUERY || type == QueryTreeNodeType::UNION)
         return true;
@@ -611,6 +620,8 @@ bool containsQueryOrUnion(const QueryTreeNodePtr & node)
 
 bool containsCountFunction(const QueryTreeNodePtr & node)
 {
+    checkStackSize();
+
     if (const auto * function = node->as<FunctionNode>(); function && function->getFunctionName() == "count")
         return true;
 
@@ -694,6 +705,8 @@ bool hasScopeDependentNodesForEarlyShortCircuit(
     const QueryTreeNodePtr & node,
     const IdentifierResolveScope & scope)
 {
+    checkStackSize();
+
     const auto node_type = node->getNodeType();
     if (node_type == QueryTreeNodeType::QUERY)
         return !isSafeCountScalarSubqueryForEarlyShortCircuit(node->as<QueryNode &>(), scope);
@@ -1475,6 +1488,13 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
         lambda_expression_untyped = function_lookup_result.resolved_identifier;
     }
 
+    /// A lambda with the name of an aggregate function is not an aggregate function: its arguments are not calculated
+    /// before the aggregation, so with `group_by_use_nulls` the GROUP BY keys inside them are Nullable, as everywhere else.
+    if (lambda_expression_untyped
+        && !scope.expressions_in_resolve_process_stack.empty()
+        && scope.expressions_in_resolve_process_stack.getTop() == node)
+        scope.expressions_in_resolve_process_stack.setTopIsNotAggregateOrGroupingFunction();
+
     /** Early short-circuit optimization for ordinary builtin AND/OR functions. Perform this
       * only after checking scoped lambdas and registered UDFs, so a builtin cannot bypass a
       * user-defined function with the same name.
@@ -1525,7 +1545,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
             type_inference_scope.projection_mask_map
                 = std::make_shared<std::map<IQueryTreeNode::Hash, size_t>>(*scope.projection_mask_map);
 
-            QueryAnalyzer type_inference_analyzer(/*only_analyze_=*/ false);
+            QueryAnalyzer type_inference_analyzer(/*only_analyze_=*/ false, replaced_storage, view_source_in_subqueries);
             type_inference_analyzer.early_short_circuit_type_inference_in_process = true;
             type_inference_analyzer.subquery_counter = subquery_counter;
 
@@ -1670,11 +1690,14 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
 
             if (is_special_function_dict_get)
             {
-                scope.context->getExternalDictionariesLoader().assertDictionaryStructureExists(identifier.getFullName(), scope.context);
+                /// Check access before reading the dictionary definition, so that a user without access learns nothing
+                /// about the dictionary.
+                const auto & external_loader = scope.context->getExternalDictionariesLoader();
+                (void)external_loader.getDictionaryStructure(external_loader.resolveDictionaryCheckingAccess(identifier.getFullName(), scope.context));
             }
             else
             {
-                auto table_node = IdentifierResolver::tryResolveTableIdentifierFromDatabaseCatalog(identifier, scope.context).resolved_identifier;
+                auto table_node = IdentifierResolver::tryResolveTableIdentifierFromDatabaseCatalog(identifier, scope.context, replaced_storage).resolved_identifier;
                 if (!table_node)
                     throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
                         "Function {} first argument expected table identifier '{}'. In scope {}",
@@ -2168,7 +2191,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
             auto function_exists = std::make_shared<FunctionExists>();
             function_node_ptr->resolveAsFunction(
                 std::make_shared<FunctionToFunctionBaseAdaptor>(
-                    function_exists, DataTypes{}, function_exists->getReturnTypeImpl(DataTypes{})
+                    function_exists, DataTypes{}, function_exists->getReturnTypeImpl({})
                 )
             );
 
@@ -2193,7 +2216,10 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
             }
             else
             {
-                evaluateScalarSubqueryIfNeeded(new_exists_argument, scope, true);
+                IdentifierResolveScope & exists_subquery_scope = createIdentifierResolveScope(new_exists_argument, &scope /*parent_scope*/);
+                exists_subquery_scope.subquery_depth = scope.subquery_depth + 1;
+
+                evaluateScalarSubqueryIfNeeded(new_exists_argument, exists_subquery_scope, true);
                 auto res_col = ColumnUInt8::create();
                 const auto * const_node = new_exists_argument->as<ConstantNode>();
                 res_col->getData().push_back(static_cast<UInt8>(const_node->getColumn()->isNullAt(0) ? 0 : 1));
@@ -2449,6 +2475,14 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
         allow_table_expressions /*allow_table_expression*/,
         allow_niladic_functions);
 
+    /// The arguments are calculated before the aggregation, so no GROUP BY key inside them is Nullable yet,
+    /// including the parts of the arguments that were resolved somewhere else, like the arguments of a lambda.
+    if (!lambda_expression_untyped && ExpressionsStack::isAggregateOrGroupingFunction(*function_node_ptr))
+    {
+        for (auto & argument : function_node_ptr->getArguments().getNodes())
+            restoreNullableGroupByKeysInAggregateFunctionArgument(argument, scope);
+    }
+
     /// Mask arguments if needed
     if (!canDisplaySecrets(scope.context))
     {
@@ -2578,6 +2612,12 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
             evaluateScalarSubqueryIfNeeded(in_first_argument, subquery_scope);
         }
 
+        /// Replace storage with values storage of insertion block.
+        /// The inner query of an ordinary view referenced by the view query reads the table itself.
+        if (StoragePtr storage = getViewSourceIfRead(scope.context, view_source_in_subqueries);
+            storage && !in_second_argument->as<TableFunctionNode>())
+            replaceStorageInQueryTree(in_second_argument, scope.context, storage);
+
         auto * table_node = in_second_argument->as<TableNode>();
         auto * table_function_node = in_second_argument->as<TableFunctionNode>();
 
@@ -2641,36 +2681,6 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
         }
         else
         {
-            /// Replace storage with values storage of insertion block.
-            /// The inner query of an ordinary view referenced by the view query reads the table itself.
-            if (StoragePtr storage = scope.context->getViewSource(); storage && !scope.context->isViewInnerQuery())
-            {
-                QueryTreeNodePtr table_expression = in_second_argument;
-
-                /// Process possibly nested sub-selects
-                while (table_expression)
-                {
-                    if (auto * query_node = table_expression->as<QueryNode>())
-                        table_expression = extractLeftTableExpression(query_node->getJoinTreeNodeTyped());
-                    else if (auto * union_node = table_expression->as<UnionNode>())
-                        table_expression = union_node->getQueries().getNodes().at(0);
-                    else
-                        break;
-                }
-
-                TableNode * table_expression_table_node = table_expression ? table_expression->as<TableNode>() : nullptr;
-
-                if (table_expression_table_node &&
-                    table_expression_table_node->getStorageID().getFullNameNotQuoted() == storage->getStorageID().getFullNameNotQuoted())
-                {
-                    auto replacement_table_expression_table_node = table_expression_table_node->clone();
-                    replacement_table_expression_table_node->as<TableNode &>().updateStorage(storage, scope.context);
-                    in_second_argument = in_second_argument->cloneAndReplace(
-                        static_pointer_cast<ITableExpressionNode>(table_expression),
-                        static_pointer_cast<ITableExpressionNode>(std::move(replacement_table_expression_table_node)));
-                }
-            }
-
             /// If the subquery's single column is an Array one dimension deeper than the left
             /// argument, flatten it with arrayJoin so its elements become the set elements.
             flattenArraySubqueryOnRightOfIn(in_second_argument, in_first_argument, scope.context);
@@ -3245,6 +3255,7 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
     }
 
     FunctionBasePtr * function_base_cache = nullptr;
+    std::optional<IQueryTreeNode::Hash> function_cache_key;
 
     if (!function)
     {
@@ -3275,8 +3286,8 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
         if (function && !function->isDeterministic() && !function->isStateful()
             && function->isDeterministicInScopeOfQuery())
         {
-            auto hash = function_node_ptr->getTreeHash({ .compare_aliases = false });
-            function_base_cache = &functions_cache[hash];
+            function_cache_key.emplace(function_node_ptr->getTreeHash({ .compare_aliases = false }));
+            function_base_cache = &functions_cache[*function_cache_key];
         }
     }
 
@@ -3625,8 +3636,24 @@ ProjectionNames QueryAnalyzer::resolveFunction(QueryTreeNodePtr & node, Identifi
                 /// Sanity check: do not convert large columns to constants
                 column->byteSize() < 1_MiB)
             {
+                ColumnConstPtr value = column_const->getPtr();
+                /// Null unless automatic parallel replicas consider the query.
+                if (const auto & folded_constants = scope.context->getQueryFoldedConstantsCache())
+                {
+                    /// A call shared within an analysis (see `functions_cache`) is shared with the analysis of the
+                    /// plan with parallel replicas as well, by its value: each analysis builds its own function.
+                    if (function_cache_key && !has_lambda_arguments)
+                        value = folded_constants->shareValue(*function_cache_key, std::move(value));
+
+                    /// The call itself is the expression: the plan has only the outermost constant of
+                    /// `now() - INTERVAL 1 DAY`, and its arguments are resolved to values by now.
+                    const auto has_source = [&](const auto & argument) { return argument.column && folded_constants->tryGetSource(*argument.column); };
+                    if (node->hasOriginalAST() && (!is_deterministic || std::ranges::any_of(argument_columns, has_source)))
+                        folded_constants->recordSource(*value, *node->getOriginalAST(), *node);
+                }
+
                 /// Replace function node with result constant node
-                constant_node = std::make_shared<ConstantNode>(ConstantValue{ column_const->getPtr(), std::move(result_type) }, node, is_deterministic);
+                constant_node = std::make_shared<ConstantNode>(ConstantValue{ std::move(value), std::move(result_type) }, node, is_deterministic);
             }
         }
 

@@ -1,6 +1,5 @@
 #include <string_view>
 #include <Backups/BackupEntryFromImmutableFile.h>
-#include <Backups/BackupEntryWrappedWith.h>
 #include <Backups/BackupSettings.h>
 #include <Disks/IDiskTransaction.h>
 #include <Disks/SingleDiskVolume.h>
@@ -271,6 +270,7 @@ void DataPartStorageOnDiskBase::setRelativePath(const std::string & path)
         std::lock_guard lock(skip_indices_packed_mutex);
         skip_indices_packed_probed = false;
         skip_indices_packed_reader.reset();
+        skip_indices_packed_unsupported = false;
     }
 }
 
@@ -445,6 +445,7 @@ void DataPartStorageOnDiskBase::backup(
     const String & path_in_backup,
     const BackupSettings & backup_settings,
     bool make_temporary_hard_links,
+    const std::shared_ptr<const void> & files_holder,
     BackupEntries & backup_entries,
     TemporaryFilesOnDisks * temp_dirs,
     bool is_projection_part,
@@ -488,12 +489,19 @@ void DataPartStorageOnDiskBase::backup(
 
     files_to_backup = getActualFileNamesOnDisk(files_to_backup);
 
-    bool copy_encrypted = !backup_settings.decrypt_files_from_encrypted_disks;
-    bool allow_checksums_from_remote_paths = backup_settings.allow_checksums_from_remote_paths;
+    /// The entries keep only the names of the files: they share the directory they read the files from, of the part or of
+    /// its hard links, and what keeps the files there.
+    chassert(!make_temporary_hard_links || !files_holder);
+    auto directory = std::make_shared<const BackupEntryFromImmutableFile::Directory>(
+        disk,
+        make_temporary_hard_links ? temp_part_dir : part_path_on_disk,
+        /* copy_encrypted_= */ !backup_settings.decrypt_files_from_encrypted_disks,
+        backup_settings.allow_checksums_from_remote_paths,
+        make_temporary_hard_links ? std::shared_ptr<const void>(temp_dir_owner) : files_holder);
 
     auto backup_file = [&](const String & filepath)
     {
-        auto filepath_on_disk = part_path_on_disk / filepath;
+        const auto filepath_on_disk = part_path_on_disk / filepath;
         auto filepath_in_backup = part_path_in_backup / filepath;
 
         if (is_projection_part && allow_backup_broken_projection && !disk->existsFile(filepath_on_disk))
@@ -503,7 +511,6 @@ void DataPartStorageOnDiskBase::backup(
         {
             String hardlink_filepath = temp_part_dir / filepath;
             disk->createHardLink(filepath_on_disk, hardlink_filepath);
-            filepath_on_disk = hardlink_filepath;
         }
 
         std::optional<UInt64> file_size;
@@ -516,13 +523,8 @@ void DataPartStorageOnDiskBase::backup(
             file_hash = it->second.file_hash;
         }
 
-        BackupEntryPtr backup_entry = std::make_unique<BackupEntryFromImmutableFile>(
-            disk, filepath_on_disk, copy_encrypted, file_size, file_hash, allow_checksums_from_remote_paths);
-
-        if (temp_dir_owner)
-            backup_entry = wrapBackupEntryWith(std::move(backup_entry), temp_dir_owner);
-
-        backup_entries.emplace_back(filepath_in_backup, std::move(backup_entry));
+        backup_entries.emplace_back(
+            filepath_in_backup, std::make_shared<BackupEntryFromImmutableFile>(directory, filepath, file_size, file_hash));
     };
 
     auto * log = &Poco::Logger::get("DataPartStorageOnDiskBase::backup");
@@ -1237,7 +1239,10 @@ std::shared_ptr<const PackedFilesReader> DataPartStorageOnDiskBase::getSkipIndic
         Expect404ResponseScope scope;
         try
         {
-            skip_indices_packed_reader = std::make_shared<PackedFilesReader>(disk, packed_path, ReadSettings{});
+            auto buf = disk->readFile(packed_path, ReadSettings{}.adjustBufferSize(4096));
+            auto index = readSkipIndicesPackedIndex(*buf, packed_path);
+            skip_indices_packed_unsupported = !index;
+            skip_indices_packed_reader = std::make_shared<PackedFilesReader>(index ? std::move(*index) : PackedFilesIO::Index{});
         }
         catch (const Exception &)
         {
@@ -1249,6 +1254,23 @@ std::shared_ptr<const PackedFilesReader> DataPartStorageOnDiskBase::getSkipIndic
 
     skip_indices_packed_probed = true;
     return skip_indices_packed_reader;
+}
+
+std::optional<PackedFilesIO::Index> DataPartStorageOnDiskBase::readSkipIndicesPackedIndex(ReadBuffer & in, const String & archive_path)
+{
+    /// An empty buffer is left to readIndex, which reports the truncated archive.
+    if (!in.eof())
+    {
+        const auto version = static_cast<UInt8>(*in.position());
+        if (version > PackedFilesIO::MAX_VERSION)
+        {
+            LOG_DEBUG(getLogger("DataPartStorageOnDiskBase"),
+                "Skip indices archive {} has format version {}, newer than the supported {}. Skip indices stored in it will not be used",
+                archive_path, static_cast<UInt32>(version), static_cast<UInt32>(PackedFilesIO::MAX_VERSION));
+            return std::nullopt;
+        }
+    }
+    return PackedFilesReader::readIndex(in);
 }
 
 void DataPartStorageOnDiskBase::seedSkipIndicesPackedReader(const PackedFilesIO::Index & index) const
@@ -1282,6 +1304,14 @@ bool DataPartStorageOnDiskBase::isFileInPackedSkipIndicesArchive(const std::stri
 bool DataPartStorageOnDiskBase::hasSkipIndicesPackedArchive() const
 {
     return getSkipIndicesPackedReader() != nullptr;
+}
+
+bool DataPartStorageOnDiskBase::hasUnsupportedSkipIndicesPackedArchive() const
+{
+    if (!getSkipIndicesPackedReader())
+        return false;
+    std::lock_guard lock(skip_indices_packed_mutex);
+    return skip_indices_packed_unsupported;
 }
 
 void DataPartStorageOnDiskBase::copyArchiveEntryTo(

@@ -11,6 +11,7 @@
 #include <Common/DateLUT.h>
 #include <Common/ProfileEvents.h>
 #include <Common/StackTrace.h>
+#include <Common/maskURIPassword.h>
 #include <Common/logger_useful.h>
 #include <Storages/Kafka/IKafkaExceptionInfoSink.h>
 
@@ -229,7 +230,7 @@ void KafkaConsumer::commit()
         {
             try
             {
-                // See https://github.com/confluentinc/librdkafka/issues/1470
+                // See https://github.com/edenhill/librdkafka/issues/1470
                 // broker may reject commit if during offsets.commit.timeout.ms (5000 by default),
                 // there were not enough replicas available for the __consumer_offsets topic.
                 // also some other temporary issues like client-server connectivity problems are possible
@@ -604,6 +605,8 @@ void KafkaConsumer::trackCurrentBlockStart(const cppkafka::Message & message)
 void KafkaConsumer::setExceptionInfo(const std::string & text, bool with_stacktrace)
 {
     std::string enriched_text = text;
+    /// Errors of librdkafka do not come through `DB::Exception`, which masks credentials.
+    maskSecretsInText(enriched_text);
 
     if (with_stacktrace)
     {

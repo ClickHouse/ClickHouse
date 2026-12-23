@@ -307,6 +307,18 @@ static void readVarUInts(ReadBuffer & istr, size_t count, Container & values)
         readVarUInt(values[i], istr);
 }
 
+/// Row ids are offsets of rows in the part. The row ranges of a token strictly increase (see `deserializeTokenInfo`),
+/// and the readers keep every row id inside the range of its segment, so the last range bounds all row ids of the token.
+static void checkTokenRowsInPart(const TokenPostingsInfo & info, size_t part_rows)
+{
+    if (!info.ranges.empty() && info.ranges.back().end >= part_rows)
+    {
+        throw Exception(ErrorCodes::CORRUPTED_DATA,
+            "Corrupted data in text index: posting list ends at row id {} while the part has {} rows",
+            info.ranges.back().end, part_rows);
+    }
+}
+
 /// A segment holds distinct row ids of its closed row range and no more row ids than the token has.
 static UInt64 getMaxSegmentCardinality(const TokenPostingsInfo & info, size_t segment_idx)
 {
@@ -316,7 +328,7 @@ static UInt64 getMaxSegmentCardinality(const TokenPostingsInfo & info, size_t se
 }
 
 /// The row range of a segment is written as its first and its last row id, so a decoded segment must start and end at them.
-/// This is the only check of the decoded row ids: their order inside the segment is not verified.
+/// Together with the order of the row ids, which the decoders verify, this keeps every row id inside the range.
 static void checkSegmentRowRange(const TokenPostingsInfo & info, size_t segment_idx, UInt64 cardinality, UInt64 first_row_id, UInt64 last_row_id)
 {
     const auto & range = info.ranges[segment_idx];
@@ -789,6 +801,9 @@ void MergeTreeIndexGranuleText::analyzeDictionaryForTokens(
 
         for (size_t i = 0; i < matched_indices.size(); ++i)
         {
+            /// Checked before caching, so the token infos from the cache need no check.
+            checkTokenRowsInPart(*infos[i], state.part_info.getRowCount());
+
             String token(block_tokens.getDataAt(matched_indices[i]));
             auto token_hash = TextIndexTokensCache::hash(index_id_for_caches, token);
             tokens_cache->set(token_hash, infos[i]);
@@ -875,6 +890,8 @@ void MergeTreeIndexGranuleText::analyzeDictionaryForPatterns(
 
             for (size_t i = 0; i < matched_indices.size(); ++i)
             {
+                checkTokenRowsInPart(*infos[i], state.part_info.getRowCount());
+
                 String token(block_tokens.getDataAt(matched_indices[i]));
                 postings_to_read += !(infos[i]->header & PostingsSerialization::Flags::EmbeddedPostings);
                 analyzer->addTokenInfo(token, infos[i]);
@@ -2280,19 +2297,6 @@ MergeTreeIndexSubstreams MergeTreeIndexText::getSubstreams() const
     return substreams;
 }
 
-MergeTreeIndexSubstreams MergeTreeIndexText::getPotentialSubstreams() const
-{
-    /// `.pos` unconditionally: whether a part holds it is a property of that part, not of the
-    /// current `params.enable_positions`.
-    return
-    {
-        {MergeTreeIndexSubstream::Type::Regular, "", ".idx"},
-        {MergeTreeIndexSubstream::Type::TextIndexDictionary, ".dct", ".idx"},
-        {MergeTreeIndexSubstream::Type::TextIndexPostings, ".pst", ".idx"},
-        {MergeTreeIndexSubstream::Type::TextIndexPositions, ".pos", ".idx"}
-    };
-}
-
 MergeTreeIndexFormat MergeTreeIndexText::getPhysicalFormat(
     const MergeTreeDataPartChecksums & checksums, const IDataPartStorage & storage, const std::string & relative_path_prefix) const
 {
@@ -2499,6 +2503,18 @@ MergeTreeIndexPtr textIndexCreator(StorageMetadataPtr metadata_snapshot, const I
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unexpected text index arguments: {}", fmt::join(std::views::keys(options), ", "));
 
     return std::make_shared<MergeTreeIndexText>(std::move(metadata_snapshot), index, index_params, std::move(tokenizer), std::move(posting_list_codec));
+}
+
+MergeTreeIndexSubstreams textIndexPotentialSubstreams()
+{
+    /// `.pos` unconditionally: whether a part holds it does not depend on the current `enable_positions`.
+    return
+    {
+        {MergeTreeIndexSubstream::Type::Regular, "", ".idx"},
+        {MergeTreeIndexSubstream::Type::TextIndexDictionary, ".dct", ".idx"},
+        {MergeTreeIndexSubstream::Type::TextIndexPostings, ".pst", ".idx"},
+        {MergeTreeIndexSubstream::Type::TextIndexPositions, ".pos", ".idx"}
+    };
 }
 
 void textIndexValidator(const IndexDescription & index, bool /*attach*/, const MergeTreeSettings & settings)

@@ -75,6 +75,9 @@ Azure::Storage::Files::DataLake::DataLakeFileClient makeAdlsGen2FileClient(
 
 bool isAdlsGen2Endpoint(const AzureBlobStorage::Endpoint & endpoint);
 
+/// The host that the clients of `makeAdlsGen2FileClient` built from a URL on `host` send requests to.
+String getAdlsGen2WriteHost(const String & host);
+
 /// Build the ADLS Gen2 (DFS) write URL for a blob path. Exposed for unit testing.
 String buildAdlsGen2FileUrl(const AzureBlobStorage::Endpoint & endpoint, const String & blob_path);
 

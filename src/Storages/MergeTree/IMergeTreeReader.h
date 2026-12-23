@@ -41,12 +41,9 @@ public:
     /// (<= the last mark of the current read task; equal to it when the task is one
     /// contiguous range). It bounds caching of deserialized columns, which must not
     /// span the gaps between ranges of a multi-range task. 0 means unknown.
-    /// `res_columns` are the columns the reader fills. `shared_columns`, of the same size, are the
-    /// columns it shares with the columns cache instead, which must not be modified: for every
-    /// position at most one of the two is set.
     virtual size_t readRows(size_t from_mark, size_t current_range_last_mark,
                             bool continue_reading, size_t max_rows_to_read,
-                            MutableColumns & res_columns, Columns & shared_columns) = 0;
+                            MutableColumns & res_columns) = 0;
 
     virtual bool canReadIncompleteGranules() const = 0;
 
@@ -55,14 +52,6 @@ public:
     virtual bool mustApplyFilter() const { return false; }
 
     virtual size_t getResultColumnCount() const { return getColumns().size(); }
-
-    /// The number of granules in a stripe of the columns cache for this part, 0 if the reader does
-    /// not use the cache. See `ColumnsCacheStripes`.
-    virtual size_t getColumnsCacheStripeMarks() const { return 0; }
-
-    /// Whether a block of the whole stripe of `mark` takes no memory beyond what the columns cache
-    /// holds anyway: the stripe is served from the cache, or is going to be written to it.
-    virtual bool canReadWholeColumnsCacheStripe(size_t /*mark*/) { return false; }
 
     virtual bool producesFilterOnly() const { return false; }
 
@@ -100,6 +89,18 @@ public:
     /// whose data is missing from the part). Such columns are not fully populated until
     /// `fillMissingColumns` runs and must not be consumed as regular columns before that.
     const NameSet & getPartiallyReadColumns() const { return partially_read_columns; }
+
+    /// Registers the ranges of the compressed blocks loaded since the previous call (from the uncompressed cache too) in the
+    /// `ReadRangesRegistry` of `setReadRangesRegistry`.
+    virtual void registerReadRanges() = 0;
+
+    /// Enables `registerReadRanges`. The readers of a read share `registry`, so a block several of them load is counted
+    /// once. A reader is reused only for the tasks of its read, so `registry` doesn't change.
+    virtual void setReadRangesRegistry(ReadRangesRegistryPtr registry)
+    {
+        chassert(!read_ranges_registry || read_ranges_registry == registry);
+        read_ranges_registry = std::move(registry);
+    }
 
     size_t getFirstMarkToRead() const { return all_mark_ranges.front().begin; }
 
@@ -161,6 +162,13 @@ protected:
     StringValueFilterPtr getStringValueFilter(const NameAndTypePair & column_in_part) const;
 
     void checkNumberOfColumns(size_t num_columns_to_read) const;
+
+    /// See `setReadRangesRegistry`.
+    ReadRangesRegistryPtr read_ranges_registry;
+
+    /// The hash of the path of the part, which the keys of its files in `read_ranges_registry` are made of.
+    [[nodiscard]] UInt64 getReadRangesPartHash();
+    std::optional<UInt64> read_ranges_part_hash;
 
     String getMessageForDiagnosticOfBrokenPart(size_t from_mark, size_t max_rows_to_read) const;
 

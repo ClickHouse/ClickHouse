@@ -13,6 +13,7 @@
 #include <Common/typeid_cast.h>
 #include <Common/thread_local_rng.h>
 #include <Common/SensitiveDataMasker.h>
+#include <Common/maskURIPassword.h>
 #include <Common/FailPoint.h>
 #include <Common/LockMemoryExceptionInThread.h>
 #include <Common/FieldVisitorToString.h>
@@ -37,6 +38,7 @@
 #include <Parsers/ASTBackupQuery.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTInsertQuery.h>
+#include <Parsers/ASTOptimizeQuery.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTAlterQuery.h>
@@ -558,6 +560,15 @@ static String httpRequestURLForLogging(const ContextPtr & context)
     return url.substr(0, url.find_first_of("?#"));
 }
 
+/// `IAST::formatForLogging` for the query text in `system.query_log` and the like: credentials anywhere in the text,
+/// like in a URL in a string literal, are hidden too (`maskCredentialsInText`), before the text is cut.
+static String formatASTForQueryLog(const IAST & ast, size_t max_length = 0)
+{
+    String text = ast.formatForLogging();
+    maskCredentialsInText(text);
+    return wipeSensitiveDataAndCutToLength(std::move(text), max_length, false);
+}
+
 String formatQueryForLogging(const String & query, const Settings & settings)
 {
     const char * pos = query.data();
@@ -576,7 +587,7 @@ String formatQueryForLogging(const String & query, const Settings & settings)
         settings[Setting::max_parser_depth],
         settings[Setting::max_parser_backtracks],
         /*skip_insignificant*/ true);
-    return ast ? ast->formatForLogging(settings[Setting::log_queries_cut_to_length]) : "";
+    return ast ? formatASTForQueryLog(*ast, settings[Setting::log_queries_cut_to_length]) : "";
 }
 
 QueryLogElement logQueryStart(
@@ -606,7 +617,7 @@ QueryLogElement logQueryStart(
     elem.current_database = context->getCurrentDatabase();
     elem.query = query_for_logging;
     if (query_ast && settings[Setting::log_formatted_queries])
-        elem.formatted_query = query_ast->formatForLogging();
+        elem.formatted_query = formatASTForQueryLog(*query_ast);
     elem.normalized_query_hash = normalized_query_hash;
     elem.query_kind = query_ast ? query_ast->getQueryKind() : IAST::QueryKind::Select;
 
@@ -913,6 +924,28 @@ static void logQueryFinishImpl(
         logProcessorProfile(context, query_pipeline_finalized_info.processors_profile_infos, query_pipeline_finalized_info.pipeline_dump);
 }
 
+/// The text of a query for logging: `query_masking_rules`, then `maskCredentialsInText`, then cut. Masked before it is
+/// cut, which could leave a partial credential that is no longer recognized.
+static String maskQueryTextForLogging(const String & query, size_t max_length)
+{
+    String text = wipeSensitiveDataAndCutToLength(query, 0, true);
+    maskCredentialsInText(text);
+    return wipeSensitiveDataAndCutToLength(std::move(text), max_length, false);
+}
+
+/// The one-line format of `ast` with its secrets hidden, but without `query_masking_rules`.
+static String formatHidingSecretsOnly(const IAST & ast)
+{
+    WriteBufferFromOwnString buf;
+    IAST::FormatSettings settings(/*one_line=*/ true);
+    settings.show_secrets = false;
+    settings.print_pretty_type_names = false;
+    settings.identifier_quoting_rule = IdentifierQuotingRule::WhenNecessary;
+    settings.identifier_quoting_style = IdentifierQuotingStyle::Backticks;
+    ast.format(buf, settings);
+    return buf.str();
+}
+
 void logQueryFinish(
     QueryLogElement & elem,
     const ContextMutablePtr & context,
@@ -1072,7 +1105,7 @@ void logExceptionBeforeStart(
     {
         elem.query_kind = ast->getQueryKind();
         if (settings[Setting::log_formatted_queries])
-            elem.formatted_query = ast->formatForLogging();
+            elem.formatted_query = formatASTForQueryLog(*ast);
     }
 
     addPrivilegesInfoToQueryLogElement(elem, context);
@@ -2736,14 +2769,20 @@ static BlockIO executeQueryImpl(
         /// MUST go before any modification (except for prepared statements,
         /// since it substitute parameters and without them query does not contain
         /// parameters), to keep query as-is in query_log and server log.
+        /// Credentials anywhere in the text, like in a URL in a string literal, are hidden by `maskCredentialsInText`
+        /// before the text is cut, which could leave a partial credential it no longer recognizes.
         if (out_ast && out_ast->hasSecretParts())
         {
-            /// IAST::formatForLogging() wipes secret parts in AST and then calls wipeSensitiveDataAndCutToLength().
-            query_for_logging = out_ast->formatForLogging(log_queries_cut_to_length);
+            /// An error can quote a value the query text hides, like a setting value it rejects: the messages of
+            /// the query hide these values too. Compared without `query_masking_rules`, whose replacements would
+            /// stop the comparison.
+            CurrentThread::attachQuerySecrets(collectHiddenValues(out_ast->formatWithSecretsOneLine(), formatHidingSecretsOnly(*out_ast)));
+
+            query_for_logging = formatASTForQueryLog(*out_ast, log_queries_cut_to_length);
         }
         else
         {
-            query_for_logging = wipeSensitiveDataAndCutToLength(query, log_queries_cut_to_length, true);
+            query_for_logging = maskQueryTextForLogging(query, log_queries_cut_to_length);
         }
 
         normalized_query_hash = normalizedQueryHash(query_for_logging, false);
@@ -2757,7 +2796,7 @@ static BlockIO executeQueryImpl(
         if (query.empty())
             query.assign(begin, std::min(static_cast<size_t>(end - begin), max_query_size));
 
-        query_for_logging = wipeSensitiveDataAndCutToLength(query, log_queries_cut_to_length, true);
+        query_for_logging = maskQueryTextForLogging(query, log_queries_cut_to_length);
         logQuery(query_for_logging, context, internal, stage);
 
         normalized_query_hash = normalizedQueryHash(query_for_logging, false);
@@ -2771,7 +2810,6 @@ static BlockIO executeQueryImpl(
     BlockIO res;
     String query_database;
     String query_table;
-    bool background_query_dispatched = false;
 
     try
     {
@@ -2896,9 +2934,7 @@ static BlockIO executeQueryImpl(
                     throw Exception(ErrorCodes::BAD_ARGUMENTS,
                         "A query whose data streams over the connection cannot be run in the background");
 
-                auto background_query_execution_started = executeQueryInBackground(std::string_view(begin, end), context);
-                background_query_dispatched = true;
-                background_query_execution_started.get();
+                executeQueryInBackground(std::string_view(begin, end), out_ast, context);
                 BlockIO io;
                 io.dispatched = true;
                 return io;
@@ -3283,10 +3319,7 @@ static BlockIO executeQueryImpl(
                 }
 
                 if (out_ast)
-                    interpreter = InterpreterFactory::instance().get(
-                        out_ast,
-                        context,
-                        SelectQueryOptions(stage).setInternal(internal).positionalArgumentsAlreadyResolved(!internal && is_secondary_query));
+                    interpreter = InterpreterFactory::instance().get(out_ast, context, SelectQueryOptions(stage).setInternal(internal));
 
                 const auto & query_settings = context->getSettingsRef();
                 if (interpreter && context->getCurrentTransaction() && query_settings[Setting::throw_on_unsupported_query_inside_transaction])
@@ -3573,8 +3606,7 @@ static BlockIO executeQueryImpl(
             txn->onException();
         }
 
-        if (!background_query_dispatched)
-            logExceptionBeforeStart(query_for_logging, normalized_query_hash, context, out_ast, query_span, start_watch.elapsedMilliseconds(), internal, log_as_internal);
+        logExceptionBeforeStart(query_for_logging, normalized_query_hash, context, out_ast, query_span, start_watch.elapsedMilliseconds(), internal, log_as_internal);
 
         throw;
     }
@@ -3866,6 +3898,8 @@ static void executeASTFuzzerQueries(const ASTPtr & ast, const ContextMutablePtr 
             /// Run the fuzzed query on its own thread group, so that code reading the query context
             /// from the thread (read/write settings, temporary data, distributed plan execution, ...)
             /// sees the fuzz context and the limits pinned above instead of the outer query's.
+            /// The oracle's nested queries run on `fuzz_context` too, so keep the switcher alive
+            /// across them as well.
             ThreadGroupSwitcher thread_group_switcher(
                 ThreadGroup::createForQuery(fuzz_context), ThreadName::AST_FUZZER, /*allow_existing_group=*/ true);
 
@@ -4247,8 +4281,32 @@ void setFramingQueues(IFramingFormat & framing, const ContextMutablePtr & contex
 
 }
 
-std::future<void> executeQueryInBackground(std::string_view query, ContextMutablePtr context)
+void executeQueryInBackground(std::string_view query, const ASTPtr & ast, ContextMutablePtr context)
 {
+    /// Best-effort check that INSERT/OPTIMIZE query's target table exists.
+    /// (For other queries, it's not trivial to check this).
+    {
+        std::optional<StorageID> target_table_id;
+
+        if (const auto * insert_query = ast->as<ASTInsertQuery>();
+            insert_query && !insert_query->table_function)
+        {
+            if (insert_query->table_id)
+                target_table_id = insert_query->table_id;
+            else if (auto table = insert_query->getTable(); !table.empty())
+                target_table_id = StorageID{insert_query->getDatabase(), table};
+        }
+        else if (const auto * optimize_query = ast->as<ASTOptimizeQuery>();
+            optimize_query && optimize_query->cluster.empty())
+        {
+            if (auto table = optimize_query->getTable(); !table.empty())
+                target_table_id = StorageID{optimize_query->getDatabase(), table};
+        }
+
+        if (target_table_id)
+            DatabaseCatalog::instance().getTable(context->resolveStorageID(*target_table_id), context);
+    }
+
     const auto & settings = context->getSettingsRef();
     if (settings[Setting::implicit_transaction] && settings[Setting::throw_on_unsupported_query_inside_transaction])
         throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Background queries with 'implicit_transaction' are not supported");
@@ -4260,34 +4318,7 @@ std::future<void> executeQueryInBackground(std::string_view query, ContextMutabl
     auto background_context = Context::createCopy(context);
     background_context->makeQueryContext();
 
-    struct ExecutionStart
-    {
-        std::promise<void> promise;
-        std::atomic<bool> fulfilled{false};
-
-        ~ExecutionStart()
-        {
-            if (!fulfilled.exchange(true))
-                promise.set_exception(std::make_exception_ptr(Exception(ErrorCodes::ABORTED, "Server is shutting down")));
-        }
-
-        void setStarted()
-        {
-            if (!fulfilled.exchange(true))
-                promise.set_value();
-        }
-
-        void setException(std::exception_ptr exception)
-        {
-            if (!fulfilled.exchange(true))
-                promise.set_exception(exception);
-        }
-    };
-
-    auto background_query_execution_started = std::make_shared<ExecutionStart>();
-    background_context->setQueryExecutionStartedCallback([background_query_execution_started] { background_query_execution_started->setStarted(); });
-
-    context->getBackgroundQueryPool().scheduleOrThrow([query_text = String(query), background_context, background_query_execution_started]
+    context->getBackgroundQueryPool().scheduleOrThrow([query_text = String(query), background_context]
     {
         try
         {
@@ -4296,7 +4327,6 @@ std::future<void> executeQueryInBackground(std::string_view query, ContextMutabl
             SCOPE_EXIT_SAFE(thread_group->memory_tracker.logPeakMemoryUsage());
 
             auto io = executeQuery(query_text, background_context, QueryFlags{ .background = true }).second;
-            background_context->onQueryExecutionStarted();
             try
             {
                 if (io.pipeline.initialized())
@@ -4330,11 +4360,8 @@ std::future<void> executeQueryInBackground(std::string_view query, ContextMutabl
         catch (...)
         {
             tryLogCurrentException("executeQueryInBackground");
-            background_query_execution_started->setException(std::current_exception());
         }
     });
-
-    return background_query_execution_started->promise.get_future();
 }
 
 void executeQuery(
@@ -4561,8 +4588,6 @@ void executeQuery(
         result_details.timezone = DateLUT::instance().getTimeZone();
         throw;
     }
-
-    context->onQueryExecutionStarted();
 
     /// The timezone was already set before query was processed,
     /// But `session_timezone` setting could be modified in the query itself, so we update the value.

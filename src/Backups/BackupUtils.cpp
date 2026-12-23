@@ -1,6 +1,7 @@
 #include <Access/Common/AccessRightsElement.h>
 #include <Backups/BackupUtils.h>
 #include <Backups/DDLAdjustingForBackupVisitor.h>
+#include <Databases/DatabaseBackup.h>
 #include <Databases/DDLRenamingVisitor.h>
 #include <Databases/LoadingStrictnessLevel.h>
 #include <Disks/IStoragePolicy.h>
@@ -9,6 +10,7 @@
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTSetQuery.h>
+#include <Parsers/Prometheus/CreateQueryTimeSeriesSettings.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
@@ -135,6 +137,8 @@ bool compareRestoredTableDef(const IAST & restored_table_create_query, const IAS
         {
             /// Use the same mode as InterpreterCreateQuery uses during RESTORE.
             normalizeTimeSeriesDefinition(query, global_context, LoadingStrictnessLevel::SECONDARY_CREATE, /*is_restore_from_backup=*/true);
+            /// Compare as stored: a definition of version 0 is stored without `version`, which the normalization appends.
+            removeTimeSeriesVersionIfZero(query);
         };
         normalize_time_series(*query1);
         normalize_time_series(*query2);
@@ -147,7 +151,20 @@ bool compareRestoredTableDef(const IAST & restored_table_create_query, const IAS
 
 bool compareRestoredDatabaseDef(const IAST & restored_database_create_query, const IAST & create_query_from_backup, const ContextPtr & global_context)
 {
-    return compareRestoredTableDef(restored_database_create_query, create_query_from_backup, global_context);
+    if (compareRestoredTableDef(restored_database_create_query, create_query_from_backup, global_context))
+        return true;
+
+    /// A `Backup` database pins the backups it was authorized for when it is created, and a definition backed up
+    /// before the pin existed has none, so the database restored from it has a pin the backed-up one lacks. Only this
+    /// difference is ignored. A pinned definition does not match an existing database without a pin, which can read
+    /// other backups.
+    auto restored = boost::static_pointer_cast<ASTCreateQuery>(restored_database_create_query.clone());
+    auto from_backup = boost::static_pointer_cast<ASTCreateQuery>(create_query_from_backup.clone());
+    const bool restored_had_pin = DatabaseBackup::tryRemovePinnedBackupChain(*restored);
+    const bool from_backup_had_pin = DatabaseBackup::tryRemovePinnedBackupChain(*from_backup);
+    if (!restored_had_pin || from_backup_had_pin)
+        return false;
+    return compareRestoredTableDef(*restored, *from_backup, global_context);
 }
 
 bool isInnerTable(const QualifiedTableName & table_name)
@@ -262,12 +279,12 @@ bool isCreatedOnBackupMetadataOnlyStoragePolicy(const ASTCreateQuery & create_qu
         return false;
 
     /// Only the plain family reopens the parts it finds on the storage: the replicated and shared engines are
-    /// registered with `supports_replication`. Decided before the policy is resolved, which throws when the policy is
-    /// not configured on this host: that is allowed for a table whose data the other replicas provide.
+    /// registered with `supports_replication`.
     if (it->second.features.supports_replication)
         return false;
 
-    return context->getStoragePolicy(policy_name->safeGet<String>())->isBackupMetadataOnly();
+    auto policy = context->tryGetStoragePolicy(policy_name->safeGet<String>());
+    return policy && policy->isBackupMetadataOnly();
 }
 
 }

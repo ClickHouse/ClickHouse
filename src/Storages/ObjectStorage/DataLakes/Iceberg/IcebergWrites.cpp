@@ -41,7 +41,6 @@
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Utils.h>
 #include <Storages/ObjectStorage/Utils.h>
 #include <base/Decimal.h>
-#include <base/arithmeticOverflow.h>
 #include <base/defines.h>
 #include <base/types.h>
 #include <boost/algorithm/string/case_conv.hpp>
@@ -103,6 +102,7 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
     extern const int BAD_ARGUMENTS;
     extern const int DATALAKE_DATABASE_ERROR;
+    extern const int ICEBERG_COMMIT_REJECTED;
     extern const int NOT_IMPLEMENTED;
     extern const int ICEBERG_SPECIFICATION_VIOLATION;
 }
@@ -893,7 +893,6 @@ void generateManifestList(
         }
     };
 
-    Int64 snapshot_first_row_id = 0;
     Int64 next_first_row_id = 0;
     if (version > 2)
     {
@@ -907,26 +906,8 @@ void generateManifestList(
                 ErrorCodes::LOGICAL_ERROR,
                 "Snapshot of a format-version 3 Iceberg table has no '{}', cannot assign row ids to the added data files",
                 Iceberg::f_first_row_id);
-        snapshot_first_row_id = new_snapshot->getValue<Int64>(Iceberg::f_first_row_id);
-        if (snapshot_first_row_id < 0)
-            throw Exception(
-                ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
-                "Snapshot of a format-version 3 Iceberg table has a negative '{}' ({}), cannot assign row ids",
-                Iceberg::f_first_row_id,
-                snapshot_first_row_id);
-        next_first_row_id = snapshot_first_row_id;
+        next_first_row_id = new_snapshot->getValue<Int64>(Iceberg::f_first_row_id);
     }
-    auto reserve_row_ids = [&](Int64 rows)
-    {
-        const Int64 first_row_id = next_first_row_id;
-        if (common::addOverflow(first_row_id, rows, next_first_row_id))
-            throw Exception(
-                ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
-                "Cannot assign row ids to {} rows starting at row id {}: the row id overflows",
-                rows,
-                first_row_id);
-        return first_row_id;
-    };
     if (use_previous_snapshots || !carry_forward_manifest_paths.empty())
     {
         auto parent_snapshot_id = new_snapshot->getValue<Int64>(Iceberg::f_parent_snapshot_id);
@@ -1031,31 +1012,7 @@ void generateManifestList(
                             add_field_to_datum(Iceberg::f_min_sequence_number);
                         }
                         if (version > 2)
-                        {
                             add_field_to_datum(Iceberg::f_manifest_first_row_id);
-
-                            /// A data manifest without `first_row_id` (written before the upgrade to v3) gets one now.
-                            const bool has_first_row_id = old_entry.hasField(Iceberg::f_manifest_first_row_id)
-                                && old_entry.field(Iceberg::f_manifest_first_row_id).type() != avro::AVRO_NULL;
-                            const bool is_data_manifest = !old_entry.hasField(Iceberg::f_content)
-                                || validate_field_type(Iceberg::f_content, avro::AVRO_INT).value<Int32>()
-                                    == static_cast<Int32>(Iceberg::ManifestFileContentType::DATA);
-                            if (!has_first_row_id && is_data_manifest)
-                            {
-                                const Int64 added_rows = validate_field_type(Iceberg::f_added_rows_count, avro::AVRO_LONG).value<Int64>();
-                                const Int64 existing_rows
-                                    = validate_field_type(Iceberg::f_existing_rows_count, avro::AVRO_LONG).value<Int64>();
-                                Int64 manifest_rows = 0;
-                                if (added_rows < 0 || existing_rows < 0 || common::addOverflow(added_rows, existing_rows, manifest_rows))
-                                    throw Exception(
-                                        ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
-                                        "Manifest list {} entry has invalid row counts ({} added, {} existing), cannot assign row ids to it",
-                                        resolved_manifest_list_path,
-                                        added_rows,
-                                        existing_rows);
-                                setVersionedField(new_entry, reserve_row_ids(manifest_rows), Iceberg::f_manifest_first_row_id);
-                            }
-                        }
                         writer.write(new_datum);
                     });
                 break;
@@ -1122,7 +1079,7 @@ void generateManifestList(
         if (version == 1)
         {
             setVersionedField(entry, added_files_count, Iceberg::f_added_files_count);
-            setVersionedField(entry, 0, Iceberg::f_existing_files_count);
+            setVersionedField(entry, std::stoi(summary->getValue<String>(Iceberg::f_total_data_files)), Iceberg::f_existing_files_count);
             setVersionedField(entry, 0, Iceberg::f_deleted_files_count);
             if (summary->has(Iceberg::f_added_position_deletes))
                 setVersionedField(entry, summary->getValue<Int64>(Iceberg::f_added_position_deletes), Iceberg::f_deleted_rows_count);
@@ -1150,18 +1107,14 @@ void generateManifestList(
 
         /// Only data files get row ids, so a delete manifest leaves the field null.
         if (version > 2 && entry_content == Iceberg::FileContentType::DATA)
-            setVersionedField(entry, reserve_row_ids(added_rows_count), Iceberg::f_manifest_first_row_id);
+        {
+            setVersionedField(entry, next_first_row_id, Iceberg::f_manifest_first_row_id);
+            next_first_row_id += added_rows_count;
+        }
 
         write_partition_summary(entry, entry_idx);
 
         writer.write(entry_datum);
-    }
-
-    /// The snapshot and the table must cover every row id assigned in this manifest list.
-    if (version > 2)
-    {
-        new_snapshot->set(Iceberg::f_added_rows, next_first_row_id - snapshot_first_row_id);
-        metadata->set(Iceberg::f_next_row_id, next_first_row_id);
     }
 
     writer.close();
@@ -1190,7 +1143,7 @@ IcebergStorageSink::IcebergStorageSink(
     /// Resolve like the retry below, not through the pointer: a pointer can name a version behind
     /// the newest committed one, and with no pointer a mixed-scheme listing must fail closed here
     /// rather than let the first commit build on a file the table never committed.
-    auto [last_version, metadata_path, compression_method] = getLatestMetadataFileAndVersionWithCatalog(
+    auto [last_version, metadata_path, compression_method, catalog_metadata_location] = getLatestMetadataFileAndVersionWithCatalog(
         object_storage,
         catalog,
         table_id.getTableName(),
@@ -1201,8 +1154,11 @@ IcebergStorageSink::IcebergStorageSink(
         log.get(),
         persistent_table_components.table_uuid,
         persistent_table_components.metadata_compression_method,
-        /* ignore_metadata_pointer_overrides */ true);
+        /* ignore_metadata_pointer_overrides */ true,
+        [this](const String & path) { persistent_table_components.path_resolver.checkAccess(path); });
+    base_catalog_metadata_location = std::move(catalog_metadata_location);
 
+    persistent_table_components.path_resolver.checkAccess(metadata_path);
     metadata = getMetadataJSONObject(
         metadata_path,
         object_storage,
@@ -1217,6 +1173,8 @@ IcebergStorageSink::IcebergStorageSink(
         (catalog != nullptr && catalog->isTransactional()), metadata_compression_method, write_format);
 
     filename_generator.setVersion(last_version + 1);
+    /// A commit can advance the version hint, so the source grant is checked for it before anything is written.
+    (void)persistent_table_components.path_resolver.resolve(filename_generator.generateVersionHint());
 
     if (metadata->has(Iceberg::f_properties))
     {
@@ -1492,6 +1450,11 @@ bool IcebergStorageSink::initializeMetadata()
         refresh_cursor);
     auto storage_manifest_list_name = resolver.resolve(manifest_list_path);
 
+    /// The snapshot referencing the written files is committed, so they must not be removed.
+    bool committed = false;
+    /// A commit attempt may have published the snapshot referencing the written files, so they must not be removed.
+    bool commit_outcome_unknown = false;
+
     auto cleanup = [&] (bool retry_because_of_metadata_conflict)
     {
         auto best_effort_remove = [&](const String & path)
@@ -1519,7 +1482,7 @@ bool IcebergStorageSink::initializeMetadata()
             /// with iceberg_metadata_file_path (e.g. for time-travel reads), the retry
             /// loop must still discover the real latest version to advance past it.
             /// Otherwise the loop keeps regenerating the same target version and fails.
-            auto [last_version, metadata_path, compression_method] = getLatestMetadataFileAndVersionWithCatalog(
+            auto [last_version, metadata_path, compression_method, catalog_metadata_location] = getLatestMetadataFileAndVersionWithCatalog(
                 object_storage,
                 catalog,
                 table_id.getTableName(),
@@ -1530,9 +1493,12 @@ bool IcebergStorageSink::initializeMetadata()
                 getLogger("IcebergWrites").get(),
                 persistent_table_components.table_uuid,
                 persistent_table_components.metadata_compression_method,
-                /* ignore_metadata_pointer_overrides */ true);
+                /* ignore_metadata_pointer_overrides */ true,
+                [this](const String & path) { persistent_table_components.path_resolver.checkAccess(path); });
+            base_catalog_metadata_location = std::move(catalog_metadata_location);
 
             LOG_DEBUG(log, "Rereading metadata file {} with version {}", metadata_path, last_version);
+            persistent_table_components.path_resolver.checkAccess(metadata_path);
 
             metadata_compression_method = compression_method;
             filename_generator.setVersion(last_version + 1);
@@ -1706,12 +1672,35 @@ bool IcebergStorageSink::initializeMetadata()
                 auto catalog_filename = resolver.resolveForCatalog(metadata_info.path);
 
                 const auto & [namespace_name, table_name] = DataLake::parseTableName(table_id.getTableName());
-                if (!catalog->updateMetadata(namespace_name, table_name, catalog_filename, new_snapshot))
+                bool updated = false;
+                /// From here on the outcome is unknown, and the files are kept.
+                commit_outcome_unknown = true;
+                try
                 {
+                    updated = catalog->updateMetadata(
+                        namespace_name, table_name, catalog_filename, base_catalog_metadata_location, new_snapshot, metadata);
+                }
+                catch (const Exception & e)
+                {
+                    if (e.code() == ErrorCodes::ICEBERG_COMMIT_REJECTED)
+                    {
+                        commit_outcome_unknown = false;
+                        if (!catalog_writes_metadata_file)
+                            removeRejectedMetadataFile(persistent_table_components.path_resolver, metadata_info, object_storage);
+                    }
+                    throw;
+                }
+                commit_outcome_unknown = false;
+
+                if (!updated)
+                {
+                    if (!catalog_writes_metadata_file)
+                        removeRejectedMetadataFile(persistent_table_components.path_resolver, metadata_info, object_storage);
                     cleanup(true);
                     return false;
                 }
             }
+            committed = true;
         }
 
         /// Invalidate the cache so the next reader gets the latest version, which a concurrent catalog update may have changed.
@@ -1719,7 +1708,9 @@ bool IcebergStorageSink::initializeMetadata()
     }
     catch (...)
     {
-        cleanup(false);
+        /// The snapshot that references the files is published, or may be.
+        if (!committed && !commit_outcome_unknown)
+            cleanup(false);
         throw;
     }
     return true;

@@ -23,7 +23,6 @@
 #include <Common/FailPoint.h>
 #include <Interpreters/Cluster.h>
 #include <Interpreters/Context.h>
-#include <Interpreters/DDLWorker.h>
 #include <Interpreters/BackupLog.h>
 #include <Interpreters/executeDDLQueryOnCluster.h>
 #include <Parsers/ASTBackupQuery.h>
@@ -77,7 +76,6 @@ namespace ServerSetting
 namespace FailPoints
 {
     extern const char backup_pause_on_start[];
-    extern const char backups_hold_registration_until_ddl_worker_stops[];
     extern const char backups_pause_before_publishing_progress[];
     extern const char restore_pause_before_publishing_final_progress[];
     extern const char restore_pause_on_start[];
@@ -432,6 +430,9 @@ struct BackupsWorker::BackupStarter
         backup_settings = BackupSettings::fromBackupQuery(*backup_query);
         backup_context->makeQueryContext();
 
+        /// `BACKUP ... ASYNC` works after the request has ended.
+        backup_context->resetClientRequestCallbacks();
+
         /// `makeQueryContext` above resets `backup_context` to a fresh, empty `QueryPrivilegesInfo`. Sharing
         /// the originating one accounts privileges checked on copies of `backup_context` to the BACKUP query,
         /// so they reach the `used_privileges`/`missing_privileges` columns of `system.query_log`.
@@ -720,6 +721,19 @@ void BackupsWorker::doBackup(
         if (zookeeper->exists(fs::path(LIGHTWEIGHT_SNAPSHOT_COMMIT_PATH) / backup_id))
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Backup ID {} has existed. Please unlock this backup or change another name", backup_id);
     }
+
+    /// Fail fast, before collecting backup entries and building file infos for the whole table: a lightweight
+    /// snapshot backup only references object keys in the original object storage and stores no data, so using
+    /// it as the base of an incremental backup would compute diffs against data that is not present in the base.
+    if (backup_settings.base_backup_info)
+    {
+        auto base_backup = backup->getBaseBackup();
+        if (base_backup && !base_backup->getOriginalEndpoint().empty())
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "A lightweight snapshot backup {} cannot be used as the base backup of an incremental backup",
+                backup_settings.base_backup_info->toStringForLogging());
+    }
 #endif
 
     bool is_internal_backup = backup_settings.internal;
@@ -748,7 +762,6 @@ void BackupsWorker::doBackup(
         backup_settings.copySettingsToQuery(*backup_query);
         sendQueryToOtherHosts(*backup_query, cluster, backup_settings.shard_num, backup_settings.replica_num,
                               context, required_access, backup_coordination->getOnClusterInitializationKeeperRetriesInfo());
-        context->onQueryExecutionStarted();
         backup_coordination->setBackupQueryIsSentToOtherHosts();
 
         /// Wait until all the hosts have written their backup entries.
@@ -756,30 +769,41 @@ void BackupsWorker::doBackup(
     }
     else
     {
-        context->onQueryExecutionStarted();
         backup_query->setCurrentDatabase(context->getCurrentDatabase());
 
         auto read_settings = getReadSettingsForBackup(context, backup_settings);
 
-        /// Prepare backup entries.
-        BackupEntries backup_entries;
-        {
-            BackupEntriesCollector backup_entries_collector(
-                backup_query->elements,
-                backup_settings,
-                backup_id,
-                backup_coordination,
-                read_settings,
-                context,
-                getThreadPool(backup_thread_pool_id));
-            backup_entries = backup_entries_collector.run();
-        }
-
-        /// Write the backup entries to the backup.
         chassert(backup);
         chassert(backup_coordination);
         chassert(context);
-        buildFileInfosForBackupEntries(backup, backup_entries, read_settings, backup_coordination, backup_thread_pool_id, context->getProcessListElement());
+
+        /// The entries without their names: building the file infos moves each name into the info it
+        /// belongs to. Scoped so that the pairs are gone before the backup is written, and so that a
+        /// reader of a name added between the two phases does not compile.
+        std::vector<BackupEntryPtr> backup_entries;
+        {
+            /// Prepare backup entries.
+            BackupEntries entries_with_names;
+            {
+                BackupEntriesCollector backup_entries_collector(
+                    backup_query->elements,
+                    backup_settings,
+                    backup_id,
+                    backup_coordination,
+                    read_settings,
+                    context,
+                    getThreadPool(backup_thread_pool_id));
+                entries_with_names = backup_entries_collector.run();
+            }
+
+            auto built = buildFileInfosForBackupEntries(
+                backup, std::move(entries_with_names), read_settings, backup_coordination, backup_thread_pool_id,
+                context->getProcessListElement());
+            backup_coordination->addFileInfos(std::move(built.file_infos));
+            backup_entries = std::move(built.entries);
+        }
+
+        /// Write the backup entries to the backup.
         writeBackupEntries(backup, std::move(backup_entries), backup_id, backup_coordination, is_internal_backup, backup_thread_pool_id, context->getProcessListElement());
 
         /// We have written our backup entries (there is no need to sync it with other hosts because it's the last stage).
@@ -818,16 +842,17 @@ void BackupsWorker::doBackup(
 }
 
 
-void BackupsWorker::buildFileInfosForBackupEntries(const BackupPtr & backup, const BackupEntries & backup_entries, const ReadSettings & read_settings, std::shared_ptr<IBackupCoordination> backup_coordination, ThreadPoolId thread_pool_id, QueryStatusPtr process_list_element)
+BackupFileInfosAndEntries BackupsWorker::buildFileInfosForBackupEntries(const BackupPtr & backup, BackupEntries && backup_entries, const ReadSettings & read_settings, std::shared_ptr<IBackupCoordination> backup_coordination, ThreadPoolId thread_pool_id, QueryStatusPtr process_list_element)
 {
     backup_coordination->setStage(Stage::BUILDING_FILE_INFOS, "", /* sync = */ true);
-    backup_coordination->addFileInfos(::DB::buildFileInfosForBackupEntries(backup_entries, backup->getBaseBackup(), read_settings, getThreadPool(thread_pool_id), process_list_element));
+    return ::DB::buildFileInfosForBackupEntries(
+        std::move(backup_entries), backup->getBaseBackup(), read_settings, getThreadPool(thread_pool_id), process_list_element);
 }
 
 
 void BackupsWorker::writeBackupEntries(
     BackupMutablePtr backup,
-    BackupEntries && backup_entries,
+    std::vector<BackupEntryPtr> && backup_entries,
     const OperationID & backup_id,
     std::shared_ptr<IBackupCoordination> backup_coordination,
     bool is_internal_backup,
@@ -870,7 +895,7 @@ void BackupsWorker::writeBackupEntries(
 
         size_t index = !writing_order.empty() ? writing_order[i] : i;
 
-        auto & entry = backup_entries[index].second;
+        auto & entry = backup_entries[index];
 
         if (entry->isFromRemoteFile())
         {
@@ -918,7 +943,10 @@ void BackupsWorker::writeBackupEntries(
             }
         };
 
-        if (always_single_threaded)
+        /// An entry with nothing to write - the base backup has it, it is empty, or it is a reference - only updates
+        /// the counters, so it runs inline: the runner keeps every task until the end, and an incremental backup is
+        /// mostly such entries.
+        if (always_single_threaded || file_info.data_file_name.empty() || entry->isReference())
         {
             job();
             continue;
@@ -957,6 +985,9 @@ struct BackupsWorker::RestoreStarter
     {
         restore_settings = RestoreSettings::fromRestoreQuery(*restore_query);
         restore_context->makeQueryContext();
+
+        /// `RESTORE ... ASYNC` works after the request has ended.
+        restore_context->resetClientRequestCallbacks();
 
         /// `makeQueryContext` above reset `restore_context` to a fresh, empty `QueryPrivilegesInfo`. Account the
         /// privileges checked while restoring (in `RestorerFromBackup::checkAccessForObjectsFoundInBackup` and
@@ -1222,7 +1253,6 @@ void BackupsWorker::doRestore(
         restore_settings.copySettingsToQuery(*restore_query);
         sendQueryToOtherHosts(*restore_query, cluster, restore_settings.shard_num, restore_settings.replica_num,
                               context, {}, restore_coordination->getOnClusterInitializationKeeperRetriesInfo());
-        context->onQueryExecutionStarted();
         restore_coordination->setRestoreQueryIsSentToOtherHosts();
 
         /// Wait until all the hosts have done with their restoring work.
@@ -1358,15 +1388,6 @@ std::pair<bool, BackupStatus> BackupsWorker::addInfo(const OperationID & id, con
                                                      const String & query_id, bool internal, QueryStatusPtr process_list_element,
                                                      BackupStatus status, std::map<String, String> settings)
 {
-    /// Outside `infos_mutex`, so that the hold does not block the shutdown wait.
-    /// During shutdown the DDL worker is stopped only after `ProcessList::killAllQueries`.
-    fiu_do_on(FailPoints::backups_hold_registration_until_ddl_worker_stops,
-    {
-        const auto & ddl_worker = Context::getGlobalContextInstance()->getDDLWorker();
-        while (fiu_fail(FailPoints::backups_hold_registration_until_ddl_worker_stops) && ddl_worker.isCurrentlyActive())
-            sleepForMilliseconds(10);
-    });
-
     ExtendedOperationInfo extended_info;
     auto & info = extended_info.info;
     info.id = id;

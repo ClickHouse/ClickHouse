@@ -48,6 +48,7 @@ namespace JSONBuilder
 class SortDescription;
 
 struct SerializedSetsRegistry;
+class QueryFoldedConstantsCache;
 struct DeserializedSetsRegistry;
 
 struct PartialEvaluationParameters
@@ -129,12 +130,23 @@ public:
         /// `input_header`, when given, is the header the DAG reads: an INPUT is then identified by where
         /// it sits in it as well as by its normalized name, which tells `__table1.id` and `__table2.id`
         /// apart after the qualifier index is erased. See `writeCacheKeyColumnName`.
-        /// See `ActionsDAG::updateHash` for `with_variable_size_constant_values`.
+        /// See `ActionsDAG::updateHash` for `with_variable_size_constant_values`, `for_autopr_plan_matching` and
+        /// `folded_constants`.
         void updateHash(
             SipHash & hash_state,
             bool build_independent = false,
             const Block * input_header = nullptr,
-            bool with_variable_size_constant_values = true) const;
+            bool with_variable_size_constant_values = true,
+            bool for_autopr_plan_matching = false,
+            const QueryFoldedConstantsCache * folded_constants = nullptr) const;
+        /// What `updateHash` mixes in for this node itself, without its children.
+        void updateOwnHash(
+            SipHash & hash_state,
+            bool build_independent,
+            const Block * input_header,
+            bool with_variable_size_constant_values,
+            bool for_autopr_plan_matching = false,
+            const QueryFoldedConstantsCache * folded_constants = nullptr) const;
     };
 
     /// NOTE: std::list is an implementation detail.
@@ -169,7 +181,20 @@ public:
     /// serializing for a cache key: the name reads `greater(__table1.x, 5_UInt8)` in a shipped fragment
     /// and `greater(__table2.x, 5_UInt8)` in the plan enclosing it, while this is equal in both. Output
     /// position is not usable here - the same expression can sit at a different index in the two builds.
-    UInt64 getOutputIdentity(const std::string & name, const Block * input_header = nullptr) const;
+    /// `for_autopr_plan_matching` is as for `updateHash`, and `folded_constants` is that serialization's
+    /// (`SerializedSetsRegistry::folded_constants`).
+    UInt64 getOutputIdentity(
+        const std::string & name,
+        const Block * input_header = nullptr,
+        bool for_autopr_plan_matching = false,
+        const QueryFoldedConstantsCache * folded_constants = nullptr) const;
+    /// Build-independent hash of what the outputs compute, in order: `ALIAS` nodes are looked through, and an `INPUT` is
+    /// identified as `writeCacheKeyColumnName` identifies a column of `input_header`. `for_autopr_plan_matching` and
+    /// `folded_constants` are as for `updateHash`.
+    UInt64 getComputedOutputsHash(
+        const Block & input_header,
+        bool for_autopr_plan_matching = false,
+        const QueryFoldedConstantsCache * folded_constants = nullptr) const;
     /// Output nodes can contain any column returned from DAG. You may manually change it if needed.
     NodeRawConstPtrs & getOutputs() { return outputs; }
 
@@ -355,11 +380,19 @@ public:
     /// reaches, while the node holding it reports the `IFunctionBase` determinism defaults whatever the body
     /// does. True when a body hidden below `node`, at any lambda depth, has a function `is_unsafe` accepts.
     static bool hasUnsafeHiddenLambdaBody(const Node & node, const std::function<bool(const IFunctionBase &)> & is_unsafe);
+    /// Inputs below `root` (or `roots`, in one walk) read by a `!isDeterministic()` function, also through a lambda body: the result
+    /// may depend on their representation (e.g. constness). `outermost_readers`, if set, receives each node where such a read starts.
+    static std::unordered_set<const Node *> getInputsReadByRepresentation(const Node & root, NodeRawConstPtrs * outermost_readers = nullptr);
+    static std::unordered_set<const Node *> getInputsReadByRepresentation(const NodeRawConstPtrs & roots, NodeRawConstPtrs * outermost_readers = nullptr);
     /// A computed node reuses an input's name (`CAST(x, ...) AS x`). Names then can't identify carriers.
     bool hasInputNameShadowedByComputedNode() const;
 
 #if USE_EMBEDDED_COMPILER
     void compileExpressions(size_t min_count_to_compile_expression, const std::unordered_set<const Node *> & lazy_executed_nodes = {});
+    /// The functions `compileExpressions` compiled into `function`, or nullptr if it is not a compiled expression.
+    static const std::vector<FunctionBasePtr> * getCompiledFunctions(const IFunctionBase & function);
+    /// For a node compiled from an `and` chain: its children that are conjuncts of that chain. Empty for any other node.
+    static NodeRawConstPtrs getCompiledConjuncts(const Node & node);
 #endif
 
     using NodeMapping = std::unordered_map<const Node *, const Node *>;
@@ -520,6 +553,17 @@ public:
     bool isFilterAlwaysFalseForDefaultValueInputs(const std::string & filter_name, const Block & input_stream_header) const;
 
     struct ActionsForFilterPushDown;
+
+    enum class PushDownIndexHints : uint8_t
+    {
+        All,
+        /// For key steps like GROUP BY: a hint prunes whole granules, which can leave a key with part of its rows.
+        /// An implied hint (`FunctionIndexHint::isImplied`) still passes: the rows it prunes fail the filter anyway.
+        Implied,
+        /// For totals: the totals row is not filtered, so it must not lose the rows a hint prunes.
+        None,
+    };
+
     /// Create actions which may calculate part of filter using only available_inputs.
     /// If nothing may be calculated, returns nullptr.
     /// Otherwise, return actions which inputs are from available_inputs.
@@ -538,14 +582,14 @@ public:
     /// To avoid it, add inputs from `all_inputs` list,
     /// so actions `x, y, z -> z > 0, x, y, z` -(remove filter)-> `x, y, z` will not change columns order.
     ///
-    /// @param allow_index_hints - false for key steps like window: a hint prunes whole granules, which can leave a key with part of its rows
+    /// @param index_hints - which `indexHint` conjuncts may be pushed.
     std::optional<ActionsForFilterPushDown> splitActionsForFilterPushDown(
         const std::string & filter_name,
         bool removes_filter,
         const Names & available_inputs,
         const ColumnsWithTypeAndName & all_inputs,
         bool allow_non_deterministic_functions,
-        bool allow_index_hints = true);
+        PushDownIndexHints index_hints = PushDownIndexHints::All);
 
     /// The same, for conjuncts the caller has chosen rather than those computable from some inputs. Each of
     /// `conjunctions_to_push` is one of the atoms `extractConjunctionAtoms` finds in the filter column.
@@ -573,6 +617,9 @@ public:
       * @param equivalent_right_stream_column_to_left_stream_column - equivalent right stream column name to left stream column map.
       * @param cross_type_equivalent_columns - the equivalent columns whose replacement is a cast of the opposite side's
       * key rather than a rename of an equal-typed column.
+      * @param equivalent_expression_nodes - a JOIN key can be an expression that this DAG computes again, so no input
+      * has its name. The map key is a node of this DAG that computes such a JOIN key. The map value is the name
+      * that the JOIN key has in the two maps above, which go by name.
       * @param filter_is_always_false - no row passes the filter, and a side whose emptiness empties the join output receives it.
       */
     ActionsForJOINFilterPushDown splitActionsForJOINFilterPushDown(
@@ -586,6 +633,7 @@ public:
         const std::unordered_map<std::string, ColumnWithTypeAndName> & equivalent_left_stream_column_to_right_stream_column,
         const std::unordered_map<std::string, ColumnWithTypeAndName> & equivalent_right_stream_column_to_left_stream_column,
         const NameSet & cross_type_equivalent_columns,
+        const UnorderedMapWithMemoryTracking<const Node *, String> & equivalent_expression_nodes,
         bool filter_is_always_false);
 
     /** Build filter dag from multiple filter dags.
@@ -618,19 +666,35 @@ public:
     /// column names and prepared-set values - so the result identifies what the DAG computes rather
     /// than how this particular plan named it. See `Node::updateHash`.
     ///
-    /// With `with_variable_size_constant_values = false` a constant whose value has no fixed size
-    /// (`IColumn::valuesHaveFixedSize` is false: a string, an array, an aggregate function state) is
-    /// hashed by its name and type but not by its value, which can be arbitrarily large - a folded
-    /// scalar subquery can carry a `groupBitmap` state of millions of elements. Fixed-size values are
-    /// always hashed. Two such constants that share a name then collide even when their values differ,
-    /// e.g. a string passed through a subquery column (named `__table1.s`, not by its value) or a
-    /// heavy scalar subquery over changed data (named `__getScalar('<hash of the subquery>')`). Meant
-    /// for keys where a wrong match only costs a worse estimate, such as the hash-table-stats key.
+    /// With `with_variable_size_constant_values = false` a constant value that can be large is not
+    /// hashed: an aggregate function state (a folded scalar subquery can carry a `groupBitmap` state of
+    /// millions of elements), or another value without a fixed size, such as a string or an array,
+    /// over 1 KiB. Other values are hashed. Two constants whose values are not hashed and that share a
+    /// name then collide even when their values differ, and so do any two with `build_independent`,
+    /// which hashes no names of constants: e.g. a heavy scalar subquery over changed data (named
+    /// `__getScalar('<hash of the subquery>')`). Meant for keys where a wrong match only costs a worse
+    /// estimate, such as the hash-table-stats key.
+    ///
+    /// With `folded_constants` (only with `build_independent`), a constant that the query folded from a non-deterministic
+    /// expression is hashed as that expression rather than by its value (see
+    /// `QueryFoldedConstantsCache::recordSource`), and the names that spell the value of a constant are left out. The
+    /// key is then the same in the next execution of a query filtering on `now()`, but it no longer tells apart the
+    /// values the two builds of one query read, so it is not for matching them.
+    ///
+    /// `for_autopr_plan_matching` is only for automatic parallel replicas matching their single-node plan with their plan
+    /// with parallel replicas, two plans of one query. Such a value is then identified by the column holding it, which
+    /// costs nothing to hash however large the value is. Two DAGs then hash alike only if they share that column, which
+    /// the two plans do for the result of a scalar subquery and not for a value each computes on its own. The address
+    /// means nothing once the query is over, so a key that outlives the query, such as the statistics key, must not use
+    /// it. A lambda is the exception: each plan builds its own, so one is identified by its body and by what it captures,
+    /// each captured value as a constant.
     void updateHash(
         SipHash & hash_state,
         bool build_independent = false,
         const Block * input_header = nullptr,
-        bool with_variable_size_constant_values = true) const;
+        bool with_variable_size_constant_values = true,
+        bool for_autopr_plan_matching = false,
+        const QueryFoldedConstantsCache * folded_constants = nullptr) const;
 
     friend class QueryPlanOptimizations::TextIndexDAGReplacer;
 
@@ -646,8 +710,13 @@ public:
      *   - dag: the new actions
      *   - filter_pos: position of filter column in outputs
      *   - remove_filter: whether the filter column should be removed from original DAG after evaluation
+     *
+     * If cloned_nodes_mapping is given, it is filled with a map from every node of the conjunction to its copy in the new actions.
      */
-    static std::optional<ActionsForFilterPushDown> createActionsForConjunction(NodeRawConstPtrs conjunction, const ColumnsWithTypeAndName & all_inputs);
+    static std::optional<ActionsForFilterPushDown> createActionsForConjunction(
+        NodeRawConstPtrs conjunction,
+        const ColumnsWithTypeAndName & all_inputs,
+        std::unordered_map<const Node *, const Node *> * cloned_nodes_mapping = nullptr);
 
 private:
     NodeRawConstPtrs getParents(const Node * target) const;

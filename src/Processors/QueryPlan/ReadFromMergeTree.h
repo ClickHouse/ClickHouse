@@ -31,6 +31,8 @@ using PartitionIdToMaxBlockPtr = std::shared_ptr<const PartitionIdToMaxBlock>;
 class LazilyReadFromMergeTree;
 class RuntimeFilterReadRangesRefiner;
 struct QueryIdHolder;
+struct QueryConditionCacheReadRanges;
+using QueryConditionCacheReadRangesPtr = std::shared_ptr<const QueryConditionCacheReadRanges>;
 
 struct MergeTreeDataSelectSamplingData
 {
@@ -218,13 +220,9 @@ public:
         /// Set only on a parallel replicas follower: it kept every part, and the coordinator chooses its ranges
         /// from the analysis done on the initiator.
         bool index_analysis_was_already_done_on_initiator = false;
-        /// The filter constrains the primary key of the analyzed parts (the same criterion the
-        /// `force_primary_key` check uses). A projection whose own key is not used may not serve
-        /// the read.
-        bool pk_condition_useful = false;
-        /// Set when the read skipped its own index analysis (a parallel replicas follower): its ranges are whole parts,
-        /// not narrowed by this condition.
-        ConditionTemplate<KeyCondition>::Ptr key_condition_not_applied;
+        /// Set only with parallel replicas: the ranges this replica's query condition cache narrowed. The coordinator
+        /// assigns ranges from another replica's analysis, so the read pool drops the granules outside of them.
+        QueryConditionCacheReadRangesPtr query_condition_cache_read_ranges;
         std::atomic<bool> exceeded_row_limits = false;
 
         AnalysisResult() = default;
@@ -248,8 +246,7 @@ public:
             , has_exact_ranges(other.has_exact_ranges)
             , exact_ranges_excluded(other.exact_ranges_excluded)
             , index_analysis_was_already_done_on_initiator(other.index_analysis_was_already_done_on_initiator)
-            , pk_condition_useful(other.pk_condition_useful)
-            , key_condition_not_applied(other.key_condition_not_applied)
+            , query_condition_cache_read_ranges(other.query_condition_cache_read_ranges)
             , exceeded_row_limits(other.exceeded_row_limits.load())
         {}
 
@@ -272,8 +269,7 @@ public:
             , has_exact_ranges(other.has_exact_ranges)
             , exact_ranges_excluded(other.exact_ranges_excluded)
             , index_analysis_was_already_done_on_initiator(other.index_analysis_was_already_done_on_initiator)
-            , pk_condition_useful(other.pk_condition_useful)
-            , key_condition_not_applied(std::move(other.key_condition_not_applied))
+            , query_condition_cache_read_ranges(std::move(other.query_condition_cache_read_ranges))
             , exceeded_row_limits(other.exceeded_row_limits.load())
         {}
 
@@ -401,7 +397,8 @@ public:
         bool allow_query_condition_cache_,
         bool allow_top_k_prewhere_query_condition_cache_,
         bool supports_skip_indexes_on_data_read,
-        bool check_row_limits);
+        bool check_row_limits,
+        bool skip_ranges_analysis);
 
 
     AnalysisResultPtr selectRangesToRead(bool find_exact_ranges = false) const;
@@ -427,6 +424,9 @@ public:
     /// see filters whose value can change while that key stays the same: non-deterministic virtual
     /// columns (query-wide part numbering, catalog names, disk placement).
     static bool filterDependsOnNonDeterministicVirtuals(const VirtualColumnsDescription & virtuals, const SelectQueryInfo & query_info_);
+
+    /// The query takes no row from this read, so `selectRangesToRead` does not analyze its ranges.
+    void setNoRowsNeeded() { no_rows_needed = true; }
 
     /// Returns `false` if requested reading cannot be performed.
     bool requestReadingInOrder(size_t prefix_size, int direction, size_t read_limit, size_t query_limit = 0);
@@ -469,7 +469,17 @@ public:
     bool isPartitionIndependentProcessingProfitable(ProcessorKind kind) const;
 
     AnalysisResultPtr getAnalyzedResult() const { return analyzed_result_ptr; }
+    /// The last result of `selectRangesToReadForEstimation`. It is never the analysis of the executed read; the probe
+    /// plan of automatic parallel replicas estimates its joins from it to choose what this plan chose.
+    AnalysisResultPtr getAnalyzedResultForEstimation() const { return analyzed_result_for_estimation_ptr; }
     void setAnalyzedResult(AnalysisResultPtr analyzed_result_ptr_) { analyzed_result_ptr = std::move(analyzed_result_ptr_); }
+
+    /// About how many tasks the read of the given parts by `replicas` replicas with `streams` streams each has.
+    /// A task is the fewest marks a stream takes at a time, and a replica asks the coordinator for a task per stream
+    /// at once. Out of order every mark is in a task. In order a request to a pool takes marks of every part of the
+    /// pool at once (see `InOrderCoordinator::handleRequest`), so parts read together do not add to the number of
+    /// tasks: a pool has them for as long as a part lasts. The parts of such a read are taken as equal.
+    size_t getTasksForParallelReplicas(const RangesInDataParts & parts_with_ranges, size_t streams, size_t replicas) const;
 
     /// Adopt from another read of the same table, for the same query, everything that
     /// `optimizePrimaryKeyConditionAndLimit` and `applyFilters` would have produced. A plan optimized
@@ -497,6 +507,7 @@ public:
         query_info.filter_actions_dag = filter_actions_dag;
 
         limit = other.limit;
+        no_rows_needed = other.no_rows_needed;
 
         /// `FINAL` defers the row policy and `PREWHERE` past deduplication, and what does it is part of
         /// `applyFilters`, so a read of a plan optimized without that pass applies them during reading
@@ -513,6 +524,9 @@ public:
     AnalysisResultPtr getOrCreateAnalyzedResult() const { return analyzed_result_ptr ? analyzed_result_ptr : selectRangesToRead(); }
 
     const RangesInDataParts & getParts() const { return analyzed_result_ptr ? analyzed_result_ptr->parts_with_ranges : *prepared_parts; }
+    /// Whether the read was built over projection parts: by the projection optimizers or `mergeTreeProjection`.
+    /// Known from construction on, since a later analysis may select no parts at all.
+    bool readsProjectionParts() const { return reads_projection_parts; }
     MergeTreeData::MutationsSnapshotPtr getMutationsSnapshot() const { return mutations_snapshot; }
 
     const MergeTreeData & getMergeTreeData() const { return data; }
@@ -537,8 +551,8 @@ public:
     /// Announce an empty read set to the parallel-replicas coordinator (what initializePipeline() sends
     /// when there are no ranges). Callable from the projection optimizer when it replaces this step and
     /// initializePipeline() will not run. No-op unless this is the initiator local plan; returns whether
-    /// an announcement was sent.
-    bool announceEmptyReadRangesToCoordinatorIfInitiator();
+    /// an announcement was sent. `mode` overrides the coordination mode the read order implies.
+    bool announceEmptyReadRangesToCoordinatorIfInitiator(std::optional<CoordinationMode> mode = {});
 
     bool isParallelReplicasLocalPlanForInitiator() const;
     bool isParallelReplicasLocalPlanForFollower() const;
@@ -560,8 +574,30 @@ public:
     void createReadTasksForTextIndex(IndexReadTasks text_index_read_tasks, const Names & removed_columns);
 
     const std::optional<Indexes> & getIndexes() const { return indexes; }
+    struct PartsForPrewhere
+    {
+        RangesInDataParts parts;
+        /// Whether the read is large enough for statistics to pay off, see `min_marks_per_part_to_load_statistics`.
+        bool use_statistics = true;
+    };
+
     /// A temporary part snapshot for PREWHERE costs; does not publish range analysis.
-    RangesInDataParts getPartsForPrewhere() const;
+    /// `selectivity_estimator_columns` are the columns whose statistics would order the conditions,
+    /// or nullptr if statistics are not used for that.
+    PartsForPrewhere getPartsForPrewhere(const Names * selectivity_estimator_columns) const;
+
+    /// What `optimizePrewhere` ordered the conditions of this read by: the compressed sizes of the columns and the
+    /// statistics, over the parts its index analysis left at that time. A read of the probe plan of automatic parallel
+    /// replicas has no index analysis of its own, so it orders its conditions by those of the single-node read it
+    /// stands for, and both plans put them in the same order.
+    struct PrewhereSizing
+    {
+        std::unordered_map<String, UInt64> column_compressed_sizes;
+        ConditionSelectivityEstimatorPtr selectivity_estimator;
+    };
+    void setPrewhereSizing(std::shared_ptr<const PrewhereSizing> sizing) { prewhere_sizing = std::move(sizing); }
+    const std::shared_ptr<const PrewhereSizing> & getPrewhereSizing() const { return prewhere_sizing; }
+
     IStorage::ColumnSizeByName getColumnSizesForPrewhere(const Names & columns, const RangesInDataParts & parts) const;
     ConditionSelectivityEstimatorPtr getConditionSelectivityEstimator(const Names & required_columns, const RangesInDataParts & parts) const;
     ConditionSelectivityEstimatorPtr getConditionSelectivityEstimator(const Names & required_columns) const;
@@ -681,9 +717,16 @@ public:
     std::pair<RemoveUnusedColumnsResult, std::unique_ptr<LazilyReadFromMergeTree>> removeUnusedColumnsAndCreateLazyReadStep(
         const std::vector<size_t> & unneeded_output_positions, const std::vector<size_t> & lazy_output_positions);
 
-    /// Whether some columns of this read were moved to a lazy read, which addresses the rows of this one by
-    /// their part offsets. Reading a projection instead would address other rows.
-    bool hasLazilyReadColumns() const { return has_lazily_read_columns; }
+    /// Whether some columns of this read were moved to a lazy read, which addresses the rows of this one by their part
+    /// offsets. The read puts the parts it reads where the lazy read reads them from, when it builds its pipeline.
+    bool hasLazilyReadColumns() const { return !columns_read_lazily.empty(); }
+    /// The columns the lazy read reads for the rows of this one.
+    const Names & getColumnsReadLazily() const { return columns_read_lazily; }
+    /// Makes this read, which replaces `other` or serves some of its parts, put its parts where the lazy read of `other`
+    /// reads them from.
+    void shareLazyReadOf(const ReadFromMergeTree & other);
+    /// The rows the lazy read of the columns this read leaves out reads, or null without such a lazy read.
+    const LazyMaterializingRowsPtr & getLazyReadRows() const { return lazy_read_rows; }
 
     /// The columns `addStartingPartOffsetAndPartOffset` reads, where they are in the output header, and whether it added
     /// them. The columns the output header had keep their order.
@@ -702,6 +745,7 @@ public:
 
     /// Whether PREWHERE (present or moved from WHERE later) is applied after FINAL instead of during reading
     bool isPrewhereDeferredAfterFinal() const;
+    bool canReadColumnsAhead(const Names & column_names, const RangesInDataParts & parts) const;
     bool canReadPrewhereColumnsAhead(const RangesInDataParts & parts) const;
 
     const FilterDAGInfoPtr & getDeferredRowLevelFilter() const { return deferred_row_level_filter; }
@@ -768,6 +812,7 @@ private:
 
     RangesInDataPartsPtr prepared_parts;
     MergeTreeData::MutationsSnapshotPtr mutations_snapshot;
+    bool reads_projection_parts = false;
 
     Names all_column_names;
 
@@ -839,6 +884,10 @@ private:
         const MergeTreeIndexBuildContextPtr & index_build_context,
         Names required_columns,
         PoolSettings pool_settings);
+
+    /// Sets `MergeTreeIndexBuildContext::evaluate_skip_indexes_per_task` for a pool of parallel replicas, if
+    /// `parallel_replicas_evaluate_skip_indexes_per_task` allows it for this read, and returns whether it does.
+    bool setEvaluateSkipIndexesPerTask(const MergeTreeIndexBuildContextPtr & index_build_context) const;
 
     Pipe readInOrder(
         RangesInDataParts parts_with_ranges,
@@ -932,6 +981,7 @@ private:
     bool supportsSkipIndexesOnDataRead() const;
 
     mutable AnalysisResultPtr analyzed_result_ptr;
+    mutable AnalysisResultPtr analyzed_result_for_estimation_ptr;
     VirtualFields shared_virtual_fields;
     IndexReadTasks index_read_tasks;
 
@@ -941,9 +991,15 @@ private:
     bool enable_vertical_final = false;
     bool allow_query_condition_cache = true;
     bool allow_top_k_prewhere_query_condition_cache = true;
+    bool no_rows_needed = false;
+
+    std::shared_ptr<const PrewhereSizing> prewhere_sizing;
 
     LazyMaterializingRowsPtr lazy_materializing_rows;
-    bool has_lazily_read_columns = false;
+
+    /// The rows the lazy read of the columns this read leaves out reads, and those columns. See `hasLazilyReadColumns`.
+    LazyMaterializingRowsPtr lazy_read_rows;
+    Names columns_read_lazily;
 
     ExpressionActionsPtr virtual_row_conversion;
 
@@ -965,6 +1021,9 @@ private:
     /// reading paths support gating, installed on their read pools, and fed by the
     /// SealGatedReadTransforms they build. Null means the read is not gated.
     std::shared_ptr<RuntimeFilterReadRangesRefiner> seal_gate_refiner;
+
+    /// Taken from the analysis result by initializePipeline, see `AnalysisResult::query_condition_cache_read_ranges`.
+    QueryConditionCacheReadRangesPtr query_condition_cache_read_ranges;
 
     ProjectionIndexReadDescription projection_index_read_desc;
     /// Number of tasks when this leaf read is distributed; each worker reads the lanes described by its

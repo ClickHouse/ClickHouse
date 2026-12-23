@@ -13,6 +13,7 @@
 #include <Parsers/ParserInsertQuery.h>
 #include <Parsers/ParserSetQuery.h>
 #include <Parsers/InsertQuerySettingsPushDownVisitor.h>
+#include <Common/checkStackSize.h>
 #include <Common/typeid_cast.h>
 
 
@@ -32,6 +33,8 @@ namespace
 /// Only in that case does an INSERT with a SELECT carry inline data following the FORMAT clause.
 bool selectReadsInlineDataViaInputFunction(const ASTPtr & ast)
 {
+    checkStackSize();
+
     if (!ast)
         return false;
     if (const auto * function = ast->as<ASTFunction>(); function && function->name == "input")

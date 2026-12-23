@@ -65,6 +65,7 @@
 #include <Storages/ObjectStorage/HDFS/Configuration.h>
 #include <Storages/ObjectStorage/S3/Configuration.h>
 #include <Storages/ObjectStorage/StorageObjectStorage.h>
+#include <Storages/StorageAlias.h>
 #include <Storages/StorageDistributed.h>
 #include <Storages/ObjectStorageQueue/StorageObjectStorageQueue.h>
 #include <Storages/StorageFactory.h>
@@ -259,6 +260,8 @@ void executeCommandsAndThrowIfError(std::vector<std::function<void()>> commands)
 /// affects every database on the server that the command can target, so it requires `SYSTEM DROP REPLICA` for all of them.
 /// Instead of silently skipping the databases the user has no access to (and possibly doing nothing at all),
 /// check the permissions in advance and tell the user which databases they are missing the privilege for.
+/// The names of databases that `SHOW DATABASES` hides from the user must not be disclosed, and a list without them
+/// would be incomplete, so if the privilege is missing on such a database, the denial asks for the global privilege instead.
 /// When there is nothing to target at all, the server-wide command is still a privileged operation
 /// and must not succeed for a user without any privileges, so the global privilege is required in that case.
 void checkAccessForDropWholeReplica(const ContextPtr & context, const Strings & target_databases, std::string_view query_name)
@@ -272,8 +275,13 @@ void checkAccessForDropWholeReplica(const ContextPtr & context, const Strings & 
 
     std::vector<String> databases_without_access;
     for (const auto & database_name : target_databases)
-        if (!access->isGranted(AccessType::SYSTEM_DROP_REPLICA, database_name))
-            databases_without_access.emplace_back(database_name);
+    {
+        if (access->isGranted(AccessType::SYSTEM_DROP_REPLICA, database_name))
+            continue;
+        if (!access->isGranted(AccessType::SHOW_DATABASES, database_name))
+            context->checkAccess(AccessType::SYSTEM_DROP_REPLICA);
+        databases_without_access.emplace_back(database_name);
+    }
 
     if (!databases_without_access.empty())
         throw Exception(
@@ -313,6 +321,20 @@ AccessType getRequiredAccessType(StorageActionBlockType action_type)
     throw Exception(ErrorCodes::LOGICAL_ERROR, "Unknown action type: {}", std::to_string(action_type));
 }
 
+/// The databases whose tables a server-wide command goes over.
+/// Not the remote databases (`MySQL`, `PostgreSQL`, `Remote`): their tables have no background actions, and listing them
+/// connects to the remote server, so an unreachable server would fail the command and its address would be reported
+/// even to a user who cannot see the database. Nor an `Overlay` database: listing it lists its sources, which can be
+/// remote databases, and its sources are visited on their own.
+Databases getDatabasesOwningLocalTables()
+{
+    Databases result;
+    for (const auto & [name, database] : DatabaseCatalog::instance().getDatabases(GetDatabasesOptions{.with_datalake_catalogs = false, .with_remote_databases = false}))
+        if (database->ownsTables())
+            result.emplace(name, database);
+    return result;
+}
+
 constexpr std::string_view table_is_not_replicated = "Table {} is not replicated";
 
 }
@@ -337,6 +359,18 @@ void InterpreterSystemQuery::startStopAction(StorageActionBlockType action_type,
         auto table = DatabaseCatalog::instance().tryGetTable(table_id, getContext());
         if (table)
         {
+            /// An `Alias` forwards the action lock to its target, so the action needs the privilege on every table
+            /// the alias resolves through. `isTargetTableGranted` checks each table before looking it up, because
+            /// looking up a table of a remote database connects to its server, and the denial names only the alias,
+            /// because `system.tables` hides its target from a user without access to it.
+            if (const auto * alias = table->as<StorageAlias>();
+                alias && !alias->isTargetTableGranted(getContext(), required_access_type, {}))
+                throw Exception(
+                    ErrorCodes::ACCESS_DENIED,
+                    "Not enough privileges. To execute this query, it's necessary to have the grant {} on every table that {} points to",
+                    toString(required_access_type),
+                    table_id.getNameForLogs());
+
             if (start)
             {
                 manager->remove(table, action_type);
@@ -348,7 +382,7 @@ void InterpreterSystemQuery::startStopAction(StorageActionBlockType action_type,
     }
     else
     {
-        for (auto & elem : DatabaseCatalog::instance().getDatabases(GetDatabasesOptions{.with_datalake_catalogs = false}))
+        for (const auto & elem : getDatabasesOwningLocalTables())
         {
             startStopActionInDatabase(action_type, start, elem.first, elem.second, getContext(), log);
         }
@@ -371,7 +405,17 @@ void InterpreterSystemQuery::startStopActionInDatabase(StorageActionBlockType ac
 
         if (!access->isGranted(required_access_type, database_name, iterator->name()))
         {
-            LOG_INFO(log, "Access {} denied, skipping {}.{}", toString(required_access_type), database_name, iterator->name());
+            /// The log is sent to the client with `send_logs_level`, so it must not name a table the user cannot see.
+            if (access->isGranted(AccessType::SHOW_TABLES, database_name, iterator->name()))
+                LOG_INFO(log, "Access {} denied, skipping {}.{}", toString(required_access_type), database_name, iterator->name());
+            continue;
+        }
+
+        /// See `startStopAction`: an `Alias` forwards the action lock to its target.
+        if (const auto * alias = table->as<StorageAlias>();
+            alias && !alias->isTargetTableGranted(local_context, required_access_type, {}))
+        {
+            LOG_INFO(log, "Access {} to the target denied, skipping {}.{}", toString(required_access_type), database_name, iterator->name());
             continue;
         }
 
@@ -388,12 +432,13 @@ void InterpreterSystemQuery::startStopActionInDatabase(StorageActionBlockType ac
 
 static void reloadDictionaryFromSystemQuery(ExternalDictionariesLoader & loader, const ASTSystemQuery & query, ContextPtr context)
 {
-    std::string resolved_name = query.database
-        ? loader.resolveDictionaryName(QualifiedTableName{query.getDatabase(), query.getTable()}, context)
-        : loader.resolveDictionaryName(query.getTable(), context);
+    if (query.database)
+    {
+        loader.reloadDictionary({query.getDatabase(), query.getTable()}, context);
+        return;
+    }
 
-    context->onQueryExecutionStarted();
-    loader.loadOrReload(resolved_name);
+    loader.reloadDictionary(query.getTable(), context);
 }
 
 static void unloadDictionaryFromSystemQuery(ExternalDictionariesLoader & loader, const ASTSystemQuery & query, ContextPtr context)
@@ -639,8 +684,7 @@ BlockIO InterpreterSystemQuery::execute()
             getContext()->checkAccess(AccessType::SYSTEM_DROP_COMPILED_EXPRESSION_CACHE);
             if (auto * cache = CompiledExpressionCacheFactory::instance().tryGetCache())
                 cache->clear();
-            /// Drop the static CHJIT slots so persistent LLVM state (`TargetMachine`, `Subtarget`,
-            /// `LLVMContext`-interned types/constants accumulated across compiles) is reclaimed too.
+            /// Drop the static CHJIT slots so persistent LLVM state (`TargetMachine`, `Subtarget`) is reclaimed too.
             /// Each in-flight compile and each cache holder retains its own `shared_ptr<CHJIT>`, so
             /// concurrent operations are not affected: the actual CHJIT survives until every user
             /// has released its handle. After the cache->clear() above, the only remaining
@@ -854,7 +898,6 @@ BlockIO InterpreterSystemQuery::execute()
         case Type::RELOAD_DICTIONARIES:
         {
             getContext()->checkAccess(AccessType::SYSTEM_RELOAD_DICTIONARY);
-            getContext()->onQueryExecutionStarted();
             executeCommandsAndThrowIfError({
                 [&] { system_context->getExternalDictionariesLoader().reloadAllTriedToLoadInOrder(); },
                 [&] { system_context->getEmbeddedDictionaries().reload(); }
@@ -1040,13 +1083,9 @@ BlockIO InterpreterSystemQuery::execute()
                 task->run();
             break;
         case Type::WAIT_VIEW:
-        {
-            auto tasks = getRefreshTasks();
-            getContext()->onQueryExecutionStarted();
-            for (const auto & task : tasks)
+            for (const auto & task : getRefreshTasks())
                 task->wait(getContext());
             break;
-        }
         case Type::CANCEL_VIEW:
             for (const auto & task : getRefreshTasks())
                 task->cancel();
@@ -1164,7 +1203,6 @@ BlockIO InterpreterSystemQuery::execute()
 
             /// We wait 2 times here because a background blob cleanup round may already be running
             /// and this query must guarantee that after it returns, all expected blobs have been cleaned up.
-            getContext()->onQueryExecutionStarted();
             object_disk->waitBlobsCleanup();
             object_disk->waitBlobsCleanup();
 
@@ -1179,7 +1217,6 @@ BlockIO InterpreterSystemQuery::execute()
         {
             getContext()->checkAccess(AccessType::SYSTEM_FLUSH_LOGS);
             auto system_logs = getContext()->getSystemLogs();
-            getContext()->onQueryExecutionStarted();
             system_logs.flush(query.tables);
             break;
         }
@@ -1210,7 +1247,6 @@ BlockIO InterpreterSystemQuery::execute()
                 getContext()->getQueryContext()->addQueryAccessInfo(tables.back(), {});
             }
 
-            getContext()->onQueryExecutionStarted();
             queue->flush(tables);
             break;
         }
@@ -1227,7 +1263,6 @@ BlockIO InterpreterSystemQuery::execute()
         case Type::UNFREEZE:
         {
             getContext()->checkAccess(AccessType::SYSTEM_UNFREEZE);
-            getContext()->onQueryExecutionStarted();
             /// The result contains information about deleted parts as a table. It is for compatibility with ALTER TABLE UNFREEZE query.
             result = Unfreezer(getContext()).systemUnfreeze(query.backup_name);
             break;
@@ -1278,7 +1313,6 @@ BlockIO InterpreterSystemQuery::execute()
         case Type::WAIT_FAILPOINT:
         {
             getContext()->checkAccess(AccessType::SYSTEM_FAILPOINT);
-            getContext()->onQueryExecutionStarted();
             if (query.fail_point_action == ASTSystemQuery::FailPointAction::PAUSE)
             {
                 LOG_TRACE(log, "Waiting for failpoint {} to pause", query.fail_point_name);
@@ -1399,6 +1433,7 @@ BlockIO InterpreterSystemQuery::execute()
         {
             auto context = getContext();
             context->checkAccess(AccessType::SYSTEM_JEMALLOC);
+            /// The dump keeps runtime addresses: it stays on the local disk, and only its path is returned.
             auto filename = std::string(Jemalloc::flushProfile("/tmp/jemalloc_clickhouse"));
             auto format = context->getSettingsRef()[Setting::jemalloc_profile_text_output_format];
             auto symbolize_with_inline = context->getSettingsRef()[Setting::jemalloc_profile_text_symbolize_with_inline];
@@ -1460,7 +1495,6 @@ void InterpreterSystemQuery::restoreReplica()
 
     const auto & settings = getContext()->getSettingsRef();
 
-    getContext()->onQueryExecutionStarted();
     table_replicated_ptr->restoreMetadataInZooKeeper(
         ZooKeeperRetriesInfo{
             settings[Setting::keeper_max_retries],
@@ -1483,7 +1517,6 @@ void InterpreterSystemQuery::restoreDatabaseReplica(ASTSystemQuery & query)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Database {} is not Replicated", database_name);
     }
 
-    getContext()->onQueryExecutionStarted();
     replicated_db->restoreDatabaseInKeeper(getContext());
 
     LOG_TRACE(log, "Replicated database {} was restored.", database_name);
@@ -1543,7 +1576,6 @@ StoragePtr InterpreterSystemQuery::doRestartReplica(const StorageID & replica, C
             table->is_being_restarted = false;
     });
     table->is_being_restarted = true;
-    getContext()->onQueryExecutionStarted();
     table->flushAndShutdown();
 
     /// The definition re-attached below was read back from this server's own metadata, so it must be
@@ -1708,7 +1740,9 @@ void InterpreterSystemQuery::restartReplicas(ContextMutablePtr system_context)
 
         if (!access_is_granted_globally && !show_tables_is_granted_globally && !access->isGranted(AccessType::SHOW_TABLES, elem.first))
         {
-            LOG_INFO(log, "Access {} denied, skipping {}", "SHOW TABLES", elem.first);
+            /// The log is sent to the client with `send_logs_level`, so it must not name a database the user cannot see.
+            if (access->isGranted(AccessType::SHOW_DATABASES, elem.first))
+                LOG_INFO(log, "Access {} denied, skipping {}", "SHOW TABLES", elem.first);
             continue;
         }
 
@@ -2300,7 +2334,6 @@ bool InterpreterSystemQuery::trySyncReplica(StoragePtr table, SyncReplicaMode sy
         auto log = getLogger("InterpreterSystemQuery");
         LOG_TRACE(log, "Synchronizing entries in replica's queue with table's log and waiting for current last entry to be processed");
         auto sync_timeout = context_->getSettingsRef()[Setting::receive_timeout].totalMilliseconds();
-        context_->onQueryExecutionStarted();
         if (!storage_replicated->waitForProcessingQueue(sync_timeout, sync_replica_mode, src_replicas))
         {
             LOG_ERROR(log, "SYNC REPLICA {}: Timed out.", table_id_.getNameForLogs());
@@ -2347,7 +2380,6 @@ void InterpreterSystemQuery::waitLoadingParts()
     if (auto * merge_tree = castStorage<MergeTreeData>(table, DeferredTable::Load).get())
     {
         LOG_TRACE(log, "Waiting for loading of parts of table {}", table_id.getFullTableName());
-        getContext()->onQueryExecutionStarted();
         merge_tree->waitForOutdatedPartsToBeLoaded();
         LOG_TRACE(log, "Finished waiting for loading of parts of table {}", table_id.getFullTableName());
     }
@@ -2364,10 +2396,7 @@ void InterpreterSystemQuery::waitQueryRunner()
     StoragePtr table = DatabaseCatalog::instance().getTable(table_id, getContext());
 
     if (auto * query_runner = dynamic_cast<StorageQueryRunner *>(table.get()))
-    {
-        getContext()->onQueryExecutionStarted();
         query_runner->waitForQueriesToFinish(getContext()->getProcessListElement());
-    }
     else
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
             "Command WAIT QUERY RUNNER is supported only for QueryRunner table, but got: {}", table->getName());
@@ -2472,7 +2501,6 @@ void InterpreterSystemQuery::syncMerges()
     StoragePtr table = DatabaseCatalog::instance().getTable(table_id, getContext());
     auto & merge_tree = getMergeTreeWithManualSelector(table, table_id, "SYNC MERGES");
 
-    getContext()->onQueryExecutionStarted();
     DynamicDelay poll_delay;
     poll_delay.setConfiguration(/*min_delay_=*/50, /*max_delay_=*/500, /*factor_up_=*/2.0, /*factor_lower_=*/1.0);
 
@@ -2530,7 +2558,6 @@ void InterpreterSystemQuery::loadOrUnloadPrimaryKeysImpl(bool load)
         if (auto * merge_tree = castStorage<MergeTreeData>(table, DeferredTable::Load).get())
         {
             LOG_TRACE(log, "{} primary keys for table {}", load ? "Loading" : "Unloading", table_id.getFullTableName());
-            getContext()->onQueryExecutionStarted();
             load ? merge_tree->loadPrimaryKeys() : merge_tree->unloadPrimaryKeys();
         }
         else
@@ -2544,7 +2571,6 @@ void InterpreterSystemQuery::loadOrUnloadPrimaryKeysImpl(bool load)
         getContext()->checkAccess(load ? AccessType::SYSTEM_LOAD_PRIMARY_KEY : AccessType::SYSTEM_UNLOAD_PRIMARY_KEY);
         LOG_TRACE(log, "{} primary keys for all tables", load ? "Loading" : "Unloading");
 
-        getContext()->onQueryExecutionStarted();
         for (auto & database : DatabaseCatalog::instance().getDatabases(GetDatabasesOptions{.with_datalake_catalogs = false}))
         {
             for (auto it = database.second->getTablesIterator(getContext()); it->isValid(); it->next())
@@ -2637,6 +2663,7 @@ void InterpreterSystemQuery::instrumentWithXRay(bool add, ASTSystemQuery & query
 void InterpreterSystemQuery::syncReplicatedDatabase(ASTSystemQuery & query)
 {
     const auto database_name = query.getDatabase();
+    getContext()->checkAccess(AccessType::SYSTEM_SYNC_DATABASE_REPLICA, database_name);
     auto guard = DatabaseCatalog::instance().getDDLGuard(database_name, "", nullptr);
     auto database = DatabaseCatalog::instance().getDatabase(database_name);
 
@@ -2646,7 +2673,6 @@ void InterpreterSystemQuery::syncReplicatedDatabase(ASTSystemQuery & query)
     if (auto * ptr = typeid_cast<DatabaseReplicated *>(database.get()))
     {
         LOG_TRACE(log, "Synchronizing entries in the database replica's (name: {}) queue with the log", database_name);
-        getContext()->onQueryExecutionStarted();
         if (!ptr->waitForReplicaToProcessAllEntries(getContext()->getSettingsRef()[Setting::receive_timeout].totalMilliseconds(), query.sync_replica_mode))
         {
             throw Exception(ErrorCodes::TIMEOUT_EXCEEDED, "SYNC DATABASE REPLICA {}: database is readonly or command timed out. " \
@@ -2663,7 +2689,6 @@ void InterpreterSystemQuery::syncTransactionLog()
 {
     getContext()->checkAccess(AccessType::SYSTEM_SYNC_TRANSACTION_LOG);
     getContext()->checkTransactionsAreAllowed(/* explicit_tcl_query */ true);
-    getContext()->onQueryExecutionStarted();
     TransactionManager::instance().sync();
 }
 
@@ -2682,10 +2707,7 @@ void InterpreterSystemQuery::flushDistributed(ASTSystemQuery & query)
     /// otherwise destroy the table while flushClusterNodesAllData is still running.
     auto table = DatabaseCatalog::instance().getTable(table_id, getContext());
     if (auto * storage_distributed = dynamic_cast<StorageDistributed *>(table.get()))
-    {
-        getContext()->onQueryExecutionStarted();
         storage_distributed->flushClusterNodesAllData(getContext(), settings_changes);
-    }
     else
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Table {} is not distributed", table_id.getNameForLogs());
 }
@@ -2704,7 +2726,6 @@ void InterpreterSystemQuery::flushObjectStorageQueue(ASTSystemQuery & query)
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
             "Table {} is not an S3Queue or AzureQueue table", table_id.getNameForLogs());
 
-    context->onQueryExecutionStarted();
     queue->waitForPathToBeProcessed(query.queue_path, context);
 }
 
@@ -2759,7 +2780,7 @@ std::vector<StoragePtr> InterpreterSystemQuery::getAccessibleStreamingStorages()
     auto ctx = getContext();
     auto access = ctx->getAccess();
     std::vector<StoragePtr> result;
-    for (const auto & elem : DatabaseCatalog::instance().getDatabases(GetDatabasesOptions{.with_remote_databases = false}))
+    for (const auto & elem : getDatabasesOwningLocalTables())
     {
         const auto & database_name = elem.first;
         for (auto iterator = elem.second->getTablesIterator(ctx); iterator->isValid(); iterator->next())
@@ -2880,7 +2901,6 @@ void InterpreterSystemQuery::prewarmMarkCache()
     if (!merge_tree)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Command PREWARM MARK CACHE is supported only for MergeTree table, but got: {}", table_ptr->getName());
 
-    getContext()->onQueryExecutionStarted();
     ThreadPool pool(
         CurrentMetrics::MergeTreePartsLoaderThreads,
         CurrentMetrics::MergeTreePartsLoaderThreadsActive,
@@ -2909,7 +2929,6 @@ void InterpreterSystemQuery::prewarmPrimaryIndexCache()
     if (!index_cache)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Primary index cache is not configured or is not enabled for table {}", table_id.getFullTableName());
 
-    getContext()->onQueryExecutionStarted();
     ThreadPool pool(
         CurrentMetrics::MergeTreePartsLoaderThreads,
         CurrentMetrics::MergeTreePartsLoaderThreadsActive,

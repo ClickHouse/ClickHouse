@@ -15,7 +15,7 @@ from ci.jobs.scripts.bugfix_validation import (
     find_master_builds,
 )
 from ci.jobs.scripts.cidb_cluster import CIDBCluster
-from ci.jobs.scripts.find_tests import GitHubUnavailableError, Targeting
+from ci.jobs.scripts.find_tests import Targeting
 from ci.jobs.scripts.integration_coverage_export import IntegrationCoverageExporter
 from ci.jobs.scripts.integration_tests_configs import (
     IMAGES_ENV,
@@ -1608,6 +1608,14 @@ def finalize_llvm_coverage_status(R: Result, has_error: bool) -> bool:
     return has_error
 
 
+def sequential_session_timeout(
+    session_timeout_sequential: int, session_timeout_parallel: int, parallel_elapsed_s: float
+) -> int:
+    # `get_optimal_test_batch` balances `sequential + parallel / workers` across the batches, so the
+    # batch with the most sequential work has the least parallel work.
+    return session_timeout_sequential + max(session_timeout_parallel - int(parallel_elapsed_s), 0)
+
+
 def main():
     sw = Utils.Stopwatch()
     info = Info()
@@ -1828,26 +1836,19 @@ tar -czf ./ci/tmp/logs.tar.gz \
         targeter = Targeting(info=info)
         try:
             tests, results_with_info = targeter.get_all_relevant_tests_with_info()
-        except (CIDBTimeoutError, GitHubUnavailableError) as ex:
-            # CIDB is overloaded (typically while the coverage export inserts),
-            # or the GitHub API keeps failing.
+        except CIDBTimeoutError as ex:
+            # CIDB is overloaded (typically while the coverage export inserts).
             # Skip rather than fail, as the stateless targeted jobs do: an ERROR here
             # would skip every job that waits for the core blocking jobs. Not cached,
             # so a rerun or the next commit selects again.
-            if isinstance(ex, CIDBTimeoutError):
-                cause = "test selection timed out in CIDB"
-                comment = "CIDB timeout in test selection, rerun to test"
-            else:
-                cause = "the GitHub API failed during test selection"
-                comment = "GitHub API error in test selection, rerun to test"
-            message = f"Targeted tests were not run: {cause}: {ex}"
+            message = f"Targeted tests were not run: test selection timed out in CIDB: {ex}"
             print(f"WARNING: {message}")
             info.add_workflow_warning(message)
             skipped = Result.create_from(
                 status=Result.Status.SKIPPED,
                 info=f"{message}\n{traceback.format_exc()}",
             )
-            skipped.set_comment(comment)
+            skipped.set_comment("CIDB timeout in test selection, rerun to test")
             skipped.complete_job(do_not_cache=True)
         # no subtask level for integration tests - cannot add this info to the report now
         # results.append(results_with_info)
@@ -2169,6 +2170,7 @@ tar -czf ./ci/tmp/logs.tar.gz \
         parallel_workers = workers
         sequential_repeat_cnt = 1
 
+    parallel_start_s = sw.duration
     if parallel_test_modules:
         log_file = f"{temp_path}/pytest_parallel.log"
         (
@@ -2222,6 +2224,12 @@ tar -czf ./ci/tmp/logs.tar.gz \
                     break
                 iter_session_timeout_sequential = min(
                     session_timeout_sequential, flaky_check_remaining_s
+                )
+            elif total_batches > 1 and parallel_test_modules:
+                iter_session_timeout_sequential = sequential_session_timeout(
+                    session_timeout_sequential,
+                    session_timeout_parallel,
+                    sw.duration - parallel_start_s,
                 )
             (
                 test_result_sequential,

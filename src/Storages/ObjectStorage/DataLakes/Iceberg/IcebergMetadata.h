@@ -77,6 +77,7 @@ public:
 
     std::optional<DataLakeTableStateSnapshot> getTableStateSnapshot(ContextPtr local_context) const override;
     std::unique_ptr<StorageInMemoryMetadata> buildStorageMetadataFromState(const DataLakeTableStateSnapshot &, ContextPtr local_context) const override;
+    SettingsChanges getSettingsToResolveState(const DataLakeTableStateSnapshot & state) const override;
     bool shouldReloadSchemaForConsistency(ContextPtr local_context) const override;
 
     bool operator==(const IDataLakeMetadata & /*other*/) const override { return false; }
@@ -213,7 +214,7 @@ public:
         bool force_fetch_latest_metadata = false) const;
 
     std::pair<Iceberg::IcebergDataSnapshotPtr, Iceberg::TableStateSnapshot> getRelevantState(
-        const ContextPtr & context, const std::shared_ptr<DataLake::ICatalog> & catalog, const String & table_identifier) const;
+        const ContextPtr & context, const Iceberg::MetadataFileWithInfo & metadata_file) const;
 
     const DB::Iceberg::PersistentTableComponents & getPersistentComponents() const
     {

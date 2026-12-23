@@ -889,7 +889,7 @@ void ASTFunction::formatImplWithoutAlias(WriteBuffer & ostr, const FormatSetting
                         /// would cause inconsistent formatting when re-parsed, because the parser's fast path
                         /// creates ASTLiteral (size=1, no parens) while ASTFunction has size>1.
                         const auto * left_func = arguments->children[0]->as<ASTFunction>();
-                        bool left_needs_parens = arguments->children[0]->size() > 1
+                        bool left_needs_parens = !arguments->children[0]->children.empty()
                             && !(left_func && (left_func->name == "array" || left_func->name == "tuple"));
 
                         if (left_needs_parens)
@@ -1066,10 +1066,20 @@ void ASTFunction::formatImplWithoutAlias(WriteBuffer & ostr, const FormatSetting
     if (!name.empty())
         ostr << (quantifierNameNeedsQuoting(name, arguments) ? backQuote(name) : backQuoteIfNeed(name));
 
+    SecretArgumentsResult secret_arguments;
+    if (arguments && !settings.show_secrets)
+        secret_arguments = findSecretArguments(*this);
+
     if (parameters)
     {
         ostr << '(';
-        parameters->format(ostr, settings, state, nested_dont_need_parens);
+        if (secret_arguments.hide_parameters)
+        {
+            for (size_t i = 0; i < parameters->children.size(); ++i)
+                ostr << (i == 0 ? "" : ", ") << HIDDEN_SECRET_LITERAL;
+        }
+        else
+            parameters->format(ostr, settings, state, nested_dont_need_parens);
         ostr << ')';
     }
 
@@ -1087,10 +1097,6 @@ void ASTFunction::formatImplWithoutAlias(WriteBuffer & ostr, const FormatSetting
 
     if (arguments)
     {
-        SecretArgumentsResult secret_arguments;
-        if (!settings.show_secrets)
-            secret_arguments = findSecretArguments(*this);
-
         for (size_t i = 0, size = arguments->children.size(); i < size; ++i)
         {
             if (i != 0)
@@ -1215,7 +1221,9 @@ void ASTFunction::formatImplWithoutAlias(WriteBuffer & ostr, const FormatSetting
 
 bool ASTFunction::hasSecretParts() const
 {
-    return findSecretArguments(*this).hasSecrets() || childrenHaveSecretParts();
+    const auto secret_arguments = findSecretArguments(*this);
+    return secret_arguments.hasSecrets() || (secret_arguments.hide_parameters && parameters && !parameters->children.empty())
+        || childrenHaveSecretParts();
 }
 
 String getFunctionName(const IAST * ast)

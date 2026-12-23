@@ -416,8 +416,6 @@ ContextMutablePtr DDLTaskBase::makeQueryContext(ContextPtr from_context, const Z
     /// `NOT_FOUND_COLUMN_IN_BLOCK`.
     query_context->setClientVersion(VERSION_MAJOR, VERSION_MINOR, VERSION_PATCH, DBMS_TCP_PROTOCOL_VERSION);
 
-    query_context->setQueryExecutionStartedCallback(query_execution_started_callback);
-
     if (submitting_user_context)
     {
         /// Give the query the access rights of the submitting session, as `AsynchronousInsertQueue` does. The current roles
@@ -817,6 +815,8 @@ ContextMutablePtr DatabaseReplicatedTask::makeQueryContext(ContextPtr from_conte
     query_context->setDDLOrOnClusterInternal(true);
     query_context->setQueryKindReplicatedDatabaseInternal();
     query_context->setCurrentDatabase(database->getDatabaseName());
+    if (entry.parent_table_uuid)
+        query_context->setParentTable(*entry.parent_table_uuid);
 
     auto txn = std::make_shared<ZooKeeperMetadataTransaction>(zookeeper, database->zookeeper_path, is_initial_query, entry_path);
     query_context->initZooKeeperMetadataTransaction(txn);

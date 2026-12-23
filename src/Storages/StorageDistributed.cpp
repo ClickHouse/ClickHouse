@@ -2,6 +2,7 @@
 #include <Storages/StorageDistributed.h>
 
 #include <Access/Common/AccessFlags.h>
+#include <Access/ContextAccess.h>
 
 #include <Databases/IDatabase.h>
 #include <Databases/LoadingStrictnessLevel.h>
@@ -24,6 +25,7 @@
 #include <Storages/Distributed/DistributedSink.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/AlterCommands.h>
+#include <Storages/getEffectiveRowPolicyFilter.h>
 #include <Storages/getStructureOfRemoteTable.h>
 #include <Storages/checkAndGetLiteralArgument.h>
 #include <Storages/StorageDummy.h>
@@ -194,6 +196,7 @@ namespace Setting
     extern const SettingsBool prefer_global_in_and_join;
     extern const SettingsBool skip_unavailable_shards;
     extern const SettingsBool enable_global_with_statement;
+    extern const SettingsMap additional_table_filters;
 }
 
 namespace DistributedSetting
@@ -415,6 +418,39 @@ ExpressionActionsPtr buildShardingKeyExpression(const ASTPtr & sharding_key, Con
     return ExpressionAnalyzer(query, syntax_result, context).getActions(project);
 }
 
+/// The context to analyze the sharding key of a definition that a user supplies.
+///
+/// The analysis runs the scalar subqueries of the key, replacing them with their results in the definition, and builds
+/// its functions, some of which check the grants when they are built (`joinGet`, `dictGet`). So it is done with
+/// the access rights of the user, and not with the global context the storage holds, which is allowed everything.
+///
+/// The expression that the table keeps is built with the global context, because it lives as long as the table.
+/// The names in the key must mean the same objects in both: a table or a dictionary named without a database is
+/// looked up in the default database of the server, and the temporary tables of the session are not seen. So this is
+/// a copy of the global context with the identity of the user, and not the context of the query: with the latter,
+/// the grant would be checked on one object while the table uses another one with the same name.
+ContextPtr getContextToAnalyzeShardingKeyOfUser(const ContextPtr & global_context, const ContextPtr & query_context)
+{
+    auto user_id = query_context->getUserID();
+    if (!user_id)
+        return global_context;
+
+    auto context = Context::createCopy(global_context);
+    context->setUser(
+        *user_id,
+        query_context->getExternalRoles(),
+        query_context->getAuthenticationGrants(),
+        query_context->getAuthenticationValidUntil());
+    /// The current roles include the external roles, which are not granted locally, so they are set without the grant check.
+    context->setCurrentRoles(query_context->getCurrentRoles(), /* check_grants = */ false);
+    /// The limits of the query apply to the subqueries of the key.
+    context->setSettings(query_context->getSettingsRef());
+    /// `setUser` switches the context to the default database of the user, if the user has one.
+    /// Names are looked up as in the stored expression: in the current database of the global context.
+    context->setCurrentDatabaseUnchecked(global_context->getCurrentDatabase(), /* allow_empty = */ true);
+    return context;
+}
+
 void checkShardingKeyExistsAndIsNumeric(const ASTPtr & sharding_key_ast, ContextPtr context, const NamesAndTypesList & columns)
 {
     if (!sharding_key_ast)
@@ -621,7 +657,13 @@ StorageDistributed::StorageDistributed(
                 "Sharding expression cannot contain arrayJoin, because it changes the number of rows");
 
         /// Check that sharding_key exists in the table and has numeric type.
-        checkShardingKeyExistsAndIsNumeric(sharding_key_, getContext(), storage_metadata.getColumns().getAllPhysical());
+        /// A definition the user supplies now is analyzed with the access rights of that user.
+        /// A definition read back from metadata has no user.
+        checkShardingKeyExistsAndIsNumeric(
+            sharding_key_,
+            is_fresh_definition ? getContextToAnalyzeShardingKeyOfUser(getContext(), context_) : getContext(),
+            storage_metadata.getColumns().getAllPhysical());
+        /// The expression lives as long as the table, so it is built with the global context.
         sharding_key_expr = buildShardingKeyExpression(sharding_key_, getContext(), storage_metadata.getColumns().getAllPhysical(), false);
         sharding_key_has_unbuilt_set = expressionActionsContainSet(
             sharding_key_expr, [](const FutureSet & future_set) { return typeid_cast<const FutureSetFromSubquery *>(&future_set) != nullptr; });
@@ -1605,7 +1647,9 @@ std::optional<QueryPipeline> StorageDistributed::distributedWriteFromClusterStor
     src_storage_cluster.updateExternalDynamicMetadataIfExists(local_context);
     const auto storage_metadata = src_storage_cluster.getInMemoryMetadataPtr(local_context, false);
     const auto src_snapshot = src_storage_cluster.getStorageSnapshot(storage_metadata, local_context);
-    src_storage_cluster.updateQueryToSendIfNeeded(source_to_send, src_snapshot, local_context, cluster_name);
+    /// The other arguments stay as written, so that the shards take the structure from the insertion table with its
+    /// `DEFAULT` expressions unless the query gives one.
+    src_storage_cluster.updateQueryToSendIfNeeded(source_to_send, src_snapshot, local_context, cluster_name, /*add_structure_and_format=*/false);
 
     /// Drop the initiator-only settings from the query text forwarded to the shards (the settings
     /// packet is stripped separately, on `query_context` below).
@@ -1697,6 +1741,7 @@ std::optional<QueryPipeline> StorageDistributed::distributedWrite(const ASTInser
     auto & select = query.select->as<ASTSelectWithUnionQuery &>();
 
     StoragePtr src_storage;
+    bool src_is_table_function = false;
 
     /// Distributed write only works in the most trivial case INSERT ... SELECT
     /// without any unions or joins on the right side
@@ -1713,6 +1758,7 @@ std::optional<QueryPipeline> StorageDistributed::distributedWrite(const ASTInser
             if (joined_tables.tablesCount() == 1)
             {
                 src_storage = joined_tables.getLeftTableStorage();
+                src_is_table_function = joined_tables.isLeftTableFunction();
             }
         }
     }
@@ -1720,8 +1766,21 @@ std::optional<QueryPipeline> StorageDistributed::distributedWrite(const ASTInser
     if (!src_storage)
         return {};
 
+    /// This is the only place source SELECT access is enforced in this case
+    /// (table functions have been already checked in ITableFunction::execute)
+    const auto src_id = src_storage->getStorageID();
+    if (!src_is_table_function
+        && !local_context->getAccess()->isGranted(AccessType::SELECT, src_id.database_name, src_id.table_name))
+        return {};
+    if (getEffectiveRowPolicyFilter(*src_storage, local_context))
+        return {};
+    /// It is not easy to match this table only, analyzer also do not do it
+    if (!settings[Setting::additional_table_filters].value.empty())
+        return {};
+
     if (auto src_distributed = std::dynamic_pointer_cast<StorageDistributed>(src_storage))
     {
+        src_distributed->checkLocalShardAccess(AccessType::SELECT, local_context);
         return distributedWriteBetweenDistributedTables(*src_distributed, query, local_context);
     }
     if (auto src_storage_cluster = std::dynamic_pointer_cast<IStorageCluster>(src_storage))
@@ -2026,7 +2085,9 @@ void StorageDistributed::initializeDirectoryQueuesForDisk(const DiskPtr & disk)
 
         if (std::filesystem::is_empty(dir_path))
         {
-            LOG_DEBUG(log, "Removing {} (used for async INSERT into Distributed)", dir_path.string());
+            /// An unrecognized name may hold a password, see `renameUnrecognizedDirectoryQueue`.
+            LOG_DEBUG(log, "Removing {} (used for async INSERT into Distributed)",
+                isDirectoryQueueName(dir_name) ? dir_path.string() : "an empty unrecognized subdirectory of " + dir_path.parent_path().string());
             /// Will be created by DistributedSink on demand.
             std::filesystem::remove(dir_path);
         }
@@ -2472,16 +2533,12 @@ bool tryGetDatabaseNameOrQualifiedTableName(
     res_qualified_table_name.reset();
 
     String str;
-    if (!finder.tryGetStringFromArgument(arg_idx, &str, /* allow_identifier= */ true))
+    const bool is_string_literal = finder.tryGetStringFromArgument(arg_idx, &str, /* allow_identifier= */ false);
+    if (!is_string_literal && !finder.tryGetStringFromArgument(arg_idx, &str, /* allow_identifier= */ true))
         return false;
 
-    if (str.empty())
-    {
-        res_database = "";
-        return true;
-    }
-
-    auto qualified_table_name = QualifiedTableName::tryParseFromString(str);
+    /// An empty string stands for the current database, whose name can have a dot: it fails here, so the layout is unknown.
+    auto qualified_table_name = tryParseRemoteDatabaseArgument(str, is_string_literal);
     if (!qualified_table_name)
         return false;
 
@@ -2514,31 +2571,15 @@ void findRemoteFunctionSecretArguments(FunctionSecretArgumentsFinder & finder)
     }
     else
     {
+        /// An unknown layout is read as `db.table`, the shorter one: every string from its password slot on is hidden
+        /// below, which covers the `'db', 'table'` layout too.
         std::optional<String> database;
         std::optional<QualifiedTableName> qualified_table_name;
-        if (!tryGetDatabaseNameOrQualifiedTableName(finder, arg_num, database, qualified_table_name))
-        {
-            /// We couldn't evaluate the argument so we don't know whether it is 'db.table' or just 'db'.
-            /// Hence we can't figure out whether we should skip one argument 'user' or two arguments 'table', 'user'
-            /// before the argument 'password'. So it's safer to wipe two arguments just in case.
-            /// The last argument can be also a `sharding_key`, so we need to check that argument is a literal string
-            /// before wiping it (because the `password` argument is always a literal string).
-            if (finder.tryGetStringFromArgument(arg_num + 2, nullptr, /* allow_identifier= */ false))
-            {
-                /// Wipe either `password` or `user`.
-                finder.markSecretArgument(arg_num + 2);
-            }
-            if (finder.tryGetStringFromArgument(arg_num + 3, nullptr, /* allow_identifier= */ false))
-            {
-                /// Wipe either `password` or `sharding_key`.
-                finder.markSecretArgument(arg_num + 3);
-            }
-            return;
-        }
+        bool is_known_layout = tryGetDatabaseNameOrQualifiedTableName(finder, arg_num, database, qualified_table_name);
 
         /// Skip the current argument (which is either a database name or a qualified table name).
         ++arg_num;
-        if (database)
+        if (is_known_layout && database)
         {
             /// Skip the 'table' argument if the previous argument was a database name.
             ++arg_num;
@@ -2550,11 +2591,13 @@ void findRemoteFunctionSecretArguments(FunctionSecretArgumentsFinder & finder)
 
     /// Do our replacement:
     /// remote('addresses_expr', db.table, 'user', 'password', ...) -> remote('addresses_expr', db.table, 'user', '[HIDDEN]', ...)
-    /// The last argument can be also a `sharding_key`, so we need to check that argument is a literal string
-    /// before wiping it (because the `password` argument is always a literal string).
-    bool can_be_password = finder.tryGetStringFromArgument(arg_num, nullptr, /* allow_identifier= */ false);
-    if (can_be_password)
-        finder.markSecretArgument(arg_num);
+    /// A string after the user is the password or invalid (a sharding key is never a string). The intended password can
+    /// be further on, e.g. remote('addresses_expr', `my.db`, 'table', 'user', 'password') reads `my.db` as `db.table`.
+    for (size_t i = arg_num; i < finder.function->arguments->size(); ++i)
+    {
+        if (finder.tryGetStringFromArgument(i, nullptr, /* allow_identifier= */ false))
+            finder.markSecretArgument(i);
+    }
 }
 
 }
@@ -2564,7 +2607,7 @@ SecretArgumentsSpec remoteSecretArguments()
     /// remote(named_collection, ..., password = 'password', ...), and a `password` written before the
     /// positionals. An identifier is also a cluster name when no such collection exists, and that form
     /// keeps the password in a positional slot, so the walk in `custom` has to run for it too.
-    return {.secret_keys = {"password"}, .custom = findRemoteFunctionSecretArguments};
+    return {.secret_keys = {"password"}, .custom = findRemoteFunctionSecretArguments, .destination_keys = {"host", "port"}};
 }
 
 void registerStorageDistributed(StorageFactory & factory);
@@ -2612,7 +2655,7 @@ void registerStorageDistributed(StorageFactory & factory)
         if (engine_args.size() >= 5)
         {
             engine_args[4] = evaluateConstantExpressionOrIdentifierAsLiteral(engine_args[4], local_context);
-            storage_policy = checkAndGetLiteralArgument<String>(engine_args[4], "storage_policy");
+            storage_policy = args.getStoragePolicy(checkAndGetLiteralArgument<String>(engine_args[4], "storage_policy"))->getName();
         }
 
         /// TODO: move some arguments from the arguments to the SETTINGS.
@@ -2651,7 +2694,8 @@ void registerStorageDistributed(StorageFactory & factory)
             remote_database,
             remote_table,
             cluster_name,
-            context,
+            /// The sharding key of a fresh definition is analyzed with the access rights of the user of this context.
+            local_context,
             sharding_key_ast,
             storage_policy,
             args.relative_data_path,
@@ -3098,7 +3142,8 @@ void registerStorageRemote(StorageFactory & factory)
             parsed.remote_table_id.database_name,
             parsed.remote_table_id.table_name,
             /* cluster_name_ = */ String{},
-            args.getContext(),
+            /// The sharding key of a fresh definition is analyzed with the access rights of the user of this context.
+            args.getLocalContext(),
             parsed.sharding_key,
             /* storage_policy_name_ = */ "default",
             args.relative_data_path,

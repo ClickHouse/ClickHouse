@@ -985,6 +985,27 @@ bool blocksHaveEqualStructure(const Block & lhs, const Block & rhs)
 }
 
 
+bool blocksHaveIdenticalStructure(const Block & lhs, const Block & rhs)
+{
+    size_t columns = lhs.columns();
+    if (rhs.columns() != columns)
+        return false;
+
+    for (size_t i = 0; i < columns; ++i)
+    {
+        const auto & left = lhs.getByPosition(i);
+        const auto & right = rhs.getByPosition(i);
+
+        if (left.name != right.name
+            || !left.type || !right.type || !left.type->equals(*right.type)
+            || !left.column || !right.column || !left.column->structureEquals(*right.column))
+            return false;
+    }
+
+    return true;
+}
+
+
 void assertBlocksHaveEqualStructure(const Block & lhs, const Block & rhs, std::string_view context_description)
 {
     checkBlockStructure<void>(lhs, rhs, context_description, false);

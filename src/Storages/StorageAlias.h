@@ -62,9 +62,18 @@ public:
     /// definition and resolve nothing through it.
     bool isDeclaredTargetGranted(ContextPtr query_context, AccessType access_type, const String & column_name) const;
 
+    /// Throws `ACCESS_DENIED` if `storage` is an `Alias` and `access_type` is not granted on every table it resolves through,
+    /// since its metadata is its target's. Does nothing for any other storage.
+    static void checkTargetGrantedIfAlias(
+        const StoragePtr & storage, const ContextPtr & query_context, AccessType access_type, const StorageID & table_id);
+
     /// Returns the subset of `column_names` the current user has this access to on every table this
     /// alias resolves through. Resolves the chain once, whatever the grants look like.
     NameSet filterColumnsGrantedThroughChain(ContextPtr query_context, AccessType access_type, const Names & column_names) const;
+
+    /// Returns the database and table names of every table this alias resolves through, in order, i.e. the whole
+    /// chain when the target is itself an Alias. The chain stops at a cycle or at a target that does not exist.
+    std::vector<std::pair<String, String>> getTargetChain() const;
 
     /// Read from target table
     void read(
@@ -87,7 +96,7 @@ public:
     /// Distributed write to target table
     std::optional<QueryPipeline> distributedWrite(const ASTInsertQuery & query, ContextPtr local_context) override;
 
-    void checkAlterIsPossible(const AlterCommands & commands, ContextPtr local_context) const override { getTargetTable()->checkAlterIsPossible(commands, local_context); }
+    void checkAlterIsPossible(const AlterCommands & commands, ContextPtr local_context) const override;
 
     /// Alter target table
     void alter(
@@ -182,10 +191,20 @@ public:
         auto target = tryGetTargetTable();
         return target && target->supportsOptimizationToTupleElementSubcolumns();
     }
+    bool hasBucketedMapSerialization() const override
+    {
+        auto target = tryGetTargetTable();
+        return target && target->hasBucketedMapSerialization();
+    }
     bool supportsParallelInsert() const override
     {
         auto target = tryGetTargetTable();
         return target && target->supportsParallelInsert();
+    }
+    bool isInsertOrderSensitive() const override
+    {
+        auto target = tryGetTargetTable();
+        return !target || target->isInsertOrderSensitive();
     }
     bool supportsDeduplication() const override
     {
@@ -304,14 +323,7 @@ public:
 
     ColumnSizeByName getColumnSizes() const override { auto target = tryGetTargetTable(); return target ? target->getColumnSizes() : ColumnSizeByName{}; }
     ColumnSizeByName getColumnSizes(const Names & columns, bool calculate_subcolumn_sizes) const override { auto target = tryGetTargetTable(); return target ? target->getColumnSizes(columns, calculate_subcolumn_sizes) : ColumnSizeByName{}; }
-    std::optional<ColumnSizeByName> tryGetColumnSizes() const override
-    {
-        auto target = tryGetTargetTable();
-        if (!target)
-            return std::nullopt;
-
-        return target->getColumnSizes();
-    }
+    std::optional<ColumnSizeByName> tryGetColumnSizes(const ContextPtr & query_context) const override;
 
     IndexSizeByName getSecondaryIndexSizes() const override { auto target = tryGetTargetTable(); return target ? target->getSecondaryIndexSizes() : IndexSizeByName{}; }
 

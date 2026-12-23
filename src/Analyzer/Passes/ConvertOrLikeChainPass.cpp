@@ -18,6 +18,7 @@
 
 #include <Functions/FunctionFactory.h>
 #include <Functions/checkHyperscanRegexp.h>
+#include <Functions/indexHint.h>
 #include <Functions/logical.h>
 
 #include <Interpreters/Context.h>
@@ -251,6 +252,7 @@ class ConvertOrLikeChainVisitor : public InDepthQueryTreeVisitorWithContext<Conv
 {
 public:
     using Base = InDepthQueryTreeVisitorWithContext<ConvertOrLikeChainVisitor>;
+    static constexpr bool collects_group_by_key_readers = true;
     using Base::Base;
 
     explicit ConvertOrLikeChainVisitor(FunctionOverloadResolverPtr or_function_resolver_,
@@ -281,6 +283,9 @@ public:
     {
         auto * function_node = node->as<FunctionNode>();
         if (!function_node || function_node->getFunctionName() != "or")
+            return;
+
+        if (readsGroupByKey(node))
             return;
 
         /// Prevent infinite recursion - don't process the same OR node twice
@@ -569,7 +574,7 @@ public:
                 index_hint_arg = std::move(original_or);
             }
 
-            auto index_hint_resolver = FunctionFactory::instance().get("indexHint", context);
+            auto index_hint_resolver = FunctionIndexHint::createImplied();
             auto index_hint_fn = std::make_shared<FunctionNode>("indexHint");
             index_hint_fn->getArguments().getNodes().push_back(std::move(index_hint_arg));
             index_hint_fn->resolveAsFunction(index_hint_resolver);

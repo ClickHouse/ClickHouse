@@ -126,15 +126,6 @@ public:
     FunctionBasePtr buildImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &) const override;
     DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName &) const override { return {}; } // Not used
 
-    /// Documentation-only — `joinGet[OrNull](join_table, attribute_name, key, ...)`
-    /// returns the value of the named attribute from the JOIN table for the
-    /// given key. The result type is read from the JOIN table's column type
-    /// (wrapped in `Nullable` for the OrNull variant).
-    String getSignatureString() const override
-    {
-        return "(const String, const String, Any, ...) -> Any";
-    }
-
     bool useDefaultImplementationForNulls() const override { return false; }
     bool useDefaultImplementationForLowCardinalityColumns() const override { return false; }
 
@@ -230,7 +221,7 @@ FunctionBasePtr JoinGetOverloadResolver::buildImpl(const ColumnsWithTypeAndName 
     }
 
     bool effective_or_null = or_null || storage_join->useNulls();
-    auto return_type = storage_join->joinGetCheckAndGetReturnType(data_types, attr_name, effective_or_null);
+    auto return_type = storage_join->joinGetCheckAndGetReturnType(data_types, attr_name, effective_or_null, getContext());
     auto table_lock = storage_join->lockForShare(getContext()->getInitialQueryId(), getContext()->getSettingsRef()[Setting::lock_acquire_timeout]);
 
     const char * effective_name = effective_or_null ? "joinGetOrNull" : "joinGet";

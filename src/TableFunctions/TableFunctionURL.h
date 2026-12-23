@@ -44,8 +44,6 @@ public:
     bool supportsReadingSubsetOfColumns(const ContextPtr & context) override;
     NameSet getVirtualsToCheckBeforeUsingStructureHint() const override;
     bool hasStaticStructure() const override;
-    bool hasUnreplicatedTableDataOnDisk() const override;
-    void setPartitionBy(const ASTPtr & partition_by_) override;
 
     static void updateStructureAndFormatArgumentsIfNeeded(
         ASTs & args,
@@ -55,7 +53,7 @@ public:
         bool with_structure,
         bool is_replayed_definition = false)
     {
-        if (auto collection = tryGetNamedCollectionWithOverrides(args, context, true, nullptr, nullptr, nullptr, is_replayed_definition))
+        if (auto collection = tryGetNamedCollectionWithOverrides(args, context, urlSecretArguments(0), true, nullptr, nullptr, nullptr, is_replayed_definition))
         {
             /// In case of named collection, just add key-value pairs "format='...', structure='...'"
             /// at the end of arguments to override existed format and structure with "auto" values.
@@ -108,8 +106,6 @@ protected:
     /// Source URI used for the access check of the delegated function (e.g. the file path or the
     /// resolved object-storage URL). Empty for `file://`, matching `TableFunctionFile` behavior.
     String delegate_function_uri;
-    /// Whether the URL argument was a relative reference resolved against the `url_base` setting.
-    bool is_relative_url = false;
 
 private:
     /// Build `delegate` for a non-URL scheme target by constructing and parsing the delegate
@@ -123,7 +119,7 @@ private:
         const std::string & table_name, const String & compression_method_, bool is_insert_query) const override;
 
     const char * getStorageEngineName() const override { return delegate_engine_name; }
-    const String & getFunctionURI() const override { return delegate ? delegate_function_uri : filename; }
+    String getFunctionURI() const override { return delegate ? delegate_function_uri : filename; }
 
     std::optional<String> tryGetFormatFromFirstArgument() override;
 };

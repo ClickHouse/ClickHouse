@@ -71,7 +71,8 @@ struct Endpoint
     std::optional<bool> container_already_exists;
     std::optional<bool> add_account_name_to_url;
 
-    String getContainerEndpoint() const
+    /// Without `sas_auth` and `additional_params`.
+    [[nodiscard]] String getContainerEndpointWithoutQuery() const
     {
         String url = storage_account_url;
         if (url.ends_with('/'))
@@ -82,6 +83,13 @@ struct Endpoint
 
         if (!container_name.empty())
             url += "/" + container_name;
+
+        return url;
+    }
+
+    [[nodiscard]] String getContainerEndpoint() const
+    {
+        String url = getContainerEndpointWithoutQuery();
 
         if (!sas_auth.empty())
             url += "?" + sas_auth;
@@ -160,6 +168,9 @@ struct ConnectionParams
     String getConnectionURL() const;
     /// Without the query, which can be a SAS, for where the url only names the endpoint (logs, errors, cache keys).
     String getConnectionURLWithoutQuery() const;
+    /// The URL of the container that `createForContainer` builds the client from, without the query, which can be a SAS.
+    /// Empty for a OneLake connection string whose DFS endpoint, where writes go, is not the one of its blob endpoint.
+    [[nodiscard]] String getContainerURLWithoutSAS() const;
 
     std::unique_ptr<ServiceClient> createForService() const;
     std::unique_ptr<ContainerClient> createForContainer() const;
@@ -191,6 +202,10 @@ struct AuthConfig
 AuthConfig readAuthConfig(const Poco::Util::AbstractConfiguration & config, const String & config_prefix);
 AuthMethod getAuthMethod(const AuthConfig & auth_config);
 AuthMethod getAuthMethod(const Poco::Util::AbstractConfiguration & config, const String & config_prefix);
+
+/// `ETag` is an optional response header, and `Azure::ETag::ToString` aborts the process when the tag is absent
+/// (also in release builds). Use this function instead: it throws an exception when the endpoint did not send the tag.
+String getETag(const Azure::ETag & etag, const String & blob_path);
 
 #endif
 

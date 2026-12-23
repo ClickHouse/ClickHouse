@@ -51,11 +51,13 @@ To use the gRPC interface set `grpc_port` in the main [server configuration](/co
         <!-- Send/receive message size limits in bytes. -1 means unlimited -->
         <max_send_message_size>-1</max_send_message_size>
         <max_receive_message_size>-1</max_receive_message_size>
-
-        <!-- Enable if you want to get detailed logs -->
-        <verbose_logs>false</verbose_logs>
     </grpc>
 ```
+
+## Limits {#grpc-limits}
+
+- At most [`max_connections`](/reference/settings/server-settings/settings/max#max_connections) gRPC calls run at a time. A new call is refused when that many calls are running.
+- A streaming call whose first `QueryInfo` does not arrive within [`handshake_timeout_milliseconds`](/reference/settings/server-settings/settings/other#handshake_timeout_milliseconds) is cancelled. A call that fails before authentication, for example with a wrong password, is cancelled in the same way when its client does not receive the error within this time.
 
 ## Built-in client {#grpc-client}
 

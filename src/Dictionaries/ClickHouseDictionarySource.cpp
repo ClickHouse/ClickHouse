@@ -5,6 +5,7 @@
 #include <Common/QueryScope.h>
 #include <Common/DateLUTImpl.h>
 #include <Common/RemoteHostFilter.h>
+#include <Common/SettingsChanges.h>
 #include <Processors/Sources/RemoteSource.h>
 #include <QueryPipeline/RemoteQueryExecutor.h>
 #include <Interpreters/ActionsDAG.h>
@@ -20,14 +21,13 @@
 #include <Common/isLocalAddress.h>
 #include <Common/logger_useful.h>
 #include <QueryPipeline/BlockIO.h>
-#include <Parsers/ParserQuery.h>
-#include <Parsers/parseQuery.h>
 #include <Dictionaries/DictionarySourceFactory.h>
 #include <Dictionaries/DictionaryStructure.h>
 #include <Dictionaries/ExternalQueryBuilder.h>
 #include <Dictionaries/readInvalidateQuery.h>
 #include <Dictionaries/DictionaryFactory.h>
 #include <Dictionaries/DictionarySourceHelpers.h>
+#include <Access/AccessControl.h>
 
 namespace DB
 {
@@ -35,7 +35,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
-    extern const int INCORRECT_QUERY;
+    extern const int SETTING_CONSTRAINT_VIOLATION;
 }
 
 namespace
@@ -163,26 +163,6 @@ std::string ClickHouseDictionarySource::toString() const
     return "ClickHouse: " + configuration.db + '.' + configuration.table + (where.empty() ? "" : ", where: " + where);
 }
 
-namespace
-{
-
-/// The query text comes from the dictionary definition (possibly a `CREATE DICTIONARY` written by a user
-/// who has no other privileges), and for a local source it is executed as an `internal` query on behalf
-/// of the configured user. So only a `SELECT` is allowed: any other statement (`CREATE TABLE`, ...)
-/// would run with the access checks of `internal` queries skipped.
-void checkQueryIsSelect(const String & query, const char * description, const char * error_message)
-{
-    const char * query_begin = query.data();
-    const char * query_end = query.data() + query.size();
-    ParserQuery parser(query_end);
-    ASTPtr ast = parseQuery(parser, query_begin, query_end, description, 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
-
-    if (!ast || ast->getQueryKind() != IAST::QueryKind::Select)
-        throw Exception(ErrorCodes::INCORRECT_QUERY, "{}", error_message);
-}
-
-}
-
 ContextMutablePtr ClickHouseDictionarySource::createQueryContext() const
 {
     /// Copy context because results of scalar subqueries potentially could be cached
@@ -205,7 +185,7 @@ BlockIO ClickHouseDictionarySource::createStreamForQuery(const String & query)
 
     auto context_copy = createQueryContext();
 
-    checkQueryIsSelect(query, "Query for ClickHouse dictionary", "Only SELECT query can be used as a dictionary source");
+    checkDictionaryQueryIsSelect(query, "Query for ClickHouse dictionary", "Only SELECT query can be used as a dictionary source");
 
     if (configuration.is_local)
     {
@@ -231,7 +211,7 @@ std::string ClickHouseDictionarySource::doInvalidateQuery(const std::string & re
 {
     LOG_TRACE(log, "Performing invalidate query");
 
-    checkQueryIsSelect(request, "Invalidate query for ClickHouse dictionary", "Only SELECT query can be used as a dictionary invalidate query");
+    checkDictionaryQueryIsSelect(request, "Invalidate query for ClickHouse dictionary", "Only SELECT query can be used as a dictionary invalidate query");
 
     auto context_copy = createQueryContext();
     context_copy->setCurrentQueryId("");
@@ -251,11 +231,10 @@ std::string ClickHouseDictionarySource::doInvalidateQuery(const std::string & re
         return result;
     }
 
-    /// We pass empty block to RemoteQueryExecutor, because we don't know the structure of the result.
-    auto invalidate_sample_block = std::make_shared<const Block>(Block{});
-    QueryPipeline pipeline(std::make_shared<RemoteSource>(
-        std::make_shared<RemoteQueryExecutor>(pool, request, invalidate_sample_block, context_copy), false, false, false));
-    return readInvalidateQuery(pipeline);
+    /// The structure of the result is not known in advance, so the executor gets an empty header
+    /// and is read directly, not through a `RemoteSource`.
+    RemoteQueryExecutor executor(pool, request, std::make_shared<const Block>(Block{}), context_copy);
+    return readInvalidateQuery(executor);
 }
 
 void registerDictionarySourceClickHouse(DictionarySourceFactory & factory);
@@ -350,7 +329,31 @@ void registerDictionarySourceClickHouse(DictionarySourceFactory & factory)
                 context->getRemoteHostFilter().checkHostAndPort(configuration->host, toString(configuration->port));
         }
 
-        context->applySettingsChanges(readSettingsFromDictionaryConfig(config, config_prefix));
+        auto settings_changes = readSettingsFromDictionaryConfig(config, config_prefix);
+        if (configuration->is_local)
+        {
+            /// Keep ignoring unknown names: the clamp throws on them.
+            const auto & access_control = context->getAccessControl();
+            std::erase_if(settings_changes, [&](const SettingChange & change)
+            {
+                return change.name != "profile" && !access_control.isSettingNameAllowed(change.name);
+            });
+
+            std::optional<Field> filters;
+            if (const auto * value = settings_changes.tryGet("additional_table_filters"))
+                filters = *value;
+
+            context->clampToSettingsConstraintsRejectingInvalidChanges(settings_changes, SettingSource::QUERY);
+
+            const auto * clamped_filters = settings_changes.tryGet("additional_table_filters");
+            if (filters && (!clamped_filters || *clamped_filters != *filters))
+            {
+                context->checkSettingsConstraints(SettingChange{"additional_table_filters", *filters}, SettingSource::QUERY);
+                throw Exception(ErrorCodes::SETTING_CONSTRAINT_VIOLATION,
+                    "The settings before additional_table_filters in the settings of the dictionary do not allow its source user to change them");
+            }
+        }
+        context->applySettingsChanges(settings_changes);
 
         String dictionary_name = config.getString(".dictionary.name", "");
         String dictionary_database = config.getString(".dictionary.database", "");
@@ -365,7 +368,8 @@ void registerDictionarySourceClickHouse(DictionarySourceFactory & factory)
         return std::make_unique<ClickHouseDictionarySource>(dict_struct, *configuration, sample_block, context);
     };
 
-    factory.registerSource("clickhouse", create_table_source, SecretArgumentsSpec{.secret_keys = {"password"}}, Documentation{
+    /// `secure` chooses the default port when the collection stores no `port`.
+    factory.registerSource("clickhouse", create_table_source, SecretArgumentsSpec{.secret_keys = {"password"}, .destination_keys = {"host", "port", "secure"}, .data_keys = {"db", "database", "table", "query", "where"}, .applies_dictionary_settings = true}, Documentation{
         .description = R"DOCS_MD(
 # ClickHouse dictionary source
 

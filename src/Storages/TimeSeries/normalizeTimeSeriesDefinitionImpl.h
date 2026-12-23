@@ -4,13 +4,15 @@
 #include <Parsers/ASTViewTargets.h>
 #include <Storages/ColumnsDescription.h>
 
-#include <boost/smart_ptr/intrusive_ptr.hpp>
+#include <functional>
 #include <map>
+#include <boost/smart_ptr/intrusive_ptr.hpp>
 
 
 namespace DB
 {
 class ASTCreateQuery;
+class IAST;
 struct Settings;
 
 /// The parameters of the normalization of a TimeSeries table definition (see `normalizeTimeSeriesDefinitionImpl`).
@@ -31,8 +33,10 @@ struct NormalizeTimeSeriesDefinitionParams
     /// Required for a new table with that clause.
     boost::intrusive_ptr<const ASTCreateQuery> as_create_query;
 
-    /// The columns of every external target table of the query, by the kind of the target
-    /// (a table of version 9 or earlier could have external target tables, see TimeSeriesVersion.h).
+    /// Called with each inner columns and inner engine definition and each expression setting copied from `as_create_query`.
+    std::function<void(const IAST &)> check_copied_definition;
+
+    /// The columns of every external target table of the query, by the kind of the target.
     /// Required for a new table.
     std::map<ViewTarget::Kind, ColumnsDescription> external_target_columns;
 

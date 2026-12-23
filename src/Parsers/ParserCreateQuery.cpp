@@ -2156,7 +2156,7 @@ ALTER TABLE [db2.]table_clone ATTACH PARTITION ALL FROM [db.]table;
 For both features, you can specify a different engine for the table.
 If the engine is not specified, the same engine will be used as for the original table (`db.table`).
 
-A copy of the schema needs the `SHOW COLUMNS` privilege on `db.table`. If the inherited definition holds credentials, which `SHOW CREATE TABLE` masks, the copy also needs the `SELECT` privilege, because the new table can read the data with those credentials.
+A copy of the schema needs the `SHOW COLUMNS` privilege on `db.table`. If the inherited definition holds credentials, which `SHOW CREATE TABLE` masks, the copy also needs the `SELECT` privilege, because the new table can read the data with those credentials. Since version 26.12, such a copy is also refused when a row policy applies to the user on `db.table`. The new table would read the rows that the policy hides. If the [`inherit_table_secrets_requires_grant`](/reference/settings/server-settings/settings/access-control#access_control_improvements) server setting is turned on, such a copy needs the [`INHERIT TABLE SECRETS`](/reference/statements/grant#inherit-table-secrets) privilege on `db.table` instead of `SELECT` and the absence of row policies.
 
 ### Create a table with a table function {#from-a-table-function}
 
@@ -2906,7 +2906,7 @@ This codec is in beta and requires `SET enable_alp_codec = 1` to use.
 
 ### PCO {#pco}
 
-<BetaBadge/>
+<ExperimentalBadge/>
 
 `PCO(level)` — Lossless compression for sequences of fixed-width numbers, using the [pcodec](https://github.com/pcodec/pcodec) library. Applicable to all numeric types of 1, 2, 4 or 8 bytes (`Int8`..`Int64`, `UInt8`..`UInt64`, `Float32`, `Float64`, and the types backed by them such as `Date`, `DateTime`, `Decimal32`, `Decimal64`, `IPv4`, and `Enum`). `Decimal128`/`Decimal256` and non-numeric types are not supported.
 
@@ -2917,7 +2917,7 @@ The optional `level` argument sets the compression level from 0 to 12; the defau
 The payload of each compression block is a standalone [`.pco`](https://github.com/pcodec/pcodec) stream, compatible with the reference pcodec implementation.
 
 <Note>
-This codec is in beta and requires `SET enable_pco_codec = 1` to use. Because it needs the column type, it can only be specified per column; it cannot be used in the untyped compression settings (`marks_compression_codec`, `primary_key_compression_codec`, `default_compression_codec`) or in `TTL ... RECOMPRESS`.
+This codec is experimental and requires `SET enable_pco_codec = 1` to use. Because it needs the column type, it can only be specified per column; it cannot be used in the untyped compression settings (`marks_compression_codec`, `primary_key_compression_codec`, `default_compression_codec`) or in `TTL ... RECOMPRESS`.
 </Note>
 
 ### FPC {#fpc}

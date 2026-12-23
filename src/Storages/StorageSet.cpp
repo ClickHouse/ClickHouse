@@ -345,7 +345,12 @@ void StorageSetOrJoinBase::restoreFromFile(const String & file_path)
     ContextPtr ctx = nullptr;
     auto backup_buf = disk->readFile(file_path, getReadSettings());
     CompressedReadBuffer compressed_backup_buf(*backup_buf);
-    NativeReader backup_stream(compressed_backup_buf, 0);
+
+    /// The blocks of the file carry their own types. Read them with the structure of the table as the header, so that
+    /// a block with a column of another type is rejected: a set and a join choose how to read the keys by the types
+    /// of the table, and do not check the columns they are given.
+    auto metadata_snapshot = getInMemoryMetadataPtr(CurrentThread::tryGetQueryContext(), false);
+    NativeReader backup_stream(compressed_backup_buf, metadata_snapshot->getSampleBlock(), 0);
 
     ProfileInfo info;
     for (Block block = backup_stream.read(); !block.empty(); block = backup_stream.read())
@@ -386,7 +391,7 @@ void registerStorageSet(StorageFactory & factory)
         if (has_settings)
             set_settings.loadFromQuery(*args.storage_def);
 
-        DiskPtr disk = args.getContext()->getDisk(set_settings[SetSetting::disk]);
+        DiskPtr disk = args.getDisk(set_settings[SetSetting::disk]);
         return std::make_shared<StorageSet>(
             disk, args.relative_data_path, args.table_id, args.columns, args.constraints, args.comment, set_settings[SetSetting::persistent]);
     }, SecretArgumentsSpec{}, StorageFactory::StorageFeatures{ .supports_settings = true, .has_builtin_setting_fn = SetSettings::hasBuiltin, },

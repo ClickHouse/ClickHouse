@@ -27,6 +27,7 @@ namespace ErrorCodes
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
     extern const int BAD_ARGUMENTS;
     extern const int ACCESS_DENIED;
+    extern const int NOT_IMPLEMENTED;
 }
 
 namespace
@@ -98,7 +99,10 @@ void TableFunctionViewIfPermitted::parseArguments(const ASTPtr & ast_function, C
 
 ColumnsDescription TableFunctionViewIfPermitted::getActualTableStructure(ContextPtr context, bool is_insert_query) const
 {
-    return else_table_function->getActualTableStructure(context, is_insert_query);
+    /// Both `DESCRIBE` and `executeImpl` resolve the structure of the `ELSE` function before choosing a branch,
+    /// so it owes the same access checks as resolving that structure directly. The `ELSE` function is
+    /// executed separately, where its own execution-mode checks run.
+    return else_table_function->getActualTableStructureWithAccess(context, is_insert_query);
 }
 
 StoragePtr TableFunctionViewIfPermitted::executeImpl(
@@ -113,7 +117,18 @@ StoragePtr TableFunctionViewIfPermitted::executeImpl(
     }
     else
     {
-        storage = else_table_function->execute(else_ast, context, table_name);
+        /// The query names this function, so a `*Cluster` storage of the `ELSE` function could not rewrite it for the replicas.
+        if (!is_insert_query && else_table_function->isClusterFunction())
+            throw Exception(
+                ErrorCodes::NOT_IMPLEMENTED,
+                "Table function '{}' does not support reading from a cluster table function '{}' after 'ELSE'",
+                getName(),
+                else_table_function->getName());
+
+        ContextMutablePtr else_context = Context::createCopy(context);
+        else_context->setSetting("parallel_replicas_for_cluster_engines", false);
+        storage = else_table_function->execute(
+            else_ast, else_context, table_name, /*cached_columns_=*/ {}, /*use_global_context=*/ false, is_insert_query);
     }
 
     storage->startup();
@@ -136,7 +151,7 @@ bool TableFunctionViewIfPermitted::isPermitted(const ContextPtr & context, const
         throw;
     }
 
-    /// We check that columns match only if permitted (otherwise we could reveal the structure to a user who must not know it).
+    /// We check that columns match only if permitted (otherwise we could reveal the structure to an user who must not know it).
     ColumnsDescription columns{sample_block->getNamesAndTypesList()};
     if (columns != else_columns)
     {

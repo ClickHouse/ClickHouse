@@ -51,6 +51,9 @@ void writeMessageToFile(
     const std::string & write_if_match = "",
     DB::CompressionMethod compression_method = DB::CompressionMethod::None);
 
+/// Whether a conditional write failed because another writer created or changed the object first.
+bool isConditionalWriteConflict(const DB::Exception & e);
+
 /// Writes the metadata file with If-None-Match; false means the write was not confirmed or the path already exists.
 bool writeMetadataFile(
     const IcebergPathResolver & resolver,
@@ -78,6 +81,13 @@ bool writeMetadataFileAndVersionHint(
     DB::ObjectStoragePtr object_storage,
     DB::ContextPtr context,
     bool try_write_version_hint);
+
+/// Removes the metadata file written by `writeMetadataFileAndVersionHint` after the catalog definitively rejected
+/// the commit pointing to it, so that the next attempt, which takes the version from the catalog, can reuse its name.
+void removeRejectedMetadataFile(
+    const IcebergPathResolver & resolver,
+    const DB::GeneratedMetadataFileWithInfo & metadata_file_info,
+    DB::ObjectStoragePtr object_storage);
 
 struct TransformAndArgument
 {
@@ -117,6 +127,7 @@ std::pair<Poco::JSON::Object::Ptr, String> createEmptyMetadataFile(
 /// `ignore_metadata_pointer_overrides` distrusts the version a configured pointer names
 /// (`iceberg_metadata_file_path`, `version-hint.text`) and resolves by listing; the scheme that name
 /// is spelled in still counts, and a listing these callers cannot order unambiguously is refused.
+/// `check_access` gets the metadata directory before it is listed and each file before it is probed or read, not the returned one.
 MetadataFileWithInfo getLatestOrExplicitMetadataFileAndVersion(
     const ObjectStoragePtr & object_storage,
     const String & table_path,
@@ -127,9 +138,18 @@ MetadataFileWithInfo getLatestOrExplicitMetadataFileAndVersion(
     const std::optional<String> & table_uuid,
     CompressionMethod known_compression_method,
     bool force_fetch_latest_metadata = true,
-    bool ignore_metadata_pointer_overrides = false);
+    bool ignore_metadata_pointer_overrides = false,
+    const std::function<void(const String & path)> & check_access = {});
 
-String getCatalogMetadataFilePath(const std::shared_ptr<DataLake::ICatalog> & catalog, const String & table_identifier);
+struct CatalogMetadataFilePath
+{
+    /// Exactly as the catalog returned it, for a commit to check that the catalog still points to it.
+    String location;
+    /// `location` relative to the table location, for reading the file.
+    String path;
+};
+
+CatalogMetadataFilePath getCatalogMetadataFilePath(const std::shared_ptr<DataLake::ICatalog> & catalog, const String & table_identifier);
 
 MetadataFileWithInfo getLatestMetadataFileAndVersionWithCatalog(
     const ObjectStoragePtr & object_storage,
@@ -142,7 +162,8 @@ MetadataFileWithInfo getLatestMetadataFileAndVersionWithCatalog(
     Poco::Logger * log,
     const std::optional<String> & table_uuid,
     CompressionMethod known_compression_method,
-    bool ignore_metadata_pointer_overrides = true);
+    bool ignore_metadata_pointer_overrides = true,
+    const std::function<void(const String & path)> & check_access = {});
 
 std::pair<Poco::JSON::Object::Ptr, Int32> parseTableSchemaV1Method(const Poco::JSON::Object::Ptr & metadata_object);
 std::pair<Poco::JSON::Object::Ptr, Int32> parseTableSchemaV2Method(const Poco::JSON::Object::Ptr & metadata_object);

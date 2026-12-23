@@ -7,6 +7,7 @@
 
 #include <Poco/Util/AbstractConfiguration.h>
 #include <Dictionaries/DictionarySourceFactory.h>
+#include <Dictionaries/DictionarySourceHelpers.h>
 #include <Dictionaries/DictionaryStructure.h>
 #include <Dictionaries/registerDictionaries.h>
 #include <Core/Settings.h>
@@ -173,6 +174,7 @@ void registerDictionarySourceMysql(DictionarySourceFactory & factory)
                 .update_field = named_collection->getOrDefault<String>("update_field", ""),
                 .update_lag = named_collection->getOrDefault<UInt64>("update_lag", 1),
                 .bg_reconnect = named_collection->getOrDefault<bool>("background_reconnect", false),
+                .check_queries_are_select = shouldCheckExternalDictionaryQueries(global_context, created_from_ddl),
             });
 
             const auto & settings = global_context->getSettingsRef();
@@ -203,6 +205,7 @@ void registerDictionarySourceMysql(DictionarySourceFactory & factory)
                 .update_field = config.getString(settings_config_prefix + ".update_field", ""),
                 .update_lag = config.getUInt64(settings_config_prefix + ".update_lag", 1),
                 .bg_reconnect = config.getBool(settings_config_prefix + ".background_reconnect", false),
+                .check_queries_are_select = shouldCheckExternalDictionaryQueries(global_context, created_from_ddl),
             });
 
             if (created_from_ddl)
@@ -247,7 +250,7 @@ void registerDictionarySourceMysql(DictionarySourceFactory & factory)
 #endif
     };
 
-    factory.registerSource("mysql", create_table_source, SecretArgumentsSpec{.secret_keys = {"password", "ssl_ca_pem", "ssl_cert_pem", "ssl_key_pem"}}, Documentation{
+    factory.registerSource("mysql", create_table_source, SecretArgumentsSpec{.secret_keys = {"password", "ssl_ca_pem", "ssl_cert_pem", "ssl_key_pem"}, .destination_keys = {"host", "port"}, .data_keys = {"db", "database", "table", "query", "where"}}, Documentation{
         .description = R"DOCS_MD(
 # MySQL dictionary source
 
@@ -344,7 +347,11 @@ The `table` or `where` fields cannot be used together with the `query` field. An
 There is no explicit parameter `secure`. When establishing an SSL-connection security is mandatory.
 </Note>
 
-MySQL can be connected to on a local host via sockets. To do this, set `host` and `socket`.
+MySQL can be connected to on a local host via sockets. To do this, set `host` to `localhost` and `socket`. For any other `host`, `socket` is ignored and the connection goes over TCP. Without `socket`, the connection goes over TCP to `port`, also for `localhost`.
+
+<Note>
+`remote_url_allow_hosts` checks only `host` and `port`: the path in `socket` is not checked.
+</Note>
 
 Example of settings:
 
@@ -422,6 +429,11 @@ MySQLDictionarySource::MySQLDictionarySource(
     , load_all_query(query_builder.composeLoadAllQuery())
     , settings(settings_)
 {
+    if (configuration.check_queries_are_select)
+    {
+        checkExternalDictionaryQueryConditionPlaceholder(configuration.query, "MySQL");
+        checkExternalDictionaryLoadQueryIsSelect(load_all_query, "MySQL");
+    }
 }
 
 /// copy-constructor is provided in order to support cloneability
@@ -470,6 +482,8 @@ BlockIO MySQLDictionarySource::loadAll()
 BlockIO MySQLDictionarySource::loadUpdatedAll()
 {
     std::string load_update_query = getUpdateFieldAndDate();
+    if (configuration.check_queries_are_select)
+        checkExternalDictionaryQueryIsSelect(load_update_query, "Update query for MySQL dictionary", "Only SELECT query can be used as a dictionary source");
     LOG_TRACE(log, fmt::runtime(load_update_query));
     BlockIO io;
     io.pipeline = loadFromQuery(load_update_query);
@@ -546,6 +560,9 @@ std::string MySQLDictionarySource::quoteForLike(const std::string & value)
 
 std::string MySQLDictionarySource::doInvalidateQuery(const std::string & request) const
 {
+    if (configuration.check_queries_are_select)
+        checkExternalDictionaryQueryIsSelect(request, "Invalidate query for MySQL dictionary", "Only SELECT query can be used as a dictionary invalidate query");
+
     Block invalidate_sample_block;
     ColumnPtr column(ColumnString::create());
     invalidate_sample_block.insert(ColumnWithTypeAndName(column, std::make_shared<DataTypeString>(), "Sample Block"));

@@ -44,6 +44,8 @@
 #include <Analyzer/Utils.h>
 
 #include <Common/SipHash.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Core/Settings.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteHelpers.h>
@@ -67,11 +69,12 @@ namespace Setting
 namespace
 {
 
-/// Wrapper storages answer both predicates by walking what they wrap, so they are memoized per visitor.
+/// Wrapper storages answer these predicates by walking what they wrap, so they are memoized per visitor.
 struct SubcolumnSupportAnswers
 {
     bool all_transformers;
     std::optional<bool> tuple_element_only;
+    std::optional<bool> bucketed_map_serialization;
 };
 
 using SubcolumnSupportCache = std::unordered_map<const IStorage *, SubcolumnSupportAnswers>;
@@ -80,7 +83,7 @@ SubcolumnSupportAnswers & getSubcolumnSupportAnswers(const IStorage & storage, S
 {
     auto it = cache.find(&storage);
     if (it == cache.end())
-        it = cache.emplace(&storage, SubcolumnSupportAnswers{storage.supportsOptimizationToSubcolumns(), std::nullopt}).first;
+        it = cache.emplace(&storage, SubcolumnSupportAnswers{storage.supportsOptimizationToSubcolumns(), std::nullopt, std::nullopt}).first;
     return it->second;
 }
 
@@ -610,6 +613,47 @@ void optimizeElementToSubcolumn(QueryTreeNodePtr & node, FunctionNode & function
     node = std::make_shared<ColumnNode>(column, ctx.column_source);
 }
 
+/// Replace `tupleElement(arr, 'a')` over `Array(Tuple(...))` with a read of the array of the element `arr.a`.
+void optimizeArrayTupleElementToSubcolumn(QueryTreeNodePtr & node, FunctionNode & function_node, ColumnContext & ctx)
+{
+    auto & function_arguments_nodes = function_node.getArguments().getNodes();
+    if (function_arguments_nodes.size() != 2)
+        return;
+
+    const auto * second_argument_constant_node = function_arguments_nodes[1]->as<ConstantNode>();
+    if (!second_argument_constant_node)
+        return;
+
+    /// `ctx.column` is the column behind a trivial `ALIAS` (`z ALIAS arr`). A grant on `z` is enough to read `z`,
+    /// while `arr.a` needs a grant on `arr`, so `tupleElement(z, 'a')` is left as it is.
+    const auto * first_argument_column_node = function_arguments_nodes[0]->as<ColumnNode>();
+    if (!first_argument_column_node || first_argument_column_node->hasExpression())
+        return;
+
+    const auto * tuple_type = typeid_cast<const DataTypeTuple *>(assert_cast<const DataTypeArray &>(*ctx.column.type).getNestedType().get());
+    if (!tuple_type)
+        return;
+
+    auto element_name = getElementSubcolumnName(second_argument_constant_node->getValue(), *tuple_type);
+    if (!element_name
+        || tupleElementNameIsAmbiguousWhenFlattened(*tuple_type, *element_name)
+        || tupleElementNameIsOrdinalOnly(ctx.column_source, *tuple_type, ctx.subcolumn_support_cache))
+        return;
+
+    NameAndTypePair column{ctx.column.name + "." + *element_name, function_node.getResultType()};
+    if (sourceHasColumn(ctx.column_source, column.name) || sourceHasColumnCaseInsensitive(ctx.column_source, column.name))
+        return;
+
+    auto is_expected_subcolumn = [&](const ISerialization::SubstreamPath & path)
+    {
+        return path.size() == 2 && path[0].type == ISerialization::Substream::ArrayElements && SerializationTuple::isElementSubcolumn(path, *element_name);
+    };
+
+    if (!canOptimizeToExpectedSubcolumn(ctx, column.name, is_expected_subcolumn, column.type))
+        return;
+    node = std::make_shared<ColumnNode>(column, ctx.column_source);
+}
+
 void optimizeDistinctJSONPaths(QueryTreeNodePtr & node, FunctionNode &, ColumnContext & ctx)
 {
     /// Replace distinctJSONPaths(json) to arraySort(groupArrayDistinct(arrayJoin(json.__special_subcolumn_name_for_distinct_paths_calculation)))
@@ -910,6 +954,9 @@ std::map<std::pair<TypeIndex, String>, NodeToSubcolumnTransformer> node_transfor
     },
     {
         {TypeIndex::Tuple, "tupleElement"}, optimizeElementToSubcolumn<DataTypeTuple>,
+    },
+    {
+        {TypeIndex::Array, "tupleElement"}, optimizeArrayTupleElementToSubcolumn,
     },
     {
         {TypeIndex::Nullable, "tupleElement"}, [](QueryTreeNodePtr & node, FunctionNode & function_node, ColumnContext & ctx)
@@ -1275,6 +1322,16 @@ bool storageAllowsTransformer(
     const IStorage & storage, const IDataType & type, const String & function_name, SubcolumnSupportCache & cache)
 {
     auto & answers = getSubcolumnSupportAnswers(storage, cache);
+
+    /// Without buckets the key subcolumn `m.key_<key>` reads the whole Map, so `m['key']` is not rewritten to it.
+    if (function_name == "arrayElement" && isMap(type))
+    {
+        if (!answers.bucketed_map_serialization)
+            answers.bucketed_map_serialization = storage.hasBucketedMapSerialization();
+        if (!*answers.bucketed_map_serialization)
+            return false;
+    }
+
     if (answers.all_transformers)
         return true;
     if (!answers.tuple_element_only)
@@ -1699,10 +1756,79 @@ private:
     }
 };
 
+/// Whether computing the call again can give another value: a stateful function or one not deterministic within the query, such as
+/// `arrayJoin` or `rand`, also when it is called in a lambda argument (a lambda is as deterministic as its body).
+bool canDifferWhenComputedAgain(const FunctionNode & function_node)
+{
+    auto differs = [](const IQueryTreeNode * node)
+    {
+        const auto * call = node->as<FunctionNode>();
+        const auto function = call ? call->getFunction() : nullptr;
+        return function && (function->isStateful() || !function->isDeterministicInScopeOfQuery());
+    };
+    if (differs(&function_node))
+        return true;
+
+    UnorderedSetWithMemoryTracking<const IQueryTreeNode *> visited;
+    VectorWithMemoryTracking<const IQueryTreeNode *> nodes_to_process;
+    for (const auto & argument : function_node.getArguments().getNodes())
+        if (argument && argument->getNodeType() == QueryTreeNodeType::LAMBDA)
+            nodes_to_process.push_back(argument.get());
+
+    while (!nodes_to_process.empty())
+    {
+        const auto * node = nodes_to_process.back();
+        nodes_to_process.pop_back();
+        if (!visited.insert(node).second)
+            continue;
+        if (differs(node))
+            return true;
+        if (!isQueryOrUnionNode(node))
+            for (const auto & child : node->getChildren())
+                if (child)
+                    nodes_to_process.push_back(child.get());
+    }
+    return false;
+}
+
+/// Copies WHERE or PREWHERE that shares a node with another clause (alias references share one node, some rewrites are in place).
+/// Returns the filter nodes under a call that canDifferWhenComputedAgain: other clauses reuse WHERE's value of the same expression.
+UnorderedSetWithMemoryTracking<const IQueryTreeNode *> collectFilterNodesNotToRewrite(QueryNode & query_node)
+{
+    /// Both passes identify a column by its table node, so the copy must keep the subqueries.
+    copyFiltersSharingNodes(query_node, /*keep_subqueries=*/ true);
+
+    VectorWithMemoryTracking<std::pair<const IQueryTreeNode *, bool>> filter_nodes_to_process;
+    for (const auto & filter : {query_node.getWhere(), query_node.getPrewhere()})
+        if (filter)
+            filter_nodes_to_process.emplace_back(filter.get(), false);
+
+    UnorderedSetWithMemoryTracking<const IQueryTreeNode *> result;
+    UnorderedSetWithMemoryTracking<const IQueryTreeNode *> visited_safe;
+    while (!filter_nodes_to_process.empty())
+    {
+        auto [node, unsafe] = filter_nodes_to_process.back();
+        filter_nodes_to_process.pop_back();
+        if (!(unsafe ? result : visited_safe).insert(node).second)
+            continue;
+        if (isQueryOrUnionNode(node))
+            continue;
+
+        const auto * function_node = node->as<FunctionNode>();
+        bool children_unsafe = unsafe || (function_node && canDifferWhenComputedAgain(*function_node));
+        for (const auto & child : node->getChildren())
+            if (child)
+                filter_nodes_to_process.emplace_back(child.get(), children_unsafe);
+    }
+
+    return result;
+}
+
 /// Second pass optimizes functions to subcolumns for allowed identifiers.
 /// For identifiers in `filter_only`, the rewrite is restricted to WHERE/PREWHERE
 /// clauses only, because in post-aggregation clauses (HAVING, ORDER BY, etc.)
 /// the subcolumn would not be present in the block after GROUP BY.
+/// A use whose rewrite can change another clause is not rewritten, see collectFilterNodesNotToRewrite.
 class FunctionToSubcolumnsVisitorSecondPass : public InDepthQueryTreeVisitorWithContext<FunctionToSubcolumnsVisitorSecondPass>
 {
 private:
@@ -1712,6 +1838,8 @@ private:
     /// Stack tracking whether the current node is inside a WHERE or PREWHERE clause.
     /// One entry per QueryNode depth; true means we are inside WHERE/PREWHERE.
     std::vector<bool> in_where_prewhere_stack;
+    /// One entry per QueryNode depth, see collectFilterNodesNotToRewrite.
+    VectorWithMemoryTracking<UnorderedSetWithMemoryTracking<const IQueryTreeNode *>> filter_nodes_not_to_rewrite;
 
     CorrelatedColumnsStack correlated_columns;
     SubcolumnSupportCache subcolumn_support_cache;
@@ -1748,9 +1876,12 @@ public:
         if (!getSettings()[Setting::optimize_functions_to_subcolumns])
             return;
 
-        if (const auto * query_node = node->as<QueryNode>())
+        if (auto * query_node = node->as<QueryNode>())
         {
             in_where_prewhere_stack.push_back(false);
+            filter_nodes_not_to_rewrite.push_back(
+                !identifiers_to_optimize.filter_only.empty() && (query_node->hasWhere() || query_node->hasPrewhere())
+                    ? collectFilterNodesNotToRewrite(*query_node) : UnorderedSetWithMemoryTracking<const IQueryTreeNode *>{});
             correlated_columns.enter(query_node->getCorrelatedColumns());
             return;
         }
@@ -1783,7 +1914,8 @@ public:
             if (!should_optimize
                 && identifiers_to_optimize.filter_only.contains(qualified_name)
                 && !in_where_prewhere_stack.empty()
-                && in_where_prewhere_stack.back())
+                && in_where_prewhere_stack.back()
+                && !filter_nodes_not_to_rewrite.back().contains(node.get()))
                 should_optimize = true;
 
             if (!should_optimize)
@@ -1837,6 +1969,7 @@ public:
         if (node->as<QueryNode>())
         {
             in_where_prewhere_stack.pop_back();
+            filter_nodes_not_to_rewrite.pop_back();
             correlated_columns.leave();
         }
         else if (node->as<UnionNode>())

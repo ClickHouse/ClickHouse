@@ -35,6 +35,7 @@ class MergedPartOffsets;
 using MergedPartOffsetsPtr = std::shared_ptr<MergedPartOffsets>;
 
 struct MergeTreeIndexReadResult;
+struct SkipIndexReadersOfPart;
 using MergeTreeIndexReadResultPtr = std::shared_ptr<MergeTreeIndexReadResult>;
 
 struct MergeTreeIndexBuildContext;
@@ -151,9 +152,6 @@ struct MergeTreeReadTaskInfo
     MarkRangesPtr read_request_map;
     /// The same for each of `patch_parts`; empty = the whole patch parts.
     std::vector<MarkRangesPtr> patch_read_request_maps;
-
-    /// Rows the reader drops from this part before PREWHERE; non-empty, or null to drop none.
-    ConstDeleteBitmapPtr delete_bitmap;
 };
 
 using MergeTreeReadTaskInfoPtr = std::shared_ptr<const MergeTreeReadTaskInfo>;
@@ -181,6 +179,9 @@ public:
         std::vector<MergeTreeReaderPtr> prewhere;
         MergeTreePatchReaders patches;
         MergeTreeReaderPtr prepared_index;
+        /// With `MergeTreeIndexBuildContext::evaluate_skip_indexes_per_task`: the readers of the skip indexes over the part,
+        /// which the next tasks of the part on this thread take over with the other readers.
+        std::shared_ptr<SkipIndexReadersOfPart> skip_index_readers;
 
         void updateAllMarkRanges(const MarkRanges & ranges, const std::vector<MarkRanges> & patches_ranges);
         void updateReadRequestMap(const MarkRangesPtr & request_map, const std::vector<MarkRangesPtr> & patch_request_maps);
@@ -229,11 +230,11 @@ public:
     void initializeIndexReader(const MergeTreeIndexBuildContextPtr & index_build_context, const LazyMaterializingRowsPtr & lazy_materializing_rows);
 
     BlockAndProgress read();
-    bool isFinished() const { return mark_ranges.empty() && readers_chain.isCurrentRangeFinished(); }
+    [[nodiscard]] bool isFinished() const { return mark_ranges.empty() && readers_chain.isCurrentRangeFinished(); }
 
-    const MergeTreeReadTaskInfo & getInfo() const { return *info; }
-    const MergeTreeReadersChain & getReadersChain() const { return readers_chain; }
-    const IMergeTreeReader & getMainReader() const { return *readers.main; }
+    [[nodiscard]] const MergeTreeReadTaskInfo & getInfo() const { return *info; }
+    [[nodiscard]] const MergeTreeReadersChain & getReadersChain() const { return readers_chain; }
+    [[nodiscard]] const IMergeTreeReader & getMainReader() const { return *readers.main; }
 
     void addPrewhereUnmatchedMarks(const MarkRanges & mark_ranges_);
     const MarkRanges & getPrewhereUnmatchedMarks() { return prewhere_unmatched_marks; }
@@ -248,17 +249,19 @@ public:
     /// See Issue #104781.
     /// With `prewhere_filters_by_top_k_threshold`, the PREWHERE holds the `__topKFilter` of the read as a conjunct, and
     /// the marks skipped by the primary key against the same top-K threshold do not count.
-    bool readersChainCanSkipMarksBeforePrewhere(bool prewhere_filters_by_top_k_threshold) const;
+    [[nodiscard]] bool readersChainCanSkipMarksBeforePrewhere(bool prewhere_filters_by_top_k_threshold) const;
 
     /// Returns true if on-fly mutations or patch parts are applied earlier in the readers chain
     /// than PREWHERE (and therefore than the downstream WHERE filter too). When true, a mark may be
     /// fully filtered by the mutation rather than by the predicate, so it must not be attributed to
     /// the PREWHERE or WHERE predicate in the QueryConditionCache.
-    bool appliesMutationsBeforePrewhere() const;
+    [[nodiscard]] bool appliesMutationsBeforePrewhere() const;
 
     Readers releaseReaders() { return std::move(readers); }
+    [[nodiscard]] SkipIndexReadersOfPart * getSkipIndexReaders() const { return readers.skip_index_readers.get(); }
 
-    size_t getNumMarksToRead() const { return mark_ranges.getNumberOfMarks(); }
+    [[nodiscard]] size_t getNumMarksToRead() const { return mark_ranges.getNumberOfMarks(); }
+    [[nodiscard]] const MarkRanges & getMarkRanges() const { return mark_ranges; }
 
     /// `read_request_map` narrows the part's map; `patch_read_request_maps` then holds the matching patch maps.
     static Readers createReaders(
@@ -276,13 +279,7 @@ public:
         bool collect_predicate_statistics);
 
 private:
-    using DataflowCacheUpdateCallback = std::function<void(
-        const ColumnsWithTypeAndName & columns,
-        const NameSet & partially_read_columns,
-        size_t read_bytes,
-        std::optional<bool> & should_continue_sampling)>;
-
-    UInt64 estimateNumRows() const;
+    [[nodiscard]] UInt64 estimateNumRows() const;
 
     /// Shared information required for reading.
     MergeTreeReadTaskInfoPtr info;
@@ -310,7 +307,6 @@ private:
     MergeTreeBlockSizePredictorPtr size_predictor;
 
     RuntimeDataflowStatisticsCacheUpdaterPtr updater;
-    DataflowCacheUpdateCallback dataflow_cache_update_cb;
 };
 
 using MergeTreeReadTaskPtr = std::unique_ptr<MergeTreeReadTask>;

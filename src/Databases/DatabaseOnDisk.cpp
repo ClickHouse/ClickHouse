@@ -18,7 +18,6 @@
 #include <IO/WriteBufferFromFile.h>
 #include <IO/WriteHelpers.h>
 #include <IO/WriteSettings.h>
-#include <Interpreters/AddDefaultDatabaseVisitor.h>
 #include <Interpreters/ApplyWithSubqueryVisitor.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
@@ -29,6 +28,7 @@
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ParserCreateQuery.h>
+#include <Parsers/Prometheus/CreateQueryTimeSeriesSettings.h>
 #include <Parsers/parseQuery.h>
 #include <Storages/AlterCommands.h>
 #include <Storages/IStorage.h>
@@ -91,27 +91,6 @@ namespace ErrorCodes
 }
 
 
-void qualifyNamesFromLegacyMetadata(ASTCreateQuery & ast_create_query, const String & database_name, ContextPtr context)
-{
-    /// Metadata written before the table names were qualified at CREATE time — in particular the
-    /// names introduced by SQL UDF expansion into a view SELECT, a column DEFAULT expression or a
-    /// constraint — can contain unqualified names. They have to resolve against the database owning
-    /// the table and not against the current database of the loading context, which is unrelated to
-    /// this table: the analysis of the constraints executes their scalar subqueries, and the view
-    /// SELECT and the column defaults are kept in the metadata of the storage and are later resolved
-    /// under the context of the reading or inserting query.
-    /// The dictionary definitions are left alone: the nested `QUERY` of their source deliberately
-    /// resolves against the default database of the server (see `DDLDependencyVisitor`).
-    if (ast_create_query.is_dictionary)
-        return;
-
-    AddDefaultDatabaseVisitor visitor(context, database_name);
-    if (ast_create_query.select && ast_create_query.isView())
-        visitor.visitTableExpressions(*ast_create_query.select);
-    if (ast_create_query.columns_list)
-        visitor.visitTableExpressions(*ast_create_query.columns_list);
-}
-
 std::pair<String, StoragePtr> createTableFromAST(
     ASTCreateQuery ast_create_query,
     const String & database_name,
@@ -137,10 +116,6 @@ std::pair<String, StoragePtr> createTableFromAST(
 
     if (ast_create_query.select && ast_create_query.isView())
         ApplyWithSubqueryVisitor::visit(*ast_create_query.select, /*max_expanded_ast_elements=*/ 0); /// Bounded when it was created.
-
-    /// The dependency graphs were built out of exactly the same repaired names, see
-    /// `TablesLoader::buildDependencyGraph`.
-    qualifyNamesFromLegacyMetadata(ast_create_query, database_name, context);
 
     if (ast_create_query.as_table_function)
     {
@@ -224,6 +199,10 @@ String getObjectDefinitionFromCreateQuery(const ASTPtr & query)
 
     if (!create->is_dictionary)
         create->attach = true;
+
+    /// A TimeSeries table of version 0 is stored without `version`, so a server which doesn't know the setting can read it.
+    if (create->is_time_series_table)
+        removeTimeSeriesVersionIfZero(*create);
 
     /// We remove everything that is not needed for ATTACH from the query.
     chassert(!create->isTemporary());
@@ -455,7 +434,7 @@ void DatabaseOnDisk::dropTable(ContextPtr local_context, const String & table_na
 
     for (const auto & [disk_name, disk] : getContext()->getDisksMap())
     {
-        if (disk->isReadOnly() || !disk->existsDirectory(table_data_path_relative))
+        if (disk->isBroken() || disk->isReadOnly() || !disk->existsDirectory(table_data_path_relative))
             continue;
 
         LOG_INFO(log, "Removing data directory from disk {} with path {} for dropped table {} ", disk_name, table_data_path_relative, table_name);
@@ -593,11 +572,9 @@ void DatabaseOnDisk::renameTable(
         if (auto * target_db = dynamic_cast<DatabaseOnDisk *>(&to_database))
             target_db->checkMetadataFilenameAvailability(to_table_name);
 
-        /// This place is actually quite dangerous. Since data directory is moved to store/
-        /// DatabaseCatalog may try to clean it up as unused. We add UUID mapping to avoid this.
-        /// However, we may fail after data directory move, but before metadata file creation in the destination db.
-        /// In this case nothing will protect data directory (except 30-days timeout).
-        /// But this situation (when table in Ordinary database is partially renamed) require manual intervention anyway.
+        /// The data directory is moved to store/, so the UUID must be marked as used first (see `DatabaseCatalog::addUUIDMapping`).
+        /// We may fail after data directory move, but before metadata file creation in the destination db.
+        /// This situation (when table in Ordinary database is partially renamed) requires manual intervention.
         if (from_ordinary_to_atomic)
         {
             DatabaseCatalog::instance().addUUIDMapping(create.uuid);

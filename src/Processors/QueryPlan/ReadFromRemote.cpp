@@ -147,6 +147,18 @@ static void enableMemoryBoundMerging(QueryProcessingStage::Enum stage, const Clu
     }
 }
 
+/// The remote servers read the setting in `QueryPlanOptimizationSettings`, also for a serialized plan.
+static void enableGroupByTopK(QueryProcessingStage::Enum stage, size_t top_k_limit, Context & context)
+{
+    if (stage != QueryProcessingStage::WithMergeableState)
+        throw Exception(
+            ErrorCodes::LOGICAL_ERROR,
+            "Cannot enable GROUP BY top-K for remote reading up to stage {}",
+            QueryProcessingStage::toString(stage));
+
+    context.setSetting("distributed_group_by_top_k", top_k_limit);
+}
+
 static void enforceAggregationInOrder(
     QueryProcessingStage::Enum stage,
     const ClusterProxy::SelectStreamFactory::Shards * shards,
@@ -176,14 +188,20 @@ static void enforceAggregationInOrder(
     }
 }
 
-static String formattedAST(const ASTPtr & ast)
+/// The query sent to the remote servers must keep the secrets, while the text shown to the user
+/// (a step description, which goes to `EXPLAIN` and `system.query_log`) must hide them.
+/// Secrets may appear in the query even if the original query has none, e.g. after a view or an SQL UDF is inlined.
+static String formattedAST(const ASTPtr & ast, bool show_secrets = true)
 {
     if (!ast)
         return {};
 
     WriteBufferFromOwnString buf;
     IAST::FormatSettings ast_format_settings(
-        /*one_line=*/true, /*identifier_quoting_rule=*/IdentifierQuotingRule::Always);
+        /*one_line=*/true,
+        /*identifier_quoting_rule=*/IdentifierQuotingRule::Always,
+        /*identifier_quoting_style=*/IdentifierQuotingStyle::Backticks,
+        show_secrets);
     ast->format(buf, ast_format_settings);
     return buf.str();
 }
@@ -480,8 +498,7 @@ ASTPtr tryBuildAdditionalFilterAST(
                         /// This should happen because filter expression on initiator needs the set as well,
                         /// and it should be built before sending the external tables.
 
-                        auto header = InterpreterSelectQueryAnalyzer::getSampleBlock(
-                            source_ast, context, SelectQueryOptions().positionalArgumentsAlreadyResolved());
+                        auto header = InterpreterSelectQueryAnalyzer::getSampleBlock(source_ast, context);
                         /// The subquery may produce columns with duplicate names
                         /// (e.g. `(x, y) GLOBAL IN (SELECT number, number FROM ...)`).
                         /// `ColumnsDescription` prohibits duplicate column names, so deduplicate
@@ -1196,7 +1213,7 @@ ReadFromParallelRemoteReplicasStep::ReadFromParallelRemoteReplicasStep(
         replicas.push_back(pools_to_use[i]->getAddress());
     }
 
-    auto description = fmt::format("Query: {} Replicas: {}", formattedAST(query_ast), fmt::join(replicas, ", "));
+    auto description = fmt::format("Query: {} Replicas: {}", formattedAST(query_ast, /*show_secrets=*/false), fmt::join(replicas, ", "));
     setStepDescription(std::move(description), context->getSettingsRef()[Setting::query_plan_max_step_description_length]);
 }
 
@@ -1208,6 +1225,11 @@ void ReadFromParallelRemoteReplicasStep::enableMemoryBoundMerging()
 void ReadFromParallelRemoteReplicasStep::enforceAggregationInOrder(const SortDescription & sort_description)
 {
     DB::enforceAggregationInOrder(stage, nullptr, sort_description, *context);
+}
+
+void ReadFromParallelRemoteReplicasStep::enableGroupByTopK(size_t top_k_limit)
+{
+    DB::enableGroupByTopK(stage, top_k_limit, *context);
 }
 
 void ReadFromParallelRemoteReplicasStep::initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &)

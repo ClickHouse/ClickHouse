@@ -113,7 +113,6 @@ namespace QueryPlanSerializationSetting
 namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
-    extern const int BAD_ARGUMENTS;
     extern const int NOT_IMPLEMENTED;
     extern const int INCORRECT_DATA;
     extern const int LIMIT_EXCEEDED;
@@ -122,30 +121,7 @@ namespace ErrorCodes
 
 static size_t getMaxBytesInQueryBeforeExternalSort(double max_bytes_ratio_before_external_sort)
 {
-    if (max_bytes_ratio_before_external_sort == 0.)
-        return 0;
-
-    double ratio = max_bytes_ratio_before_external_sort;
-    if (ratio < 0 || ratio >= 1.)
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Setting max_bytes_ratio_before_external_sort should be >= 0 and < 1 ({:.3f})", ratio);
-
-    auto available_system_memory = getMostStrictAvailableSystemMemory();
-    if (available_system_memory.has_value())
-    {
-        size_t ratio_in_bytes = static_cast<size_t>(static_cast<double>(*available_system_memory) * ratio);
-
-        LOG_TRACE(getLogger("SortingStep"), "Adjusting memory limit before external sort with {} (ratio: {:.3f}, available system memory: {})",
-            formatReadableSizeWithBinarySuffix(ratio_in_bytes),
-            ratio,
-            formatReadableSizeWithBinarySuffix(*available_system_memory));
-
-        return ratio_in_bytes;
-    }
-    else
-    {
-        LOG_TRACE(getLogger("SortingStep"), "No system memory limits configured. Ignoring max_bytes_ratio_before_external_sort");
-        return 0;
-    }
+    return getMaxBytesBeforeExternalProcessing(0, max_bytes_ratio_before_external_sort, "max_bytes_ratio_before_external_sort");
 }
 
 SortingStep::Settings::Settings(const DB::Settings & settings)
@@ -547,20 +523,6 @@ void SortingStep::fullSortStreams(
     mergeSorting(pipeline, sort_settings, result_sort_desc, limit_, threshold_tracker, sort_totals);
 }
 
-/// With all-constant keys every row ties, so a merge drains its inputs one after another, and a fan-out
-/// that must push to all of its outputs before it consumes again cannot wait that out.
-static bool allConstantMergeCanStall(const QueryPipelineBuilder & pipeline, const SortDescription & description)
-{
-    if (!sortDescriptionIsAllConstant(description, *pipeline.getSharedHeader()))
-        return false;
-
-    for (const auto & processor : pipeline.getProcessors())
-        if (processor->requiresAllOutputsPushable())
-            return true;
-
-    return false;
-}
-
 void SortingStep::fullSort(QueryPipelineBuilder & pipeline, const SortDescription & result_sort_desc, const UInt64 limit_, QueryPipelineProcessorsCollector & collector, const bool skip_partial_sort)
 {
     scatterByPartitionIfNeeded(pipeline);
@@ -571,8 +533,7 @@ void SortingStep::fullSort(QueryPipelineBuilder & pipeline, const SortDescriptio
     addPerStreamLimitByIfNeeded(pipeline, result_sort_desc);
 
     /// If there are several streams, then we merge them into one
-    const bool merge_needed = pipeline.getNumStreams() > 1 && (partition_by_description.empty() || pipeline.getNumThreads() == 1);
-    if (merge_needed && !allConstantMergeCanStall(pipeline, result_sort_desc))
+    if (pipeline.getNumStreams() > 1 && (partition_by_description.empty() || pipeline.getNumThreads() == 1))
     {
         sorting_stage = collector.detachProcessors(static_cast<size_t>(SortingStage::Sort));
         auto transform = std::make_shared<MergingSortedTransform>(
@@ -592,19 +553,11 @@ void SortingStep::fullSort(QueryPipelineBuilder & pipeline, const SortDescriptio
         merge_streams = collector.detachProcessors(static_cast<size_t>(SortingStage::MergeStreams));
 
     }
-    else
+    else if (apply_virtual_row_conversions)
     {
-        if (apply_virtual_row_conversions)
-            pipeline.addSimpleTransform(RemoveVirtualRowTransform::create);
-
+        pipeline.addSimpleTransform(RemoveVirtualRowTransform::create);
         auto tail = collector.detachProcessors(static_cast<size_t>(SortingStage::Sort));
         sorting_stage.insert(sorting_stage.end(), tail.begin(), tail.end());
-
-        if (merge_needed)
-        {
-            pipeline.resize(1);
-            merge_streams = collector.detachProcessors(static_cast<size_t>(SortingStage::MergeStreams));
-        }
     }
 }
 

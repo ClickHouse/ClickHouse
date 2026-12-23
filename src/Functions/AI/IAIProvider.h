@@ -95,11 +95,15 @@ struct AIResponse
     /// The generated text content from the model.
     String result;
 
-    /// Number of tokens in the input (prompt + system prompt), as reported by the provider. Used for quota tracking.
+    /// Total input tokens, including cache reads and writes. Used for quota tracking.
     UInt64 input_tokens = 0;
 
     /// Number of tokens in the generated output, as reported by the provider. Used for quota tracking.
     UInt64 output_tokens = 0;
+
+    /// Input tokens read from or written to the provider's prompt cache. Subsets of `input_tokens`.
+    UInt64 cache_read_tokens = 0;
+    UInt64 cache_write_tokens = 0;
 
     /// Canonical reason the model stopped generating, normalized from the provider's native value.
     FinishReason finish_reason = FinishReason::Complete;
@@ -134,6 +138,9 @@ struct AIEmbeddingResponse
 
     /// Number of tokens in the input, as reported by the provider. Used for quota tracking.
     UInt64 input_tokens = 0;
+
+    /// Always 0: embedding endpoints produce no output tokens.
+    static constexpr UInt64 output_tokens = 0;
 };
 
 /** Abstract interface for AI provider HTTP clients.
@@ -171,7 +178,7 @@ AIProviderPtr createAIProvider(
     const String & provider_name, const String & endpoint, const String & api_key, const String & api_version);
 
 /// Build an error message from a provider's non-200 HTTP response, for use in an exception that is logged.
-String formatProviderError(int status_code, const String & response_body);
+String formatProviderError(int status_code, String response_body, std::string_view api_key);
 
 /// Replace control characters (including `\t \n \r`) with spaces.
 /// Needed to block provider-controlled text from forging log lines or corrupt a terminal when embedded in a logged exception.

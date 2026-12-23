@@ -150,7 +150,6 @@ public:
 
     std::string getName() const override { return "Replicated" + merging_params.getModeName() + "MergeTree"; }
 
-    bool supportsParallelInsert() const override { return true; }
     bool supportsReplication() const override { return true; }
     bool supportsDeduplication() const override { return true; }
     bool supportsStreaming() const override { return true; }
@@ -1027,8 +1026,8 @@ private:
 
     struct DataValidationTasks : public IStorage::DataValidationTasksBase
     {
-        explicit DataValidationTasks(DataPartsVector && parts_, BackgroundSchedulePoolPausableTask::PauseHolderPtr && pause_)
-            : pause(std::move(pause_)), parts(std::move(parts_)), it(parts.begin())
+        DataValidationTasks(DataPartsVector && parts_, BackgroundSchedulePoolPausableTask::PauseHolderPtr && pause_, ContextPtr context_)
+            : pause(std::move(pause_)), parts(std::move(parts_)), it(parts.begin()), context(std::move(context_))
         {}
 
         DataPartPtr next()
@@ -1052,6 +1051,8 @@ private:
         mutable std::mutex mutex;
         DataPartsVector parts;
         DataPartsVector::const_iterator it;
+
+        ContextPtr context;
     };
 
     const String TMP_PREFIX_REPLACE_PARTITION_FROM = "tmp_replace_from_";

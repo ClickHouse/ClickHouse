@@ -19,6 +19,7 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/TypeTree.h>
 
+#include <algorithm>
 #include <string_view>
 #include <unordered_set>
 
@@ -99,12 +100,6 @@ SortDescription commonPrefix(const SortDescription & lhs, const SortDescription 
     return res;
 }
 
-namespace
-{
-
-/// Values that comparison declares equal while hash equality - the equality of `GROUP BY`, `DISTINCT`,
-/// `LIMIT BY` and `IN` - keeps apart: `-0.0` and `0.0`, and the `NaN` payloads. `Dynamic`, `Variant`
-/// and `Object` are only known at run time and may hold such a value.
 bool comparisonCanMergeDistinctValues(const IDataType & type)
 {
     auto is_ambiguous = [](const IDataType & subtype)
@@ -114,8 +109,6 @@ bool comparisonCanMergeDistinctValues(const IDataType & type)
     };
 
     return anyInTypeTree(type, is_ambiguous);
-}
-
 }
 
 SortDescription getCollationAwareSortPrefixInColumns(const SortDescription & description, const Names & columns, const Block & header)
@@ -141,22 +134,12 @@ SortDescription getCollationAwareSortPrefixInColumns(const SortDescription & des
         if (!column_in_header || !column_in_header->type || comparisonCanMergeDistinctValues(*column_in_header->type))
             break;
 
-        prefix.emplace_back(sort_column_desc);
+        /// A repeated column must not count twice in the size of the prefix.
+        if (std::ranges::none_of(prefix, [&](const auto & desc) { return desc.column_name == sort_column_desc.column_name; }))
+            prefix.emplace_back(sort_column_desc);
     }
 
     return prefix;
-}
-
-bool sortDescriptionIsAllConstant(const SortDescription & description, const Block & header)
-{
-    for (const auto & column_description : description)
-    {
-        const auto * column = header.findByName(column_description.column_name);
-        if (!column || !column->column || !isColumnConst(*column->column))
-            return false;
-    }
-
-    return true;
 }
 
 #if USE_EMBEDDED_COMPILER

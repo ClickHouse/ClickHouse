@@ -304,6 +304,12 @@ private:
 
     Model::HeadObjectOutcome headObjectInternal(HeadObjectRequest & request) const;
 
+    /// GCS ignores `If-None-Match` on PUT, and an AWS4-signed request cannot also carry
+    /// `x-goog-if-generation-match` (GCS rejects the mix). So an HMAC create-if-absent is
+    /// signed with GOOG4 instead, with generation 0, which succeeds only when the object does not exist.
+    bool isGCSCreateIfAbsentWithHMAC(const Model::PutObjectRequest & request) const;
+    Model::PutObjectOutcome putObjectWithGOOG4Signature(const Model::PutObjectRequest & request) const;
+
     /// True only if the object at `key` carries `idempotency_id`, i.e. whoever set it wrote the object.
     /// One HeadObject. Logs a failed proof, at warning level if asked.
     bool isObjectWrittenWithIdempotencyId(
@@ -311,6 +317,10 @@ private:
         bool warn_if_unproven) const;
 
     std::optional<S3::URI> getURIForBucket(const std::string & bucket) const;
+
+    /// The URI learned for the bucket of `request`, or else the regional endpoint for its region.
+    template <typename RequestType>
+    std::optional<S3::URI> getURIForRequest(const RequestType & request) const;
 
     bool checkIfWrongRegionDefined(const std::string & bucket, const Aws::S3::S3Error & error, std::string & region) const;
     void insertRegionOverride(const std::string & bucket, const std::string & region) const;
@@ -356,6 +366,8 @@ private:
 class ClientFactory
 {
 public:
+    static constexpr size_t AES256_KEY_BYTES = 32;
+
     ~ClientFactory();
 
     static ClientFactory & instance();

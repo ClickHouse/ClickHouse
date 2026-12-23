@@ -22,6 +22,7 @@ namespace ErrorCodes
 class TableJoin;
 class IJoin;
 using JoinPtr = std::shared_ptr<IJoin>;
+struct ColumnSize;
 
 class ExpressionActions;
 using ExpressionActionsPtr = std::shared_ptr<ExpressionActions>;
@@ -65,8 +66,11 @@ public:
         /// if the action is lazy executed.
         std::optional<size_t> short_circuit_eager_argument = {};
 
-        std::string toString() const;
-        JSONBuilder::ItemPtr toTree() const;
+        /// Lazily executed and used by several consumers: its result is reused within one `ColumnFunction` tree.
+        bool is_shared_lazy_executed = false;
+
+        [[nodiscard]] std::string toString() const;
+        [[nodiscard]] JSONBuilder::ItemPtr toTree() const;
     };
 
     using Actions = std::vector<Action>;
@@ -158,6 +162,11 @@ public:
     /// are skipped — correct for storage column lists but not for subquery
     /// projections where all entries are valid query-level outputs.
     static NameAndTypePair getSmallestColumn(const NamesAndTypesList & columns, bool skip_subcolumns = true);
+
+    /// The column cheapest to read to count rows: the smallest <compressed size, size of value in memory,
+    /// uncompressed size> among the columns in `column_sizes`, otherwise `getSmallestColumn`.
+    static NameAndTypePair getCheapestColumnToRead(
+        const NamesAndTypesList & columns, const std::unordered_map<std::string, ColumnSize> & column_sizes, bool skip_subcolumns = true);
 
     ExpressionActionsPtr clone() const;
 

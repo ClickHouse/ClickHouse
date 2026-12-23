@@ -53,9 +53,7 @@
 #include <absl/base/log_severity.h>
 #include <absl/log/globals.h>
 #include <absl/log/initialize.h>
-#include <absl/log/log_sink_registry.h>
 
-#include <grpc/support/log.h>
 #include <grpc++/security/server_credentials.h>
 #include <grpc++/server.h>
 #include <grpc++/server_builder.h>
@@ -94,6 +92,8 @@ namespace Setting
 
 namespace ServerSetting
 {
+    extern const ServerSettingsUInt64 handshake_timeout_milliseconds;
+    extern const ServerSettingsInt32 max_connections;
     extern const ServerSettingsString default_session_user;
 }
 
@@ -108,74 +108,23 @@ namespace ErrorCodes
     extern const int NO_DATA_TO_INSERT;
     extern const int SUPPORT_IS_DISABLED;
     extern const int BAD_REQUEST_PARAMETER;
+    extern const int TIMEOUT_EXCEEDED;
 }
 
 namespace
 {
-    /// Make grpc to pass logging messages to ClickHouse logging system.
-    class GrpcLogSink : public absl::LogSink
-    {
-    public:
-        void Send(const absl::LogEntry & entry) override
-        {
-            static LoggerRawPtr logger = getRawLogger("grpc");
-
-            const auto msg = std::string(entry.text_message());
-            const auto file = entry.source_filename();
-            int line = entry.source_line();
-
-            switch (entry.log_severity())
-            {
-                case absl::LogSeverity::kInfo:
-                    LOG_INFO(logger, "{} ({}:{})", msg, file, line);
-                    break;
-                case absl::LogSeverity::kWarning:
-                    LOG_WARNING(logger, "{} ({}:{})", msg, file, line);
-                    break;
-                case absl::LogSeverity::kError:
-                    LOG_ERROR(logger, "{} ({}:{})", msg, file, line);
-                    break;
-                case absl::LogSeverity::kFatal:
-                    LOG_ERROR(logger, "FATAL: {} ({}:{})", msg, file, line);
-                    break;
-            }
-        }
-    };
-    GrpcLogSink grpc_log_sink;
-
-    /// See also contrib/grpc/src/core/util/log.cc
-    void initGRPCLogging(const Poco::Util::AbstractConfiguration & config)
+    /// gRPC logging is disabled because its messages sometimes contain memory addresses
+    /// (e.g. `grpc_call_start_batch(call=0x...)`): there is no log sink, and nothing goes to stderr.
+    void initGRPCLogging()
     {
         static std::once_flag once_flag;
-        std::call_once(once_flag, [&config]
+        std::call_once(once_flag, []
         {
-            absl::AddLogSink(&grpc_log_sink);
             absl::SetStderrThreshold(absl::LogSeverityAtLeast::kInfinity);
             absl::InitializeLog();
-
             absl::SetStderrThreshold(absl::LogSeverityAtLeast::kInfinity);
-
-            const bool verbose = config.getBool("grpc.verbose_logs", false);
-            static LoggerRawPtr logger = getRawLogger("grpc");
-
-            if (verbose)
-                grpc_tracer_set_enabled("all", true);
-
-            if (logger->is(Poco::Message::PRIO_DEBUG))
-            {
-                absl::SetMinLogLevel(absl::LogSeverityAtLeast::kInfo);
-                absl::SetVLogLevel("*grpc*/*", 2);
-            }
-            else if (logger->is(Poco::Message::PRIO_INFORMATION))
-            {
-                absl::SetMinLogLevel(absl::LogSeverityAtLeast::kInfo);
-                absl::SetVLogLevel("*grpc*/*", -1);
-            }
-            else
-            {
-                absl::SetMinLogLevel(absl::LogSeverityAtLeast::kWarning);
-                absl::SetVLogLevel("*grpc*/*", -1);
-            }
+            absl::SetMinLogLevel(absl::LogSeverityAtLeast::kInfinity);
+            absl::SetVLogLevel("*grpc*/*", -1);
         });
     }
 
@@ -409,7 +358,12 @@ namespace
             bool ipv6 = uri_encoded_peer.starts_with(ipv6_prefix);
 
             if (!ipv4 && !ipv6)
+            {
+                /// gRPC clears the peer of a call it has cancelled, for example when the call's deadline expired.
+                if (uri_encoded_peer.empty())
+                    throw Exception(ErrorCodes::NETWORK_ERROR, "Cannot get the address of the client: the call was cancelled");
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Expected ipv4 or ipv6 protocol in peer address, got {}", uri_encoded_peer);
+            }
 
             auto prefix = ipv4 ? ipv4_prefix : ipv6_prefix;
             auto family = ipv4 ? Poco::Net::AddressFamily::Family::IPv4 : Poco::Net::AddressFamily::Family::IPv6;
@@ -712,6 +666,21 @@ namespace
             changed.wait(lock, [this, wanted_value]() { return value == wanted_value; });
         }
 
+        /// Like `wait`, but at most `timeout_ms` milliseconds. Returns false on timeout.
+        bool waitForMilliseconds(bool wanted_value, UInt64 timeout_ms) const
+        {
+            Stopwatch watch;
+            std::unique_lock lock{mutex};
+            for (UInt64 elapsed_ms = 0; elapsed_ms < timeout_ms; elapsed_ms = watch.elapsedMilliseconds())
+            {
+                /// Waited in slices of at most an hour, so that a huge timeout cannot overflow `wait_for`.
+                auto slice = std::chrono::milliseconds(std::min<UInt64>(timeout_ms - elapsed_ms, 3600 * 1000));
+                if (changed.wait_for(lock, slice, [this, wanted_value]() { return value == wanted_value; }))
+                    return true;
+            }
+            return value == wanted_value;
+        }
+
     private:
         bool value;
         mutable std::mutex mutex;
@@ -747,6 +716,7 @@ namespace
         void close();
 
         void readQueryInfo();
+        void waitForInitialQueryInfo();
         void throwIfFailedToReadQueryInfo();
         bool isQueryCancelled();
 
@@ -795,6 +765,7 @@ namespace
         GRPCResult result;
 
         bool initial_query_info_read = false;
+        bool authenticated = false;
         bool finalize = false;
         bool responder_finished = false;
         bool cancelled = false;
@@ -851,7 +822,16 @@ namespace
             }
             on_finish_call_callback();
         };
-        call_thread = ThreadFromGlobalPool(runner_function);
+        try
+        {
+            call_thread = ThreadFromGlobalPool(runner_function);
+        }
+        catch (...)
+        {
+            /// Nothing else would finish the call for the client.
+            responder->cancel();
+            throw;
+        }
     }
 
     void Call::run()
@@ -920,6 +900,7 @@ namespace
         }
 
         session->authenticate(user, password, user_address);
+        authenticated = true;
         session->setQuotaClientKey(quota_key);
 
         ClientInfo client_info = session->getClientInfo();
@@ -1605,7 +1586,10 @@ namespace
             if (reading_query_info.get())
             {
                 Stopwatch client_writing_watch;
-                reading_query_info.wait(false);
+                if (!initial_query_info_read)
+                    waitForInitialQueryInfo();
+                else
+                    reading_query_info.wait(false);
                 waited_for_client_writing += client_writing_watch.elapsedNanoseconds();
             }
             throwIfFailedToReadQueryInfo();
@@ -1628,6 +1612,28 @@ namespace
             /// so another call of readQueryInfo() in the future will probably be able to take it.
             start_reading();
         }
+    }
+
+    void Call::waitForInitialQueryInfo()
+    {
+        /// A client that has not authenticated must not hold the call's thread longer than a handshake.
+        const UInt64 timeout_ms = iserver.context()->getServerSettings()[ServerSetting::handshake_timeout_milliseconds];
+        if (timeout_ms == 0)
+        {
+            reading_query_info.wait(false);
+            return;
+        }
+
+        if (reading_query_info.waitForMilliseconds(false, timeout_ms))
+            return;
+
+        /// The pending read completes with `ok = false`. Nothing more is written to the cancelled call.
+        responder->cancel();
+        reading_query_info.wait(false);
+        responder_finished = true;
+        throw Exception(ErrorCodes::TIMEOUT_EXCEEDED,
+            "Handshake timeout exceeded ({} milliseconds): the initial QueryInfo was not received, see the `handshake_timeout_milliseconds` server setting",
+            timeout_ms);
     }
 
     void Call::throwIfFailedToReadQueryInfo()
@@ -1876,6 +1882,13 @@ namespace
         if (send_final_message)
         {
             /// Wait until the result is actually sent.
+            /// A client that has not authenticated must not hold the call's thread by not taking its error.
+            const UInt64 timeout_ms = authenticated ? 0 : iserver.context()->getServerSettings()[ServerSetting::handshake_timeout_milliseconds];
+            if (timeout_ms && !sending_result.waitForMilliseconds(false, timeout_ms))
+            {
+                /// The pending write completes with `ok = false`.
+                responder->cancel();
+            }
             sending_result.wait(false);
             waited_for_client_reading += client_reading_final_watch.elapsedNanoseconds();
             throwIfFailedToSendResult();
@@ -1905,7 +1918,12 @@ namespace
 class GRPCServer::Runner
 {
 public:
-    explicit Runner(GRPCServer & owner_) : owner(owner_), log(owner.log) {}
+    explicit Runner(GRPCServer & owner_)
+        : owner(owner_)
+        , log(owner.log)
+        , max_calls(static_cast<size_t>(std::max<Int32>(owner.iserver.context()->getServerSettings()[ServerSetting::max_connections], 1)))
+    {
+    }
 
     ~Runner()
     {
@@ -1963,6 +1981,8 @@ public:
         return current_calls.size();
     }
 
+    size_t getNumRefusedCalls() const { return num_refused_calls; }
+
 private:
     void startReceivingNewCalls()
     {
@@ -1993,10 +2013,30 @@ private:
         {
             /// Connection established and the responder has been started.
             /// So we pass this responder to a Call and make another responder for next connection.
+            /// Each call holds a thread of the global pool, also before the client authenticates.
+            if (current_calls.size() >= max_calls)
+            {
+                ++num_refused_calls;
+                responder->cancel();
+                LOG_WARNING(log, "Refusing call {}: {} calls are running, which is the `max_connections` limit",
+                    getCallName(call_type), current_calls.size());
+                return;
+            }
+
             auto new_call = std::make_unique<Call>(call_type, std::move(responder), owner.iserver, owner.log);
             auto * new_call_ptr = new_call.get();
             current_calls[new_call_ptr] = std::move(new_call);
-            new_call_ptr->start([this, new_call_ptr]() { onFinishCall(new_call_ptr); });
+            try
+            {
+                new_call_ptr->start([this, new_call_ptr]() { onFinishCall(new_call_ptr); });
+            }
+            catch (...)
+            {
+                /// An exception here would stop the queue thread, and with it every other call.
+                tryLogCurrentException(log, "Cannot start a call");
+                ++num_refused_calls;
+                current_calls.erase(new_call_ptr);
+            }
         }
     }
 
@@ -2059,6 +2099,8 @@ private:
     std::map<Call *, std::unique_ptr<Call>> current_calls;
     std::vector<std::unique_ptr<Call>> finished_calls;
     bool should_stop = false;
+    const size_t max_calls;
+    std::atomic<size_t> num_refused_calls = 0;
     mutable std::mutex mutex;
 };
 
@@ -2077,7 +2119,7 @@ GRPCServer::~GRPCServer()
 
 void GRPCServer::start()
 {
-    initGRPCLogging(iserver.config());
+    initGRPCLogging();
     grpc::ServerBuilder builder;
     builder.AddListeningPort(address_to_listen.toString(), makeCredentials(iserver.config()));
     builder.RegisterService(&grpc_service);
@@ -2107,6 +2149,11 @@ void GRPCServer::stop()
 size_t GRPCServer::currentConnections() const
 {
     return runner->getNumCurrentCalls();
+}
+
+size_t GRPCServer::refusedConnections() const
+{
+    return runner->getNumRefusedCalls();
 }
 
 }

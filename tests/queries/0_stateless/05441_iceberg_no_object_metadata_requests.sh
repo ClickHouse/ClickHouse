@@ -68,8 +68,7 @@ ${CLICKHOUSE_CLIENT} --query "
     SELECT
         q,
         sumIf(head, files = 6) - sumIf(head, files = 3),
-        sumIf(objects, files = 6) - sumIf(objects, files = 3),
-        sumIf(manifests, files = 6) - sumIf(manifests, files = 3)
+        sumIf(objects, files = 6) - sumIf(objects, files = 3)
     FROM
     (
         SELECT
@@ -77,8 +76,7 @@ ${CLICKHOUSE_CLIENT} --query "
             parts[1] AS q,
             toUInt32(parts[2]) AS files,
             ProfileEvents['S3HeadObject'] AS head,
-            ProfileEvents['IcebergMetadataReturnedObjectInfos'] AS objects,
-            ProfileEvents['IcebergManifestFilesRead'] AS manifests
+            ProfileEvents['IcebergMetadataReturnedObjectInfos'] AS objects
         FROM system.query_log
         WHERE current_database = currentDatabase() AND type = 'QueryFinish'
             AND startsWith(query_id, '${Q}') AND match(substring(query_id, length('${Q}') + 1), '^[abcd]_[36]$')

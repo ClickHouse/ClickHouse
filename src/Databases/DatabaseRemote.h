@@ -137,6 +137,9 @@ protected:
     };
     virtual ProxyClusters getProxyClusters() const { return {cluster, remote_only_cluster}; }
 
+    /// The `Cluster` engine has no user of its own, so it keeps the real user.
+    virtual bool hasOwnCredentials() const { return true; }
+
     /// Build a `Distributed` storage that forwards to `remote_database.table_name` on the remote
     /// server, inferring the column structure from it. Returns `nullptr` if the table genuinely
     /// does not exist. When `throw_on_error` is set, a transport/authentication failure is
