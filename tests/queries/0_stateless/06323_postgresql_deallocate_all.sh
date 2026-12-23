@@ -132,6 +132,13 @@ for command in ("DEALLOCATE ALL", "DEALLOCATE PREPARE ALL", "DISCARD ALL", "DEAL
     print(command, "->", sync())
     print("EXECUTE s ->", simple("EXECUTE s"))
 
+# A command registered by `Parse` and run by the SQL `EXECUTE`. The last one keeps `s`.
+for i, command in enumerate(("DEALLOCATE ALL", "DEALLOCATE PREPARE ALL", "DISCARD ALL", "DEALLOCATE s", "DEALLOCATE PREPARE s", "DISCARD PLANS")):
+    simple("PREPARE s AS SELECT 1")
+    parse(f"cleanup{i}", command)
+    sync()
+    print(f"{command} by EXECUTE ->", simple(f"EXECUTE cleanup{i}"), "|", simple("EXECUTE s"))
+
 parse("", "DEALLOCATE missing")
 execute("")
 print("DEALLOCATE missing ->", sync())

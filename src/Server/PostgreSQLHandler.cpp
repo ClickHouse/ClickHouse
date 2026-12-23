@@ -2478,6 +2478,10 @@ bool PostgreSQLHandler::processExecute(const String & query, ContextMutablePtr q
 
     auto result_query = prepared_statements_manager.getStatement(prepare->as<ASTExecute>());
 
+    /// `Parse` also accepts the session commands, which are not ClickHouse SQL.
+    if (processSessionCommand(result_query))
+        return true;
+
     /// Refresh the emulated catalog against the resolved statement, not the outer `EXECUTE s` text:
     /// the prepared SQL is what may actually read `pg_*` catalog objects.
     prepareSystemTables(query_context, result_query);
