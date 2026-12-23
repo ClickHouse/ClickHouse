@@ -4,7 +4,7 @@ ACCESS_DENIED
 -- on cluster
 ACCESS_DENIED
 -- copy
-ACCESS_DENIED
+SUPPORT_IS_DISABLED
 -- file
 ACCESS_DENIED TABLE ENGINE ON File
 -- READ ON FILE
@@ -16,8 +16,8 @@ ACCESS_DENIED
 -- on cluster
 OK
 -- copy
-OK
+SUPPORT_IS_DISABLED
 -- content
 canary
 -- tables created
-2
+1

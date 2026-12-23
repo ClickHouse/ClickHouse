@@ -3,7 +3,7 @@
 
 -- A scalar subquery with a JOIN in a TTL expression, in the arguments of a table function
 -- and in the arguments of `cluster` in a view is executed when the table is created, and again when the table is
--- loaded, here by re-attaching the database. The tables are named with their database, because a TTL expression
+-- loaded, here by re-attaching its database. The tables are named with their database, because a TTL expression
 -- is not analysed in the current database of the statement.
 
 -- Keep this file's DDL out of the AST fuzzer: a replayed TTL or CHECK subquery that reads a table function
@@ -42,10 +42,6 @@ CREATE TABLE {CLICKHOUSE_DATABASE_1:Identifier}.t_check_nested
 )
 ENGINE = MergeTree ORDER BY tuple(); -- { serverError BAD_ARGUMENTS }
 
--- The arguments of a table function are evaluated with the global context.
-CREATE TABLE {CLICKHOUSE_DATABASE_1:Identifier}.t_numbers AS numbers(assumeNotNull(
-    (SELECT count() FROM {CLICKHOUSE_DATABASE_1:Identifier}.t_probe AS p, {CLICKHOUSE_DATABASE_1:Identifier}.t_build AS b WHERE p.k = b.k)));
-
 -- The dependencies of a view are found by evaluating the arguments of `cluster` with the global context.
 USE {CLICKHOUSE_DATABASE_1:Identifier};
 CREATE TABLE t_dep (k UInt64) ENGINE = MergeTree ORDER BY k;
@@ -73,12 +69,24 @@ SETTINGS alter_sync = 2;
 SELECT 't_ttl_rdb', count() FROM {CLICKHOUSE_DATABASE_2:Identifier}.t_ttl_rdb;
 DROP DATABASE {CLICKHOUSE_DATABASE_2:Identifier};
 
+-- The arguments of a table function are evaluated with the global context when the table is loaded.
+-- A new `CREATE TABLE ... AS numbers(...)` is not supported: the table is defined by a full `ATTACH`,
+-- which needs no `UUID` in an `Ordinary` database.
+SET allow_deprecated_database_ordinary = 1;
+CREATE DATABASE {CLICKHOUSE_DATABASE_2:Identifier} ENGINE = Ordinary;
+-- A full `ATTACH` logs that it is not recommended.
+SET send_logs_level = 'fatal';
+ATTACH TABLE {CLICKHOUSE_DATABASE_2:Identifier}.t_numbers (number UInt64) AS numbers(assumeNotNull(
+    (SELECT count() FROM {CLICKHOUSE_DATABASE_1:Identifier}.t_probe AS p, {CLICKHOUSE_DATABASE_1:Identifier}.t_build AS b WHERE p.k = b.k)));
+
+DETACH DATABASE {CLICKHOUSE_DATABASE_2:Identifier};
 DETACH DATABASE {CLICKHOUSE_DATABASE_1:Identifier};
 ATTACH DATABASE {CLICKHOUSE_DATABASE_1:Identifier};
+ATTACH DATABASE {CLICKHOUSE_DATABASE_2:Identifier};
 
 SELECT 't_ttl_where', count() FROM {CLICKHOUSE_DATABASE_1:Identifier}.t_ttl_where;
 SELECT 't_ttl_replicated', count() FROM {CLICKHOUSE_DATABASE_1:Identifier}.t_ttl_replicated;
-SELECT 't_numbers', count() FROM {CLICKHOUSE_DATABASE_1:Identifier}.t_numbers;
+SELECT 't_numbers', count() FROM {CLICKHOUSE_DATABASE_2:Identifier}.t_numbers;
 
 -- When the table was created, the subquery of the TTL built a join runtime filter and the index analysis of its read used it.
 SYSTEM FLUSH LOGS query_log;
@@ -87,4 +95,5 @@ FROM system.query_log
 WHERE current_database = currentDatabase() AND event_date >= yesterday() AND type = 'QueryFinish'
     AND query_kind = 'Create' AND query LIKE '%t_ttl_where%';
 
+DROP DATABASE {CLICKHOUSE_DATABASE_2:Identifier};
 DROP DATABASE {CLICKHOUSE_DATABASE_1:Identifier};

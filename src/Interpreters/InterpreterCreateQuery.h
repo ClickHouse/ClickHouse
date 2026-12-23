@@ -21,8 +21,10 @@ class ASTColumnDeclaration;
 class ASTExpressionList;
 class ASTStorage;
 class IDatabase;
+class ITableFunction;
 class DDLGuard;
 using DatabasePtr = std::shared_ptr<IDatabase>;
+using TableFunctionPtr = std::shared_ptr<ITableFunction>;
 using DDLGuardPtr = std::unique_ptr<DDLGuard>;
 
 
@@ -118,8 +120,10 @@ public:
     /// The grants on the FILE source for the files in `user_files` that a dictionary's source reads and its layout writes.
     static AccessRightsElements getFileAccessOfDictionary(const ASTCreateQuery & create, bool source_replaced_to_null = false);
 
+    /// `is_restore_with_known_structure`: see `ITableFunction::checkCanBeUsedToCreateTable`.
     static std::optional<AccessRightsElement> getRequiredAccessOfTableFunction(
-        const ASTPtr & table_function_ast, const ContextPtr & query_context, bool is_replayed_definition);
+        const ASTPtr & table_function_ast, const ContextPtr & query_context, bool is_replayed_definition,
+        bool is_restore_with_known_structure);
 
     /// Copying the masked parts of a definition (credentials, keys) gives the copy what they reach, so it requires `SELECT`
     /// on the source and no row policy hiding rows of it or of the tables a read of it goes through.
@@ -146,6 +150,10 @@ public:
     /// `convert_to_replicated` flag `DatabaseOrdinary` acts upon while loading the table.
     static void clearTransactionMetadata(const String & table_data_path, ContextPtr local_context);
 
+    /// For a stored `CREATE TABLE ... AS f(...)`: a copy with the table engine of `f` in place of the call, or nullptr if the
+    /// definition has to stay as written. It checks no access: the definition was accepted when the table was created.
+    static ASTPtr tryRewriteStoredTableFunctionDefinition(const ASTCreateQuery & stored, const ContextPtr & local_context);
+
 private:
     struct TableProperties
     {
@@ -154,6 +162,7 @@ private:
         ConstraintsDescription constraints;
         ProjectionsDescription projections;
         bool columns_inferred_from_select_query = false;
+        bool columns_inferred_from_table_function = false;
         bool columns_copied_from_as_table = false;
     };
 
@@ -173,7 +182,15 @@ private:
     void checkAccessForTablesOfMaterializedView(const ASTCreateQuery & create) const;
     void validateMaterializedViewColumnsAndEngine(const ASTCreateQuery & create, const TableProperties & properties);
     void setEngine(ASTCreateQuery & create) const;
+    [[nodiscard]] bool isNewTableFromTableFunction(const ASTCreateQuery & create, LoadingStrictnessLevel mode) const;
     void rewriteTableFunctionToTableEngine(ASTCreateQuery & create, TableProperties & properties, LoadingStrictnessLevel mode) const;
+    /// Replaces `AS f(...)` in `create` with the table engine of `table_function`. Returns false if it has none for this call.
+    /// `columns_to_clean`, if not null, are the columns of `create`: they lose what the engine refuses and are written back.
+    static bool setTableEngineOfTableFunction(
+        ASTCreateQuery & create, const TableFunctionPtr & table_function, bool columns_inferred_from_this_call,
+        ColumnsDescription * columns_to_clean);
+    /// For a function without a table engine: `view(SELECT ...)` becomes `CREATE VIEW`, any other one is refused.
+    void rewriteTableFunctionWithoutTableEngine(ASTCreateQuery & create) const;
     [[nodiscard]] AccessRightsElements getRequiredAccess() const;
 
     /// The part of `getRequiredAccess` for engine settings (`getExportAccess`, `getCreateAccess`), checked again once

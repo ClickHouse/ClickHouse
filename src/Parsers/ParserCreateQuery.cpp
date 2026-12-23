@@ -2217,7 +2217,17 @@ CREATE TABLE [IF NOT EXISTS] [db.]table_name AS table_function()
 
 Creates a table with the same result as that of the [table function](/reference/functions/table-functions/index) specified. The created table will also work in the same way as the corresponding table function that was specified.
 
-Since version 27.1, a table created `AS merge(...)` is stored as a table of the `Merge` engine. `SHOW CREATE TABLE` shows the `ENGINE` form. The server setting `create_table_as_table_function_with_engine` keeps the old behavior.
+Since version 27.1, a table created `AS merge(...)`, `AS null(...)`, `AS generateRandom(...)` or `AS dictionary(...)` is stored as a table of the engine of the table function: `Merge`, `Null`, `GenerateRandom` or `Dictionary`. `SHOW CREATE TABLE` shows the `ENGINE` form. For `null`, `generateRandom` and `dictionary`, a query with a column list, and a copy `AS` such a table, is stored as written.
+
+Since version 27.1, a table created `AS url(...)`, `AS s3(...)`, `AS gcs(...)`, `AS cosn(...)`, `AS oss(...)`, `AS azureBlobStorage(...)`, `AS hdfs(...)` or `AS sftp(...)` is also stored as a table of the engine: `URL`, `S3`, `GCS`, `COSN`, `OSS`, `AzureBlobStorage`, `HDFS` or `SFTP`. The engine takes the same arguments without `structure`. For these, a query with a column list, a call with `SETTINGS`, a relative URL (`url_base`, `s3_base`), and a `url` that has a `*` in its path or a `Range` header, or names another backend (`s3://`, `file://`, ...) is stored as written.
+
+Since version 27.1, a table created `AS remote(...)` or `AS remoteSecure(...)` is also stored as an engine table: `Remote` or `RemoteSecure`, with the same arguments and the `SETTINGS` of the call as the `SETTINGS` clause. An `INSERT` into it is asynchronous by default, as for a `Distributed` table (see `distributed_foreground_insert`). A query with a column list, and a call whose target holds `view(SELECT ...)` or a nested `SETTINGS`, is stored as written.
+
+Since version 27.1, `CREATE TABLE ... AS view(SELECT ...)` creates a view, stored as `CREATE VIEW ... DEFINER = <creator> SQL SECURITY DEFINER AS SELECT ...`. A table function that has no table engine is refused: `numbers`, `numbers_mt`, `zeros`, `zeros_mt`, `primes`, `generate_series`, `generateSeries`, `values`, `format`, `input`, `filesystem`, `timeSeriesSelector`, `prometheusQuery`, `prometheusQueryRange` and `traceView`. Use `CREATE VIEW ... AS SELECT * FROM f(...)` for them. A copy `CREATE TABLE c AS t` of a table defined by `view` or by one of these functions is refused too. Tables created before keep loading.
+
+The server setting `create_table_as_table_function_with_engine = false` keeps the old behavior.
+
+Tables created before are rewritten at startup if the server setting `migrate_tables_as_table_function_to_engine` is on (available since version 27.1).
 
 ### Create a table with a SELECT query {#from-select-query}
 

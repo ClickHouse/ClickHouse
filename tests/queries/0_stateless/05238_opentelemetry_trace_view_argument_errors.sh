@@ -31,7 +31,11 @@ ${CLICKHOUSE_CLIENT} -q "select span from traceView('$trace_id', 40, 'no_such_cl
 echo "=== a malformed trace id is reported by the function ==="
 ${CLICKHOUSE_CLIENT} -q "select span from traceView('not-a-uuid')" 2>&1 | grep -m1 -o "cannot parse 'not-a-uuid' as a trace_id UUID"
 
-echo "=== the structure is static: CREATE TABLE AS traceView ==="
-${CLICKHOUSE_CLIENT} -q "create table trace_view_copy as traceView('$trace_id')"
+echo "=== the structure is static: ATTACH TABLE AS traceView ==="
+# A new `CREATE TABLE ... AS traceView(...)` is not supported. The table is defined by a full `ATTACH` with the
+# columns of the function, which needs a `UUID` in an `Atomic` database.
+uuid=$(${CLICKHOUSE_CLIENT} -q "select generateUUIDv4()")
+# `send_logs_level=fatal` suppresses the "full table definition is not recommended" warning of a full `ATTACH`.
+${CLICKHOUSE_CLIENT} --send_logs_level fatal -q "attach table trace_view_copy uuid '$uuid' (span String, kind String, host String, status String, status_message String, start_offset_us UInt64, duration_us UInt64, duration String, self_pct Float64, timeline String, attribute Map(String, String)) as traceView('$trace_id')"
 ${CLICKHOUSE_CLIENT} -q "select count(), countIf(span like '%child%') from trace_view_copy format TSV"
 ${CLICKHOUSE_CLIENT} -q "drop table trace_view_copy"

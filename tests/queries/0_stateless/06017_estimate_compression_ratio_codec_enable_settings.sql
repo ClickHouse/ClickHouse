@@ -1,3 +1,5 @@
+-- Tags: no-replicated-database
+
 -- estimateCompressionRatio must reject a codec whose enable setting is disabled, like a column definition does.
 
 SET enable_wallaby_codec = 0, enable_zxc_codec = 0;
@@ -80,14 +82,20 @@ SET enable_wallaby_codec = 0;
 ALTER TABLE estimate_wallaby_alter ADD COLUMN y UInt8;
 DROP TABLE estimate_wallaby_alter;
 
--- A schema-inferred values table is reattached.
-DROP TABLE IF EXISTS estimate_wallaby_values;
+-- A stored values table with an estimator in its arguments is reattached.
+-- A new `CREATE TABLE ... AS values(...)` is not supported: the values tables of this test are defined by a full `ATTACH`,
+-- which needs no `UUID` in an `Ordinary` database.
+SET allow_deprecated_database_ordinary = 1;
+DROP DATABASE IF EXISTS {CLICKHOUSE_DATABASE_1:Identifier};
+CREATE DATABASE {CLICKHOUSE_DATABASE_1:Identifier} ENGINE = Ordinary;
 SET enable_wallaby_codec = 1;
-CREATE TABLE estimate_wallaby_values AS values(initializeAggregation('estimateCompressionRatioState(\'Wallaby\')', toFloat64(1)));
+-- A full `ATTACH` logs that it is not recommended.
+SET send_logs_level = 'fatal';
+ATTACH TABLE {CLICKHOUSE_DATABASE_1:Identifier}.estimate_wallaby_values (c1 AggregateFunction(estimateCompressionRatio('Wallaby'), Float64)) AS values(initializeAggregation('estimateCompressionRatioState(\'Wallaby\')', toFloat64(1)));
 SET enable_wallaby_codec = 0;
-DETACH TABLE estimate_wallaby_values;
-ATTACH TABLE estimate_wallaby_values;
-DROP TABLE estimate_wallaby_values;
+DETACH TABLE {CLICKHOUSE_DATABASE_1:Identifier}.estimate_wallaby_values;
+ATTACH TABLE {CLICKHOUSE_DATABASE_1:Identifier}.estimate_wallaby_values;
+DROP TABLE {CLICKHOUSE_DATABASE_1:Identifier}.estimate_wallaby_values;
 
 -- Merging stored states does not run the codec.
 DROP TABLE IF EXISTS estimate_wallaby_merge;
@@ -217,18 +225,17 @@ DROP TABLE estimate_wallaby_projection_source;
 
 -- A stored definition is analyzed with the settings of the query as they are, a function in it reads their actual values.
 DROP TABLE IF EXISTS estimate_wallaby_get_setting_ttl;
-DROP TABLE IF EXISTS estimate_wallaby_get_setting_values;
 SET enable_wallaby_codec = 0;
 CREATE TABLE estimate_wallaby_get_setting_ttl (d Date) ENGINE = MergeTree ORDER BY tuple() TTL d DELETE WHERE getSetting('enable_wallaby_codec');
 INSERT INTO estimate_wallaby_get_setting_ttl VALUES ('2020-01-01');
 OPTIMIZE TABLE estimate_wallaby_get_setting_ttl FINAL;
 SELECT count() FROM estimate_wallaby_get_setting_ttl;
-CREATE TABLE estimate_wallaby_get_setting_values AS values(CAST(256, if(getSetting('enable_wallaby_codec'), 'UInt8', 'UInt64')));
-DETACH TABLE estimate_wallaby_get_setting_values;
-ATTACH TABLE estimate_wallaby_get_setting_values;
-SELECT * FROM estimate_wallaby_get_setting_values;
+ATTACH TABLE {CLICKHOUSE_DATABASE_1:Identifier}.estimate_wallaby_get_setting_values (c1 UInt64) AS values(CAST(256, if(getSetting('enable_wallaby_codec'), 'UInt8', 'UInt64')));
+DETACH TABLE {CLICKHOUSE_DATABASE_1:Identifier}.estimate_wallaby_get_setting_values;
+ATTACH TABLE {CLICKHOUSE_DATABASE_1:Identifier}.estimate_wallaby_get_setting_values;
+SELECT * FROM {CLICKHOUSE_DATABASE_1:Identifier}.estimate_wallaby_get_setting_values;
 DROP TABLE estimate_wallaby_get_setting_ttl;
-DROP TABLE estimate_wallaby_get_setting_values;
+DROP TABLE {CLICKHOUSE_DATABASE_1:Identifier}.estimate_wallaby_get_setting_values;
 
 -- A column TTL is checked when it is defined, and not on an unrelated `ALTER`.
 DROP TABLE IF EXISTS estimate_wallaby_column_ttl;
@@ -246,11 +253,11 @@ ATTACH TABLE estimate_wallaby_column_ttl;
 DROP TABLE estimate_wallaby_column_ttl;
 
 -- A stored explicit-schema values table with an estimator in a default is reattached.
-DROP TABLE IF EXISTS estimate_wallaby_values_default;
 SET enable_wallaby_codec = 1;
-CREATE TABLE estimate_wallaby_values_default AS values($$x Float64 DEFAULT arrayReduce('estimateCompressionRatio(\'Wallaby\')', [1.])$$, 1.);
+ATTACH TABLE {CLICKHOUSE_DATABASE_1:Identifier}.estimate_wallaby_values_default (x Float64 DEFAULT arrayReduce('estimateCompressionRatio(\'Wallaby\')', [1.])) AS values($$x Float64 DEFAULT arrayReduce('estimateCompressionRatio(\'Wallaby\')', [1.])$$, 1.);
 SET enable_wallaby_codec = 0;
-DETACH TABLE estimate_wallaby_values_default;
-ATTACH TABLE estimate_wallaby_values_default;
-SELECT * FROM estimate_wallaby_values_default;
-DROP TABLE estimate_wallaby_values_default;
+DETACH TABLE {CLICKHOUSE_DATABASE_1:Identifier}.estimate_wallaby_values_default;
+ATTACH TABLE {CLICKHOUSE_DATABASE_1:Identifier}.estimate_wallaby_values_default;
+SELECT * FROM {CLICKHOUSE_DATABASE_1:Identifier}.estimate_wallaby_values_default;
+DROP TABLE {CLICKHOUSE_DATABASE_1:Identifier}.estimate_wallaby_values_default;
+DROP DATABASE {CLICKHOUSE_DATABASE_1:Identifier};

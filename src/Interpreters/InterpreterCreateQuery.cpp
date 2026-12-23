@@ -133,6 +133,7 @@
 #include <Interpreters/ApplyWithSubqueryVisitor.h>
 
 #include <TableFunctions/TableFunctionFactory.h>
+#include <TableFunctions/TableFunctionView.h>
 #include <Common/NamedCollections/NamedCollectionsFactory.h>
 
 #include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
@@ -1214,13 +1215,22 @@ void throwIfNestedTableFunctionDependsOnCurrentUserGrants(const ASTPtr & ast, co
 /// resolution has side effects of its own (`remote(...)` connects to the shards, an `ELSE` arm of
 /// `viewIfPermitted` is analyzed), which would otherwise turn a deterministic `BAD_ARGUMENTS` into
 /// a connection error, or happen at all for a definition that is refused anyway.
-void throwIfTableFunctionCannotBeUsedToCreateTable(const ASTPtr & table_function_ast, const ITableFunction & table_function, const ContextPtr & context)
+void throwIfTableFunctionCannotBeUsedToCreateTable(
+    const ASTPtr & table_function_ast, const ITableFunction & table_function, const ContextPtr & context, bool is_restore_with_known_structure)
 {
     if (!table_function.canBeUsedToCreateTable())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Table function '{}' cannot be used to create a table", table_function.getName());
-    table_function.checkCanBeUsedToCreateTable(context);
 
+    /// The nested functions are vetoed before the check of the function itself, which may analyze them (`remote` does).
     throwIfNestedTableFunctionDependsOnCurrentUserGrants(table_function_ast, context);
+
+    table_function.checkCanBeUsedToCreateTable(context, is_restore_with_known_structure);
+}
+
+/// Whether the table is restored from a backup that has its columns, see `ITableFunction::checkCanBeUsedToCreateTable`.
+bool isRestoreWithKnownStructure(const ASTCreateQuery & create, bool is_restore_from_backup)
+{
+    return is_restore_from_backup && create.columns_list && create.columns_list->columns && !create.columns_list->columns->children.empty();
 }
 
 /// Like its column types, the table function structure and the index expressions of an attached table may keep a state version 0.
@@ -1319,7 +1329,7 @@ AccessRightsElements InterpreterCreateQuery::getFileAccessOfDictionary(const AST
 /// Engines without a source, such as `Merge`, are not affected by source grants, so they keep their behavior.
 /// A function with a source but no engine, such as `filesystem`, needs unfiltered `READ` and `WRITE` on its source instead.
 std::optional<AccessRightsElement> InterpreterCreateQuery::getRequiredAccessOfTableFunction(
-    const ASTPtr & table_function_ast, const ContextPtr & query_context, bool is_replayed_definition)
+    const ASTPtr & table_function_ast, const ContextPtr & query_context, bool is_replayed_definition, bool is_restore_with_known_structure)
 {
     /// The arguments are parsed, because `url` takes the engine of the scheme, e.g. `S3` for `url('s3://...')`. A copy is
     /// parsed, because parsing may change the arguments, e.g. `mysql` takes out its `SETTINGS`, which the structure
@@ -1328,7 +1338,7 @@ std::optional<AccessRightsElement> InterpreterCreateQuery::getRequiredAccessOfTa
     /// A stored definition is evaluated as it is built; a fresh one as the query, which checks it.
     const auto table_function = TableFunctionFactory::instance().get(parsed_ast, query_context, is_replayed_definition, /* creates_table = */ is_replayed_definition);
     /// A definition that cannot be a table is refused the same way whatever the grants of the user.
-    throwIfTableFunctionCannotBeUsedToCreateTable(parsed_ast, *table_function, query_context);
+    throwIfTableFunctionCannotBeUsedToCreateTable(parsed_ast, *table_function, query_context, is_restore_with_known_structure);
     String engine_name = table_function->getEngineNameForAccessCheck();
     const auto & storages = StorageFactory::instance().getAllStorages();
     if (auto it = storages.find(engine_name); it != storages.end())
@@ -1344,6 +1354,11 @@ std::optional<AccessRightsElement> InterpreterCreateQuery::getRequiredAccessOfTa
 
 namespace
 {
+
+bool hasNoTableEngine(const ITableFunction & table_function)
+{
+    return table_function.canBeUsedToCreateTable() && table_function.getEngineNameForAccessCheck().empty();
+}
 
 /// An `Alias` reports the metadata of its target, so copying the masked parts of that metadata requires
 /// on the target the same privilege that `checkAccessToCopyMaskedDefinition` requires on the `Alias`.
@@ -1479,6 +1494,22 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
     /// Set the table engine if it was not specified explicitly.
     setEngine(create);
 
+    /// For a copy `CREATE TABLE c AS t`, `setEngine` copied the call that defines `t`.
+    if (!create.as_table.empty() && isNewTableFromTableFunction(create, mode))
+    {
+        const auto & name = create.as_table_function->as<ASTFunction &>().name;
+        if (const auto table_function = TableFunctionFactory::instance().tryGet(name, getContext()))
+        {
+            const bool is_view = table_function->getName() == TableFunctionView::name;
+            if (is_view || hasNoTableEngine(*table_function))
+                throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+                    "The copied definition `AS {}(...)` has no table engine, so a table defined by it cannot be copied. "
+                    "Use `CREATE VIEW ... AS SELECT {}`, or set the server setting "
+                    "`create_table_as_table_function_with_engine` to 0",
+                    name, is_view ? String("...") : fmt::format("* FROM {}(...)", name));
+        }
+    }
+
     /// The inner tables of a view are bound by name, but `RESTORE` rebuilds them from the view's definition,
     /// so a user-supplied one would store inner definitions that nothing validated. After `setEngine`, which
     /// marks a `TimeSeries` table inherited by `AS`.
@@ -1504,7 +1535,8 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
         if (auto access = getRequiredAccessOfTableFunction(
                 create.as_table_function->ptr(),
                 getAttachContext(create, getContext()),
-                isReplayedTableDefinition(mode, create, getContext())))
+                isReplayedTableDefinition(mode, create, getContext()),
+                isRestoreWithKnownStructure(create, is_restore_from_backup)))
             getContext()->checkAccess(*access);
 
     /// If this is a TimeSeries table then we need to normalize list of columns (add missing columns and reorder), and also set inner table engines.
@@ -1879,7 +1911,9 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
         auto table_function_ast = create.as_table_function->ptr();
         auto table_function = TableFunctionFactory::instance().get(
             table_function_ast, getContext(), isReplayedTableDefinition(mode, create, getContext()), /* creates_table = */ true);
-        throwIfTableFunctionCannotBeUsedToCreateTable(table_function_ast, *table_function, getContext());
+        /// The structure is taken from the function, so what the function reads is needed.
+        throwIfTableFunctionCannotBeUsedToCreateTable(
+            table_function_ast, *table_function, getContext(), /* is_restore_with_known_structure = */ false);
 
         /// Classify the table function before inferring the structure from it: the inference opens and
         /// reads the source, which would turn a deterministic rejection into a file or access error.
@@ -1890,6 +1924,7 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
             throwUnreplicatedTableDataNotAllowed();
 
         properties.columns = table_function->getActualTableStructureWithAccess(getContext(), /*is_insert_query*/ true);
+        properties.columns_inferred_from_table_function = true;
     }
     else if (create.is_dictionary)
     {
@@ -2659,37 +2694,138 @@ void InterpreterCreateQuery::setEngine(ASTCreateQuery & create) const
     }
 }
 
-void InterpreterCreateQuery::rewriteTableFunctionToTableEngine(ASTCreateQuery & create, TableProperties & properties, LoadingStrictnessLevel mode) const
+bool InterpreterCreateQuery::isNewTableFromTableFunction(const ASTCreateQuery & create, LoadingStrictnessLevel mode) const
 {
     /// Only the server that receives a new definition rewrites it; `ON CLUSTER` hosts and replays store it as given.
-    if (!create.as_table_function || create.storage || mode != LoadingStrictnessLevel::CREATE
-        || isReplayedTableDefinition(mode, create, getContext()) || internal || getContext()->isDDLOrOnClusterInternal()
-        || create.isTemporary() || create.is_clone_as
-        || !getContext()->getServerSettings()[ServerSetting::create_table_as_table_function_with_engine])
+    return create.as_table_function && !create.storage && mode == LoadingStrictnessLevel::CREATE
+        && !isReplayedTableDefinition(mode, create, getContext()) && !internal && !getContext()->isDDLOrOnClusterInternal()
+        && !create.isTemporary() && !create.is_clone_as
+        && getContext()->getServerSettings()[ServerSetting::create_table_as_table_function_with_engine];
+}
+
+bool InterpreterCreateQuery::setTableEngineOfTableFunction(
+    ASTCreateQuery & create, const TableFunctionPtr & table_function, bool columns_inferred_from_this_call,
+    ColumnsDescription * columns_to_clean)
+{
+    ASTPtr storage = table_function->getTableEngineDefinition(columns_inferred_from_this_call);
+    if (!storage)
+        return false;
+
+    /// The engine refuses a column `TTL` and subcolumn codecs; a copy `AS` a table or a structure argument may have them.
+    if (columns_to_clean)
+    {
+        columns_to_clean->clearColumnTTLs();
+        columns_to_clean->clearSubcolumnCodecs();
+        create.columns_list->setOrReplace(create.columns_list->columns, formatColumns(*columns_to_clean));
+        create.columns_list->setOrReplace(create.columns_list->codec_declarations, formatCodecDeclarations(*columns_to_clean));
+    }
+
+    create.reset(create.as_table_function);
+    create.set(create.storage, storage);
+    create.is_create_empty = false;
+    return true;
+}
+
+void InterpreterCreateQuery::rewriteTableFunctionToTableEngine(ASTCreateQuery & create, TableProperties & properties, LoadingStrictnessLevel mode) const
+{
+    if (!isNewTableFromTableFunction(create, mode))
         return;
 
     /// A copy is parsed, because parsing may change the arguments.
     auto table_function = TableFunctionFactory::instance().get(
         create.as_table_function->clone(), getContext(), /*is_replayed_definition=*/ false, /*creates_table=*/ true);
 
-    ASTPtr storage = table_function->getTableEngineDefinition();
-    if (!storage)
+    const bool clean_columns = properties.columns_copied_from_as_table || properties.columns_inferred_from_table_function;
+    if (!setTableEngineOfTableFunction(
+            create, table_function, properties.columns_inferred_from_table_function, clean_columns ? &properties.columns : nullptr))
         return;
 
-    /// The engine refuses a column `TTL` and subcolumn codecs, which columns copied `AS` another table may have.
-    if (properties.columns_copied_from_as_table)
+    getContext()->checkAccess(AccessType::TABLE_ENGINE, create.storage->engine->name);
+}
+
+ASTPtr InterpreterCreateQuery::tryRewriteStoredTableFunctionDefinition(const ASTCreateQuery & stored, const ContextPtr & local_context)
+{
+    if (!stored.as_table_function || stored.storage)
+        return nullptr;
+
+    /// Without stored columns the structure would have to be read from the source of the function.
+    if (!stored.columns_list || !stored.columns_list->columns)
+        return nullptr;
+
+    /// Parsing may change the arguments of the call it is given.
+    ASTPtr parsed_call = stored.as_table_function->clone();
+    auto table_function = TableFunctionFactory::instance().get(
+        parsed_call, local_context, /*is_replayed_definition=*/ true, /*creates_table=*/ true);
+
+    if (!table_function->canRewriteStoredDefinitionToTableEngine() || !table_function->getUsedNamedCollectionName().empty())
+        return nullptr;
+
+    /// An argument that is still an expression gets a new value at each load, so the value of this load must not be stored.
+    ASTPtr evaluated_call = stored.as_table_function->clone();
+    table_function->evaluateArgumentsOfTableDefinition(evaluated_call->as<ASTFunction &>(), local_context);
+    const String stored_call = stored.as_table_function->formatWithSecretsOneLine();
+    if (parsed_call->formatWithSecretsOneLine() != stored_call || evaluated_call->formatWithSecretsOneLine() != stored_call)
+        return nullptr;
+
+    ColumnsDescription columns = getColumnsDescription(*stored.columns_list, local_context, LoadingStrictnessLevel::ATTACH);
+
+    /// A call that states another structure than the stored columns reads with its own structure, as in `ITableFunction::execute`.
+    const bool columns_inferred_from_this_call = !table_function->hasStaticStructure()
+        || columns == table_function->getActualTableStructure(local_context, /*is_insert_query=*/ false);
+
+    ASTPtr migrated = stored.clone();
+    if (!setTableEngineOfTableFunction(
+            migrated->as<ASTCreateQuery &>(), table_function, columns_inferred_from_this_call,
+            columns_inferred_from_this_call ? &columns : nullptr))
+        return nullptr;
+
+    return migrated;
+}
+
+void InterpreterCreateQuery::rewriteTableFunctionWithoutTableEngine(ASTCreateQuery & create) const
+{
+    if (!isNewTableFromTableFunction(create, getTableLoadingStrictnessLevel(create)))
+        return;
+
+    /// A copy is parsed, because parsing may change the arguments.
+    const auto table_function = TableFunctionFactory::instance().get(
+        create.as_table_function->clone(), getContext(), /*is_replayed_definition=*/ false, /*creates_table=*/ false);
+
+    const auto & function = create.as_table_function->as<ASTFunction &>();
+    if (table_function->getName() == TableFunctionView::name)
     {
-        properties.columns.clearColumnTTLs();
-        properties.columns.clearSubcolumnCodecs();
-        create.columns_list->setOrReplace(create.columns_list->columns, formatColumns(properties.columns));
-        create.columns_list->setOrReplace(create.columns_list->codec_declarations, formatCodecDeclarations(properties.columns));
+        if (create.replace_table && !create.create_or_replace)
+            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+                "`REPLACE TABLE ... AS view(...)` is not supported: the query creates a view. "
+                "Use `CREATE OR REPLACE VIEW ... AS SELECT ...`, or set the server setting "
+                "`create_table_as_table_function_with_engine` to 0");
+
+        if (create.columns_list && (create.columns_list->indices || create.columns_list->constraints))
+            throw Exception(ErrorCodes::INCORRECT_QUERY, "Indexes and constraints are not supported for table functions");
+
+        /// `parseArguments` has checked that the query argument is there.
+        ASTPtr select = function.tryGetQueryArgument()->clone();
+        create.reset(create.as_table_function);
+        create.set(create.select, select);
+        create.is_ordinary_view = true;
+        create.replace_view = create.replace_table;
+        create.replace_table = false;
+        create.create_or_replace = false;
+        create.is_create_empty = false;
+
+        auto sql_security = make_intrusive<ASTSQLSecurity>();
+        sql_security->type = SQLSecurityType::DEFINER;
+        sql_security->is_definer_current_user = true;
+        create.set(create.sql_security, sql_security);
+        return;
     }
 
-    create.reset(create.as_table_function);
-    create.set(create.storage, storage);
-    create.is_create_empty = false;
-
-    getContext()->checkAccess(AccessType::TABLE_ENGINE, create.storage->engine->name);
+    if (hasNoTableEngine(*table_function))
+        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+            "No table engine can store `{}(...)`, so `CREATE TABLE ... AS {}(...)` is not supported. "
+            "Use `CREATE VIEW ... AS SELECT * FROM {}(...)`, or set the server setting "
+            "`create_table_as_table_function_with_engine` to 0",
+            function.name, function.name, function.name);
 }
 
 void InterpreterCreateQuery::assertOrSetUUID(ASTCreateQuery & create, const DatabasePtr & database) const
@@ -3797,7 +3933,8 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
         /// Already checked in `getTablePropertiesAndNormalizeCreateQuery` when the structure was inferred
         /// from the function; a definition with an explicit column list skips that inference and is
         /// checked here.
-        throwIfTableFunctionCannotBeUsedToCreateTable(table_function_ast, *table_function, getContext());
+        throwIfTableFunctionCannotBeUsedToCreateTable(
+            table_function_ast, *table_function, getContext(), isRestoreWithKnownStructure(create, is_restore_from_backup));
 
         /// Classify the table function before executing it: with a static structure it returns the final storage
         /// directly, which may not have enough information to decide (e.g. `url` with a relative URL resolved
@@ -4989,6 +5126,18 @@ BlockIO InterpreterCreateQuery::execute()
         NormalizeAndEvaluateConstantsVisitor(visitor_data).visit(create.dictionary->source->ptr());
     }
 
+    /// So are the arguments of the table function that a table is created from: the access to its source is checked for
+    /// the values of this evaluation, and the definition that is stored and sent to other hosts has to keep these values.
+    if (create.as_table_function && !isReplayedTableDefinition(getTableLoadingStrictnessLevel(create), create, getContext()))
+    {
+        auto & function = create.as_table_function->as<ASTFunction &>();
+        if (auto table_function = TableFunctionFactory::instance().tryGet(function.name, getContext()))
+            table_function->evaluateArgumentsOfTableDefinition(function, getContext());
+    }
+
+    /// Before the access check and the `ON CLUSTER` handoff, so both see the resulting `CREATE VIEW`.
+    rewriteTableFunctionWithoutTableEngine(create);
+
     if (!create.cluster.empty() && !maybeRemoveOnCluster(query_ptr, getContext()))
     {
         if (create.attach_as_replicated.has_value())
@@ -5110,7 +5259,8 @@ AccessRightsElements InterpreterCreateQuery::getRequiredAccess() const
     if (create.as_table_function)
         if (auto access = getRequiredAccessOfTableFunction(
                 create.as_table_function->ptr(), getAttachContext(create, getContext()),
-                isReplayedTableDefinition(getTableLoadingStrictnessLevel(create), create, getContext())))
+                isReplayedTableDefinition(getTableLoadingStrictnessLevel(create), create, getContext()),
+                isRestoreWithKnownStructure(create, is_restore_from_backup)))
             required_access.push_back(std::move(*access));
 
     /// `ATTACH TABLE ... FROM '<path>'` reads a directory in `user_files` as the table data and then moves it to the

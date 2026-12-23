@@ -663,11 +663,47 @@ Changing this setting affects only tables created afterwards; the stored definit
 </Note>
 )", 0)  \
     DECLARE(Bool, create_table_as_table_function_with_engine, true, R"(
-If true, a new `CREATE TABLE t AS merge(...)` query is stored as `CREATE TABLE t (columns) ENGINE = Merge(...)`. The arguments are evaluated once, by the server that receives the query. The other hosts of `ON CLUSTER` and the other replicas of a `Replicated` database get the rewritten query.
+If true, a new `CREATE TABLE t AS f(...)` query is stored as `CREATE TABLE t (columns) ENGINE = E(...)`, where `E` is the table engine of the table function `f`. This applies to the table functions `merge`, `null`, `generateRandom`, `dictionary`, `url`, `s3`, `gcs`, `cosn`, `oss`, `azureBlobStorage`, `hdfs`, `sftp`, `remote` and `remoteSecure`. The arguments are evaluated once, by the server that receives the query. The other hosts of `ON CLUSTER` and the other replicas of a `Replicated` database get the rewritten query.
+
+For `null`, `generateRandom` and `dictionary`, a query with a column list, and a copy `AS` such a table, is stored as written.
+
+For `url`, `s3`, `gcs`, `cosn`, `oss`, `azureBlobStorage`, `hdfs` and `sftp`, the engine (`URL`, `S3`, `GCS`, `COSN`, `OSS`, `AzureBlobStorage`, `HDFS`, `SFTP`) takes the same arguments without `structure`. For these, a query with a column list, a call with `SETTINGS`, a relative URL (`url_base`, `s3_base`), and a `url` that has a `*` in its path or a `Range` header, or names another backend (`s3://`, `file://`, ...) is stored as written.
+
+For `remote` and `remoteSecure`, the engine (`Remote`, `RemoteSecure`) takes the same arguments, and the `SETTINGS` of the call become the `SETTINGS` clause of the table. For these, a query with a column list, and a call whose target holds `view(SELECT ...)` or a nested `SETTINGS`, is stored as written.
+
+For `view`, the query creates a view. `CREATE TABLE t AS view(SELECT ...)` is stored as `CREATE VIEW t DEFINER = <creator> SQL SECURITY DEFINER AS SELECT ...`.
+
+A table function that has no table engine is refused. These are `numbers`, `numbers_mt`, `zeros`, `zeros_mt`, `primes`, `generate_series`, `generateSeries`, `values`, `format`, `input`, `filesystem`, `timeSeriesSelector`, `prometheusQuery`, `prometheusQueryRange` and `traceView`. Use `CREATE VIEW t AS SELECT * FROM f(...)` instead.
+
+A copy `CREATE TABLE c AS t` of a table defined by `view` or by one of these functions is refused too.
 
 If false, the query is stored as written.
 
-Tables created before are not changed. Available since version 27.1.
+Tables created before keep loading; they are rewritten only with `migrate_tables_as_table_function_to_engine`. Available since version 27.1.
+)", 0) \
+    DECLARE(Bool, migrate_tables_as_table_function_to_engine, false, R"(
+If true, the server rewrites the stored definition of a table that was created as `CREATE TABLE t AS f(...)`. It does so when it loads the table at startup or with `ATTACH DATABASE`. The table becomes `CREATE TABLE t (columns) ENGINE = E(...)`, the form that a new query gets with `create_table_as_table_function_with_engine`.
+
+A column `TTL` and the codecs of subcolumns, which these table engines do not support, are removed from the column list, as in a copy `CREATE TABLE c AS t` of such a table.
+
+A rewritten definition stays rewritten when the setting is turned off.
+
+A definition stays as written if:
+- the table function has no table engine, or the call has a form that a new query also stores as written;
+- the table function is not `merge`, `null` or `generateRandom`;
+- a `merge` call has no database argument;
+- a `null` call has a structure argument;
+- the call states a structure that differs from the column list of the table;
+- an argument is an expression, such as `getMacro('replica')`, and not a value;
+- the server cannot create the table from the rewritten definition. It logs a warning.
+
+`url` and the object storage functions (`s3`, `gcs`, `cosn`, `oss`, `azureBlobStorage`, `hdfs`, `sftp`) are not rewritten: their table engines read and write with the format settings of the server and of the table's `SETTINGS`, the function with those of the query.
+
+Tables of the `system` database, of a `Replicated` database and of a database on a read-only disk are not rewritten.
+
+An older server may not load a rewritten definition: `GenerateRandom` with a `NULL` seed needs version 27.1. Enable the setting only when every server that reads these definitions runs a version that loads them and no downgrade is planned.
+
+Available since version 27.1.
 )", 0) \
     DECLARE(UInt64, max_build_vector_similarity_index_thread_pool_size, 16, R"(
 The maximum number of threads to use for building vector indexes.
