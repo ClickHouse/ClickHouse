@@ -2,6 +2,7 @@
 
 #include <IO/Deflate/CPUFeatures.h>
 
+#include <base/crc32c.h>
 #include <base/defines.h>
 #include <base/simd.h>
 #include <base/unaligned.h>
@@ -9,6 +10,7 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <type_traits>
 
 #if CH_SIMD_ARM
 #    include <arm_neon.h>
@@ -36,12 +38,30 @@ namespace
   *
   * The register of the checksum (the bitwise negation of what `crc32` takes and returns) after a message M of n bits
   * is (M(x) * x^32 + c(x) * x^n) mod P, where c is the register before the message. The code below works with registers.
+  *
+  * CRC32C (`crc32c`) is the same with the polynomial of Castagnoli, P(x) = x^32 + x^28 + x^27 + x^26 + x^25 + x^23
+  * + x^22 + x^20 + x^19 + x^18 + x^14 + x^13 + x^11 + x^10 + x^9 + x^8 + x^6 + 1, so the code is a template with
+  * the parameters of the polynomial. The CRC32 extension of AArch64 has instructions for both polynomials,
+  * and SSE 4.2 has them for CRC32C only.
   */
 
-/// The generator polynomial without its x^32 term.
-constexpr UInt32 CRC32_POLYNOMIAL = 0xEDB88320;
+/// The parameters of a CRC: the generator polynomial without its x^32 term, and the multiplicative order of x modulo
+/// the polynomial, which gives the negative powers of x: x^(-n) = x^(ORDER - n).
+struct CRC32IEEE
+{
+    static constexpr UInt32 POLYNOMIAL = 0xEDB88320;
+    static constexpr UInt64 ORDER = 0xFFFFFFFF;
+};
+
+/// The polynomial of CRC32C is x + 1 times a primitive polynomial of degree 31, so the order of x is 2^31 - 1.
+struct CRC32C
+{
+    static constexpr UInt32 POLYNOMIAL = CRC32C_POLYNOMIAL;
+    static constexpr UInt64 ORDER = 0x7FFFFFFF;
+};
 
 /// a(x) * b(x) mod P(x).
+template <typename C>
 constexpr UInt32 multiplyModP(UInt32 a, UInt32 b)
 {
     UInt32 product = 0;
@@ -50,12 +70,13 @@ constexpr UInt32 multiplyModP(UInt32 a, UInt32 b)
     {
         if (a & term)
             product ^= b;
-        b = (b >> 1) ^ ((b & 1) ? CRC32_POLYNOMIAL : 0);
+        b = (b >> 1) ^ ((b & 1) ? C::POLYNOMIAL : 0);
     }
     return product;
 }
 
 /// x^n mod P(x).
+template <typename C>
 constexpr UInt32 xPowModP(UInt64 n)
 {
     UInt32 result = 0x80000000;
@@ -63,63 +84,54 @@ constexpr UInt32 xPowModP(UInt64 n)
     for (; n; n >>= 1)
     {
         if (n & 1)
-            result = multiplyModP(result, power);
-        power = multiplyModP(power, power);
+            result = multiplyModP<C>(result, power);
+        power = multiplyModP<C>(power, power);
     }
     return result;
 }
 
-/// The multiplicative order of x divides 2^32 - 1: this is what lets `crc32Combine` reduce the exponents.
-static_assert(xPowModP(0xFFFFFFFF) == 0x80000000);
+/// The orders: for CRC-32, it divides 2^32 - 1, which is what lets `crc32Combine` reduce the exponents.
+/// For CRC32C, 2^31 - 1 is a prime number, so it is exactly the order.
+static_assert(xPowModP<CRC32IEEE>(CRC32IEEE::ORDER) == 0x80000000);
+static_assert(xPowModP<CRC32C>(CRC32C::ORDER) == 0x80000000);
 
 
 /** The portable implementation, "slicing-by-8" (the technique from Intel's paper "A Systematic Approach to Building High
   * Performance, Software-based, CRC Generators" by Kounavis and Berry, also used in zlib): eight bytes are consumed
-  * with eight independent table lookups instead of a chain of eight dependent ones.
+  * with eight independent table lookups instead of a chain of eight dependent ones. The tables are in `base/crc32c.h`.
   */
 
-/// CRC32_TABLES[k][b] is the register after the byte b followed by k zero bytes, starting from the zero register.
-constexpr auto CRC32_TABLES = []
-{
-    std::array<std::array<UInt32, 256>, 8> tables{};
-    for (UInt32 byte = 0; byte < 256; ++byte)
-    {
-        UInt32 crc = byte;
-        for (size_t bit = 0; bit < 8; ++bit)
-            crc = (crc >> 1) ^ ((crc & 1) ? CRC32_POLYNOMIAL : 0);
-        tables[0][byte] = crc;
-    }
-    for (size_t k = 1; k < 8; ++k)
-        for (size_t byte = 0; byte < 256; ++byte)
-            tables[k][byte] = (tables[k - 1][byte] >> 8) ^ tables[0][tables[k - 1][byte] & 0xFF];
-    return tables;
-}();
-
-/// The checksum of "123456789" is the customary check value of the algorithm.
-static_assert([]
+/// The checksum of "123456789" is the customary check value of each algorithm.
+template <typename C>
+constexpr UInt32 checkValue()
 {
     UInt32 crc = 0xFFFFFFFF;
     for (const char c : {'1', '2', '3', '4', '5', '6', '7', '8', '9'})
-        crc = (crc >> 8) ^ CRC32_TABLES[0][(crc ^ static_cast<UInt32>(c)) & 0xFF];
+        crc = (crc >> 8) ^ CRC32_SLICING_TABLES<C::POLYNOMIAL>[0][(crc ^ static_cast<UInt32>(c)) & 0xFF];
     return ~crc;
-}() == 0xCBF43926);
+}
 
+static_assert(checkValue<CRC32IEEE>() == 0xCBF43926);
+static_assert(checkValue<CRC32C>() == 0xE3069283);
+
+template <typename C>
 [[maybe_unused]] UInt32 crc32Portable(UInt32 crc, const UInt8 * p, size_t size)
 {
+    const auto & tables = CRC32_SLICING_TABLES<C::POLYNOMIAL>;
     for (; size >= 8; p += 8, size -= 8)
     {
         const UInt64 word = unalignedLoadLittleEndian<UInt64>(p) ^ crc;
-        crc = CRC32_TABLES[7][word & 0xFF]
-            ^ CRC32_TABLES[6][(word >> 8) & 0xFF]
-            ^ CRC32_TABLES[5][(word >> 16) & 0xFF]
-            ^ CRC32_TABLES[4][(word >> 24) & 0xFF]
-            ^ CRC32_TABLES[3][(word >> 32) & 0xFF]
-            ^ CRC32_TABLES[2][(word >> 40) & 0xFF]
-            ^ CRC32_TABLES[1][(word >> 48) & 0xFF]
-            ^ CRC32_TABLES[0][word >> 56];
+        crc = tables[7][word & 0xFF]
+            ^ tables[6][(word >> 8) & 0xFF]
+            ^ tables[5][(word >> 16) & 0xFF]
+            ^ tables[4][(word >> 24) & 0xFF]
+            ^ tables[3][(word >> 32) & 0xFF]
+            ^ tables[2][(word >> 40) & 0xFF]
+            ^ tables[1][(word >> 48) & 0xFF]
+            ^ tables[0][word >> 56];
     }
     for (; size; ++p, --size)
-        crc = (crc >> 8) ^ CRC32_TABLES[0][(crc ^ static_cast<UInt32>(*p)) & 0xFF];
+        crc = (crc >> 8) ^ tables[0][(crc ^ static_cast<UInt32>(*p)) & 0xFF];
     return crc;
 }
 
@@ -131,48 +143,87 @@ ALWAYS_INLINE UInt64 loadWord(const UInt8 * p)
     return unalignedLoadLittleEndian<UInt64>(p);
 }
 
+/// The CRC32 instructions of the polynomial, for 1, 2, 4 and 8 bytes.
+template <typename C>
+ALWAYS_INLINE UInt32 crcInstruction(UInt32 crc, UInt8 value)
+{
+    if constexpr (std::is_same_v<C, CRC32C>)
+        return __crc32cb(crc, value);
+    else
+        return __crc32b(crc, value);
+}
+
+template <typename C>
+ALWAYS_INLINE UInt32 crcInstruction(UInt32 crc, UInt16 value)
+{
+    if constexpr (std::is_same_v<C, CRC32C>)
+        return __crc32ch(crc, value);
+    else
+        return __crc32h(crc, value);
+}
+
+template <typename C>
+ALWAYS_INLINE UInt32 crcInstruction(UInt32 crc, UInt32 value)
+{
+    if constexpr (std::is_same_v<C, CRC32C>)
+        return __crc32cw(crc, value);
+    else
+        return __crc32w(crc, value);
+}
+
+template <typename C>
+ALWAYS_INLINE UInt32 crcInstruction(UInt32 crc, UInt64 value)
+{
+    if constexpr (std::is_same_v<C, CRC32C>)
+        return __crc32cd(crc, value);
+    else
+        return __crc32d(crc, value);
+}
+
 /// The CRC32 instructions for less than 8 bytes.
+template <typename C>
 ALWAYS_INLINE UInt32 crc32Tail(UInt32 crc, const UInt8 * p, size_t size)
 {
     if (size & 4)
     {
-        crc = __crc32w(crc, unalignedLoadLittleEndian<UInt32>(p));
+        crc = crcInstruction<C>(crc, unalignedLoadLittleEndian<UInt32>(p));
         p += 4;
     }
     if (size & 2)
     {
-        crc = __crc32h(crc, unalignedLoadLittleEndian<UInt16>(p));
+        crc = crcInstruction<C>(crc, unalignedLoadLittleEndian<UInt16>(p));
         p += 2;
     }
     if (size & 1)
-        crc = __crc32b(crc, static_cast<uint8_t>(*p));
+        crc = crcInstruction<C>(crc, static_cast<UInt8>(*p));
     return crc;
 }
 
 /// The CRC32 instructions one after another: the best for short inputs, 8 bytes per cycle at most.
+template <typename C>
 ALWAYS_INLINE UInt32 crc32Serial(UInt32 crc, const UInt8 * p, size_t size)
 {
     for (; size >= 64; p += 64, size -= 64)
         for (size_t word = 0; word < 8; ++word)
-            crc = __crc32d(crc, loadWord(p + 8 * word));
+            crc = crcInstruction<C>(crc, loadWord(p + 8 * word));
     if (size & 32)
     {
         for (size_t word = 0; word < 4; ++word)
-            crc = __crc32d(crc, loadWord(p + 8 * word));
+            crc = crcInstruction<C>(crc, loadWord(p + 8 * word));
         p += 32;
     }
     if (size & 16)
     {
-        crc = __crc32d(crc, loadWord(p));
-        crc = __crc32d(crc, loadWord(p + 8));
+        crc = crcInstruction<C>(crc, loadWord(p));
+        crc = crcInstruction<C>(crc, loadWord(p + 8));
         p += 16;
     }
     if (size & 8)
     {
-        crc = __crc32d(crc, loadWord(p));
+        crc = crcInstruction<C>(crc, loadWord(p));
         p += 8;
     }
-    return crc32Tail(crc, p, size);
+    return crc32Tail<C>(crc, p, size);
 }
 
 #endif
@@ -264,9 +315,10 @@ ALWAYS_INLINE Vector vectorOf(UInt32 value)
 }
 
 /// The register after the message that is congruent to the vector, starting from the zero register.
+template <typename C>
 ALWAYS_INLINE UInt32 reduceVector(Vector v)
 {
-    return __crc32d(__crc32d(0, vgetq_lane_u64(v, 0)), vgetq_lane_u64(v, 1));
+    return crcInstruction<C>(crcInstruction<C>(0, vgetq_lane_u64(v, 0)), vgetq_lane_u64(v, 1));
 }
 
 /// XOR of all the vectors as a balanced tree, because every XOR takes two cycles.
@@ -308,28 +360,31 @@ constexpr size_t MAX_SHORT_WORDS = 36;
   * And the low 64 bits of the same product, when they are added to the high half of a vector, bring a register
   * from (w + 1) words before the end.
   */
+template <typename C>
 alignas(16) constexpr auto SHIFT_MULTIPLIERS = []
 {
     std::array<UInt64, MAX_SHORT_WORDS + 1> multipliers{};
-    UInt32 value = xPowModP(64 - 33);
-    const UInt32 step = xPowModP(64);
+    UInt32 value = xPowModP<C>(64 - 33);
+    const UInt32 step = xPowModP<C>(64);
     for (size_t w = 1; w <= MAX_SHORT_WORDS; ++w)
     {
         multipliers[MAX_SHORT_WORDS - w] = value;
-        value = multiplyModP(value, step);
+        value = multiplyModP<C>(value, step);
     }
     return multipliers;
 }();
 
 /// The pair of multipliers that moves a vector forward by the number of words.
+template <typename C>
 ALWAYS_INLINE Vector shiftMultipliers(size_t words)
 {
-    return hidden(vld1q_u64(&SHIFT_MULTIPLIERS[MAX_SHORT_WORDS - words - 1]));
+    return hidden(vld1q_u64(&SHIFT_MULTIPLIERS<C>[MAX_SHORT_WORDS - words - 1]));
 }
 
 /** BLOCK_MULTIPLIERS[k][i] brings the register of the stream i to the end of a block of k iterations (see above):
   * it is x^(64 w - 97), where w is the number of words in the streams after it and in the vectors of the iterations.
   */
+template <typename C>
 alignas(16) constexpr auto BLOCK_MULTIPLIERS = []
 {
     std::array<std::array<UInt64, 4>, MAX_BLOCK_ITERATIONS + 1> multipliers{};
@@ -338,8 +393,8 @@ alignas(16) constexpr auto BLOCK_MULTIPLIERS = []
     for (size_t i = 0; i < 3; ++i)
     {
         const size_t words_per_iteration = STREAM_WORDS * (2 - i) + 2 * LANES;
-        current[i] = xPowModP(64 * words_per_iteration - 97);
-        steps[i] = xPowModP(64 * words_per_iteration);
+        current[i] = xPowModP<C>(64 * words_per_iteration - 97);
+        steps[i] = xPowModP<C>(64 * words_per_iteration);
     }
     /// The distances grow by the same number of words with every iteration, so the next constant is one multiplication.
     for (size_t k = 1; k <= MAX_BLOCK_ITERATIONS; ++k)
@@ -347,7 +402,7 @@ alignas(16) constexpr auto BLOCK_MULTIPLIERS = []
         for (size_t i = 0; i < 3; ++i)
         {
             multipliers[k][i] = current[i];
-            current[i] = multiplyModP(current[i], steps[i]);
+            current[i] = multiplyModP<C>(current[i], steps[i]);
         }
     }
     return multipliers;
@@ -359,14 +414,15 @@ alignas(16) constexpr auto BLOCK_MULTIPLIERS = []
   * (LANES - e + i) of this table, which is two periods of the distances LANES - 1 ... 0.
   * The distance 0 has a pair too: it does not move a vector, but replaces it with a congruent one.
   */
+template <typename C>
 alignas(16) constexpr auto MERGE_MULTIPLIERS = []
 {
     std::array<std::array<UInt64, 2>, 2 * LANES> multipliers{};
     for (size_t i = 0; i < 2 * LANES; ++i)
     {
         const size_t words = 2 * (LANES - 1 - i % LANES);
-        /// x^(-33) for the distance 0: the order of x divides 2^32 - 1.
-        multipliers[i] = {xPowModP(64 * words + 31), xPowModP(words ? 64 * words - 33 : 0xFFFFFFFF - 33)};
+        /// x^(-33) for the distance 0.
+        multipliers[i] = {xPowModP<C>(64 * words + 31), xPowModP<C>(words ? 64 * words - 33 : C::ORDER - 33)};
     }
     return multipliers;
 }();
@@ -375,7 +431,7 @@ alignas(16) constexpr auto MERGE_MULTIPLIERS = []
   * With EOR3 (the XOR of three vectors, from the SHA3 extension), a fold takes three instructions instead of four.
   * Neoverse V2 executes only one of them per cycle, so only every second lane is folded this way: more than that does not help.
   */
-template <bool USE_EOR3>
+template <typename C, bool USE_EOR3>
 ALWAYS_INLINE Vector crc32BlockImpl(UInt32 crc, const UInt8 * p, size_t k, size_t extra)
 {
     const size_t stream_bytes = 8 * STREAM_WORDS * k;
@@ -395,16 +451,16 @@ ALWAYS_INLINE Vector crc32BlockImpl(UInt32 crc, const UInt8 * p, size_t k, size_
         lanes[lane] = loadVector(vectors + 16 * lane);
     for (size_t word = 0; word < STREAM_WORDS; ++word)
     {
-        crc0 = __crc32d(crc0, loadWord(stream0 + 8 * word));
-        crc1 = __crc32d(crc1, loadWord(stream1 + 8 * word));
-        crc2 = __crc32d(crc2, loadWord(stream2 + 8 * word));
+        crc0 = crcInstruction<C>(crc0, loadWord(stream0 + 8 * word));
+        crc1 = crcInstruction<C>(crc1, loadWord(stream1 + 8 * word));
+        crc2 = crcInstruction<C>(crc2, loadWord(stream2 + 8 * word));
     }
     stream0 += 8 * STREAM_WORDS;
     stream1 += 8 * STREAM_WORDS;
     stream2 += 8 * STREAM_WORDS;
     vectors += 16 * LANES;
 
-    Vector multipliers = shiftMultipliers(2 * LANES);
+    Vector multipliers = shiftMultipliers<C>(2 * LANES);
     if (k > 1)
     {
         const UInt8 * vectors_end = vectors + 16 * LANES * (k - 1);
@@ -439,34 +495,34 @@ ALWAYS_INLINE Vector crc32BlockImpl(UInt32 crc, const UInt8 * p, size_t k, size_
     "eor %[" #B "].16b, %[" #B "].16b, v19.16b\n" \
     "eor %[" #B "].16b, %[" #B "].16b, v17.16b\n"
 
-#define CRC32_BLOCK_LOOP(FOLD) \
+#define CRC32_BLOCK_LOOP(FOLD, CRC) \
     __asm__( \
         ".p2align 5\n" \
         "1:\n" \
         "ldp x9, x10, [%[stream0]]\n" \
         "ldp x11, x12, [%[stream1]]\n" \
         "ldp x13, x14, [%[stream2]]\n" \
-        "crc32x %w[crc0], %w[crc0], x9\n" \
+        CRC " %w[crc0], %w[crc0], x9\n" \
         FOLD(lane0, lane1, 0) \
-        "crc32x %w[crc1], %w[crc1], x11\n" \
-        "crc32x %w[crc2], %w[crc2], x13\n" \
+        CRC " %w[crc1], %w[crc1], x11\n" \
+        CRC " %w[crc2], %w[crc2], x13\n" \
         FOLD(lane2, lane3, 32) \
-        "crc32x %w[crc0], %w[crc0], x10\n" \
-        "crc32x %w[crc1], %w[crc1], x12\n" \
+        CRC " %w[crc0], %w[crc0], x10\n" \
+        CRC " %w[crc1], %w[crc1], x12\n" \
         FOLD(lane4, lane5, 64) \
-        "crc32x %w[crc2], %w[crc2], x14\n" \
+        CRC " %w[crc2], %w[crc2], x14\n" \
         "ldp x9, x10, [%[stream0], #16]\n" \
         "ldp x11, x12, [%[stream1], #16]\n" \
         "ldp x13, x14, [%[stream2], #16]\n" \
-        "crc32x %w[crc0], %w[crc0], x9\n" \
+        CRC " %w[crc0], %w[crc0], x9\n" \
         FOLD(lane6, lane7, 96) \
-        "crc32x %w[crc1], %w[crc1], x11\n" \
-        "crc32x %w[crc2], %w[crc2], x13\n" \
+        CRC " %w[crc1], %w[crc1], x11\n" \
+        CRC " %w[crc2], %w[crc2], x13\n" \
         FOLD(lane8, lane9, 128) \
-        "crc32x %w[crc0], %w[crc0], x10\n" \
-        "crc32x %w[crc1], %w[crc1], x12\n" \
+        CRC " %w[crc0], %w[crc0], x10\n" \
+        CRC " %w[crc1], %w[crc1], x12\n" \
         FOLD(lane10, lane11, 160) \
-        "crc32x %w[crc2], %w[crc2], x14\n" \
+        CRC " %w[crc2], %w[crc2], x14\n" \
         "add %[stream0], %[stream0], #32\n" \
         "add %[stream1], %[stream1], #32\n" \
         "add %[stream2], %[stream2], #32\n" \
@@ -482,10 +538,14 @@ ALWAYS_INLINE Vector crc32BlockImpl(UInt32 crc, const UInt8 * p, size_t k, size_
         : "x9", "x10", "x11", "x12", "x13", "x14", "v16", "v17", "v18", "v19", "cc", "memory")
 
         static_assert(STREAM_WORDS == 4 && LANES == 12);
-        if constexpr (USE_EOR3)
-            CRC32_BLOCK_LOOP(CRC32_FOLD_TWO_WITH_EOR3);
+        if constexpr (USE_EOR3 && std::is_same_v<C, CRC32C>)
+            CRC32_BLOCK_LOOP(CRC32_FOLD_TWO_WITH_EOR3, "crc32cx");
+        else if constexpr (USE_EOR3)
+            CRC32_BLOCK_LOOP(CRC32_FOLD_TWO_WITH_EOR3, "crc32x");
+        else if constexpr (std::is_same_v<C, CRC32C>)
+            CRC32_BLOCK_LOOP(CRC32_FOLD_TWO, "crc32cx");
         else
-            CRC32_BLOCK_LOOP(CRC32_FOLD_TWO);
+            CRC32_BLOCK_LOOP(CRC32_FOLD_TWO, "crc32x");
 
 #undef CRC32_BLOCK_LOOP
 #undef CRC32_FOLD_TWO_WITH_EOR3
@@ -498,9 +558,9 @@ ALWAYS_INLINE Vector crc32BlockImpl(UInt32 crc, const UInt8 * p, size_t k, size_
       */
     const Vector registers01 = vsetq_lane_u64(crc1, vectorOf(crc0), 1);
     const Vector streams = veorq_u64(
-        moveForward(registers01, vld1q_u64(BLOCK_MULTIPLIERS[k].data())),
-        multiplyLow(hidden(vectorOf(crc2)), hidden(vld1q_u64(BLOCK_MULTIPLIERS[k].data() + 2))));
-    const Vector moved_streams = moveForward(streams, vld1q_u64(MERGE_MULTIPLIERS[LANES - 1 - extra].data()));
+        moveForward(registers01, vld1q_u64(BLOCK_MULTIPLIERS<C>[k].data())),
+        multiplyLow(hidden(vectorOf(crc2)), hidden(vld1q_u64(BLOCK_MULTIPLIERS<C>[k].data() + 2))));
+    const Vector moved_streams = moveForward(streams, vld1q_u64(MERGE_MULTIPLIERS<C>[LANES - 1 - extra].data()));
 
     /// The extra vectors are a part of one more iteration: for the first lanes only.
     const auto foldExtra = [&](size_t lane) ALWAYS_INLINE
@@ -525,41 +585,43 @@ ALWAYS_INLINE Vector crc32BlockImpl(UInt32 crc, const UInt8 * p, size_t k, size_
     }
 
     /// Every lane is moved to the place of the last vector of the block, and all of them are summed at once.
-    const UInt64 * merge_multipliers = MERGE_MULTIPLIERS[LANES - extra].data();
+    const UInt64 * merge_multipliers = MERGE_MULTIPLIERS<C>[LANES - extra].data();
     std::array<Vector, LANES> parts{};
     for (size_t lane = 0; lane < LANES; ++lane)
         parts[lane] = moveForward(lanes[lane], vld1q_u64(merge_multipliers + 2 * lane));
     return veorq_u64(xorAll(parts), moved_streams);
 }
 
+template <typename C>
 NO_INLINE Vector crc32Block(UInt32 crc, const UInt8 * p, size_t k, size_t extra)
 {
-    return crc32BlockImpl<false>(crc, p, k, extra);
+    return crc32BlockImpl<C, false>(crc, p, k, extra);
 }
 
+template <typename C>
 __attribute__((target("sha3"))) NO_INLINE Vector crc32BlockWithEOR3(UInt32 crc, const UInt8 * p, size_t k, size_t extra)
 {
-    return crc32BlockImpl<true>(crc, p, k, extra);
+    return crc32BlockImpl<C, true>(crc, p, k, extra);
 }
 
 /** The register after an input in one step. The layout is [S words][N vectors][less than 32 bytes].
   * Every vector is moved to the place of the last one with its own multipliers, and all of them are summed at once,
   * while the words go through the CRC32 instructions: there are no loops and no chains.
   */
-template <size_t N, size_t S>
+template <typename C, size_t N, size_t S>
 ALWAYS_INLINE UInt32 crc32Vectors(UInt32 crc, const UInt8 * p, size_t size)
 {
     UInt32 stream_crc = 0;
     for (size_t word = 0; word < S; ++word)
-        stream_crc = __crc32d(stream_crc, loadWord(p + 8 * word));
+        stream_crc = crcInstruction<C>(stream_crc, loadWord(p + 8 * word));
 
     const UInt8 * vectors = p + 8 * S;
     std::array<Vector, N + 1> parts{};
     for (size_t i = 0; i + 1 < N; ++i)
-        parts[i] = moveForward(loadVector(vectors + 16 * i), shiftMultipliers(2 * (N - 1 - i)));
+        parts[i] = moveForward(loadVector(vectors + 16 * i), shiftMultipliers<C>(2 * (N - 1 - i)));
     parts[N - 1] = loadVector(vectors + 16 * (N - 1));
     /// The register of the stream was obtained (2 * N) words before the end.
-    parts[N] = S ? multiplyLow(hidden(vectorOf(stream_crc)), shiftMultipliers(2 * N - 2)) : vdupq_n_u64(0);
+    parts[N] = S ? multiplyLow(hidden(vectorOf(stream_crc)), shiftMultipliers<C>(2 * N - 2)) : vdupq_n_u64(0);
 
     const Vector sum = xorAll(parts);
     const UInt64 low = vgetq_lane_u64(sum, 0);
@@ -571,13 +633,14 @@ ALWAYS_INLINE UInt32 crc32Vectors(UInt32 crc, const UInt8 * p, size_t size)
       */
     constexpr size_t words = S + 2 * N;
     static_assert(words <= MAX_SHORT_WORDS);
-    high ^= vgetq_lane_u64(multiplyLow(hidden(vectorOf(crc)), shiftMultipliers(words - 1)), 0);
+    high ^= vgetq_lane_u64(multiplyLow(hidden(vectorOf(crc)), shiftMultipliers<C>(words - 1)), 0);
 
-    crc = __crc32d(__crc32d(0, low), high);
-    return crc32Serial(crc, p + 8 * words, size - 8 * words);
+    crc = crcInstruction<C>(crcInstruction<C>(0, low), high);
+    return crc32Serial<C>(crc, p + 8 * words, size - 8 * words);
 }
 
 /// The size is from `MIN_SIZE_FOR_VECTORS` to `MIN_SIZE_FOR_DIRECT`. Returns the checksum, not the register.
+template <typename C>
 NO_INLINE UInt32 crc32Short(UInt32 crc, const UInt8 * p, size_t size)
 {
     /** The numbers of vectors and of words for the CRC32 instructions are found by measurement on Neoverse V2,
@@ -588,13 +651,13 @@ NO_INLINE UInt32 crc32Short(UInt32 crc, const UInt8 * p, size_t size)
       */
     switch (size / 32)
     {
-        case 3: return ~crc32Vectors<6, 0>(crc, p, size);
-        case 4: return ~crc32Vectors<8, 0>(crc, p, size);
-        case 5: return ~crc32Vectors<8, 4>(crc, p, size);
-        case 6: return ~crc32Vectors<8, 8>(crc, p, size);
-        case 7: return ~crc32Vectors<10, 8>(crc, p, size);
-        case 8: return ~crc32Vectors<10, 12>(crc, p, size);
-        default: return ~crc32Vectors<11, 14>(crc, p, size);
+        case 3: return ~crc32Vectors<C, 6, 0>(crc, p, size);
+        case 4: return ~crc32Vectors<C, 8, 0>(crc, p, size);
+        case 5: return ~crc32Vectors<C, 8, 4>(crc, p, size);
+        case 6: return ~crc32Vectors<C, 8, 8>(crc, p, size);
+        case 7: return ~crc32Vectors<C, 10, 8>(crc, p, size);
+        case 8: return ~crc32Vectors<C, 10, 12>(crc, p, size);
+        default: return ~crc32Vectors<C, 11, 14>(crc, p, size);
     }
 }
 
@@ -610,19 +673,20 @@ constexpr size_t MAX_DIRECT_VECTORS = 128;
   * The order is descending, as the distances of the consecutive vectors are.
   * The distance 0 has a pair too: it does not move a vector, but replaces it with a congruent one.
   */
+template <typename C>
 alignas(16) constexpr auto DIRECT_MULTIPLIERS = []
 {
     std::array<UInt64, 2 * (MAX_DIRECT_VECTORS + 1)> multipliers{};
-    /// x^(-33) is x^(2^32 - 1 - 33), because the order of x divides 2^32 - 1.
-    UInt32 low = xPowModP(31);
-    UInt32 high = xPowModP(0xFFFFFFFF - 33);
-    const UInt32 step = xPowModP(128);
+    /// x^(-33) is x^(ORDER - 33).
+    UInt32 low = xPowModP<C>(31);
+    UInt32 high = xPowModP<C>(C::ORDER - 33);
+    const UInt32 step = xPowModP<C>(128);
     for (size_t d = 0; d <= MAX_DIRECT_VECTORS; ++d)
     {
         multipliers[2 * (MAX_DIRECT_VECTORS - d)] = low;
         multipliers[2 * (MAX_DIRECT_VECTORS - d) + 1] = high;
-        low = multiplyModP(low, step);
-        high = multiplyModP(high, step);
+        low = multiplyModP<C>(low, step);
+        high = multiplyModP<C>(high, step);
     }
     return multipliers;
 }();
@@ -650,7 +714,7 @@ static_assert(std::min(MAX_SIZE_FOR_DIRECT, MAX_SIZE_FOR_DIRECT_WITH_EOR3) + 1 >
   * With EOR3 (the XOR of three vectors, from the SHA3 extension), a vector takes three instructions instead of four.
   * Returns the checksum, not the register.
   */
-template <bool USE_EOR3>
+template <typename C, bool USE_EOR3>
 ALWAYS_INLINE UInt32 crc32DirectImpl(UInt32 crc, const UInt8 * p, size_t size)
 {
     const UInt8 * end = p + size;
@@ -658,7 +722,7 @@ ALWAYS_INLINE UInt32 crc32DirectImpl(UInt32 crc, const UInt8 * p, size_t size)
     const UInt8 * stream = p;
     const UInt8 * vectors = end - tail;
     /// The multipliers of a vector are as far before this pointer as the vector is before `vectors`.
-    const UInt64 * multipliers = DIRECT_MULTIPLIERS.data() + DIRECT_MULTIPLIERS.size();
+    const UInt64 * multipliers = DIRECT_MULTIPLIERS<C>.data() + DIRECT_MULTIPLIERS<C>.size();
     std::array<Vector, 4> sums = {vdupq_n_u64(0), vdupq_n_u64(0), vdupq_n_u64(0), vdupq_n_u64(0)};
 
     /// The loop is in assembly for the same reasons as the loop of long inputs: see above.
@@ -681,7 +745,7 @@ ALWAYS_INLINE UInt32 crc32DirectImpl(UInt32 crc, const UInt8 * p, size_t size)
     "eor3 %[" #A "].16b, %[" #A "].16b, " D0 ".16b, v24.16b\n" \
     "eor3 %[" #B "].16b, %[" #B "].16b, " D1 ".16b, v25.16b\n"
 
-#define CRC32_DIRECT_LOOP(FOLD) \
+#define CRC32_DIRECT_LOOP(FOLD, CRC) \
     __asm__( \
         ".p2align 5\n" \
         "1:\n" \
@@ -689,14 +753,14 @@ ALWAYS_INLINE UInt32 crc32DirectImpl(UInt32 crc, const UInt8 * p, size_t size)
         "ldp x11, x12, [%[stream], #16]\n" \
         "ldp q16, q17, [%[vectors], #-32]\n" \
         "ldp q20, q21, [%[multipliers], #-32]\n" \
-        "crc32x %w[crc], %w[crc], x9\n" \
+        CRC " %w[crc], %w[crc], x9\n" \
         FOLD(sum0, sum1, "v16", "v17", "v20", "v21") \
-        "crc32x %w[crc], %w[crc], x10\n" \
+        CRC " %w[crc], %w[crc], x10\n" \
         "ldp q18, q19, [%[vectors], #-64]!\n" \
         "ldp q22, q23, [%[multipliers], #-64]!\n" \
-        "crc32x %w[crc], %w[crc], x11\n" \
+        CRC " %w[crc], %w[crc], x11\n" \
         FOLD(sum2, sum3, "v18", "v19", "v22", "v23") \
-        "crc32x %w[crc], %w[crc], x12\n" \
+        CRC " %w[crc], %w[crc], x12\n" \
         "add %[stream], %[stream], #32\n" \
         "subs %[left], %[left], #96\n" \
         "b.hs 1b\n" \
@@ -708,10 +772,14 @@ ALWAYS_INLINE UInt32 crc32DirectImpl(UInt32 crc, const UInt8 * p, size_t size)
     /// What is between the stream and the vectors, minus an iteration. The size is enough for one iteration.
     static_assert(DIRECT_ITERATION_BYTES == 96);
     size_t left = static_cast<size_t>(vectors - stream) - DIRECT_ITERATION_BYTES;
-    if constexpr (USE_EOR3)
-        CRC32_DIRECT_LOOP(CRC32_DIRECT_FOLD_WITH_EOR3);
+    if constexpr (USE_EOR3 && std::is_same_v<C, CRC32C>)
+        CRC32_DIRECT_LOOP(CRC32_DIRECT_FOLD_WITH_EOR3, "crc32cx");
+    else if constexpr (USE_EOR3)
+        CRC32_DIRECT_LOOP(CRC32_DIRECT_FOLD_WITH_EOR3, "crc32x");
+    else if constexpr (std::is_same_v<C, CRC32C>)
+        CRC32_DIRECT_LOOP(CRC32_DIRECT_FOLD, "crc32cx");
     else
-        CRC32_DIRECT_LOOP(CRC32_DIRECT_FOLD);
+        CRC32_DIRECT_LOOP(CRC32_DIRECT_FOLD, "crc32x");
 
 #undef CRC32_DIRECT_LOOP
 #undef CRC32_DIRECT_FOLD_WITH_EOR3
@@ -734,7 +802,7 @@ ALWAYS_INLINE UInt32 crc32DirectImpl(UInt32 crc, const UInt8 * p, size_t size)
         case 1: foldExtra(0, 1); [[fallthrough]];
         default: break;
     }
-    crc = crc32Serial(crc, stream, gap % 16);
+    crc = crc32Serial<C>(crc, stream, gap % 16);
 
     const Vector sum = xorAll(sums);
 
@@ -745,26 +813,29 @@ ALWAYS_INLINE UInt32 crc32DirectImpl(UInt32 crc, const UInt8 * p, size_t size)
     const Vector stream_multiplier = hidden(vld1q_u64(multipliers - 2 * extra - 1));
     const UInt64 low = vgetq_lane_u64(sum, 0);
     const UInt64 high = vgetq_lane_u64(sum, 1) ^ vgetq_lane_u64(multiplyLow(hidden(vectorOf(crc)), stream_multiplier), 0);
-    crc = __crc32d(__crc32d(0, low), high);
-    return ~crc32Serial(crc, end - tail, tail);
+    crc = crcInstruction<C>(crcInstruction<C>(0, low), high);
+    return ~crc32Serial<C>(crc, end - tail, tail);
 }
 
+template <typename C>
 NO_INLINE UInt32 crc32Direct(UInt32 crc, const UInt8 * p, size_t size)
 {
-    return crc32DirectImpl<false>(crc, p, size);
+    return crc32DirectImpl<C, false>(crc, p, size);
 }
 
+template <typename C>
 __attribute__((target("sha3"))) NO_INLINE UInt32 crc32DirectWithEOR3(UInt32 crc, const UInt8 * p, size_t size)
 {
-    return crc32DirectImpl<true>(crc, p, size);
+    return crc32DirectImpl<C, true>(crc, p, size);
 }
 
 /// For the sizes from `MIN_SIZE_FOR_BLOCKS`. Returns the checksum, not the register.
+template <typename C>
 NO_INLINE UInt32 crc32Long(UInt32 crc, const UInt8 * p, size_t size, bool use_eor3)
 {
     const auto block = [&](const UInt8 * begin, size_t k, size_t extra) ALWAYS_INLINE
     {
-        return reduceVector(use_eor3 ? crc32BlockWithEOR3(crc, begin, k, extra) : crc32Block(crc, begin, k, extra));
+        return reduceVector<C>(use_eor3 ? crc32BlockWithEOR3<C>(crc, begin, k, extra) : crc32Block<C>(crc, begin, k, extra));
     };
 
     while (true)
@@ -779,7 +850,7 @@ NO_INLINE UInt32 crc32Long(UInt32 crc, const UInt8 * p, size_t size, bool use_eo
         if (rest - padding >= MIN_SIZE_FOR_BLOCKS)
         {
             /// This is not the last block.
-            crc = crc32Serial(crc, p, padding);
+            crc = crc32Serial<C>(crc, p, padding);
             crc = block(p + padding, k, 0);
             p += padding + k * ITERATION_BYTES;
             size -= padding + k * ITERATION_BYTES;
@@ -790,9 +861,9 @@ NO_INLINE UInt32 crc32Long(UInt32 crc, const UInt8 * p, size_t size, bool use_eo
         const size_t tail = reinterpret_cast<uintptr_t>(p + size) % 16;
         const size_t extra = std::min((rest - tail) / 16, LANES - 1);
         const size_t front = rest - tail - 16 * extra;
-        crc = crc32Serial(crc, p, front);
+        crc = crc32Serial<C>(crc, p, front);
         crc = block(p + front, k, extra);
-        return ~crc32Serial(crc, p + size - tail, tail);
+        return ~crc32Serial<C>(crc, p + size - tail, tail);
     }
 }
 
@@ -807,28 +878,30 @@ const bool has_eor3 = CPUFeatures::instance().sha3;
 #endif
 
 /// Takes and returns the checksum, not the register.
+template <typename C>
 ALWAYS_INLINE UInt32 crc32Impl(UInt32 crc, const UInt8 * p, size_t size)
 {
     if (size < MIN_SIZE_FOR_VECTORS)
-        return ~crc32Serial(~crc, p, size);
+        return ~crc32Serial<C>(~crc, p, size);
     if (size < MIN_SIZE_FOR_DIRECT)
-        return crc32Short(~crc, p, size);
+        return crc32Short<C>(~crc, p, size);
     if (has_eor3)
     {
         if (size <= MAX_SIZE_FOR_DIRECT_WITH_EOR3)
-            return crc32DirectWithEOR3(~crc, p, size);
-        return crc32Long(~crc, p, size, true);
+            return crc32DirectWithEOR3<C>(~crc, p, size);
+        return crc32Long<C>(~crc, p, size, true);
     }
     if (size <= MAX_SIZE_FOR_DIRECT)
-        return crc32Direct(~crc, p, size);
-    return crc32Long(~crc, p, size, false);
+        return crc32Direct<C>(~crc, p, size);
+    return crc32Long<C>(~crc, p, size, false);
 }
 
 #elif defined(__aarch64__) && defined(__ARM_FEATURE_CRC32)
 
+template <typename C>
 ALWAYS_INLINE UInt32 crc32Impl(UInt32 crc, const UInt8 * p, size_t size)
 {
-    return ~crc32Serial(~crc, p, size);
+    return ~crc32Serial<C>(~crc, p, size);
 }
 
 #elif defined(__x86_64__)
@@ -862,9 +935,10 @@ struct FoldMultipliers
     UInt64 high;
 };
 
+template <typename C>
 constexpr FoldMultipliers foldMultipliers(size_t bits)
 {
-    return {xPowModP(bits + 31), xPowModP(bits - 33)};
+    return {xPowModP<C>(bits + 31), xPowModP<C>(bits - 33)};
 }
 
 ALWAYS_INLINE __m128i makeVector(UInt64 low, UInt64 high)
@@ -875,12 +949,13 @@ ALWAYS_INLINE __m128i makeVector(UInt64 low, UInt64 high)
 /** The constants of the Barrett reduction: floor(x^95 / P(x)), bit-reflected in 64 bits, and P(x) itself,
   * bit-reflected in 33 bits.
   */
+template <typename C>
 constexpr UInt64 CRC32_BARRETT_QUOTIENT = []
 {
     /// The long division, in the natural order of bits: the coefficient of x^i is the bit i.
     UInt64 polynomial = UInt64(1) << 32;
     for (size_t i = 0; i < 32; ++i)
-        if (CRC32_POLYNOMIAL & (UInt32(1) << i))
+        if (C::POLYNOMIAL & (UInt32(1) << i))
             polynomial |= UInt64(1) << (31 - i);
 
     UInt64 quotient = 0;
@@ -898,7 +973,8 @@ constexpr UInt64 CRC32_BARRETT_QUOTIENT = []
     return quotient;
 }();
 
-constexpr UInt64 CRC32_POLYNOMIAL_WITH_X32 = (UInt64(CRC32_POLYNOMIAL) << 1) | 1;
+template <typename C>
+constexpr UInt64 CRC32_POLYNOMIAL_WITH_X32 = (UInt64(C::POLYNOMIAL) << 1) | 1;
 
 /** PSHUFB with the 16 bytes from the index n moves the first n bytes of a vector to its end and zeroes the rest.
   * With the 16 bytes from the index (16 + n), it moves the last (16 - n) bytes to the beginning,
@@ -928,10 +1004,10 @@ struct CRC32Vector128
     ALWAYS_INLINE static Type zero() { return _mm_setzero_si128(); }
     ALWAYS_INLINE static Type xorRegister(Type v, UInt32 crc) { return _mm_xor_si128(v, _mm_cvtsi32_si128(static_cast<int>(crc))); }
 
-    template <size_t BITS>
+    template <typename C, size_t BITS>
     ALWAYS_INLINE static Type multipliers()
     {
-        static constexpr FoldMultipliers m = foldMultipliers(BITS);
+        static constexpr FoldMultipliers m = foldMultipliers<C>(BITS);
         return makeVector(m.low, m.high);
     }
 
@@ -941,6 +1017,7 @@ struct CRC32Vector128
         return _mm_xor_si128(_mm_xor_si128(data, _mm_clmulepi64_si128(v, multipliers, 0x00)), _mm_clmulepi64_si128(v, multipliers, 0x11));
     }
 
+    template <typename C>
     ALWAYS_INLINE static __m128i foldTo128(Type v) { return v; }
 };
 
@@ -961,10 +1038,10 @@ struct CRC32Vector256
         return _mm256_xor_si256(v, _mm256_zextsi128_si256(_mm_cvtsi32_si128(static_cast<int>(crc))));
     }
 
-    template <size_t BITS>
+    template <typename C, size_t BITS>
     ALWAYS_INLINE static Type multipliers()
     {
-        static constexpr FoldMultipliers m = foldMultipliers(BITS);
+        static constexpr FoldMultipliers m = foldMultipliers<C>(BITS);
         return _mm256_broadcastsi128_si256(makeVector(m.low, m.high));
     }
 
@@ -975,9 +1052,10 @@ struct CRC32Vector256
     }
 
     /// The first lane is moved to the place of the second one.
+    template <typename C>
     ALWAYS_INLINE static __m128i foldTo128(Type v)
     {
-        static constexpr FoldMultipliers m = foldMultipliers(128);
+        static constexpr FoldMultipliers m = foldMultipliers<C>(128);
         const __m128i multipliers = makeVector(m.low, m.high);
         const __m128i first = _mm256_castsi256_si128(v);
         const __m128i second = _mm256_extracti128_si256(v, 1);
@@ -1003,10 +1081,10 @@ struct CRC32Vector512
         return _mm512_xor_si512(v, _mm512_zextsi128_si512(_mm_cvtsi32_si128(static_cast<int>(crc))));
     }
 
-    template <size_t BITS>
+    template <typename C, size_t BITS>
     ALWAYS_INLINE static Type multipliers()
     {
-        static constexpr FoldMultipliers m = foldMultipliers(BITS);
+        static constexpr FoldMultipliers m = foldMultipliers<C>(BITS);
         return _mm512_broadcast_i32x4(makeVector(m.low, m.high));
     }
 
@@ -1018,16 +1096,17 @@ struct CRC32Vector512
     }
 
     /// The first half is moved to the place of the second one, and then the same with the halves of the result.
+    template <typename C>
     ALWAYS_INLINE static __m128i foldTo128(Type v)
     {
-        static constexpr FoldMultipliers m256 = foldMultipliers(256);
+        static constexpr FoldMultipliers m256 = foldMultipliers<C>(256);
         const __m256i multipliers256 = _mm256_broadcastsi128_si256(makeVector(m256.low, m256.high));
         const __m256i first = _mm512_castsi512_si256(v);
         const __m256i second = _mm512_extracti64x4_epi64(v, 1);
         const __m256i half = _mm256_ternarylogic_epi64(
             second, _mm256_clmulepi64_epi128(first, multipliers256, 0x00), _mm256_clmulepi64_epi128(first, multipliers256, 0x11), 0x96);
 
-        static constexpr FoldMultipliers m128 = foldMultipliers(128);
+        static constexpr FoldMultipliers m128 = foldMultipliers<C>(128);
         const __m128i multipliers128 = makeVector(m128.low, m128.high);
         const __m128i low = _mm256_castsi256_si128(half);
         const __m128i high = _mm256_extracti128_si256(half, 1);
@@ -1104,9 +1183,10 @@ ALWAYS_INLINE __m128i foldPartial(__m128i v, const UInt8 * p, size_t size, __m12
   * with floor(x^95 / P) without its lower 63 bits, and the remainder is the lower 32 bits of the product
   * of the quotient and P, plus the lower 32 bits of the vector.
   */
+template <typename C>
 ALWAYS_INLINE UInt32 reduce128(__m128i v, __m128i multipliers)
 {
-    const __m128i barrett = makeVector(CRC32_BARRETT_QUOTIENT, CRC32_POLYNOMIAL_WITH_X32);
+    const __m128i barrett = makeVector(CRC32_BARRETT_QUOTIENT<C>, CRC32_POLYNOMIAL_WITH_X32<C>);
     v = _mm_xor_si128(_mm_clmulepi64_si128(v, multipliers, 0x10), _mm_srli_si128(v, 8));
     const __m128i quotient = _mm_clmulepi64_si128(v, barrett, 0x00);
     v = _mm_xor_si128(v, _mm_clmulepi64_si128(quotient, barrett, 0x10));
@@ -1114,6 +1194,7 @@ ALWAYS_INLINE UInt32 reduce128(__m128i v, __m128i multipliers)
 }
 
 /// The size is 16 or more. Takes and returns the register.
+template <typename C>
 UInt32 crc32Folding(UInt32 crc, const UInt8 * p, size_t size)
 {
     constexpr size_t N = V::SIZE;
@@ -1124,12 +1205,12 @@ UInt32 crc32Folding(UInt32 crc, const UInt8 * p, size_t size)
     if (size >= 65536 && reinterpret_cast<uintptr_t>(p) % N)
     {
         const size_t head = N + (N - reinterpret_cast<uintptr_t>(p) % N);
-        crc = crc32Folding(crc, p, head);
+        crc = crc32Folding<C>(crc, p, head);
         p += head;
         size -= head;
     }
 
-    static constexpr FoldMultipliers m128 = foldMultipliers(128);
+    static constexpr FoldMultipliers m128 = foldMultipliers<C>(128);
     const __m128i multipliers128 = makeVector(m128.low, m128.high);
 
     __m128i x;
@@ -1154,7 +1235,7 @@ UInt32 crc32Folding(UInt32 crc, const UInt8 * p, size_t size)
             p += 8 * N;
             size -= 8 * N;
 
-            const V::Type multipliers8 = V::multipliers<8 * BITS>();
+            const V::Type multipliers8 = V::multipliers<C, 8 * BITS>();
             for (; size >= 8 * N; p += 8 * N, size -= 8 * N)
             {
                 v0 = V::fold(v0, V::load(p), multipliers8);
@@ -1167,7 +1248,7 @@ UInt32 crc32Folding(UInt32 crc, const UInt8 * p, size_t size)
                 v7 = V::fold(v7, V::load(p + 7 * N), multipliers8);
             }
 
-            const V::Type multipliers4 = V::multipliers<4 * BITS>();
+            const V::Type multipliers4 = V::multipliers<C, 4 * BITS>();
             v0 = V::fold(v0, v4, multipliers4);
             v1 = V::fold(v1, v5, multipliers4);
             v2 = V::fold(v2, v6, multipliers4);
@@ -1207,7 +1288,7 @@ UInt32 crc32Folding(UInt32 crc, const UInt8 * p, size_t size)
 
         if (vectors == 4)
         {
-            const V::Type multipliers2 = V::multipliers<2 * BITS>();
+            const V::Type multipliers2 = V::multipliers<C, 2 * BITS>();
             v0 = V::fold(v0, v2, multipliers2);
             v1 = V::fold(v1, v3, multipliers2);
             if (size >= 2 * N)
@@ -1221,7 +1302,7 @@ UInt32 crc32Folding(UInt32 crc, const UInt8 * p, size_t size)
         }
         if (vectors == 2)
         {
-            const V::Type multipliers1 = V::multipliers<BITS>();
+            const V::Type multipliers1 = V::multipliers<C, BITS>();
             v0 = V::fold(v0, v1, multipliers1);
             if (size >= N)
             {
@@ -1230,7 +1311,7 @@ UInt32 crc32Folding(UInt32 crc, const UInt8 * p, size_t size)
                 size -= N;
             }
         }
-        x = V::foldTo128(v0);
+        x = V::foldTo128<C>(v0);
     }
     else
     {
@@ -1244,34 +1325,79 @@ UInt32 crc32Folding(UInt32 crc, const UInt8 * p, size_t size)
         x = fold128(x, load128(p), multipliers128);
     if (size)
         x = foldPartial(x, p, size, multipliers128);
-    return reduce128(x, multipliers128);
+    return reduce128<C>(x, multipliers128);
 }
 
 )
 
+#if defined(__SSE4_2__)
+
+/// The CRC32 instructions of SSE 4.2 (`_mm_crc32_u64` is `crc32q`), which are for CRC32C only, one after another.
+/// They have no vector form, so there is no other way to use them.
+ALWAYS_INLINE UInt32 crc32cSerial(UInt32 crc, const UInt8 * p, size_t size)
+{
+    UInt64 crc64 = crc;
+    for (; size >= 8; p += 8, size -= 8)
+        crc64 = _mm_crc32_u64(crc64, unalignedLoadLittleEndian<UInt64>(p));
+    UInt32 res = static_cast<UInt32>(crc64);
+    if (size & 4)
+    {
+        res = _mm_crc32_u32(res, unalignedLoadLittleEndian<UInt32>(p));
+        p += 4;
+    }
+    if (size & 2)
+    {
+        res = _mm_crc32_u16(res, unalignedLoadLittleEndian<UInt16>(p));
+        p += 2;
+    }
+    if (size & 1)
+        res = _mm_crc32_u8(res, *p);
+    return res;
+}
+
+#endif
+
+/// Without the folding: the CRC32 instructions where they exist, and the tables otherwise. Takes and returns the register.
+template <typename C>
+ALWAYS_INLINE UInt32 crc32WithoutFolding(UInt32 crc, const UInt8 * p, size_t size)
+{
+#if defined(__SSE4_2__)
+    if constexpr (std::is_same_v<C, CRC32C>)
+        return crc32cSerial(crc, p, size);
+#endif
+    return crc32Portable<C>(crc, p, size);
+}
+
+/// The size from which the folding is faster. A chain of the CRC32 instructions takes 8 bytes in 3 cycles, which is
+/// faster than the folding with its reduction for short inputs. This size is found by measurement on Sapphire Rapids.
+template <typename C>
+constexpr size_t MIN_SIZE_FOR_FOLDING = std::is_same_v<C, CRC32C> ? 128 : 16;
+
 /// Takes and returns the checksum, not the register.
+template <typename C>
 ALWAYS_INLINE UInt32 crc32Impl(UInt32 crc, const UInt8 * p, size_t size)
 {
-    if (size < 16)
-        return ~crc32Portable(~crc, p, size);
+    if (size < MIN_SIZE_FOR_FOLDING<C>)
+        return ~crc32WithoutFolding<C>(~crc, p, size);
 
     const CPUFeatures & features = CPUFeatures::instance();
     if (features.vpclmulqdq && features.avx512)
-        return ~CRC32Tier512::crc32Folding(~crc, p, size);
+        return ~CRC32Tier512::crc32Folding<C>(~crc, p, size);
     if (features.vpclmulqdq && features.avx2)
-        return ~CRC32Tier256::crc32Folding(~crc, p, size);
+        return ~CRC32Tier256::crc32Folding<C>(~crc, p, size);
 #if defined(__PCLMUL__) && defined(__SSE4_1__)
-    return ~CRC32Tier128::crc32Folding(~crc, p, size);
+    return ~CRC32Tier128::crc32Folding<C>(~crc, p, size);
 #else
-    return ~crc32Portable(~crc, p, size);
+    return ~crc32WithoutFolding<C>(~crc, p, size);
 #endif
 }
 
 #else
 
+template <typename C>
 ALWAYS_INLINE UInt32 crc32Impl(UInt32 crc, const UInt8 * p, size_t size)
 {
-    return ~crc32Portable(~crc, p, size);
+    return ~crc32Portable<C>(~crc, p, size);
 }
 
 #endif
@@ -2036,7 +2162,12 @@ ALWAYS_INLINE UInt32 adler32Impl(UInt32 adler, const UInt8 * p, size_t size)
 
 UInt32 crc32(UInt32 crc, const void * data, size_t size)
 {
-    return crc32Impl(crc, static_cast<const UInt8 *>(data), size);
+    return crc32Impl<CRC32IEEE>(crc, static_cast<const UInt8 *>(data), size);
+}
+
+UInt32 crc32c(UInt32 crc, const void * data, size_t size)
+{
+    return crc32Impl<CRC32C>(crc, static_cast<const UInt8 *>(data), size);
 }
 
 UInt32 adler32(UInt32 adler, const void * data, size_t size)
@@ -2052,7 +2183,7 @@ UInt32 crc32Combine(UInt32 crc1, UInt32 crc2, UInt64 len2)
         std::array<UInt32, 32> res{};
         res[0] = 0x40000000;
         for (size_t i = 1; i < 32; ++i)
-            res[i] = multiplyModP(res[i - 1], res[i - 1]);
+            res[i] = multiplyModP<CRC32IEEE>(res[i - 1], res[i - 1]);
         return res;
     }();
 
@@ -2060,8 +2191,8 @@ UInt32 crc32Combine(UInt32 crc1, UInt32 crc2, UInt64 len2)
     UInt32 multiplier = 0x80000000;
     for (size_t i = 3; len2; len2 >>= 1, ++i)
         if (len2 & 1)
-            multiplier = multiplyModP(multiplier, powers[i % 32]);
-    return multiplyModP(crc1, multiplier) ^ crc2;
+            multiplier = multiplyModP<CRC32IEEE>(multiplier, powers[i % 32]);
+    return multiplyModP<CRC32IEEE>(crc1, multiplier) ^ crc2;
 }
 
 UInt32 adler32Combine(UInt32 adler1, UInt32 adler2, UInt64 len2)

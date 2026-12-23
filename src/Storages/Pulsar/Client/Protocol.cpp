@@ -6,10 +6,10 @@
 #include <Common/SipHash.h>
 #include <Common/logger_useful.h>
 #include <Common/parseAddress.h>
+#include <IO/Deflate/Checksums.h>
 #include <IO/Deflate/Deflate.h>
 #include <base/unaligned.h>
 
-#include <crc32c/crc32c.h>
 #include <lz4.h>
 #include <snappy.h>
 #include <zstd.h>
@@ -248,7 +248,7 @@ StringWithMemoryTracking encodeSendFrame(
     appendUInt32(out, static_cast<UInt32>(metadata_size));
     appendMessage(out, metadata, metadata_size);
     out.append(payload);
-    UInt32 checksum = crc32c::Crc32c(out.data() + checksummed_offset, out.size() - checksummed_offset);
+    UInt32 checksum = Deflate::crc32c(0, out.data() + checksummed_offset, out.size() - checksummed_offset);
     unalignedStoreBigEndian<UInt32>(out.data() + checksum_offset, checksum);
     return out;
 }
@@ -293,7 +293,7 @@ void decodeEntry(std::string_view tail, Entry & entry)
         reader.skip(2, "the checksum magic");
         UInt32 checksum = reader.readUInt32("the checksum");
         std::string_view checksummed = reader.rest();
-        if (crc32c::Crc32c(checksummed.data(), checksummed.size()) != checksum)
+        if (Deflate::crc32c(0, checksummed.data(), checksummed.size()) != checksum)
         {
             entry.metadata.Clear();
             entry.payload = {};

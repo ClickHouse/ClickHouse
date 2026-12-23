@@ -52,12 +52,9 @@ inline UInt64 NO_SANITIZE_UNSIGNED_OVERFLOW intHash64(UInt64 x)
 #include <arm_acle.h>
 #endif
 
-#if (defined(__PPC64__) || defined(__powerpc64__)) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
-#include <vec_crc32.h>
-#endif
-
-#if defined(__s390x__) && __BYTE_ORDER__==__ORDER_BIG_ENDIAN__
-#include <base/crc32c_s390x.h>
+#if ((defined(__PPC64__) || defined(__powerpc64__)) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__) \
+    || (defined(__s390x__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__)
+#include <base/crc32c.h>
 #endif
 
 /// NOTE: Intel intrinsic can be confusing.
@@ -70,9 +67,9 @@ inline UInt64 intHashCRC32(UInt64 x)
 #elif defined(__aarch64__) && defined(__ARM_FEATURE_CRC32)
     return __crc32cd(~0U, x);
 #elif (defined(__PPC64__) || defined(__powerpc64__)) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
-    return crc32_ppc(~0U, reinterpret_cast<const unsigned char *>(&x), sizeof(x));
+    return crc32cPPC64LE(~0U, x);
 #elif defined(__s390x__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
-    return s390x_crc32c(~0U, x);
+    return crc32cS390X(~0U, x);
 #else
     /// On other platforms we do not have CRC32. NOTE This can be confusing.
     /// NOTE: consider using intHash32()
@@ -86,9 +83,9 @@ inline UInt64 intHashCRC32(UInt64 x, UInt64 updated_value)
 #elif defined(__aarch64__) && defined(__ARM_FEATURE_CRC32)
     return __crc32cd(static_cast<UInt32>(updated_value), x);
 #elif (defined(__PPC64__) || defined(__powerpc64__)) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
-    return crc32_ppc(updated_value, reinterpret_cast<const unsigned char *>(&x), sizeof(x));
+    return crc32cPPC64LE(static_cast<UInt32>(updated_value), x);
 #elif defined(__s390x__) && __BYTE_ORDER__==__ORDER_BIG_ENDIAN__
-    return s390x_crc32c(updated_value, x);
+    return crc32cS390X(static_cast<UInt32>(updated_value), x);
 #else
     /// On other platforms we do not have CRC32. NOTE This can be confusing.
     return intHash64(x) ^ updated_value;
@@ -413,8 +410,8 @@ struct UInt128HashCRC32
     size_t operator()(UInt128 x) const
     {
         UInt64 crc = ~0ULL;
-        crc = s390x_crc32c(crc, x.items[UInt128::_impl::little(0)]);
-        crc = s390x_crc32c(crc, x.items[UInt128::_impl::little(1)]);
+        crc = crc32cS390X(static_cast<UInt32>(crc), x.items[UInt128::_impl::little(0)]);
+        crc = crc32cS390X(static_cast<UInt32>(crc), x.items[UInt128::_impl::little(1)]);
         return crc;
     }
 };
@@ -490,10 +487,10 @@ struct UInt256HashCRC32
     size_t operator()(UInt256 x) const
     {
         UInt64 crc = ~0ULL;
-        crc = s390x_crc32c(crc, x.items[UInt256::_impl::little(0)]);
-        crc = s390x_crc32c(crc, x.items[UInt256::_impl::little(1)]);
-        crc = s390x_crc32c(crc, x.items[UInt256::_impl::little(2)]);
-        crc = s390x_crc32c(crc, x.items[UInt256::_impl::little(3)]);
+        crc = crc32cS390X(static_cast<UInt32>(crc), x.items[UInt256::_impl::little(0)]);
+        crc = crc32cS390X(static_cast<UInt32>(crc), x.items[UInt256::_impl::little(1)]);
+        crc = crc32cS390X(static_cast<UInt32>(crc), x.items[UInt256::_impl::little(2)]);
+        crc = crc32cS390X(static_cast<UInt32>(crc), x.items[UInt256::_impl::little(3)]);
         return crc;
     }
 };
