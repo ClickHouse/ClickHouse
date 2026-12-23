@@ -686,11 +686,14 @@ void StorageObjectStorageConfiguration::initializeFromParsedArguments(const Stor
     format = parsed_arguments.format;
     compression_method = parsed_arguments.compression_method;
     structure = parsed_arguments.structure;
+    structure_argument_position = parsed_arguments.structure_argument_position;
+    engine_needs_compression_method_in_place_of_structure = parsed_arguments.engine_needs_compression_method_in_place_of_structure;
     partition_strategy_type = parsed_arguments.partition_strategy_type;
     partition_strategy_was_set = parsed_arguments.partition_strategy_was_set;
     partition_columns_in_data_file = parsed_arguments.partition_columns_in_data_file;
     partition_columns_in_data_file_was_set = parsed_arguments.partition_columns_in_data_file_was_set;
     partition_strategy = parsed_arguments.partition_strategy;
     url_overridden_by_base_setting = parsed_arguments.url_overridden_by_base_setting;
+    url_resolved_by_base_setting = parsed_arguments.url_resolved_by_base_setting;
 }
 }

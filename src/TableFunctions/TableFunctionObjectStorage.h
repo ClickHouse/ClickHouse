@@ -94,6 +94,12 @@ protected:
 
     ColumnsDescription getActualTableStructure(ContextPtr context, bool is_insert_query) const override;
     void parseArguments(const ASTPtr & ast_function, ContextPtr context) override;
+    void evaluateArgumentsOfTableDefinition(ASTFunction & ast_function, const ContextPtr & context) const override;
+    ASTPtr getTableEngineDefinition(bool columns_inferred_from_this_call) const override;
+    bool tableEngineReadsColumnsFromSource() const override
+    {
+        return configuration->isIcebergConfiguration() || configuration->isDeltaLakeConfiguration();
+    }
 
     ObjectStoragePtr getObjectStorage(const ContextPtr & context, bool create_readonly) const;
     StorageObjectStorageConfigurationPtr getConfiguration(ContextPtr context) const;
@@ -109,6 +115,8 @@ protected:
     mutable bool object_storage_is_readonly = false;
     ColumnsDescription structure_hint;
     std::shared_ptr<Settings> settings;
+    /// The arguments as `parseArguments` normalized them; not set when the call has no table engine form.
+    std::optional<ASTs> parsed_arguments;
 
     VectorWithMemoryTracking<size_t> skipAnalysisForArguments(const QueryTreeNodePtr & query_node_table_function, ContextPtr context) const override;
 };

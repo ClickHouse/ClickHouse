@@ -1,4 +1,5 @@
 #include <Interpreters/Context.h>
+#include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTFunction.h>
 #include <Storages/BigQuery/StorageBigQuery.h>
 #include <Storages/ColumnsDescription.h>
@@ -25,6 +26,8 @@ public:
 
     std::string getName() const override { return name; }
 
+    ASTPtr getTableEngineDefinition(bool columns_inferred_from_this_call) const override;
+
 private:
     StoragePtr executeImpl(
         const ASTPtr & ast_function,
@@ -48,6 +51,7 @@ private:
     /// to the storage so that execution reuses the same schema snapshot (no second `tables.get`, and no
     /// mismatch if the BigQuery table changes between analysis and execution).
     mutable std::optional<BigQueryFields> fetched_fields;
+    ASTs definition_arguments;
 };
 
 StoragePtr TableFunctionBigQuery::executeImpl(
@@ -95,10 +99,23 @@ void TableFunctionBigQuery::parseArguments(const ASTPtr & ast_function, ContextP
         throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Table function 'bigquery' must have arguments");
 
     configuration = std::make_shared<BigQueryConfiguration>(BigQueryConfiguration::fromArguments(func_args.arguments->children, context));
+    definition_arguments = func_args.arguments->children;
     configuration->checkHeaders(context);
     /// The token provider only stores the configuration here; no network request is made until a token
     /// is actually needed (during schema inference or execution).
     token_provider = std::make_shared<BigQueryTokenProvider>(*configuration);
+}
+
+ASTPtr TableFunctionBigQuery::getTableEngineDefinition(bool columns_inferred_from_this_call) const
+{
+    if (!columns_inferred_from_this_call || overridesNamedCollectionWithExpression(definition_arguments))
+        return nullptr;
+
+    ASTs arguments;
+    for (const auto & argument : definition_arguments)
+        arguments.push_back(argument->clone());
+
+    return makeTableEngineDefinition("BigQuery", std::move(arguments));
 }
 
 }

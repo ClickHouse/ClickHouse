@@ -704,6 +704,42 @@ def test_table_functions():
                     assert "[HIDDEN]" in output
 
 
+def test_table_function_stored_as_engine():
+    password = new_password()
+
+    node.query(
+        f"CREATE TABLE tf_redis AS redis('localhost', 'key', 'key Int64', 0, '{password}')"
+    )
+
+    # Without a column list the table is stored as a table of the engine, where the password is at another position.
+    for toggle, secret in enumerate(["[HIDDEN]", password]):
+        assert (
+            node.query(f"SHOW CREATE TABLE tf_redis {show_secrets}={toggle}")
+            == "CREATE TABLE default.tf_redis\\n(\\n    `key` Int64\\n)\\n"
+            f"ENGINE = Redis(\\'localhost\\', 0, \\'{secret}\\')\\nPRIMARY KEY key\n"
+        )
+
+        assert node.query(
+            f"SELECT create_table_query FROM system.tables WHERE name = 'tf_redis' {show_secrets}={toggle}"
+        ) == TSV(
+            [
+                [
+                    "CREATE TABLE default.tf_redis (`key` Int64) "
+                    f"ENGINE = Redis(\\'localhost\\', 0, \\'{secret}\\') PRIMARY KEY key",
+                ],
+            ]
+        )
+
+    check_logs(
+        must_contain=[
+            "CREATE TABLE tf_redis AS redis('localhost', 'key', 'key Int64', 0, '[HIDDEN]')",
+        ],
+        must_not_contain=[password],
+    )
+
+    node.query("DROP TABLE tf_redis")
+
+
 def test_delta_lake_table_functions():
     # The delta lake table functions are not built with MSan (`delta-kernel-rs` is not instrumented), and a table
     # function the binary does not register has no secret arguments to hide.
