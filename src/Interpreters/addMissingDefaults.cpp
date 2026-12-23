@@ -54,6 +54,9 @@ ActionsDAG addMissingDefaults(
 
     FunctionOverloadResolverPtr func_builder_replicate = FunctionFactory::instance().get("replicate", context);
 
+    /// Whether the missing members of a nested structure without a default take the sizes from a member with one.
+    std::map<String, bool> nested_with_sizes_source;
+
     /// We take given columns from the input block and missed columns without default value
     /// (default and materialized will be computed later).
     for (const auto & column : required_columns)
@@ -80,8 +83,14 @@ ActionsDAG addMissingDefaults(
         }
 
         /// Computed later from the sizes of a member of the same nested structure that has a default expression.
-        if (array_type && share_nested_offsets && !getNestedSizesSource(column.name, columns, header).empty())
-            continue;
+        if (array_type && share_nested_offsets && offsets_name != column.name)
+        {
+            auto [it, inserted] = nested_with_sizes_source.try_emplace(offsets_name);
+            if (inserted)
+                it->second = !getNestedSizesSource(column.name, columns, header).empty();
+            if (it->second)
+                continue;
+        }
 
         /** It is necessary to turn a constant column into a full column, since in part of blocks (from other parts),
         *  it can be full (or the interpreter may decide that it is constant everywhere).

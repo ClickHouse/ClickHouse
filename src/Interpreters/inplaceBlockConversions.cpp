@@ -853,6 +853,15 @@ NameSet getColumnsReadByDefault(
     return result;
 }
 
+/// Whether `ast` has an unquoted compound identifier with one of `names`, such as `n.b`.
+static bool hasCompoundIdentifier(const IAST & ast, const NameSet & names)
+{
+    if (const auto * identifier = ast.as<ASTIdentifier>())
+        return identifier->compound() && names.contains(identifier->name());
+
+    return std::ranges::any_of(ast.children, [&](const ASTPtr & child) { return hasCompoundIdentifier(*child, names); });
+}
+
 String getNestedSizesSource(const String & column_name, const ColumnsDescription & columns, const Block & block)
 {
     const auto * column = columns.tryGet(column_name);
@@ -861,24 +870,34 @@ String getNestedSizesSource(const String & column_name, const ColumnsDescription
         return {};
 
     Names sources;
+    /// The missing members without a default of all nested structures, which may get sizes from a source as well.
     NameSet members_without_default;
     for (const auto & member : columns)
     {
-        if (member.name == nested_name || Nested::extractTableName(member.name) != nested_name
-            || !typeid_cast<const DataTypeArray *>(member.type.get()) || block.has(member.name))
+        if (!typeid_cast<const DataTypeArray *>(member.type.get()) || block.has(member.name))
+            continue;
+
+        String member_nested_name = Nested::extractTableName(member.name);
+        if (member_nested_name == member.name)
             continue;
 
         if (!member.default_desc.expression)
             members_without_default.insert(member.name);
-        else if (member.default_desc.kind == ColumnDefaultKind::Default || member.default_desc.kind == ColumnDefaultKind::Materialized)
+        else if (member_nested_name == nested_name
+            && (member.default_desc.kind == ColumnDefaultKind::Default || member.default_desc.kind == ColumnDefaultKind::Materialized))
             sources.push_back(member.name);
     }
 
     if (sources.empty())
         return {};
 
-    /// The members without a default get their sizes from the source, so the source must not read them.
+    /// The analyzer does not resolve an unquoted compound name to an alias, which such a member becomes.
     auto column_defaults = columns.getDefaults();
+    for (const auto & [_, column_default] : column_defaults)
+        if (hasCompoundIdentifier(*column_default.expression, members_without_default))
+            return {};
+
+    /// The members without a default get their sizes from the source, so the source must not read them.
     for (const auto & source : sources)
     {
         auto read_columns = getColumnsReadByDefault(source, columns, column_defaults, block);

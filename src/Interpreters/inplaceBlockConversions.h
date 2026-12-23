@@ -55,9 +55,9 @@ std::optional<ActionsDAG> evaluateMissingDefaults(
 NameSet getColumnsReadByDefault(
     const String & column_name, const ColumnsDescription & columns, const ColumnDefaults & column_defaults, const Block & available_columns);
 
-/// The member of the `Nested` structure of the `Array` column `column_name` without a default, from which it takes the
-/// sizes of the arrays when no member of the structure is in `block`: a member with a `DEFAULT` or `MATERIALIZED`
-/// expression that does not read the members without a default. Empty if there is none.
+/// For an `Array` member `column_name` of a `Nested` structure that has no default, the member with a `DEFAULT` or
+/// `MATERIALIZED` expression whose array sizes it takes when no member of the structure is in `block`. The source must
+/// not read the missing members without a default. Empty if there is none.
 String getNestedSizesSource(const String & column_name, const ColumnsDescription & columns, const Block & block);
 
 /// Tries to convert columns in block to required_columns
