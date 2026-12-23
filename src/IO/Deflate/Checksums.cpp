@@ -193,9 +193,9 @@ ALWAYS_INLINE UInt32 crc32Slicing(UInt32 crc, const UInt8 * p, size_t size)
 template <typename C, bool LOOPS>
 ALWAYS_INLINE UInt32 crc32StridesImpl(UInt32 crc, const UInt8 * p, size_t size)
 {
-    const auto & strides = CRC32_STRIDE_TABLES<C::POLYNOMIAL>;
-    const auto stride = [&](UInt32 s, size_t first)
+    const auto stride = [](UInt32 s, size_t first)
     {
+        const auto & strides = CRC32_STRIDE_TABLES<C::POLYNOMIAL>;
         return strides[first][s & 0xFF] ^ strides[first + 1][(s >> 8) & 0xFF] ^ strides[first + 2][(s >> 16) & 0xFF]
             ^ strides[first + 3][s >> 24];
     };

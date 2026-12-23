@@ -101,7 +101,7 @@ TEST(CRC32C, KnownVectors)
 TEST(CRC32C, MatchesReference)
 {
     const std::vector<UInt8> data = randomBytes((1 << 20) + 64, 1);
-    std::mt19937_64 rng(2);
+    std::mt19937_64 rng(2); // NOLINT(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp)
 
     const auto check = [&](size_t size, size_t offset)
     {
@@ -125,7 +125,7 @@ TEST(CRC32C, MatchesReference)
 TEST(CRC32C, AllKernels)
 {
     const std::vector<UInt8> data = randomBytes(4097 + 8, 6);
-    std::mt19937_64 rng(7);
+    std::mt19937_64 rng(7); // NOLINT(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp)
 
     std::vector<size_t> sizes;
     for (size_t size = 0; size <= 320; ++size)
@@ -155,7 +155,7 @@ TEST(CRC32C, AllKernels)
 TEST(CRC32C, Continuation)
 {
     const std::vector<UInt8> data = randomBytes(100000, 3);
-    std::mt19937_64 rng(4);
+    std::mt19937_64 rng(4); // NOLINT(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp)
     for (size_t i = 0; i < 300; ++i)
     {
         const size_t size = rng() % data.size();
@@ -181,7 +181,7 @@ UInt32 bitwiseStep(UInt32 reg, T value)
 /// `crc32cStep` (the instructions where they exist, the tables otherwise) against the bitwise definition.
 TEST(CRC32C, Step)
 {
-    std::mt19937_64 rng(5);
+    std::mt19937_64 rng(5); // NOLINT(bugprone-random-generator-seed,cert-msc32-c,cert-msc51-cpp)
     for (size_t i = 0; i < 100000; ++i)
     {
         const UInt32 crc = static_cast<UInt32>(rng());
