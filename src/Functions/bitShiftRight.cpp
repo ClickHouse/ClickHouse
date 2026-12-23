@@ -76,7 +76,7 @@ struct BitShiftRightImpl
             op_pointer--;
             out--;
             *out = *op_pointer >> shift_right_bits;
-            if (op_pointer - 1 >= begin)
+            if (op_pointer - begin >= 1)
             {
                 /// The right b bit of the left byte is moved to the left b bit of this byte
                 *out = static_cast<UInt8>(static_cast<UInt8>(*(op_pointer - 1) << (8 - shift_right_bits)) | *out);

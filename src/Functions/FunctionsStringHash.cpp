@@ -210,7 +210,7 @@ struct SimHashImpl
         Int64 finger_vec[64] = {};
         const UInt8 * end = data + size;
 
-        for (const UInt8 * pos = data; pos + shingle_size <= end; ++pos)
+        for (const UInt8 * pos = data; static_cast<size_t>(end - pos) >= shingle_size; ++pos)
         {
             UInt64 hash_value = Hash::shingleHash<CaseInsensitive>(~0ULL, pos, shingle_size);
             updateFingerVector(finger_vec, hash_value);
@@ -420,7 +420,7 @@ struct MinHashImpl
 
         const UInt8 * end = data + size;
 
-        for (const UInt8 * pos = data; pos + shingle_size <= end; ++pos)
+        for (const UInt8 * pos = data; static_cast<size_t>(end - pos) >= shingle_size; ++pos)
         {
             UInt64 hash_value = Hash::shingleHash<CaseInsensitive>(~0ULL, pos, shingle_size);
 

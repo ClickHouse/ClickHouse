@@ -317,7 +317,7 @@ struct CRC32Hash
             res = static_cast<unsigned>(CRC_INT(static_cast<UInt32>(res), word));
 
             pos += 8;
-        } while (pos + 8 < end);
+        } while (end - pos > 8);
 
         UInt64 word = unalignedLoadLittleEndian<UInt64>(end - 8);    /// I'm not sure if this is normal.
         res = static_cast<unsigned>(CRC_INT(static_cast<UInt32>(res), word));

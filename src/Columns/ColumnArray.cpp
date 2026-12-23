@@ -483,7 +483,7 @@ void ColumnArray::insertData(const char * pos, size_t length)
     if (length)
     {
         const char * end = pos + length;
-        for (; pos + field_size <= end; pos += field_size, ++elems)
+        for (; static_cast<size_t>(end - pos) >= field_size; pos += field_size, ++elems)
             data->insertData(pos, field_size);
 
         if (pos != end)

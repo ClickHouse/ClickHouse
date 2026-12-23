@@ -208,7 +208,7 @@ inline UInt32 updateWeakHash32(const UInt8 * pos, size_t size, UInt32 updated_va
     }
 
     const auto * end = pos + size;
-    while (pos + 8 <= end)
+    while (end - pos >= 8)
     {
         auto word = unalignedLoadLittleEndian<UInt64>(pos);
         updated_value = static_cast<UInt32>(intHashCRC32(word, updated_value));

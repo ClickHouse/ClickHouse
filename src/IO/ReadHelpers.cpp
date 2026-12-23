@@ -1165,7 +1165,7 @@ void readCSVStringInto(Vector & s, ReadBuffer & buf, const FormatSettings::CSV &
                 auto rc = _mm_set1_epi8('\r');
                 auto nc = _mm_set1_epi8('\n');
                 auto dc = _mm_set1_epi8(delimiter);
-                for (; next_pos + 15 < buf.buffer().end(); next_pos += 16)
+                for (; buf.buffer().end() - next_pos > 15; next_pos += 16)
                 {
                     __m128i bytes = _mm_loadu_si128(reinterpret_cast<const __m128i *>(next_pos));
                     auto eq = _mm_or_si128(_mm_or_si128(_mm_cmpeq_epi8(bytes, rc), _mm_cmpeq_epi8(bytes, nc)), _mm_cmpeq_epi8(bytes, dc));
@@ -1180,7 +1180,7 @@ void readCSVStringInto(Vector & s, ReadBuffer & buf, const FormatSettings::CSV &
                 const UInt8x16 rc = UInt8x16{} + static_cast<uint8_t>('\r');
                 const UInt8x16 nc = UInt8x16{} + static_cast<uint8_t>('\n');
                 const UInt8x16 dc = UInt8x16{} + static_cast<uint8_t>(delimiter);
-                for (; next_pos + 15 < buf.buffer().end(); next_pos += 16)
+                for (; buf.buffer().end() - next_pos > 15; next_pos += 16)
                 {
                     UInt8x16 bytes = simdLoad16(next_pos);
                     UInt8x16 eq = simdEqual(bytes, rc) | simdEqual(bytes, nc) | simdEqual(bytes, dc);

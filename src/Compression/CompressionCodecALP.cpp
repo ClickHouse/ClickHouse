@@ -349,7 +349,7 @@ struct ALPUtils
     decompressUnencodedBlock(const char *& source, const char * source_end, char *& dest, const char * dest_end, const UInt16 float_count)
     {
         const size_t block_size = float_count * sizeof(T);
-        if (unlikely(source + block_size > source_end || dest + block_size > dest_end))
+        if (unlikely(static_cast<size_t>(source_end - source) < block_size || static_cast<size_t>(dest_end - dest) < block_size))
             throw Exception(ErrorCodes::CANNOT_DECOMPRESS, "Cannot decompress ALP-encoded data, incomplete uncompressed block");
 
         memcpy(dest, source, block_size);
@@ -757,7 +757,7 @@ private:
 
     void decodeBlock(const char *& source, const char * source_end, char *& dest, const char * dest_end, const UInt16 float_count)
     {
-        if (unlikely(source + ALP_UNENCODED_BLOCK_HEADER_SIZE > source_end))
+        if (unlikely(source_end - source < ALP_UNENCODED_BLOCK_HEADER_SIZE))
             throw Exception(ErrorCodes::CANNOT_DECOMPRESS, "Cannot decompress ALP-encoded data, incomplete block header");
 
         // Read exponent byte and check for unencoded block marker
@@ -774,7 +774,7 @@ private:
                 static_cast<UInt32>(exponent),
                 static_cast<UInt32>(ALPFloatTraits<T>::EXPONENT_COUNT - 1));
 
-        if (unlikely(source + (ALP_BLOCK_HEADER_SIZE - ALP_UNENCODED_BLOCK_HEADER_SIZE) > source_end))
+        if (unlikely(source_end - source < ALP_BLOCK_HEADER_SIZE - ALP_UNENCODED_BLOCK_HEADER_SIZE))
             throw Exception(ErrorCodes::CANNOT_DECOMPRESS, "Cannot decompress ALP-encoded data, incomplete block header (encoded)");
 
         // Read fraction
@@ -807,7 +807,7 @@ private:
 
         // Validate block payload size
         const size_t total_encoded_size = bitpacked_size + exception_count * (sizeof(UInt16) + sizeof(T));
-        if (unlikely(source + total_encoded_size > source_end))
+        if (unlikely(static_cast<size_t>(source_end - source) < total_encoded_size))
             throw Exception(
                 ErrorCodes::CANNOT_DECOMPRESS,
                 "Cannot decompress ALP-encoded data, incomplete block payload, available size: {}, bit-width: {}, exceptions: {}",
@@ -1173,7 +1173,7 @@ private:
 
     void decodeDictParams(const char *& source, const char * source_end)
     {
-        if (unlikely(source + ALP_RD_HEADER_MIN_SIZE > source_end))
+        if (unlikely(source_end - source < ALP_RD_HEADER_MIN_SIZE))
             throw Exception(ErrorCodes::CANNOT_DECOMPRESS, "Cannot decompress ALP(RD)-encoded data, incomplete RD header");
 
         // Read left bit-width
@@ -1198,7 +1198,7 @@ private:
                 static_cast<UInt32>(ALP_RD_MAX_DICT_SIZE));
 
         // Validate dictionary values size
-        if (unlikely(source + dict_size * sizeof(UInt16) > source_end))
+        if (unlikely(static_cast<size_t>(source_end - source) < dict_size * sizeof(UInt16)))
             throw Exception(
                 ErrorCodes::CANNOT_DECOMPRESS,
                 "Cannot decompress ALP(RD)-encoded data, incomplete dictionary values, available size: {}, expected size: {}",
@@ -1227,7 +1227,7 @@ private:
 
     void decodeBlock(const char *& source, const char * source_end, char *& dest, const char * dest_end, const UInt16 float_count)
     {
-        if (unlikely(source + ALP_RD_UNENCODED_BLOCK_HEADER_SIZE > source_end))
+        if (unlikely(source_end - source < ALP_RD_UNENCODED_BLOCK_HEADER_SIZE))
             throw Exception(ErrorCodes::CANNOT_DECOMPRESS, "Cannot decompress ALP(RD)-encoded data, incomplete block header");
 
         // Read exception count
@@ -1252,7 +1252,7 @@ private:
         const size_t total_encoded_size = bitpacked_left_bytes // Left part bit-packed indices
             + bitpacked_right_bytes // Right part bit-packed values
             + exception_count * (sizeof(UInt16) + sizeof(T)); // Exceptions
-        if (unlikely(source + total_encoded_size > source_end))
+        if (unlikely(static_cast<size_t>(source_end - source) < total_encoded_size))
             throw Exception(
                 ErrorCodes::CANNOT_DECOMPRESS,
                 "Cannot decompress ALP(RD)-encoded data, incomplete block payload, available size: {}, left bit-width: {}, dictionary "
