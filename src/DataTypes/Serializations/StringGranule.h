@@ -21,7 +21,7 @@ namespace DB::StringGranules
 using Rows = std::span<const std::string_view>;
 
 /// A slice of a `ColumnString` includes the offset before its first row. For ["a", "", "bc"]
-/// the four offsets are [0, 1, 1, 3]. Only the replay tool starts with separate string views.
+/// the four offsets are [0, 1, 1, 3]. The first offset points to the start of the slice in `chars`.
 struct ColumnSlice
 {
     const char * chars;

@@ -235,7 +235,7 @@ struct WriteState final : ISerialization::SerializeBinaryBulkState
         if constexpr (std::is_same_v<decltype(rows), ColumnSlice>)
         {
             /// Omitting empty rows does not change the contiguous character range.
-            data.write(rows[0].data(), granule.stats.bytes);
+            data.write(rows.chars + rows.offsets.front(), granule.stats.bytes);
         }
         else
         {
