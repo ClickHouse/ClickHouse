@@ -47,19 +47,34 @@ statistics_versions()
         ORDER BY _file"
 }
 
+# $1: table, $2: the SQL expression of the HLL sketch in the statistics of its version 1.
+insert_after_malformed_sketch()
+{
+    create "$1" "x Int32"
+    commit_statistics "$1" '{"version":1,"snapshotVersion":1,"statisticsFile":"_clickhouse_statistics/bad.puffin","columns":{"x":{"fieldId":0,"ndv":0}}}'
+    mkdir -p "${WORK_DIR}/$1/_clickhouse_statistics"
+    run "$1" "x Int32" "
+        INSERT INTO FUNCTION file('${WORK_DIR}/$1/_clickhouse_statistics/bad.puffin', RawBLOB)
+        WITH
+            $2 AS blob,
+            '{\"blobs\":[{\"type\":\"apache-datasketches-hll-v1\",\"fields\":[0],\"snapshot-id\":1,\"sequence-number\":1,\"offset\":4,\"length\":' || toString(length(blob)) || '}]}' AS footer
+        SELECT concat('PFA1', blob, 'PFA1', footer, reverse(unhex(leftPad(hex(toUInt32(length(footer))), 8, '0'))), unhex('00000000'), 'PFA1')"
+    run "$1" "x Int32" "INSERT INTO $1 VALUES (1); SELECT count() FROM $1"
+    statistics_versions "$1"
+}
+
 echo "a malformed HLL sketch of the parent statistics is skipped"
-create t_bad_sketch "x Int32"
-commit_statistics t_bad_sketch '{"version":1,"snapshotVersion":1,"statisticsFile":"_clickhouse_statistics/bad.puffin","columns":{"x":{"fieldId":0,"ndv":0}}}'
-mkdir -p "${WORK_DIR}/t_bad_sketch/_clickhouse_statistics"
 # An array of 8-bit registers with an auxiliary entry, which only an array of 4-bit registers may have.
-run t_bad_sketch "x Int32" "
-    INSERT INTO FUNCTION file('${WORK_DIR}/t_bad_sketch/_clickhouse_statistics/bad.puffin', RawBLOB)
-    WITH
-        concat(unhex('0a0107040308000a'), repeat(char(0), 28), unhex('01000000'), repeat(char(0), 16), unhex('00000040')) AS blob,
-        '{\"blobs\":[{\"type\":\"apache-datasketches-hll-v1\",\"fields\":[0],\"snapshot-id\":1,\"sequence-number\":1,\"offset\":4,\"length\":60}]}' AS footer
-    SELECT concat('PFA1', blob, 'PFA1', footer, reverse(unhex(leftPad(hex(toUInt32(length(footer))), 8, '0'))), unhex('00000000'), 'PFA1')"
-run t_bad_sketch "x Int32" "INSERT INTO t_bad_sketch VALUES (1); SELECT count() FROM t_bad_sketch"
-statistics_versions t_bad_sketch
+insert_after_malformed_sketch t_bad_sketch \
+    "concat(unhex('0a0107040308000a'), repeat(char(0), 28), unhex('01000000'), repeat(char(0), 16), unhex('00000040'))"
+
+echo "an array of 4-bit registers with an auxiliary marker but without auxiliary entries is skipped"
+insert_after_malformed_sketch t_missing_aux \
+    "concat(unhex('0a01070c00080002'), repeat(char(0), 24), unhex('ff0f0000'), repeat(char(0), 4), unhex('0f'), repeat(char(0), 2047))"
+
+echo "an HLL sketch with an invalid number of registers is skipped"
+insert_after_malformed_sketch t_bad_lg_k \
+    "concat(unhex('0a0107ff00080002'), repeat(char(0), 2080))"
 
 echo "a statistics file outside of the statistics directory is neither read nor removed"
 create t_victim "x Int32"

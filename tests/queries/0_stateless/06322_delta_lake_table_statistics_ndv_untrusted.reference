@@ -1,6 +1,12 @@
 a malformed HLL sketch of the parent statistics is skipped
 1
 1
+an array of 4-bit registers with an auxiliary marker but without auxiliary entries is skipped
+1
+1
+an HLL sketch with an invalid number of registers is skipped
+1
+1
 a statistics file outside of the statistics directory is neither read nor removed
 1
 0
