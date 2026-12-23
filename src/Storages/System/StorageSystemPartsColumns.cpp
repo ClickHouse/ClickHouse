@@ -23,6 +23,7 @@
 #include <Storages/VirtualColumnUtils.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Databases/IDatabase.h>
+#include <bit>
 
 namespace DB
 {
@@ -375,8 +376,8 @@ void StorageSystemPartsColumns::processPart(
             auto estimate_it = find_estimate(column.name);
             if (estimate_it != estimates->end())
             {
-                for (const auto & type : estimate_it->second.types)
-                    statistics.insertString(toString(type));
+                for (UInt64 mask = estimate_it->second.types_mask; mask; mask &= mask - 1)
+                    statistics.insertString(toString(static_cast<StatisticsType>(std::countr_zero(mask))));
             }
 
             statistics.finishRow();

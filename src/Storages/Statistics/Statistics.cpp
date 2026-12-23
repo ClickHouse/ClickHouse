@@ -677,13 +677,19 @@ Float64 ColumnStatistics::estimateIsNotNull() const
     return 1.0 - ConditionSelectivityEstimator::default_cond_equal_factor;
 }
 
+UInt64 ColumnStatistics::getTypesMask() const
+{
+    UInt64 mask = 0;
+    for (const auto & [type, _] : stats)
+        mask |= 1ULL << static_cast<UInt8>(type);
+    return mask;
+}
+
 Estimate ColumnStatistics::getEstimate() const
 {
     Estimate info;
     info.rows_count = rows;
-
-    for (const auto & [type, _] : stats)
-        info.types.insert(type);
+    info.types_mask = getTypesMask();
 
     if (const IStatistics * uniq_stats = findUniqStats(stats))
         info.estimated_cardinality = uniq_stats->estimateCardinality();
@@ -770,11 +776,7 @@ void ColumnStatistics::serialize(WriteBuffer & buf, StatisticsFileVersion versio
     /// The per-stat size prefix lets a reader skip statistics types it doesn't recognize.
     writeIntBinary(version, buf);
 
-    UInt64 stat_types_mask = 0;
-    for (const auto & [type, _] : stats)
-        stat_types_mask |= 1ULL << static_cast<UInt8>(type);
-
-    writeIntBinary(stat_types_mask, buf);
+    writeIntBinary(getTypesMask(), buf);
     writeStringBinary(stats_desc.data_type->getName(), buf);
 
     /// As the column row count is always useful, save it in any case
