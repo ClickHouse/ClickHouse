@@ -289,7 +289,6 @@ struct HiddenExpressionArguments
     std::vector<std::pair<IdentifierResolveScope *, std::string>> hidden_arguments;
 };
 
-/// Dotted aliases `name.x` bind the compound identifiers that start with them, not `name` itself.
 void collectDottedAliasesWithFirstPart(const std::string & name, const IdentifierResolveScope & scope, std::vector<std::string> & dotted_aliases)
 {
     for (const auto & [alias_name, _] : scope.aliases.alias_name_to_expression_node)
@@ -300,8 +299,7 @@ void collectDottedAliasesWithFirstPart(const std::string & name, const Identifie
     }
 }
 
-/// For a dotted `name` (`n.a.b`), the alias named by its longest shorter dotted prefix (`n.a`), as `tryResolveIdentifierFromAliases`
-/// binds it; none while that alias is being resolved.
+/// The alias of the longest shorter dotted prefix of `name` (`n.a` for `n.a.b`), as `tryResolveIdentifierFromAliases` binds it.
 void collectShorterDottedAlias(const std::string & name, const IdentifierResolveScope & scope, std::vector<std::string> & dotted_aliases)
 {
     IdentifierLookup prefix_lookup{Identifier{name}, IdentifierLookupContext::EXPRESSION};
@@ -343,7 +341,6 @@ bool canBindNameInScope(const std::string & name, IdentifierResolveScope & scope
             && isExpressionNodeType(it->second->getNodeType());
     }
 
-    /// A dotted argument name (`n.a`) is also bound by the alias with exactly that name.
     return binds_to_expression_argument
         || (allow_to_check_aliases
             && (IdentifierResolver::tryBindIdentifierToAliases(lookup, scope)
@@ -1650,9 +1647,7 @@ std::string QueryAnalyzer::rewriteAggregateFunctionNameIfNeeded(
   *
   * 6. Save aliased expression result type for typo correction.
   * 7. If identifier is compound and identifier lookup is in expression context, use `tryResolveIdentifierFromCompoundExpression`.
-  *
-  * With `bind_compound_name`, step 1 binds a compound identifier to the alias named by its longest dotted prefix
-  * of at least two parts instead (`n.a.size0` to an alias `n.a`).
+  * With `bind_compound_name`, step 1 binds to the alias of the longest dotted prefix of 2+ parts (`n.a` for `n.a.size0`).
   */
 IdentifierResolveResult QueryAnalyzer::tryResolveIdentifierFromAliases(const IdentifierLookup & identifier_lookup,
     IdentifierResolveScope & scope,
@@ -2037,8 +2032,7 @@ static void correctColumnExpressionType(ColumnNode & column_node, const ContextP
   * Otherwise.
   * 4. Try to resolve identifier from aliases.
   * 5. Try to resolve identifier from join tree.
-  * In both cases, a compound expression identifier that is still not resolved reads the alias named by its
-  * longest dotted prefix.
+  * Then a still unresolved compound expression identifier reads the alias of its longest dotted prefix.
   *
   * 6. If it is table identifier lookup try to lookup identifier in current scope CTEs.
   *

@@ -731,7 +731,6 @@ IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromExpressionAr
     if (scope.hidden_expression_arguments.contains(it->first))
         return {};
 
-    /// A compound name with a dotted part-prefix that is a hidden name reads that name outside, not the argument.
     if (identifier_lookup.identifier.isCompound() && !scope.hidden_expression_arguments.empty())
     {
         for (Identifier prefix = identifier_lookup.identifier; !prefix.empty(); prefix.popLast())

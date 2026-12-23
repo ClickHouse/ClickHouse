@@ -232,8 +232,7 @@ bool IdentifierResolveScope::canCacheIdentifier(
     /// Example: SELECT (id + 2) AS id, id AS b FROM test_table;
     /// Here, `id` inside `(id + 2)` resolves to test_table.id, but `id` in `id AS b`
     /// should resolve to the alias `(id + 2)`. Caching the first result would break the second.
-    /// Match on every dotted prefix, mirroring alias binding in tryResolveIdentifierFromAliases:
-    /// a compound lookup like `value.a.b` binds to an in-flight alias named `value` or `value.a`.
+    /// Match on every dotted prefix, as tryResolveIdentifierFromAliases binds `value.a.b` to an alias `value` or `value.a`.
     if (expressions_in_resolve_process_stack.hasExpressionWithAlias(lookup.identifier.front()))
         return false;
 
