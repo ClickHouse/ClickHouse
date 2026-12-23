@@ -69,6 +69,7 @@ void ASTColumns::writeJSON(WriteBuffer & out) const
     w.writeChild("columns", columns);
     w.writeChild("codec_declarations", codec_declarations);
     w.writeChild("indices", indices);
+    w.writeChild("lookup_indices", lookup_indices);
     w.writeChild("constraints", constraints);
     w.writeChild("projections", projections);
     /// `primary_key`/`primary_key_from_columns` are parser-intermediate slots that are always cleared
@@ -100,6 +101,23 @@ void ASTColumns::readJSON(const Poco::JSON::Object & json)
     };
 
     readDeclarationList.operator()<ASTColumnDeclaration>("columns", columns);
+    readDeclarationList.operator()<ASTIndexDeclaration>("lookup_indices", lookup_indices);
+
+    /// `part_of_create_index_query` is parser-private state of `CREATE INDEX`: it makes `formatImpl` omit the
+    /// index name, so a lookup index carrying it would be persisted as an unparsable `LOOKUP INDEX (id) TYPE ...`.
+    if (lookup_indices)
+        for (const auto & element : lookup_indices->children)
+        {
+            const auto & index_declaration = element->as<ASTIndexDeclaration &>();
+            if (index_declaration.part_of_create_index_query)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "A lookup index cannot set 'part_of_create_index_query' during AST JSON deserialization");
+            /// The slot decides how the declaration is formatted (`LOOKUP INDEX`), and the flag decides whether
+            /// `GRANULARITY` is printed, which is forbidden for a lookup index: they must agree.
+            if (!index_declaration.is_lookup_index)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "A lookup index must set 'is_lookup_index' during AST JSON deserialization");
+        }
 
     /// A column-level PRIMARY KEY is a parser-intermediate bit in a CREATE column list:
     /// `ParserTablePropertiesDeclarationList` transfers it into `primary_key_from_columns` (which
@@ -122,9 +140,17 @@ void ASTColumns::readJSON(const Poco::JSON::Object & json)
     /// so `CREATE TABLE` would store a definition that does not parse.
     if (indices)
         for (const auto & element : indices->children)
-            if (element->as<ASTIndexDeclaration &>().part_of_create_index_query)
+        {
+            const auto & index_declaration = element->as<ASTIndexDeclaration &>();
+            if (index_declaration.part_of_create_index_query)
                 throw Exception(ErrorCodes::BAD_ARGUMENTS,
                     "'part_of_create_index_query' is not allowed for an index in `Columns` during AST JSON deserialization");
+            /// A lookup index belongs to `lookup_indices`: in `indices` it would be formatted as a skip index without
+            /// `GRANULARITY`, and be treated as a lookup index after the round-trip.
+            if (index_declaration.is_lookup_index)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "'is_lookup_index' is not allowed for a skip index in `Columns` during AST JSON deserialization");
+        }
 
     readDeclarationList.operator()<ASTConstraintDeclaration>("constraints", constraints);
     readDeclarationList.operator()<ASTProjectionDeclaration>("projections", projections);
@@ -349,6 +375,8 @@ ASTPtr ASTColumns::clone() const
 
     if (columns)
         res->set(res->columns, columns->clone());
+    if (lookup_indices)
+        res->set(res->lookup_indices, lookup_indices->clone());
     if (codec_declarations)
         res->set(res->codec_declarations, codec_declarations->clone());
     if (indices)
@@ -376,6 +404,16 @@ void ASTColumns::formatImpl(WriteBuffer & ostr, const FormatSettings & s, Format
             auto elem = make_intrusive<ASTColumnsElement>();
             elem->prefix = "";
             elem->set(elem->elem, column->clone());
+            list.children.push_back(elem);
+        }
+    }
+    if (lookup_indices)
+    {
+        for (const auto & index : lookup_indices->children)
+        {
+            auto elem = make_intrusive<ASTColumnsElement>();
+            elem->prefix = "LOOKUP INDEX";
+            elem->set(elem->elem, index->clone());
             list.children.push_back(elem);
         }
     }

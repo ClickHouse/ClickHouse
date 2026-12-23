@@ -15,6 +15,8 @@ namespace DB
 {
 
 struct SelectQueryInfo;
+class PlannerContext;
+using PlannerContextPtr = std::shared_ptr<PlannerContext>;
 
 struct JoinAlgorithmParams
 {
@@ -95,5 +97,10 @@ std::set<JoinTableSide> extractJoinTableSidesFromExpression(
     const JoinNode & join_node);
 
 QueryTreeNodePtr getJoinExpressionFromNode(const JoinNode & join_node);
+
+PreparedJoinStorage tryGetLookupJoinStorage(
+    const Names & right_key_names,
+    const QueryTreeNodePtr & table_expression,
+    const PlannerContextPtr & planner_context);
 
 }

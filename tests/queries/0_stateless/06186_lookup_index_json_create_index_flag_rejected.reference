@@ -1,0 +1,1 @@
+ALTER TABLE t (ADD LOOKUP INDEX idx id TYPE table_set)
