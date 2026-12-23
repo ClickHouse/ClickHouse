@@ -350,6 +350,7 @@ private:
     private:
         ReplicatedMergeTreeQueue::LogEntryPtr entry;
         ReplicatedMergeTreeQueue & queue;
+        const time_t previous_last_attempt_time;
 
         friend class ReplicatedMergeTreeQueue;
 
@@ -469,6 +470,9 @@ public:
     using SelectedEntryPtr = std::shared_ptr<SelectedEntry>;
     SelectedEntryPtr selectEntryToProcess(MergeTreeDataMergerMutator & merger_mutator, MergeTreeData & data);
 
+    /// Only valid while nothing has run the entry, i.e. after a refusal.
+    void rollbackAttemptForRejectedEntry(const SelectedEntryPtr & selected_entry);
+
     /** Execute `func` function to handle the action.
       * In this case, at runtime, mark the queue element as running
       *  (add into future_parts and more).
@@ -552,7 +556,7 @@ public:
     ActionBlocker pull_log_blocker;
 
     /// Adds a subscriber
-    SubscriberHandler addSubscriber(SubscriberCallBack && callback, std::unordered_set<String> & out_entry_names, SyncReplicaMode sync_mode, std::unordered_set<String> src_replicas);
+    SubscriberHandler addSubscriber(SubscriberCallBack && callback, std::unordered_set<String> & out_entry_names, SyncReplicaMode sync_mode, const std::unordered_set<String> & src_replicas);
 
     void notifySubscribersOnPartialShutdown();
 

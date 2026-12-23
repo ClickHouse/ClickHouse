@@ -574,7 +574,7 @@ void RefreshTask::drop(ContextPtr context, bool is_shared_db)
         zkutil::KeeperMultiException::check(code, ops, responses);
 }
 
-void RefreshTask::rename(StorageID new_id, StorageID new_inner_table_id)
+void RefreshTask::rename(const StorageID & new_id, StorageID new_inner_table_id)
 {
     ContextPtr context;
     StorageID old_id = StorageID::createEmpty();
@@ -1351,10 +1351,14 @@ void RefreshTask::doScheduling(bool is_shutdown)
             if (execution.state != ExecutionState::State::None)
             {
                 LOG_ERROR(getLogger(), "RMV refresh is running locally, but keeper says there's no running refresh on this replica. This should only be possible after keeper was unavailable for a while (over 1-2 minutes).");
-                if (execution.state == ExecutionState::State::Finished)
-                    execution.state = ExecutionState::State::None;
-                else
+                if (execution.state != ExecutionState::State::Finished)
+                {
+                    /// Starting another refresh has to wait until this attempt reaches Finished.
                     interruptExecution();
+                    setState(RefreshState::Running, lock);
+                    return;
+                }
+                execution.state = ExecutionState::State::None;
             }
 
             if (coordination.root_znode.refresh_running)
@@ -1667,7 +1671,7 @@ void RefreshTask::executeRefresh()
     scheduling_task->schedule();
 }
 
-std::optional<UUID> RefreshTask::executeRefreshUnlocked(int32_t root_znode_version, std::vector<StorageID> deps, const String & log_comment, String & out_error_message, CursorTreeNodePtr & out_cursor)
+std::optional<UUID> RefreshTask::executeRefreshUnlocked(int32_t root_znode_version, const std::vector<StorageID> & deps, const String & log_comment, String & out_error_message, CursorTreeNodePtr & out_cursor)
 {
     execution.progress.reset();
 
