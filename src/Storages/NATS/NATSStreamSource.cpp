@@ -22,7 +22,6 @@
 #include <algorithm>
 #include <charconv>
 #include <chrono>
-#include <sstream>
 
 namespace DB
 {
@@ -86,10 +85,7 @@ std::optional<MessageMetadata> parseMessageMetadata(const String & reply)
 
 String toJSONString(const Poco::JSON::Object & object)
 {
-    std::ostringstream out; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    out.exceptions(std::ios::failbit);
-    Poco::JSON::Stringifier::stringify(object, out);
-    return std::move(out).str();
+    return Poco::JSON::Stringifier::stringify(object);
 }
 
 }
