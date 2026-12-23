@@ -969,6 +969,11 @@ void ASTSystemQuery::readJSON(const Poco::JSON::Object & json)
     else if (!zk_name.empty() || !replica_zk_path.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
             "`SystemQuery` carries 'zk_name'/'replica_zk_path' without 'full_replica_zk_path' during AST JSON deserialization");
+    /// `FROM ZKPATH` and `FROM DATABASE` or `FROM TABLE` are alternative targets. With both a database
+    /// and a path, the formatter prints the path while the interpreter selects the database.
+    if ((type == Type::DROP_REPLICA || type == Type::DROP_DATABASE_REPLICA) && !full_replica_zk_path.empty() && (database || table))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "A replica drop cannot combine a ZooKeeper path with a database or table during AST JSON deserialization");
     is_drop_whole_replica = r.getBool("is_drop_whole_replica");
     /// The parser sets `is_drop_whole_replica` only for `SYSTEM DROP [DATABASE] REPLICA 'r'` with no
     /// `FROM DATABASE`/`FROM TABLE`/`FROM ZKPATH` target (the replica name itself and `FROM SHARD`
