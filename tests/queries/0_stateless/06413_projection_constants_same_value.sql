@@ -1,0 +1,42 @@
+-- An aggregate projection is used only when its constants are the same values as the constants of the query:
+-- `Field` equality is true for `0.` and `-0.`, and for the values of other types in `Dynamic`.
+-- https://github.com/ClickHouse/ClickHouse/issues/139545
+
+SET enable_analyzer = 1;
+SET optimize_use_projections = 1;
+
+DROP TABLE IF EXISTS t_dynamic;
+DROP TABLE IF EXISTS t_float;
+
+CREATE TABLE t_dynamic
+(
+    x UInt64,
+    PROJECTION p (SELECT cityHash64(x, CAST([toUInt8(1)], 'Array(Dynamic)')) AS h, count() GROUP BY h)
+)
+ENGINE = MergeTree ORDER BY x;
+INSERT INTO t_dynamic SELECT number FROM numbers(1000);
+
+SELECT 'Dynamic, same type', (SELECT sum(h) FROM (SELECT cityHash64(x, CAST([toUInt8(1)], 'Array(Dynamic)')) AS h, count() FROM t_dynamic GROUP BY h) SETTINGS force_optimize_projection = 1)
+    = (SELECT sum(h) FROM (SELECT cityHash64(x, CAST([toUInt8(1)], 'Array(Dynamic)')) AS h, count() FROM t_dynamic GROUP BY h) SETTINGS optimize_use_projections = 0);
+SELECT 'Dynamic, other type', (SELECT sum(h) FROM (SELECT cityHash64(x, CAST([toUInt64(1)], 'Array(Dynamic)')) AS h, count() FROM t_dynamic GROUP BY h) SETTINGS optimize_use_projections = 1)
+    = (SELECT sum(h) FROM (SELECT cityHash64(x, CAST([toUInt64(1)], 'Array(Dynamic)')) AS h, count() FROM t_dynamic GROUP BY h) SETTINGS optimize_use_projections = 0);
+SELECT 'Dynamic, other type, no projection';
+SELECT count() FROM (SELECT cityHash64(x, CAST([toUInt64(1)], 'Array(Dynamic)')) AS h, count() FROM t_dynamic GROUP BY h) SETTINGS force_optimize_projection = 1; -- { serverError PROJECTION_NOT_USED }
+
+CREATE TABLE t_float
+(
+    x UInt64,
+    PROJECTION p (SELECT cityHash64(x, toFloat64(0)) AS h, count() GROUP BY h)
+)
+ENGINE = MergeTree ORDER BY x;
+INSERT INTO t_float SELECT number FROM numbers(1000);
+
+SELECT 'Float, same value', (SELECT sum(h) FROM (SELECT cityHash64(x, toFloat64(0)) AS h, count() FROM t_float GROUP BY h) SETTINGS force_optimize_projection = 1)
+    = (SELECT sum(h) FROM (SELECT cityHash64(x, toFloat64(0)) AS h, count() FROM t_float GROUP BY h) SETTINGS optimize_use_projections = 0);
+SELECT 'Float, other sign of zero', (SELECT sum(h) FROM (SELECT cityHash64(x, toFloat64(-0.0)) AS h, count() FROM t_float GROUP BY h) SETTINGS optimize_use_projections = 1)
+    = (SELECT sum(h) FROM (SELECT cityHash64(x, toFloat64(-0.0)) AS h, count() FROM t_float GROUP BY h) SETTINGS optimize_use_projections = 0);
+SELECT 'Float, other sign of zero, no projection';
+SELECT count() FROM (SELECT cityHash64(x, toFloat64(-0.0)) AS h, count() FROM t_float GROUP BY h) SETTINGS force_optimize_projection = 1; -- { serverError PROJECTION_NOT_USED }
+
+DROP TABLE t_dynamic;
+DROP TABLE t_float;

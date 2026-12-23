@@ -1,0 +1,6 @@
+Dynamic, same type	1
+Dynamic, other type	1
+Dynamic, other type, no projection
+Float, same value	1
+Float, other sign of zero	1
+Float, other sign of zero, no projection
