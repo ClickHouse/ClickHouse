@@ -86,6 +86,25 @@ Row 1:
 s: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 x
 n: 1
+┌─s────────┬─x─┐
+│ a       ↴│ 1 │
+│↳a       ↴│   │
+│↳a       ↴│   │
+│↳a       ↴│   │
+│↳a       ↴│   │
+│↳a       ↴│   │
+│↳a       ↴│   │
+│↳a       ↴│   │
+│↳a       ↴│   │
+│↳a       ↴│   │
+│↳abcdefgh↴│   │
+│↳a       ↴│   │
+│↳a       ↴│   │
+│↳a       ↴│   │
+│↳a       ↴│   │
+│↳a        │   │
+└──────────┴───┘
+2	2
    ┌─s────┬─x─┐
 1. │ ␛[00⋯│ 1 │
    └──────┴───┘

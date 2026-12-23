@@ -267,8 +267,11 @@ void PrettyBlockOutputFormat::calculateWidths(
                     : effective_value_width_limit;
                 /// Clamp before multiplying: the limit comes from settings and can be large enough to wrap.
                 const size_t columns_to_measure = std::min<size_t>(probe_width, std::numeric_limits<size_t>::max() / 32 - 1) + 1;
-                /// A value of at most 4 bytes per column is measured whole, which is faster than finding the cut.
-                if (serialized_value.size() > columns_to_measure * 4)
+                /// Each line of a multi-line value is measured, so it is cut by bytes. A value of at most 4 bytes per column is
+                /// measured whole, which is faster than finding the cut.
+                if (split_by_lines)
+                    serialized_value.resize(std::min(serialized_value.size(), columns_to_measure * 32));
+                else if (serialized_value.size() > columns_to_measure * 4)
                     serialized_value.resize(UTF8::computeBytesToWidth(
                         reinterpret_cast<const UInt8 *>(data), std::min(serialized_value.size(), columns_to_measure * 32), prefix, columns_to_measure));
             }

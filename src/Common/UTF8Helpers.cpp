@@ -7,6 +7,7 @@
 #if USE_ICU
 #    include <Common/ICUBreakIterator.h>
 #    include <unicode/uchar.h>
+#    include <unicode/utf8.h>
 #endif
 
 #include <algorithm>
@@ -105,7 +106,7 @@ size_t widthOfCodePoint(UInt32 code_point)
     if (category == U_PRIVATE_USE_CHAR)
         return 1;
     if (category == U_CONTROL_CHAR || category == U_FORMAT_CHAR || category == U_LINE_SEPARATOR || category == U_PARAGRAPH_SEPARATOR
-        || category == U_SURROGATE || category == U_UNASSIGNED || category == U_NON_SPACING_MARK || category == U_ENCLOSING_MARK
+        || category == U_SURROGATE || category == U_NON_SPACING_MARK || category == U_ENCLOSING_MARK
         || category == U_COMBINING_SPACING_MARK || u_hasBinaryProperty(code_point, UCHAR_NONCHARACTER_CODE_POINT))
         return 0;
     const auto hangul = u_getIntPropertyValue(code_point, UCHAR_HANGUL_SYLLABLE_TYPE);
@@ -114,6 +115,8 @@ size_t widthOfCodePoint(UInt32 code_point)
     const auto east_asian_width = u_getIntPropertyValue(code_point, UCHAR_EAST_ASIAN_WIDTH);
     if (east_asian_width == U_EA_WIDE || east_asian_width == U_EA_FULLWIDTH)
         return 2;
+    if (category == U_UNASSIGNED)
+        return 0;
     if (u_hasBinaryProperty(code_point, UCHAR_EMOJI_PRESENTATION) && !u_hasBinaryProperty(code_point, UCHAR_REGIONAL_INDICATOR))
         return 2;
     return 1;
@@ -143,6 +146,22 @@ public:
     /// The end of the character that starts at `pos`.
     size_t following(size_t pos)
     {
+        /// Most text is of code points that join no other, so a character ends without ICU.
+        int32_t next = static_cast<int32_t>(std::min<size_t>(pos, std::numeric_limits<int32_t>::max() - 4));
+        UChar32 code_point = 0;
+        U8_NEXT(data, next, static_cast<int32_t>(std::min<size_t>(size, std::numeric_limits<int32_t>::max())), code_point);
+        if (breakProperty(code_point) == U_GCB_OTHER)
+        {
+            if (static_cast<size_t>(next) == size)
+                return size;
+            int32_t after = next;
+            UChar32 next_code_point = 0;
+            U8_NEXT(data, after, static_cast<int32_t>(std::min<size_t>(size, std::numeric_limits<int32_t>::max())), next_code_point);
+            const auto next_property = breakProperty(next_code_point);
+            if (next_property == U_GCB_OTHER || next_property == U_GCB_CONTROL || next_property == U_GCB_CR || next_property == U_GCB_LF)
+                return next;
+        }
+
         if (!iterator)
         {
             iterator = &ICUBreakIterator::get(UBRK_CHARACTER, "");
@@ -152,6 +171,11 @@ public:
     }
 
 private:
+    static int32_t breakProperty(UChar32 code_point)
+    {
+        return code_point < 0 ? -1 : u_getIntPropertyValue(code_point, UCHAR_GRAPHEME_CLUSTER_BREAK);
+    }
+
     const UInt8 * data;
     size_t size;
     ICUBreakIterator * iterator = nullptr;

@@ -79,6 +79,10 @@ SELECT repeat('👩🏻‍❤️‍💋‍👩🏼', 9) AS s, 1 AS x FORMAT Pret
 SELECT 'abcdef\nx' AS s, 1 AS n FORMAT PrettyCompactMonoBlock SETTINGS output_format_pretty_fallback_to_vertical = 1, output_format_pretty_fallback_to_vertical_min_columns = 1, output_format_pretty_fallback_to_vertical_min_table_width = 100, output_format_pretty_multiline_fields = 1, output_format_pretty_max_value_width = 4, output_format_pretty_row_numbers = 0, output_format_pretty_color = 0;
 -- A line feed beyond the measured bytes also makes the table fall back to `Vertical`.
 SELECT concat(repeat('a', 65), '\nx') AS s, 1 AS n FORMAT PrettyCompactMonoBlock SETTINGS output_format_pretty_fallback_to_vertical = 1, output_format_pretty_fallback_to_vertical_min_columns = 1, output_format_pretty_fallback_to_vertical_min_table_width = 100, output_format_pretty_multiline_fields = 1, output_format_pretty_max_value_width = 1, output_format_pretty_color = 0, output_format_pretty_row_numbers = 0;
+-- Every line of a multi-line value is measured, also after many short lines.
+SELECT concat(repeat('a\n', 10), 'abcdefgh', repeat('\na', 5)) AS s, 1 AS x FORMAT PrettyCompactMonoBlock SETTINGS output_format_pretty_max_value_width = 8, output_format_pretty_multiline_fields = 1, output_format_pretty_fallback_to_vertical = 0, output_format_pretty_color = 0, output_format_pretty_row_numbers = 0;
+-- A reserved code point of a CJK block is wide.
+SELECT visibleWidth(unhex('EFA9AE')), visibleWidth(unhex('F0AFA89E'));
 -- An escape that does not start a color change is text, and it is cut.
 SELECT concat('\x1b[', repeat('0', 160), 'x') AS s, 1 AS x FORMAT PrettyCompactMonoBlock SETTINGS output_format_pretty_max_value_width = 4, output_format_pretty_multiline_fields = 0;
 
