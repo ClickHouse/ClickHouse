@@ -71,8 +71,6 @@ public:
 
     /// Utility functions
 
-    static QueryTreeNodePtr wrapExpressionNodeInTupleElement(QueryTreeNodePtr expression_node, IdentifierView nested_path, const ContextPtr & context);
-
     static QueryTreeNodePtr convertJoinedColumnTypeToNullIfNeeded(
         const QueryTreeNodePtr & resolved_identifier,
         DataTypePtr result_type,
@@ -205,7 +203,7 @@ public:
         const Identifier & expression_identifier,
         size_t identifier_bind_size,
         const QueryTreeNodePtr & compound_expression,
-        String compound_expression_source,
+        const String & compound_expression_source,
         IdentifierResolveScope & scope,
         bool can_be_not_found = false);
 

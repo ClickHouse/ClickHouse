@@ -31,7 +31,6 @@ public:
         ProductQuantizationCodebooksPtr product_quantization_codebooks = nullptr);
 
     void write(const Block & block) override;
-    void finalizeIndexGranularity();
     MergeTreeData::DataPart::Checksums fillChecksums(MergeTreeData::MutableDataPartPtr & new_part, MergeTreeDataPartChecksums & all_checksums);
 
     /// Forwarded to the underlying writer; see IMergeTreeDataPartWriter::preloadPackedSkipIndicesArchive.

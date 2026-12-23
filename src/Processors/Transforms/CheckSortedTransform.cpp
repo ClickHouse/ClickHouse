@@ -4,6 +4,8 @@
 #include <Common/quoteString.h>
 #include <Core/SortDescription.h>
 
+#include <absl/container/inlined_vector.h>
+
 
 namespace DB
 {
@@ -67,11 +69,31 @@ void CheckSortedTransform::transform(Chunk & chunk)
     if (!last_row.empty())
         check(last_row, 0, chunk_columns, 0);
 
+    struct KeyColumn
+    {
+        const IColumn * column;
+        int direction;
+        int nulls_direction;
+    };
+    absl::InlinedVector<KeyColumn, 4> key_columns;
+    for (const auto & elem : sort_description_map)
+        key_columns.push_back({chunk_columns[elem.column_number].get(), elem.base.direction, elem.base.nulls_direction});
+
     for (size_t i = 1; i < num_rows; ++i)
     {
-        ++rows_read;
-        check(chunk_columns, i - 1, chunk_columns, i);
+        for (const auto & key : key_columns)
+        {
+            int res = key.direction * key.column->compareAt(i - 1, i, *key.column, key.nulls_direction);
+            if (res < 0)
+                break;
+            if (res > 0)
+            {
+                rows_read += i;
+                check(chunk_columns, i - 1, chunk_columns, i);
+            }
+        }
     }
+    rows_read += num_rows - 1;
 
     last_row.clear();
     for (const auto & chunk_column : chunk_columns)
