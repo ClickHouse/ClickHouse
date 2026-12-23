@@ -1,13 +1,14 @@
 #pragma once
 
 #include <Columns/IColumn_fwd.h>
+#include <Core/Field.h>
 #include <Core/QueryLogElementType.h>
 #include <Interpreters/Cache/QueryResultCacheUsage.h>
 #include <Interpreters/ClientInfo.h>
 #include <Parsers/IAST.h>
 #include <Storages/ColumnsDescription.h>
 #include <Common/FlatStringMap.h>
-#include <Common/ProfileEvents.h>
+#include <Common/ProfileEventsNonZeroCounters.h>
 #include <Common/TransactionID.h>
 
 #include <map>
@@ -123,7 +124,7 @@ struct QueryLogElement
     /// Self-contained snapshots (owning): the profile events, changed settings, and async-read counters as
     /// the name->value forms they are dumped to. Kept as values (not a shared Settings/counter) so the
     /// element owns all its memory - see SystemLog::add.
-    std::optional<ProfileEvents::Counters::Snapshot> profile_counters;
+    std::optional<ProfileEvents::NonZeroCounters> profile_counters;
     std::map<String, UInt64> async_read_counters;
     /// Unset when the settings were not dumped, which is not the same as a query that changed none.
     std::optional<FlatStringMap> query_settings;
@@ -138,6 +139,11 @@ struct QueryLogElement
     /// row for a query that threw, this is the plan it had built by then, which it may never have run.
     /// Only filled when `log_query_plans` is enabled.
     String query_plan;
+
+    /// A row a stateless worker forwarded to this server, one value per column of this server's layout of
+    /// `system.query_log`. When not empty, `appendToBlock` inserts it and ignores the other members. The values are
+    /// read from columns, so none is a `CustomType`, which a log element must not hold.
+    std::vector<Field> forwarded_row;
 
     static std::string name() { return "QueryLog"; }
 

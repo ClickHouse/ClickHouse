@@ -11,4 +11,16 @@ ReadFromStorage Tuple(UInt8) INCORRECT_DATA
 ReadFromStorage two columns INCORRECT_DATA
 ReadFromStorage no columns INCORRECT_DATA
 ReadFromStorage of another storage INCORRECT_DATA
+Limit a UInt8 executed 0
+Limit other name INCORRECT_DATA
+Limit other type INCORRECT_DATA
+Limit no columns INCORRECT_DATA
+Union a UInt8 executed 0
+Union other name INCORRECT_DATA
+Union other type INCORRECT_DATA
+Union two columns INCORRECT_DATA
+IntersectOrExcept a UInt8 executed 0
+IntersectOrExcept other name INCORRECT_DATA
+IntersectOrExcept other type INCORRECT_DATA
+IntersectOrExcept two columns INCORRECT_DATA
 server alive	1
