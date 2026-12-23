@@ -47,10 +47,17 @@ MergeTreeTableJoinEntity::MergeTreeTableJoinEntity(Names primary_key_, Block dat
     , sample_block(data_block_.cloneEmpty())
     , rows_count(data_block_.rows())
 {
+    /// The extra last row is returned for the keys that are not found. It must hold the default of the data type,
+    /// which is not the zero of the column for some types: for an `Enum` without a zero element it is its first
+    /// element, so `cloneResized` (which appends the zero of the column) would produce an invalid value.
     Columns columns_with_default;
     columns_with_default.reserve(data_block_.columns());
-    for (const auto & column : data_block_.getColumns())
-        columns_with_default.push_back(column->cloneResized(rows_count + 1));
+    for (const auto & column_with_type : data_block_)
+    {
+        auto column_with_default = column_with_type.column->cloneResized(rows_count);
+        column_with_type.type->insertDefaultInto(*column_with_default);
+        columns_with_default.push_back(std::move(column_with_default));
+    }
 
     data_block_with_default = data_block_.cloneWithColumns(columns_with_default);
 
