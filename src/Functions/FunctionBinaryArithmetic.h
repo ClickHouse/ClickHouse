@@ -38,6 +38,7 @@
 #include <DataTypes/IDataType.h>
 #include <DataTypes/Native.h>
 #include <DataTypes/NumberTraits.h>
+#include <DataTypes/Utils.h>
 #include <Formats/FormatSettingsEnums.h>
 #include <Functions/DateTimeTransforms.h>
 #include <Functions/DivisionUtils.h>
@@ -2658,6 +2659,62 @@ public:
 
     [[nodiscard]] bool isNameInsensitive() const override { return true; }
 
+    /// `plus`, `minus`, `multiply` and `divide` compute the mathematical result of the values in the result type, so an integer
+    /// constant of another type with the same value gives the same result if the result types are equal: with an `Int64` column
+    /// `x`, both `x + toUInt8(1)` and `x + toInt32(1)` are `Int64`. The integer division and the modulo are not here: they convert
+    /// the divisor to a type that depends on its own type, e.g. with an `Int8` column `x`, `intDiv(x, toUInt8(200))` divides by
+    /// -56, but `intDiv(x, toUInt16(200))` divides by 200, and both are `Int8`. The bit operations are not here: e.g.
+    /// `bitHammingDistance` counts the bits of a negative value in the width of its own type. A floating point constant is not
+    /// here either: an integral value of a floating point type can give another result. The types of dates, decimals and
+    /// intervals change what a value means, so only native numbers are allowed.
+    [[nodiscard]] bool hasSameResultFor(
+        const ColumnsWithTypeAndName & arguments,
+        const DataTypePtr & result_type,
+        const ColumnsWithTypeAndName & other_arguments,
+        const DataTypePtr & other_result_type) const override
+    {
+        if (IFunction::hasSameResultFor(arguments, result_type, other_arguments, other_result_type))
+            return true;
+
+        static constexpr std::string_view arithmetic_functions[] = {"plus", "minus", "multiply", "divide"};
+        if (std::ranges::find(arithmetic_functions, std::string_view(name)) == std::end(arithmetic_functions))
+            return false;
+
+        const auto remove_wrappers = [](const DataTypePtr & type) { return removeNullable(removeLowCardinality(type)); };
+        if (arguments.size() != other_arguments.size() || !isNativeNumber(remove_wrappers(result_type))
+            || !isSameType(*remove_wrappers(result_type), *remove_wrappers(other_result_type)))
+            return false;
+
+        for (size_t i = 0; i < arguments.size(); ++i)
+        {
+            const auto & argument = arguments[i];
+            const auto & other_argument = other_arguments[i];
+            const auto type = remove_wrappers(argument.type);
+            const auto other_type = remove_wrappers(other_argument.type);
+            if (!isNativeNumber(type) || !isNativeNumber(other_type))
+                return false;
+
+            const bool is_constant = argument.column && isColumnConst(*argument.column);
+            const bool other_is_constant = other_argument.column && isColumnConst(*other_argument.column);
+            if (is_constant != other_is_constant)
+                return false;
+
+            if (!is_constant)
+            {
+                if (!isSameType(*type, *other_type))
+                    return false;
+                continue;
+            }
+
+            if (!isInteger(type) || !isInteger(other_type) || type->getCustomName() || other_type->getCustomName()
+                || argument.column->isNullAt(0) || other_argument.column->isNullAt(0)
+                || !isSameValue(*argument.column, *argument.type, 0, *other_argument.column, *other_argument.type, 0))
+                return false;
+        }
+
+        return areWrappersTransparent(arguments, result_type, other_arguments, other_result_type);
+    }
+
     [[nodiscard]] bool useDefaultImplementationForNulls() const override
     {
         /// We shouldn't use default implementation for nulls for the case when operation is divide,
@@ -2717,13 +2774,13 @@ public:
         }
         else if constexpr (name_view == "bitTest")
         {
-            /// Big integers and `IPv6` are rejected for every row.
-            auto is_native = [](const DataTypePtr & type)
-            {
-                auto nested = removeNullable(recursiveRemoveLowCardinality(type));
-                return isNativeInteger(nested) || isIPv4(nested);
-            };
-            if (!arguments[1].is_const && is_native(arguments[0].type) && is_native(arguments[1].type))
+            /// Integer and IP values may throw for out-of-range non-constant bit positions.
+            /// IPv6 values are cast to UInt128 during execution.
+            const auto value_type = removeNullable(recursiveRemoveLowCardinality(arguments[0].type));
+            const auto position_type = removeNullable(recursiveRemoveLowCardinality(arguments[1].type));
+            if (!arguments[1].is_const
+                && (isInteger(value_type) || isIPv4(value_type) || isIPv6(value_type))
+                && (isNativeInteger(position_type) || isIPv4(position_type)))
                 return true;
         }
 

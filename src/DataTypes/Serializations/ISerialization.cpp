@@ -1166,7 +1166,7 @@ SerializationStreamFileNameSettings::SerializationStreamFileNameSettings(
         : merge_tree_settings[MergeTreeSetting::substream_naming_version];
 }
 
-void ISerialization::addSubstreamAndCallCallback(ISerialization::SubstreamPath & path, const ISerialization::StreamCallback & callback, ISerialization::Substream substream) const
+void ISerialization::addSubstreamAndCallCallback(ISerialization::SubstreamPath & path, const ISerialization::StreamCallback & callback, const ISerialization::Substream & substream) const
 {
     path.push_back(substream);
     callback(path);

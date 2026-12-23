@@ -164,8 +164,22 @@ Setting fields:
 | `http_proxy_urls` | URL to the YTsaurus http proxy. |
 | `cypress_path` | Cypress path to the table source. |
 | `oauth_token` | OAuth token. |
+| `select_page_size` | Maximum rows per request for a full load from a dynamic table. The default `0` uses one request. |
 | `lookup_throttler_max_requests_per_second` | Maximum number of YTsaurus lookup requests per second when fetching keys for selective dictionary loads (`CACHE`, `COMPLEX_KEY_CACHE`, etc.). `0` disables throttling. The default is `200000`. |
 | `lookup_max_rows_per_query` | Maximum number of rows per single YTsaurus lookup request. Selective loads are split into chunks of this size. `0`, the default, means unlimited: a selective load is sent as a single request. |
+
+Keep `select_page_size` below the row limits of the YTsaurus cluster.
+YTsaurus reads rows in batches. If a limit makes a page incomplete, the dictionary reload fails.
+
+Ordered tables read a fixed row range per tablet.
+If `trim_rows` removes unread rows from this range, the reload fails. The dictionary keeps its previous version.
+
+Sorted tables require ascending scalar keys and use one read timestamp.
+Finish the load within `min_data_ttl`. After that, the initial snapshot may expire.
+Set `encode_utf8` to `0` for non-ASCII key names or when `*` includes non-ASCII column names.
+In `ytsaurus_columns_description`, do not use a sorting key name as an alias, even in `id AS id`.
+Use `id` directly or give the expression a different name, such as `uint64(id) AS uid` with `PRIMARY KEY uid`.
+Set `check_table_schema` to `0` if the table schema does not contain the alias.
 )DOCS_MD"
 #if !USE_YTSAURUS
             "\n\nCurrently unavailable, because this ClickHouse build does not include YTsaurus support."

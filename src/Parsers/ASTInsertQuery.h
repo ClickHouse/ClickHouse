@@ -1,6 +1,6 @@
 #pragma once
 
-#include <Interpreters/StorageID.h>
+#include <Parsers/StorageID.h>
 #include <Parsers/IAST.h>
 #include <IO/ReadBuffer.h>
 
@@ -83,6 +83,20 @@ public:
     QueryKind getQueryKind() const override { return async_insert_flush ? QueryKind::AsyncInsertFlush : QueryKind::Insert; }
 
 protected:
+    void forEachPointerToChild(std::function<void(IAST **, boost::intrusive_ptr<IAST> *)> f) override
+    {
+        f(nullptr, &database);
+        f(nullptr, &table);
+        f(nullptr, &columns);
+        f(nullptr, &table_function);
+        f(nullptr, &partition_by);
+        f(nullptr, &settings_ast);
+        f(nullptr, &select);
+        f(nullptr, &returning);
+        f(nullptr, &infile);
+        f(nullptr, &compression);
+    }
+
     void formatImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState & state, FormatStateStacked frame) const override;
     void updateTreeHashImpl(SipHash & hash_state, bool ignore_aliases) const override;
 };

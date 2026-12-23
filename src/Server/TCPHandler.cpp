@@ -16,6 +16,8 @@
 #include <Core/InterserverSecretHash.h>
 #include <Core/NativeProtocolHandshake.h>
 #include <Core/ProtocolDefines.h>
+#include <Core/ParallelReplicasProtocolDefines.h>
+#include <Core/QueryPlanProtocolDefines.h>
 #include <Core/ServerSettings.h>
 #include <Core/Settings.h>
 #include <Core/QueryProcessingStage.h>
@@ -2781,6 +2783,8 @@ void TCPHandler::processQuery(std::shared_ptr<QueryState> & state)
         /// compatibility decisions below would wrongly downgrade, and a second distributed hop
         /// would trip the zero-version check in `RemoteQueryExecutor` during a rolling upgrade.
         client_info.setClientVersionFromConnectionIfUnknown();
+        /// A client that reports 0.0.0 in `Hello` too has this server as its initiator.
+        client_info.setInitiatorVersionIfUnset();
 
         /// `http_host` and `tls_sni` tell under which host name the initial query addressed the cluster.
         if (client_info.query_kind == ClientInfo::QueryKind::INITIAL_QUERY)
@@ -3112,7 +3116,11 @@ bool TCPHandler::receiveQueryPlan(QueryState & state)
     FailPointInjection::pauseFailPoint(FailPoints::tcp_handler_pause_before_query_plan_deserialization);
 
     /// Query plans can be sent by a client here, so guard type decoding with the effective input limit.
-    auto plan_and_sets = QueryPlan::deserialize(*in, context, getBinaryTypeDecodingComplexityLimit(context));
+    /// Other servers send plans as secondary queries, also without a `secret`, so a step header mismatch in them stays
+    /// `LOGICAL_ERROR`. `query_kind` is declared by the client and is used here only to choose the error code.
+    auto plan_and_sets = QueryPlan::deserialize(*in, context, getBinaryTypeDecodingComplexityLimit(context),
+        /* skip_data */ false,
+        /* external_data */ !is_interserver_authenticated && query_kind != ClientInfo::QueryKind::SECONDARY_QUERY);
     state.at_packet_boundary = true;
     LOG_TRACE(log, "Received query plan from a client that supports {}", client_query_plan_serialization_capabilities.toString());
 
