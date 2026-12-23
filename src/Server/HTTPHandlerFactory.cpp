@@ -204,6 +204,22 @@ static auto createWebUIHandlerFactory(IServer & server, const Poco::Util::Abstra
     return std::make_shared<HandlingRuleHTTPHandlerFactory<UIRequestHandler>>(std::move(creator));
 }
 
+/// Only a rule that the path alone selects is suggested: a request to its URL with some method reaches it,
+/// so the hint shows nothing that requesting the path would not.
+static void addRuleURLToPathHints(
+    HTTPRequestHandlerFactoryMain & factory, const Poco::Util::AbstractConfiguration & config, const String & rule_prefix)
+{
+    Poco::Util::AbstractConfiguration::Keys rule_keys;
+    config.keys(rule_prefix, rule_keys);
+    for (const auto & rule_key : rule_keys)
+        if (rule_key != "handler" && rule_key != "url" && rule_key != "methods" && rule_key != "empty_query_string")
+            return;
+
+    const String url = config.getString(rule_prefix + ".url", "");
+    if (!url.empty() && !startsWith(url, "regex:"))
+        factory.addPathToHints(url);
+}
+
 static inline auto createHandlersFactoryFromConfig(
     IServer & server,
     const Poco::Util::AbstractConfiguration & config,
@@ -251,6 +267,8 @@ static inline auto createHandlersFactoryFromConfig(
                 throw Exception(ErrorCodes::INVALID_CONFIG_PARAMETER, "Handler type in config is not specified here: "
                     "{}.{}.handler.type", prefix, key);
 
+            addRuleURLToPathHints(*main_handler_factory, config, prefix + "." + key);
+
             if (handler_type == "static")
             {
                 main_handler_factory->addHandler(createStaticHandlerFactory(server, config, prefix + "." + key, common_headers_override));
@@ -261,7 +279,7 @@ static inline auto createHandlersFactoryFromConfig(
             }
             else if (handler_type == "dynamic_query_handler")
             {
-                main_handler_factory->addHandler(createDynamicHandlerFactory(server, config, prefix + "." + key, common_headers_override, default_session_user));
+                main_handler_factory->addHandler(createDynamicHandlerFactory(server, config, prefix + "." + key, common_headers_override, default_session_user, main_handler_factory->getPathHints()));
             }
             else if (handler_type == "predefined_query_handler")
             {
@@ -421,6 +439,17 @@ static inline HTTPRequestHandlerFactoryPtr createHTTPHandlerFactory(
 
     /// SQL-defined handlers (CREATE HANDLER) are matched after all configuration-defined handlers.
     factory->addHandler(std::make_shared<SQLDefinedHTTPHandlerFactory>(server, protocol_name, default_session_user));
+    factory->getPathHints()->setDynamicPathsGetter([protocol_name]
+    {
+        VectorWithMemoryTracking<String> paths;
+        auto handlers = SQLDefinedHandlersFactory::instance().getAll();
+        if (!handlers)
+            return paths;
+        for (const auto & [handler_name, handler] : *handlers)
+            if (handler->url_match_type == SQLDefinedHandler::URLMatchType::Exact && handler->matchesProtocol(protocol_name))
+                paths.push_back(handler->url);
+        return paths;
+    });
 
     /// And the catch-all query handler comes last of all, so that it only sees the requests no
     /// handler claimed: it matches paths that belong to somebody else (any `OPTIONS` preflight, and -

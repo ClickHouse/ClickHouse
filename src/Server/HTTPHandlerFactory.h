@@ -125,7 +125,8 @@ HTTPRequestHandlerFactoryPtr createDynamicHandlerFactory(IServer & server,
     const Poco::Util::AbstractConfiguration & config,
     const std::string & config_prefix,
     std::unordered_map<String, String> & common_headers,
-    const std::optional<String> & default_session_user = {});
+    const std::optional<String> & default_session_user = {},
+    HTTPPathHintsPtr path_hints = nullptr);
 
 HTTPRequestHandlerFactoryPtr createPredefinedHandlerFactory(IServer & server,
     const Poco::Util::AbstractConfiguration & config,

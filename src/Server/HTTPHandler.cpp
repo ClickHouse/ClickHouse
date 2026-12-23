@@ -653,11 +653,27 @@ void HTTPHandler::processQuery(
     /// has all path features off, we skip path parsing entirely — the rest of the request is treated
     /// exactly as it would be at the root URL.
     HTTPPathInfo path_info;
+    String request_path;
+    String request_path_after_prefix;
     const bool allow_table_after_database
         = is_path_table_upload && settings[Setting::http_allow_database_as_path];
     const bool any_path_feature_enabled = settings[Setting::http_allow_database_as_path]
                                        || settings[Setting::http_allow_table_as_file]
                                        || settings[Setting::http_allow_filters_as_path];
+
+    /// The closest HTTP handler to the whole request path, else to the path after the url_prefix, else to one of its components.
+    auto handler_hint = [&](const String & component) -> String
+    {
+        if (!path_hints)
+            return {};
+        auto hints = path_hints->getHintsForPath(request_path);
+        if (hints.empty() && !request_path_after_prefix.empty())
+            hints = path_hints->getHintsForPath(request_path, request_path_after_prefix);
+        if (hints.empty() && !component.empty())
+            hints = path_hints->getHintsForPath(request_path, component);
+        return hints.empty() ? String{} : hints.front();
+    };
+
     if (parsesHTTPPath() && any_path_feature_enabled)
     {
         const String & raw_uri = request.getURI();
@@ -665,6 +681,7 @@ void HTTPHandler::processQuery(
         auto qmark = path_only.find('?');
         if (qmark != String::npos)
             path_only = path_only.substr(0, qmark);
+        request_path = path_only;
         /// Keep `path_only` percent-encoded here. `parseHTTPPath` splits on '/' and then percent-decodes
         /// each component, so an encoded slash (`%2F`) stays as data inside one component instead of being
         /// turned into a component boundary — which `Poco::URI::getPath` (returning the fully decoded path)
@@ -679,6 +696,7 @@ void HTTPHandler::processQuery(
             path_only = path_only.substr(url_prefix.size());
             if (path_only.empty())
                 path_only = "/";
+            request_path_after_prefix = path_only;
         }
 
         /// The legacy query endpoints — `/` and `/query`, plus the `?…` / `/?…` / `/query?…` forms the
@@ -688,12 +706,27 @@ void HTTPHandler::processQuery(
         /// and the pre-check below would throw `UNKNOWN_TABLE` (or `implicit_table_at_top_level` would
         /// rewrite a FROM-less query) before the SQL runs.
         if (!path_only.empty() && path_only != "/" && path_only != "/query")
-            path_info = parseHTTPPath(
-                path_only,
-                settings[Setting::http_allow_database_as_path],
-                settings[Setting::http_allow_table_as_file],
-                settings[Setting::http_allow_filters_as_path],
-                allow_table_after_database);
+        {
+            try
+            {
+                path_info = parseHTTPPath(
+                    path_only,
+                    settings[Setting::http_allow_database_as_path],
+                    settings[Setting::http_allow_table_as_file],
+                    settings[Setting::http_allow_filters_as_path],
+                    allow_table_after_database);
+            }
+            catch (Exception & e)
+            {
+                if (e.code() == ErrorCodes::UNKNOWN_TABLE)
+                {
+                    auto hint = handler_hint({});
+                    if (!hint.empty())
+                        e.addMessage("Or maybe HTTP handler {}?", hint);
+                }
+                throw;
+            }
+        }
     }
 
     if (is_path_table_upload)
@@ -748,11 +781,11 @@ void HTTPHandler::processQuery(
             }
             catch (Exception & e)
             {
-                if (!path_info.database.empty() && path_hints)
+                if (!path_info.database.empty())
                 {
-                    auto handler_hints = path_hints->getHints("/" + path_info.database);
-                    if (!handler_hints.empty())
-                        e.addMessage("Or maybe HTTP handler {}?", handler_hints.front());
+                    auto hint = handler_hint("/" + path_info.database);
+                    if (!hint.empty())
+                        e.addMessage("Or maybe HTTP handler {}?", hint);
                 }
                 throw;
             }
@@ -1165,12 +1198,9 @@ void HTTPHandler::processQuery(
                 /// matches `NotFoundHandler` exactly; the trailing clauses add the database/table
                 /// context that the original handler did not have.
                 String message = fmt::format("There is no handle /{}.", path_info.table);
-                if (path_hints)
-                {
-                    auto handler_hints = path_hints->getHints("/" + path_info.table);
-                    if (!handler_hints.empty())
-                        message += fmt::format(" Maybe you meant {}?", handler_hints.front());
-                }
+                auto handler_hint_for_table = handler_hint("/" + path_info.table);
+                if (!handler_hint_for_table.empty())
+                    message += fmt::format(" Maybe you meant {}?", handler_hint_for_table);
                 message += fmt::format(" Or table {} (which does not exist)", table_id.getNameForLogs());
                 if (!table_name_hints.empty())
                     message += fmt::format(" - maybe you meant table {}", backQuoteIfNeed(table_name_hints.front()));
@@ -2343,7 +2373,8 @@ HTTPRequestHandlerFactoryPtr createDynamicHandlerFactory(IServer & server,
     const Poco::Util::AbstractConfiguration & config,
     const std::string & config_prefix,
     std::unordered_map<String, String> & common_headers,
-    const std::optional<String> & default_session_user)
+    const std::optional<String> & default_session_user,
+    HTTPPathHintsPtr path_hints)
 {
     auto query_param_name = config.getString(config_prefix + ".handler.query_param_name", "query");
 
@@ -2371,12 +2402,12 @@ HTTPRequestHandlerFactoryPtr createDynamicHandlerFactory(IServer & server,
         http_response_headers_override.value().insert(common_headers.begin(), common_headers.end());
     }
 
-    auto creator = [&server, query_param_name, http_response_headers_override, connection_config, url_prefix]() -> std::unique_ptr<DynamicQueryHandler>
+    auto creator = [&server, query_param_name, http_response_headers_override, connection_config, url_prefix, path_hints]() -> std::unique_ptr<DynamicQueryHandler>
     {
         /// A rule without `url_prefix` is matched by its own `url`, which is not a `database/table.format` path.
         const bool parse_http_path = !url_prefix.empty();
         return std::make_unique<DynamicQueryHandler>(
-            server, connection_config, query_param_name, http_response_headers_override, url_prefix, nullptr, parse_http_path);
+            server, connection_config, query_param_name, http_response_headers_override, url_prefix, path_hints, parse_http_path);
     };
 
     auto factory = std::make_shared<HandlingRuleHTTPHandlerFactory<DynamicQueryHandler>>(std::move(creator));
