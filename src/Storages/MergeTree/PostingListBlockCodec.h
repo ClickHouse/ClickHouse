@@ -38,4 +38,10 @@ public:
 /// Creates the per-block payload codec for `type`. Throws for `None` (it has no blocks).
 std::unique_ptr<IPostingListBlockCodec> createPostingListBlockCodec(IPostingListCodec::Type type);
 
+/// Throws CORRUPTED_DATA unless the row ids of a block, restored from the deltas of `decodeBlock`, strictly increase
+/// from `base`, the row id before the block. For the first block of a segment `base` is the first row id of the segment
+/// and the first delta is zero, so the first row id may equal `base`. Readers search the blocks by bisection and address
+/// their outputs by row id. Comparing the row ids one by one also catches deltas that wrap around UInt32.
+void checkPostingListRowIdsOrder(std::span<const uint32_t> row_ids, uint32_t base, bool is_first_block);
+
 }
