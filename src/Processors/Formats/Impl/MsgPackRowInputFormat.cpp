@@ -101,14 +101,6 @@ bool readValueToMemory(PeekableReadBuffer & buf, MsgPack::ValueScanner & scanner
     return true;
 }
 
-/// One object of each scalar type for schema inference, so that the elements of an array do not allocate a type each.
-template <typename DataType>
-const DataTypePtr & sharedType()
-{
-    static const DataTypePtr type = make_intrusive<DataType>();
-    return type;
-}
-
 [[noreturn]] void throwUnexpectedEndOfRow()
 {
     throw Exception(ErrorCodes::INCORRECT_DATA, "Unexpected end of file while parsing msgpack object.");
@@ -797,6 +789,12 @@ MsgPackSchemaReader::MsgPackSchemaReader(ReadBuffer & in_, const FormatSettings 
     /// is decided before (after a nil in an array, in the pairs of a map after the first). The extensions are checked
     /// everywhere in the value too, as reading checks them.
     , scanner(format_settings_.max_parser_depth, /*check_extensions_=*/ true)
+    , int64_type(make_intrusive<DataTypeInt64>())
+    , float32_type(make_intrusive<DataTypeFloat32>())
+    , float64_type(make_intrusive<DataTypeFloat64>())
+    , uint8_type(make_intrusive<DataTypeUInt8>())
+    , string_type(make_intrusive<DataTypeString>())
+    , uuid_type(make_intrusive<DataTypeUUID>())
 {
     if (!number_of_columns)
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
@@ -846,22 +844,22 @@ DataTypePtr MsgPackSchemaReader::getDataType(const char *& pos, const char * end
     {
         case MsgPack::ValueKind::UnsignedInteger: [[fallthrough]];
         case MsgPack::ValueKind::SignedInteger:
-            return sharedType<DataTypeInt64>();
+            return int64_type;
         case MsgPack::ValueKind::Float32:
-            return sharedType<DataTypeFloat32>();
+            return float32_type;
         case MsgPack::ValueKind::Float64:
-            return sharedType<DataTypeFloat64>();
+            return float64_type;
         case MsgPack::ValueKind::Boolean:
-            return sharedType<DataTypeUInt8>();
+            return uint8_type;
         case MsgPack::ValueKind::Binary: [[fallthrough]];
         case MsgPack::ValueKind::String:
-            return sharedType<DataTypeString>();
+            return string_type;
         case MsgPack::ValueKind::Nil:
             return nullptr;
         case MsgPack::ValueKind::Extension:
             /// The scanner already checked it, as reading does.
             MsgPack::checkExtension(header);
-            return sharedType<DataTypeUUID>();
+            return uuid_type;
         case MsgPack::ValueKind::Array:
         {
             if (!header.length)
@@ -902,7 +900,10 @@ DataTypePtr MsgPackSchemaReader::getDataType(const char *& pos, const char * end
                 {
                     if (nested_type == first_type || nested_type->equals(*first_type))
                         continue;
-                    /// The elements before are all equal to the first one.
+                    /// The array becomes a `Tuple` with a type for every element: its size is charged to the row before
+                    /// any element type is copied. The elements before are all equal to the first one.
+                    chargeTupleElements(header.length);
+                    tuple_types.reserve(header.length);
                     tuple_types.assign(i, first_type);
                 }
                 tuple_types.push_back(std::move(nested_type));
@@ -941,10 +942,23 @@ DataTypePtr MsgPackSchemaReader::getDataType(const char *& pos, const char * end
     }
 }
 
+void MsgPackSchemaReader::chargeTupleElements(UInt64 elements)
+{
+    if (elements > MAX_TUPLE_ELEMENTS_IN_ROW - tuple_elements_in_row)
+        throw Exception(
+            ErrorCodes::INCORRECT_DATA,
+            "Too many elements in the Tuple types inferred from a MsgPack row: an array of {} elements of different types "
+            "after {} other elements, the maximum is {}. Specify the structure manually",
+            elements, tuple_elements_in_row, MAX_TUPLE_ELEMENTS_IN_ROW);
+    tuple_elements_in_row += elements;
+}
+
 std::optional<DataTypes> MsgPackSchemaReader::readRowAndGetDataTypes()
 {
     if (buf.eof())
         return {};
+
+    tuple_elements_in_row = 0;
 
     DataTypes data_types;
     data_types.reserve(number_of_columns);

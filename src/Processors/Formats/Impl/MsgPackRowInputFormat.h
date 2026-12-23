@@ -73,11 +73,30 @@ private:
     /// The type of one complete value in memory, nullptr if it cannot be inferred. Advances `pos` past the value.
     DataTypePtr getDataType(const char *& pos, const char * end, size_t depth);
     std::optional<DataTypes> readRowAndGetDataTypes() override;
+    /// Counts the elements of an inferred `Tuple` against the limit of the row, before their types are copied.
+    void chargeTupleElements(UInt64 elements);
+
+    /// The most elements of all `Tuple` types inferred from one row (an array of elements of different types becomes a
+    /// `Tuple` with one element per array element). Inferred elements are `Nullable` by default: the name of a `Tuple` of
+    /// 8192 elements of `Nullable(Int64)` (17 bytes with the separator) has about 140 KB, below the default
+    /// `max_query_size` of 256 KiB, so the inferred structure can still be written in a query. It also bounds the
+    /// references to one type object by the types of a row, far below the 32-bit reference counter of `IDataType`.
+    static constexpr UInt64 MAX_TUPLE_ELEMENTS_IN_ROW = 8192;
 
     PeekableReadBuffer buf;
     UInt64 number_of_columns;
     MsgPack::ValueScanner scanner;
     MsgPack::ValueScanner skipper;
+    UInt64 tuple_elements_in_row = 0;
+
+    /// One object of each scalar type, so that the elements of an array do not allocate a type each. They belong to the
+    /// reader, not to the process: the references to them are bounded by the types of the rows of this reader.
+    const DataTypePtr int64_type;
+    const DataTypePtr float32_type;
+    const DataTypePtr float64_type;
+    const DataTypePtr uint8_type;
+    const DataTypePtr string_type;
+    const DataTypePtr uuid_type;
 };
 
 }

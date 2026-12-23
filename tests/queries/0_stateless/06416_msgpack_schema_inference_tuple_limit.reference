@@ -1,0 +1,10 @@
+-- at the limit and above it
+139280	5967040968242519693	Nullable(String)
+Too many elements in the Tuple types
+-- the limit is for the whole row: two columns, and two nested arrays
+69648	12081225245106890372	Nullable(String)
+Too many elements in the Tuple types
+69655	15140384227529278837	Array(Nullable(String))
+Too many elements in the Tuple types
+-- an array of elements of one type is not limited
+Array(Nullable(Int64))	100000
