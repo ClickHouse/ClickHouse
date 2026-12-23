@@ -38,6 +38,7 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsBool allow_experimental_codecs_in_received_data;
     extern const SettingsUInt64 http_max_multipart_form_data_size;
     extern const SettingsNonZeroUInt64 max_block_size;
 }
@@ -260,6 +261,10 @@ void ExternalTablesHandler::handlePart(const Poco::Net::MessageHeader & header, 
         /// `<name>_disable_checksum=0` keeps checksum verification enabled.
         if (params.has(name + "_disable_checksum") && parse<bool>(params.get(name + "_disable_checksum")))
             compressed_buffer->disableChecksumming();
+
+        /// The data comes from the client, so the codecs gated by a setting are refused as for the `decompress` body.
+        if (!settings[Setting::allow_experimental_codecs_in_received_data])
+            compressed_buffer->refuseGatedCodecs();
 
         /// Apply size limit to the decompressed data to prevent decompression-bomb attacks.
         /// The limit is enforced cumulatively inside CompressedReadBuffer, before each block is
