@@ -157,4 +157,7 @@ static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_MIN_BYTES_B
 /// `enable_nullable_fixed_and_packed_string_keys_in_aggregation`. A peer that does not know it rejects a plan that
 /// carries it.
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_NULLABLE_FIXED_AND_PACKED_STRING_KEYS_SETTING = DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION;
+/// First query-plan serialization version that writes version 2 of `ReadFromMergeTree`, which carries the name of the
+/// projection the read reads. A projection read is not shipped to a peer below this version.
+static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_PROJECTION_READ = DBMS_NEXT_QUERY_PLAN_SERIALIZATION_VERSION;
 }
