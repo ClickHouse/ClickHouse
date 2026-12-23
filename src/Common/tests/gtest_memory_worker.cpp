@@ -32,11 +32,11 @@ struct JemallocStats
 
 JemallocStats readJemallocStats()
 {
-    DB::Jemalloc::MibCache<uint64_t> epoch_mib{"epoch"};
-    DB::Jemalloc::MibCache<size_t> allocated_mib{"stats.allocated"};
-    DB::Jemalloc::MibCache<size_t> resident_mib{"stats.resident"};
-    epoch_mib.setValue(0);
-    return {static_cast<Int64>(allocated_mib.getValue()), static_cast<Int64>(resident_mib.getValue())};
+    DB::Jemalloc::NumericPathCache<uint64_t> epoch_numeric_path{"epoch"};
+    DB::Jemalloc::NumericPathCache<size_t> allocated_numeric_path{"stats.allocated"};
+    DB::Jemalloc::NumericPathCache<size_t> resident_numeric_path{"stats.resident"};
+    epoch_numeric_path.setValue(0);
+    return {static_cast<Int64>(allocated_numeric_path.getValue()), static_cast<Int64>(resident_numeric_path.getValue())};
 }
 
 /// Adjusts only `total_memory_tracker`. On the gtest main thread `CurrentMemoryTracker` would also charge the

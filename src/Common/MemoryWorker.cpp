@@ -726,8 +726,8 @@ Int64 MemoryWorker::getJemallocAllocated()
     /// jemalloc statistics are snapshots taken when the epoch is advanced, so refresh it here unconditionally:
     /// `getMemoryUsage` advances it only when jemalloc is the memory usage source, and with the cgroup-backed source
     /// (the default on Linux) a stale snapshot could predate the frees that drove the tracker negative.
-    epoch_mib.setValue(0);
-    return static_cast<Int64>(allocated_mib.getValue());
+    epoch_numeric_path.setValue(0);
+    return static_cast<Int64>(allocated_numeric_path.getValue());
 }
 #endif
 
