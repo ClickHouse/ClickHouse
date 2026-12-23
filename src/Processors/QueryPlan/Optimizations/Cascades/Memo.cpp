@@ -39,6 +39,20 @@ GroupConstPtr Memo::getGroup(GroupId group_id) const
     return groups_by_id[group_id];
 }
 
+void Memo::setSubqueryResultWriterGroup(size_t result_id, GroupId group_id)
+{
+    if (!subquery_result_writer_groups.emplace(result_id, group_id).second)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Two writers of the common subplan result {} in the memo", result_id);
+}
+
+GroupId Memo::getSubqueryResultWriterGroup(size_t result_id) const
+{
+    auto it = subquery_result_writer_groups.find(result_id);
+    if (it == subquery_result_writer_groups.end())
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "No writer of the common subplan result {} in the memo", result_id);
+    return it->second;
+}
+
 void Memo::dump(WriteBuffer & out) const
 {
     for (GroupId group_id = 0; group_id < groups_by_id.size(); ++group_id)

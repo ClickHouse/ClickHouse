@@ -12,6 +12,7 @@
 #include <Processors/QueryPlan/JoinStepLogical.h>
 #include <Processors/QueryPlan/MergingAggregatedStep.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
+#include <Processors/QueryPlan/SubqueryResultFilesSteps.h>
 #include <Processors/QueryPlan/SortingStep.h>
 #include <Processors/QueryPlan/UnionStep.h>
 #include <Processors/QueryPlan/WindowStep.h>
@@ -43,7 +44,9 @@ public:
             || typeid_cast<const JoinStepLogical *>(step) != nullptr
             || typeid_cast<const WindowStep *>(step) != nullptr
             || typeid_cast<const ReadFromMergeTree *>(step) != nullptr
-            || typeid_cast<const UnionStep *>(step) != nullptr)
+            || typeid_cast<const UnionStep *>(step) != nullptr
+            || typeid_cast<const SaveSubqueryResultToFilesStep *>(step) != nullptr
+            || typeid_cast<const ReadFromSubqueryResultFilesStep *>(step) != nullptr)
             return false;
         /// A top-N sort is handled by `TopNImplementation`; any other sort left in the memo
         /// gets the single-node default.
