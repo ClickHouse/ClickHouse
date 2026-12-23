@@ -1129,3 +1129,97 @@ def requests_respect_the_memory_limit(c):
         s.close()
     client = Client(c.a.host)
     assert eventually(lambda: client.produce({0: encode_batch([b"x"])})[0][0] == 0, "the memory to be free again")
+
+
+# --- older records of many partitions, read together ---
+
+def follow(client, logs, starts, max_bytes, timeout=60):
+    """Reads all partitions with common requests until everything is there. `starts`: {partition: index in its log}."""
+    offsets = {p: log[starts.get(p, 0)][0] if starts.get(p, 0) < len(log) else log[-1][0] + 1 for p, log in logs.items()}
+    found = {p: [] for p in logs}
+    deadline = time.monotonic() + timeout
+    while any(len(found[p]) < len(logs[p]) - starts.get(p, 0) for p in logs):
+        assert time.monotonic() < deadline, {p: (len(found[p]), len(logs[p]) - starts.get(p, 0)) for p in logs}
+        for p, (error, _, _, records) in client.fetch_many(offsets, wait_ms=100, max_bytes=max_bytes).items():
+            assert error in (0, STORAGE_ERROR), (p, error)
+            if records:
+                found[p] += records
+                offsets[p] = records[-1][0] + 1
+    return found
+
+
+@test(buckets=4, partitions=40)
+def many_partitions_are_read_together(c):
+    """Partitions of very different sizes, over several buckets, blocks and days. Nobody may lose, repeat or get foreign records."""
+    import random
+    rng = random.Random(7)
+    a = Client(c.a.host)
+    logs = {p: [] for p in range(40)}
+    for step in range(12):
+        if step == 6:
+            c.start_day(1)
+        for p in rng.sample(range(40), 12) + [0, 1] + (list(range(40)) if step == 0 else []):
+            count = 400 if p == 0 else rng.randint(1, 5)
+            logs[p] += put(a, [f"{p}-{step}-{i}-".encode() + b"x" * rng.choice([0, 10, 2000 if p < 3 else 50]) for i in range(count)], p)
+    c.sync()
+    for r in c.replicas:
+        for max_bytes in (500, 100_000, 8 << 20):
+            r.restart()  # So that the records are not in the buffer.
+            client = Client(r.host)
+            eventually(lambda: client.fetch(logs[0][0][0], wait_ms=0)[0] == 0, "the replica to be ready", 60)
+            starts = {p: rng.randint(0, len(log)) for p, log in logs.items()}
+            if max_bytes == 500:  # One batch per request, so not everything.
+                starts[0] = len(logs[0]) - 20
+            found = follow(client, logs, starts, max_bytes)
+            for p, log in logs.items():
+                assert found[p] == log[starts[p]:], f"Partition {p}, {max_bytes} bytes per request"
+
+
+@test(partitions=6, table_settings=", max_bytes_to_merge_at_max_space_in_pool = 1, max_bytes_to_merge_at_min_space_in_pool = 1")
+def removed_parts_in_a_common_read(c):
+    """A missing block in the middle is skipped and reported, a consumer before the oldest record gets an error, the others go on."""
+    a = Client(c.a.host)
+
+    def put_all(prefix, partitions):
+        """In one part."""
+        items = {p: values(f"{prefix}{p}-", 2) for p in partitions}
+        answers = a.produce({p: encode_batch(v) for p, v in items.items()})
+        assert not any(error for error, _ in answers.values()), answers
+        return {p: [(answers[p][1] + i, x) for i, x in enumerate(v)] for p, v in items.items()}
+
+    logs = put_all("first", [0]) | put_all("second", range(1, 6))
+    lost = put(a, values("lost", 2), 3)
+    last = put_all("last", range(6))
+    c.sync()
+    c.b.restart()
+    b = Client(c.b.host)
+    eventually(lambda: b.offsets(timestamp=-2) == (0, logs[0][0][0]), "the replica to be ready", 60)
+    for block in (lost[0][0], logs[0][0][0]):
+        number = (block >> 20) & (1 << 27) - 1
+        part = c.a.query(f"SELECT name FROM system.parts WHERE active AND table = 'kafka_log' AND min_block_number = {number}")
+        c.a.query(f"ALTER TABLE kafka_log DROP PART '{part}'", alter_sync=2)
+    result = eventually(lambda: (lambda x: x[0][0] == OUT_OF_RANGE and x)(b.fetch_many({p: logs[p][0][0] for p in range(6)}, wait_ms=0)), "the error")
+    assert all(result[p][0] in (0, STORAGE_ERROR) for p in range(1, 6)), result
+    found = follow(b, {p: logs[p] + last[p] for p in range(1, 6)}, {}, 1 << 20)
+    assert found == {p: logs[p] + last[p] for p in range(1, 6)}
+    assert c.b.query("SELECT sum(value) FROM system.events WHERE event = 'KafkaBrokerRemovedRanges'") == "1"
+
+
+@test(partitions=1024, replicas=1)
+def very_wide_request_takes_few_queries(c):
+    """Also when nearly all partitions are idle, but their consumers are before newer records of others."""
+    a = Client(c.a.host, timeout=120)
+    answers = a.produce({p: encode_batch([b"x"]) for p in range(1024)})
+    assert not any(error for error, _ in answers.values())
+    first = {p: offset for p, (_, offset) in answers.items()}
+    busy = put(a, values("busy", 500), 7)
+    c.a.restart()
+    a = Client(c.a.host, timeout=120)
+    eventually(lambda: a.fetch(first[0], wait_ms=0)[0] == 0, "the replica to be ready", 60)
+    queries = lambda: int(c.a.query("SELECT sum(value) FROM system.events WHERE event = 'SelectQuery'"))
+    before = queries()
+    result = a.fetch_many(first, wait_ms=0, max_bytes=8 << 20)
+    assert all(result[p][0] == 0 and result[p][3][0] == (first[p], b"x") for p in first)
+    result = a.fetch_many({p: o + 1 for p, o in first.items()}, wait_ms=0, max_bytes=8 << 20)
+    assert result[7][3] == busy and not any(x[0] or x[3] for p, x in result.items() if p != 7)
+    assert queries() - before < 40

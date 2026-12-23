@@ -47,6 +47,16 @@ public:
         StringWithMemoryTracking records;
     };
 
+    struct Position
+    {
+        KafkaKey key;
+        Int64 offset;
+        size_t budget;
+    };
+
+    /// Older records of several partitions, for the calls of `read` that follow.
+    class History;
+
     /// Learns about records of the given keys that appear after its creation.
     class Waiter
     {
@@ -81,7 +91,11 @@ public:
     void waitForConfirmed(Session & session, const KafkaKey & key, Clock::time_point since);
     /// Whole record batches from the one that contains `offset`. The first one may exceed the budget if `allow_oversized`.
     /// The end of the bounds is an upper estimate until the first record appears.
-    Slice read(Session & session, const KafkaKey & key, Int64 offset, size_t budget, bool allow_oversized, Clock::time_point since);
+    /// If it finds the partition in `history`, it does not run a query. It returns nothing if only others have records there, then ask again.
+    Slice read(
+        Session & session, const KafkaKey & key, Int64 offset, size_t budget, bool allow_oversized, Clock::time_point since, History * history = nullptr);
+    /// Reads all positions that are not in the buffer together, about `budget` bytes. Either there are records, or no position has any.
+    std::shared_ptr<History> readHistory(Session & session, const VectorWithMemoryTracking<Position> & positions, size_t budget);
 
 private:
     struct Batch
@@ -113,6 +127,8 @@ private:
         DequeWithMemoryTracking<Batch> batches;
         /// How much of the bucket to read for one fetch of history. Adapts to the share of this partition in it.
         size_t history_window = min_history_window;
+        /// There are no records from this offset up to this block, exclusive. A later search goes on from there.
+        std::pair<Int64, Int64> searched{-1, -1};
         /// Of the records that went through the buffer.
         std::optional<Bounds> followed;
         /// Of the records in blocks up to `Bucket::start`. An empty range if there are none.
@@ -163,7 +179,9 @@ private:
     /// Batches in offset order within a partition.
     /// Reads the pinned blocks from `first_block` on.
     KeyedBatches readBatches(
-        ContextMutablePtr query_context, const KafkaPin & pin, Int64 first_block, const String & condition, size_t limit) const;
+        ContextMutablePtr query_context, const KafkaPin & pin, Int64 first_block, const String & condition, size_t limit, bool limit_by_key = false) const;
+    struct Search;
+    void searchBucket(UInt64 expected, const String & bucket, const BlockRanges & gaps, VectorWithMemoryTracking<Search *> searches, size_t budget);
 
     const ContextPtr global_context;
     const KafkaEndpoint & endpoint;

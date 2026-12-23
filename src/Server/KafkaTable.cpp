@@ -271,6 +271,8 @@ ContextMutablePtr makeKafkaReadContext(const ContextPtr & global_context)
                               "max_result_bytes", "max_rows_to_sort", "max_bytes_to_sort", "max_execution_time", "max_execution_time_leaf",
                               "max_partitions_to_read", "force_primary_key", "force_index_by_date"})
         result->setSetting(name, Field(UInt64{0}));
+    /// A query can list all partitions of an endpoint.
+    result->setSetting("max_query_size", Field(UInt64{1} << 30));
     return result;
 }
 

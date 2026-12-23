@@ -298,6 +298,25 @@ String handleFetch(KafkaBroker & broker, Reader & r, const RequestHeader & heade
         bool has_error = false;
         VectorWithMemoryTracking<StringWithMemoryTracking> payloads;
         payloads.reserve(total_parts); /// Keep the views in `FetchPartitionResponse` valid until encoding.
+        std::shared_ptr<KafkaLog::History> history;
+        std::optional<Int16> history_error;
+        if (total_parts > 1 && remaining)
+        {
+            VectorWithMemoryTracking<KafkaLog::Position> positions;
+            for (const auto & topic : request.topics)
+                for (const auto & part : topic.partitions)
+                    if (validTopic(broker, topic.name) && validPartition(broker, part.partition) && part.fetch_offset >= 0 && part.partition_max_bytes > 0)
+                        positions.push_back({{topic.name, part.partition}, part.fetch_offset, static_cast<size_t>(part.partition_max_bytes)});
+            try
+            {
+                history = broker.log.readHistory(broker.session, positions, remaining);
+            }
+            catch (...)
+            {
+                tryLogCurrentException(logger(), "Fetch failed");
+                history_error = currentErrorCode();
+            }
+        }
         FetchResponse response;
         for (const auto & topic : request.topics)
         {
@@ -320,13 +339,15 @@ String handleFetch(KafkaBroker & broker, Reader & r, const RequestHeader & heade
                     set_error(BrokerError::INVALID_FETCH_SIZE);
                 else if (part.fetch_offset < 0)
                     set_error(BrokerError::OFFSET_OUT_OF_RANGE);
+                else if (history_error)
+                    set_error(*history_error);
                 else
                 {
                     try
                     {
                         const size_t budget = std::min(remaining, static_cast<size_t>(part.partition_max_bytes));
                         auto slice = broker.log.read(
-                            broker.session, {topic.name, part.partition}, part.fetch_offset, budget, payloads.empty() && budget > 0, pass_start);
+                            broker.session, {topic.name, part.partition}, part.fetch_offset, budget, payloads.empty() && budget > 0, pass_start, history.get());
                         if (slice.out_of_range)
                         {
                             set_error(BrokerError::OFFSET_OUT_OF_RANGE);
