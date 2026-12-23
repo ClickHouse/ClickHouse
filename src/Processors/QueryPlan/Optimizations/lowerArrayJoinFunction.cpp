@@ -45,7 +45,7 @@ size_t tryLowerArrayJoinFunction(QueryPlan::Node * parent_node, QueryPlan::Nodes
     if (!expression_step && !filter_step)
         return 0;
 
-    auto & dag = expression_step ? expression_step->getExpression() : filter_step->getExpression();
+    const auto & dag = expression_step ? expression_step->getExpression() : filter_step->getExpression();
     if (!dag.hasArrayJoin())
         return 0;
 

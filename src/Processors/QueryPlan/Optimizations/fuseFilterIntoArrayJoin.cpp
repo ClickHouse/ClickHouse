@@ -29,7 +29,7 @@ size_t tryFuseFilterIntoArrayJoin(QueryPlan::Node * parent_node, QueryPlan::Node
     if (!array_join || !array_join->canFuseElementFilter())
         return 0;
 
-    auto & expression = filter->getExpression();
+    const auto & expression = filter->getExpression();
     /// v1: never hoist a nested arrayJoin into element space
     if (expression.hasArrayJoin())
         return 0;
