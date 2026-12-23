@@ -191,6 +191,25 @@ def test_executable_function_input_argument_python(started_cluster):
     )
 
 
+def test_executable_create_table_as_function(started_cluster):
+    skip_test_msan(node)
+
+    # A table that is created from the table function without a column list is stored as a table of the engine.
+    function = "executable('input_argument.py 1', 'TabSeparated', 'value String', (SELECT 1))"
+    node.query("DROP TABLE IF EXISTS test_table")
+    node.query(f"CREATE TABLE test_table AS {function}")
+    assert "ENGINE = Executable(" in node.query("SHOW CREATE TABLE test_table")
+
+    expected = node.query(f"SELECT * FROM {function}")
+    assert expected == "Key 1 1\n"
+    assert node.query("SELECT * FROM test_table") == expected
+
+    node.query("DETACH TABLE test_table")
+    node.query("ATTACH TABLE test_table")
+    assert node.query("SELECT * FROM test_table") == expected
+    node.query("DROP TABLE test_table")
+
+
 def test_executable_function_input_signalled_python(started_cluster):
     skip_test_msan(node)
 

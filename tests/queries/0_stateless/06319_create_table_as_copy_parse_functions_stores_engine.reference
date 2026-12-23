@@ -1,0 +1,40 @@
+--- the definitions
+t_ex	Executable	CREATE TABLE db.t_ex (`x` UInt8) ENGINE = Executable(\'s_06319.sh a\', \'TSV\', (SELECT key FROM src)) SETTINGS command_read_timeout = 100
+t_ex_list	Executable	CREATE TABLE db.t_ex_list (`x` UInt8) AS executable(\'s_06319.sh a\', TSV, \'x UInt8\', (SELECT key FROM src))
+t_ex_macro	Executable	CREATE TABLE db.t_ex_macro (`x` UInt8) AS executable(getMacro(\'test\'), TSV, \'x UInt8\')
+t_ex_quoted	Executable	CREATE TABLE db.t_ex_quoted (`x` UInt8) AS executable(\'s_06319.sh "a b"\', TSV, \'x UInt8\')
+t_fj	FuzzJSON	CREATE TABLE db.t_fj (`json` String) ENGINE = FuzzJSON(\'{"a": 1}\', 5)
+t_fj_nc	FuzzJSON	CREATE TABLE db.t_fj_nc (`json` String) ENGINE = FuzzJSON(nc_fj_06319_db, random_seed = 5)
+t_fj_nc_expr	Proxy	CREATE TABLE db.t_fj_nc_expr (`json` String) AS fuzzJSON(nc_fj_06319_db, random_seed = (2 + 3))
+t_fq	FuzzQuery	CREATE TABLE db.t_fq (`query` String) ENGINE = FuzzQuery(\'SELECT 1\', 500, 5)
+t_fq_copy	Proxy	CREATE TABLE db.t_fq_copy (`query` String) AS fuzzQuery(\'SELECT 1\', 500, 5)
+t_fq_expr	Proxy	CREATE TABLE db.t_fq_expr (`query` String) AS fuzzQuery(concat(\'SELECT \', \'1\'), 500, 5)
+t_fq_list	Proxy	CREATE TABLE db.t_fq_list (`query` String) AS fuzzQuery(\'SELECT 1\', 500, 5)
+t_mongo	MongoDB	CREATE TABLE db.t_mongo (`x` UInt8) ENGINE = MongoDB(\'127.0.0.1:1\', \'db\', \'c\', \'u\', \'[HIDDEN]\', \'\', \'x\')
+t_mongo_expr	Proxy	CREATE TABLE db.t_mongo_expr (`x` UInt8) AS mongodb(\'127.0.0.1:1\', \'db\', \'c\', \'u\', \'[HIDDEN]\', \'x UInt8\', oid_columns = concat(\'x\', \'\'))
+t_mongo_uri	MongoDB	CREATE TABLE db.t_mongo_uri (`x` UInt8) ENGINE = MongoDB(\'mongodb://[HIDDEN]@127.0.0.1:1/db\', \'c\')
+t_my	MySQL	CREATE TABLE db.t_my (`key` String, `s` String) ENGINE = MySQL(\'127.0.0.1:PORT\', \'db\', src, \'default\', \'[HIDDEN]\') SETTINGS connect_timeout = 100, connection_wait_timeout = 100
+t_my_expr	Proxy	CREATE TABLE db.t_my_expr (`key` String, `s` String) AS mysql(\'127.0.0.1:PORT\', currentDatabase(), src, \'default\', \'[HIDDEN]\')
+t_my_nc	MySQL	CREATE TABLE db.t_my_nc (`key` String, `s` String) ENGINE = MySQL(nc_my_06319_db)
+t_my_nc_settings	Proxy	CREATE TABLE db.t_my_nc_settings (`key` String, `s` String) AS mysql(nc_my_06319_db, SETTINGS connect_timeout = 100)
+t_yt	YTsaurus	CREATE TABLE db.t_yt (`x` UInt64) ENGINE = YTsaurus(\'http://localhost:1\', \'//tmp/t\', \'[HIDDEN]\') SETTINGS max_streams = 8
+t_yt_gate	Proxy	CREATE TABLE db.t_yt_gate (`x` UInt64) AS ytsaurus(\'http://localhost:1\', \'//tmp/t\', \'[HIDDEN]\', \'x UInt64\')
+--- the definitions that show a secret
+0
+--- the definitions after the tables are attached again
+t_ex	Executable	CREATE TABLE db.t_ex (`x` UInt8) ENGINE = Executable(\'s_06319.sh a\', \'TSV\', (SELECT key FROM src)) SETTINGS command_read_timeout = 100
+t_fj	FuzzJSON	CREATE TABLE db.t_fj (`json` String) ENGINE = FuzzJSON(\'{"a": 1}\', 5)
+t_fj_nc	FuzzJSON	CREATE TABLE db.t_fj_nc (`json` String) ENGINE = FuzzJSON(nc_fj_06319_db, random_seed = 5)
+t_fq	FuzzQuery	CREATE TABLE db.t_fq (`query` String) ENGINE = FuzzQuery(\'SELECT 1\', 500, 5)
+t_mongo	MongoDB	CREATE TABLE db.t_mongo (`x` UInt8) ENGINE = MongoDB(\'127.0.0.1:1\', \'db\', \'c\', \'u\', \'[HIDDEN]\', \'\', \'x\')
+t_mongo_uri	MongoDB	CREATE TABLE db.t_mongo_uri (`x` UInt8) ENGINE = MongoDB(\'mongodb://[HIDDEN]@127.0.0.1:1/db\', \'c\')
+t_my	MySQL	CREATE TABLE db.t_my (`key` String, `s` String) ENGINE = MySQL(\'127.0.0.1:PORT\', \'db\', src, \'default\', \'[HIDDEN]\') SETTINGS connect_timeout = 100, connection_wait_timeout = 100
+t_my_nc	MySQL	CREATE TABLE db.t_my_nc (`key` String, `s` String) ENGINE = MySQL(nc_my_06319_db)
+t_yt	YTsaurus	CREATE TABLE db.t_yt (`x` UInt64) ENGINE = YTsaurus(\'http://localhost:1\', \'//tmp/t\', \'[HIDDEN]\') SETTINGS max_streams = 8
+--- the tables are read
+1	a
+2	b
+1	a
+2	b
+3
+3

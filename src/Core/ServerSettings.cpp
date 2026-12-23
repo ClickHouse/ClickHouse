@@ -663,7 +663,27 @@ Changing this setting affects only tables created afterwards; the stored definit
 </Note>
 )", 0)  \
     DECLARE(Bool, create_table_as_table_function_with_engine, true, R"(
-If true, a new `CREATE TABLE t AS merge(...)` query is stored as `CREATE TABLE t (columns) ENGINE = Merge(...)`. The arguments are evaluated once, by the server that receives the query. The other hosts of `ON CLUSTER` and the other replicas of a `Replicated` database get the rewritten query.
+If true, a new `CREATE TABLE t AS f(...)` query is stored as `CREATE TABLE t (columns) ENGINE = E(...)`, where `E` is the table engine of the table function `f`. This applies to the table functions `merge`, `null`, `generateRandom`, `dictionary`, `url`, `s3`, `gcs`, `cosn`, `oss`, `azureBlobStorage`, `hdfs`, `sftp`, `file`, `redis`, `jdbc`, `odbc`, `elasticsearch`, `arrowFlight`, `bigquery`, `iceberg`, `icebergS3`, `icebergAzure`, `icebergHDFS`, `icebergLocal`, `deltaLake`, `deltaLakeS3`, `deltaLakeAzure`, `deltaLakeLocal`, `hudi`, `mysql`, `postgresql`, `mssql`, `oracle`, `mongodb`, `ytsaurus`, `executable`, `fuzzQuery` and `fuzzJSON`. The arguments are evaluated once, by the server that receives the query. The other hosts of `ON CLUSTER` and the other replicas of a `Replicated` database get the rewritten query. A query for a database that this server does not have (the initiator of `ON CLUSTER` may lack it) and a table in a `DataLakeCatalog` database are stored as written.
+
+For `null`, `generateRandom` and `dictionary`, a query with a column list, and a copy `AS` such a table, is stored as written.
+
+For `url`, `s3`, `gcs`, `cosn`, `oss`, `azureBlobStorage`, `hdfs` and `sftp`, the engine (`URL`, `S3`, `GCS`, `COSN`, `OSS`, `AzureBlobStorage`, `HDFS`, `SFTP`) takes the same arguments without `structure`. For these, a query with a column list, a call with `SETTINGS`, a relative URL (`url_base`, `s3_base`), and a `url` that has a `*` in its path or a `Range` header, or names another backend (`s3://`, `file://`, ...) is stored as written.
+
+For `file`, the engine is `File(format, path[, compression])`. A query with a column list, an array of paths, a file of the `Distributed` format, and a file descriptor (`clickhouse-local`) is stored as written.
+
+For `redis`, the engine is `Redis(host:port[, db_index[, password[, pool_size]]]) PRIMARY KEY key`. For `jdbc` and `odbc`, it is `JDBC` or `ODBC(datasource, external_database, external_table)`. For `elasticsearch`, `arrowFlight` and `bigquery`, the engine (`Elasticsearch`, `ArrowFlight`, `BigQuery`) takes the same arguments, `elasticsearch` without `structure` and with its `SETTINGS` as the `SETTINGS` of the table. For these, a query with a column list, `jdbc` and `odbc` over a named collection, and a named collection with a key that is set to an expression is stored as written. An argument `key = <expression>` of `elasticsearch` and `bigquery` is stored as the expression and evaluated again when the table is loaded.
+
+For the `iceberg*`, `deltaLake*` and `hudi` functions, the engine (`Iceberg*`, `DeltaLake*`, `Hudi`) takes the same arguments without `structure`. An `Iceberg` or `DeltaLake` table reads its columns from the existing table when it is created. For these, a query with a column list, a call with `SETTINGS`, a relative URL (`s3_base`), an `iceberg*` or `deltaLake*` call with a `structure` or in a `CREATE OR REPLACE` or `REPLACE` query, a session that reads a change data feed (`delta_lake_snapshot_start_version`), and every `paimon*` call is stored as written.
+
+For `mysql`, `postgresql`, `mssql`, `oracle`, `mongodb`, `ytsaurus`, `executable`, `fuzzQuery` and `fuzzJSON`, the engine (`MySQL`, `PostgreSQL`, `MSSQL`, `Oracle`, `MongoDB`, `YTsaurus`, `Executable`, `FuzzQuery`, `FuzzJSON`) takes the arguments as they are written, without `structure` and with `SETTINGS` as the `SETTINGS` of the table. For these, the query is stored as written when:
+
+- it has a column list;
+- an argument is not a literal, a name or `key = value` of these (for example `getMacro('x')`, `concat(...)`, `currentDatabase()`, a subquery);
+- `mysql` or `postgresql` gets a query in place of the table;
+- `mysql` uses a named collection together with `SETTINGS`;
+- `mongodb` uses a named collection;
+- `ytsaurus` runs without `enable_ytsaurus_table_function` or `enable_ytsaurus_table_engine`;
+- the script of `executable` has quotes, escapes or repeated spaces.
 
 If false, the query is stored as written.
 

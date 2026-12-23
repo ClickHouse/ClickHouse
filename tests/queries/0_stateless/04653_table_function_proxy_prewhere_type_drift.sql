@@ -15,7 +15,8 @@ DROP TABLE IF EXISTS tf_drift;
 INSERT INTO FUNCTION file(currentDatabase() || '_04653_tf_proxy_drift.parquet', Parquet, 'x Nullable(UInt64), y UInt64')
 SELECT number, number + 1 FROM numbers(10) SETTINGS engine_file_truncate_on_insert = 1;
 
-CREATE TABLE tf_drift AS file(currentDatabase() || '_04653_tf_proxy_drift.parquet');
+-- The column list keeps the table function: without one the table is stored as a `File` table, which does not infer again.
+CREATE TABLE tf_drift (x Nullable(UInt64), y UInt64) AS file(currentDatabase() || '_04653_tf_proxy_drift.parquet');
 
 SELECT '-- columns cached in metadata at DDL time --';
 SELECT name, type FROM system.columns

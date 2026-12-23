@@ -81,7 +81,7 @@ check 0 "SELECT count() FROM t_engine"
 
 echo 'So is a table created with CREATE TABLE ... AS mongodb(...)'
 $CLICKHOUSE_CLIENT -m -q "
-    CREATE TABLE t_as_function AS mongodb('${OIDC_URI}', 'c', 'x UInt8');
+    CREATE TABLE t_as_function (x UInt8) AS mongodb('${OIDC_URI}', 'c', 'x UInt8');
     DETACH TABLE t_as_function;
     ATTACH TABLE t_as_function;
     DESCRIBE t_as_function SETTINGS describe_compact_output = 1;

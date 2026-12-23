@@ -361,6 +361,11 @@ def test_table_function_odbc_with_named_collection(started_cluster):
     """)
     assert node1.query("SELECT name FROM odbc(odbc_collection)") == "name1\nname2\n"
 
+    # A table created from the function over a named collection keeps the function.
+    node1.query("CREATE TABLE odbc_nc_tf AS odbc(odbc_collection)")
+    assert "AS odbc(odbc_collection)" in node1.query("SHOW CREATE TABLE odbc_nc_tf")
+    node1.query("DROP TABLE odbc_nc_tf")
+
     node1.query(f"DROP TABLE IF EXISTS {table_name}")
     drop_mysql_table(conn, table_name)
     conn.close()
@@ -489,6 +494,10 @@ def test_sqlite_table_function(started_cluster):
             sqlite_setup["DSN"], "tf1"
         )
     )
+    # The table is stored as a table of the engine, with an empty database.
+    assert "ENGINE = ODBC(\\'[HIDDEN]\\', \\'\\', \\'tf1\\')" in node1.query(
+        "SHOW CREATE TABLE odbc_tf"
+    )
     assert node1.query("select * from odbc_tf") == "1\t1\t2\t3\n"
 
     assert node1.query("select y from odbc_tf") == "2\n"
@@ -496,6 +505,8 @@ def test_sqlite_table_function(started_cluster):
     assert node1.query("select x from odbc_tf") == "1\n"
     assert node1.query("select x, y from odbc_tf") == "1\t2\n"
     assert node1.query("select z, x, y from odbc_tf") == "3\t1\t2\n"
+    node1.query("DETACH TABLE odbc_tf")
+    node1.query("ATTACH TABLE odbc_tf")
     assert node1.query("select count(), sum(x) from odbc_tf group by x") == "1\t1\n"
     node1.query("DROP TABLE odbc_tf")
     node1.exec_in_container(

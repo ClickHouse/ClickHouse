@@ -22,6 +22,8 @@ public:
 
     ColumnsDescription getActualTableStructure(ContextPtr context, bool is_insert_query) const override;
 
+    ASTPtr getTableEngineDefinition(bool columns_inferred_from_this_call) const override;
+
 private:
     StoragePtr executeImpl(
         const ASTPtr & ast_function,
@@ -38,6 +40,7 @@ private:
     std::optional<UInt64> max_output_length;
 
     StorageFuzzJSON::Configuration configuration;
+    ASTs definition_arguments; /// The arguments as written.
 };
 
 }

@@ -565,6 +565,7 @@ def test_table_engine():
     node.query("DROP TABLE IF EXISTS es_engine_from_function")
     node.query(f"CREATE TABLE es_engine_from_function AS {elasticsearch_table_function('engine')}")
     create_statement = node.query("SHOW CREATE TABLE es_engine_from_function")
+    assert "ENGINE = Elasticsearch(" in create_statement
     assert elasticsearch_pass not in create_statement
     assert "[HIDDEN]" in create_statement
     assert node.query("SELECT count() FROM es_engine_from_function") == "3\n"
@@ -594,23 +595,29 @@ def test_table_function_table_survives_restart():
     table_function = elasticsearch_table_function(
         "function_settings", extra_arguments="SETTINGS page_size = 2, keep_alive = 30"
     )
-    node_without_flag.query("DROP TABLE IF EXISTS es_function_settings")
-    node_without_flag.query(
-        f"CREATE TABLE es_function_settings AS {table_function}",
-        settings={"enable_elasticsearch": 1},
-    )
+    # Without a column list the table is stored as a table of the engine, with a column list it keeps the table function.
+    for columns, definition in (
+        ("", "ENGINE = Elasticsearch("),
+        ("(document JSON) ", "AS elasticsearch("),
+    ):
+        node_without_flag.query("DROP TABLE IF EXISTS es_function_settings")
+        node_without_flag.query(
+            f"CREATE TABLE es_function_settings {columns}AS {table_function}",
+            settings={"enable_elasticsearch": 1},
+        )
 
-    def check_table():
-        create_statement = node_without_flag.query("SHOW CREATE TABLE es_function_settings")
-        assert "page_size = 2" in create_statement
-        assert "keep_alive = 30" in create_statement
-        assert node_without_flag.query("SELECT count() FROM es_function_settings") == "5\n"
+        def check_table():
+            create_statement = node_without_flag.query("SHOW CREATE TABLE es_function_settings")
+            assert definition in create_statement
+            assert "page_size = 2" in create_statement
+            assert "keep_alive = 30" in create_statement
+            assert node_without_flag.query("SELECT count() FROM es_function_settings") == "5\n"
 
-    check_table()
-    node_without_flag.restart_clickhouse()
-    check_table()
+        check_table()
+        node_without_flag.restart_clickhouse()
+        check_table()
 
-    node_without_flag.query("DROP TABLE es_function_settings")
+        node_without_flag.query("DROP TABLE es_function_settings")
 
 
 def test_insert_select_into_local():

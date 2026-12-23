@@ -7,7 +7,10 @@
 #include <Core/Settings.h>
 #include <Processors/Sources/MySQLSource.h>
 #include <Interpreters/Context.h>
+#include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTFunction.h>
+#include <Parsers/ASTIdentifier.h>
+#include <Parsers/ASTSetQuery.h>
 #include <Storages/MySQL/MySQLSettings.h>
 #include <Storages/MySQL/MySQLHelpers.h>
 #include <TableFunctions/ITableFunction.h>
@@ -64,6 +67,8 @@ public:
     /// Such an argument must not be analyzed as an ordinary expression.
     VectorWithMemoryTracking<size_t> skipAnalysisForArguments(const QueryTreeNodePtr &, ContextPtr) const override { return {2}; }
 
+    ASTPtr getTableEngineDefinition(bool columns_inferred_from_this_call) const override;
+
 private:
     StoragePtr executeImpl(const ASTPtr & ast_function, ContextPtr context, const std::string & table_name, ColumnsDescription cached_columns, bool is_insert_query) const override;
     const char * getStorageEngineName() const override { return "MySQL"; }
@@ -79,6 +84,9 @@ private:
     /// The type-mapping level must be used during schema inference instead of the (default) engine
     /// settings, otherwise an opt-out passed to the table function would be silently ignored.
     std::optional<MySQLSettings> effective_settings;
+
+    ASTs definition_arguments; /// The arguments as written, without SETTINGS.
+    ASTPtr settings_query;
 };
 
 void TableFunctionMySQL::parseArguments(const ASTPtr & ast_function, ContextPtr context)
@@ -109,14 +117,28 @@ void TableFunctionMySQL::parseArguments(const ASTPtr & ast_function, ContextPtr 
         if (settings_ast)
         {
             mysql_settings.loadFromQuery(*settings_ast);
+            settings_query = *it;
             args.erase(it);
             break;
         }
     }
 
     configuration = StorageMySQL::getConfiguration(args, context, mysql_settings, globCaller(fmt::format("Table function '{}'", name)));
+    definition_arguments = args;
     effective_settings.emplace(mysql_settings);
     pool.emplace(createMySQLPoolWithFailover(*configuration, mysql_settings));
+}
+
+ASTPtr TableFunctionMySQL::getTableEngineDefinition(bool columns_inferred_from_this_call) const
+{
+    /// A table created from the function refuses a query in place of the table. With a named collection the function
+    /// gives precedence to the collection over `SETTINGS`, the engine to `SETTINGS`.
+    const bool collection_with_settings = settings_query && definition_arguments.front()->as<ASTIdentifier>();
+    if (!columns_inferred_from_this_call || configuration->table_or_query.isQuery() || collection_with_settings
+        || !areWrittenAsValues(definition_arguments))
+        return nullptr;
+
+    return makeTableEngineDefinition("MySQL", definition_arguments, settings_query);
 }
 
 ColumnsDescription TableFunctionMySQL::getActualTableStructure(ContextPtr context, bool /*is_insert_query*/) const

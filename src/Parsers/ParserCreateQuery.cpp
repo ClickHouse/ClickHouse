@@ -2217,7 +2217,33 @@ CREATE TABLE [IF NOT EXISTS] [db.]table_name AS table_function()
 
 Creates a table with the same result as that of the [table function](/reference/functions/table-functions/index) specified. The created table will also work in the same way as the corresponding table function that was specified.
 
-Since version 27.1, a table created `AS merge(...)` is stored as a table of the `Merge` engine. `SHOW CREATE TABLE` shows the `ENGINE` form. The server setting `create_table_as_table_function_with_engine` keeps the old behavior.
+Since version 27.1, a table created `AS merge(...)`, `AS null(...)`, `AS generateRandom(...)` or `AS dictionary(...)` is stored as a table of the engine of the table function: `Merge`, `Null`, `GenerateRandom` or `Dictionary`. `SHOW CREATE TABLE` shows the `ENGINE` form. For `null`, `generateRandom` and `dictionary`, a query with a column list, and a copy `AS` such a table, is stored as written.
+
+Since version 27.1, a table created `AS url(...)`, `AS s3(...)`, `AS gcs(...)`, `AS cosn(...)`, `AS oss(...)`, `AS azureBlobStorage(...)`, `AS hdfs(...)` or `AS sftp(...)` is also stored as a table of the engine: `URL`, `S3`, `GCS`, `COSN`, `OSS`, `AzureBlobStorage`, `HDFS` or `SFTP`. The engine takes the same arguments without `structure`. For these, a query with a column list, a call with `SETTINGS`, a relative URL (`url_base`, `s3_base`), and a `url` that has a `*` in its path or a `Range` header, or names another backend (`s3://`, `file://`, ...) is stored as written.
+
+Since version 27.1, a table created `AS file(...)` is also stored as a table of the `File` engine: `File(format, path[, compression])`. A query with a column list, an array of paths, a file of the `Distributed` format, and a file descriptor (`clickhouse-local`) is stored as written. Such a table works as one created with `ENGINE = File`. It reads and writes with the format settings of the server and of its `SETTINGS` clause, not of the query. Its Hive partition columns follow `use_hive_partitioning` when the table is created or attached.
+
+Since version 27.1, a table created `AS redis(...)`, `AS jdbc(...)`, `AS odbc(...)`, `AS elasticsearch(...)`, `AS arrowFlight(...)` or `AS bigquery(...)` is also stored as a table of the engine: `Redis`, `JDBC`, `ODBC`, `Elasticsearch`, `ArrowFlight` or `BigQuery`. For `redis`, the engine is `Redis(host:port[, db_index[, password[, pool_size]]]) PRIMARY KEY key`. For `jdbc` and `odbc`, it is `JDBC` or `ODBC(datasource, external_database, external_table)`. For `elasticsearch`, `arrowFlight` and `bigquery`, the engine (`Elasticsearch`, `ArrowFlight`, `BigQuery`) takes the same arguments, `elasticsearch` without `structure` and with its `SETTINGS` as the `SETTINGS` of the table.
+
+For these, a query with a column list, `jdbc` and `odbc` over a named collection, and a named collection with a key that is set to an expression is stored as written. Such a table reads with the columns stored when it was created. A `JDBC` or `ODBC` table does not ask the bridge for the structure again. An argument `key = <expression>` of `elasticsearch` and `bigquery` is stored as the expression and evaluated again when the table is loaded.
+
+Since version 27.1, a table created `AS iceberg(...)`, `AS deltaLake(...)`, `AS hudi(...)` or one of their storage variants (`icebergS3`, `icebergAzure`, `icebergHDFS`, `icebergLocal`, `deltaLakeS3`, `deltaLakeAzure`, `deltaLakeLocal`) is also stored as a table of the engine: `Iceberg`, `DeltaLake`, `Hudi` or the variant's engine. The existing table is read, never created. For these, a query with a column list, a call with `SETTINGS`, a relative URL (`s3_base`), an `iceberg*` or `deltaLake*` call with a `structure` or in a `CREATE OR REPLACE` or `REPLACE` query, a session that reads a change data feed (`delta_lake_snapshot_start_version`), and every `paimon*` call is stored as written. Such a table works as one created with the engine: an `Iceberg` table follows the schema of the table at each read.
+
+Since version 27.1, a table created `AS mysql(...)`, `AS postgresql(...)`, `AS mssql(...)`, `AS oracle(...)`, `AS mongodb(...)`, `AS ytsaurus(...)`, `AS executable(...)`, `AS fuzzQuery(...)` or `AS fuzzJSON(...)` is also stored as a table of the engine, with the arguments as written. For these, the query is stored as written when:
+
+- it has a column list;
+- an argument is not a literal, a name or `key = value` of these (for example `getMacro('x')`, `concat(...)`, `currentDatabase()`, a subquery);
+- `mysql` or `postgresql` gets a query in place of the table;
+- `mysql` uses a named collection together with `SETTINGS`;
+- `mongodb` uses a named collection;
+- `ytsaurus` runs without `enable_ytsaurus_table_function` or `enable_ytsaurus_table_engine`;
+- the script of `executable` has quotes, escapes or repeated spaces.
+
+Such a table reads with the columns stored when it was created.
+
+For all these functions, a query for a database that the server does not have (the initiator of `ON CLUSTER` may lack it) and a table in a `DataLakeCatalog` database are stored as written.
+
+The server setting `create_table_as_table_function_with_engine = false` keeps the old behavior.
 
 ### Create a table with a SELECT query {#from-select-query}
 

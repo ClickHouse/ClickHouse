@@ -1,0 +1,11 @@
+--- the file is not available to the user
+ACCESS_DENIED
+--- the definition keeps the URL of the query after the table is attached again
+attached	URL	1	0
+attached	URL	1	0
+--- so does a list of headers
+with_headers	URL	1	0
+with_headers	URL	1	0
+--- the tables read what the user may read
+1
+1

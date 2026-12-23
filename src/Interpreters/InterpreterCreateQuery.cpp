@@ -1890,6 +1890,7 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
             throwUnreplicatedTableDataNotAllowed();
 
         properties.columns = table_function->getActualTableStructureWithAccess(getContext(), /*is_insert_query*/ true);
+        properties.columns_inferred_from_table_function = true;
     }
     else if (create.is_dictionary)
     {
@@ -2668,17 +2669,29 @@ void InterpreterCreateQuery::rewriteTableFunctionToTableEngine(ASTCreateQuery & 
         || !getContext()->getServerSettings()[ServerSetting::create_table_as_table_function_with_engine])
         return;
 
+    /// A catalog database does not record an engine with arguments. An `ON CLUSTER` initiator may not have the database.
+    auto database = DatabaseCatalog::instance().tryGetDatabase(create.getDatabase());
+    if (!database || database->isDatalakeCatalog())
+        return;
+
     /// A copy is parsed, because parsing may change the arguments.
     auto table_function = TableFunctionFactory::instance().get(
         create.as_table_function->clone(), getContext(), /*is_replayed_definition=*/ false, /*creates_table=*/ true);
 
-    ASTPtr storage = table_function->getTableEngineDefinition();
+    /// `REPLACE` drops the table it created when it fails, and the drop of an `Iceberg` table may delete the files it reads.
+    if (create.replace_table && table_function->tableEngineReadsColumnsFromSource())
+        return;
+
+    ASTPtr storage = table_function->getTableEngineDefinition(properties.columns_inferred_from_table_function);
     if (!storage)
         return;
 
-    /// The engine refuses a column `TTL` and subcolumn codecs, which columns copied `AS` another table may have.
-    if (properties.columns_copied_from_as_table)
+    /// The engine refuses a column `TTL` and subcolumn codecs; a copy `AS` a table or a structure argument may have them.
+    if (properties.columns_copied_from_as_table || properties.columns_inferred_from_table_function)
     {
+        /// With a column list an `Iceberg` or `DeltaLake` engine may create the table in the storage. Without one it reads the columns of the existing table.
+        if (table_function->tableEngineReadsColumnsFromSource())
+            properties.columns = {};
         properties.columns.clearColumnTTLs();
         properties.columns.clearSubcolumnCodecs();
         create.columns_list->setOrReplace(create.columns_list->columns, formatColumns(properties.columns));
@@ -3552,7 +3565,13 @@ void validateVirtualColumns(IStorage & storage, const ASTCreateQuery & create, L
     validateColumnsAgainstVirtuals(metadata->columns, metadata->virtuals, reject_reserved_names, storage.getName());
 }
 
-void validateStorage(IStorage & storage, const ASTCreateQuery & create, LoadingStrictnessLevel mode, ContextPtr context, bool is_temporary)
+void validateStorage(
+    IStorage & storage,
+    const ASTCreateQuery & create,
+    LoadingStrictnessLevel mode,
+    ContextPtr context,
+    bool is_temporary,
+    bool reads_existing_data)
 try
 {
     validateVirtualColumns(storage, create, mode, context);
@@ -3560,9 +3579,9 @@ try
 }
 catch (...)
 {
-    /// Only a new table owns its data: an attached or restored one and a table from a table function
-    /// may reference existing external data, which `drop` would delete (e.g. an Iceberg table).
-    if (mode == LoadingStrictnessLevel::CREATE && !create.as_table_function)
+    /// Only a new table owns its data: an attached or restored one, a table from a table function and a data lake table that reads an
+    /// existing one may reference existing external data, which `drop` would delete (e.g. an Iceberg table).
+    if (mode == LoadingStrictnessLevel::CREATE && !create.as_table_function && !reads_existing_data)
     {
         try
         {
@@ -3602,7 +3621,7 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
                 properties.constraints,
                 mode,
                 is_restore_from_backup);
-            validateStorage(*res, create, mode, getContext(), /*is_temporary=*/true);
+            validateStorage(*res, create, mode, getContext(), /*is_temporary=*/true, /*reads_existing_data=*/ false);
             return res;
         };
         auto temporary_table = TemporaryTableHolder(getContext(), creator, query_ptr);
@@ -3868,7 +3887,9 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
         }
     }
 
-    validateStorage(*res, create, mode, getContext(), create.isTemporary());
+    validateStorage(
+        *res, create, mode, getContext(), create.isTemporary(),
+        /*reads_existing_data=*/ res->isDataLake() && properties.columns.empty() && !database->isDatalakeCatalog());
     if (auto parent_table = getContext()->getParentTable())
         res->parent_table_uuid = *parent_table;
 
@@ -4427,7 +4448,7 @@ BlockIO InterpreterCreateQuery::doCreateOrReplaceTemporaryTable(ASTCreateQuery &
             properties.constraints,
             mode,
             is_restore_from_backup);
-        validateStorage(*res, create, mode, getContext(), /*is_temporary=*/true);
+        validateStorage(*res, create, mode, getContext(), /*is_temporary=*/true, /*reads_existing_data=*/ false);
         return res;
     };
 
@@ -4987,6 +5008,15 @@ BlockIO InterpreterCreateQuery::execute()
     {
         NormalizeAndEvaluateConstantsVisitor::Data visitor_data{getContext()};
         NormalizeAndEvaluateConstantsVisitor(visitor_data).visit(create.dictionary->source->ptr());
+    }
+
+    /// So are the arguments of the table function that a table is created from: the access to its source is checked for
+    /// the values of this evaluation, and the definition that is stored and sent to other hosts has to keep these values.
+    if (create.as_table_function && !isReplayedTableDefinition(getTableLoadingStrictnessLevel(create), create, getContext()))
+    {
+        auto & function = create.as_table_function->as<ASTFunction &>();
+        if (auto table_function = TableFunctionFactory::instance().tryGet(function.name, getContext()))
+            table_function->evaluateArgumentsOfTableDefinition(function, getContext());
     }
 
     if (!create.cluster.empty() && !maybeRemoveOnCluster(query_ptr, getContext()))

@@ -37,7 +37,7 @@ ${CLICKHOUSE_CLIENT} --query "
     ENGINE = IcebergLocal('${TGT_PATH}', 'Parquet')
     PARTITION BY icebergBucket(2, k)
 "
-${CLICKHOUSE_CLIENT} --query "CREATE TABLE ${TGT} AS icebergLocal('${TGT_PATH}', 'Parquet')"
+${CLICKHOUSE_CLIENT} --query "CREATE TABLE ${TGT} (k Int64) AS icebergLocal('${TGT_PATH}', 'Parquet')"
 
 # Small blocks spread the round over all the parallel sinks.
 ${CLICKHOUSE_CLIENT} --query "

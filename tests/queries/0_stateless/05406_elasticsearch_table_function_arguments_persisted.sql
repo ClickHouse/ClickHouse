@@ -3,7 +3,7 @@ SET enable_elasticsearch = 1;
 SET log_comment = 'logs';
 
 DROP TABLE IF EXISTS es_arguments;
-CREATE TABLE es_arguments AS elasticsearch('http://localhost:1', getSetting('log_comment'));
+CREATE TABLE es_arguments (document JSON) AS elasticsearch('http://localhost:1', getSetting('log_comment'));
 
 SET log_comment = '';
 DETACH TABLE es_arguments;

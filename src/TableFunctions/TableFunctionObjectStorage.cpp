@@ -11,6 +11,9 @@
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/TableFunctionNode.h>
 #include <Interpreters/Context.h>
+#include <Parsers/ASTCreateQuery.h>
+#include <Parsers/ASTFunction.h>
+#include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTSetQuery.h>
 
 #include <TableFunctions/TableFunctionFactory.h>
@@ -304,6 +307,7 @@ void TableFunctionObjectStorage<Definition, Configuration, is_data_lake>::parseA
     /// e.g. `s3(endpoint, ..., SETTINGS setting=value, ..., setting=value)`
     /// We do similarly for some other table functions
     /// whose storage implementation supports storage settings (for example, MySQL).
+    bool has_settings = false;
     for (auto it = args.begin(); it != args.end(); ++it)
     {
         ASTSetQuery * settings_ast = (*it)->as<ASTSetQuery>();
@@ -311,10 +315,62 @@ void TableFunctionObjectStorage<Definition, Configuration, is_data_lake>::parseA
         {
             settings->loadFromQuery(*settings_ast);
             args.erase(it);
+            has_settings = true;
             break;
         }
     }
     parseArgumentsImpl(args, context);
+
+    bool has_table_engine_form = !has_settings;
+    if constexpr (is_data_lake)
+    {
+        /// No table engine is created in a session that reads a change data feed.
+        const auto & query_settings = context->getSettingsRef();
+        has_table_engine_form = has_table_engine_form
+            && query_settings[Setting::delta_lake_snapshot_start_version] == -1
+            && query_settings[Setting::delta_lake_snapshot_end_version] == -1;
+    }
+    if (has_table_engine_form)
+        parsed_arguments = args;
+}
+
+template <typename Definition, typename Configuration, bool is_data_lake>
+void TableFunctionObjectStorage<Definition, Configuration, is_data_lake>::evaluateArgumentsOfTableDefinition(
+    ASTFunction & ast_function, const ContextPtr & context) const
+{
+    /// `parseArguments` evaluates the arguments in a copy, so it leaves the expressions in the definition.
+    if (ast_function.arguments)
+        evaluateConstantArgumentsWithNames(ast_function.arguments->children, context, {"headers", "extra_credentials"});
+}
+
+template <typename Definition, typename Configuration, bool is_data_lake>
+ASTPtr TableFunctionObjectStorage<Definition, Configuration, is_data_lake>::getTableEngineDefinition(bool columns_inferred_from_this_call) const
+{
+    /// `SETTINGS` in the call are not the `SETTINGS` of the engine. The function resolves a relative URL at each load, the engine once.
+    if (!columns_inferred_from_this_call || !parsed_arguments || configuration->url_resolved_by_base_setting)
+        return nullptr;
+
+    if constexpr (is_data_lake)
+    {
+        /// The `Paimon` engines need `enable_paimon_storage_engine`. An engine that reads the columns itself has no form for a `structure`.
+        if (std::string_view(Definition::name).starts_with("paimon")
+            || (tableEngineReadsColumnsFromSource() && configuration->structure != "auto"))
+            return nullptr;
+    }
+
+    ASTs arguments;
+    for (const auto & argument : *parsed_arguments)
+        arguments.push_back(argument->clone());
+
+    if (const auto position = configuration->structure_argument_position)
+    {
+        if (configuration->engine_needs_compression_method_in_place_of_structure)
+            arguments[*position] = make_intrusive<ASTLiteral>("auto");
+        else
+            arguments.erase(arguments.begin() + *position);
+    }
+    removeNamedArgument(arguments, "structure");
+    return makeTableEngineDefinition(Definition::storage_engine_name, std::move(arguments));
 }
 
 template <typename Definition, typename Configuration, bool is_data_lake>
