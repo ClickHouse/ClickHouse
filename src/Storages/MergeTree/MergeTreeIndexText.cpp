@@ -1451,7 +1451,7 @@ PostingListPtr MergeTreeIndexGranuleText::readPostingsForAnalysis(
 {
     chassert(token_info.offsets.size() == 1);
 
-    std::optional<TextIndexAnalyzer::PostingsBlockFilter> block_filter;
+    std::optional<PostingsBlockFilter> block_filter;
     if (PostingsSerialization::hasBlockIndex(token_info))
         block_filter = analyzer->getPostingsBlockFilter(token, token_info);
 
@@ -1477,11 +1477,11 @@ PostingListPtr MergeTreeIndexGranuleText::readPostingsForAnalysis(
     const auto segment_key = TextIndexPostingsCache::hash(index_id_for_caches, segment_offset, static_cast<UInt8>(TextIndexPostingsCacheKind::Segment));
     if (auto segment_cell = postings_cache->get(segment_key))
     {
-        const auto & segment = *std::get<PostingListSegmentPtr>(segment_cell->value);
-        token_info.checkSegmentRowRange(0, segment.doc_count, segment.first_row_id, segment.block_last_row_ids.back());
-
+        /// The weights are not a part of the cached segment, so the codec decodes only the row ids.
         auto postings = std::make_shared<PostingList>();
-        SegmentedPostingListCodec::decodeAllBlocks(segment, *postings);
+        SegmentedPostingListCodec codec(TextIndexScoringKind::None);
+        codec.decodeAllBlocks(*std::get<PostingListSegmentPtr>(segment_cell->value), *postings);
+        token_info.checkSegmentRowRange(0, postings->cardinality(), postings->minimum(), postings->maximum());
         postings_cache->set(bitmap_key, std::make_shared<TextIndexPostingsCacheCell>(postings));
         return postings;
     }

@@ -3,6 +3,7 @@
 #include <Columns/ColumnString.h>
 #include <Common/ProfileEvents.h>
 #include <Common/StringUtils.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/typeid_cast.h>
 #include <algorithm>
 #include <cmath>
@@ -80,43 +81,6 @@ PostingList TextIndexAnalyzer::ReadableRows::clipPostings(const PostingList & po
 size_t TextIndexAnalyzer::ReadableRows::getSizeInBytes() const
 {
     return ranges.capacity() * sizeof(RowsRange) + ranges_bitmap.getSizeInBytes();
-}
-
-TextIndexAnalyzer::PostingsBlockFilter::PostingsBlockFilter(std::span<const RowsRange> ranges_, std::optional<PaddedPODArray<UInt32>> rows_)
-    : ranges(ranges_)
-    , rows(std::move(rows_))
-{
-}
-
-bool TextIndexAnalyzer::PostingsBlockFilter::needBlock(UInt32 first_row_id, UInt32 last_row_id)
-{
-    bool need_block = (ranges.empty() || intersectsRanges(first_row_id, last_row_id))
-        && (!rows || intersectsRows(first_row_id, last_row_id));
-
-    if (need_block)
-        ++num_selected_blocks;
-    else
-        ++num_skipped_blocks;
-
-    return need_block;
-}
-
-bool TextIndexAnalyzer::PostingsBlockFilter::intersectsRanges(UInt32 first_row_id, UInt32 last_row_id)
-{
-    /// Blocks come in increasing order of row ids, so a range that ends before this block cannot hold rows of later blocks.
-    while (next_range < ranges.size() && ranges[next_range].end < first_row_id)
-        ++next_range;
-
-    return next_range < ranges.size() && ranges[next_range].begin <= last_row_id;
-}
-
-bool TextIndexAnalyzer::PostingsBlockFilter::intersectsRows(UInt32 first_row_id, UInt32 last_row_id)
-{
-    /// A cursor instead of a bitmap lookup per block: the lookup costs a third of decoding the block.
-    while (next_row < rows->size() && (*rows)[next_row] < first_row_id)
-        ++next_row;
-
-    return next_row < rows->size() && (*rows)[next_row] <= last_row_id;
 }
 
 void TextIndexAnalyzer::QueryBuilder::markFailed()
@@ -391,7 +355,7 @@ void TextIndexAnalyzer::addPostings(std::string_view token, const PostingList & 
     });
 }
 
-std::optional<TextIndexAnalyzer::PostingsBlockFilter> TextIndexAnalyzer::getPostingsBlockFilter(std::string_view token, const TokenPostingsInfo & token_info) const
+std::optional<PostingsBlockFilter> TextIndexAnalyzer::getPostingsBlockFilter(std::string_view token, const TokenPostingsInfo & token_info) const
 {
     auto it = queries_by_token.find(token);
     if (it == queries_by_token.end())
@@ -399,7 +363,7 @@ std::optional<TextIndexAnalyzer::PostingsBlockFilter> TextIndexAnalyzer::getPost
 
     /// The rows of a block outside the folded postings of an `All` query are dropped by the intersection,
     /// so the block can be skipped if every query that takes the postings (see `processTokenOperation`) is such a query.
-    std::vector<const PostingList *> folded_postings;
+    VectorWithMemoryTracking<const PostingList *> folded_postings;
     UInt64 num_folded_rows = 0;
     for (const auto & query_hash : it->second)
     {

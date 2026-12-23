@@ -20,6 +20,7 @@ namespace DB
 
 struct TokenPostingsInfo;
 struct PostingListSegment;
+class PostingsBlockFilter;
 struct PostingListBuildContext;
 class WriteBuffer;
 class ReadBuffer;
@@ -222,9 +223,9 @@ public:
     void decodeWithWeights(ReadBuffer & in, UInt64 max_cardinality, PaddedPODArray<UInt32> & row_ids, PaddedPODArray<UInt32> & weights, PaddedPODArray<char> & buffer);
 
     /// Decodes into `postings` only the packed blocks of `segment` that `filter` selects.
-    static void decodeSelectedBlocks(const PostingListSegment & segment, IPostingListBlockFilter & filter, PostingList & postings);
-    /// Decodes all packed blocks of `segment` into `postings`.
-    static void decodeAllBlocks(const PostingListSegment & segment, PostingList & postings);
+    static void decodeSelectedBlocks(const PostingListSegment & segment, PostingsBlockFilter & filter, PostingList & postings);
+    /// Decodes all packed blocks of `segment` into `postings`. As `decode`, it does not compare them with the Index Section.
+    void decodeAllBlocks(const PostingListSegment & segment, PostingList & postings);
 
     /// Reads the Index Section after the payload of a segment: the last row id and the payload offset of every packed block.
     /// Checks that there is one entry per block of `cardinality` row ids, that both arrays are strictly increasing,
@@ -261,8 +262,12 @@ private:
     /// - Updates prev_row_id to the last decoded row id
     void decodeBlock(std::span<const std::byte> & in, std::span<uint32_t> out, bool is_first_block);
 
+    /// Decodes the row id blocks of a segment with `cardinality` row ids from `payload` into `postings`.
+    /// `block_codec` and `prev_row_id` must be set for the segment.
+    void decodeRowIdsToBitmap(std::span<const std::byte> payload, size_t cardinality, PostingList & postings);
+
     /// Decodes all row id blocks of `segment_data` and appends the row ids to `row_ids`.
-    void decodeRowIds(SegmentData & segment_data, PaddedPODArray<UInt32> & row_ids);
+    void decodeRowIdsToArray(SegmentData & segment_data, PaddedPODArray<UInt32> & row_ids);
 
     /// Reads a segment header and returns it together with the row id blocks of the segment.
     /// Throws CORRUPTED_DATA if the header claims more than `max_cardinality` row ids or more payload bytes than they can take.
