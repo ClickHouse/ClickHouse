@@ -155,6 +155,25 @@ void CPULeaseAllocation::RequestChain::finish()
         tail = requests.begin();
 }
 
+void CPULeaseAllocation::RequestChain::finishKeepingEarliest(size_t consuming)
+{
+    ResourceCost max_consumed = tail->max_consumed;
+    finish();
+    auto it = tail;
+    for (size_t i = 1; i < consuming; ++i)
+    {
+        std::swap(it->max_consumed, max_consumed);
+        if (++it == requests.end())
+            it = requests.begin();
+    }
+}
+
+ResourceCost CPULeaseAllocation::RequestChain::getNewestMaxConsumed() const
+{
+    auto newest = head == requests.begin() ? requests.end() : head;
+    return std::prev(newest)->max_consumed;
+}
+
 void CPULeaseAllocation::RequestChain::granted()
 {
     ++head;
@@ -162,13 +181,13 @@ void CPULeaseAllocation::RequestChain::granted()
         head = requests.begin();
 }
 
-bool CPULeaseAllocation::RequestChain::enqueue(ResourceCost cost, ResourceCost requested_ns_)
+bool CPULeaseAllocation::RequestChain::enqueue(ResourceCost cost, ResourceCost max_consumed_)
 {
     chassert(!enqueued);
 
     head->reset(cost);
     head->is_master_slot = std::exchange(request_master_slot, false);
-    head->max_consumed = requested_ns_;  // Lease expires if we consume what we requested
+    head->max_consumed = max_consumed_;
 
     // Master and worker are distinct resources, each with its own per-query scheduling state, so
     // enqueue to the leaf this request actually targets. `ResourceLink::enqueue` stamps the scheduling
@@ -345,9 +364,9 @@ size_t CPULeaseAllocation::upscale()
     throw Exception(ErrorCodes::LOGICAL_ERROR, "CPULeaseAllocation::upscale(): no free slot while granted > 0 (accounting invariant violated)");
 }
 
-void CPULeaseAllocation::downscale(size_t thread_num, bool shutdown_)
+void CPULeaseAllocation::downscale(size_t thread_num, bool preemption_timed_out)
 {
-    if (!shutdown_)
+    if (preemption_timed_out)
         ProfileEvents::increment(ProfileEvents::ConcurrencyControlDownscales);
 
     chassert(threads.leased[thread_num]);
@@ -460,15 +479,17 @@ bool CPULeaseAllocation::parkLease(Lease & lease)
     // We already have one free slot (the parked thread's), cancel the pending request.
     if (requests.hasEnqueued() && allocated >= effectiveMaxSlots())
     {
+        const ResourceCost cost = requests.getEnqueuedCost();
         if (requests.cancel(lock)) // removed before the scheduler processed it -> drop schedule()'s enqueue
         {
+            requested_ns -= cost;
             scheduled_increment.sub();
             wait_timer.reset();
         }
     }
 
     // Return surplus quanta to the scheduler now instead of waiting for consume() of another thread.
-    // TODO(serxa): requested_ns is not lowered here, so the next preemption is delayed by up to one quantum per parked thread.
+    // Their unconsumed CPU time stays in `requested_ns` for `schedule()` to reuse.
     finishSurplusRequests();
 
     // A preempted thread can run on the parked thread's slot
@@ -534,11 +555,11 @@ void CPULeaseAllocation::finishSurplusRequests()
 {
     while (allocated > effectiveMaxSlots())
     {
+        requests.finishKeepingEarliest(allocated);
         --allocated;
         --granted;
         if (granted == 0 && !exception) // only on the transition to non-acquirable, not every decrement
             acquirable.store(false, std::memory_order_relaxed);
-        requests.finish();
     }
 }
 
@@ -549,6 +570,11 @@ void CPULeaseAllocation::failed(const std::exception_ptr & ptr)
     requests.scheduled();
     scheduled_increment.sub();
     wait_timer.reset();
+    failImpl(lock, ptr);
+}
+
+void CPULeaseAllocation::failImpl(std::unique_lock<std::mutex> &, const std::exception_ptr & ptr)
+{
     exception = ptr;
 
     // Notify all preempted threads to wake and throw an exception
@@ -565,7 +591,15 @@ void CPULeaseAllocation::grant()
     requests.scheduled();
     scheduled_increment.sub();
     wait_timer.reset();
-    grantImpl(lock);
+    try
+    {
+        grantImpl(lock);
+    }
+    catch (...)
+    {
+        // The next request's queue may be purged by another resource's scheduler thread; fail the allocation instead of throwing
+        failImpl(lock, std::current_exception());
+    }
 }
 
 void CPULeaseAllocation::grantImpl(std::unique_lock<std::mutex> & lock)
@@ -643,7 +677,7 @@ bool CPULeaseAllocation::renew(Lease & lease)
 
     if (shutdown) // Allocation is being destroyed, worker thread should stop
     {
-        downscale(lease.slot_id, /* shutdown = */ true);
+        downscale(lease.slot_id, /* preemption_timed_out = */ false);
         lease.reset();
         return false;
     }
@@ -696,8 +730,7 @@ bool CPULeaseAllocation::renew(Lease & lease)
             if (!wait_succeeded || shutdown)
             {
                 // Timeout or exception or shutdown - worker thread should stop
-                // Only count as downscale if actually timed out, not just shutdown
-                downscale(thread_num, /* shutdown = */ wait_succeeded);
+                downscale(thread_num, /* preemption_timed_out = */ !wait_succeeded);
                 lease.reset();
                 return false;
             }
@@ -803,9 +836,12 @@ bool CPULeaseAllocation::schedule(std::unique_lock<std::mutex> &)
     if (allocated >= effectiveMaxSlots() || shutdown)
         return true;
 
-    ResourceCost cost = settings.quantum_ns + std::max<ResourceCost>(0, consumed_ns - requested_ns);
+    // The new slot expires one quantum after the latest held one, and costs only what the budget does not cover yet
+    const ResourceCost newest_max_consumed = allocated > 0 ? requests.getNewestMaxConsumed() : 0;
+    const ResourceCost max_consumed = std::max(consumed_ns, newest_max_consumed) + settings.quantum_ns;
+    const ResourceCost cost = std::max<ResourceCost>(1, max_consumed - requested_ns);
     requested_ns += cost;
-    if (requests.enqueue(cost, requested_ns))
+    if (requests.enqueue(cost, max_consumed))
     {
         scheduled_increment.add();
         wait_timer.emplace(wait_counters->timer(ProfileEvents::ConcurrencyControlWaitMicroseconds));
@@ -838,7 +874,7 @@ void CPULeaseAllocation::release(Lease & lease)
     }
 
     // Release the slot
-    downscale(lease.slot_id);
+    downscale(lease.slot_id, /* preemption_timed_out = */ false);
 }
 
 bool CPULeaseAllocation::isRequesting() const

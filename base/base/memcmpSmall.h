@@ -499,10 +499,9 @@ inline bool memoryIsZeroSmallAllowOverflow15(const void * data, size_t size)
     return true;
 }
 
-#elif defined(__aarch64__) && defined(__ARM_NEON)
+#elif CH_SIMD_ARM
 
-#    include <arm_neon.h>
-#      pragma clang diagnostic ignored "-Wreserved-identifier"
+/// NEON, through the helpers of base/simd.h.
 
 template <typename Char>
 inline int memcmpSmallAllowOverflow15(const Char * a, size_t a_size, const Char * b, size_t b_size)
@@ -514,8 +513,7 @@ inline int memcmpSmallAllowOverflow15(const Char * a, size_t a_size, const Char 
 
     for (size_t offset = 0; offset < min_size; offset += 16)
     {
-        uint64_t mask = getNibbleMask(vceqq_u8(
-            vld1q_u8(reinterpret_cast<const unsigned char *>(a + offset)), vld1q_u8(reinterpret_cast<const unsigned char *>(b + offset))));
+        uint64_t mask = getNibbleMask(simdEqual(simdLoad16(a + offset), simdLoad16(b + offset)));
         mask = ~mask;
 
         if (mask)
@@ -542,8 +540,7 @@ inline int memcmpSmallLikeZeroPaddedAllowOverflow15(const Char * a, size_t a_siz
 
     for (size_t offset = 0; offset < min_size; offset += 16)
     {
-        uint64_t mask = getNibbleMask(vceqq_u8(
-            vld1q_u8(reinterpret_cast<const unsigned char *>(a + offset)), vld1q_u8(reinterpret_cast<const unsigned char *>(b + offset))));
+        uint64_t mask = getNibbleMask(simdEqual(simdLoad16(a + offset), simdLoad16(b + offset)));
         mask = ~mask;
 
         if (mask)
@@ -584,7 +581,7 @@ inline int memcmpSmallLikeZeroPaddedAllowOverflow15(const Char * a, size_t a_siz
 
     for (size_t offset = min_size; offset < max_size; offset += 16)
     {
-        uint64_t mask = getNibbleMask(vceqzq_u8(vld1q_u8(reinterpret_cast<const unsigned char *>(longest + offset))));
+        uint64_t mask = getNibbleMask(simdEqualZero(simdLoad16(longest + offset)));
         mask = ~mask;
 
         if (mask)
@@ -608,8 +605,7 @@ inline int memcmpSmallAllowOverflow15(const Char * a, const Char * b, size_t siz
 
     for (size_t offset = 0; offset < size; offset += 16)
     {
-        uint64_t mask = getNibbleMask(vceqq_u8(
-            vld1q_u8(reinterpret_cast<const unsigned char *>(a + offset)), vld1q_u8(reinterpret_cast<const unsigned char *>(b + offset))));
+        uint64_t mask = getNibbleMask(simdEqual(simdLoad16(a + offset), simdLoad16(b + offset)));
         mask = ~mask;
 
         if (mask)
@@ -637,8 +633,7 @@ inline bool memequalSmallAllowOverflow15(const Char * a, size_t a_size, const Ch
 
     for (size_t offset = 0; offset < a_size; offset += 16)
     {
-        uint64_t mask = getNibbleMask(vceqq_u8(
-            vld1q_u8(reinterpret_cast<const unsigned char *>(a + offset)), vld1q_u8(reinterpret_cast<const unsigned char *>(b + offset))));
+        uint64_t mask = getNibbleMask(simdEqual(simdLoad16(a + offset), simdLoad16(b + offset)));
         mask = ~mask;
 
         if (mask)
@@ -656,8 +651,7 @@ inline int memcmpSmallMultipleOf16(const Char * a, const Char * b, size_t size)
 {
     for (size_t offset = 0; offset < size; offset += 16)
     {
-        uint64_t mask = getNibbleMask(vceqq_u8(
-            vld1q_u8(reinterpret_cast<const unsigned char *>(a + offset)), vld1q_u8(reinterpret_cast<const unsigned char *>(b + offset))));
+        uint64_t mask = getNibbleMask(simdEqual(simdLoad16(a + offset), simdLoad16(b + offset)));
         mask = ~mask;
 
         if (mask)
@@ -673,8 +667,7 @@ inline int memcmpSmallMultipleOf16(const Char * a, const Char * b, size_t size)
 inline bool memequal16(const void * a, const void * b)
 {
     return 0xFFFFFFFFFFFFFFFFull
-        == getNibbleMask(
-               vceqq_u8(vld1q_u8(reinterpret_cast<const unsigned char *>(a)), vld1q_u8(reinterpret_cast<const unsigned char *>(b))));
+        == getNibbleMask(simdEqual(simdLoad16(a), simdLoad16(b)));
 }
 
 inline bool memoryIsZeroSmallAllowOverflow15(const void * data, size_t size)
@@ -682,7 +675,7 @@ inline bool memoryIsZeroSmallAllowOverflow15(const void * data, size_t size)
     __msan_unpoison_overflow_15(reinterpret_cast<const char *>(data), size);
     for (size_t offset = 0; offset < size; offset += 16)
     {
-        uint64_t mask = getNibbleMask(vceqzq_u8(vld1q_u8(reinterpret_cast<const unsigned char *>(data) + offset)));
+        uint64_t mask = getNibbleMask(simdEqualZero(simdLoad16(reinterpret_cast<const unsigned char *>(data) + offset)));
         mask = ~mask;
 
         if (mask)
@@ -703,7 +696,7 @@ template <typename Char>
 inline int memcmpSmallAllowOverflow15(const Char * a, size_t a_size, const Char * b, size_t b_size)
 {
     if (auto res = memcmp(a, b, std::min(a_size, b_size)))
-        return res;
+        return std::clamp(res, -1, 1);
     else
         return detail::cmp(a_size, b_size);
 }
@@ -739,7 +732,7 @@ inline int memcmpSmallLikeZeroPaddedAllowOverflow15(const Char * a, size_t a_siz
     }
 
     if (auto res = memcmp(a, b, min_size))
-        return res;
+        return std::clamp(res, -1, 1);
 
     for (size_t i = min_size; i < max_size; ++i)
         if (longest[i] != 0)
@@ -751,7 +744,7 @@ inline int memcmpSmallLikeZeroPaddedAllowOverflow15(const Char * a, size_t a_siz
 template <typename Char>
 inline int memcmpSmallAllowOverflow15(const Char * a, const Char * b, size_t size)
 {
-    return memcmp(a, b, size);
+    return std::clamp(memcmp(a, b, size), -1, 1);
 }
 
 template <typename Char>
@@ -763,7 +756,7 @@ inline bool memequalSmallAllowOverflow15(const Char * a, size_t a_size, const Ch
 template <typename Char>
 inline int memcmpSmallMultipleOf16(const Char * a, const Char * b, size_t size)
 {
-    return memcmp(a, b, size);
+    return std::clamp(memcmp(a, b, size), -1, 1);
 }
 
 inline bool memequal16(const void * a, const void * b)
@@ -797,10 +790,7 @@ inline bool memequalSmallLikeZeroPaddedAllowOverflow15(const Char * a, size_t a_
 
 inline int memcmpSmallCharsAllowOverflow15(const UInt8 * a, size_t a_size, const UInt8 * b, size_t b_size)
 {
-    /// Normalize to -1/0/1 because the JIT caller truncates i32 to i8,
-    /// and the generic (memcmp-based) fallback may return arbitrary magnitude.
-    const int res = memcmpSmallAllowOverflow15(a, a_size, b, b_size);
-    return (res > 0) - (res < 0);
+    return memcmpSmallAllowOverflow15(a, a_size, b, b_size);
 }
 
 /** Compare memory regions for equality, reading only the bytes inside them, so unlike the variants

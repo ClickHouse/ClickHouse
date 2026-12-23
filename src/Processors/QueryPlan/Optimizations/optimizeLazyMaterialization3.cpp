@@ -268,8 +268,13 @@ bool canReadLazily(const QueryPlan::Node & source, const QueryPlanOptimizationSe
 
     /// A MergeTree read is split by its pruning, which is not possible for every read: for a FINAL one that merges by
     /// every column it reads, or for `GraphiteMergeTree`.
+    ///
+    /// A read that computes columns again with a non-deterministic expression - a data mutation applied on the fly, or a
+    /// masking policy, computes the `MATERIALIZED` columns over the columns it changes - would have other values in a lazy
+    /// read than the ones the main read filtered or joined by, so such a source is read only once.
     if (auto * merge_tree = typeid_cast<ReadFromMergeTree *>(step))
-        return canUseLazyMaterializationForReadingStep(merge_tree) && merge_tree->canRemoveUnusedColumns();
+        return canUseLazyMaterializationForReadingStep(merge_tree) && merge_tree->canRemoveUnusedColumns()
+            && !merge_tree->recomputesColumnsNonDeterministically();
 
     if (auto * object_storage = typeid_cast<ReadFromObjectStorageStep *>(step))
         return settings.optimize_lazy_materialization_for_object_storage && object_storage->canUseLazyMaterialization();
@@ -289,9 +294,9 @@ struct ColumnCopy
 /// the other columns of `read_header`, in their order, so that the columns of the read keep their positions and the
 /// added ones come after them. The columns at `index_positions` are what the index is computed from - for MergeTree the
 /// offset of the part in the read and the offset of the row in its part, for an object storage read the index it
-/// produces itself - and are consumed here unless the read had them before, which `consumed_positions` says. Below a
-/// join that can leave the source unmatched the index is `Nullable`, so that the join stands it at NULL for the rows it
-/// pads.
+/// produces itself - and are consumed here unless the read had them before, which `consumed_positions` says. It also has
+/// the columns the lazy read reads again that nothing below the `LIMIT` needs. Below a join that can leave the source
+/// unmatched the index is `Nullable`, so that the join stands it at NULL for the rows it pads.
 ActionsDAG makeAboveReadDAG(
     const Block & read_header,
     const VectorWithMemoryTracking<size_t> & index_positions,
@@ -427,6 +432,15 @@ public:
             source_numbers.emplace(merged.sources[source].plan_node, source);
         for (const auto & [padded_side, source] : mask_sources)
             sources_with_mask.insert(source);
+
+        top_down_nodes = collectNodes();
+        for (auto * node : top_down_nodes)
+        {
+            if (source_numbers.contains(node))
+                continue;
+            for (const auto * child : node->children)
+                parent_of.emplace(child, node);
+        }
     }
 
     bool prepare()
@@ -441,13 +455,14 @@ public:
             return false;
 
         /// The pruning of the plan can keep a column meant for a lazy read: a join keeps a column of a side it reads nothing
-        /// of, for the number of rows, and that column can be, or be computed from, a column of a read. Such a column stays in
-        /// the main read and crosses the `LIMIT` instead. One pass is enough: the copy of such a column is made at its own
-        /// read, which only keeps the column it already keeps, and changes nothing above the read or at another read.
+        /// of, for the number of rows, and that column can be, or be computed from, a column of a read. Such a column is read
+        /// a second time where the read can read it twice and `mayReadTwice` allows it, and otherwise stays in the main read
+        /// and crosses the `LIMIT` instead. One pass is enough: the copy of such a column is made at its own read, which only
+        /// keeps the column it already keeps, and changes nothing above the read or at another read.
         if (!collectCarriedValues(sort_key_nodes, kept_by_read))
             return false;
 
-        if (!keepColumnsThePruningKeeps(findUnneededColumns(collectNodes()), kept_by_read))
+        if (!keepColumnsThePruningKeeps(findUnneededColumns(), kept_by_read))
             return false;
 
         if (!collectCarriedValues(sort_key_nodes, kept_by_read))
@@ -457,18 +472,38 @@ public:
     }
 
     /// The values that cross the `LIMIT`: what the frontier says, and the columns meant for a lazy read that the main read
-    /// keeps anyway. A sort key crosses as a column the sorting needs. In the order of the merged DAG, so that the copies
+    /// keeps anyway and the lazy read does not read a second time (`kept_by_read`). A sort key crosses as a column the
+    /// sorting needs. In the order of the merged DAG, so that the copies
     /// are numbered and cross the `LIMIT` the same way every time.
     ///
-    /// Each value crosses as a copy of its own, made where it is computed: of the column the step there outputs, or of a
-    /// value an expression or a filter computes without outputting it, which that step outputs then. Every step above
-    /// passes the copy through.
+    /// Each value crosses as a copy of its own, made as high as the plan has it as a column: at the last node of the run of
+    /// nodes from where it is computed up that output it, so that below that node it goes through the steps under its own
+    /// name, as in the plan, once also where something below the `LIMIT` needs it. A value an expression or a filter
+    /// computes without outputting it is copied there, and that step outputs it then. Every step above the copy passes it
+    /// through.
     bool collectCarriedValues(const NodeSet & sort_key_nodes, const NodeSet & kept_by_read)
     {
         for (const auto & carrying : carried)
             added_names.erase(carrying.name);
         carried.clear();
         carried_from.clear();
+
+        /// The position of `value` in the header of `plan_node`. An alias has the values of what it names, so the step
+        /// outputting an alias of the value outputs the value, as an `ARRAY JOIN` does its elements; but not an output with
+        /// a name clash, which is a value of its own of its join, see `MergedPlanDAG::name_clash_outputs`.
+        const auto find_position = [&](const QueryPlan::Node * plan_node, const ActionsDAG::Node * value) -> std::optional<size_t>
+        {
+            const auto & values = merged.step_outputs.at(plan_node);
+            for (size_t position = 0; position < values.size(); ++position)
+            {
+                const auto * output = values[position];
+                while (output != value && output->type == ActionsDAG::ActionType::ALIAS && !merged.name_clash_outputs.contains(output))
+                    output = output->children.front();
+                if (output == value)
+                    return position;
+            }
+            return {};
+        };
 
         for (const auto & node : merged.getDAG().getNodes())
         {
@@ -480,17 +515,21 @@ public:
 
             const auto & origin = merged.getOrigin(value);
             Carrying carrying{.value = value, .name = makeCarriedName(carried.size())};
-            /// An alias has the values of what it names, so the step outputting an alias of the value outputs the value,
-            /// as an `ARRAY JOIN` does its elements.
-            const auto & values = merged.step_outputs.at(origin.plan_node);
-            const auto output_it = std::ranges::find_if(values, [value](const auto * output)
+            QueryPlan::Node * carried_node = origin.plan_node;
+            if (const auto position = find_position(origin.plan_node, value))
             {
-                while (output != value && output->type == ActionsDAG::ActionType::ALIAS)
-                    output = output->children.front();
-                return output == value;
-            });
-            if (output_it != values.end())
-                carrying.position = output_it - values.begin();
+                carrying.position = *position;
+
+                /// Up while the node above outputs it as well.
+                for (auto parent_it = parent_of.find(carried_node); parent_it != parent_of.end(); parent_it = parent_of.find(carried_node))
+                {
+                    const auto parent_position = find_position(parent_it->second, value);
+                    if (!parent_position)
+                        break;
+                    carried_node = parent_it->second;
+                    carrying.position = *parent_position;
+                }
+            }
             else if (origin.step_node
                 && (typeid_cast<const ExpressionStep *>(origin.plan_node->step.get())
                     || typeid_cast<const FilterStep *>(origin.plan_node->step.get())))
@@ -499,15 +538,17 @@ public:
                 return false;
 
             added_names.insert(carrying.name);
-            carried_from[origin.plan_node].push_back(carried.size());
+            carried_from[carried_node].push_back(carried.size());
             carried.push_back(std::move(carrying));
         }
 
         return true;
     }
 
-    /// Moves to the main read the columns meant for a lazy read that the pruning of the plan keeps, `unneeded_of` says
-    /// which; each read on its own. Returns false where an object storage read cannot be split for the rest.
+    /// Settles the columns meant for a lazy read that the pruning of the plan keeps, `unneeded_of` says which; each read on
+    /// its own. A MergeTree read reads such a column a second time where it can and `mayReadTwice` allows it, and moves it
+    /// to the main read otherwise; an object storage read always moves it there. Returns false where an object storage
+    /// read cannot be split for the rest.
     bool keepColumnsThePruningKeeps(
         const UnorderedMapWithMemoryTracking<const QueryPlan::Node *, VectorWithMemoryTracking<size_t>> & unneeded_of, NodeSet & kept_by_read)
     {
@@ -519,17 +560,23 @@ public:
 
             if (lazy.kind == LazySource::Kind::MergeTree)
             {
-                /// Both in order, so they are followed at once.
-                auto next_unneeded = unneeded.begin();
+                /// What the read can read lazily once it is pruned of `unneeded`, which is what `assembleSource` prunes it of.
+                /// A column the plan keeps that the read did not read before - a join keeps a column of a side for the number
+                /// of its rows - is read twice now: where the read cannot read it twice, or the source does not read columns
+                /// twice (see `mayReadTwice`), it crosses the `LIMIT` instead.
+                const auto & merge_tree = typeid_cast<const ReadFromMergeTree &>(*merged.sources[source].plan_node->step);
+                const auto readable = merge_tree.getLazilyReadablePositions(unneeded);
+                VectorWithMemoryTracking<size_t> read_twice;
                 size_t kept_index = 0;
                 for (size_t index = 0; index < lazy.positions.size(); ++index)
                 {
                     const size_t position = lazy.positions[index];
-                    while (next_unneeded != unneeded.end() && *next_unneeded < position)
-                        ++next_unneeded;
-
-                    if (next_unneeded != unneeded.end() && *next_unneeded == position)
+                    const bool is_read_twice = std::ranges::binary_search(readable.read_twice, position);
+                    if (std::ranges::binary_search(readable.positions, position) && (!is_read_twice || lazy.may_read_twice))
                     {
+                        if (is_read_twice)
+                            read_twice.push_back(position);
+
                         lazy.positions[kept_index] = position;
                         lazy.inputs[kept_index] = lazy.inputs[index];
                         ++kept_index;
@@ -540,6 +587,7 @@ public:
                 }
                 lazy.positions.resize(kept_index);
                 lazy.inputs.resize(kept_index);
+                lazy.read_twice = std::move(read_twice);
             }
             else
             {
@@ -664,9 +712,8 @@ public:
             ILazyMaterializingRowsPtr lazy_materializing_rows;
             if (lazy.merge_tree_reading)
             {
-                auto rows = std::make_shared<LazyMaterializingRows>(std::move(lazy.parts));
-                lazy.merge_tree_reading->setLazyMaterializingRows(rows);
-                lazy_materializing_rows = std::move(rows);
+                /// The main read fills the rows when it builds its pipeline, see `ReadFromMergeTree::hasLazilyReadColumns`.
+                lazy_materializing_rows = lazy.merge_tree_reading->getLazyMaterializingRows();
                 lazy_plan.addStep(std::move(lazy.merge_tree_reading));
             }
             else
@@ -760,10 +807,14 @@ private:
         VectorWithMemoryTracking<size_t> positions;
         VectorWithMemoryTracking<const ActionsDAG::Node *> inputs;
 
+        /// For a MergeTree read: whether the lazy read reads again columns the main read reads as well, rather than have
+        /// them cross the `LIMIT` (see `mayReadTwice`), and the positions it does so for, in order, among `positions`.
+        bool may_read_twice = false;
+        VectorWithMemoryTracking<size_t> read_twice;
+
         /// Set by `apply`.
         std::unique_ptr<LazilyReadFromMergeTree> merge_tree_reading;
         std::unique_ptr<LazilyReadFromObjectStorage> object_storage_reading;
-        RangesInDataParts parts;
         LazyObjectStorageFileRegistryPtr row_index_registry;
     };
 
@@ -772,13 +823,13 @@ private:
     /// left to right.
     [[nodiscard]] VectorWithMemoryTracking<QueryPlan::Node *> collectNodes() const
     {
-        VectorWithMemoryTracking<QueryPlan::Node *> top_down_nodes;
+        VectorWithMemoryTracking<QueryPlan::Node *> found;
         VectorWithMemoryTracking<QueryPlan::Node *> stack{chain_top};
         while (!stack.empty())
         {
             auto * node = stack.back();
             stack.pop_back();
-            top_down_nodes.push_back(node);
+            found.push_back(node);
 
             if (source_numbers.contains(node))
                 continue;
@@ -786,12 +837,13 @@ private:
             for (auto * child : node->children)
                 stack.push_back(child);
         }
-        return top_down_nodes;
+        return found;
     }
 
-    /// Picks the columns each source reads lazily. A column the frontier wants read lazily that something
-    /// below the `LIMIT` reads as well, or that the read keeps anyway, stays in the main read and crosses the
-    /// `LIMIT` as a column instead; those are returned in `kept_by_read`.
+    /// Picks the columns each source reads lazily. A column the frontier wants read lazily that something below the `LIMIT`
+    /// reads as well, or that the read keeps anyway, is read a second time where the read can read it twice and
+    /// `mayReadTwice` allows it. Otherwise it stays in the main read and crosses the `LIMIT` as a column instead; those, and
+    /// the columns a lazy read cannot read at all, are returned in `kept_by_read`.
     bool chooseLazyReads(NodeSet & kept_by_read)
     {
         for (size_t source = 0; source < merged.sources.size(); ++source)
@@ -816,29 +868,44 @@ private:
                         unneeded.push_back(position);
                 }
 
-                /// A column meant for the lazy read that the main read reads anyway, such as one FINAL merges by or
-                /// PREWHERE reads, crosses the `LIMIT` instead. Those the read can leave out are some of the unneeded
-                /// ones, in their order, so both lists are followed at once.
+                /// A column meant for the lazy read that the main read reads anyway - something below the `LIMIT` needs it,
+                /// FINAL merges by it, PREWHERE reads it - is read a second time, or crosses the `LIMIT`, see
+                /// `mayReadTwice`. One a lazy read cannot read at all crosses it. The positions are in order, so the lists
+                /// are followed at once.
                 const auto readable = merge_tree->getLazilyReadablePositions(unneeded);
-                auto next_readable = readable.begin();
+                auto next_readable = readable.positions.begin();
+                auto next_read_twice = readable.read_twice.begin();
+                VectorWithMemoryTracking<size_t> read_twice;
                 for (size_t position = 0; position < inputs.size(); ++position)
                 {
-                    const bool is_readable = next_readable != readable.end() && *next_readable == position;
+                    const bool is_readable = next_readable != readable.positions.end() && *next_readable == position;
                     if (is_readable)
                         ++next_readable;
+                    const bool is_read_twice = next_read_twice != readable.read_twice.end() && *next_read_twice == position;
+                    if (is_read_twice)
+                        ++next_read_twice;
 
                     const auto * input = inputs[position];
                     if (!isComputedAbove(frontier.at(input)))
                         continue;
 
-                    if (is_readable)
+                    if (!is_readable)
                     {
-                        lazy.positions.push_back(position);
-                        lazy.inputs.push_back(input);
-                    }
-                    else
                         kept_by_read.insert(input);
+                        continue;
+                    }
+
+                    lazy.positions.push_back(position);
+                    lazy.inputs.push_back(input);
+                    if (is_read_twice)
+                        read_twice.push_back(position);
                 }
+
+                lazy.may_read_twice = mayReadTwice(lazy.inputs);
+                if (lazy.may_read_twice)
+                    lazy.read_twice = std::move(read_twice);
+                else
+                    removeLazyPositions(lazy, read_twice, kept_by_read);
 
                 if (!lazy.inputs.empty())
                     lazy_by_source.emplace(source, std::move(lazy));
@@ -898,6 +965,48 @@ private:
         }
     }
 
+    /// Whether the lazy read of a MergeTree source reading `inputs` reads again the columns of them its main read reads as
+    /// well, rather than have those cross the `LIMIT`. A join above the source repeats a crossing column for every row it
+    /// outputs, and a hash join stores it for every row of its build side. That is worth a second read where the lazy read
+    /// reads more per row than the row index of the source takes, which crosses the `LIMIT` instead. How much a column
+    /// takes is what its type says, not the data, so that the plan does not depend on the data: a type without a maximum
+    /// size of value takes more than the row index. Where no join is above, carrying a column past a sort costs little.
+    [[nodiscard]] bool mayReadTwice(const VectorWithMemoryTracking<const ActionsDAG::Node *> & inputs) const
+    {
+        if (inputs.empty() || !merged.hasJoinAbove(inputs.front()))
+            return false;
+
+        size_t size_per_row = 0;
+        for (const auto * input : inputs)
+        {
+            const auto & type = input->result_type;
+            if (!type->haveMaximumSizeOfValue())
+                return true;
+            size_per_row += type->getMaximumSizeOfValueInMemory();
+        }
+        return size_per_row > sizeof(UInt64);
+    }
+
+    /// Takes `positions`, which are in order and among `lazy.positions`, away from the lazy read: their columns cross the
+    /// `LIMIT` instead.
+    static void removeLazyPositions(LazySource & lazy, const VectorWithMemoryTracking<size_t> & positions, NodeSet & kept_by_read)
+    {
+        size_t kept_index = 0;
+        for (size_t index = 0; index < lazy.positions.size(); ++index)
+        {
+            if (std::ranges::binary_search(positions, lazy.positions[index]))
+            {
+                kept_by_read.insert(lazy.inputs[index]);
+                continue;
+            }
+            lazy.positions[kept_index] = lazy.positions[index];
+            lazy.inputs[kept_index] = lazy.inputs[index];
+            ++kept_index;
+        }
+        lazy.positions.resize(kept_index);
+        lazy.inputs.resize(kept_index);
+    }
+
     [[nodiscard]] bool isAddedColumn(const String & name) const { return added_names.contains(name); }
 
     /// A rebuilt node: its plan, and the positions of its former header it no longer has. Its header is the former one
@@ -940,7 +1049,7 @@ private:
     /// What each node between `chain_top` and the sources, `top_down_nodes`, need not output, top-down, as `assemble`
     /// prunes them: what the step above does not need of it, less the columns values are carried from. The chain hands
     /// over the sort keys and the copies of the values crossing the `LIMIT`; its header is the outputs of the merged DAG.
-    [[nodiscard]] UnorderedMapWithMemoryTracking<const QueryPlan::Node *, VectorWithMemoryTracking<size_t>> findUnneededColumns(const VectorWithMemoryTracking<QueryPlan::Node *> & top_down_nodes) const
+    [[nodiscard]] UnorderedMapWithMemoryTracking<const QueryPlan::Node *, VectorWithMemoryTracking<size_t>> findUnneededColumns() const
     {
         VectorWithMemoryTracking<size_t> chain_top_unneeded;
         auto next_sort_key = sort_key_positions.begin();
@@ -977,8 +1086,7 @@ private:
     /// the joins pass through, and prunes a step once its children are built, with their real headers.
     Assembled assemble(QueryPlan::Nodes & nodes)
     {
-        const auto top_down_nodes = collectNodes();
-        const auto unneeded_of = findUnneededColumns(top_down_nodes);
+        const auto unneeded_of = findUnneededColumns();
 
         UnorderedMapWithMemoryTracking<const QueryPlan::Node *, Assembled> assembled;
         for (auto * node : top_down_nodes | std::views::reverse)
@@ -1089,6 +1197,8 @@ private:
     Assembled assembleSource(QueryPlan::Node * node, size_t source, const VectorWithMemoryTracking<size_t> & unneeded, QueryPlan::Nodes & nodes)
     {
         /// Whatever is below the source stays as it is.
+        /// The fragment does not inherit the resources of the plan: `apply` puts it back into that plan,
+        /// which already holds them, and appending them again would multiply them with every rewrite.
         Assembled result;
         auto & plan = result.plan;
         plan = QueryPlan::extractSubplan(node, nodes);
@@ -1099,26 +1209,38 @@ private:
         const auto lazy_it = lazy_by_source.find(source);
         auto * lazy = lazy_it != lazy_by_source.end() ? &lazy_it->second : nullptr;
         const Block * lazy_header = nullptr;
+        /// The columns the lazy read reads again that the main read still outputs, but nothing below the `LIMIT` needs, such
+        /// as one FINAL merges by: they are dropped right above the read.
+        Names read_twice_unneeded_names;
 
         if (merge_tree && merge_tree->canRemoveUnusedColumns())
         {
-            /// The read drops what nothing below the `LIMIT` needs, and hands the columns read lazily to a lazy read.
+            /// The read drops what nothing below the `LIMIT` needs, and hands the columns read lazily to a lazy read. It
+            /// still outputs a column the lazy read reads again where the plan needs it below the `LIMIT`.
             static const VectorWithMemoryTracking<size_t> no_positions;
             const auto & lazy_positions = lazy ? lazy->positions : no_positions;
-            /// Both in order, so they are followed at once.
-            auto next_unneeded = unneeded.begin();
+            const auto & read_twice = lazy ? lazy->read_twice : no_positions;
+            const Block former_header = *plan.getCurrentHeader();
             for (size_t position : lazy_positions)
             {
-                while (next_unneeded != unneeded.end() && *next_unneeded < position)
-                    ++next_unneeded;
-                if (next_unneeded == unneeded.end() || *next_unneeded != position)
+                if (!std::ranges::binary_search(unneeded, position) && !std::ranges::binary_search(read_twice, position))
                     throw Exception(ErrorCodes::LOGICAL_ERROR,
                         "Column {} of source {} is read lazily, but needed below the LIMIT",
-                        plan.getCurrentHeader()->getByPosition(position).name, source);
+                        former_header.getByPosition(position).name, source);
             }
 
             auto [pruned, lazy_reading] = merge_tree->removeUnusedColumnsAndCreateLazyReadStep(unneeded, lazy_positions);
             result.dropped_positions = std::move(pruned.dropped_output_positions);
+
+            /// A column read twice that nothing below the `LIMIT` needs, but the read still outputs - FINAL merges by it -
+            /// is dropped right above the read, together with the columns the row index is computed from.
+            for (size_t position : read_twice)
+            {
+                if (!std::ranges::binary_search(unneeded, position) || std::ranges::binary_search(result.dropped_positions, position))
+                    continue;
+                read_twice_unneeded_names.push_back(former_header.getByPosition(position).name);
+                result.dropped_positions.insert(std::ranges::upper_bound(result.dropped_positions, position), position);
+            }
 
             if (lazy)
             {
@@ -1126,13 +1248,6 @@ private:
                 if (lazy->merge_tree_reading)
                     lazy_header = lazy->merge_tree_reading->getOutputHeader().get();
 
-                /// The lazy read fetches exactly the rows the main read selected, addressed by their row
-                /// index. It must not apply the vector search rescoring filter again: that one belongs to
-                /// the main read, and applying it against the candidates of the vector index can drop a
-                /// requested row.
-                lazy->parts = merge_tree->getParts();
-                for (auto & part : lazy->parts)
-                    part.read_hints.use_vector_search_result_filter = false;
             }
         }
         else if (lazy)
@@ -1174,6 +1289,11 @@ private:
                 consumed_positions.push_back(offsets.part_starting_offset_position);
             if (offsets.added_part_offset)
                 consumed_positions.push_back(offsets.part_offset_position);
+
+            /// The offsets can be put anywhere in the header, so those columns are found by name: the columns of a read are
+            /// storage columns, with unique names.
+            for (const auto & name : read_twice_unneeded_names)
+                consumed_positions.push_back(plan.getCurrentHeader()->getPositionByName(name));
         }
         else
         {
@@ -1232,6 +1352,10 @@ private:
     QueryPlan::Node * const chain_top;
     const VectorWithMemoryTracking<size_t> & sort_key_positions;
     UnorderedMapWithMemoryTracking<const QueryPlan::Node *, size_t> source_numbers;
+    /// The nodes of `collectNodes`, and the node above each of them but `chain_top`. The rebuild changes the headers of
+    /// the steps, not which nodes are below which, so they are found once.
+    VectorWithMemoryTracking<QueryPlan::Node *> top_down_nodes;
+    UnorderedMapWithMemoryTracking<const QueryPlan::Node *, QueryPlan::Node *> parent_of;
     MapWithMemoryTracking<size_t, LazySource> lazy_by_source;
 
     /// What a column of the block holds from the columns crossing the `LIMIT` on: a value of the merged DAG, the row index
@@ -1340,6 +1464,226 @@ bool mayDeferOverJoins(const QueryPlan::Node & chain_top, const QueryPlanOptimiz
     return has_join && has_lazy_source;
 }
 
+/// The inputs of the DAG that `nodes` are computed from.
+NodeSet collectInputs(const ActionsDAG::NodeRawConstPtrs & nodes)
+{
+    NodeSet inputs;
+    NodeSet visited;
+    ActionsDAG::NodeRawConstPtrs stack = nodes;
+    while (!stack.empty())
+    {
+        const auto * node = stack.back();
+        stack.pop_back();
+        if (!visited.insert(node).second)
+            continue;
+
+        if (node->type == ActionsDAG::ActionType::INPUT)
+            inputs.insert(node);
+        stack.insert(stack.end(), node->children.begin(), node->children.end());
+    }
+    return inputs;
+}
+
+using OutputsByName = UnorderedMapWithMemoryTracking<std::string_view, const ActionsDAG::Node *>;
+
+/// The outputs of `dag` by name. For a repeated name, the first output is kept, as `ActionsDAG::tryFindInOutputs` finds it.
+OutputsByName outputsByName(const ActionsDAG & dag)
+{
+    OutputsByName outputs;
+    for (const auto * output : dag.getOutputs())
+        outputs.emplace(output->result_name, output);
+    return outputs;
+}
+
+/// The columns that a filter pushed into a read computes the columns `names` from, with `outputs`, the outputs of its actions
+/// by name. A name that is not an output is a column the read reads after the filter, and stays as it is.
+NameSet columnsBeforeFilter(const OutputsByName & outputs, NameSet names)
+{
+    ActionsDAG::NodeRawConstPtrs nodes;
+    for (auto it = names.begin(); it != names.end();)
+    {
+        if (const auto output = outputs.find(*it); output != outputs.end())
+        {
+            nodes.push_back(output->second);
+            it = names.erase(it);
+        }
+        else
+            ++it;
+    }
+
+    for (const auto * input : collectInputs(nodes))
+        names.insert(input->result_name);
+    return names;
+}
+
+/// Flags of DAG nodes for `sortingStaysFull`. The flags of a node are the union of the flags of the inputs it is computed from.
+enum NodeFlag : UInt8
+{
+    FLAG_INPUT = 1, /// The node is computed from an input, and is not a constant.
+    FLAG_KEY = 2, /// A read in order can match the node with a column of a sorting key.
+    FLAG_FIXED = 4, /// A filter can fix the node to one value.
+};
+using NodeFlags = UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, UInt8>;
+
+/// The flags of `root`. `flags` has the flags of some inputs, and keeps the flags of every node it computes, so that the calls
+/// for all nodes of a DAG are linear in its size together. An input that `flags` does not have gets only `FLAG_INPUT`.
+UInt8 nodeFlags(const ActionsDAG::Node * root, NodeFlags & flags)
+{
+    VectorWithMemoryTracking<std::pair<const ActionsDAG::Node *, bool>> stack{{root, false}};
+    while (!stack.empty())
+    {
+        const auto [node, expanded] = stack.back();
+        if (flags.contains(node))
+        {
+            stack.pop_back();
+        }
+        else if (!expanded)
+        {
+            stack.back().second = true;
+            for (const auto * child : node->children)
+                if (!flags.contains(child))
+                    stack.emplace_back(child, false);
+        }
+        else
+        {
+            UInt8 result = node->type == ActionsDAG::ActionType::INPUT ? FLAG_INPUT : 0;
+            for (const auto * child : node->children)
+                result |= flags.at(child);
+            flags.emplace(node, result);
+            stack.pop_back();
+        }
+    }
+    return flags.at(root);
+}
+
+using FlagsByName = UnorderedMapWithMemoryTracking<std::string_view, UInt8>;
+
+/// The flags of the outputs of `dag` by name, with `input_flags`, the flags of an input by its name.
+template <typename InputFlags>
+FlagsByName outputFlags(const ActionsDAG & dag, const InputFlags & input_flags)
+{
+    NodeFlags flags;
+    for (const auto * input : dag.getInputs())
+        flags.emplace(input, input_flags(input->result_name) | FLAG_INPUT);
+
+    FlagsByName outputs;
+    for (const auto * output : dag.getOutputs())
+        if (!outputs.contains(output->result_name))
+            outputs.emplace(output->result_name, nodeFlags(output, flags));
+    return outputs;
+}
+
+/// Whether the logical join can become a `FullSortingMergeJoin`, which outputs its rows sorted by its keys.
+bool mayBeMergeJoin(const JoinStepLogical & join)
+{
+    const auto is_merge_join = [](JoinAlgorithm algorithm)
+    {
+        return algorithm == JoinAlgorithm::FULL_SORTING_MERGE || algorithm == JoinAlgorithm::PARALLEL_FULL_SORTING_MERGE;
+    };
+    if (const auto planned = join.getPlannedAlgorithm())
+        return is_merge_join(*planned);
+    return std::ranges::any_of(join.getJoinSettings().join_algorithms, is_merge_join);
+}
+
+/// Whether the full sort by `description` above the subtree of `merged` surely stays a full sort, which keeps all its input
+/// rows. This pass runs before the joins are physical, and so before `optimizeReadInOrder` can go through them, and before
+/// `applyOrder`. Either can make the sort stream rows in the order its input already has: by the sorting key of a read in
+/// order, or by the keys of a merge join. The check is cheap and conservative, and refuses whatever they could match.
+///
+/// A read in order matches the sort description with the sorting key of a source in order. It skips a sort column that
+/// is a constant or that a filter fixes to one value, and it stops at the first one that it neither matches nor skips.
+/// Then the read does not stream: the sorting still sorts all the rows after the skipped columns. A sort column can match
+/// a key column only if it is computed from a column of the sorting key. If every sort column is skipped, the input is
+/// sorted already, and the sort streams.
+bool sortingStaysFull(const MergedPlanDAG & merged, const SortDescription & description)
+{
+    for (const auto & step_output : merged.step_outputs)
+        if (const auto * join = typeid_cast<const JoinStepLogical *>(step_output.first->step.get()); join && mayBeMergeJoin(*join))
+            return false;
+
+    /// The flags of the inputs of the merged DAG. `nodeFlags` computes the flags of the other nodes from them.
+    NodeFlags flags;
+    for (const auto * input : collectInputs(merged.filter_nodes))
+        flags.emplace(input, FLAG_INPUT | FLAG_FIXED);
+
+    for (const auto & source : merged.sources)
+    {
+        const auto * step = source.plan_node->step.get();
+        const auto & header = *step->getOutputHeader();
+        if (const auto * merge_tree = typeid_cast<const ReadFromMergeTree *>(step))
+        {
+            const auto key_columns = merge_tree->getStorageMetadata()->getColumnsRequiredForSortingKey();
+            const NameSet key(key_columns.begin(), key_columns.end());
+
+            /// A filter pushed into the read can fix a column as well. The row-level filter runs before `PREWHERE`, so a
+            /// column of the table goes through the row-level filter, then through `PREWHERE`, to the header of the read.
+            const auto prewhere = merge_tree->getPrewhereInfo();
+            const auto row_level_filter = merge_tree->getRowLevelFilter();
+            const auto row_level_filter_outputs = row_level_filter ? outputsByName(row_level_filter->actions) : OutputsByName{};
+
+            NameSet fixed_columns;
+            if (row_level_filter)
+                fixed_columns = columnsBeforeFilter(row_level_filter_outputs, NameSet{row_level_filter->column_name});
+            if (prewhere)
+            {
+                NameSet prewhere_filter_inputs;
+                for (const auto * input : collectInputs({&prewhere->prewhere_actions.findInOutputs(prewhere->prewhere_column_name)}))
+                    prewhere_filter_inputs.insert(input->result_name);
+                fixed_columns.merge(columnsBeforeFilter(row_level_filter_outputs, std::move(prewhere_filter_inputs)));
+            }
+
+            /// The flags of a column by its name: of the table, after the row-level filter, and after `PREWHERE`. Without
+            /// a filter, its map of flags is empty, and a column keeps the flags it has before the filter.
+            const auto table_flags = [&](const String & name) -> UInt8
+            {
+                return (key.contains(name) ? FLAG_KEY : 0) | (fixed_columns.contains(name) ? FLAG_FIXED : 0);
+            };
+            const auto row_level_filter_flags = row_level_filter ? outputFlags(row_level_filter->actions, table_flags) : FlagsByName{};
+            const auto after_row_level_filter = [&](const String & name) -> UInt8
+            {
+                const auto it = row_level_filter_flags.find(name);
+                return it != row_level_filter_flags.end() ? it->second : table_flags(name);
+            };
+            const auto prewhere_flags = prewhere ? outputFlags(prewhere->prewhere_actions, after_row_level_filter) : FlagsByName{};
+            const auto after_prewhere = [&](const String & name) -> UInt8
+            {
+                const auto it = prewhere_flags.find(name);
+                return it != prewhere_flags.end() ? it->second : after_row_level_filter(name);
+            };
+
+            for (size_t position = 0; position < source.inputs.size(); ++position)
+                flags[source.inputs[position]] |= FLAG_INPUT | after_prewhere(header.getByPosition(position).name);
+            continue;
+        }
+
+        /// A read of object storage reads in order only by a sorting key, and it has no filter a read in order looks at.
+        /// Any other source, a read of `Merge` or a step that this pass does not go into, such as an aggregation, can have an
+        /// order of its own.
+        const auto * object_storage = typeid_cast<const ReadFromObjectStorageStep *>(step);
+        const bool unordered = object_storage && object_storage->getStorageMetadata()->getSortingKey().column_names.empty();
+        for (const auto * input : source.inputs)
+            flags[input] |= unordered ? FLAG_INPUT : FLAG_INPUT | FLAG_KEY;
+    }
+
+    const auto outputs = outputsByName(merged.getDAG());
+    for (const auto & column : description)
+    {
+        const auto it = outputs.find(column.column_name);
+        if (it == outputs.end())
+            return false;
+
+        const auto column_flags = nodeFlags(it->second, flags);
+        if (column_flags & FLAG_KEY)
+            return false;
+
+        if (!(column_flags & FLAG_INPUT) || (column_flags & FLAG_FIXED))
+            continue;
+
+        return true;
+    }
+    return false;
+}
+
 }
 
 bool optimizeLazyMaterialization3(
@@ -1351,11 +1695,6 @@ bool optimizeLazyMaterialization3(
 
     auto * limit_step = typeid_cast<LimitStep *>(root.step.get());
     if (!limit_step)
-        return false;
-
-    /// It is not known how many rows LIMIT WITH TIES reads, so there is no telling what a second read
-    /// would have to fetch.
-    if (limit_step->withTies())
         return false;
 
     const auto limit = limit_step->getLimit();
@@ -1378,6 +1717,18 @@ bool optimizeLazyMaterialization3(
         sorting_step = sorting;
     }
 
+    /// `LIMIT WITH TIES` compares rows by the sort keys, which stay below the `LIMIT`, see `sort_key_positions`.
+    if (limit_step->withTies())
+    {
+        if (!settings.lazy_materialization_with_ties || !sorting_step)
+            return false;
+
+        const auto & sort_description = sorting_step->getSortDescription();
+        for (const auto & column : limit_step->getTiesDescription())
+            if (!std::ranges::contains(sort_description, column.column_name, &SortColumnDescription::column_name))
+                return false;
+    }
+
     auto * chain_top = sorting_node ? sorting_node->children.front() : root.children.front();
     if (!mayDeferOverJoins(*chain_top, settings))
         return false;
@@ -1387,6 +1738,12 @@ bool optimizeLazyMaterialization3(
     /// A subtree reading one source is what `optimizeLazyMaterialization2` handles. A join is the only step with more than
     /// one child the merged DAG goes through, so more sources than one mean a join.
     if (merged.sources.size() < 2)
+        return false;
+
+    /// `LIMIT WITH TIES` can let through more rows than the limit, with no bound, and `LazyMaterializingTransform` keeps
+    /// all of them before the lazy reads. That is no worse than a full sort, which keeps all its input rows. A sort that
+    /// streams keeps one block, and the lazy reads would keep a group of ties of any size.
+    if (limit_step->withTies() && !sortingStaysFull(merged, sorting_step->getSortDescription()))
         return false;
 
     VectorWithMemoryTracking<bool> lazy_sources(merged.sources.size(), false);
